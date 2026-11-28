@@ -69,7 +69,7 @@ class GermanyMeasuredTest(unittest.TestCase):
         gain, factor = calc.pp_modifiers(w, "GER")
         rates = calc.pp_rates(w, gain, factor, 0.81, None)
         self.assertAlmostEqual(rates["per_day_focus"], 1.324, places=3)
-        self.assertAlmostEqual(calc.start_stability(w, "GER"), 0.76, places=2)   # 0.81 read: +5% Reichstag unread
+        self.assertAlmostEqual(calc.start_stability(w, "GER"), 0.81, places=2)   # 0.7 + 0.06 party + 0.05 Reichstag
 
     def test_research_days_match_the_studies(self):
         """basic_machine_tools 163 computed, its slot turned to concentrated_industry on day 157-162 (g126b, g129a);

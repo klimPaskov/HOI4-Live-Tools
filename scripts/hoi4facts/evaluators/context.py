@@ -196,6 +196,12 @@ class Situation:
             leader = self.world.country_leader(self.tag) if not self.state.get("leader_traits_in_modifiers") else None
             for k, v in ((leader or {}).get("modifiers") or {}).items():
                 rows.append((f"country leader {leader['id']} ({', '.join(leader['traits'])})", k, v))
+            if not self.state.get("building_modifiers_in_modifiers"):
+                from .logistics import FUEL_KEYS   # counted per building by the fuel ledger: not twice
+                for b, n, mods_b, _src in self.world.building_country_modifiers(self.tag):
+                    for k, v in mods_b.items():
+                        if k not in FUEL_KEYS:
+                            rows.append((f"building {b} x{n:g}", k, n * v))
             for tech, mods_t in self.tech_modifiers().items():
                 for k, v in mods_t.items():
                     rows.append((f"tech {tech}", k, v))

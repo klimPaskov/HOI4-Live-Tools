@@ -703,6 +703,41 @@ class World:
 
         return self.cached("country_leader_traits", load)
 
+    def building_country_modifiers(self, tag=None):
+        """[(building, level, {modifier: value per level}, src)] of the buildings in the states the tag controls whose
+        country_modifiers apply to it (enable_for_controllers lists it, or lists none), the building's dlc_allowed
+        has_dlc owned; the landmarks (GER's Reichstag: stability_factor 0.05)."""
+        tag = tag or self.tag
+        defs = {}
+        for p in self.game.files("common/buildings"):
+            for k, v in parse_file(p):
+                if k != "buildings" or not isinstance(v, list):
+                    continue
+                for name, body in v:
+                    cm = get1(body, "country_modifiers") if name and isinstance(body, list) else None
+                    if not isinstance(cm, list):
+                        defs.pop(name, None)
+                        continue
+                    dlc = get1(body, "dlc_allowed")
+                    need = get1(dlc, "has_dlc") if isinstance(dlc, list) else None
+                    tags = bare(get1(cm, "enable_for_controllers") or [])
+                    mods = {a: num(b) for a, b in (get1(cm, "modifiers") or []) if a and num(b) is not None}
+                    defs[name] = {"dlc": need, "tags": tags, "mods": mods, "src": self.src(p, None)}
+        out = []
+        for st in self.states().values():
+            if (st.get("controller") or st.get("owner")) != tag:
+                continue
+            built = dict(st.get("buildings") or {})
+            for bs in (st.get("province_buildings") or {}).values():
+                for b, n in bs.items():
+                    built[b] = built.get(b, 0) + n
+            for b, n in built.items():
+                d = defs.get(b)
+                if not d or not n or (d["tags"] and tag not in d["tags"]) or (d["dlc"] and d["dlc"] not in self.dlcs):
+                    continue
+                out.append((b, n, d["mods"], d["src"]))
+        return out
+
     def country_leader(self, tag=None):
         """The country leader at the start: the recruited character whose country_leader role has an ideology of the
         ruling party ({id, ideology, traits, modifiers: {modifier: value}, src}); None when the history names none.
@@ -961,6 +996,8 @@ class World:
                                 for a, b in bv:
                                     if a and num(b) is not None:
                                         pb[a] = num(b)
+                                    elif a and isinstance(b, list) and num(get1(b, "level")) is not None:
+                                        pb[a] = num(get1(b, "level"))   # landmark form: { level = 1 allowed = ... }
                             elif bk and num(bv) is not None:
                                 row["buildings"][bk] = num(bv)
 
