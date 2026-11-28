@@ -204,7 +204,7 @@ pub(super) fn collaboration(r: &Reader<'_>, gs: u64, country: u64) -> Result<f64
     }
     let key = r.i32(keys + 4 * tag as u64)?;
     let (entries, mask, extra) = (r.u64(map + 0x8)?, r.i32(map + 0x14)?, r.byte(map + 0x18)?);
-    if entries == 0 || !(0..=0xff_ffff).contains(&mask) {
+    if entries == 0 || !(0..(1 << 24)).contains(&mask) {
         return Err(Error::new(
             "invalid_value",
             "Collaboration map out of shape (the layout moved?)",
@@ -427,7 +427,9 @@ mod tests {
         // another key sits at home (distance 1), key 7 one further (distance 2), then an empty slot
         slots[home] = (1, 99, 0x1000);
         slots[home + 1] = (2, 7, 0x2000);
-        let get = |s: &Vec<Entry>| move |i: i64| -> Result<Entry> { Ok(s[i as usize]) };
+        fn get(s: &[Entry]) -> impl Fn(i64) -> Result<Entry> + '_ {
+            move |i| Ok(s[i as usize])
+        }
         assert_eq!(find(7, 7, 2, get(&slots)).unwrap(), Some(0x2000));
         // the chain ends where the next entry's distance is below the probe count: not there
         let mut short = slots.clone();

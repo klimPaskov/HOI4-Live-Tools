@@ -21,8 +21,8 @@
 //!   fixed point (raw / 100000) of the resource pools. Proof: the 1936
 //!   Germany capacity read raw 12_173_312_000 = 371_500 x 32768 exactly, and
 //!   371_500 is the capacity the game files give (BASE_FUEL_CAPACITY 50_000
-//!   + 1_000 x (81 infrastructure x 1.5 + 2 silos x 100)); the start stock is
-//!   set_fuel_ratio 0.8 of it. Read / 100000 every amount was 0.32768 of the
+//!   plus 1_000 x (81 infrastructure x 1.5 + 2 silos x 100)); the start stock
+//!   is set_fuel_ratio 0.8 of it. Read / 100000 every amount was 0.32768 of the
 //!   true value (the ratio was right).
 //! - each production line has a `CProductionResourceCost` at `line + 0x58`:
 //!   three `{vtable 0x358e878, CStrategicResource*, i64 amount}` records of
