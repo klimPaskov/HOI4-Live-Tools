@@ -274,6 +274,46 @@ pub(super) enum PromotionAnswer {
     RestGeneral,
 }
 
+/// What the game's own trait list says of one of the plan's picks (see [`plan_trait_answer`]).
+#[derive(Debug, PartialEq)]
+enum PlanTrait {
+    /// assignable and not held: sent
+    Ask,
+    /// not among the assignable traits (the game grants it, or no such trait)
+    NotAssignable,
+    /// the general holds it already
+    Held,
+}
+
+/// The plan's trait `t` (a key or a shown name) for `general` against hoi4_general_trait
+/// list:true without a general (`assignable_traits` key/name, `generals` name/traits); pure. An
+/// empty trait list (unread) sends it.
+fn plan_trait_answer(catalog: &Value, general: &str, t: &str) -> PlanTrait {
+    let rows = list(catalog, "assignable_traits");
+    let row = rows.iter().find(|r| {
+        text(&r["key"]).eq_ignore_ascii_case(t) || text(&r["name"]).eq_ignore_ascii_case(t)
+    });
+    let Some(row) = row else {
+        return if rows.is_empty() {
+            PlanTrait::Ask
+        } else {
+            PlanTrait::NotAssignable
+        };
+    };
+    let key = text(&row["key"]);
+    let held = list(catalog, "generals").iter().any(|g| {
+        text(&g["name"]).trim().eq_ignore_ascii_case(general.trim())
+            && g["traits"]
+                .as_array()
+                .is_some_and(|a| a.iter().any(|x| x.as_str() == Some(key)))
+    });
+    if held {
+        PlanTrait::Held
+    } else {
+        PlanTrait::Ask
+    }
+}
+
 /// [`PromotionAnswer`] of a hoi4_general_trait promote:true answer; pure.
 pub(super) fn promotion_answer(ok: bool, code: &str) -> PromotionAnswer {
     match code {
@@ -382,7 +422,16 @@ fn cp_spend_step(
             return Ok(Some(line));
         }
     }
-    // the plan's own picks first, in order
+    // the plan's own picks first, in order. The game's own list (common/unit_leader through
+    // hoi4_general_trait list:true, no window) drops a trait no player can assign (the game grants
+    // it) and one the general holds already, before any input (g141b, 29 Nov 2026: the plan's
+    // `organizer` sent for two generals, trait_not_assignable each). Unread: every pick is sent.
+    let wants_traits = list(plan, "commanders")
+        .iter()
+        .any(|c| !strings(c, "traits").is_empty());
+    let catalog = wants_traits
+        .then(|| tools.call(TRAIT_TOOL, &json!({"list": true})).ok())
+        .flatten();
     let mut picks: Vec<(String, Option<String>)> = Vec::new();
     for c in list(plan, "commanders") {
         let general = text(&c["general"]);
@@ -390,8 +439,25 @@ fn cp_spend_step(
             continue;
         }
         for t in strings(c, "traits") {
-            if !state.done.contains_key(&format!("cps:{general}:{t}")) {
-                picks.push((general.to_string(), Some(t)));
+            if state.done.contains_key(&format!("cps:{general}:{t}")) {
+                continue;
+            }
+            match catalog.as_ref().map(|c| plan_trait_answer(c, general, &t)) {
+                Some(PlanTrait::NotAssignable) => {
+                    let once = format!("cpx:{general}:{t}");
+                    if !state.done.contains_key(&once) {
+                        state.done.insert(once, now);
+                        note(
+                            state,
+                            key,
+                            format!("plan trait {t} for {general} is no assignable trait (the game grants it, or no such trait): never sent; fix the plan's commanders"),
+                        );
+                    }
+                }
+                Some(PlanTrait::Held) => {
+                    state.done.insert(format!("cps:{general}:{t}"), now);
+                }
+                _ => picks.push((general.to_string(), Some(t))),
             }
         }
     }
@@ -1966,6 +2032,47 @@ mod tests {
                 {"army": "Armee 4", "division_count": 30}]}),
         );
         f
+    }
+
+    #[test]
+    fn a_plan_trait_the_game_grants_or_the_general_holds_is_never_sent() {
+        let catalog = json!({"assignable_traits": [
+                {"key": "panzer_expert", "name": "Panzer Expert"},
+                {"key": "offensive_doctrine", "name": "Offensive Doctrine"}],
+            "generals": [{"name": "Erwin Rommel", "traits": ["panzer_expert"]},
+                         {"name": "Hermann Hoth", "traits": null}]});
+        use super::PlanTrait::*;
+        assert_eq!(
+            super::plan_trait_answer(&catalog, "Hermann Hoth", "organizer"),
+            NotAssignable
+        );
+        assert_eq!(
+            super::plan_trait_answer(&catalog, "Erwin Rommel", "panzer_expert"),
+            Held
+        );
+        assert_eq!(
+            super::plan_trait_answer(&catalog, "Hermann Hoth", "Panzer Expert"),
+            Ask
+        );
+        assert_eq!(
+            super::plan_trait_answer(&json!({}), "Hermann Hoth", "organizer"),
+            Ask
+        );
+        let mut f = cp_game(70.0);
+        f.replies.insert(TRAIT_TOOL, catalog);
+        let plan = json!({"commanders": [{"general": "Hermann Hoth", "traits": ["organizer", "offensive_doctrine"]}]});
+        let mut state = State::default();
+        let out = step(clocked(&mut state, START), &f, &plan, "l", START)
+            .unwrap()
+            .unwrap();
+        assert!(
+            out.contains("trait for Hermann Hoth:offensive_doctrine"),
+            "{out}"
+        );
+        assert!(!actions(&f)
+            .iter()
+            .any(|(n, a)| n == TRAIT_TOOL && a["trait"] == json!("organizer")));
+        assert!(state.done.contains_key("cpx:Hermann Hoth:organizer"));
     }
 
     #[test]
