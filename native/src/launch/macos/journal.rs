@@ -301,6 +301,24 @@ impl GameJournal {
     pub fn receipt_exists(&self, id: &str) -> bool {
         self.receipts.contains_key(id)
     }
+    /// Whether a Verified receipt of this campaign carries an action of this kind whose `field` equals `value`
+    /// (letter case ignored): what this server itself made happen and saw verified, under any request id.
+    pub(super) fn verified_in_campaign(
+        &self,
+        epoch: &Epoch,
+        kind: &str,
+        field: &str,
+        value: &str,
+    ) -> bool {
+        self.receipts.values().any(|r| {
+            r.status == Status::Verified
+                && same_campaign(&r.epoch, epoch)
+                && r.action["kind"] == kind
+                && r.action[field]
+                    .as_str()
+                    .is_some_and(|v| v.trim().eq_ignore_ascii_case(value.trim()))
+        })
+    }
     #[cfg(test)]
     pub(super) fn unresolved(&self) -> Option<&Receipt> {
         self.receipts

@@ -1118,8 +1118,32 @@ pub(super) struct Leader {
     pub planning: i32,
     pub logistics: i32,
     pub traits: Vec<String>,
+    /// The template (skill, attack, defense, planning, logistics, traits) was read; false: only the name and key are
+    /// known and those fields are zero / empty.
+    pub template_read: bool,
 }
-/// Every army leader of the own country (assigned or not).
+/// The template part of a leader: (skill, attack, defense, planning, logistics, trait keys).
+type LeaderTemplate = ([i32; 5], Vec<String>);
+fn leader_template(r: &Reader<'_>, l: &Layout, leader: u64) -> Result<LeaderTemplate> {
+    let template = r.u64(leader + l.leader_template)?;
+    if !is_ptr(template) {
+        return Err(Error::new("invalid_type", "Leader template unavailable"));
+    }
+    r.object_type(template, "CUnitLeaderTemplate")?;
+    let stats = r.read(template + l.leader_template_stats, 24)?;
+    let n = |i: usize| i32::from_le_bytes(stats[i * 4..i * 4 + 4].try_into().unwrap());
+    let (_, tdata, tcount) = r.array_header(template + l.leader_template_traits)?;
+    let mut traits = Vec::new();
+    let trait_size = fld(r.string_abi(), &TRAIT_SIZE, 32)?;
+    for t in 0..tcount.min(16) as u64 {
+        traits.push(r.string_bounded(tdata + t * trait_size, 64)?);
+    }
+    Ok(([n(1), n(2), n(3), n(4), n(5)], traits))
+}
+/// Every army leader of the own country (assigned or not). The roster is the leaders' names: a leader whose template
+/// does not read keeps its name with template_read false, and an entry that is no army leader object is skipped, so
+/// one unreadable entry never hides the rest (live 141 S31, s141A: leader_roster_read was false all session, so a
+/// general promoted to field marshal, leading nothing, was "no own army leader" for hoi4_general_trait).
 pub(super) fn leaders(r: &Reader<'_>, image: u64) -> Result<Vec<Leader>> {
     let l = layout(r)?;
     let country = own_country(r, image)?;
@@ -1129,36 +1153,45 @@ pub(super) fn leaders(r: &Reader<'_>, image: u64) -> Result<Vec<Leader>> {
     }
     r.object_type(characters, "CCountryCharacters")?;
     let mut out = Vec::new();
-    for leader in r.pointer_array(characters + l.characters_army_leaders)? {
-        if out.len() >= 256 {
-            return Err(Error::new("invalid_array", "Too many leaders"));
-        }
-        exact(r, image, leader, l.leader_vtable, "army leader")?;
-        let template = r.u64(leader + l.leader_template)?;
-        if !is_ptr(template) {
-            return Err(Error::new("invalid_type", "Leader template unavailable"));
-        }
-        r.object_type(template, "CUnitLeaderTemplate")?;
-        let stats = r.read(template + l.leader_template_stats, 24)?;
-        let n = |i: usize| i32::from_le_bytes(stats[i * 4..i * 4 + 4].try_into().unwrap());
-        let (_, tdata, tcount) = r.array_header(template + l.leader_template_traits)?;
-        let mut traits = Vec::new();
-        let trait_size = fld(r.string_abi(), &TRAIT_SIZE, 32)?;
-        for t in 0..tcount.min(16) as u64 {
-            traits.push(r.string_bounded(tdata + t * trait_size, 64)?);
-        }
+    let mut first_error = None;
+    let entries = r.pointer_array(characters + l.characters_army_leaders)?;
+    if entries.len() > 256 {
+        return Err(Error::new("invalid_array", "Too many leaders"));
+    }
+    for leader in entries.iter().copied() {
+        let named = exact(r, image, leader, l.leader_vtable, "army leader")
+            .and_then(|_| r.string_bounded(leader + l.leader_name, 128));
+        let name = match named {
+            Ok(n) if !n.trim().is_empty() => n,
+            Ok(_) => continue,
+            Err(e) => {
+                first_error.get_or_insert(e);
+                continue;
+            }
+        };
+        let id = r
+            .string_bounded(leader + l.leader_id, 128)
+            .unwrap_or_default();
+        let (stats, traits, template_read) = match leader_template(r, &l, leader) {
+            Ok((s, t)) => (s, t, true),
+            Err(_) => ([0; 5], Vec::new(), false),
+        };
         out.push(Leader {
-            id: r.string_bounded(leader + l.leader_id, 128)?,
-            name: r.string_bounded(leader + l.leader_name, 128)?,
-            skill: n(1),
-            attack: n(2),
-            defense: n(3),
-            planning: n(4),
-            logistics: n(5),
+            id,
+            name,
+            skill: stats[0],
+            attack: stats[1],
+            defense: stats[2],
+            planning: stats[3],
+            logistics: stats[4],
             traits,
+            template_read,
         });
     }
-    Ok(out)
+    match (out.is_empty(), first_error) {
+        (true, Some(e)) if !entries.is_empty() => Err(e),
+        _ => Ok(out),
+    }
 }
 
 /// engineer 75: the own army leader with exactly this name (for the in-process commander pick); refused when none or
