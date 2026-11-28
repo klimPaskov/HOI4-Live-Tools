@@ -1071,6 +1071,13 @@ pub(super) struct WarWatch {
     longest_acted_gap: Option<(GameHour, GameHour, GameHour, String, u64)>,
 }
 
+/// Whether the war's turn runs by command alone (its mouse orders wait for its next input tick):
+/// while an operation acts and the lanes are owed the input, unless a declaration is due or the
+/// war is overdue (past its idle limit while an operation executes); pure.
+fn by_command_turn(op_war: bool, owed: bool, declaring: bool, due: bool, overdue: bool) -> bool {
+    op_war && owed && !declaring && !due && !overdue
+}
+
 /// The longest the war step may wait for its turn while an operation executes (game hours).
 const WAR_IDLE_HOURS: GameHour = DAY;
 /// The operations' note the watchdog writes while the war step is held (see [`WarWatch::blocker`]).
@@ -1121,6 +1128,11 @@ impl WarWatch {
                 self.deferred_since
             )
         })
+    }
+
+    /// Whether the war is past its limit without an acting turn while an operation executes; pure.
+    fn overdue(&self, now: GameHour) -> bool {
+        self.blocker(now).is_some()
     }
 
     /// The war's turn is offered at `now`; `executing`: an operation executes; `limit`: game hours.
@@ -3486,7 +3498,13 @@ fn lanes_tick_inner(
             || (!owed
                 && (!state.round.war_last || plan["scheduler"]["war_every_tick"] == json!(true))));
     if war_turn {
-        let by_command_only = op_war && owed && !declaring && !due;
+        // AN OVERDUE WAR TAKES THE INPUT (war engineer 137): once the war has gone longer than
+        // its limit without an acting turn while an operation executes, its turn is never by
+        // command alone: its mouse orders go in this tick and the lanes wait. p129b (28 Nov 2026):
+        // 126 and 129 game hours without an acting war turn while politics (23 s) and refused
+        // event answers (33 s) took the ticks' input and 2-10 war orders waited.
+        let overdue = state.sched.war_watch.overdue(now);
+        let by_command_only = by_command_turn(op_war, owed, declaring, due, overdue);
         if let Some(line) = war_lane_turn(state, tools, plan, lease, now, by_command_only)? {
             return Ok(Tick::Acted(line));
         }
