@@ -7964,11 +7964,20 @@ impl MacClock {
                     );
                     detail["replaced"] =
                         json!({"order": rid, "before": was.clone(), "after": is.clone()});
+                    // war engineer 137: a changed path that does not reach the asked state is no
+                    // new path (p129b, 28 Nov 2026: Army 7's and Army 9's arrows were given the line
+                    // 97 by command, each answered Verified, read back short of 97, and the same
+                    // order went out three times in a day)
+                    let reaches = path_reaches(is.as_ref(), &want);
+                    if !reaches {
+                        detail["short"] = json!(true);
+                    }
                     return Ok(match (&was, &is) {
                         _ if retry => journal::Outcome::Diverged(detail),
                         (_, None) => journal::Outcome::Diverged(detail),
                         // the game takes the path on a later frame: looked at again within the window
                         (Some(a), Some(b)) if a == b => journal::Outcome::Unknown,
+                        _ if !reaches => journal::Outcome::Diverged(detail),
                         _ => journal::Outcome::Reached(detail),
                     });
                 }
@@ -9632,6 +9641,17 @@ impl MacClock {
 /// when no new arrow stands or one reaches the line.
 /// The target line of offensive `id` in a plan read (`armies::orders::of_named`): its province count, ends and
 /// states; None when no front holds that offensive. Pure.
+/// Whether an offensive's read-back target (`replaced_target`) holds every asked state.
+fn path_reaches(target: Option<&Value>, want: &[i32]) -> bool {
+    target.is_some_and(|t| {
+        want.iter().all(|s| {
+            t["states"]
+                .as_array()
+                .is_some_and(|a| a.iter().any(|x| x.as_i64() == Some(i64::from(*s))))
+        })
+    })
+}
+
 fn replaced_target(plan: &Value, id: i32) -> Option<Value> {
     plan.as_array()
         .into_iter()
@@ -9751,6 +9771,22 @@ mod argument_tests {
         let e = politics_category(&args(json!({}))).unwrap_err();
         assert!(e.message.contains("research_production"), "{}", e.message);
         assert!(POLITICS_SLOT_HELP.contains("political advisors"));
+    }
+}
+
+#[cfg(test)]
+mod repath_receipt_tests {
+    use super::*;
+    #[test]
+    fn a_new_path_reads_as_taken_only_where_it_reaches_the_asked_state() {
+        // p129b: a path asked into 97 read back as [807, 98]
+        let plan = json!([{"kind": "front", "offensives": [
+            {"id": 9, "target": {"states": [807, 98], "provinces": 4}}]}]);
+        let short = replaced_target(&plan, 9);
+        assert!(!path_reaches(short.as_ref(), &[97]));
+        assert!(path_reaches(short.as_ref(), &[98]));
+        assert!(!path_reaches(None, &[97]));
+        assert!(!path_reaches(replaced_target(&plan, 10).as_ref(), &[98]));
     }
 }
 

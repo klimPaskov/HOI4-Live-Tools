@@ -7180,6 +7180,38 @@ fn reconcile(
     if !peace && stale && state.done.contains_key(&kept) {
         return Ok(None);
     }
+    // NO SECOND SPEARHEAD BESIDE AN UNDELETABLE ONE: at war, when the game would not delete a
+    // spearhead's executing arrow, a new spearhead painted beside it on the same front gets no
+    // divisions (spr1) and stands unexecuted: the executing arrow is kept, and its objective goes
+    // to the attacker that can take it (`handoff_taker`). p129a (28 Nov 2026): 'delete_order 9'
+    // NotApplied, then 'spearhead of Army 7 through 97' drew arrow 386 with 0 divisions, and six
+    // executes over 5.3 days could not start it.
+    if !peace
+        && stale
+        && u.spear
+        && nodelete_set(state, id, u)
+        && line_offensives(state, id, roster, &u.name)
+            .iter()
+            .any(|off| {
+                off["executing"] == json!(true) && off["divisions"].as_i64().unwrap_or(1) > 0
+            })
+    {
+        state.done.insert(kept, now);
+        if let Some(t) = line.last() {
+            state
+                .done
+                .entry(key(id, &format!("handoff:{t}")))
+                .or_insert(now);
+        }
+        state.op_notes.insert(
+            format!("{id}:{}", u.name),
+            format!(
+                "{}: its executing spearhead would not delete: kept; no second arrow beside it on the line {tag} (it would get no divisions)",
+                u.name
+            ),
+        );
+        return Ok(None);
+    }
     let tries = key(id, &format!("draw:{}:{tag}", u.name));
     let n = state.done.get(&tries).copied().unwrap_or(0);
     // at war only the war's own draws count: a stroke drawn once in peace (when the arrow later
@@ -8156,7 +8188,8 @@ fn advance(
     // armour's and the wing's, behind their redraws and an air batch)
     let mut attackers: Vec<&Unit> = units.iter().filter(|u| attacker(u)).collect();
     attackers.sort_by_key(|u| u.role != Role::Group);
-    for u in attackers {
+    let handed = handed_states(state, id);
+    for u in attackers.clone() {
         // an arm of a closed pocket holds the ring: its orders stay as they are
         if u.ring {
             continue;
@@ -8180,6 +8213,30 @@ fn advance(
         } else {
             still(&u.line)
         };
+        // A SPEARHEAD'S STALLED OBJECTIVE IS HANDED ON (`handoff:<state>`), never dropped: the
+        // attacker `handoff_taker` names ends its line on it while it stands untaken, unless an
+        // offensive of its own already aims there (no redraw then). p129a/p129b (28 Nov 2026):
+        // Army 7 and Army 9 left Warsaw (10) to "the infantry's plan" at W+14.8 in every leg and
+        // no order took it up by name.
+        if !u.spear {
+            for t in &handed {
+                if wanted.contains(t) || !held(tools, &me, &[*t]).is_empty() {
+                    continue;
+                }
+                if let Some((taker, aiming)) = handoff_taker(&attackers, roster, *t) {
+                    if taker == u.name && !aiming {
+                        wanted.push(*t);
+                        state.op_notes.insert(
+                            format!("{id}:handoff:{t}"),
+                            format!(
+                                "state {t}, a spearhead's stalled objective, is handed to {}: its line now ends there",
+                                u.name
+                            ),
+                        );
+                    }
+                }
+            }
+        }
         // WING STALL (`wing_stall: true` only): it clears an executing wing's orders and draws
         // them again, which resets the planning of every division (w92c, 28 Nov 2026: Army 3's
         // clear on W+5 took its planning from 0.41 to 0.32; its new arrow reached one province)
@@ -8412,7 +8469,7 @@ fn pocket_neck(state: &State, army: &str) -> Option<i64> {
 
 /// The line a spearhead is painted to at war: the states of its own thrust still to take, then
 /// the nearest state of the operation's line; a state its spearhead has not taken in
-/// STRIKE_MAX_DAYS is given up to the infantry's plan and the spearhead goes on to the next (qt1,
+/// STRIKE_MAX_DAYS is handed to the attacker that can take it (`handoff_taker`) and the spearhead goes on to the next (qt1,
 /// 19 Nov 2026: Panzergruppe Ost stood 35 days in Lodz on a Warsaw spearhead, behind the
 /// Vistula and the city, while the states round it stood open).
 #[allow(clippy::too_many_arguments)]
@@ -8480,16 +8537,75 @@ fn spear_line(
         state
             .done
             .insert(key(id, &format!("spearskip:{}:{target}", u.name)), now);
+        // handed on, not dropped: the attacker that can take it ends its line there
+        // (`handoff_taker`)
+        state
+            .done
+            .entry(key(id, &format!("handoff:{target}")))
+            .or_insert(now);
         state.op_notes.insert(
             format!("{id}:{}", u.name),
             format!(
-                "{}: state {target} not taken in {STRIKE_MAX_DAYS} days on its spearhead: left to the infantry's plan",
+                "{}: state {target} not taken in {STRIKE_MAX_DAYS} days on its spearhead: handed to the attacker that can take it",
                 u.name
             ),
         );
         return spear_line(state, id, roster, u, me, tools, op_line, now);
     }
     next
+}
+
+/// The states the operation's spearheads handed on (`handoff:<state>`), in state order.
+fn handed_states(state: &State, id: &str) -> Vec<i64> {
+    let pre = key(id, "handoff:");
+    let mut out: Vec<i64> = state
+        .done
+        .keys()
+        .filter_map(|k| k.strip_prefix(pre.as_str())?.parse().ok())
+        .collect();
+    out.sort_unstable();
+    out
+}
+
+/// The attacker that takes a spearhead's stalled objective `t`, and whether an offensive of its
+/// own already aims there; pure. Never a spearhead or an arm of a closed pocket. First the
+/// attacker with most divisions whose offensive targets `t`; else the one with most divisions
+/// whose front touches `t`; else the army group; else the attacker with most divisions.
+fn handoff_taker(attackers: &[&Unit], roster: &Value, t: i64) -> Option<(String, bool)> {
+    let takers: Vec<&Unit> = attackers
+        .iter()
+        .copied()
+        .filter(|u| !u.spear && !u.ring)
+        .collect();
+    let most = |pick: &dyn Fn(&Unit) -> bool| {
+        takers
+            .iter()
+            .filter(|u| pick(u))
+            .max_by_key(|u| {
+                (
+                    unit_division_count(roster, u),
+                    std::cmp::Reverse(u.name.clone()),
+                )
+            })
+            .map(|u| u.name.clone())
+    };
+    let aiming = |u: &Unit| {
+        offensives(roster, &u.name)
+            .iter()
+            .any(|o| ints(&o["target"]["states"]).contains(&t))
+    };
+    let touching = |u: &Unit| {
+        orders(roster, &u.name)
+            .iter()
+            .any(|o| text(&o["kind"]) == "front" && ints(&o["line"]["states"]).contains(&t))
+    };
+    if let Some(n) = most(&aiming) {
+        return Some((n, true));
+    }
+    most(&touching)
+        .or_else(|| most(&|u: &Unit| u.role == Role::Group))
+        .or_else(|| most(&|_: &Unit| true))
+        .map(|n| (n, false))
 }
 
 /// The own provinces of `armies` that draw more supply than they receive, from a `hoi4_supply`
