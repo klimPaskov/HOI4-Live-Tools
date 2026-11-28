@@ -50,6 +50,10 @@ class GermanyNavalTest(unittest.TestCase):
         later = naval.sea_control(REAL, ["ENG"], war_date="1941.6.1")
         self.assertGreater(later["theirs"], now["theirs"])
         self.assertTrue(later["enemies"]["ENG"]["grown"])
+        from hoi4facts.evaluators.design import Vehicles
+        bare = Vehicles.of(REAL.game).base_stats("ship_hull_cruiser_2").get("build_cost_ic")
+        leander = [r for r in later["enemies"]["ENG"]["grown"] if r["version"] == "Leander Class"]
+        self.assertTrue(leander and all(r["ic"] > bare for r in leander))   # the variant's modules are costed
 
     def test_invasion_and_convoys(self):
         tpl = REAL.world.oob("GER")["templates"]["Infanterie-Division"]

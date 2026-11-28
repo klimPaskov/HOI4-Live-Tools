@@ -92,7 +92,8 @@ def growth(sit, tag, war_date):
     v = Vehicles.of(sit.game)
     cat = designer.Catalog(sit.game)
     speed = _f(sit.define("NProduction.BASE_FACTORY_SPEED_NAV"), 2.0) * (1 + other.modifier("industrial_capacity_dockyard"))
-    variants = {x.get("name"): x for x in other.world.country(tag).get("variants") or [] if x.get("name")}
+    variants = {(x.get("name") or x.get("v")): x for x in other.world.country(tag).get("variants") or []
+                if x.get("name") or x.get("v")}   # World keeps the variant name under "v"
     dom = n = 0.0
     rows = []
     for ln in other.world.oob(tag).get("production") or []:

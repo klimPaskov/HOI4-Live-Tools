@@ -73,8 +73,9 @@ def quality(sup_ratio, exchange, cap=0.0):
 
 def enemy_fighters(sit, tags, war_date=None):
     """({tag: fighters}, source). Without a live read: the start OOB wings, plus, with a war date, the fighters their
-    start production lines make by then (each line's factories x the efficiency curve over the days / the line's
-    plane IC: the history's lines kept to the war date [prior: neither new factories nor a switch of lines])."""
+    start production lines make by then (each line's factories x the efficiency curve from the line's own history
+    efficiency (the start factor when it sets none) over the days / the line's plane IC: the history's lines kept to
+    the war date [prior: neither new factories nor a switch of lines])."""
     live = sit.state.get("enemy_fighters")
     if isinstance(live, dict) and any(t in live for t in tags):
         return {t: int(live.get(t) or 0) for t in tags}, "live read (state enemy_fighters)"
@@ -90,7 +91,8 @@ def enemy_fighters(sit, tags, war_date=None):
         for t in tags:
             other = sit.other(t)
             eff = production.Efficiency(other)
-            variants = {v.get("name"): v for v in other.world.country(t).get("variants") or [] if v.get("name")}
+            variants = {(v.get("name") or v.get("v")): v for v in other.world.country(t).get("variants") or []
+                        if v.get("name") or v.get("v")}   # World keeps the variant name under "v"
             add = 0.0
             for ln in other.world.oob(t).get("production") or []:
                 if fm.plane_kind(sit.game, ln["type"]) not in ("fighter", "heavy_fighter") or not ln.get("factories"):
@@ -102,7 +104,9 @@ def enemy_fighters(sit, tags, war_date=None):
                 except Exception:  # noqa: BLE001 - not a designer airframe: the equipment's own cost
                     ic = float(design.Vehicles.of(sit.game).base_stats(ln["type"]).get("build_cost_ic") or 0.0)
                 if ic > 0 and days:
-                    add += ln["factories"] * eff.ic_per_factory(days) / ic
+                    e0 = ln.get("efficiency")   # the line's own history efficiency, else the start factor
+                    e0 = min(eff.cap, float(e0)) if isinstance(e0, (int, float)) and e0 > 0 else None
+                    add += ln["factories"] * eff.ic_per_factory(days, start=e0) / ic
             grown[t] = int(add)
             out[t] += grown[t]
         if any(grown.values()):
