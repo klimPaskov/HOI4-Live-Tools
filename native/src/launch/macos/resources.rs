@@ -16,7 +16,14 @@
 //!   `common/resources/00_resources.txt` (oil, aluminium, rubber, tungsten,
 //!   steel, chromium, coal).
 //! - `country + 0x12e0` points to `CCountryFuelStatus` (vtable `0x34b2928`):
-//!   `+0x8` fuel stock, `+0x10` fuel capacity (i64 x100000).
+//!   `+0x8` fuel stock, `+0x10` fuel capacity. These two are the engine's
+//!   binary fixed point (i64 raw / 32768, `FUEL_SCALE`), not the script
+//!   fixed point (raw / 100000) of the resource pools. Proof: the 1936
+//!   Germany capacity read raw 12_173_312_000 = 371_500 x 32768 exactly, and
+//!   371_500 is the capacity the game files give (BASE_FUEL_CAPACITY 50_000
+//!   + 1_000 x (81 infrastructure x 1.5 + 2 silos x 100)); the start stock is
+//!   set_fuel_ratio 0.8 of it. Read / 100000 every amount was 0.32768 of the
+//!   true value (the ratio was right).
 //! - each production line has a `CProductionResourceCost` at `line + 0x58`:
 //!   three `{vtable 0x358e878, CStrategicResource*, i64 amount}` records of
 //!   0x20 bytes (null object = unused record).
@@ -37,6 +44,10 @@ use serde_json::{json, Map, Value};
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 const FIXED: f64 = 100_000.0;
+/// Raw units per unit of fuel in `CCountryFuelStatus` (stock and capacity):
+/// the engine's 2^15 fixed point, the same scale as experience
+/// (`mgmt::XP_SCALE`) and line efficiency, not the script scale `FIXED`.
+pub(super) const FUEL_SCALE: f64 = 32_768.0;
 const COUNTRY_RESOURCES: u64 = 0xf80;
 const COUNTRY_FUEL: u64 = 0x12e0;
 const RESOURCES_VTABLE: u64 = 0x35a8b50;
@@ -124,6 +135,11 @@ pub(super) fn parse_pools(buf: &[u8], image_base: u64, pool_vtable: u64) -> Vec<
 
 fn amount(raw: i64) -> f64 {
     raw as f64 / FIXED
+}
+
+/// A `CCountryFuelStatus` amount (stock or capacity) in fuel units.
+pub(super) fn fuel_amount(raw: i64) -> f64 {
+    raw as f64 / FUEL_SCALE
 }
 
 /// Daily need against what the production can use. `needed` is positive.
@@ -254,7 +270,7 @@ fn per_resource(s: &Resources) -> Map<String, Value> {
 pub(super) fn resources(process: &dyn Process) -> Result<Value> {
     let started = Instant::now();
     let s = read(process, snapshot)?;
-    let (stock, capacity) = (amount(s.fuel.0), amount(s.fuel.1));
+    let (stock, capacity) = (fuel_amount(s.fuel.0), fuel_amount(s.fuel.1));
     Ok(json!({
         "source": "native own country resources (memory)",
         "owned": true,
@@ -268,7 +284,7 @@ pub(super) fn resources(process: &dyn Process) -> Result<Value> {
             "ratio": if capacity > 0.0 { json!(stock / capacity) } else { Value::Null },
             "daily_gain": null,
             "days_left": null,
-            "reason": "stock/capacity read from CCountryFuelStatus; gain and burn are not stored (sample twice, about 33 per game day at peace in Germany 1936)",
+            "reason": "stock/capacity read from CCountryFuelStatus (raw / 32768); gain and burn are not stored (sample twice, about 100 per game day at peace in Germany 1936)",
             "validated": false,
         },
         "slot_notes": SLOT_NOTES,
@@ -276,7 +292,7 @@ pub(super) fn resources(process: &dyn Process) -> Result<Value> {
         "shortage_penalty_percent": null,
         "shortage_penalty_reason": "no memory field found; the Production view shows 'Lack of resources' per line",
         "validated": false,
-        "evidence": "produced vs state resource sums (x1.76-2.0 by infrastructure/supply); needed aluminium == sum of line allocations; resource ids vs database order; fuel rises ~33 per game day",
+        "evidence": "produced vs state resource sums (x1.76-2.0 by infrastructure/supply); needed aluminium == sum of line allocations; resource ids vs database order; fuel capacity equals the game files' 371,500 for Germany 1936 (raw / 32768), fuel rises ~100 per game day",
         "freshness": {"observed_unix_ms": SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_millis(),
             "elapsed_ms": started.elapsed().as_secs_f64() * 1000.0},
         "observation_paused_game": false,
@@ -560,6 +576,17 @@ mod tests {
         assert_eq!(t["rubber"]["balance"], json!(-9.0));
         assert_eq!(t["oil"]["shortage"]["short"], json!(false));
         assert_eq!(t.len(), 7);
+    }
+
+    #[test]
+    fn fuel_is_the_engines_binary_fixed_point() {
+        // 1936 Germany, measured: capacity raw 12_173_312_000 is the game files'
+        // 371_500 (50_000 + 1_000 x (81 x 1.5 + 2 x 100)); the start stock is 0.8 of it.
+        assert_eq!(fuel_amount(12_173_312_000), 371_500.0);
+        assert_eq!(fuel_amount(9_738_649_600), 297_200.0);
+        // The old script-scale read gave 0.32768 of it.
+        assert_eq!(amount(12_173_312_000), 121_733.12);
+        assert_eq!(FUEL_SCALE / FIXED, 0.32768);
     }
 
     #[test]

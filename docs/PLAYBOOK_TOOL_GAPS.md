@@ -751,7 +751,10 @@ Validated live (Germany, a private run on 26 October 2026): slot3 + slot5 equals
 view resource strip for all six shown resources in two screenshots (aluminium 13, rubber -9,
 tungsten -6, steel -13, chromium -1, coal 35); aluminium need equals the sum of line
 allocations; resource ids match state resource sums; industry total equals the top bar number
-(85); fuel stock rises about 33 per game day. Not validated: meaning of slots 1, 2, 6, 7, 8
+(85); fuel stock rises about 100 per game day. Fuel stock and capacity are raw / 32768 (the
+engine's binary fixed point; the 1936 Germany capacity reads exactly the 371,500 the game files
+give), not raw / 100000 like the pools: reads before 29 November 2026 were 0.32768 of the true
+amount, the ratio unaffected. Not validated: meaning of slots 1, 2, 6, 7, 8
 (trade, 80% pool), fuel against the top bar "days" text, any trade/convoy value (Trade and
 Logistics views were never open), consumer goods.
 ## 9. Update: war and diplomacy state reads (macOS, 25 Oct 2026)
