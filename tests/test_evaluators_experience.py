@@ -71,5 +71,16 @@ class GermanyExperienceTest(unittest.TestCase):
         self.assertIn("wilhelm_keitel", [b["source"] for b in r["army"]["buy"]])
 
 
+
+@unittest.skipIf(REAL is None, "needs the installed game (HOI4_EVAL_GAME)")
+class ExperienceFactorPriceTest(unittest.TestCase):
+    def test_factor_is_priced_as_the_gain_it_adds(self):
+        from hoi4facts.evaluators import focus
+        base = focus.evaluate(REAL, count=1)["base"]
+        ctx = focus.SinkContext(REAL, base)
+        inc = experience.evaluate(REAL, branch="army")["army"]["income"]
+        self.assertAlmostEqual(ctx.value({"experience_gain_army_factor": 0.1})[0],
+                               ctx.value({"experience_gain_army": 0.1 * inc})[0], places=6)
+
 if __name__ == "__main__":
     unittest.main()

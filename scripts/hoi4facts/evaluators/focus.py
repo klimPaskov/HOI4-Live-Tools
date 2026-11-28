@@ -390,7 +390,9 @@ class SinkContext:
       research bonus     research_bonus = { <category> = x } (designers, concerns): research speed x on the share of
                          the research days (research_cost) of the technologies in that category among those open to
                          the horizon
-    Everything else stays unvalued (navy and air keys, command power, resources, ...)."""
+                         experience_gain_army_factor: the factor x the army income held (experience.py), then as above
+    Everything else stays unvalued (navy and air keys and their experience, doctrine mastery gain, command power,
+    conscription, resources, ...)."""
 
     def __init__(self, sit, base, years=4.0, enemies=None):
         self.sit, self.base, self.years, self.enemies = sit, base, years, enemies
@@ -499,7 +501,15 @@ class SinkContext:
             parts["army"] = v
             tot += v
             unvalued = [u for u in unvalued if u not in used]
-        g = plain.get("experience_gain_army")
+        g = plain.get("experience_gain_army") or 0.0
+        gf = plain.get("experience_gain_army_factor")
+        if gf and self.xp()[0]:     # a factor on the income held (experience.py: exercises + advisors held)
+            try:
+                from . import experience
+                g += gf * experience.evaluate(self.sit, branch="army")["army"]["income"]
+                unvalued = [u for u in unvalued if u != "experience_gain_army_factor"]
+            except Exception:  # noqa: BLE001 - no income read: the factor stays unvalued
+                pass
         if g and self.xp()[0]:
             v = g * 365 * self.xp()[0] * self.years / 2.0
             parts["experience_gain_army"] = v
