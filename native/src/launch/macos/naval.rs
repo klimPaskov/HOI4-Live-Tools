@@ -38,6 +38,21 @@ const CHARACTERS_NAVY_LEADERS: u64 = 0x88;
 const LEADER_HANDLE: u64 = 0x8;
 const LEADER_NAME: u64 = 0x38;
 const REGION_LIMIT: usize = 64;
+/// Own naval headquarters (the NCNS customizable building items), as the game's own AI walks them before it posts
+/// CAssignAdmiralToNavyHeadquarter (1.19.4.1 0x100c58eb0, 1.20.x 0x100c5c130: the same layout): the country's
+/// +0xd58 points at the building list, whose items are an inline array of 0x50-byte objects (data +0x28, count
+/// +0x34). An item's admiral slot is its +0x40 (1.19.4.1 0x100db7bd0, 1.20.x 0x100dbaea0; null: the item takes no
+/// admiral, the AI skips it); the slot's +0x8 is the admiral's character handle {id, kind} (both 0: vacant;
+/// 0x100dcab60 / 0x100dcde30), the handle a CNavyLeader holds at +0x8. The item's own handle is its +0x8 (the
+/// command's headquarters field). Static only: not yet compared with the game's headquarters roster live.
+const COUNTRY_BUILDINGS: u64 = 0xd58;
+const BUILDINGS_ITEMS: u64 = 0x28;
+const BUILDINGS_COUNT: u64 = 0x34;
+const BUILDING_ITEM_SIZE: u64 = 0x50;
+const ITEM_HANDLE: u64 = 0x8;
+const ITEM_ADMIRAL_SLOT: u64 = 0x40;
+const SLOT_ADMIRAL: u64 = 0x8;
+const BUILDING_LIMIT: i32 = 512;
 const TASK_FORCE_VTABLE: u64 = 0x351f208;
 const TF_NAME: u64 = 0x258;
 const TF_PROVINCE: u64 = 0x1f0;
@@ -78,6 +93,9 @@ const TASK_FORCE: xlayout::Class = xlayout::Class::new("CTaskForce", TASK_FORCE_
 const SHIP: xlayout::Class = xlayout::Class::new("CShip", SHIP_VTABLE);
 const CHARACTERS: xlayout::Class = xlayout::Class::new("CCountryCharacters", 0x3530728);
 const NAVY_LEADER: xlayout::Class = xlayout::Class::new("CNavyLeader", 0);
+const BUILDINGS: xlayout::Class = xlayout::Class::new("CCustomizableBuildings", 0);
+const BUILDING_ITEM: xlayout::Class = xlayout::Class::new("CCustomizableBuildingItem", 0);
+const ADMIRAL_SLOT: xlayout::Class = xlayout::Class::new("CCustomizableBuildingLeaderSlot", 0);
 const CONVOYS: xlayout::Class = xlayout::Class::new("CConvoys", 0);
 const STRATEGIC_NAVY: xlayout::Class = xlayout::Class::new("strategic.navy", 0);
 const NAVAL_BASE: xlayout::Class = xlayout::Class::new("CNavalBase", NAVAL_BASE_VTABLE);
@@ -238,6 +256,79 @@ pub(super) fn fleets(r: &Reader<'_>, image: u64, country: u64) -> Result<Vec<Fle
     Ok(out)
 }
 
+/// One own naval headquarters: its item object, the item's handle (hex, the command's headquarters field) and the
+/// admiral it holds (None: vacant).
+#[derive(Clone, Debug, PartialEq)]
+pub(super) struct Headquarters {
+    pub item: u64,
+    pub handle: String,
+    pub admiral: Option<String>,
+}
+
+/// Own naval headquarters of `country` in the game's list order (see COUNTRY_BUILDINGS).
+pub(super) fn headquarters(r: &Reader<'_>, country: u64) -> Result<Vec<Headquarters>> {
+    let list = r.u64(country + at(r, &COUNTRY, COUNTRY_BUILDINGS)?)?;
+    if list == 0 {
+        return Ok(Vec::new());
+    }
+    let count = r.i32(list + at(r, &BUILDINGS, BUILDINGS_COUNT)?)?;
+    if !(0..=BUILDING_LIMIT).contains(&count) {
+        return Err(Error::new(
+            "invalid_array",
+            "Customizable building list out of bounds (the layout moved?)",
+        ));
+    }
+    let data = r.u64(list + at(r, &BUILDINGS, BUILDINGS_ITEMS)?)?;
+    if count > 0 && data == 0 {
+        return Err(Error::new(
+            "invalid_array",
+            "Customizable building list without data",
+        ));
+    }
+    let mut out = Vec::new();
+    for i in 0..count as u64 {
+        let item = data + i * BUILDING_ITEM_SIZE;
+        let slot = r.u64(item + at(r, &BUILDING_ITEM, ITEM_ADMIRAL_SLOT)?)?;
+        if slot == 0 {
+            continue;
+        }
+        let own = r.read(item + at(r, &BUILDING_ITEM, ITEM_HANDLE)?, 8)?;
+        let held = r.read(slot + at(r, &ADMIRAL_SLOT, SLOT_ADMIRAL)?, 8)?;
+        out.push(Headquarters {
+            item,
+            handle: handle_hex(&own),
+            admiral: if held.iter().all(|b| *b == 0) {
+                None
+            } else {
+                Some(admiral_name(r, country, &held)?)
+            },
+        });
+    }
+    Ok(out)
+}
+
+/// A {id, kind} handle as the module's hex (little-endian u64).
+fn handle_hex(bytes: &[u8]) -> String {
+    let mut v = [0u8; 8];
+    v[..bytes.len().min(8)].copy_from_slice(&bytes[..bytes.len().min(8)]);
+    format!("0x{:x}", u64::from_le_bytes(v))
+}
+
+/// The `naval_headquarters` block of hoi4_fleets. Pure.
+pub(super) fn headquarters_json(hqs: &[Headquarters]) -> Value {
+    let vacant = hqs.iter().filter(|h| h.admiral.is_none()).count();
+    json!({
+        "count": hqs.len(),
+        "vacant": vacant,
+        "headquarters": hqs.iter().enumerate().map(|(i, h)| json!({
+            "index": i, "handle": h.handle, "admiral": h.admiral,
+        })).collect::<Vec<_>>(),
+        "validated": false,
+        "validation": "static: the layout the game's own AI walks before it assigns an admiral to a headquarters \
+            (both macOS builds); not yet compared with the headquarters roster live",
+    })
+}
+
 /// Object addresses for the in-process navy family (engineer 85): each own fleet with its task forces, in the same
 /// order as `fleets` reads them (memory = fleet card order), and the country's admirals (CNavyLeader objects) by name.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -352,11 +443,15 @@ pub(super) fn fleets_tool(process: &dyn Process, args: &Map<String, Value>) -> R
     if filter.is_some_and(|f| f.len() > 64 || f.chars().any(char::is_control)) {
         return Err(Error::new("invalid_arguments", "Invalid fleet filter"));
     }
-    let found = super::ui::read(process, |r, image| {
+    let (found, hqs) = super::ui::read(process, |r, image| {
         let (country, _) = economy::own_production(r, image)?;
-        fleets(r, image, country)
+        Ok((fleets(r, image, country)?, headquarters(r, country)))
     })?;
     let mut out = fleets_json(&found, with_ships, filter);
+    out["naval_headquarters"] = match hqs {
+        Ok(h) => headquarters_json(&h),
+        Err(e) => json!({"count": null, "reason": format!("not_read: {}: {}", e.code, e.message)}),
+    };
     if let Some(max) = super::mgmt::game_dir(process)
         .ok()
         .and_then(|dir| std::fs::read_to_string(dir.join("common/defines/00_defines.lua")).ok())
@@ -510,7 +605,7 @@ fn convoys_json(counts: &ConvoyCounts, bases: &[NavalBase], lines: Vec<Value>) -
 }
 
 pub(super) fn fleets_schema() -> Value {
-    json!({"name":"hoi4_fleets","description":"Own navy read from game memory (no panel, no input, never pauses): fleets, task forces (location: port province, state and strategic region; ship count by type; summed strength and percent; mission code and name: hold, patrol, strike_force, convoy_raiding, convoy_escort, training, reserve, invasion_support; admiral is per fleet) and per fleet the admiral and the assigned sea regions (fleet area of operation) and, with ships:true, every ship (id, name, type, hull, design/variant, strength, max strength, max organisation, experience, morale). Filter by fleet or task-force name with `fleet`. Morale and experience fields are validated:false; fuel, supply and current organisation are not mapped. sea_regions (naval dominance per sea region) is not yet built: always null with sea_regions_reason.","inputSchema":{"type":"object","properties":{"ships":{"type":"boolean","default":false},"fleet":{"type":"string","maxLength":64}},"additionalProperties":false}})
+    json!({"name":"hoi4_fleets","description":"Own navy read from game memory (no panel, no input, never pauses): fleets, task forces (location: port province, state and strategic region; ship count by type; summed strength and percent; mission code and name: hold, patrol, strike_force, convoy_raiding, convoy_escort, training, reserve, invasion_support; admiral is per fleet) and per fleet the admiral and the assigned sea regions (fleet area of operation) and, with ships:true, every ship (id, name, type, hull, design/variant, strength, max strength, max organisation, experience, morale). Filter by fleet or task-force name with `fleet`. Morale and experience fields are validated:false; fuel, supply and current organisation are not mapped. sea_regions (naval dominance per sea region) is not yet built: always null with sea_regions_reason. naval_headquarters: own naval headquarters (count, vacant, per headquarters its index, handle and admiral or null when vacant), read as the game's own AI walks them; validated:false until compared with the headquarters roster live (reason instead when not read).","inputSchema":{"type":"object","properties":{"ships":{"type":"boolean","default":false},"fleet":{"type":"string","maxLength":64}},"additionalProperties":false}})
 }
 pub(super) fn convoys_schema() -> Value {
     json!({"name":"hoi4_convoys","description":"Own convoys read from game memory (no input, never pauses): convoys.total (in stock), in_use (trade, supply and transfers), free (total minus in use, the figure the top bar shows) and needed; own naval bases with level; the convoy production lines. Escorts, convoy routes and lost convoys are not mapped and are listed under unavailable.","inputSchema":{"type":"object","properties":{},"additionalProperties":false}})
@@ -586,6 +681,25 @@ mod tests {
         assert_eq!(tf.ships[0].variant, "Deutschland");
         assert_eq!(tf.ships[0].hull, "ship_hull_cruiser_panzerschiff");
         assert_eq!(tf.ships[0].max_organisation, 40.0);
+        let hq = headquarters_json(&[
+            Headquarters {
+                item: 1,
+                handle: "0x200000011".into(),
+                admiral: Some("Raeder".into()),
+            },
+            Headquarters {
+                item: 2,
+                handle: "0x200000012".into(),
+                admiral: None,
+            },
+        ]);
+        assert_eq!(
+            (hq["count"].as_u64(), hq["vacant"].as_u64()),
+            (Some(2), Some(1))
+        );
+        assert_eq!(hq["headquarters"][1]["admiral"], Value::Null);
+        assert_eq!(hq["headquarters"][0]["handle"], "0x200000011");
+        assert_eq!(handle_hex(&[0x11, 0, 0, 0, 2, 0, 0, 0]), "0x200000011");
         let v = fleets_json(&found, true, None);
         let tf = &v["fleets"][0]["task_forces"][0];
         assert_eq!(tf["ship_count"], 2);
