@@ -55,6 +55,21 @@ class FuelLedgerTest(unittest.TestCase):
         self.assertEqual(r["silos"]["building"], "e121_silo")      # the target is above capacity
         self.assertAlmostEqual(r["days_carried"], round(r["stock_at_war"] / r["per_war_day"], 1))
 
+    def test_history_fuel_ratio_sets_the_start_stock(self):
+        """A history file's set_fuel_ratio is the day-one stock (GER 0.8: g126b/g129a read 0.80 of capacity);
+        STARTING_FUEL_RATIO is only the default when the history sets none."""
+        base = os.path.join(fx.GAME, "history", "countries", "AAA - Alpha.txt")
+        with open(base, encoding="utf-8") as fh:
+            hist = fh.read() + "\nset_fuel_ratio = 0.8\n"
+        sit = fx.situation(state={"buildings": {"e121_silo": 2}, "resources": {"oil": 0}},
+                           extra=dict(EXTRA, **{"history/countries/AAA - Alpha.txt": hist}))
+        r = logistics.fuel(sit, [])
+        self.assertAlmostEqual(r["stock_now"], 0.8 * r["capacity"], delta=1)
+        self.assertIn("set_fuel_ratio 0.8", r["stock_from"])
+        d = logistics.fuel(self.sit, [])
+        self.assertAlmostEqual(d["stock_now"], 0.25 * d["capacity"], delta=1)
+        self.assertIn("STARTING_FUEL_RATIO", d["stock_from"])
+
     def test_live_stock_and_planes(self):
         sit = fx.situation(state={"fuel": {"stock": 500.0, "capacity": 900.0}, "resources": {"oil": 0}}, extra=EXTRA)
         r = logistics.fuel(sit, [], planes=[{"name": "f", "count": 100, "fuel": 0.2, "mission": "AIR_SUPERIORITY"}])

@@ -22,7 +22,8 @@ FUEL LEDGER. Inputs, all read:
   use/hour  = sum over attacking divisions of fuel x ARMY_FUEL_COST_MULT x (ARMY_COMBAT_FUEL_MULT +
               ARMY_MOVEMENT_FUEL_MULT) (an attack moves and fights; idle divisions burn ARMY_IDLE_FUEL_MULT)
               + planes x fuel_consumption x MISSION_FUEL_COSTS[mission] x FUEL_COST_MULT
-  stock at the war date = the live stock, else STARTING_FUEL_RATIO x capacity at the history's date, plus the gain
+  stock at the war date = the live stock, else the history's set_fuel_ratio (STARTING_FUEL_RATIO when it sets none)
+              x capacity at the history's date, plus the gain
               over the peace days, capped at capacity (peace use such as exercises is not counted)
   per war day = 24 x (use - gain); the stock target for W war days = W x that; days the stock carries the offensive;
               refineries that close the hourly gap; fuel silos when the target is above capacity.
@@ -195,8 +196,13 @@ def fuel(sit, divisions, war_date=None, war_days=None, planes=None, oil=None, en
         stock0, stock_src = float(live_fuel["stock"]), "live snapshot"
         hours = days_peace * 24
     else:
-        stock0 = start_ratio * capacity
-        stock_src = f"STARTING_FUEL_RATIO {start_ratio:g} x capacity at {sit.world.date}"
+        hist = (sit.world.country(sit.tag) or {}).get("fuel_ratio") or {}
+        if isinstance(hist.get("v"), (int, float)):
+            stock0 = float(hist["v"]) * capacity
+            stock_src = f"history set_fuel_ratio {hist['v']:g} ({hist.get('src')}) x capacity at {sit.world.date}"
+        else:
+            stock0 = start_ratio * capacity
+            stock_src = f"STARTING_FUEL_RATIO {start_ratio:g} x capacity at {sit.world.date} (the history sets none)"
         hours = (max(0, day_number(war_date or sit.date) - day_number(sit.world.date))) * 24
     costs = mission_costs(sit)
     per_plane_train = 0.0
