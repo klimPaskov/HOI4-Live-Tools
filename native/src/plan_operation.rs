@@ -2911,6 +2911,110 @@ pub(super) fn idle_holds(
     Ok(None)
 }
 
+/// The armies with divisions that carry no order of their own and stand in no army group whose
+/// front is theirs (the monitor's `army_without_order`); pure.
+pub(super) fn unordered_armies(roster: &Value) -> Vec<String> {
+    list(roster, "armies")
+        .iter()
+        .filter(|r| r["division_count"].as_i64().unwrap_or(0) > 0)
+        .map(|r| text(&r["army"]).to_string())
+        .filter(|n| !n.is_empty() && !has_orders(roster, n))
+        .filter(|n| {
+            army_row(roster, n)
+                .and_then(|r| r["army_group"].as_str())
+                .is_none_or(|g| !has_orders(roster, g))
+        })
+        .collect()
+}
+
+/// The states an army's divisions stand in, most divisions first (the roster's `states`), else
+/// its main state; pure.
+fn standing_states(row: &Value) -> Vec<i64> {
+    let mut by: Vec<(i64, i64)> = row["states"]
+        .as_object()
+        .map(|m| {
+            m.iter()
+                .filter_map(|(s, n)| Some((s.parse().ok()?, n.as_i64().unwrap_or(0))))
+                .collect()
+        })
+        .unwrap_or_default();
+    by.sort_by_key(|(s, n)| (std::cmp::Reverse(*n), *s));
+    let out: Vec<i64> = by.into_iter().map(|(s, _)| s).collect();
+    if out.is_empty() {
+        row["main_state"].as_i64().into_iter().collect()
+    } else {
+        out
+    }
+}
+
+/// NO ARMY WITHOUT AN ORDER AT A DECLARATION: in the declaration's own tick every army with
+/// divisions and no order (and no group front over it) gets one first, one order per call: an army
+/// without a general gets the command step's turn (no battle-plan order takes without one), an
+/// army with a general holds the states its divisions stand in by an area defence (whatever owns
+/// it: this is the operation's own readiness, so an echelon or a pool is no exception; its owner
+/// may move it later). Each army is tried at most IDLE_HOLD_TRIES times. Returns the order sent
+/// (None when nothing was sent) and the armies still without an order. p129a (28 Nov 2026): Army 1
+/// (24 divisions over 12 states) and Armee West Süd (14) stood without a general and an order
+/// through the declaration on Poland; their generals came 14 to 69 wall seconds after it.
+pub(super) fn order_before_declaration(
+    state: &mut State,
+    tools: &dyn Tools,
+    plan: &Value,
+    lease: &str,
+    now: GameHour,
+) -> Result<(Option<String>, Vec<String>)> {
+    let roster = tools.call("hoi4_armies", &json!({"threat": false}))?;
+    let idle = unordered_armies(&roster);
+    for name in &idle {
+        let tk = format!("predecl:{name}");
+        let tries = state.done.get(&tk).copied().unwrap_or(0);
+        if tries >= IDLE_HOLD_TRIES || state.skipped(now, "predecl", name) {
+            continue;
+        }
+        let Some(row) = army_row(&roster, name) else {
+            continue;
+        };
+        state.done.insert(tk, tries + 1);
+        state.skip(now, "predecl", name, 1);
+        if row["commander"].is_null() {
+            // the command step's turn now (its own rests would leave the army leaderless until
+            // after the war began)
+            state.bad.remove(&super::skip_key("command", "armies"));
+            state.bad.remove(&super::skip_key("cgen", name));
+            let line = super::plan_formations::command_step(state, tools, plan, lease, now)?;
+            if let Some(line) = line {
+                return Ok((
+                    Some(format!(
+                        "{name} has no general before the declaration: {line}"
+                    )),
+                    idle,
+                ));
+            }
+            continue;
+        }
+        let states = standing_states(row);
+        if states.is_empty() {
+            continue;
+        }
+        let was = state.op_acting;
+        state.op_acting = true;
+        let sent = order(
+            state,
+            tools,
+            lease,
+            "declare",
+            &format!(
+                "{name} has no order before the declaration: it holds {states:?} (area defence)"
+            ),
+            "hoi4_army_area_defense",
+            json!({"army": name, "states": states}),
+        );
+        state.op_acting = was;
+        return Ok((Some(sent?), idle));
+    }
+    Ok((None, idle))
+}
+
 /// Game hours an execute-then-declare mark (plan_run declare_first) lets a prepared operation
 /// execute before its war.
 pub(super) const PRE_EXECUTE: GameHour = 12;

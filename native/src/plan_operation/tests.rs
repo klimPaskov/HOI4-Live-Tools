@@ -7483,3 +7483,74 @@ fn an_opening_fill_counts_only_when_it_took_and_a_refusal_shows_in_the_note() {
     );
     assert_eq!(state.done.get("op:x:sent"), Some(&1));
 }
+
+/// p129a at the declaration: Army 1 (24, no general, no order over 12 states), Armee West Süd
+/// (14, a general, no order), Army 3 inside Army Group 1 (the group's front is its order), Army 7
+/// with its own plan.
+struct Unordered {
+    calls: RefCell<Vec<(String, Value)>>,
+}
+impl Tools for Unordered {
+    fn call(&self, name: &str, args: &Value) -> Result<Value> {
+        self.calls
+            .borrow_mut()
+            .push((name.to_string(), args.clone()));
+        Ok(match name {
+            "hoi4_armies" => json!({"armies": [
+                {"army": "Army 1", "division_count": 24, "commander": null,
+                 "states": {"5": 4, "68": 4, "66": 3}, "main_state": 5},
+                {"army": "Armee West Süd", "division_count": 14, "commander": "Kesselring",
+                 "states": {"75": 9, "70": 4, "978": 1}, "main_state": 75},
+                {"army": "Army 3", "division_count": 20, "commander": "Hoth",
+                 "army_group": "Army Group 1"},
+                {"army": "Army Group 1", "division_count": 0, "battle_plan_orders": 2},
+                {"army": "Army 7", "division_count": 8, "commander": "Guderian",
+                 "battle_plan_orders": 2},
+                {"army": "Army 8", "division_count": 0, "commander": null}]}),
+            _ => json!({"receipt": {"status": "Verified"}}),
+        })
+    }
+}
+
+#[test]
+fn every_army_without_an_order_gets_one_before_the_declaration() {
+    let tools = Unordered {
+        calls: RefCell::new(Vec::new()),
+    };
+    let roster = tools.call("hoi4_armies", &json!({})).unwrap();
+    assert_eq!(unordered_armies(&roster), vec!["Army 1", "Armee West Süd"]);
+    assert_eq!(
+        standing_states(army_row(&roster, "Armee West Süd").unwrap()),
+        vec![75, 70, 978]
+    );
+    let plan = json!({});
+    let mut state = State::default();
+    // Army 1 has no general: the command step gets its turn (no general is read here: nothing
+    // sent), then Armee West Süd holds where it stands
+    let (sent, idle) = order_before_declaration(&mut state, &tools, &plan, "l", START).unwrap();
+    assert_eq!(idle, vec!["Army 1", "Armee West Süd"]);
+    let line = sent.expect("an order before the declaration");
+    assert!(
+        line.contains("Armee West Süd has no order before the declaration"),
+        "{line}"
+    );
+    let calls = tools.calls.borrow();
+    let (_, args) = calls
+        .iter()
+        .find(|(n, _)| n == "hoi4_army_area_defense")
+        .expect("an area defence");
+    assert_eq!(args["army"], "Armee West Süd");
+    assert_eq!(args["states"], json!([75, 70, 978]));
+    drop(calls);
+    // each army is tried at most IDLE_HOLD_TRIES times
+    for h in 1..=4 {
+        let _ = order_before_declaration(&mut state, &tools, &plan, "l", START + h * 2).unwrap();
+    }
+    let sends = tools
+        .calls
+        .borrow()
+        .iter()
+        .filter(|(n, _)| n == "hoi4_army_area_defense")
+        .count();
+    assert_eq!(sends as i64, IDLE_HOLD_TRIES);
+}
