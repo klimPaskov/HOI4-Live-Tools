@@ -40,7 +40,8 @@ const int IPC_LIVE_PASSED[] = {1 /* S1, 23 Nov */, 1 /* S2 production, 24 Nov */
                                 1 /* picks (engineer 75): a national focus (S7-PICKS PASSED live: F1/F2a/F4 s7l 24 Nov,
                                    * F3 running o96a 28 Nov 2026, 42 ms) */,
                                 0 /* events (engineer 76): the answer of an open event window (S8-EVENTS stopped live 24 Nov
-                                   * 2026: the answer executes but the window stays open) */,
+                                   * 2026: the answer executed but the window stayed open; engineer 142, 29 Nov: the module
+                                   * now clears the window's gate byte after Post as the click does; retry S8R-EVENTS) */,
                                 1 /* decisions (engineer 76): an untargeted decision (S9-DECISIONS PASSED live 24 Nov 2026) */,
                                 1 /* diplomacy (engineer 78): guarantee, ask / offer military access, non-aggression pact,
                                    * improve relations, declare war on an own war goal (S10-DIPLOMACY PASSED live 24 Nov

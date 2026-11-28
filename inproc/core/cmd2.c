@@ -1430,6 +1430,14 @@ static int scan_events_facts(const scan_image *im, uint64_t gs_global, uint64_t 
         for (uint64_t b = i - 0x80; b < i - 26 && !gate; b++)
             if (cmd_pmatch(tx + b, 7, "80 bb D 00", c, 8) && c[0] < 0x2000) gate = c[0];
         if (!gate) continue;
+        /* engineer 142: right after its Post (mov rdi,r14; mov rsi,r15; xor edx,edx; call Post) the click clears the same
+         * gate byte (mov byte [rbx+GATE], 0): the window's per-frame update then sees an answered window and returns
+         * false, and its owner removes it. The module's answer clears it the same way (S8 E1: without it the window stayed
+         * open with the pending record gone). */
+        int clears = 0;
+        for (uint64_t b = i + 5; b + 7 <= i + 0x30 && b + 7 <= im->text_size && !clears; b++)
+            if (cmd_pmatch(tx + b, 7, "c6 83 D 00", c, 8) && c[0] == gate) clears = 1;
+        if (!clears) continue;
         if (good && (w[0] != o->win_id_off || w[1] != o->win_event_off || w[2] != o->win_country_off || w[3] != o->win_scope_off ||
                      w[4] != o->opt_index_off || gate != o->win_open_off)) { snprintf(e, en, "option clicks disagree"); return 0; }
         o->win_id_off = w[0]; o->win_event_off = w[1]; o->win_country_off = w[2]; o->win_scope_off = w[3]; o->opt_index_off = w[4];
