@@ -836,3 +836,22 @@ fn the_watchdog_line_names_what_held_the_war_step_and_the_orders_that_waited() {
         .unwrap()
         .starts_with("politics"));
 }
+
+#[test]
+fn an_overdue_war_takes_the_input_instead_of_waiting_for_its_next_tick() {
+    // p129b: 126 game hours without an acting war turn, its orders waiting behind the lanes
+    let mut watch = WarWatch::default();
+    watch.offered(START, true, DAY);
+    watch.acted(START);
+    assert!(!watch.overdue(START + DAY));
+    watch.deferred(2);
+    watch.offered(START + DAY + 1, true, DAY);
+    assert!(watch.overdue(START + DAY + 1));
+    // owed lanes put the war's turn on command alone, unless the war is overdue
+    assert!(by_command_turn(true, true, false, false, false));
+    assert!(!by_command_turn(true, true, false, false, true));
+    assert!(!by_command_turn(true, false, false, false, false));
+    assert!(!by_command_turn(true, true, true, false, false));
+    watch.acted(START + DAY + 1);
+    assert!(!watch.overdue(START + DAY + 2));
+}
