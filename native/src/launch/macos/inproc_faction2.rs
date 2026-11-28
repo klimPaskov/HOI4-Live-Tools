@@ -312,7 +312,15 @@ pub(super) fn act(
     }
     let mut reply = Value::Null;
     // the module reads the slot record or the joint research list back itself (executed = the record holds it)
-    let mut settle = || -> Result<journal::Outcome> { Ok(journal::Outcome::Unobservable) };
+    // live 141 (S32/S36): a refusal by the game's own check closes as that refusal, not action_unconfirmed
+    let refused = std::cell::Cell::new(false);
+    let mut settle = || -> Result<journal::Outcome> {
+        Ok(if refused.get() {
+            journal::Outcome::Unchanged(json!({"refused_by_game_check": true}))
+        } else {
+            journal::Outcome::Unobservable
+        })
+    };
     let mut dispatch = || {
         authority.authorize(token, &epoch)?;
         let ch = route
@@ -323,7 +331,10 @@ pub(super) fn act(
                 reply = body;
                 Ok(())
             }
-            Routed::Refused(what) => Err(inproc::refused_error(&what)),
+            Routed::Refused(what) => {
+                refused.set(true);
+                Err(inproc::refused_error(&what))
+            }
             Routed::Gui => Err(Error::new(
                 "in_process_unavailable",
                 "the module did not post it (see its log); there is no mouse path, so nothing was sent",

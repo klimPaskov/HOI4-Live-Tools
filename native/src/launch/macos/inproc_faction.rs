@@ -120,12 +120,41 @@ pub(super) fn resolve<'a>(goals: &'a [Goal], asked: &str) -> Result<&'a Goal> {
     ))
 }
 
-/// The goals as the tool lists them (key, name, category, group).
-pub(super) fn list_json(goals: &[Goal]) -> Value {
-    json!(goals
+/// The goals as the tool lists them (key, name, category, group), each with `available`: the game's own "can do" for
+/// setting it now (`answers[i]`: Some(true/false) when the module asked, None when it could not; live 141 S32: the
+/// list carried every goal of the game and every one tried was refused), available ones first.
+pub(super) fn list_json(goals: &[Goal], answers: &[Option<bool>]) -> Value {
+    let mut rows: Vec<(u8, Value)> = goals
         .iter()
-        .map(|g| json!({"key":g.key,"name":g.name,"category":g.category,"group":g.group}))
-        .collect::<Vec<_>>())
+        .enumerate()
+        .map(|(i, g)| {
+            let a = answers.get(i).copied().flatten();
+            let rank = match a {
+                Some(true) => 0,
+                None => 1,
+                Some(false) => 2,
+            };
+            (
+                rank,
+                json!({"key":g.key,"name":g.name,"category":g.category,"group":g.group,"available":a}),
+            )
+        })
+        .collect();
+    rows.sort_by_key(|(r, _)| *r);
+    json!(rows.into_iter().map(|(_, v)| v).collect::<Vec<_>>())
+}
+
+/// The game's own answer to one goal without posting it (flag 2: the module builds the command, asks its check and
+/// frees it): Some(true) can do, Some(false) refused by the game's check, None when the module did not answer.
+pub(super) fn goal_check(ch: &mut Channel, key: &str) -> Option<bool> {
+    let mut req = goal_request(key).ok()?;
+    req["flag"] = json!(2);
+    let reply = ch.post_raw(req).ok()?;
+    match reply["per_object"][0]["result"].as_str()? {
+        "can_do" => Some(true),
+        "refused_by_game_check" => Some(false),
+        _ => None,
+    }
 }
 
 /// The module request that sets a goal: no object (objs = 0), the goal's key as character codes.
@@ -220,5 +249,19 @@ mod tests {
         assert_eq!(s["cmd"], SPYMASTER_OP);
         assert_eq!(s["objs"], "0x0");
         assert!(s.get("vals").is_none());
+    }
+
+    #[test]
+    fn the_list_puts_the_goals_the_game_allows_first_and_marks_each() {
+        // live 141 (S32): every goal of the game was listed and every one tried was refused
+        let g = sample();
+        let l = list_json(&g, &[Some(false), Some(true)]);
+        assert_eq!(l[0]["key"], "industrial_expansion");
+        assert_eq!(l[0]["available"], true);
+        assert_eq!(l[1]["available"], false);
+        // not asked: null, order kept
+        let l = list_json(&g, &[]);
+        assert_eq!(l[0]["key"], "faction_goal_one_germany");
+        assert!(l[0]["available"].is_null());
     }
 }
