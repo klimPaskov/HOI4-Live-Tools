@@ -3313,6 +3313,8 @@ fn navy_step(
     // 3. regions, then the planned mission per task force
     let mut on_plan = 0;
     let mut missing: Vec<String> = Vec::new();
+    // the fuel ratio, read once per step and only when a task force would train
+    let mut fuel: Option<Option<f64>> = None;
     for fp in fleet_plans(cfg) {
         let Some(row) = fleets
             .iter()
@@ -3425,6 +3427,64 @@ fn navy_step(
             if waiting {
                 continue;
             }
+            if mission == "training" {
+                // g141a (29 Nov 2026): six training task forces burned the fuel 0.80 -> 0.23 in
+                // 183 peace days (zero by September) while the air training was held. Ships
+                // train only while the stock stays above the plan's training floor; below it a
+                // training task force is put on hold (one order) and none starts training until
+                // the ratio is back at the resume level.
+                let ratio = *fuel.get_or_insert_with(|| {
+                    tools
+                        .call("hoi4_resources", &json!({}))
+                        .ok()
+                        .and_then(|r| r["fuel"]["ratio"].as_f64())
+                });
+                let (floor, resume) = fleet_training_fuel(plan);
+                let training = current == "training";
+                if let Some(r) = ratio.filter(|r| *r < if training { floor } else { resume }) {
+                    state.skip(now, "navtf", &tname, 7 * DAY);
+                    let wait = format!(
+                        "fleet training waits for fuel: {r:.2} of capacity, below the {} \
+                         {:.2} (manage.fleet_training_fuel{}); {tname} ({fleet}) {}; checked \
+                         again in 7 days",
+                        if training {
+                            "training floor"
+                        } else {
+                            "resume level"
+                        },
+                        if training { floor } else { resume },
+                        if training {
+                            ""
+                        } else {
+                            " / fleet_training_resume"
+                        },
+                        if training {
+                            "goes on hold"
+                        } else {
+                            "is not sent to train"
+                        }
+                    );
+                    note(state, "navy_wait", wait);
+                    if !training {
+                        continue;
+                    }
+                    let (ok, why) = state.act(
+                        tools,
+                        lease,
+                        "hoi4_fleet_mission",
+                        json!({"task_force": tname, "mission": "hold"}),
+                        "nm",
+                    )?;
+                    if ok || code(&why) == "nothing_to_change" {
+                        let prefix = format!("nmis:{tname}:");
+                        state.done.retain(|k, _| !k.starts_with(&prefix));
+                    }
+                    return Ok(Some(format!(
+                        "navy: {tname} ({fleet}) training -> hold, fuel {r:.2} below the \
+                         training floor {floor:.2}: {ok} {why}"
+                    )));
+                }
+            }
             if current == mission {
                 on_plan += 1;
                 continue;
@@ -3512,6 +3572,23 @@ fn navy_step(
                     why_text,
                     json!({"fleet": fleet, "task_force": tname, "mission": mission,
                            "refusal": why, "crews": crews}),
+                );
+            } else if code(&why) == "invalid_gui" {
+                // g141a (29 Nov 2026): the fleet panel's list did not match the task force
+                // (a sixth row) and the same order was refused four times: the panel does not
+                // change in a few days, so the task force rests a month and the plan is told.
+                state.skip(now, "navtf", &tname, 30 * DAY);
+                wake(
+                    state,
+                    plan,
+                    now,
+                    json!(31),
+                    &format!("fleet_mission:{tname}"),
+                    format!(
+                        "task force {tname} ({fleet}) cannot take {mission}: {why}; next try in \
+                         30 days"
+                    ),
+                    json!({"fleet": fleet, "task_force": tname, "mission": mission, "refusal": why}),
                 );
             } else {
                 state.skip(now, "navtf", &tname, 3 * DAY);
@@ -3693,6 +3770,20 @@ fn composition_mission(
         );
     }
     Ok(None)
+}
+
+/// The fuel ratio below which training task forces go on hold, and the ratio at which they
+/// train again: `manage.fleet_training_fuel` (else the air training floor
+/// `manage.air_training_fuel`, one training floor for both; the schema default 0.5), and
+/// `manage.fleet_training_resume` (else the floor). The plan computes them from the stock its
+/// first war days need.
+fn fleet_training_fuel(plan: &Value) -> (f64, f64) {
+    let m = &plan["manage"];
+    let floor = as_fraction(&m["fleet_training_fuel"])
+        .or_else(|| as_fraction(&m["air_training_fuel"]))
+        .unwrap_or(0.5);
+    let resume = fraction(&m["fleet_training_resume"], floor).max(floor);
+    (floor, resume)
 }
 
 fn returning_for_repair(tf: &Value, current: &str) -> bool {
@@ -6788,5 +6879,89 @@ mod cp_wait_tests {
             7
         );
         assert_eq!(super::cp_wait_days("insufficient_command_power"), 7);
+    }
+
+    #[test]
+    fn fleet_training_stops_below_the_fuel_floor_and_starts_again_at_the_resume_level() {
+        // g141a (29 Nov 2026): training task forces burned the fuel 0.80 -> 0.23 in 183 days
+        let tools = fake(vec![("hoi4_resources", json!({"fuel": {"ratio": 0.40}}))]);
+        // the game: each task force does what it was last ordered
+        let mut shown = vec![
+            ("TF 1", "training".to_string()),
+            ("TF 2", "hold".to_string()),
+        ];
+        let show = |shown: &Vec<(&'static str, String)>| {
+            let rows: Vec<(&str, &str, f64)> =
+                shown.iter().map(|(t, m)| (*t, m.as_str(), 100.0)).collect();
+            tools.reply("hoi4_fleets", fleets(&rows, &["Sea"], Some("A")));
+        };
+        let plan = json!({"manage": {"fleet_training_fuel": 0.5, "fleet_training_resume": 0.8},
+            "navy": {"posture": "coastal", "fleets": [{"fleet": "Squadra 1",
+            "missions": [{"id": "drill", "mission": "training", "regions": ["Sea"]}]}]}});
+        let mut state = State::default();
+        let mut run = |state: &mut State, days: std::ops::Range<i64>, shown: &mut Vec<_>| {
+            for d in days {
+                show(shown);
+                navy_step(state, &tools, &plan, "l", START + d * DAY).unwrap();
+                for (_, a) in actions(&tools) {
+                    for (t, m) in shown.iter_mut() {
+                        if a["task_force"] == json!(*t) {
+                            *m = text(&a["mission"]).to_string();
+                        }
+                    }
+                }
+            }
+        };
+        let missions = |tools: &Fake| -> Vec<String> {
+            actions(tools)
+                .into_iter()
+                .filter(|(n, _)| n == "hoi4_fleet_mission")
+                .map(|(_, a)| format!("{} {}", text(&a["task_force"]), text(&a["mission"])))
+                .collect()
+        };
+        // below the floor: the training task force goes on hold (one order), the other waits
+        run(&mut state, 0..40, &mut shown);
+        assert_eq!(missions(&tools), vec!["TF 1 hold"]);
+        assert!(
+            state.military.notes["navy_wait"].contains("fleet training waits for fuel"),
+            "{:?}",
+            state.military.notes
+        );
+        // above the floor but under the resume level: still nothing
+        tools.reply("hoi4_resources", json!({"fuel": {"ratio": 0.6}}));
+        run(&mut state, 40..80, &mut shown);
+        assert_eq!(missions(&tools).len(), 1);
+        // at the resume level both train again, one order each
+        tools.reply("hoi4_resources", json!({"fuel": {"ratio": 0.85}}));
+        run(&mut state, 80..120, &mut shown);
+        assert_eq!(
+            missions(&tools),
+            vec!["TF 1 hold", "TF 1 training", "TF 2 training"]
+        );
+        // no key: the air training floor is the fleet's too
+        assert_eq!(
+            fleet_training_fuel(&json!({"manage": {"air_training_fuel": 0.6}})),
+            (0.6, 0.6)
+        );
+        assert_eq!(fleet_training_fuel(&json!({})), (0.5, 0.5));
+    }
+
+    #[test]
+    fn a_task_force_the_fleet_panel_cannot_show_rests_a_month_not_three_days() {
+        // g141a (29 Nov 2026): 'Task force list and shown entries disagree' four times
+        let tools = fake(vec![(
+            "hoi4_fleets",
+            fleets(&[("Reserve fleet 4", "hold", 100.0)], &["Sea"], Some("A")),
+        )]);
+        tools.refusing("hoi4_fleet_mission", "invalid_gui");
+        let plan = json!({"navy": {"posture": "coastal", "fleets": [{"fleet": "Squadra 1",
+            "missions": [{"id": "p", "mission": "patrol", "regions": ["Sea"]}]}]}});
+        let mut state = State::default();
+        for d in 0..29 {
+            navy_step(&mut state, &tools, &plan, "l", START + d * DAY).unwrap();
+        }
+        assert_eq!(actions(&tools).len(), 1);
+        navy_step(&mut state, &tools, &plan, "l", START + 31 * DAY).unwrap();
+        assert_eq!(actions(&tools).len(), 2);
     }
 }
