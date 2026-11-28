@@ -23027,6 +23027,8 @@ mod tests {
         /// a tool whose orders the game refuses
         refuse: Cell<Option<&'static str>>,
         calls: RefCell<Vec<(String, Value)>>,
+        /// the army's name (a rename shows at once, as in the game)
+        name: RefCell<String>,
     }
     impl Field {
         fn new() -> Self {
@@ -23040,6 +23042,7 @@ mod tests {
                 held_30: Cell::new(0),
                 refuse: Cell::new(None),
                 calls: RefCell::new(vec![]),
+                name: RefCell::new("Army 1".to_string()),
             }
         }
         /// The orders sent, in order: (tool, arguments).
@@ -23075,6 +23078,10 @@ mod tests {
                     }
                     "hoi4_army_front" => self.orders.set(self.orders.get().max(1)),
                     "hoi4_army_offensive" => self.orders.set(2),
+                    "hoi4_army_rename" => {
+                        *self.name.borrow_mut() =
+                            args["name"].as_str().unwrap_or_default().to_string()
+                    }
                     _ => {}
                 }
                 return Ok(json!({"receipt": {"status": "Verified"}}));
@@ -23109,7 +23116,8 @@ mod tests {
                 },
                 "hoi4_armies" => {
                     let beside = self.in_30.get();
-                    let mut army = json!({"army": "Army 1", "division_count": 10,
+                    let name = self.name.borrow().clone();
+                    let mut army = json!({"army": name, "division_count": 10,
                         "main_state": self.here.get(),
                         "battle_plan_orders": self.orders.get(),
                         "plan_executing": self.executing.get(), "commander": "X"});
@@ -23118,11 +23126,14 @@ mod tests {
                     }
                     json!({"unassigned_by_state": [], "armies": [army]})
                 }
-                "hoi4_supply" => json!({
-                    "armies": [{"army": "Army 1", "organisation_mean": self.org.get(),
+                "hoi4_supply" => {
+                    let name = self.name.borrow().clone();
+                    json!({
+                    "armies": [{"army": name, "organisation_mean": self.org.get(),
                         "supply_percent_mean": 80.0}],
-                    "divisions": [{"army": "Army 1", "equipment_fill_min": self.fill.get()},
-                                  {"army": "Army 1", "equipment_fill_min": self.fill.get()}]}),
+                    "divisions": [{"army": name, "equipment_fill_min": self.fill.get()},
+                                  {"army": name, "equipment_fill_min": self.fill.get()}]})
+                }
                 _ => json!({}),
             })
         }
@@ -23253,12 +23264,24 @@ mod tests {
         };
         // the army is bound to a role whose name it does not carry yet: a rename is due
         state.layout.insert("North".into(), "Army 1".into());
-        let first = war_first_steps(&mut state, &f, &plan, "l", START).unwrap();
-        assert_eq!(
-            first.as_deref(),
-            Some("war front and offensive Army 1 -> state 28: ok")
+        // every due order in one war turn (war 146): the lines first, the name in the same turn
+        let first = war_first_steps(&mut state, &f, &plan, "l", START)
+            .unwrap()
+            .unwrap();
+        assert!(
+            first.starts_with(
+                "war front and offensive Army 1 -> state 28: ok; layout: Army 1 renamed North: true"
+            ),
+            "{first}"
         );
-        assert_eq!(f.sent("hoi4_army_rename"), 0);
+        let sent = f.tools_sent();
+        assert_eq!(
+            sent[..3],
+            ["hoi4_army_front", "hoi4_army_offensive", "hoi4_army_rename"]
+        );
+        // the renamed army keeps its lines and its pause: no second front in the same turn
+        assert_eq!(f.sent("hoi4_army_front"), 1, "{sent:?}");
+        assert_eq!(f.sent("hoi4_army_offensive"), 1, "{sent:?}");
         // one cheap roster read decided that the pass had work
         assert!(f
             .calls
@@ -23266,18 +23289,6 @@ mod tests {
             .iter()
             .any(|(n, a)| n == "hoi4_armies" && a["threat"] == json!(false)));
         assert!(!state.war_lines_only, "the pass ends with its step");
-        // the lines stand: the pass has nothing left to draw and the name follows
-        let second = war_first_steps(&mut state, &f, &plan, "l", START)
-            .unwrap()
-            .unwrap();
-        assert!(
-            second.starts_with("layout: Army 1 renamed North: true"),
-            "{second}"
-        );
-        assert_eq!(
-            f.tools_sent(),
-            ["hoi4_army_front", "hoi4_army_offensive", "hoi4_army_rename"]
-        );
     }
 
     #[test]
