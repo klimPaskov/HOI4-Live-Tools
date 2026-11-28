@@ -252,6 +252,12 @@ def land(snap, prev):
                          f"limit of {cap}: the armies past it lower his bonuses; form a second group under a "
                          f"free marshal", subject=grp.get("group"), armies=len(armies), limit=cap))
     at_war = g(snap, "wars", "at_war")
+    # an operation prepared and waiting for its declaration: an army without an order then is a
+    # fault before the war, not a peacetime note (p129a, 28 Nov 2026: Army 1 with 24 divisions over
+    # 12 states and Armee West Süd with 14 stood without an order through the declaration on Poland)
+    ops = g(snap, "executor", "operations", default={}) or {}
+    declaring = sorted(name for name, o in ops.items() if isinstance(o, dict)
+                       and o.get("prepared") and not o.get("executing") and not o.get("ended"))
     controlled = set(g(snap, "wars", "states_controlled", default=[]))
     divs = g(snap, "land", "divisions", default=[])
     by_prov = defaultdict(list)
@@ -273,10 +279,16 @@ def land(snap, prev):
         if not orders and not a.get("executing") and not group_orders.get(a.get("group")):
             top = sorted((a.get("states") or {}).items(), key=lambda x: -x[1])[:3]
             where = ", ".join(f"state {s}: {c}" for s, c in top)
-            out.append(F("army_without_order", "high" if at_war else "low",
-                         f"army {a['army']} ({n} divisions, at {where}) has no front, offensive or hold "
-                         f"order{': at war it fights only where the AI of each division wanders' if at_war else ''}",
-                         subject=a["army"], divisions=n))
+            if at_war:
+                why = ": at war it fights only where the AI of each division wanders"
+            elif declaring:
+                why = (f" while {', '.join(declaring)} waits for its declaration: give it a front, a hold or "
+                       f"its station before the war, or it fights only where each division's AI wanders")
+            else:
+                why = ""
+            out.append(F("army_without_order", "high" if at_war or declaring else "low",
+                         f"army {a['army']} ({n} divisions, at {where}) has no front, offensive or hold order{why}",
+                         subject=a["army"], divisions=n, before_declaration=bool(declaring and not at_war)))
             continue
         pl = a.get("planning") or {}
         for o in orders:

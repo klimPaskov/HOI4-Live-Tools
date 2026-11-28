@@ -6092,6 +6092,30 @@ fn declare_first(
         )?;
         state.last_ok = None;
     }
+    // NO ARMY WITHOUT AN ORDER AT THE DECLARATION: within the same PRE_HOLD every army with no
+    // order gets one first (a general, then an area defence where it stands), one per call; after
+    // PRE_HOLD the declaration goes out and the notes name who still stands without one
+    if plan_operation::awaiting_war(state) && within_hold(state) {
+        let (sent, idle) =
+            plan_operation::order_before_declaration(state, tools, plan, lease, now)?;
+        if idle.is_empty() {
+            state.op_notes.remove("predecl");
+        } else {
+            state.op_notes.insert(
+                "predecl".to_string(),
+                format!(
+                    "before the declaration, without an order: {}",
+                    idle.join(", ")
+                ),
+            );
+        }
+        if let Some(line) = sent {
+            return Ok(Some(format!(
+                "the declaration waits for its armies' orders: {line}{}",
+                pre.map(|p| format!("; {p}")).unwrap_or_default()
+            )));
+        }
+    }
     // VERIFIED BEFORE THE DECLARATION: an attacker the roster does not read executing holds the
     // declaration for PRE_HOLD game hours at most (then it goes out: the date counts more)
     let pending = plan_operation::pre_pending(state, now);
