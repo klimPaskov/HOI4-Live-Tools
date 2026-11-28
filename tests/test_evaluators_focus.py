@@ -115,8 +115,59 @@ characters = {
         self.assertNotIn("army_experience", out["unvalued"])
 
 
+    def test_concerns_traits_and_scripted_allowed(self):
+        ideas = """
+ideas = {
+    industrial_concern = {
+        e_concern = { cost = 150 research_bonus = { e_cat = 0.15 } traits = { e_concern_trait } }
+        e_foreign = { cost = 10 allowed = { e_is_bbb = yes } modifier = { industrial_capacity_factory = 0.5 } }
+    }
+}
+"""
+        traits = """
+leader_traits = {
+    e_concern_trait = { random = no sprite = 4 industrial_capacity_factory = 0.05 }
+}
+"""
+        sit = fx.situation(extra=dict(BUILDINGS, **{"common/ideas/e135.txt": ideas,
+                                                    "common/country_leader/e135.txt": traits,
+                                                    "common/scripted_triggers/e135.txt":
+                                                    "e_is_bbb = { OR = { original_tag = BBB } }\n"}),
+                           state={"factories": {"civilian": 10, "military": 10, "naval": 0}})
+        sinks = {n: m for n, _, _, m in focus.pp_sinks(sit)}
+        self.assertNotIn("e_foreign", sinks)                             # BBB's, through the scripted trigger
+        self.assertEqual(sinks["e_concern"], {"industrial_capacity_factory": 0.05, "research_bonus:e_cat": 0.15})
+        ctx = focus.SinkContext(sit, focus.value.bases(sit))
+        ctx._share["e_cat"] = 0.2
+        tot, parts, _ = ctx.value(sinks["e_concern"])
+        w = focus.value.weight("research_speed_factor", ctx.base)
+        self.assertAlmostEqual(parts["research_bonus:e_cat"], 0.15 * 0.2 * w)
+        self.assertAlmostEqual(tot, 0.05 * 10 + 0.15 * 0.2 * w)          # sprite/random are not modifiers
+        ctx._train, ctx._army = 120.0, False
+        _, parts, unval = ctx.value({"training_time_army_factor": -0.1})
+        self.assertAlmostEqual(parts["training_time_army_factor"], 0.1 * 10 * 120 / 365)
+        self.assertNotIn("training_time_army_factor", unval)
+
+
 @unittest.skipUnless(fx.real_situation("GER") is not None, "installed game not found (HOI4_EVAL_GAME / HOI4_DIR)")
 class FocusRealGameTest(unittest.TestCase):
+    def test_power_sinks_priced_by_what_they_do(self):
+        ger = fx.real_situation("GER")
+        ctx = focus.SinkContext(ger, focus.value.bases(ger))
+        sinks = {n: m for n, _, _, m in focus.pp_sinks(ger)}
+        self.assertNotIn("CHI_mining_commission", sinks)                 # China's, through its scripted trigger
+        self.assertNotIn("sprite", sinks["ludwig_beck"])
+        xp, how = ctx.xp()
+        self.assertGreater(xp, 0)                                        # army experience at the doctrine price
+        self.assertIn("XP", how)
+        for name, key in (("ludwig_beck", "army"), ("ludwig_beck", "experience_gain_army"),
+                          ("wilhelm_keitel", "training_time_army_factor"), ("ferdinand_schorner", "army"),
+                          ("krupp", "research_bonus:industry")):
+            tot, parts, _ = ctx.value(sinks[name])
+            self.assertGreater(parts.get(key, 0), 0, (name, key))
+        self.assertEqual(focus.Walker(ger).xp_idea, how)
+
+
     def test_focus_germany_goals_and_hungary(self):
         r = focus.evaluate(fx.real_situation("GER"), goals=["ideology:fascism", "no_war:SOV"], count=4)
         self.assertEqual(r["order"][0]["focus"], "GER_the_four_year_plan")

@@ -47,6 +47,9 @@
 //!   production[].design  a design (a `designs` id, a design name or a design id number) the line of
 //!                that `equipment` switches to, once, through hoi4_design_set_production (line index from
 //!                hoi4_production_lines, design id from hoi4_designs; `accept_progress_loss` default true).
+//!                The switch carries no organisation; the organisation rule (mio_lines) puts the
+//!                plan's organisation back on the switched line next (switch first, organisation
+//!                after: the guides' R-SWITCH).
 //!                Mature-line guard: when the design's type (hoi4_designs hull_or_chassis) differs from the
 //!                line's equipment (a tier or chassis change keeps 30% or less of the line's efficiency),
 //!                a line whose efficiency (hoi4_production_lines output.efficiency, percent) is at least
@@ -107,6 +110,12 @@
 //!                with "rejustify":true the plan's justify items for the target run again. Tools: justify
 //!                and declare live 1-2 Nov with 10 DLC; guarantee, NAP, access 1.19.3 only; hoi4_war_risk
 //!                never live-verified; hoi4_diplomacy_countries and hoi4_diplomacy_state read live
+//!   continuous_focus [ID | {"focus","when"?}] (engineer 133): the first entry whose `when` holds is
+//!                the continuous focus (hoi4_focus_start continuous set, the module's cfocus family);
+//!                "none" drops the active one. Asked again every 30 days (nothing_to_change costs no
+//!                input), so a focus the game reset comes back; the game's refusal (the palette not
+//!                unlocked, the focus not allowed or available) rests that entry 7 days and the next
+//!                goes; an unknown id is settled with a note; the module not serving waits 30 days
 //!   faction      {"join"?:TAG|"ANY","create"?:{"name","template"?,"invite"?:[country names]},"when"?}: when
 //!                `when` holds and hoi4_diplomacy_state says the player is in no faction (in one: both
 //!                done; unreadable: waits), `join` first: an open faction invitation from that country
@@ -155,6 +164,14 @@
 //!                already; `runs` times (default 1) or until the target's collaboration reaches the
 //!                goal (at most `runs`, default 5). Refusals and the agency state come from memory
 //!                (receipts verified by memory readback, live 14 Nov)
+//!                `decrypt` [TAG | {"target","when"?}] (engineer 133): the agency decrypts the first
+//!                listed country whose `when` holds, whose cipher's bonus is not active and that the game
+//!                did not refuse lately, while it decrypts none (hoi4_agency_upgrade decryption start, the
+//!                module's decrypt family); the game's refusal (not a valid target, the cipher broken
+//!                already) leaves that country 30 days and the next goes; the module not serving waits 30
+//!                days. `activate` [{"target","when"?|"operation"?}]: a broken cipher's bonuses are activated
+//!                once, the day `when` holds or the named operation's `execute_on` holds (the operation's
+//!                first day); refused (not broken yet) it is asked again daily while that holds
 //!   mio          [{"organisation" ("organization" too),"traits":[trait_index,..],"when"?,"slot"?,
 //!                "line"?,"design_team"?,"policy"?}] per organisation, in order: `line` (an equipment key)
 //!                puts it on the own production line of that equipment family (hoi4_mio_line; the
@@ -322,7 +339,7 @@ type Section = fn(&mut State, &Run<'_>) -> Result<Option<String>>;
 /// The affairs sections as lanes of the pass (plan_run.rs `lanes`), in their old chain order;
 /// the design companies are three lanes: lines first, the plan's organisations, then the traits
 /// of every organisation on a line.
-pub(super) const LANES: [super::Lane; 13] = [
+pub(super) const LANES: [super::Lane; 14] = [
     ("diplomacy", |s, t, p, l, n| {
         diplomacy_step(s, &Run::new(t, p, l, n))
     }),
@@ -362,6 +379,9 @@ pub(super) const LANES: [super::Lane; 13] = [
     ("intelligence", |s, t, p, l, n| {
         intelligence_step(s, &Run::new(t, p, l, n))
     }),
+    ("continuous_focus", |s, t, p, l, n| {
+        continuous_focus_step(s, &Run::new(t, p, l, n))
+    }),
 ];
 
 /// The affairs sections in one chain (the tests' view of the old domain).
@@ -376,7 +396,7 @@ pub fn step(
     // a direct call stands for a tick at `now` (the ledger counts game hours)
     state.clock = now;
     let run = Run::new(tools, plan, lease, now);
-    let sections: [Section; 11] = [
+    let sections: [Section; 12] = [
         diplomacy_step,
         faction_step,
         faction_choices_step,
@@ -388,6 +408,7 @@ pub fn step(
         decommission_step,
         mio_step,
         intelligence_step,
+        continuous_focus_step,
     ];
     for section in sections {
         if let Some(done) = section(state, &run)? {
@@ -991,6 +1012,33 @@ fn old_gear_covers(
     }
 }
 
+/// Switch first, organisation after (guide rule R-SWITCH): a line is switched to its new design
+/// WITHOUT an organisation (the switch never carries one), and the organisation rule then puts the
+/// plan's organisation back on that same line. The line rule (mio_lines) remembers each line it
+/// attached once; after a switch that memory is cleared for the switched line, together with the
+/// weekly look's rest, so the next tick asks hoi4_mio_line for it again: a line the switch left
+/// without its organisation gets it back, a line that kept it answers already_attached.
+fn switched_line_takes_its_organisation_again(state: &mut State, line: &Value) {
+    let Some(handle) = line["line_handle"].as_str().filter(|h| !h.is_empty()) else {
+        return;
+    };
+    let (attached, any) = (format!("miol:{handle}"), format!("miolany:{handle}"));
+    let had = state.done.remove(&attached).is_some();
+    state.done.remove(&any);
+    state.unskip("miol", handle);
+    state.unskip("miol", "x");
+    if had {
+        note(
+            state,
+            "mio_lines",
+            format!(
+                "{}: switched without its organisation; the organisation goes back on the line next",
+                text(&line["equipment_id"])
+            ),
+        );
+    }
+}
+
 fn line_design_step(state: &mut State, run: &Run<'_>) -> Result<Option<String>> {
     let (tools, plan, now) = (run.tools, run.plan, run.now);
     let wanted = wanted_switches(plan, state);
@@ -1303,6 +1351,9 @@ fn line_design_step(state: &mut State, run: &Run<'_>) -> Result<Option<String>> 
         if ok || c == "already_building" {
             state.done.retain(|k, _| !k.starts_with(&fail_prefix));
             state.done.insert(key, now);
+            if ok {
+                switched_line_takes_its_organisation_again(state, &line);
+            }
         } else if c == "design_wrong_type" && sw.by_type.is_some() {
             // `replace` across families: the factories move instead (next ticks)
             state.done.insert(format!("pwrong:{key}"), now);
@@ -2751,7 +2802,10 @@ enum ChoiceAnswer {
 fn choice_answer(ok: bool, code: &str) -> ChoiceAnswer {
     match (ok, code) {
         (true, _) => ChoiceAnswer::Done,
-        (false, "faction_goal_unknown" | "invalid_arguments") => ChoiceAnswer::Settle,
+        (
+            false,
+            "faction_goal_unknown" | "invalid_arguments" | "advisor_not_allowed" | "invalid_target",
+        ) => ChoiceAnswer::Settle,
         (false, "in_process_unavailable" | "catalog_unavailable") => ChoiceAnswer::NoRoute,
         _ => ChoiceAnswer::Wait,
     }
@@ -2763,6 +2817,82 @@ fn choice_answer(ok: bool, code: &str) -> ChoiceAnswer {
 /// first (once), then the first goal whose `when` holds and that is not set, one a tick. An answer
 /// changes the next decision: a refused goal waits a week while the next goal is tried, an unknown
 /// key is settled with a note, the module not serving stops the section for 30 days.
+/// `continuous_focus` (engineer 133): the continuous focus the plan names for now.
+fn continuous_focus_step(state: &mut State, run: &Run<'_>) -> Result<Option<String>> {
+    let (tools, plan, now) = (run.tools, run.plan, run.now);
+    let entries = list(plan, "continuous_focus");
+    if entries.is_empty() || state.skipped(now, "mcfocus", "x") {
+        return Ok(None);
+    }
+    for entry in entries {
+        let id = match entry {
+            Value::String(s) => s.trim().to_string(),
+            _ => text(&entry["focus"]).trim().to_string(),
+        };
+        if id.is_empty() || state.skipped(now, "cfocus", &id) {
+            continue;
+        }
+        if when_holds(state, tools, &entry["when"], now) != Truth::True {
+            continue;
+        }
+        let key = format!("cfocus:{id}");
+        if state.done.get(&key).is_some_and(|at| now - *at < 30 * DAY) {
+            return Ok(None);
+        }
+        let args = if id == "none" {
+            json!({"continuous": {"action": "drop"}})
+        } else {
+            json!({"continuous": {"action": "set", "focus": id}})
+        };
+        let (ok, why) = state.act(tools, run.lease, "hoi4_focus_start", args, "cf")?;
+        match (ok, code(&why)) {
+            (true, _) | (false, "nothing_to_change") => {
+                state.done.retain(|k, _| !k.starts_with("cfocus:"));
+                state.done.insert(key, now);
+            }
+            (false, "continuous_focus_unknown" | "invalid_arguments") => {
+                note(state, "continuous_focus", format!("{id}: {why}"));
+                state.skip(now, "cfocus", &id, 365 * DAY);
+            }
+            (false, "in_process_unavailable") => {
+                note(state, "continuous_focus", format!("{id}: {why}"));
+                state.skip(now, "mcfocus", "x", 30 * DAY);
+            }
+            _ => state.skip(now, "cfocus", &id, 7 * DAY),
+        }
+        return Ok(Some(format!("continuous focus {id}: {ok} {why}")));
+    }
+    Ok(None)
+}
+
+/// `faction.intel_slots` [{"slot", "advisor", "when"?}] and `faction.programs` [{"facility", "when"?}] not yet done:
+/// (done key, entry, hoi4_diplomacy_act arguments), slots first, in the plan's order.
+fn faction_seats(cfg: &Value, state: &State) -> Vec<(String, Value, Value)> {
+    let mut out = Vec::new();
+    for e in list(cfg, "intel_slots") {
+        let (slot, adv) = (text(&e["slot"]).trim(), text(&e["advisor"]).trim());
+        let key = format!("fintel:{slot}:{adv}");
+        if !slot.is_empty() && !adv.is_empty() && !state.done.contains_key(&key) {
+            let args = json!({"action": "faction_intel_slot", "intel_slot": slot, "advisor": adv});
+            out.push((key, e.clone(), args));
+        }
+    }
+    for e in list(cfg, "programs") {
+        let Some(f) = e["facility"].as_i64() else {
+            continue;
+        };
+        let key = format!("fprog:{f}");
+        if !state.done.contains_key(&key) {
+            out.push((
+                key,
+                e.clone(),
+                json!({"action": "faction_program", "facility": f}),
+            ));
+        }
+    }
+    out
+}
+
 fn faction_choices_step(state: &mut State, run: &Run<'_>) -> Result<Option<String>> {
     let (tools, plan, now) = (run.tools, run.plan, run.now);
     let cfg = &plan["faction"];
@@ -2773,7 +2903,9 @@ fn faction_choices_step(state: &mut State, run: &Run<'_>) -> Result<Option<Strin
         .map(|g| text(&g["goal"]).trim().to_string())
         .filter(|k| !k.is_empty() && !state.done.contains_key(&format!("fgoal:{k}")))
         .collect();
-    if (open.is_empty() && !spy) || state.skipped(now, "mfgo", "x") {
+    // engineer 136: the faction's intelligence slots and joint research (the module's faction2 family)
+    let seats = faction_seats(cfg, state);
+    if (open.is_empty() && !spy && seats.is_empty()) || state.skipped(now, "mfgo", "x") {
         return Ok(None);
     }
     let inside = tools
@@ -2807,6 +2939,32 @@ fn faction_choices_step(state: &mut State, run: &Run<'_>) -> Result<Option<Strin
             ChoiceAnswer::Wait => state.skip(now, "fgo", "spymaster", 7 * DAY),
         }
         return Ok(Some(format!("become_spymaster: {ok} {why}")));
+    }
+    for (key, entry, args) in seats {
+        if state.skipped(now, "fgo", &key) {
+            continue;
+        }
+        if let Some(why) = gate(state, tools, &entry["when"], now) {
+            note(state, "faction_goals", format!("{key}: {why}"));
+            state.skip(now, "fgo", &key, DAY);
+            continue;
+        }
+        let (ok, why) = state.act(tools, run.lease, "hoi4_diplomacy_act", args, "f2")?;
+        match choice_answer(ok, code(&why)) {
+            ChoiceAnswer::Done => {
+                state.done.insert(key.clone(), now);
+            }
+            ChoiceAnswer::Settle => {
+                state.done.insert(key.clone(), now);
+                note(state, "faction_goals", format!("{key}: {why}"));
+            }
+            ChoiceAnswer::NoRoute => {
+                note(state, "faction_goals", format!("{key}: {why}"));
+                state.skip(now, "mfgo", "x", 30 * DAY);
+            }
+            ChoiceAnswer::Wait => state.skip(now, "fgo", &key, 7 * DAY),
+        }
+        return Ok(Some(format!("faction {key}: {ok} {why}")));
     }
     for key in open {
         if state.skipped(now, "fgo", &key) {
@@ -3805,6 +3963,139 @@ fn auto_trait_pick(entries: &[Value], tried: &dyn Fn(u64) -> bool) -> Option<u64
 // W2-7: intelligence agency, upgrades in order, operatives (O1, O2, rule 34).
 
 /// hoi4_intelligence, read at most once a game day.
+/// What one decryption answer changes next.
+#[derive(Debug, PartialEq)]
+enum CipherAnswer {
+    Done,
+    /// the game's check refused it now: that country waits (start) or is asked again next day
+    Wait,
+    /// the plan names something that cannot be done (own country, unknown tag): settled with a note
+    Settle,
+    /// the module's decrypt family is not serving: the section waits 30 days
+    NoRoute,
+}
+
+fn cipher_answer(ok: bool, code: &str) -> CipherAnswer {
+    match (ok, code) {
+        (true, _) | (false, "nothing_to_change") => CipherAnswer::Done,
+        (false, "invalid_target" | "invalid_arguments" | "unknown_country") => CipherAnswer::Settle,
+        (false, "in_process_unavailable") => CipherAnswer::NoRoute,
+        _ => CipherAnswer::Wait,
+    }
+}
+
+/// The target of a `decrypt` / `activate` entry: a tag string or {"target"}.
+fn cipher_target(entry: &Value) -> String {
+    match entry {
+        Value::String(t) => t.trim().to_string(),
+        _ => text(&entry["target"]).trim().to_string(),
+    }
+}
+
+/// `intelligence.decrypt` and `intelligence.activate` (engineer 133): the agency's cipher work through
+/// hoi4_agency_upgrade's `decryption` (the module's decrypt family; the game's own check decides).
+/// Activations come first (an operation's first day), then one decryption start while none runs.
+fn decryption_step(state: &mut State, run: &Run<'_>, cfg: &Value) -> Result<Option<String>> {
+    let (tools, plan, now) = (run.tools, run.plan, run.now);
+    let decrypt = list(cfg, "decrypt");
+    let activate = list(cfg, "activate");
+    if (decrypt.is_empty() && activate.is_empty()) || state.skipped(now, "mdecrypt", "x") {
+        return Ok(None);
+    }
+    let Some(read) = intel_read(state, tools, now) else {
+        state.skip(now, "mdecrypt", "x", DAY);
+        return Ok(None);
+    };
+    let dec = &read["decryption"];
+    if dec["state_read"] != json!(true) {
+        note(
+            state,
+            "decryption",
+            format!(
+                "the agency's ciphers are not read ({}): decryption waits",
+                text(&dec["error"])
+            ),
+        );
+        state.skip(now, "mdecrypt", "x", 7 * DAY);
+        return Ok(None);
+    }
+    let ciphers = list(dec, "ciphers");
+    let row = |t: &str| ciphers.iter().find(|c| text(&c["target"]) == t).cloned();
+    for (i, entry) in activate.iter().enumerate() {
+        let target = cipher_target(entry);
+        let key = format!("decrypt:activate:{i}:{target}");
+        if target.is_empty() || state.done.contains_key(&key) || state.skipped(now, "dact", &key) {
+            continue;
+        }
+        let when = match text(&entry["operation"]) {
+            "" => entry["when"].clone(),
+            op => list(plan, "operations")
+                .iter()
+                .find(|o| text(&o["id"]) == op)
+                .map(|o| o["execute_on"].clone())
+                .unwrap_or_else(|| json!("never")),
+        };
+        if when_holds(state, tools, &when, now) != Truth::True {
+            continue;
+        }
+        if row(&target).is_some_and(|c| c["bonus_active"] == json!(true)) {
+            state.done.insert(key, now);
+            continue;
+        }
+        let args = json!({"decryption": {"target": target, "action": "activate"}});
+        let (ok, why) = state.act(tools, run.lease, "hoi4_agency_upgrade", args, "da")?;
+        match cipher_answer(ok, code(&why)) {
+            CipherAnswer::Done => {
+                state.done.insert(key, now);
+            }
+            CipherAnswer::Settle => {
+                state.done.insert(key, now);
+                note(state, "decryption", format!("activate {target}: {why}"));
+            }
+            CipherAnswer::NoRoute => {
+                note(state, "decryption", format!("activate {target}: {why}"));
+                state.skip(now, "mdecrypt", "x", 30 * DAY);
+            }
+            CipherAnswer::Wait => state.skip(now, "dact", &key, DAY),
+        }
+        state.affairs.intel = None;
+        return Ok(Some(format!("decryption activate {target}: {ok} {why}")));
+    }
+    if ciphers.iter().any(|c| c["decrypting"] == json!(true)) {
+        return Ok(None);
+    }
+    for entry in decrypt {
+        let target = cipher_target(entry);
+        if target.is_empty()
+            || state
+                .done
+                .contains_key(&format!("decrypt:settled:{target}"))
+            || state.skipped(now, "dstart", &target)
+            || row(&target).is_some_and(|c| c["bonus_active"] == json!(true))
+            || when_holds(state, tools, &entry["when"], now) != Truth::True
+        {
+            continue;
+        }
+        let args = json!({"decryption": {"target": target, "action": "start"}});
+        let (ok, why) = state.act(tools, run.lease, "hoi4_agency_upgrade", args, "ds")?;
+        match cipher_answer(ok, code(&why)) {
+            CipherAnswer::Done => {}
+            CipherAnswer::Settle => {
+                state.done.insert(format!("decrypt:settled:{target}"), now);
+                note(state, "decryption", format!("decrypt {target}: {why}"));
+            }
+            CipherAnswer::NoRoute => {
+                note(state, "decryption", format!("decrypt {target}: {why}"));
+                state.skip(now, "mdecrypt", "x", 30 * DAY);
+            }
+            CipherAnswer::Wait => state.skip(now, "dstart", &target, 30 * DAY),
+        }
+        state.affairs.intel = None;
+        return Ok(Some(format!("decryption start {target}: {ok} {why}")));
+    }
+    Ok(None)
+}
+
 fn intel_read(state: &mut State, tools: &dyn Tools, now: GameHour) -> Option<Value> {
     if let Some((at, read)) = &state.affairs.intel {
         if now - *at < DAY {
@@ -3881,6 +4172,13 @@ fn intelligence_step(state: &mut State, run: &Run<'_>) -> Result<Option<String>>
         .alert_since
         .contains_key("operative_recruitable")
         && cfg["operatives"] != json!(0);
+    // the cipher work keeps its own timers: an operation's first day is not missed while the
+    // agency's upgrade or recruit timers rest
+    if plan["intelligence"].is_object() {
+        if let Some(done) = decryption_step(state, run, cfg)? {
+            return Ok(Some(done));
+        }
+    }
     if !(plan["intelligence"].is_object() || offered) || state.skipped(now, "mintel", "x") {
         return Ok(None);
     }
@@ -5035,6 +5333,55 @@ mod tests {
         assert_eq!(actions(&tools).len(), 1);
     }
 
+    #[test]
+    fn a_switched_line_gets_its_organisation_after_the_switch() {
+        // guide rule R-SWITCH: the line switches without an organisation, then the plan's
+        // organisation is put on that same line again (the line rule had settled it before)
+        let tools = fake(vec![
+            (
+                "hoi4_production_lines",
+                json!({"lines": [
+                {"entry_index": 2, "line_kind": "military", "equipment_id": "medium_tank_chassis",
+                    "line_handle": "0x10"}]}),
+            ),
+            (
+                "hoi4_designs",
+                json!({"designs": [
+                {"design_id": 5194, "name": "Panzer III S", "production_lines": []}]}),
+            ),
+        ]);
+        let plan = json!({"manage": {"off": ["mio_traits"]},
+            "mio": [{"organisation": "GER_krupp_organization", "line": "medium_tank_chassis", "traits": [0]}],
+            "designs": [{"id": "t1", "kind": "tank", "base": "Panzer III", "name": "Panzer III S", "xp": 0}],
+            "production": [{"equipment": "medium_tank_chassis", "factories": 5, "design": "t1"}]});
+        let mut state = State::default();
+        state.done.insert("design:id:t1".into(), START);
+        // the organisation went on the line before the switch
+        state.done.insert("miol:0x10".into(), START);
+        state.skip(START, "miol", "x", 7 * DAY);
+        for at in START..START + 4 {
+            let _ = step(&mut state, &tools, &plan, "l", at);
+        }
+        let sent = actions(&tools);
+        let switch = sent
+            .iter()
+            .position(|(t, _)| t == "hoi4_design_set_production")
+            .expect("the line switched");
+        assert!(
+            sent[switch].1.get("organization").is_none(),
+            "switched without one"
+        );
+        let mio = sent
+            .iter()
+            .position(|(t, _)| t == "hoi4_mio_line")
+            .expect("the organisation went back on the line");
+        assert!(mio > switch, "organisation after the switch");
+        assert_eq!(sent[mio].1["line"], 2);
+        assert_eq!(sent[mio].1["organization"], "GER_krupp_organization");
+        assert!(state.done.contains_key("miol:0x10"));
+        assert!(state.affairs.notes["mio_lines"].contains("switched without its organisation"));
+    }
+
     // ----- diplomacy
 
     #[test]
@@ -6187,6 +6534,63 @@ mod tests {
     }
 
     #[test]
+    fn faction_seats_take_the_slots_then_the_joint_research_and_an_unallowed_advisor_settles() {
+        let plan = json!({"faction": {
+            "intel_slots": [{"slot": "head_of_operations", "advisor": "GER_canaris"},
+                            {"slot": "head_of_cryptology", "advisor": "GER_minister"}],
+            "programs": [{"facility": 3}]}});
+        let tools = fake(vec![(
+            "hoi4_diplomacy_state",
+            json!({"faction": {"in_faction": true}}),
+        )]);
+        let mut state = State::default();
+        assert_eq!(
+            step(&mut state, &tools, &plan, "l", START)
+                .unwrap()
+                .as_deref(),
+            Some("faction fintel:head_of_operations:GER_canaris: true Verified")
+        );
+        tools.refuse(
+            "hoi4_diplomacy_act faction_intel_slot",
+            "advisor_not_allowed",
+        );
+        let out = step(&mut state, &tools, &plan, "l", START + 1)
+            .unwrap()
+            .unwrap();
+        assert!(
+            out.contains("GER_minister: false advisor_not_allowed"),
+            "{out}"
+        );
+        tools.refuse(
+            "hoi4_diplomacy_act faction_program",
+            "refused_by_game_check",
+        );
+        let out = step(&mut state, &tools, &plan, "l", START + 2)
+            .unwrap()
+            .unwrap();
+        assert!(
+            out.starts_with("faction fprog:3: false refused_by_game_check"),
+            "{out}"
+        );
+        // the refused facility waits a week; the settled advisor is never asked again
+        assert_eq!(
+            step(&mut state, &tools, &plan, "l", START + 3).unwrap(),
+            None
+        );
+        tools.accept("hoi4_diplomacy_act faction_program");
+        assert_eq!(
+            step(&mut state, &tools, &plan, "l", START + 8 * DAY)
+                .unwrap()
+                .as_deref(),
+            Some("faction fprog:3: true Verified")
+        );
+        let sent = actions(&tools);
+        assert_eq!(sent.len(), 4);
+        assert_eq!(sent[0].1["intel_slot"], "head_of_operations");
+        assert_eq!(sent[3].1["facility"], 3);
+    }
+
+    #[test]
     fn faction_choices_ask_the_spymaster_once_then_each_goal_and_a_refusal_moves_on() {
         let plan = json!({"faction": {"spymaster": true, "goals": [
             {"goal": "industrial_expansion"}, {"goal": "growing_the_faction"}]}});
@@ -6805,6 +7209,112 @@ mod tests {
         let no = json!({"intelligence": {"operatives": 0}});
         let out = intelligence_step(&mut state, &Run::new(&tools, &no, "l", START)).unwrap();
         assert_eq!(out, None);
+    }
+
+    #[test]
+    fn the_continuous_focus_follows_the_first_entry_that_holds_and_a_refusal_moves_on() {
+        let tools = fake(vec![]);
+        let plan = json!({"continuous_focus": [
+            {"focus": "war_economy_focus", "when": "date >= 2100.1.1"},
+            "industrial_focus", "political_power_focus"]});
+        let mut state = State::default();
+        // the game refuses industrial_focus (the palette not unlocked yet): it rests, the next goes
+        tools.refuse("hoi4_focus_start", "refused_by_game_check");
+        let out = step(&mut state, &tools, &plan, "l", START)
+            .unwrap()
+            .unwrap();
+        assert!(
+            out.starts_with("continuous focus industrial_focus: false"),
+            "{out}"
+        );
+        tools.accept("hoi4_focus_start");
+        let out = step(&mut state, &tools, &plan, "l", START + DAY)
+            .unwrap()
+            .unwrap();
+        assert_eq!(out, "continuous focus political_power_focus: true Verified");
+        // a week on, industrial_focus is asked again and replaces it
+        let out = step(&mut state, &tools, &plan, "l", START + 8 * DAY)
+            .unwrap()
+            .unwrap();
+        assert_eq!(out, "continuous focus industrial_focus: true Verified");
+        // then nothing until the 30-day check
+        assert!(step(&mut state, &tools, &plan, "l", START + 9 * DAY)
+            .unwrap()
+            .is_none_or(|o| !o.starts_with("continuous focus")));
+        let sent: Vec<Value> = actions(&tools)
+            .into_iter()
+            .filter(|(n, _)| n == "hoi4_focus_start")
+            .map(|(_, a)| a["continuous"].clone())
+            .collect();
+        assert_eq!(sent.len(), 3, "{sent:?}");
+        assert_eq!(sent[1]["focus"], "political_power_focus");
+    }
+
+    #[test]
+    fn decryption_starts_the_first_open_target_moves_on_after_a_refusal_and_activates_on_the_operations_day(
+    ) {
+        let idle = json!({"decryption": {"state_read": true, "target": null, "ciphers": [
+            {"target": "ENG", "decrypting": false, "bonus_active": true}]}});
+        let tools = fake(vec![("hoi4_intelligence", idle)]);
+        let later = json!({"intelligence": {"decrypt": ["ENG", "FRA", {"target": "SOV"}],
+            "activate": [{"target": "FRA", "operation": "gelb"}]},
+            "operations": [{"id": "gelb", "execute_on": "date >= 2100.1.1"}]});
+        let mut state = State::default();
+        // ENG's bonus runs: FRA is the first open target; the game refuses it (its cipher broken)
+        tools.refuse("hoi4_agency_upgrade", "refused_by_game_check");
+        let out = step(&mut state, &tools, &later, "l", START)
+            .unwrap()
+            .unwrap();
+        assert!(out.starts_with("decryption start FRA: false"), "{out}");
+        // FRA waits 30 days: SOV goes next
+        tools.accept("hoi4_agency_upgrade");
+        let out = step(&mut state, &tools, &later, "l", START + DAY)
+            .unwrap()
+            .unwrap();
+        assert_eq!(out, "decryption start SOV: true Verified");
+        // the agency decrypts SOV now: no further start
+        tools.reply(
+            "hoi4_intelligence",
+            json!({"decryption": {"state_read": true, "target": "SOV", "ciphers": [
+                {"target": "SOV", "decrypting": true, "bonus_active": false}]}}),
+        );
+        assert!(step(&mut state, &tools, &later, "l", START + 2 * DAY)
+            .unwrap()
+            .is_none_or(|o| !o.starts_with("decryption")));
+        // the operation's first day: FRA's bonuses are activated once
+        let now = json!({"intelligence": later["intelligence"].clone(),
+            "operations": [{"id": "gelb"}]});
+        let out = step(&mut state, &tools, &now, "l", START + 3 * DAY)
+            .unwrap()
+            .unwrap();
+        assert_eq!(out, "decryption activate FRA: true Verified");
+        assert!(step(&mut state, &tools, &now, "l", START + 4 * DAY)
+            .unwrap()
+            .is_none_or(|o| !o.starts_with("decryption")));
+        let sent: Vec<Value> = actions(&tools)
+            .into_iter()
+            .filter(|(n, _)| n == "hoi4_agency_upgrade")
+            .map(|(_, a)| a["decryption"].clone())
+            .collect();
+        assert_eq!(sent.len(), 3, "{sent:?}");
+        assert_eq!(sent[2]["action"], "activate");
+    }
+
+    #[test]
+    fn unread_ciphers_wait_a_week_and_say_why() {
+        let tools = fake(vec![(
+            "hoi4_intelligence",
+            json!({"decryption": {"state_read": false, "error": "layout_unmapped"}}),
+        )]);
+        let plan = json!({"intelligence": {"decrypt": ["FRA"]}});
+        let mut state = State::default();
+        assert!(step(&mut state, &tools, &plan, "l", START)
+            .unwrap()
+            .is_none_or(|o| !o.starts_with("decryption")));
+        assert!(state.affairs.notes["decryption"].contains("layout_unmapped"));
+        assert!(actions(&tools)
+            .iter()
+            .all(|(n, _)| n != "hoi4_agency_upgrade"));
     }
 
     #[test]

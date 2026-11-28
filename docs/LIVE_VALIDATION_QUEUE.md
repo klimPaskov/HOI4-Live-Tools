@@ -33,6 +33,10 @@ its mouse path.
 | move | S20-MOVE | not run: division moves by command (hoi4_army_move), off under `auto` |
 | leader | S31-TRAIT | not run: a general's trait by its key and the promotion to field marshal (hoi4_general_trait trait / promote:true), off under `auto` |
 | faction | S32-FACTION | not run: a faction goal by its key and the spymaster role (hoi4_diplomacy_act faction_goal / become_spymaster), off under `auto` |
+| decrypt | S33-DECRYPT | not run: start / stop decrypting a country and activate a broken cipher (hoi4_agency_upgrade decryption), off under `auto` |
+| cfocus | S34-CFOCUS | not run: set and drop the continuous focus (hoi4_focus_start continuous), off under `auto` |
+| faction2 | S36-FACTION2 | not run: an advisor in a faction intelligence slot, a facility into the joint research, a scientist on it (hoi4_diplomacy_act faction_intel_slot / faction_program / faction_attach_scientist), off under `auto` |
+| exercise | S37-EXERCISE | not run: start / stop an army's exercise and its stop at the training maximum by the plan bar's own command (hoi4_army_exercise), off under `auto` |
 | multiplayer | S1-MP, S2-MP | not run (needs two clients); every post refuses outside single player |
 
 ## Proof state of the registered tools (23 November 2026)
@@ -1540,3 +1544,124 @@ T9 the executor: a plan with faction.spymaster true and faction.goals [two goals
 spymaster once, the first goal refused and waiting a week while the second goes; no repeat of a set goal.
 Pass: T0-T9, no window opened by the tool, the goal's exact class accepted (a refusal "not_a_live_object" in T2 means the
 goal database's value is not exactly a CFactionGoal: stop and report). Then IPC_LIVE_PASSED for faction may be set to 1.
+
+## Session S33-DECRYPT: decryption start, stop and activation by command, and the cipher read (in process, family `decrypt`; about 25 minutes) -- any time
+Build: e133 (tools 133). Module family `decrypt` named in HOI4_INPROC_POST and HOI4_BACKEND=inprocess. A 1.20.x save with
+an agency (created) and preferably one cipher already broken; the 1939 bookmark run a few weeks (or s129a's 1940 bed) does.
+There is no mouse path: every step either posts or refuses. FAIR: the cryptology view's own commands only.
+T0 hello: families.decrypt resolved (on true with the family named), live_passed false; the scan evidence of decrypt.start
+names CStartStopDecryptionCommand size 0x30, type 19064; decrypt.activate type 19072.
+T1 hoi4_intelligence: `decryption` state_read true; `ciphers` lists every country the agency worked on (target, decrypting,
+bonus_active, bonus_days_left, progress_raw) and `target` the one decrypted now; compare with the cryptology view (Shift+W,
+decryption tab): the same country decrypting, the same broken ciphers. Note progress_raw of the decrypted country on two
+days (the daily gain) and the view's percentage, so the threshold can be dated in a later build.
+T2 hoi4_agency_upgrade {decryption: {target: <a country not decrypted, not broken>, action: start}}: expect backend
+inprocess, posted 1; Verified by memory within the window (its record decrypting true); the view shows it decrypting. If
+another country was being decrypted, note whether the game moved the work (one at a time) or refused.
+T3 the same call again: nothing_to_change before any post.
+T4 action stop for it: posted 1, Verified (decrypting false); the view agrees. Stop again: nothing_to_change.
+T5 start our own tag: invalid_target, nothing posted; start a country with no agency or a released tag: refused_by_game_check.
+T6 activate a broken cipher (the view's Activate button enabled): posted 1, Verified (bonus_active true, bonus_days_left the
+defines' days); the view shows the bonuses active and the decryption of that country stopped. Activate again:
+nothing_to_change. Activate a country never worked on: cipher_not_broken. Activate one being decrypted but not broken:
+refused_by_game_check, nothing posted.
+T7 plain load of a save made after T6: the bonus still active, days running down; the records read the same.
+T8 the executor: intelligence.decrypt [<broken one>, <open one>] with no country decrypting: the first refused (broken)
+and waiting 30 days while the second starts; intelligence.activate [{target: <broken one>, operation: <an op id whose
+execute_on holds now>}]: activated once, no repeat.
+Pass: T0-T8, no window opened by the tool, the read matching the view. Then IPC_LIVE_PASSED for decrypt may be set to 1.
+
+## Session S34-CFOCUS: the continuous focus by command and its read (in process, family `cfocus`; about 15 minutes) -- any time
+Build: e133 (tools 133). Module family `cfocus` named in HOI4_INPROC_POST and HOI4_BACKEND=inprocess. A 1.20.x save whose
+focus tree is finished far enough to unlock the continuous focus palette (s129a's 1940 bed does for Germany; any country),
+and for T6 a save where it is still locked (a 1936.01.01 start). No mouse path: every step either posts or refuses.
+T0 hello: families.cfocus resolved (on true with the family named), live_passed false; the scan evidence of cfocus.set names
+CSetContinuousFocusCommand size 0x30, type 14048, and "continuous focus db got 0x10347ad30 items +0x30 count +0x3c hash +0x10
+name +0x18" (1.20.0.0/1.20.1.0); cfocus.drop type 14050.
+T1 hoi4_focus_start {continuous: {action: list}}: every focus of common/continuous_focus with id, name and palette; `active`
+equals the palette's highlighted focus (or null); active_read true.
+T2 {action: set, focus: <an allowed focus, e.g. industrial_focus>}: backend inprocess, posted 1, Verified by memory within the
+window; the palette shows it active and its daily political power cost runs. Note the time.
+T3 the same call again: nothing_to_change before any post.
+T4 set another focus while one runs: posted 1, Verified (the game swaps it; note whether a swap cost or wait applies).
+T5 by localised name ("Industrial Focus"): the same as T2; an unknown name: continuous_focus_unknown naming close ids.
+T6 a focus whose `available` fails for us (another country's, e.g. DEN_undermine_overlord_continuous_focus outside Denmark),
+and any set on the locked-palette save: refused_by_game_check, nothing posted, no crash.
+T7 {action: drop}: posted 1, Verified (active null); the palette agrees. Drop again: nothing_to_change.
+T8 plain load of a save made after T4: the same focus active, read the same.
+T9 the executor: continuous_focus [<locked or refused one>, industrial_focus]: the first refused and resting 7 days while the
+second is set once; no repeat within 30 days.
+Pass: T0-T9, no window opened by the tool, the read matching the palette. Then IPC_LIVE_PASSED for cfocus may be set to 1.
+
+## Session S36-FACTION2: the faction's intelligence slots and joint research by command (in process, family `faction2`; about 25 minutes) -- any time
+Build: e136 (tools 136). Module family `faction2` named in HOI4_INPROC_POST and HOI4_BACKEND=inprocess. A 1.20.x save where
+we are in a faction (leader or member) with some faction initiative, at least one political advisor whose trait the defines
+list in FACTION_INTELLIGENCE_ALLOWED_ADVISOR_TRAIT (Germany 1936: Wilhelm Canaris after hiring, or any country whose
+advisor has such a trait), and at least one own special project facility. No mouse path: every step posts or refuses.
+T0 hello: families.faction2 resolved (on true with the family named), live_passed false; the scan evidence of
+faction2.intel_slot names "advisors country +0xd98 list +0x40 count +0xc character +0x10 token +0x14 slot +0x70; slots
+faction +0x700 records +0x90 x0x178 (4) holder +0x8", faction2.program names "joint research faction +0x690 handles +0x8
+count +0x14; facility handle +0x8"; stage2_on 90 on 1.20.1.
+T1 hoi4_diplomacy_act {action: faction_intel_slot, list: true}: the four slots and the allowed advisors of the game files
+with their traits; nothing posted.
+T2 {action: faction_intel_slot, intel_slot: head_of_operations, advisor: <our allowed advisor's character key>}: expect
+backend inprocess, posted 1, executed 1 (read_back true) within 3 s; the faction view's intelligence panel shows the advisor
+in that slot and the initiative drops by the defines' cost. Note the read-back time.
+T3 an advisor of the files without an allowed trait: advisor_not_allowed, nothing posted. An allowed key we have not got
+(another country's character): the module refuses "no political advisor of character ...", nothing posted.
+T4 a slot another member holds (if any): refused_by_game_check, nothing posted, the view unchanged.
+T5 hoi4_special_projects: note a facility id; {action: faction_program, facility: <id>}: posted 1, executed 1 (read_back
+true); the faction view's joint research lists the facility. The call again: refused_by_game_check or executed with no
+second entry (note which); a facility id we do not own: invalid_target, nothing posted.
+T6 {action: faction_attach_scientist, scientist: <our scientist's character id>, facility: <the T5 facility>}: posted 1;
+the joint research view shows the scientist on the facility (no module read-back: confirm on screen).
+T7 outside a faction (another save): faction_intel_slot and faction_program refused_by_game_check, nothing posted, no crash.
+T8 the executor: a plan with faction.intel_slots [{slot: head_of_cryptology, advisor: <allowed>}, {slot:
+head_of_operations, advisor: <not allowed>}] and faction.programs [{facility: <id>}]: the first slot once, the second
+settled with a note (advisor_not_allowed), then the facility; no repeat.
+Pass: T0-T8, no window opened by the tool, the advisor's exact class accepted (a refusal "not_a_live_object" in T2 means the
+advisor list's entry is not exactly a CAdvisor: stop and report). Then IPC_LIVE_PASSED for faction2 may be set to 1.
+
+## Session S35-FAULTS133: live 129's g129a faults at their roots (about 15 minutes) -- any time, a running game
+Build: e133 (tools 133, PR "Executor: a refusal's whole reason reaches the ledger; live 129's faults"). HOI4_BACKEND=auto (air is
+live-passed) or inprocess with `air` named. A 1936 save with wings on training (g126b's or g129a's end save).
+F1 with the game RUNNING at speed 3: hoi4_air_hold on a wing whose only mission is training: backend inprocess, op
+air.set_mission enable 0, Verified within the window (the training bit leaves the mask; the wing reads standing by); no
+mouse input. Repeat for two more wings; none action_not_applied.
+F2 hoi4_air_mission {wing, mission: training} with no state_id: Verified (the wing's base state stands in); the same with
+state_id still works.
+F3 hoi4_train on a capped template (special forces over its cap, or manpower short): the reply Verified with short N and
+short_reason (the game's own check), not Diverged; the executor does not ask again at once.
+F4 the executor: a plan commanders[].traits entry the game refuses (trait_not_assignable): asked once, then rests half a
+year in peace (14 days at war); the ledger line carries the whole refusal reason (no 160-character cut).
+F5 hoi4_focus_start on the running focus: nothing_to_change; on a completed focus: focus_completed; another focus while one
+runs: focus_slot_busy naming the running one (all before input). The executor: none of these rests the key (no 10-day rest,
+focus_refused unchanged); the slot is filled the day it empties.
+Pass: F1-F5.
+
+## Session S37-EXERCISE: army exercises by command (in process, family `exercise`; about 15 minutes) -- any time
+Build: e136 (tools 136). Module family `exercise` named in HOI4_INPROC_POST and HOI4_BACKEND=inprocess. A 1936 save with
+several armies (at least seven, one of them an army group) whose divisions are below the training maximum.
+T0 hello: families.exercise resolved (on true with the family named), live_passed false; exercise.set ON, type 13215.
+T1 hoi4_army_exercise {armies: [all seven], on: true, stop_at_max: true} while the game RUNS at speed 3: one module request,
+posted 7; every card shows the training marker and icn_exercise_stop_at_max (hoi4_armies: exercising true,
+exercise_stop_at_max true for all seven); the receipt Verified, no mouse movement. (g129a by mouse: 2 of 7 missed, the stop at
+the maximum missing on 5.)
+T2 the same call again: nothing posted for the armies already as asked (Verified, no change).
+T3 {on: false} for two of them: posted 2; the cards show no training marker.
+T4 {on: true, stop_at_max: false} for one army: exercising true, exercise_stop_at_max false.
+T5 an army group: posted 1; each of its armies shows the training marker.
+T6 an army whose divisions are all at the maximum (or none can train): refused_by_game_check for that army, nothing posted
+for it, the others posted.
+Pass: T0-T6, no window opened by the tool. Then IPC_LIVE_PASSED for exercise may be set to 1.
+
+## Session S38-FOCUSPOST: a focus started in process at speed reads Verified (no new input path; about 10 minutes, or the next 1936 study) -- any time
+Build: e139 (tools 139, PR "hoi4_focus_start: a focus posted in process waits out the next frame"). HOI4_BACKEND=auto (picks
+is live-passed) or inprocess with `picks` named. The 1936 start, GER, the game RUNNING at speed 3.
+F1 at speed 3, with the slot empty (Rhineland done): hoi4_focus_start GER_fuhrerprinzip: Verified with active
+GER_fuhrerprinzip (g129a read NotApplied {"active": null} 3 ms after the post while the focus ran from that day).
+F2 the same on a paused game: Verified (unchanged behaviour).
+F3 a focus the game refuses (GER_party_chancellor_hess before its requirements): refused_by_game_check, nothing posted.
+F4 in a 1936 study: no tool_failing:hoi4_focus_start issue with action_not_applied; the gate's focus idle days match the
+days the focus slot was really empty (the state snapshots' research.focus null).
+Pass: F1-F4.

@@ -489,13 +489,17 @@ fn pick_sub<'a>(catalog: &'a Catalog, name_key: &str, track: Option<&str>) -> Op
         .copied()
 }
 
-pub(super) fn best_reduction(snapshot: &Snapshot, folder_template: u64) -> f64 {
+/// The cost reduction a folder's next doctrine gets: the game ADDS every reduction held for the folder (uses left)
+/// and prices the doctrine at base x (1 - sum) (live 129, s129a: Grand Battleplan cost 25 with both reductions spent
+/// at once), never below nothing. Not the best single one.
+pub(super) fn held_reduction(snapshot: &Snapshot, folder_template: u64) -> f64 {
     snapshot
         .reductions
         .iter()
         .filter(|r| r.folder_template == folder_template && r.uses_left > 0)
-        .map(|r| r.reduction)
-        .fold(0.0, f64::max)
+        .map(|r| r.reduction.max(0.0))
+        .sum::<f64>()
+        .min(1.0)
 }
 
 pub(super) fn assemble(snapshot: &Snapshot, catalog: &Catalog, include_catalog: bool) -> Value {
@@ -529,7 +533,7 @@ pub(super) fn assemble(snapshot: &Snapshot, catalog: &Catalog, include_catalog: 
             .map(|g| xp_type_name(g.xp_type).to_string())
             .unwrap_or(ledger);
         let xp_have = xp_index(&xp_type).map(|i| snapshot.xp[i]);
-        let reduction = best_reduction(snapshot, raw.template);
+        let reduction = held_reduction(snapshot, raw.template);
         let grand = raw.grand.as_ref().map(|g| grand_json(g, catalog));
         let grand_def = raw
             .grand
@@ -612,7 +616,7 @@ pub(super) fn assemble(snapshot: &Snapshot, catalog: &Catalog, include_catalog: 
             json!(xp_have.map(|x| mgmt::round(x, 2))),
         );
         item.insert("grand_doctrine".into(), json!(grand));
-        item.insert("best_cost_reduction".into(), json!(reduction));
+        item.insert("cost_reduction".into(), json!(mgmt::round(reduction, 4)));
         item.insert("tracks".into(), json!(tracks));
         if raw.grand.is_none() && include_catalog {
             let options: Vec<Value> = catalog
@@ -707,7 +711,7 @@ pub(super) fn doctrines(process: &dyn Process, include_catalog: bool) -> Result<
 }
 
 pub(super) fn tool() -> Value {
-    json!({"name":"hoi4_doctrines","description":"Own doctrines read from game memory (no input, no lease, never pauses). Per folder (land, naval, air, special_forces): the grand doctrine (id, loc key, XP cost and type), every track with its subdoctrine, mastery, banked mastery and an estimate of unlocked rewards; army/navy/air experience; the temporary doctrine cost reductions with uses left. include_catalog:true adds, per empty slot, the adoptable grand doctrines or the subdoctrines of the track with their script costs and costs after the best reduction (availability triggers are not evaluated). Validated live: grand doctrines, experience and cost reductions; track mastery fields are validated:false until a track holds a subdoctrine on screen.","inputSchema":{"type":"object","properties":{"include_catalog":{"type":"boolean"}},"additionalProperties":false}})
+    json!({"name":"hoi4_doctrines","description":"Own doctrines read from game memory (no input, no lease, never pauses). Per folder (land, naval, air, special_forces): the grand doctrine (id, loc key, XP cost and type), every track with its subdoctrine, mastery, banked mastery and an estimate of unlocked rewards; army/navy/air experience; the temporary doctrine cost reductions with uses left. include_catalog:true adds, per empty slot, the adoptable grand doctrines or the subdoctrines of the track with their script costs and costs after the reductions held for the folder (the game adds them: price = base x (1 - sum); `cost_reduction` per folder) (availability triggers are not evaluated). Validated live: grand doctrines, experience and cost reductions; track mastery fields are validated:false until a track holds a subdoctrine on screen.","inputSchema":{"type":"object","properties":{"include_catalog":{"type":"boolean"}},"additionalProperties":false}})
 }
 
 #[cfg(test)]
@@ -843,7 +847,7 @@ mod tests {
         let land = &v["folders"][0];
         assert_eq!(land["folder"], json!("land"));
         assert_eq!(land["grand_doctrine"]["id"], json!("new_mobile_warfare"));
-        assert_eq!(land["best_cost_reduction"], json!(0.5));
+        assert_eq!(land["cost_reduction"], json!(0.5));
         let t0 = &land["tracks"][0];
         assert_eq!(t0["track"], json!("infantry"));
         assert_eq!(t0["subdoctrine"]["id"], json!("mobile_infantry"));
@@ -871,8 +875,29 @@ mod tests {
     #[test]
     fn spent_reductions_do_not_lower_costs() {
         let s = snap();
-        assert_eq!(best_reduction(&s, 0xaa), 0.5);
-        assert_eq!(best_reduction(&s, 0xbb), 0.0);
+        assert_eq!(held_reduction(&s, 0xaa), 0.5);
+        assert_eq!(held_reduction(&s, 0xbb), 0.0);
+    }
+
+    #[test]
+    fn every_held_reduction_adds_to_the_price_cut() {
+        // s129a: Grand Battleplan at base 100 with a 50% and a 25% reduction held cost 25, not 50
+        let mut s = snap();
+        s.reductions.push(RawReduction {
+            name: "second".into(),
+            uses_left: 1,
+            reduction: 0.25,
+            folder_template: 0xaa,
+        });
+        assert_eq!(held_reduction(&s, 0xaa), 0.75);
+        // never more than the whole price
+        s.reductions.push(RawReduction {
+            name: "third".into(),
+            uses_left: 2,
+            reduction: 0.5,
+            folder_template: 0xaa,
+        });
+        assert_eq!(held_reduction(&s, 0xaa), 1.0);
     }
 
     #[test]

@@ -314,7 +314,7 @@ pub(super) fn check_with(
     let have = doctrines::xp_index(&t.xp_type)
         .map(|i| snapshot.xp[i])
         .unwrap_or(0.0);
-    let reduction = doctrines::best_reduction(snapshot, raw.template);
+    let reduction = doctrines::held_reduction(snapshot, raw.template);
     let cost = t.xp_cost.map(|c| c * (1.0 - reduction));
     // The cost modifiers (`<folder>_doctrine_cost_factor`) are not read, so
     // only a clear shortfall refuses; the game disables Unlock otherwise.
@@ -1534,7 +1534,7 @@ mod tests {
         assert_eq!(cost_number("none"), None);
     }
     #[test]
-    fn best_cost_reduction_lowers_the_estimate() {
+    fn held_cost_reductions_add_up_in_the_estimate() {
         let c = cat();
         let mut s = snap(None, vec![], 55.0);
         s.reductions.push(RawReduction {
@@ -1545,6 +1545,14 @@ mod tests {
         });
         let t = resolve(&s, &c, "new_mobile_warfare", None).unwrap();
         assert_eq!(check(&s, &c, &t).unwrap().cost, Some(50.0));
+        // a second reduction held adds to the first (the game sums them)
+        s.reductions.push(RawReduction {
+            name: "event".into(),
+            uses_left: 1,
+            reduction: 0.25,
+            folder_template: 0xaa,
+        });
+        assert_eq!(check(&s, &c, &t).unwrap().cost, Some(25.0));
     }
 
     #[test]

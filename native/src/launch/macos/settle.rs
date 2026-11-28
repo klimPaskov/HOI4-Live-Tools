@@ -114,6 +114,21 @@ pub(super) fn focus(active: Option<&str>, key_completed: bool, key: &str) -> Ver
     }
 }
 
+/// National focus posted through the in-process module: the game runs the command on its next frame, so while
+/// `early` (inside the post's settle grace) an empty slot is not yet an answer and stays `Unknown`; after it the
+/// plain focus rule decides. A focus started by the click path is read the same way with `early` false.
+pub(super) fn focus_posted(
+    active: Option<&str>,
+    key_completed: bool,
+    key: &str,
+    early: bool,
+) -> Verdict {
+    match focus(active, key_completed, key) {
+        Verdict::Unchanged if early => Verdict::Unknown,
+        v => v,
+    }
+}
+
 /// Army identities taken from a `hoi4_armies`-shaped view. Movement, strength,
 /// states, commanders and plans are deliberately not captured: they drift.
 #[derive(Debug, Default)]
@@ -625,6 +640,16 @@ mod tests {
         assert_eq!(focus(None, false, "a"), Verdict::Unchanged);
         assert_eq!(focus(None, true, "a"), Verdict::Reached);
         assert_eq!(focus(Some("b"), false, "a"), Verdict::Unknown);
+    }
+
+    #[test]
+    fn a_focus_posted_in_process_waits_out_the_next_frame_before_not_applied() {
+        // g129a: the slot read empty 3 ms after the post and the focus ran from that day
+        assert_eq!(focus_posted(None, false, "a", true), Verdict::Unknown);
+        assert_eq!(focus_posted(None, false, "a", false), Verdict::Unchanged);
+        assert_eq!(focus_posted(Some("a"), false, "a", true), Verdict::Reached);
+        assert_eq!(focus_posted(None, true, "a", true), Verdict::Reached);
+        assert_eq!(focus_posted(Some("b"), false, "a", false), Verdict::Unknown);
     }
 
     #[test]

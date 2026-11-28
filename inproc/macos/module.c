@@ -404,6 +404,9 @@ typedef void *(*alloc_fn)(void *, uint64_t, uint64_t);
 #define J2_DIVS 512
 
 #define J2_MAX 32
+/* engineer 136: the values a request carries. A key travels as its character codes, and the game's keys run longer than
+ * 32 (72 of the 156 faction goals of 1.20.1, character keys up to 44): 64 values, a key of up to 63 characters. */
+#define J2_VALS 64
 /* engineer 106: the order kind COrderSetParadropSourceCommand creates (1.20.0.0 exec 0x10094bba0: CreateOrder(group, 4)) */
 #define PARADROP_ORDER_KIND 4
 enum { R_NONE = 0, R_POSTED, R_INVALID, R_NOT_OWN, R_BAD_OBJ, R_BAD_OBJ2, R_DROPPED, R_UNEXPECTED, R_SKIPPED, R_CAN_DO };
@@ -414,7 +417,7 @@ static const char *const R_NAMES[] = {"none", "posted", "refused_by_game_check",
 typedef struct {
     int refs;
     const cmd_type *ct;
-    int n; uint64_t obj[J2_MAX]; int64_t val[J2_MAX]; uint64_t obj2; int64_t flag; long id;
+    int n; uint64_t obj[J2_MAX]; int64_t val[J2_VALS]; uint64_t obj2; int64_t flag; long id;
     long long queued_us, deadline_us;
     int ran, main_thread, forbid, requeues, unexplained, posted, refused, checked; /* checked: engineer 122, check-only answers */
     int32_t player_tag, region_id;
@@ -433,7 +436,7 @@ typedef struct {
      * short form: at most 22 bytes), divisions not yet in an army are legal for a new army / a transfer */
     uint64_t grp_before[J2_DIVS]; char name[24]; int nname; int allow_free;
     /* engineer 125: justify: the war goal type's key (the game's own key, e.g. take_state) */
-    char wgkey[40];
+    char wgkey[64];
     /* events (engineer 76): the window's pending id, event, its handle, the country, the option chosen (shown place ->
      * the event's own option index) */
     int32_t ev_id, ev_country, ev_option; uint64_t ev_event, ev_handle;
@@ -880,6 +883,50 @@ static uint64_t hashdb_item_by_key(const stage2_table *t, const char *key) {
     }
     return 0;
 }
+/* engineer 133: a continuous focus by its name, as the set command's own reader resolves it: the database's pointer
+ * array, each item's FNV-1a name hash first, then its name. Bounded by the database's own count. */
+static uint64_t cfocus_by_key(const stage2_table *t, const char *key) {
+    uint64_t slot = 0, db = 0, arr = 0; int32_t cnt = 0;
+    if (!t->cf_got || !sq(t->cf_got + (uint64_t)g_slide, &slot) || !plausible(slot) || !sq(slot, &db) || !plausible(db) ||
+        !sread(db + t->cf_cnt_off, &cnt, 4) || cnt <= 0 || cnt > 4096 || !sq(db + t->cf_arr_off, &arr) || !plausible(arr))
+        return 0;
+    uint32_t want = 0x811c9dc5u;
+    for (const char *c = key; *c; c++) want = (want ^ (uint8_t)*c) * 0x1000193u;
+    for (int32_t i = 0; i < cnt; i++) {
+        uint64_t it = 0; uint32_t hash = 0; char nm[64];
+        if (!sq(arr + 8 * (uint64_t)i, &it) || !plausible(it) || !sread(it + t->cf_hash_off, &hash, 4) || hash != want) continue;
+        if (read_string(it + t->cf_name_off, nm, sizeof nm) && !strcmp(nm, key)) return it;
+    }
+    return 0;
+}
+/* engineer 136: the player's own political advisor whose character's key is `key`, walked as the intelligence slot
+ * command's own reader walks it (country +chars -> list: data, count; a CAdvisor's character +char, its token +tok; the
+ * advisor's slot string +slot = "political_advisor"). Bounded by the list's own count (<= 1024). */
+static uint64_t f2_advisor_by_key(uint64_t country, const char *key) {
+    const stage2_table *t = &g_t.st2;
+    uint64_t chars = 0, data = 0; int32_t cnt = 0;
+    if (!t->f2_slot_ok || !sq(country + t->f2_chars_off, &chars) || !plausible(chars) ||
+        !sq(chars + t->f2_adv_list_off, &data) || !plausible(data) ||
+        !sread(chars + t->f2_adv_list_off + t->f2_adv_cnt_off, &cnt, 4) || cnt <= 0 || cnt > 1024)
+        return 0;
+    for (int32_t i = 0; i < cnt; i++) {
+        uint64_t a = 0, ch = 0; int32_t tok = 0; char nm[64], slot[32];
+        if (!sq(data + 8 * (uint64_t)i, &a) || !plausible(a) || !sq(a + t->f2_adv_char_off, &ch) || !plausible(ch) ||
+            !sread(ch + t->f2_char_tok_off, &tok, 4) || tok <= 0)
+            continue;
+        if (!read_string(a + t->f2_adv_slot_off, slot, sizeof slot) || strcmp(slot, "political_advisor")) continue;
+        if (mio_str(mio_rd_cb, mio_name_cb(NULL, tok), nm, sizeof nm) && !strcmp(nm, key)) return a;
+    }
+    return 0;
+}
+/* engineer 136: the player's faction (country +holder -> +faction, the faction family's facts), 0 without one */
+static uint64_t f2_faction_of(uint64_t country) {
+    uint64_t hold = 0, f = 0;
+    if (!g_t.st2.fg_holder_off || !sq(country + g_t.st2.fg_holder_off, &hold) || !plausible(hold) ||
+        !sq(hold + g_t.st2.fg_faction_off, &f) || !plausible(f))
+        return 0;
+    return f;
+}
 static uint64_t war_goal_type(const char *key) {
     const diplo_facts *d = &g_t.st2.diplo;
     return db_item_by_key(d->wgt_got, d->wgt_arr_off, d->wgt_cnt_off, d->wgt_tok_off, key);
@@ -1218,6 +1265,34 @@ static void run_job2(void *ctx) {
         else if (g_t.st2.fg_got && sq((uint64_t)(uintptr_t)pcn + g_t.st2.fg_holder_off, &hold) && plausible(hold) &&
                  !(sq(hold + g_t.st2.fg_faction_off, &j->faction) && plausible(j->faction)))
             j->faction = 0;
+    }
+    if (!strncmp(ct->spec->op, "faction2.", 9)) {
+        /* engineer 136: the player's faction for the read-back; intel_slot: the object is the player's own political
+         * advisor whose character's key the request names (taken on the main thread from the country's own list) */
+        uint64_t cf = g_t.st2.diplo.country_of + (uint64_t)g_slide;
+        void *pcn = g_t.st2.diplo.country_of && code_ptr(cf) ? ((country_of_fn)(uintptr_t)cf)(&j->player_tag) : NULL;
+        if (!pcn) { j->res[0] = R_BAD_OBJ; snprintf(j->reason, sizeof j->reason, "the player's country is unreadable"); finish2(j); return; }
+        j->faction = f2_faction_of((uint64_t)(uintptr_t)pcn);
+        if (!strcmp(ct->spec->op, "faction2.intel_slot")) {
+            j->obj[0] = f2_advisor_by_key((uint64_t)(uintptr_t)pcn, j->wgkey);
+            if (!j->obj[0]) { j->res[0] = R_BAD_OBJ; snprintf(j->reason, sizeof j->reason, "no political advisor of character %s in the player's advisors", j->wgkey); finish2(j); return; }
+        }
+    }
+    if (!strcmp(ct->spec->op, "cfocus.drop")) {
+        /* engineer 133: the object is the player's own country (the command carries only the tag) */
+        uint64_t cf = g_t.st2.diplo.country_of + (uint64_t)g_slide;
+        void *pcn = g_t.st2.diplo.country_of && code_ptr(cf) ? ((country_of_fn)(uintptr_t)cf)(&j->player_tag) : NULL;
+        if (!pcn) { j->res[0] = R_BAD_OBJ; snprintf(j->reason, sizeof j->reason, "the player's country is unreadable"); finish2(j); return; }
+        j->obj[0] = (uint64_t)(uintptr_t)pcn;
+    }
+    if (!strncmp(ct->spec->op, "decrypt.", 8)) {
+        /* engineer 133: the object is the TARGET country (exactly a CCountry, the class the type's check names), taken from
+         * the target's tag (vals[0]) on the main thread; not ourselves (the game's own check refuses that too) */
+        int32_t tt = (int32_t)j->val[0];
+        uint64_t cf = g_t.st2.diplo.country_of + (uint64_t)g_slide;
+        void *tc = tt > 0 && tt != j->player_tag && g_t.st2.diplo.country_of && code_ptr(cf) ? ((country_of_fn)(uintptr_t)cf)(&tt) : NULL;
+        if (!tc) { j->res[0] = R_BAD_OBJ; snprintf(j->reason, sizeof j->reason, "the target country %d is not another live country", tt); finish2(j); return; }
+        j->obj[0] = (uint64_t)(uintptr_t)tc;
     }
     int32_t snd = -1;
     if (!sread(q + g_t.post.sender_src, &snd, 4) || snd < 0) { snprintf(j->reason, sizeof j->reason, "sender unreadable"); finish2(j); return; }
@@ -1729,7 +1804,7 @@ static int be_post2(const char *op, const char *objs, const char *vals, const ch
     if (!j) return 0;
     j->refs = 2; j->ct = ct; j->id = id; j->flag = flag;
     j->n = parse_list_u64(objs, j->obj, J2_MAX);
-    int nv = vals && *vals ? parse_list_i64(vals, j->val, J2_MAX) : 0;
+    int nv = vals && *vals ? parse_list_i64(vals, j->val, J2_VALS) : 0;
     const char *why = NULL;
     if (ct->spec->auth_kind == AUTH_DIPLO) {
         /* engineer 78 / 118 / 122: every diplomatic action, hand-written (diplomacy.*) or from the catalog (diplomacy2.*):
@@ -1750,7 +1825,7 @@ static int be_post2(const char *op, const char *objs, const char *vals, const ch
             why = "vals: the receiving country's tag id, then the enemy's tag id (another country)";
         else if (!jus && !tgl && (nv != 1 || j->val[0] < 1 || j->val[0] > 100000)) why = "vals: the receiving country's tag id";
         else if (jus && (nv < 2 || nv - 1 >= (int)sizeof j->wgkey || j->val[0] < 1 || j->val[0] > 100000))
-            why = "vals: the receiving country's tag id, then the war goal type's key as character codes (1..39)";
+            why = "vals: the receiving country's tag id, then the war goal type's key as character codes (1..63)";
         else if ((flag != 0 && flag != 2) || (obj2 && *obj2) || (!jus && provs && *provs)) why = "diplomacy ops take flag 0 (post) or 2 (check only) and no obj2 or provs";
         else if (!wants_divs && divs && *divs) why = "this diplomatic action takes no divs";
         else if (lic && ((j->ndiv = parse_list_u64(divs ? divs : "", j->divs, 16)) < 1)) why = "divs: 1 to 16 comma-separated design (CEquipmentVariant) addresses of the licensor";
@@ -2067,7 +2142,7 @@ static int be_post2(const char *op, const char *objs, const char *vals, const ch
             if (strcmp(op, "leader.learn_trait")) why = "unknown leader op";
             else if (j->n != 1) why = "exactly one leader";
             else if (flag || (obj2 && *obj2) || (provs && *provs) || (divs && *divs)) why = "leader.learn_trait takes no flag, obj2, provs or divs";
-            else if (nv < 1 || nv >= (int)sizeof j->wgkey) why = "vals: the trait's key as character codes (1..32)";
+            else if (nv < 1 || nv >= (int)sizeof j->wgkey) why = "vals: the trait's key as character codes (1..63)";
             for (int k = 0; !why && k < nv; k++) {
                 int64_t ch = j->val[k];
                 if (!((ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') || (ch >= '0' && ch <= '9') || ch == '_')) why = "the trait key is letters, digits and _ only";
@@ -2082,7 +2157,7 @@ static int be_post2(const char *op, const char *objs, const char *vals, const ch
         nv = 0;
     } else if (!strncmp(op, "faction.", 8)) {
         /* engineer 131: the faction leader's own choices.
-         *   goal:      objs = 0 (one placeholder); vals = the goal's key as character codes (1..39, as justify passes its war
+         *   goal:      objs = 0 (one placeholder); vals = the goal's key as character codes (1..63, as justify passes its war
          *              goal key); the goal comes from the game's own faction goal database by that key and must be exactly
          *              a CFactionGoal; a free slot of its category only (no replaced goal); the game's own "can do"
          *              decides the rest (a faction, the goal available for it, the slot, the initiative)
@@ -2093,7 +2168,7 @@ static int be_post2(const char *op, const char *objs, const char *vals, const ch
         else if (j->n != 1 || j->obj[0] != 0) why = "faction ops name no object: objs = 0";
         else if (flag || (obj2 && *obj2) || (provs && *provs) || (divs && *divs)) why = "faction ops take no flag, obj2, provs or divs";
         else if (!goal && nv) why = "faction.spymaster takes no vals";
-        else if (goal && (nv < 1 || nv >= (int)sizeof j->wgkey)) why = "vals: the goal's key as character codes (1..39)";
+        else if (goal && (nv < 1 || nv >= (int)sizeof j->wgkey)) why = "vals: the goal's key as character codes (1..63)";
         for (int k = 0; goal && !why && k < nv; k++) {
             int64_t ch = j->val[k];
             if (!((ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') || (ch >= '0' && ch <= '9') || ch == '_')) why = "the goal key is letters, digits and _ only";
@@ -2105,6 +2180,77 @@ static int be_post2(const char *op, const char *objs, const char *vals, const ch
             if (!j->obj[0]) why = "no faction goal of that key in the game's goal database";
         }
         nv = 0;
+    } else if (!strncmp(op, "decrypt.", 8)) {
+        /* engineer 133: the agency's cipher work.
+         *   start:    objs = 0 (one placeholder); vals = the target country's tag id, then 1 (start) or 0 (stop)
+         *   activate: objs = 0; vals = the target country's tag id
+         * The module takes the target country itself (main thread); the game's own "can do" decides the rest (a valid
+         * target not decrypted yet / being decrypted; a broken cipher whose bonus is not active) */
+        int act = !strcmp(op, "decrypt.activate");
+        if (!act && strcmp(op, "decrypt.start")) why = "unknown decrypt op";
+        else if (j->n != 1 || j->obj[0] != 0) why = "decrypt ops name no object: objs = 0 (vals: the target's tag id)";
+        else if (flag || (obj2 && *obj2) || (provs && *provs) || (divs && *divs)) why = "decrypt ops take no flag, obj2, provs or divs";
+        else if (act ? nv != 1 : nv != 2) why = act ? "vals: the target country's tag id" : "vals: the target country's tag id, then 1 (start) or 0 (stop)";
+        else if (j->val[0] < 1 || j->val[0] > 100000) why = "the target's tag id is outside 1..100000";
+        else if (!act && j->val[1] != 0 && j->val[1] != 1) why = "start is 1, stop is 0";
+    } else if (!strncmp(op, "cfocus.", 7)) {
+        /* engineer 133: the continuous focus.
+         *   set:  objs = 0 (one placeholder); vals = the focus's name as character codes (1..63); the focus comes from the
+         *         game's own continuous focus database by that name and must be exactly a CContinuousNationalFocus; the
+         *         game's own "can do" decides the rest (the palette unlocked, the focus allowed and available)
+         *   drop: objs = 0; nothing else: the module takes the player's own country (the command carries only the tag) */
+        int set = !strcmp(op, "cfocus.set");
+        if (!set && strcmp(op, "cfocus.drop")) why = "unknown cfocus op";
+        else if (j->n != 1 || j->obj[0] != 0) why = "cfocus ops name no object: objs = 0";
+        else if (flag || (obj2 && *obj2) || (provs && *provs) || (divs && *divs)) why = "cfocus ops take no flag, obj2, provs or divs";
+        else if (!set && nv) why = "cfocus.drop takes no vals";
+        else if (set && (nv < 1 || nv >= (int)sizeof j->wgkey)) why = "vals: the focus's name as character codes (1..63)";
+        for (int k = 0; set && !why && k < nv; k++) {
+            int64_t ch = j->val[k];
+            if (!((ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') || (ch >= '0' && ch <= '9') || ch == '_')) why = "the focus name is letters, digits and _ only";
+            else j->wgkey[k] = (char)ch;
+        }
+        if (set && !why) {
+            j->wgkey[nv] = 0;
+            j->obj[0] = cfocus_by_key(&g_t.st2, j->wgkey);
+            if (!j->obj[0]) why = "no continuous focus of that name in the game's continuous focus database";
+        }
+        nv = 0;
+    } else if (!strncmp(op, "exercise.", 9)) {
+        /* engineer 136: the exercise of own orders groups (armies or army groups; 1..32, one command each); vals = start
+         * 1 / stop 0, then stop at the training maximum 1 / 0 (stop: 0). The game's own check decides the rest. */
+        if (strcmp(op, "exercise.set")) why = "unknown exercise op";
+        else if (j->n < 1) why = "exercise: 1..32 own armies or army groups";
+        else if (nv != 2 || (j->val[0] != 0 && j->val[0] != 1) || (j->val[1] != 0 && j->val[1] != 1)) why = "vals: start 1 / stop 0, then stop at the maximum 1 / 0";
+        else if (j->val[0] == 0 && j->val[1] != 0) why = "a stop takes stop at the maximum 0";
+        else if (flag || (obj2 && *obj2) || (provs && *provs) || (divs && *divs)) why = "exercise takes no flag, obj2, provs or divs";
+        nv = 0;
+    } else if (!strncmp(op, "faction2.", 9)) {
+        /* engineer 136: the faction's intelligence slots and joint research.
+         *   intel_slot:       objs = 0 (one placeholder); vals = the slot (0 spymaster, 1 head of cryptology, 2 head of
+         *                     counter intelligence, 3 head of operations; below the slot count the game's getter reads), then
+         *                     the advisor's character key as character codes (1..63); the module takes that political
+         *                     advisor from the player's own advisors (main thread); the game's own "can do" decides the rest
+         *                     (a faction, the slot free or ours, the faction initiative)
+         *   program:          objs = ONE own facility (NProject::CProgram); nothing else
+         *   attach_scientist: objs = ONE own scientist (CCharacter); obj2 = a facility of the faction's joint research */
+        int is = !strcmp(op, "faction2.intel_slot"), pg = !strcmp(op, "faction2.program"), as = !strcmp(op, "faction2.attach_scientist");
+        if (!is && !pg && !as) why = "unknown faction2 op";
+        else if (flag || (provs && *provs) || (divs && *divs)) why = "faction2 ops take no flag, provs or divs";
+        else if (is && (j->n != 1 || j->obj[0] != 0)) why = "faction2.intel_slot names no object: objs = 0";
+        else if (is && (obj2 && *obj2)) why = "faction2.intel_slot takes no obj2";
+        else if (is && (nv < 2 || nv > (int)sizeof j->wgkey)) why = "vals: the slot, then the advisor's character key as character codes (1..63)";
+        else if (is && (j->val[0] < 0 || (int64_t)j->val[0] >= (int64_t)g_t.st2.f2_nslots)) why = "the slot is outside the game's slot count";
+        else if (!is && j->n != 1) why = "faction2: exactly one object";
+        else if (!is && nv) why = "this op takes no vals";
+        else if (pg && obj2 && *obj2) why = "faction2.program takes no obj2";
+        else if (as) { uint64_t o2[1]; if (parse_list_u64(obj2 ? obj2 : "", o2, 1) != 1) why = "obj2: one hex address (the facility)"; else j->obj2 = o2[0]; }
+        for (int k = 1; is && !why && k < nv; k++) {
+            int64_t ch = j->val[k];
+            if (!((ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') || (ch >= '0' && ch <= '9') || ch == '_')) why = "the character key is letters, digits and _ only";
+            else j->wgkey[k - 1] = (char)ch;
+        }
+        if (is && !why) j->wgkey[nv - 1] = 0;
     } else if (!strncmp(op, "navyhq.", 7)) {
         /* engineer 102: a naval headquarters' admiral, as the game's own command (its AI and two UI sites build it).
          *   admiral: objs = ONE own admiral (CUnitLeader, the auth object); obj2 = the headquarters building item
@@ -2443,6 +2589,42 @@ static int be_post2(const char *op, const char *objs, const char *vals, const ch
         else {
             reads_t r; do_reads(&r);
             if (!(r.ok && r.has_date && r.paused)) snprintf(j->reason, sizeof j->reason, "posted; the faction's goal list does not hold the goal after 3 s in a running game");
+            else snprintf(j->reason, sizeof j->reason, "posted; not executed yet (game paused)");
+        }
+    }
+    /* faction2 (engineer 136): intel_slot: the slot record holds our advisor and our tag; program: the faction's joint
+     * research list holds the facility's own handle. 3 s, paused-aware. attach_scientist has no module read-back (the
+     * facility may be an ally's): posted after the game's own check, the MCP tool reads the scientist back. */
+    if ((!strcmp(op, "faction2.intel_slot") || !strcmp(op, "faction2.program")) && j->posted && j->faction) {
+        const stage2_table *t = &g_t.st2;
+        int slot = !strcmp(op, "faction2.intel_slot");
+        uint64_t want = 0;
+        if (!slot) sq(j->obj[0] + t->f2_prog_handle_off, &want);
+        long long start = mono_us();
+        pending = 1;
+        while (pending && mono_us() - start < 3000000) {
+            if (slot) {
+                uint64_t recs = 0, adv = 0; int32_t tag = 0;
+                uint64_t rec = 0;
+                if (sq(j->faction + t->f2_slots_off + t->f2_recs_off, &recs) && plausible(recs)) {
+                    rec = recs + (uint64_t)j->val[0] * t->f2_rec_stride;
+                    if (sq(rec, &adv) && sread(rec + t->f2_rec_tag_off, &tag, 4) && adv == j->obj[0] && tag == j->player_tag) pending = 0;
+                }
+            } else if (want) {
+                int32_t cnt = 0; uint64_t data = 0;
+                if (sread(j->faction + t->f2_prog_off + t->f2_prog_cnt_off, &cnt, 4) && cnt > 0 && cnt <= 256 &&
+                    sq(j->faction + t->f2_prog_off + t->f2_prog_data_off, &data) && plausible(data))
+                    for (int32_t i = 0; pending && i < cnt; i++) { uint64_t h = 0; if (sq(data + 8 * (uint64_t)i, &h) && h == want) pending = 0; }
+            }
+            if (pending) usleep(2000);
+        }
+        if (!pending) {
+            executed = j->posted; rb_us = mono_us() - t0;
+            if (slot) snprintf(rbx, sizeof rbx, ",\"slot\":%lld,\"advisor\":\"%s\"", (long long)j->val[0], j->wgkey);
+            else snprintf(rbx, sizeof rbx, ",\"joint_research\":true");
+        } else {
+            reads_t r; do_reads(&r);
+            if (!(r.ok && r.has_date && r.paused)) snprintf(j->reason, sizeof j->reason, slot ? "posted; the faction's slot does not hold our advisor after 3 s in a running game" : "posted; the faction's joint research does not list the facility after 3 s in a running game");
             else snprintf(j->reason, sizeof j->reason, "posted; not executed yet (game paused)");
         }
     }

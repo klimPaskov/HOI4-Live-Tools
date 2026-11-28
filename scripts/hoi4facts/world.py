@@ -1231,6 +1231,7 @@ class World:
                             out["production"].append({"type": get1(eq, "type") if isinstance(eq, list) else None,
                                                       "version": get1(eq, "version_name") if isinstance(eq, list) else None,
                                                       "factories": num(get1(b, "requested_factories")),
+                                                      "efficiency": num(get1(b, "efficiency")),
                                                       "src": self.src(path, ln)})
                     run_effects(v, ctx, prod, with_line=True)
 

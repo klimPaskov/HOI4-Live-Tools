@@ -1981,6 +1981,12 @@ impl State {
         self.bad_set.insert(key.clone(), (now, self.wall_now()));
         self.bad.insert(key, now + hours);
     }
+    /// Ends a skip timer at once (the state it waited on changed).
+    fn unskip(&mut self, kind: &str, key: &str) {
+        let key = skip_key(kind, key);
+        self.bad.remove(&key);
+        self.bad_set.remove(&key);
+    }
     /// Whether a skip timer still runs. The timers count game hours; while the game stands
     /// still (the setup before the first unpause, a host's pause) no game hour passes, so a
     /// retry timer (a span of at most STILL_RETRY) set in the current game hour ends after the
@@ -2531,15 +2537,10 @@ impl State {
                 Err(e)
             }
             Err(e) if self.stop_on_failure => Err(e),
-            Err(e) => {
-                let mut text = format!("{}: {}", e.code, e.message);
-                let mut end = text.len().min(160);
-                while !text.is_char_boundary(end) {
-                    end -= 1;
-                }
-                text.truncate(end);
-                Ok((false, text))
-            }
+            // the whole reason: the ledger, the give-up message and the lessons read the game's
+            // answer after the code (a refusal cut at 160 characters lost the game check's own
+            // condition, which is what the next decision needs)
+            Err(e) => Ok((false, format!("{}: {}", e.code, e.message))),
             Ok(body) => {
                 self.last_result = body["result"].clone();
                 let status = body["receipt"]["status"].as_str().unwrap_or("").to_string();
@@ -2582,9 +2583,7 @@ impl State {
                             false,
                             match detail["refused"].as_str() {
                                 Some(code) => {
-                                    let msg: String =
-                                        text(&detail["message"]).chars().take(160).collect();
-                                    format!("{status}: {code}: {msg}")
+                                    format!("{status}: {code}: {}", text(&detail["message"]))
                                 }
                                 None => status,
                             },
@@ -4717,12 +4716,26 @@ fn focus_lane_inner(
                 json!({"focus": key}),
                 "fo",
             )?;
-            if ok {
+            let code = why.split(':').next().unwrap_or("").trim();
+            if ok || matches!(code, "nothing_to_change" | "focus_completed") {
+                // started, or already running or done (the tool read it so before any input):
+                // not a refusal of the key
                 state.stages.focus_why.remove(&key);
                 state.stages.focus_gui_fails.remove(&key);
                 state.stages.focus_refused_unjudged.remove(&key);
+                state.stages.focus_refused.remove(&key);
                 state.stages.focus = Some((format!("focus: started {key}"), false));
-                return Ok(Some(format!("focus {key}")));
+                return Ok(Some(if ok {
+                    format!("focus {key}")
+                } else {
+                    format!("focus {key}: already ({why})")
+                }));
+            }
+            if code == "focus_slot_busy" {
+                // another focus runs (this tick's read was older than the tool's): the key is not
+                // refused, the focus step waits for the slot
+                state.stages.focus = Some((format!("focus: slot busy ({why})"), false));
+                return Ok(Some(format!("focus {key}: false {why}")));
             }
             // A focus the game disables (requirements, exclusive branch) waits 10 game days
             // (6 game hours was under a second at speed 3) and does not hold up the next key.
@@ -5078,7 +5091,7 @@ const FAIR_BUDGET: std::time::Duration = std::time::Duration::from_millis(1500);
 /// choosin a research, spending pp, etc"). HEAVY: many inputs or reads, or orders whose timing
 /// matters within a day: speed 3 from its first action until it has been quiet for a while.
 /// A lane not listed is heavy. (lane, minor, why)
-pub(super) const LANE_WEIGHT: [(&str, bool, &str); 51] = [
+pub(super) const LANE_WEIGHT: [(&str, bool, &str); 52] = [
     ("research", true, "one pick in the research view"),
     (
         "factories",
@@ -5099,6 +5112,7 @@ pub(super) const LANE_WEIGHT: [(&str, bool, &str); 51] = [
         "an agency upgrade or operative: one pick",
     ),
     ("country", true, "a country-wide setting: one click"),
+    ("continuous_focus", true, "one continuous focus pick"),
     ("occupation", true, "an occupation law: one pick"),
     ("import_budget", true, "a trade budget setting: one click"),
     ("fuel", true, "a fuel setting: one click"),
@@ -16287,7 +16301,7 @@ mod tests {
     }
 
     #[test]
-    fn refused_action_diagnostics_truncate_unicode_without_panicking() {
+    fn refused_action_diagnostics_keep_the_whole_reason() {
         let reads = fake(vec![]);
         let tools = ActionReplies {
             reads: &reads,
@@ -16298,8 +16312,7 @@ mod tests {
             .act(&tools, "l", "hoi4_army_front", json!({}), "wr")
             .unwrap();
         assert!(!ok);
-        assert!(reason.starts_with("invalid_target: 界"));
-        assert!(reason.len() <= 160);
+        assert_eq!(reason, format!("invalid_target: {}", "界".repeat(100)));
     }
 
     #[test]
