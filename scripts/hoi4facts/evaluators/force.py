@@ -101,7 +101,8 @@ def needed(sit, enemy, war_date=None, axes=None, line=None, attackers=None):
     refills = math.ceil(reserve * est.get("width", 1.0) / max(1, axes) / max(battle_w or 1, 1))
     attack = axes * wave * (1 + refills)
     ours = len(sit.world.oob(sit.tag).get("divisions") or [])
-    return {"enemy": army, "enemy_template": ewhy, "front_provinces": len(front), "terrain": shares,
+    return {"enemy": army, "enemy_template": ewhy, "enemy_division_width": est.get("width"),
+            "front_provinces": len(front), "terrain": shares,
             "battle_width": battle_w, "line_template": lt["battalions"], "line_width": lt["width"], "R_def": r_def,
             "their_width_per_province": round(their_w, 1), "hold_per_province": hold_each, "hold": hold,
             "axes": axes, "attack_template": best_att["battalions"], "attack_width": best_att["width"],

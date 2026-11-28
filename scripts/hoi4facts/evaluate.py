@@ -261,12 +261,16 @@ def cmd_research(a, sit):
 
 def text_air(r):
     t = r["terms"]
-    return [f"AIR need for {r.get('country', '')} at {r.get('date', '')} against {', '.join(r['enemies'])}: "
-            f"{r['fighters']} fighters, {r['cas']} close air support (at most {r['cas_cap']} join; "
-            f"{r['cas_requires']})",
-            f"  fighters: {r['why']['fighters']}",
-            f"  cas: {r['why']['cas']}",
-            f"  our fighter: {t['our_design']}; their best: {t['their_airframe']}; {t['src']}"]
+    out = [f"AIR need for {r.get('country', '')} at {r.get('date', '')} against {', '.join(r['enemies'])}: "
+           f"{r['fighters']} fighters, {r['cas']} close air support (at most {r['cas_cap']} join, {r['cas_per_axis']} "
+           f"an axis; {r['cas_requires']})",
+           f"  fighters: {r['why']['fighters']}",
+           f"  cas: {r['why']['cas']}"]
+    for kind, b in (r.get("build") or {}).items():
+        out.append(f"  build {kind} by {r.get('date', '')}: {b['why']}")
+    out.append(f"  our fighter: {t['our_design']}; their best: {t['their_airframe']}; {t['src']}; duel defines "
+               f"{t['duel_defines']}")
+    return out
 
 
 def cmd_air(a, sit):

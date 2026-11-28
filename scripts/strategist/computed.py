@@ -105,7 +105,8 @@ def run(spec, game_dir, mods=(), dlcs=None):
     step("subdoctrine", lambda: _ev("force").subdoctrines(wsit, enemies, grand=grand))
     step("supply", lambda: _ev("logistics").axis_supply(wsit, enemies[0]) if enemies else None)
     step("air", lambda: _ev("air").need(wsit, enemies, axes=(out.get("force") or {}).get("axes") or 1,
-                                        fighter_ratio=spec.get("fighter_ratio"), war_date=war))
+                                        fighter_ratio=spec.get("fighter_ratio"), war_date=war,
+                                        front=out.get("force") if (out.get("force") or {}).get("battle_width") else None))
     step("fuel", lambda: _fuel(wsit, enemies, out, war, spec.get("war_days") or 30))
     step("training", lambda: _ev("production").training(sit, "line", count=(out.get("force") or {}).get("missing"),
                                                          need_date=war, enemies=enemies) if war else None)
@@ -180,6 +181,10 @@ def summary(d):
     put("pp_price", lambda: d["focus"]["pp_price"])
     put("air_fighters", lambda: d["air"]["fighters"])
     put("air_cas", lambda: d["air"]["cas"])
+    put("air_fighters_day_one", lambda: d["air"]["terms"]["fighters_day_one"])
+    put("air_fighter_quality", lambda: d["air"]["terms"]["quality_ratio"])
+    put("air_fighter_factories", lambda: d["air"]["build"]["fighters"]["factories"])
+    put("air_cas_factories", lambda: d["air"]["build"]["cas"]["factories"])
     put("supply_per_province", lambda: d["supply"]["per_province_mean"])
     put("fuel_days_carried", lambda: d["fuel"]["days_carried"])
     put("fuel_target", lambda: d["fuel"]["target"])
@@ -259,8 +264,12 @@ def lines(data, args_text):
                    f"(mean over {len(sp['axes'])} axes) ({cmd} supply {w} {en})")
     a = data.get("air")
     if a:
-        out.append(f"- [C] computed air need: {a['fighters']} fighters, {a['cas']} close air support "
-                   f"({cmd} air {w} {en} --war-date {data['war_date']})")
+        b = a.get("build") or {}
+        out.append(f"- [C] computed air need: {a['fighters']} fighters (quality {a['terms'].get('quality_ratio')}, "
+                   f"{a['terms'].get('fighters_day_one')} to out-number them from the first day), {a['cas']} close air "
+                   f"support ({a.get('cas_per_axis')} an axis); build by {data['war_date']}: "
+                   + ", ".join(f"{k} {v['to_build']} on {v['factories']} factories" for k, v in b.items())
+                   + f" ({cmd} air {w} {en} --war-date {data['war_date']} --axes {a['terms']['axes']})")
     fu = data.get("fuel")
     if fu:
         out.append(f"- [C] computed fuel: capacity {fu['capacity']:,}, stock at war {fu['stock_at_war']:,}, "
