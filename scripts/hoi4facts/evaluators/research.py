@@ -99,6 +99,23 @@ class Army:
         r_att, _ = template.battle(self.b.rules, div, self.enemy, True, self.b.prof)
         return (r_def * r_att) ** 0.5
 
+    def lift_extra(self, extra):
+        """(x on the standing army, x of what is built later) from extra unit modifiers [(target, {stat: factor})]
+        on top of today's technologies and doctrines (a country army modifier, a subdoctrine's blocks)."""
+        if not extra or not self.rows or self.ic <= 0:
+            return 0.0, 0.0
+        mods = list(self.base_mods) + list(extra)
+        x_mod = sum(row["n"] * row["ic"] / self.ic * (self._r(row, mods, self.base_eq) / r0 - 1)
+                    for row, r0 in zip(self.rows, self.r0) if r0)
+        x_new = x_mod
+        if self.future and self.f0[0]:
+            x_new = self._r(self.future[0], mods, self.base_eq) / self.f0[0] - 1
+        return x_mod, x_new
+
+    def units(self):
+        """Every sub-unit of the standing army and of the computed line template."""
+        return sorted({x for r in self.rows + self.future for x in r["bats"] + r["sup"]})
+
     def lift(self, tech):
         """(x from unit and category modifiers on the standing army, x from new equipment on it, [equipment it brings],
         x of what is built later: the computed line template with both, or the standing army's when there is none)."""

@@ -19,8 +19,10 @@ Rewards valued (factory-years earned from the focus's completion to the horizon,
                 shown only after a flag or a focus), at the mean value per power of the sinks the horizon's
                 power buys best first (pp_price); power at completion buys an idea held for the years left (per
                 year); a daily gain buys ideas through the years (per year squared / 2)
-  army_experience, experience_gain_army   army experience at the power it costs to buy (xp_price: the cheapest
-                daily army experience among the power sinks open now, an army chief's trait among them)
+  army_experience, experience_gain_army   army experience at the doctrine price (SinkContext.xp: the value of the
+                subdoctrines it buys, through the battle model), else at the power it costs to buy (xp_price)
+  power sinks are valued by SinkContext: value.py's weights plus army modifiers, army experience, training time and
+                research bonuses (designers and concerns); the traits of common/country_leader on ideas too
   scopes (if, every_owned_state, random_owned_controlled_state, a tag, a state) are walked; everything else is named
   in `unvalued` (navy and air experience, events, wargoals, claims): the player's or the plan's judgement
 Goals and constraints: ideology:<ideology> drops focuses that set another ruling party or add another ideology's
@@ -65,7 +67,9 @@ class Walker:
                     self.var_mods.setdefault(raw, []).append(k)
         self.vars = sit.variables()
         self.pp_price, self.pp_idea = pp_price(sit, self.base, horizon_years)
-        self.xp_price, self.xp_idea = xp_price(sit, self.pp_price, horizon_years)
+        self.xp_price, self.xp_idea = SinkContext(sit, self.base, horizon_years).xp()
+        if not self.xp_price:
+            self.xp_price, self.xp_idea = xp_price(sit, self.pp_price, horizon_years)
 
     def mods_coef(self, mods):
         """(per year held, per year squared from construction compounding, unvalued keys)."""
@@ -215,15 +219,33 @@ def _gate_open(block):
     return True
 
 
-def _tags_of(block):
-    tags, stack = set(), [block] if isinstance(block, list) else []
+def _tags_of(block, scripted=None):
+    """Tags an allowed block names (not under NOT); a scripted trigger (common/scripted_triggers) used with `yes`
+    is read through."""
+    tags, stack, seen = set(), [block] if isinstance(block, list) else [], set()
     while stack:
         for a, b in stack.pop():
             if (a or "").lower() in ("original_tag", "tag") and isinstance(b, str):
                 tags.add(b)
             elif isinstance(b, list) and (a or "").upper() != "NOT":
                 stack.append(b)
+            elif scripted and b == "yes" and a in scripted and a not in seen:
+                seen.add(a)
+                stack.append(scripted[a])
     return tags
+
+
+def _scripted_triggers(sit):
+    from ..script import parse_file
+
+    def load():
+        out = {}
+        for f in sit.game.files("common/scripted_triggers"):
+            for k, v in parse_file(f):
+                if k and isinstance(v, list):
+                    out[k] = v
+        return out
+    return sit.game.cached("eval:scripted_triggers", load)
 
 
 def pp_sinks(sit):
@@ -249,12 +271,15 @@ def pp_sinks(sit):
                                 x = val(b)
                                 if x is None and isinstance(b, list) and a == "modifier":
                                     row.update({c: val(d) for c, d in b if val(d) is not None})
-                                elif x is not None:
+                                elif x is not None and a not in TRAIT_NOT_MODIFIER and x != 0:
                                     row[a] = x
                             out[name] = row
         return out
 
+    st = _scripted_triggers(sit)
+
     def ideas():
+        tr = sit.game.cached("eval:leader_traits", traits)
         rows = []
         for f in sit.game.files("common/ideas"):
             for k, v in parse_file(f):
@@ -265,9 +290,17 @@ def pp_sinks(sit):
                         if not name or not isinstance(idea, list) or _num(get1(idea, "cost")) is None:
                             continue
                         m = get1(idea, "modifier")
-                        rows.append((name, cat, _num(get1(idea, "cost")), _tags_of(get1(idea, "allowed")),
-                                     _gate_open(get1(idea, "allowed")) and _gate_open(get1(idea, "visible")),
-                                     {a: _num(b) for a, b in m if _num(b) is not None} if isinstance(m, list) else {}))
+                        mods = {a: _num(b) for a, b in m if _num(b) is not None} if isinstance(m, list) else {}
+                        t = get1(idea, "traits")
+                        for _, tn in (t if isinstance(t, list) else []):
+                            for mk, mv in (tr.get(tn) or {}).items():
+                                mods[mk] = mods.get(mk, 0.0) + mv
+                        rb = get1(idea, "research_bonus")
+                        for a, b in (rb if isinstance(rb, list) else []):
+                            if a and _num(b) is not None:
+                                mods["research_bonus:" + a] = _num(b)
+                        rows.append((name, cat, _num(get1(idea, "cost")), _tags_of(get1(idea, "allowed"), st),
+                                     _gate_open(get1(idea, "allowed")) and _gate_open(get1(idea, "visible")), mods))
         return rows
 
     def advisors():
@@ -288,7 +321,7 @@ def pp_sinks(sit):
                             for mk, mv in (tr.get(tn) or {}).items():
                                 mods[mk] = mods.get(mk, 0.0) + mv
                         rows.append((get1(adv, "idea_token") or name, get1(adv, "slot"), _num(get1(adv, "cost")),
-                                     _tags_of(get1(adv, "allowed")) or {owner},
+                                     _tags_of(get1(adv, "allowed"), st) or {owner},
                                      _gate_open(get1(adv, "allowed")) and _gate_open(get1(adv, "visible"))
                                      and _gate_open(get1(adv, "available")), mods))
         return rows
@@ -303,11 +336,13 @@ def pp_price(sit, base, years=4.0):
     per law category and per advisor slot (political_advisor: [?: three slots]), are bought with the power the horizon
     brings (BASE_POLITICAL_POWER_INCREASE a day [?: the define's comment says weekly] + political_power_gain, x 365 x
     years); the price is their mean value per power [?: between the best sink (upper bound) and the last valued one;
-    sinks value.py does not value, army chiefs and decisions among them, are not counted, so it is low].
+    sinks valued by SinkContext: value.py's weights, army modifiers and army experience through the battle model,
+    training time, research bonuses; decisions are not counted, so it is low].
     (0, None) when none is valued."""
     rows = []
+    ctx = SinkContext(sit, base, years)
     for name, kind, cost, mods in pp_sinks(sit):
-        tot, _, _ = value.held(mods, base, 1.0)
+        tot = ctx.value(mods)[0]
         if tot > 0:
             rows.append((tot / cost, name, kind, cost))
     rows.sort(reverse=True)
@@ -331,6 +366,158 @@ def pp_price(sit, base, years=4.0):
         return 0.0, None
     return got / spent, (f"mean of {len(names)} sinks the {budget:.0f} PP of {years:g} years buys, best first "
                          f"({', '.join(names[:3])}{', ...' if len(names) > 3 else ''}; {spent:.0f} PP valued)")
+
+
+TRAIT_NOT_MODIFIER = {"sprite", "random", "type", "name", "cost", "ai_will_do", "allowed", "gui_row", "gui_column",
+                      "slot", "command_power"}
+
+
+class SinkContext:
+    """Value per year held, in factory-years, of a power sink's modifiers. Beyond value.py's weights:
+      army modifiers     army_[<category>_]{attack,defence,org,strength,breakthrough}_factor applied to the sub-units
+                         they name (attack: soft and hard attack; defence: defence and breakthrough [?: the division
+                         view's defence modifier]; org: max_organisation_factor); the battle ratio R of our army
+                         against the enemy template moves by x (research.Army: x on the standing army once,
+                         x per military factory-year on what is built later, as for a technology)
+      army experience    experience_gain_army (a day) at the doctrine price: the subdoctrine force.subdoctrines
+                         chooses on each track (its activation and the rewards it counts) is what army experience
+                         buys; their mean (a track whose choice adds nothing to the battle counts 0)
+                         value per year per XP point (the same R conversion) is the price of a point; points earned
+                         through the years count per year squared / 2 (held for the rest of the horizon)
+      training time      training_time_factor, training_time_army_factor: the equipment of a division in training is
+                         idle its training days T (the computed line template's longest sub-unit training_time), so
+                         a factor f moves f x T / 365 of a year's military output: -f x military factories x T / 365
+      research bonus     research_bonus = { <category> = x } (designers, concerns): research speed x on the share of
+                         the research days (research_cost) of the technologies in that category among those open to
+                         the horizon
+    Everything else stays unvalued (navy and air keys, command power, resources, ...)."""
+
+    def __init__(self, sit, base, years=4.0, enemies=None):
+        self.sit, self.base, self.years, self.enemies = sit, base, years, enemies
+        self._army = self._xp = self._train = None
+        self._share = {}
+
+    def army(self):
+        if self._army is None:
+            from . import research as rs
+            try:
+                self._army = rs.Army(self.sit, self.enemies)
+            except Exception:  # noqa: BLE001 - no enemy template or no army: army keys unvalued
+                self._army = False
+        return self._army
+
+    def army_lift(self, extra):
+        a = self.army()
+        if not a or not extra:
+            return 0.0
+        x_mod, x_new = a.lift_extra(extra)
+        icfy = float(_first_num(self.sit.define("BASE_FACTORY_SPEED_MIL"), 4)) * 365 * \
+            float(_first_num(self.sit.define("BASE_FACTORY_MAX_EFFICIENCY_FACTOR"), 50)) / 100.0
+        return x_new * self.base["Military"] + x_mod * a.ic / icfy / max(self.years, 1e-9)
+
+    def army_mods(self, mods):
+        import re
+        a = self.army()
+        if not a:
+            return [], []
+        data = a.b.data
+        units = a.units()
+        out, used = [], []
+        for k, v in mods.items():
+            m = re.match(r"^army_(?:(\w+?)_)?(attack|defence|org|strength|breakthrough)_factor$", k)
+            if not m or not v:
+                continue
+            cat, stat = m.groups()
+            if cat:
+                cats = {f"category_{cat}", f"category_all_{cat}", f"category_{cat}s"}
+                known = any(cats & (u.get("categories") or set()) for u in data.units.values())
+                if not known:
+                    continue
+                targets = [u for u in units if cats & (data.units.get(u) or {}).get("categories", set())]
+            else:
+                targets = units
+            stats = {"attack": ("soft_attack", "hard_attack"), "defence": ("defense", "breakthrough"),
+                     "org": ("max_organisation_factor",), "strength": ("max_strength",),
+                     "breakthrough": ("breakthrough",)}[stat]
+            out += [(u, {x: v for x in stats}) for u in targets]
+            used.append(k)
+        return out, used
+
+    def xp(self):
+        """(factory-years per year held per army XP point, how)."""
+        if self._xp is None:
+            self._xp = (0.0, None)
+            try:
+                from . import force
+                sd = force.subdoctrines(self.sit, self.enemies)
+                a = self.army()
+                rows = []
+                for t in sd["tracks"]:
+                    c = next((x for x in t["candidates"] if x["subdoctrine"] == t["chosen"]), None)
+                    if not c or not c["xp_cost"] or not a:
+                        continue
+                    d = a.b.data.doctrines.get(c["subdoctrine"]) or {"base": [], "rewards": {}}
+                    blocks = list(d["base"]) + [x for blk in list(d["rewards"].values())[:c.get("reach") or 0]
+                                                for x in blk]
+                    v = max(0.0, self.army_lift(blocks))
+                    rows.append((v / c["xp_cost"], c["subdoctrine"], c["xp_cost"]))
+                if any(r[0] > 0 for r in rows):
+                    self._xp = (sum(r[0] for r in rows) / len(rows),
+                                "mean value per XP of the subdoctrines army experience buys ("
+                                + ", ".join(f"{n} {c:g} XP" for _, n, c in rows) + ")")
+            except Exception:  # noqa: BLE001 - no doctrine data: army experience unvalued
+                pass
+        return self._xp
+
+    def training_days(self):
+        if self._train is None:
+            a = self.army()
+            subs = self.sit.world.sub_units()
+            rows = (a.future or a.rows) if a else []
+            self._train = max((float((subs.get(x) or {}).get("training_time") or 0) for r in rows
+                               for x in r["bats"] + r["sup"]), default=0.0)
+        return self._train
+
+    def research_share(self, cat):
+        if cat not in self._share:
+            table, have = self.sit.tech_table(), self.sit.techs()
+            until = self.sit.year + self.years
+            open_ = [t for tid, t in table.items() if tid not in have and not t.get("doctrine") and t.get("year")
+                     and t["year"] <= until]
+            tot = sum(float(t.get("cost") or 0) for t in open_)
+            self._share[cat] = sum(float(t.get("cost") or 0) for t in open_ if cat in (t.get("categories") or ())) \
+                / tot if tot else 0.0
+        return self._share[cat]
+
+    def value(self, mods):
+        """(factory-years per year held, {key: value}, [unvalued keys])."""
+        plain = {k: v for k, v in mods.items() if not k.startswith("research_bonus:")}
+        tot, parts, unvalued = value.held(plain, self.base, 1.0)
+        extra, used = self.army_mods(plain)
+        if used:
+            v = self.army_lift(extra)
+            parts["army"] = v
+            tot += v
+            unvalued = [u for u in unvalued if u not in used]
+        g = plain.get("experience_gain_army")
+        if g and self.xp()[0]:
+            v = g * 365 * self.xp()[0] * self.years / 2.0
+            parts["experience_gain_army"] = v
+            tot += v
+            unvalued = [u for u in unvalued if u != "experience_gain_army"]
+        for k in ("training_time_factor", "training_time_army_factor"):
+            if plain.get(k) and self.training_days():
+                v = -plain[k] * self.base["Military"] * self.training_days() / 365.0
+                parts[k] = v
+                tot += v
+                unvalued = [u for u in unvalued if u != k]
+        w = value.weight("research_speed_factor", self.base) or 0.0
+        for k, x in mods.items():
+            if k.startswith("research_bonus:"):
+                v = x * self.research_share(k.split(":", 1)[1]) * w
+                parts[k] = v
+                tot += v
+        return tot, parts, unvalued
 
 
 def xp_price(sit, pp, years=4.0):
