@@ -20,7 +20,7 @@ its mouse path.
 | orders, orders2 | S4-ORDERS, S5-PLAN | passed 27 Nov |
 | units | S6-UNITS | passed 24 Nov |
 | picks | S7-PICKS | passed (F1/F2a/F4 24 Nov, F3 28 Nov) |
-| events | S8-EVENTS | stopped 24 Nov: the answer executes, the window stays open |
+| events | S8-EVENTS | stopped 24 Nov (the window stayed open); fixed 29 Nov (engineer 142: the module clears the window's gate byte after Post, as the click does): retry S8R |
 | decisions, diplomacy | S9, S10 | passed 24 Nov |
 | holds, research, politics | S11, S12, S13 | passed 24 Nov |
 | construction | S14-CONSTRUCTION | passed 28 Nov (a count over the free slots reads Diverged) |
@@ -693,6 +693,36 @@ plain load without the module.
 Stop at once (endrun.sh s8e) on: a crash, a hang, any `unexplained` post2, an option taken that the request did not name,
 an event answered for another country, a window left open with its record gone.
 Pass: E1-E5 clean -> `IPC_LIVE_PASSED` for `events` (10th entry), "S8 PASS: events".
+
+## Session S8R-EVENTS: the retry of S8 after the window fix (engineer 142, 29 Nov 2026; about 15 minutes)
+
+Why S8 stopped (s6w, 24 Nov): `denmark_trade_deal.1` option a was posted and executed (the pending record gone in
+21 ms) but the window stayed open. The cause is in the event window's code (1.20 click handler 0x101a91d60): after its
+Post the click clears the window's gate byte (`mov byte [rbx+0x330], 0`), and the window's per-frame update (vtable,
+1.20 0x101a94bb0) ends with `if gate == 0: return 0x101a95470(window)`, which is false for an ordinary event, so the
+window's owner removes it. The module posted without clearing the byte, so the update kept the window. Now the scan also
+requires that store right after the click's Post (else the family stays off), and the module clears the same byte on the
+main thread right after its own successful Post. The reply's read-back carries `window_gate_cleared: true`.
+News events are still refused by the module when the window's country (+0x68) is not the player's (S8 E2, s6v: news.184);
+those go to the mouse in the same call, and the log line carries the window's values for the next look.
+
+Start as S8 (any bed with an open country event: bed A 1936 has the Rhineland/MEFO chain; the war beds have
+`mtg_netherlands.*`, `AAT_*` events), families `set_game_speed,production,air,events`, `HOI4_BACKEND=inprocess` for the
+calls below; hello shows `"events":{"on":true,"live_passed":false}`.
+R1 a two-option COUNTRY event, paused: `hoi4_events`, then `hoi4_event_choose {"event":ID,"option":KEY}`: receipt
+Verified (the window gone within 1 s), `in_process.module.per_object[0].result:"posted"`, `executed:1`,
+`window_gate_cleared:true`; `hoi4_events` no longer lists it; the option's effect is applied.
+R2 the same while running at speed 2: Verified within 3 s.
+R3 two covering choice windows (as p129b's mtg_netherlands.66 over news.234, which cost 2 x 16.8 s by mouse with
+`event_covered`): answer the country event in process first (no click, so no cover): Verified; the other is then
+answered by its own route.
+R4 a news event: the module refuses (reason names the window country and the player), the mouse path answers in the same
+call (record the logged values).
+R5 an already-answered window address via `$C post2 events.answer WINDOW 0,COUNT`: refused "does not accept a click now",
+nothing posted.
+Stop at once on: a crash, any `unexplained`, an option taken that was not named, a window left open with its record gone,
+a window closed with its record still pending after 3 s in a running game.
+Pass: R1-R4 clean -> set `events` to 1 in `IPC_LIVE_PASSED` (inproc/core/ipc.c) and write "S8R PASS: events".
 
 ## Session S9-DECISIONS: the in-process module, decisions (family `decisions`; about 15 minutes) -- after S8-EVENTS
 

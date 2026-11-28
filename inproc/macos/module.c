@@ -439,7 +439,7 @@ typedef struct {
     char wgkey[64];
     /* events (engineer 76): the window's pending id, event, its handle, the country, the option chosen (shown place ->
      * the event's own option index) */
-    int32_t ev_id, ev_country, ev_option; uint64_t ev_event, ev_handle;
+    int32_t ev_id, ev_country, ev_option, ev_closed; uint64_t ev_event, ev_handle;
     /* holds (engineer 79): the area order's settings mask the click carries, the group's area-order ids before a new
      * order is created (the read-back finds the one new id), the new order's id */
     int32_t hold_setting, hold_before[64], new_order_id; int hold_nbefore;
@@ -1710,7 +1710,13 @@ static void run_job2(void *ctx) {
         unsigned char r = ((post_fn)(uintptr_t)post)((void *)(uintptr_t)q, cmd, 0); /* Post owns cmd from here */
         tp += mono_us() - t0;
         if (r) { for (int e = first; e <= last; e++) { j->res[e] = R_POSTED; j->posted++; } }
-        else { j->res[i] = R_DROPPED; j->unexplained = 1; snprintf(j->reason, sizeof j->reason, "Post dropped a command every check passed"); break; }
+        if (r && ct->spec->auth_kind == AUTH_EVENT) {
+            /* engineer 142: the option click clears the window's gate byte right after its Post (the scan proved that
+             * store at the click site); the window's next update then closes it. Same main-thread moment as the click. */
+            *(volatile uint8_t *)(uintptr_t)(j->obj[i] + g_t.st2.events.win_open_off) = 0;
+            j->ev_closed = 1;
+        }
+        if (!r) { j->res[i] = R_DROPPED; j->unexplained = 1; snprintf(j->reason, sizeof j->reason, "Post dropped a command every check passed"); break; }
     }
     j->post_us = tp;
     finish2(j);
@@ -2481,7 +2487,7 @@ static int be_post2(const char *op, const char *objs, const char *vals, const ch
             }
             if (pending) usleep(2000);
         }
-        if (!pending) { executed = j->posted; rb_us = mono_us() - t0; snprintf(rbx, sizeof rbx, ",\"pending_id\":%d,\"option_index\":%d", j->ev_id, j->ev_option); }
+        if (!pending) { executed = j->posted; rb_us = mono_us() - t0; snprintf(rbx, sizeof rbx, ",\"pending_id\":%d,\"option_index\":%d,\"window_gate_cleared\":%s", j->ev_id, j->ev_option, j->ev_closed ? "true" : "false"); }
         else {
             reads_t r; do_reads(&r);
             if (!(r.ok && r.has_date && r.paused)) snprintf(j->reason, sizeof j->reason, "posted; the event is still pending after 3 s in a running game");
