@@ -673,6 +673,44 @@ fn wargoal_expiry(process: &dyn Process) -> HashMap<String, i64> {
     out
 }
 
+/// Every war goal type key in common/wargoals (the same files `wargoal_expiry` reads); None when the folder is
+/// not found (the key is then left to the game's own check).
+pub(super) fn wargoal_keys(process: &dyn Process) -> Option<std::collections::BTreeSet<String>> {
+    let identity = process.identity()?;
+    let dir = super::mapdata::game_dir(&identity.exe).ok()?;
+    let rd = std::fs::read_dir(dir.join("common").join("wargoals")).ok()?;
+    let mut out = std::collections::BTreeSet::new();
+    for f in rd.flatten().map(|e| e.path()) {
+        if let Ok(text) = std::fs::read_to_string(&f) {
+            out.extend(parse_wargoal_keys(&text));
+        }
+    }
+    (!out.is_empty()).then_some(out)
+}
+
+/// The top-level `key = {` blocks of a wargoals file. Pure.
+fn parse_wargoal_keys(text: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut depth = 0i32;
+    for raw in text.lines() {
+        let line = raw.split('#').next().unwrap_or("");
+        if depth == 0 {
+            if let Some((name, rest)) = line.trim().split_once('=') {
+                let name = name.trim();
+                if rest.trim_start().starts_with('{')
+                    && !name.is_empty()
+                    && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+                {
+                    out.push(name.to_string());
+                }
+            }
+        }
+        depth += line.matches('{').count() as i32 - line.matches('}').count() as i32;
+        depth = depth.max(0);
+    }
+    out
+}
+
 /// `type = { ... expire = N ... }` at the top level of a wargoals file.
 fn parse_wargoal_expiry(text: &str) -> HashMap<String, i64> {
     let mut out = HashMap::new();
@@ -1221,6 +1259,15 @@ pub(super) fn countries(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn wargoal_keys_are_the_top_level_blocks() {
+        let text = "take_state = {\n\texpire = 60\n\tallowed = { always = yes }\n}\n# c = {\nannex_everything = { # x\n}\n";
+        assert_eq!(
+            parse_wargoal_keys(text),
+            vec!["take_state", "annex_everything"]
+        );
+    }
 
     #[test]
     fn war_goal_expiry_is_read_per_type() {
