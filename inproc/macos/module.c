@@ -1833,6 +1833,13 @@ static void run_job2(void *ctx) {
         unsigned char valid = ((valid_fn2)vt[c->valid_slot / 8])(cmd, 0); /* the game's own "can do" check, as the UI */
         int first = ct->spec->one_cmd ? 0 : i, last = ct->spec->one_cmd ? j->n - 1 : i;
         if (!valid) { ((delete_fn2)vt[c->delete_slot / 8])(cmd); for (int e = first; e <= last; e++) { j->res[e] = R_INVALID; j->refused++; } continue; }
+        /* engineer 144: faction.goal check only (flag 2, live 141 S32): the game's own answer for each goal is the list's
+         * "available"; the command is freed by its own destructor, nothing is posted */
+        if (j->flag == 2 && !strcmp(op, "faction.goal")) {
+            ((delete_fn2)vt[c->delete_slot / 8])(cmd);
+            for (int e = first; e <= last; e++) { j->res[e] = R_CAN_DO; j->checked++; }
+            continue;
+        }
         long long t0 = mono_us();
         unsigned char r = ((post_fn)(uintptr_t)post)((void *)(uintptr_t)q, cmd, 0); /* Post owns cmd from here */
         tp += mono_us() - t0;
@@ -2268,7 +2275,8 @@ static int be_post2(const char *op, const char *objs, const char *vals, const ch
         int goal = !strcmp(op, "faction.goal");
         if (!goal && strcmp(op, "faction.spymaster")) why = "unknown faction op";
         else if (j->n != 1 || j->obj[0] != 0) why = "faction ops name no object: objs = 0";
-        else if (flag || (obj2 && *obj2) || (provs && *provs) || (divs && *divs)) why = "faction ops take no flag, obj2, provs or divs";
+        else if ((flag && !(goal && flag == 2)) || (obj2 && *obj2) || (provs && *provs) || (divs && *divs))
+            why = "faction ops take no obj2, provs or divs, and no flag but 2 on faction.goal (check only)";
         else if (!goal && nv) why = "faction.spymaster takes no vals";
         else if (goal && (nv < 1 || nv >= (int)sizeof j->wgkey)) why = "vals: the goal's key as character codes (1..63)";
         for (int k = 0; goal && !why && k < nv; k++) {

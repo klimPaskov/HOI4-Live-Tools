@@ -262,7 +262,14 @@ pub(super) fn act(
         _ => "stop the active continuous focus",
     };
     let mut reply = Value::Null;
+    // live 141 (S34 T6): a refusal by the game's own check closes as that refusal, not action_unconfirmed
+    let refused = std::cell::Cell::new(false);
     let mut settle = || -> Result<journal::Outcome> {
+        if refused.get() {
+            return Ok(journal::Outcome::Unchanged(
+                json!({"refused_by_game_check": true}),
+            ));
+        }
         let now = active(process)?;
         Ok(if reached(now.as_deref(), &ask) {
             journal::Outcome::Reached(json!({"active": now, "verification": "memory"}))
@@ -280,7 +287,10 @@ pub(super) fn act(
                 reply = body;
                 Ok(())
             }
-            Routed::Refused(what) => Err(inproc::refused_error(&what)),
+            Routed::Refused(what) => {
+                refused.set(true);
+                Err(inproc::refused_error(&what))
+            }
             Routed::Gui => Err(Error::new(
                 "in_process_unavailable",
                 "the module did not post it (see its log); there is no mouse path, so nothing was sent",
