@@ -9507,13 +9507,24 @@ impl MacClock {
                 }
             }
             let keys = &bounded_keys;
+            // a focus posted in process starts on the game's next frame: an empty slot read right after the
+            // post is no answer yet (g129a: three starts read back NotApplied 3 ms after the post and ran from
+            // that day). Unchanged counts only after IPC_SETTLE, as for politics and production.
+            let ipc_posted: std::cell::Cell<Option<std::time::Instant>> =
+                std::cell::Cell::new(None);
             let mut settle = || {
                 let now = focus::progress(process)?;
                 let detail = json!({"active":now.active});
-                Ok(
-                    settle::focus(now.active.as_deref(), now.completed().contains(key), key)
-                        .outcome(detail),
+                let early = ipc_posted
+                    .get()
+                    .is_some_and(|t| t.elapsed() < inproc::IPC_SETTLE);
+                Ok(settle::focus_posted(
+                    now.active.as_deref(),
+                    now.completed().contains(key),
+                    key,
+                    early,
                 )
+                .outcome(detail))
             };
             let mut picks_reply = None;
             let mut dispatch = || {
@@ -9524,6 +9535,7 @@ impl MacClock {
                     Ok(inproc_picks::focus(ch, f))
                 })?;
                 if picks_reply.is_some() {
+                    ipc_posted.set(Some(std::time::Instant::now()));
                     return Ok(());
                 }
                 if had_route {

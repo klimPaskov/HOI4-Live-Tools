@@ -1605,3 +1605,14 @@ T5 an army group: posted 1; each of its armies shows the training marker.
 T6 an army whose divisions are all at the maximum (or none can train): refused_by_game_check for that army, nothing posted
 for it, the others posted.
 Pass: T0-T6, no window opened by the tool. Then IPC_LIVE_PASSED for exercise may be set to 1.
+
+## Session S38-FOCUSPOST: a focus started in process at speed reads Verified (no new input path; about 10 minutes, or the next 1936 study) -- any time
+Build: e139 (tools 139, PR "hoi4_focus_start: a focus posted in process waits out the next frame"). HOI4_BACKEND=auto (picks
+is live-passed) or inprocess with `picks` named. The 1936 start, GER, the game RUNNING at speed 3.
+F1 at speed 3, with the slot empty (Rhineland done): hoi4_focus_start GER_fuhrerprinzip: Verified with active
+GER_fuhrerprinzip (g129a read NotApplied {"active": null} 3 ms after the post while the focus ran from that day).
+F2 the same on a paused game: Verified (unchanged behaviour).
+F3 a focus the game refuses (GER_party_chancellor_hess before its requirements): refused_by_game_check, nothing posted.
+F4 in a 1936 study: no tool_failing:hoi4_focus_start issue with action_not_applied; the gate's focus idle days match the
+days the focus slot was really empty (the state snapshots' research.focus null).
+Pass: F1-F4.
