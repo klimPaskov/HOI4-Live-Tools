@@ -1556,7 +1556,7 @@ class TacticsRules(unittest.TestCase):
         self.assertNoHit(self.ita, "politics.unneeded_conscription")
 
     def test_pp_budget(self):
-        self.assertNoHit(self.ita, "politics.pp_budget", "error", "politics[0]")  # 150 PP by late May at 1.04 a day
+        self.assertNoHit(self.ita, "politics.pp_budget", "error", "politics[0]")  # 150 PP by late April at 1.30 a day
         # after its one law the plan leaves the power idle for months: no domain without a default use
         f = self.assertHit(self.ita, "politics.pp_budget", "error", "nothing bought for")
         self.assertIn("set politics_auto.order", f["message"])
@@ -1586,12 +1586,13 @@ class TacticsRules(unittest.TestCase):
         for k, idea in enumerate(["free_trade", "service_by_requirement", "tot_economic_mobilisation"]):
             plan["politics"].append({"id": f"pol_{k}", "category": "government", "slot": k + 3, "idea": idea,
                                      "cost": 150})
-        f = self.assertHit(plan, "politics.pp_budget", "error", "politics[2]")
-        self.assertIn("1.04 PP a day with a focus running", f["message"])
-        self.assertHit(plan, "politics.pp_budget", "error", "politics[3]")
-        self.assertNoHit(plan, "politics.pp_budget", "error", "politics[1]")  # 300 PP by the end of the year
+        # 1.30 a day: (2 + 0) x (1 + 0.1 Mussolini's trait + the stability factor at 0.76) - 1 for the focus
+        f = self.assertHit(plan, "politics.pp_budget", "error", "politics[3]")
+        self.assertIn("1.3038 PP a day with a focus running", f["message"])
+        self.assertNoHit(plan, "politics.pp_budget", "error", "politics[2]")  # 450 PP by the end of the year
+        self.assertNoHit(plan, "politics.pp_budget", "error", "politics[1]")
         f = self.assertHit(plan, "politics.pp_budget", "warning", "politics[0]")
-        self.assertIn("114 days after its date", f["message"])
+        self.assertIn("85 days after its date", f["message"])
         # a buy dated after the simulated span is a later horizon's: the budget to the stop date does not judge it
         plan = self.plan()
         plan["politics"].append({"id": "pol_late", "category": "government", "slot": 7, "idea": "free_trade",

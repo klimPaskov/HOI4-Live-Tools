@@ -6,7 +6,8 @@
 Reads RUN/run_spec.json (tag, start_date, horizon, optional war_date, enemies, goals such as ideology:fascism or
 no_war:FRA, grand_doctrine, fighter_ratio, war_days) and writes RUN/computed.json and RUN/computed.md: design,
 templates, research, production, construction, force, doctrines and focus at the start date; subdoctrines, axis supply,
-air need, the fuel ledger at the war date; training size; every line tagged "computed" with the command that
+air need, the fuel ledger, the capitulation path and the garrison at the war date; experience income; sea
+control against the enemy fleets grown to the war date; training size; every line tagged "computed" with the command that
 reproduces it. computed.json["summary"] holds one flat value per decision (claims name them summary.<key>). A country with no playbook reference (an unresearched country) plans from these; where a reference or
 RUN/guide-claims.json exists, each claim is printed beside the computed answer:
 "the guide says X; computed says Y; difference Z".
@@ -110,6 +111,10 @@ def run(spec, game_dir, mods=(), dlcs=None):
     step("fuel", lambda: _fuel(wsit, enemies, out, war, spec.get("war_days") or 30, spec.get("fuel_build_date")))
     step("training", lambda: _ev("production").training(sit, "line", count=(out.get("force") or {}).get("missing"),
                                                          need_date=war, enemies=enemies) if war else None)
+    step("experience", lambda: _ev("experience").evaluate(sit))
+    step("capitulation", lambda: _ev("capitulation").path(wsit, enemies[0]) if enemies else None)
+    step("garrison", lambda: _ev("garrison").evaluate(wsit, enemy=enemies[0]) if enemies else None)
+    step("naval", lambda: _ev("naval").sea_control(sit, enemies, war_date=war) if enemies else None)
     out["summary"] = summary(out)
     out["references"] = references_for(sit.world.name(tag) if hasattr(sit.world, "name") else "", tag)
     return out
@@ -196,6 +201,14 @@ def summary(d):
     put("fuel_silos", lambda: d["fuel"]["silos"]["count"])
     put("air_training_planes", lambda: d["fuel"]["training_budget"]["planes_until_war"])
     put("training_at_once", lambda: d["training"]["in_training"])
+    for br in ("army", "navy", "air"):
+        put(f"xp_{br}_income", lambda br=br: d["experience"][br]["income"])
+        put(f"xp_{br}_best_income", lambda br=br: d["experience"][br]["best_income"])
+    put("capitulation_needed", lambda: d["capitulation"]["needed"])
+    put("capitulation_stop_after", lambda: d["capitulation"]["capitulates_after"])
+    put("capitulation_not_needed", lambda: d["capitulation"]["not_needed"])
+    put("occupation_law", lambda: d["garrison"]["least_garrison_law"])
+    put("sea_control_short_by", lambda: d["naval"]["short_by"])
     return s
 
 
@@ -293,6 +306,27 @@ def lines(data, args_text):
     if tr:
         out.append(f"- [C] computed training: {tr['in_training']} line divisions in training at once ({tr['binding']}) "
                    f"({cmd} training line {base} {en} --need-date {data['war_date']})")
+    xp = data.get("experience")
+    if xp:
+        out.append("- [C] computed experience income a day (held + training -> with the best buy per slot): "
+                   + ", ".join(f"{br} {xp[br]['income']:g} -> {xp[br]['best_income']:g}" for br in ("army", "navy", "air")
+                               if br in xp) + f" ({cmd} experience {base} --branch army)")
+    cp = data.get("capitulation")
+    if cp and not cp.get("error"):
+        stop = cp["bounds"][cp["stop_bound"]]["names"] if cp.get("stop_bound") is not None else None
+        out.append(f"- [C] computed capitulation of {cp['enemy']}: needed worth {cp['needed']:g} of "
+                   f"{cp['total_worth']:g} (limit {cp['limit']:g}); bounds end at supply hubs; the army may stop after "
+                   f"{stop}; {len(cp['not_needed'])} states not needed ({cmd} capitulation {w} {en})")
+    ga = data.get("garrison")
+    if ga and ga.get("least_garrison_law"):
+        t = ga["totals"][ga["least_garrison_law"]]
+        out.append(f"- [C] computed occupation law over {ga['enemy']}: {ga['least_garrison_law']} needs the least "
+                   f"suppression ({t['suppression']:g} in all; default {ga.get('default_law')}) ({cmd} garrison {w} {en})")
+    nv = data.get("naval")
+    if nv:
+        out.append(f"- [C] computed sea control: our dominance {nv['ours']:g} against {nv['theirs']:g} (grown to "
+                   f"{data['war_date']}); a region needs {nv['ratio_needed']:g} x theirs; short by {nv['short_by']:g} "
+                   f"({cmd} naval {base} {en} --war-date {data['war_date']})")
     fo = data.get("focus") or {}
     if fo.get("xp_price_idea"):
         out.append(f"- [C] computed army experience source: {fo['xp_price_idea']} ({fo['xp_price']} factory-years a "
