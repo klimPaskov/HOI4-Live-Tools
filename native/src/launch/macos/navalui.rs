@@ -337,8 +337,17 @@ pub(super) fn entries(r: &Reader<'_>, image: u64) -> Result<Vec<Entry>> {
     for window in &windows {
         flags.push(gui_tree::visible(r, *window)?);
     }
-    let picked = entry_rows(&windows, &flags, tf_count)
-        .ok_or_else(|| Error::new("invalid_gui", "Task force list and shown entries disagree"))?;
+    // live 141 (s141A, #525): six task forces failed here again; the counts say which shape the panel had
+    let picked = entry_rows(&windows, &flags, tf_count).ok_or_else(|| {
+        Error::new(
+            "invalid_gui",
+            format!(
+                "Task force list and shown entries disagree: {tf_count} task forces, {} entry windows, {} shown",
+                windows.len(),
+                flags.iter().filter(|f| **f).count()
+            ),
+        )
+    })?;
     let mut out = Vec::new();
     for (index, (window, shown)) in picked.into_iter().enumerate() {
         let tf = r.u64(tf_data + 8 * index as u64)?;

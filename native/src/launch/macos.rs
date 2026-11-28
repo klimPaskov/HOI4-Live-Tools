@@ -4173,6 +4173,23 @@ impl MacClock {
                     .ok_or_else(|| Error::new("invalid_arguments", "state_ids: state ids"))?,
             };
             inproc_diplomacy::justify_request(1, &goal, &states)?; // the arguments' own checks, before any read
+                                                                   // live 141 (S27 D7): a key the game's files do not define is refused before any input, not sent
+            if let Some(keys) = diplomacy_state::wargoal_keys(process) {
+                if !keys.contains(&goal) {
+                    let low = goal.to_lowercase();
+                    let near: Vec<&String> = keys
+                        .iter()
+                        .filter(|k| k.contains(&low) || low.contains(k.as_str()))
+                        .take(8)
+                        .collect();
+                    return Err(Error::new(
+                        "invalid_arguments",
+                        format!(
+                            "war_goal_key {goal} is no war goal type of common/wargoals; close keys: {near:?}; nothing was sent"
+                        ),
+                    ));
+                }
+            }
             let id = string(args, "request_id")?;
             let token = string(args, "lease_token")?;
             let observed = guard.observe(process)?;
@@ -7581,30 +7598,36 @@ impl MacClock {
             };
             // armies started without the stop at the maximum (the game ignored the Shift variant)
             let plain: std::cell::RefCell<Vec<String>> = std::cell::RefCell::new(Vec::new());
-            let reached = |cards: &Value| -> usize {
-                names
-                    .iter()
-                    .filter(|a| {
-                        let c = &cards[a.as_str()];
-                        let plain_ok = on
-                            && c["exercising"] == json!(true)
-                            && plain.borrow().iter().any(|p| p == a.as_str());
-                        plain_ok
-                            || c["exercising"].as_bool().is_some_and(|x| {
-                                armies::exercise::reached(
-                                    armies::exercise::Shown {
-                                        exercising: x,
-                                        stop_at_max: c["stop_at_max"].as_bool().unwrap_or(false),
-                                    },
-                                    on,
-                                    at_max,
-                                )
-                            })
+            let one = |cards: &Value, a: &str| -> bool {
+                let c = &cards[a];
+                let plain_ok =
+                    on && c["exercising"] == json!(true) && plain.borrow().iter().any(|p| p == a);
+                plain_ok
+                    || c["exercising"].as_bool().is_some_and(|x| {
+                        armies::exercise::reached(
+                            armies::exercise::Shown {
+                                exercising: x,
+                                stop_at_max: c["stop_at_max"].as_bool().unwrap_or(false),
+                            },
+                            on,
+                            at_max,
+                        )
                     })
-                    .count()
             };
+            let reached =
+                |cards: &Value| -> usize { names.iter().filter(|a| one(cards, a)).count() };
             let before = cards();
             let retry = actions.receipt_exists(id);
+            // live 141 (S37): an army whose card already shows the asked state is not ordered again (the game's
+            // check refuses a repeat, which read as a refusal under a Verified receipt): nothing_to_change when
+            // every army is already there, and only the others are ordered otherwise
+            let todo: Vec<String> = names.iter().filter(|a| !one(&before, a)).cloned().collect();
+            if todo.is_empty() && !retry {
+                return Err(Error::new(
+                    "nothing_to_change",
+                    "Every army named already shows the exercise state asked for; nothing was posted",
+                ));
+            }
             if !retry {
                 self.keys.preflight()?;
             }
@@ -7635,10 +7658,10 @@ impl MacClock {
             let mut dispatch = || {
                 authority.authorize(token, &epoch)?;
                 let mut last = None;
-                let mut by_mouse: Vec<String> = names.clone();
+                let mut by_mouse: Vec<String> = todo.clone();
                 if let Some(answered) = exercise_route
                     .as_mut()
-                    .and_then(|ch| inproc_exercise::post(ch, process, &names, on, at_max))
+                    .and_then(|ch| inproc_exercise::post(ch, process, &todo, on, at_max))
                 {
                     by_mouse.retain(|a| !answered.iter().any(|(n, _)| n == a));
                     for (army, answer) in answered {
@@ -7663,12 +7686,13 @@ impl MacClock {
                     }
                 }
                 match last {
-                    Some(e) if refused.borrow().len() == names.len() => Err(e),
+                    Some(e) if refused.borrow().len() >= todo.len() => Err(e),
                     _ => Ok(()),
                 }
             };
             let receipt = actions.execute(id, &epoch, action, &mut settle, &mut dispatch)?;
-            return Ok(json!({"receipt":receipt}));
+            let unchanged: Vec<&String> = names.iter().filter(|a| !todo.contains(a)).collect();
+            return Ok(json!({"receipt":receipt,"already_as_asked":unchanged}));
         }
         if name == "hoi4_paradrop" {
             // engineer 106: the paradrop tool's source and target clicks and the plan bar's execute, by the game's own
