@@ -54,13 +54,14 @@ pub(super) fn request(
     Ok(req)
 }
 
-/// A name as the module takes it: printable ASCII without quote or backslash, 1..22 bytes. None: the mouse path types it.
+/// A name as the module takes it: UTF-8 without control characters, quote or backslash, 1..22 bytes. None: the mouse path types it.
 pub(super) fn name_codes(name: &str) -> Option<Vec<i64>> {
+    // engineer 144: UTF-8 as the game keeps names ("Armee Süd"), at most NAME_MAX bytes (the short string form)
     let ok = !name.is_empty()
         && name.len() <= NAME_MAX
         && name
-            .bytes()
-            .all(|b| (32..=126).contains(&b) && b != b'"' && b != b'\\');
+            .chars()
+            .all(|c| !c.is_control() && c != '"' && c != '\\');
     ok.then(|| name.bytes().map(i64::from).collect())
 }
 
@@ -178,7 +179,13 @@ mod tests {
         assert_eq!(name_codes("AB").unwrap(), vec![65, 66]);
         assert!(name_codes("").is_none());
         assert!(name_codes("Panzergruppe Kleist Sud").is_none()); // 23 bytes
-        assert!(name_codes("Armee Süd").is_none()); // not ASCII: the mouse path types it
+                                                                  // engineer 144: UTF-8 travels as its bytes (g141b: "Armee Süd" failed 5 times by mouse)
+        assert_eq!(
+            name_codes("Armee Süd").unwrap(),
+            "Armee Süd".bytes().map(i64::from).collect::<Vec<_>>()
+        );
+        assert!(name_codes("Heeresgruppe Süd Nord XY").is_none()); // 25 bytes
+        assert!(name_codes("a\tb").is_none());
         assert!(name_codes("a\"b").is_none());
     }
 
