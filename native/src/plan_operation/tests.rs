@@ -7601,3 +7601,37 @@ fn a_spearheads_stalled_objective_goes_to_the_attacker_that_can_take_it() {
     state.done.insert(key("op_x", "handoff:3"), START);
     assert_eq!(handed_states(&state, "op_pol"), vec![9, 10]);
 }
+
+#[test]
+fn no_second_spearhead_is_painted_beside_an_executing_one_the_game_would_not_delete() {
+    // p129a: delete_order 9 NotApplied, then a new spearhead beside it took no divisions
+    let (game, plan, mut state) = spear_at_war();
+    *game.refuse_delete.borrow_mut() = true;
+    // its executing arrow runs into 90, off its line 87-10-92
+    game.unit("Panzer", |r| {
+        r["plan"] = json!([{"kind": "front", "executing": true, "offensives": [
+            {"id": 9, "executing": true, "divisions": 12, "target": {"states": [90]}}]}])
+    });
+    for hour in 0..8 {
+        burst(&mut state, &game, &plan, START + 2 * DAY + hour * 3);
+    }
+    let panzer: Vec<(String, Value)> = game
+        .orders()
+        .into_iter()
+        .filter(|(_, a)| a["army"] == json!("Panzer"))
+        .collect();
+    assert!(
+        panzer.iter().any(|(_, a)| a["delete_order"] == json!(9)),
+        "{panzer:?}"
+    );
+    assert!(
+        !panzer
+            .iter()
+            .any(|(n, a)| n == "hoi4_army_offensive" && a["spearhead"] == json!(true)),
+        "{panzer:?}"
+    );
+    assert!(state
+        .op_notes
+        .values()
+        .any(|n| n.contains("would not delete: kept")));
+}

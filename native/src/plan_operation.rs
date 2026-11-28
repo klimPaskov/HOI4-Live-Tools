@@ -7180,6 +7180,38 @@ fn reconcile(
     if !peace && stale && state.done.contains_key(&kept) {
         return Ok(None);
     }
+    // NO SECOND SPEARHEAD BESIDE AN UNDELETABLE ONE: at war, when the game would not delete a
+    // spearhead's executing arrow, a new spearhead painted beside it on the same front gets no
+    // divisions (spr1) and stands unexecuted: the executing arrow is kept, and its objective goes
+    // to the attacker that can take it (`handoff_taker`). p129a (28 Nov 2026): 'delete_order 9'
+    // NotApplied, then 'spearhead of Army 7 through 97' drew arrow 386 with 0 divisions, and six
+    // executes over 5.3 days could not start it.
+    if !peace
+        && stale
+        && u.spear
+        && nodelete_set(state, id, u)
+        && line_offensives(state, id, roster, &u.name)
+            .iter()
+            .any(|off| {
+                off["executing"] == json!(true) && off["divisions"].as_i64().unwrap_or(1) > 0
+            })
+    {
+        state.done.insert(kept, now);
+        if let Some(t) = line.last() {
+            state
+                .done
+                .entry(key(id, &format!("handoff:{t}")))
+                .or_insert(now);
+        }
+        state.op_notes.insert(
+            format!("{id}:{}", u.name),
+            format!(
+                "{}: its executing spearhead would not delete: kept; no second arrow beside it on the line {tag} (it would get no divisions)",
+                u.name
+            ),
+        );
+        return Ok(None);
+    }
     let tries = key(id, &format!("draw:{}:{tag}", u.name));
     let n = state.done.get(&tries).copied().unwrap_or(0);
     // at war only the war's own draws count: a stroke drawn once in peace (when the arrow later
