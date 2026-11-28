@@ -19,7 +19,8 @@
 //! - `production + 0x448..0x4b8` (1.19.4) five consumer objects of the civilian
 //!   factories (consumer goods `0x358d580`, special projects, licensed
 //!   production, trade `0x358d640`, contract payment).
-//! - `country + 0x12e0` `CCountryFuelStatus` (`+8` stock, `+0x10` capacity).
+//! - `country + 0x12e0` `CCountryFuelStatus` (`+8` stock, `+0x10` capacity;
+//!   raw / 32768, see `resources::FUEL_SCALE`).
 //!
 //! Modifier id names were identified by correlation: each name below is an
 //! idea modifier whose id and value were read from the active idea object
@@ -400,7 +401,10 @@ pub(super) fn detail(process: &dyn Process) -> Result<Value> {
     let mil_n = i32_at(mil, 0);
     let nav_n = i32_at(nav, 0);
     let civ_n = i32_at(civb, 0);
-    let (stock, capacity) = (d.fuel.0 as f64 / FIXED, d.fuel.1 as f64 / FIXED);
+    let (stock, capacity) = (
+        super::resources::fuel_amount(d.fuel.0),
+        super::resources::fuel_amount(d.fuel.1),
+    );
     let conscription = value_of(&d.modifiers, 73);
     let consumers: Vec<Value> = d
         .consumers
