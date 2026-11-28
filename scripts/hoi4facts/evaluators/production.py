@@ -260,10 +260,78 @@ def _template_row(sit, role, enemies, b):
     return name, bats, sup, dict(t["equipment"]), float(t["manpower"])
 
 
-def training(sit, role, count=None, need_date=None, enemies=None):
+def stock_of(sit, data, given=None):
+    """({equipment archetype: units}, source): the stock training draws on. `given` (a dict, or the live tools'
+    stockpile list [{archetype, stockpile}], or a snapshot holding either under production.stockpile / stockpile),
+    else the snapshot's stockpile, else the country's start stockpile in the history files
+    (add_equipment_to_stockpile, the variants summed by archetype)."""
+    def norm(x):
+        if isinstance(x, dict) and isinstance(x.get("production"), dict) and "stockpile" in x["production"]:
+            x = x["production"]["stockpile"]
+        elif isinstance(x, dict) and "stockpile" in x and not isinstance(x["stockpile"], (int, float)):
+            x = x["stockpile"]
+        if isinstance(x, list):
+            out = {}
+            for r in x:
+                if isinstance(r, dict) and (r.get("archetype") or r.get("equipment")):
+                    k = data.archetype(r.get("archetype") or r.get("equipment"))
+                    out[k] = out.get(k, 0.0) + float(r.get("stockpile", r.get("amount", 0)) or 0)
+            return out
+        if isinstance(x, dict):
+            out = {}
+            for k, v in x.items():
+                if isinstance(v, (int, float)):
+                    a = data.archetype(k)
+                    out[a] = out.get(a, 0.0) + float(v)
+            return out
+        return None
+    if given is not None:
+        got = norm(given)
+        if got is not None:
+            return got, "given stock"
+    if sit.state.get("stockpile") is not None or isinstance(sit.state.get("production"), dict):
+        got = norm(sit.state)
+        if got is not None:
+            return got, "live snapshot"
+    hist = {}
+    for st in sit.world.country(sit.tag).get("stockpile") or []:
+        k = data.archetype(st.get("v"))
+        hist[k] = hist.get(k, 0.0) + float(st.get("amount") or 0)
+    return hist, (f"the history's start stockpile at {sit.world.date} (add_equipment_to_stockpile)" if hist else
+                  f"the history gives no start stockpile at {sit.world.date}: 0 (a live stockpile read replaces it)")
+
+
+def stock_series(given):
+    """[(date, stock)] from a dated series: [{"date", "stock"|"stockpile"}], {date: stock}, or the plan lint's
+    forecast {"start": D, "stock": [weekly {family: units}]} (a week apart from the start); None if not a series."""
+    from ..world import day_number, from_day
+    if isinstance(given, list) and given and all(isinstance(r, dict) and "date" in r for r in given):
+        return [(r["date"], r.get("stock", r.get("stockpile"))) for r in given]
+    if isinstance(given, dict) and isinstance(given.get("stock"), list) and given.get("start"):
+        d0 = day_number(given["start"])
+        return [(from_day(d0 + 7 * i), x) for i, x in enumerate(given["stock"]) if x is not None]
+    if isinstance(given, dict) and given and all(isinstance(k, str) and k[:1].isdigit() and "." in k
+                                                 and isinstance(v, (dict, list)) for k, v in given.items()):
+        return sorted(given.items(), key=lambda kv: day_number(kv[0]))
+    return None
+
+
+def training_series(sit, role, series, count=None, need_date=None, enemies=None):
+    """training() at each date of a stock series: [{date, in_training, binding, stock_from}]."""
+    rows = []
+    for d, st in series:
+        r = training(sit, role, count=count, need_date=need_date, enemies=enemies, stock=st if st is not None else {},
+                     on=d)
+        rows.append({"date": d, "in_training": r.get("in_training"), "binding": r.get("binding"),
+                     "equipment": r.get("terms", {}).get("equipment")})
+    return rows
+
+
+def training(sit, role, count=None, need_date=None, enemies=None, stock=None, on=None):
     """How many divisions of one template to keep in training at once, from stock, production and manpower on hand
     (TRAINING_METHOD). role: an evaluator-2 role (line, attacker, armour, ...) or a fielded template's name; count:
-    the divisions still wanted by need_date (None: as many as the means allow)."""
+    the divisions still wanted by need_date (None: as many as the means allow); stock: the stockpile (see stock_of;
+    default the snapshot's, else the history's start stockpile); on: the date judged (default the situation's)."""
     from ..world import day_number
     b = template.Builder(sit, None, enemies, designs=False)
     row = _template_row(sit, role, enemies, b)
@@ -274,7 +342,7 @@ def training(sit, role, count=None, need_date=None, enemies=None):
     days_base = max([float((units.get(u) or {}).get("training_time") or 0) for u in bats + sup] or [0.0])
     tmod = sit.modifier("training_time_factor") + sit.modifier("training_time_army_factor")
     T = max(1.0, days_base * (1 + tmod))
-    days_left = max(0, day_number(need_date) - day_number(sit.date)) if need_date else None
+    days_left = max(0, day_number(need_date) - day_number(on or sit.date)) if need_date else None
     terms, why = {}, {}
     # rate: the divisions still wanted, spread over the training periods left
     if count:
@@ -282,7 +350,7 @@ def training(sit, role, count=None, need_date=None, enemies=None):
         terms["rate"] = min(count, math.ceil(count / periods))
         why["rate"] = f"ceil({count} / {periods} training periods of {T:g} days to {need_date})"
     # equipment: stock + output over one training period, per division
-    stock = {k: float(v) for k, v in (sit.state.get("stockpile") or {}).items()}
+    stock, stock_from = stock_of(sit, b.data, stock)
     live_out = sit.state.get("production_output") or {}
     out_day, out_from = {}, ""
     if live_out:
@@ -292,13 +360,17 @@ def training(sit, role, count=None, need_date=None, enemies=None):
         # production on hand: the country's lines now (history start lines), at the efficiency curve's mean over T
         eff = Efficiency(sit)
         veh = design.Vehicles.of(sit.game)
+        starts = []
         for ln in sit.world.oob(sit.tag).get("production") or []:
             ic = float(veh.base_stats(ln["type"]).get("build_cost_ic") or 0.0)
             if ic > 0 and ln.get("factories"):
                 arch = b.data.archetype(ln["type"])
-                out_day[arch] = out_day.get(arch, 0.0) + ln["factories"] * eff.ic_per_factory(T) / T / ic
-        out_from = (f"the production lines on hand ({sit.world.date} history lines; efficiency from "
-                    f"{eff.start:g}% over {T:g} days)")
+                start = min(eff.cap, float(ln["efficiency"])) if ln.get("efficiency") else None
+                starts.append(start if start is not None else eff.start)
+                out_day[arch] = out_day.get(arch, 0.0) + ln["factories"] * eff.ic_per_factory(T, start) / T / ic
+        out_from = (f"the production lines on hand ({sit.world.date} history lines; efficiency from each line's own "
+                    f"history efficiency ({', '.join(f'{x:g}%' for x in sorted(set(starts)))}; a line without one "
+                    f"{eff.start:g}%) over {T:g} days)")
     eq = {}
     for arch, n in need.items():
         if n <= 0:
@@ -311,10 +383,8 @@ def training(sit, role, count=None, need_date=None, enemies=None):
         bind = min(eq, key=lambda k: eq[k]["divisions"])
         flow = eq[bind]["divisions"]
         terms["equipment"] = int(flow)
-        why["equipment"] = (f"{bind}: ({eq[bind]['stock']:g} stock + {eq[bind]['per_day']:g} a day x {T:g} days) / "
-                            f"{eq[bind]['need']:g} per division"
-                            + ("" if sit.state.get("stockpile") else " [no stockpile read: the stock counts 0; read "
-                               "the live stockpile]"))
+        why["equipment"] = (f"{bind}: ({eq[bind]['stock']:g} stock ({stock_from}) + {eq[bind]['per_day']:g} a day x "
+                            f"{T:g} days) / {eq[bind]['need']:g} per division")
     # manpower on hand and the training cap
     fielded = 0.0
     oob = sit.world.oob(sit.tag)
@@ -346,6 +416,7 @@ def training(sit, role, count=None, need_date=None, enemies=None):
     out = {"template": name, "role": role, "training_days": round(T, 1), "training_days_why":
            f"longest sub-unit training_time {days_base:g} x (1 + {tmod:g})", "count": count, "need_date": need_date,
            "in_training": n, "binding": binding, "terms": terms, "why": why, "equipment": eq, "output_from": out_from,
+           "stock_from": stock_from, "on": on or sit.date,
            "lines": 1 if n else 0, "method": TRAINING_METHOD,
            "defines": [sit.define_src(k) for k in ("MIN_POSSIBLE_TRAINING_MANPOWER",
                                                    "MIN_FIELD_TO_TRAINING_MANPOWER_RATIO")]}
