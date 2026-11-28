@@ -7554,3 +7554,50 @@ fn every_army_without_an_order_gets_one_before_the_declaration() {
         .count();
     assert_eq!(sends as i64, IDLE_HOLD_TRIES);
 }
+
+#[test]
+fn a_spearheads_stalled_objective_goes_to_the_attacker_that_can_take_it() {
+    // p129b W+14.8: Army 7 (8 Panzer) left Warsaw (10) after 10 days; Army 2 (20) already aimed
+    // at it, Army 3 (14) touched it, the group was the fallback
+    let none = json!({});
+    let mut spear = unit("Army 7".into(), Role::Mobile, &none, &none);
+    spear.spear = true;
+    let wing = unit("Army 2".into(), Role::Wing, &none, &none);
+    let line = unit("Army 3".into(), Role::Line, &none, &none);
+    let small = unit("Army 5".into(), Role::Line, &none, &none);
+    let group = unit("Army Group 1".into(), Role::Group, &none, &none);
+    let front = |states: &[i64], target: &[i64]| {
+        json!([{"kind": "front", "line": {"states": states},
+                "offensives": [{"target": {"states": target}}]}])
+    };
+    let roster = |aim2: bool| {
+        let aims2: &[i64] = if aim2 { &[10, 92] } else { &[92] };
+        json!({"armies": [
+            {"army": "Army 7", "division_count": 8, "plan": front(&[87, 10], &[10])},
+            {"army": "Army 2", "division_count": 20,
+             "plan": front(&[97, 5], aims2)},
+            {"army": "Army 3", "division_count": 14, "plan": front(&[87, 10], &[87])},
+            {"army": "Army 5", "division_count": 4, "plan": front(&[10], &[87])}]})
+    };
+    let all = [&spear, &wing, &line, &small, &group];
+    // an offensive already aims there: kept, no redraw
+    assert_eq!(
+        handoff_taker(&all, &roster(true), 10),
+        Some(("Army 2".to_string(), true))
+    );
+    // none aims there: the attacker with most divisions whose front touches it, never the spear
+    assert_eq!(
+        handoff_taker(&all, &roster(false), 10),
+        Some(("Army 3".to_string(), false))
+    );
+    // nobody touches or aims at it: the group
+    assert_eq!(
+        handoff_taker(&all, &roster(false), 91),
+        Some(("Army Group 1".to_string(), false))
+    );
+    let mut state = State::default();
+    state.done.insert(key("op_pol", "handoff:10"), START);
+    state.done.insert(key("op_pol", "handoff:9"), START);
+    state.done.insert(key("op_x", "handoff:3"), START);
+    assert_eq!(handed_states(&state, "op_pol"), vec![9, 10]);
+}
