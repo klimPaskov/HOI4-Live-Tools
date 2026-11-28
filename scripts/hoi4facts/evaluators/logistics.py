@@ -34,7 +34,8 @@ FUEL LEDGER. Inputs, all read:
 
 PEACE LEDGER (peace_fuel): income (fuel_income) against each peace consumer: army exercises (the exercising
   divisions' fuel x ARMY_TRAINING_FUEL_MULT x ARMY_FUEL_COST_MULT; infantry burns nothing), air training wings,
-  fleet training (hull fuel_consumption x NNavy.MISSION_FUEL_COSTS TRAIN x NNavy.FUEL_COST_MULT; ships on hold in port
+  fleet training (each ship's history variant fuel_consumption x NNavy.MISSION_FUEL_COSTS TRAIN x NNavy.FUEL_COST_MULT,
+  measured: study g141a's whole German fleet training burned 43 an hour, computed 42.7; ships on hold in port
   cost NNavy.ON_BASE_FUEL_COST), the stock by month, the dates it reaches zero and the floor, and the cheapest fix
   (oil to import, refineries, the largest consumer). The fielded divisions hold their forced history variants
   (force_equipment_variants), so a designer tank's fuel is the variant's.
@@ -266,7 +267,7 @@ PEACE_METHOD = ("income = fuel_income; exercise = the exercising divisions' fuel
                 "ARMY_FUEL_COST_MULT x (1 + army_fuel_consumption_factor) (infantry burns nothing: its equipment has no "
                 "fuel_consumption; ARMY_IDLE_FUEL_MULT for the others); air training = planes x fuel_consumption x "
                 "NAir.MISSION_FUEL_COSTS TRAINING x NAir.FUEL_COST_MULT x (1 + air_fuel_consumption_factor); fleet "
-                "training = ships x hull fuel_consumption x NNavy.MISSION_FUEL_COSTS TRAIN x NNavy.FUEL_COST_MULT; ships "
+                "training = ships x their variant's fuel_consumption x NNavy.MISSION_FUEL_COSTS TRAIN x NNavy.FUEL_COST_MULT; ships "
                 "on hold in port cost NNavy.ON_BASE_FUEL_COST; capacity = (BASE_FUEL_CAPACITY + 1,000 x the buildings' "
                 "max_fuel_building) x (1 + max_fuel_factor): a falling ratio with a flat stock is a rising capacity "
                 "(infrastructure and silos built)")
@@ -313,14 +314,28 @@ def peace_fuel(sit, until, exercise="none", air_training=None, fleet_training="n
         nm = mission_costs(sit, "NNavy.MISSION_FUEL_COSTS")
         m = next((c for k, c in nm.items() if k.startswith("TRAIN")), 1.0)
         n_mult = float(_first(sit.define("NNavy.FUEL_COST_MULT"), 0.1))
+        from . import design
+        v = design.Vehicles.of(sit.game)
+        variants = {str(x.get("v") or "").strip('"'): x for x in (sit.world.country(sit.tag) or {}).get("variants") or []
+                    if x.get("type")}
+
+        def ship_fuel(hull, version):
+            x = variants.get(version or "")
+            if x and x["type"] == hull and v.slots(hull):
+                return float(design.stats(v, hull, x.get("modules") or {}, x.get("upgrades") or {}).get(
+                    "fuel_consumption", 0.0))
+            return fm.fuel_use(sit.game, hull) or 0.0
+
         for fl in sit.world.oob(sit.tag).get("fleets") or []:
             if fleet_training != "all" and fl.get("name") not in set(fleet_training):
                 continue
-            per = sum((fm.fuel_use(sit.game, hull) or 0.0) * n for hull, n in (fl.get("ships") or {}).items())
+            rows_v = fl.get("versions") or [{"hull": hh, "version_name": None, "n": n}
+                                            for hh, n in (fl.get("ships") or {}).items()]
+            per = sum(ship_fuel(x["hull"], x["version_name"]) * x["n"] for x in rows_v)
             h = per * m * n_mult
             rows.append({"name": f"fleet training: {fl.get('name')} ({sum((fl.get('ships') or {}).values())} ships)",
-                         "hour": round(h, 3), "why": f"hulls' fuel_consumption {per:g} x TRAIN {m:g} x "
-                                                     f"NNavy.FUEL_COST_MULT {n_mult:g}"})
+                         "hour": round(h, 3), "why": f"ships' fuel_consumption {per:g} (each ship's history variant: "
+                                                     f"hull + modules) x TRAIN {m:g} x NNavy.FUEL_COST_MULT {n_mult:g}"})
     use = sum(x["hour"] for x in rows)
     net = inc["hour"] - use
     d0, d1 = day_number(sit.date), day_number(until)

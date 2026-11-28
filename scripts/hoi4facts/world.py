@@ -1351,6 +1351,7 @@ class World:
             pass
         ships = defaultdict(int)
         units = defaultdict(int)  # (hull, definition): the ship's role (destroyer, heavy_cruiser, ...) by its unit
+        versions = defaultdict(int)  # (hull, version_name): the history variant each ship holds
 
         def count(block):
             for a, b in block:
@@ -1359,12 +1360,15 @@ class World:
                     kind = eq[0][0] if isinstance(eq, list) and eq else get1(b, "definition")
                     ships[kind or "ship"] += 1
                     units[(kind or "ship", get1(b, "definition"))] += 1
+                    body = eq[0][1] if isinstance(eq, list) and eq and isinstance(eq[0][1], list) else []
+                    versions[(kind or "ship", (get1(body, "version_name") or "").strip('"') or None)] += 1
                 elif isinstance(b, list):
                     count(b)
 
         count(v)
         out["fleets"].append({"name": get1(v, "name"), "base": num(get1(v, "naval_base")),
                               "ships": dict(ships),
+                              "versions": [{"hull": h, "version_name": n, "n": c} for (h, n), c in versions.items()],
                               "units": [{"hull": h, "definition": d, "n": n} for (h, d), n in units.items()],
                               "src": self.src(path, line)})
 

@@ -259,6 +259,13 @@ class RealPeaceFuelTest(unittest.TestCase):
         self.assertEqual(none["use_hour"], 0.0)
         self.assertIsNone(none["zero_date"])
 
+    def test_germany_fleet_training_matches_study_g141a(self):
+        """g141a trained every German task force with nothing else burning: 42.8 an hour (limited exports, 01.16-02.23)."""
+        sit = fx.real_situation("GER", "1936.1.1")
+        r = logistics.peace_fuel(sit, "1936.12.1", fleet_training="all")
+        self.assertAlmostEqual(r["use_hour"] / 42.8, 1.0, delta=0.1)
+        self.assertTrue(all("variant" in x["why"] for x in r["rows"]))
+
     def test_four_countries(self):
         for tag in ("GER", "ITA", "SOV", "JAP"):
             sit = fx.real_situation(tag, "1936.1.1")
