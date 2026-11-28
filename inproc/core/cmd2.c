@@ -235,6 +235,14 @@ const cmd_spec CMD2_SPECS[] = {
      "17CDiplomaticAction", 0, {{0}}, OBJ2_NONE, 0, AUTH_DIPLO, "22CRecallVolunteerAction"},
     {"diplomacy", "diplomacy.send_attache", "CDiplomaticActionCommand", 0x30, BUILD_CTOR, CTOR_DIPLO_SIMPLE, 0, 0x28,
      "17CDiplomaticAction", 0, {{0}}, OBJ2_NONE, 0, AUTH_DIPLO, "18CSendAttacheAction"},
+    /* engineer 145 (29 Nov): lend-lease, CLendLeaseAction (0x314a; 1.20 constructor 0x100f4c360 -> lend-lease base
+     * 0x100f4b930, which calls the common base and builds three CEquipmentVariantPool at +0x80, +0xc0, +0x100). The
+     * diplomacy view's dialog (CDiplomacyLendLeaseActionController, its fill 1.20 0x102188100) adds each chosen design
+     * with its amount to the pool its row kind picks (0 units per period, 1 a share of production, 2 once) through the
+     * pool's add (1.20 0x1011e5490). Fuel rows (the dialog's special rows) are not built. A new operation: OFF in auto
+     * until its own live step passes. */
+    {"diplomacy", "diplomacy.lend_lease", "CDiplomaticActionCommand", 0x30, BUILD_CTOR, CTOR_DIPLO_LENDLEASE, 0, 0x28,
+     "17CDiplomaticAction", 0, {{0}}, OBJ2_NONE, 0, AUTH_DIPLO, "16CLendLeaseAction"},
     /* ---- raids (engineer 118, 28 Nov): a prepared raid's Launch and Cancel buttons (Götterdämmerung raids, common/raids).
      * Read from 1.20.0.0: NRaids::NNet::CExecuteRaidCommand and CCancelRaidCommand, 0x30 each, one handle +0x24 (0x4aef) of
      * the raid INSTANCE; the auth slot's resolver casts it to NRaids::CRaidInstance (generic shape: resolver, owner,
@@ -1099,6 +1107,61 @@ static int find_ctor(const scan_image *im, const cmd_spec *s, cmd_type *o) {
     return 0;
 }
 
+/* engineer 145: lend-lease's own constructor at fs: lea rcx,[rbp-X]; call BASE; lea rax,[rip+vtable]; mov [rbx],rax;
+ * mov rdi,rbx; mov esi,TYPE; call SetType; mov byte [rbx+0xc],1. The base calls the common base with (0, -1, 1) and builds
+ * the three pools (lea r14,[rbx+P0]; xorps; movups [rbx+F],xmm0; mov rdi,r14; call INIT; lea r15,[rbx+P1]; mov rdi,r15;
+ * call INIT; add rbx,P2; mov rdi,rbx; call INIT, all three the same pool constructor). Which pool takes which row kind
+ * and the pool's add come from the dialog's fill: lea rax,[r14+Pa]; mov [rbp-A],rax (three times), and later
+ * cmp eax,2; je; cmp eax,1; je; test eax,eax; jne; mov rdi,[rbp-K0]; jmp; mov rdi,[rbp-K2]; jmp; mov rdi,[rbp-K1];
+ * mov rdx,r15; call ADD. The design pointer the dialog passes is a CEquipmentVariant (its typeinfo from the RTTI). */
+static int diplo_lendlease_facts(const scan_image *im, uint64_t fs, cmd_type *o) {
+    uint32_t c[8]; unsigned m = 0;
+    long b = pfind_at(im, fs, 0x60, "48 8d 4d ?? e8 D 48 8d 05 D 48 89 03 48 89 df be D e8 ?? ?? ?? ?? c6 43 0c 01", c, 8, &m);
+    if (b < 0 || m != 1) return 0;
+    uint64_t at = fs + (uint64_t)b, base = at + 9 + (int64_t)(int32_t)c[0], vt = at + 16 + (int64_t)(int32_t)c[1];
+    if (vt != o->vt_obj || !in_text(im, base) || c[2] < 0x100 || c[2] > 0x10000) return 0;
+    /* the base: the common base with (0, -1, 1), then the three pools by one pool constructor */
+    uint32_t v[8]; unsigned mv = 0;
+    if (pfind_at(im, base, 0x60, "c7 04 24 01 00 00 00 48 8d 4d ?? 45 31 c0 41 b9 ff ff ff ff e8", v, 8, &mv) < 0 || mv != 1) return 0;
+    long p = pfind_at(im, base, 0xa0, "4c 8d b3 D 0f 57 c0 0f 11 43 ?? 4c 89 f7 e8 D 4c 8d bb D 4c 89 ff e8 D 48 81 c3 D 48 89 df e8 D",
+                      v, 8, &mv);
+    if (p < 0 || mv != 1) return 0;
+    uint64_t pa = base + (uint64_t)p;
+    uint64_t i0 = pa + 22 + (int64_t)(int32_t)v[1], i1 = pa + 37 + (int64_t)(int32_t)v[3], i2 = pa + 52 + (int64_t)(int32_t)v[5];
+    uint32_t p0 = v[0], p1 = v[2], p2 = v[4];
+    if (i0 != i1 || i0 != i2 || !in_text(im, i0) || p0 < 0x70 || p1 <= p0 || p2 <= p1 || p2 > 0x200) return 0;
+    /* the dialog's fill, the one site of its kind switch in the whole text (found once per image) */
+    static const scan_image *s_im; static uint64_t s_add; static uint32_t s_pool[3];
+    if (s_im != im) {
+        s_im = im; s_add = 0; s_pool[0] = s_pool[1] = s_pool[2] = 0;
+        uint32_t w[8]; unsigned mw = 0;
+        long q = pfind_at(im, im->text_addr, im->text_size,
+                          "83 f8 02 74 ?? 83 f8 01 74 ?? 85 c0 75 ?? 48 8b 7d B eb ?? 48 8b 7d B eb ?? 48 8b 7d B 4c 89 fa e8 D",
+                          w, 8, &mw);
+        if (q >= 0 && mw == 1) {
+            uint64_t qa = im->text_addr + (uint64_t)q;
+            uint32_t kd[3] = {w[0], w[2], w[1]}; /* the frame slots read for kind 0, 1, 2 (the code reads them as 0, 2, 1) */
+            uint32_t y[8]; unsigned my = 0;
+            long r = pfind_at(im, qa - 0xa0, 0xa0, "49 8d 86 D 48 89 45 B 49 8d 86 D 48 89 45 B 49 8d 86 D 48 89 45 B", y, 8, &my);
+            if (r >= 0 && my == 1) {
+                for (int k = 0; k < 3; k++)
+                    for (int z = 0; z < 3; z++)
+                        if (y[2 * z + 1] == kd[k]) s_pool[k] = y[2 * z];
+                if (s_pool[0] && s_pool[1] && s_pool[2]) s_add = qa + 38 + (int64_t)(int32_t)w[3];
+            }
+        }
+    }
+    if (!s_add || !in_text(im, s_add) || s_pool[0] != p0 || s_pool[1] != p1 || s_pool[2] != p2) return 0;
+    scan_cap vc; uint64_t ti = 0; char tn[64];
+    if (!scan_class_vtable(im, "17CEquipmentVariant", &vc) || !vc.value || !scan_q(im, vc.value - 8, &ti) ||
+        !ti_name(im, ti, tn, sizeof tn) || strcmp(tn, "17CEquipmentVariant"))
+        return 0;
+    o->act_ctor = fs; o->act_base = base; o->act_type = c[2];
+    o->act_units_off = p0; o->act_units_inline = p1; o->act_units_cap = p2; o->act_fill_fn = s_add; o->ti_dst = ti;
+    o->act_goal_off = 0; o->act_flag_off = 0;
+    return 1;
+}
+
 /* engineer 78 (moved into a function by engineer 122, so the diplomacy catalog runs it per class with the vtable it
  * already has): the action class's own constructor (the one taking the sender and receiver tags and the date, calling the
  * base constructor with (0, -1, 1) as every action of the diplomacy view does), its type id (the SetType call that ends the
@@ -1125,6 +1188,18 @@ static void diplo_action_facts(const scan_image *im, const cmd_spec *s, cmd_type
         int tgl = s->ctor == CTOR_DIPLO_TAGLIST &&
                   (cmd_pmatch(fb, 23, "55 48 89 e5 41 57 41 56 53 48 83 ec 28 49 89 ce 48 89 fb 41 8b 40 08", c, 6) ||
                    cmd_pmatch(fb, 25, "55 48 89 e5 41 57 41 56 41 54 53 48 83 ec 20 49 89 ce 48 89 fb 41 8b 40 08", c, 6));
+        /* engineer 145: lend-lease (the SIMPLE signature; the date copied to the stack, then the lend-lease base) */
+        int ll = s->ctor == CTOR_DIPLO_LENDLEASE &&
+                 cmd_pmatch(fb, 17, "55 48 89 e5 41 56 53 48 83 ec 20 48 89 fb 8b 41 08", c, 6);
+        if (ll) { /* the complete- and base-object copies must agree */
+            cmd_type tmp = *o;
+            if (!diplo_lendlease_facts(im, fs, &tmp)) continue;
+            if (found && (tmp.act_base != o->act_base || tmp.act_type != o->act_type || tmp.act_units_off != o->act_units_off ||
+                          tmp.act_units_inline != o->act_units_inline || tmp.act_units_cap != o->act_units_cap ||
+                          tmp.act_fill_fn != o->act_fill_fn)) { found = 99; break; }
+            if (!found) { *o = tmp; found = 1; }
+            continue;
+        }
         if (!simple && !war && !vol && !jus && !lic && !tgl) continue;
         unsigned m = 0;
         long b = pfind_at(im, fs, 0xa0, "c7 04 24 01 00 00 00 48 8d 4d B 45 31 c0 41 b9 ff ff ff ff e8 D 48 8d 05 D", c, 6, &m);
@@ -2163,7 +2238,8 @@ static void scan_diplo_catalog(const scan_image *im, const post_layout *pl, stag
             if (t->t[i].spec->auth_kind == AUTH_DIPLO && t->t[i].spec->obj_cast && !strcmp(t->t[i].spec->obj_cast, dc->cls)) { hw = &t->t[i]; break; }
         if (hw) {
             snprintf(dc->op, sizeof dc->op, "%s", hw->spec->op);
-            snprintf(dc->shape, sizeof dc->shape, "%s", hw->spec->ctor == CTOR_DIPLO_WAR ? "war_goal" : hw->spec->ctor == CTOR_VOLUNTEER ? "divisions" : "simple");
+            snprintf(dc->shape, sizeof dc->shape, "%s", hw->spec->ctor == CTOR_DIPLO_WAR ? "war_goal" : hw->spec->ctor == CTOR_VOLUNTEER ? "divisions"
+                     : hw->spec->ctor == CTOR_DIPLO_LENDLEASE ? "equipment_pools" : "simple");
             dc->act_type = hw->act_type; dc->on = hw->ok;
             continue;
         }

@@ -118,7 +118,14 @@ enum { CTOR_NONE = 0, CTOR_WING_I32_U8 = 1, CTOR_WING_I32_NULL = 2,
         * arms (CCallAllyAction) and join the ally's war (CJoinAllyAction). The game's own automatic call (the declare-war
         * path) passes the ENEMY's tag (the declared-on country) and the actions' validity reads each element as a country
         * tag: the list names the enemy whose war the ally is called into / joins */
-       CTOR_DIPLO_TAGLIST = 29 };
+       CTOR_DIPLO_TAGLIST = 29,
+       /* engineer 145 (29 Nov): lend-lease (CLendLeaseAction). Its player constructor has the SIMPLE signature but calls the
+        * lend-lease base constructor (which calls the common one with (0, -1, 1) and builds three empty equipment
+        * pools); the dialog's Send fills the pools through the pool's own add (pool, CEquipmentVariant *, amount as a
+        * fixed point of 100000), one pool per row kind as the dialog's fill picks it: kind 0 = units per period, 1 = a
+        * share of production, 2 = once. act_units_off / act_units_inline / act_units_cap hold the three pools' offsets
+        * (kind 0, 1, 2), act_fill_fn the pool add, ti_dst CEquipmentVariant's typeinfo */
+       CTOR_DIPLO_LENDLEASE = 30 };
 /* engineer 74: BUILD_FIELDS also fills CPdxArray fields (a division handle list, a province list): the fresh object's
  * array is empty ({data 0, capacity 0, size 0} and its allocator set by the factory); the module allocates the
  * elements through THAT allocator's own allocate slot (read from the game's array growth code), so the command's
@@ -204,6 +211,7 @@ typedef struct {
     /* engineer 118, CTOR_VOLUNTEER: the action's division handle list: data pointer offset, the inline buffer it points to
      * after construction, and the inline capacity (the list's count is at +0xc of the list), each from the constructor */
     uint32_t act_units_off, act_units_inline, act_units_cap;
+    uint64_t act_fill_fn; /* engineer 145, CTOR_DIPLO_LENDLEASE: the equipment pool's add (from the dialog's fill) */
     unsigned conf, need;
     char evidence[300];
 } cmd_type;

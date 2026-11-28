@@ -305,6 +305,73 @@ pub(super) fn licence_request(tag_index: i32, designs: &[u64]) -> Result<Value> 
     request(LICENCE_OP, &[0], designs, &[i64::from(tag_index)], None)
 }
 
+/// engineer 145: the module op of a lend-lease offer (the hand row diplomacy.lend_lease: the dialog's three equipment pools).
+pub(super) const LEND_LEASE_OP: &str = "diplomacy.lend_lease";
+/// engineer 145: the most designs one lend-lease offer names (the module's own bound).
+pub(super) const LEND_LEASE_MAX: usize = 16;
+
+/// engineer 145: the dialog's pool kind of a lend-lease row: `month` = units each period, `share` = a percentage of
+/// our production of that design, `once` = units sent once (the dialog's Monthly, percent and Once buttons).
+pub(super) fn lend_lease_kind(per: &str) -> Option<i64> {
+    match per {
+        "month" => Some(0),
+        "share" => Some(1),
+        "once" => Some(2),
+        _ => None,
+    }
+}
+
+/// engineer 145: the module request for a lend-lease offer: vals = the receiver's tag index, then per design its pool
+/// kind and amount as the game's fixed point of 100000 (units: whole units; a share: percent, 1% = 1000, as the
+/// dialog converts its percent field); divs = our designs (CEquipmentVariant addresses). The module checks each is a
+/// live design and adds it to its pool through the pool's own add; the game's own check decides (stock, relation).
+pub(super) fn lend_lease_request(tag_index: i32, items: &[(u64, i64, f64)]) -> Result<Value> {
+    use crate::error::Error;
+    if tag_index <= 0 {
+        return Err(Error::new(
+            "invalid_target",
+            "the receiver has no tag index",
+        ));
+    }
+    if items.is_empty() || items.len() > LEND_LEASE_MAX {
+        return Err(Error::new(
+            "invalid_arguments",
+            format!("a lend-lease offer names 1..{LEND_LEASE_MAX} designs"),
+        ));
+    }
+    let mut seen = std::collections::BTreeSet::new();
+    let mut designs = Vec::new();
+    let mut vals = vec![i64::from(tag_index)];
+    for (design, kind, amount) in items {
+        if *design == 0 || !seen.insert(*design) {
+            return Err(Error::new(
+                "invalid_arguments",
+                "a design is missing or listed twice (one row per design, as the dialog has)",
+            ));
+        }
+        let fixed = match kind {
+            1 if *amount > 0.0 && *amount <= 100.0 => (amount * 1000.0).round() as i64,
+            0 | 2 if *amount >= 1.0 && amount.fract() == 0.0 && *amount <= 1_000_000.0 => (*amount as i64) * 100_000,
+            _ => {
+                return Err(Error::new(
+                    "invalid_arguments",
+                    "amount: whole units (1..1000000) for month and once, a percentage (0..100] for share",
+                ))
+            }
+        };
+        if fixed < 1 {
+            return Err(Error::new(
+                "invalid_arguments",
+                "the amount rounds to nothing",
+            ));
+        }
+        designs.push(*design);
+        vals.push(*kind);
+        vals.push(fixed);
+    }
+    request(LEND_LEASE_OP, &[0], &designs, &vals, None)
+}
+
 /// engineer 132: the module op of a one-tag action (call to arms, join the ally's war), by the tool's key.
 pub(super) fn tag_list_op(key: &str) -> Option<&'static str> {
     match key {
@@ -351,6 +418,30 @@ pub(super) fn post_prepared(ch: &mut Channel, req: Value, what: &str) -> Routed 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_lend_lease_offer_pairs_each_design_with_its_pool_kind_and_fixed_amount() {
+        let r = lend_lease_request(
+            42,
+            &[
+                (0x6000_0000_1000, 0, 500.0),
+                (0x6000_0000_2000, 1, 12.5),
+                (0x6000_0000_3000, 2, 20.0),
+            ],
+        )
+        .unwrap();
+        assert_eq!(r["cmd"], LEND_LEASE_OP);
+        assert_eq!(r["divs"], "0x600000001000,0x600000002000,0x600000003000");
+        assert_eq!(r["vals"], "42,0,50000000,1,12500,2,2000000");
+        assert_eq!(lend_lease_kind("share"), Some(1));
+        assert_eq!(lend_lease_kind("daily"), None);
+        assert!(lend_lease_request(42, &[]).is_err());
+        assert!(lend_lease_request(0, &[(1, 0, 1.0)]).is_err());
+        assert!(lend_lease_request(42, &[(1, 0, 1.0), (1, 2, 1.0)]).is_err());
+        assert!(lend_lease_request(42, &[(1, 0, 0.5)]).is_err());
+        assert!(lend_lease_request(42, &[(1, 1, 150.0)]).is_err());
+        assert!(lend_lease_request(42, &[(1, 3, 1.0)]).is_err());
+    }
 
     #[test]
     fn a_licence_names_the_licensors_designs_and_a_call_to_arms_names_the_enemy() {
