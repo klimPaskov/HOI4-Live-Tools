@@ -428,6 +428,20 @@ def text_doctrine(r):
                 f"{label}: " + ", ".join(f"{t} R {v['R']:g} (planning {v['planning']:g})" for t, v in d.items())
                 for label, d in by.items()))
         out.append(f"      not valued: {x.get('unvalued', {}).get('all milestones')}")
+    for x in r["rows"]:
+        if x["held"]:
+            out.append(f"  PRICE {x['doctrine']}: held")
+        elif x.get("price") is not None:
+            sw = x.get("swap")
+            out.append(f"  PRICE {x['doctrine']}: {x['price']:g} XP (xp_cost {x['xp_cost']:g} x (1 - "
+                       f"{r['reductions']['sum']:g} held))" + (
+                           f"; SWAP replaces {sw['replaces']}: loses {sw['loses']['mastery']:g} mastery and "
+                           f"subdoctrines {sw['loses']['subdoctrines'] or '[]'} ({sw['loses']['from']}), spends one "
+                           f"use of {sw['spends'] or '[]'}; each track then needs a new subdoctrine" if sw else ""))
+    red = r.get("reductions") or {}
+    out.append(f"  reductions held: {[(h['name'], h['reduction']) for h in red.get('held') or []]} "
+               f"({red.get('held_from')}); in the focus tree: "
+               + ", ".join(f"{t['focus']} {t['reduction']:g} x{t['uses']}" for t in red.get("tree") or []))
     out.append(f"  planning: {'; '.join(r.get('planning_defines') or [])}; subdoctrine tracks are the same under "
                "every grand doctrine (not compared)")
     return out
@@ -446,20 +460,38 @@ def text_subdoctrine(r):
                        f"{res['all']['value']:+g}); R {res['reach']['R']}" + (f"; gate {c['gate']}" if c["gate"] else "")
                        + (f"; tactic {c['tactic']}" if c.get("tactic") else "")
                        + (f"; not valued {c['not_valued'][:4]}" if c["not_valued"] else ""))
+    m = r.get("mastery")
+    if m:
+        out.append(f"  MASTERY by {m['war_date']} ({m['days']} days): bound {m['cap_month']} a month; " + "; ".join(
+            f"{k} {v.get('reach', v['bound'])}" + (f" (rate {v['rate_day']:g}/day)" if "rate_day" in v else " (bound)")
+            + (f", knee {v['knee_manpower']} manpower" if v.get("knee_manpower") else "")
+            for k, v in m["tracks"].items()))
+        if m.get("statement"):
+            out.append(f"  MASTERY NOT DETERMINED: {m['statement']}")
     out.append("  defines: " + "; ".join(r["defines"]))
     return out
 
 
+def _load_json_arg(path):
+    if not path:
+        return None
+    with open(path) as f:
+        return json.load(f)
+
+
 def cmd_subdoctrine(a, sit):
     from hoi4facts.evaluators import force
-    r = force.subdoctrines(sit, a.enemy or None, planning_days=a.planning_days, reach=a.reach, grand=a.grand)
+    r = force.subdoctrines(sit, a.enemy or None, planning_days=a.planning_days, reach=a.reach, grand=a.grand,
+                           war_date=a.war_date, live=_load_json_arg(a.mastery))
     r["country"], r["date"] = sit.tag, sit.date
     return r, text_subdoctrine(r)
 
 
 def cmd_doctrine(a, sit):
     from hoi4facts.evaluators import force
-    r = force.doctrines(sit, a.enemy or None, planning_days=tuple(a.planning_days))
+    r = force.doctrines(sit, a.enemy or None, planning_days=tuple(a.planning_days),
+                        held_reductions=[x for x in (a.reductions or "").split(",") if x],
+                        live=_load_json_arg(a.live))
     r["country"], r["date"] = sit.tag, sit.date
     return r, text_doctrine(r)
 
@@ -675,9 +707,15 @@ def parser():
     p.add_argument("--planning-days", type=int, default=14, help="offensive length the planning bonus is averaged over")
     p.add_argument("--reach", type=int, default=1, help="rewards counted in the choice (each needs the mastery)")
     p.add_argument("--grand", default=None, help="the grand doctrine assumed (default: the one held)")
+    p.add_argument("--war-date", default=None, help="count the rewards each track reaches by this date")
+    p.add_argument("--mastery", default=None, help="JSON file: [{date, read}] two or more hoi4_doctrines reads "
+                                                   "(measures the mastery rate per track)")
     p = add("doctrine")
     p.add_argument("--planning-days", type=int, nargs="+", default=[14, 30],
                    help="offensive lengths the planning bonus is averaged over")
+    p.add_argument("--reductions", default=None, help="focus ids (or reduction names) of the tree's doctrine cost "
+                                                      "reductions planned as held, comma separated")
+    p.add_argument("--live", default=None, help="JSON file: a hoi4_doctrines read (cost reductions, mastery)")
     p = add("focus")
     p.add_argument("--goal", action="append", default=[], help="ideology:<name> or no_war:<TAG> (repeatable)")
     p.add_argument("--count", type=int, default=12)
