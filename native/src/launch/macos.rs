@@ -30,6 +30,7 @@ mod inproc_decrypt;
 mod inproc_diplomacy;
 mod inproc_doctrine;
 mod inproc_events;
+mod inproc_exercise;
 mod inproc_faction;
 mod inproc_faction2;
 mod inproc_holds;
@@ -7381,10 +7382,32 @@ impl MacClock {
                 })
             };
             let keys = &self.keys;
+            // engineer 136: the battle plan bar's own command per army through the module's exercise family (off in
+            // auto until S37-EXERCISE); the mouse path serves the armies the module does not post for its own reasons
+            let mut exercise_route = if retry {
+                None
+            } else {
+                inproc::route("exercise")
+            };
             let mut dispatch = || {
                 authority.authorize(token, &epoch)?;
                 let mut last = None;
-                for army in &names {
+                let mut by_mouse: Vec<String> = names.clone();
+                if let Some(answered) = exercise_route
+                    .as_mut()
+                    .and_then(|ch| inproc_exercise::post(ch, process, &names, on, at_max))
+                {
+                    by_mouse.retain(|a| !answered.iter().any(|(n, _)| n == a));
+                    for (army, answer) in answered {
+                        if let Err(e) = answer {
+                            refused
+                                .borrow_mut()
+                                .push(json!({"army":army,"code":e.code,"message":e.message}));
+                            last = Some(e);
+                        }
+                    }
+                }
+                for army in &by_mouse {
                     match armies::exercise::set(process, keys, army, on, at_max) {
                         Ok(true) => plain.borrow_mut().push(army.clone()),
                         Ok(false) => {}
