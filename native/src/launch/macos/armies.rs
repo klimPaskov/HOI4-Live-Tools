@@ -3812,7 +3812,20 @@ pub(super) fn execute(
         // is what kept an arrow standing (p129a, 28 Nov 2026: six executes of Army 7 read back
         // Verified over 5.3 days while its arrow 386 stayed unexecuted)
         if run {
-            let idle = read(process, |r, i| unexecuted_orders(r, i, army))?;
+            let all = read(process, |r, i| unexecuted_orders(r, i, army))?;
+            // an order with no divisions is started by no execute and no stop: it needs divisions
+            let (idle, empty): (Vec<_>, Vec<_>) = all.into_iter().partition(|(_, d)| *d > 0);
+            if idle.is_empty() && !empty.is_empty() {
+                return Err(Error::new(
+                    "plan_order_without_divisions",
+                    format!(
+                        "The army's plan executes but {} of its orders have no divisions: {}. No execute or \
+                         stop starts an order without divisions: give it divisions (assign) or delete it",
+                        empty.len(),
+                        unexecuted_words(&empty)
+                    ),
+                ));
+            }
             if !idle.is_empty() {
                 return Err(Error::new(
                     "plan_partly_executing",

@@ -7332,10 +7332,17 @@ fn an_execute_answered_partly_executing_is_known_from_its_words() {
     // the tool's refusal and a receipt listing unexecuted orders both say the plain execute
     // cannot start the arrow; a Verified execute and other refusals do not
     assert!(partly_executing(
-        "operation op_poland: Army 7 is not executing: execute: false plan_partly_executing: The army's plan executes but 1 of its orders do not: order 386 (0 divisions)"
+        "operation op_poland: Army 7 is not executing: execute: false plan_partly_executing: The army's plan executes but 1 of its orders do not: order 9 (5 divisions)"
     ));
     assert!(partly_executing(
+        r#"false action_not_applied: game state now: {"army":"Army 7","executing":true,"unexecuted":[{"divisions":0,"order":386},{"divisions":5,"order":9}]}"#
+    ));
+    // an order without divisions is started by no restart (p129a's arrow 386): no stop for it
+    assert!(!partly_executing(
         r#"false action_not_applied: game state now: {"army":"Army 7","executing":true,"unexecuted":[{"divisions":0,"order":386}]}"#
+    ));
+    assert!(!partly_executing(
+        "execute: false plan_order_without_divisions: The army's plan executes but 1 of its orders have no divisions: order 386 (0 divisions)"
     ));
     assert!(!partly_executing(
         r#"operation op_poland: Army 7 is not executing: execute: true Verified {"executing":true,"unexecuted":[]}"#
