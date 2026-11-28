@@ -1119,6 +1119,7 @@ wing free, `air_situation:{}` without entries), the note says "the game lets N i
 a region with room (record the orders); with every region at its limit, "left over" is said and no wing flies there.
 F4c (the game's side, optional): the battle view's air line shows no more CAS planes than the value. Fail = a region gets
 more planes than its limit, or a value disagrees with 3 x width.
+F4d: a `cas` mission entry over a front takes wings only up to the same limit; the note names "wing(s) left free".
 
 ## Air reads and the air plan (engineer 106, 28 Nov 2026): live checks, no new command
 
