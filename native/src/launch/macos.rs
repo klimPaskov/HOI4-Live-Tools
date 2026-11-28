@@ -3808,10 +3808,13 @@ impl MacClock {
                         })?,
                 ),
             };
-            if action.takes_divisions() == army.is_none() {
+            // engineer 134 (s129e V5): volunteers abroad are no longer in the army they left; a recall names them by
+            // division_ids alone (own divisions wherever they stand) or by the army they serve in now
+            let recall_by_ids = action == volunteers::Action::Recall && army.is_none() && ids.is_some();
+            if action.takes_divisions() && army.is_none() && !recall_by_ids {
                 return Err(Error::new(
                     "invalid_arguments",
-                    "send_volunteers, recall_volunteers and expeditionary_force name the army whose divisions go",
+                    "send_volunteers and expeditionary_force name the army whose divisions go; recall_volunteers names the volunteers by division_ids (or the army they serve in)",
                 ));
             }
             let id = string(args, "request_id")?;
@@ -3831,6 +3834,19 @@ impl MacClock {
             }
             let tag_index = ui::read(process, |r, i| diplomacy_state::tag_index_of(r, i, country))?;
             let divisions = match &army {
+                None if recall_by_ids => {
+                    let ids = ids.as_deref().unwrap_or_default();
+                    ui::read(process, |r, i| armies::division_ptrs(r, i, ids)).map_err(|e| {
+                        if e.code == "unknown_division" {
+                            Error::new(
+                                "unknown_division",
+                                format!("{}: volunteers in transit are off the map (the game moves them for its transfer days) and are not our divisions to name until they arrive; read hoi4_armies after arrival", e.message),
+                            )
+                        } else {
+                            e
+                        }
+                    })?
+                }
                 None => Vec::new(),
                 Some(army) => {
                     if army.is_empty() || army.len() > 128 || army.chars().any(char::is_control) {
@@ -3868,6 +3884,18 @@ impl MacClock {
             }
             let what = json!({"kind":"volunteers","action":action.op(),"country":country,"army":army,
                 "divisions":divisions.len()});
+            // engineer 134: the ids of the divisions asked (the not-sent ones are named back), and the game's own rules
+            let asked_ids: Vec<String> = ui::read(process, |r, _| {
+                divisions
+                    .iter()
+                    .map(|d| armies::division_id_of(r, *d))
+                    .collect::<Result<Vec<_>>>()
+            })
+            .unwrap_or_default();
+            let rules = mgmt::game_dir(process)
+                .map(|d| volunteers::rules(&volunteers::define_texts(&d)))
+                .unwrap_or(Value::Null);
+            let posted_n = std::cell::Cell::new(divisions.len());
             let mut reply = Value::Null;
             // engineer 125 (live 126, S27 D3): a refusal by the game's check closes as refused, not unconfirmed
             let refused = std::cell::Cell::new(false);
@@ -3896,22 +3924,43 @@ impl MacClock {
                     return Ok(journal::Outcome::Unknown);
                 };
                 let gone = divisions.iter().filter(|d| !still.contains(d)).count();
-                Ok(volunteers::transfer_outcome(gone, divisions.len()))
+                let posted = posted_n.get().min(divisions.len());
+                let not_sent: Vec<String> = asked_ids.iter().skip(posted).cloned().collect();
+                Ok(volunteers::transfer_outcome(gone, posted, divisions.len(), &not_sent))
             };
             let mut dispatch = || {
                 authority.authorize(token, &epoch)?;
                 let ch = route
                     .as_mut()
                     .ok_or_else(|| Error::new("in_process_unavailable", "no channel"))?;
-                reply = volunteers::post(ch, action, tag_index, &divisions).inspect_err(|e| {
+                let mut res = volunteers::post(ch, action, tag_index, &divisions);
+                // engineer 134: a first group the cap no longer fits whole: the game's check on one division decides
+                if action == volunteers::Action::Send
+                    && divisions.len() > 1
+                    && matches!(&res, Err(e) if e.code == "refused_by_game")
+                {
+                    res = volunteers::post(ch, action, tag_index, &divisions[..1]);
+                    if res.is_ok() {
+                        posted_n.set(1);
+                    }
+                }
+                reply = res.map_err(|e| {
                     if e.code == "refused_by_game" {
                         refused.set(true);
+                        Error::new("refused_by_game", volunteers::refusal(action, &rules))
+                    } else {
+                        e
                     }
                 })?;
+                if action == volunteers::Action::Send && posted_n.get() > 1 {
+                    if let Some(n) = volunteers::divisions_posted(&reply) {
+                        posted_n.set(n);
+                    }
+                }
                 Ok(())
             };
             let receipt = actions.execute(id, &epoch, what, &mut settle, &mut dispatch)?;
-            return Ok(json!({"receipt":receipt,"in_process":reply}));
+            return Ok(json!({"receipt":receipt,"in_process":reply,"rules":rules}));
         }
         if name == "hoi4_diplomacy" && args.get("catalog").and_then(Value::as_bool) == Some(true) {
             // engineer 122 (the owner's rule: one dynamic diplomacy tool): every diplomatic action the game has, from the
@@ -4592,8 +4641,10 @@ impl MacClock {
             let keys = &self.keys;
             // engineer 78: an action the module sends as the view does (no view opened), for a country target; the
             // relation snapshot before it is the same read-back the mouse path uses. Off under `auto` until passed live.
+            // engineer 134 (s129e: send_attache ETH named by a state went to the mouse): a state target is its owner's
+            // tag, the same country the view's map click names, so it goes in process too
             let inproc_op = match &target {
-                diplomacy::Target::Country(_) if !retry => diplomacy_keys::spec_of_key(action_name)
+                _ if !retry => diplomacy_keys::spec_of_key(action_name)
                     .or_else(|| diplomacy_keys::spec_of_row(action_name))
                     .and_then(|s| inproc_diplomacy::op_of(s.key)),
                 _ => None,
@@ -4690,6 +4741,23 @@ impl MacClock {
                 authority.authorize(token, &epoch)?;
                 if let (Some(op), Some(ch)) = (inproc_op, diplo_route.borrow_mut().as_mut()) {
                     let idx = ui::read(process, |r, i| diplomacy_state::tag_index_of(r, i, &tag))?;
+                    // engineer 134 (s129e V7: the attache after volunteers passed the check and the AI dropped it): an
+                    // AI-decided request is asked for the acceptance the view shows first; at or below 0 the AI refuses,
+                    // named with its parts, and nothing is sent (try_anyway sends it anyway)
+                    if spec.is_some_and(|s| s.ai_decides) {
+                        if let Some((total, parts)) = inproc_diplomacy::acceptance(ch, op, idx)
+                            .ok()
+                            .as_ref()
+                            .and_then(inproc_diplomacy::acceptance_of)
+                        {
+                            *dialog.borrow_mut() = json!({"acceptance":total,"acceptance_parts":parts});
+                            if let (false, Some(why)) =
+                                (try_anyway, inproc_diplomacy::would_refuse(total, &parts))
+                            {
+                                return Err(Error::new("ai_would_refuse", why));
+                            }
+                        }
+                    }
                     let pp_before = decisions::political_power(process).ok();
                     match inproc_diplomacy::act(ch, op, idx) {
                         inproc::Routed::Done(body) => {
@@ -4715,6 +4783,12 @@ impl MacClock {
                                 crate::phase::sleep(std::time::Duration::from_millis(80));
                             }
                             inproc_ai_sent.set(spec.is_some_and(|s| s.ai_decides));
+                            let acc = dialog.borrow().clone();
+                            let mut body = body;
+                            if acc.get("acceptance").is_some() {
+                                body["acceptance"] = acc["acceptance"].clone();
+                                body["acceptance_parts"] = acc["acceptance_parts"].clone();
+                            }
                             *dialog.borrow_mut() = body;
                             return Ok(());
                         }
