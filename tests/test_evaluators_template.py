@@ -89,6 +89,26 @@ class TemplateFixtureTest(unittest.TestCase):
 
 @unittest.skipUnless(fx.real_situation("GER") is not None, "installed game not found (HOI4_EVAL_GAME / HOI4_DIR)")
 class TemplateRealGameTest(unittest.TestCase):
+    def test_support_companies_by_what_they_do(self):
+        sit = fx.real_situation("GER", "1939.9.1", bookmark="1936.1.1")
+        r = template.best(sit, "armour", enemies=["POL"], top=1)
+        t = r["templates"][0]
+        sup = set(t["support"])
+        self.assertFalse({"military_police", "motorized_military_police"} <= sup)   # same_support_type: one MP
+        tf = t["parts"]["terrain_factor"]
+        self.assertLess(tf["soft_attack"], 0)                     # tanks lose attack in Poland's forests
+        rows = {x["company"]: x for x in t["support_considered"]}
+        self.assertIn("suppression_factor", rows["military_police"]["not_valued"])    # its real ability, unvalued
+        self.assertIn("recon", rows["recon"]["not_valued"])
+        self.assertGreater(rows["engineer"]["terrain"]["defence"], 0)                 # forest/hills defence, valued
+        for x in t["support_considered"]:
+            if x["in"]:
+                self.assertGreater(x["score_change"], 0)        # every company kept adds to the score
+        b = template.Builder(sit, None, ["POL"], designs=False)
+        self.assertTrue(template._same_type(b, "motorized_military_police", ["military_police"]))
+        self.assertFalse(template._same_type(b, "engineer", ["military_police"]))
+
+
     def test_germany_1939_against_poland(self):
         sit = fx.real_situation("GER", "1939.1.1", bookmark="1936.1.1")
         line = template.best(sit, "line", enemies=["POL"])
