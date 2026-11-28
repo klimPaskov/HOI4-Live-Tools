@@ -45,6 +45,12 @@ class GermanyNavalTest(unittest.TestCase):
         self.assertFalse(r["control_one_region"])
         self.assertEqual(r["short_by"], round(1.5 * r["theirs"] - r["ours"], 1))
 
+    def test_britain_grows_by_its_start_lines(self):
+        now = naval.sea_control(REAL, ["ENG"])
+        later = naval.sea_control(REAL, ["ENG"], war_date="1941.6.1")
+        self.assertGreater(later["theirs"], now["theirs"])
+        self.assertTrue(later["enemies"]["ENG"]["grown"])
+
     def test_invasion_and_convoys(self):
         tpl = REAL.world.oob("GER")["templates"]["Infanterie-Division"]
         r = naval.invasion(REAL, tpl)

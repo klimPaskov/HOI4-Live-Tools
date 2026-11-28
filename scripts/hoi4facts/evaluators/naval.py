@@ -77,7 +77,44 @@ def dominance(sit, tag, mission="PATROL"):
     return round(total, 1), ships, sorted(rows.values(), key=lambda r: -r["n"] * r["factor"])
 
 
-def sea_control(sit, enemies, mission="PATROL"):
+def growth(sit, tag, war_date):
+    """(dominance added, ships added, rows): what the tag's start naval lines finish by war_date: each line's
+    dockyards x NProduction.BASE_FACTORY_SPEED_NAV x (1 + its industrial_capacity_dockyard) x days / the ship's IC
+    (the variant's modules when the designer reads them, else the hull's own cost) [prior: the history's lines kept,
+    no new dockyards]."""
+    from ..world import day_number
+    from .. import designer
+    from .design import Vehicles
+    days = max(0, day_number(war_date) - day_number(sit.world.date))
+    if not days:
+        return 0.0, 0.0, []
+    other = sit.other(tag) if tag != sit.tag else sit
+    v = Vehicles.of(sit.game)
+    cat = designer.Catalog(sit.game)
+    speed = _f(sit.define("NProduction.BASE_FACTORY_SPEED_NAV"), 2.0) * (1 + other.modifier("industrial_capacity_dockyard"))
+    variants = {x.get("name"): x for x in other.world.country(tag).get("variants") or [] if x.get("name")}
+    dom = n = 0.0
+    rows = []
+    for ln in other.world.oob(tag).get("production") or []:
+        h = ln.get("type")
+        if h not in v.equip or not _f(v.base_stats(h).get("naval_dominance_factor")) or not ln.get("factories"):
+            continue
+        var = variants.get(ln.get("version")) or {}
+        mods = {k: m for k, m in (var.get("modules") or {}).items() if m and m != "empty"}
+        try:
+            ic = float(designer.evaluate(cat, h, mods)["stats"].get("build_cost_ic") or 0.0)
+        except Exception:  # noqa: BLE001 - not a designer hull: the equipment's own cost
+            ic = _f(v.base_stats(h).get("build_cost_ic"))
+        if ic <= 0:
+            continue
+        made = ln["factories"] * speed * days / ic
+        dom += made * _f(v.base_stats(h).get("naval_dominance_factor"))
+        n += made
+        rows.append({"hull": h, "version": ln.get("version"), "ships": round(made, 2), "ic": round(ic, 1)})
+    return round(dom, 1), round(n, 1), rows
+
+
+def sea_control(sit, enemies, mission="PATROL", war_date=None):
     t = _f(sit.define("NNavy.DOMINANCE_CONTROLLED_THRESHOLD_RATIO"), 0.6)
     need = t / (1 - t) if t < 1 else math.inf
     ours, our_ships, our_rows = dominance(sit, sit.tag, mission)
@@ -85,8 +122,14 @@ def sea_control(sit, enemies, mission="PATROL"):
     enemy_rows = {}
     for e in enemies:
         d, n, rows = dominance(sit, e, "PATROL")
+        if war_date:
+            gd, gn, grows = growth(sit, e, war_date)
+            d, n = round(d + gd, 1), n + gn
+            enemy_rows[e] = {"dominance": d, "ships": round(n, 1), "hulls": rows, "grown": grows,
+                             "grown_dominance": gd}
+        else:
+            enemy_rows[e] = {"dominance": d, "ships": n, "hulls": rows}
         theirs += d
-        enemy_rows[e] = {"dominance": d, "ships": n, "hulls": rows}
     regions = int(ours // (need * theirs)) if theirs > 0 else None
     return {"mission": mission, "threshold": t, "ratio_needed": round(need, 3), "ours": ours, "our_ships": our_ships,
             "our_hulls": our_rows, "theirs": round(theirs, 1), "enemies": enemy_rows,
@@ -169,7 +212,8 @@ def text_sea(r, tag="", date=""):
                f"regions at once against a concentrated enemy: {r['regions_against_concentration']}")
     for e, x in r["enemies"].items():
         top = ", ".join(f"{h['n']} x {h['hull']} ({h['factor']:g})" for h in x["hulls"][:4])
-        out.append(f"  {e}: {x['dominance']:g} from {x['ships']} ships: {top}")
+        out.append(f"  {e}: {x['dominance']:g} from {x['ships']} ships: {top}"
+                   + (f"; +{x['grown_dominance']:g} from its start lines by the war date" if x.get("grown") else ""))
     return out
 
 
