@@ -1760,6 +1760,29 @@ fn note_not_executing(
     }
 }
 
+/// Whether an execute's answer says the plan already executes while some of its orders do not
+/// (the tool's `plan_partly_executing`, or a receipt that lists unexecuted orders); pure.
+fn partly_executing(answer: &str) -> bool {
+    if answer.contains("plan_partly_executing") {
+        return true;
+    }
+    // the receipt's detail: an unexecuted order WITH divisions (one without is started by no
+    // restart: it needs divisions)
+    let Some(at) = answer.find("\"unexecuted\":[") else {
+        return false;
+    };
+    let rest = &answer[at..];
+    let rest = &rest[..rest.find(']').unwrap_or(rest.len())];
+    rest.split("\"divisions\":").skip(1).any(|d| {
+        d.trim_start()
+            .chars()
+            .take_while(char::is_ascii_digit)
+            .collect::<String>()
+            .parse::<u64>()
+            .is_ok_and(|n| n > 0)
+    })
+}
+
 /// A unit's divisions: its army row's count, for a group the sum of its member armies'; pure.
 fn unit_division_count(roster: &Value, u: &Unit) -> i64 {
     if u.role != Role::Group {
@@ -8112,9 +8135,18 @@ fn advance(
                 .done
                 .get(&sk)
                 .is_some_and(|t| now.saturating_sub(*t) <= 1);
+            // the tool's answer to the last plain execute: the plan executes but these orders do
+            // not, and an execute cannot start them (the card offers only stop): the restart goes
+            // now, whatever restarts this line has spent
+            let pk = key(id, &format!("partly:{}", u.name));
+            // at most REDRAWS such restarts a line: an order a restart does not start stays for
+            // the line's own redraws, never a stop every call (each stop resets the planning)
+            let ptk = key(id, &format!("partlytry:{}:{k}", u.name));
+            let partly_tries = state.done.get(&ptk).copied().unwrap_or(0);
+            let partly = state.done.contains_key(&pk) && partly_tries < REDRAWS;
             let stop_first = executing(roster, &u.name)
                 && !just_stopped
-                && (restarts < REDRAWS || restart_renewed(state, id, &u.name, k, now));
+                && (partly || restarts < REDRAWS || restart_renewed(state, id, &u.name, k, now));
             if !stop_first {
                 state.done.remove(&sk);
             }
@@ -8140,6 +8172,15 @@ fn advance(
                     .done
                     .entry(key(id, &format!("notexectry:{}", u.name)))
                     .or_insert(0) += 1;
+            }
+            if stop_first && took {
+                if state.done.remove(&pk).is_some() {
+                    state.done.insert(ptk, partly_tries + 1);
+                }
+            } else if !stop_first && partly_executing(&line) {
+                state.done.insert(pk, now);
+                // the stop follows in the war's next call, not a quarter day later
+                state.bad.remove(&super::skip_key("opexec", &u.name));
             }
             // A restart counts only when its stop went: a stop deferred for want of the input or
             // refused spent the line's restarts without one being sent, and from then on only the
