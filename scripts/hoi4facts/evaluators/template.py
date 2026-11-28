@@ -27,7 +27,14 @@ armour beats their piercing) x LAND_COMBAT_ORG_DAMAGE_MODIFIER. Endurance = orga
 hour. R = our endurance / theirs against the enemy's most fielded infantry template scaled to the same frontage: the
 line role defends (our defence against their attack, their breakthrough against ours), the attacker and armour roles
 attack (our breakthrough against their attack). Score = R x sqrt(width / IC): a better line per factory. Terrain,
-planning, generals, experience and air are the battle's, not the template's, and are left out on both sides.
+planning, generals, experience and air are the battle's, not the template's, and are left out on both sides; the
+sub-units' OWN terrain modifiers (common/units <terrain> = { attack defence }) are the template's: each battalion's
+attacks and defence x (1 + its own + the support companies' modifier, weighted by the terrain shares it fights in: our
+border provinces for the line, the enemy's first rows for the attacker and armour); a support company's terrain
+modifiers act for the whole division. Support companies are added one at a time by the score while they add, one of
+each same_support_type; every company's change to the score and the abilities the model does not value (recon,
+initiative, reliability, entrenchment, suppression, river and fort modifiers, battalion_mult, ...) are listed in
+`support_considered`.
 
 Armour (a thrust is judged by how fast it takes ground, not by how long it outlasts the line): the score is provinces
 taken per day x sqrt(width / IC), from the axis it attacks along (axis()):
@@ -300,10 +307,107 @@ def _suppression(b, bats, support):
     return sum(float(((b.units.get(x) or {}).get("stats") or {}).get("suppression", 0.0)) for x in list(bats) + list(support))
 
 
+# what a sub-unit's own keys do that the battle model values; the rest of a company's abilities are listed as unvalued
+VALUED_KEYS = {"soft_attack", "hard_attack", "defense", "breakthrough", "ap_attack", "armor_value", "air_attack",
+               "max_organisation", "max_strength", "default_morale", "supply_consumption", "supply_consumption_factor",
+               "maximum_speed", "fuel_consumption_factor", "own_equipment_fuel_consumption_mult", "combat_width",
+               "manpower", "training_time", "weight", "hardness", "suppression"}
+TERRAIN_COMBAT = ("attack", "defence")
+
+
+def terrain_mods(b, unit, shares):
+    """{attack, defence}: a sub-unit's own terrain combat modifiers (common/units <terrain> = { attack defence }),
+    weighted by the terrain shares the template fights in."""
+    terr = ((b.sit.world.sub_units().get(unit) or {}).get("terrain")) or {}
+    return {k: sum(sh * float((terr.get(t) or {}).get(k, 0.0) or 0.0) for t, sh in (shares or {}).items())
+            for k in TERRAIN_COMBAT}
+
+
+def terrain_adjust(b, bats, support, div, shares):
+    """(division, parts) with the sub-units' terrain combat modifiers applied: each battalion's attacks x (1 + its own
+    terrain attack + the support companies' terrain attack), its defence likewise with defence (a support company's
+    terrain modifiers act for the whole division); breakthrough is not a terrain stat. No shares: unchanged."""
+    if not shares or not div:
+        return div, {}
+    sup = {"attack": 0.0, "defence": 0.0}
+    for k in support:
+        m = terrain_mods(b, k, shares)
+        for x in sup:
+            sup[x] += m[x]
+    rows = [(k, divstats.battalion(b.data, k, b.equipment, b.mods)) for k in list(bats) + list(support)]
+    out = dict(div)
+    base = {s: sum(r[s] for _, r in rows) for s in ("soft_attack", "hard_attack", "defense")}
+    if not any(base.values()):
+        return div, {}
+    adj = {s: 0.0 for s in base}
+    for k, r in rows:
+        own = terrain_mods(b, k, shares) if k in bats else {"attack": 0.0, "defence": 0.0}
+        for s in ("soft_attack", "hard_attack"):
+            adj[s] += r[s] * (1 + own["attack"] + sup["attack"])
+        adj["defense"] += r["defense"] * (1 + own["defence"] + sup["defence"])
+    parts = {}
+    for s in base:
+        if base[s]:
+            f = adj[s] / base[s]
+            out[s] = round(div.get(s, 0.0) * f, 1)
+            parts[s] = round(f - 1, 3)
+    return out, {"terrain_factor": parts, "terrain_from_support": {k: round(v, 3) for k, v in sup.items()}}
+
+
+def unvalued(b, unit):
+    """The keys of a sub-unit that act in the game but not in this battle model (recon, initiative, reliability,
+    entrenchment, casualty trickleback, battalion_mult, river and fort modifiers, ...)."""
+    from ..script import parse_file
+    rows = b.sit.cached("unit_keys", lambda: _unit_keys(b.sit))
+    terr = set(b.sit.world.terrains())
+    return sorted(k for k in rows.get(unit, ()) if k not in VALUED_KEYS and k not in terr and k not in (
+        "abbreviation", "sprite", "map_icon_category", "priority", "ai_priority", "active", "type", "group",
+        "categories", "need", "essential", "same_support_type", "regimental", "can_be_parachuted", "affects_speed",
+        "is_artillery_brigade", "divisional", "unit_model", "transport", "special_forces", "allowed_battalion_groups",
+        "required_dlc", "division_3d_model_priority", "deployment_cost", "allow_in_army_hq", "allow_in_non_army_hq",
+        "fully_motorized", "can_exfiltrate_from_coast", "is_engineer"))
+
+
+def _same_type(b, unit, support):
+    """True when a company of the same same_support_type (common/units) is already in the template: the game allows
+    one of each such group (military police and motorised military police, for example)."""
+    st = b.sit.cached("same_support_type", lambda: _unit_values(b.sit, "same_support_type"))
+    g = st.get(unit)
+    return bool(g) and any(st.get(x) == g for x in support)
+
+
+def _unit_values(sit, key):
+    from ..script import get1, parse_file
+    out = {}
+    for p in sit.game.files("common/units"):
+        for k, v in parse_file(p):
+            if k != "sub_units" or not isinstance(v, list):
+                continue
+            for name, body in v:
+                if name and isinstance(body, list) and get1(body, key) is not None:
+                    out[name] = get1(body, key)
+    return out
+
+
+def _unit_keys(sit):
+    from ..script import parse_file
+    out = {}
+    for p in sit.game.files("common/units"):
+        for k, v in parse_file(p):
+            if k != "sub_units" or not isinstance(v, list):
+                continue
+            for name, body in v:
+                if name and isinstance(body, list):
+                    out[name] = {a for a, _ in body if a}
+    return out
+
+
 def evaluate_template(b, role, bats, support, regimental, enemy, geo=None):
     div = b.division(bats, list(support) + list(regimental))
     if not div:
         return None
+    shares = (geo or {}).get("shares") if geo else getattr(b, "terrain_shares", None)
+    div, tparts = terrain_adjust(b, bats, list(support) + list(regimental), div, shares)
     ic, mp, need = b.cost(bats, list(support) + list(regimental))
     div["suppression"] = _suppression(b, bats, list(support) + list(regimental))
     div["supply"] = round(max(div.get("supply", 0.0), b.rules.min_supply), 3)
@@ -311,6 +415,7 @@ def evaluate_template(b, role, bats, support, regimental, enemy, geo=None):
         score, parts = advance(b, div, enemy, ic, geo, _terrain_move(b, bats, geo))
     else:
         score, parts = _score(b, role, div, ic, enemy)
+    parts = dict(parts, **tparts)
     return {"battalions": _count(bats), "support": list(support), "regimental": list(regimental),
             "width": div.get("width"), "stats": {k: div[k] for k in divstats.ROWS if k in div},
             "logistics": {k: div[k] for k in divstats.LOGI_ROWS if k in div},
@@ -458,6 +563,7 @@ def best(sit, role, width=None, enemies=None, top=3, prof=None):
     widths, wwhy = width_candidates(sit, enemies, width) if role != "garrison" else ([2, 4, 6, 10], "garrison")
     enemy, ewhy = enemy_division(b)
     geo = axis(sit, enemies, b.rules) if role == "armour" else None
+    b.terrain_shares, b.terrain_from = _role_terrain(sit, role, enemies, b)
     mains, secs = _mains(b, role)
     reg_opts = [k for k, r in b.units.items() if r["row"] == "regimental support" and b.fieldable(k)]
     sup_opts = [k for k, r in b.units.items() if r["row"] == "divisional support" and b.fieldable(k)]
@@ -512,13 +618,14 @@ def best(sit, role, width=None, enemies=None, top=3, prof=None):
             regimental = cur["regimental"]
         for _ in range(b.rules.support):  # support companies by value, while they add
             cand = [evaluate_template(b, role, bats, support + [k], regimental, enemy, geo) for k in sup_opts
-                    if k not in support]
+                    if k not in support and not _same_type(b, k, support)]
             cand = [c for c in cand if c and c["score"] > cur["score"] * 1.001]
             if not cand:
                 break
             cur = max(cand, key=lambda c: c["score"])
             support = cur["support"]
         cur["target_width"] = t["target_width"]
+        cur["variant"] = t.get("variant")
         cur["regimental_slots"] = slots
         cur["designs"] = {a: _design_row(d) for a, d in b.designs.items() if a in cur["equipment"]}
         if t.get("variant"):
@@ -542,7 +649,29 @@ def best(sit, role, width=None, enemies=None, top=3, prof=None):
     for t in out:
         if t["target_width"] != chosen and t["target_width"] not in others:
             others[t["target_width"]] = t
+    if picked:
+        t0 = picked[0]
+        bats0 = [k for k, n in t0["battalions"].items() for _ in range(n)]
+        if t0.get("variant"):
+            b.use(*t0["variant"])
+        rows = []
+        for k in sup_opts:
+            if k in t0["support"]:
+                alt = evaluate_template(b, role, bats0, [x for x in t0["support"] if x != k], t0["regimental"], enemy,
+                                        geo)
+                delta = (t0["score"] / alt["score"] - 1) if alt and alt["score"] else None
+            else:
+                alt = evaluate_template(b, role, bats0, t0["support"] + [k], t0["regimental"], enemy, geo) \
+                    if len(t0["support"]) < b.rules.support and not _same_type(b, k, t0["support"]) else None
+                delta = (alt["score"] / t0["score"] - 1) if alt and t0["score"] else None
+            rows.append({"company": k, "in": k in t0["support"], "score_change": round(delta, 4) if delta is not None
+                         else None, "terrain": terrain_mods(b, k, geo.get("shares") if geo else b.terrain_shares),
+                         "not_valued": unvalued(b, k)})
+        t0["support_considered"] = sorted(rows, key=lambda r: -(r["score_change"] or -9))
+        if t0.get("variant"):
+            b.use(t0["variant"][0], 0)
     res = {"role": role, "templates": picked[:top], "chosen_width": chosen,
+           "terrain_from": (geo or {}).get("why") if geo else b.terrain_from,
            "other_widths": [others[w] for w in sorted(others)],
            "command_rule": sit.define_src("CORPS_COMMANDER_DIVISIONS_CAP"), "widths": widths, "width_why": wwhy, "enemy_template": ewhy,
            "enemy_template_stats": {k: enemy[k] for k in divstats.ROWS if enemy and k in enemy},
@@ -554,6 +683,26 @@ def best(sit, role, width=None, enemies=None, top=3, prof=None):
     if role == "special":
         res["special_forces_cap"] = special_forces_cap(sit, b)
     return res
+
+
+def _role_terrain(sit, role, enemies, b):
+    """(terrain shares, why) a non-armour role fights in: the line holds our own border provinces with the first
+    enemy; the attacker and special forces attack into the enemy's first rows (axis()); garrison: none."""
+    if role in ("garrison", "armour"):
+        return None, None
+    tags, _ = sit.enemies(enemies)
+    if not tags:
+        return None, "no enemy: no terrain"
+    try:
+        if role == "line":
+            fp = theatre.front_provinces(sit.world, sit.tag, tags[0])
+            tw = theatre.terrain_width(sit.world, sorted(fp)) if fp else None
+            sh = (tw or {}).get("mix", {}).get("shares")
+            return (sh or None), (f"our border provinces with {tags[0]}" if sh else "no map graph: no terrain")
+        g = axis(sit, enemies, b.rules)
+        return g.get("shares") or None, g.get("why")
+    except Exception:  # noqa: BLE001 - no map graph
+        return None, "no map graph: no terrain"
 
 
 def _variants(b, unit):
