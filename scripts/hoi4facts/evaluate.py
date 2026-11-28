@@ -604,7 +604,24 @@ def cmd_focus(a, sit):
     return r, text_focus(r)
 
 
-COMMANDS = {"force": cmd_force, "doctrine": cmd_doctrine, "production": cmd_production, "research": cmd_research, "design": cmd_design, "refresh": cmd_refresh, "template": cmd_template, "construction": cmd_construction, "fuel": cmd_fuel, "supply": cmd_supply, "variant": cmd_variant, "convert": cmd_convert, "subdoctrine": cmd_subdoctrine, "focus": cmd_focus, "training": cmd_training, "air": cmd_air}
+COMMANDS = {
+    "air": cmd_air,
+    "construction": cmd_construction,
+    "convert": cmd_convert,
+    "design": cmd_design,
+    "doctrine": cmd_doctrine,
+    "focus": cmd_focus,
+    "force": cmd_force,
+    "fuel": cmd_fuel,
+    "production": cmd_production,
+    "refresh": cmd_refresh,
+    "research": cmd_research,
+    "subdoctrine": cmd_subdoctrine,
+    "supply": cmd_supply,
+    "template": cmd_template,
+    "training": cmd_training,
+    "variant": cmd_variant,
+}
 
 
 def parser():
