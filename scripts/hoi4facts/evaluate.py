@@ -652,15 +652,60 @@ def cmd_focus(a, sit):
     return r, text_focus(r)
 
 
+def cmd_experience(a, sit):
+    from hoi4facts.evaluators import experience
+    r = experience.evaluate(sit, target=a.target, branch=a.branch)
+    r["country"], r["date"] = sit.tag, sit.date
+    return r, experience.text(r, sit.tag, sit.date)
+
+
+def cmd_capitulation(a, sit):
+    from hoi4facts.evaluators import capitulation
+    if not a.enemy:
+        raise SystemExit("capitulation: --enemy TAG")
+    r = capitulation.path(sit, a.enemy[0], limit=a.limit, war_support=a.war_support)
+    r["country"], r["date"] = sit.tag, sit.date
+    return r, capitulation.text(r, sit.tag, sit.date)
+
+
+def cmd_garrison(a, sit):
+    from hoi4facts.evaluators import garrison
+    if not a.enemy:
+        raise SystemExit("garrison: --enemy TAG")
+    r = garrison.evaluate(sit, enemy=a.enemy[0], capitulated=a.capitulated, at_peace=a.at_peace,
+                          compliance=a.compliance, stability=a.stability)
+    r["country"], r["date"] = sit.tag, sit.date
+    return r, garrison.text(r, sit.tag, sit.date)
+
+
+def cmd_naval(a, sit):
+    from hoi4facts.evaluators import naval
+    if not a.enemy:
+        raise SystemExit("naval: --enemy TAG")
+    sea = naval.sea_control(sit, a.enemy, mission=a.mission, war_date=a.war_date)
+    tpl = None
+    if a.template:
+        tpl = (sit.world.oob(sit.tag).get("templates") or {}).get(a.template)
+        if tpl is None:
+            raise SystemExit(f"naval: no template {a.template!r} in {sit.tag}'s order of battle")
+    inv = naval.invasion(sit, tpl)
+    r = {"country": sit.tag, "date": sit.date, "sea_control": sea, "invasion": inv}
+    return r, naval.text_sea(sea, sit.tag, sit.date) + naval.text_invasion(inv, sit.tag, sit.date)
+
+
 COMMANDS = {
     "air": cmd_air,
+    "capitulation": cmd_capitulation,
     "construction": cmd_construction,
     "convert": cmd_convert,
     "design": cmd_design,
     "doctrine": cmd_doctrine,
+    "experience": cmd_experience,
     "focus": cmd_focus,
     "force": cmd_force,
     "fuel": cmd_fuel,
+    "garrison": cmd_garrison,
+    "naval": cmd_naval,
     "production": cmd_production,
     "refresh": cmd_refresh,
     "research": cmd_research,
@@ -760,6 +805,21 @@ def parser():
     p.add_argument("--division", action="append", default=[], help="ROLE:N or TEMPLATE:N planned per axis")
     p = add("variant")
     p.add_argument("--equipment", default=None, help="one equipment (default: the newest of every archetype held)")
+    p = add("experience")
+    p.add_argument("--branch", choices=("army", "navy", "air"), default="army")
+    p.add_argument("--target", type=float, default=None, help="experience wanted: the date it is reached")
+    p = add("capitulation")
+    p.add_argument("--limit", type=float, default=None, help="the enemy's surrender limit (default: computed)")
+    p.add_argument("--war-support", type=float, default=None, help="the enemy's war support (low support cuts the limit)")
+    p = add("garrison")
+    p.add_argument("--capitulated", action="store_true")
+    p.add_argument("--at-peace", action="store_true")
+    p.add_argument("--compliance", type=float, default=0.0)
+    p.add_argument("--stability", type=float, default=None, help="our stability (default: the start stability)")
+    p = add("naval")
+    p.add_argument("--mission", default="PATROL", help="our fleet's mission (NNavy.MISSION_DOMINANCE_RATIOS)")
+    p.add_argument("--war-date", default=None, help="grow the enemy fleets by their start naval lines to this date")
+    p.add_argument("--template", default=None, help="a fielded template: convoys per division and per wave")
     p = add("convert", "family")
     p.add_argument("--to-date", required=True, help="the date of the final design (techs by on-time research)")
     p.add_argument("--role", default="tank_main")

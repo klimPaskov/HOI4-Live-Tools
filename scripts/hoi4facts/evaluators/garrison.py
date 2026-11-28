@@ -150,6 +150,17 @@ def need(sit, tgt, law):
 def evaluate(sit, enemy=None, states=None, capitulated=False, at_peace=False, compliance=0.0, stability=None,
              ic_per_suppression=None, all_laws=False):
     """{"states": [{state, name, laws: [{law, target, suppression, ic, output}], best}], "totals": {law: ...}}."""
+    stab_how = "given"
+    if stability is None:       # a live read, else the start stability (history, party popularity, ideas, leader)
+        live = (sit.state.get("politics") or {}).get("stability", sit.state.get("stability"))
+        if isinstance(live, (int, float)):
+            stability, stab_how = float(live), "live read"
+        else:
+            from ..calc import start_stability
+            try:
+                stability, stab_how = start_stability(sit.world, sit.tag), "calc.start_stability"
+            except Exception:  # noqa: BLE001 - no stability term then, said so
+                stability, stab_how = None, "unknown (no stability term)"
     world = sit.world.states()
     sids = list(states or []) or [s for s, r in world.items() if r.get("owner") == enemy]
     ls = [x for x in laws(sit) if all_laws or x["open"] is not False]
@@ -193,6 +204,7 @@ def evaluate(sit, enemy=None, states=None, capitulated=False, at_peace=False, co
     best = min(pickable, key=lambda kv: (kv[1]["suppression"], -kv[1]["factories_back"]), default=(None, None))
     default = next((x["id"] for x in ls if x["default"]), None)
     return {"enemy": enemy, "capitulated": capitulated, "at_peace": at_peace, "compliance": compliance,
+            "stability": stability, "stability_from": stab_how,
             "states": rows, "totals": totals, "least_garrison_law": best[0], "default_law": default,
             "ic_per_suppression": ic_per_suppression,
             "unknown_gates": sorted(x["id"] for x in ls if x["open"] is None), "unsuppressed_laws": sorted(unsupp)}
@@ -200,7 +212,8 @@ def evaluate(sit, enemy=None, states=None, capitulated=False, at_peace=False, co
 
 def text(r, tag="", date=""):
     out = [f"GARRISON for {tag} over {r['enemy'] or 'the given states'} at {date}: capitulated {r['capitulated']}, "
-           f"at peace {r['at_peace']}, compliance {r['compliance']:g}"]
+           f"at peace {r['at_peace']}, compliance {r['compliance']:g}, our stability {r.get('stability')} "
+           f"({r.get('stability_from')})"]
     tot = sorted(r["totals"].items(), key=lambda kv: kv[1]["suppression"])
     for law, t in tot[:8]:
         out.append(f"  {law}: suppression {t['suppression']:g} in all; back {t['factories_back']:g} factories, "
