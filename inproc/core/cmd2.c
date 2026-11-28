@@ -604,6 +604,17 @@ const cmd_spec CMD2_SPECS[] = {
      0x24, "8CCountry", 3,
      {{"tag", 0x24, FK_TAG, 0, 0x283f, 0}, {"state", 0x28, FK_I32, 0, 0x1b7, 0, 1, -1}, {"law", 0x30, FK_STR, 0, 0x28fc, 0}},
      OBJ2_NONE, 0, AUTH_TAG_PTR, "8CCountry"},
+    /* engineer 144 (29 Nov): a commander ability (the army card's ability buttons). CTriggerAbilityCommand 14513 (0x68):
+     * tag +0x24 (0x289a), the ability key as a libc++ std::string +0x28 (0x388b), the leaders +0x40 (a CPdxArray of
+     * CUnitLeader handles, count +0x4c, 0x3042), +0x58 (0x2eee; 0 from the factory and from the UI's constructor), a flag
+     * +0x60 (0x28e5, written only when set). The UI's constructor (1.20 0x100219b30: cmd, tag, key, leaders, flag) takes the
+     * flag from an "already active" check (the army card's right click, 1.20 0x101f8c5d8): 0 triggers, 1 cancels; the
+     * factory's 0 is the trigger. "Can do" 1.20 0x10021a080: the key in the ability database, then the game's rules for
+     * these leaders (allowed, command power, cooldown). Owner (slot +0xa0): every leader resolves (0x10022db60, CUnitLeader)
+     * and is owned by the sender (0x100135060). objs = own leaders (1..32, ONE command); vals = the key as character codes. */
+    {"ability", "ability.trigger", "CTriggerAbilityCommand", 0x68, BUILD_FIELDS, CTOR_NONE, 1, 0x40, "11CUnitLeader", 3,
+     {{"leaders", 0x40, FK_REF_ARRAY, 0x4c, 0x3042, 0}, {"tag", 0x24, FK_TAG, 0, 0x289a, 0}, {"ability", 0x28, FK_STR, 0, 0x388b, 0}},
+     OBJ2_NONE, 1},
     /* ---- move (engineer 105, 28 Nov): a division's move order, as the right click on a province posts it. Read from
      * 1.20.0.0 and 1.19.4.1 (identical code): CMoveCommand 10402 (0x88; factory 1.20 0x100b403b0, vtable 0x103526f28)
      * holds a unit action at +0x28 (its own serializer writes everything through that action, so no field of the command

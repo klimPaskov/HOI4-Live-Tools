@@ -1598,8 +1598,10 @@ static void run_job2(void *ctx) {
         snprintf(j->reason, sizeof j->reason, "a group command is posted whole or not at all");
         j->post_us = 0; finish2(j); return;
     }
-    if (!strcmp(ct->spec->family, "navy") && ct->spec->one_cmd && ct->spec->build == BUILD_FIELDS) {
-        /* engineer 85: the selection's handles (each passed its resolver and owner above) are the command's list */
+    if ((!strcmp(ct->spec->family, "navy") || !strcmp(ct->spec->family, "ability")) && ct->spec->one_cmd &&
+        ct->spec->build == BUILD_FIELDS) {
+        /* engineer 85: the selection's handles (each passed its resolver and owner above) are the command's list
+         * (engineer 144: the leaders of a commander ability the same way) */
         for (int i = 0; i < j->n; i++) j->divh[i] = hs[i];
         j->ndivh = j->n;
     }
@@ -2382,6 +2384,21 @@ static int be_post2(const char *op, const char *objs, const char *vals, const ch
         }
         if (!why) j->wgkey[nv - 1] = 0;
         nv = 1;
+    } else if (!strncmp(op, "ability.", 8)) {
+        /* engineer 144: a commander ability. objs = own leaders (generals or field marshals, 1..32, ONE command: the
+         * army card's selection); vals = the ability's key as character codes (1..63; the command's std::string takes the
+         * long form past 22). Each leader passes its resolver and owner; the game's own "can do" decides the rest. */
+        if (strcmp(op, "ability.trigger")) why = "unknown ability op";
+        else if (j->n < 1) why = "ability: 1..32 own leaders";
+        else if (flag || (obj2 && *obj2) || (provs && *provs) || (divs && *divs)) why = "ability takes no flag, obj2, provs or divs";
+        else if (nv < 1 || nv >= (int)sizeof j->wgkey) why = "vals: the ability key as character codes (1..63)";
+        for (int k = 0; !why && k < nv; k++) {
+            int64_t ch = j->val[k];
+            if (!((ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') || (ch >= '0' && ch <= '9') || ch == '_')) why = "the ability key is letters, digits and _ only";
+            else j->wgkey[k] = (char)ch;
+        }
+        if (!why) j->wgkey[nv] = 0;
+        nv = 0;
     } else if (!strncmp(op, "exercise.", 9)) {
         /* engineer 136: the exercise of own orders groups (armies or army groups; 1..32, one command each); vals = start
          * 1 / stop 0, then stop at the training maximum 1 / 0 (stop: 0). The game's own check decides the rest. */
