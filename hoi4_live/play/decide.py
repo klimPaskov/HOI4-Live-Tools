@@ -82,6 +82,7 @@ LANES = [
     ("army_groups", False, "army_command"),
     ("navy", False, "navy"),
     ("intelligence", True, "intelligence"),
+    ("continuous_focus", True, "focus"),
     ("occupation", True, "occupation"),
     ("resources", False, "trade"),
     ("import_budget", True, "trade"),
