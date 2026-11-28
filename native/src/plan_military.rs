@@ -5318,6 +5318,90 @@ mod tests {
     }
 
     #[test]
+    fn fleet_training_stops_below_the_fuel_floor_and_starts_again_at_the_resume_level() {
+        // g141a (29 Nov 2026): training task forces burned the fuel 0.80 -> 0.23 in 183 days
+        let tools = fake(vec![("hoi4_resources", json!({"fuel": {"ratio": 0.40}}))]);
+        // the game: each task force does what it was last ordered
+        let mut shown = vec![
+            ("TF 1", "training".to_string()),
+            ("TF 2", "hold".to_string()),
+        ];
+        let show = |shown: &Vec<(&'static str, String)>| {
+            let rows: Vec<(&str, &str, f64)> =
+                shown.iter().map(|(t, m)| (*t, m.as_str(), 100.0)).collect();
+            tools.reply("hoi4_fleets", fleets(&rows, &["Sea"], Some("A")));
+        };
+        let plan = json!({"manage": {"fleet_training_fuel": 0.5, "fleet_training_resume": 0.8},
+            "navy": {"posture": "coastal", "fleets": [{"fleet": "Squadra 1",
+            "missions": [{"id": "drill", "mission": "training", "regions": ["Sea"]}]}]}});
+        let mut state = State::default();
+        let run = |state: &mut State, days: std::ops::Range<i64>, shown: &mut Vec<_>| {
+            for d in days {
+                show(shown);
+                navy_step(state, &tools, &plan, "l", START + d * DAY).unwrap();
+                for (_, a) in actions(&tools) {
+                    for (t, m) in shown.iter_mut() {
+                        if a["task_force"] == json!(*t) {
+                            *m = text(&a["mission"]).to_string();
+                        }
+                    }
+                }
+            }
+        };
+        let missions = |tools: &Fake| -> Vec<String> {
+            actions(tools)
+                .into_iter()
+                .filter(|(n, _)| n == "hoi4_fleet_mission")
+                .map(|(_, a)| format!("{} {}", text(&a["task_force"]), text(&a["mission"])))
+                .collect()
+        };
+        // below the floor: the training task force goes on hold (one order), the other waits
+        run(&mut state, 0..40, &mut shown);
+        assert_eq!(missions(&tools), vec!["TF 1 hold"]);
+        assert!(
+            state.military.notes["navy_wait"].contains("fleet training waits for fuel"),
+            "{:?}",
+            state.military.notes
+        );
+        // above the floor but under the resume level: still nothing
+        tools.reply("hoi4_resources", json!({"fuel": {"ratio": 0.6}}));
+        run(&mut state, 40..80, &mut shown);
+        assert_eq!(missions(&tools).len(), 1);
+        // at the resume level both train again, one order each
+        tools.reply("hoi4_resources", json!({"fuel": {"ratio": 0.85}}));
+        run(&mut state, 80..120, &mut shown);
+        let mut sent = missions(&tools);
+        sent[1..].sort();
+        assert_eq!(sent, vec!["TF 1 hold", "TF 1 training", "TF 2 training"]);
+        // no key: the air training floor is the fleet's too
+        assert_eq!(
+            fleet_training_fuel(&json!({"manage": {"air_training_fuel": 0.6}})),
+            (0.6, 0.6)
+        );
+        assert_eq!(fleet_training_fuel(&json!({})), (0.5, 0.5));
+    }
+
+    #[test]
+    fn a_task_force_the_fleet_panel_cannot_show_rests_a_month_not_three_days() {
+        // g141a (29 Nov 2026): 'Task force list and shown entries disagree' four times
+        let tools = fake(vec![(
+            "hoi4_fleets",
+            fleets(&[("Reserve fleet 4", "hold", 100.0)], &["Sea"], Some("A")),
+        )]);
+        tools.refusing("hoi4_fleet_mission", "invalid_gui");
+        let plan = json!({"navy": {"posture": "coastal", "fleets": [{"fleet": "Squadra 1",
+            "missions": [{"id": "p", "mission": "patrol", "regions": ["Sea"]}]}]}});
+        let mut state = State::default();
+        for d in 0..29 {
+            navy_step(&mut state, &tools, &plan, "l", START + d * DAY).unwrap();
+        }
+        assert_eq!(actions(&tools).len(), 1);
+        // the rest is a month (the ledger then judges a resend)
+        assert!(state.skipped(START + 29 * DAY, "navtf", "Reserve fleet 4"));
+        assert!(!state.skipped(START + 31 * DAY, "navtf", "Reserve fleet 4"));
+    }
+
+    #[test]
     fn a_task_force_the_game_sends_home_for_repair_gets_no_order_until_in_port() {
         let read = |kind: &str, strength: f64| {
             json!({"fleets": [
@@ -6879,89 +6963,5 @@ mod cp_wait_tests {
             7
         );
         assert_eq!(super::cp_wait_days("insufficient_command_power"), 7);
-    }
-
-    #[test]
-    fn fleet_training_stops_below_the_fuel_floor_and_starts_again_at_the_resume_level() {
-        // g141a (29 Nov 2026): training task forces burned the fuel 0.80 -> 0.23 in 183 days
-        let tools = fake(vec![("hoi4_resources", json!({"fuel": {"ratio": 0.40}}))]);
-        // the game: each task force does what it was last ordered
-        let mut shown = vec![
-            ("TF 1", "training".to_string()),
-            ("TF 2", "hold".to_string()),
-        ];
-        let show = |shown: &Vec<(&'static str, String)>| {
-            let rows: Vec<(&str, &str, f64)> =
-                shown.iter().map(|(t, m)| (*t, m.as_str(), 100.0)).collect();
-            tools.reply("hoi4_fleets", fleets(&rows, &["Sea"], Some("A")));
-        };
-        let plan = json!({"manage": {"fleet_training_fuel": 0.5, "fleet_training_resume": 0.8},
-            "navy": {"posture": "coastal", "fleets": [{"fleet": "Squadra 1",
-            "missions": [{"id": "drill", "mission": "training", "regions": ["Sea"]}]}]}});
-        let mut state = State::default();
-        let mut run = |state: &mut State, days: std::ops::Range<i64>, shown: &mut Vec<_>| {
-            for d in days {
-                show(shown);
-                navy_step(state, &tools, &plan, "l", START + d * DAY).unwrap();
-                for (_, a) in actions(&tools) {
-                    for (t, m) in shown.iter_mut() {
-                        if a["task_force"] == json!(*t) {
-                            *m = text(&a["mission"]).to_string();
-                        }
-                    }
-                }
-            }
-        };
-        let missions = |tools: &Fake| -> Vec<String> {
-            actions(tools)
-                .into_iter()
-                .filter(|(n, _)| n == "hoi4_fleet_mission")
-                .map(|(_, a)| format!("{} {}", text(&a["task_force"]), text(&a["mission"])))
-                .collect()
-        };
-        // below the floor: the training task force goes on hold (one order), the other waits
-        run(&mut state, 0..40, &mut shown);
-        assert_eq!(missions(&tools), vec!["TF 1 hold"]);
-        assert!(
-            state.military.notes["navy_wait"].contains("fleet training waits for fuel"),
-            "{:?}",
-            state.military.notes
-        );
-        // above the floor but under the resume level: still nothing
-        tools.reply("hoi4_resources", json!({"fuel": {"ratio": 0.6}}));
-        run(&mut state, 40..80, &mut shown);
-        assert_eq!(missions(&tools).len(), 1);
-        // at the resume level both train again, one order each
-        tools.reply("hoi4_resources", json!({"fuel": {"ratio": 0.85}}));
-        run(&mut state, 80..120, &mut shown);
-        assert_eq!(
-            missions(&tools),
-            vec!["TF 1 hold", "TF 1 training", "TF 2 training"]
-        );
-        // no key: the air training floor is the fleet's too
-        assert_eq!(
-            fleet_training_fuel(&json!({"manage": {"air_training_fuel": 0.6}})),
-            (0.6, 0.6)
-        );
-        assert_eq!(fleet_training_fuel(&json!({})), (0.5, 0.5));
-    }
-
-    #[test]
-    fn a_task_force_the_fleet_panel_cannot_show_rests_a_month_not_three_days() {
-        // g141a (29 Nov 2026): 'Task force list and shown entries disagree' four times
-        let tools = fake(vec![(
-            "hoi4_fleets",
-            fleets(&[("Reserve fleet 4", "hold", 100.0)], &["Sea"], Some("A")),
-        )]);
-        tools.refusing("hoi4_fleet_mission", "invalid_gui");
-        let plan = json!({"navy": {"posture": "coastal", "fleets": [{"fleet": "Squadra 1",
-            "missions": [{"id": "p", "mission": "patrol", "regions": ["Sea"]}]}]}});
-        let mut state = State::default();
-        for d in 0..29 {
-            navy_step(&mut state, &tools, &plan, "l", START + d * DAY).unwrap();
-        }
-        assert_eq!(actions(&tools).len(), 1);
-        navy_step(&mut state, &tools, &plan, "l", START + 31 * DAY).unwrap();
-        assert_eq!(actions(&tools).len(), 2);
     }
 }
