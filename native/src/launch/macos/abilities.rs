@@ -306,7 +306,11 @@ const KEY_MAX: usize = 63;
 /// engineer 144: what a trigger call asks, checked before any lease or post (pure): the ability's key (one of the
 /// game's abilities) and 1..32 distinct leader names.
 fn trigger_request(args: &Map<String, Value>, all: &[Ability]) -> Result<(String, Vec<String>)> {
-    let key = args["trigger"].as_str().unwrap_or_default().to_string();
+    let key = args
+        .get("trigger")
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .to_string();
     if key.is_empty()
         || key.len() > KEY_MAX
         || !key.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
