@@ -7742,7 +7742,18 @@ fn form_strike_role(
     let count = entry["count"].as_u64().unwrap_or(1).max(1) as usize;
     let need = if named {
         let open = |x: &Value| layout_when_open(tools, x);
-        let (target, quota) = role_target(state, plan, entry, hint, &cands, &open);
+        // what each army holds of each template now (the formations ahead of this one in their
+        // operation are served first: see role_target)
+        let held = tools
+            .call("hoi4_supply", &json!({"summary": false}))
+            .unwrap_or(Value::Null);
+        let have = |army: &str, template: &str| {
+            list(&held, "divisions")
+                .iter()
+                .filter(|d| text(&d["army"]) == army && text(&d["template"]) == template)
+                .count()
+        };
+        let (target, quota) = role_target(state, plan, entry, hint, &cands, &open, &have);
         state
             .done
             .insert(format!("layouttarget:{hint}"), target as GameHour);
@@ -7761,6 +7772,12 @@ fn form_strike_role(
         Some(_) if named => quota_filter(&cands, &layout_quota(state, hint)),
         _ => cands,
     };
+    if cands.is_empty() {
+        // every candidate goes to a formation ahead of this one in its operation: looked at again
+        // the next game day (the operation's own assembly and the layout no longer race for them)
+        state.skip(now, "layoutentry", hint, DAY);
+        return Ok(None);
+    }
     let (donor, pick) = best_donor(&cands, need);
     let donor_size = full
         .iter()
@@ -8164,13 +8181,17 @@ fn own_role_size(state: &State, plan: &Value, hint: &str, row: &Value) -> usize 
 /// A layout candidate: (donor army, division id, squared distance to the role's state, template).
 type Cand = (String, String, f64, String);
 
-/// The divisions an operation's role aims at, and its share of each template: every template
-/// among the candidates is split between the operation roles still forming that want it (this
-/// one included; a role whose `when` holds now counts: `owner:` clauses are read from the game)
-/// in proportion to the divisions of that template their operation formation asks for (1 when
-/// it names none). At least the role's `count`, at most the plan's `armies.max` (default 24).
+/// The divisions an operation's role aims at, and its share of each template. The formations
+/// listed before it in its operation take what they still lack first (`have`: what an army holds
+/// of a template now), the same order the operation's own assembly fills them in; then a
+/// formation that names its count of the template takes what it still lacks; a template it names
+/// no count of is split between the operation roles still forming that want it (this one
+/// included; a role whose `when` holds now counts: `owner:` clauses are read from the game) in
+/// proportion to their formations' counts (1 when none named). At least the role's `count`, at
+/// most the plan's `armies.max` (default 24); a role whose share is 0 waits.
 /// (t1939h/i, 24 Nov 2026: Panzergruppe Nord's `when` kept it out of the split, so Panzergruppe
 /// Ost took all 7 Panzer-Divisionen and Nord never formed.)
+#[allow(clippy::too_many_arguments)]
 fn role_target(
     state: &State,
     plan: &Value,
@@ -8178,14 +8199,19 @@ fn role_target(
     hint: &str,
     cands: &[Cand],
     open: &dyn Fn(&Value) -> bool,
+    have: &dyn Fn(&str, &str) -> usize,
 ) -> (usize, HashMap<String, usize>) {
     let templates = strings(entry, "templates");
+    // the formations listed before this one in its operation (the plan's main weight first)
+    let ahead: Vec<&Value> = formations_ahead(plan, hint);
+    let ahead_hints: HashSet<&str> = ahead.iter().map(|f| text(&f["army"])).collect();
     let others: Vec<&Value> = list(plan, "army_layout")
         .iter()
         .filter(|x| {
             let h = text(&x["name_hint"]);
             h != hint
                 && !h.is_empty()
+                && !ahead_hints.contains(h)
                 && !state.layout.contains_key(h)
                 && !state.done.contains_key(&format!("layout:impossible:{h}"))
                 && plan_operation::names_army(plan, h)
@@ -8196,6 +8222,32 @@ fn role_target(
     for t in &templates {
         let available = cands.iter().filter(|c| &c.3 == t).count();
         if available == 0 {
+            continue;
+        }
+        // FIRST WHAT THE FORMATIONS AHEAD STILL LACK: the operation's own assembly fills its
+        // formations in the plan's order, so a later role sharing the same free divisions made
+        // the outcome a race of steps (p126a/p129a, 28 Nov 2026: the same three loose mobile
+        // divisions joined Army 7 in one run and formed a three-division Panzergruppe Nord in the
+        // other, by which step got the setup tick; Warsaw fell on W+12 against W+23)
+        let lack: usize = ahead
+            .iter()
+            .map(|f| {
+                let want = f["divisions"][t.as_str()].as_u64().unwrap_or(0) as usize;
+                let name = text(&f["army"]);
+                let army = state.layout.get(name).map(String::as_str).unwrap_or(name);
+                want.saturating_sub(have(army, t))
+            })
+            .sum();
+        let available = available.saturating_sub(lack);
+        if available == 0 {
+            quota.insert(t.clone(), 0);
+            continue;
+        }
+        // a formation that names its count of the template takes what it still lacks of it,
+        // before the formations after it (scarce armour makes one full thrust, not two thin ones)
+        if let Some(want) = formation_count(plan, hint, t) {
+            let army = state.layout.get(hint).map(String::as_str).unwrap_or(hint);
+            quota.insert(t.clone(), available.min(want.saturating_sub(have(army, t))));
             continue;
         }
         let mine = formation_weight(plan, hint, t);
@@ -8213,15 +8265,32 @@ fn role_target(
     (total.max(count).min(cap), quota)
 }
 
+/// The formations listed before `hint` in the first operation that names it as a formation
+/// (none when no operation names it).
+fn formations_ahead<'p>(plan: &'p Value, hint: &str) -> Vec<&'p Value> {
+    for op in list(plan, "operations") {
+        let fs = list(op, "formations");
+        if let Some(i) = fs.iter().position(|f| text(&f["army"]) == hint) {
+            return fs[..i].iter().collect();
+        }
+    }
+    Vec::new()
+}
+
 /// How many divisions of `template` the operation formation of `hint` asks for (its
 /// `divisions` map), 1 when it names none.
 fn formation_weight(plan: &Value, hint: &str, template: &str) -> usize {
+    formation_count(plan, hint, template).map_or(1, |n| n.max(1))
+}
+
+/// The count of `template` the operation formation of `hint` names in its `divisions`, if any.
+fn formation_count(plan: &Value, hint: &str, template: &str) -> Option<usize> {
     list(plan, "operations")
         .iter()
         .flat_map(|op| list(op, "formations").iter())
         .find(|f| text(&f["army"]) == hint)
         .and_then(|f| f["divisions"][template].as_u64())
-        .map_or(1, |n| n.max(1) as usize)
+        .map(|n| n as usize)
 }
 
 /// A role's template quota as role_target stored it (`layoutquota:HINT\u{1}TEMPLATE`).
@@ -21662,8 +21731,9 @@ mod tests {
     }
 
     #[test]
-    fn two_armour_roles_split_the_panzer_divisions_by_their_formations() {
-        // t1939h/i: Panzergruppe Nord's `when` kept it out of the split; Ost took all 7 Panzer
+    fn scarce_armour_fills_the_first_formation_before_a_later_one_forms() {
+        // p126a/p129a: the three loose mobile divisions went to Army 7 in one run and formed a
+        // three-division Panzergruppe Nord in the other, by which step got the setup tick
         let plan = json!({
             "armies": {"max": 24},
             "army_layout": [
@@ -21687,15 +21757,24 @@ mod tests {
         cands.sort_by(|x, y| x.2.total_cmp(&y.2));
         // Later's owner clause does not hold yet: it takes no share
         let open = |x: &Value| text(&x["when"]) != "owner:88=GER";
-        let (target, quota) =
-            role_target(&state, &plan, &plan["army_layout"][0], "Ost", &cands, &open);
-        assert_eq!(quota["Pz"], 4);
+        let none = |_: &str, _: &str| 0;
+        // Ost, first in its operation and short of all 12: every Panzer, and the Mot it alone wants
+        let (target, quota) = role_target(
+            &state,
+            &plan,
+            &plan["army_layout"][0],
+            "Ost",
+            &cands,
+            &open,
+            &none,
+        );
+        assert_eq!(quota["Pz"], 7);
         assert_eq!(quota["Mot"], 4);
-        assert_eq!(target, 8);
+        assert_eq!(target, 11);
         let picked = quota_filter(&cands, &quota);
-        assert_eq!(picked.iter().filter(|c| c.3 == "Pz").count(), 4);
-        assert_eq!(picked.len(), 8);
-        // Nord, Ost formed: the 3 left are all its own
+        assert_eq!(picked.iter().filter(|c| c.3 == "Pz").count(), 7);
+        assert_eq!(picked.len(), 11);
+        // Nord with Ost formed as Army 2 holding 4 of its 12 Panzer: the 3 free ones go to Ost
         let mut state = State::default();
         state.layout.insert("Ost".into(), "Army 2".into());
         let rest: Vec<Cand> = cands
@@ -21704,8 +21783,29 @@ mod tests {
             .skip(4)
             .cloned()
             .collect();
-        let (target, quota) =
-            role_target(&state, &plan, &plan["army_layout"][1], "Nord", &rest, &open);
+        let held = |army: &str, t: &str| if army == "Army 2" && t == "Pz" { 4 } else { 0 };
+        let (_, quota) = role_target(
+            &state,
+            &plan,
+            &plan["army_layout"][1],
+            "Nord",
+            &rest,
+            &open,
+            &held,
+        );
+        assert_eq!(quota["Pz"], 0);
+        assert!(quota_filter(&rest, &quota).is_empty());
+        // with Ost full (12 held) the free Panzer are Nord's, up to its own lack
+        let full = |army: &str, t: &str| if army == "Army 2" && t == "Pz" { 12 } else { 0 };
+        let (target, quota) = role_target(
+            &state,
+            &plan,
+            &plan["army_layout"][1],
+            "Nord",
+            &rest,
+            &open,
+            &full,
+        );
         assert_eq!((target, quota["Pz"]), (3, 3));
     }
 
