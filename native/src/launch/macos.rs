@@ -1512,6 +1512,100 @@ fn not_applied_is_error(value: Value) -> Result<Value> {
 /// adopts into empty slots only and refuses a filled one before input (grand_doctrine_set,
 /// track_occupied), so the argument is refused (gap register doctrines.replace_doctrine).
 ///
+/// engineer 144: hoi4_occupation_law with `state`: the occupation law of that one state by the state view's own
+/// CSetStateOverrideOccupationPolicyCommand (module family `occupation`; the law key goes as character codes and the
+/// module writes it as the command's std::string, long form past 22 characters). The key must be a law of
+/// common/occupation_laws (mods included) and is refused before any post otherwise; the game's own check decides the
+/// rest (a state we or an ally control, its occupation record) and a refusal is refused_by_game_check. The per-state
+/// override is not read back yet: the module's posted count is the verdict.
+fn occupation_state_law(
+    args: &serde_json::Map<String, Value>,
+    process: &(dyn Process + Send + Sync),
+    guard: &mut Guard,
+    authority: &InputAuthority,
+    actions: &mut journal::GameJournal,
+    mut ch: inproc::Channel,
+) -> Result<Value> {
+    let law = string(args, "law")?;
+    if args.get("via_state").is_some() {
+        return Err(Error::new(
+            "invalid_arguments",
+            "state sets that state's own law; via_state belongs to the default law",
+        ));
+    }
+    let state = args
+        .get("state")
+        .and_then(Value::as_i64)
+        .filter(|s| (1..=4095).contains(s))
+        .ok_or_else(|| Error::new("invalid_arguments", "state must be a state id 1..4095"))?;
+    if law.is_empty()
+        || law.len() > 63
+        || !law.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+    {
+        return Err(Error::new(
+            "invalid_arguments",
+            "law: an occupation law key (letters, digits, _; 1..63)",
+        ));
+    }
+    let exe = process
+        .identity()
+        .ok_or_else(|| Error::new("map_data_unavailable", "Game identity unavailable"))?
+        .exe
+        .clone();
+    let laws = occlaw::laws(&game_content(&exe)?.content);
+    if !laws.is_empty() && !laws.iter().any(|l| l.key == law) {
+        let keys: Vec<&str> = laws.iter().map(|l| l.key.as_str()).collect();
+        return Err(Error::new(
+            "invalid_arguments",
+            format!(
+                "{law} is no occupation law of common/occupation_laws ({}); nothing was sent",
+                keys.join(", ")
+            ),
+        ));
+    }
+    let mut vals = vec![state];
+    vals.extend(law.bytes().map(i64::from));
+    let req = inproc_units::request("occupation.state_law", &[0], &[], &vals, None)?;
+    let id = string(args, "request_id")?;
+    let token = string(args, "lease_token")?;
+    let epoch = guard.observe(process)?.epoch;
+    authority.authorize(token, &epoch)?;
+    let what = json!({"kind":"occupation_state_law","state":state,"law":law});
+    let mut reply = Value::Null;
+    let refused = std::cell::Cell::new(false);
+    let mut settle = || -> Result<journal::Outcome> {
+        Ok(if refused.get() {
+            journal::Outcome::Unchanged(json!({"refused_by_game_check": true}))
+        } else {
+            journal::Outcome::Unobservable
+        })
+    };
+    let mut dispatch = || {
+        authority.authorize(token, &epoch)?;
+        match ch.post_raw(req.clone()) {
+            Ok(body) => match inproc_units::routed(body, "this law for this state now (a state we or an ally control, its occupation record)") {
+                inproc::Routed::Done(body) => {
+                    reply = body;
+                    Ok(())
+                }
+                inproc::Routed::Refused(what) => {
+                    refused.set(true);
+                    Err(inproc::refused_error(&what))
+                }
+                inproc::Routed::Gui => Err(Error::new(
+                    "in_process_unavailable",
+                    "the module did not post it (see its log); there is no mouse path for one state's law, so nothing was sent",
+                )),
+            },
+            Err(e) => Err(e),
+        }
+    };
+    let receipt = actions.execute(id, &epoch, what, &mut settle, &mut dispatch)?;
+    Ok(
+        json!({"receipt":receipt,"in_process":reply,"verification":"posted (the per-state law is not read back yet)"}),
+    )
+}
+
 /// `force_government` on hoi4_peace_take: the peace conference's force-government demand
 /// (peace.rs reads its button, `force_government_action`, among the window's controls): picked
 /// with one state of the loser, it turns the country's government to the demander's ideology. The
@@ -6820,6 +6914,14 @@ impl MacClock {
                 args,
                 &["law", "via_state", "state", "request_id", "lease_token"],
             )?;
+            if args.get("state").is_some() {
+                // engineer 144: the law of ONE state, the state view's own command through the module's occupation
+                // family (HOI4_BACKEND=inprocess with occupation opted in, until S40-OCCSTATE passes); without the
+                // family it stays not_yet_built below
+                if let Some(ch) = inproc::route("occupation") {
+                    return occupation_state_law(args, process, guard, authority, actions, ch);
+                }
+            }
             refuse_unbuilt_args(name, args)?;
             let law = string(args, "law")?;
             if law.is_empty()
