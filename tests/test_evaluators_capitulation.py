@@ -37,7 +37,7 @@ REAL = fx.real_situation("GER", "1939.9.1", bookmark="1936.1.1")
 @unittest.skipIf(REAL is None, "needs the installed game (HOI4_EVAL_GAME)")
 class PolandPathTest(unittest.TestCase):
     def test_poland(self):
-        """Poland's worth 1489 (engineer 109's p101c table: 1491 with Trans-Olza), limit 0.8 -> 1191.2; the path
+        """Poland's worth 1489 (1491 with Trans-Olza), limit 0.8 -> 1191.2; the path
         takes Warsaw and stops before the eastern states."""
         r = capitulation.path(REAL, "POL")
         self.assertAlmostEqual(r["total_worth"], 1489, delta=5)

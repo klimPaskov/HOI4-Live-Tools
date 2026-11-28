@@ -12,7 +12,7 @@ Inputs, all read:
   live                   state controllers (a snapshot's wars.states_controlled) start the path from what we hold
 
 Worth: each province of the enemy's own core land counts 1 + VICTORY_POINT_WORTH_FACTOR x its victory points; owned land
-that is not its core counts 0 (the measure engineer 109's executor uses; the capitulation formula still waits for its
+that is not its core counts 0 (the executor's measure; the capitulation formula still waits for its
 live read, C1). Needed = limit x the total worth (x SURRENDER_LIMIT_MULT_FOR_COUNTRIES_WITH_NO_CORES when it owns no
 core). Path: from our start line (our provinces bordering the enemy), each step takes the enemy state bordering what we
 hold with the most worth per cost, cost = the cheapest route from our line to the state's best province: centroid km x
