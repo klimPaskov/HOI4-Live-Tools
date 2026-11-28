@@ -307,6 +307,32 @@ pub(super) fn refused_error(what: &str) -> Error {
     )
 }
 
+/// The objects the game's own check refused when every other object of the reply was posted: Some(refused
+/// addresses) then (empty = all posted), None on any other refusal or silence (the module's, so the GUI decides).
+/// A mouse order meets the same check, so a wing the game refuses (in transfer, out of range) is reported, never
+/// handed to the mouse with the rest (w129a: 7 wings, 2 refused, the whole order went by mouse for 14-54 s).
+pub(super) fn game_refused_part(reply: &Value) -> Option<Vec<u64>> {
+    if reply["ok"].as_bool() != Some(true) {
+        return None;
+    }
+    let objs = reply["per_object"].as_array()?;
+    if objs.is_empty() || objs.len() as i64 != reply["objects"].as_i64()? {
+        return None;
+    }
+    let mut refused = Vec::new();
+    for o in objs {
+        match o["result"].as_str()? {
+            "posted" => {}
+            "refused_by_game_check" => {
+                let a = o["obj"].as_str()?;
+                refused.push(u64::from_str_radix(a.trim_start_matches("0x"), 16).ok()?);
+            }
+            _ => return None,
+        }
+    }
+    (refused.len() < objs.len()).then_some(refused)
+}
+
 /// True when every object of the reply was posted (the module refuses whole objects, never parts of one).
 pub(super) fn all_posted(reply: &Value) -> bool {
     reply["ok"].as_bool() == Some(true)
@@ -495,6 +521,15 @@ pub(super) fn air_mission(
         _ => None,
     };
     let mut replies = Vec::new();
+    let mut failed: Vec<Value> = Vec::new();
+    let mut posted_any = false;
+    let name_of = |a: u64| {
+        wings
+            .iter()
+            .find(|w| w.address == a)
+            .map(|w| w.name.clone())
+            .unwrap_or_default()
+    };
     if !need_bit.is_empty() {
         let Ok(r) = ch.post(
             "air.set_mission",
@@ -505,14 +540,23 @@ pub(super) fn air_mission(
         ) else {
             return Routed::Gui;
         };
-        if game_refused(&r) {
+        if game_refused(&r) && need_region.iter().all(|a| need_bit.contains(a)) {
             return Routed::Refused("the mission for these wings".into());
         }
-        if !all_posted(&r) {
+        let Some(refused) =
+            game_refused_part(&r).or_else(|| game_refused(&r).then(|| need_bit.clone()))
+        else {
             return Routed::Gui;
+        };
+        for a in &refused {
+            failed.push(json!({"wing": name_of(*a), "step": "mission",
+                "code": "refused_by_game_check"}));
         }
+        need_bit.retain(|a| !refused.contains(a));
+        need_region.retain(|a| !refused.contains(a));
+        posted_any |= !need_bit.is_empty();
         replies.push(r);
-        if region_obj.is_some() {
+        if region_obj.is_some() && !need_bit.is_empty() {
             let start = std::time::Instant::now();
             let mut seen = false;
             while start.elapsed() < MISSION_BIT_WAIT {
@@ -529,7 +573,7 @@ pub(super) fn air_mission(
             }
         }
     }
-    if let Some(rr) = region_obj {
+    if let Some(rr) = region_obj.filter(|_| !need_region.is_empty()) {
         let posted = match rr {
             RegionRef::Object(obj) => {
                 ch.post("air.enable_mission", &need_region, &[], Some(obj), None)
@@ -541,12 +585,19 @@ pub(super) fn air_mission(
         let Ok(r) = posted else {
             return Routed::Gui;
         };
-        if game_refused(&r) {
+        if game_refused(&r) && !posted_any {
             return Routed::Refused("the region for these wings".into());
         }
-        if !all_posted(&r) {
+        let Some(refused) =
+            game_refused_part(&r).or_else(|| game_refused(&r).then(|| need_region.clone()))
+        else {
             return Routed::Gui;
+        };
+        for a in &refused {
+            failed.push(json!({"wing": name_of(*a), "step": "region",
+                "code": "refused_by_game_check"}));
         }
+        need_region.retain(|a| !refused.contains(a));
         replies.push(r);
         // the call's read-back follows at once: return only once the game has executed the region (a read right
         // after the post saw the old region and the call closed NotApplied, s2d 24 Nov 2026)
@@ -564,7 +615,7 @@ pub(super) fn air_mission(
             replies.push(json!({"region_executed":seen,"waited_ms":waited}));
         }
     }
-    Routed::Done(json!({"backend":"inprocess","wings":names,"module":replies}))
+    Routed::Done(json!({"backend":"inprocess","wings":names,"failed":failed,"module":replies}))
 }
 
 /// How a mission's region reaches the module: the region object (read through an own base), or its id.
@@ -800,17 +851,32 @@ pub(super) fn air_rebase(
         }
     }
     let mut replies = Vec::new();
+    let mut failed: Vec<Value> = Vec::new();
     for (base, list) in &by_base {
         let Ok(r) = ch.post("air.transfer", list, &[], Some(*base), None) else {
             return Routed::Gui;
         };
-        if game_refused(&r) && replies.is_empty() {
-            return Routed::Refused("the rebase of these wings".into());
-        }
-        if !all_posted(&r) {
+        // the game's check refused some wings (the same check a click meets): reported, the rest
+        // stand
+        let Some(refused) =
+            game_refused_part(&r).or_else(|| game_refused(&r).then(|| list.clone()))
+        else {
             return Routed::Gui;
+        };
+        for a in &refused {
+            let name = wings
+                .iter()
+                .find(|w| w.address == *a)
+                .map(|w| w.name.clone())
+                .unwrap_or_default();
+            failed.push(json!({"wing": name, "code": "refused_by_game_check"}));
         }
+        want.retain(|(a, _)| !refused.contains(a));
         replies.push(r);
+    }
+    // every wing refused by the game's own check: nothing was posted
+    if want.is_empty() && !failed.is_empty() {
+        return Routed::Refused("the rebase of these wings".into());
     }
     // the call's read-back follows at once: return only once the game has executed every transfer (read right after
     // the post, one of two wings still showed no transfer and the call closed Diverged, s2g 24 Nov 2026)
@@ -828,7 +894,7 @@ pub(super) fn air_rebase(
             json!({"transfers_executed":seen,"waited_ms":start.elapsed().as_millis() as u64}),
         );
     }
-    Routed::Done(json!({"backend":"inprocess","module":replies}))
+    Routed::Done(json!({"backend":"inprocess","failed":failed,"module":replies}))
 }
 
 /// True when every (wing address, base id) pair shows the wing at that base or on its way to it.
@@ -1019,6 +1085,25 @@ mod tests {
         space_posts();
         space_posts();
         assert!(t.elapsed() >= POST_GAP);
+    }
+
+    #[test]
+    fn a_part_refused_by_the_game_is_named_and_the_rest_stand() {
+        let part = json!({"ok":true,"posted":2,"refused":1,"objects":3,"per_object":[
+            {"obj":"0x7f7978de1000","result":"posted"},{"obj":"0x7f7978ddf800","result":"refused_by_game_check"},
+            {"obj":"0x7f7978dda800","result":"posted"}]});
+        assert_eq!(game_refused_part(&part), Some(vec![0x7f79_78dd_f800]));
+        let all = json!({"ok":true,"posted":2,"objects":2,"per_object":[
+            {"obj":"0x10","result":"posted"},{"obj":"0x20","result":"posted"}]});
+        assert_eq!(game_refused_part(&all), Some(vec![]));
+        // every object refused: game_refused's case, not a part
+        let none = json!({"ok":true,"posted":0,"objects":1,"per_object":[{"obj":"0x10","result":"refused_by_game_check"}]});
+        assert_eq!(game_refused_part(&none), None);
+        // a refusal of the module's own (not own, not live) leaves the decision to the GUI
+        let module = json!({"ok":true,"posted":1,"objects":2,"per_object":[
+            {"obj":"0x10","result":"posted"},{"obj":"0x20","result":"not_own"}]});
+        assert_eq!(game_refused_part(&module), None);
+        assert_eq!(game_refused_part(&json!({"ok":false})), None);
     }
 
     #[test]
