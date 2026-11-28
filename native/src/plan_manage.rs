@@ -4940,6 +4940,8 @@ pub(super) fn air_plan_step(
         state.done.insert(format!("airown:{name}"), *i as i64);
     }
     let mut flying = 0;
+    // a wing in transfer waits for its mission: the plan looks again soon after, not in 3 days
+    let mut landing = false;
     let mut deploy_notes: Vec<String> = Vec::new();
     let mut moved: Vec<String> = Vec::new();
     let mut rebases: Vec<(String, i64)> = Vec::new();
@@ -5092,6 +5094,14 @@ pub(super) fn air_plan_step(
             let (Some(mission), Some(region_arg)) = (mission, region_arg.as_ref()) else {
                 continue;
             };
+            // a wing on its way to a new base takes its mission once it has landed: the game
+            // leaves a mission order to a wing in transfer unchanged, and the tool's mouse
+            // fallback for it ran 8-54 s and diverged (w129a, 28 Nov 2026: eight such orders, 214
+            // of the air orders' 239 s; Schnellkampfgeschwader 2's CAS sent right after its rebase)
+            if in_transit {
+                landing = true;
+                continue;
+            }
             let missions = strings(wing, "missions");
             if region_matches(region, &wing["region"]) && missions.iter().any(|m| m == mission) {
                 flying += 1;
@@ -5219,7 +5229,7 @@ pub(super) fn air_plan_step(
         send_rebases(state, tools, lease, now, &mut rebases, &mut moved)?;
         return Ok(Some(moved.join("; ")));
     }
-    state.skip(now, "mair", "x", 3 * DAY);
+    state.skip(now, "mair", "x", if landing { DAY / 4 } else { 3 * DAY });
     let mut line = format!("{flying} wing(s) on their planned mission");
     if !deploy_notes.is_empty() {
         line.push_str(&format!("; deploy: {}", deploy_notes.join("; ")));
@@ -11808,7 +11818,9 @@ mod tests {
             Some("air_plan 1. Stormo rebase to state 551: true Verified"),
             "over capacity outside the region: to the base with the most room"
         );
-        // in transfer: the mission is next, then the CAS wing already flies its plan
+        // in transfer: no mission until it has landed (w129a: a mission sent to a wing in
+        // transfer came back unchanged); landed at its new base, the mission is next, then the
+        // CAS wing already flies its plan
         let mut moved = air_read();
         moved["wings"][0]["transfer_to_base_id"] = json!(4);
         tools
@@ -11816,6 +11828,18 @@ mod tests {
             .borrow_mut()
             .insert("hoi4_air".into(), moved.clone());
         let out = step(&mut state, &tools, &plan, "l", START).unwrap();
+        assert!(
+            !out.as_deref().unwrap_or("").contains("air_superiority"),
+            "{out:?}"
+        );
+        moved["wings"][0]["transfer_to_base_id"] = Value::Null;
+        moved["wings"][0]["air_base"] = json!({"base_id": 4, "state_id": 551});
+        tools
+            .replies
+            .borrow_mut()
+            .insert("hoi4_air".into(), moved.clone());
+        let landed = START + DAY / 4;
+        let out = step(&mut state, &tools, &plan, "l", landed).unwrap();
         assert_eq!(
             out.as_deref(),
             Some("air_plan 1. Stormo air_superiority over region 273: true Verified")
@@ -11823,7 +11847,7 @@ mod tests {
         moved["wings"][0]["missions"] = json!(["air_superiority"]);
         moved["wings"][0]["region"] = json!({"id": 273, "name": "Ethiopia"});
         tools.replies.borrow_mut().insert("hoi4_air".into(), moved);
-        assert_eq!(step(&mut state, &tools, &plan, "l", START).unwrap(), None);
+        assert_eq!(step(&mut state, &tools, &plan, "l", landed).unwrap(), None);
         assert_eq!(
             state.manage.notes["air_plan"],
             "2 wing(s) on their planned mission"
@@ -11858,7 +11882,12 @@ mod tests {
             {"airframe": "small_plane_airframe_1", "version": "Bf 109 D", "base_state": 550, "region": 273,
              "mission": "air_superiority", "deploy": {"max_wings": 1}}]});
         let entries = list(&plan, "air_plan");
-        let owners = wing_owners(entries, &[true, true], list(&read, "wings"), &HashMap::new());
+        let owners = wing_owners(
+            entries,
+            &[true, true],
+            list(&read, "wings"),
+            &HashMap::new(),
+        );
         assert_eq!(owners["JG 2"], 0, "the wing at the entry's base");
         assert_eq!(owners["JG 1"], 1);
         // each wing flies from where it is: missions, never a rebase
@@ -11871,16 +11900,61 @@ mod tests {
         read["wings"].as_array_mut().unwrap().push(json!(
             {"wing": "JG 3", "aircraft_type": "small_plane_airframe_1", "variant": "Bf 109 D", "aircraft": 100,
              "air_base": {"base_id": 4, "state_id": 551}, "standing_by": true, "missions": []}));
-        let owners = wing_owners(entries, &[false, true], list(&read, "wings"), &HashMap::new());
+        let owners = wing_owners(
+            entries,
+            &[false, true],
+            list(&read, "wings"),
+            &HashMap::new(),
+        );
         assert_eq!(owners["JG 3"], 1);
-        let owners = wing_owners(entries, &[false, false], list(&read, "wings"), &HashMap::new());
+        let owners = wing_owners(
+            entries,
+            &[false, false],
+            list(&read, "wings"),
+            &HashMap::new(),
+        );
         assert!(!owners.contains_key("JG 3"));
         // an older model no active entry names (its own entry is over) joins one of its airframe
         read["wings"].as_array_mut().unwrap().push(json!(
             {"wing": "JG 4", "aircraft_type": "small_plane_airframe_1", "variant": "Bf 109 B", "aircraft": 100,
              "region": {"id": 38}, "air_base": {"base_id": 4, "state_id": 551}, "missions": ["air_superiority"]}));
-        let owners = wing_owners(entries, &[false, true], list(&read, "wings"), &HashMap::new());
+        let owners = wing_owners(
+            entries,
+            &[false, true],
+            list(&read, "wings"),
+            &HashMap::new(),
+        );
         assert_eq!(owners["JG 4"], 1);
+    }
+
+    #[test]
+    fn a_wing_in_transfer_gets_its_mission_after_it_lands() {
+        // w129a (28 Nov 2026): a CAS order sent to a wing still flying to its new base came back
+        // unchanged and the mouse fallback ran up to 54 s
+        let wing = |transfer: Value| {
+            json!({"air_bases": [{"base_id": 9, "state_id": 551, "free": 400}],
+                   "wings": [{"wing": "SG 2", "aircraft_type": "small_plane_cas_airframe_1",
+                   "aircraft": 100, "air_base": {"base_id": 9, "state_id": 551},
+                   "transfer_to_base_id": transfer, "missions": []}]})
+        };
+        let plan = json!({"air_plan": [{"airframe": "small_plane_cas_airframe_1", "base_state": 551,
+            "region": 5, "mission": "cas", "follow_front": false, "deploy": {"max_wings": 1}}]});
+        let tools = fake(vec![("hoi4_air", wing(json!(9)))]);
+        let mut state = State::default();
+        step(&mut state, &tools, &plan, "l", START).unwrap();
+        assert!(
+            !actions(&tools).iter().any(|(n, _)| n == "hoi4_air_mission"),
+            "{:?}",
+            actions(&tools)
+        );
+        let tools = fake(vec![("hoi4_air", wing(Value::Null))]);
+        let mut state = State::default();
+        step(&mut state, &tools, &plan, "l", START).unwrap();
+        assert!(
+            actions(&tools).iter().any(|(n, _)| n == "hoi4_air_mission"),
+            "{:?}",
+            actions(&tools)
+        );
     }
 
     #[test]
@@ -11899,14 +11973,18 @@ mod tests {
              "region": 19, "mission": "air_superiority", "deploy": {"max_wings": 2}}]});
         let entries = list(&plan, "air_plan");
         let first = vec![
-            wing("JG 1", json!(5), 56),
-            wing("JG 2", json!(5), 56),
-            wing("JG 3", json!(19), 42),
-            wing("JG 4", json!(19), 42),
+            wing("JG 1", json!({"id": 5}), 56),
+            wing("JG 2", json!({"id": 5}), 56),
+            wing("JG 3", json!({"id": 19}), 42),
+            wing("JG 4", json!({"id": 19}), 42),
         ];
         let owners = wing_owners(entries, &[true, true], &first, &HashMap::new());
         let of = |o: &HashMap<String, usize>, e: usize| {
-            let mut v: Vec<String> = o.iter().filter(|(_, i)| **i == e).map(|(n, _)| n.clone()).collect();
+            let mut v: Vec<String> = o
+                .iter()
+                .filter(|(_, i)| **i == e)
+                .map(|(n, _)| n.clone())
+                .collect();
             v.sort();
             v
         };
@@ -11915,9 +11993,9 @@ mod tests {
             json!({"wing": "JG 1", "aircraft_type": "small_plane_airframe_1", "variant": "Bf 109 D",
                    "aircraft": 100, "region": null, "air_base": null, "transfer_to_base_id": 57,
                    "missions": []}),
-            wing("JG 2", json!(5), 56),
-            wing("JG 3", json!(19), 42),
-            wing("JG 4", json!(19), 42),
+            wing("JG 2", json!({"id": 5}), 56),
+            wing("JG 3", json!({"id": 19}), 42),
+            wing("JG 4", json!({"id": 19}), 42),
         ];
         // without the last owners the wing in transit loses its place to a wing of the other entry
         let fresh = wing_owners(entries, &[true, true], &moved, &HashMap::new());
@@ -11929,7 +12007,11 @@ mod tests {
         // a kept owner never holds a wing beyond its cap or one it no longer matches
         let over = HashMap::from([("JG 3".to_string(), 0usize), ("JG 4".to_string(), 0usize)]);
         let capped = wing_owners(entries, &[true, true], &first, &over);
-        assert_eq!(capped.values().filter(|i| **i == 0).count(), 2, "{capped:?}");
+        assert_eq!(
+            capped.values().filter(|i| **i == 0).count(),
+            2,
+            "{capped:?}"
+        );
     }
 
     #[test]
