@@ -670,6 +670,62 @@ class World:
         p = self.country(tag)["politics"].get("ruling_party")
         return p["v"] if p else None
 
+    LEADER_TRAIT_SKIP = ("sprite", "random", "ai_will_do", "ai_strategy", "allowed", "trait_xp_factor")
+
+    def country_leader_traits(self):
+        """{trait: {modifier: value}} of common/country_leader `leader_traits` (top-level numbers and the numbers of a
+        `modifier` block; a file's @constants resolved; sprite and random are not modifiers)."""
+
+        def load():
+            out = {}
+            for p in self.game.files("common/country_leader"):
+                items = parse_file(p)
+                consts = {k: num(v) for k, v in items if k and k.startswith("@") and num(v) is not None}
+
+                def val(b):
+                    return num(b) if num(b) is not None else consts.get(b) if isinstance(b, str) else None
+                for k, v in items:
+                    if k != "leader_traits" or not isinstance(v, list):
+                        continue
+                    for name, body in v:
+                        if not name or not isinstance(body, list):
+                            continue
+                        row = {}
+                        for a, b in body:
+                            if not a or a in self.LEADER_TRAIT_SKIP:
+                                continue
+                            if a == "modifier" and isinstance(b, list):
+                                row.update({c: val(d) for c, d in b if c and val(d) is not None})
+                            elif val(b) is not None:
+                                row[a] = val(b)
+                        out[name] = row
+            return out
+
+        return self.cached("country_leader_traits", load)
+
+    def country_leader(self, tag=None):
+        """The country leader at the start: the recruited character whose country_leader role has an ideology of the
+        ruling party ({id, ideology, traits, modifiers: {modifier: value}, src}); None when the history names none.
+        Several recruited leaders of the ruling party: the first the history recruits [?: the game's own pick among
+        several is not in the files]."""
+        tag = tag or self.tag
+        party = self.ruling_party(tag)
+        types = set((self.ideologies().get(party) or {}).get("types") or [])
+        table = self.country_leader_traits()
+        order = {f["v"]: i for i, f in enumerate(self.country(tag)["characters"])}
+        chars = [c for c in self.characters(tag, role="leader") if c.get("recruited")]
+        for ch in sorted(chars, key=lambda c: order.get(c["id"], len(order))):
+            for r in ch["roles"]:
+                if r["role"] != "country_leader" or (types and r.get("ideology") not in types):
+                    continue
+                mods = {}
+                for t in r.get("traits") or []:
+                    for k, v in (table.get(t) or {}).items():
+                        mods[k] = mods.get(k, 0.0) + v
+                return {"id": ch["id"], "ideology": r.get("ideology"), "traits": list(r.get("traits") or []),
+                        "modifiers": mods, "src": ch.get("src")}
+        return None
+
     # ------------------------------------------------------------ wars at start
     def wars(self):
         """Every declare_war_on in the country histories at the start date: [{attacker, target, type, src}]."""

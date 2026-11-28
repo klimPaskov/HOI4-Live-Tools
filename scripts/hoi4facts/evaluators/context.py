@@ -193,6 +193,9 @@ class Situation:
                         v = var.get(raw)
                     if v is not None:
                         rows.append((f"dynamic modifier {dm}" + (f" ({raw})" if _num(raw) is None else ""), k, v))
+            leader = self.world.country_leader(self.tag) if not self.state.get("leader_traits_in_modifiers") else None
+            for k, v in ((leader or {}).get("modifiers") or {}).items():
+                rows.append((f"country leader {leader['id']} ({', '.join(leader['traits'])})", k, v))
             for tech, mods_t in self.tech_modifiers().items():
                 for k, v in mods_t.items():
                     rows.append((f"tech {tech}", k, v))

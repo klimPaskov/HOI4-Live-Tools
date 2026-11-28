@@ -616,10 +616,14 @@ def best(sit, role, width=None, enemies=None, top=3, prof=None):
                 break
             cur = max(cand, key=lambda c: c["score"])
             regimental = cur["regimental"]
-        for _ in range(b.rules.support):  # support companies by value, while they add
+        # support companies by value per cost: the score is already the value per factory (R x sqrt(width / IC),
+        # the company's equipment counted in IC), so a company pays its cost exactly when the score with it is
+        # higher; the support row's MAX_DIVISION_SUPPORT_HEIGHT slots are the scarce item, so each slot takes the
+        # company that raises the score most. No margin: equal scores at the score's 6 decimals add nothing.
+        for _ in range(b.rules.support):
             cand = [evaluate_template(b, role, bats, support + [k], regimental, enemy, geo) for k in sup_opts
                     if k not in support and not _same_type(b, k, support)]
-            cand = [c for c in cand if c and c["score"] > cur["score"] * 1.001]
+            cand = [c for c in cand if c and c["score"] > cur["score"]]
             if not cand:
                 break
             cur = max(cand, key=lambda c: c["score"])
