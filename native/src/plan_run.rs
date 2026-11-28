@@ -965,6 +965,9 @@ pub struct State {
     slow_reads: SlowCache,
     /// The slow panel reads that failed, with how long the failure stands (see [`SlowReads`]).
     slow_failed: SlowFailed,
+    /// The game's battle plan attack defines (`hoi4_army_hq` defines), read once a server life;
+    /// Null while the read failed (tried again a game day later). See plan_operation's `ready`.
+    attack_defines: Option<Value>,
 }
 
 /// What `run` knows about the persisted memory next to plan.json.
@@ -1034,6 +1037,10 @@ struct Sched {
     /// Orders deferred by `input_yield` so far, and orders the executor dispatched so far.
     yielded: u64,
     acts_sent: u64,
+    /// THE DEFERRED ORDER KEEPS ITS TURN (war engineer 146): the skip timers one war step call
+    /// set or ended, with their values before it (see [`SkipJournal`]); kept only while a war
+    /// burst runs.
+    skip_journal: Option<SkipJournal>,
     /// The war step's offers while an operation executes (the gate's watchdog, see [`WarWatch`]).
     war_watch: WarWatch,
 }
@@ -1661,6 +1668,7 @@ impl Default for State {
             op_notes: BTreeMap::new(),
             slow_reads: SlowCache::new(),
             slow_failed: SlowFailed::new(),
+            attack_defines: None,
         }
     }
 }
@@ -1990,14 +1998,29 @@ fn cp_cost(why: &str) -> Option<f64> {
 impl State {
     fn skip(&mut self, now: GameHour, kind: &str, key: &str, hours: GameHour) {
         let key = skip_key(kind, key);
+        self.journal_skip(&key);
         self.bad_set.insert(key.clone(), (now, self.wall_now()));
         self.bad.insert(key, now + hours);
     }
     /// Ends a skip timer at once (the state it waited on changed).
     fn unskip(&mut self, kind: &str, key: &str) {
         let key = skip_key(kind, key);
+        self.journal_skip(&key);
         self.bad.remove(&key);
         self.bad_set.remove(&key);
+    }
+    /// The skip timer `key` is about to change: the open journal keeps its value before the
+    /// first change (see [`SkipJournal`]).
+    fn journal_skip(&mut self, key: &str) {
+        if let Some(j) = self.sched.skip_journal.as_mut() {
+            if !j.before.iter().any(|(k, _, _)| k == key) {
+                j.before.push((
+                    key.to_string(),
+                    self.bad.get(key).copied(),
+                    self.bad_set.get(key).copied(),
+                ));
+            }
+        }
     }
     /// Whether a skip timer still runs. The timers count game hours; while the game stands
     /// still (the setup before the first unpause, a host's pause) no game hour passes, so a
@@ -6434,37 +6457,57 @@ fn war_first_steps(
     // A step whose order failed (or that the failure ledger held back) does not end the tick:
     // the next steps still get it (shakedown 10 Nov 2026: a failing army_create in the layout
     // ran first in every tick and the war step behind it never drew an offensive).
-    // The war burst and the air burst (steps 6 and 7) run in the same tick: the air follows the
-    // armies' fighting at once, and the steps behind them wait for the next tick.
+    // EVERY DUE ORDER IN ONE WAR TURN (war engineer 146): the steps run in their order (the
+    // operations' ground orders, then the air, then the housekeeping) and an acting step no
+    // longer ends the turn. Once a step has used the input, the steps behind it send only what
+    // goes by the game's own command (their mouse orders wait for the war's next input turn,
+    // their timers put back: `SkipJournal`), within the burst's wall budget. w129a (28 Nov 2026):
+    // 1.32 acting war turns a war day with one acting step each; a merge by the layout took the
+    // turn of the operations' orders.
     let mut failed: Option<String> = None;
-    let mut burst: Vec<String> = Vec::new();
+    let mut acted: Vec<String> = Vec::new();
     // the last days before a prepared operation's declaration: the operations' step only
     let declaring = plan_operation::awaiting_war(state)
         && plan_affairs::declaration_near(state, tools, plan, now, AIR_DECLARE_AHEAD);
+    let budget = plan["war"]["burst_seconds"].as_u64().unwrap_or(30);
+    let began = std::time::Instant::now();
+    let outer_yield = state.sched.input_yield;
+    let mut input_used = false;
+    let mut pending = Vec::new();
     for (i, step) in steps.into_iter().enumerate() {
         if declaring && i > 0 {
             break;
         }
-        let chained = i == 6 || i == 7;
-        if !chained && !burst.is_empty() {
+        if !acted.is_empty() && began.elapsed().as_secs() >= budget {
             break;
         }
+        let before = input_calls();
+        state.sched.input_yield = outer_yield || input_used;
         state.last_ok = None;
-        if let Some(line) = step(state, tools, plan, lease, now)? {
+        let opened = journal_open(state);
+        let out = step(state, tools, plan, lease, now);
+        journal_close(state, opened, &mut pending);
+        state.sched.input_yield = outer_yield;
+        input_used |= input_calls() != before;
+        let out = match out {
+            Ok(o) => o,
+            Err(e) => {
+                undo_deferred_skips(state, pending);
+                return Err(e);
+            }
+        };
+        if let Some(line) = out {
             if state.last_ok == Some(false) {
                 failed.get_or_insert(line);
                 continue;
             }
-            if chained {
-                burst.push(line);
-                continue;
-            }
-            return Ok(Some(line));
+            acted.push(line);
         }
     }
-    if !burst.is_empty() {
+    undo_deferred_skips(state, pending);
+    if !acted.is_empty() {
         state.last_ok = Some(true);
-        return Ok(Some(burst.join("; ")));
+        return Ok(Some(acted.join("; ")));
     }
     Ok(failed)
 }
@@ -6500,7 +6543,89 @@ const AIR_OPENING: GameHour = 5 * DAY;
 /// Seconds of a tick the air burst may hold in the opening days of a war.
 const AIR_OPENING_SECONDS: u64 = 30;
 
+/// THE DEFERRED ORDER KEEPS ITS TURN (war engineer 146): the skip timers a war step call set or
+/// ended, each with its value before the call (key, timer, when it was set). A call whose order
+/// was deferred for want of the input (`Sched::input_yield`) keeps its timers until its burst
+/// ends, so the burst goes on to the next order instead of meeting the same one again; then they
+/// are put back (`undo_deferred_skips`), so the deferred order is decided again, first, in the
+/// war's next input turn. Before, the step's own timer stood for the order that was never sent:
+/// w129a (28 Nov 2026) deferred Army Group 2's rush order at W-0.2, its mode was not judged again
+/// for two days (`opmodeauto`), deferred again, and went out Verified only at W+5.4.
+#[derive(Debug, Default)]
+pub(super) struct SkipJournal {
+    before: Vec<SkipWas>,
+}
+
+/// A skip timer's key, its timer and when it was set (see [`SkipJournal`]).
+type SkipWas = (String, Option<GameHour>, Option<(GameHour, u64)>);
+/// A timer a deferred call changed: what it was and the timer the call left.
+type SkipUndo = (SkipWas, Option<GameHour>);
+
+/// Opens a journal for one war step call; returns the one it replaces (a nested call) and the
+/// count of deferred orders so far.
+fn journal_open(state: &mut State) -> (Option<SkipJournal>, u64) {
+    let outer = state.sched.skip_journal.replace(SkipJournal::default());
+    (outer, state.sched.yielded)
+}
+
+/// Closes the call's journal: the timers of a call whose order was deferred are kept for the end
+/// of the burst (`pending`), with the value the call left; a call that was not deferred keeps
+/// what it set.
+fn journal_close(
+    state: &mut State,
+    opened: (Option<SkipJournal>, u64),
+    pending: &mut Vec<SkipUndo>,
+) {
+    let (outer, y0) = opened;
+    let journal = std::mem::replace(&mut state.sched.skip_journal, outer).unwrap_or_default();
+    if state.sched.yielded == y0 {
+        return;
+    }
+    for was in journal.before {
+        let left = state.bad.get(&was.0).copied();
+        pending.push((was, left));
+    }
+}
+
+/// The end of a burst: every timer a deferred call changed goes back to its value before the
+/// call, unless something after the call changed it again (it no longer holds what the call
+/// left). Returns how many were put back.
+fn undo_deferred_skips(state: &mut State, pending: Vec<SkipUndo>) -> usize {
+    let mut n = 0;
+    for ((k, old, set), left) in pending.into_iter().rev() {
+        if state.bad.get(&k).copied() != left {
+            continue;
+        }
+        match old {
+            Some(v) => {
+                state.bad.insert(k.clone(), v);
+            }
+            None => {
+                state.bad.remove(&k);
+            }
+        }
+        match set {
+            Some(v) => {
+                state.bad_set.insert(k, v);
+            }
+            None => {
+                state.bad_set.remove(&k);
+            }
+        }
+        n += 1;
+    }
+    n
+}
+
+/// Step calls a burst may make for each order it may send by the input (`war.burst_orders`):
+/// orders by the game's own command take milliseconds and are not rationed; this bounds only a
+/// step that keeps answering without an order.
+const BURST_CALLS_PER_INPUT_ORDER: usize = 4;
+
 /// [`war_burst`] with its own time budget (an order that starts inside it finishes).
+/// `war.burst_orders` (default 16) counts the orders that needed the input: every order that
+/// goes by the game's own command is sent in the same burst (war engineer 146: w129a's war turns
+/// sent one order each while 16 air orders and merges were counted against the same budget).
 fn war_burst_for(
     state: &mut State,
     tools: &dyn Tools,
@@ -6526,12 +6651,21 @@ fn war_burst_for(
     let mut any_ok = false;
     state.war_tick.clear();
     state.war_bursting = true;
+    let mut pending = Vec::new();
+    let mut inputs = 0usize;
     let ran = (|| -> Result<()> {
-        while lines.len() < max_orders {
+        while inputs < max_orders && lines.len() < max_orders * BURST_CALLS_PER_INPUT_ORDER {
             state.last_ok = None;
-            let Some(line) = step(state, tools, plan, lease, now)? else {
+            let before = input_calls();
+            let opened = journal_open(state);
+            let out = step(state, tools, plan, lease, now);
+            journal_close(state, opened, &mut pending);
+            let Some(line) = out? else {
                 break;
             };
+            if input_calls() != before {
+                inputs += 1;
+            }
             let ok = state.last_ok != Some(false);
             if lines.contains(&line) {
                 break;
@@ -6554,6 +6688,7 @@ fn war_burst_for(
     })();
     state.war_bursting = false;
     state.war_tick.clear();
+    undo_deferred_skips(state, pending);
     ran?;
     if lines.is_empty() {
         return Ok(None);
