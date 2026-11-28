@@ -331,7 +331,7 @@ pub(super) fn pick_side(base: &str, prefs: &[String], world: &Value) -> Option<S
         .iter()
         .filter(|c| {
             let tag = text(&c["tag"]);
-            tag == base || (tag.starts_with('?') && at_war_with_base(*c))
+            tag == base || (tag.starts_with('?') && at_war_with_base(c))
         })
         .collect();
     for pref in prefs {
@@ -436,11 +436,14 @@ mod tests {
             .is_some_and(|n| n.contains("hoi4_air_rebase")));
     }
 
+    /// How the fake answers one diplomacy call.
+    type Answer = Box<dyn Fn(&Value) -> Result<Value>>;
+
     /// engineer 145: a scripted fake: diplomacy calls are recorded and answered by `answer`; countries by `world`.
     struct Script {
         calls: std::cell::RefCell<Vec<Value>>,
         world: Value,
-        answer: Box<dyn Fn(&Value) -> Result<Value>>,
+        answer: Answer,
     }
     impl Tools for Script {
         fn call(&self, name: &str, args: &Value) -> Result<Value> {
