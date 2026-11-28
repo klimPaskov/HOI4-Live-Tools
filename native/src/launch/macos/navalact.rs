@@ -461,6 +461,17 @@ pub(super) fn select_fleet(
         "No fleet card opened the wanted fleet panel",
     ))
 }
+/// The band the list shows its entries in: from the top of the first shown entry's select button to the bottom of
+/// the last, inside `panel`; the panel's band when no entry is shown.
+pub(super) fn list_band(entries: &[nui::Entry], panel: (i32, i32)) -> (i32, i32) {
+    let shown = entries.iter().filter(|e| e.shown);
+    let top = shown.clone().map(|e| e.select.y).min();
+    let bottom = shown.map(|e| e.select.y + e.select.h).max();
+    match (top, bottom) {
+        (Some(t), Some(b)) if t < b => (t.max(panel.0), b.min(panel.1)),
+        _ => panel,
+    }
+}
 pub(super) fn select_task_force(
     process: &dyn Process,
     keys: &dyn GameInput,
@@ -490,8 +501,10 @@ pub(super) fn select_task_force(
         if entry.selected {
             return Ok(());
         }
-        let (top, bottom) = (250, 1000);
-        if entry.select.y < top || entry.select.y + entry.select.h > bottom {
+        // The list's view: where its shown entries lie (a hidden entry is outside it; live 129, g129a: the sixth task
+        // force of a fleet was never selectable), within the panel's own band.
+        let (top, bottom) = list_band(&entries, (250, 1000));
+        if !entry.shown || entry.select.y < top || entry.select.y + entry.select.h > bottom {
             // One glide brings the entry into the panel's list, then it is looked at afresh.
             let want = name.to_string();
             super::glide::glide(
@@ -1200,6 +1213,41 @@ mod tests {
     use super::super::naval::{Fleet, TaskForce};
     use super::super::settle::Verdict;
     use super::*;
+    #[test]
+    fn a_task_force_outside_the_list_view_is_mapped_and_scrolled_to() {
+        // g129a: six task forces, the list shows five rows: the sixth window is hidden, not missing
+        let rows = nui::entry_rows(
+            &[1, 2, 3, 4, 5, 6],
+            &[true, true, true, true, true, false],
+            6,
+        )
+        .unwrap();
+        assert_eq!(rows[5], (6, false));
+        assert!(rows[..5].iter().all(|r| r.1));
+        // spare hidden windows beyond the task forces: the shown ones only
+        let rows = nui::entry_rows(&[1, 2, 3, 4], &[true, false, true, false], 2).unwrap();
+        assert_eq!(rows, vec![(1, true), (3, true)]);
+        assert!(nui::entry_rows(&[1, 2, 3], &[true, false, false], 2).is_none());
+        let e = |y: i32, shown: bool| nui::Entry {
+            name: String::new(),
+            select: crate::gui_tree::Rect {
+                x: 10,
+                y,
+                w: 60,
+                h: 30,
+            },
+            selected: false,
+            y,
+            shown,
+        };
+        let list = [e(300, true), e(400, true), e(500, true), e(600, false)];
+        assert_eq!(list_band(&list, (250, 1000)), (300, 530));
+        assert_eq!(list_band(&[e(600, false)], (250, 1000)), (250, 1000));
+        assert_eq!(
+            list_band(&[e(200, true), e(990, true)], (250, 1000)),
+            (250, 1000)
+        );
+    }
     #[test]
     fn a_fleet_title_cut_at_31_characters_matches_its_full_name_only() {
         assert!(same_name(

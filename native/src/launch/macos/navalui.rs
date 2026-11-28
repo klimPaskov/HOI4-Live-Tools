@@ -320,6 +320,9 @@ pub(super) struct Entry {
     pub select: Rect,
     pub selected: bool,
     pub y: i32,
+    /// The game shows the entry: a panel holding more task forces than its list has rows hides the rows
+    /// outside its view (live 129, g129a: the sixth task force of a fleet).
+    pub shown: bool,
 }
 /// Task force entries of the open panel with their select button state.
 pub(super) fn entries(r: &Reader<'_>, image: u64) -> Result<Vec<Entry>> {
@@ -329,20 +332,15 @@ pub(super) fn entries(r: &Reader<'_>, image: u64) -> Result<Vec<Entry>> {
     if tf_count > 64 {
         return Err(Error::new("invalid_array", "Task force list exceeds bound"));
     }
-    let mut shown = Vec::new();
-    for window in entry_windows(r, image)? {
-        if gui_tree::visible(r, window)? {
-            shown.push(window);
-        }
+    let windows = entry_windows(r, image)?;
+    let mut flags = Vec::with_capacity(windows.len());
+    for window in &windows {
+        flags.push(gui_tree::visible(r, *window)?);
     }
-    if shown.len() != tf_count {
-        return Err(Error::new(
-            "invalid_gui",
-            "Task force list and shown entries disagree",
-        ));
-    }
+    let picked = entry_rows(&windows, &flags, tf_count)
+        .ok_or_else(|| Error::new("invalid_gui", "Task force list and shown entries disagree"))?;
     let mut out = Vec::new();
-    for (index, window) in shown.into_iter().enumerate() {
+    for (index, (window, shown)) in picked.into_iter().enumerate() {
         let tf = r.u64(tf_data + 8 * index as u64)?;
         let name = r.string_bounded(tf + fld(abi, &TASK_FORCE, TF_NAME)?, 128)?;
         let select = child_of(r, image, window, "select_btn")?;
@@ -359,9 +357,30 @@ pub(super) fn entries(r: &Reader<'_>, image: u64) -> Result<Vec<Entry>> {
             select: rect,
             selected: label.eq_ignore_ascii_case("back"),
             y: top.y,
+            shown,
         });
     }
     Ok(out)
+}
+/// The entry windows that stand for the task forces, in list order, with whether each is shown: the shown windows
+/// when they are as many as the task forces (the view keeps spare windows hidden); else every window when the
+/// windows are exactly as many (a list with more task forces than rows hides those outside its view); else None.
+pub(super) fn entry_rows<T: Copy>(
+    windows: &[T],
+    shown: &[bool],
+    task_forces: usize,
+) -> Option<Vec<(T, bool)>> {
+    let visible: Vec<(T, bool)> = windows
+        .iter()
+        .zip(shown)
+        .filter(|(_, s)| **s)
+        .map(|(w, _)| (*w, true))
+        .collect();
+    if visible.len() == task_forces {
+        return Some(visible);
+    }
+    (windows.len() == task_forces && shown.len() == windows.len())
+        .then(|| windows.iter().copied().zip(shown.iter().copied()).collect())
 }
 /// Mission bar button: (rectangle, raw state: 0 normal, 2 armed, 3 disabled).
 pub(super) fn bar_button(r: &Reader<'_>, image: u64, name: &str) -> Result<(Rect, i32)> {
