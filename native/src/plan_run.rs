@@ -6210,6 +6210,7 @@ fn operation_roles_missing(state: &State, plan: &Value) -> bool {
             && !h.is_empty()
             && !state.layout.contains_key(h)
             && !state.done.contains_key(&format!("layout:impossible:{h}"))
+            && !state.done.contains_key(&format!("layoutshare0:{h}"))
             && plan_operation::names_army(plan, h)
     })
 }
@@ -6226,6 +6227,7 @@ fn owner_roles_missing(state: &mut State, tools: &dyn Tools, plan: &Value, now: 
             || !text(&e["when"]).starts_with("owner:")
             || state.layout.contains_key(h)
             || state.done.contains_key(&format!("layout:impossible:{h}"))
+            || state.done.contains_key(&format!("layoutshare0:{h}"))
             || !plan_operation::names_army(plan, h)
         {
             continue;
@@ -7774,10 +7776,13 @@ fn form_strike_role(
     };
     if cands.is_empty() {
         // every candidate goes to a formation ahead of this one in its operation: looked at again
-        // the next game day (the operation's own assembly and the layout no longer race for them)
+        // the next game day (the operation's own assembly and the layout no longer race for them);
+        // meanwhile the role does not count as missing, so it holds up no other step
+        state.done.insert(format!("layoutshare0:{hint}"), now);
         state.skip(now, "layoutentry", hint, DAY);
         return Ok(None);
     }
+    state.done.remove(&format!("layoutshare0:{hint}"));
     let (donor, pick) = best_donor(&cands, need);
     let donor_size = full
         .iter()
@@ -21871,6 +21876,16 @@ mod tests {
         let plan = bookmark_plan();
         let mut state = State::default();
         assert!(operation_roles_missing(&state, &plan));
+        // a role whose share went to the formations ahead of it does not hold the others up
+        let mut waiting = State::default();
+        for h in ["Armee Mitte", "Armee Süd", "Armee West"] {
+            waiting.layout.insert(h.into(), format!("{h} army"));
+        }
+        assert!(operation_roles_missing(&waiting, &plan));
+        waiting
+            .done
+            .insert("layoutshare0:Panzergruppe".into(), START);
+        assert!(!operation_roles_missing(&waiting, &plan));
         for h in ["Armee Mitte", "Armee Süd", "Armee West", "Panzergruppe"] {
             state.layout.insert(h.into(), format!("{h} army"));
         }
