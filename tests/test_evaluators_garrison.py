@@ -24,6 +24,7 @@ e138_governor = { default_law = yes state_modifier = { resistance_target = -0.10
 e138_harsh = { state_modifier = { resistance_target = -0.40 required_garrison_factor = 0.25 local_factories = 0.25 } }
 e138_light = { state_modifier = { resistance_target = -0.05 required_garrison_factor = -0.5 } }
 e138_other_gov = { visible = { has_government = e138_nobody } state_modifier = { required_garrison_factor = -0.9 } }
+e138_from_ccc = { visible = { FROM = { original_tag = CCC } } state_modifier = { required_garrison_factor = -0.8 } }
 """
 EXTRA = {"common/defines/zz_e138g.lua": DEFINES, "common/occupation_laws/zz_e138.txt": LAWS}
 
@@ -54,6 +55,8 @@ class GarrisonTest(unittest.TestCase):
         self.assertIs(self.law("e138_other_gov")["open"], False)
         r = garrison.evaluate(self.sit, enemy="BBB")
         self.assertNotIn("e138_other_gov", r["totals"])
+        self.assertNotIn("e138_from_ccc", r["totals"])         # FROM is the occupied country: BBB, not CCC
+        self.assertIs(next(x for x in garrison.laws(self.sit, "CCC") if x["id"] == "e138_from_ccc")["open"], True)
         self.assertIn("e138_none", r["unsuppressed_laws"])
         tot = r["totals"]
         self.assertLess(tot["e138_light"]["suppression"], tot["e138_governor"]["suppression"])  # -0.5 factor wins

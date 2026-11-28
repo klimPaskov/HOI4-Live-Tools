@@ -40,12 +40,13 @@ def _pairs(v):
     return [(nums[i], nums[i + 1]) for i in range(0, len(nums) - 1, 2)]
 
 
-def _gate(block, sit):
+def _gate(block, sit, tag=None, frm=None):
     """True / False / None (unknown) for a law's visible or available block: has_government, original_tag, tag,
-    has_dlc, NOT, OR, AND, if/limit; any other trigger is unknown."""
+    has_dlc, NOT, OR, AND, if/limit, FROM (the occupied country, when given); any other trigger is unknown."""
     if not isinstance(block, list) or not block:
         return True
-    party = sit.world.ruling_party(sit.tag)
+    tag = tag or sit.tag
+    party = sit.world.ruling_party(tag)
     dlcs = set(getattr(sit.world.ctx, "dlcs", ()) or ())
     vals = []
     for k, v in block:
@@ -53,27 +54,29 @@ def _gate(block, sit):
         if kl == "has_government":
             vals.append(v == party)
         elif kl in ("original_tag", "tag"):
-            vals.append(v == sit.tag)
+            vals.append(v == tag)
         elif kl == "has_dlc":
             vals.append(v in dlcs if dlcs else None)
         elif kl == "not":
-            r = _gate(v, sit)
+            r = _gate(v, sit, tag, frm)
             vals.append(None if r is None else not r)
         elif kl == "or":
-            rs = [_gate([x], sit) for x in v] if isinstance(v, list) else [None]
+            rs = [_gate([x], sit, tag, frm) for x in v] if isinstance(v, list) else [None]
             vals.append(True if True in rs else (None if None in rs else False))
         elif kl == "and":
-            vals.append(_gate(v, sit))
+            vals.append(_gate(v, sit, tag, frm))
         elif kl == "if":
-            lim = _gate(get1(v, "limit", []), sit)
+            lim = _gate(get1(v, "limit", []), sit, tag, frm)
             body = [x for x in v if x[0] not in ("limit", "else", "else_if")]
             if lim is True:
-                vals.append(_gate(body, sit))
+                vals.append(_gate(body, sit, tag, frm))
             elif lim is False:
                 els = get1(v, "else")
-                vals.append(_gate(els, sit) if isinstance(els, list) else True)
+                vals.append(_gate(els, sit, tag, frm) if isinstance(els, list) else True)
             else:
                 vals.append(None)
+        elif kl == "from":
+            vals.append(_gate(v, sit, frm, None) if frm and isinstance(v, list) else None)
         elif kl in ("custom_trigger_tooltip",):
             vals.append(None)
         else:
@@ -83,7 +86,7 @@ def _gate(block, sit):
     return None if None in vals else True
 
 
-def laws(sit):
+def laws(sit, enemy=None):
     """[{id, default, open, modifiers}] of the occupation laws, open = their visible and available gates for us."""
     out = []
     for p in sit.game.files("common/occupation_laws"):
@@ -92,7 +95,7 @@ def laws(sit):
                 continue
             sm = get1(v, "state_modifier") or []
             mods = {a: _f(b) for a, b in sm if a and not isinstance(b, list) and _f(b, None) is not None}
-            vis, av = _gate(get1(v, "visible"), sit), _gate(get1(v, "available"), sit)
+            vis, av = _gate(get1(v, "visible"), sit, frm=enemy), _gate(get1(v, "available"), sit, frm=enemy)
             open_ = False if False in (vis, av) else (None if None in (vis, av) else True)
             out.append({"id": k, "default": get1(v, "default_law") == "yes", "open": open_, "modifiers": mods,
                         "missing_garrison": get1(v, "missing_garrison_law") == "yes"})
@@ -163,7 +166,7 @@ def evaluate(sit, enemy=None, states=None, capitulated=False, at_peace=False, co
                 stability, stab_how = None, "unknown (no stability term)"
     world = sit.world.states()
     sids = list(states or []) or [s for s, r in world.items() if r.get("owner") == enemy]
-    ls = [x for x in laws(sit) if all_laws or x["open"] is not False]
+    ls = [x for x in laws(sit, enemy) if all_laws or x["open"] is not False]
     rows, totals = [], {}
     unsupp_ids = {x["id"] for x in ls if x["modifiers"].get("required_garrison_factor", 0.0) <= -1}
     kinds = production_buildings(sit.game)   # factory classes by what they produce, not by name
