@@ -478,7 +478,16 @@ pub(super) fn claim(
             continue;
         }
         let mut mine = Vec::new();
+        let mut planes = 0.0;
+        let mut over_cap = 0;
         for w in cands.into_iter().take(want) {
+            // engineer 134: close air support stops at the game's per-battle plane limit over the region
+            if let Some(cap) = e.region.cas_cap.filter(|_| e.mission == "cas") {
+                if planes > 0.0 && planes + w.wing.planes > cap {
+                    over_cap += 1;
+                    continue;
+                }
+            }
             let flying =
                 w.wing.region == Some(e.region.id) && w.flying.iter().any(|m| m == e.mission);
             if flying
@@ -493,7 +502,16 @@ pub(super) fn claim(
                 )
             {
                 mine.push(w.wing.name.clone());
+                planes += w.wing.planes;
             }
+        }
+        if over_cap > 0 {
+            notes.push(format!(
+                "{}: {over_cap} wing(s) left free: the game lets {:.0} close air support planes into region {}'s battles",
+                e.id,
+                e.region.cas_cap.unwrap_or(0.0),
+                e.region.id
+            ));
         }
         let got = mine.len();
         taken.extend(mine.iter().cloned());
@@ -824,7 +842,7 @@ pub(super) fn air_situation_step(
                     .get(&rid)
                     .filter(|(_, at)| now.saturating_sub(*at) < probe_days)
                     .map(|(e, _)| *e),
-                cas_cap: None,
+                cas_cap: regions.iter().find(|r| r.id == rid).and_then(|r| r.cas_cap),
             },
             count: e["wings"].as_u64().map(|n| n as usize),
             share: e["share"].as_f64(),
@@ -1056,6 +1074,30 @@ mod tests {
             share,
             ignore_air: false,
         }
+    }
+
+    #[test]
+    fn a_cas_entry_takes_no_more_planes_than_the_games_limit_over_its_region() {
+        let c = centers();
+        let mut geo = Geo {
+            centers: &c,
+            km_per_pixel: 1.0,
+            bases: vec![],
+        };
+        let wings = vec![
+            mwing("C1", "cas", 3, None, &[]),
+            mwing("C2", "cas", 3, None, &[]),
+            mwing("C3", "cas", 3, None, &[]),
+        ];
+        let mut r = region(7, 0.0, 10, None);
+        r.cas_cap = Some(120.0);
+        let entries = vec![mentry("cas-n", "cas", r, None, None)];
+        let (orders, taken, notes) = claim(&entries, &wings, &[], &mut geo, &cfg());
+        assert_eq!(taken.len(), 2, "two 50-plane wings fit 120: {orders:?}");
+        assert!(
+            notes.iter().any(|n| n.contains("1 wing(s) left free")),
+            "{notes:?}"
+        );
     }
 
     #[test]
