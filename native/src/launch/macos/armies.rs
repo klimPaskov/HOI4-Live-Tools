@@ -3746,6 +3746,50 @@ pub(super) fn front(
 pub(super) fn executing(r: &Reader<'_>, image: u64, army: &str) -> Result<bool> {
     gui_tree::shown(r, card_widget(r, image, army, "btn_execute_anim")?)
 }
+
+/// The attack orders of `army` that read unexecuted while they should run: its fronts (top-list
+/// lines) and their offensive arrows, as (order id, divisions it holds). Fallback lines, area
+/// defences and other kinds are left out (they are not started by the card's execute).
+pub(super) fn unexecuted_orders(
+    r: &Reader<'_>,
+    image: u64,
+    army: &str,
+) -> Result<Vec<(i32, usize)>> {
+    let group = group_named(r, image, army)?;
+    Ok(unexecuted_attack_orders(&orders::group_orders(
+        r, image, group,
+    )?))
+}
+
+/// See [`unexecuted_orders`]; pure.
+pub(super) fn unexecuted_attack_orders(
+    tree: &[(orders::List, orders::OrderNode)],
+) -> Vec<(i32, usize)> {
+    let mut out = Vec::new();
+    for (list, front) in tree {
+        if *list != orders::List::Top || front.kind != 2 {
+            continue;
+        }
+        if !front.executing {
+            out.push((front.id, front.divisions));
+        }
+        for arrow in front.children.iter().filter(|c| c.kind == 1) {
+            if !arrow.executing {
+                out.push((arrow.id, arrow.divisions));
+            }
+        }
+    }
+    out
+}
+
+/// The words for orders that stand unexecuted: "order 386 (0 divisions), order 9 (5 divisions)".
+pub(super) fn unexecuted_words(orders: &[(i32, usize)]) -> String {
+    orders
+        .iter()
+        .map(|(id, d)| format!("order {id} ({d} divisions)"))
+        .collect::<Vec<_>>()
+        .join(", ")
+}
 /// Execute (`run`) or stop the battle plan of `army` with the card's play or
 /// stop button. Verified by the card's execute animation turning on or off.
 pub(super) fn execute(
@@ -3763,6 +3807,25 @@ pub(super) fn execute(
         ));
     }
     if read(process, |r, i| executing(r, i, army))? == run {
+        // the card executes, but an order drawn on an executing front starts unexecuted and the
+        // card offers only its stop button: an execute cannot start it, and saying it was done
+        // is what kept an arrow standing (p129a, 28 Nov 2026: six executes of Army 7 read back
+        // Verified over 5.3 days while its arrow 386 stayed unexecuted)
+        if run {
+            let idle = read(process, |r, i| unexecuted_orders(r, i, army))?;
+            if !idle.is_empty() {
+                return Err(Error::new(
+                    "plan_partly_executing",
+                    format!(
+                        "The army's plan executes but {} of its orders do not: {}. The card offers only its stop \
+                         button while the plan executes, so an execute cannot start them: stop the plan \
+                         (execute:false), then execute it",
+                        idle.len(),
+                        unexecuted_words(&idle)
+                    ),
+                ));
+            }
+        }
         return Ok(());
     }
     let name = if run { "btn_execute" } else { "btn_stop" };
@@ -5622,6 +5685,73 @@ pub(super) fn split(
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn an_arrow_under_an_executing_front_is_named_unexecuted_and_fallbacks_are_not() {
+        use super::orders::{List, OrderNode};
+        // p129a W+27..32: Army 7's front 6 and its arrow 9 executing, arrow 386 (0 divisions)
+        // not; front 224 executing with no arrow; a fallback and an area defence never count
+        let arrow = |id, executing, divisions| OrderNode {
+            kind: 1,
+            id,
+            executing,
+            divisions,
+            ..Default::default()
+        };
+        let tree = vec![
+            (
+                List::Top,
+                OrderNode {
+                    kind: 2,
+                    id: 6,
+                    executing: true,
+                    divisions: 6,
+                    children: vec![arrow(9, true, 5), arrow(386, false, 0)],
+                    ..Default::default()
+                },
+            ),
+            (
+                List::Top,
+                OrderNode {
+                    kind: 2,
+                    id: 224,
+                    executing: true,
+                    divisions: 2,
+                    ..Default::default()
+                },
+            ),
+            (
+                List::Defensive,
+                OrderNode {
+                    kind: 2,
+                    id: 30,
+                    executing: false,
+                    ..Default::default()
+                },
+            ),
+            (
+                List::Top,
+                OrderNode {
+                    kind: 5,
+                    id: 22,
+                    executing: false,
+                    divisions: 12,
+                    ..Default::default()
+                },
+            ),
+        ];
+        let idle = super::unexecuted_attack_orders(&tree);
+        assert_eq!(idle, vec![(386, 0)]);
+        assert_eq!(super::unexecuted_words(&idle), "order 386 (0 divisions)");
+        // a front stopped with its arrow: both named
+        let mut stopped = tree.clone();
+        stopped[0].1.executing = false;
+        stopped[0].1.children[0].executing = false;
+        assert_eq!(
+            super::unexecuted_attack_orders(&stopped),
+            vec![(6, 6), (9, 5), (386, 0)]
+        );
+    }
 
     #[test]
     fn a_segment_span_is_its_farthest_points_and_unknown_off_the_view() {

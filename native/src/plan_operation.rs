@@ -1760,6 +1760,12 @@ fn note_not_executing(
     }
 }
 
+/// Whether an execute's answer says the plan already executes while some of its orders do not
+/// (the tool's `plan_partly_executing`, or a receipt that lists unexecuted orders); pure.
+fn partly_executing(answer: &str) -> bool {
+    answer.contains("plan_partly_executing") || answer.contains("\"unexecuted\":[{")
+}
+
 /// A unit's divisions: its army row's count, for a group the sum of its member armies'; pure.
 fn unit_division_count(roster: &Value, u: &Unit) -> i64 {
     if u.role != Role::Group {
@@ -8112,9 +8118,14 @@ fn advance(
                 .done
                 .get(&sk)
                 .is_some_and(|t| now.saturating_sub(*t) <= 1);
+            // the tool's answer to the last plain execute: the plan executes but these orders do
+            // not, and an execute cannot start them (the card offers only stop): the restart goes
+            // now, whatever restarts this line has spent
+            let pk = key(id, &format!("partly:{}", u.name));
+            let partly = state.done.contains_key(&pk);
             let stop_first = executing(roster, &u.name)
                 && !just_stopped
-                && (restarts < REDRAWS || restart_renewed(state, id, &u.name, k, now));
+                && (partly || restarts < REDRAWS || restart_renewed(state, id, &u.name, k, now));
             if !stop_first {
                 state.done.remove(&sk);
             }
@@ -8140,6 +8151,13 @@ fn advance(
                     .done
                     .entry(key(id, &format!("notexectry:{}", u.name)))
                     .or_insert(0) += 1;
+            }
+            if stop_first && took {
+                state.done.remove(&pk);
+            } else if !stop_first && partly_executing(&line) {
+                state.done.insert(pk, now);
+                // the stop follows in the war's next call, not a quarter day later
+                state.bad.remove(&super::skip_key("opexec", &u.name));
             }
             // A restart counts only when its stop went: a stop deferred for want of the input or
             // refused spent the line's restarts without one being sent, and from then on only the

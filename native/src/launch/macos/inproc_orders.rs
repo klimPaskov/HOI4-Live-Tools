@@ -603,8 +603,11 @@ pub(super) fn path_target(nodes: &[(List, OrderNode)], id: i32) -> i32 {
         .map_or(id, |line| line.id)
 }
 
-/// Shares of `n` divisions by `weights` (largest remainder; ties to the earlier target), every target at least one
-/// while there are as many divisions as targets: no front that faces an enemy is left with none.
+/// Shares of `n` divisions by `weights` (largest remainder; ties to the earlier target), every target with a weight
+/// above zero at least one while there are as many divisions as such targets: no front that faces an enemy is left
+/// with none. A target weighed 0 (a front the caller found facing no enemy province) gets none while another weighs
+/// more (p129a, 28 Nov 2026: the floor put one of Army 7's eight armoured divisions on such a front from W+2 and two
+/// from W+9 to W+18, while its spearhead on Warsaw ran short); all weights 0 split evenly as before.
 pub(super) fn quotas(n: usize, weights: &[f64]) -> Vec<usize> {
     let k = weights.len();
     if k == 0 {
@@ -612,8 +615,10 @@ pub(super) fn quotas(n: usize, weights: &[f64]) -> Vec<usize> {
     }
     let w: Vec<f64> = weights.iter().map(|x| x.max(0.0)).collect();
     let total: f64 = w.iter().sum();
-    let floor = usize::from(n >= k);
-    let rest = n - floor * k;
+    let floored: Vec<bool> = w.iter().map(|x| total <= 0.0 || *x > 0.0).collect();
+    let kf = floored.iter().filter(|f| **f).count();
+    let floor = usize::from(n >= kf);
+    let rest = n - floor * kf;
     let raw: Vec<f64> = if total > 0.0 {
         w.iter().map(|x| x / total * rest as f64).collect()
     } else {
@@ -636,7 +641,10 @@ pub(super) fn quotas(n: usize, weights: &[f64]) -> Vec<usize> {
         q[i] += 1;
         left -= 1;
     }
-    q.iter().map(|x| x + floor).collect()
+    q.iter()
+        .zip(&floored)
+        .map(|(x, f)| x + if *f { floor } else { 0 })
+        .collect()
 }
 
 /// The divisions split over the targets by place (engineer 95): each target keeps the divisions it holds already that
@@ -1048,6 +1056,18 @@ mod tests {
         assert_eq!(quotas(1, &[1.0, 1.0]), vec![1, 0]);
         assert_eq!(quotas(7, &[0.0, 0.0, 0.0]).iter().sum::<usize>(), 7);
         assert!(quotas(5, &[]).is_empty());
+    }
+
+    #[test]
+    fn a_front_weighed_zero_gets_no_division_while_another_has_room() {
+        // p129a W+2: Army 7's 8 divisions over its front (capacity 62) and a front facing no
+        // enemy province (capacity 0) read "19: 1 of 0"
+        assert_eq!(quotas(8, &[62.0, 0.0]), vec![8, 0]);
+        assert_eq!(quotas(3, &[79.0, 0.0]), vec![3, 0]);
+        assert_eq!(quotas(48, &[63.0, 0.0]), vec![48, 0]);
+        // the floor still holds for every front that faces an enemy
+        assert_eq!(quotas(3, &[57.0, 0.0, 2.0]), vec![2, 0, 1]);
+        assert_eq!(quotas(8, &[0.0, 62.0]), vec![0, 8]);
     }
 
     #[test]
