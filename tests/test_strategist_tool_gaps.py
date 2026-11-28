@@ -276,8 +276,9 @@ class Resources(Fixture):
     def test_balance(self):
         r = self.world().resources("AAA")
         self.assertEqual(r["trade_law"], "test_exports")
-        self.assertEqual(r["balance"]["steel"], {"produced": 10.0, "exported": 2.5, "available": 7.5,
-                                                 "needed": 4.0, "balance": 3.5})
+        # 10 x min_export 0.25 = 2.5 exported in whole units, a half rounded down (the game's balance, bu141a)
+        self.assertEqual(r["balance"]["steel"], {"produced": 10.0, "exported": 2.0, "available": 8.0,
+                                                 "needed": 4.0, "balance": 4.0})
         self.assertEqual(r["balance"]["rubber"]["needed"], 1.0)  # the CAS copy takes its source's resources
         self.assertIn("small_plane_cas_airframe_0", r["partial_lines"])
 

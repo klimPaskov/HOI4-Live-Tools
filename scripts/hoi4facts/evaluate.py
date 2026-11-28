@@ -17,6 +17,9 @@
     evaluate.py refresh TECH --country TAG          (the design roles a finished technology re-opens)
     evaluate.py fuel --country TAG --enemy TAG [--division armour:10] [--planes 300 --mission CAS] [--war-days 30]
                      [--training-planes N] [--build-date D] [--floor 0.5]   (refineries, silos, training budget)
+    evaluate.py fuel-peace --country TAG --until D [--exercise all|none|TEMPLATE,..] [--fleet-training all|FLEET,..]
+                     [--training-planes N] [--trade-law LAW] [--floor 0.5] [--snapshot RUN/state/X.json
+                     --read-scale 0.32768]   (peace income against exercises, air and fleet training; zero date)
     evaluate.py supply --country TAG --enemy TAG [--motorization 2] [--division armour:6]
     evaluate.py variant --country TAG [--date D] [--equipment KEY]   (production-cost clicks on mass lines)
     evaluate.py convert FAMILY --country TAG --date D --to-date D     (base-and-convert: a base now, the design later)
@@ -618,6 +621,72 @@ def cmd_fuel(a, sit):
     return r, text_fuel(r)
 
 
+def text_fuel_peace(r):
+    inc = r["income"]
+    out = [f"PEACE FUEL LEDGER for {r['country']} from {r['date']} to {r['until']}",
+           f"  capacity {r['capacity']:,} = {r['capacity_why']}; stock now {r['stock_now']:,} ({r['stock_from']}), "
+           f"ratio {r['ratio_now']}",
+           f"  income {inc['hour']:g} an hour = {inc['why']} ({inc['hour'] * 24:,.1f} a day); oil: {inc['oil_from']}"]
+    for x in r["rows"]:
+        out.append(f"  use: {x['name']}: {x['hour']:g} an hour = {x['hour'] * 24:,.1f} a day ({x['why']})")
+    out.append(f"  net {r['net_hour']:+g} an hour = {r['net_day']:+,.1f} a day")
+    if r["zero_date"]:
+        out.append(f"  ZERO on {r['zero_date']}" + (f"; under the floor {r['floor']:g} on {r['floor_date']}"
+                                                    if r.get("floor_date") else ""))
+    else:
+        out.append("  the stock does not fall")
+    marks = r["by_month"][::6]
+    if r["by_month"] and r["by_month"][-1] not in marks:
+        marks.append(r["by_month"][-1])
+    out.append("  stock: " + "; ".join(f"{m['date']} {m['stock']:,} ({m['ratio']})" for m in marks))
+    fx = r.get("fixes") or {}
+    if fx:
+        ref = fx.get("refineries") or {}
+        out.append(f"  FIX (cheapest first): stop or narrow '{fx.get('largest_consumer')}'; or import "
+                   f"{fx.get('oil_to_import')} oil ({fx.get('oil_why')}); or {ref.get('count')} {ref.get('building')} "
+                   f"({ref.get('cost', 0):,} construction)")
+    out.append("  fielded: " + ", ".join(f"{d['count']} x {d['template']} ({d['fuel']:g} an hour)"
+                                       for d in r["fielded"]))
+    out.append(f"  method: {r['method']}")
+    out.append("  defines: " + "; ".join(r["defines"]))
+    return out
+
+
+def snapshot_state(sit, path, scale=1.0):
+    """A recorder state snapshot (RUN/state/<date>.json) into the situation: fuel stock and capacity (divided by
+    `scale`: 0.32768 for reads made before the fuel read-scale fix), the excess oil (economy.resources.oil.balance)."""
+    with open(path, encoding="utf-8") as fh:
+        snap = json.load(fh)
+    eco = snap.get("economy") or {}
+    fu = eco.get("fuel") or {}
+    if isinstance(fu.get("stock"), (int, float)) and isinstance(fu.get("capacity"), (int, float)):
+        sit.state["fuel"] = {"stock": fu["stock"] / scale, "capacity": fu["capacity"] / scale}
+    oil = ((eco.get("resources") or {}).get("oil") or {}).get("balance")
+    if isinstance(oil, (int, float)):
+        sit.state.setdefault("resources", {})["oil"] = float(oil)
+    return snap.get("date")
+
+
+def cmd_fuel_peace(a, sit):
+    from hoi4facts.evaluators import logistics
+    if a.snapshot:
+        snap_date = snapshot_state(sit, a.snapshot, a.read_scale)
+        if snap_date:
+            sit.date = ".".join(str(int(x)) for x in str(snap_date).split(".")[:3])
+    ex = "all" if a.exercise == "all" else "none" if a.exercise in (None, "none") else \
+        [x.strip() for x in a.exercise.split(",") if x.strip()]
+    fleets = "all" if a.fleet_training == "all" else "none" if a.fleet_training in (None, "none") else \
+        [x.strip() for x in a.fleet_training.split(",") if x.strip()]
+    air = {"planes": a.training_planes, "fuel": a.training_fuel or 0.0} if a.training_planes else None
+    if air and not a.training_fuel:
+        from hoi4facts.evaluators import design
+        d = design.best(sit, "fighter", enemies=a.enemy or None)
+        air["fuel"] = float(((d.get("designs") or [{}])[0].get("stats") or {}).get("fuel_consumption", 0.0))
+    r = logistics.peace_fuel(sit, a.until, exercise=ex, air_training=air, fleet_training=fleets, oil=a.oil,
+                             trade_law=a.trade_law, floor=a.floor)
+    return r, text_fuel_peace(r)
+
+
 def text_supply(r):
     out = [f"AXIS SUPPLY for {r.get('country', '')} at {r.get('date', '')} against {r['enemy']}: capital {r.get('capital')} "
            f"supply {r.get('capital_supply')}, hubs motorised {r.get('motorization')}/2"]
@@ -739,6 +808,7 @@ COMMANDS = {
     "focus": cmd_focus,
     "force": cmd_force,
     "fuel": cmd_fuel,
+    "fuel-peace": cmd_fuel_peace,
     "garrison": cmd_garrison,
     "naval": cmd_naval,
     "production": cmd_production,
@@ -841,6 +911,19 @@ def parser():
                                                       "history's date)")
     p.add_argument("--floor", type=float, default=None,
                    help="stock share of capacity the training budget keeps (default: the war's target / capacity)")
+    p = add("fuel-peace")
+    p.add_argument("--until", required=True, help="the last peace day (the war date)")
+    p.add_argument("--exercise", default="none",
+                   help="none | all | TEMPLATE,TEMPLATE (the fielded templates whose divisions exercise)")
+    p.add_argument("--fleet-training", default="none", help="none | all | FLEET,FLEET (history fleet names)")
+    p.add_argument("--training-planes", type=int, default=0, help="planes on air training")
+    p.add_argument("--training-fuel", type=float, default=None, help="fuel of one plane (default: evaluator 1's fighter)")
+    p.add_argument("--oil", type=float, default=None, help="excess oil (default: live, else the files' balance)")
+    p.add_argument("--trade-law", default=None, help="the trade law the plan holds (its min_export sets the excess oil)")
+    p.add_argument("--floor", type=float, default=None, help="a stock share of capacity: the date it is crossed")
+    p.add_argument("--snapshot", default=None, help="a recorder state snapshot RUN/state/<date>.json: stock, capacity, oil")
+    p.add_argument("--read-scale", type=float, default=1.0,
+                   help="divide the snapshot's fuel by this (0.32768 for binaries before the fuel read-scale fix)")
     p = add("supply")
     p.add_argument("--motorization", type=int, default=2, choices=(0, 1, 2))
     p.add_argument("--advance", type=int, default=2, help="provinces of advance to show")

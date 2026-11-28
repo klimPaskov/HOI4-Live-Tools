@@ -146,9 +146,13 @@ AGENCY_METHOD = ("common/intelligence_agency_upgrades (one block per branch; `le
 ENERGY_DEFINES = ("ENERGY_RESOURCE", "RESOURCE_TO_ENERGY_COEFFICIENT", "BASE_COUNTRY_ENERGY_PRODUCTION",
                   "ENERGY_SCALING_COST_BY_FACTORY_COUNT", "BASE_ENERGY_COST", "ENERGY_COST_CAP",
                   "ENERGY_SCALE_PER_TRADE_FACTORY_EXPORT")
-RESOURCES_METHOD = ("produced = state history resources of the owned states at the start (extraction techs, "
-                    "local_resources_factor and occupation left out [?]); exported = produced x the trade law's "
-                    "min_export (the share the market takes at most); needed = start production lines x factories x the "
+RESOURCES_METHOD = ("produced = per owned state, its history resources x (1 + INFRASTRUCTURE_RESOURCE_BONUS x its "
+                    "infrastructure level) x (1 + SUPPLY_ROUTE_RESOURCE_BONUS), rounded per state (every state taken as "
+                    "connected to the capital; extraction techs, local_resources_factor, damage and occupation left out "
+                    "[?]; the build-up bu141a read GER 1936.1.1 steel 301, oil 4, chromium 5, tungsten 5 = this rule, "
+                    "coal 278 against 276, aluminium 153 against 156); exported = produced x the trade law's "
+                    "min_export in whole units, a half rounded down (bu141a: oil 4 x 0.8 = 3, coal 278 x 0.25 = 69, "
+                    "steel 301 x 0.8 = 241) (the share the market takes at most); needed = start production lines x factories x the "
                     "equipment's resources (archetype resources for designs; modules add more); balance = produced - "
                     "exported - needed; a negative balance is imported or stalls the lines")
 ENERGY_METHOD = ("produced = BASE_COUNTRY_ENERGY_PRODUCTION + energy resource in own states x RESOURCE_TO_ENERGY_COEFFICIENT; "
@@ -1304,9 +1308,16 @@ class World:
                 elif k == "division":
                     loc = num(get1(v, "location"))
                     fill = num(get1(v, "start_equipment_factor"))
+                    forced = {}
+                    fev = get1(v, "force_equipment_variants")
+                    for ek, ev in (fev if isinstance(fev, list) else []):
+                        if ek and isinstance(ev, list):
+                            forced[ek] = {"owner": get1(ev, "owner"),
+                                          "version_name": (get1(ev, "version_name") or "").strip('"') or None}
                     out["divisions"].append({"template": get1(v, "division_template"), "location": loc,
                                              "state": ps.get(loc), "src": self.src(path, line),
-                                             "start_equipment_factor": 1.0 if fill is None else fill})
+                                             "start_equipment_factor": 1.0 if fill is None else fill,
+                                             "force_equipment": forced})
                 elif k == "units":
                     run_effects(v, ctx, visit, with_line=True)
                 elif k == "air_wings":
@@ -2915,11 +2926,17 @@ class World:
         tag = tag or self.tag
         states = self.states()
         produced, by_state = defaultdict(float), []
+        infra_bonus = num(self.define("INFRASTRUCTURE_RESOURCE_BONUS", 0)[0], 0) or 0.0
+        route_bonus = num(self.define("SUPPLY_ROUTE_RESOURCE_BONUS", 0)[0], 0) or 0.0
         for sid in self.owned_states(tag):
             st = states[sid]
             if st["resources"]:
-                by_state.append({"id": sid, "name": st["name"], "resources": st["resources"], "src": st["file"]})
-                for r, n in st["resources"].items():
+                infra = float((st.get("buildings") or {}).get("infrastructure") or 0)
+                mult = (1 + infra_bonus * infra) * (1 + route_bonus)
+                out = {r: float(math.floor(n * mult + 0.5)) for r, n in st["resources"].items()}
+                by_state.append({"id": sid, "name": st["name"], "resources": st["resources"], "produced": out,
+                                 "multiplier": round(mult, 4), "src": st["file"]})
+                for r, n in out.items():
                     produced[r] += n
         laws = self.laws(tag)
         trade = (laws.get("trade_laws") or {}).get("current")
@@ -2943,12 +2960,13 @@ class World:
         balance = {}
         for r in names:
             p = produced.get(r, 0.0)
-            exported = p * (min_export or 0)
+            exported = float(math.ceil(p * (min_export or 0) - 0.5))   # whole units, a half rounds down
             balance[r] = {"produced": round(p, 2), "exported": round(exported, 2),
                           "available": round(p - exported, 2), "needed": round(need.get(r, 0.0), 2),
                           "balance": round(p - exported - need.get(r, 0.0), 2)}
         return {"tag": tag, "trade_law": trade, "min_export": min_export, "balance": balance, "states": by_state,
-                "lines": lines, "partial_lines": partial, "fair": "public", "d": RESOURCES_METHOD}
+                "lines": lines, "partial_lines": partial, "fair": "public", "d": RESOURCES_METHOD,
+                "bonus": {"infrastructure": infra_bonus, "supply_route": route_bonus}}
 
     # ------------------------------------------------------------ energy (F-21)
     def energy_buildings(self):
