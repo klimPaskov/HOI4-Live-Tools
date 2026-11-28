@@ -1751,3 +1751,18 @@ R3 a country with no cores held (a government in exile, or none at war): the val
 R4 a country with collaboration (after a collaboration operation; optional): note the overview's value against ours; ours
 is lower by the collaboration term (not read yet): report the gap so the term can be added.
 Pass: R1-R2 (R3/R4 noted). Then plan.schema.json x-atoms surrender_progress may be set readable true.
+
+## Session S40-OCCSTATE: the occupation law of one state by command (in process, family `occupation`; about 10 minutes) -- a save holding occupied states
+Build: e144 (tools 144). Module family `occupation` named in HOI4_INPROC_POST and HOI4_BACKEND=inprocess. A save at war or
+after one where we control at least two occupied states (La Résistance: the state view shows its occupation-law button).
+T0 hello: families.occupation resolved, live_passed false; occupation.state_law ON, type 15324.
+T1 hoi4_occupation {} lists the occupied states and the laws; pick a law whose key is longer than 22 characters (the module
+writes the key as the command's std::string, long form) and a state S. hoi4_occupation_law {law, state: S}: posted 1, the
+receipt Verified (posted), no window opened; the state's view shows that law as its own (not the default), the default law
+unchanged on the other state.
+T2 a law key shorter than 23 characters on the same state: posted 1, the view shows it (the short form).
+T3 a state we do not control: refused_by_game_check, nothing posted, the reply is that refusal (not action_unconfirmed).
+T4 an unknown law key: invalid_arguments before any post (the laws of common/occupation_laws listed).
+T5 no crash or leak sign over a minute of play after T1-T2 (the command's own destructor frees the long key).
+Pass: T0-T5. Then IPC_LIVE_PASSED for occupation may be set to 1 and plan_run::UNBUILT_ARGS may drop
+(hoi4_occupation_law, state).

@@ -593,6 +593,17 @@ const cmd_spec CMD2_SPECS[] = {
     {"exercise", "exercise.set", "COrderSetTrainingCommand", 0x30, BUILD_FIELDS, CTOR_NONE, 0, 0x24, "12COrdersGroup", 3,
      {{"group", 0x24, FK_REF, 0, 0x3f, 0}, {"on", 0x2c, FK_U8, 0, 0x2fba, 0, 1}, {"stop_at_max", 0x2d, FK_U8, 0, 0x4a84, 0, 2}},
      OBJ2_NONE, 0},
+    /* ---- occupation (engineer 144, 29 Nov): the occupation law of ONE occupied state, as the state's occupation-law
+     * view posts it. CSetStateOverrideOccupationPolicyCommand (0x48; factory 1.20.0.0 0x10022cca0, vtable 0x1034bcdb0):
+     * tag +0x24 (field 0x283f; the factory zeroes it), the state id +0x28 (0x1b7; the factory leaves it unwritten), the
+     * law's key as a libc++ std::string +0x30 (0x28fc; the factory zeroes its 24 bytes; an empty key clears the override).
+     * Its "can do" (0x10020c4e0): the state id in range, the state controlled by the tag (or an ally), its occupation
+     * record, the key a law of the game's database. The request's object is the player's own country (the command
+     * carries the tag); vals = the state id, then the law key as character codes. */
+    {"occupation", "occupation.state_law", "CSetStateOverrideOccupationPolicyCommand", 0x48, BUILD_FIELDS, CTOR_NONE, 0,
+     0x24, "8CCountry", 3,
+     {{"tag", 0x24, FK_TAG, 0, 0x283f, 0}, {"state", 0x28, FK_I32, 0, 0x1b7, 0, 1, -1}, {"law", 0x30, FK_STR, 0, 0x28fc, 0}},
+     OBJ2_NONE, 0, AUTH_TAG_PTR, "8CCountry"},
     /* ---- move (engineer 105, 28 Nov): a division's move order, as the right click on a province posts it. Read from
      * 1.20.0.0 and 1.19.4.1 (identical code): CMoveCommand 10402 (0x88; factory 1.20 0x100b403b0, vtable 0x103526f28)
      * holds a unit action at +0x28 (its own serializer writes everything through that action, so no field of the command

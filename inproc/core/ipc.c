@@ -15,8 +15,8 @@
 #include <time.h>
 #include <unistd.h>
 
-const char *const IPC_ALLOWED[] = {"set_game_speed", "production", "air", "airwing", "production2", "orders", "orders2", "units", "picks", "events", "decisions", "diplomacy", "holds", "research", "politics", "construction", "training", "mio", "navy", "doctrine", "projects", "navyhq", "move", "raids", "diplomacy2", "leader", "faction", "decrypt", "cfocus", "faction2", "exercise"};
-const int IPC_ALLOWED_COUNT = 31;
+const char *const IPC_ALLOWED[] = {"set_game_speed", "production", "air", "airwing", "production2", "orders", "orders2", "units", "picks", "events", "decisions", "diplomacy", "holds", "research", "politics", "construction", "training", "mio", "navy", "doctrine", "projects", "navyhq", "move", "raids", "diplomacy2", "leader", "faction", "decrypt", "cfocus", "faction2", "exercise", "occupation"};
+const int IPC_ALLOWED_COUNT = 32;
 /* airwing (engineer 71, 24 Nov): split, merge, disband, attach, detach, region by id / hold; OFF in auto until its
  * live session (S3-AIRWING in docs/LIVE_VALIDATION_QUEUE.md) passes */
 const int IPC_LIVE_PASSED[] = {1 /* S1, 23 Nov */, 1 /* S2 production, 24 Nov */, 1 /* S2 air, 24 Nov */,
@@ -96,7 +96,9 @@ const int IPC_LIVE_PASSED[] = {1 /* S1, 23 Nov */, 1 /* S2 production, 24 Nov */
                                    * slot, an own facility into the faction's joint research, an own scientist into a
                                    * joint research facility (S36-FACTION2) */,
                                 0 /* exercise (engineer 136, 28 Nov): start or stop an army's exercise, stop at the training
-                                   * maximum (S37-EXERCISE) */};
+                                   * maximum (S37-EXERCISE) */,
+                                0 /* occupation (engineer 144, 29 Nov): the occupation law of one occupied state, the
+                                   * state view's own CSetStateOverrideOccupationPolicyCommand (S40-OCCSTATE) */};
 
 int ipc_family_of(const char *op) {
     const char *dot = op ? strchr(op, '.') : NULL;
