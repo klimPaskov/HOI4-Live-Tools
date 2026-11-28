@@ -498,7 +498,13 @@ pub(super) fn battle_json(
         (Some(_), None) => "defender",
         (None, None) => "unknown",
     };
-    let width_of = |i: usize| b.sides[i].engaged.iter().map(|d| d.width).sum::<Option<f64>>();
+    let width_of = |i: usize| {
+        b.sides[i]
+            .engaged
+            .iter()
+            .map(|d| d.width)
+            .sum::<Option<f64>>()
+    };
     let mut attacker = side_json(&b.sides[0], "attacker", b.hours, rows);
     let mut defender = side_json(&b.sides[1], "defender", b.hours, rows);
     attacker["cas_planes_max"] = json!(planes_max(map.planes_per_enemy_width, width_of(1)));
@@ -534,13 +540,13 @@ fn map_facts(process: &dyn Process, battles: &[Battle]) -> MapFacts {
     };
     out.planes_per_enemy_width = super::volunteers::define_texts(&dir)
         .iter()
-        .filter_map(|t| {
+        .rev()
+        .find_map(|t| {
             match super::army_hq::define_in(t, "LAND_AIR_COMBAT_MAX_PLANES_PER_ENEMY_WIDTH") {
                 Some(super::army_hq::Def::Num(v)) => Some(v),
                 _ => None,
             }
-        })
-        .last();
+        });
     let Ok(t) = super::terrain::map_terrain(&dir) else {
         return out;
     };
@@ -783,7 +789,10 @@ mod tests {
         b.sides[0].org_taken = 0.0;
         let v = battle_json(&b, 60797606, Some(0), &MapFacts::default(), false);
         assert_eq!(v["winning"], "attacker");
-        assert!(v["attacker"]["cas_planes_max"].is_null(), "no define read: no cap");
+        assert!(
+            v["attacker"]["cas_planes_max"].is_null(),
+            "no define read: no cap"
+        );
         assert_eq!(planes_max(Some(3.0), Some(40.5)), Some(121.0));
         assert_eq!(planes_max(None, Some(40.0)), None);
         assert!(v["attacker"].get("engaged_divisions").is_none());

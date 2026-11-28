@@ -258,7 +258,10 @@ pub(super) fn allocate(
     // the game's per-battle limit caps each region; what a capped region cannot use goes to the next with room
     let mut got_by: Vec<f64> = vec![0.0; open.len()];
     let mut failed: Vec<(usize, usize)> = Vec::new();
-    let capped = |r: &Region| r.cas_cap.is_some_and(|cap| all_c * r.weight / open_w.max(1e-9) > cap);
+    let capped = |r: &Region| {
+        r.cas_cap
+            .is_some_and(|cap| all_c * r.weight / open_w.max(1e-9) > cap)
+    };
     for pass in 0..2 {
         if pass == 1 && !open.iter().any(|r| capped(r)) {
             break;
@@ -282,7 +285,9 @@ pub(super) fn allocate(
                     break;
                 }
                 // a wing that would carry the region past the game's limit waits for a region with room
-                if r.cas_cap.is_some_and(|cap| got_by[k] > 0.0 && got_by[k] + wings[i].planes > cap) {
+                if r.cas_cap
+                    .is_some_and(|cap| got_by[k] > 0.0 && got_by[k] + wings[i].planes > cap)
+                {
                     continue;
                 }
                 if r.cas_cap == Some(0.0) {
@@ -305,7 +310,11 @@ pub(super) fn allocate(
             }
         }
     }
-    let idle: f64 = cas.iter().filter(|i| !used[**i]).map(|i| wings[*i].planes).sum();
+    let idle: f64 = cas
+        .iter()
+        .filter(|i| !used[**i])
+        .map(|i| wings[*i].planes)
+        .sum();
     if idle > 0.0 && !open.is_empty() && open.iter().all(|r| r.cas_cap.is_some()) {
         notes.push(format!(
             "{idle:.0} close air support planes left over: every battle region is at the game's plane limit"
@@ -1218,12 +1227,25 @@ mod tests {
         let over = |id: i64| {
             orders
                 .iter()
-                .filter(|o| matches!(o, Order::Mission { region, mission: "cas", .. } if *region == id))
+                .filter(
+                    |o| matches!(o, Order::Mission { region, mission: "cas", .. } if *region == id),
+                )
                 .count()
         };
-        assert_eq!(over(5), 1, "one 100-plane wing fits 120; a second would pass the limit: {orders:?}");
-        assert_eq!(over(6), 3, "the rest supports the region with room: {orders:?}");
-        assert!(notes.iter().any(|n| n.contains("the game lets 120")), "{notes:?}");
+        assert_eq!(
+            over(5),
+            1,
+            "one 100-plane wing fits 120; a second would pass the limit: {orders:?}"
+        );
+        assert_eq!(
+            over(6),
+            3,
+            "the rest supports the region with room: {orders:?}"
+        );
+        assert!(
+            notes.iter().any(|n| n.contains("the game lets 120")),
+            "{notes:?}"
+        );
         // every region capped: what is left over is said
         let mut a = region(5, 30.0, 20, None);
         a.cas_cap = Some(120.0);
@@ -1231,7 +1253,12 @@ mod tests {
         b.cas_cap = Some(0.0);
         let (orders, notes) = allocate(&wings, &[a, b], &mut geo, &cfg());
         assert_eq!(orders.len(), 1, "{orders:?}");
-        assert!(notes.iter().any(|n| n.contains("300 close air support planes left over")), "{notes:?}");
+        assert!(
+            notes
+                .iter()
+                .any(|n| n.contains("300 close air support planes left over")),
+            "{notes:?}"
+        );
     }
 
     #[test]

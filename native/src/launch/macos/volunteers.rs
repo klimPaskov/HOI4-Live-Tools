@@ -97,12 +97,16 @@ pub(super) fn transfer_outcome(
     } else if gone >= asked {
         journal::Outcome::Reached(json!({"divisions_left_our_army": gone}))
     } else if gone >= posted {
-        journal::Outcome::Diverged(json!({"divisions_left_our_army": gone, "not_sent": not_sent,
-            "why": "one group per call: the game counts volunteers once the receiver has taken them, so the rest go in the next call (send them again by division_ids; the game's check then sees the new count and refuses them if the cap is full)"}))
+        journal::Outcome::Diverged(
+            json!({"divisions_left_our_army": gone, "not_sent": not_sent,
+            "why": "one group per call: the game counts volunteers once the receiver has taken them, so the rest go in the next call (send them again by division_ids; the game's check then sees the new count and refuses them if the cap is full)"}),
+        )
     } else {
-        journal::Outcome::Diverged(json!({"divisions_left_our_army": gone, "not_taken": posted - gone,
+        journal::Outcome::Diverged(
+            json!({"divisions_left_our_army": gone, "not_taken": posted - gone,
             "not_sent": not_sent,
-            "why": "the game took fewer divisions than posted (its cap); the rest stay in the army"}))
+            "why": "the game took fewer divisions than posted (its cap); the rest stay in the army"}),
+        )
     }
 }
 
@@ -259,7 +263,8 @@ mod tests {
             "per_object":[{"obj":"0x0","result":"posted"},{"obj":"0x0","result":"skipped"}]});
         assert!(first_group_posted(&reply));
         assert_eq!(divisions_posted(&json!({"module":reply})), Some(2));
-        let refused = json!({"posted":0,"refused":1,"per_object":[{"result":"refused_by_game_check"}]});
+        let refused =
+            json!({"posted":0,"refused":1,"per_object":[{"result":"refused_by_game_check"}]});
         assert!(!first_group_posted(&refused));
         // s129e: 3 asked, the first group of 2 left, 1 named for the next call
         let not_sent = vec!["00000010:00000000".to_string()];
@@ -277,7 +282,8 @@ mod tests {
     #[test]
     fn the_rules_come_from_the_defines_and_a_later_file_wins() {
         let base = "NDiplomacy = {\n\tVOLUNTEERS_PER_COUNTRY_ARMY = 0.05,\n\tRECALL_VOLUNTEERS_AFTER_ARRIVAL_COOLDOWN = 180, -- days\n}".to_string();
-        let modded = "NDefines.NDiplomacy.RECALL_VOLUNTEERS_AFTER_ARRIVAL_COOLDOWN = 90".to_string();
+        let modded =
+            "NDefines.NDiplomacy.RECALL_VOLUNTEERS_AFTER_ARRIVAL_COOLDOWN = 90".to_string();
         let r = rules(&[base, modded]);
         assert_eq!(r["per_own_division"], 0.05);
         assert_eq!(r["recall_after_arrival_days"], 90.0);

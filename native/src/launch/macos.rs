@@ -3810,7 +3810,8 @@ impl MacClock {
             };
             // engineer 134 (s129e V5): volunteers abroad are no longer in the army they left; a recall names them by
             // division_ids alone (own divisions wherever they stand) or by the army they serve in now
-            let recall_by_ids = action == volunteers::Action::Recall && army.is_none() && ids.is_some();
+            let recall_by_ids =
+                action == volunteers::Action::Recall && army.is_none() && ids.is_some();
             if action.takes_divisions() && army.is_none() && !recall_by_ids {
                 return Err(Error::new(
                     "invalid_arguments",
@@ -3926,7 +3927,12 @@ impl MacClock {
                 let gone = divisions.iter().filter(|d| !still.contains(d)).count();
                 let posted = posted_n.get().min(divisions.len());
                 let not_sent: Vec<String> = asked_ids.iter().skip(posted).cloned().collect();
-                Ok(volunteers::transfer_outcome(gone, posted, divisions.len(), &not_sent))
+                Ok(volunteers::transfer_outcome(
+                    gone,
+                    posted,
+                    divisions.len(),
+                    &not_sent,
+                ))
             };
             let mut dispatch = || {
                 authority.authorize(token, &epoch)?;
@@ -4750,7 +4756,8 @@ impl MacClock {
                             .as_ref()
                             .and_then(inproc_diplomacy::acceptance_of)
                         {
-                            *dialog.borrow_mut() = json!({"acceptance":total,"acceptance_parts":parts});
+                            *dialog.borrow_mut() =
+                                json!({"acceptance":total,"acceptance_parts":parts});
                             if let (false, Some(why)) =
                                 (try_anyway, inproc_diplomacy::would_refuse(total, &parts))
                             {

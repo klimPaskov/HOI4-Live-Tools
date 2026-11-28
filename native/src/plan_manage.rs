@@ -5399,6 +5399,22 @@ fn air_idle_step(
     for n in &trained {
         state.manage.training_since.entry(n.clone()).or_insert(now);
     }
+    // engineer 134: the fuel stock sampled per training load before the wings are judged (the budget below)
+    let stock = res.as_ref().and_then(|r| r["fuel"]["stock"].as_f64());
+    let capacity = res
+        .as_ref()
+        .and_then(|r| r["fuel"]["capacity"].as_f64())
+        .filter(|c| *c > 0.0);
+    let horizon = m["air_training_days"].as_f64().filter(|d| *d > 0.0);
+    let planes: i64 = wings
+        .iter()
+        .filter(|w| flies(w, "training"))
+        .map(|w| w["aircraft"].as_i64().unwrap_or(0))
+        .sum();
+    let rate = match (stock, capacity, horizon) {
+        (Some(stock), Some(_), Some(_)) => train_sample(state, now, stock, planes),
+        _ => None,
+    };
     let usable = |w: &&Value| {
         let n = text(&w["wing"]);
         !n.is_empty() && !state.skipped(now, "airidle", n)
@@ -5458,19 +5474,7 @@ fn air_idle_step(
     // engineer 134: the training load sized by fuel income against the floor (needs the capacity and the plan's
     // horizon; without them the ratio floor above is the only fuel rule)
     let mut budget_gate: Option<TrainVerdict> = None;
-    let stock = res.as_ref().and_then(|r| r["fuel"]["stock"].as_f64());
-    let capacity = res
-        .as_ref()
-        .and_then(|r| r["fuel"]["capacity"].as_f64())
-        .filter(|c| *c > 0.0);
-    let horizon = m["air_training_days"].as_f64().filter(|d| *d > 0.0);
     if let (Some(stock), Some(capacity), Some(horizon)) = (stock, capacity, horizon) {
-        let planes: i64 = wings
-            .iter()
-            .filter(|w| flies(w, "training"))
-            .map(|w| w["aircraft"].as_i64().unwrap_or(0))
-            .sum();
-        let rate = train_sample(state, now, stock, planes);
         let b = TrainBudget {
             stock,
             capacity,
@@ -12415,17 +12419,39 @@ mod tests {
         // 40,000 - 400 x 42.9 = 22,840 < 30,433: one wing comes off
         assert!(matches!(training_verdict(&b, 100), TrainVerdict::Hold(_)));
         // rising 100/day: 100 more planes at 0.5 burn 50/day: still rising, start
-        let up = TrainBudget { rate: Some(100.0), ..b };
+        let up = TrainBudget {
+            rate: Some(100.0),
+            ..b
+        };
         assert!(matches!(training_verdict(&up, 100), TrainVerdict::Add(_)));
         // 1,000 more planes would cost 500/day: 40,000 - 400 x 42.9 under the floor: keep
-        assert!(matches!(training_verdict(&up, 1_000), TrainVerdict::Keep(_)));
+        assert!(matches!(
+            training_verdict(&up, 1_000),
+            TrainVerdict::Keep(_)
+        ));
         // nothing measured: only the first wing, only above the floor
-        let fresh = TrainBudget { rate: None, planes_training: 0, burn: None, ..b };
-        assert!(matches!(training_verdict(&fresh, 100), TrainVerdict::Add(_)));
-        let low = TrainBudget { stock: 20_000.0, ..fresh };
+        let fresh = TrainBudget {
+            rate: None,
+            planes_training: 0,
+            burn: None,
+            ..b
+        };
+        assert!(matches!(
+            training_verdict(&fresh, 100),
+            TrainVerdict::Add(_)
+        ));
+        let low = TrainBudget {
+            stock: 20_000.0,
+            ..fresh
+        };
         assert!(matches!(training_verdict(&low, 100), TrainVerdict::Keep(_)));
         // a full stock reads no gain (cut at the cap): it does not stop training
-        let full = TrainBudget { stock: 121_733.0, rate: Some(0.0), burn: None, ..b };
+        let full = TrainBudget {
+            stock: 121_733.0,
+            rate: Some(0.0),
+            burn: None,
+            ..b
+        };
         assert!(matches!(training_verdict(&full, 100), TrainVerdict::Add(_)));
     }
 
@@ -12437,9 +12463,12 @@ mod tests {
         train_sample(&mut state, START + DAY, 30_200.0, 0);
         train_sample(&mut state, START + 3 * DAY, 30_600.0, 0);
         // 500 planes on training: -100/day, so 300/day for 500 planes = 0.6 per plane
-        assert_eq!(train_sample(&mut state, START + 3 * DAY + 1, 30_600.0, 500), None);
-        train_sample(&mut state, START + 4 * DAY, 30_500.0, 500);
-        let r = train_sample(&mut state, START + 6 * DAY, 30_300.0, 500).unwrap();
+        assert_eq!(
+            train_sample(&mut state, START + 3 * DAY + 1, 30_600.0, 500),
+            None
+        );
+        train_sample(&mut state, START + 4 * DAY + 1, 30_500.0, 500);
+        let r = train_sample(&mut state, START + 6 * DAY + 1, 30_300.0, 500).unwrap();
         assert!((r + 100.0).abs() < 1.0, "{r}");
         let burn = state.manage.train_burn.unwrap();
         assert!((burn - 0.6).abs() < 0.01, "{burn}");
@@ -12469,7 +12498,10 @@ mod tests {
         );
         state.manage.notes.clear();
         let out = air_idle_step(&mut state, &tools, &plan, "l", START + 3 * DAY).unwrap();
-        assert!(out.as_deref().unwrap_or("").starts_with("air fuel budget:"), "{out:?}");
+        assert!(
+            out.as_deref().unwrap_or("").starts_with("air fuel budget:"),
+            "{out:?}"
+        );
         assert!(actions(&tools).iter().any(|(n, _)| n == "hoi4_air_hold"));
     }
 
