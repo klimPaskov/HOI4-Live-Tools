@@ -617,18 +617,7 @@ pub(super) struct PlayerWars {
     pub json: Value,
 }
 
-/// Surrender progress (the bar under a country's flag in the war overview, `surrender_progressbar`
-/// of `war_ally_entry` in interface/waroverview.gui; the own one is `surrender_text` in the politics
-/// view) is a per-country value 0..1: the share of its surrender limit reached, where the limit is
-/// NDefines.NCountry.BASE_SURRENDER_LIMIT of its core victory points held by enemies (times
-/// SURRENDER_LIMIT_MULT_FOR_COUNTRIES_WITH_NO_CORES without cores, never under MIN_SURRENDER_LIMIT,
-/// lowered by war support and collaboration, scripted as the `surrender_progress` trigger). It is
-/// not located in memory yet: the fields stay null with this reason until the read is built and
-/// compared with the war overview live (gap register peace.surrender_progress_read). The plan
-/// predicate `surrender_progress:<TAG>` reads `wars[].enemy_surrender_progress` and stays unknown
-/// while it is null.
-const SURRENDER_NOT_MAPPED: &str =
-    "not_mapped: the country's surrender progress is not located in memory yet";
+// Surrender progress (wars[].enemy_surrender_progress, own_surrender_progress): surrender.rs, the game's own formula.
 
 /// Naval intel is per target country (0..1), the figure on the navy tab (`navy_tab_frame`, text
 /// `intel`) of the intel ledger in the country's diplomacy view (interface/countryintelledger.gui).
@@ -704,7 +693,12 @@ fn parse_wargoal_expiry(text: &str) -> HashMap<String, i64> {
     out
 }
 
-fn wars_value(r: &Reader<'_>, image: u64, w: &World) -> Result<(Value, BTreeSet<String>)> {
+fn wars_value(
+    r: &Reader<'_>,
+    image: u64,
+    w: &World,
+    surrender: Option<&super::surrender::Defines>,
+) -> Result<(Value, BTreeSet<String>)> {
     let (own, _) = relations_of(r, image, w.player_country)?;
     let own_wars: Vec<&Rel> = own.iter().filter(|x| x.kind == Kind::War).collect();
     let mut names = Names::new(r, image, w);
@@ -733,32 +727,55 @@ fn wars_value(r: &Reader<'_>, image: u64, w: &World) -> Result<(Value, BTreeSet<
             .filter(|g| g.target == enemy || g.attacker == enemy)
             .map(|g| goal_json(&mut names, g, &HashMap::new()))
             .collect();
-        wars.push(
-            json!({"enemy":names.who(enemy),"started":date_json(rel.start),
+        let mut row = json!({"enemy":names.who(enemy),"started":date_json(rel.start),
             "relation_id":format!("0x{:x}",rel.ptr),
             "war_goals_involving_enemy":related,
             "attacker":null,"defender":null,"sides_reason":"offset_not_validated",
             "war_score":null,"war_score_reason":"offset_not_validated",
-            "enemy_surrender_progress":null,"enemy_surrender_progress_reason":SURRENDER_NOT_MAPPED,
-            "own_naval_intel":null,"own_naval_intel_reason":NAVAL_INTEL_NOT_MAPPED}),
+            "own_naval_intel":null,"own_naval_intel_reason":NAVAL_INTEL_NOT_MAPPED});
+        merge(
+            &mut row,
+            super::surrender::value(
+                r,
+                w.gs,
+                w.country_of.get(&enemy).copied(),
+                surrender,
+                "enemy_surrender_progress",
+            ),
         );
+        wars.push(row);
     }
     let allies: Vec<Value> = picture.allies.iter().map(|t| names.who(*t)).collect();
-    Ok((
-        json!({"at_war":true,"count":wars.len(),
+    let mut out = json!({"at_war":true,"count":wars.len(),
         "enemies":enemy_codes.iter().collect::<Vec<_>>(),"wars":wars,
         "allies_at_war":allies,"leaders":null,"leaders_reason":"offset_not_validated",
-        "own_surrender_progress":null,"own_surrender_progress_reason":SURRENDER_NOT_MAPPED,
         "validated":"enemies and start date by pointer identity (structure live-validated on a civil war); not yet compared with a player war on screen",
-        "validation_note":"the player's own war has not been observed live"}),
-        enemy_codes,
-    ))
+        "validation_note":"the player's own war has not been observed live"});
+    merge(
+        &mut out,
+        super::surrender::value(
+            r,
+            w.gs,
+            Some(w.player_country),
+            surrender,
+            "own_surrender_progress",
+        ),
+    );
+    Ok((out, enemy_codes))
+}
+
+/// Add every key of `extra` (an object) to `into` (an object).
+fn merge(into: &mut Value, extra: Value) {
+    if let (Some(a), Value::Object(b)) = (into.as_object_mut(), extra) {
+        a.extend(b);
+    }
 }
 
 pub(super) fn player_wars(process: &dyn Process) -> Result<PlayerWars> {
+    let surrender = super::surrender::defines(process);
     let (json, enemies) = read(process, |r, image| {
         let w = world(r, image)?;
-        wars_value(r, image, &w)
+        wars_value(r, image, &w, surrender.as_ref())
     })?;
     Ok(PlayerWars { enemies, json })
 }
@@ -795,6 +812,7 @@ fn faction_json(names: &mut Names<'_>, list: &[Faction], me: i32) -> Value {
 pub(super) fn state(process: &dyn Process) -> Result<Value> {
     let started = Instant::now();
     let expiry = wargoal_expiry(process);
+    let surrender = super::surrender::defines(process);
     let mut out = read(process, |r, image| {
         let w = world(r, image)?;
         let me = w.player_tag;
@@ -806,7 +824,7 @@ pub(super) fn state(process: &dyn Process) -> Result<Value> {
         let tension = world_tension(r, image, &w)
             .map_err(|e| Error::new(e.code, format!("world tension: {}", e.message)))?;
         let date = r.i32(w.gs + game::layout(r).date)?;
-        let (wars, _) = wars_value(r, image, &w)
+        let (wars, _) = wars_value(r, image, &w, surrender.as_ref())
             .map_err(|e| Error::new(e.code, format!("wars: {}", e.message)))?;
 
         let by = |kind: Kind| rels.iter().filter(move |x| x.kind == kind);

@@ -12,6 +12,21 @@
   "CConvoys+0x6c": [
    "launch//macos//naval.rs"
   ],
+  "CCountry+0x10c0": [
+   "launch//macos//surrender.rs"
+  ],
+  "CCountry+0x10c4": [
+   "launch//macos//surrender.rs"
+  ],
+  "CCountry+0x10c8": [
+   "launch//macos//surrender.rs"
+  ],
+  "CCountry+0x10cc": [
+   "launch//macos//surrender.rs"
+  ],
+  "CCountry+0x3f4": [
+   "launch//macos//surrender.rs"
+  ],
   "CCountry+0x56c": [
    "launch//macos//armies.rs",
    "launch//macos//deployment.rs",
@@ -19,6 +34,12 @@
    "launch//macos//doctrines.rs",
    "launch//macos//economy_detail.rs",
    "launch//macos//intel_live.rs"
+  ],
+  "CCountry+0xc": [
+   "launch//macos//surrender.rs"
+  ],
+  "CCountry+0xd80": [
+   "launch//macos//surrender.rs"
   ],
   "CCountryContinuousFocus+0x18": [
    "launch//macos//inproc_cfocus.rs"

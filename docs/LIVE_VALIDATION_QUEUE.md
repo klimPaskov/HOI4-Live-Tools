@@ -1707,3 +1707,17 @@ F3 a focus the game refuses (GER_party_chancellor_hess before its requirements):
 F4 in a 1936 study: no tool_failing:hoi4_focus_start issue with action_not_applied; the gate's focus idle days match the
 days the focus slot was really empty (the state snapshots' research.focus null).
 Pass: F1-F4.
+
+## Session S39-SURRENDER: surrender progress against the war overview (read only; about 10 minutes) -- any save at war
+Build: e139 (tools 139, PR "hoi4_wars: surrender progress from the game's own formula"). No module, no input. A save at war
+with an enemy that has lost land (the Poland leg near W+10, or the West bed after Holland's fall), paused.
+R1 hoi4_wars: wars[].enemy_surrender_progress for each enemy and own_surrender_progress are numbers 0..1 (not null), with
+_limit and _basis. Open the war overview (the shield) and hover each enemy's bar under its flag: the bar's percentage
+matches the value within 1 point; the limit matches the tooltip's surrender limit (0.8 for a country with no modifier).
+R2 the same two days later: the value moves with the enemy's victory points lost (Warsaw's fall moves Poland by its VP share
+over the limit).
+R3 a country with no cores held (a government in exile, or none at war): the value uses all its land and the lower limit
+(x SURRENDER_LIMIT_MULT_FOR_COUNTRIES_WITH_NO_CORES), or 0 when it holds no victory points.
+R4 a country with collaboration (after a collaboration operation; optional): note the overview's value against ours; ours
+is lower by the collaboration term (not read yet): report the gap so the term can be added.
+Pass: R1-R2 (R3/R4 noted). Then plan.schema.json x-atoms surrender_progress may be set readable true.
