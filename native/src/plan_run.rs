@@ -440,6 +440,15 @@ pub const BULK_PATHS: &[(&str, &str)] = &[
 /// a line moved 23 factories in 5 clicks, 2.1-2.6 s against about 8 s; nine wings took their
 /// mission at 0.9 s a wing against 5.3 s; four wings rebased in 1.35 s against 2.4 s a wing).
 pub const BULK_DEFAULT: &[&str] = &["production_chords", "air_base_select"];
+/// engineer 145: the air orders that carry `no_mouse` while a war runs: an order the in-process module takes and hands
+/// back ends `mouse_declined` and goes again next turn; without the module (another OS, the GUI backend) the mouse
+/// path runs as before.
+const NO_MOUSE_IN_WAR: &[&str] = &[
+    "hoi4_air_mission",
+    "hoi4_air_rebase",
+    "hoi4_air_hold",
+    "hoi4_air_attach",
+];
 /// The `manage.bulk` name of a tool's bulk path.
 fn bulk_path_of(tool: &str) -> Option<&'static str> {
     BULK_PATHS.iter().find(|(t, _)| *t == tool).map(|(_, p)| *p)
@@ -2100,6 +2109,13 @@ impl State {
             let on = self.bulk.contains(path) || self.bulk.contains("all");
             if let Some(object) = args.as_object_mut().filter(|_| on) {
                 object.entry("bulk").or_insert(json!(true));
+            }
+        }
+        // engineer 145 (w129a: 214 of the 239 s of air orders inside war turns were mouse fallbacks of orders the
+        // module had handed back): in a war, such an air order waits for the next turn instead of the mouse
+        if self.war_active && NO_MOUSE_IN_WAR.contains(&name) {
+            if let Some(object) = args.as_object_mut() {
+                object.entry("no_mouse").or_insert(json!(true));
             }
         }
         let signature = format!("{name} {args}");

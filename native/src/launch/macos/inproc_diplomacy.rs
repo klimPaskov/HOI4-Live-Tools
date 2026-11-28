@@ -110,6 +110,38 @@ pub(super) fn would_refuse(total: i64, parts: &Value) -> Option<String> {
     })
 }
 
+/// engineer 145: the attaché's opinion gate, as the game's AI acceptance states it in its defines (NAI, a later define
+/// file wins): below DIPLOMACY_ACCEPT_ATTACHE_OPINION_TRASHHOLD the receiver's AI adds DIPLOMACY_ACCEPT_ATTACHE_OPINION_PENALTY.
+/// Some(text starting `opinion_gate <threshold>`) when a refused acceptance carries that penalty as one of its parts: the
+/// refusal is the receiver's opinion of us, which improving relations raises (the executor's attaché rule reads the
+/// marker); None when the defines are unread or the refusal has another cause.
+pub(super) fn attache_opinion_gate(texts: &[String], parts: &Value) -> Option<String> {
+    let get = |name: &str| {
+        texts
+            .iter()
+            .rev()
+            .find_map(|t| match super::army_hq::define_in(t, name) {
+                Some(super::army_hq::Def::Num(v)) => Some(v),
+                _ => None,
+            })
+    };
+    let threshold = get("DIPLOMACY_ACCEPT_ATTACHE_OPINION_TRASHHOLD")?;
+    let penalty = get("DIPLOMACY_ACCEPT_ATTACHE_OPINION_PENALTY")?;
+    let hit = parts.as_array()?.iter().any(|p| {
+        p["value"]
+            .as_f64()
+            .is_some_and(|v| (v - penalty).abs() < 0.5)
+    });
+    let per_volunteer = get("OPINION_PER_VOLUNTEER").map_or_else(String::new, |v| {
+        format!(", {v} for each volunteer division sent")
+    });
+    hit.then(|| {
+        format!(
+            "opinion_gate {threshold}: the receiver's opinion of us is under {threshold} (NAI.DIPLOMACY_ACCEPT_ATTACHE_OPINION_TRASHHOLD; below it its AI adds {penalty:+}); improving relations raises it{per_volunteer}"
+        )
+    })
+}
+
 /// The catalog entry for a key (catalog or canonical), if any.
 pub(super) fn entry<'a>(catalog: &'a Value, key: &str) -> Option<&'a Value> {
     catalog["actions"].as_array()?.iter().find(|a| {
@@ -455,6 +487,27 @@ mod tests {
         assert!(why.contains("acceptance -38") && why.contains("Too low opinion about us -100"));
         assert!(would_refuse(25, &parts).is_none());
         assert!(acceptance_of(&json!({"posted":0})).is_none());
+    }
+
+    #[test]
+    fn the_attache_refusal_names_the_opinion_gate_from_the_defines() {
+        let texts = vec![
+            "NAI = {\n\tDIPLOMACY_ACCEPT_ATTACHE_OPINION_TRASHHOLD = 20, -- x\n\tDIPLOMACY_ACCEPT_ATTACHE_OPINION_PENALTY = -100,\n}".to_string(),
+            "NDefines.NDiplomacy.OPINION_PER_VOLUNTEER = 3".to_string(),
+        ];
+        let low = json!([{"value":50,"text":"The help is welcome: "},{"value":-100,"text":"Too low opinion about us: "}]);
+        let g = attache_opinion_gate(&texts, &low).unwrap();
+        assert!(g.starts_with("opinion_gate 20:"), "{g}");
+        assert!(g.contains("3 for each volunteer"), "{g}");
+        // another cause (no penalty part), or no defines: no gate
+        assert!(attache_opinion_gate(&texts, &json!([{"value":-60,"text":"Puppet"}])).is_none());
+        assert!(attache_opinion_gate(&[], &low).is_none());
+        // a mod's later file moves the threshold and the penalty
+        let mut modded = texts.clone();
+        modded.push("NDefines.NAI.DIPLOMACY_ACCEPT_ATTACHE_OPINION_TRASHHOLD = 35\nNDefines.NAI.DIPLOMACY_ACCEPT_ATTACHE_OPINION_PENALTY = -80".to_string());
+        assert!(attache_opinion_gate(&modded, &low).is_none());
+        let g = attache_opinion_gate(&modded, &json!([{"value":-80,"text":"x"}])).unwrap();
+        assert!(g.starts_with("opinion_gate 35:"), "{g}");
     }
 
     #[test]

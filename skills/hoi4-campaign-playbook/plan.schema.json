@@ -127,7 +127,7 @@
     "volunteers": {
       "type": "array",
       "x-owner": "executor",
-      "description": "volunteer forces and the attaché (plan_volunteers.rs, through hoi4_diplomacy_act's send_volunteers / recall_volunteers / send_attache): a land row sends `army` to `target` once while `when` holds and `until` does not, and recalls it once `until` holds; an attache row sends the attaché once `when` holds; an air row is a rebase of wings to the receiver's air base (hoi4_air_rebase), noted, not sent. The game's own check decides (cap 0.05 x the receiver's provinces + 0.05 x own divisions, VOLUNTEERS_DIVISIONS_REQUIRED own divisions, recall locked after arrival; scripts/hoi4facts/volunteers.py computes the window). Rule sets volunteers / attaches (FAIR allows both, owner 28 Nov). Until S25-VOLUNTEERS passes the module path needs HOI4_BACKEND=inprocess",
+      "description": "volunteer forces and the attaché (plan_volunteers.rs, through hoi4_diplomacy_act's send_volunteers / recall_volunteers / send_attache): a land row sends `army` to `target` once while `when` holds and `until` does not, and recalls it once `until` holds; an attache row sends the attaché once `when` holds (refused by the receiver's AI for its opinion of us, the rule improves relations first and asks weekly; the threshold is the game's NAI.DIPLOMACY_ACCEPT_ATTACHE_OPINION_TRASHHOLD); an air row is a rebase of wings to the receiver's air base (hoi4_air_rebase), noted, not sent. A land send goes one group per call by the game's cap, the rest in the next calls; the recall names the divisions that left. The game's own check decides (cap 0.05 x the receiver's provinces + 0.05 x own divisions, VOLUNTEERS_DIVISIONS_REQUIRED own divisions, recall locked after arrival; scripts/hoi4facts/volunteers.py computes the window). Rule sets volunteers / attaches (FAIR allows both, owner 28 Nov). Until S25-VOLUNTEERS passes the module path needs HOI4_BACKEND=inprocess",
       "items": {
         "type": "object",
         "required": [
@@ -191,6 +191,24 @@
             "type": "string",
             "minLength": 1,
             "description": "land: the army whose divisions go (hoi4_armies name), formed in peace of divisions no operation needs inside the recall lock"
+          },
+          "side": {
+            "description": "the side of `target`'s civil war the row helps, resolved from the game when the row is sent: `target` itself or a country created in the game (?<index>) at war with it, whose ruling ideology comes first in this list ('ours' = the player's ruling ideology; ideology keys of common/ideologies); a tie goes to the side with more states. 1.20.1 with La Resistance: SPR is the Nationalists (ruling neutrality), the Republic a created country (democratic). Without `side` the row goes to `target`. The side found stays for the recall",
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "^[a-z_]{1,48}$"
+              },
+              {
+                "type": "array",
+                "minItems": 1,
+                "maxItems": 8,
+                "items": {
+                  "type": "string",
+                  "pattern": "^[a-z_]{1,48}$"
+                }
+              }
+            ]
           }
         }
       }
