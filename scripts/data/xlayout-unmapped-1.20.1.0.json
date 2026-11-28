@@ -20,6 +20,9 @@
    "launch//macos//economy_detail.rs",
    "launch//macos//intel_live.rs"
   ],
+  "CCountryContinuousFocus+0x18": [
+   "launch//macos//inproc_cfocus.rs"
+  ],
   "CEditBox+0x3c8": [
    "launch//macos//design_ui.rs",
    "launch//macos//navalui.rs"
