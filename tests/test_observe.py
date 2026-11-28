@@ -116,6 +116,16 @@ class FindingFixtures(unittest.TestCase):
         self.assertEqual(hit[0]["severity"], "high")
         peace = F.findings(snap(land=land, wars={"at_war": False}), [])
         self.assertEqual([f["severity"] for f in peace if f["code"] == "army_without_order"], ["low"])
+        # p129a: an operation prepared and waiting for its declaration makes it a fault before the war
+        ex = {"operations": {"op_poland": {"prepared": True, "executing": False, "ended": False}}}
+        before = [f for f in F.findings(snap(land=land, wars={"at_war": False}, executor=ex), [])
+                  if f["code"] == "army_without_order"]
+        self.assertEqual([f["severity"] for f in before], ["high"])
+        self.assertIn("op_poland waits for its declaration", before[0]["text"])
+        self.assertTrue(before[0]["numbers"]["before_declaration"])
+        done = {"operations": {"op_poland": {"prepared": True, "executing": True, "ended": False}}}
+        self.assertEqual([f["severity"] for f in F.findings(snap(land=land, wars={"at_war": False}, executor=done), [])
+                          if f["code"] == "army_without_order"], ["low"])
 
     def test_arrows_that_do_not_execute_and_an_army_outside_its_groups_front(self):
         # t1939n (27 Nov 2026): Army Group 2's front executing, its 37 divisions on idle arrows;
