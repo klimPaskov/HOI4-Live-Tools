@@ -264,12 +264,13 @@ def lines(data, args_text):
                    f"(mean over {len(sp['axes'])} axes) ({cmd} supply {w} {en})")
     a = data.get("air")
     if a:
-        b = a.get("build") or {}
-        out.append(f"- [C] computed air need: {a['fighters']} fighters (quality {a['terms'].get('quality_ratio')}, "
-                   f"{a['terms'].get('fighters_day_one')} to out-number them from the first day), {a['cas']} close air "
+        b, te = a.get("build") or {}, a.get("terms") or {}
+        out.append(f"- [C] computed air need: {a['fighters']} fighters (quality {te.get('quality_ratio')}, "
+                   f"{te.get('fighters_day_one')} to out-number them from the first day), {a['cas']} close air "
                    f"support ({a.get('cas_per_axis')} an axis); build by {data['war_date']}: "
                    + ", ".join(f"{k} {v['to_build']} on {v['factories']} factories" for k, v in b.items())
-                   + f" ({cmd} air {w} {en} --war-date {data['war_date']} --axes {a['terms']['axes']})")
+                   + f" ({cmd} air {w} {en} --war-date {data['war_date']}"
+                   + (f" --axes {te['axes']}" if te.get("axes") else "") + ")")
     fu = data.get("fuel")
     if fu:
         out.append(f"- [C] computed fuel: capacity {fu['capacity']:,}, stock at war {fu['stock_at_war']:,}, "
