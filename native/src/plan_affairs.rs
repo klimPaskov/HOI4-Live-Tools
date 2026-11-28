@@ -5279,10 +5279,8 @@ mod tests {
         // the organisation went on the line before the switch
         state.done.insert("miol:0x10".into(), START);
         state.skip(START, "miol", "x", 7 * DAY);
-        let mut at = START;
-        for _ in 0..4 {
+        for at in START..START + 4 {
             let _ = step(&mut state, &tools, &plan, "l", at);
-            at += 1;
         }
         let sent = actions(&tools);
         let switch = sent
