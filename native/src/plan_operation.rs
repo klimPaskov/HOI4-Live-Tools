@@ -464,6 +464,12 @@ fn owned_names(state: &State, plan: &Value, op: &Value, roster: &Value) -> Vec<S
     armies.extend(echelons(state, text(&op["id"])).into_iter().map(|(_, e)| e));
     // the other armies of the operation's group (THE GROUP COMMITS WHOLE)
     armies.extend(group_extras(state, text(&op["id"]), op, roster));
+    // SURPLUS TO THE NEXT OPERATION: an army released early is the next operation's from its
+    // start (`joined`), kept by the releasing one until then (no other step takes it back)
+    armies.extend(joined_armies(state, text(&op["id"])));
+    if next_operation(plan, op).is_none_or(|n| !started(state, text(&n["id"]))) {
+        armies.extend(surplus_armies(state, text(&op["id"])));
+    }
     // an army handed on to the next operation is that operation's
     armies.retain(|a| !a.is_empty() && !released(state, text(&op["id"]), a));
     let mut names = armies.clone();
@@ -474,7 +480,6 @@ fn owned_names(state: &State, plan: &Value, op: &Value, roster: &Value) -> Vec<S
             }
         }
     }
-    let _ = plan;
     names
 }
 
@@ -516,6 +521,8 @@ fn group_extras(state: &State, id: &str, op: &Value, roster: &Value) -> Vec<Stri
             .map(|r| name_of(state, roster, text(&r["army"]))),
     );
     named.extend(echelons(state, id).into_iter().map(|(_, e)| e));
+    // the surplus it released to the next operation is no line army of its group
+    named.extend(surplus_armies(state, id));
     list(roster, "armies")
         .iter()
         .filter(|r| r["army_group"].as_str() == Some(group))
@@ -1781,6 +1788,128 @@ fn partly_executing(answer: &str) -> bool {
             .parse::<u64>()
             .is_ok_and(|n| n > 0)
     })
+}
+
+/// Tries of one answer (an assign or a delete) to an order without divisions.
+const EMPTY_TRIES: i64 = 2;
+
+/// The answer to an order of the plan that holds no divisions and does not execute.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum EmptyAnswer {
+    /// delete the order (its id)
+    Delete(i64),
+    /// give the order (its id) this many of the army's divisions (the bar's assign)
+    Assign(i64, i64),
+}
+
+/// The answers to the orders of `army`'s plan that hold no divisions and do not execute (what the
+/// tool's `plan_order_without_divisions` names; no execute or stop starts them); pure.
+/// - an offensive beside another of its front that holds divisions is a second arrow: deleted;
+/// - a front's only offensive takes the front's divisions when orders go by command (the bar's
+///   assign is in-process only), else it is deleted and the line's own redraw paints it again;
+/// - a front without divisions, with no offensive that holds any, beside another front of the army
+///   that holds divisions, is deleted: the capacity spread gives a front facing no enemy none.
+///
+/// p129a (28 Nov 2026): arrow 386 (0 divisions) stood beside Army 7's executing spearhead for 5.3
+/// days, and six executes could not start it.
+fn empty_answers(roster: &Value, army: &str, by_command: bool) -> Vec<EmptyAnswer> {
+    let fronts: Vec<&Value> = orders(roster, army)
+        .iter()
+        .filter(|o| text(&o["kind"]) == "front")
+        .collect();
+    let holds = |o: &Value| o["divisions"].as_i64().is_some_and(|d| d > 0);
+    let empty = |o: &Value| o["divisions"].as_i64() == Some(0) && o["executing"] != json!(true);
+    let mut out = Vec::new();
+    for f in &fronts {
+        let offs = list(f, "offensives");
+        for off in offs.iter().filter(|o| empty(o)) {
+            let Some(oid) = off["id"].as_i64() else {
+                continue;
+            };
+            let beside = offs
+                .iter()
+                .any(|o| o["id"].as_i64() != Some(oid) && holds(o));
+            let front_n = f["divisions"].as_i64().unwrap_or(0);
+            out.push(if !beside && by_command && front_n > 0 {
+                EmptyAnswer::Assign(oid, front_n)
+            } else {
+                EmptyAnswer::Delete(oid)
+            });
+        }
+        let other_holds = fronts.iter().any(|g| g["id"] != f["id"] && holds(g));
+        if empty(f) && !offs.iter().any(holds) && other_holds {
+            if let Some(fid) = f["id"].as_i64() {
+                out.push(EmptyAnswer::Delete(fid));
+            }
+        }
+    }
+    out
+}
+
+/// THE ANSWER TO AN ORDER WITHOUT DIVISIONS (after the tool's `plan_order_without_divisions`,
+/// `op:<id>:empty:<army>`): one order per call by `empty_answers`, each answer at most
+/// EMPTY_TRIES times; an assign that would not take falls back to the delete. The mark is spent
+/// once nothing is left to answer.
+fn empty_orders(
+    state: &mut State,
+    tools: &dyn Tools,
+    id: &str,
+    u: &Unit,
+    roster: &Value,
+    lease: &str,
+) -> Result<Option<String>> {
+    let ek = key(id, &format!("empty:{}", u.name));
+    if !state.done.contains_key(&ek) {
+        return Ok(None);
+    }
+    for answer in empty_answers(roster, &u.name, by_cmd(state, id)) {
+        let tries_of = |state: &State, a: EmptyAnswer| {
+            let k = match a {
+                EmptyAnswer::Delete(o) => key(id, &format!("emptydel:{}:{o}", u.name)),
+                EmptyAnswer::Assign(o, _) => key(id, &format!("emptyasg:{}:{o}", u.name)),
+            };
+            let n = state.done.get(&k).copied().unwrap_or(0);
+            (k, n)
+        };
+        let mut a = answer;
+        if let EmptyAnswer::Assign(o, _) = a {
+            if tries_of(state, a).1 >= EMPTY_TRIES {
+                a = EmptyAnswer::Delete(o);
+            }
+        }
+        let (tk, tries) = tries_of(state, a);
+        if tries >= EMPTY_TRIES {
+            continue;
+        }
+        state.done.insert(tk, tries + 1);
+        let (what, args) = match a {
+            EmptyAnswer::Delete(o) => (
+                format!(
+                    "{}: order {o} holds no divisions and no execute starts it: delete it",
+                    u.name
+                ),
+                json!({"army": u.name, "delete_order": o}),
+            ),
+            EmptyAnswer::Assign(o, n) => (
+                format!(
+                    "{}: order {o} holds no divisions: it takes its front's {n}",
+                    u.name
+                ),
+                json!({"army": u.name, "assign": {"order": o, "count": n}}),
+            ),
+        };
+        return Ok(Some(order(
+            state,
+            tools,
+            lease,
+            id,
+            &what,
+            "hoi4_army_plan",
+            args,
+        )?));
+    }
+    state.done.remove(&ek);
+    Ok(None)
 }
 
 /// A unit's divisions: its army row's count, for a group the sum of its member armies'; pure.
@@ -5716,9 +5845,11 @@ fn stacking(
     let group = units.iter().find(|u| u.role == Role::Group);
     let mut ech = ech;
     if let Some(g) = group {
+        // and so does a surplus another operation released early to this one
         let released: Vec<String> = released_to_group(state, id, op)
             .iter()
             .map(|h| resolve(state, h))
+            .chain(joined_armies(state, id))
             .collect();
         for r in released {
             let outside = army_row(roster, &r)
@@ -5887,18 +6018,7 @@ fn stacking(
                 continue;
             }
             state.skip(now, "opechgen", e, DAY);
-            let tag = super::plan_formations::country_tag(state, tools, plan);
-            let general = tools
-                .call("hoi4_commanders", &json!({}))
-                .ok()
-                .and_then(|read| {
-                    let rows = list(&read, "commanders");
-                    let mut free = super::plan_formations::free_commanders(rows, &tag);
-                    free.sort_by_key(|c| super::plan_formations::is_field_marshal(c));
-                    free.first().map(|c| text(&c["name"]).to_string())
-                })
-                .filter(|g| !g.is_empty());
-            let Some(general) = general else {
+            let Some(general) = free_general(state, tools, plan) else {
                 state.op_notes.insert(
                     format!("{id}:stacking"),
                     format!("operation {id}: echelon {e} of {src} has no general and none is free"),
@@ -5956,11 +6076,20 @@ fn stacking(
             json!({"army": e, "states": [station]}),
         )?));
     }
+    // 2b. every army released early to the next operation is led and holds that one's front
+    if let Some(line) = surplus_stations(state, tools, plan, id, op, roster, lease, now)? {
+        return Ok(Some(line));
+    }
     // 3. MAKE AN ECHELON (`stacking.thin_at_war: true` only): at war a thinned division leaves
     // its order (planning 0) for an echelon that stands behind on area defence or without a
     // front, and the feed forward and the opening move it again (w92c, 28 Nov 2026: 13 moves
     // in 28 days; the overstack itself came from 1-4 province arrows, which the deep line ends)
     if cfg["thin_at_war"] != json!(true) {
+        // what the line has no room for goes on to the next operation (never back and forth)
+        if let Some(line) = release_surplus(state, tools, plan, id, op, roster, &seen, lease, now)?
+        {
+            return Ok(Some(line));
+        }
         state.op_notes.insert(
             format!("{id}:stacking"),
             format!(
@@ -6065,6 +6194,299 @@ fn stacking(
     }
     Ok(None)
 }
+
+/// A free general of ours for an army without one: plain generals before field marshals.
+fn free_general(state: &State, tools: &dyn Tools, plan: &Value) -> Option<String> {
+    let tag = super::plan_formations::country_tag(state, tools, plan);
+    tools
+        .call("hoi4_commanders", &json!({}))
+        .ok()
+        .and_then(|read| {
+            let rows = list(&read, "commanders");
+            let mut free = super::plan_formations::free_commanders(rows, &tag);
+            free.sort_by_key(|c| super::plan_formations::is_field_marshal(c));
+            free.first().map(|c| text(&c["name"]).to_string())
+        })
+        .filter(|g| !g.is_empty())
+}
+
+/// The operation an operation hands its force on to (`on_capitulation.next`), when the plan has it.
+fn next_operation<'a>(plan: &'a Value, op: &Value) -> Option<&'a Value> {
+    let next_id = text(&op["on_capitulation"]["next"]);
+    if next_id.is_empty() {
+        return None;
+    }
+    list(plan, "operations")
+        .iter()
+        .find(|o| text(&o["id"]) == next_id)
+}
+
+/// The armies an operation released early to its next operation (`op:<id>:surplus:<army>`).
+fn surplus_armies(state: &State, id: &str) -> Vec<String> {
+    let pre = key(id, "surplus:");
+    let mut out: Vec<String> = state
+        .done
+        .keys()
+        .filter_map(|k| k.strip_prefix(pre.as_str()).map(str::to_string))
+        .collect();
+    out.sort();
+    out
+}
+
+/// The armies another operation released early to this one (`op:<id>:joined:<army>`).
+fn joined_armies(state: &State, id: &str) -> Vec<String> {
+    let pre = key(id, "joined:");
+    let mut out: Vec<String> = state
+        .done
+        .keys()
+        .filter_map(|k| k.strip_prefix(pre.as_str()).map(str::to_string))
+        .collect();
+    out.sort();
+    out
+}
+
+/// The surplus an operation may release to its next operation from one stacking read: the
+/// divisions over their provinces' carry that the line's other provinces have no room for; pure.
+fn releasable(seen: &StackRead) -> i64 {
+    (seen.total - seen.room).max(0)
+}
+
+/// The most divisions a unit of the operation holds on its fronts beyond what they take, from the
+/// capacity readings of the last game day (`capacity_turn`); None without a fresh reading.
+fn fronts_beyond(state: &State, id: &str, now: GameHour) -> Option<i64> {
+    let pre = key(id, "beyondat:");
+    state
+        .done
+        .iter()
+        .filter_map(|(k, at)| {
+            let unit = k.strip_prefix(pre.as_str())?;
+            if now.saturating_sub(*at) > DAY {
+                return None;
+            }
+            state.done.get(&key(id, &format!("beyond:{unit}"))).copied()
+        })
+        .max()
+}
+
+/// Where a released surplus goes: the army of the next operation (one no running operation
+/// owns, on the map, led, with an order of its own) with the most room under its commander's
+/// limit (`division_limit`, read from the game; an army whose limit is unread takes none), and
+/// that room. Pure.
+fn surplus_receiver(state: &State, next: &Value, roster: &Value) -> Option<(String, i64)> {
+    army_hints(next)
+        .iter()
+        .map(|h| name_of(state, roster, h))
+        .filter(|n| !n.is_empty() && !state.op_owned.contains_key(n))
+        .filter_map(|n| {
+            let row = army_row(roster, &n)?;
+            if row["commander"].is_null() || !has_orders(roster, &n) {
+                return None;
+            }
+            let limit = row["division_limit"].as_i64().filter(|l| *l > 0)?;
+            let room = limit - row["division_count"].as_i64().unwrap_or(0);
+            (room > 0).then_some((n, room))
+        })
+        .max_by(|a, b| a.1.cmp(&b.1).then(b.0.cmp(&a.0)))
+}
+
+/// SURPLUS TO THE NEXT OPERATION (at war, with `stacking.thin_at_war` off, when the operation has
+/// an `on_capitulation.next`): divisions over their provinces' carry (supply and the width their
+/// battles take, both read from the game) that the line's other provinces have no room for, seen
+/// in STACK_READS reads in a row once the opening's first days are past, leave the operation for
+/// good. They go into the next operation's army with the most room under its commander's limit
+/// (`surplus_receiver`: that army's order takes them to its front; never more than the unit's
+/// fronts hold beyond what they take, `fronts_beyond`), else into a new army that the
+/// operation keeps until the next one starts and that holds the next operation's front
+/// (`front.own_states`) by an area defence; the next operation owns it from its start
+/// (`op:<next>:joined:<army>`). The armour and the divisions under way are never taken
+/// (`stack_read_caps`); at most one order's divisions at a time. p129a (28 Nov 2026): 24
+/// divisions stood in one province and 57 on a front whose battles took 9 while Poland held its
+/// last three provinces; nothing moved, because no stretch had room.
+#[allow(clippy::too_many_arguments)]
+fn release_surplus(
+    state: &mut State,
+    tools: &dyn Tools,
+    plan: &Value,
+    id: &str,
+    op: &Value,
+    roster: &Value,
+    seen: &StackRead,
+    lease: &str,
+    now: GameHour,
+) -> Result<Option<String>> {
+    let Some(next) = next_operation(plan, op) else {
+        return Ok(None);
+    };
+    let next_id = text(&next["id"]).to_string();
+    let sk = key(id, "relseen");
+    let over = releasable(seen);
+    let min_surplus = op["stacking"]["min_surplus"]
+        .as_i64()
+        .filter(|m| *m >= 1)
+        .unwrap_or(STACK_MIN_SURPLUS);
+    let opened = state
+        .done
+        .get(&key(id, "exec"))
+        .is_some_and(|t| now.saturating_sub(*t) >= OPENING_FIRST);
+    if over < min_surplus || !opened || started(state, &next_id) {
+        state.done.remove(&sk);
+        return Ok(None);
+    }
+    let reads = state.done.get(&sk).copied().unwrap_or(0) + 1;
+    state.done.insert(sk.clone(), reads);
+    if reads < STACK_READS || state.skipped(now, "oprel", id) {
+        return Ok(None);
+    }
+    let Some((army, ids)) = seen.surplus.first() else {
+        return Ok(None);
+    };
+    // never more than the fronts hold beyond what their battles take (the capacity reading)
+    let over = fronts_beyond(state, id, now).map_or(over, |b| over.min(b));
+    let receiver = surplus_receiver(state, next, roster);
+    let n = receiver
+        .as_ref()
+        .map_or(over, |(_, room)| over.min(*room))
+        .min(ONE_ORDER);
+    let take: Vec<String> = ids.iter().take(n.max(0) as usize).cloned().collect();
+    if take.is_empty() {
+        return Ok(None);
+    }
+    state.skip(now, "oprel", id, DAY);
+    state.done.remove(&sk);
+    let present: HashSet<String> = list(roster, "armies")
+        .iter()
+        .map(|a| text(&a["army"]).to_string())
+        .collect();
+    let mut args = json!({"army": army, "divisions": take});
+    if let Some((r, _)) = &receiver {
+        args["into"] = json!(r);
+    }
+    let (ok, why) = state.act(tools, lease, "hoi4_army_detach", args, "oprel")?;
+    let made = if ok && receiver.is_none() {
+        tools
+            .call("hoi4_armies", &json!({"threat": false}))
+            .ok()
+            .and_then(|after| {
+                list(&after, "armies")
+                    .iter()
+                    .map(|a| text(&a["army"]).to_string())
+                    .find(|n| !n.is_empty() && !present.contains(n))
+            })
+    } else {
+        None
+    };
+    if let Some(e) = &made {
+        state.done.insert(key(id, &format!("surplus:{e}")), now);
+        state
+            .done
+            .insert(key(&next_id, &format!("joined:{e}")), now);
+    }
+    let to = match (&receiver, &made) {
+        (Some((r, room)), _) => format!("into {r} of {next_id} (room {room} under its commander)"),
+        (None, Some(e)) => format!("into the new army {e}, which holds {next_id}'s front"),
+        (None, None) => format!("into a new army for {next_id}"),
+    };
+    let line = format!(
+        "operation {id}: {} of {army}'s divisions over their provinces' carry, with no room on the line ({} over, room {}; top province {} holds {}, carries {}), go to the next operation {to}: {ok} {why}",
+        take.len(),
+        seen.total,
+        seen.room,
+        seen.top.1,
+        seen.top.0,
+        seen.top.2
+    );
+    state.op_notes.insert(format!("{id}:surplus"), line.clone());
+    Ok(Some(line))
+}
+
+/// Every army the operation released early to its next operation is led and holds that
+/// operation's front (`front.own_states`, the first state of it we control): a free general
+/// first (no area order takes without one), then an area defence, and after RESERVE_ORDERS
+/// tries a march as one army. One order per call.
+#[allow(clippy::too_many_arguments)]
+fn surplus_stations(
+    state: &mut State,
+    tools: &dyn Tools,
+    plan: &Value,
+    id: &str,
+    op: &Value,
+    roster: &Value,
+    lease: &str,
+    now: GameHour,
+) -> Result<Option<String>> {
+    let Some(next) = next_operation(plan, op) else {
+        return Ok(None);
+    };
+    let next_id = text(&next["id"]).to_string();
+    for e in surplus_armies(state, id) {
+        let Some(row) = army_row(roster, &e) else {
+            continue;
+        };
+        if has_orders(roster, &e) || state.skipped(now, "opsurp", &e) {
+            continue;
+        }
+        if row["commander"].is_null() {
+            let gk = key(id, &format!("surpgen:{e}"));
+            if state.done.get(&gk).copied().unwrap_or(0) > RESERVE_ORDERS {
+                continue;
+            }
+            state.skip(now, "opsurp", &e, DAY);
+            *state.done.entry(gk).or_insert(0) += 1;
+            let Some(general) = free_general(state, tools, plan) else {
+                state.op_notes.insert(
+                    format!("{id}:surplus"),
+                    format!("operation {id}: {e} (released to {next_id}) has no general and none is free"),
+                );
+                continue;
+            };
+            return Ok(Some(order(
+                state,
+                tools,
+                lease,
+                id,
+                &format!("{general} leads {e}, released to {next_id}"),
+                "hoi4_army_commander",
+                json!({"army": e, "general": general}),
+            )?));
+        }
+        let own = own_states_of(state, tools, plan);
+        let Some(station) = ints(&next["front"]["own_states"])
+            .into_iter()
+            .find(|s| own.contains(s))
+        else {
+            state.op_notes.insert(
+                format!("{id}:surplus"),
+                format!("operation {id}: {e} (released to {next_id}): no state of {next_id}'s front is ours"),
+            );
+            continue;
+        };
+        let k = key(id, &format!("surpord:{e}"));
+        let tries = state.done.get(&k).copied().unwrap_or(0);
+        if tries > RESERVE_ORDERS {
+            continue;
+        }
+        state.done.insert(k, tries + 1);
+        state.skip(now, "opsurp", &e, DAY);
+        let (what, tool, args) = if tries == RESERVE_ORDERS {
+            (
+                format!("{e} (released to {next_id}) marches to {next_id}'s front state {station}"),
+                "hoi4_army_move",
+                json!({"army": e, "state_id": station}),
+            )
+        } else {
+            (
+                format!("{e} (released to {next_id}) holds {next_id}'s front state {station}"),
+                "hoi4_army_area_defense",
+                json!({"army": e, "states": [station]}),
+            )
+        };
+        return Ok(Some(order(state, tools, lease, id, &what, tool, args)?));
+    }
+    Ok(None)
+}
+
+/// The divisions one detach order moves at most.
+const ONE_ORDER: i64 = 18;
 
 /// The state where most of an army's divisions stand (its `states` counts).
 fn main_state(row: &Value) -> Option<i64> {
@@ -6258,9 +6680,11 @@ fn prepare(
             r["army_group"].is_null()
         }
     };
+    // a surplus another operation released early to this one joins the group with them
     let released: Vec<String> = released_to_group(state, id, op)
         .iter()
         .map(|h| resolve(state, h))
+        .chain(joined_armies(state, id))
         .collect();
     let outside = line_armies
         .iter()
@@ -8284,6 +8708,11 @@ fn advance(
         // the game had drawn to Antwerp, none executing, while the group front read executing
         let idle = at_war.contains(&u.enemy) && idle_arrows(roster, &u.name);
         note_not_executing(state, id, u, idle || arrow == Some(false), at_war, now);
+        // AN ORDER WITHOUT DIVISIONS: the last execute was answered that orders of the plan hold
+        // no divisions (no execute or stop starts them): each is given divisions or deleted
+        if let Some(line) = empty_orders(state, tools, id, u, roster, lease)? {
+            return Ok(Some(line));
+        }
         if (arrow == Some(false) || idle) && !state.skipped(now, "opexec", &u.name) {
             state.skip(now, "opexec", &u.name, DAY / 4);
             let rk = key(id, &format!("restart:{}:{k}", u.name));
@@ -8342,6 +8771,11 @@ fn advance(
                 state.done.insert(pk, now);
                 // the stop follows in the war's next call, not a quarter day later
                 state.bad.remove(&super::skip_key("opexec", &u.name));
+            } else if !stop_first && line.contains("plan_order_without_divisions") {
+                // the answer (assign or delete) goes in the war's next call
+                state
+                    .done
+                    .insert(key(id, &format!("empty:{}", u.name)), now);
             }
             // A restart counts only when its stop went: a stop deferred for want of the input or
             // refused spent the line's restarts without one being sent, and from then on only the
@@ -10739,6 +11173,15 @@ fn capacity_turn(
         state.op_notes.insert(nk, note);
         return Ok(None);
     }
+    // what the unit's fronts hold beyond what they take (SURPLUS TO THE NEXT OPERATION limits its
+    // release by it)
+    let beyond: i64 = rooms.iter().map(|r| r.divisions - r.cap).sum();
+    state
+        .done
+        .insert(key(id, &format!("beyond:{}", u.name)), beyond);
+    state
+        .done
+        .insert(key(id, &format!("beyondat:{}", u.name)), now);
     let Ok(battles) = tools.call("hoi4_battles", &json!({"divisions": true})) else {
         state.op_notes.insert(nk, note);
         return Ok(None);

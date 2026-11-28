@@ -3476,7 +3476,7 @@
               },
               "thin_at_war": {
                 "type": "boolean",
-                "description": "true: at war the surplus is taken out into a second echelon as above. Default false: at war no division is taken off its order (each one moved arrives with planning 0); the stack is noted and the deep line keeps the front spread. An echelon that exists is still fed forward"
+                "description": "true: at war the surplus is taken out into a second echelon as above. Default false: at war no division is taken off its order (each one moved arrives with planning 0); the stack is noted and the deep line keeps the front spread; only a surplus the whole line has no room for (seen twice, after the opening, at most what the fronts hold beyond their battles) leaves for good to on_capitulation.next: into that operation's army with room under its commander, else a new army that holds its front. An echelon that exists is still fed forward"
               }
             },
             "additionalProperties": false
