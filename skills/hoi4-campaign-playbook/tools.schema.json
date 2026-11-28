@@ -98,6 +98,10 @@
      "lease_token": {
       "type": "string"
      },
+     "no_mouse": {
+      "description": "When the in-process module takes the order and hands it back (its own refusal or no answer), end with mouse_declined instead of driving the mouse (the executor sets it in war turns); without the module the mouse path runs as usual",
+      "type": "boolean"
+     },
      "request_id": {
       "type": "string"
      },
@@ -128,6 +132,10 @@
     "properties": {
      "lease_token": {
       "type": "string"
+     },
+     "no_mouse": {
+      "description": "When the in-process module takes the order and hands it back (its own refusal or no answer), end with mouse_declined instead of driving the mouse (the executor sets it in war turns); without the module the mouse path runs as usual",
+      "type": "boolean"
      },
      "request_id": {
       "type": "string"
@@ -160,6 +168,10 @@
      },
      "mission": {
       "type": "string"
+     },
+     "no_mouse": {
+      "description": "When the in-process module takes the order and hands it back (its own refusal or no answer), end with mouse_declined instead of driving the mouse (the executor sets it in war turns); without the module the mouse path runs as usual",
+      "type": "boolean"
      },
      "region": {
       "anyOf": [
@@ -217,6 +229,10 @@
      },
      "lease_token": {
       "type": "string"
+     },
+     "no_mouse": {
+      "description": "When the in-process module takes the order and hands it back (its own refusal or no answer), end with mouse_declined instead of driving the mouse (the executor sets it in war turns); without the module the mouse path runs as usual",
+      "type": "boolean"
      },
      "request_id": {
       "type": "string"
@@ -2335,7 +2351,7 @@
    "source": "--list-tools"
   },
   "hoi4_diplomacy_countries": {
-   "description": "Read-only (memory, no input, no pause): the countries of the world with what the player's own diplomacy shows about them: tag, name, number of states owned, faction name and members' faction, overlord, and the relations between the player and the country (war, guarantee given/received, non-aggression pact, military access each way, subject, lend-lease, docking rights, embargo...). Filters: query (tag or name part), relation (kind such as guarantee, non_aggression, military_access, subject, war), faction (name part), only_with_states (default true), limit (default 50, max 200) and offset. The actions available toward one country are listed by hoi4_diplomacy {country}; enemy opinion, AI intentions and anything hidden are not read.",
+   "description": "Read-only (memory, no input, no pause): the countries of the world with what the player's own diplomacy shows about them: tag, name, number of states owned, faction name and members' faction, overlord, and the relations between the player and the country (war, guarantee given/received, non-aggression pact, military access each way, subject, lend-lease, docking rights, embargo...), the ruling ideology (ideology: its group key from common/ideologies) and the countries it is at war with (at_war_with: a civil war's sides, a country created in the game written ?<index>). Filters: query (tag or name part), relation (kind such as guarantee, non_aggression, military_access, subject, war), faction (name part), only_with_states (default true), limit (default 50, max 200) and offset. The actions available toward one country are listed by hoi4_diplomacy {country}; enemy opinion, AI intentions and anything hidden are not read.",
    "inputSchema": {
     "additionalProperties": false,
     "properties": {
