@@ -2107,8 +2107,20 @@ static int be_post2(const char *op, const char *objs, const char *vals, const ch
             if (j->n != 1) why = "rename: one army or army group";
             else if (nv < 1 || nv > 22) why = "vals: the new name's 1..22 character codes";
             else for (int k = 0; k < nv; k++) {
-                if (j->val[k] < 32 || j->val[k] > 126 || j->val[k] == '"' || j->val[k] == '\\') { why = "a name character outside printable ASCII"; break; }
-                j->name[k] = (char)j->val[k];
+                /* engineer 144: the game keeps names as UTF-8 (a general's "Günther" reads back so): printable ASCII
+                 * or the bytes of well-formed UTF-8 ("Armee Süd"; g141b sent it 5 times by mouse and failed) */
+                int64_t b = j->val[k];
+                if (b < 32 || b == 127 || b > 0xf4 || b == '"' || b == '\\') { why = "a name byte outside printable ASCII and UTF-8"; break; }
+                if (b >= 0x80) {
+                    int more = b >= 0xf0 ? 3 : b >= 0xe0 ? 2 : b >= 0xc2 ? 1 : -1;
+                    if (more < 0 || k + more >= nv) { why = "a name that is not well-formed UTF-8"; break; }
+                    for (int m = 1; m <= more; m++) if ((j->val[k + m] & 0xc0) != 0x80 || j->val[k + m] > 0xbf) { more = -1; break; }
+                    if (more < 0) { why = "a name that is not well-formed UTF-8"; break; }
+                    for (int m = 0; m <= more; m++) j->name[k + m] = (char)j->val[k + m];
+                    k += more;
+                    continue;
+                }
+                j->name[k] = (char)b;
             }
             j->nname = nv;
         } else if (!strcmp(op, "units.army_group_new")) {
