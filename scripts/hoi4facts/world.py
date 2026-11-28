@@ -531,7 +531,7 @@ class World:
         rel = self.game.history_file(tag)
         out = {"tag": tag, "name": self.loc.get(tag) or self.loc.get(f"{tag}_DEF") or tag,
                "history_file": rel, "capital": None,
-               "research_slots": None, "stability": None, "war_support": None, "convoys": None,
+               "research_slots": None, "fuel_ratio": None, "stability": None, "war_support": None, "convoys": None,
                "ideas": [], "removed_ideas": [], "oobs": [], "politics": {}, "popularities": {},
                "variables": [], "flags": [], "global_flags": [], "wars": [], "guarantees": [],
                "faction": [], "access": [], "subjects": [], "characters": [], "doctrines": [],
@@ -550,6 +550,8 @@ class World:
                 out["capital"] = F(num(v), line)
             elif kl == "set_research_slots":
                 out["research_slots"] = F(num(v), line)
+            elif kl == "set_fuel_ratio":
+                out["fuel_ratio"] = F(num(v), line)
             elif kl == "set_stability":
                 out["stability"] = F(num(v), line)
             elif kl == "set_war_support":

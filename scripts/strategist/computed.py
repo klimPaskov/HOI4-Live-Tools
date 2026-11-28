@@ -107,7 +107,7 @@ def run(spec, game_dir, mods=(), dlcs=None):
     step("air", lambda: _ev("air").need(wsit, enemies, axes=(out.get("force") or {}).get("axes") or 1,
                                         fighter_ratio=spec.get("fighter_ratio"), war_date=war,
                                         front=out.get("force") if (out.get("force") or {}).get("battle_width") else None))
-    step("fuel", lambda: _fuel(wsit, enemies, out, war, spec.get("war_days") or 30))
+    step("fuel", lambda: _fuel(wsit, enemies, out, war, spec.get("war_days") or 30, spec.get("fuel_build_date")))
     step("training", lambda: _ev("production").training(sit, "line", count=(out.get("force") or {}).get("missing"),
                                                          need_date=war, enemies=enemies) if war else None)
     out["summary"] = summary(out)
@@ -120,7 +120,7 @@ def _ev(name):
     return importlib.import_module("hoi4facts.evaluators." + name)
 
 
-def _fuel(sit, enemies, out, war, war_days):
+def _fuel(sit, enemies, out, war, war_days, build_date=None):
     """The fuel ledger for the force's attack divisions (evaluator 2's attack role) plus the fielded divisions and
     the air need's planes."""
     import types
@@ -131,14 +131,18 @@ def _fuel(sit, enemies, out, war, war_days):
     divs = ev._divisions(types.SimpleNamespace(enemy=enemies, division=[f"{role}:{f.get('attack') or 0}"]), sit)
     a = out.get("air") or {}
     planes = []
+    train_fuel = None
     for role, mission, n in (("fighter", "AIR_SUPERIORITY", a.get("fighters")), ("cas", "CAS", a.get("cas"))):
+        dz = _ev("design").best(sit, role, enemies=enemies)
+        f = float(((dz.get("designs") or [{}])[0].get("stats") or {}).get("fuel_consumption", 0.0))
+        if role == "fighter":
+            train_fuel = f
         if n:
-            dz = _ev("design").best(sit, role, enemies=enemies)
-            f = float(((dz.get("designs") or [{}])[0].get("stats") or {}).get("fuel_consumption", 0.0))
             planes.append({"name": f"{role} (air need, evaluator 1's design)", "count": n, "fuel": f,
                            "mission": mission})
     r = _ev("logistics").fuel(sit, divs, war_date=war, war_days=war_days, planes=planes,
-                              enemy=enemies[0] if enemies else None)
+                              enemy=enemies[0] if enemies else None,
+                              training={"planes": 0, "fuel": train_fuel} if train_fuel else None, build_date=build_date)
     return r
 
 
@@ -188,6 +192,9 @@ def summary(d):
     put("supply_per_province", lambda: d["supply"]["per_province_mean"])
     put("fuel_days_carried", lambda: d["fuel"]["days_carried"])
     put("fuel_target", lambda: d["fuel"]["target"])
+    put("fuel_refineries", lambda: d["fuel"]["refineries_for_shortfall"]["count"])
+    put("fuel_silos", lambda: d["fuel"]["silos"]["count"])
+    put("air_training_planes", lambda: d["fuel"]["training_budget"]["planes_until_war"])
     put("training_at_once", lambda: d["training"]["in_training"])
     return s
 
@@ -273,8 +280,15 @@ def lines(data, args_text):
                    + (f" --axes {te['axes']}" if te.get("axes") else "") + ")")
     fu = data.get("fuel")
     if fu:
+        rf, sl, tb = fu.get("refineries_for_shortfall") or {}, fu.get("silos") or {}, fu.get("training_budget") or {}
         out.append(f"- [C] computed fuel: capacity {fu['capacity']:,}, stock at war {fu['stock_at_war']:,}, "
-                   f"{fu['per_war_day']:,} a war day, carries {fu['days_carried']} days ({cmd} fuel {w} {en})")
+                   f"{fu['per_war_day']:,} a war day, carries {fu['days_carried']} days; build {rf.get('count', 0)} "
+                   f"{rf.get('building', 'refineries')} + {sl.get('count', 0)} {sl.get('building', 'silos')} by "
+                   f"{rf.get('built_by', '-')} (by build date: "
+                   + "; ".join(f"{x['built_by']} {x['refineries']}+{x['silos']}" for x in fu.get("by_build_date") or [])
+                   + f"); training {tb.get('planes_until_war')} planes through the peace at floor {tb.get('floor')} "
+                   f"({tb.get('planes_steady')} once the stock is at the floor, {tb.get('planes_per_extra_refinery')} per "
+                   f"extra refinery) ({cmd} fuel {w} {en} --war-date {data['war_date']} --war-days {fu.get('war_days')})")
     tr = data.get("training")
     if tr:
         out.append(f"- [C] computed training: {tr['in_training']} line divisions in training at once ({tr['binding']}) "

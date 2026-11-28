@@ -55,6 +55,21 @@ class FuelLedgerTest(unittest.TestCase):
         self.assertEqual(r["silos"]["building"], "e121_silo")      # the target is above capacity
         self.assertAlmostEqual(r["days_carried"], round(r["stock_at_war"] / r["per_war_day"], 1))
 
+    def test_history_fuel_ratio_sets_the_start_stock(self):
+        """A history file's set_fuel_ratio is the day-one stock (GER 0.8: g126b/g129a read 0.80 of capacity);
+        STARTING_FUEL_RATIO is only the default when the history sets none."""
+        base = os.path.join(fx.GAME, "history", "countries", "AAA - Alpha.txt")
+        with open(base, encoding="utf-8") as fh:
+            hist = fh.read() + "\nset_fuel_ratio = 0.8\n"
+        sit = fx.situation(state={"buildings": {"e121_silo": 2}, "resources": {"oil": 0}},
+                           extra=dict(EXTRA, **{"history/countries/AAA - Alpha.txt": hist}))
+        r = logistics.fuel(sit, [])
+        self.assertAlmostEqual(r["stock_now"], 0.8 * r["capacity"], delta=1)
+        self.assertIn("set_fuel_ratio 0.8", r["stock_from"])
+        d = logistics.fuel(self.sit, [])
+        self.assertAlmostEqual(d["stock_now"], 0.25 * d["capacity"], delta=1)
+        self.assertIn("STARTING_FUEL_RATIO", d["stock_from"])
+
     def test_live_stock_and_planes(self):
         sit = fx.situation(state={"fuel": {"stock": 500.0, "capacity": 900.0}, "resources": {"oil": 0}}, extra=EXTRA)
         r = logistics.fuel(sit, [], planes=[{"name": "f", "count": 100, "fuel": 0.2, "mission": "AIR_SUPERIORITY"}])
@@ -62,6 +77,50 @@ class FuelLedgerTest(unittest.TestCase):
         self.assertEqual(r["stock_now"], 500)
         self.assertEqual(r["stock_from"], "live snapshot")
         self.assertAlmostEqual(r["use_hour"], round(100 * 0.2 * 1.0 * 0.35, 2))
+
+
+class FuelBuildAndTrainingTest(unittest.TestCase):
+    """Refineries counted with their peace output, silos when the target is above capacity, training against the
+    stock (study g126b: thirteen training wings emptied the stock by June 1936)."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.sit = fx.situation(state={"buildings": {"e121_silo": 2}, "resources": {"oil": 0}}, extra=EXTRA)
+        cls.divs = [{"name": "armour", "count": 4, "fuel": 25.0}]
+
+    def solve_holds(self, r, war_days):
+        rf, sl = r["refineries_for_shortfall"], r.get("silos") or {"count": 0, "per_level": 0}
+        from hoi4facts.world import day_number
+        hb = (day_number(r["war_date"]) - day_number(rf["built_by"])) * 24
+        cap = r["capacity"] + sl["count"] * sl["per_level"]
+        stock = min(cap, r["stock_now"] + r["gain_hour"] * hb + rf["count"] * rf["per_level_hour"] * hb)
+        need = (r["use_hour"] - r["gain_hour"] - rf["count"] * rf["per_level_hour"]) * 24 * war_days
+        return stock >= need - 1
+
+    def test_peace_output_lowers_the_refinery_count(self):
+        r = logistics.fuel(self.sit, self.divs, war_date="1937.1.1", war_days=30)
+        self.assertTrue(self.solve_holds(r, 30))
+        self.assertLessEqual(r["refineries_for_shortfall"]["count"], r["refineries_war_only"]["count"])
+        self.assertEqual(r["build_cost"], r["refineries_for_shortfall"]["count"] * 14500 + r["silos"]["count"] * 5000)
+        late = logistics.fuel(self.sit, self.divs, war_date="1937.1.1", war_days=30, build_date="1936.12.1")
+        self.assertGreaterEqual(late["refineries_for_shortfall"]["count"], r["refineries_for_shortfall"]["count"])
+        self.assertEqual([x["built_by"] for x in r["by_build_date"]][0], self.sit.world.date)
+
+    def test_training_burns_the_peace_stock_and_the_budget_says_how_many(self):
+        base = logistics.fuel(self.sit, self.divs, war_date="1936.3.1", war_days=1)
+        t = logistics.fuel(self.sit, self.divs, war_date="1936.3.1", war_days=1, training={"planes": 10, "fuel": 0.5})
+        per = 0.5 * logistics.mission_costs(self.sit).get("TRAINING", 1.0) * 0.35
+        hours = t["peace_training"]["hours"]
+        self.assertAlmostEqual(t["peace_training"]["fuel_hour"], round(10 * per, 2))
+        self.assertAlmostEqual(base["stock_at_war"] - t["stock_at_war"],
+                               min(base["stock_at_war"], 10 * per * hours), delta=1)
+        tb = logistics.fuel(self.sit, [], war_date="1936.3.1", war_days=1, training={"planes": 0, "fuel": 0.5},
+                            floor=0.25)["training_budget"]
+        self.assertEqual(tb["floor_from"], "given (plan manage.air_training_fuel)")
+        self.assertEqual(tb["planes_steady"], int(base["gain_hour"] / per))
+        keep = 0.25 * base["capacity"]
+        self.assertEqual(tb["planes_until_war"],
+                         max(0, int((base["stock_now"] + base["gain_hour"] * hours - keep) / (per * hours))))
 
 
 class RailTest(unittest.TestCase):
@@ -118,6 +177,22 @@ class RealGameTest(unittest.TestCase):
         self.assertGreater(r["gain_hour"], 2)
         self.assertGreater(r["days_carried"], 0)
         self.assertIn("AIR_SUPERIORITY", logistics.mission_costs(sit))
+        self.assertEqual(logistics.mission_costs(sit)["TRAINING"], 0.6)
+
+    def test_germany_fuel_build_by_date_and_training_budget(self):
+        sit = fx.real_situation("GER", "1939.9.1", bookmark="1936.1.1")
+        divs = [{"name": "armour", "count": 21, "fuel": 24.3}]
+        planes = [{"name": "cas", "count": 1270, "fuel": 0.21, "mission": "CAS"}]
+        r = logistics.fuel(sit, divs, war_date="1939.9.1", war_days=30, planes=planes, build_date="1938.7.1",
+                           training={"planes": 0, "fuel": 0.21})
+        self.assertLess(r["refineries_for_shortfall"]["count"], r["refineries_war_only"]["count"])
+        counts = [x["refineries"] for x in r["by_build_date"]]
+        self.assertEqual(counts, sorted(counts))                   # a later build needs more refineries
+        tb = r["training_budget"]
+        self.assertAlmostEqual(tb["per_plane_hour"], round(0.21 * 0.6 * 0.35, 4))
+        self.assertGreater(tb["planes_steady"], 0)
+        drained = logistics.fuel(sit, [], war_date="1936.6.29", training={"planes": 13 * 66, "fuel": 0.21})
+        self.assertLess(drained["stock_at_war"], drained["stock_now"])  # g126b: training wings drain the stock
 
 
 if __name__ == "__main__":
