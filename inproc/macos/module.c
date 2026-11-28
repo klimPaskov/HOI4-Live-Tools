@@ -849,6 +849,8 @@ static const char *licence_variants(job2_t *j, const cmd_type *ct) {
 
 typedef void *(*country_of_fn)(const int32_t *);
 typedef void (*act_simple_fn)(void *, const int32_t *, const int32_t *, const void *);
+/* engineer 145: the equipment pool's add (pool, CEquipmentVariant *, amount as a fixed point of 100000) */
+typedef void (*pool_add_fn)(void *, void *, int64_t);
 typedef void (*act_war_fn)(void *, const int32_t *, const int32_t *, const void *, int, const void *);
 /* engineer 125: justify's constructor (action, sender, receiver, war goal type, date) */
 typedef void (*act_justify_fn)(void *, const int32_t *, const int32_t *, const void *, const void *);
@@ -1042,7 +1044,8 @@ static const char *diplo_build(job2_t *j, const cmd_type *ct, uint64_t gs, uint6
     if (!act) { j->unexplained = 1; return "allocation failed"; }
     memset(act, 0, ct->act_size);
     int32_t enemy = (int32_t)j->val[1];
-    if (ct->spec->ctor == CTOR_DIPLO_SIMPLE || vol || ct->spec->ctor == CTOR_DIPLO_DIVLIST || ct->spec->ctor == CTOR_DIPLO_LICENCE)
+    if (ct->spec->ctor == CTOR_DIPLO_SIMPLE || vol || ct->spec->ctor == CTOR_DIPLO_DIVLIST || ct->spec->ctor == CTOR_DIPLO_LICENCE ||
+        ct->spec->ctor == CTOR_DIPLO_LENDLEASE)
         ((act_simple_fn)(uintptr_t)(ct->act_ctor + sl))(act, &j->player_tag, &target, dobj);
     else if (ct->spec->ctor == CTOR_DIPLO_TAGLIST) /* engineer 132: (action, sender, receiver, const int *enemy tag, date) */
         ((act_justify_fn)(uintptr_t)(ct->act_ctor + sl))(act, &j->player_tag, &target, &enemy, dobj);
@@ -1090,6 +1093,24 @@ static const char *diplo_build(job2_t *j, const cmd_type *ct, uint64_t gs, uint6
         ok = sread(a0 + ct->act_units_off + 0xc, &c1, 4) && c1 == 0 && sread(a0 + ct->act_goal_off + 0xc, &c2, 4) && c2 == 0 &&
              sread(a0 + ct->act_flag_off, &fl, 1) && fl == 0;
         if (ok) ok = fill_list(act, ct->act_units_off, j->divh, j->ndivh, 8);
+    }
+    if (ok && ct->spec->ctor == CTOR_DIPLO_LENDLEASE) {
+        /* engineer 145: the three pools empty and the fuel amounts clear as the constructor left them; each design goes
+         * into the pool of its kind through the pool's own add (as the dialog's Send fills them); each add must grow its
+         * pool by exactly one entry (the designs are distinct) */
+        uint64_t a0 = (uint64_t)(uintptr_t)act, f70 = 1, f78 = 1;
+        uint32_t pool[3] = {ct->act_units_off, ct->act_units_inline, ct->act_units_cap};
+        int32_t cnt[3] = {-1, -1, -1};
+        uint64_t add = ct->act_fill_fn + sl;
+        ok = code_ptr(add) && sq(a0 + 0x70, &f70) && f70 == 0 && sq(a0 + 0x78, &f78) && f78 == 0;
+        for (int q = 0; ok && q < 3; q++) ok = sread(a0 + pool[q] + 0x14, &cnt[q], 4) && cnt[q] == 0;
+        for (int i = 0; ok && i < j->ndiv; i++) {
+            int kind = (int)j->val[1 + 2 * i];
+            int32_t now = -1;
+            ((pool_add_fn)(uintptr_t)add)(act + pool[kind], (void *)(uintptr_t)j->divs[i], j->val[2 + 2 * i]);
+            ok = sread(a0 + pool[kind] + 0x14, &now, 4) && now == cnt[kind] + 1;
+            if (ok) cnt[kind] = now;
+        }
     }
     if (!ok) { void **vt0 = *(void ***)act; ((delete_fn2)vt0[1])(act); j->res[k] = R_UNEXPECTED; j->unexplained = 1; return "the action constructor built an unexpected object"; }
     void *up = act, *cmd = NULL;
@@ -1431,7 +1452,7 @@ static void run_job2(void *ctx) {
     }
     if (ct->spec->auth_kind == AUTH_DIPLO) { /* engineer 78: no object handles; the action is built and checked whole */
         uint64_t post2 = g_t.post.post + (uint64_t)g_slide;
-        if (ct->spec->ctor == CTOR_DIPLO_LICENCE) { /* engineer 132: every design checked as the action's own validity reads it */
+        if (ct->spec->ctor == CTOR_DIPLO_LICENCE || ct->spec->ctor == CTOR_DIPLO_LENDLEASE) { /* engineer 132: every design checked as the action's own validity reads it (145: lend-lease's designs too) */
             const char *w = licence_variants(j, ct);
             if (w) { j->res[0] = R_BAD_OBJ; snprintf(j->reason, sizeof j->reason, "%s", w); finish2(j); return; }
         }
@@ -1886,18 +1907,31 @@ static int be_post2(const char *op, const char *objs, const char *vals, const ch
         /* engineer 132: a licence request names the licensor's designs (divs: their CEquipmentVariant addresses, 1..16); a
          * call to arms / join the ally's war names the enemy after the receiver (vals: receiver tag id, enemy tag id) */
         int lic = ct->spec->ctor == CTOR_DIPLO_LICENCE, tgl = ct->spec->ctor == CTOR_DIPLO_TAGLIST;
-        if (lic) wants_divs = 1;
+        /* engineer 145: lend-lease names the designs to send (divs: CEquipmentVariant addresses, 1..16) and after the
+         * receiver's tag id one pair per design (vals): the pool kind (0 units per period, 1 a share of production, 2
+         * once) and the amount as a fixed point of 100000 (a share: 1% = 1000) */
+        int ll = ct->spec->ctor == CTOR_DIPLO_LENDLEASE;
+        if (lic || ll) wants_divs = 1;
         if (j->n != 1 || j->obj[0] != 0) why = "diplomacy ops name no object: objs = 0 (vals: the receiving country's tag id)";
         else if (tgl && (nv != 2 || j->val[0] < 1 || j->val[0] > 100000 || j->val[1] < 1 || j->val[1] > 100000 || j->val[0] == j->val[1]))
             why = "vals: the receiving country's tag id, then the enemy's tag id (another country)";
-        else if (!jus && !tgl && (nv != 1 || j->val[0] < 1 || j->val[0] > 100000)) why = "vals: the receiving country's tag id";
+        else if (ll && (nv < 3 || nv > 33 || (nv - 1) % 2 || j->val[0] < 1 || j->val[0] > 100000))
+            why = "vals: the receiving country's tag id, then per design its pool kind (0, 1, 2) and amount (fixed point of 100000)";
+        else if (!jus && !tgl && !ll && (nv != 1 || j->val[0] < 1 || j->val[0] > 100000)) why = "vals: the receiving country's tag id";
         else if (jus && (nv < 2 || nv - 1 >= (int)sizeof j->wgkey || j->val[0] < 1 || j->val[0] > 100000))
             why = "vals: the receiving country's tag id, then the war goal type's key as character codes (1..63)";
         else if ((flag != 0 && flag != 2 && flag != 3) || (obj2 && *obj2) || (!jus && provs && *provs)) why = "diplomacy ops take flag 0 (post), 2 (check only) or 3 (check and the acceptance) and no obj2 or provs";
         else if (flag == 3 && !g_t.st2.diplo.accept_ok) why = "the acceptance function was not found on this build";
         else if (!wants_divs && divs && *divs) why = "this diplomatic action takes no divs";
         else if (lic && ((j->ndiv = parse_list_u64(divs ? divs : "", j->divs, 16)) < 1)) why = "divs: 1 to 16 comma-separated design (CEquipmentVariant) addresses of the licensor";
-        else if (!lic && wants_divs && ((j->ndiv = parse_list_u64(divs ? divs : "", j->divs, 64)) < 1)) why = "divs: 1 to 64 comma-separated division addresses";
+        else if (ll && ((j->ndiv = parse_list_u64(divs ? divs : "", j->divs, 16)) < 1 || 1 + 2 * j->ndiv != nv))
+            why = "divs: 1 to 16 comma-separated design (CEquipmentVariant) addresses, one kind and amount pair each in vals";
+        else if (!lic && !ll && wants_divs && ((j->ndiv = parse_list_u64(divs ? divs : "", j->divs, 64)) < 1)) why = "divs: 1 to 64 comma-separated division addresses";
+        for (int a = 0; !why && ll && a < j->ndiv; a++) {
+            int64_t kind = j->val[1 + 2 * a], amt = j->val[2 + 2 * a];
+            if (kind < 0 || kind > 2) why = "a lend-lease pool kind is 0 (units per period), 1 (a share of production) or 2 (once)";
+            else if (amt < 1 || amt > (kind == 1 ? 100000 : (int64_t)100000 * 1000000)) why = "a lend-lease amount is out of range";
+        }
         for (int a = 0; !why && a < j->ndiv; a++) for (int b = a + 1; b < j->ndiv; b++) if (j->divs[a] == j->divs[b]) why = "a division is listed twice";
         if (!why && jus) {
             for (int k = 1; k < nv && !why; k++) {
