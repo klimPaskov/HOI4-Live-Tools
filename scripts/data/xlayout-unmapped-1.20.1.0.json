@@ -44,6 +44,21 @@
   "CCountryContinuousFocus+0x18": [
    "launch//macos//inproc_cfocus.rs"
   ],
+  "CCustomizableBuildingItem+0x40": [
+   "launch//macos//naval.rs"
+  ],
+  "CCustomizableBuildingItem+0x8": [
+   "launch//macos//naval.rs"
+  ],
+  "CCustomizableBuildingLeaderSlot+0x8": [
+   "launch//macos//naval.rs"
+  ],
+  "CCustomizableBuildings+0x28": [
+   "launch//macos//naval.rs"
+  ],
+  "CCustomizableBuildings+0x34": [
+   "launch//macos//naval.rs"
+  ],
   "CEditBox+0x3c8": [
    "launch//macos//design_ui.rs",
    "launch//macos//navalui.rs"
