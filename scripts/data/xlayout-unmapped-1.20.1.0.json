@@ -35,6 +35,12 @@
    "launch//macos//economy_detail.rs",
    "launch//macos//intel_live.rs"
   ],
+  "CCountry+0xc": [
+   "launch//macos//surrender.rs"
+  ],
+  "CCountry+0xd80": [
+   "launch//macos//surrender.rs"
+  ],
   "CCountryContinuousFocus+0x18": [
    "launch//macos//inproc_cfocus.rs"
   ],

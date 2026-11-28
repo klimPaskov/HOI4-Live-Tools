@@ -1791,7 +1791,7 @@
     "hoi4_wars",
     "hoi4_states"
    ],
-   "blocked": "hoi4_wars wars[].enemy_surrender_progress is written from the game's own formula (victory points held, surrender modifiers, defines; collaboration not read yet) and not yet compared with the war overview live (S39-SURRENDER); the atom surrender_progress:<TAG> stays readable:false until then; war score and sides are 'unvalidated'",
+   "blocked": "hoi4_wars wars[].enemy_surrender_progress is written from the game's own formula (victory points held, surrender modifiers, collaboration, defines) and not yet compared with the war overview live (S39-SURRENDER); the atom surrender_progress:<TAG> stays readable:false until then; war score and sides are 'unvalidated'",
    "payoff": "high",
    "why": "the war ends at the surrender limit, not at full conquest",
    "closing": "both",

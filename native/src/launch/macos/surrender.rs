@@ -6,13 +6,18 @@
 //! cores (+0x10c0 / +0x10c8), or of all its land when it has no cores (+0x10c4 / +0x10cc); a country whose +0x3f4 is 0
 //! or whose limit is not above 0 reads 1. The limit (1.19.4.1 0x1012604b0, 1.20.x 0x1012639e0):
 //!   cap   = max(1 - max_surrender_limit_offset, MIN_SURRENDER_LIMIT)
-//!   l     = BASE_SURRENDER_LIMIT + surrender_limit (+ collaboration x SURRENDER_LIMIT_REDUCTION_PER_COLLABORATION),
+//!   l     = BASE_SURRENDER_LIMIT + surrender_limit - collaboration x SURRENDER_LIMIT_REDUCTION_PER_COLLABORATION,
 //!           x SURRENDER_LIMIT_MULT_FOR_COUNTRIES_WITH_NO_CORES without core victory points
 //!   limit = clamp((l < MIN_SURRENDER_LIMIT ? MIN_SURRENDER_LIMIT : min(cap, l)) + forced_surrender_limit, 0, 1)
 //! The three modifiers come from the country's modifier table (ids 0x92 surrender_limit, 0x93 forced_surrender_limit,
 //! 0x94 max_surrender_limit_offset in both builds), the defines from the install's common/defines. The collaboration
-//! term (a hash map of the country keyed by its own tag) is not read yet: a country with collaboration has a lower
-//! limit, so its real progress can be higher than this value; the reply says so.
+//! (both builds, the limit's own lookup 1.19.4.1 0x1001eb5a0, 1.20.x 0x1001ebce0): only when the country's tag (+0xc)
+//! is above 0, the hash map the country points to (+0xd80; entries +0x8, mask +0x14, extra probes +0x18; 24-byte
+//! entries: probe distance byte +0x4, key +0x8, value +0x10) looked up by the tag's key (the game state's int array
+//! +0x308 indexed by the tag; 1.19.4.1 0x1012782b0, 1.20.x 0x10127b7e0), the 32-bit hash
+//! h ^= h >> 16; h *= 0x45d9f3b; h ^= h >> 16; h *= 0x45d9f3b; h ^= h >> 16, robin-hood probing; the value's +0x10
+//! is the collaboration (1/100000). No entry reads 0, as in the game. The limit's own figure the war overview shows
+//! includes it, so the term is read only for the country whose bar is asked for.
 use crate::{
     error::{Error, Result},
     memory::Reader,
@@ -32,9 +37,16 @@ const TOTAL_ALL: u64 = 0x10cc;
 const MOD_SURRENDER_LIMIT: i32 = 0x92;
 const MOD_FORCED_SURRENDER_LIMIT: i32 = 0x93;
 const MOD_MAX_SURRENDER_LIMIT_OFFSET: i32 = 0x94;
+const GAME_STATE: xlayout::Class = xlayout::Class::new("CCurrentGameState", 0x35044e8);
+const TAG: u64 = 0xc;
+const COLLABORATION: u64 = 0xd80;
+const GS_TAG_KEYS: u64 = 0x308;
+const FIXED: f64 = 100_000.0;
 
 /// What the field basis leaves out, carried in every reply that shows a value.
-pub(super) const BASIS: &str = "the game's own surrender formula over the country's victory points held, its surrender modifiers and the defines; collaboration is not read yet (a country with collaboration has a lower limit: its real progress can be higher)";
+pub(super) const BASIS: &str = "the game's own surrender formula over the country's victory points held, its surrender modifiers, the collaboration in it and the defines";
+/// The basis when the collaboration term could not be read (or its define is missing): the limit leaves it out.
+pub(super) const BASIS_NO_COLLABORATION: &str = "the game's own surrender formula over the country's victory points held, its surrender modifiers and the defines; the collaboration term is not read here (a country with collaboration has a lower limit: its real progress can be higher)";
 
 /// The three defines of the limit, from the install's common/defines (None when one is missing).
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -42,6 +54,8 @@ pub(super) struct Defines {
     pub base: f64,
     pub min: f64,
     pub no_cores_mult: f64,
+    /// SURRENDER_LIMIT_REDUCTION_PER_COLLABORATION (None in a mod's defines without it: the term is left out).
+    pub collaboration_reduction: Option<f64>,
 }
 
 /// The fields of one country the formula reads.
@@ -55,12 +69,24 @@ pub(super) struct Inputs {
     pub surrender_limit: f64,
     pub forced_surrender_limit: f64,
     pub max_surrender_limit_offset: f64,
+    /// The collaboration in the country (0..1); None when it was not read.
+    pub collaboration: Option<f64>,
+}
+
+impl Inputs {
+    /// Whether the limit holds the collaboration term (read, and its define known).
+    fn counts_collaboration(&self, d: &Defines) -> bool {
+        self.collaboration.is_some() && d.collaboration_reduction.is_some()
+    }
 }
 
 /// The country's surrender limit (0..1). Pure.
 pub(super) fn limit(i: &Inputs, d: &Defines) -> f64 {
     let cap = (1.0 - i.max_surrender_limit_offset).max(d.min);
     let mut l = d.base + i.surrender_limit;
+    if let (Some(c), Some(per)) = (i.collaboration, d.collaboration_reduction) {
+        l -= c * per;
+    }
     if i.total_core == 0 {
         l *= d.no_cores_mult;
     }
@@ -102,6 +128,7 @@ pub(super) fn inputs(r: &Reader<'_>, country: u64) -> Result<Inputs> {
         surrender_limit: country_modifier(r, country, MOD_SURRENDER_LIMIT)?,
         forced_surrender_limit: country_modifier(r, country, MOD_FORCED_SURRENDER_LIMIT)?,
         max_surrender_limit_offset: country_modifier(r, country, MOD_MAX_SURRENDER_LIMIT_OFFSET)?,
+        collaboration: None,
     };
     // victory points are never negative and never more than a few thousand: anything else is a moved field
     let sane = |v: i32| (0..=1_000_000).contains(&v);
@@ -117,9 +144,98 @@ pub(super) fn inputs(r: &Reader<'_>, country: u64) -> Result<Inputs> {
     Ok(i)
 }
 
+/// The 32-bit hash of the game's tag-keyed maps. Pure.
+fn hash(key: i32) -> u32 {
+    let mut h = key as u32;
+    h = (h ^ (h >> 16)).wrapping_mul(0x45d9f3b);
+    h = (h ^ (h >> 16)).wrapping_mul(0x45d9f3b);
+    h ^ (h >> 16)
+}
+
+/// One 24-byte entry of the map: (probe distance, key, value pointer).
+type Entry = (u8, i32, u64);
+
+/// The value pointer stored for `key` in a robin-hood map of `mask` + `extra` + 1 entries, read through `entry`
+/// (by index), as the game's lookup walks it; None when there is no entry. Pure but for `entry`.
+fn find(
+    key: i32,
+    mask: i32,
+    extra: u8,
+    entry: impl Fn(i64) -> Result<Entry>,
+) -> Result<Option<u64>> {
+    let end = i64::from(mask) + i64::from(extra) + 1;
+    let mut at = i64::from((hash(key) & mask as u32) as i32);
+    let (dist, k, v) = entry(at)?;
+    if dist == 0 {
+        return Ok(None);
+    }
+    let (mut d, mut k, mut v) = (1u8, k, v);
+    loop {
+        if k == key {
+            return Ok(Some(v));
+        }
+        d = d.saturating_add(1);
+        at += 1;
+        if at >= end || d == u8::MAX {
+            return Ok(None);
+        }
+        let next = entry(at)?;
+        if d > next.0 {
+            return Ok(None);
+        }
+        (k, v) = (next.1, next.2);
+    }
+}
+
+/// The collaboration in `country` (0..1), read as the surrender limit reads it.
+pub(super) fn collaboration(r: &Reader<'_>, gs: u64, country: u64) -> Result<f64> {
+    let abi = r.string_abi();
+    let tag = r.i32(country + fld(abi, &COUNTRY, TAG)?)?;
+    if tag <= 0 {
+        return Ok(0.0);
+    }
+    let keys = r.u64(gs + fld(abi, &GAME_STATE, GS_TAG_KEYS)?)?;
+    let map = r.u64(country + fld(abi, &COUNTRY, COLLABORATION)?)?;
+    if keys == 0 || map == 0 {
+        return Err(Error::new(
+            "invalid_value",
+            "No collaboration map or tag keys (the layout moved?)",
+        ));
+    }
+    let key = r.i32(keys + 4 * tag as u64)?;
+    let (entries, mask, extra) = (r.u64(map + 0x8)?, r.i32(map + 0x14)?, r.byte(map + 0x18)?);
+    if entries == 0 || !(0..=0xff_ffff).contains(&mask) {
+        return Err(Error::new(
+            "invalid_value",
+            "Collaboration map out of shape (the layout moved?)",
+        ));
+    }
+    let entry = |i: i64| -> Result<Entry> {
+        let e = entries + 24 * i as u64;
+        Ok((r.byte(e + 0x4)?, r.i32(e + 0x8)?, r.u64(e + 0x10)?))
+    };
+    let Some(value) = find(key, mask, extra, entry)?.filter(|v| *v != 0) else {
+        return Ok(0.0);
+    };
+    let c = r.u64(value + 0x10)? as i64 as f64 / FIXED;
+    if !(0.0..=10.0).contains(&c) {
+        return Err(Error::new(
+            "invalid_value",
+            "Collaboration out of range (the layout moved?)",
+        ));
+    }
+    Ok(c)
+}
+
 /// The war row's value and its reason/basis keys for `country`: {"<key>": progress | null, "<key>_reason" or
-/// "<key>_basis", "<key>_limit"}.
-pub(super) fn value(r: &Reader<'_>, country: Option<u64>, d: Option<&Defines>, key: &str) -> Value {
+/// "<key>_basis", "<key>_limit", "<key>_collaboration"}. `gs` is the game state (the collaboration's tag keys).
+pub(super) fn value(
+    r: &Reader<'_>,
+    gs: u64,
+    country: Option<u64>,
+    d: Option<&Defines>,
+    key: &str,
+) -> Value {
     let reason = |why: String| json!({ key: null, format!("{key}_reason"): why });
     let Some(country) = country else {
         return reason("not_read: the country is not in the tag table".into());
@@ -128,11 +244,20 @@ pub(super) fn value(r: &Reader<'_>, country: Option<u64>, d: Option<&Defines>, k
         return reason("not_read: BASE_SURRENDER_LIMIT, MIN_SURRENDER_LIMIT or SURRENDER_LIMIT_MULT_FOR_COUNTRIES_WITH_NO_CORES is missing from common/defines".into());
     };
     match inputs(r, country) {
-        Ok(i) => json!({
-            key: progress(&i, d),
-            format!("{key}_limit"): (limit(&i, d) * 10_000.0).round() / 10_000.0,
-            format!("{key}_basis"): BASIS,
-        }),
+        Ok(mut i) => {
+            i.collaboration = collaboration(r, gs, country).ok();
+            let basis = if i.counts_collaboration(d) {
+                BASIS
+            } else {
+                BASIS_NO_COLLABORATION
+            };
+            json!({
+                key: progress(&i, d),
+                format!("{key}_limit"): (limit(&i, d) * 10_000.0).round() / 10_000.0,
+                format!("{key}_collaboration"): i.collaboration.map(|c| (c * 10_000.0).round() / 10_000.0),
+                format!("{key}_basis"): basis,
+            })
+        }
         Err(e) => reason(format!("not_read: {}: {}", e.code, e.message)),
     }
 }
@@ -160,6 +285,7 @@ pub(super) fn defines_from(texts: &[String]) -> Option<Defines> {
         base: last("BASE_SURRENDER_LIMIT")?,
         min: last("MIN_SURRENDER_LIMIT")?,
         no_cores_mult: last("SURRENDER_LIMIT_MULT_FOR_COUNTRIES_WITH_NO_CORES")?,
+        collaboration_reduction: last("SURRENDER_LIMIT_REDUCTION_PER_COLLABORATION"),
     })
 }
 
@@ -194,6 +320,7 @@ mod tests {
         base: 0.8,
         min: 0.2,
         no_cores_mult: 0.7,
+        collaboration_reduction: None,
     };
 
     fn country(held: i32, total: i32) -> Inputs {
@@ -259,6 +386,59 @@ mod tests {
     }
 
     #[test]
+    fn collaboration_lowers_the_limit_before_the_no_core_factor() {
+        let d = Defines {
+            collaboration_reduction: Some(0.15),
+            ..VANILLA
+        };
+        let mut i = country(60, 100);
+        i.collaboration = Some(0.8);
+        // 0.8 - 0.8 x 0.15 = 0.68
+        assert!((limit(&i, &d) - 0.68).abs() < 1e-9);
+        assert!(i.counts_collaboration(&d));
+        // without the define, or without the read, the term is left out (and the basis says so)
+        assert!((limit(&i, &VANILLA) - 0.8).abs() < 1e-9);
+        assert!(!i.counts_collaboration(&VANILLA));
+        // a country without cores: (0.8 - 0.12) x 0.7
+        let mut n = Inputs {
+            alive: 1,
+            held_all: 50,
+            total_all: 100,
+            collaboration: Some(0.8),
+            ..Inputs::default()
+        };
+        assert!((limit(&n, &d) - 0.476).abs() < 1e-9);
+        n.collaboration = None;
+        assert!((limit(&n, &d) - 0.56).abs() < 1e-9);
+    }
+
+    #[test]
+    fn the_collaboration_map_is_probed_as_the_game_probes_it() {
+        // the game's hash of key 7, then a map of 8 slots (mask 7) + 2 extra probes
+        let h = hash(7);
+        assert_eq!(h, {
+            let mut x: u32 = 7;
+            x = (x ^ (x >> 16)).wrapping_mul(0x45d9f3b);
+            x = (x ^ (x >> 16)).wrapping_mul(0x45d9f3b);
+            x ^ (x >> 16)
+        });
+        let home = (h & 7) as usize;
+        let mut slots = vec![(0u8, 0i32, 0u64); 11];
+        // another key sits at home (distance 1), key 7 one further (distance 2), then an empty slot
+        slots[home] = (1, 99, 0x1000);
+        slots[home + 1] = (2, 7, 0x2000);
+        let get = |s: &Vec<Entry>| move |i: i64| -> Result<Entry> { Ok(s[i as usize]) };
+        assert_eq!(find(7, 7, 2, get(&slots)).unwrap(), Some(0x2000));
+        // the chain ends where the next entry's distance is below the probe count: not there
+        let mut short = slots.clone();
+        short[home + 1] = (0, 0, 0);
+        assert_eq!(find(7, 7, 2, get(&short)).unwrap(), None);
+        // an empty home slot: no entry
+        let empty = vec![(0u8, 0i32, 0u64); 11];
+        assert_eq!(find(7, 7, 2, get(&empty)).unwrap(), None);
+    }
+
+    #[test]
     fn defines_come_from_the_texts_and_a_later_file_wins() {
         let vanilla = "NDefines = {\nNCountry = {\n\tBASE_SURRENDER_LIMIT = 0.8,\t\t-- Base level\n\tSURRENDER_LIMIT_MULT_FOR_COUNTRIES_WITH_NO_CORES = 0.7, -- x\n\tMIN_SURRENDER_LIMIT = 0.2,\n}}".to_string();
         let modded = "NDefines.NCountry.BASE_SURRENDER_LIMIT = 0.9".to_string();
@@ -266,5 +446,13 @@ mod tests {
         let both = defines_from(&[vanilla, modded]).unwrap();
         assert_eq!(both.base, 0.9);
         assert_eq!(defines_from(&["x = 1".to_string()]), None);
+        let with =
+            "NDefines.NCountry.SURRENDER_LIMIT_REDUCTION_PER_COLLABORATION = 0.15".to_string();
+        let all = defines_from(&[vanilla_again(), with]).unwrap();
+        assert_eq!(all.collaboration_reduction, Some(0.15));
+    }
+
+    fn vanilla_again() -> String {
+        "BASE_SURRENDER_LIMIT = 0.8,\nSURRENDER_LIMIT_MULT_FOR_COUNTRIES_WITH_NO_CORES = 0.7,\nMIN_SURRENDER_LIMIT = 0.2,".to_string()
     }
 }

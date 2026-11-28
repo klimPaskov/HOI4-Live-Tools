@@ -7428,7 +7428,7 @@
           "max": 1,
           "ratio": true,
           "unit": "fraction 0..1 (a value above 1, or with %, is a percent): share of TAG's surrender limit reached (the bar under TAG's flag in the war overview; 1 is the capitulation)",
-          "read": "hoi4_wars wars.wars[].enemy_surrender_progress of the war with TAG: written from the game's own surrender formula (collaboration not read yet), readable once session S39-SURRENDER compared it with the war overview (gap register peace.surrender_progress_read)",
+          "read": "hoi4_wars wars.wars[].enemy_surrender_progress of the war with TAG: written from the game's own surrender formula (collaboration included), readable once session S39-SURRENDER compared it with the war overview (gap register peace.surrender_progress_read)",
           "readable": false
         },
         "naval_dominance": {

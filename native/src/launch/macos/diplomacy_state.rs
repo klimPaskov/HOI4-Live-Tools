@@ -737,6 +737,7 @@ fn wars_value(
             &mut row,
             super::surrender::value(
                 r,
+                w.gs,
                 w.country_of.get(&enemy).copied(),
                 surrender,
                 "enemy_surrender_progress",
@@ -754,6 +755,7 @@ fn wars_value(
         &mut out,
         super::surrender::value(
             r,
+            w.gs,
             Some(w.player_country),
             surrender,
             "own_surrender_progress",
