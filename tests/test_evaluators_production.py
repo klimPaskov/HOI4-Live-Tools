@@ -112,8 +112,56 @@ class TrainingSizeTest(unittest.TestCase):
         self.assertEqual(r["in_training"], 2)
 
 
+class TrainingStockTest(TrainingSizeTest):
+    """The stock training draws on: given, live (both shapes), a dated series; offline the history's start stock."""
+
+    def test_given_stock_wins_over_the_snapshot(self):
+        r = production.training(self.sit(), "Line", stock={"infantry_equipment": 3000, "artillery_equipment": 1000,
+                                                            "support_equipment": 1000})
+        self.assertEqual(r["terms"]["equipment"], 16)                 # (3000 + 2 x 120) / 200
+        self.assertEqual(r["stock_from"], "given stock")
+
+    def test_live_stockpile_list_and_snapshot_shapes(self):
+        rows = [{"archetype": "infantry_equipment", "stockpile": 1400.0}, {"archetype": "artillery_equipment",
+                "stockpile": 100.0}, {"archetype": "support_equipment", "stockpile": 100.0}]
+        a = production.training(self.sit(), "Line", stock=rows)
+        b = production.training(self.sit(), "Line", stock={"production": {"stockpile": rows}})
+        self.assertEqual(a["terms"]["equipment"], 8)                  # (1400 + 240) / 200
+        self.assertEqual(a["terms"], b["terms"])
+        sit = self.sit(stockpile=None, production={"stockpile": rows})
+        self.assertEqual(production.training(sit, "Line")["stock_from"], "live snapshot")
+
+    def test_a_dated_series_gives_one_answer_a_date(self):
+        series = production.stock_series({"start": "1936.1.1", "stock": [
+            {"infantry_equipment": 0, "artillery_equipment": 100, "support_equipment": 100},
+            {"infantry_equipment": 2000, "artillery_equipment": 1000, "support_equipment": 1000}]})
+        self.assertEqual([d for d, _ in series], ["1936.1.1", "1936.1.8"])
+        rows = production.training_series(self.sit(), "Line", series)
+        self.assertEqual([r["equipment"] for r in rows], [1, 11])     # 240 / 200; (2000 + 240) / 200
+        listed = production.stock_series([{"date": "1937.1.1", "stock": {}}, {"date": "1938.1.1", "stock": {}}])
+        self.assertEqual([d for d, _ in listed], ["1937.1.1", "1938.1.1"])
+        self.assertIsNone(production.stock_series({"infantry_equipment": 5}))
+
+
 @unittest.skipUnless(fx.real_situation("GER") is not None, "installed game not found (HOI4_EVAL_GAME / HOI4_DIR)")
 class TrainingRealGameTest(unittest.TestCase):
+    def test_history_start_stockpile_offline(self):
+        from hoi4facts import divstats
+        ita = fx.real_situation("ITA")
+        stock, src = production.stock_of(ita, divstats.Data(ita.game))
+        self.assertGreaterEqual(stock.get("motorized_equipment", 0), 150)   # ITA history: add_equipment_to_stockpile
+        self.assertIn("history's start stockpile", src)
+        ger = fx.real_situation("GER")
+        stock, src = production.stock_of(ger, divstats.Data(ger.game))
+        self.assertIn("no start stockpile", src)
+
+    def test_history_lines_keep_their_own_efficiency(self):
+        ger = fx.real_situation("GER")
+        lines = ger.world.oob("GER").get("production") or []
+        self.assertTrue(any(ln.get("efficiency") == 50 for ln in lines))   # GER_1936: efficiency = 50
+        r = production.training(ger, "Infanterie-Division", count=20, need_date="1939.9.1", enemies=["POL"])
+        self.assertIn("50%", r["output_from"])
+
     def test_germany_line_divisions(self):
         r = production.training(fx.real_situation("GER"), "Infanterie-Division", count=20, need_date="1939.9.1",
                                 enemies=["POL"])

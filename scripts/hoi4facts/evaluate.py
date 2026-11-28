@@ -5,9 +5,10 @@
     evaluate.py template ROLE --country TAG [--date D] [--enemy TAG] [--width N]
     evaluate.py research --country TAG [--date D] [--slots N]
     evaluate.py production --country TAG [--date D] [--need-date D]
-    evaluate.py training ROLE|TEMPLATE --country TAG [--count N] [--need-date D]   (divisions in training at once;
-                     live snapshot keys: stockpile, production_output {equipment: units a day}, manpower,
-                     field_manpower, training_manpower)
+    evaluate.py training ROLE|TEMPLATE --country TAG [--count N] [--need-date D] [--stock JSON]   (divisions in
+                     training at once; the stock: --stock (a dict, the live stockpile list or a dated series), else
+                     the snapshot's stockpile, else the history's start stockpile; live snapshot keys: stockpile,
+                     production_output {equipment: units a day}, manpower, field_manpower, training_manpower)
     evaluate.py construction --country TAG [--date D] [--war-date D]
     evaluate.py force --country TAG --enemy TAG [--date D]
     evaluate.py doctrine --country TAG [--date D]
@@ -354,7 +355,9 @@ def text_training(r):
     if r.get("fielded_by_need_date") is not None:
         out.append(f"  fielded by {r['need_date']}: {r['fielded_by_need_date']}" +
                    (f" of {r['count']}" if r.get("count") else ""))
-    out.append(f"  output: {r['output_from']}")
+    out.append(f"  output: {r['output_from']}; stock: {r.get('stock_from')}")
+    for x in r.get("series") or []:
+        out.append(f"  on {x['date']}: {x['in_training']} in training ({', '.join(x['binding'] or [])})")
     if r.get("note"):
         out.append(f"  {r['note']}")
     out.append("  method: " + r["method"])
@@ -363,7 +366,16 @@ def text_training(r):
 
 def cmd_training(a, sit):
     from hoi4facts.evaluators import production
-    r = production.training(sit, a.role, count=a.count, need_date=a.need_date, enemies=a.enemy or None)
+    given = None
+    if a.stock:
+        with open(a.stock, encoding="utf-8") as fh:
+            given = json.load(fh)
+    series = production.stock_series(given) if given is not None else None
+    r = production.training(sit, a.role, count=a.count, need_date=a.need_date, enemies=a.enemy or None,
+                            stock=None if series else given)
+    if series:
+        r["series"] = production.training_series(sit, a.role, series, count=a.count, need_date=a.need_date,
+                                                 enemies=a.enemy or None)
     r["country"], r["date"] = sit.tag, sit.date
     return r, text_training(r)
 
@@ -659,6 +671,9 @@ def parser():
     p.add_argument("--count", type=int, default=None, help="divisions of it still wanted by --need-date")
     p.add_argument("--need-date", default=None)
     p.add_argument("--add", action="append", default=[], help="ROLE=N divisions to add (templates from evaluator 2)")
+    p.add_argument("--stock", default=None,
+                   help="stockpile JSON: {equipment: n}, the live stockpile list, or a dated series ([{date, stock}], "
+                        "{date: stock}, or the plan lint's forecast {start, stock: [weekly]}): one answer per date")
     p = add("research")
     p.add_argument("--slots", type=int, default=None)
     p.add_argument("--picks", type=int, default=3, help="picks per slot")
