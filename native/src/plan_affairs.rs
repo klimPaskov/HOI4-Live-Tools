@@ -2323,8 +2323,21 @@ fn declare_check(
             not_before = Some(not_before.map_or(t, |n| n.max(t)));
         }
     }
+    // why it waits, said whole: a plan with no justification for the target waits for a war goal
+    // the plan never makes (w129a, 28 Nov 2026: the Danish and Norwegian declarations were checked
+    // every three days, read "justification not complete" and never went out; nothing said that
+    // no war goal on them existed or would be justified)
+    let unjustified = || {
+        format!(
+            "{label}: no war goal on {target}: its diplomacy view does not offer Declare war and              the plan justifies none (add a justify_war_goal item for {target}, or a war goal)"
+        )
+    };
     if not_before.is_some_and(|t| now < t) || state.skipped(now, "dipchk", key) {
-        waits.push(format!("{label}: justification not complete"));
+        if justifies.is_empty() && !not_before.is_some_and(|t| now < t) {
+            waits.push(unjustified());
+        } else {
+            waits.push(format!("{label}: justification not complete"));
+        }
         return Ok(None);
     }
     let ready_key = format!("dipready:{key}");
@@ -2371,7 +2384,21 @@ fn declare_check(
                     json!({"target": target, "item": item}),
                 );
             }
-            waits.push(format!("{label}: justification not complete"));
+            if justifies.is_empty() {
+                let why = unjustified();
+                wake(
+                    state,
+                    plan,
+                    now,
+                    29,
+                    &format!("war_goal_missing:{key}"),
+                    why.clone(),
+                    json!({"target": target, "item": item}),
+                );
+                waits.push(why);
+            } else {
+                waits.push(format!("{label}: justification not complete"));
+            }
             state.skip(now, "dipchk", key, 3 * DAY);
             return Ok(None);
         }
@@ -5729,6 +5756,36 @@ mod tests {
         assert_eq!(sent[0].1["war_goal_key"], "take_state");
         assert_eq!(sent[0].1["state_ids"], json!([271, 272]));
         assert!(sent[0].1.get("war_goal").is_none());
+    }
+
+    #[test]
+    fn a_declaration_with_no_war_goal_and_no_justification_says_so_and_wakes() {
+        // w129a (28 Nov 2026): Denmark and Norway were never declared; the note said
+        // "justification not complete" though the plan justified nothing on them
+        let tools = fake(vec![
+            (
+                "hoi4_diplomacy_state",
+                json!({"own_war_goals": [], "world_tension": {"value": 0.1}}),
+            ),
+            ("hoi4_diplomacy", declare_rows(false)),
+        ]);
+        let plan = json!({"diplomacy": [{"id": "dow", "action": "declare", "target": "ETH"}]});
+        let mut state = State::default();
+        assert_eq!(step(&mut state, &tools, &plan, "l", START).unwrap(), None);
+        assert!(actions(&tools).is_empty());
+        assert!(
+            state.affairs.notes["diplomacy"].contains("dow: no war goal on ETH"),
+            "{:?}",
+            state.affairs.notes
+        );
+        assert!(wake_reasons(&mut state).contains(&"war_goal_missing:dip:id:dow".to_string()));
+        // in the wait the same reason stands, and the view is not read again
+        assert_eq!(
+            step(&mut state, &tools, &plan, "l", START + DAY).unwrap(),
+            None
+        );
+        assert_eq!(reads(&tools, "hoi4_diplomacy"), 1);
+        assert!(state.affairs.notes["diplomacy"].contains("dow: no war goal on ETH"));
     }
 
     #[test]
