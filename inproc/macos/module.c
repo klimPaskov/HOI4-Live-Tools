@@ -2163,6 +2163,15 @@ static int be_post2(const char *op, const char *objs, const char *vals, const ch
             if (!j->obj[0]) why = "no continuous focus of that name in the game's continuous focus database";
         }
         nv = 0;
+    } else if (!strncmp(op, "exercise.", 9)) {
+        /* engineer 136: the exercise of own orders groups (armies or army groups; 1..32, one command each); vals = start
+         * 1 / stop 0, then stop at the training maximum 1 / 0 (stop: 0). The game's own check decides the rest. */
+        if (strcmp(op, "exercise.set")) why = "unknown exercise op";
+        else if (j->n < 1) why = "exercise: 1..32 own armies or army groups";
+        else if (nv != 2 || (j->val[0] != 0 && j->val[0] != 1) || (j->val[1] != 0 && j->val[1] != 1)) why = "vals: start 1 / stop 0, then stop at the maximum 1 / 0";
+        else if (j->val[0] == 0 && j->val[1] != 0) why = "a stop takes stop at the maximum 0";
+        else if (flag || (obj2 && *obj2) || (provs && *provs) || (divs && *divs)) why = "exercise takes no flag, obj2, provs or divs";
+        nv = 0;
     } else if (!strncmp(op, "faction2.", 9)) {
         /* engineer 136: the faction's intelligence slots and joint research.
          *   intel_slot:       objs = 0 (one placeholder); vals = the slot (0 spymaster, 1 head of cryptology, 2 head of

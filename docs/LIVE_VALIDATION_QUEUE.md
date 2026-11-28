@@ -36,6 +36,7 @@ its mouse path.
 | decrypt | S33-DECRYPT | not run: start / stop decrypting a country and activate a broken cipher (hoi4_agency_upgrade decryption), off under `auto` |
 | cfocus | S34-CFOCUS | not run: set and drop the continuous focus (hoi4_focus_start continuous), off under `auto` |
 | faction2 | S36-FACTION2 | not run: an advisor in a faction intelligence slot, a facility into the joint research, a scientist on it (hoi4_diplomacy_act faction_intel_slot / faction_program / faction_attach_scientist), off under `auto` |
+| exercise | S37-EXERCISE | not run: start / stop an army's exercise and its stop at the training maximum by the plan bar's own command (hoi4_army_exercise), off under `auto` |
 | multiplayer | S1-MP, S2-MP | not run (needs two clients); every post refuses outside single player |
 
 ## Proof state of the registered tools (23 November 2026)
@@ -1588,3 +1589,19 @@ F5 hoi4_focus_start on the running focus: nothing_to_change; on a completed focu
 runs: focus_slot_busy naming the running one (all before input). The executor: none of these rests the key (no 10-day rest,
 focus_refused unchanged); the slot is filled the day it empties.
 Pass: F1-F5.
+
+## Session S37-EXERCISE: army exercises by command (in process, family `exercise`; about 15 minutes) -- any time
+Build: e136 (tools 136). Module family `exercise` named in HOI4_INPROC_POST and HOI4_BACKEND=inprocess. A 1936 save with
+several armies (at least seven, one of them an army group) whose divisions are below the training maximum.
+T0 hello: families.exercise resolved (on true with the family named), live_passed false; exercise.set ON, type 13215.
+T1 hoi4_army_exercise {armies: [all seven], on: true, stop_at_max: true} while the game RUNS at speed 3: one module request,
+posted 7; every card shows the training marker and icn_exercise_stop_at_max (hoi4_armies: exercising true,
+exercise_stop_at_max true for all seven); the receipt Verified, no mouse movement. (g129a by mouse: 2 of 7 missed, the stop at
+the maximum missing on 5.)
+T2 the same call again: nothing posted for the armies already as asked (Verified, no change).
+T3 {on: false} for two of them: posted 2; the cards show no training marker.
+T4 {on: true, stop_at_max: false} for one army: exercising true, exercise_stop_at_max false.
+T5 an army group: posted 1; each of its armies shows the training marker.
+T6 an army whose divisions are all at the maximum (or none can train): refused_by_game_check for that army, nothing posted
+for it, the others posted.
+Pass: T0-T6, no window opened by the tool. Then IPC_LIVE_PASSED for exercise may be set to 1.

@@ -576,6 +576,15 @@ const cmd_spec CMD2_SPECS[] = {
     {"faction2", "faction2.attach_scientist", "N9NFactions30CFactionAttachScientistCommandE", 0x38, BUILD_FIELDS, CTOR_NONE, 0,
      0x2c, "10CCharacter", 2, {{"scientist", 0x2c, FK_REF, 0, 0x4005, 0}, {"facility", 0x24, FK_REF, 0, 0x4008, 0}},
      OBJ2_CAST, 0, AUTH_HANDLE, NULL, "N8NProject8CProgramE", 0},
+    /* ---- exercise (engineer 136, 28 Nov): an army's (or army group's) exercise, as the battle plan bar's exercise
+     * button posts it (Shift+click = stop at the training maximum). COrderSetTrainingCommand (0x30; factory 1.20
+     * 0x100956390, vtable 0x103519fa0): the orders group's handle +0x24 (field 0x3f, as every order command), start 1 /
+     * stop 0 +0x2c (0x2fba), stop at the maximum +0x2d (0x4a84); the factory zeroes both. Its "can do" resolves the
+     * handle and casts it to COrdersGroup; its execution sets the group (an army group: each of its armies) through the
+     * same setter. One command per group. The same code in 1.19.4.1 and 1.20.1.0. */
+    {"exercise", "exercise.set", "COrderSetTrainingCommand", 0x30, BUILD_FIELDS, CTOR_NONE, 0, 0x24, "12COrdersGroup", 3,
+     {{"group", 0x24, FK_REF, 0, 0x3f, 0}, {"on", 0x2c, FK_U8, 0, 0x2fba, 0, 1}, {"stop_at_max", 0x2d, FK_U8, 0, 0x4a84, 0, 2}},
+     OBJ2_NONE, 0},
     /* ---- move (engineer 105, 28 Nov): a division's move order, as the right click on a province posts it. Read from
      * 1.20.0.0 and 1.19.4.1 (identical code): CMoveCommand 10402 (0x88; factory 1.20 0x100b403b0, vtable 0x103526f28)
      * holds a unit action at +0x28 (its own serializer writes everything through that action, so no field of the command
