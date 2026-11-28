@@ -291,6 +291,14 @@ pub(super) struct Memory {
     pulled: HashMap<String, GameHour>,
     /// Divisions sent out of overdrawn provinces and where they go.
     spread: Vec<Spread>,
+    /// engineer 145 (plan_volunteers.rs): per `volunteers` row id, the country its `side` resolved to when it was
+    /// first sent (the recall goes to the same one), the division ids the game took (the recall names them) and the
+    /// ids of a send's later groups (one group per call); the countries whose relations the attaché rule started to
+    /// improve (stopped once the attaché is accepted).
+    pub(super) volunteer_side: HashMap<String, String>,
+    pub(super) volunteer_sent: HashMap<String, Vec<String>>,
+    pub(super) volunteer_rest: HashMap<String, Vec<String>>,
+    pub(super) attache_improving: HashSet<String>,
 }
 
 /// Divisions sent out of an overdrawn province (supply.split_overdrawn), in their own army.

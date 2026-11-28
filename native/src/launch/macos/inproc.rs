@@ -906,9 +906,25 @@ pub(super) fn transfers_executed(wings: &[super::airread::Wing], want: &[(u64, i
     })
 }
 
+/// engineer 145: the answer of an order the module handed back when the caller asked for no mouse fallback (the
+/// executor's war turns: a mouse order there held the turn 8-54 s): nothing was sent by either path.
+pub(super) fn mouse_declined(what: &str) -> Error {
+    Error::new(
+        "mouse_declined",
+        format!("The in-process module handed {what} back (its own refusal or no answer) and no_mouse was set: nothing was sent; the next turn tries again"),
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_declined_mouse_fallback_is_its_own_code_and_says_nothing_was_sent() {
+        let e = mouse_declined("this air order");
+        assert_eq!(e.code, "mouse_declined");
+        assert!(e.message.contains("nothing was sent"), "{}", e.message);
+    }
 
     #[test]
     fn off_unix_no_route_exists_and_the_reason_is_named() {

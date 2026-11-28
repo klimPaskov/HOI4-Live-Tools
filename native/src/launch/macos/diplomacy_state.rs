@@ -1158,7 +1158,7 @@ pub(super) fn war_joiners(process: &dyn Process, target: &str) -> Result<Vec<Str
 }
 
 pub(super) fn countries_tool() -> Value {
-    json!({"name":"hoi4_diplomacy_countries","description":"Read-only (memory, no input, no pause): the countries of the world with what the player's own diplomacy shows about them: tag, name, number of states owned, faction name and members' faction, overlord, and the relations between the player and the country (war, guarantee given/received, non-aggression pact, military access each way, subject, lend-lease, docking rights, embargo...). Filters: query (tag or name part), relation (kind such as guarantee, non_aggression, military_access, subject, war), faction (name part), only_with_states (default true), limit (default 50, max 200) and offset. The actions available toward one country are listed by hoi4_diplomacy {country}; enemy opinion, AI intentions and anything hidden are not read.","inputSchema":{"type":"object","properties":{"query":{"type":"string","maxLength":64},"relation":{"type":"string","maxLength":48},"faction":{"type":"string","maxLength":64},"only_with_states":{"type":"boolean"},"limit":{"type":"integer","minimum":1,"maximum":200},"offset":{"type":"integer","minimum":0}},"additionalProperties":false}})
+    json!({"name":"hoi4_diplomacy_countries","description":"Read-only (memory, no input, no pause): the countries of the world with what the player's own diplomacy shows about them: tag, name, number of states owned, faction name and members' faction, overlord, and the relations between the player and the country (war, guarantee given/received, non-aggression pact, military access each way, subject, lend-lease, docking rights, embargo...), the ruling ideology (ideology: its group key from common/ideologies) and the countries it is at war with (at_war_with: a civil war's sides, a country created in the game written ?<index>). Filters: query (tag or name part), relation (kind such as guarantee, non_aggression, military_access, subject, war), faction (name part), only_with_states (default true), limit (default 50, max 200) and offset. The actions available toward one country are listed by hoi4_diplomacy {country}; enemy opinion, AI intentions and anything hidden are not read.","inputSchema":{"type":"object","properties":{"query":{"type":"string","maxLength":64},"relation":{"type":"string","maxLength":48},"faction":{"type":"string","maxLength":64},"only_with_states":{"type":"boolean"},"limit":{"type":"integer","minimum":1,"maximum":200},"offset":{"type":"integer","minimum":0}},"additionalProperties":false}})
 }
 
 pub(super) fn countries(
@@ -1241,6 +1241,8 @@ pub(super) fn countries(
             )?;
             let mut overlord = None;
             let mut with_me: Vec<Value> = Vec::new();
+            // engineer 145: the wars the world map shows (a civil war's sides find each other here)
+            let mut at_war_with: Vec<String> = Vec::new();
             for ptr in ptrs {
                 if ptr == 0 {
                     continue;
@@ -1248,6 +1250,13 @@ pub(super) fn countries(
                 if let Some(rel) = read_relation(r, image, ptr)? {
                     if rel.kind == Kind::Subject && rel.b == *tag {
                         overlord = Some(names.code(rel.a));
+                    }
+                    if rel.kind == Kind::War {
+                        let other = if rel.a == *tag { rel.b } else { rel.a };
+                        let code = names.code(other);
+                        if other != *tag && !at_war_with.contains(&code) {
+                            at_war_with.push(code);
+                        }
                     }
                 }
                 if *tag != me {
@@ -1273,9 +1282,12 @@ pub(super) fn countries(
                     continue;
                 }
             }
+            // engineer 145: the ruling party's ideology group, as the diplomacy view shows it for any country
+            let ideology = super::intel_live::ruling_ideology(r, *country).ok();
             rows.push(
                 json!({"tag":code,"name":name,"states":states,"is_player":*tag == me,
-                "faction":faction,"overlord":overlord,"relations_with_player":with_me}),
+                "faction":faction,"overlord":overlord,"ideology":ideology,"at_war_with":at_war_with,
+                "relations_with_player":with_me}),
             );
         }
         let total = rows.len();
@@ -1292,7 +1304,8 @@ pub(super) fn countries(
         "offset":offset,"countries":rows,
         "validation":{"relations":"same pointer in both countries' relation lists (validated live 25 Oct 2026); direction from the first party tag",
             "names":"country name string at CCountry+0x10",
-            "gaps":["opinion","ideology","army strength (hidden information, never read)"]},
+            "ideology":"the ruling party's ideology group key (common/ideologies), null where the build's politics layout is not mapped",
+            "gaps":["opinion","army strength (hidden information, never read)"]},
         "observation_paused_game":false,"input_authorized":false,
         "freshness":{"elapsed_ms":started.elapsed().as_secs_f64()*1000.0}}),
     )

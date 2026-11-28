@@ -110,6 +110,22 @@ pub(super) fn transfer_outcome(
     }
 }
 
+/// engineer 145: the ids of the divisions that left our army, added to a send's settled outcome (`sent`), so the
+/// caller can recall exactly those (they stand in the receiver's division list, in no army of ours).
+pub(super) fn with_sent(outcome: journal::Outcome, sent: Vec<String>) -> journal::Outcome {
+    match outcome {
+        journal::Outcome::Reached(mut v) => {
+            v["sent"] = json!(sent);
+            journal::Outcome::Reached(v)
+        }
+        journal::Outcome::Diverged(mut v) => {
+            v["sent"] = json!(sent);
+            journal::Outcome::Diverged(v)
+        }
+        other => other,
+    }
+}
+
 /// How many divisions the module's one posted action carried (a send's first group), from its reply.
 pub(super) fn divisions_posted(body: &Value) -> Option<usize> {
     let m = if body.get("module").is_some() {
@@ -277,6 +293,16 @@ mod tests {
             journal::Outcome::Diverged(v) => assert_eq!(v["not_taken"], 1),
             _ => panic!("expected diverged"),
         }
+        // engineer 145: the ids that left ride on the outcome for the recall
+        let sent = vec!["00000033:0000000e".to_string()];
+        match with_sent(transfer_outcome(1, 1, 1, &[]), sent.clone()) {
+            journal::Outcome::Reached(v) => assert_eq!(v["sent"][0], "00000033:0000000e"),
+            _ => panic!("expected reached"),
+        }
+        assert!(matches!(
+            with_sent(transfer_outcome(0, 1, 1, &[]), sent),
+            journal::Outcome::Unknown
+        ));
     }
 
     #[test]
