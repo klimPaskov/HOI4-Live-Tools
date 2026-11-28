@@ -162,6 +162,14 @@ int main(int argc, char **argv) {
         else if (!strcmp(argv[a], "trait_got")) got = t.st2.trait_got;
         else if (!strcmp(argv[a], "trait_offs")) got = ((uint64_t)t.st2.trait_arr_off << 32) | ((uint64_t)t.st2.trait_cnt_off << 16) | t.st2.trait_tok_off;
         /* engineer 131: the faction goal database (CAddFactionGoalCommand's reader) and the faction's goal list */
+        /* engineer 136: faction2 (the political advisors, the intelligence slots, the joint research list) */
+        else if (!strcmp(argv[a], "f2_adv")) { const cmd_type *f = stage2_find(&t.st2, "faction2.intel_slot"); fprintf(stderr, "faction2.intel_slot: %s\n", f ? f->evidence : "?");
+            got = t.st2.f2_slot_ok ? ((uint64_t)t.st2.f2_chars_off << 48) | ((uint64_t)t.st2.f2_adv_list_off << 40) | ((uint64_t)t.st2.f2_adv_cnt_off << 32) |
+                  ((uint64_t)t.st2.f2_adv_char_off << 24) | ((uint64_t)t.st2.f2_char_tok_off << 16) | t.st2.f2_adv_slot_off : 0; }
+        else if (!strcmp(argv[a], "f2_slots")) got = t.st2.f2_slot_ok ? ((uint64_t)t.st2.f2_slots_off << 48) | ((uint64_t)t.st2.f2_recs_off << 32) |
+                  ((uint64_t)t.st2.f2_rec_stride << 16) | ((uint64_t)t.st2.f2_nslots << 8) | t.st2.f2_rec_tag_off : 0;
+        else if (!strcmp(argv[a], "f2_prog")) { const cmd_type *f = stage2_find(&t.st2, "faction2.program"); fprintf(stderr, "faction2.program: %s\n", f ? f->evidence : "?");
+            got = t.st2.f2_prog_ok ? ((uint64_t)t.st2.f2_prog_off << 32) | ((uint64_t)t.st2.f2_prog_data_off << 16) | ((uint64_t)t.st2.f2_prog_cnt_off << 8) | t.st2.f2_prog_handle_off : 0; }
         else if (!strcmp(argv[a], "fg_got")) { const cmd_type *fg = stage2_find(&t.st2, "faction.goal"); got = t.st2.fg_got; fprintf(stderr, "faction.goal: %s\n", fg ? fg->evidence : "?"); }
         else if (!strcmp(argv[a], "fg_hash")) got = ((uint64_t)t.st2.fg_data_off << 48) | ((uint64_t)t.st2.fg_mask_off << 40) | ((uint64_t)t.st2.fg_probe_off << 32) |
                                                  ((uint64_t)t.st2.fg_stride << 24) | ((uint64_t)t.st2.fg_dist_off << 16) | ((uint64_t)t.st2.fg_tok_off << 8) | t.st2.fg_val_off;

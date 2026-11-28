@@ -35,6 +35,7 @@ its mouse path.
 | faction | S32-FACTION | not run: a faction goal by its key and the spymaster role (hoi4_diplomacy_act faction_goal / become_spymaster), off under `auto` |
 | decrypt | S33-DECRYPT | not run: start / stop decrypting a country and activate a broken cipher (hoi4_agency_upgrade decryption), off under `auto` |
 | cfocus | S34-CFOCUS | not run: set and drop the continuous focus (hoi4_focus_start continuous), off under `auto` |
+| faction2 | S36-FACTION2 | not run: an advisor in a faction intelligence slot, a facility into the joint research, a scientist on it (hoi4_diplomacy_act faction_intel_slot / faction_program / faction_attach_scientist), off under `auto` |
 | multiplayer | S1-MP, S2-MP | not run (needs two clients); every post refuses outside single player |
 
 ## Proof state of the registered tools (23 November 2026)
@@ -1541,3 +1542,32 @@ T8 plain load of a save made after T4: the same focus active, read the same.
 T9 the executor: continuous_focus [<locked or refused one>, industrial_focus]: the first refused and resting 7 days while the
 second is set once; no repeat within 30 days.
 Pass: T0-T9, no window opened by the tool, the read matching the palette. Then IPC_LIVE_PASSED for cfocus may be set to 1.
+
+## Session S36-FACTION2: the faction's intelligence slots and joint research by command (in process, family `faction2`; about 25 minutes) -- any time
+Build: e136 (tools 136). Module family `faction2` named in HOI4_INPROC_POST and HOI4_BACKEND=inprocess. A 1.20.x save where
+we are in a faction (leader or member) with some faction initiative, at least one political advisor whose trait the defines
+list in FACTION_INTELLIGENCE_ALLOWED_ADVISOR_TRAIT (Germany 1936: Wilhelm Canaris after hiring, or any country whose
+advisor has such a trait), and at least one own special project facility. No mouse path: every step posts or refuses.
+T0 hello: families.faction2 resolved (on true with the family named), live_passed false; the scan evidence of
+faction2.intel_slot names "advisors country +0xd98 list +0x40 count +0xc character +0x10 token +0x14 slot +0x70; slots
+faction +0x700 records +0x90 x0x178 (4) holder +0x8", faction2.program names "joint research faction +0x690 handles +0x8
+count +0x14; facility handle +0x8"; stage2_on 90 on 1.20.1.
+T1 hoi4_diplomacy_act {action: faction_intel_slot, list: true}: the four slots and the allowed advisors of the game files
+with their traits; nothing posted.
+T2 {action: faction_intel_slot, intel_slot: head_of_operations, advisor: <our allowed advisor's character key>}: expect
+backend inprocess, posted 1, executed 1 (read_back true) within 3 s; the faction view's intelligence panel shows the advisor
+in that slot and the initiative drops by the defines' cost. Note the read-back time.
+T3 an advisor of the files without an allowed trait: advisor_not_allowed, nothing posted. An allowed key we have not got
+(another country's character): the module refuses "no political advisor of character ...", nothing posted.
+T4 a slot another member holds (if any): refused_by_game_check, nothing posted, the view unchanged.
+T5 hoi4_special_projects: note a facility id; {action: faction_program, facility: <id>}: posted 1, executed 1 (read_back
+true); the faction view's joint research lists the facility. The call again: refused_by_game_check or executed with no
+second entry (note which); a facility id we do not own: invalid_target, nothing posted.
+T6 {action: faction_attach_scientist, scientist: <our scientist's character id>, facility: <the T5 facility>}: posted 1;
+the joint research view shows the scientist on the facility (no module read-back: confirm on screen).
+T7 outside a faction (another save): faction_intel_slot and faction_program refused_by_game_check, nothing posted, no crash.
+T8 the executor: a plan with faction.intel_slots [{slot: head_of_cryptology, advisor: <allowed>}, {slot:
+head_of_operations, advisor: <not allowed>}] and faction.programs [{facility: <id>}]: the first slot once, the second
+settled with a note (advisor_not_allowed), then the facility; no repeat.
+Pass: T0-T8, no window opened by the tool, the advisor's exact class accepted (a refusal "not_a_live_object" in T2 means the
+advisor list's entry is not exactly a CAdvisor: stop and report). Then IPC_LIVE_PASSED for faction2 may be set to 1.

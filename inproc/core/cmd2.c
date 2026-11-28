@@ -545,6 +545,37 @@ const cmd_spec CMD2_SPECS[] = {
      AUTH_TAG_PTR, "24CContinuousNationalFocus"},
     {"cfocus", "cfocus.drop", "CDropContinuousFocusCommand", 0x28, BUILD_FIELDS, CTOR_NONE, 0, 0x24, "8CCountry", 1,
      {{"tag", 0x24, FK_TAG, 0, 0x289a, 0}}, OBJ2_NONE, 0, AUTH_TAG_PTR, "8CCountry"},
+    /* ---- faction2 (engineer 136, 28 Nov): the faction's intelligence slots and its joint research, as the faction
+     * view posts them. Read from 1.20.0.0 (1.20.1.0 identical). A family of its own: the faction family's live session
+     * (S32-FACTION) may pass before these are built into a binary.
+     * intel_slot: NFactions::CUpdateIntelligenceAdvisorSlotCommand (0x38; factory 0x100f32590, vtable 0x1035466b0): tag
+     * +0x24 (0x283e), the advisor by POINTER +0x28 (written as its character's token, 0x28d6; the reader resolves it in
+     * the country's own advisors: country +0xd98 (characters) +0x40 list, a CAdvisor whose character (+0x10) token
+     * (+0x14) matches and whose slot string (+0x70) is "political_advisor"), the slot +0x30 (0x3442; 0 spymaster,
+     * 1 head of cryptology, 2 head of counter intelligence, 3 head of operations; the factory's default 2). "Can do"
+     * (0x100f30a60): the country's faction (country +0xd30 -> +0x2c0), the slot record (faction +0x700, records +0x90,
+     * 0x178 bytes: advisor +0, holder tag +8) held by us already, or free, or held by a country we may displace by this
+     * command (else "use the diplomatic action"), and the faction initiative the define names. The allowed advisor traits
+     * (NFactions FACTION_INTELLIGENCE_ALLOWED_ADVISOR_TRAIT) are the view's filter, not the command's: the MCP tool
+     * checks them from the game's files before it asks. Auth: the sender controls the tag. */
+    {"faction2", "faction2.intel_slot", "N9NFactions37CUpdateIntelligenceAdvisorSlotCommandE", 0x38, BUILD_FIELDS, CTOR_NONE, 0,
+     0x24, "8CAdvisor", 3, {{"tag", 0x24, FK_TAG, 0, 0x283e, 0}, {"advisor", 0x28, FK_PTR, 0, 0x28d6, 0},
+     {"slot", 0x30, FK_I32, 0, 0x3442, 2, 1}}, OBJ2_NONE, 0, AUTH_TAG_PTR, "8CAdvisor"},
+    /* program: NFactions::CAddFactionProgramCommand (0x30; factory 0x100f32260, vtable 0x103546100): an own facility
+     * (NProject::CProgram handle +0x24, 0x4008) into the faction's joint research, tag +0x2c (0x283e). "Can do"
+     * (0x100f2e1b0): the facility resolves as a CProgram, the country has a faction, the faction initiative the define
+     * names. Execution (0x100f2e3e0) adds the facility's handle to the faction's program list (faction +0x690: handles
+     * +0x8, count +0x14). Auth: the sender controls the tag AND owns the facility */
+    {"faction2", "faction2.program", "N9NFactions25CAddFactionProgramCommandE", 0x30, BUILD_FIELDS, CTOR_NONE, 0, 0x24,
+     "N8NProject8CProgramE", 2, {{"facility", 0x24, FK_REF, 0, 0x4008, 0}, {"tag", 0x2c, FK_TAG, 0, 0x283e, 0}}, OBJ2_NONE, 0,
+     AUTH_HANDLE},
+    /* attach_scientist: NFactions::CFactionAttachScientistCommand (0x38; factory 0x100f32390, vtable 0x1035462a0): a
+     * facility of the faction's joint research (CProgram handle +0x24, 0x4008; an ally's too) and an own scientist
+     * (CCharacter handle +0x2c, 0x4005). "Can do" (0x100f2ebd0): the facility and the scientist resolve, the facility is
+     * in the faction's program, the cost. Auth (0x100f2eea0): the scientist's owner is the sender. */
+    {"faction2", "faction2.attach_scientist", "N9NFactions30CFactionAttachScientistCommandE", 0x38, BUILD_FIELDS, CTOR_NONE, 0,
+     0x2c, "10CCharacter", 2, {{"scientist", 0x2c, FK_REF, 0, 0x4005, 0}, {"facility", 0x24, FK_REF, 0, 0x4008, 0}},
+     OBJ2_CAST, 0, AUTH_HANDLE, NULL, "N8NProject8CProgramE", 0},
     /* ---- move (engineer 105, 28 Nov): a division's move order, as the right click on a province posts it. Read from
      * 1.20.0.0 and 1.19.4.1 (identical code): CMoveCommand 10402 (0x88; factory 1.20 0x100b403b0, vtable 0x103526f28)
      * holds a unit action at +0x28 (its own serializer writes everything through that action, so no field of the command
@@ -1651,6 +1682,7 @@ static void scan_diplo_catalog(const scan_image *im, const post_layout *pl, stag
 static int scan_trait_db(const scan_image *im, const post_layout *pl, cmd_type *ct, stage2_table *t);
 static int scan_faction_goals(const scan_image *im, const post_layout *pl, cmd_type *ct, stage2_table *t);
 static int scan_cfocus_db(const scan_image *im, const post_layout *pl, cmd_type *ct, stage2_table *t);
+static int scan_faction2(const scan_image *im, const post_layout *pl, stage2_table *t);
 int scan_stage2(const scan_image *im, const post_layout *pl, uint64_t gs_global, stage2_table *t) {
     memset(t, 0, sizeof *t);
     scan_stage2_common(im, pl, gs_global, &t->common);
@@ -1678,6 +1710,7 @@ int scan_stage2(const scan_image *im, const post_layout *pl, uint64_t gs_global,
     on -= scan_trait_db(im, pl, (cmd_type *)stage2_find(t, "leader.learn_trait"), t); /* engineer 127 */
     on -= scan_faction_goals(im, pl, (cmd_type *)stage2_find(t, "faction.goal"), t); /* engineer 131 */
     on -= scan_cfocus_db(im, pl, (cmd_type *)stage2_find(t, "cfocus.set"), t); /* engineer 133 */
+    on -= scan_faction2(im, pl, t); /* engineer 136 */
     /* every type must agree on the "sender controls" check and the generic lookup (one game, one rule) */
     for (int i = 1; i < t->n; i++)
         if (t->t[i].ok && t->t[0].ok &&
@@ -2205,4 +2238,101 @@ const char *stage2_json(const stage2_table *t, char *buf, size_t n) {
     }
     if (at < n) snprintf(buf + at, n - at, "}");
     return buf;
+}
+
+/* engineer 136: the faction2 facts, each from the code of the command that uses it; a type without its facts stays off.
+ * intel_slot: (1) its reader walks the player's advisors: call country_of; call characters getter (its tail: mov rax,
+ *   [rbx+CH]; add rsp,0x10; pop; pop; pop; ret); call list getter (lea rax,[rdi+L]); movsxd r12,[rax+CNT]; test r12,r12;
+ *   then per entry: call char getter (mov rax,[rdi+C]); cmp [rax+TOK],r14d; jne; mov rdi,[r13+rbx]; call slot getter
+ *   (lea rax,[rdi+S]). (2) its "can do": mov rdi,[rax+FACTION]; test; je; add rdi,SLOTS; mov esi,[r14+SLOT]; call get
+ *   (cmp esi,N; jne; xor eax,eax; ret; push rbp; ...; movsxd rax,esi; imul rax,rax,STRIDE; add rax,[rdi+RECS]; pop; ret);
+ *   the holder: test rax,rax; je; mov r12,rax; mov eax,[rax+TAG]. (3) its execution's setter agrees (mov r12,[rdi+RECS];
+ *   movsxd rax,esi; imul r13,rax,STRIDE; mov [r12+r13],rcx (the advisor at +0); mov eax,[r12+r13+TAG]).
+ * program: its execution: mov r14,[rax+FACTION]; lea rdi,[r14+PROG]; mov rsi,r15; call add; the add: mov eax,[r12+CNT];
+ *   test eax,eax; jle; mov rcx,[r12+DATA]; mov esi,[r14+H]; mov edi,[r14+H+4] (the facility's own handle). */
+static void f2_off(cmd_type *ct, int step) {
+    if (!ct || !ct->ok) return;
+    ct->ok = 0;
+    snprintf(ct->evidence + strlen(ct->evidence), sizeof ct->evidence - strlen(ct->evidence), "; faction2 facts not found (step %d)", step);
+}
+static int scan_faction2(const scan_image *im, const post_layout *pl, stage2_table *t) {
+    int off = 0, step = 0;
+    cmd_type *is = (cmd_type *)stage2_find(t, "faction2.intel_slot"), *pg = (cmd_type *)stage2_find(t, "faction2.program");
+    t->f2_slot_ok = t->f2_prog_ok = 0;
+    if (is && (is->conf & C_SLOTS)) {
+        uint32_t c[8], d[2]; unsigned m = 0;
+        uint64_t rd = 0, ex = 0;
+        const uint8_t *b;
+        if (!scan_q(im, is->vtable + pl->auth_slot + 0x18, &rd) || !in_text(im, rd)) { step = __LINE__; goto slot_off; }
+        long p = pfind_at(im, rd, 0x180, "e8 D 48 89 c7 e8 D 48 89 c7 e8 D 4c 63 60 B 4d 85 e4", c, 4, &m);
+        if (p < 0 || m != 1) { step = __LINE__; goto slot_off; }
+        uint64_t chars = rd + (uint64_t)p + 13 + (int64_t)(int32_t)c[1], lst = rd + (uint64_t)p + 21 + (int64_t)(int32_t)c[2];
+        t->f2_adv_cnt_off = c[3];
+        if (pfind_at(im, chars, 0x80, "48 8b 83 D 48 83 c4 10 5b 41 5e 5d c3", d, 1, &m) < 0 || m != 1) { step = __LINE__; goto slot_off; }
+        t->f2_chars_off = d[0];
+        b = scan_ptr(im, lst, 10);
+        if (!b || !cmd_pmatch(b, 10, "55 48 89 e5 48 8d 47 B 5d c3", d, 1)) { step = __LINE__; goto slot_off; }
+        t->f2_adv_list_off = d[0];
+        long q = pfind_at(im, rd, 0x180, "49 8b 7c 1d 00 e8 D 44 39 70 B 75 B 49 8b 7c 1d 00 e8 D", c, 4, &m);
+        if (q < 0 || m != 1) { step = __LINE__; goto slot_off; }
+        uint64_t chg = rd + (uint64_t)q + 10 + (int64_t)(int32_t)c[0], slg = rd + (uint64_t)q + 26 + (int64_t)(int32_t)c[3];
+        t->f2_char_tok_off = c[1];
+        b = scan_ptr(im, chg, 10);
+        if (!b || !cmd_pmatch(b, 10, "55 48 89 e5 48 8b 47 B 5d c3", d, 1)) { step = __LINE__; goto slot_off; }
+        t->f2_adv_char_off = d[0];
+        b = scan_ptr(im, slg, 10);
+        if (!b || !cmd_pmatch(b, 10, "55 48 89 e5 48 8d 47 B 5d c3", d, 1)) { step = __LINE__; goto slot_off; }
+        t->f2_adv_slot_off = d[0];
+        uint32_t slot_field = 0;
+        for (int i = 0; i < is->spec->nf; i++) if (is->spec->f[i].kind == FK_I32) slot_field = is->spec->f[i].off;
+        long v = pfind_at(im, is->valid_fn, 0x200, "48 8b b8 D 48 85 ff 0f 84 D 48 81 c7 D 41 8b 76 B e8 D", c, 5, &m);
+        if (v < 0 || m != 1 || c[3] != slot_field || !t->fg_holder_off || c[0] != t->fg_faction_off) { step = __LINE__; goto slot_off; }
+        t->f2_slots_off = c[2];
+        uint64_t get = is->valid_fn + (uint64_t)v + 32 + (int64_t)(int32_t)c[4];
+        b = scan_ptr(im, get, 0x20);
+        if (!b || !cmd_pmatch(b, 0x1f, "83 fe B 75 03 31 c0 c3 55 48 89 e5 48 63 c6 48 69 c0 D 48 03 87 D 5d c3", c, 3)) { step = __LINE__; goto slot_off; }
+        t->f2_nslots = c[0]; t->f2_rec_stride = c[1]; t->f2_recs_off = c[2];
+        b = scan_ptr(im, is->valid_fn + (uint64_t)v + 32, 0x10);
+        if (!b || !cmd_pmatch(b, 15, "48 85 c0 0f 84 D 49 89 c4 8b 40 B", d, 2)) { step = __LINE__; goto slot_off; }
+        t->f2_rec_tag_off = d[1];
+        if (!scan_q(im, is->vtable + 0x58, &ex) || !in_text(im, ex)) { step = __LINE__; goto slot_off; }
+        long e = pfind_at(im, ex, 0x300, "8b 73 B 8b 53 B 48 8b 4b B 4c 89 e7 e8 D", c, 4, &m);
+        if (e < 0 || m != 1) { step = __LINE__; goto slot_off; }
+        uint64_t set = ex + (uint64_t)e + 18 + (int64_t)(int32_t)c[3];
+        if (pfind_at(im, set, 0x60, "4c 8b a7 D 48 63 c6 4c 69 e8 D 4b 89 0c 2c 43 8b 44 2c B", c, 3, &m) < 0 || m != 1 ||
+            c[0] != t->f2_recs_off || c[1] != t->f2_rec_stride || c[2] != t->f2_rec_tag_off) { step = __LINE__; goto slot_off; }
+        if (t->f2_nslots < 2 || t->f2_nslots > 16 || t->f2_rec_stride < 0x10 || t->f2_rec_stride > 0x1000) { step = __LINE__; goto slot_off; }
+        t->f2_slot_ok = 1;
+        snprintf(is->evidence + strlen(is->evidence), sizeof is->evidence - strlen(is->evidence),
+                 "; advisors country +0x%x list +0x%x count +0x%x character +0x%x token +0x%x slot +0x%x; slots faction +0x%x "
+                 "records +0x%x x0x%x (%u) holder +0x%x", t->f2_chars_off, t->f2_adv_list_off, t->f2_adv_cnt_off, t->f2_adv_char_off,
+                 t->f2_char_tok_off, t->f2_adv_slot_off, t->f2_slots_off, t->f2_recs_off, t->f2_rec_stride, t->f2_nslots, t->f2_rec_tag_off);
+        goto slot_done;
+    slot_off:
+        if (is->ok) off++;
+        f2_off(is, step);
+    slot_done:;
+    }
+    if (pg && (pg->conf & C_SLOTS)) {
+        uint32_t c[6]; unsigned m = 0; uint64_t ex = 0;
+        step = 0;
+        if (!scan_q(im, pg->vtable + 0x58, &ex) || !in_text(im, ex)) { step = __LINE__; goto prog_off; }
+        long e = pfind_at(im, ex, 0x200, "4c 8b b0 D 49 8d be D 4c 89 fe e8 D", c, 3, &m);
+        if (e < 0 || m != 1 || !t->fg_holder_off || c[0] != t->fg_faction_off) { step = __LINE__; goto prog_off; }
+        t->f2_prog_off = c[1];
+        uint64_t add = ex + (uint64_t)e + 22 + (int64_t)(int32_t)c[2];
+        if (pfind_at(im, add, 0x100, "41 8b 44 24 B 85 c0 7e B 49 8b 4c 24 B 41 8b 76 B 41 8b 7e B", c, 5, &m) < 0 || m != 1 ||
+            c[4] != c[3] + 4) { step = __LINE__; goto prog_off; }
+        t->f2_prog_cnt_off = c[0]; t->f2_prog_data_off = c[2]; t->f2_prog_handle_off = c[3];
+        t->f2_prog_ok = 1;
+        snprintf(pg->evidence + strlen(pg->evidence), sizeof pg->evidence - strlen(pg->evidence),
+                 "; joint research faction +0x%x handles +0x%x count +0x%x; facility handle +0x%x", t->f2_prog_off,
+                 t->f2_prog_data_off, t->f2_prog_cnt_off, t->f2_prog_handle_off);
+        goto prog_done;
+    prog_off:
+        if (pg->ok) off++;
+        f2_off(pg, step);
+    prog_done:;
+    }
+    return off;
 }
