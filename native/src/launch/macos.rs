@@ -1860,7 +1860,7 @@ impl MacClock {
         if name == army_hq::TOOL {
             return army_hq::call(process, args);
         }
-        if name == abilities::TOOL {
+        if name == abilities::TOOL && !args.contains_key("trigger") {
             return abilities::call(process, args);
         }
         if name == "hoi4_intelligence" {
@@ -2199,6 +2199,10 @@ impl MacClock {
         }
         if name == learn_tools::ACT {
             return learn_tools::act(args, process, &self.keys, guard, authority, actions);
+        }
+        if name == abilities::TOOL {
+            // engineer 144: `trigger` uses the ability (module family `ability`); the read returned above
+            return abilities::trigger(args, process, guard, authority, actions);
         }
         if mio_act::TOOLS.contains(&name) {
             return mio_act::call(name, args, process, &self.keys, guard, authority, actions);
