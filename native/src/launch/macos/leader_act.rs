@@ -1287,7 +1287,7 @@ pub(super) fn call(
             ));
         }
         return Ok(catalog_listing(
-            &catalog(process)?,
+            catalog(process)?.as_ref(),
             read(process, super::units::leaders).ok().as_deref(),
         ));
     }
