@@ -24,7 +24,7 @@ use std::{path::Path, sync::Arc};
 
 pub(super) const SET_OP: &str = "cfocus.set";
 pub(super) const DROP_OP: &str = "cfocus.drop";
-const KEY_MAX: usize = 39;
+const KEY_MAX: usize = 63;
 const COUNTRY: Class = Class::new("CCountry", 0x357e388);
 const COUNTRY_CFOCUS: u64 = 0x1108;
 const CFOCUS_STATE: Class = Class::new("CCountryContinuousFocus", 0);
@@ -121,7 +121,7 @@ pub(super) fn set_request(id: &str) -> Result<Value> {
     {
         return Err(Error::new(
             "invalid_arguments",
-            "continuous focus id: letters, digits and _ (1..39)",
+            "continuous focus id: letters, digits and _ (1..63)",
         ));
     }
     let vals: Vec<i64> = id.bytes().map(i64::from).collect();

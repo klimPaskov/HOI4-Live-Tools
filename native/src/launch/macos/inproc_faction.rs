@@ -22,8 +22,8 @@ use std::{path::Path, sync::Arc};
 
 pub(super) const GOAL_OP: &str = "faction.goal";
 pub(super) const SPYMASTER_OP: &str = "faction.spymaster";
-/// The module takes a key of at most 39 characters (letters, digits, _).
-const KEY_MAX: usize = 39;
+/// The module takes a key of at most 63 characters (letters, digits, _).
+const KEY_MAX: usize = 63;
 
 /// One faction goal of the scripts.
 #[derive(Clone, Debug, PartialEq)]
@@ -136,7 +136,7 @@ pub(super) fn goal_request(key: &str) -> Result<Value> {
     {
         return Err(Error::new(
             "invalid_arguments",
-            "faction goal key: letters, digits and _ (1..39)",
+            "faction goal key: letters, digits and _ (1..63)",
         ));
     }
     let vals: Vec<i64> = key.bytes().map(i64::from).collect();
@@ -213,7 +213,9 @@ mod tests {
         assert_eq!(r["objs"], "0x0");
         assert_eq!(r["vals"], "97,98,95,49");
         assert!(goal_request("bad key").is_err());
-        assert!(goal_request(&"a".repeat(40)).is_err());
+        assert!(goal_request(&"a".repeat(64)).is_err());
+        // 72 of the 156 faction goals of 1.20.1 have keys longer than 32 (the module carries up to 63)
+        assert!(goal_request("faction_goal_secure_european_continent").is_ok());
         let s = spymaster_request().unwrap();
         assert_eq!(s["cmd"], SPYMASTER_OP);
         assert_eq!(s["objs"], "0x0");

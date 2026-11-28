@@ -373,6 +373,18 @@ typedef struct {
      * FNV-1a name hash +cf_hash_off and its name (a std::string) +cf_name_off) */
     uint64_t cf_got;
     uint32_t cf_arr_off, cf_cnt_off, cf_hash_off, cf_name_off;
+    /* engineer 136: faction2. The player's political advisors as the intelligence slot command's own reader walks them
+     * (country +f2_chars_off -> the characters; +f2_adv_list_off a list: data +0, count +f2_adv_cnt_off; a CAdvisor's
+     * character +f2_adv_char_off, the character's token +f2_char_tok_off, the advisor's slot string +f2_adv_slot_off);
+     * the faction's intelligence slots as its "can do" and execution read them (faction +f2_slots_off; records
+     * +f2_recs_off, f2_rec_stride bytes, f2_nslots of them: advisor pointer +0, holder tag +f2_rec_tag_off); the
+     * faction's joint research as the program command's execution adds to it (faction +f2_prog_off: handles
+     * +f2_prog_data_off, count +f2_prog_cnt_off; a facility's own handle +f2_prog_handle_off). The faction itself is
+     * country +fg_holder_off -> +fg_faction_off (the faction family's facts). */
+    int f2_slot_ok, f2_prog_ok;
+    uint32_t f2_chars_off, f2_adv_list_off, f2_adv_cnt_off, f2_adv_char_off, f2_char_tok_off, f2_adv_slot_off;
+    uint32_t f2_slots_off, f2_recs_off, f2_rec_stride, f2_nslots, f2_rec_tag_off;
+    uint32_t f2_prog_off, f2_prog_data_off, f2_prog_cnt_off, f2_prog_handle_off;
     int n;
     cmd_type t[CMD2_MAX];
     /* engineer 122: the diplomatic action catalog and the specs of its rows (the rows are t[n - ndyn .. n - 1]) */

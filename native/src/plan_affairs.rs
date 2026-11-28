@@ -2781,7 +2781,10 @@ enum ChoiceAnswer {
 fn choice_answer(ok: bool, code: &str) -> ChoiceAnswer {
     match (ok, code) {
         (true, _) => ChoiceAnswer::Done,
-        (false, "faction_goal_unknown" | "invalid_arguments") => ChoiceAnswer::Settle,
+        (
+            false,
+            "faction_goal_unknown" | "invalid_arguments" | "advisor_not_allowed" | "invalid_target",
+        ) => ChoiceAnswer::Settle,
         (false, "in_process_unavailable" | "catalog_unavailable") => ChoiceAnswer::NoRoute,
         _ => ChoiceAnswer::Wait,
     }
@@ -2841,6 +2844,34 @@ fn continuous_focus_step(state: &mut State, run: &Run<'_>) -> Result<Option<Stri
     Ok(None)
 }
 
+/// `faction.intel_slots` [{"slot", "advisor", "when"?}] and `faction.programs` [{"facility", "when"?}] not yet done:
+/// (done key, entry, hoi4_diplomacy_act arguments), slots first, in the plan's order.
+fn faction_seats(cfg: &Value, state: &State) -> Vec<(String, Value, Value)> {
+    let mut out = Vec::new();
+    for e in list(cfg, "intel_slots") {
+        let (slot, adv) = (text(&e["slot"]).trim(), text(&e["advisor"]).trim());
+        let key = format!("fintel:{slot}:{adv}");
+        if !slot.is_empty() && !adv.is_empty() && !state.done.contains_key(&key) {
+            let args = json!({"action": "faction_intel_slot", "intel_slot": slot, "advisor": adv});
+            out.push((key, e.clone(), args));
+        }
+    }
+    for e in list(cfg, "programs") {
+        let Some(f) = e["facility"].as_i64() else {
+            continue;
+        };
+        let key = format!("fprog:{f}");
+        if !state.done.contains_key(&key) {
+            out.push((
+                key,
+                e.clone(),
+                json!({"action": "faction_program", "facility": f}),
+            ));
+        }
+    }
+    out
+}
+
 fn faction_choices_step(state: &mut State, run: &Run<'_>) -> Result<Option<String>> {
     let (tools, plan, now) = (run.tools, run.plan, run.now);
     let cfg = &plan["faction"];
@@ -2851,7 +2882,9 @@ fn faction_choices_step(state: &mut State, run: &Run<'_>) -> Result<Option<Strin
         .map(|g| text(&g["goal"]).trim().to_string())
         .filter(|k| !k.is_empty() && !state.done.contains_key(&format!("fgoal:{k}")))
         .collect();
-    if (open.is_empty() && !spy) || state.skipped(now, "mfgo", "x") {
+    // engineer 136: the faction's intelligence slots and joint research (the module's faction2 family)
+    let seats = faction_seats(cfg, state);
+    if (open.is_empty() && !spy && seats.is_empty()) || state.skipped(now, "mfgo", "x") {
         return Ok(None);
     }
     let inside = tools
@@ -2885,6 +2918,32 @@ fn faction_choices_step(state: &mut State, run: &Run<'_>) -> Result<Option<Strin
             ChoiceAnswer::Wait => state.skip(now, "fgo", "spymaster", 7 * DAY),
         }
         return Ok(Some(format!("become_spymaster: {ok} {why}")));
+    }
+    for (key, entry, args) in seats {
+        if state.skipped(now, "fgo", &key) {
+            continue;
+        }
+        if let Some(why) = gate(state, tools, &entry["when"], now) {
+            note(state, "faction_goals", format!("{key}: {why}"));
+            state.skip(now, "fgo", &key, DAY);
+            continue;
+        }
+        let (ok, why) = state.act(tools, run.lease, "hoi4_diplomacy_act", args, "f2")?;
+        match choice_answer(ok, code(&why)) {
+            ChoiceAnswer::Done => {
+                state.done.insert(key.clone(), now);
+            }
+            ChoiceAnswer::Settle => {
+                state.done.insert(key.clone(), now);
+                note(state, "faction_goals", format!("{key}: {why}"));
+            }
+            ChoiceAnswer::NoRoute => {
+                note(state, "faction_goals", format!("{key}: {why}"));
+                state.skip(now, "mfgo", "x", 30 * DAY);
+            }
+            ChoiceAnswer::Wait => state.skip(now, "fgo", &key, 7 * DAY),
+        }
+        return Ok(Some(format!("faction {key}: {ok} {why}")));
     }
     for key in open {
         if state.skipped(now, "fgo", &key) {
@@ -6419,6 +6478,63 @@ mod tests {
             None
         );
         assert_eq!(actions(&tools).len(), 2);
+    }
+
+    #[test]
+    fn faction_seats_take_the_slots_then_the_joint_research_and_an_unallowed_advisor_settles() {
+        let plan = json!({"faction": {
+            "intel_slots": [{"slot": "head_of_operations", "advisor": "GER_canaris"},
+                            {"slot": "head_of_cryptology", "advisor": "GER_minister"}],
+            "programs": [{"facility": 3}]}});
+        let tools = fake(vec![(
+            "hoi4_diplomacy_state",
+            json!({"faction": {"in_faction": true}}),
+        )]);
+        let mut state = State::default();
+        assert_eq!(
+            step(&mut state, &tools, &plan, "l", START)
+                .unwrap()
+                .as_deref(),
+            Some("faction fintel:head_of_operations:GER_canaris: true Verified")
+        );
+        tools.refuse(
+            "hoi4_diplomacy_act faction_intel_slot",
+            "advisor_not_allowed",
+        );
+        let out = step(&mut state, &tools, &plan, "l", START + 1)
+            .unwrap()
+            .unwrap();
+        assert!(
+            out.contains("GER_minister: false advisor_not_allowed"),
+            "{out}"
+        );
+        tools.refuse(
+            "hoi4_diplomacy_act faction_program",
+            "refused_by_game_check",
+        );
+        let out = step(&mut state, &tools, &plan, "l", START + 2)
+            .unwrap()
+            .unwrap();
+        assert!(
+            out.starts_with("faction fprog:3: false refused_by_game_check"),
+            "{out}"
+        );
+        // the refused facility waits a week; the settled advisor is never asked again
+        assert_eq!(
+            step(&mut state, &tools, &plan, "l", START + 3).unwrap(),
+            None
+        );
+        tools.accept("hoi4_diplomacy_act faction_program");
+        assert_eq!(
+            step(&mut state, &tools, &plan, "l", START + 8 * DAY)
+                .unwrap()
+                .as_deref(),
+            Some("faction fprog:3: true Verified")
+        );
+        let sent = actions(&tools);
+        assert_eq!(sent.len(), 4);
+        assert_eq!(sent[0].1["intel_slot"], "head_of_operations");
+        assert_eq!(sent[3].1["facility"], 3);
     }
 
     #[test]

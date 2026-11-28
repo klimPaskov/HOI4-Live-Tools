@@ -4199,7 +4199,7 @@
           "items": {
             "type": "object",
             "properties": {
-              "goal": {"type": "string", "minLength": 1, "maxLength": 39, "pattern": "^[A-Za-z0-9_]+$", "description": "a faction goal key from common/factions/goals (hoi4_diplomacy_act faction_goal list:true)"},
+              "goal": {"type": "string", "minLength": 1, "maxLength": 63, "pattern": "^[A-Za-z0-9_]+$", "description": "a faction goal key from common/factions/goals (hoi4_diplomacy_act faction_goal list:true)"},
               "when": {"$ref": "#/definitions/predicate"},
               "why": {"type": "string", "description": "Free text for people and the player; never read by the executor."},
               "note": {"type": "string", "description": "Free text for people and the player; never read by the executor."}
@@ -4209,6 +4209,39 @@
           },
           "x-owner": "executor",
           "description": "the faction goals we set as faction leader, in order (hoi4_diplomacy_act faction_goal through the module's faction family): while we are in a faction, the first goal whose when holds and that is not set is sent, one a tick; the game's own check decides (a free slot of the goal's category, the goal available to the faction, the initiative); a refused goal waits a week while the next goal is tried; an unknown key is settled with a note (G104 G120 G125 G126 G190 G192-G196)"
+        },
+        "intel_slots": {
+          "type": "array",
+          "maxItems": 8,
+          "items": {
+            "type": "object",
+            "properties": {
+              "slot": {"type": "string", "enum": ["spymaster", "head_of_cryptology", "head_of_counter_intelligence", "head_of_operations"]},
+              "advisor": {"type": "string", "minLength": 1, "maxLength": 63, "pattern": "^[A-Za-z0-9_]+$", "description": "a political advisor's character key with a trait of the defines' FACTION_INTELLIGENCE_ALLOWED_ADVISOR_TRAIT (hoi4_diplomacy_act faction_intel_slot list:true)"},
+              "when": {"$ref": "#/definitions/predicate"},
+              "why": {"type": "string", "description": "Free text for people and the player; never read by the executor."}
+            },
+            "required": ["slot", "advisor"],
+            "additionalProperties": false
+          },
+          "x-owner": "executor",
+          "description": "our advisors in the faction's intelligence slots (hoi4_diplomacy_act faction_intel_slot through the module's faction2 family): while we are in a faction, the first entry whose when holds and that is not held is sent, one a tick; the game's own check decides (the slot free or ours, the initiative); a refusal waits a week while the next entry is tried; an advisor the files do not allow is settled with a note (G177)"
+        },
+        "programs": {
+          "type": "array",
+          "maxItems": 16,
+          "items": {
+            "type": "object",
+            "properties": {
+              "facility": {"type": "integer", "minimum": 0, "description": "our special project facility's id (hoi4_special_projects)"},
+              "when": {"$ref": "#/definitions/predicate"},
+              "why": {"type": "string", "description": "Free text for people and the player; never read by the executor."}
+            },
+            "required": ["facility"],
+            "additionalProperties": false
+          },
+          "x-owner": "executor",
+          "description": "our facilities added to the faction's joint research (hoi4_diplomacy_act faction_program through the module's faction2 family), the same order and answers as intel_slots (G197)"
         },
         "spymaster": {"type": "boolean", "x-owner": "executor", "description": "true: while we are in a faction, become its spymaster once (hoi4_diplomacy_act become_spymaster; the game's check wants an empty spymaster slot and the initiative); a refusal waits a week (G191)"},
         "call_allies": {
