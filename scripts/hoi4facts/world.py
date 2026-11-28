@@ -1325,6 +1325,8 @@ class World:
                                                       "version": get1(eq, "version_name") if isinstance(eq, list) else None,
                                                       "factories": num(get1(b, "requested_factories")),
                                                       "efficiency": num(get1(b, "efficiency")),
+                                                      "amount": num(get1(b, "amount")),      # a finite order
+                                                      "progress": num(get1(b, "progress")),  # of the first unit
                                                       "src": self.src(path, ln)})
                     run_effects(v, ctx, prod, with_line=True)
 

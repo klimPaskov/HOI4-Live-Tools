@@ -80,6 +80,7 @@ def dominance(sit, tag, mission="PATROL"):
 def growth(sit, tag, war_date):
     """(dominance added, ships added, rows): what the tag's start naval lines finish by war_date: each line's
     dockyards x NProduction.BASE_FACTORY_SPEED_NAV x (1 + its industrial_capacity_dockyard) x days / the ship's IC
+    + the history's progress, capped at the order's amount
     (the variant's modules when the designer reads them, else the hull's own cost) [prior: the history's lines kept,
     no new dockyards]."""
     from ..world import day_number
@@ -108,7 +109,9 @@ def growth(sit, tag, war_date):
             ic = _f(v.base_stats(h).get("build_cost_ic"))
         if ic <= 0:
             continue
-        made = ln["factories"] * speed * days / ic
+        made = ln["factories"] * speed * days / ic + _f(ln.get("progress"))
+        if ln.get("amount"):    # a finite order (amount ships, the first already progress done) stops there
+            made = min(made, _f(ln["amount"]))
         dom += made * _f(v.base_stats(h).get("naval_dominance_factor"))
         n += made
         rows.append({"hull": h, "version": ln.get("version"), "ships": round(made, 2), "ic": round(ic, 1)})
@@ -119,6 +122,12 @@ def sea_control(sit, enemies, mission="PATROL", war_date=None):
     t = _f(sit.define("NNavy.DOMINANCE_CONTROLLED_THRESHOLD_RATIO"), 0.6)
     need = t / (1 - t) if t < 1 else math.inf
     ours, our_ships, our_rows = dominance(sit, sit.tag, mission)
+    our_grown = None
+    if war_date:    # our own start naval lines, kept to the war date, on the same mission
+        gd, gn, grows = growth(sit, sit.tag, war_date)
+        ratio = mission_ratios(sit).get(mission, 1.0)
+        ours, our_ships = round(ours + gd * ratio, 1), round(our_ships + gn, 1)
+        our_grown = {"dominance": round(gd * ratio, 1), "ships": gn, "lines": grows}
     theirs = 0.0
     enemy_rows = {}
     for e in enemies:
@@ -133,7 +142,7 @@ def sea_control(sit, enemies, mission="PATROL", war_date=None):
         theirs += d
     regions = int(ours // (need * theirs)) if theirs > 0 else None
     return {"mission": mission, "threshold": t, "ratio_needed": round(need, 3), "ours": ours, "our_ships": our_ships,
-            "our_hulls": our_rows, "theirs": round(theirs, 1), "enemies": enemy_rows,
+            "our_hulls": our_rows, "our_grown": our_grown, "theirs": round(theirs, 1), "enemies": enemy_rows,
             "control_one_region": theirs == 0 or ours >= need * theirs,
             "regions_against_concentration": regions,
             "short_by": round(max(0.0, need * theirs - ours), 1),
@@ -211,6 +220,9 @@ def text_sea(r, tag="", date=""):
            f"against {r['theirs']:g}; a region needs {r['ratio_needed']:g} x theirs (threshold {r['threshold']:g})"]
     out.append(f"  control one region against their whole fleet: {r['control_one_region']}; short by {r['short_by']:g}; "
                f"regions at once against a concentrated enemy: {r['regions_against_concentration']}")
+    if r.get("our_grown"):
+        out.append(f"  ours includes +{r['our_grown']['dominance']:g} ({r['our_grown']['ships']:g} ships) from our start "
+                   f"naval lines by the war date [prior: lines kept, no new dockyards]")
     for e, x in r["enemies"].items():
         top = ", ".join(f"{h['n']} x {h['hull']} ({h['factor']:g})" for h in x["hulls"][:4])
         out.append(f"  {e}: {x['dominance']:g} from {x['ships']} ships: {top}"

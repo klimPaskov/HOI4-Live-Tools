@@ -106,7 +106,8 @@ def enemy_fighters(sit, tags, war_date=None):
                 if ic > 0 and days:
                     e0 = ln.get("efficiency")   # the line's own history efficiency, else the start factor
                     e0 = min(eff.cap, float(e0)) if isinstance(e0, (int, float)) and e0 > 0 else None
-                    add += ln["factories"] * eff.ic_per_factory(days, start=e0) / ic
+                    made = ln["factories"] * eff.ic_per_factory(days, start=e0) / ic
+                    add += min(made, float(ln["amount"])) if ln.get("amount") else made   # a finite order stops
             grown[t] = int(add)
             out[t] += grown[t]
         if any(grown.values()):
