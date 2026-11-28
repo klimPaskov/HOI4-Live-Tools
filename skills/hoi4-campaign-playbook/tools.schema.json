@@ -2472,7 +2472,7 @@
    "source": "--list-tools"
   },
   "hoi4_doctrines": {
-   "description": "Own doctrines read from game memory (no input, no lease, never pauses). Per folder (land, naval, air, special_forces): the grand doctrine (id, loc key, XP cost and type), every track with its subdoctrine, mastery, banked mastery and an estimate of unlocked rewards; army/navy/air experience; the temporary doctrine cost reductions with uses left. include_catalog:true adds, per empty slot, the adoptable grand doctrines or the subdoctrines of the track with their script costs and costs after the best reduction (availability triggers are not evaluated). Validated live: grand doctrines, experience and cost reductions; track mastery fields are validated:false until a track holds a subdoctrine on screen.",
+   "description": "Own doctrines read from game memory (no input, no lease, never pauses). Per folder (land, naval, air, special_forces): the grand doctrine (id, loc key, XP cost and type), every track with its subdoctrine, mastery, banked mastery and an estimate of unlocked rewards; army/navy/air experience; the temporary doctrine cost reductions with uses left. include_catalog:true adds, per empty slot, the adoptable grand doctrines or the subdoctrines of the track with their script costs and costs after the reductions held for the folder (the game adds them: price = base x (1 - sum); `cost_reduction` per folder) (availability triggers are not evaluated). Validated live: grand doctrines, experience and cost reductions; track mastery fields are validated:false until a track holds a subdoctrine on screen.",
    "inputSchema": {
     "additionalProperties": false,
     "properties": {
