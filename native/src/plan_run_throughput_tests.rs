@@ -855,3 +855,125 @@ fn an_overdue_war_takes_the_input_instead_of_waiting_for_its_next_tick() {
     watch.acted(START + DAY + 1);
     assert!(!watch.overdue(START + DAY + 2));
 }
+
+/// A war step with two orders: Army A's mode (its tool last needed the input) and a wing's
+/// mission (by command); each behind its own skip timer.
+fn mode_then_wing(
+    state: &mut State,
+    tools: &dyn Tools,
+    _plan: &Value,
+    lease: &str,
+    now: GameHour,
+) -> Result<Option<String>> {
+    if !state.skipped(now, "tmode", "A") {
+        state.skip(now, "tmode", "A", 2 * DAY);
+        let (ok, why) = state.act(
+            tools,
+            lease,
+            "hoi4_army_plan",
+            json!({"army": "A", "mode": "rush"}),
+            "op",
+        )?;
+        return Ok(Some(format!("mode A: {ok} {why}")));
+    }
+    if !state.skipped(now, "twing", "W") {
+        state.skip(now, "twing", "W", DAY);
+        let (ok, why) = state.act(
+            tools,
+            lease,
+            "hoi4_air_mission",
+            json!({"wing": "W", "mission": "cas"}),
+            "op",
+        )?;
+        return Ok(Some(format!("wing W: {ok} {why}")));
+    }
+    Ok(None)
+}
+
+#[test]
+fn a_deferred_war_order_keeps_its_turn_and_the_order_behind_it_goes_in_the_same_burst() {
+    // w129a (28 Nov 2026): Army Group 2's rush order was deferred at W-0.2 ('the lanes have this
+    // tick's input'); its mode timer stood two days for the order never sent; Verified at W+5.4
+    let game = Game::new(true);
+    let metered = Metered { inner: &game };
+    let mut state = State::default();
+    note_tool_input("hoi4_army_plan", true);
+    note_tool_input("hoi4_air_mission", false);
+    state.sched.input_yield = true;
+    let out = war_burst_for(
+        &mut state,
+        &metered,
+        &json!({}),
+        "l",
+        START,
+        mode_then_wing,
+        30,
+    )
+    .unwrap()
+    .unwrap();
+    assert!(out.contains("wing W: true"), "{out}");
+    assert_eq!(game.count("hoi4_air_mission"), 1, "the wing's order went");
+    assert_eq!(game.count("hoi4_army_plan"), 0, "the mode waited");
+    assert!(
+        !state.skipped(START, "tmode", "A"),
+        "the deferred order's timer is put back: it is decided again first"
+    );
+    assert!(
+        state.skipped(START, "twing", "W"),
+        "the sent order keeps its"
+    );
+    // the war's next input turn sends it
+    state.sched.input_yield = false;
+    war_burst_for(
+        &mut state,
+        &metered,
+        &json!({}),
+        "l",
+        START + 1,
+        mode_then_wing,
+        30,
+    )
+    .unwrap();
+    assert_eq!(game.count("hoi4_army_plan"), 1);
+}
+
+/// Three wings' missions by command, one a call.
+fn three_wings(
+    state: &mut State,
+    tools: &dyn Tools,
+    _plan: &Value,
+    lease: &str,
+    now: GameHour,
+) -> Result<Option<String>> {
+    for w in ["X", "Y", "Z"] {
+        if !state.skipped(now, "twing", w) {
+            state.skip(now, "twing", w, DAY);
+            let (ok, why) = state.act(
+                tools,
+                lease,
+                "hoi4_air_mission",
+                json!({"wing": w, "mission": "cas"}),
+                "op",
+            )?;
+            return Ok(Some(format!("wing {w}: {ok} {why}")));
+        }
+    }
+    Ok(None)
+}
+
+#[test]
+fn a_burst_rations_only_the_orders_that_need_the_input() {
+    // orders by command take milliseconds: `war.burst_orders` counts the mouse orders only
+    let plan = json!({"war": {"burst_orders": 1}});
+    let game = Game::new(true);
+    let metered = Metered { inner: &game };
+    let mut state = State::default();
+    war_burst_for(&mut state, &metered, &plan, "l", START, three_wings, 30).unwrap();
+    assert_eq!(game.count("hoi4_air_mission"), 3, "all three by command");
+    // by mouse the budget holds: one order
+    let game = Game::new(false);
+    let metered = Metered { inner: &game };
+    let mut state = State::default();
+    war_burst_for(&mut state, &metered, &plan, "l", START, three_wings, 30).unwrap();
+    assert_eq!(game.count("hoi4_air_mission"), 1, "one mouse order");
+}
