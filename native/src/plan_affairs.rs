@@ -47,6 +47,9 @@
 //!   production[].design  a design (a `designs` id, a design name or a design id number) the line of
 //!                that `equipment` switches to, once, through hoi4_design_set_production (line index from
 //!                hoi4_production_lines, design id from hoi4_designs; `accept_progress_loss` default true).
+//!                The switch carries no organisation; the organisation rule (mio_lines) puts the
+//!                plan's organisation back on the switched line next (switch first, organisation
+//!                after: the guides' R-SWITCH).
 //!                Mature-line guard: when the design's type (hoi4_designs hull_or_chassis) differs from the
 //!                line's equipment (a tier or chassis change keeps 30% or less of the line's efficiency),
 //!                a line whose efficiency (hoi4_production_lines output.efficiency, percent) is at least
@@ -1006,6 +1009,33 @@ fn old_gear_covers(
     }
 }
 
+/// Switch first, organisation after (guide rule R-SWITCH): a line is switched to its new design
+/// WITHOUT an organisation (the switch never carries one), and the organisation rule then puts the
+/// plan's organisation back on that same line. The line rule (mio_lines) remembers each line it
+/// attached once; after a switch that memory is cleared for the switched line, together with the
+/// weekly look's rest, so the next tick asks hoi4_mio_line for it again: a line the switch left
+/// without its organisation gets it back, a line that kept it answers already_attached.
+fn switched_line_takes_its_organisation_again(state: &mut State, line: &Value) {
+    let Some(handle) = line["line_handle"].as_str().filter(|h| !h.is_empty()) else {
+        return;
+    };
+    let (attached, any) = (format!("miol:{handle}"), format!("miolany:{handle}"));
+    let had = state.done.remove(&attached).is_some();
+    state.done.remove(&any);
+    state.unskip("miol", handle);
+    state.unskip("miol", "x");
+    if had {
+        note(
+            state,
+            "mio_lines",
+            format!(
+                "{}: switched without its organisation; the organisation goes back on the line next",
+                text(&line["equipment_id"])
+            ),
+        );
+    }
+}
+
 fn line_design_step(state: &mut State, run: &Run<'_>) -> Result<Option<String>> {
     let (tools, plan, now) = (run.tools, run.plan, run.now);
     let wanted = wanted_switches(plan, state);
@@ -1318,6 +1348,9 @@ fn line_design_step(state: &mut State, run: &Run<'_>) -> Result<Option<String>> 
         if ok || c == "already_building" {
             state.done.retain(|k, _| !k.starts_with(&fail_prefix));
             state.done.insert(key, now);
+            if ok {
+                switched_line_takes_its_organisation_again(state, &line);
+            }
         } else if c == "design_wrong_type" && sw.by_type.is_some() {
             // `replace` across families: the factories move instead (next ticks)
             state.done.insert(format!("pwrong:{key}"), now);
@@ -5218,6 +5251,55 @@ mod tests {
             None
         );
         assert_eq!(actions(&tools).len(), 1);
+    }
+
+    #[test]
+    fn a_switched_line_gets_its_organisation_after_the_switch() {
+        // guide rule R-SWITCH: the line switches without an organisation, then the plan's
+        // organisation is put on that same line again (the line rule had settled it before)
+        let tools = fake(vec![
+            (
+                "hoi4_production_lines",
+                json!({"lines": [
+                {"entry_index": 2, "line_kind": "military", "equipment_id": "medium_tank_chassis",
+                    "line_handle": "0x10"}]}),
+            ),
+            (
+                "hoi4_designs",
+                json!({"designs": [
+                {"design_id": 5194, "name": "Panzer III S", "production_lines": []}]}),
+            ),
+        ]);
+        let plan = json!({"manage": {"off": ["mio_traits"]},
+            "mio": [{"organisation": "GER_krupp_organization", "line": "medium_tank_chassis", "traits": [0]}],
+            "designs": [{"id": "t1", "kind": "tank", "base": "Panzer III", "name": "Panzer III S", "xp": 0}],
+            "production": [{"equipment": "medium_tank_chassis", "factories": 5, "design": "t1"}]});
+        let mut state = State::default();
+        state.done.insert("design:id:t1".into(), START);
+        // the organisation went on the line before the switch
+        state.done.insert("miol:0x10".into(), START);
+        state.skip(START, "miol", "x", 7 * DAY);
+        for at in START..START + 4 {
+            let _ = step(&mut state, &tools, &plan, "l", at);
+        }
+        let sent = actions(&tools);
+        let switch = sent
+            .iter()
+            .position(|(t, _)| t == "hoi4_design_set_production")
+            .expect("the line switched");
+        assert!(
+            sent[switch].1.get("organization").is_none(),
+            "switched without one"
+        );
+        let mio = sent
+            .iter()
+            .position(|(t, _)| t == "hoi4_mio_line")
+            .expect("the organisation went back on the line");
+        assert!(mio > switch, "organisation after the switch");
+        assert_eq!(sent[mio].1["line"], 2);
+        assert_eq!(sent[mio].1["organization"], "GER_krupp_organization");
+        assert!(state.done.contains_key("miol:0x10"));
+        assert!(state.affairs.notes["mio_lines"].contains("switched without its organisation"));
     }
 
     // ----- diplomacy

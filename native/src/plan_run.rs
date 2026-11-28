@@ -1981,6 +1981,12 @@ impl State {
         self.bad_set.insert(key.clone(), (now, self.wall_now()));
         self.bad.insert(key, now + hours);
     }
+    /// Ends a skip timer at once (the state it waited on changed).
+    fn unskip(&mut self, kind: &str, key: &str) {
+        let key = skip_key(kind, key);
+        self.bad.remove(&key);
+        self.bad_set.remove(&key);
+    }
     /// Whether a skip timer still runs. The timers count game hours; while the game stands
     /// still (the setup before the first unpause, a host's pause) no game hour passes, so a
     /// retry timer (a span of at most STILL_RETRY) set in the current game hour ends after the
