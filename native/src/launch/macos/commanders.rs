@@ -405,14 +405,16 @@ pub(super) fn entries(snap: &Snapshot) -> Vec<Value> {
                 Value::Null
             };
             let leader = leaders.get(&key(&a.name));
+            // a leader whose template did not read is in the roster by name only
+            let stats = leader.filter(|l| l.template_read);
             let listed = a.row.is_some() || !a.led.is_empty();
             json!({"name":a.name,"rank":rank,"rank_source":rank_source,"rank_validated":rank_validated,
                 "assigned_to":assigned_to,"promotion_needed_for_group":needs_promotion(true, matches!(a.row, Some((true, _)))),"assigned_to_count":a.led.len(),"available":available,
                 "stale":a.row.is_some_and(|(_, fresh)| !fresh) && a.led.is_empty(),
-                "skill":leader.map(|l| l.skill),"attack":leader.map(|l| l.attack),
-                "defense":leader.map(|l| l.defense),"planning":leader.map(|l| l.planning),
-                "logistics":leader.map(|l| l.logistics),
-                "traits":leader.map(|l| l.traits.clone()),"id":leader.map(|l| l.id.clone()),
+                "skill":stats.map(|l| l.skill),"attack":stats.map(|l| l.attack),
+                "defense":stats.map(|l| l.defense),"planning":stats.map(|l| l.planning),
+                "logistics":stats.map(|l| l.logistics),
+                "traits":stats.map(|l| l.traits.clone()),"id":leader.map(|l| l.id.clone()),
                 "in_country_leader_list":leader.is_some(),"listed_in_panel_or_assigned":listed,
                 "sources":sources,
                 "validated":false,
