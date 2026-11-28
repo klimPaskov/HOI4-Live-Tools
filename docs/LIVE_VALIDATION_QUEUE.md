@@ -20,7 +20,7 @@ its mouse path.
 | orders, orders2 | S4-ORDERS, S5-PLAN | passed 27 Nov |
 | units | S6-UNITS | passed 24 Nov |
 | picks | S7-PICKS | passed (F1/F2a/F4 24 Nov, F3 28 Nov) |
-| events | S8-EVENTS | stopped 24 Nov: the answer executes, the window stays open |
+| events | S8-EVENTS | stopped 24 Nov (the window stayed open); fixed 29 Nov (engineer 142: the module clears the window's gate byte after Post, as the click does): retry S8R |
 | decisions, diplomacy | S9, S10 | passed 24 Nov |
 | holds, research, politics | S11, S12, S13 | passed 24 Nov |
 | construction | S14-CONSTRUCTION | passed 28 Nov (a count over the free slots reads Diverged) |
@@ -694,6 +694,36 @@ Stop at once (endrun.sh s8e) on: a crash, a hang, any `unexplained` post2, an op
 an event answered for another country, a window left open with its record gone.
 Pass: E1-E5 clean -> `IPC_LIVE_PASSED` for `events` (10th entry), "S8 PASS: events".
 
+## Session S8R-EVENTS: the retry of S8 after the window fix (engineer 142, 29 Nov 2026; about 15 minutes)
+
+Why S8 stopped (s6w, 24 Nov): `denmark_trade_deal.1` option a was posted and executed (the pending record gone in
+21 ms) but the window stayed open. The cause is in the event window's code (1.20 click handler 0x101a91d60): after its
+Post the click clears the window's gate byte (`mov byte [rbx+0x330], 0`), and the window's per-frame update (vtable,
+1.20 0x101a94bb0) ends with `if gate == 0: return 0x101a95470(window)`, which is false for an ordinary event, so the
+window's owner removes it. The module posted without clearing the byte, so the update kept the window. Now the scan also
+requires that store right after the click's Post (else the family stays off), and the module clears the same byte on the
+main thread right after its own successful Post. The reply's read-back carries `window_gate_cleared: true`.
+News events are still refused by the module when the window's country (+0x68) is not the player's (S8 E2, s6v: news.184);
+those go to the mouse in the same call, and the log line carries the window's values for the next look.
+
+Start as S8 (any bed with an open country event: bed A 1936 has the Rhineland/MEFO chain; the war beds have
+`mtg_netherlands.*`, `AAT_*` events), families `set_game_speed,production,air,events`, `HOI4_BACKEND=inprocess` for the
+calls below; hello shows `"events":{"on":true,"live_passed":false}`.
+R1 a two-option COUNTRY event, paused: `hoi4_events`, then `hoi4_event_choose {"event":ID,"option":KEY}`: receipt
+Verified (the window gone within 1 s), `in_process.module.per_object[0].result:"posted"`, `executed:1`,
+`window_gate_cleared:true`; `hoi4_events` no longer lists it; the option's effect is applied.
+R2 the same while running at speed 2: Verified within 3 s.
+R3 two covering choice windows (as p129b's mtg_netherlands.66 over news.234, which cost 2 x 16.8 s by mouse with
+`event_covered`): answer the country event in process first (no click, so no cover): Verified; the other is then
+answered by its own route.
+R4 a news event: the module refuses (reason names the window country and the player), the mouse path answers in the same
+call (record the logged values).
+R5 an already-answered window address via `$C post2 events.answer WINDOW 0,COUNT`: refused "does not accept a click now",
+nothing posted.
+Stop at once on: a crash, any `unexplained`, an option taken that was not named, a window left open with its record gone,
+a window closed with its record still pending after 3 s in a running game.
+Pass: R1-R4 clean -> set `events` to 1 in `IPC_LIVE_PASSED` (inproc/core/ipc.c) and write "S8R PASS: events".
+
 ## Session S9-DECISIONS: the in-process module, decisions (family `decisions`; about 15 minutes) -- after S8-EVENTS
 
 Built by engineer 76 (24 Nov 2026), offline-proven only: stage 2 36/36 types on 1.20.0.0 and 1.19.4.1 macOS; Linux and
@@ -1103,6 +1133,24 @@ Stop at once on: a crash, any `unexplained`, a drop on a province not named, div
 a paradrop order the game's own tool would not draw.
 Pass -> set `LIVE_PASSED` true in native/src/launch/macos/paradrop.rs (auto then runs it).
 
+## Air mission entries over an army's front (engineer 132, written; with the next war bed; about 10 game days)
+`air_situation.missions[]` entries may name `target:"front:<army>"` (or an army_layout name hint): the region holding most
+of that army's divisions, read each turn. Bed: 1939 Germany at war with Poland (w92b), plan with `air_situation:{}` and
+one entry `{"id":"cas-n","mission":"cas","target":"front:<the northern army>","share":0.5}`. F1 the executor's note names
+the entry with a region id; that region holds most of the army's divisions (hoi4_armies states vs the air map). F2 after
+the army advances into another region, within `every_days` the entry's wings fly over the new region. F3 an unknown army:
+the note says "no army ..." and no wing moves. Record the regions and the days.
+
+### F4 CLOSE AIR SUPPORT AT THE GAME'S PLANE LIMIT (engineer 134, written, #511; same bed, same session)
+hoi4_battles gives each side `cas_planes_max` = NMilitary.LAND_AIR_COMBAT_MAX_PLANES_PER_ENEMY_WIDTH (3 on 1.20) x the
+other side's `width_engaged`; plan_air sums it per region and stops close air support there. F4a: for 3 battles, the
+value equals 3 x the enemy's engaged width (record both). F4b: with more CAS planes than a region's limit (bed: every CAS
+wing free, `air_situation:{}` without entries), the note says "the game lets N into its battles" and the extra wings go to
+a region with room (record the orders); with every region at its limit, "left over" is said and no wing flies there.
+F4c (the game's side, optional): the battle view's air line shows no more CAS planes than the value. Fail = a region gets
+more planes than its limit, or a value disagrees with 3 x width.
+F4d: a `cas` mission entry over a front takes wings only up to the same limit; the note names "wing(s) left free".
+
 ## Air reads and the air plan (engineer 106, 28 Nov 2026): live checks, no new command
 
 - air-coverage: `hoi4_air {}` per wing `air_range_km` and `coverage` against the game's own "Coverage in this region"
@@ -1148,6 +1196,14 @@ game's training cap"; a wing is re-trained only when its aircraft count rose (ne
 T5 a refused wing: LG Greifswald (g115a issue I0002, refused_by_game_check on training): its plane type, its base and
 the mission button's tooltip, so the refusal can be named.
 Pass: T1-T4. Then the air training rule may be turned on in the strategist's default (`manage.air_training_days`).
+
+T1 RETEST (engineer 134): `hoi4_air_mission {wing, mission:"training"}` with no state_id and no region -> Verified (the
+wing's own base state is used; the mask gains the training bit). T6 TRAINING FUEL BUDGET (engineer 134; inside the next
+1936 study, plan with `manage.air_training_days` (42.9) and `manage.air_training_fuel` from the plan): record fuel
+stock and capacity (hoi4_resources) and the planes on training every 10 game days, and the executor's "air fuel budget"
+lines (hold / add / keep with the measured rate and burn per plane). Pass: the stock never ends under the floor while
+wings train, wings are added while the stock rises, and the burn per plane the executor learns is within the game's
+own figure (the variant's fuel_consumption x MISSION_FUEL_COSTS training 0.6 x FUEL_COST_MULT 0.35 per hour x 24).
 
 ## Capture C-RAID: a raid made by hand, for the raid tool (mouse; about 20 minutes) -- before the raid tool is built (a 1940 need)
 Not pass/fail: the offline engineer needs the live layout of a raid instance and of the create command to build `hoi4_raid`
@@ -1268,6 +1324,40 @@ Stop at once on: any post the game did not refuse while the view greys the butto
 named, an attaché or volunteers to a country not named, a module `unexplained` result.
 Pass: V0, V1, V3, V5, V7 (V2, V4, V6 recorded). Then set LIVE_PASSED in native/src/launch/macos/volunteers.rs and the
 `volunteers` entry of IPC_LIVE_PASSED in inproc/core/ipc.c to 1, with the session's numbers in the comment.
+AFTER s129e (engineer 132, written): (a) V3 READ-BACK: a send (and an expedition) now settles by the divisions that left
+the army: all left = Reached, some = Diverged {divisions_left_our_army, not_taken} (the game's cap took fewer), none yet =
+Unknown until the settlement window. Rerun V3 on the s129e bed's start (or g126b's end save, to the Civil War) with 3
+divisions against a cap of 2: the reply must be Diverged with 2 left and 1 not_taken. (b) DYNAMIC TAGS: a country created
+in the game is addressed as the readers print it, `?<index>` (s129e: the Republic '?440'): `hoi4_diplomacy {catalog:true,
+country:"?440"}` lists rows with can_do; `{action:"send_volunteers", country:"?440", army:...}` reaches the game's check;
+a `?<index>` inside the static tag table or with no country is refused unknown_country. (c) STILL OPEN (not fixed): V5
+recall needs volunteer divisions readable abroad; V7 the attaché after volunteers to the same country is accepted by the
+module's check and dropped by the game, and send_attache ETH went the mouse path: record whether that call reused a
+request_id (a retry takes the mouse path by design) and the route the reply names.
+
+AFTER s129e, engineer 134 (written, not proven; module offline ALL PASS on 1.19.4.1 / 1.20.0.0 and the 1.20.1.0 scan):
+(d) ONE GROUP PER SEND: a send posts its FIRST group (the action's inline places, 2 on 1.20) and names the rest; on s129e's
+start (or g126b's end save run to the Civil War), send 3 divisions of one army against a cap of 2: the module log shows
+posted 1, skipped 1, `divisions_posted` 2; the receipt is Diverged {divisions_left_our_army: 2, not_sent: [the third id]}
+once the two left. Then send the third by `division_ids` (+ army): refused_by_game with the cap text naming the defines
+(VOLUNTEERS_PER_COUNTRY_ARMY, VOLUNTEERS_PER_TARGET_PROVINCE, VOLUNTEERS_DIVISIONS_REQUIRED); nothing posted. Pass: no
+action posted that the game then dropped (world tension rises only for divisions that left).
+(e) V5 RECALL: on the s129e bed (1936.11.09, 2 volunteer divisions in Spain): `hoi4_armies`: record whether the two
+volunteers are listed (army, theatre group "German Volunteers N", location) and their ids. `recall_volunteers
+{country, division_ids:[those ids]}` (no army): before RECALL_VOLUNTEERS_AFTER_ARRIVAL_COOLDOWN (180) days after arrival
+-> refused_by_game naming that lock and the supply condition; unknown_division only while they are in transit (the
+text says so). If the ids are not in our list after arrival, record where they are (the receiver's units?): the read is
+then the next fix. Past the lock (a later save or a soak at speed 5): the recall posts 1 action and they come home.
+(f) V7 ATTACHE AND THE AI'S ANSWER: every AI-decided request in process (send_attache, ask/offer military access, NAP,
+docking rights ...) is first asked for the acceptance the diplomacy view shows (module flag 3: the game's wrapper on the
+built action, entries with their texts); at or below 0 it is refused ai_would_refuse with the parts and nothing is sent.
+On s129e: `hoi4_diplomacy_act {action:send_attache, country:SPR}` -> ai_would_refuse naming the parts (expected "Too
+low opinion about us -100" from DIPLOMACY_ACCEPT_ATTACHE_OPINION_PENALTY below DIPLOMACY_ACCEPT_ATTACHE_OPINION_TRASHHOLD
+20, and "The help is welcome +50"); open the view's attaché tooltip (read only) and compare every value. Then the same
+toward a country at war whose opinion of us is 20 or more (or after improve_relations): the acceptance is above 0, the
+call posts, PP and CP drop. send_attache named by `state_id` now goes in process too (s129e ETH went to the mouse):
+the reply names backend inprocess. Stop at once on a crash or freeze when the acceptance is asked (the module's own
+64-place list): the flag-3 path is used only by these calls.
 
 ## Session S27-DIPLOMACY-ANY: every diplomatic action by its key, the catalog and the game's own answer (module family `diplomacy2`; about 30 minutes) -- part of the diplomacy session, with S25-VOLUNTEERS
 Owner, 28 Nov: ONE dynamic diplomacy tool for any diplomatic action. What it proves: `hoi4_diplomacy {catalog:true}` lists
@@ -1311,15 +1401,36 @@ faction ally): `{action:"expeditionary_force", country:<the ally>, army:<an army
 divisions posted; the divisions turn to the ally's control (the army card's flag, or hoi4_units owner); then
 `{action:"return_expeditions", country:<the ally>}` returns them. Not at war or no ally: refused_by_game, nothing posted.
 Record the division count before and after.
+D9 a licence by command (engineer 132; written, catalog row request_licensed_production, shape variant_list): D1's catalog
+shows request_licensed_production with shape variant_list and route in_process. Toward a country with a licensable design
+we lack and good relations (1936/1939 Germany: ITA, or HUN / SWE as the plan's rows G251/G264/G271 name): first open the
+diplomacy view's Request licence row by mouse and read the dialog's list (screenshot; no send), then
+`{action:"request_licence_production", country:"ITA", equipment:["<one design name exactly as the dialog lists it>"]}`: the
+reply shows 1 posted; within 2 game days the AI's answer (a news/event line or the licence under the equipment in the
+production view: the licensed design appears in the production selection with the licensor's flag); record PP, civilian
+factories in use (the licence fee) and the answer. Then a design name the licensor does not have: invalid_target listing
+its designs, nothing posted. Then the same licence again while it is held: refused_by_game, nothing posted. Then
+`equipment:["<an equipment type key, e.g. small_plane_strike_airframe_1>"]`: the newest design of that type is asked. Stop
+at once if the licence names another design than asked, or if a licence of ours is cancelled.
+D10 call to arms / join the ally's war by command (engineer 132; written, catalog rows call_ally and join_ally, shape
+tag_list: the enemy's tag): only on a bed at war with a faction ally not yet in that war (1939 Germany at war with POL and
+Italy or Hungary in our faction, else any faction war). `{action:"call_to_arms", country:<the ally>, enemy:"POL"}`: the reply
+shows 1 posted; within 2 game days the ally joins the war against POL or refuses (record which); the same call with an
+enemy we are not at war with: refused_by_game, nothing posted. join_allies: as the ally's member when the ally is at war
+(`{action:"join_allies", country:<the ally at war>, enemy:<its enemy>}`); record when the bed allows it.
 Stop at once on: any post while the view greys the button, any change after D1/D2, a module `unexplained` result, a
 toggle that removed a relation we had.
-Pass: D0-D4, D6, D7 (D5 and D8 recorded; D8 when the bed allows it). Then set the `diplomacy2` entry of IPC_LIVE_PASSED in
-inproc/core/ipc.c to 1 with the numbers. D0's type count is 14 with engineer 125's module (generate_war_goal and
-send_expeditionary_force added).
+Pass: D0-D4, D6, D7, D9 (D5, D8 and D10 recorded; D8/D10 when the bed allows it). Then set the `diplomacy2` entry of
+IPC_LIVE_PASSED in inproc/core/ipc.c to 1 with the numbers. D0's type count is 17 with engineer 132's module
+(generate_war_goal, send_expeditionary_force, request_licensed_production, call_ally, join_ally added).
 
 ## Capture C-LICENCE: what the licence request action carries (read only plus one licence request; about 15 minutes) -- with the diplomacy session
-Not pass/fail: it gives the offline engineer the meaning of CRequestLicensedProductionAction's two equipment lists
-(+0x70 and +0x88) and its byte +0xa0, which the binary alone left open (one list is executed with 100000, the other with 0).
+OPTIONAL since engineer 132 (28 Nov): the binary settled the first list: the action's own validity (1.20.0.0 0x100fca35d)
+casts every element of +0x70 to CEquipmentVariant and requires the RECEIVER (the licensor) to own it, and its cost routine
+compares each with our designs of the same archetype: +0x70 = the licensor's designs asked. The module builds the request by
+command with that list only (S27 D9). Still open, and this capture answers it: what the dialog puts in +0x88 (also cast to
+designs, no owner check) and the byte +0xa0 (read only under game rule 6). Run C-LICENCE only if D9 is refused by the
+game's check while the mouse request of the same design is accepted.
 Server env: `HOI4_BACKEND=inprocess HOI4_TRACE=1`, module log on. Bed: 1939 Germany or 1936 Germany, paused; a country with
 a licensable design we lack (Italy, Japan, the USA: the view's Request licence row).
 L1 open the diplomacy view on that country, Request licence production: the dialog lists equipment; screenshot it.
@@ -1354,6 +1465,16 @@ C3 for the failing bases also run `{kind, base, slot:<one slot name from designs
 C4 record the build (master sha of the server and module), the game version, and whether each base's designer is the
 module designer (slots) or the upgrade designer (rows) on screen.
 Hand the folder to the air engineer: the trace's address and the screenshot tell which reader followed a wrong pointer.
+RETEST after engineer 132's fix (28 Nov, written): s126b's 'row cannot be scrolled into view' for ship 1348 (a late row)
+and plane 1318 (a row the outdated filter shows) came from the selection list's band, whose bottom stopped at 1040 while
+the list runs to the screen's edge (the Production list's own band was moved to the edge for the same reason in #197), and
+from rows read right after the filter before they were laid out again. Now: the band runs to the screen's bottom, a glide
+that meets the list's end accepts a row wholly on screen, the rows' positions settle after the filter, the click goes out
+only while the button is where it was read, and the designer must open on the asked row's type (else it is closed with
+input_readback_failed). R1 on the same 1936 save as s126b (or any 1936 Germany): `hoi4_design_options {kind:"ship",
+base:1348}` and `{kind:"plane", base:1318}` and `{kind:"tank", base:1333}` three times each: all open the designer of that
+base (reply's base.design_id); record ms. R2 a design created from 1348 (`hoi4_design_create`, any legal module change):
+saved and listed. On a failure keep the message: it now names the glide's outcome and the button's y range.
 
 ## Session S25-MIOKEY: organisation traits by key (in process, family `mio`; about 5 minutes) -- any time
 What it proves: hoi4_mio_trait `trait` / `traits` resolve the scripts' trait keys to the tree through the module's
@@ -1616,3 +1737,17 @@ F3 a focus the game refuses (GER_party_chancellor_hess before its requirements):
 F4 in a 1936 study: no tool_failing:hoi4_focus_start issue with action_not_applied; the gate's focus idle days match the
 days the focus slot was really empty (the state snapshots' research.focus null).
 Pass: F1-F4.
+
+## Session S39-SURRENDER: surrender progress against the war overview (read only; about 10 minutes) -- any save at war
+Build: e139 (tools 139, PR "hoi4_wars: surrender progress from the game's own formula"). No module, no input. A save at war
+with an enemy that has lost land (the Poland leg near W+10, or the West bed after Holland's fall), paused.
+R1 hoi4_wars: wars[].enemy_surrender_progress for each enemy and own_surrender_progress are numbers 0..1 (not null), with
+_limit and _basis. Open the war overview (the shield) and hover each enemy's bar under its flag: the bar's percentage
+matches the value within 1 point; the limit matches the tooltip's surrender limit (0.8 for a country with no modifier).
+R2 the same two days later: the value moves with the enemy's victory points lost (Warsaw's fall moves Poland by its VP share
+over the limit).
+R3 a country with no cores held (a government in exile, or none at war): the value uses all its land and the lower limit
+(x SURRENDER_LIMIT_MULT_FOR_COUNTRIES_WITH_NO_CORES), or 0 when it holds no victory points.
+R4 a country with collaboration (after a collaboration operation; optional): note the overview's value against ours; ours
+is lower by the collaboration term (not read yet): report the gap so the term can be added.
+Pass: R1-R2 (R3/R4 noted). Then plan.schema.json x-atoms surrender_progress may be set readable true.

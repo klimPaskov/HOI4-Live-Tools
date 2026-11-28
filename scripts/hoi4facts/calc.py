@@ -571,13 +571,22 @@ def xp(w, branch, start, until, tag=None, start_xp=None, rewards=(), war=(), tra
 
 
 def pp_modifiers(w, tag):
-    """(flat gain, factor) from the tag's starting ideas (political_power_gain, political_power_factor)."""
+    """(flat gain, factor) from the tag's starting ideas, its country leader's traits and its landmarks (political_power_gain,
+    political_power_factor; GER's GER_der_fuhrer +0.1: studies g115a/g126b/g129a measured 1.324 a day with a
+    focus running, which the ideas alone put at 1.12)."""
     mods = derive.idea_modifiers(w.game)
     gain = factor = 0.0
     for f in w.country(tag)["ideas"]:
         m = mods.get(f["v"], {})
         gain += m.get("political_power_gain", 0.0)
         factor += m.get("political_power_factor", 0.0)
+    leader = w.country_leader(tag) if hasattr(w, "country_leader") else None
+    lm = (leader or {}).get("modifiers") or {}
+    gain += lm.get("political_power_gain", 0.0)
+    factor += lm.get("political_power_factor", 0.0)
+    for _, n, m, _ in (w.building_country_modifiers(tag) if hasattr(w, "building_country_modifiers") else []):
+        gain += n * m.get("political_power_gain", 0.0)       # landmarks (Big Ben, the Imperial Palace)
+        factor += n * m.get("political_power_factor", 0.0)
     return gain, factor
 
 
@@ -588,9 +597,26 @@ def pp_costs(w, tag):
 
 
 def start_stability(w, tag):
-    """The tag's starting stability (history set_stability), else 0.5 (the game's default)."""
+    """The tag's starting stability: history set_stability (else 0.5, the game's default) + the ruling party's
+    popularity x NPolitics.BASE_STABILITY_PARTY_POPULARITY_FACTOR + the stability_factor of the starting ideas, the
+    country leader's traits and the buildings' country_modifiers in the states it controls (landmarks), within 0..1.
+    GER: 0.7 + 0.40 x 0.15 + the Reichstag landmark 0.05 = 0.81, the studies' day-one read."""
     f = w.country(tag).get("stability") if tag else None
-    return f["v"] if f and isinstance(f.get("v"), (int, float)) else 0.5
+    base = f["v"] if f and isinstance(f.get("v"), (int, float)) else 0.5
+    if not tag:
+        return base
+    c = w.country(tag)
+    party = w.ruling_party(tag) if hasattr(w, "ruling_party") else None
+    pop = ((c.get("popularities") or {}).get(party) or {}).get("v") if party else None
+    factor, _ = w.define("BASE_STABILITY_PARTY_POPULARITY_FACTOR", 0.0)
+    extra = (float(pop) / 100.0) * float(factor or 0.0) if isinstance(pop, (int, float)) else 0.0
+    mods = derive.idea_modifiers(w.game)
+    extra += sum(mods.get(i["v"], {}).get("stability_factor", 0.0) for i in c["ideas"])
+    leader = w.country_leader(tag) if hasattr(w, "country_leader") else None
+    extra += ((leader or {}).get("modifiers") or {}).get("stability_factor", 0.0)
+    if hasattr(w, "building_country_modifiers"):
+        extra += sum(n * m.get("stability_factor", 0.0) for _, n, m, _ in w.building_country_modifiers(tag))
+    return round(max(0.0, min(1.0, base + extra)), 4)
 
 
 # ---------------------------------------------------------------- CLI

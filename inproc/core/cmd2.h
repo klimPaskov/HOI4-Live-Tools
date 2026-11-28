@@ -104,7 +104,21 @@ enum { CTOR_NONE = 0, CTOR_WING_I32_U8 = 1, CTOR_WING_I32_NULL = 2,
        /* engineer 125: an action with the SIMPLE signature whose division handle list has NO inline places (the
         * expeditionary force: CSendExpeditionaryForceAction, list +0x70, allocator +0x80); the divisions are filled
         * through the list's own allocator */
-       CTOR_DIPLO_DIVLIST = 27 };
+       CTOR_DIPLO_DIVLIST = 27,
+       /* engineer 132 (28 Nov): a licence request (CRequestLicensedProductionAction). Its player constructor has the SIMPLE
+        * signature and builds two EMPTY handle lists without inline places ({data, capacity, size} and an allocator each:
+        * act_units_off and act_goal_off) and one byte (act_flag_off) set to 0. The action's own validity casts every
+        * element of the first list to CEquipmentVariant and asks that its owner is the RECEIVER (the licensor): the
+        * licensor's designs the player asks to produce. The module fills that list with the variants' handles through its
+        * own allocator; the second list and the byte stay as the constructor left them (C-LICENCE confirms the dialog
+        * leaves them so) */
+       CTOR_DIPLO_LICENCE = 28,
+       /* engineer 132: an action whose player constructor is (action, const tag *sender, const tag *receiver, const int
+        * *tag, const CDate *) and stores the ONE tag at *tag into an int list (act_units_off, allocator after it): call to
+        * arms (CCallAllyAction) and join the ally's war (CJoinAllyAction). The game's own automatic call (the declare-war
+        * path) passes the ENEMY's tag (the declared-on country) and the actions' validity reads each element as a country
+        * tag: the list names the enemy whose war the ally is called into / joins */
+       CTOR_DIPLO_TAGLIST = 29 };
 /* engineer 74: BUILD_FIELDS also fills CPdxArray fields (a division handle list, a province list): the fresh object's
  * array is empty ({data 0, capacity 0, size 0} and its allocator set by the factory); the module allocates the
  * elements through THAT allocator's own allocate slot (read from the game's array growth code), so the command's
@@ -268,6 +282,13 @@ typedef struct {
      * the default the lookup falls back to) and a type's token (+wgt_tok_off) */
     uint64_t wgt_got;
     uint32_t wgt_arr_off, wgt_cnt_off, wgt_tok_off;
+    /* engineer 134: the acceptance the diplomacy view shows (its red cross and tooltip) and the receiver's AI answers by:
+     * the common wrapper (action, acceptance list, with_text, flag) that calls the action's own acceptance slot and adds
+     * the scripted modifiers; it returns the total (the AI accepts above 0). The list is {data, capacity, count, allocator}
+     * of 0x20-byte entries {CString text, int value +0x18, flags +0x1c}. accept_ok = 0 when the wrapper is not unique. */
+    int accept_ok;
+    uint64_t accept_fn;
+    uint32_t accept_slot;
     char evidence[300];
 } diplo_facts;
 

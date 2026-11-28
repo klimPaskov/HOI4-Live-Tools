@@ -274,7 +274,7 @@ pub(super) fn airborne_step(
             continue;
         }
         if let Some((e, at)) = state.military.air_share.get(&r) {
-            if now.saturating_sub(*at) < 7 * DAY {
+            if now.saturating_sub(*at) < super::plan_military::AIR_SHARE_FRESH {
                 share.insert(r, *e);
                 continue;
             }

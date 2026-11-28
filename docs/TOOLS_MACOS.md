@@ -173,7 +173,7 @@ Politics slots (`hoi4_politics_options`, `hoi4_politics_choose`): `slot` is the 
 - `hoi4_fleet_region` (A): Add a sea region to a fleet's area of operation (or remove it with remove:true) with ordinary input:
 - `hoi4_fleet_reserve` (A): Live-verified: Send one own task force to the reserve fleet with the toolbar's set-as-reserve button (btn_exclude);
 - `hoi4_fleet_split` (A): UNVALIDATED (no live test yet) - Split one own task force in half:
-- `hoi4_fleets` (R): Own navy read from game memory (no panel, no input, never pauses):
+- `hoi4_fleets` (R): Own navy read from game memory (no panel, no input, never pauses): `naval_headquarters`: own naval headquarters (count, vacant; index, handle, admiral or null), the layout the game's AI walks; validated:false until compared with the roster live.
 - `hoi4_naval_invasion` (A): UNVALIDATED (no live test yet) - Order ONE naval invasion of an enemy coastal state for land units:
 - `hoi4_navy_ui` (A): DEBUG ONLY (never listed to a player):
 

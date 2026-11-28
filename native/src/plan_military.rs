@@ -1970,10 +1970,23 @@ pub(super) fn air_attach_rule(
 // ---------------------------------------------------------------------------------------------
 // W2-5, rule 27: enemy air superiority over our front.
 
+/// How long a region window's estimate of the enemy's air share stands (`Memory::air_share`,
+/// shared by this rule and the airborne drops): a week, as each read was kept before.
+pub(super) const AIR_SHARE_FRESH: GameHour = 7 * DAY;
+
 /// The front regions (where own CAS flies, then `manage.air_front_regions`), at most three, each
 /// judged through hoi4_air_region_probe's enemy_air_superiority_estimate (input: the air map's
-/// region window). Empty when no front region is known or no probe gives an estimate.
-fn probe_front(tools: &dyn Tools, plan: &Value, lease: &str) -> Vec<(i64, String, f64)> {
+/// region window). A region read within AIR_SHARE_FRESH is answered from `Memory::air_share`;
+/// at most ONE region window is opened a call (the stalest unread first). Each window is about
+/// 4.3 s of input: three of them every third war day took 486 s of w129a's war ticks (113 probes,
+/// 3 every 3-4 days). Empty when no front region is known or no read gives an estimate.
+fn probe_front(
+    state: &mut State,
+    tools: &dyn Tools,
+    plan: &Value,
+    lease: &str,
+    now: GameHour,
+) -> Vec<(i64, String, f64)> {
     // input on the map: only at war, where the rule has something to act on
     let at_war = tools
         .call("hoi4_wars", &json!({}))
@@ -2012,7 +2025,24 @@ fn probe_front(tools: &dyn Tools, plan: &Value, lease: &str) -> Vec<(i64, String
         }
     }
     let mut out = Vec::new();
+    let mut probed = false;
     for (arg, id, name) in want.into_iter().take(3) {
+        let fresh = id.and_then(|i| {
+            state
+                .military
+                .air_share
+                .get(&i)
+                .filter(|(_, at)| now >= *at && now - *at < AIR_SHARE_FRESH)
+                .map(|(v, _)| *v)
+        });
+        if let (Some(i), Some(v)) = (id, fresh) {
+            out.push((i, name, v));
+            continue;
+        }
+        if probed {
+            continue;
+        }
+        probed = true;
         let Ok(seen) = tools.call(
             "hoi4_air_region_probe",
             &json!({"region": arg, "lease_token": lease}),
@@ -2026,6 +2056,7 @@ fn probe_front(tools: &dyn Tools, plan: &Value, lease: &str) -> Vec<(i64, String
         // the window that opened is the region read; an id only when it is the one asked for
         let same = shown.eq_ignore_ascii_case(&name) || name.parse::<i64>().is_ok();
         if let Some(id) = id.filter(|_| same) {
+            state.military.air_share.insert(id, (v, now));
             out.push((id, shown, v));
         }
     }
@@ -2061,7 +2092,7 @@ fn air_superiority_rule(
     if read.is_empty() {
         // the game's own figure is not in memory: judge the front regions as the player's air
         // map shows them (hoi4_air_region_probe: active fighters times efficiency, each side)
-        read = probe_front(tools, plan, lease);
+        read = probe_front(state, tools, plan, lease, now);
     }
     if read.is_empty() {
         state.skip(now, "mairsup", "x", 3 * DAY);
@@ -5625,6 +5656,44 @@ mod tests {
         let line = &state.military.notes["air_superiority"];
         assert!(!line.starts_with("unknown"), "{line}");
         assert!(line.starts_with("enemy at or below 0.6"), "{line}");
+    }
+
+    #[test]
+    fn front_regions_open_one_window_a_call_and_reuse_a_fresh_read() {
+        let mut wings = air();
+        wings["wings"] = json!([
+            {"wing": "StG 1", "missions": ["cas"], "region": {"id": 31, "name": "Western Poland"}},
+            {"wing": "StG 2", "missions": ["cas"], "region": {"id": 32, "name": "Eastern Poland"}},
+            {"wing": "StG 3", "missions": ["cas"], "region": {"id": 33, "name": "Silesia"}}]);
+        let tools = fake(vec![
+            ("hoi4_air", wings),
+            ("hoi4_wars", json!({"wars": {"enemies": ["POL"]}})),
+            (
+                "hoi4_air_region_probe",
+                json!({"region": "Western Poland", "enemy_air_superiority_estimate": 0.4}),
+            ),
+        ]);
+        let probes = |t: &Fake| {
+            t.calls
+                .borrow()
+                .iter()
+                .filter(|(n, _)| n == "hoi4_air_region_probe")
+                .count()
+        };
+        let mut state = State::default();
+        // region 32 was read two days ago: it stands; of 31 and 33 one window opens
+        state.military.air_share.insert(32, (0.2, START - 2 * DAY));
+        let read = probe_front(&mut state, &tools, &json!({}), "l", START);
+        assert_eq!(probes(&tools), 1);
+        assert!(read.iter().any(|r| r.0 == 32 && r.2 == 0.2));
+        assert!(read.iter().any(|r| r.0 == 31 && r.2 == 0.4));
+        assert!(state.military.air_share.contains_key(&31));
+        // the next call opens the next unread window only
+        let _ = probe_front(&mut state, &tools, &json!({}), "l", START + DAY);
+        assert_eq!(probes(&tools), 2);
+        // a week later every read is stale again: one window
+        let _ = probe_front(&mut state, &tools, &json!({}), "l", START + 9 * DAY);
+        assert_eq!(probes(&tools), 3);
     }
 
     #[test]

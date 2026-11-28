@@ -37,8 +37,10 @@
 //! the nearest; a wing short of reach is rebased as above. An entry other than interception or air superiority waits
 //! while the enemy fighters our region window last showed there exceed ours there / `fighter_ratio`, unless
 //! `ignore_air` (the rules engine fills entries from its opportunity rules: logistics strike, interception,
-//! strategic bombing). A stopped entry's wings are free again. `front:<army>` targets are not built yet (the note says
-//! so).
+//! strategic bombing). A stopped entry's wings are free again. A `target` (or `region`) of `front:<army>` (engineer
+//! 132) flies over that army's front: the air region holding most of its divisions (hoi4_armies `states`, the army's
+//! standing states by division count; an army_layout name hint means the army playing that role), read each turn, so
+//! the wings follow the army as it advances.
 //!
 //! Plan key: `air_situation` {} (all defaults) or {"enabled":true,"fighter_ratio":1.5,"min_coverage":0.5,
 //! "every_days":3,"probe_regions":2,"probe_days":7,"stay_out":true,"roles":["fighter","cas"]}; a
@@ -78,6 +80,10 @@ pub(super) struct Region {
     pub states: Vec<i64>,
     /// Enemy fighters active there as the region window last showed them; None: not read.
     pub enemy_fighters: Option<f64>,
+    /// The close air support planes the game lets into its battles: the sum over the region's battles of our side's
+    /// cas_planes_max (hoi4_battles: NMilitary.LAND_AIR_COMBAT_MAX_PLANES_PER_ENEMY_WIDTH x the enemy's engaged
+    /// width); planes above it fly without fighting. None: not read (no cap).
+    pub cas_cap: Option<f64>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -249,20 +255,70 @@ pub(super) fn allocate(
         .filter(|i| wings[*i].role == Some("cas"))
         .collect();
     let all_c: f64 = cas.iter().map(|i| wings[*i].planes).sum();
-    for r in &open {
-        let want = all_c * r.weight / open_w.max(1e-9);
-        let mut pick: Vec<usize> = cas.iter().copied().filter(|i| !used[*i]).collect();
-        pick.sort_by_key(|i| (wings[*i].region != Some(r.id), wings[*i].name.clone()));
-        let mut got = 0.0;
-        for i in pick {
-            if got >= want && got > 0.0 {
-                break;
+    // the game's per-battle limit caps each region; what a capped region cannot use goes to the next with room
+    let mut got_by: Vec<f64> = vec![0.0; open.len()];
+    let mut failed: Vec<(usize, usize)> = Vec::new();
+    let capped = |r: &Region| {
+        r.cas_cap
+            .is_some_and(|cap| all_c * r.weight / open_w.max(1e-9) > cap)
+    };
+    for pass in 0..2 {
+        if pass == 1 && !open.iter().any(|r| capped(r)) {
+            break;
+        }
+        for (k, r) in open.iter().enumerate() {
+            let share = all_c * r.weight / open_w.max(1e-9);
+            let want = match (pass, r.cas_cap) {
+                (0, Some(cap)) => share.min(cap),
+                (0, None) => share,
+                (_, Some(cap)) => cap,
+                (_, None) => f64::INFINITY,
+            };
+            let mut pick: Vec<usize> = cas
+                .iter()
+                .copied()
+                .filter(|i| !used[*i] && !failed.contains(&(*i, k)))
+                .collect();
+            pick.sort_by_key(|i| (wings[*i].region != Some(r.id), wings[*i].name.clone()));
+            for i in pick {
+                if got_by[k] >= want && (got_by[k] > 0.0 || r.cas_cap.is_some()) {
+                    break;
+                }
+                // a wing that would carry the region past the game's limit waits for a region with room
+                if r.cas_cap
+                    .is_some_and(|cap| got_by[k] > 0.0 && got_by[k] + wings[i].planes > cap)
+                {
+                    continue;
+                }
+                if r.cas_cap == Some(0.0) {
+                    break;
+                }
+                if assign(&wings[i], r, "cas", geo, cfg, &mut orders, &mut notes) {
+                    got_by[k] += wings[i].planes;
+                    used[i] = true;
+                } else {
+                    failed.push((i, k));
+                }
             }
-            if assign(&wings[i], r, "cas", geo, cfg, &mut orders, &mut notes) {
-                got += wings[i].planes;
-                used[i] = true;
+            if pass == 0 {
+                if let Some(cap) = r.cas_cap.filter(|cap| share > *cap) {
+                    notes.push(format!(
+                        "region {}: close air support {:.0} of {share:.0} planes: the game lets {cap:.0} into its battles (planes per enemy width x the enemy's engaged width)",
+                        r.id, got_by[k]
+                    ));
+                }
             }
         }
+    }
+    let idle: f64 = cas
+        .iter()
+        .filter(|i| !used[**i])
+        .map(|i| wings[*i].planes)
+        .sum();
+    if idle > 0.0 && !open.is_empty() && open.iter().all(|r| r.cas_cap.is_some()) {
+        notes.push(format!(
+            "{idle:.0} close air support planes left over: every battle region is at the game's plane limit"
+        ));
     }
     if !lost.is_empty() {
         notes.push(format!(
@@ -422,7 +478,16 @@ pub(super) fn claim(
             continue;
         }
         let mut mine = Vec::new();
+        let mut planes = 0.0;
+        let mut over_cap = 0;
         for w in cands.into_iter().take(want) {
+            // engineer 134: close air support stops at the game's per-battle plane limit over the region
+            if let Some(cap) = e.region.cas_cap.filter(|_| e.mission == "cas") {
+                if planes > 0.0 && planes + w.wing.planes > cap {
+                    over_cap += 1;
+                    continue;
+                }
+            }
             let flying =
                 w.wing.region == Some(e.region.id) && w.flying.iter().any(|m| m == e.mission);
             if flying
@@ -437,7 +502,16 @@ pub(super) fn claim(
                 )
             {
                 mine.push(w.wing.name.clone());
+                planes += w.wing.planes;
             }
+        }
+        if over_cap > 0 {
+            notes.push(format!(
+                "{}: {over_cap} wing(s) left free: the game lets {:.0} close air support planes into region {}'s battles",
+                e.id,
+                e.region.cas_cap.unwrap_or(0.0),
+                e.region.id
+            ));
         }
         let got = mine.len();
         taken.extend(mine.iter().cloned());
@@ -463,8 +537,67 @@ pub(super) fn claim(
     (orders, taken, notes)
 }
 
-/// The entry's region: `region` (id), or the region of `state`; None with the reason.
-fn entry_region(state: &State, e: &Value) -> std::result::Result<i64, String> {
+/// The army a `front:<army>` target names (in `target` or `region`).
+fn front_army(e: &Value) -> Option<&str> {
+    [&e["target"], &e["region"]]
+        .into_iter()
+        .find_map(|v| v.as_str()?.strip_prefix("front:"))
+        .map(str::trim)
+        .filter(|a| !a.is_empty())
+}
+
+/// The air region over an army's front: the region holding most of its divisions (its standing
+/// states by division count, hoi4_armies `states`); ties go to the lower region id.
+fn front_region(state: &State, roster: &Value, hint: &str) -> std::result::Result<i64, String> {
+    let army = state
+        .layout
+        .get(hint)
+        .filter(|a| !a.is_empty())
+        .map_or(hint, String::as_str);
+    let Some(row) = list(roster, "armies")
+        .iter()
+        .find(|a| text(&a["army"]) == army)
+    else {
+        return Err(format!("front:{hint}: no army {army} in hoi4_armies"));
+    };
+    let mut by: BTreeMap<i64, f64> = BTreeMap::new();
+    if let Some(states) = row["states"].as_object() {
+        for (s, n) in states {
+            let Some(r) = s
+                .parse::<i32>()
+                .ok()
+                .and_then(|s| state.regions.get(&s).copied())
+            else {
+                continue;
+            };
+            *by.entry(r).or_default() += n.as_f64().unwrap_or(1.0).max(0.0);
+        }
+    }
+    by.into_iter()
+        .fold(None::<(i64, f64)>, |best, (r, n)| match best {
+            Some((_, b)) if b >= n => best,
+            _ => Some((r, n)),
+        })
+        .filter(|(_, n)| *n > 0.0)
+        .map(|(r, _)| r)
+        .ok_or_else(|| {
+            format!("front:{hint}: the regions of army {army}'s states are not known yet")
+        })
+}
+
+/// The entry's region: `region` (id), the region of `state`, or the region over an army's front
+/// (`front:<army>`, from `roster`); None with the reason.
+fn entry_region(
+    state: &State,
+    e: &Value,
+    roster: Option<&Value>,
+) -> std::result::Result<i64, String> {
+    if let Some(army) = front_army(e) {
+        return match roster {
+            Some(roster) => front_region(state, roster, army),
+            None => Err(format!("front:{army}: hoi4_armies unreadable")),
+        };
+    }
     if let Some(r) = e["region"]
         .as_i64()
         .or_else(|| e["region"].as_str().and_then(|s| s.parse().ok()))
@@ -478,10 +611,7 @@ fn entry_region(state: &State, e: &Value) -> std::result::Result<i64, String> {
             .copied()
             .ok_or_else(|| format!("the region of state {s} is not known yet"));
     }
-    if text(&e["target"]).starts_with("front:") {
-        return Err("front:<army> targets are not built yet: name region or state".into());
-    }
-    Err("names no region or state".into())
+    Err("names no region, state or front:<army>".into())
 }
 
 fn reaches(geo: &Geo<'_>, cfg: &Config, w: &Wing, r: &Region) -> Option<bool> {
@@ -599,7 +729,8 @@ pub(super) fn air_situation_step(
     tags.push(me);
     super::plan_operation::learn_centres(state, tools, &tags);
     // the battles by region
-    let mut by: BTreeMap<i64, (f64, Vec<i64>)> = BTreeMap::new();
+    // the game's CAS limit per battle summed per region; one battle without the read leaves the region uncapped
+    let mut by: BTreeMap<i64, (f64, Vec<i64>, Option<f64>, bool)> = BTreeMap::new();
     if let Ok(read) = tools.call("hoi4_battles", &json!({})) {
         for b in list(&read, "list") {
             let Some(s) = b["state"].as_i64() else {
@@ -616,11 +747,15 @@ pub(super) fn air_situation_step(
             let e = by.entry(r).or_default();
             e.0 += side["engaged"].as_f64().unwrap_or(1.0).max(1.0);
             e.1.push(s);
+            match side["cas_planes_max"].as_f64() {
+                Some(c) => e.2 = Some(e.2.unwrap_or(0.0) + c),
+                None => e.3 = true,
+            }
         }
     }
     let mut regions: Vec<Region> = by
         .into_iter()
-        .map(|(id, (weight, states))| Region {
+        .map(|(id, (weight, states, cap, unread))| Region {
             id,
             weight,
             states,
@@ -630,6 +765,7 @@ pub(super) fn air_situation_step(
                 .get(&id)
                 .filter(|(_, at)| now.saturating_sub(*at) < probe_days)
                 .map(|(e, _)| *e),
+            cas_cap: cap.filter(|_| !unread),
         })
         .collect();
     regions.sort_by(|a, b| b.weight.total_cmp(&a.weight));
@@ -653,6 +789,12 @@ pub(super) fn air_situation_step(
     // engineer 125: the mission entries claim their wings first (the fighters and CAS below take the rest)
     let mut entries = Vec::new();
     let mut mnotes = Vec::new();
+    // the armies' standing states, read once a turn when an entry flies over an army's front
+    let roster = list(&plan["air_situation"], "missions")
+        .iter()
+        .any(|e| front_army(e).is_some())
+        .then(|| tools.call("hoi4_armies", &json!({})).ok())
+        .flatten();
     for (k, e) in list(&plan["air_situation"], "missions").iter().enumerate() {
         let id = e["id"]
             .as_str()
@@ -674,7 +816,7 @@ pub(super) fn air_situation_step(
         {
             continue;
         }
-        let rid = match entry_region(state, e) {
+        let rid = match entry_region(state, e, roster.as_ref()) {
             Ok(r) => r,
             Err(why) => {
                 mnotes.push(format!("{id}: {why}"));
@@ -700,6 +842,7 @@ pub(super) fn air_situation_step(
                     .get(&rid)
                     .filter(|(_, at)| now.saturating_sub(*at) < probe_days)
                     .map(|(e, _)| *e),
+                cas_cap: regions.iter().find(|r| r.id == rid).and_then(|r| r.cas_cap),
             },
             count: e["wings"].as_u64().map(|n| n as usize),
             share: e["share"].as_f64(),
@@ -890,6 +1033,7 @@ mod tests {
             weight,
             states: vec![state],
             enemy_fighters: enemy,
+            cas_cap: None,
         }
     }
 
@@ -930,6 +1074,30 @@ mod tests {
             share,
             ignore_air: false,
         }
+    }
+
+    #[test]
+    fn a_cas_entry_takes_no_more_planes_than_the_games_limit_over_its_region() {
+        let c = centers();
+        let mut geo = Geo {
+            centers: &c,
+            km_per_pixel: 1.0,
+            bases: vec![],
+        };
+        let wings = vec![
+            mwing("C1", "cas", 3, None, &[]),
+            mwing("C2", "cas", 3, None, &[]),
+            mwing("C3", "cas", 3, None, &[]),
+        ];
+        let mut r = region(7, 0.0, 10, None);
+        r.cas_cap = Some(120.0);
+        let entries = vec![mentry("cas-n", "cas", r, None, None)];
+        let (orders, taken, notes) = claim(&entries, &wings, &[], &mut geo, &cfg());
+        assert_eq!(taken.len(), 2, "two 50-plane wings fit 120: {orders:?}");
+        assert!(
+            notes.iter().any(|n| n.contains("1 wing(s) left free")),
+            "{notes:?}"
+        );
     }
 
     #[test]
@@ -1080,6 +1248,62 @@ mod tests {
     }
 
     #[test]
+    fn close_air_support_stops_at_the_games_plane_limit_and_the_rest_goes_where_there_is_room() {
+        let c = centers();
+        let mut geo = Geo {
+            centers: &c,
+            km_per_pixel: 1.0,
+            bases: vec![],
+        };
+        let wings = vec![
+            wing("S1", "cas", 100.0, 2, 5000.0),
+            wing("S2", "cas", 100.0, 2, 5000.0),
+            wing("S3", "cas", 100.0, 2, 5000.0),
+            wing("S4", "cas", 100.0, 2, 5000.0),
+        ];
+        // region 5 weighs 3 of 4 (300 planes by weight) but its battles take 120; region 6 has no cap read
+        let mut heavy = region(5, 30.0, 20, None);
+        heavy.cas_cap = Some(120.0);
+        let regions = vec![heavy, region(6, 10.0, 10, None)];
+        let (orders, notes) = allocate(&wings, &regions, &mut geo, &cfg());
+        let over = |id: i64| {
+            orders
+                .iter()
+                .filter(
+                    |o| matches!(o, Order::Mission { region, mission: "cas", .. } if *region == id),
+                )
+                .count()
+        };
+        assert_eq!(
+            over(5),
+            1,
+            "one 100-plane wing fits 120; a second would pass the limit: {orders:?}"
+        );
+        assert_eq!(
+            over(6),
+            3,
+            "the rest supports the region with room: {orders:?}"
+        );
+        assert!(
+            notes.iter().any(|n| n.contains("the game lets 120")),
+            "{notes:?}"
+        );
+        // every region capped: what is left over is said
+        let mut a = region(5, 30.0, 20, None);
+        a.cas_cap = Some(120.0);
+        let mut b = region(6, 10.0, 10, None);
+        b.cas_cap = Some(0.0);
+        let (orders, notes) = allocate(&wings, &[a, b], &mut geo, &cfg());
+        assert_eq!(orders.len(), 1, "{orders:?}");
+        assert!(
+            notes
+                .iter()
+                .any(|n| n.contains("300 close air support planes left over")),
+            "{notes:?}"
+        );
+    }
+
+    #[test]
     fn no_battle_no_orders_and_wings_already_there_stay() {
         let c = centers();
         let mut geo = Geo {
@@ -1094,6 +1318,30 @@ mod tests {
         assert!(notes[0].contains("no battle"));
         let (orders, _) = allocate(&[w], &[region(6, 3.0, 10, None)], &mut geo, &cfg());
         assert!(orders.is_empty(), "already over the region: no order");
+    }
+
+    #[test]
+    fn a_front_target_flies_over_the_region_holding_most_of_the_armys_divisions() {
+        let mut state = State::default();
+        for (s, r) in [(64, 7), (65, 7), (66, 9), (10, 12)] {
+            state.regions.insert(s, r);
+        }
+        state.layout.insert("north".into(), "1. Armee".into());
+        let roster = json!({"armies": [
+            {"army": "1. Armee", "states": {"64": 3, "65": 4, "66": 6}},
+            {"army": "4. Armee", "states": {"10": 2, "999": 9}}]});
+        // 7 divisions in region 7 against 6 in region 9; a layout hint names the role's army
+        let e = json!({"mission": "cas", "target": "front:north"});
+        assert_eq!(entry_region(&state, &e, Some(&roster)), Ok(7));
+        let e = json!({"mission": "cas", "region": "front:4. Armee"});
+        assert_eq!(entry_region(&state, &e, Some(&roster)), Ok(12));
+        let e = json!({"mission": "cas", "target": "front:Ghost"});
+        assert!(entry_region(&state, &e, Some(&roster))
+            .unwrap_err()
+            .contains("no army Ghost"));
+        assert!(entry_region(&state, &e, None).is_err());
+        // a plain region id still wins without a roster
+        assert_eq!(entry_region(&state, &json!({"region": "5"}), None), Ok(5));
     }
 
     #[test]

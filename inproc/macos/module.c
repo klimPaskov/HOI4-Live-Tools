@@ -439,7 +439,7 @@ typedef struct {
     char wgkey[64];
     /* events (engineer 76): the window's pending id, event, its handle, the country, the option chosen (shown place ->
      * the event's own option index) */
-    int32_t ev_id, ev_country, ev_option; uint64_t ev_event, ev_handle;
+    int32_t ev_id, ev_country, ev_option, ev_closed; uint64_t ev_event, ev_handle;
     /* holds (engineer 79): the area order's settings mask the click carries, the group's area-order ids before a new
      * order is created (the read-back finds the one new id), the new order's id */
     int32_t hold_setting, hold_before[64], new_order_id; int hold_nbefore;
@@ -452,6 +452,11 @@ typedef struct {
     uint64_t mio_mgr, mio_h2; int32_t mio_tok, mio_before;
     /* faction (engineer 131): the player's faction as the goal command's "can do" reads it (0: none), for the read-back */
     uint64_t faction;
+    /* engineer 134: a volunteer send: the list's places per action and the divisions the one posted action carries (the
+     * next group waits until the receiver has taken this one: the game's check counts volunteers only once they left);
+     * flag 3: the acceptance the view shows (total, the parts' values and their texts) */
+    int vol_places, vol_sent;
+    int acc_done, acc_n; int32_t acc_total, acc_val[16]; char acc_txt[16][64];
     long long ran_us, post_us;
     char reason[200], queue_type[64], server_type[64];
     dispatch_semaphore_t done;
@@ -818,6 +823,30 @@ static const char *events_prep(job2_t *j, uint64_t gs, int *unavailable) {
  * game date; declare war: one of the player's own war goals against the target, as the declare-war dialog lists them),
  * hands it to the game's own command maker, asks the command's own "can do" (the action's legality virtual) and posts.
  * Only the module's fresh objects are written; refused = the game's own destructor frees both. */
+/* engineer 132: the designs a licence request names, checked as the action's own validity reads its list: the handle at
+ * the reference base (+handle) resolves through the game's generic lookup to the object itself and the C++ cast
+ * CReferenceObject -> CEquipmentVariant (hint 0, as the validity casts) accepts it. Whose design it is (the licensor's)
+ * and whether it may be licensed is the game's own check. Fills j->divh with the handles. NULL when all pass. */
+static const char *licence_variants(job2_t *j, const cmd_type *ct) {
+    const stage2_common *c = &g_t.st2.common;
+    static char why[160];
+    if (!g_dyncast) g_dyncast = (dyncast_fn)dlsym(RTLD_DEFAULT, "__dynamic_cast");
+    uint64_t lk = ct->lookup_fn + (uint64_t)g_slide;
+    if (!g_dyncast || !code_ptr(lk) || !ct->ti_dst || !c->ti_reference) return "design facts unresolved";
+    for (int i = 0; i < j->ndiv; i++) {
+        uint64_t v = j->divs[i], h = 0;
+        if (!plausible(v) || !sq(v + c->cref_handle_off, &h) || !h || (uint64_t)(uintptr_t)((resolve_fn2)(uintptr_t)lk)(&h) != v ||
+            (uint64_t)(uintptr_t)g_dyncast((void *)(uintptr_t)v, (void *)(uintptr_t)(c->ti_reference + (uint64_t)g_slide),
+                                           (void *)(uintptr_t)(ct->ti_dst + (uint64_t)g_slide), 0) != v) {
+            snprintf(why, sizeof why, "design %d (0x%llx) is not a live equipment design", i, (unsigned long long)v); return why;
+        }
+        for (int k = 0; k < i; k++) if (j->divh[k] == h) { snprintf(why, sizeof why, "design %d listed twice", i); return why; }
+        j->divh[i] = h;
+    }
+    j->ndivh = j->ndiv;
+    return NULL;
+}
+
 typedef void *(*country_of_fn)(const int32_t *);
 typedef void (*act_simple_fn)(void *, const int32_t *, const int32_t *, const void *);
 typedef void (*act_war_fn)(void *, const int32_t *, const int32_t *, const void *, int, const void *);
@@ -909,6 +938,51 @@ static uint64_t war_goal_type(const char *key) {
 }
 typedef void **(*make_cmd_fn)(void **, void **);
 typedef void *(*new_fn)(size_t);
+/* engineer 134: the acceptance of one built action, as the diplomacy view computes it for its red cross and tooltip (the
+ * receiver's AI takes the request when the total is above 0): the game's wrapper (action, list, with_text 1, flag 1).
+ * The list is the module's own: 64 places on the stack, so the game's add never grows it (it grows only when the count
+ * reaches the capacity) and no allocator is needed; the parts' texts (libc++ strings) are copied printable-only and
+ * freed by the game's own operator delete. Main thread, between frames, like every post. */
+typedef int32_t (*accept_fn)(void *, void *, int32_t, int32_t);
+typedef void (*opdel_fn)(void *);
+static void diplo_acceptance(job2_t *j, void *act) {
+    const diplo_facts *d = &g_t.st2.diplo;
+    uint64_t f = d->accept_fn + (uint64_t)g_slide;
+    if (!d->accept_ok || !code_ptr(f)) return;
+    enum { PLACES = 64, ESZ = 0x20 };
+    _Alignas(16) uint8_t places[PLACES * ESZ];
+    _Alignas(16) uint8_t list[0x40];
+    memset(places, 0, sizeof places); memset(list, 0, sizeof list);
+    uint64_t data = (uint64_t)(uintptr_t)places; int32_t cap = PLACES;
+    memcpy(list, &data, 8); memcpy(list + 8, &cap, 4); /* count +0xc = 0, allocator +0x10 = none (never used) */
+    int32_t total = ((accept_fn)(uintptr_t)f)(act, list, 1, 1);
+    int32_t cnt = 0; uint64_t data2 = 0;
+    memcpy(&cnt, list + 0xc, 4); memcpy(&data2, list, 8);
+    j->acc_done = 1; j->acc_total = total;
+    if (data2 != data || cnt < 0 || cnt > PLACES) { j->acc_n = -1; return; } /* the game grew it: nothing to read safely */
+    static opdel_fn del;
+    if (!del) del = (opdel_fn)dlsym(RTLD_DEFAULT, "_ZdlPv");
+    for (int32_t e = 0; e < cnt; e++) {
+        uint8_t *en = places + (size_t)e * ESZ;
+        int lng = en[0] & 1;
+        const char *txt = lng ? *(const char **)(void *)(en + 0x10) : (const char *)(en + 1);
+        size_t len = lng ? *(const size_t *)(void *)(en + 8) : (size_t)(en[0] >> 1);
+        if (e < 16) {
+            int32_t v = 0; memcpy(&v, en + 0x18, 4);
+            j->acc_val[e] = v;
+            size_t o = 0;
+            for (size_t i = 0; txt && i < len && o + 1 < sizeof j->acc_txt[e]; i++) {
+                unsigned char ch = (unsigned char)txt[i];
+                if (ch == 0xc2 && i + 2 < len && (unsigned char)txt[i + 1] == 0xa7) { i += 2; continue; } /* a colour code and its letter */
+                if (ch >= 32 && ch < 127 && ch != '"' && ch != '\\') j->acc_txt[e][o++] = (char)ch;
+            }
+            j->acc_txt[e][o] = 0;
+            j->acc_n = e + 1;
+        }
+        if (lng && del) del(*(void **)(void *)(en + 0x10));
+    }
+}
+
 static const char *diplo_build(job2_t *j, const cmd_type *ct, uint64_t gs, uint64_t q, uint64_t post) {
     const diplo_facts *d = &g_t.st2.diplo;
     const stage2_common *c = &g_t.st2.common;
@@ -955,13 +1029,23 @@ static const char *diplo_build(job2_t *j, const cmd_type *ct, uint64_t gs, uint6
         nact = (j->ndivh + per - 1) / per;
         if (nact > J2_MAX) { j->res[0] = R_BAD_OBJ; return "too many divisions for one request"; }
         j->n = nact;
+        j->vol_places = per;
     }
+    /* engineer 134 (s129e V3/V4): the game's check passes every action of one request against the same state and the
+     * volunteer count rises only once the receiver has taken a group, so a send posts its FIRST group only; the rest are
+     * skipped and the tool sends them after this group left the army, each checked against the new count. A recall
+     * posts every group (no cap) */
+    int send_once = vol && !strcmp(ct->spec->op, "diplomacy.send_volunteers") && j->flag == 0;
     for (int k = 0; k < nact; k++) {
+    if (send_once && j->posted > 0) { j->res[k] = R_SKIPPED; continue; }
     char *act = (char *)nw(ct->act_size);
     if (!act) { j->unexplained = 1; return "allocation failed"; }
     memset(act, 0, ct->act_size);
-    if (ct->spec->ctor == CTOR_DIPLO_SIMPLE || vol || ct->spec->ctor == CTOR_DIPLO_DIVLIST)
+    int32_t enemy = (int32_t)j->val[1];
+    if (ct->spec->ctor == CTOR_DIPLO_SIMPLE || vol || ct->spec->ctor == CTOR_DIPLO_DIVLIST || ct->spec->ctor == CTOR_DIPLO_LICENCE)
         ((act_simple_fn)(uintptr_t)(ct->act_ctor + sl))(act, &j->player_tag, &target, dobj);
+    else if (ct->spec->ctor == CTOR_DIPLO_TAGLIST) /* engineer 132: (action, sender, receiver, const int *enemy tag, date) */
+        ((act_justify_fn)(uintptr_t)(ct->act_ctor + sl))(act, &j->player_tag, &target, &enemy, dobj);
     else if (ct->spec->ctor == CTOR_DIPLO_JUSTIFY)
         ((act_justify_fn)(uintptr_t)(ct->act_ctor + sl))(act, &j->player_tag, &target, (const void *)(uintptr_t)wgt, dobj);
     else ((act_war_fn)(uintptr_t)(ct->act_ctor + sl))(act, &j->player_tag, &target, (const void *)(uintptr_t)goal, 0, dobj);
@@ -993,6 +1077,20 @@ static const char *diplo_build(job2_t *j, const cmd_type *ct, uint64_t gs, uint6
         if (ok && j->nprov) ok = fill_list(act, ct->act_units_off, j->provs, j->nprov, 4);
     }
     if (ok && ct->spec->ctor == CTOR_DIPLO_DIVLIST) ok = fill_list(act, ct->act_units_off, j->divh, j->ndivh, 8);
+    if (ok && ct->spec->ctor == CTOR_DIPLO_TAGLIST) { /* engineer 132: the constructor stored exactly the one tag asked */
+        uint64_t data = 0; int32_t cnt = -1, e0 = 0;
+        ok = sq((uint64_t)(uintptr_t)act + ct->act_units_off, &data) && plausible(data) &&
+             sread((uint64_t)(uintptr_t)act + ct->act_units_off + 0xc, &cnt, 4) && cnt == 1 && sread(data, &e0, 4) && e0 == enemy;
+    }
+    if (ok && ct->spec->ctor == CTOR_DIPLO_LICENCE) {
+        /* engineer 132: both lists empty and the byte clear as the constructor left them; the designs go into the first
+         * list through its own allocator (the action's validity casts each to a design of the receiver) */
+        int32_t c1 = -1, c2 = -1; uint8_t fl = 9;
+        uint64_t a0 = (uint64_t)(uintptr_t)act;
+        ok = sread(a0 + ct->act_units_off + 0xc, &c1, 4) && c1 == 0 && sread(a0 + ct->act_goal_off + 0xc, &c2, 4) && c2 == 0 &&
+             sread(a0 + ct->act_flag_off, &fl, 1) && fl == 0;
+        if (ok) ok = fill_list(act, ct->act_units_off, j->divh, j->ndivh, 8);
+    }
     if (!ok) { void **vt0 = *(void ***)act; ((delete_fn2)vt0[1])(act); j->res[k] = R_UNEXPECTED; j->unexplained = 1; return "the action constructor built an unexpected object"; }
     void *up = act, *cmd = NULL;
     ((make_cmd_fn)(uintptr_t)(d->make_cmd + sl))(&cmd, &up); /* moves the action into a fresh command, stamps the date */
@@ -1004,14 +1102,18 @@ static const char *diplo_build(job2_t *j, const cmd_type *ct, uint64_t gs, uint6
     }
     void **vt = *(void ***)cmd;
     if (!((valid_fn2)vt[c->valid_slot / 8])(cmd, 0)) { ((delete_fn2)vt[c->delete_slot / 8])(cmd); j->res[k] = R_INVALID; j->refused++; continue; }
+    /* engineer 134: flag 3: the acceptance the view shows, by the game's own wrapper (the action's acceptance slot plus
+     * the scripted modifiers), on the action the command holds; asked once, nothing is posted */
+    if (j->flag == 3 && !j->acc_done) diplo_acceptance(j, act);
     /* engineer 122: check only (flag 2): the game's own answer is the result; the command and its action are freed by the
      * game's own destructor, nothing is posted */
-    if (j->flag == 2) { ((delete_fn2)vt[c->delete_slot / 8])(cmd); j->res[k] = R_CAN_DO; j->checked++; continue; }
+    if (j->flag == 2 || j->flag == 3) { ((delete_fn2)vt[c->delete_slot / 8])(cmd); j->res[k] = R_CAN_DO; j->checked++; continue; }
     long long t0 = mono_us();
     unsigned char r = ((post_fn)(uintptr_t)post)((void *)(uintptr_t)q, cmd, 0);
     j->post_us += mono_us() - t0;
     if (!r) { j->res[k] = R_DROPPED; j->unexplained = 1; return "Post dropped a command every check passed"; }
     j->res[k] = R_POSTED; j->posted++;
+    if (vol) { int first = k * per; j->vol_sent += j->ndivh - first < per ? j->ndivh - first : per; }
     }
     return NULL;
 }
@@ -1329,6 +1431,10 @@ static void run_job2(void *ctx) {
     }
     if (ct->spec->auth_kind == AUTH_DIPLO) { /* engineer 78: no object handles; the action is built and checked whole */
         uint64_t post2 = g_t.post.post + (uint64_t)g_slide;
+        if (ct->spec->ctor == CTOR_DIPLO_LICENCE) { /* engineer 132: every design checked as the action's own validity reads it */
+            const char *w = licence_variants(j, ct);
+            if (w) { j->res[0] = R_BAD_OBJ; snprintf(j->reason, sizeof j->reason, "%s", w); finish2(j); return; }
+        }
         if (ct->spec->ctor == CTOR_VOLUNTEER || ct->spec->ctor == CTOR_DIPLO_DIVLIST) { /* engineer 118: every division checked as the division commands check one */
             const char *w = orders2_divisions(j);
             if (w) { j->res[0] = R_BAD_OBJ; snprintf(j->reason, sizeof j->reason, "%s", w); finish2(j); return; }
@@ -1710,7 +1816,13 @@ static void run_job2(void *ctx) {
         unsigned char r = ((post_fn)(uintptr_t)post)((void *)(uintptr_t)q, cmd, 0); /* Post owns cmd from here */
         tp += mono_us() - t0;
         if (r) { for (int e = first; e <= last; e++) { j->res[e] = R_POSTED; j->posted++; } }
-        else { j->res[i] = R_DROPPED; j->unexplained = 1; snprintf(j->reason, sizeof j->reason, "Post dropped a command every check passed"); break; }
+        if (r && ct->spec->auth_kind == AUTH_EVENT) {
+            /* engineer 142: the option click clears the window's gate byte right after its Post (the scan proved that
+             * store at the click site); the window's next update then closes it. Same main-thread moment as the click. */
+            *(volatile uint8_t *)(uintptr_t)(j->obj[i] + g_t.st2.events.win_open_off) = 0;
+            j->ev_closed = 1;
+        }
+        if (!r) { j->res[i] = R_DROPPED; j->unexplained = 1; snprintf(j->reason, sizeof j->reason, "Post dropped a command every check passed"); break; }
     }
     j->post_us = tp;
     finish2(j);
@@ -1771,13 +1883,21 @@ static int be_post2(const char *op, const char *objs, const char *vals, const ch
         /* engineer 125: justify also takes the war goal type's key as character codes after the tag (vals[1..], as a
          * rename passes its name) and, for a goal on states, their ids in provs (1..64) */
         int jus = ct->spec->ctor == CTOR_DIPLO_JUSTIFY;
+        /* engineer 132: a licence request names the licensor's designs (divs: their CEquipmentVariant addresses, 1..16); a
+         * call to arms / join the ally's war names the enemy after the receiver (vals: receiver tag id, enemy tag id) */
+        int lic = ct->spec->ctor == CTOR_DIPLO_LICENCE, tgl = ct->spec->ctor == CTOR_DIPLO_TAGLIST;
+        if (lic) wants_divs = 1;
         if (j->n != 1 || j->obj[0] != 0) why = "diplomacy ops name no object: objs = 0 (vals: the receiving country's tag id)";
-        else if (!jus && (nv != 1 || j->val[0] < 1 || j->val[0] > 100000)) why = "vals: the receiving country's tag id";
+        else if (tgl && (nv != 2 || j->val[0] < 1 || j->val[0] > 100000 || j->val[1] < 1 || j->val[1] > 100000 || j->val[0] == j->val[1]))
+            why = "vals: the receiving country's tag id, then the enemy's tag id (another country)";
+        else if (!jus && !tgl && (nv != 1 || j->val[0] < 1 || j->val[0] > 100000)) why = "vals: the receiving country's tag id";
         else if (jus && (nv < 2 || nv - 1 >= (int)sizeof j->wgkey || j->val[0] < 1 || j->val[0] > 100000))
             why = "vals: the receiving country's tag id, then the war goal type's key as character codes (1..63)";
-        else if ((flag != 0 && flag != 2) || (obj2 && *obj2) || (!jus && provs && *provs)) why = "diplomacy ops take flag 0 (post) or 2 (check only) and no obj2 or provs";
+        else if ((flag != 0 && flag != 2 && flag != 3) || (obj2 && *obj2) || (!jus && provs && *provs)) why = "diplomacy ops take flag 0 (post), 2 (check only) or 3 (check and the acceptance) and no obj2 or provs";
+        else if (flag == 3 && !g_t.st2.diplo.accept_ok) why = "the acceptance function was not found on this build";
         else if (!wants_divs && divs && *divs) why = "this diplomatic action takes no divs";
-        else if (wants_divs && ((j->ndiv = parse_list_u64(divs ? divs : "", j->divs, 64)) < 1)) why = "divs: 1 to 64 comma-separated division addresses";
+        else if (lic && ((j->ndiv = parse_list_u64(divs ? divs : "", j->divs, 16)) < 1)) why = "divs: 1 to 16 comma-separated design (CEquipmentVariant) addresses of the licensor";
+        else if (!lic && wants_divs && ((j->ndiv = parse_list_u64(divs ? divs : "", j->divs, 64)) < 1)) why = "divs: 1 to 64 comma-separated division addresses";
         for (int a = 0; !why && a < j->ndiv; a++) for (int b = a + 1; b < j->ndiv; b++) if (j->divs[a] == j->divs[b]) why = "a division is listed twice";
         if (!why && jus) {
             for (int k = 1; k < nv && !why; k++) {
@@ -1790,7 +1910,8 @@ static int be_post2(const char *op, const char *objs, const char *vals, const ch
             for (int a = 0; !why && a < j->nprov; a++) if (j->provs[a] < 1 || j->provs[a] > 100000) why = "a state id is outside 1..100000";
             nv = 1; /* the tag only stays in vals[0] */
         }
-        if (!why) { j->n = 1; j->obj[0] = 0; if (wants_divs) j->allow_free = 1; }
+        if (!why && tgl) nv = 1; /* the receiver stays in vals[0], the enemy in vals[1] */
+        if (!why) { j->n = 1; j->obj[0] = 0; if (wants_divs && !lic) j->allow_free = 1; }
         if (why) { snprintf(out, n, "\"op\":\"%s\",\"result\":\"refused_by_policy\",\"reason\":\"%s\"", op, why); free(j); logj("\"event\":\"post2\",\"id\":%ld,%s", id, out); return 0; }
         nv = 0; /* consumed */
     } else if (j->n < 1) why = "objs: comma-separated hex addresses";
@@ -2299,7 +2420,7 @@ static int be_post2(const char *op, const char *objs, const char *vals, const ch
         }
     }
     /* orders: the module reads back the order tree itself (the same facts as the reader), within 3 s, paused-aware */
-    char rbx[600] = "";
+    char rbx[2000] = "";
     if (!strncmp(op, "orders.", 7) && j->posted) {
         const orders_facts *of = &g_t.st2.orders;
         uint64_t vt = of->vt_order + (uint64_t)g_slide;
@@ -2481,7 +2602,7 @@ static int be_post2(const char *op, const char *objs, const char *vals, const ch
             }
             if (pending) usleep(2000);
         }
-        if (!pending) { executed = j->posted; rb_us = mono_us() - t0; snprintf(rbx, sizeof rbx, ",\"pending_id\":%d,\"option_index\":%d", j->ev_id, j->ev_option); }
+        if (!pending) { executed = j->posted; rb_us = mono_us() - t0; snprintf(rbx, sizeof rbx, ",\"pending_id\":%d,\"option_index\":%d,\"window_gate_cleared\":%s", j->ev_id, j->ev_option, j->ev_closed ? "true" : "false"); }
         else {
             reads_t r; do_reads(&r);
             if (!(r.ok && r.has_date && r.paused)) snprintf(j->reason, sizeof j->reason, "posted; the event is still pending after 3 s in a running game");
@@ -2576,6 +2697,17 @@ static int be_post2(const char *op, const char *objs, const char *vals, const ch
         }
     }
     *unexplained = j->unexplained;
+    if (ct->spec->auth_kind == AUTH_DIPLO) { /* engineer 134: a volunteer send's group, the acceptance parts */
+        size_t r0 = strlen(rbx);
+        if (j->vol_places && r0 < sizeof rbx)
+            r0 += (size_t)snprintf(rbx + r0, sizeof rbx - r0, ",\"places\":%d,\"divisions_posted\":%d", j->vol_places, j->vol_sent);
+        if (j->acc_done && r0 < sizeof rbx) {
+            r0 += (size_t)snprintf(rbx + r0, sizeof rbx - r0, ",\"acceptance\":%d,\"acceptance_parts\":[", j->acc_total);
+            for (int e = 0; e < j->acc_n && r0 < sizeof rbx; e++)
+                r0 += (size_t)snprintf(rbx + r0, sizeof rbx - r0, "%s{\"value\":%d,\"text\":\"%s\"}", e ? "," : "", j->acc_val[e], j->acc_txt[e]);
+            if (r0 < sizeof rbx) snprintf(rbx + r0, sizeof rbx - r0, "]");
+        }
+    }
     size_t at = (size_t)snprintf(out, n, "\"op\":\"%s\",\"type_id\":%u,\"objects\":%d,\"posted\":%d,\"refused\":%d,\"executed\":%d,"
                                  "\"result\":\"%s\",\"reason\":\"%s\",\"main_wait_ms\":%.2f,\"requeues\":%d,\"forbid\":%d,"
                                  "\"post_us_total\":%lld,\"readback_ms\":%.2f,\"total_ms\":%.2f,\"player_tag_id\":%d,\"per_object\":[",
@@ -2590,7 +2722,7 @@ static int be_post2(const char *op, const char *objs, const char *vals, const ch
     if (at < n) at += (size_t)snprintf(out + at, n - at, "]%s", rbx);
     logj("\"event\":\"post2\",\"id\":%ld,%s", id, out);
     int ok = j->ran && !j->unexplained && j->refused == 0 && j->posted == j->n && (pending == 0);
-    if (j->flag == 2 && ct->spec->auth_kind == AUTH_DIPLO) ok = j->ran && !j->unexplained; /* a check's answer, either way */
+    if ((j->flag == 2 || j->flag == 3) && ct->spec->auth_kind == AUTH_DIPLO) ok = j->ran && !j->unexplained; /* a check's answer, either way */
     job2_release(j);
     return ok;
 }

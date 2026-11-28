@@ -7554,3 +7554,365 @@ fn every_army_without_an_order_gets_one_before_the_declaration() {
         .count();
     assert_eq!(sends as i64, IDLE_HOLD_TRIES);
 }
+
+#[test]
+fn a_spearheads_stalled_objective_goes_to_the_attacker_that_can_take_it() {
+    // p129b W+14.8: Army 7 (8 Panzer) left Warsaw (10) after 10 days; Army 2 (20) already aimed
+    // at it, Army 3 (14) touched it, the group was the fallback
+    let none = json!({});
+    let mut spear = unit("Army 7".into(), Role::Mobile, &none, &none);
+    spear.spear = true;
+    let wing = unit("Army 2".into(), Role::Wing, &none, &none);
+    let line = unit("Army 3".into(), Role::Line, &none, &none);
+    let small = unit("Army 5".into(), Role::Line, &none, &none);
+    let group = unit("Army Group 1".into(), Role::Group, &none, &none);
+    let front = |states: &[i64], target: &[i64]| {
+        json!([{"kind": "front", "line": {"states": states},
+                "offensives": [{"target": {"states": target}}]}])
+    };
+    let roster = |aim2: bool| {
+        let aims2: &[i64] = if aim2 { &[10, 92] } else { &[92] };
+        json!({"armies": [
+            {"army": "Army 7", "division_count": 8, "plan": front(&[87, 10], &[10])},
+            {"army": "Army 2", "division_count": 20,
+             "plan": front(&[97, 5], aims2)},
+            {"army": "Army 3", "division_count": 14, "plan": front(&[87, 10], &[87])},
+            {"army": "Army 5", "division_count": 4, "plan": front(&[10], &[87])}]})
+    };
+    let all = [&spear, &wing, &line, &small, &group];
+    // an offensive already aims there: kept, no redraw
+    assert_eq!(
+        handoff_taker(&all, &roster(true), 10),
+        Some(("Army 2".to_string(), true))
+    );
+    // none aims there: the attacker with most divisions whose front touches it, never the spear
+    assert_eq!(
+        handoff_taker(&all, &roster(false), 10),
+        Some(("Army 3".to_string(), false))
+    );
+    // nobody touches or aims at it: the group
+    assert_eq!(
+        handoff_taker(&all, &roster(false), 91),
+        Some(("Army Group 1".to_string(), false))
+    );
+    let mut state = State::default();
+    state.done.insert(key("op_pol", "handoff:10"), START);
+    state.done.insert(key("op_pol", "handoff:9"), START);
+    state.done.insert(key("op_x", "handoff:3"), START);
+    assert_eq!(handed_states(&state, "op_pol"), vec![9, 10]);
+}
+
+#[test]
+fn no_second_spearhead_is_painted_beside_an_executing_one_the_game_would_not_delete() {
+    // p129a: delete_order 9 NotApplied, then a new spearhead beside it took no divisions
+    let (game, plan, mut state) = spear_at_war();
+    *game.refuse_delete.borrow_mut() = true;
+    // its executing arrow runs into 90, off its line 87-10-92
+    game.unit("Panzer", |r| {
+        r["plan"] = json!([{"kind": "front", "executing": true, "offensives": [
+            {"id": 9, "executing": true, "divisions": 12, "target": {"states": [90]}}]}])
+    });
+    for hour in 0..8 {
+        burst(&mut state, &game, &plan, START + 2 * DAY + hour * 3);
+    }
+    let panzer: Vec<(String, Value)> = game
+        .orders()
+        .into_iter()
+        .filter(|(_, a)| a["army"] == json!("Panzer"))
+        .collect();
+    assert!(
+        panzer.iter().any(|(_, a)| a["delete_order"] == json!(9)),
+        "{panzer:?}"
+    );
+    assert!(
+        !panzer
+            .iter()
+            .any(|(n, a)| n == "hoi4_army_offensive" && a["spearhead"] == json!(true)),
+        "{panzer:?}"
+    );
+    assert!(state
+        .op_notes
+        .values()
+        .any(|n| n.contains("would not delete: kept")));
+}
+
+/// A Low Countries line over its provinces' carry: Mitte's 20 divisions in province 9444 (state
+/// 980), supply 4 of 20 (carry 8, 10 over, no other province with room); op_low hands on to
+/// op_fra, whose front is own state 51 and whose wing army is WestB.
+fn surplus_bed(receiver_limit: Option<i64>) -> (Game, Value, Value, Vec<Unit>, Value) {
+    let game = Game::new();
+    let a = ids("a", 20);
+    game.unit("Mitte", |r| {
+        r["plan"] = json!([]);
+        r["division_count"] = json!(20);
+        r["states"] = json!({"980": 20});
+    });
+    game.unit("WestB", |r| {
+        r["division_count"] = json!(14);
+        r["plan"] = json!([{"kind": "area_defense", "states": [51]}]);
+        if let Some(l) = receiver_limit {
+            r["division_limit"] = json!(l);
+        }
+    });
+    *game.own.borrow_mut() = vec![(51, 0.0, 0.0), (980, 1.0, 1.0)];
+    let divs: Vec<(&str, &str, f64)> = a.iter().map(|d| (d.as_str(), "Mitte", 50.0)).collect();
+    *game.supply.borrow_mut() = Some(supply_read(&[(9444, 980, 4.0, 20.0, divs)]));
+    let plan = json!({"war": {"me": "GER"}, "operations": [
+        {"id": "op_low", "enemies": ["BEL"], "on_capitulation": {"next": "op_fra"}},
+        {"id": "op_fra", "enemies": ["FRA"], "front": {"enemy": "FRA", "own_states": [28, 51]},
+         "formations": [{"army": "WestB", "role": "wing"}]}]});
+    let op = plan["operations"][0].clone();
+    let units = vec![unit("Mitte".into(), Role::Line, &Value::Null, &Value::Null)];
+    let wars = json!({"wars": {"enemies": ["BEL"]},
+        "borders": [{"neighbour_tag": "BEL", "neighbour_states": [6],
+                     "own_border_states": [980], "uncovered_own_border_states": []}]});
+    (game, plan, op, units, wars)
+}
+
+#[test]
+fn a_surplus_the_line_has_no_room_for_goes_into_the_next_operations_army_under_its_limit() {
+    let (game, plan, op, units, wars) = surplus_bed(Some(24));
+    let mut state = State::default();
+    state.done.insert(key("op_low", "exec"), START - 3 * DAY);
+    let roster = game.roster.borrow().clone();
+    // the first read only counts
+    assert!(
+        stacking(&mut state, &game, &plan, "op_low", &op, &units, &roster, &wars, "l", START)
+            .unwrap()
+            .is_none()
+    );
+    assert!(!game.orders().iter().any(|(n, _)| n == "hoi4_army_detach"));
+    let line = stacking(
+        &mut state,
+        &game,
+        &plan,
+        "op_low",
+        &op,
+        &units,
+        &roster,
+        &wars,
+        "l",
+        START + DAY / 2,
+    )
+    .unwrap()
+    .expect("the surplus is released");
+    assert!(line.contains("into WestB of op_fra"), "{line}");
+    let (_, args) = game
+        .orders()
+        .into_iter()
+        .find(|(n, _)| n == "hoi4_army_detach")
+        .unwrap();
+    assert_eq!(args["army"], "Mitte");
+    assert_eq!(args["into"], "WestB");
+    // 10 over the carry, and WestB's general leads 10 more under his limit
+    assert_eq!(args["divisions"].as_array().unwrap().len(), 10);
+    // no new army is kept for the next operation
+    assert!(surplus_armies(&state, "op_low").is_empty());
+}
+
+#[test]
+fn a_surplus_with_no_receiver_forms_an_army_that_holds_the_next_operations_front() {
+    // WestB's limit is unread: no division goes to it (no bare limit)
+    let (game, plan, op, units, wars) = surplus_bed(None);
+    let mut state = State::default();
+    state.done.insert(key("op_low", "exec"), START - 3 * DAY);
+    let roster = game.roster.borrow().clone();
+    let _ = stacking(
+        &mut state, &game, &plan, "op_low", &op, &units, &roster, &wars, "l", START,
+    );
+    let line = stacking(
+        &mut state,
+        &game,
+        &plan,
+        "op_low",
+        &op,
+        &units,
+        &roster,
+        &wars,
+        "l",
+        START + DAY / 2,
+    )
+    .unwrap()
+    .unwrap();
+    assert!(line.contains("into the new army Army 9"), "{line}");
+    let (_, args) = game
+        .orders()
+        .into_iter()
+        .find(|(n, _)| n == "hoi4_army_detach")
+        .unwrap();
+    assert!(args["into"].is_null());
+    assert_eq!(surplus_armies(&state, "op_low"), vec!["Army 9"]);
+    assert_eq!(joined_armies(&state, "op_fra"), vec!["Army 9"]);
+    // the releasing operation keeps it until op_fra starts; it is no line army of its group
+    let roster = game.roster.borrow().clone();
+    assert!(owned_names(&state, &plan, &op, &roster).contains(&"Army 9".to_string()));
+    assert!(!group_extras(&state, "op_low", &op, &roster).contains(&"Army 9".to_string()));
+    // the new army (led) holds op_fra's front: the first of its states we control
+    let mut held = None;
+    for t in [START + DAY, START + 3 * DAY / 2, START + 2 * DAY] {
+        let roster = game.roster.borrow().clone();
+        if let Some(l) = stacking(
+            &mut state, &game, &plan, "op_low", &op, &units, &roster, &wars, "l", t,
+        )
+        .unwrap()
+        {
+            if l.contains("holds op_fra's front") {
+                held = Some(l);
+                break;
+            }
+        }
+    }
+    let held = held.expect("the released army holds the next front");
+    assert!(held.contains("state 51"), "{held}");
+    let (_, args) = game
+        .orders()
+        .into_iter()
+        .find(|(n, _)| n == "hoi4_army_area_defense")
+        .unwrap();
+    assert_eq!(args, json!({"army": "Army 9", "states": [51]}));
+    // once op_fra has started, the releasing operation lets it go
+    state.done.insert(key("op_fra", "prep"), START + 3 * DAY);
+    let roster = game.roster.borrow().clone();
+    assert!(!owned_names(&state, &plan, &op, &roster).contains(&"Army 9".to_string()));
+    assert!(
+        owned_names(&state, &plan, &plan["operations"][1], &roster).contains(&"Army 9".to_string())
+    );
+}
+
+#[test]
+fn no_surplus_is_released_in_the_opening_or_without_a_next_operation() {
+    let (game, plan, op, units, wars) = surplus_bed(Some(24));
+    let mut state = State::default();
+    // the war began an hour ago: its stacks belong to the opening
+    state.done.insert(key("op_low", "exec"), START - 1);
+    let roster = game.roster.borrow().clone();
+    for t in [START, START + DAY / 2, START + DAY] {
+        let _ = stacking(
+            &mut state, &game, &plan, "op_low", &op, &units, &roster, &wars, "l", t,
+        );
+    }
+    assert!(!game.orders().iter().any(|(n, _)| n == "hoi4_army_detach"));
+    // no next operation
+    let lone = json!({"id": "op_low", "enemies": ["BEL"]});
+    let mut state = State::default();
+    state.done.insert(key("op_low", "exec"), START - 3 * DAY);
+    for t in [START, START + DAY / 2, START + DAY] {
+        let _ = stacking(
+            &mut state, &game, &plan, "op_low", &lone, &units, &roster, &wars, "l", t,
+        );
+    }
+    assert!(!game.orders().iter().any(|(n, _)| n == "hoi4_army_detach"));
+}
+
+#[test]
+fn an_order_without_divisions_is_given_its_fronts_divisions_or_deleted() {
+    let roster = json!({"armies": [{"army": "A", "division_count": 14, "plan": [
+        // p129a: a second arrow beside the executing spearhead
+        {"kind": "front", "id": 1, "divisions": 8, "executing": true, "offensives": [
+            {"id": 9, "divisions": 8, "executing": true},
+            {"id": 386, "divisions": 0, "executing": false}]},
+        // the front's only arrow, empty
+        {"kind": "front", "id": 2, "divisions": 6, "executing": true, "offensives": [
+            {"id": 5, "divisions": 0, "executing": false}]},
+        // a front left behind with nothing on it
+        {"kind": "front", "id": 3, "divisions": 0, "executing": false, "offensives": []}]}]});
+    assert_eq!(
+        empty_answers(&roster, "A", true),
+        vec![
+            EmptyAnswer::Delete(386),
+            EmptyAnswer::Assign(5, 6),
+            EmptyAnswer::Delete(3)
+        ]
+    );
+    // by mouse the bar's assign is not offered: the empty arrow goes, the line redraws it
+    assert_eq!(
+        empty_answers(&roster, "A", false)[1],
+        EmptyAnswer::Delete(5)
+    );
+    // an army whose only front is empty keeps it (nothing else to hold)
+    let lone = json!({"armies": [{"army": "B", "plan": [
+        {"kind": "front", "id": 4, "divisions": 0, "executing": false, "offensives": []}]}]});
+    assert!(empty_answers(&lone, "B", true).is_empty());
+}
+
+#[test]
+fn the_answer_to_an_order_without_divisions_goes_once_and_then_rests() {
+    let game = Game::new();
+    game.unit("Panzer", |r| {
+        r["plan"] = json!([{"kind": "front", "id": 1, "divisions": 8, "executing": true,
+            "offensives": [{"id": 9, "divisions": 8, "executing": true},
+                           {"id": 386, "divisions": 0, "executing": false}]}]);
+    });
+    let u = unit("Panzer".into(), Role::Mobile, &Value::Null, &Value::Null);
+    let mut state = State::default();
+    let roster = game.roster.borrow().clone();
+    // no answer from the tool: nothing
+    assert!(empty_orders(&mut state, &game, "op_pol", &u, &roster, "l")
+        .unwrap()
+        .is_none());
+    state.done.insert(key("op_pol", "empty:Panzer"), START);
+    let line = empty_orders(&mut state, &game, "op_pol", &u, &roster, "l")
+        .unwrap()
+        .unwrap();
+    assert!(line.contains("order 386 holds no divisions"), "{line}");
+    assert_eq!(
+        game.orders().last().unwrap().1,
+        json!({"army": "Panzer", "delete_order": 386})
+    );
+    // gone in the read-back: the mark is spent
+    let roster = game.roster.borrow().clone();
+    assert!(empty_orders(&mut state, &game, "op_pol", &u, &roster, "l")
+        .unwrap()
+        .is_none());
+    assert!(!state.done.contains_key(&key("op_pol", "empty:Panzer")));
+    // a delete the game refuses is tried EMPTY_TRIES times, never every call
+    *game.refuse_delete.borrow_mut() = true;
+    game.unit("Panzer", |r| {
+        r["plan"][0]["offensives"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"id": 400, "divisions": 0, "executing": false}));
+    });
+    state.done.insert(key("op_pol", "empty:Panzer"), START);
+    let roster = game.roster.borrow().clone();
+    let mut sent = 0;
+    for _ in 0..5 {
+        if empty_orders(&mut state, &game, "op_pol", &u, &roster, "l")
+            .unwrap()
+            .is_some()
+        {
+            sent += 1;
+        }
+    }
+    assert_eq!(sent, EMPTY_TRIES);
+}
+
+#[test]
+fn a_released_surplus_is_never_more_than_the_fronts_hold_beyond_their_battles() {
+    let (game, plan, op, units, wars) = surplus_bed(Some(24));
+    let mut state = State::default();
+    state.done.insert(key("op_low", "exec"), START - 3 * DAY);
+    // the capacity reading of the last day: the fronts hold 4 beyond what they take
+    state.done.insert(key("op_low", "beyond:Army Group 1"), 4);
+    state
+        .done
+        .insert(key("op_low", "beyondat:Army Group 1"), START);
+    // an older reading counts no more
+    state.done.insert(key("op_low", "beyond:Nord"), 30);
+    state
+        .done
+        .insert(key("op_low", "beyondat:Nord"), START - 3 * DAY);
+    assert_eq!(fronts_beyond(&state, "op_low", START + DAY / 2), Some(4));
+    let roster = game.roster.borrow().clone();
+    for t in [START, START + DAY / 2] {
+        let _ = stacking(
+            &mut state, &game, &plan, "op_low", &op, &units, &roster, &wars, "l", t,
+        );
+    }
+    let (_, args) = game
+        .orders()
+        .into_iter()
+        .find(|(n, _)| n == "hoi4_army_detach")
+        .expect("released");
+    assert_eq!(args["divisions"].as_array().unwrap().len(), 4);
+}
