@@ -16,6 +16,7 @@
     evaluate.py focus --country TAG [--date D] [--goal ideology:fascism] [--goal no_war:FRA]
     evaluate.py refresh TECH --country TAG          (the design roles a finished technology re-opens)
     evaluate.py fuel --country TAG --enemy TAG [--division armour:10] [--planes 300 --mission CAS] [--war-days 30]
+                     [--training-planes N] [--build-date D] [--floor 0.5]   (refineries, silos, training budget)
     evaluate.py supply --country TAG --enemy TAG [--motorization 2] [--division armour:6]
     evaluate.py variant --country TAG [--date D] [--equipment KEY]   (production-cost clicks on mass lines)
     evaluate.py convert FAMILY --country TAG --date D --to-date D     (base-and-convert: a base now, the design later)
@@ -553,9 +554,30 @@ def text_fuel(r):
         out.append(f"  {r.get('days_why')}")
     if r.get("war_days"):
         out.append(f"  target for {r['war_days']:g} war days: {r['target']:,}; shortfall {r['shortfall']:,}")
-        for k in ("refineries_for_shortfall", "refineries_for_gap", "silos"):
+        rf = r.get("refineries_for_shortfall")
+        if rf:
+            out.append(f"  BUILD: {rf['count']} {rf['building']} + {(r.get('silos') or {}).get('count', 0)} "
+                       f"{(r.get('silos') or {}).get('building', 'silos')} = {r.get('build_cost', 0):,} construction "
+                       f"({rf['why']})")
+        elif r.get("silos"):
+            out.append(f"  BUILD: {r['silos']['count']} {r['silos']['building']}")
+        if r.get("by_build_date"):
+            out.append("  by build date: " + "; ".join(f"{x['built_by']} {x['refineries']} + {x['silos']} silos "
+                                                       f"({x['cost'] or 0:,})" for x in r["by_build_date"]))
+        for k in ("refineries_war_only", "refineries_for_gap"):
             if r.get(k):
-                out.append(f"  {k.replace('_', ' ')}: {r[k]}")
+                out.append(f"  {k.replace('_', ' ')}: {r[k]['count']} {r[k]['building']}"
+                           + (f" ({r[k]['why']})" if r[k].get("why") else ""))
+    if r.get("peace_training"):
+        out.append(f"  peace training: {r['peace_training']['fuel_used']:,} fuel ({r['peace_training']['why']})")
+    tb = r.get("training_budget")
+    if tb:
+        out.append(f"  TRAINING BUDGET at floor {tb['floor']:g} ({tb['floor_from']}): {tb['planes_until_war']} planes "
+                   f"on training through the peace days ({tb.get('wings_until_war')} wings of {tb.get('wing_size')}), "
+                   f"{tb['planes_steady']} once the stock stands at the floor (the gain's worth, {tb.get('wings_steady')} wings)"
+                   + (f", {tb['planes_per_extra_refinery']:g} more per refinery beyond the build"
+                      if tb.get("planes_per_extra_refinery") is not None else "") + "; per plane "
+                   f"{tb['per_plane_hour']:g} an hour ({tb['per_plane_why']}); {tb['why']}")
     if r.get("capitulation_gain"):
         c = r["capitulation_gain"]
         out.append(f"  on {c['enemy']}'s capitulation: +{c['fuel']:,} ({c['why']})")
@@ -577,8 +599,21 @@ def cmd_fuel(a, sit):
             how = f"evaluator 1's {'fighter' if a.mission != 'CAS' else 'cas'} design"
         planes.append({"name": f"planes on {a.mission} (fuel {how})", "count": a.planes, "fuel": f,
                        "mission": a.mission})
+    training = None
+    if a.training_planes:
+        tf = a.training_fuel
+        if tf is None:
+            d = design.best(sit, "fighter", enemies=a.enemy or None)
+            tf = float(((d.get("designs") or [{}])[0].get("stats") or {}).get("fuel_consumption", 0.0))
+        training = {"planes": a.training_planes, "fuel": tf}
+    elif a.training_fuel is not None:
+        training = {"planes": 0, "fuel": a.training_fuel}
+    if not planes and not training:
+        d = design.best(sit, "fighter", enemies=a.enemy or None)
+        training = {"planes": 0, "fuel": float(((d.get("designs") or [{}])[0].get("stats") or {}).get(
+            "fuel_consumption", 0.0))}
     r = logistics.fuel(sit, divs, war_date=a.war_date, war_days=a.war_days, planes=planes, oil=a.oil,
-                       enemy=(a.enemy or [None])[0])
+                       enemy=(a.enemy or [None])[0], training=training, build_date=a.build_date, floor=a.floor)
     r["country"], r["date"] = sit.tag, sit.date
     return r, text_fuel(r)
 
@@ -754,6 +789,13 @@ def parser():
     p.add_argument("--plane-fuel", type=float, default=None, help="fuel per plane (default: evaluator 1's design)")
     p.add_argument("--mission", default="AIR_SUPERIORITY", help="NAir mission name (MISSION_FUEL_COSTS)")
     p.add_argument("--oil", type=float, default=None, help="excess oil (default: live, else the history's balance)")
+    p.add_argument("--training-planes", type=int, default=0, help="planes on training through the peace days")
+    p.add_argument("--training-fuel", type=float, default=None,
+                   help="fuel of one training plane (default: evaluator 1's fighter design)")
+    p.add_argument("--build-date", default=None, help="new refineries and silos stand by this date (default: the "
+                                                      "history's date)")
+    p.add_argument("--floor", type=float, default=None,
+                   help="stock share of capacity the training budget keeps (default: the war's target / capacity)")
     p = add("supply")
     p.add_argument("--motorization", type=int, default=2, choices=(0, 1, 2))
     p.add_argument("--advance", type=int, default=2, help="provinces of advance to show")

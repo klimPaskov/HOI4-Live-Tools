@@ -87,7 +87,8 @@ FUEL_KEYS = ("max_fuel_building", "fuel_gain_from_states")
 
 
 def fuel_buildings(sit):
-    """{building: {"max_fuel_building": k per level, "fuel_gain_from_states": per hour per level}} of common/buildings."""
+    """{building: {"max_fuel_building": k per level, "fuel_gain_from_states": per hour per level, "base_cost"}} of
+    common/buildings."""
 
     def load():
         out = {}
@@ -105,6 +106,8 @@ def fuel_buildings(sit):
                         if kk in FUEL_KEYS and _num(vv) is not None:
                             row[kk] = _num(vv)
                     if row:
+                        if _num(get1(body, "base_cost")) is not None:
+                            row["base_cost"] = _num(get1(body, "base_cost"))
                         out[name] = row
                     elif name in out:
                         del out[name]
@@ -146,9 +149,13 @@ def mission_costs(sit, key="NAir.MISSION_FUEL_COSTS"):
     return {n: float(vals[i]) for i, n in enumerate(names) if i < len(vals)}
 
 
-def fuel(sit, divisions, war_date=None, war_days=None, planes=None, oil=None, enemy=None):
+def fuel(sit, divisions, war_date=None, war_days=None, planes=None, oil=None, enemy=None, training=None,
+         build_date=None, floor=None):
     """The fuel ledger. divisions: [{"name", "count", "fuel"}] (fuel an hour of one division, divstats);
-    planes: [{"name", "count", "fuel", "mission"}]; oil: the excess oil (else live, else world.resources)."""
+    planes: [{"name", "count", "fuel", "mission"}]; oil: the excess oil (else live, else world.resources);
+    training: {"planes", "fuel"} planes on training through the peace days (fuel of one plane); build_date: the date
+    new refineries and silos stand by (default the history's date); floor: the stock share of capacity the training
+    budget keeps (default the war's stock target over capacity, at most 1)."""
     from ..world import day_number
     capb = _d(sit, "BASE_FUEL_CAPACITY", 50000)
     base_gain = _d(sit, "BASE_FUEL_GAIN", 2.0)
@@ -191,7 +198,13 @@ def fuel(sit, divisions, war_date=None, war_days=None, planes=None, oil=None, en
         stock0 = start_ratio * capacity
         stock_src = f"STARTING_FUEL_RATIO {start_ratio:g} x capacity at {sit.world.date}"
         hours = (max(0, day_number(war_date or sit.date) - day_number(sit.world.date))) * 24
-    stock_war = min(capacity, stock0 + gain * hours)
+    costs = mission_costs(sit)
+    per_plane_train = 0.0
+    train_hour = 0.0
+    if training and training.get("planes"):
+        per_plane_train = float(training.get("fuel", 0.0)) * costs.get("TRAINING", 1.0) * air_mult
+        train_hour = per_plane_train * float(training["planes"])
+    stock_war = min(capacity, max(0.0, stock0 + (gain - train_hour) * hours))
     rows, use = [], 0.0
     per_div_mult = army_mult * (combat + move)
     for d in divisions or []:
@@ -199,7 +212,6 @@ def fuel(sit, divisions, war_date=None, war_days=None, planes=None, oil=None, en
         use += h
         rows.append(dict(d, hour=round(h, 2), why=f"{d.get('count', 0):g} x {d.get('fuel', 0):g} x {army_mult:g} x "
                                                  f"({combat:g} + {move:g})"))
-    costs = mission_costs(sit)
     for p in planes or []:
         m = costs.get(p.get("mission") or "AIR_SUPERIORITY", 1.0)
         h = float(p.get("fuel", 0.0)) * float(p.get("count", 0)) * m * air_mult
@@ -223,24 +235,39 @@ def fuel(sit, divisions, war_date=None, war_days=None, planes=None, oil=None, en
     else:
         out["days_carried"] = None
         out["days_why"] = "the gain covers the use: the stock does not fall"
+    if train_hour:
+        out["peace_training"] = {"planes": training["planes"], "fuel_hour": round(train_hour, 2),
+                                 "hours": hours, "fuel_used": round(train_hour * hours),
+                                 "why": f"{training['planes']:g} planes x {training.get('fuel', 0):g} x mission "
+                                        f"{costs.get('TRAINING', 1.0):g} (TRAINING) x {air_mult:g} an hour over "
+                                        f"{hours / 24:g} peace days"}
     if war_days:
         target = max(0.0, per_day * war_days)
         out["war_days"] = war_days
         out["target"] = round(target)
         out["shortfall"] = round(max(0.0, target - stock_war))
-        per_ref = [(b, r["fuel_gain_from_states"] * (1 + factor)) for b, r in blds.items()
-                   if r.get("fuel_gain_from_states")]
-        if out["shortfall"] and per_ref:
-            b, g = max(per_ref, key=lambda x: x[1])
-            # refineries that make up the shortfall over the war days, and those that close the hourly gap
-            out["refineries_for_shortfall"] = {"building": b, "count": math.ceil(out["shortfall"] / (g * 24 * war_days)),
-                                               "per_level_hour": round(g, 2)}
-            out["refineries_for_gap"] = {"building": b, "count": math.ceil(net / g) if g else None}
-        silos = [(b, r["max_fuel_building"]) for b, r in blds.items() if r.get("max_fuel_building")]
-        if target > capacity and silos:
-            b, k = max(silos, key=lambda x: x[1])
-            out["silos"] = {"building": b, "count": math.ceil((target - capacity) / (1000.0 * k * (
-                1 + sit.modifier("max_fuel_factor")))), "per_level": 1000.0 * k}
+        out.update(_build_for_target(sit, blds, factor, capacity, stock0, gain - train_hour, hours, use - gain,
+                                     war_days, war_date, build_date))
+        out["training_budget"] = _training_budget(sit, capacity, stock0, gain, hours, target, floor, planes, costs,
+                                                  air_mult, training)
+        rf = out.get("refineries_for_shortfall")
+        tb = out["training_budget"]
+        if rf and tb.get("per_plane_hour") and hours:
+            hb = max(0.0, (day_number(war_date or sit.date) - day_number(rf["built_by"])) * 24.0)
+            tb["planes_per_extra_refinery"] = round(rf["per_level_hour"] * min(hb, hours) / (tb["per_plane_hour"] * hours), 1)
+        if war_date:
+            table = []
+            y0, y1 = int(str(sit.world.date).split(".")[0]), int(str(war_date).split(".")[0])
+            for d in [sit.world.date] + [f"{y}.1.1" for y in range(y0 + 1, y1 + 1)] + \
+                     [f"{y1}.{m}.1" for m in (4, 7) if day_number(f"{y1}.{m}.1") < day_number(war_date)]:
+                if day_number(d) >= day_number(war_date):
+                    continue
+                b = _build_for_target(sit, blds, factor, capacity, stock0, gain - train_hour, hours, use - gain,
+                                      war_days, war_date, d)
+                r2 = b.get("refineries_for_shortfall") or {}
+                table.append({"built_by": d, "refineries": r2.get("count"), "silos": (b.get("silos") or {}).get("count"),
+                              "cost": b.get("build_cost")})
+            out["by_build_date"] = table
     if enemy:
         try:
             other = sit.other(enemy)
@@ -254,6 +281,102 @@ def fuel(sit, divisions, war_date=None, war_days=None, planes=None, oil=None, en
                                                    "STARTING_FUEL_RATIO", "ARMY_FUEL_COST_MULT",
                                                    "ARMY_COMBAT_FUEL_MULT", "ARMY_MOVEMENT_FUEL_MULT",
                                                    "NAir.FUEL_COST_MULT")]
+    return out
+
+
+def _build_for_target(sit, blds, factor, capacity, stock0, peace_gain, peace_hours, war_net, war_days, war_date,
+                      build_date):
+    """Silos and refineries that make the war's stock target, counting what a refinery adds over the peace days
+    once built (until the stock reaches the capacity) as well as in the war; the cheaper mix by base_cost. Keys:
+    silos, refineries_for_shortfall (built by build_date), refineries_war_only (the output of the war days alone),
+    refineries_for_gap (refineries that stop the stock falling at all)."""
+    from ..world import day_number
+    out = {}
+    per_ref = [(b, r["fuel_gain_from_states"] * (1 + factor), r.get("base_cost")) for b, r in blds.items()
+               if r.get("fuel_gain_from_states")]
+    silos = [(b, 1000.0 * r["max_fuel_building"] * (1 + sit.modifier("max_fuel_factor")), r.get("base_cost"))
+             for b, r in blds.items() if r.get("max_fuel_building") and r.get("base_cost")]
+    wh = 24.0 * war_days
+    target = max(0.0, war_net * wh)
+    built = build_date or sit.world.date
+    hb = max(0.0, (day_number(war_date or sit.date) - day_number(built)) * 24.0) if war_date else 0.0
+    hb = min(hb, peace_hours)
+    silo = max(silos, key=lambda x: x[1] / max(x[2] or 1.0, 1.0)) if silos else None
+
+    if not per_ref and not silo:
+        return out
+    ref = max(per_ref, key=lambda x: x[1]) if per_ref else None
+    g = ref[1] if ref else 0.0
+    best = None
+    for k in range(0, 200):                                  # silos first: each lifts the cap, then refineries
+        cap = capacity + (k * silo[1] if silo else 0.0)
+        n = None
+        for m in range(0, 5000):
+            need = max(0.0, (war_net - m * g) * wh)
+            if min(cap, max(0.0, stock0 + peace_gain * peace_hours + m * g * hb)) >= need:
+                n = m
+                break
+            if not g:
+                break
+        if n is None:
+            if not silo:
+                break
+            continue
+        cost = n * (ref[2] or 0.0) + k * (silo[2] or 0.0) if ref else k * (silo[2] or 0.0)
+        if best is None or cost < best[2]:
+            best = (k, n, cost)
+        if not silo or n == 0:                               # no refinery left to replace by a silo
+            break
+    if ref:
+        out["refineries_war_only"] = {"building": ref[0], "count": math.ceil(
+            max(0.0, target - min(capacity, max(0.0, stock0 + peace_gain * peace_hours))) / (g * wh)) if g else None, "per_level_hour": round(g, 2),
+            "why": "only the war days' output counts (built at the war date)"}
+        out["refineries_for_gap"] = {"building": ref[0], "count": math.ceil(war_net / g) if g and war_net > 0 else 0}
+    if best:
+        k, n, cost = best
+        out["silos"] = {"building": silo[0], "count": k, "per_level": silo[1], "base_cost": silo[2]} if silo else None
+        if ref:
+            out["refineries_for_shortfall"] = {
+                "building": ref[0], "count": n, "per_level_hour": round(g, 2), "built_by": built,
+                "base_cost": ref[2], "in_time": hb > 0,
+                "why": ("NOT IN TIME: no peace days left to build in; trade for fuel or plan a shorter offensive. "
+                        if hb <= 0 and n else "") + (f"built by {built}: each adds {g:g} an hour for {hb / 24:g} peace days "
+                                             f"(the stock capped at the capacity{' + ' + str(k) + ' ' + silo[0] if k else ''})"
+                                             f" and lowers the war's net use; cheapest mix by base_cost: {n} x "
+                                             f"{ref[0]} + {k} x {silo[0] if silo else '-'} = {cost:,.0f}")}
+        out["build_cost"] = round(cost)
+    return out
+
+
+def _training_budget(sit, capacity, stock0, gain, peace_hours, target, floor, planes, costs, air_mult, training):
+    """Planes that can train through the peace days and still leave the floor's stock at the war date, and the
+    planes the hourly gain alone carries (the stock does not fall). Per plane: fuel_consumption x
+    MISSION_FUEL_COSTS[TRAINING] x NAir.FUEL_COST_MULT an hour."""
+    f = float((training or {}).get("fuel") or 0.0)
+    if not f:
+        f = max((float(p.get("fuel") or 0.0) for p in planes or []), default=0.0)
+    m = costs.get("TRAINING", 1.0)
+    per = f * m * air_mult
+    if floor is None:
+        fl = min(1.0, target / capacity) if capacity else 1.0
+        fl_src = f"the war's stock target {target:,.0f} / capacity {capacity:,.0f}" + (" (capped at 1)" if fl >= 1 else "")
+    else:
+        fl, fl_src = float(floor), "given (plan manage.air_training_fuel)"
+    keep = fl * capacity
+    surplus = stock0 + gain * peace_hours - keep
+    out = {"floor": round(fl, 3), "floor_from": fl_src, "per_plane_hour": round(per, 4),
+           "per_plane_why": f"{f:g} x mission {m:g} (TRAINING) x {air_mult:g}",
+           "planes_steady": int(gain / per) if per else None,
+           "planes_until_war": max(0, int(surplus / (per * peace_hours))) if per and peace_hours else None}
+    wings = [int(a.get("amount") or 0) for a in sit.world.oob(sit.tag).get("air") or [] if a.get("amount")]
+    if wings:
+        size = sum(wings) / len(wings)
+        out["wing_size"] = round(size, 1)
+        out["wings_steady"] = int(out["planes_steady"] / size) if out["planes_steady"] is not None else None
+        out["wings_until_war"] = (int(out["planes_until_war"] / size) if out["planes_until_war"] is not None
+                                  else None)
+    out["why"] = (f"planes = (stock {stock0:,.0f} + gain {gain:g} x {peace_hours:,.0f} h - floor {fl:.2f} x capacity "
+                  f"{capacity:,.0f}) / ({per:.4f} a plane-hour x {peace_hours:,.0f} h); steady = gain / per plane")
     return out
 
 
