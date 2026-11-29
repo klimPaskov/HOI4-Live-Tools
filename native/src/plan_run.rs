@@ -5032,10 +5032,13 @@ fn focus_lane_inner(
         // game days while later keys could start (g17j2 1937.1-2).
         if held.is_none() && !state.skipped(now, "focusrescue", "x") {
             state.skip(now, "focusrescue", "x", DAY);
+            // a key kept for its `focus_when` window is never rescued: bu153b (29 Nov 2026) started
+            // GER_anti_comintern_pact (gated to 1939.2.1) and GER_war_with_the_ussr (gated to
+            // 1941.2.21) in 1937 by this rescue, and the Soviet war goal ruled out the pact
             let open: Vec<String> = path
                 .iter()
                 .chain(&fallback)
-                .filter(|f| !completed.contains(*f))
+                .filter(|f| !completed.contains(*f) && !window.contains_key(*f))
                 .take(32)
                 .cloned()
                 .collect();
@@ -25309,6 +25312,38 @@ mod tests {
         );
         // No refusal was counted: the game was never asked.
         assert!(state.stages.focus_refused.is_empty());
+    }
+
+    #[test]
+    fn the_rescue_never_starts_a_focus_kept_for_its_window() {
+        // A is known unavailable, B is available but kept for its window: the rescue must not
+        // start B before its date (bu153b started two gated war-goal focuses this way).
+        let reads = focus_reads_knowing(
+            &[
+                ("A", "unavailable", "needs has_war = no"),
+                ("B", "available", ""),
+            ],
+            &[],
+        );
+        let tools = ActionReplies {
+            reads: &reads,
+            actions: RefCell::new(vec![]),
+            replies: RefCell::new([Ok(json!({"receipt": {"status": "Verified"}}))].into()),
+        };
+        let mut state = State::default();
+        let plan = json!({"focus_path": ["A", "B"], "focus_when": {"B": "1936.6.1"}});
+        for day in 0..5 {
+            tick(&mut state, &tools, &plan, "l", START + day * DAY).unwrap();
+        }
+        assert!(
+            focus_starts(&tools).is_empty(),
+            "{:?}",
+            focus_starts(&tools)
+        );
+        // its window opens: B starts
+        let later = crate::plan_predicate::date_hour("1936.6.2").unwrap();
+        tick(&mut state, &tools, &plan, "l", later).unwrap();
+        assert_eq!(focus_starts(&tools), ["B"]);
     }
 
     #[test]
