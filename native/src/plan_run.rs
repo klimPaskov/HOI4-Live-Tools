@@ -25172,7 +25172,11 @@ mod tests {
         for day in 0..5 {
             tick(&mut state, &tools, &plan, "l", START + day * DAY).unwrap();
         }
-        assert!(focus_starts(&tools).is_empty(), "{:?}", focus_starts(&tools));
+        assert!(
+            focus_starts(&tools).is_empty(),
+            "{:?}",
+            focus_starts(&tools)
+        );
         // its window opens: B starts
         let later = crate::plan_predicate::date_hour("1936.6.2").unwrap();
         tick(&mut state, &tools, &plan, "l", later).unwrap();
