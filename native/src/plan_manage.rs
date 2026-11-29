@@ -9084,7 +9084,14 @@ fn balance_decide(b: &BalanceIn) -> Option<BalanceAct> {
             stock > 0.0 && stock >= 2.0 * need && l.requested > planned.max(floor)
         })
         .max_by_key(|l| (l.requested, -l.index))?;
-    let take = (donor.requested / 5).max(1);
+    // a pull by need never takes a line under the plan's row or target (only what it leaves free)
+    let kept = b
+        .targets
+        .get(&donor.archetype)
+        .copied()
+        .unwrap_or(0)
+        .max(b.floors.get(&donor.archetype).copied().unwrap_or(0));
+    let take = (donor.requested / 5).max(1).min(donor.requested - kept);
     let shown = if days.is_finite() {
         format!("{days:.0} days")
     } else {
@@ -9166,11 +9173,14 @@ fn floor_decide<'a>(
         let Some(line) = line_of(arche) else {
             continue;
         };
-        // a line whose own equipment the divisions lack gives nothing, whatever its floor (s7n,
-        // 24 Nov 2026: rifles went 15 -> 5 for a medium-tank floor while the divisions lacked
-        // 7,293 rifles and the stockpile was empty)
+        // A dated row is applied on its date: what a line holds above its own row is free for
+        // the rows still unmet, whatever the divisions ask of it. The balance by need moves only
+        // what the plan leaves free (bu150b and bu4b-c, 1937-1939: the rifle line held 17
+        // factories against rows of 9 and 6 because the training plan kept rifles 'short', so
+        // the motorised row of 6 stood at 1 factory, support at 6 of 8, artillery at 8 of 10,
+        // CAS at 1 of 4 all year). A row that starves its own line is the plan's to correct (its
+        // shortfall is named in the order's reason).
         let surplus = |l: &ProdLine| match b.floors.get(&l.archetype) {
-            Some(_) if fill_days(b, &l.archetype) > 0.0 => 0,
             Some(f) => l.requested - f,
             None if b.removed.contains(&l.archetype) => l.requested,
             None if fill_days(b, &l.archetype) <= 0.0 && !b.targets.contains_key(&l.archetype) => {
@@ -9187,12 +9197,26 @@ fn floor_decide<'a>(
             continue;
         };
         let take = gap.min(surplus(donor));
+        let donor_short = fill_days(b, &donor.archetype);
+        let short_note = if donor_short > 0.0 && b.floors.contains_key(&donor.archetype) {
+            format!(
+                "; {} is still short by {} for the divisions: its own row decides",
+                donor.archetype,
+                if donor_short.is_finite() {
+                    format!("{donor_short:.0} days of production")
+                } else {
+                    "all of it".to_string()
+                }
+            )
+        } else {
+            String::new()
+        };
         return Some(BalanceAct::Set {
             index: donor.index,
             equipment: donor.equipment.clone(),
             factories: donor.requested - take,
             why: format!(
-                "no idle factory: {take} of {} factories leave {} (above its plan line) for {} (the plan's line is {floor}, it asks {})",
+                "no idle factory: {take} of {} factories leave {} (above its plan line) for {} (the plan's line is {floor}, it asks {}){short_note}",
                 donor.requested, donor.equipment, line.equipment, line.requested
             ),
         });
@@ -15334,11 +15358,30 @@ mod tests {
             }) => assert_eq!((index, factories), (2, 7)),
             other => panic!("{other:?}"),
         }
-        // trucks the divisions lack are no donor, whatever their floor (s7n: rifles 15 -> 5
-        // for a tank floor with 7,293 rifles missing)
+        // a dated row is applied on its date: trucks the divisions still lack give what they hold
+        // above their own row all the same (bu4b-c: rifles kept 17 factories over rows of 9 and 6
+        // while 'short' for the training plan, and the motorised row of 6 stood at 1 all year);
+        // the order says the donor is short
         b.need.insert("motorized_equipment".into(), 900.0);
         b.per_day.insert("motorized_equipment".into(), 10.0);
+        match balance_decide(&b) {
+            Some(BalanceAct::Set {
+                index,
+                factories,
+                why,
+                ..
+            }) => {
+                assert_eq!((index, factories), (2, 7));
+                assert!(why.contains("still short"), "{why}");
+            }
+            other => panic!("{other:?}"),
+        }
+        // at its own row the short line gives nothing more
+        b.lines[1].requested = 7;
+        b.lines[3].requested = 5;
         assert_eq!(balance_decide(&b), None);
+        b.lines[1].requested = 10;
+        b.lines[3].requested = 2;
         // idle factories go to the floors before the trucks' shortfall
         b.lines[1].requested = 7;
         b.lines[3].requested = 5;

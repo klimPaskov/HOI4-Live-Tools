@@ -282,7 +282,19 @@ pub fn report(
 ) -> Value {
     let rows: Vec<Value> = focuses
         .iter()
-        .map(|focus| catalog.verdict(focus, facts).json(focus))
+        .map(|focus| {
+            let mut row = catalog.verdict(focus, facts).json(focus);
+            // the time the focus and the focuses still before it take, at plain cost: what a
+            // plan's deadline for it needs of the slot
+            if let Some(days) = catalog.days(focus) {
+                row["days"] = json!(days);
+            }
+            if let Some((chain, days)) = catalog.chain(focus, facts) {
+                row["chain"] = json!(chain);
+                row["chain_days"] = json!(days);
+            }
+            row
+        })
         .collect();
     json!({
         "source": "common/national_focus of the running game's content, judged against the own state read from memory",
