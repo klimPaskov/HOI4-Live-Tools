@@ -80,8 +80,11 @@ pub(super) fn buttons_for(pairs: &[(String, String)], shortcut: &str) -> Vec<Str
         .collect()
 }
 
-fn gui_pairs(dir: &Path) -> Vec<(String, String)> {
-    static CACHE: Mutex<Vec<(PathBuf, Vec<(String, String)>)>> = Mutex::new(Vec::new());
+/// (widget name, shortcut) pairs of one content folder's map-mode bar.
+type Pairs = Vec<(String, String)>;
+
+fn gui_pairs(dir: &Path) -> Pairs {
+    static CACHE: Mutex<Vec<(PathBuf, Pairs)>> = Mutex::new(Vec::new());
     let mut cache = CACHE.lock().unwrap_or_else(|e| e.into_inner());
     if let Some((_, pairs)) = cache.iter().find(|(d, _)| d == dir) {
         return pairs.clone();
