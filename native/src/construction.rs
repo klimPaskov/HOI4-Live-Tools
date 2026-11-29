@@ -129,6 +129,13 @@ struct QueueLine {
 pub(crate) struct Layout {
     building_line_vtable: u64,
     railway_line_vtable: u64,
+    /// The railway line's province path (a CPdxArray<int>: data, capacity +8, count +0xc) and its
+    /// levels (from, then to +4), as the line's own set-up writes them (engineer 159).
+    // read by the macOS railway command only
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    railway_path: u64,
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    railway_levels: u64,
     pub(crate) building_vtable: u64,
     pub(crate) building_status: u64,
     pub(crate) building_template: u64,
@@ -164,6 +171,9 @@ pub(crate) struct Layout {
 const LINUX: Layout = Layout {
     building_line_vtable: 0x43a13d8,
     railway_line_vtable: 0x448b8e8,
+    // not mapped on Linux yet (the in-process railway route is macOS only)
+    railway_path: UNMAPPED,
+    railway_levels: UNMAPPED,
     building_vtable: 0x434f3f0,
     building_status: 0x1b8,
     building_template: 0x1c0,
@@ -195,6 +205,10 @@ const LINUX: Layout = Layout {
 const MACOS: Layout = Layout {
     building_line_vtable: 0x358c690,
     railway_line_vtable: 0x358d1f8,
+    // engineer 159: the line's set-up (1.19.4.1 at 0x1014785a0, 1.20.1 at 0x10147afd0, the same code) copies the path
+    // to +0x80 (count +0x8c) and stores the from level at +0x74, the to level at +0x78
+    railway_path: 0x80,
+    railway_levels: 0x74,
     building_vtable: 0x352ee30,
     building_status: 0x1a8,
     building_template: 0x1b0,
@@ -227,6 +241,8 @@ const MACOS: Layout = Layout {
 const WINDOWS: Layout = Layout {
     building_line_vtable: UNMAPPED,
     railway_line_vtable: UNMAPPED,
+    railway_path: UNMAPPED,
+    railway_levels: UNMAPPED,
     building_vtable: UNMAPPED,
     building_status: UNMAPPED,
     building_template: UNMAPPED,
@@ -434,6 +450,45 @@ pub(crate) fn inproc_queue(r: &Reader<'_>, base: u64) -> Result<Vec<InprocLine>>
             template,
             real,
             active: q.building && r.i32(q.address + 0x80)? > 0,
+        });
+    }
+    Ok(out)
+}
+
+/// engineer 159: one queued railway line of the own construction queue: its province path in the order it was laid and
+/// the levels it raises that path from and to.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct RailwayLine {
+    pub(crate) address: u64,
+    pub(crate) path: Vec<i32>,
+    pub(crate) from_level: i32,
+    pub(crate) to_level: i32,
+}
+
+/// engineer 159: the railway lines of the own construction queue, in queue order (the railway command's read-back and
+/// its duplicate guard). Fails with `read_bound` on a build whose railway line is not mapped.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub(crate) fn railway_lines(r: &Reader<'_>, base: u64) -> Result<Vec<RailwayLine>> {
+    let l = layout(r);
+    let (_, production) = economy::own_production(r, base)?;
+    let lines = lines_in(r, base, production, 0, false)?;
+    let mut out = Vec::new();
+    for q in lines.known.iter().filter(|q| !q.building) {
+        let (_, data, count) = r.array_header(q.address + l.railway_path)?;
+        let path = if count == 0 {
+            Vec::new()
+        } else {
+            r.read(data, 4 * count)?
+                .chunks_exact(4)
+                .map(|c| i32::from_le_bytes([c[0], c[1], c[2], c[3]]))
+                .collect()
+        };
+        out.push(RailwayLine {
+            address: q.address,
+            path,
+            from_level: r.i32(q.address + l.railway_levels)?,
+            to_level: r.i32(q.address + l.railway_levels + 4)?,
         });
     }
     Ok(out)

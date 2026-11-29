@@ -42,7 +42,7 @@ static int g_log = -1;
 static char g_log_path[1024];
 static long g_log_bytes;
 static pthread_mutex_t g_log_mu = PTHREAD_MUTEX_INITIALIZER;
-static char g_sock_env[1024], g_post_env[256]; /* copied and removed from the environment in the constructor */
+static char g_sock_env[1024], g_post_env[1024]; /* engineer 159: 1024 (every family named is 288 bytes, the old 256 dropped the whole opt-in); copied and removed from the environment in the constructor */
 
 static long long now_ms(void) {
     struct timespec t; clock_gettime(CLOCK_REALTIME, &t);
@@ -1387,7 +1387,8 @@ static void run_job2(void *ctx) {
             if (!j->obj[0]) { j->res[0] = R_BAD_OBJ; snprintf(j->reason, sizeof j->reason, "no political advisor of character %s in the player's advisors", j->wgkey); finish2(j); return; }
         }
     }
-    if (!strncmp(ct->spec->op, "occupation.", 11)) {
+    if (!strncmp(ct->spec->op, "occupation.", 11) || !strcmp(ct->spec->op, "railway.build")) {
+        /* engineer 159: railway.build too: the command carries only the tag and the path */
         /* engineer 144: the object is the player's own country (the command carries only the tag) */
         uint64_t cf = g_t.st2.diplo.country_of + (uint64_t)g_slide;
         void *pcn = g_t.st2.diplo.country_of && code_ptr(cf) ? ((country_of_fn)(uintptr_t)cf)(&j->player_tag) : NULL;
@@ -2397,6 +2398,23 @@ static int be_post2(const char *op, const char *objs, const char *vals, const ch
         }
         if (!why) j->wgkey[nv - 1] = 0;
         nv = 1;
+    } else if (!strncmp(op, "railway.", 8)) {
+        /* engineer 159: a railway along a province path (the construction view's railway tool).
+         *   build: objs = 0 (one placeholder: the module takes the player's own country, the command carries its tag);
+         *          vals = the target level (1..100: the MCP caps it at the game's NSupply.MAX_RAILWAY_LEVEL as the tool
+         *          does); provs = the path, 2..1024 distinct province ids, one end a railway node; the game's own "can
+         *          do" decides the rest (the node end, every province one the player may build in, each step to a
+         *          neighbour) and empties nothing: a refused path is not posted */
+        if (strcmp(op, "railway.build")) why = "unknown railway op";
+        else if (j->n != 1 || j->obj[0] != 0) why = "railway ops name no object: objs = 0";
+        else if (flag || (obj2 && *obj2) || (divs && *divs)) why = "railway.build takes no flag, obj2 or divs";
+        else if (nv != 1 || j->val[0] < 1 || j->val[0] > 100) why = "vals: the target level (1..100)";
+        else if ((j->nprov = parse_list_i32(provs ? provs : "", j->provs, J2_PROVS)) < 2)
+            why = "provs: 2 to 1024 comma-separated province ids, the path in order";
+        for (int a = 0; !why && a < j->nprov; a++) {
+            if (j->provs[a] < 1 || j->provs[a] > 100000) why = "a province id is outside 1..100000";
+            for (int b = a + 1; !why && b < j->nprov; b++) if (j->provs[a] == j->provs[b]) why = "a province is listed twice";
+        }
     } else if (!strncmp(op, "ability.", 8)) {
         /* engineer 144: a commander ability. objs = own leaders (generals or field marshals, 1..32, ONE command: the
          * army card's selection); vals = the ability's key as character codes (1..63; the command's std::string takes the

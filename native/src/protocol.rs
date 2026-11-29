@@ -1633,6 +1633,43 @@ impl Server {
                 let state = guard.get_or_insert_with(Default::default);
                 crate::plan_run::run(state, &tools, &path, lease, seconds)
             }
+            // engineer 159 (T155-4): the end save of a leg answers the events in the way by the
+            // executor's own rule (plan_run::end_save) and tries again; false is the plain save
+            "hoi4_save" if object.contains_key("answer_events") => {
+                let mut plain = object.clone();
+                let answer = plain.remove("answer_events");
+                if answer != Some(json!(true)) {
+                    if answer != Some(json!(false)) {
+                        return Err(Error::new(
+                            "invalid_arguments",
+                            "answer_events must be a boolean",
+                        ));
+                    }
+                    return self.call(name, &Value::Object(plain), commands);
+                }
+                let (Some(commands), Some(path)) = (commands, commands.and_then(|c| c.plan_path()))
+                else {
+                    return Err(Error::new(
+                        "capability_unavailable",
+                        "answer_events needs the standing plan (the executor's event rule) in this server",
+                    ));
+                };
+                let text = |k: &str| {
+                    plain
+                        .get(k)
+                        .and_then(Value::as_str)
+                        .map(str::to_string)
+                        .ok_or_else(|| Error::new("invalid_arguments", format!("{k} required")))
+                };
+                let (lease, id) = (text("lease_token")?, text("request_id")?);
+                let tools = Internal {
+                    server: self,
+                    commands,
+                };
+                let mut guard = PLAN_STATE.lock().unwrap_or_else(|p| p.into_inner());
+                let state = guard.get_or_insert_with(Default::default);
+                crate::plan_run::end_save(state, &tools, &path, &lease, &id)
+            }
             _ if commands.is_some_and(|c| c.supports(name)) => {
                 let process = self.process.as_ref().ok_or_else(|| {
                     Error::new("capability_unavailable", "Owned process required for input")

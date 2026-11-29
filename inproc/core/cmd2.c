@@ -628,6 +628,27 @@ const cmd_spec CMD2_SPECS[] = {
      * controls it. Off in auto until S20-MOVE passes (ipc.c). */
     {"move", "move.division", "CMoveCommand", 0x88, BUILD_CTOR, CTOR_UNIT_PROVINCE, 0, 0x28, "5CUnit", 0, {{0}},
      OBJ2_NONE, 0, AUTH_ACTION},
+    /* ---- railway (engineer 159, 29 Nov): a railway along a province path, as the construction view's railway tool
+     * posts it. Read from 1.20.1.0 (1.20.0.0 the same code at the same addresses; 1.19.4.1 the same factory shape).
+     * CBuildRailwayCommand 19705 (0x48; factory 1.20 0x10022e870, vtable 0x1034bebc0): tag +0x24 (0x289a; zeroed by the
+     * factory), the path as a CPdxArray<int> of province ids +0x28 (data, capacity +0x30, count +0x34, allocator +0x38;
+     * 0x2840), the TARGET level +0x40 (0x6b; the factory's 1), the queue placement +0x44 (0x8d; the factory's 2 = the end
+     * of the queue, the plain click's value). The tool's post (1.20 0x1019d8390): the path its route finder drew, the
+     * level one above the path's highest (Shift: the maximum), capped at NSupply.MAX_RAILWAY_LEVEL; a path a queued
+     * railway line already holds gets CChangeRailwayConstructionLeveLCommand instead (not built here: the MCP refuses a
+     * path that is queued). Its constructor (0x100220e20) empties the path when the "can do" says no.
+     * "Can do" (slot 0x50, 0x1002217a0): tag > 0, then 0x10177f9b0(&tag, &path): at least two provinces; one end a railway
+     * node for the tag (a province the tag may build in that is a supply node, holds a railway or lies on a queued
+     * railway line) and the other end one it may build in; every province one it may build in; each step to a province
+     * the previous one touches (the province's own neighbour list). Execution (0x100220f80): the lowest railway level on
+     * the path; nothing when it is at the target already, else one new railway line in the country's construction
+     * queue from that level to the target (0x1014bb770: always a new line). Auth (slot 0xa0): the sender controls the
+     * tag. The request's object is the player's own country; vals = the target level; provs = the path. Off in auto
+     * until S43-RAILWAY passes (ipc.c). */
+    {"railway", "railway.build", "CBuildRailwayCommand", 0x48, BUILD_FIELDS, CTOR_NONE, 0, 0x24, "8CCountry", 4,
+     {{"tag", 0x24, FK_TAG, 0, 0x289a, 0}, {"provinces", 0x28, FK_I32_ARRAY, 0x34, 0x2840, 0},
+      {"level", 0x40, FK_I32, 0, 0x6b, 1, 1}, {"mode", 0x44, FK_U8, 0, 0x8d, 2, 0, 1}},
+     OBJ2_NONE, 0, AUTH_TAG_PTR, "8CCountry"},
 };
 const int CMD2_NSPECS = (int)(sizeof CMD2_SPECS / sizeof CMD2_SPECS[0]);
 
