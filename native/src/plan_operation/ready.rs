@@ -169,7 +169,9 @@ pub(super) fn ready(
             defs.org_careful
         ));
     }
-    if let Some(p) = r.planning {
+    // planning at nothing: no order holds the army's planning, so waiting gains none (w150a,
+    // 29 Nov 2026: 'Panzergruppe Ost waits to commence its attack for planning 0.00 of 0.30')
+    if let Some(p) = r.planning.filter(|p| *p > 0.0) {
         if p + defs.planning_gain < cap && !flat {
             short.push(format!(
                 "planning {p:.2} of {cap:.2} (+{:.2} a day)",
@@ -314,6 +316,12 @@ mod tests {
             ..r
         };
         assert_eq!(ready(&defs(), &unread, 0.0, 0.38, false), Ok(()));
+        // planning at nothing (no order holds it): not waited for
+        let none = Reading {
+            planning: Some(0.0),
+            ..unread
+        };
+        assert_eq!(ready(&defs(), &none, 0.0, 0.38, false), Ok(()));
     }
 
     #[test]
