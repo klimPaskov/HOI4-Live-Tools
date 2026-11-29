@@ -406,7 +406,7 @@ fn strength(tf: &Value) -> Option<f64> {
         })
 }
 
-fn same_name(a: &str, b: &str) -> bool {
+pub(super) fn same_name(a: &str, b: &str) -> bool {
     !a.trim().is_empty() && a.trim().eq_ignore_ascii_case(b.trim())
 }
 
@@ -2761,7 +2761,7 @@ fn reserve_fleet(fleets: &[Value]) -> Option<&str> {
 }
 
 /// (fleet, admiral) pairs: `fleets[].admiral`, then `admirals` (an object or a list).
-fn admiral_plans(cfg: &Value) -> Vec<(String, String)> {
+pub(super) fn admiral_plans(cfg: &Value) -> Vec<(String, String)> {
     let mut out: Vec<(String, String)> = Vec::new();
     let mut add = |fleet: &str, admiral: &str| {
         if !fleet.trim().is_empty()

@@ -280,6 +280,8 @@ def waits(snap, prev):
     for o in snap.get("omissions") or []:
         if not isinstance(o, dict) or not o.get("item") or str(o["item"]).startswith(("frame_", "game_alert")):
             continue  # an alert frame no label names has no lane to answer for it
+        if str(o["item"]).startswith("lane_due_idle:"):
+            continue  # the executor's own month-late row already names the rule and its cause
         if o.get("owner") in (None, "player") or str(o.get("owner", "")).startswith("player"):
             continue
         days = o.get("days_open") or 0

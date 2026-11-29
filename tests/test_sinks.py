@@ -7,6 +7,7 @@ import os
 import tempfile
 import unittest
 
+from hoi4_live.observe import findings as findings_mod
 from hoi4_live.observe import gamerules, sinks
 from hoi4_live.observe import issue_rules as R
 from hoi4_live.observe.escalation import Escalator
@@ -203,6 +204,19 @@ class Sinks(unittest.TestCase):
         self.assertEqual(R.executor_owner_lane(got["no_divisions_in_training"]["numbers"]), "training")
         self.assertIsNone(R.executor_owner_lane({"owner_rule": "player (manage.alerts_ignore)"}))
 
+
+    def test_a_rule_month_late_on_due_plan_rows_is_one_issue_owned_by_it_with_its_cause(self):
+        # plan 148 (29 Nov 2026): officer corps, intelligence, generals and fleets idle a year
+        row = {"item": "lane_due_idle:officer_corps", "days_open": 0, "owner": "officer_corps",
+               "todo": "1 due plan row(s) of officer_corps and no officer_corps order taken by the game for 30 days",
+               "owner_note": "officer_corps: waiting: Logistical Focus (army:2): needs 445 army experience"}
+        s = snapshot(omissions=[row])
+        self.assertFalse([f for f in sinks.findings(s, (), self.g) if f["code"].startswith("lane_")])
+        self.assertEqual(R.deadline_days("lane_due_idle:officer_corps", False)[0], 0)
+        self.assertEqual(R.class_of("lane_due_idle:officer_corps"), "idling")
+        f = [x for x in findings_mod.from_omissions(s) if x["code"] == "lane_due_idle:officer_corps"][0]
+        self.assertIn("needs 445 army experience", f["text"])
+        self.assertEqual(R.executor_owner_lane(f["numbers"]), "officer_corps")
 
 class LoopCloses(unittest.TestCase):
     def test_an_offered_issue_past_its_deadline_escalates_with_the_lane_reason_and_bundles(self):
