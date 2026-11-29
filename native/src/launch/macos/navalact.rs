@@ -301,7 +301,7 @@ fn pause(ms: u64) {
 /// Switch to the Strategic Navy map mode.
 pub(super) fn enter_navy_mode(process: &dyn Process, keys: &dyn GameInput) -> Result<()> {
     if !read(process, nui::navy_mode)? {
-        keys.press_code(F2)?;
+        super::mapmode::press_slot(process, keys, F2)?;
         wait(process, "strategic navy map mode", nui::navy_mode)?;
         pause(300);
     }

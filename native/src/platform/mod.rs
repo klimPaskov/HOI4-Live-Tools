@@ -7,6 +7,7 @@ use std::path::Path;
 // Portable ordering/cleanup tests exercise the same strict key sequence used
 // by macOS. Other native input adapters keep their existing delivery contracts.
 pub mod game_input;
+pub(crate) mod key_hazards;
 pub(crate) mod key_once;
 #[cfg(any(target_os = "macos", test))]
 pub(crate) mod mouse_occlusion;

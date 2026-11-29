@@ -11,7 +11,7 @@ import time
 from ctypes import wintypes
 
 from ..errors import ToolError
-from . import win32
+from . import key_hazards, win32
 
 INPUT_MOUSE, INPUT_KEYBOARD = 0, 1
 MOUSEEVENTF_MOVE, MOUSEEVENTF_ABSOLUTE, MOUSEEVENTF_VIRTUALDESK = 0x0001, 0x8000, 0x4000
@@ -207,6 +207,9 @@ class Input:
         for p in parts:
             if p not in KEYS:
                 raise ToolError(f"unknown key name '{p}'", {"known_keys": sorted(KEYS)})
+        why = key_hazards.reserved(parts[:-1], parts[-1])
+        if why:
+            raise ToolError(why, {"error": "input_reserved_chord"})
         self._ready()
         mods, last = parts[:-1], parts[-1]
         for _ in range(max(1, int(times))):

@@ -143,6 +143,21 @@ Steps to finish, in order:
    libstdc++ but `std::map`, `std::list` and hash containers have other sizes and layouts.
 6. Live checks of every tool on a Windows game, recorded like the Linux record.
 
+## Keys the desktop takes (all three systems)
+
+A chord the desktop reserves never reaches the game, and the worst kind stops it without closing it.
+macOS: Control with a function key is a symbolic hotkey (Control+F2 moves the keyboard focus to the menu bar; the
+app's main thread then sits in menu tracking, the game clock stops and SIGTERM is ignored: build-up bu4e, 29 Nov 2026).
+Linux/X11: Control+Alt+F1..F12 switch the virtual terminal, Alt+F2 opens the run dialog, Alt+F4 closes the window.
+Windows: Alt+F4 closes the window, Shift+F10 opens the context menu, and a lone Alt or F10 puts a window with a system
+menu into menu mode, which holds the main loop the same way. Every input backend refuses a function key with any
+modifier, any Command chord and Control with an arrow or Space (`native/src/platform/key_hazards.rs`,
+`hoi4_live/platform/key_hazards.py`); on macOS also every chord the user's own symbolic-hotkey settings reserve
+(read only). Plain keys go out with every modifier cleared, and map modes go by a click on the slot button of
+`interface/mapmodes_interface.gui` where it is readable. After our key, a clock that stands still while unpaused is
+looked at: on macOS the main thread is sampled and, in menu tracking only, one Escape is sent and the issue reported;
+Linux and Windows report the stall without input until they have their own look.
+
 ## Continuous integration
 
 | Workflow | macOS | Linux | Windows |

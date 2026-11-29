@@ -1782,3 +1782,21 @@ T3 an ability with not_for_army_groups on the field marshal: refused_by_game_che
 T4 the same ability again on G1 while it runs or cools down: refused_by_game_check or the game's answer (write which).
 T5 an unknown key: invalid_arguments; an unknown name: unknown_leader; both before any post.
 Pass: T0-T5, no crash over a minute of play. Then IPC_LIVE_PASSED for ability may be set to 1.
+
+## Session S42-KEYS: map modes by their buttons, plain keys without modifiers, the menu-tracking guard (about 15 minutes) -- any save
+Build: e157 (tools 157). Cause (T155-1, build-up bu4e): a function key that reached macOS with Control held became the
+symbolic hotkey "move focus to the menu bar"; the app's main thread sat in menu tracking, the clock stopped at
+1939.02.19 and SIGTERM did not end the game.
+T1 hoi4_map_mode {mode: naval}, then {mode: political}: each answer says `"by": "click"` (the slot button of
+`interface/mapmodes_interface.gui` was found and clicked); the map mode changes on screen. If an answer says `"by": "key"`,
+write which button the search missed (HOI4_TRACE=1). `HOI4_MAPMODE_KEYS=1` brings the keys back if a click lands wrong.
+T2 hoi4_fleet_mission on a task force (patrol) and hoi4_air_mission on a wing: the navy and air map modes come on by click
+(no 'stage strategic navy map mode (timed out)'), and are left afterwards.
+T3 hold Control on the Mac keyboard and call hoi4_map_mode {mode: air}: either a click (no key) or a refusal
+input_modifier_stuck; never a key with Control. Release Control: the next call works.
+T4 hoi4_ui_act control with code 120 (Control+F2): refused input_reserved_chord before any event.
+T5 the guard (needs a stall): from a second terminal `sample <game pid> 1` while the game runs shows no
+NSMenuBarTrackingSession on the main thread. Only if a stall happens in a run: the [action] line carries
+`input_health` {code input_menu_tracking, escape_sent true, clock_moved true} and the monitor opens input_menu_tracking.
+Pass: T1-T4; T5 when a stall occurs. endrun.sh (harness) now waits 20 s after SIGTERM, then SIGKILLs and writes
+`closed.txt` with the way the game ended.

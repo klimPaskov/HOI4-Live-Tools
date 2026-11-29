@@ -208,6 +208,8 @@ RULES = {
                      "a campaign without a working save cannot be segmented or recovered"),
     "read_errors": ("technical", None, 1, 1, "a read that fails leaves the snapshot blind to its part"),
     "game_not_advancing": ("technical", None, 0, 0, "the game runs unpaused but its date stands still"),
+    "input_menu_tracking": ("technical", None, 0, 0,
+                            "a key the system took put the game into menu tracking and stopped its clock"),
     "memory_growth": ("technical", None, 0, 0, "the game slows and crashes as its memory nears the limit"),
     "executor_silent": ("technical", "executor", 30, 30,
                         "the executor acted on nothing for a month while things stayed open"),

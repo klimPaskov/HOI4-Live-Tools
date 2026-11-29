@@ -816,7 +816,7 @@ pub(super) fn leave_strategic_modes(process: &dyn Process, keys: &dyn GameInput)
         if !read(process, on).unwrap_or(false) {
             continue;
         }
-        keys.press_code(key)?;
+        super::mapmode::press_slot(process, keys, key)?;
         if wait_up_to(
             process,
             "map mode off",
@@ -826,7 +826,7 @@ pub(super) fn leave_strategic_modes(process: &dyn Process, keys: &dyn GameInput)
         .is_err()
         {
             // the slot key did not toggle it: the first slot (the default map mode) once
-            keys.press_code(vk::F1)?;
+            super::mapmode::press_slot(process, keys, vk::F1)?;
             free &= wait_up_to(
                 process,
                 "map mode off",

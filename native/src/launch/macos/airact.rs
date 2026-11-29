@@ -580,7 +580,7 @@ fn enter_air_mode(process: &dyn Process, keys: &dyn GameInput) -> Result<bool> {
             return Ok(false);
         }
     }
-    keys.press_code(F3)?;
+    super::mapmode::press_slot(process, keys, F3)?;
     if wait(process, "strategic air map mode", icons_shown).is_ok() {
         pause(300);
         return Ok(true);
@@ -601,7 +601,7 @@ fn enter_air_mode(process: &dyn Process, keys: &dyn GameInput) -> Result<bool> {
     if read(process, icons_shown)? {
         return Ok(true);
     }
-    keys.press_code(F3)?;
+    super::mapmode::press_slot(process, keys, F3)?;
     if wait(process, "strategic air map mode", icons_shown).is_err() {
         // Far out, the game draws no air base icons: come in to the strategic height.
         super::screenmap::zoom_in_to_strategic(process, keys)?;
@@ -609,7 +609,7 @@ fn enter_air_mode(process: &dyn Process, keys: &dyn GameInput) -> Result<bool> {
             // F3 toggles: when air mode was already on (far out, no icons drawn), the press
             // above switched it off (seen live 6 Nov 2026 after the Air Forces Overview). Press
             // it once more at the strategic height.
-            keys.press_code(F3)?;
+            super::mapmode::press_slot(process, keys, F3)?;
             wait(process, "strategic air map mode", icons_shown)?;
         }
     }

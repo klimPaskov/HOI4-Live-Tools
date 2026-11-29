@@ -9,7 +9,7 @@ use crate::{
     error::{Error, Result},
     platform::{
         game_input::{find_digit_code, vk, Capture, GameInput, Key, Point},
-        key_once, Identity, Process,
+        key_hazards, key_once, Identity, Process,
     },
 };
 use std::{
@@ -785,11 +785,13 @@ impl GameInput for X11Input<'_> {
         self.tap(keycode, None)
     }
     fn press_shifted(&self, code: u16) -> Result<()> {
+        refuse_reserved(code, key_hazards::SHIFT)?;
         let keycode = self.keycode(code)?;
         let shift = self.keycode_of_sym(XK_SHIFT_L)?;
         self.tap(keycode, Some(shift))
     }
     fn press_control(&self, code: u16) -> Result<()> {
+        refuse_reserved(code, key_hazards::CONTROL)?;
         let keycode = self.keycode(code)?;
         let control = self.keycode_of_sym(XK_CONTROL_L)?;
         self.tap(keycode, Some(control))
@@ -825,6 +827,15 @@ impl GameInput for X11Input<'_> {
             process: Binding::Borrowed(process),
             guards,
         }))
+    }
+}
+
+/// A chord the desktop reserves (Control+Alt+F-keys switch the terminal, Alt+F4 closes the
+/// window) never reaches the game: refuse it before any event (see `key_hazards`).
+fn refuse_reserved(code: u16, modifier: u64) -> Result<()> {
+    match key_hazards::reserved(code, modifier, &[]) {
+        Some(why) => Err(Error::new("input_reserved_chord", why)),
+        None => Ok(()),
     }
 }
 
