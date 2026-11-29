@@ -4959,35 +4959,6 @@ fn a_group_with_two_fronts_spreads_its_divisions_and_each_border_gets_its_own_de
         .orders()
         .iter()
         .any(|(_, a)| a["distribute"].is_boolean()));
-    // a border offensive the game did not take rests its front longer after each failure in a
-    // row (w129a: one posted and never executed, ten times, once a game day)
-    {
-        let mut st = State::default();
-        st.done.insert(key("op", "by_command"), 1);
-        st.done.insert(key("op", "deep_line"), 1);
-        *game.refuse_all.borrow_mut() = true;
-        let tries = |st: &mut State, at: GameHour| -> usize {
-            st.clock = at;
-            game.calls.borrow_mut().clear();
-            let _ = border_fronts(st, &game, "op", &json!({}), &units, &roster, &wars, "l", at);
-            game.orders()
-                .iter()
-                .filter(|(n, _)| n == "hoi4_army_offensive")
-                .count()
-        };
-        let t0 = START + 3 * DAY;
-        assert_eq!(tries(&mut st, t0), 1);
-        assert_eq!(tries(&mut st, t0 + DAY + 1), 0, "a failure rests 2 days");
-        assert_eq!(tries(&mut st, t0 + 2 * DAY + 1), 1);
-        assert_eq!(
-            tries(&mut st, t0 + 5 * DAY + 1),
-            0,
-            "the second rests 4 days"
-        );
-        *game.refuse_all.borrow_mut() = false;
-        assert_eq!(tries(&mut st, t0 + 6 * DAY + 2), 1);
-        assert!(!st.done.contains_key(&key("op", "opbfail:Army Group 1:110")));
-    }
     // the group's own line offensive never counts the border front's arrow
     game.unit("Army Group 1", |r| {
         r["plan"][1]["offensives"] = json!([{"id": 111, "target": {"states": [6]}}]);

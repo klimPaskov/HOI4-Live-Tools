@@ -1239,9 +1239,6 @@ impl MacClock {
             && arguments.get("lease_token").is_some()
             && process.identity() == self.process.identity()
         {
-            // any other action may open a panel or change the map mode: the next army order
-            // prepares the screen again
-            army_screen_forget();
             let _ = armies::clear_selection(self.process.as_ref(), &*self.keys);
         }
         let result = (if journaled {
@@ -1253,10 +1250,6 @@ impl MacClock {
         })
         .and_then(|()| self.call_inner(process, name, arguments))
         .and_then(not_applied_is_error);
-        if army_tool && result.is_err() {
-            // a failed army order may have left a window or a selection behind
-            army_screen_forget();
-        }
         // Map actions zoom in to aim (Find, border clicks); give the player and the viewer the
         // strategic view back afterwards. Best effort: never changes the tool's result.
         if MAP_TOOLS.contains(&name) && !army_tool && process.identity() == self.process.identity()
@@ -1366,41 +1359,11 @@ impl MacClock {
         if !army_tool || process.identity() != self.process.identity() {
             return Ok(());
         }
-        // the army order just before this one prepared the screen and no other action ran
-        // since (w129a + p129a, 29 Nov 2026: 149 of 268 army orders followed another army order
-        // and each paid the panel check, F1 and its settle again, about 0.35 s)
-        if army_screen_fresh() {
-            return Ok(());
-        }
         let process = self.process.as_ref();
         panelkit::close_panels(process, &*self.keys)?;
         self.keys.press_code(122)?;
         crate::phase::sleep(std::time::Duration::from_millis(150));
-        army_screen_prepared();
         Ok(())
-    }
-}
-
-/// When the last army order prepared the screen (panels closed, political map): an army order
-/// right after it, with no other action between, needs no second F1. A human's own clicks are
-/// not seen, so the memo holds only for `ARMY_SCREEN_FRESH`.
-static ARMY_SCREEN_AT: std::sync::Mutex<Option<std::time::Instant>> = std::sync::Mutex::new(None);
-const ARMY_SCREEN_FRESH: std::time::Duration = std::time::Duration::from_secs(5);
-fn army_screen_fresh() -> bool {
-    ARMY_SCREEN_AT
-        .lock()
-        .ok()
-        .and_then(|g| *g)
-        .is_some_and(|t| t.elapsed() < ARMY_SCREEN_FRESH)
-}
-fn army_screen_prepared() {
-    if let Ok(mut g) = ARMY_SCREEN_AT.lock() {
-        *g = Some(std::time::Instant::now());
-    }
-}
-fn army_screen_forget() {
-    if let Ok(mut g) = ARMY_SCREEN_AT.lock() {
-        *g = None;
     }
 }
 /// Close one action's pause bracket for any input lane. The game menu is closed first (an
@@ -3735,32 +3698,13 @@ impl MacClock {
             }
             // The in-process backend (HOI4_BACKEND): setting a line's factories is one command through the game's
             // own command path; no input, no focus. Adding a line stays on the GUI (not in the families yet).
-            // a new line with no design named, of equipment the country holds exactly one usable design of (trains,
-            // trucks, support equipment): that design is the selection window's only row, so the module can add it
-            // (tools 149, w129a: 30 train and equipment lines added by mouse in war turns, 2.1 s each)
-            let sole_design = match (index, design, retry) {
-                (None, None, false) => {
-                    let all = designs::read_all(process)?;
-                    let mut usable = all.iter().filter(|d| {
-                        d.variant.type_key == key && !d.variant.obsolete && d.variant.address != 0
-                    });
-                    match (usable.next(), usable.next()) {
-                        (Some(d), None) => Some(d.variant.address),
-                        _ => None,
-                    }
-                }
-                _ => None,
-            };
             let mut inproc_route = match index {
                 Some(_) if !retry => inproc::route("production"),
                 // a NEW line (engineer 71, family production2): AddProductionLine(own tag, the named design, no
                 // organisation), then the factories through the production family; only with an explicit design
-                // or the only usable one (with several the GUI picks the selection window's first design, an order
-                // the reads do not hold)
-                None if !retry && (design.is_some() || sole_design.is_some()) => {
-                    inproc::route("production2")
-                        .filter(|ch| inproc::family_usable(&ch.hello, "production", inproc::mode()))
-                }
+                // (without one the GUI picks the selection window's first design, an order the reads do not hold)
+                None if !retry && design.is_some() => inproc::route("production2")
+                    .filter(|ch| inproc::family_usable(&ch.hello, "production", inproc::mode())),
                 _ => None,
             };
             let add_variant = match (index, design, inproc_route.is_some()) {
@@ -3768,7 +3712,6 @@ impl MacClock {
                     .iter()
                     .find(|d| d.variant.id == wanted && d.variant.address != 0)
                     .map(|d| d.variant.address),
-                (None, None, true) => sole_design,
                 _ => None,
             };
             if index.is_none() && add_variant.is_none() {
