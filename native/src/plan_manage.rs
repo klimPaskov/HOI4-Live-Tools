@@ -230,9 +230,11 @@ pub(super) struct Memory {
     pub(super) convoy_reserve: Option<(f64, String)>,
     /// Alert name -> the game hour it was first seen in the current unbroken run of days.
     pub(super) alert_since: HashMap<String, GameHour>,
-    /// Wake reason -> the situation it was raised for ([`situation_of`]): the same situation is
-    /// not woken again (a reminder only when the plan sets `manage.wake_repeat_days`).
-    woken: HashMap<String, u64>,
+    /// Wake reason -> every situation it was raised for ([`wake_situation`]), oldest first: a
+    /// situation already raised is not woken again, also when the reason alternates between two
+    /// (t179a: stockpile_low infantry/artillery/infantry...; a reminder only when the plan sets
+    /// `manage.wake_repeat_days`).
+    woken: HashMap<String, Vec<u64>>,
     /// What the executor's own reads find open (plan_omissions.rs), item -> first seen.
     pub(super) derived_since: HashMap<String, GameHour>,
     /// The cp_spend rule's last two command power readings a game day or more apart (game
@@ -465,6 +467,22 @@ pub(super) fn situation_of(message: &str, evidence: &Value) -> u64 {
     h.finish()
 }
 
+/// How many situations a wake reason remembers (memory bound only: a reason meets a handful).
+const WOKEN_KEPT: usize = 32;
+
+/// The situation a wake stands for. A game alert's wake (`alert:<name>` with evidence naming the
+/// alert) stands for the alert's spell: its message carries the owning lane's progress notes,
+/// which change while the alert stays lit (t179a: admiral_assignable woke 7 times in one spell as
+/// the navy note switched between two texts; no_divisions_in_training 6 times as the training
+/// note named another short stockpile), and none of them is something new for the player. The
+/// spell ending forgets the wake ([`alerts`]). Any other wake: [`situation_of`]. Pure.
+pub(super) fn wake_situation(reason: &str, message: &str, evidence: &Value) -> u64 {
+    match (reason.strip_prefix("alert:"), evidence["alert"].as_str()) {
+        (Some(name), Some(alert)) if name == alert => situation_of(reason, &Value::Null),
+        _ => situation_of(message, evidence),
+    }
+}
+
 /// Whether a wake for `reason` goes out now: NO WAKE FOR AN UNCHANGED SITUATION (owner, 29 Nov
 /// 2026, film169: the same eleven standing alerts woke the player every 7.8 game days, 1191
 /// wakes in three game years, each answered by nothing). A reason whose situation
@@ -479,16 +497,20 @@ pub(super) fn wake_due(
     message: &str,
     evidence: &Value,
 ) -> bool {
-    let situation = situation_of(message, evidence);
+    let situation = wake_situation(reason, message, evidence);
     let repeat = plan["manage"]["wake_repeat_days"]
         .as_i64()
         .filter(|d| *d > 0);
-    if state.manage.woken.get(reason) == Some(&situation)
-        && (repeat.is_none() || state.skipped(now, "wake", reason))
-    {
+    let seen = state.manage.woken.entry(reason.to_string()).or_default();
+    if seen.contains(&situation) && (repeat.is_none() || state.skipped(now, "wake", reason)) {
         return false;
     }
-    state.manage.woken.insert(reason.to_string(), situation);
+    let seen = state.manage.woken.entry(reason.to_string()).or_default();
+    seen.retain(|s| *s != situation);
+    seen.push(situation);
+    if seen.len() > WOKEN_KEPT {
+        seen.remove(0);
+    }
     if let Some(days) = repeat {
         state.skip(now, "wake", reason, days * DAY);
     }
@@ -11403,6 +11425,56 @@ mod tests {
                 .count();
         }
         assert_eq!(woken, 2);
+    }
+
+    #[test]
+    fn an_alert_wakes_once_per_spell_and_alternating_situations_wake_once_each() {
+        let plan = json!({});
+        let mut state = State::default();
+        let alert = |note: &str| json!({"alert": "admiral_assignable", "frame": 67, "todo": note});
+        // t179a: the navy lane's note switched between two texts while the alert stayed lit
+        assert!(wake_due(
+            &mut state,
+            &plan,
+            START,
+            "alert:admiral_assignable",
+            "every fleet has one",
+            &alert("a")
+        ));
+        for d in 1..40 {
+            let (m, n) = if d % 2 == 0 {
+                ("every fleet has one", "a")
+            } else {
+                ("Flotta 1: none yet", "b")
+            };
+            assert!(!wake_due(
+                &mut state,
+                &plan,
+                START + d * DAY,
+                "alert:admiral_assignable",
+                m,
+                &alert(n)
+            ));
+        }
+        // stockpile_low alternated infantry/artillery: each wakes once, not every switch
+        let ev = |item: &str| json!({"equipment": item, "days_of_cover": 3.0});
+        let mut woke = 0;
+        for d in 0..20 {
+            let item = if d % 2 == 0 {
+                "infantry_equipment"
+            } else {
+                "artillery_equipment"
+            };
+            woke += wake_due(
+                &mut state,
+                &plan,
+                START + d * DAY,
+                "stockpile_low",
+                &format!("{item}: 3 days"),
+                &ev(item),
+            ) as i32;
+        }
+        assert_eq!(woke, 2);
     }
 
     #[test]
