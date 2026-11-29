@@ -6,6 +6,7 @@
     facts.py focus <id>
     facts.py focus-tree <TAG> [--branch id] [--depth N]
     facts.py focus-timeline <TAG> --date D <ids...>
+    facts.py focus-wargoals PLAN.json [TAG]   (focus_wargoals: the war goals the declare rows' focuses make)
     facts.py tech <id>
     facts.py research-calendar <TAG> --date D --years 1936-1938
     facts.py research-timeline PLAN.json [--rule all|any]
@@ -326,6 +327,20 @@ def cmd_focus_timeline(args):
                 + (" | " + "; ".join(r["flags"]) if r.get("flags") else "") for r in rs]
 
     return emit(args, rows, text)
+
+
+def cmd_focus_wargoals(args):
+    with open(args.plan) as f:
+        plan = json.load(f)
+    tag = args.TAG or plan.get("country") or plan.get("tag")
+    w = world(args, tag)
+    out = focusmod.focus_wargoals(w, plan, w.tag)
+
+    def text(o):
+        return [f"{k}: " + ", ".join(f"{g['target']} {g['type']} expires {g['expire_days']:g}d after "
+                                     f"{g['delay_days']:g}d delay" for g in rows) for k, rows in o["focus_wargoals"].items()] or ["none"]
+
+    return emit(args, {"focus_wargoals": out}, text)
 
 
 def cmd_tech(args):
@@ -1864,6 +1879,7 @@ def parser():
     p.add_argument("--branch")
     p.add_argument("--depth", type=int)
     add("focus-timeline", cmd_focus_timeline, "TAG", ("ids", {"nargs": "+"}))
+    add("focus-wargoals", cmd_focus_wargoals, "plan", ("TAG", {"nargs": "?"}))
     add("tech", cmd_tech, "id")
     p = add("research-calendar", cmd_research_calendar, "TAG")
     p.add_argument("--years", help="e.g. 1936-1938")

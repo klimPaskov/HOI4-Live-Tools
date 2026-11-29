@@ -303,6 +303,9 @@ pub fn report(
         "date": facts.date().map(|(y, m, d)| format!("{y}.{m}.{d}")),
         "wars": wars,
         "focuses": rows,
+        // the days of progress the game banks while no focus is selected: a chain that starts
+        // after the slot stood empty takes that much less (NFocus.MAX_SAVED_FOCUS_PROGRESS)
+        "saved_progress_max_days": catalog.saved_days(),
         "catalog_focuses": catalog.len(),
         "not_read": "ruling ideology, ideas, country and global flags, variables, leaders, other countries' affairs, any_/all_ scopes: a trigger on them is unknown",
         "input_authorized": false,

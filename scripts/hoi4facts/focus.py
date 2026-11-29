@@ -17,6 +17,9 @@ Rules from the national focus modding wiki: each `prerequisite = { focus = A foc
 OR group and every group must hold; `mutually_exclusive` lists focuses that may not be taken
 together.
 """
+import json
+import re
+
 from .script import bare, get, get1, line_of, parse_file, trigger
 from .world import add_days, effect_summary, num
 
@@ -256,3 +259,65 @@ def timeline(world, tag, ids, date=None, done=()):
         taken.add(fid)
         date = end
     return rows
+
+
+def wargoals_of(world, block, depth=0, delay=(0.0, 0.0), seen=()):
+    """Every war goal a reward block makes, directly or through the events it fires (to depth 3):
+    [{"type", "target", "expire_days", "delay_days", "delay_max_days", "via"}]. The expiry is the
+    create_wargoal's own `expire`, else its type's in common/wargoals (0: never lapses)."""
+    from .derive import _event_body
+
+    out = []
+    if not isinstance(block, list) or depth > 3:
+        return out
+    goals = world.wargoals()
+    for k, v in block:
+        kl = (k or "").lower()
+        if kl == "create_wargoal" and isinstance(v, list):
+            typ = get1(v, "type")
+            exp = num(get1(v, "expire"))
+            if exp is None:
+                exp = (goals.get(typ) or {}).get("expire") or 0
+            out.append({"type": typ, "target": get1(v, "target"), "expire_days": exp,
+                        "delay_days": delay[0], "delay_max_days": delay[1], "via": list(seen)})
+        elif kl in ("country_event", "news_event") and depth < 3:
+            eid = v if isinstance(v, str) else get1(v, "id")
+            if not eid or eid in seen:
+                continue
+            d0 = num(get1(v, "days"), 0) if isinstance(v, list) else 0
+            d1 = d0 + (num(get1(v, "random_days"), 0) if isinstance(v, list) else 0)
+            ev = _event_body(world.game, eid)
+            for ok, ov in ev or []:
+                if ok in ("option", "immediate") and isinstance(ov, list):
+                    out += wargoals_of(world, ov, depth + 1, (delay[0] + d0, delay[1] + d1), seen + (eid,))
+        elif isinstance(v, list):
+            out += wargoals_of(world, v, depth, delay, seen)
+    return out
+
+
+def focus_wargoals(world, plan, tag):
+    """`focus_wargoals` for a plan: {focus: [{target, type, expire_days, delay_days}]} for every
+    focus a `diplomacy` declare row needs (focus_completed:<key> in its `when`) whose reward makes a
+    war goal on that row's target with an expiry. The lane turns it into an earliest finish from
+    the declaration date (T160-7)."""
+    trees, shared = _focus_blocks(world)
+    t = trees.get(tree_id(world, tag)) or {"focuses": []}
+    blocks = {get1(b, "id"): b for b, _p, _ln in list(t["focuses"]) + list(shared.values())}
+    out = {}
+    for row in plan.get("diplomacy") or []:
+        if row.get("action") != "declare" or not row.get("target"):
+            continue
+        when = json.dumps(row.get("when"))
+        for key in re.findall(r"focus_completed:\s*([A-Za-z0-9_.]+)", when):
+            b = blocks.get(key)
+            if not b:
+                continue
+            for g in wargoals_of(world, get1(b, "completion_reward")):
+                if g["target"] != row["target"] or not g["expire_days"]:
+                    continue
+                rows = out.setdefault(key, [])
+                fact = {"target": g["target"], "type": g["type"], "expire_days": g["expire_days"],
+                        "delay_days": g["delay_days"]}
+                if fact not in rows:
+                    rows.append(fact)
+    return out

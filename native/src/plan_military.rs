@@ -3487,7 +3487,7 @@ fn navy_step(
             // task force burns no fuel on its mission: it goes on hold (one order) and takes its
             // mission again once the stock is back above the reserve or an operation executes;
             // an entry with `fuel_exempt` (a convoy escort the plan needs) keeps sailing
-            if m["fuel_exempt"] != json!(true) && plan["manage"]["fuel_reserve"].is_number() {
+            if m["fuel_exempt"] != json!(true) && !plan["manage"]["fuel_reserve"].is_null() {
                 let ratio = *fuel.get_or_insert_with(|| {
                     tools
                         .call("hoi4_resources", &json!({}))
