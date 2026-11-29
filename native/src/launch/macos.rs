@@ -5388,7 +5388,8 @@ impl MacClock {
                 let base = baseline["queue_work"].as_i64().unwrap_or(i64::MAX);
                 let now = railway::queue_work_now(process)?;
                 let body = json!({"queue_work_before": base, "queue_work_after": now,
-                    "route": route.as_ref().map(railway::Route::json)});
+                    "route": route.as_ref().map(railway::Route::json),
+                    "plan": plan.as_ref().map(railway::CommandPlan::json)});
                 Ok(if now > base {
                     journal::Outcome::Reached(body)
                 } else if refused.get() {
@@ -5425,8 +5426,12 @@ impl MacClock {
                                 format!(
                                     "The railway command passed the game's own check and was posted, \
                                      but no new railway line along the path showed in the own queue \
-                                     within the settle time ({})",
-                                    body["plan"]
+                                     within the settle time ({}; waited {} ms; link levels after the \
+                                     post {}): {}",
+                                    body["plan"],
+                                    body["waited_ms"],
+                                    body["link_levels_after"],
+                                    body["verdict"].as_str().unwrap_or("")
                                 ),
                             ));
                         }
