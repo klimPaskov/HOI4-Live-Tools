@@ -858,6 +858,57 @@ fn exercise_step(
         let running = state.done.contains_key(&format!("ex:{id}:on"));
         let at_war = at_war || war_near;
         let (on, done) = if running {
+            if !at_war && when_holds(state, tools, &entry["when"], now) == Truth::False {
+                // The entry's `when` no longer holds (a plan changed during play, a fuel line
+                // crossed): the exercise is paused, not left running until the war. bu141a (29 Nov
+                // 2026): a swapped plan gated the exercise on fuel_ratio >= 0.87, yet all eight
+                // armies kept exercising and the fuel fell 0.39 -> 0.25 in five months, because
+                // only the start read `when`. The entry starts again once `when` holds.
+                let Ok(read) = tools.call("hoi4_armies", &json!({"threat": false})) else {
+                    note(state, &key, "hoi4_armies unreadable");
+                    state.skip(now, "ex", &id, DAY);
+                    continue;
+                };
+                let named: Vec<String> = strings(entry, "armies")
+                    .iter()
+                    .map(|a| resolve(state, a))
+                    .filter(|a| !a.is_empty())
+                    .collect();
+                let busy: Vec<String> = list(&read, "armies")
+                    .iter()
+                    .filter(|a| a["exercising"].as_bool() == Some(true))
+                    .map(|a| text(&a["army"]).to_string())
+                    .filter(|a| !a.is_empty() && (named.is_empty() || named.contains(a)))
+                    .collect();
+                if busy.is_empty() {
+                    state.done.remove(&format!("ex:{id}:on"));
+                    note(
+                        state,
+                        &key,
+                        "paused: when no longer holds, no army exercises",
+                    );
+                    continue;
+                }
+                let args = json!({"armies": busy, "on": false});
+                let (ok, why) = state.act(tools, lease, EXERCISE_TOOL, args, "ex")?;
+                if ok {
+                    state.done.remove(&format!("ex:{id}:on"));
+                } else {
+                    state.skip(now, "ex", &id, 2 * DAY);
+                }
+                note(
+                    state,
+                    &key,
+                    format!(
+                        "pause exercises, when no longer holds ({} armies): {ok} {why}",
+                        busy.len()
+                    ),
+                );
+                return Ok(Some(format!(
+                    "exercise {id}: pause {} armies: {ok} {why}",
+                    busy.len()
+                )));
+            }
             if !at_war {
                 // A standing order, not a one-off: armies raised after the first start, armies that
                 // took new divisions and armies the game stopped at the maximum are started again
@@ -1790,6 +1841,66 @@ mod tests {
             at("1939.8.20")
         ));
     }
+    #[test]
+    fn a_running_exercise_pauses_when_its_when_stops_holding_and_starts_again_later() {
+        let mut f = game();
+        f.replies.insert(
+            "hoi4_wars",
+            json!({"wars": {"at_war": false, "enemies": []}}),
+        );
+        let plan = json!({"xp_budget": {"army": [
+            {"id": "x", "cost": 0, "purpose": "exercise"}]}});
+        let mut state = State::default();
+        state.done.insert("ex:x:on".into(), START);
+        // the plan changed during play: the entry now waits on a date far ahead
+        let gated = json!({"xp_budget": {"army": [
+            {"id": "x", "cost": 0, "purpose": "exercise", "when": "date >= 1950.1.1"}]}});
+        f.replies.insert(
+            "hoi4_armies",
+            json!({"armies": [
+                {"army": "Panzergruppe Ost", "division_count": 6, "exercising": true},
+                {"army": "Armee Nord", "division_count": 9, "exercising": false}]}),
+        );
+        let out = step(
+            clocked(&mut state, START + DAY),
+            &f,
+            &gated,
+            "l",
+            START + DAY,
+        )
+        .unwrap()
+        .unwrap();
+        assert!(out.contains("exercise x: pause 1 armies: true"), "{out}");
+        let sent = actions(&f);
+        assert_eq!(sent.len(), 1);
+        assert_eq!(sent[0].1["armies"], json!(["Panzergruppe Ost"]));
+        assert_eq!(sent[0].1["on"], json!(false));
+        assert!(!state.done.contains_key("ex:x:on"));
+        assert!(!state.done.contains_key("ex:x:off"));
+        // while it waits nothing more is sent
+        step(
+            clocked(&mut state, START + 2 * DAY),
+            &f,
+            &gated,
+            "l",
+            START + 2 * DAY,
+        )
+        .unwrap();
+        assert_eq!(actions(&f).len(), 1);
+        // the old plan again (no when): the entry starts again
+        let out = step(
+            clocked(&mut state, START + 3 * DAY),
+            &f,
+            &plan,
+            "l",
+            START + 3 * DAY,
+        )
+        .unwrap()
+        .unwrap();
+        assert!(out.contains("exercise x: start: true"), "{out}");
+        assert!(state.done.contains_key("ex:x:on"));
+    }
+
     #[test]
     fn exercises_start_at_peace_for_the_named_armies_and_stop_when_a_war_starts() {
         let mut f = game();
