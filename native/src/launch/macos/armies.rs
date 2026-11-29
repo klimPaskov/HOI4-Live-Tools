@@ -659,6 +659,9 @@ pub(super) fn armies(process: &dyn Process) -> Result<Value> {
         let places = division_states(r, image)?;
         let planning = planning(r, image).unwrap_or_default();
         let provinces = division_provinces(r, image).unwrap_or_default();
+        // the fuel each division's held equipment burns (exercises skip armies that burn fuel
+        // while the stock is under the plan's floor)
+        let fuel = super::units::fuel_use(r, image).ok();
         // divisions per province of each army and army group, for the order read-back
         let mut per_group: BTreeMap<u64, BTreeMap<i32, usize>> = BTreeMap::new();
         for (group, ids) in &groups {
@@ -711,6 +714,16 @@ pub(super) fn armies(process: &dyn Process) -> Result<Value> {
                 let orders = lines + defensive;
                 let executing = executing(r, image, &name).ok();
                 let exercise = exercise::state(r, image, &name).ok();
+                let (fuel_use_base, fuel_burning) = match &fuel {
+                    Some(f) if ids.iter().all(|id| f.contains_key(id)) => {
+                        let per: Vec<f64> = ids.iter().map(|id| f[id]).collect();
+                        (
+                            Some(super::units::round(per.iter().sum::<f64>(), 3)),
+                            Some(per.iter().filter(|v| **v > 0.0).count()),
+                        )
+                    }
+                    _ => (None, None),
+                };
                 let parent = r.u64(group + ui(r)?.army_group)?;
                 let army_group = if parent == 0 {
                     None
@@ -723,6 +736,7 @@ pub(super) fn armies(process: &dyn Process) -> Result<Value> {
                     "plan_executing":executing,"exercising":exercise.map(|e| e.exercising),
                     "exercise_stop_at_max":exercise.map(|e| e.stop_at_max),"planning":planning_of(&planning, &ids),
                     "division_count":ids.len(),"division_limit":limit_of(commander.as_ref(), false),
+                    "fuel_use_base":fuel_use_base,"fuel_burning_divisions":fuel_burning,
                     "divisions":ids,"plan":plan_of(group),
                     "states":standing,"main_state":main_state,
                     "motorization":(r.i32(group + fld(r.string_abi(), &GROUP, MOTORIZATION)?)? as u32) & 0xff}),

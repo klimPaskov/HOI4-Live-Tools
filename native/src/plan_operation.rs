@@ -2019,6 +2019,17 @@ fn commence_wait(
     }
     let wk = key(id, &format!("commence:{}", u.name));
     let nk = format!("{id}:commence:{}", u.name);
+    // one wait per attacker within rest_max_days: an execute that fails or is put off after the
+    // wait ended is retried at once, not preceded by a second wait of the same length
+    let ck = key(id, &format!("commenced:{}", u.name));
+    let (_, rest_max) = op_limits(plan, op);
+    if state
+        .done
+        .get(&ck)
+        .is_some_and(|t| now.saturating_sub(*t) < rest_max)
+    {
+        return None;
+    }
     if state.skipped(now, "opcommence", &u.name) {
         return state
             .done
@@ -2030,7 +2041,6 @@ fn commence_wait(
     let r = ready_reading(tools, u, roster, false)?;
     let (peak, cap, flat) = ready_peaks(state, id, u, &r, &defs, now);
     let first = *state.done.entry(wk.clone()).or_insert(now);
-    let (_, rest_max) = op_limits(plan, op);
     let waited = now.saturating_sub(first);
     match ready::ready(&defs, &r, peak, cap, flat) {
         Err(short) if waited < rest_max => {
@@ -2046,6 +2056,7 @@ fn commence_wait(
         }
         out => {
             state.done.remove(&wk);
+            state.done.insert(ck, now);
             state.op_notes.insert(
                 nk,
                 match out {

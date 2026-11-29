@@ -8070,6 +8070,22 @@ fn an_attack_at_war_commences_with_its_planning_near_the_cap_or_after_the_most_t
         START + 5 * DAY
     )
     .is_none());
+    // the execute after the wait failed: the retry is not preceded by a second wait
+    let fresh_planning = Game::new();
+    fresh_planning.unit("Mitte", |r| r["planning"] = json!({"mean": 0.05}));
+    *fresh_planning.supply.borrow_mut() = Some(mitte_orgs([70.0, 70.0, 70.0, 70.0]));
+    let low = fresh_planning.roster.borrow().clone();
+    assert!(commence_wait(
+        &mut state,
+        &WithDefines(&fresh_planning),
+        &plan,
+        "op_x",
+        &op,
+        &mitte,
+        &low,
+        START + 5 * DAY + 3
+    )
+    .is_none());
     // planning near the cap: at once
     game.unit("Mitte", |r| r["planning"] = json!({"mean": 0.29}));
     let roster = game.roster.borrow().clone();

@@ -456,7 +456,7 @@ pub(super) fn drive(
                 let entries = settled(process, "task force entries", nui::entries)?;
                 let entry = entries
                     .iter()
-                    .find(|e| same_name(&e.name, tf))
+                    .find(|e| same_name(&e.name, tf) && e.placed && e.shown)
                     .ok_or_else(|| {
                         Error::new(
                             "gui_target_unavailable",
