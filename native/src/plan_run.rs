@@ -1705,6 +1705,9 @@ struct FocusSlack {
 
 /// Refused focuses one tick may open (each look costs seconds of the input lane).
 const FOCUS_PROBES_PER_TICK: u32 = 2;
+/// Path and fallback keys judged by the files per tick (one `hoi4_focus_available` takes 32).
+const FOCUS_ASK_PATH: usize = 28;
+const FOCUS_ASK_FALLBACK: usize = 4;
 /// GUI failures in a row after which a focus goes behind the other startable ones.
 const FOCUS_GUI_FAILS: u32 = 2;
 /// A focus refused again waits `2^n` times the blocked window, up to this many doublings.
@@ -5071,8 +5074,21 @@ fn focus_lane_inner(
                 state.ledger_forget("hoi4_focus_start", &json!({"focus": key}));
             }
         }
-        let mut candidates: Vec<String> = startable(state, &path).into_iter().take(8).collect();
-        candidates.extend(startable(state, &fallback).into_iter().take(4));
+        // As many keys as one files question takes (FOCUS_ASK_PATH + FOCUS_ASK_FALLBACK = 32): a
+        // key the files call unavailable costs no input, so a short list let the keys the files
+        // refuse every day fill it and hide an unjudged key behind them, and the rescue then
+        // started file-available keys after it (bu4g, 29 Nov 2026: eight refused path keys hid
+        // GER_danzig_or_war, unknown on has_civil_war, while Molotov-Ribbentrop and Anti-Comintern
+        // started ahead of it)
+        let mut candidates: Vec<String> = startable(state, &path)
+            .into_iter()
+            .take(FOCUS_ASK_PATH)
+            .collect();
+        candidates.extend(
+            startable(state, &fallback)
+                .into_iter()
+                .take(FOCUS_ASK_FALLBACK),
+        );
         // What the game's own files and the readable state settle is asked first, without input:
         // a focus known to be unavailable is never opened (one shakedown opened three such
         // focuses about a hundred times at 7 to 12 s each).
@@ -5107,8 +5123,15 @@ fn focus_lane_inner(
                     state.bad.remove(&skip_key("focus", &key));
                     state.ledger_forget("hoi4_focus_start", &json!({"focus": key}));
                 }
-                candidates = startable(state, &path).into_iter().take(8).collect();
-                candidates.extend(startable(state, &fallback).into_iter().take(4));
+                candidates = startable(state, &path)
+                    .into_iter()
+                    .take(FOCUS_ASK_PATH)
+                    .collect();
+                candidates.extend(
+                    startable(state, &fallback)
+                        .into_iter()
+                        .take(FOCUS_ASK_FALLBACK),
+                );
                 known = focus_verdicts(tools, &candidates);
             }
         }
@@ -5275,10 +5298,27 @@ fn focus_lane_inner(
                 .collect();
             if !open.is_empty() {
                 if let Ok(reply) = tools.call("hoi4_focus_available", &json!({"focuses": open})) {
+                    // an unjudged key the game has not refused stands in its place in the
+                    // order: a file-available key behind it does not jump it (bu4g); it is
+                    // tried, and the game decides
+                    let unjudged: Vec<String> = list(&reply, "focuses")
+                        .iter()
+                        .filter(|r| r["state"] == json!("unknown"))
+                        .filter_map(|r| r["focus"].as_str().map(str::to_string))
+                        .filter(|k| {
+                            !state.skipped(now, "focus", k)
+                                && !state.stages.focus_refused.contains_key(k)
+                        })
+                        .collect();
                     // a filler too long for the least slack is no rescue either
                     let ready: Vec<String> = list(&reply, "focuses")
                         .iter()
-                        .filter(|r| r["state"] == json!("available"))
+                        .filter(|r| {
+                            r["state"] == json!("available")
+                                || r["focus"]
+                                    .as_str()
+                                    .is_some_and(|k| unjudged.iter().any(|u| u == k))
+                        })
                         .filter_map(|r| {
                             let key = r["focus"].as_str()?;
                             filler_refusal(key, plan, &slacks, r["days"].as_f64())
@@ -5302,6 +5342,9 @@ fn focus_lane_inner(
                             })
                         })
                         .cloned()
+                        // after this tick's refusal an unjudged key waits for the next tick,
+                        // and nothing behind it starts meanwhile
+                        .filter(|k| !(unjudged_tried && unjudged.contains(k)))
                     {
                         state.ledger_forget("hoi4_focus_start", &json!({"focus": key}));
                         let (ok, why) = state.act(
@@ -25704,6 +25747,31 @@ mod tests {
         assert_eq!(deadline_first(&path, &[]), path);
         // with no open deadline nothing is a filler
         assert_eq!(filler_refusal("G", &marked, &[], Some(700.0)), None);
+    }
+
+    #[test]
+    fn keys_the_files_refuse_every_day_never_hide_an_unjudged_key_from_its_turn() {
+        // nine path keys the files refuse, then an unjudged key U, then a file-available A: U is
+        // tried before A (bu4g: Molotov-Ribbentrop and Anti-Comintern started ahead of Danzig)
+        let mut rows: Vec<(String, &str, &str)> = (0..9)
+            .map(|i| (format!("R{i}"), "unavailable", "needs X"))
+            .collect();
+        rows.push(("U".into(), "unknown", "has_civil_war"));
+        rows.push(("A".into(), "available", ""));
+        let rows: Vec<(&str, &str, &str)> =
+            rows.iter().map(|(k, s, w)| (k.as_str(), *s, *w)).collect();
+        let reads = focus_reads_knowing(&rows, &[]);
+        let tools = ActionReplies {
+            reads: &reads,
+            actions: RefCell::new(vec![]),
+            replies: RefCell::new([Ok(json!({"receipt": {"status": "Verified"}}))].into()),
+        };
+        let mut state = State::default();
+        let mut path: Vec<String> = (0..9).map(|i| format!("R{i}")).collect();
+        path.extend(["U".to_string(), "A".to_string()]);
+        let plan = json!({"focus_path": path});
+        tick(&mut state, &tools, &plan, "l", START).unwrap();
+        assert_eq!(focus_starts(&tools), ["U"]);
     }
 
     #[test]
