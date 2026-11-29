@@ -1721,13 +1721,14 @@ fn supply_pace(
         return Ok(Paced::Go);
     }
     let hk = key(id, &format!("supplyheld:{}", u.name));
-    // A HOLD THE GAME DOES NOT KEEP IS VOID: an attacker held for its supply that the game reads
-    // executing (its stop never went out, or an execute of the declaration's burst came after
-    // it) attacks all the same; kept as held, it only shut out its own repairs. It is judged
+    // A HOLD THE GAME DOES NOT KEEP IS VOID: an attacker held for its supply whose stop never
+    // went out (it was not executing when the hold began) and that the game reads executing (an
+    // execute of the declaration's burst came after the hold) attacks all the same; kept as held, it only shut out its own repairs. It is judged
     // afresh (a due stop goes out then). w155a (29 Nov 2026): Army Group 3 read "waits for its
     // supply" from W-0.2 to W+27.1 while its front executed; two new arrows with 20 divisions
     // stood unexecuted W+16 to W+27 because the repair after the hold never ran
-    if state.done.contains_key(&hk) && executing(roster, &u.name) {
+    let sk = key(id, &format!("supplystop:{}", u.name));
+    if state.done.contains_key(&hk) && !state.done.contains_key(&sk) && executing(roster, &u.name) {
         state.done.remove(&hk);
         state.bad.remove(&super::skip_key("opsupply", &u.name));
         state.op_notes.insert(
@@ -1799,8 +1800,9 @@ fn supply_pace(
             limits.resume()
         );
         state.op_notes.insert(nk, why.clone());
+        state.done.remove(&sk);
         if executing(roster, &u.name) {
-            return Ok(Paced::Acted(order(
+            let line = order(
                 state,
                 tools,
                 lease,
@@ -1808,13 +1810,19 @@ fn supply_pace(
                 &why,
                 "hoi4_army_plan",
                 json!({"army": u.name, "execute": false}),
-            )?));
+            )?;
+            // the stop the game took: a read that still shows the attack is a stale one
+            if state.last_ok == Some(true) {
+                state.done.insert(sk, now);
+            }
+            return Ok(Paced::Acted(line));
         }
         return Ok(Paced::Held);
     };
     let waited = now.saturating_sub(since);
     if limits.supplied(mean) || (waited >= rest_max && !limits.held(mean)) {
         state.done.remove(&hk);
+        state.done.remove(&sk);
         state.op_notes.insert(
             nk,
             format!(
