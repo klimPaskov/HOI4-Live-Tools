@@ -124,18 +124,27 @@ class Recorder:
         lines, and every snapshot counted 31 of 58 military factories on lines while all 58 were."""
         pl = raw.get("production_lines")
         lines = list((pl or {}).get("lines") or []) if isinstance(pl, dict) else []
-        if len(lines) < LINES_PAGE:
+        if not isinstance(pl, dict) or "error" in pl:
+            return
+        offset = pl.get("next_offset", len(lines) if len(lines) >= LINES_PAGE else None)
+        if not isinstance(offset, int):
             return
         total_ms = 0.0
-        while len(lines) < 2048:
-            body, t = self._read("hoi4_production_lines", {"offset": len(lines), "limit": LINES_PAGE})
-            total_ms += t
-            page = body.get("lines") if "error" not in body else None
+        while offset < 2048:
+            page, nxt = None, None
+            for _ in range(2):  # a page that failed (a torn read of a long list) is read once more
+                body, t = self._read("hoi4_production_lines", {"offset": offset, "limit": LINES_PAGE})
+                total_ms += t
+                page = body.get("lines") if "error" not in body else None
+                if isinstance(page, list):
+                    nxt = body.get("next_offset", offset + len(page) if len(page) >= LINES_PAGE else None)
+                    break
             if not isinstance(page, list):
-                break
+                break  # the snapshot says the list is partial (production.lines_complete false)
             lines += page
-            if len(page) < LINES_PAGE:
+            if not isinstance(nxt, int) or nxt <= offset:
                 break
+            offset = nxt
         raw["production_lines"] = dict(pl, lines=lines)
         ms["production_lines_pages"] = round(total_ms, 1)
 

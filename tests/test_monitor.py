@@ -453,6 +453,10 @@ class MonitorTest(unittest.TestCase):
         assert sink_of({"code": "refusal_retried_unchanged", "tool": "hoi4_fleet_assign"}) == "task forces"
         assert sink_of({"code": "invalid_arguments", "subject": "hoi4_fleet_admiral"}) == "leaders"
         assert sink_of({"code": "tool_failing", "subject": "hoi4_politics_options"}) is None
+        # bu161e: a failing production READ is a tool fault, not idle factories; a failing add is
+        assert sink_of({"code": "tool_failing", "subject": "hoi4_production_shortages"}) is None
+        assert sink_of({"code": "tool_failing", "tool": "hoi4_production_lines"}) is None
+        assert sink_of({"code": "tool_failing", "subject": "hoi4_production_add"}) == "military factories"
         det = Detector(str(self.tmp), write=False)
         det._set_date("1936.01.01.12")
         det.raise_issue("modify_officer_corps", "modify_officer_corps", "a spirit can be picked", "medium")

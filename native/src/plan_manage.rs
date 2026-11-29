@@ -8830,16 +8830,26 @@ pub(super) fn lines_reply(tools: &dyn Tools) -> Result<Value> {
 pub(super) fn all_lines(tools: &dyn Tools) -> Result<Vec<Value>> {
     const PAGE: usize = 128;
     let mut out: Vec<Value> = Vec::new();
+    let mut offset = 0usize;
     loop {
         let read = tools.call(
             "hoi4_production_lines",
-            &json!({"offset": out.len(), "limit": PAGE}),
+            &json!({"offset": offset, "limit": PAGE}),
         )?;
         let page = list(&read, "lines");
         let n = page.len();
         out.extend(page.iter().cloned());
-        if n < PAGE || out.len() >= 2048 {
-            return Ok(out);
+        // the page's own next offset when the tool gives it: a row of an unreviewed type is in
+        // the collection but not in `lines`, so a short page is not the end and `out.len()` is
+        // not the next entry
+        match read.get("next_offset") {
+            Some(Value::Number(next)) => match next.as_u64() {
+                Some(next) if next as usize > offset && next < 2048 => offset = next as usize,
+                _ => return Ok(out),
+            },
+            Some(_) => return Ok(out),
+            None if n < PAGE || out.len() >= 2048 => return Ok(out),
+            None => offset = out.len(),
         }
     }
 }
@@ -9306,6 +9316,73 @@ fn production_floors(
     now: GameHour,
 ) -> (HashMap<String, i64>, HashMap<String, String>) {
     production_floors_removed(plan, stock, now).0
+}
+
+/// The plan's dated military rows due now with no own line of their archetype in the whole line
+/// list: (archetype, the row's factories, the equipment it names), sorted. A row the read cannot
+/// judge (no line list, no stock read) is not named. Naval families (a naval line of the family, or
+/// a design the naval production panel offers) are dockyard rows, not military ones.
+pub(super) fn rows_without_line(
+    state: &mut State,
+    tools: &dyn Tools,
+    plan: &Value,
+    now: GameHour,
+) -> Vec<(String, i64, String)> {
+    if off(plan, "balance") || off(plan, "stockpile") {
+        return vec![];
+    }
+    let Ok(rows) = all_lines(tools) else {
+        return vec![];
+    };
+    let Some(stock) = stockpile(state, tools, now) else {
+        return vec![];
+    };
+    let (mut floors, mut equipment) = production_floors(plan, &stock, now);
+    let mut naval: HashSet<String> = rows
+        .iter()
+        .filter(|l| l["line_kind"] == json!("naval"))
+        .map(|l| family(text(&l["equipment_id"])).to_string())
+        .collect();
+    if !floors.is_empty() {
+        if let Ok(o) = tools.call("hoi4_naval_production_options", &json!({})) {
+            naval.extend(
+                list(&o, "designs")
+                    .iter()
+                    .map(|d| family(text(&d["equipment"])).to_string())
+                    .filter(|f| !f.is_empty()),
+            );
+        }
+    }
+    drop_naval_floors(&mut floors, &mut equipment, &naval);
+    let made: HashSet<String> = rows
+        .iter()
+        .filter(|l| l["line_kind"] == json!("military"))
+        .map(|l| text(&l["equipment_id"]))
+        .filter(|e| !e.is_empty())
+        .map(|e| archetype_row(&stock, e).unwrap_or_else(|| family(e).to_string()))
+        .collect();
+    floors_without_line(&floors, &equipment, &made)
+}
+
+/// [`rows_without_line`]'s judgement; pure.
+fn floors_without_line(
+    floors: &HashMap<String, i64>,
+    equipment: &HashMap<String, String>,
+    made: &HashSet<String>,
+) -> Vec<(String, i64, String)> {
+    let mut out: Vec<(String, i64, String)> = floors
+        .iter()
+        .filter(|(a, f)| **f > 0 && !made.contains(*a))
+        .map(|(a, f)| {
+            (
+                a.clone(),
+                *f,
+                equipment.get(a).cloned().unwrap_or_else(|| a.clone()),
+            )
+        })
+        .collect();
+    out.sort();
+    out
 }
 
 /// A dated row built in dockyards (convoys; a family the game reads as naval) is no floor of the
@@ -14671,6 +14748,61 @@ mod tests {
         assert_eq!(empty_naval_duplicate(&read), Some((6, "convoy_1".into())));
         let read = vec![row(5, "convoy_1", 0), row(3, "ship_hull_light_2", 0), mil];
         assert_eq!(empty_naval_duplicate(&read), None);
+    }
+
+    #[test]
+    fn a_due_row_with_no_line_of_its_archetype_is_named() {
+        let floors = HashMap::from([
+            ("fighter".to_string(), 5),
+            ("infantry_equipment".to_string(), 10),
+            ("cas".to_string(), 0),
+        ]);
+        let equipment = HashMap::from([
+            ("fighter".to_string(), "small_plane_airframe_1".to_string()),
+            (
+                "infantry_equipment".to_string(),
+                "infantry_equipment_1".to_string(),
+            ),
+        ]);
+        let made = HashSet::from(["infantry_equipment".to_string()]);
+        assert_eq!(
+            floors_without_line(&floors, &equipment, &made),
+            vec![(
+                "fighter".to_string(),
+                5,
+                "small_plane_airframe_1".to_string()
+            )]
+        );
+        let made = HashSet::from(["infantry_equipment".to_string(), "fighter".to_string()]);
+        assert!(floors_without_line(&floors, &equipment, &made).is_empty());
+    }
+
+    #[test]
+    fn every_page_is_read_by_the_tools_own_next_offset() {
+        // 300 entries, entry 5 of an unreviewed type (in the collection, not in `lines`): a short
+        // first page is not the end, and the next page starts at the tool's offset
+        struct Paged(RefCell<Vec<u64>>);
+        impl Tools for Paged {
+            fn call(&self, name: &str, args: &Value) -> Result<Value> {
+                assert_eq!(name, "hoi4_production_lines");
+                let offset = args["offset"].as_u64().unwrap();
+                let limit = args["limit"].as_u64().unwrap();
+                self.0.borrow_mut().push(offset);
+                let end = (offset + limit).min(300);
+                let lines: Vec<Value> = (offset..end)
+                    .filter(|i| *i != 5)
+                    .map(|i| json!({"entry_index": i, "line_kind": "naval", "equipment_id": "convoy_1"}))
+                    .collect();
+                Ok(
+                    json!({"lines": lines, "next_offset": if end < 300 { json!(end) } else { Value::Null }}),
+                )
+            }
+        }
+        let tools = Paged(RefCell::new(vec![]));
+        let all = all_lines(&tools).expect("read");
+        assert_eq!(all.len(), 299);
+        assert_eq!(*tools.0.borrow(), vec![0, 128, 256]);
+        assert_eq!(all.last().unwrap()["entry_index"], 299);
     }
 
     #[test]

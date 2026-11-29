@@ -517,6 +517,23 @@ pub(super) fn derived(
             ));
         }
     }
+    // a dated production row due with no line of its equipment in the whole list: named the day
+    // it is true and counted from then, so a row is never left for a year unseen (bu161: the
+    // fighter and CAS rows read as unmet all 1937 from a list cut at 128 lines; a real one must
+    // show within days, with the balance's own note)
+    for (archetype, factories, equipment) in
+        super::plan_manage::rows_without_line(state, tools, plan, now)
+    {
+        open.push((
+            format!("plan_row_no_line:{archetype}"),
+            format!(
+                "the plan's row asks {factories} factories of {equipment} by now and no line makes {archetype}: \
+                 add it (hoi4_production_add {equipment}), or date or remove the row in the plan"
+            ),
+            "production",
+            super::plan_manage::note_of(state, "production_balance").map(String::from),
+        ));
+    }
     // lanes with plan rows due and no order of theirs taken for a month
     for (rule, rows, idle) in lanes_due(state, tools, plan, now) {
         let item = format!("lane_due_idle:{rule}");

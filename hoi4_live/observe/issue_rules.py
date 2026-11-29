@@ -120,6 +120,10 @@ RULES = {
     "weak_formation_fielded": ("gameplay", "formations", 30, 60,
                                "a weak formation takes width, supply and a place in an army; a month covers "
                                "converting it"),
+    "plan_row_no_line": ("gameplay", "production", 7, 14,
+                         "a dated production row with no line builds nothing toward the date it serves; the "
+                         "balance acts every pass, so a week at war and two in peace covers a design or a "
+                         "refusal (bu161: fighter and CAS rows read as unmet for a year)"),
     "train_line_missing": ("gameplay", "logistics", 30, 60,
                            "the start trains cover only the start network; fronts and strikes eat them"),
     "trains_falling": ("gameplay", "logistics", 14, 30, "short trains cut supply up to half"),

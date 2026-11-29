@@ -210,7 +210,13 @@ def _production(raw):
                               "short": short})
     mil = sum(x["factories"] for x in lines if x["kind"] != "naval")
     nav = sum(x["factories"] for x in lines if x["kind"] == "naval")
-    return {"lines": lines, "military_assigned": mil, "naval_assigned": nav,
+    # the list is whole only when every supported line of the collection was read: a page that
+    # failed left 0, 128, 256 or 384 of ~400 lines (bu161c-f), and the lines behind it read as
+    # idle factories and as "no fighter line" for a year
+    known = pl.get("known_line_count")
+    complete = bool(pl) and (not isinstance(known, int) or len(lines) >= known)
+    return {"lines": lines, "lines_complete": complete, "line_total": pl.get("total_count"),
+            "military_assigned": mil, "naval_assigned": nav,
             "stockpile": stock, "resource_shortages": shortages}
 
 

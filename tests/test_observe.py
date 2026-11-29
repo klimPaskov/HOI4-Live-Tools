@@ -435,6 +435,39 @@ class RecorderLoop(unittest.TestCase):
         self.assertEqual(self.calls.count("hoi4_production_lines"), 2)
         self.assertIn("production_lines_pages", ms)
 
+    def test_a_failed_page_is_read_again_and_a_partial_list_is_marked(self):
+        # bu161c-f: a torn page ended the list at 128/256/384 of ~400 lines, and the lines behind
+        # it (fighters, CAS) read as idle factories and as no line at all
+        first = [{"equipment_id": "convoy_1", "line_kind": "naval",
+                  "factory_counters": {"active_factories_raw_signed": 0}}] * 128
+        rest = [{"equipment_id": "small_plane_airframe_1", "line_kind": "military",
+                 "factory_counters": {"active_factories_raw_signed": 6,
+                                      "requested_factories_raw_signed": 6}}]
+        base = self.client
+        fails = {"n": 1}
+
+        def client(tool, args):
+            if tool == "hoi4_production_lines":
+                self.calls.append(tool)
+                if not args.get("offset"):
+                    return {"lines": first, "next_offset": 128, "known_line_count": 129}
+                if fails["n"] > 0:
+                    fails["n"] -= 1
+                    return {"error": {"code": "torn_read", "message": "Snapshot witness changed"}}
+                return {"lines": rest, "next_offset": None, "known_line_count": 129}
+            return base(tool, args)
+        rec = Recorder(self.dir, client, every_days=7)
+        raw, _, _ = rec.read_all()
+        self.assertEqual(len(raw["production_lines"]["lines"]), 129)
+        self.assertTrue(build(raw)["production"]["lines_complete"])
+        fails["n"] = 2
+        raw, _, _ = rec.read_all()
+        self.assertEqual(len(raw["production_lines"]["lines"]), 128)
+        prod = build(raw)["production"]
+        self.assertFalse(prod["lines_complete"])
+        snap = {"economy": {"factories": {"military": 40}}, "production": prod}
+        self.assertNotIn("military_factories_unassigned", [f["code"] for f in F.assignable(snap, None)])
+
     def test_replay_of_a_call_log(self):
         log = os.path.join(self.dir, "calls.jsonl")
         with open(log, "w") as f:

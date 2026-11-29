@@ -34,7 +34,7 @@ SINKS = (
     ("officer corps", ("modify_officer_corps", "officer_corps_slot_empty")),
     ("research slots", ("research_slot_idle", "research_slot_available")),
     ("military factories", ("military_factories_unassigned", "free_military_factories")),
-    ("equipment without a line", ("missing_equipment_production",)),
+    ("equipment without a line", ("missing_equipment_production", "plan_row_no_line")),
     ("lines short of resources", ("insufficient_resources",)),
     ("civilian factories", ("civilian_factories_idle", "free_civilian_factories")),
     ("dockyards", ("dockyards_unassigned", "free_dockyards")),
@@ -79,9 +79,19 @@ TOOL_SINKS = (
 )
 
 
+# Reads under a sink's prefix: a read that fails is a tool fault, never an idle sink (bu161e, 29 Nov
+# 2026: hoi4_production_shortages refused invalid_array from 257 production lines on, 42 times in a
+# row, and the "military factories" row counted 162 idle days while every factory was on a line).
+READ_TOOLS = ("hoi4_production_lines", "hoi4_production_shortages", "hoi4_production_controls",
+              "hoi4_construction_queue", "hoi4_construction_controls", "hoi4_construction_find_view",
+              "hoi4_construction_find_state", "hoi4_construction_panel_probe", "hoi4_construction_ui_probe")
+
+
 def tool_sink(tool):
-    """The sink a tool fills, or None."""
+    """The sink a tool fills, or None (a read fills none)."""
     tool = str(tool or "")
+    if tool in READ_TOOLS:
+        return None
     for name, sink in TOOL_SINKS:
         if tool == name or (name.endswith("_") and tool.startswith(name)):
             return sink

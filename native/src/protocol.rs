@@ -1206,15 +1206,23 @@ impl Server {
                         .ok_or_else(|| {
                             Error::new("invalid_arguments", "include_ui must be boolean")
                         })?;
-                    construction::page_with_options(
-                        self.process()?,
-                        offset,
-                        limit,
-                        include_location,
-                        include_ui,
-                    )
+                    let process = self.process()?;
+                    read_only_recovered(|| {
+                        construction::page_with_options(
+                            process,
+                            offset,
+                            limit,
+                            include_location,
+                            include_ui,
+                        )
+                    })
                 } else {
-                    production_lines::page(self.process()?, offset, limit)
+                    // a long list is read whole on every page and the running game rewrites it:
+                    // a torn snapshot is read again inside the bounded window, never handed on
+                    // (bu161c-f, 29 Nov 2026: with ~400 lines one page in seven failed torn_read
+                    // and the snapshot list stopped at 0, 128, 256 or 384 lines)
+                    let process = self.process()?;
+                    read_only_recovered(|| production_lines::page(process, offset, limit))
                 }
             }
             "hoi4_research_node_detail" => {

@@ -881,6 +881,15 @@ class Supervisor:
         reads: lines [index, kind, equipment, requested, active, efficiency], stock [archetype, stockpile,
         fielded need, fielded short, factories, made per day]."""
         lerr, lines = self.native.call("hoi4_production_lines", {"limit": 128})
+        # every page (one page of 128 is not the list: bu161c held ~400 lines, the plane lines last)
+        offset = lines.get("next_offset") if not lerr and isinstance(lines, dict) else None
+        while isinstance(offset, int) and 0 < offset < 2048:
+            perr, page = self.native.call("hoi4_production_lines", {"offset": offset, "limit": 128})
+            if perr or not isinstance(page, dict):
+                break
+            lines = dict(lines, lines=(lines.get("lines") or []) + (page.get("lines") or []))
+            nxt = page.get("next_offset")
+            offset = nxt if isinstance(nxt, int) and nxt > offset else None
         serr, stock = self.native.call("hoi4_stockpile", {})
         eerr, economy = self.native.call("hoi4_economy", {})
         if lerr and serr and eerr:
