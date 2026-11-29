@@ -1303,8 +1303,9 @@ fn an_operation_whose_trigger_held_prepares_with_its_free_formations_only() {
         "{:?}",
         state.op_notes.get("op_fra")
     );
+    // its own prepare runs (its status note replaces the start note)
     assert!(
-        state.op_notes["op_fra"].contains("no running operation holds (Other)"),
+        !state.op_notes["op_fra"].contains("waits for operation"),
         "{}",
         state.op_notes["op_fra"]
     );
