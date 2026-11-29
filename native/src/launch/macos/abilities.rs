@@ -300,8 +300,141 @@ pub(super) fn call(
     Ok(answer(&all, cp))
 }
 
+/// engineer 144: the longest key the module takes (its request carries the key as character codes).
+const KEY_MAX: usize = 63;
+
+/// engineer 144: what a trigger call asks, checked before any lease or post (pure): the ability's key (one of the
+/// game's abilities) and 1..32 distinct leader names.
+fn trigger_request(args: &Map<String, Value>, all: &[Ability]) -> Result<(String, Vec<String>)> {
+    let key = args
+        .get("trigger")
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .to_string();
+    if key.is_empty()
+        || key.len() > KEY_MAX
+        || !key.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+    {
+        return Err(Error::new(
+            "invalid_arguments",
+            "trigger: an ability key of common/abilities (letters, digits, _; 1..63)",
+        ));
+    }
+    if !all.iter().any(|a| a.key == key) {
+        let keys: Vec<&str> = all.iter().map(|a| a.key.as_str()).collect();
+        return Err(Error::new(
+            "invalid_arguments",
+            format!(
+                "{key} is no ability of common/abilities ({}); nothing was sent",
+                keys.join(", ")
+            ),
+        ));
+    }
+    let leaders: Vec<String> = args
+        .get("leaders")
+        .and_then(Value::as_array)
+        .map(|a| {
+            a.iter()
+                .filter_map(Value::as_str)
+                .map(str::to_string)
+                .collect()
+        })
+        .unwrap_or_default();
+    let mut seen = std::collections::HashSet::new();
+    if leaders.is_empty()
+        || leaders.len() > 32
+        || leaders
+            .iter()
+            .any(|l| l.trim().is_empty() || !seen.insert(l.as_str()))
+    {
+        return Err(Error::new(
+            "invalid_arguments",
+            "leaders: 1..32 distinct names of our generals or field marshals (hoi4_commanders)",
+        ));
+    }
+    Ok((key, leaders))
+}
+
+/// engineer 144: a commander ability by the army card's own command (CTriggerAbilityCommand, module family
+/// `ability`): ONE command for the named leaders, as the card posts it for its selection. The game's own check decides
+/// (the ability allowed for these leaders, command power, cooldown) and its refusal is the reply
+/// (refused_by_game_check, nothing posted). There is no mouse path: without the family the call is not built yet.
+/// The ability's running state is not read back yet: the module's posted count is the verdict. FAIR: only an
+/// order the army card offers, for our own leaders.
+pub(super) fn trigger(
+    args: &Map<String, Value>,
+    process: &(dyn crate::platform::Process + Send + Sync),
+    guard: &mut super::Guard,
+    authority: &super::InputAuthority,
+    actions: &mut super::journal::GameJournal,
+) -> Result<Value> {
+    super::allowed(args, &["trigger", "leaders", "request_id", "lease_token"])?;
+    let dir = super::mgmt::game_dir(process)?;
+    let all = script::cached(&dir, "abilities", load);
+    let (key, leaders) = trigger_request(args, &all)?;
+    let Some(mut ch) = super::inproc::route("ability") else {
+        return Err(Error::new(
+            "not_yet_built",
+            "hoi4_army_abilities trigger goes only through the in-process module's ability family (HOI4_BACKEND=inprocess with ability opted in, until S41-ABILITY); there is no mouse path; nothing was sent",
+        ));
+    };
+    let mut objs = Vec::with_capacity(leaders.len());
+    for name in &leaders {
+        let address =
+            super::units::snapshot(process, |r, i| super::units::leader_address(r, i, name))
+                .map_err(|e| {
+                    Error::new(
+                        "unknown_leader",
+                        format!(
+                    "{name} is none of our generals or field marshals ({}); nothing was sent",
+                    e.message
+                ),
+                    )
+                })?;
+        objs.push(address);
+    }
+    let vals: Vec<i64> = key.bytes().map(i64::from).collect();
+    let req = super::inproc_units::request("ability.trigger", &objs, &[], &vals, None)?;
+    let id = super::string(args, "request_id")?;
+    let token = super::string(args, "lease_token")?;
+    let epoch = guard.observe(process)?.epoch;
+    authority.authorize(token, &epoch)?;
+    let what = json!({"kind":"ability_trigger","ability":key,"leaders":leaders});
+    let mut reply = Value::Null;
+    let refused = std::cell::Cell::new(false);
+    let mut settle = || -> Result<super::journal::Outcome> {
+        Ok(if refused.get() {
+            super::journal::Outcome::Unchanged(json!({"refused_by_game_check": true}))
+        } else {
+            super::journal::Outcome::Unobservable
+        })
+    };
+    let mut dispatch = || {
+        authority.authorize(token, &epoch)?;
+        let body = ch.post_raw(req.clone())?;
+        match super::inproc_units::routed(body, "this ability for these leaders now (allowed, command power, cooldown)") {
+            super::inproc::Routed::Done(body) => {
+                reply = body;
+                Ok(())
+            }
+            super::inproc::Routed::Refused(what) => {
+                refused.set(true);
+                Err(super::inproc::refused_error(&what))
+            }
+            super::inproc::Routed::Gui => Err(Error::new(
+                "in_process_unavailable",
+                "the module did not post it (see its log); there is no mouse path for an ability, so nothing was sent",
+            )),
+        }
+    };
+    let receipt = actions.execute(id, &epoch, what, &mut settle, &mut dispatch)?;
+    Ok(
+        json!({"receipt":receipt,"in_process":reply,"verification":"posted (the ability's running state is not read back yet)"}),
+    )
+}
+
 pub(super) fn tool() -> Value {
-    json!({"name": "hoi4_army_abilities", "description": "Read-only, no input: the commander abilities of the running game (common/abilities, mods included): per ability its command power cost per day (for each battalion group the game's tooltip names), duration, cooldown, whether a field marshal may use it, its unit modifiers, and its worth in each situation (prepare_attack: planning speed; reinforce: reinforce rate; attack, attack_river, attack_fort: attack and breakthrough plus the river's or fort's own bonus; defend: defence and dig-in; short_supply: days without supply), with the drawback named (more strength lost, no retreat, less attack); best_by_situation picks the highest gain per command power without a drawback among the abilities with no country condition (an ability whose allowed names a focus, flag or tag lists it in country_requires and is never picked: those conditions are not checked here); the current command power from the top bar. The order itself is not built yet (issue).", "inputSchema": {"type": "object", "properties": {}, "additionalProperties": false}})
+    json!({"name": "hoi4_army_abilities", "description": "Read-only, no input: the commander abilities of the running game (common/abilities, mods included): per ability its command power cost per day (for each battalion group the game's tooltip names), duration, cooldown, whether a field marshal may use it, its unit modifiers, and its worth in each situation (prepare_attack: planning speed; reinforce: reinforce rate; attack, attack_river, attack_fort: attack and breakthrough plus the river's or fort's own bonus; defend: defence and dig-in; short_supply: days without supply), with the drawback named (more strength lost, no retreat, less attack); best_by_situation picks the highest gain per command power without a drawback among the abilities with no country condition (an ability whose allowed names a focus, flag or tag lists it in country_requires and is never picked: those conditions are not checked here); the current command power from the top bar. With `trigger` (an ability key) and `leaders` (1..32 of our generals or field marshals by name, hoi4_commanders) it USES the ability: ONE army-card command for those leaders through the in-process module's ability family (HOI4_BACKEND=inprocess with ability opted in until S41-ABILITY; no mouse path, so without the family it is refused not_yet_built, nothing sent); request_id and lease_token are then required. A key outside common/abilities is invalid_arguments and a name outside our leaders unknown_leader, both before any post; the game's own check decides the rest (the ability allowed for these leaders, command power, cooldown) and its refusal is the reply (refused_by_game_check, nothing posted). The ability's running state is not read back yet: the module's posted count is the verdict.", "inputSchema": {"type": "object", "properties": {"trigger": {"type": "string", "pattern": "^[A-Za-z0-9_]+$", "maxLength": 63}, "leaders": {"type": "array", "items": {"type": "string", "minLength": 1}, "minItems": 1, "maxItems": 32}, "request_id": {"type": "string"}, "lease_token": {"type": "string"}}, "additionalProperties": false}})
 }
 
 #[cfg(test)]
@@ -317,6 +450,40 @@ mod tests {
       extra_suplies = { type = army_leader cost = 0.2 duration = 168 cooldown = 504 unit_modifiers = { no_supply_grace = 168 } }
       rotating_reserves = { type = army_leader cost = 0.12 duration = 168 unit_modifiers = { land_reinforce_rate = 0.06 } }
     }";
+
+    #[test]
+    fn a_trigger_names_a_known_ability_and_distinct_leaders_before_anything_is_sent() {
+        let all = vec![super::Ability {
+            key: "force_attack".into(),
+            kind: "army_leader".into(),
+            cost: 0.2,
+            duration_h: 168,
+            cooldown_h: 0,
+            not_for_army_groups: false,
+            dlc_in_allowed: vec![],
+            country_requires: vec![],
+            modifiers: vec![],
+            nested: vec![],
+        }];
+        let args = |v: serde_json::Value| v.as_object().unwrap().clone();
+        let ok = super::trigger_request(
+            &args(serde_json::json!({"trigger":"force_attack","leaders":["Erwin Rommel","Heinz Guderian"]})),
+            &all,
+        )
+        .unwrap();
+        assert_eq!(ok.0, "force_attack");
+        assert_eq!(ok.1.len(), 2);
+        for bad in [
+            serde_json::json!({"trigger":"no_such","leaders":["A"]}),
+            serde_json::json!({"trigger":"force attack","leaders":["A"]}),
+            serde_json::json!({"trigger":"force_attack","leaders":[]}),
+            serde_json::json!({"trigger":"force_attack","leaders":["A","A"]}),
+            serde_json::json!({"trigger":"force_attack"}),
+        ] {
+            let e = super::trigger_request(&args(bad.clone()), &all).unwrap_err();
+            assert_eq!(e.code, "invalid_arguments", "{bad}");
+        }
+    }
 
     #[test]
     fn abilities_are_read_with_costs_durations_and_modifiers() {

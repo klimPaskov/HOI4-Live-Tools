@@ -1598,8 +1598,10 @@ static void run_job2(void *ctx) {
         snprintf(j->reason, sizeof j->reason, "a group command is posted whole or not at all");
         j->post_us = 0; finish2(j); return;
     }
-    if (!strcmp(ct->spec->family, "navy") && ct->spec->one_cmd && ct->spec->build == BUILD_FIELDS) {
-        /* engineer 85: the selection's handles (each passed its resolver and owner above) are the command's list */
+    if ((!strcmp(ct->spec->family, "navy") || !strcmp(ct->spec->family, "ability")) && ct->spec->one_cmd &&
+        ct->spec->build == BUILD_FIELDS) {
+        /* engineer 85: the selection's handles (each passed its resolver and owner above) are the command's list
+         * (engineer 144: the leaders of a commander ability the same way) */
         for (int i = 0; i < j->n; i++) j->divh[i] = hs[i];
         j->ndivh = j->n;
     }
@@ -2105,8 +2107,20 @@ static int be_post2(const char *op, const char *objs, const char *vals, const ch
             if (j->n != 1) why = "rename: one army or army group";
             else if (nv < 1 || nv > 22) why = "vals: the new name's 1..22 character codes";
             else for (int k = 0; k < nv; k++) {
-                if (j->val[k] < 32 || j->val[k] > 126 || j->val[k] == '"' || j->val[k] == '\\') { why = "a name character outside printable ASCII"; break; }
-                j->name[k] = (char)j->val[k];
+                /* engineer 144: the game keeps names as UTF-8 (a general's "Günther" reads back so): printable ASCII
+                 * or the bytes of well-formed UTF-8 ("Armee Süd"; g141b sent it 5 times by mouse and failed) */
+                int64_t b = j->val[k];
+                if (b < 32 || b == 127 || b > 0xf4 || b == '"' || b == '\\') { why = "a name byte outside printable ASCII and UTF-8"; break; }
+                if (b >= 0x80) {
+                    int more = b >= 0xf0 ? 3 : b >= 0xe0 ? 2 : b >= 0xc2 ? 1 : -1;
+                    if (more < 0 || k + more >= nv) { why = "a name that is not well-formed UTF-8"; break; }
+                    for (int m = 1; m <= more; m++) if ((j->val[k + m] & 0xc0) != 0x80 || j->val[k + m] > 0xbf) { more = -1; break; }
+                    if (more < 0) { why = "a name that is not well-formed UTF-8"; break; }
+                    for (int m = 0; m <= more; m++) j->name[k + m] = (char)j->val[k + m];
+                    k += more;
+                    continue;
+                }
+                j->name[k] = (char)b;
             }
             j->nname = nv;
         } else if (!strcmp(op, "units.army_group_new")) {
@@ -2382,6 +2396,21 @@ static int be_post2(const char *op, const char *objs, const char *vals, const ch
         }
         if (!why) j->wgkey[nv - 1] = 0;
         nv = 1;
+    } else if (!strncmp(op, "ability.", 8)) {
+        /* engineer 144: a commander ability. objs = own leaders (generals or field marshals, 1..32, ONE command: the
+         * army card's selection); vals = the ability's key as character codes (1..63; the command's std::string takes the
+         * long form past 22). Each leader passes its resolver and owner; the game's own "can do" decides the rest. */
+        if (strcmp(op, "ability.trigger")) why = "unknown ability op";
+        else if (j->n < 1) why = "ability: 1..32 own leaders";
+        else if (flag || (obj2 && *obj2) || (provs && *provs) || (divs && *divs)) why = "ability takes no flag, obj2, provs or divs";
+        else if (nv < 1 || nv >= (int)sizeof j->wgkey) why = "vals: the ability key as character codes (1..63)";
+        for (int k = 0; !why && k < nv; k++) {
+            int64_t ch = j->val[k];
+            if (!((ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') || (ch >= '0' && ch <= '9') || ch == '_')) why = "the ability key is letters, digits and _ only";
+            else j->wgkey[k] = (char)ch;
+        }
+        if (!why) j->wgkey[nv] = 0;
+        nv = 0;
     } else if (!strncmp(op, "exercise.", 9)) {
         /* engineer 136: the exercise of own orders groups (armies or army groups; 1..32, one command each); vals = start
          * 1 / stop 0, then stop at the training maximum 1 / 0 (stop: 0). The game's own check decides the rest. */

@@ -467,10 +467,31 @@
    "source": "--list-tools"
   },
   "hoi4_army_abilities": {
-   "description": "Read-only, no input: the commander abilities of the running game (common/abilities, mods included): per ability its command power cost per day (for each battalion group the game's tooltip names), duration, cooldown, whether a field marshal may use it, its unit modifiers, and its worth in each situation (prepare_attack: planning speed; reinforce: reinforce rate; attack, attack_river, attack_fort: attack and breakthrough plus the river's or fort's own bonus; defend: defence and dig-in; short_supply: days without supply), with the drawback named (more strength lost, no retreat, less attack); best_by_situation picks the highest gain per command power without a drawback among the abilities with no country condition (an ability whose allowed names a focus, flag or tag lists it in country_requires and is never picked: those conditions are not checked here); the current command power from the top bar. The order itself is not built yet (issue).",
+   "description": "Read-only, no input: the commander abilities of the running game (common/abilities, mods included): per ability its command power cost per day (for each battalion group the game's tooltip names), duration, cooldown, whether a field marshal may use it, its unit modifiers, and its worth in each situation (prepare_attack: planning speed; reinforce: reinforce rate; attack, attack_river, attack_fort: attack and breakthrough plus the river's or fort's own bonus; defend: defence and dig-in; short_supply: days without supply), with the drawback named (more strength lost, no retreat, less attack); best_by_situation picks the highest gain per command power without a drawback among the abilities with no country condition (an ability whose allowed names a focus, flag or tag lists it in country_requires and is never picked: those conditions are not checked here); the current command power from the top bar. With `trigger` (an ability key) and `leaders` (1..32 of our generals or field marshals by name, hoi4_commanders) it USES the ability: ONE army-card command for those leaders through the in-process module's ability family (HOI4_BACKEND=inprocess with ability opted in until S41-ABILITY; no mouse path, so without the family it is refused not_yet_built, nothing sent); request_id and lease_token are then required. A key outside common/abilities is invalid_arguments and a name outside our leaders unknown_leader, both before any post; the game's own check decides the rest (the ability allowed for these leaders, command power, cooldown) and its refusal is the reply (refused_by_game_check, nothing posted). The ability's running state is not read back yet: the module's posted count is the verdict.",
    "inputSchema": {
     "additionalProperties": false,
-    "properties": {},
+    "properties": {
+     "leaders": {
+      "items": {
+       "minLength": 1,
+       "type": "string"
+      },
+      "maxItems": 32,
+      "minItems": 1,
+      "type": "array"
+     },
+     "lease_token": {
+      "type": "string"
+     },
+     "request_id": {
+      "type": "string"
+     },
+     "trigger": {
+      "maxLength": 63,
+      "pattern": "^[A-Za-z0-9_]+$",
+      "type": "string"
+     }
+    },
     "type": "object"
    },
    "source": "--list-tools"

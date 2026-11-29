@@ -1766,3 +1766,18 @@ T4 an unknown law key: invalid_arguments before any post (the laws of common/occ
 T5 no crash or leak sign over a minute of play after T1-T2 (the command's own destructor frees the long key).
 Pass: T0-T5. Then IPC_LIVE_PASSED for occupation may be set to 1 and plan_run::UNBUILT_ARGS may drop
 (hoi4_occupation_law, state).
+
+## Session S41-ABILITY: a commander ability by command (in process, family `ability`; about 10 minutes) -- any save with led armies
+Build: e144 (tools 144). Module family `ability` named in HOI4_INPROC_POST and HOI4_BACKEND=inprocess. A save with at least
+two armies led by generals, one army group led by a field marshal, and command power above 30.
+T0 hello: families.ability resolved, live_passed false; ability.trigger ON, type 14513.
+T1 hoi4_army_abilities {} lists the abilities; pick one a general may use (e.g. staff_office_plan) and two generals G1 G2.
+hoi4_army_abilities {trigger, leaders: [G1, G2], request_id, lease_token} while the game RUNS: posted 1 (one command), the
+receipt Verified (posted), no window opened; both army cards show the ability active; command power starts to fall by its
+daily cost.
+T2 a key longer than 22 characters if the game or a mod has one (the long std::string form), else any second ability on G1:
+posted 1, shown active.
+T3 an ability with not_for_army_groups on the field marshal: refused_by_game_check, nothing posted (the reply is that refusal).
+T4 the same ability again on G1 while it runs or cools down: refused_by_game_check or the game's answer (write which).
+T5 an unknown key: invalid_arguments; an unknown name: unknown_leader; both before any post.
+Pass: T0-T5, no crash over a minute of play. Then IPC_LIVE_PASSED for ability may be set to 1.
