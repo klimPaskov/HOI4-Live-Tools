@@ -4112,6 +4112,8 @@ fn one(
         )? {
             return Ok(Some(line));
         }
+        // the force a finished operation handed on gets its line on the capitulation path
+        joined_line(state, tools, plan, id, op, roster, &at_war, now);
         if let Some(line) = reserves(
             state,
             tools,
@@ -7035,6 +7037,9 @@ fn joined_units(
         // a surplus released early is fed forward as an echelon (`stacking`), not a unit
         .filter(|a| handed_force(state, id, a))
         .collect();
+    // the capitulation path worked out for the joined force (`joined_line`), else the line
+    let stored = stored_joined_line(state, id);
+    let op_line: &[i64] = if stored.is_empty() { op_line } else { &stored };
     let enemy = op["front"]["enemy"]
         .as_str()
         .map(str::to_string)
@@ -7086,6 +7091,132 @@ fn joined_units(
         out.push(wing(g, members, line));
     }
     out
+}
+
+/// The joined force's line `joined_line` stored (`op:<id>:jline:<i>`), empty when none.
+fn stored_joined_line(state: &State, id: &str) -> Vec<i64> {
+    (0..SOLO_STATES as i64)
+        .map_while(|i| state.done.get(&key(id, &format!("jline:{i}"))).copied())
+        .collect()
+}
+
+/// THE CAPITULATION PATH (pure): from `rows` (state, worth, centre) the state with the most worth
+/// for the distance from `from` (worth / (1 + distance / DEEP_CLUSTER)), then the next best whose
+/// centre lies within 2 x DEEP_CLUSTER of it, so the line is one piece of ground.
+fn capitulation_line(rows: &[(i64, f64, (f64, f64))], from: (f64, f64)) -> Vec<i64> {
+    let dist = |a: (f64, f64), b: (f64, f64)| ((a.0 - b.0).powi(2) + (a.1 - b.1).powi(2)).sqrt();
+    let mut scored: Vec<(f64, i64, (f64, f64))> = rows
+        .iter()
+        .filter(|(_, w, _)| *w > 0.0)
+        .map(|(s, w, c)| (w / (1.0 + dist(*c, from) / DEEP_CLUSTER), *s, *c))
+        .collect();
+    scored.sort_by(|a, b| b.0.total_cmp(&a.0).then(a.1.cmp(&b.1)));
+    let Some(&(_, first, at)) = scored.first() else {
+        return Vec::new();
+    };
+    let mut line = vec![first];
+    if let Some(&(_, s, _)) = scored
+        .iter()
+        .skip(1)
+        .find(|(_, _, c)| dist(*c, at) <= 2.0 * DEEP_CLUSTER)
+    {
+        line.push(s);
+    }
+    line.truncate(SOLO_STATES);
+    line
+}
+
+/// THE FORCE TURNS ON THE CAPITULATION PATH: once a game day while armies a finished operation
+/// handed on fight here (`hand_on_force`), their line is the enemy's own unheld land that brings
+/// its capitulation nearest for the distance: every state owned and still held by an enemy this
+/// operation is fought for (`aims_at`), worth one per province and ten per victory point (the
+/// surrender progress counts victory points), weighed by the distance from the joined armies'
+/// divisions (`capitulation_line`). Without it each joined army took the two states of the
+/// current line nearest its divisions, held or not, of any enemy: w163b (29 Nov 2026) at W+14.1
+/// Army 1 (17 divisions, in Antwerp and Holland) was given [980, 8], the Ardennes and
+/// Luxembourg, instead of the north of France.
+#[allow(clippy::too_many_arguments)]
+fn joined_line(
+    state: &mut State,
+    tools: &dyn Tools,
+    plan: &Value,
+    id: &str,
+    op: &Value,
+    roster: &Value,
+    at_war: &[String],
+    now: GameHour,
+) {
+    let joined: Vec<String> = joined_armies(state, id)
+        .into_iter()
+        .filter(|a| handed_force(state, id, a) && army_row(roster, a).is_some())
+        .collect();
+    if joined.is_empty() || state.skipped(now, "opjline", id) {
+        return;
+    }
+    state.skip(now, "opjline", id, DAY);
+    let (mut x, mut z, mut n) = (0.0, 0.0, 0.0);
+    for a in &joined {
+        let Some(at) = army_row(roster, a).and_then(|r| r["states"].as_object()) else {
+            continue;
+        };
+        for (sid, count) in at {
+            let (Ok(sid), Some(count)) = (sid.parse::<i32>(), count.as_f64()) else {
+                continue;
+            };
+            if let Some(p) = state.centers.get(&sid) {
+                x += p.0 * count;
+                z += p.1 * count;
+                n += count;
+            }
+        }
+    }
+    if n == 0.0 {
+        return;
+    }
+    let me = player(tools, plan);
+    let mut rows: Vec<(i64, f64, (f64, f64))> = Vec::new();
+    for t in strings(op, "enemies")
+        .into_iter()
+        .filter(|t| at_war.contains(t) && aims_at(op, t))
+    {
+        let Ok(read) = tools.call("hoi4_states", &json!({"query": t})) else {
+            continue;
+        };
+        for r in list(&read, "states") {
+            let Some(sid) = r["state_id"].as_i64() else {
+                continue;
+            };
+            // the enemy's own land, still held by its side
+            if r["owner"].as_str().is_some_and(|o| o != t) || text(&r["controller"]) == me {
+                continue;
+            }
+            let (Some(cx), Some(cz)) = (r["x"].as_f64(), r["z"].as_f64()) else {
+                continue;
+            };
+            state.centers.insert(sid as i32, (cx, cz));
+            let provinces = list(r, "provinces").len().max(1) as f64;
+            let vp = r["victory_points_total"].as_f64().unwrap_or(0.0);
+            rows.push((sid, provinces + 10.0 * vp, (cx, cz)));
+        }
+    }
+    let line = capitulation_line(&rows, (x / n, z / n));
+    if line.is_empty() {
+        return;
+    }
+    for i in 0..SOLO_STATES as i64 {
+        state.done.remove(&key(id, &format!("jline:{i}")));
+    }
+    for (i, s) in line.iter().enumerate() {
+        state.done.insert(key(id, &format!("jline:{i}")), *s);
+    }
+    state.op_notes.insert(
+        format!("{id}:jline"),
+        format!(
+            "operation {id}: the force handed on ({}) attacks on the capitulation path {line:?} (worth 1 a province + 10 a victory point for the distance, of {} enemy states)",
+            joined.join(", "),
+            rows.len()
+        ),
+    );
 }
 
 /// Whether a unit is a game group a finished operation handed on (`joined_units`): a wing whose

@@ -8701,3 +8701,51 @@ fn the_armour_leaves_an_enemy_another_executing_operation_is_fought_for() {
     state.done.insert(key("op_low", "end"), START + DAY);
     assert!(!fought_elsewhere(&state, &plan, "op_fra", "BEL"));
 }
+
+#[test]
+fn the_force_handed_on_turns_on_the_capitulation_path_not_the_nearest_states_of_the_line() {
+    // the northern group stands in Antwerp; the north of France (Nord 29, Picardy 785) is near,
+    // Paris (16) is worth most but far; Luxembourg-side Champagne (18) lies far to the south-east
+    let rows = vec![
+        (29, 5.0 + 10.0 * 6.0, (10.0, 0.0)),
+        (785, 4.0 + 10.0 * 3.0, (20.0, 20.0)),
+        (16, 3.0 + 10.0 * 40.0, (30.0, 120.0)),
+        (18, 4.0 + 10.0 * 2.0, (120.0, 60.0)),
+    ];
+    let line = capitulation_line(&rows, (0.0, 0.0));
+    assert_eq!(line[0], 16, "Paris carries the surrender: {line:?}");
+    // a far first pick takes its neighbour within reach of it, not the nearest of the line
+    let near = vec![(29, 65.0, (10.0, 0.0)), (785, 34.0, (20.0, 20.0))];
+    assert_eq!(capitulation_line(&near, (0.0, 0.0)), vec![29, 785]);
+    assert!(capitulation_line(&[], (0.0, 0.0)).is_empty());
+    // a stored line is what the joined force's wing attacks
+    let game = Game::new();
+    let mut state = State::default();
+    state.done.insert(key("op_fra", "joined:Other"), START);
+    state.done.insert(key("op_fra", "force:Other"), START);
+    let roster = game.roster.borrow().clone();
+    let op = json!({"id": "op_fra", "enemies": ["FRA"], "front": {"enemy": "FRA"}});
+    let units = joined_units(
+        &state,
+        "op_fra",
+        &op,
+        &roster,
+        &[980, 8],
+        &HashSet::new(),
+        None,
+    );
+    assert_eq!(units.len(), 1);
+    assert_eq!(units[0].line, vec![980, 8]);
+    state.done.insert(key("op_fra", "jline:0"), 29);
+    state.done.insert(key("op_fra", "jline:1"), 785);
+    let units = joined_units(
+        &state,
+        "op_fra",
+        &op,
+        &roster,
+        &[980, 8],
+        &HashSet::new(),
+        None,
+    );
+    assert_eq!(units[0].line, vec![29, 785]);
+}
