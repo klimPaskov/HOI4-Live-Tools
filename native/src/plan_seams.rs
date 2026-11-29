@@ -445,8 +445,7 @@ fn cp_spend_step(
             match catalog.as_ref().map(|c| plan_trait_answer(c, general, &t)) {
                 Some(PlanTrait::NotAssignable) => {
                     let once = format!("cpx:{general}:{t}");
-                    if !state.done.contains_key(&once) {
-                        state.done.insert(once, now);
+                    if state.done.insert(once, now).is_none() {
                         note(
                             state,
                             key,
