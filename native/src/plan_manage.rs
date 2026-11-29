@@ -517,10 +517,7 @@ pub(super) fn supply(state: &mut State, tools: &dyn Tools, now: GameHour) -> Opt
 /// Air wings whose plane family no own production line makes ("type (wings: a, b)"), from
 /// hoi4_air and hoi4_production_lines; empty when either read fails.
 fn unproduced_air_gaps(tools: &dyn Tools) -> Vec<String> {
-    let (Ok(air), Ok(lines)) = (
-        tools.call("hoi4_air", &json!({})),
-        tools.call("hoi4_production_lines", &json!({"limit": 128})),
-    ) else {
+    let (Ok(air), Ok(lines)) = (tools.call("hoi4_air", &json!({})), lines_reply(tools)) else {
         return Vec::new();
     };
     let made: BTreeSet<String> = list(&lines, "lines")
@@ -659,9 +656,7 @@ pub(super) fn missing_line_step(
     }
     let stock = stockpile(state, tools, now);
     let air = tools.call("hoi4_air", &json!({})).ok();
-    let lines = tools
-        .call("hoi4_production_lines", &json!({"limit": 128}))
-        .ok();
+    let lines = lines_reply(tools).ok();
     let all = unproduced_needs(stock.as_ref(), air.as_ref(), lines.as_ref());
     // the plan's reasons for the ones it leaves without a line
     let left_ok: Vec<String> = all
@@ -1462,6 +1457,16 @@ pub(super) fn training_step(
             );
             continue;
         }
+        // the entry's `when` first: a row dated after its template is designed waits on its date,
+        // not as a missing template (g141a, 29 Nov 2026: Panzer-Division (M) read "no such
+        // template" for 76 days before its 1937.12.30 row)
+        if when_holds(state, tools, &tr["when"], now) != Truth::True {
+            tell(
+                &mut quiet,
+                format!("{template}@{}: its when does not hold", tr["deploy_state"]),
+            );
+            continue;
+        }
         let Some(have) = list(&templates, "templates")
             .iter()
             .find(|t| text(&t["template"]) == template)
@@ -1474,13 +1479,6 @@ pub(super) fn training_step(
             continue;
         };
         let queue = row_queue(tr, now);
-        if when_holds(state, tools, &tr["when"], now) != Truth::True {
-            tell(
-                &mut quiet,
-                format!("{template}@{}: its when does not hold", tr["deploy_state"]),
-            );
-            continue;
-        }
         // an entry whose deploy state the game refused rests (and adds no queue meanwhile)
         let place = format!("{template}@{}", tr["deploy_state"]);
         if state.skipped(now, "traindeploy", &place) {
@@ -7360,7 +7358,7 @@ pub(super) fn military_lines(tools: &dyn Tools, economy: &Value) -> Result<(Vec<
     let total = economy["factory_trigger_count"]["military"]
         .as_i64()
         .unwrap_or(0);
-    let lines = tools.call("hoi4_production_lines", &json!({"limit": 128}))?;
+    let lines = lines_reply(tools)?;
     let military: Vec<MilLine> = list(&lines, "lines")
         .iter()
         .filter(|l| l["line_kind"] == json!("military"))
@@ -8740,6 +8738,14 @@ fn dockyard_rule(
         format!("{idle} idle: {line}: {ok}{passed}"),
     );
     Ok(Some(format!("dockyards {idle} idle: {line}: {ok} {why}")))
+}
+
+/// Every production line as a `hoi4_production_lines` reply ({"lines": [...]}), read page by page.
+/// One page of 128 is not the list: a save with many lines (bu141c, 29 Nov 2026: 147, the real
+/// military lines at 142-146 behind empty convoy lines) hid the lines past it, and the
+/// missing-equipment rule added a CAS line every pass that the balance closed as a duplicate.
+pub(super) fn lines_reply(tools: &dyn Tools) -> Result<Value> {
+    Ok(json!({ "lines": all_lines(tools)? }))
 }
 
 pub(super) fn all_lines(tools: &dyn Tools) -> Result<Vec<Value>> {

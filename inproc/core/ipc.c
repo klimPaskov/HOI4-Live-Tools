@@ -15,8 +15,8 @@
 #include <time.h>
 #include <unistd.h>
 
-const char *const IPC_ALLOWED[] = {"set_game_speed", "production", "air", "airwing", "production2", "orders", "orders2", "units", "picks", "events", "decisions", "diplomacy", "holds", "research", "politics", "construction", "training", "mio", "navy", "doctrine", "projects", "navyhq", "move", "raids", "diplomacy2", "leader", "faction", "decrypt", "cfocus", "faction2", "exercise", "occupation", "ability"};
-const int IPC_ALLOWED_COUNT = 33;
+const char *const IPC_ALLOWED[] = {"set_game_speed", "production", "air", "airwing", "production2", "orders", "orders2", "units", "picks", "events", "decisions", "diplomacy", "holds", "research", "politics", "construction", "training", "mio", "navy", "doctrine", "projects", "navyhq", "move", "raids", "diplomacy2", "leader", "faction", "decrypt", "cfocus", "faction2", "exercise", "occupation", "ability", "promote"};
+const int IPC_ALLOWED_COUNT = 34;
 /* airwing (engineer 71, 24 Nov): split, merge, disband, attach, detach, region by id / hold; OFF in auto until its
  * live session (S3-AIRWING in docs/LIVE_VALIDATION_QUEUE.md) passes */
 const int IPC_LIVE_PASSED[] = {1 /* S1, 23 Nov */, 1 /* S2 production, 24 Nov */, 1 /* S2 air, 24 Nov */,
@@ -71,8 +71,9 @@ const int IPC_LIVE_PASSED[] = {1 /* S1, 23 Nov */, 1 /* S2 production, 24 Nov */
                                    * task forces into a fleet (S17-NAVY PASSED live 28 Nov 2026, o96a 1940: regions
                                    * add/remove, missions 3/1/0, admiral assign/unassign/move, a task force into a fleet,
                                    * merge Diverged when not all in one port, running) */,
-                                0 /* doctrine (engineer 85): a grand doctrine, a subdoctrine into a track slot
-                                   * (S18-DOCTRINE) */,
+                                1 /* doctrine (engineer 85): a grand doctrine, a subdoctrine into a track slot
+                                   * (S18-DOCTRINE D2/D3 PASSED live 28 Nov 2026, s115a; S29 D1/D2 PASSED s129a: Grand
+                                   * Battleplan replacing Mobile Warfare Verified 0.18 s, repeat already_adopted) */,
                                 0 /* projects (engineer 85): a facility's project start / stop, its scientist attach /
                                    * unattach (S19-PROJECTS) */,
                                 0 /* navyhq (engineer 102, 28 Nov): an admiral to a naval headquarters (S20-NAVYHQ; no
@@ -89,18 +90,25 @@ const int IPC_LIVE_PASSED[] = {1 /* S1, 23 Nov */, 1 /* S2 production, 24 Nov */
                                    * tree's own CLearnTraitCommand (S31-TRAIT) */,
                                 0 /* faction (engineer 131, 28 Nov): a faction goal by its key into a free slot, become the
                                    * faction's spymaster (S32-FACTION) */,
-                                0 /* decrypt (engineer 133, 28 Nov): start or stop decrypting a country's cipher, activate a
-                                   * broken cipher's bonuses (S33-DECRYPT) */,
-                                0 /* cfocus (engineer 133, 28 Nov): set or drop the continuous focus (S34-CFOCUS) */,
+                                1 /* decrypt (engineer 133, 28 Nov): start or stop decrypting a country's cipher, activate a
+                                   * broken cipher's bonuses (S33-DECRYPT T1-T6 PASSED live 29 Nov 2026, s141B; T7/T8, the
+                                   * activation, wait for a broken cipher) */,
+                                1 /* cfocus (engineer 133, 28 Nov): set or drop the continuous focus (S34-CFOCUS T1-T5, T7
+                                   * PASSED live 29 Nov 2026, t141E; the T6 reply class fixed after it; T8/T9 open) */,
                                 0 /* faction2 (engineer 136, 28 Nov): an own political advisor into a faction intelligence
                                    * slot, an own facility into the faction's joint research, an own scientist into a
                                    * joint research facility (S36-FACTION2) */,
-                                0 /* exercise (engineer 136, 28 Nov): start or stop an army's exercise, stop at the training
-                                   * maximum (S37-EXERCISE) */,
+                                1 /* exercise (engineer 136, 28 Nov): start or stop an army's exercise, stop at the training
+                                   * maximum (S37-EXERCISE T1/T3/T4 PASSED live 29 Nov 2026, s141A; the T2 repeat now answers
+                                   * nothing_to_change; T5 army group and T6 refusal open) */,
                                 0 /* occupation (engineer 144, 29 Nov): the occupation law of one occupied state, the
                                    * state view's own CSetStateOverrideOccupationPolicyCommand (S40-OCCSTATE) */,
                                 0 /* ability (engineer 144, 29 Nov): a commander ability by the army card's own
-                                   * CTriggerAbilityCommand (S41-ABILITY) */};
+                                   * CTriggerAbilityCommand (S41-ABILITY) */,
+                                1 /* promote (engineer 149, 29 Nov: split from `leader` so the promotion, which passed, does
+                                   * not wait on the trait step): a general to field marshal by the leader list's own
+                                   * CPromoteUnitLeaderCommand (S31-TRAIT T6 PASSED live 29 Nov 2026, s141A: command power
+                                   * 54 -> 14) */};
 
 int ipc_family_of(const char *op) {
     const char *dot = op ? strchr(op, '.') : NULL;

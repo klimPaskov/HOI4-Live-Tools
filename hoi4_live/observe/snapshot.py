@@ -110,6 +110,15 @@ def _politics(raw):
     if isinstance(found, dict):
         for k, v in found.items():
             laws[k] = (v.get("id") or v.get("name")) if isinstance(v, dict) else v
+    # every other active idea (national spirits and the idea tokens of hired advisers, high command
+    # and chiefs): the sources of political power income and its changes during a run (evaluators
+    # 147: income 1.31 -> 1.74 a day in bu141a with no idea list to tell why)
+    ideas = []
+    for row in deep(ed, "other_ideas") or []:
+        if isinstance(row, dict) and row.get("id"):
+            ideas.append(row["id"])
+        elif isinstance(row, str) and row:
+            ideas.append(row)
     out = {
         "political_power": round(pp, 2) if pp is not None else None,
         "stability": num(g(f, "stability", "value")),
@@ -118,8 +127,12 @@ def _politics(raw):
         "command_power": num(g(f, "command_power", "value")),
         "world_tension": num(g(f, "world_tension", "value")),
         "laws": laws,
-        "missing": ["advisors and empty seats", "decisions", "political power income"],
+        "ideas": sorted(set(ideas)),
+        "missing": ["empty adviser seats", "decisions",
+                    "political power daily gain (its sources are the laws and ideas listed)"],
     }
+    if not ideas:
+        out["missing"].append("ideas (hoi4_economy_detail other_ideas unread)")
     if not ok(cs):
         out["missing"].append("country_status unreadable")
     return out

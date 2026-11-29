@@ -995,6 +995,59 @@ fn read_pool(r: &Reader<'_>, image: u64, division: u64) -> Result<Pool> {
     }
     Ok((held, variants))
 }
+/// division id -> the fuel its held equipment burns: held pieces x the variant's
+/// `fuel_consumption` stat (the equipment's own figure, before the defines' multipliers for
+/// moving, training or fighting), summed over the division's variants. 0 = burns no fuel
+/// (horses, infantry equipment, guns); a division whose variant list is unreadable is left out.
+/// One read per distinct variant (cached by address).
+pub(super) fn fuel_use(r: &Reader<'_>, image: u64) -> Result<BTreeMap<String, f64>> {
+    let l = layout(r)?;
+    let abi = r.string_abi();
+    let (variant_size, variant_amount) = (
+        fld(abi, &HELD_VARIANT_SIZE, 16)?,
+        fld(abi, &HELD_VARIANT, 8)?,
+    );
+    let fuel_at = fld(abi, &VARIANT, 0x318)?;
+    let country = own_country(r, image)?;
+    let (_, data, count) = r.array_header(country + l.country_divisions)?;
+    let mut per_variant: BTreeMap<u64, f64> = BTreeMap::new();
+    let mut out = BTreeMap::new();
+    for index in 0..count.min(4096) as u64 {
+        let division = r.u64(data + index * 8)?;
+        if !is_ptr(division) || r.u64(division)? != image + l.division_vtable {
+            continue;
+        }
+        let id = division_id(r, division, l.division_handle)?;
+        let Ok((_, vdata, vcount)) = r.array_header(division + l.division_variants) else {
+            continue;
+        };
+        if vcount > 32 {
+            continue;
+        }
+        let mut sum = 0.0;
+        let mut readable = true;
+        for i in 0..vcount as u64 {
+            let v = r.u64(vdata + i * variant_size)?;
+            if !is_ptr(v) || r.u64(v)? != image + l.variant_vtable {
+                readable = false;
+                break;
+            }
+            let per_piece = match per_variant.get(&v) {
+                Some(f) => *f,
+                None => {
+                    let f = fixed(r, v + fuel_at)?.max(0.0);
+                    per_variant.insert(v, f);
+                    f
+                }
+            };
+            sum += per_piece * fixed(r, vdata + i * variant_size + variant_amount)?.max(0.0);
+        }
+        if readable {
+            out.insert(id, round(sum, 3));
+        }
+    }
+    Ok(out)
+}
 /// Variant stats by archetype key for a sample division of the template.
 pub(super) fn sample_variants(
     r: &Reader<'_>,

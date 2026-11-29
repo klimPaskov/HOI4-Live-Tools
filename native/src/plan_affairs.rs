@@ -1109,12 +1109,8 @@ fn line_design_step(state: &mut State, run: &Run<'_>) -> Result<Option<String>> 
             continue;
         };
         let design_type = text(&found["hull_or_chassis"]).to_string();
-        let rows = lines.get_or_insert_with(|| {
-            tools
-                .call("hoi4_production_lines", &json!({"limit": 128}))
-                .map(|r| list(&r, "lines").to_vec())
-                .unwrap_or_default()
-        });
+        let rows =
+            lines.get_or_insert_with(|| super::plan_manage::all_lines(tools).unwrap_or_default());
         // The line to switch: one of the plan's equipment, a line of another type than the
         // design's first (a separate line of the new tier may already run beside it).
         let of_equipment = |l: &&Value| {
@@ -2307,6 +2303,29 @@ fn justify_items<'a>(plan: &'a Value, target: &str) -> Vec<&'a Value> {
         .collect()
 }
 
+/// After the view said no war goal on a target the plan does not justify, the longest the view
+/// stays shut while the memory read shows no own war goal on it.
+const DECLARE_NOGOAL_RECHECK: GameHour = 15 * DAY;
+
+/// Whether the memory read (hoi4_diplomacy_state own_war_goals, no panel) lists a war goal of ours
+/// on `target`; Unknown when it does not read.
+fn own_goal_on(tools: &dyn Tools, target: &str) -> Truth {
+    let Ok(read) = tools.call("hoi4_diplomacy_state", &json!({})) else {
+        return Truth::Unknown;
+    };
+    let me = text(&read["player"]["tag"]).to_uppercase();
+    let Some(goals) = read["own_war_goals"].as_array() else {
+        return Truth::Unknown;
+    };
+    if me.is_empty() {
+        return Truth::Unknown;
+    }
+    Truth::from_bool(goals.iter().any(|g| {
+        text(&g["attacker"]["tag"]).eq_ignore_ascii_case(&me)
+            && text(&g["target"]["tag"]).eq_ignore_ascii_case(target)
+    }))
+}
+
 /// Whether the target's diplomacy view offers Declare war enabled (hoi4_diplomacy rows).
 fn declare_ready(run: &Run<'_>, target: &str) -> Truth {
     let Ok(view) = run.tools.call(
@@ -2459,6 +2478,23 @@ fn declare_check(
         .done
         .get(&ready_key)
         .is_some_and(|t| now >= *t && now - t < DECLARE_READ_FRESH);
+    // the view said no war goal and the plan justifies none: the view (a panel, about 4.5 s, a
+    // third of the war turns' slow reads in w129a: 57 opens for Denmark and Norway) is opened
+    // again only once the memory read shows an own war goal on the target, or after
+    // DECLARE_NOGOAL_RECHECK; the memory read is a game day apart
+    let nogoal_key = format!("dipnogoal:{key}");
+    if !read_fresh && justifies.is_empty() {
+        if let Some(since) = state.done.get(&nogoal_key).copied() {
+            if now.saturating_sub(since) < DECLARE_NOGOAL_RECHECK
+                && own_goal_on(run.tools, target) == Truth::False
+            {
+                waits.push(unjustified());
+                state.skip(now, "dipchk", key, DAY);
+                return Ok(None);
+            }
+            state.done.remove(&nogoal_key);
+        }
+    }
     match if read_fresh {
         Truth::True
     } else {
@@ -2499,6 +2535,7 @@ fn declare_check(
                 );
             }
             if justifies.is_empty() {
+                state.done.entry(nogoal_key.clone()).or_insert(now);
                 let why = unjustified();
                 wake(
                     state,
@@ -3805,7 +3842,7 @@ fn mio_lines(state: &mut State, run: &Run<'_>) -> Result<Option<String>> {
     {
         return Ok(None);
     }
-    let Ok(read) = tools.call("hoi4_production_lines", &json!({"limit": 128})) else {
+    let Ok(read) = super::plan_manage::lines_reply(tools) else {
         state.skip(now, "miol", "x", DAY);
         return Ok(None);
     };
@@ -5910,6 +5947,23 @@ mod tests {
         );
         assert_eq!(reads(&tools, "hoi4_diplomacy"), 1);
         assert!(state.affairs.notes["diplomacy"].contains("dow: no war goal on ETH"));
+        // past the three-day wait the view stays shut while the memory read shows no own goal
+        tools.reply(
+            "hoi4_diplomacy_state",
+            json!({"player": {"tag": "ITA"}, "own_war_goals": [], "world_tension": {"value": 0.1}}),
+        );
+        step(&mut state, &tools, &plan, "l", START + 4 * DAY).unwrap();
+        step(&mut state, &tools, &plan, "l", START + 6 * DAY).unwrap();
+        assert_eq!(reads(&tools, "hoi4_diplomacy"), 1);
+        assert!(state.affairs.notes["diplomacy"].contains("dow: no war goal on ETH"));
+        // a goal shows in memory: the view is read at once
+        tools.reply(
+            "hoi4_diplomacy_state",
+            json!({"player": {"tag": "ITA"}, "world_tension": {"value": 0.1}, "own_war_goals": [
+                {"type": "take_state", "attacker": {"tag": "ITA"}, "target": {"tag": "ETH"}}]}),
+        );
+        step(&mut state, &tools, &plan, "l", START + 8 * DAY).unwrap();
+        assert_eq!(reads(&tools, "hoi4_diplomacy"), 2);
     }
 
     #[test]

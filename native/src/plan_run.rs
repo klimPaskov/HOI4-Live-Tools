@@ -10702,9 +10702,6 @@ fn extras_step(
         for (index, entry) in doctrines.iter().enumerate() {
             let key =
                 item_id(entry).map_or_else(|| format!("doc:{index}"), |id| format!("doc:id:{id}"));
-            if state.done.contains_key(&key) {
-                continue;
-            }
             // What to adopt: the grand doctrine, the subdoctrine on its track, or (old shape,
             // kept for one release) `doctrine` with an optional `track`. An entry naming both
             // a grand doctrine and a subdoctrine adopts the grand doctrine first.
@@ -10714,6 +10711,40 @@ fn extras_step(
                 .or_else(|| entry["doctrine"].as_str())
                 .filter(|d| !d.is_empty());
             let grand_key = format!("{key}:grand");
+            // A done entry is read against the game, not only plan_state (bu141a-c, 29 Nov 2026:
+            // Grand Battleplan was counted done from a refusal that said "already holds" and the
+            // game read Mobile Warfare all build-up and in both war legs): a grand doctrine the
+            // game does not hold, or a subdoctrine whose track stands empty, is open again unless
+            // the entry was dropped after the game refused it three times.
+            for (k, d) in [(grand_key.as_str(), grand), (key.as_str(), sub.or(grand))] {
+                let Some(d) = d else { continue };
+                if !state.done.contains_key(k)
+                    || list(&read, "folders").is_empty()
+                    || state.doc_refused.get(k).copied().unwrap_or(0) >= 3
+                    || doctrine_taken(&read, d)
+                {
+                    continue;
+                }
+                let is_grand = k == grand_key || sub.is_none();
+                let track_empty = entry["track"].as_str().is_some_and(|t| {
+                    list(&read, "folders").iter().any(|f| {
+                        list(f, "tracks")
+                            .iter()
+                            .any(|x| text(&x["track"]) == t && x["subdoctrine"].is_null())
+                    })
+                });
+                if is_grand || track_empty {
+                    state.done.remove(k);
+                    plan_manage::note(
+                        state,
+                        "doctrines",
+                        format!("{d}: counted done but the game does not hold it: open again"),
+                    );
+                }
+            }
+            if state.done.contains_key(&key) {
+                continue;
+            }
             let (part_key, doctrine, track) = match (grand, sub) {
                 (Some(g), Some(_)) if !state.done.contains_key(&grand_key) => (grand_key, g, None),
                 (_, Some(d)) => (key.clone(), d, entry["track"].as_str()),
@@ -10732,6 +10763,13 @@ fn extras_step(
                 continue;
             }
             if state.skipped(now, "doc", &part_key) {
+                // refused by the game for a reason other than experience (not offered, slot
+                // filled, a precondition): the next entry may spend meanwhile (bu141, 29 Nov
+                // 2026: siege_artillery, never offered, held the army queue for a year with 331
+                // experience banked); a wait for experience still holds the queue
+                if state.doc_refused.contains_key(&part_key) {
+                    continue;
+                }
                 break;
             }
             let folder = entry["folder"].as_str().unwrap_or("land");
@@ -10809,7 +10847,9 @@ fn extras_step(
                 }
             }
             let (ok, why) = state.act(tools, lease, "hoi4_doctrine_adopt", args, "dc")?;
-            if ok || why.contains("already") {
+            // done only on the tool's read-back (Verified from the doctrine system) or its typed
+            // already_adopted; "already holds <another doctrine>" (grand_doctrine_set) is a refusal
+            if ok || why.contains("already_adopted") {
                 state.doc_xp.remove(&part_key);
                 state.done.insert(part_key, now);
             } else {
@@ -10848,7 +10888,24 @@ fn extras_step(
                              waits for it"
                         ),
                     );
-                } else if why.contains("doctrine_unavailable") || why.contains("Unlock") {
+                } else if ["grand_doctrine_set", "track_occupied"]
+                    .iter()
+                    .any(|c| why.contains(c))
+                {
+                    // the slot is filled and this entry may not replace it (or replace is not
+                    // built): never done, never dropped; it stops holding the queue
+                    state.doc_refused.entry(part_key.clone()).or_insert(0);
+                    plan_manage::note(
+                        state,
+                        "doctrines",
+                        format!("{doctrine}: the slot is filled ({why}); the next entry may spend"),
+                    );
+                } else if why.contains("doctrine_unavailable")
+                    || why.contains("doctrine_not_offered")
+                    || why.contains("excluded_by_chosen")
+                    || why.contains("subdoctrine_taken")
+                    || why.contains("Unlock")
+                {
                     // Refused a third time, or with twice the experience the entry costs: what
                     // the game wants is not experience (already adopted, another track, a
                     // prerequisite), so the entry is dropped and said, not retried all year
@@ -25755,6 +25812,51 @@ mod tests {
             "{step}"
         );
         assert_eq!(adopted(&tools), vec![json!({"doctrine": "air_g2"})]);
+    }
+
+    #[test]
+    fn a_grand_doctrine_counted_done_but_not_held_is_adopted_again_by_replace() {
+        // bu141a-c, 29 Nov 2026: plan_state held doc:id:gbp done; the game read Mobile Warfare
+        let plan = json!({"doctrines": [
+            {"id": "gbp", "folder": "land", "grand_doctrine": "grand_battleplan", "replace": true, "xp": 100}]});
+        let tools = fake(vec![(
+            "hoi4_doctrines",
+            json!({"experience": {"army": {"value": 330.0}},
+                "folders": [{"folder": "land", "grand_doctrine": {"id": "new_mobile_warfare"},
+                    "tracks": [{"track": "infantry", "subdoctrine": {"id": "commandos"}}]}]}),
+        )]);
+        let mut state = State::default();
+        state.done.insert("doc:id:gbp".into(), START);
+        let step = doctrine_pass(&mut state, &tools, &plan, 0).unwrap();
+        assert!(step.starts_with("doctrine grand_battleplan"), "{step}");
+        assert_eq!(
+            adopted(&tools),
+            vec![json!({"doctrine": "grand_battleplan", "replace": true})]
+        );
+    }
+
+    #[test]
+    fn a_filled_slot_refusal_is_never_done_and_lets_the_next_entry_spend() {
+        // bu141a, 29 Nov 2026: "grand_doctrine_set: The land folder already holds ..." was
+        // counted done because it said "already"; siege_artillery (never offered) then held the
+        // army queue for a year
+        let plan = json!({"doctrines": [
+            {"id": "gbp", "folder": "land", "grand_doctrine": "grand_battleplan", "xp": 100},
+            {"id": "inf", "folder": "land", "track": "infantry", "subdoctrine": "mobile_infantry", "xp": 100}]});
+        let tools = doctrine_tools();
+        tools.refuse_with(
+            "hoi4_doctrine_adopt",
+            "grand_doctrine_set",
+            "The land folder already holds GRAND_DOCTRINE_MOBILE_WARFARE",
+        );
+        let mut state = State::default();
+        doctrine_pass(&mut state, &tools, &plan, 0).unwrap();
+        assert!(!state.done.contains_key("doc:id:gbp"));
+        doctrine_pass(&mut state, &tools, &plan, 1).unwrap();
+        let sent = adopted(&tools);
+        assert_eq!(sent.len(), 2, "{sent:?}");
+        assert_eq!(sent[1]["doctrine"], json!("mobile_infantry"));
+        assert!(!state.done.contains_key("doc:id:gbp"));
     }
 
     #[test]

@@ -25,6 +25,9 @@ import time
 from . import findings as findings_mod
 from . import mapfiles, runfiles, sitrep
 from .reads import READS, SNAPSHOT_TOOL, STATES_TOOL
+
+# one page of hoi4_production_lines (the server's limit)
+LINES_PAGE = 128
 from .snapshot import build, days_between, g
 
 MAX_STATE_TAGS = 16
@@ -99,6 +102,7 @@ class Recorder:
             raw[key], ms[key] = self._read(tool, a)
             if "error" not in raw[key]:
                 self.cache[key] = raw[key]
+        self._all_lines(raw, ms)
         seq = g(raw, "observe", "seq")
         if isinstance(seq, int):
             self.cursor = seq
@@ -113,6 +117,27 @@ class Recorder:
         for t in tags[:MAX_STATE_TAGS]:
             states[t], ms[f"states:{t}"] = self._read(STATES_TOOL, {"query": t})
         return raw, states, ms
+
+    def _all_lines(self, raw, ms):
+        """The production list past its first page: one read of 128 rows is not the list. bu141
+        (29 Nov 2026) held 147 lines, the real military lines at 142-146 behind empty convoy
+        lines, and every snapshot counted 31 of 58 military factories on lines while all 58 were."""
+        pl = raw.get("production_lines")
+        lines = list((pl or {}).get("lines") or []) if isinstance(pl, dict) else []
+        if len(lines) < LINES_PAGE:
+            return
+        total_ms = 0.0
+        while len(lines) < 2048:
+            body, t = self._read("hoi4_production_lines", {"offset": len(lines), "limit": LINES_PAGE})
+            total_ms += t
+            page = body.get("lines") if "error" not in body else None
+            if not isinstance(page, list):
+                break
+            lines += page
+            if len(page) < LINES_PAGE:
+                break
+        raw["production_lines"] = dict(pl, lines=lines)
+        ms["production_lines_pages"] = round(total_ms, 1)
 
     # --- triggers ---------------------------------------------------------------
 
