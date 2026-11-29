@@ -8383,10 +8383,10 @@ fn a_finished_operations_force_joins_the_next_operation_that_attacks_already() {
     let mut state = State::default();
     // op_fra prepares but does not attack yet: nothing is handed on (it prepares with its own)
     state.done.insert(key("op_fra", "prep"), START - 10 * DAY);
-    assert!(hand_on_force(&mut state, &plan, "op_low", &low, &roster, &wars, START).is_empty());
+    assert!(hand_on_force(&mut state, &plan, &low, &roster, &wars, START).is_empty());
     // op_fra attacks: the whole force joins it
     state.done.insert(key("op_fra", "exec"), START - DAY);
-    let mut got = hand_on_force(&mut state, &plan, "op_low", &low, &roster, &wars, START);
+    let mut got = hand_on_force(&mut state, &plan, &low, &roster, &wars, START);
     got.sort();
     assert_eq!(got, vec!["Mitte", "Nord", "Other", "Panzer", "Sued"]);
     assert!(owned_names(&state, &plan, &fra, &roster).contains(&"Mitte".to_string()));
@@ -8425,7 +8425,7 @@ fn a_finished_operations_force_joins_the_next_operation_that_attacks_already() {
     fresh.done.insert(key("op_fra", "prep"), START - 10 * DAY);
     fresh.done.insert(key("op_fra", "exec"), START - DAY);
     let peace = json!({"wars": {"enemies": ["BEL"]}});
-    assert!(hand_on_force(&mut fresh, &plan, "op_low", &low, &roster, &peace, START).is_empty());
+    assert!(hand_on_force(&mut fresh, &plan, &low, &roster, &peace, START).is_empty());
 }
 
 #[test]

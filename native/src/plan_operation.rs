@@ -6863,7 +6863,6 @@ fn next_operation<'a>(plan: &'a Value, op: &Value) -> Option<&'a Value> {
 fn hand_on_force(
     state: &mut State,
     plan: &Value,
-    id: &str,
     op: &Value,
     roster: &Value,
     wars: &Value,
@@ -9263,7 +9262,7 @@ fn advance(
         let next = op["on_capitulation"]["next"].as_str().unwrap_or("");
         // THE FORCE FOLLOWS THE NEXT ENEMY: a next operation already attacking takes the whole
         // force of this one (its armies join it and fight there on fronts of their own)
-        let joined = hand_on_force(state, plan, id, op, roster, wars, now);
+        let joined = hand_on_force(state, plan, op, roster, wars, now);
         if !next.is_empty() {
             state.done.entry(key(next, "prep")).or_insert(now);
         }
