@@ -4786,6 +4786,17 @@ fn days_named(why: &str) -> Option<i64> {
     })
 }
 
+/// The first operative a network entry that names none may take: idle, on no operation and no
+/// mission, and named by no open network entry (`held`); pure.
+fn free_operative(ops: &[Value], held: &HashMap<usize, String>) -> Option<usize> {
+    ops.iter().enumerate().position(|(i, o)| {
+        o["idle"] == json!(true)
+            && o["operation"].is_null()
+            && text(&o["mission"]).is_empty()
+            && !held.contains_key(&i)
+    })
+}
+
 /// Operatives named by an open `networks` entry (its `when` holds and the network is below its
 /// `until`), with the entry's target: those entries own them.
 fn network_held(
@@ -4947,6 +4958,11 @@ fn intel_networks(
     if entries.is_empty() {
         return Ok(None);
     }
+    // one operative per row at a time: an operative named by several open entries belongs to the
+    // first of them (plan order) until its network stands; the later ones wait with the reason
+    // (bu161g, 29 Nov 2026: the POL and HOL entries both named operative 1 and took it from each
+    // other 28 times, each order Verified, neither network built)
+    let held = network_held(state, tools, cfg, now);
     let Some(read) = intel_read(state, tools, now) else {
         return Ok(None);
     };
@@ -4976,13 +4992,25 @@ fn intel_networks(
             continue;
         }
         let pick = match net["operative"].as_u64() {
-            Some(i) => Some(i as usize),
-            None => ops
-                .iter()
-                .position(|o| o["idle"] == json!(true) && o["operation"].is_null()),
+            Some(i) => {
+                let i = i as usize;
+                if let Some(first) = held.get(&i).filter(|t| **t != target) {
+                    waits.push(format!(
+                        "network {target}: operative {i} builds the {first} network first (one \
+                         operative per row; the earlier open entry keeps it until its network \
+                         stands)"
+                    ));
+                    continue;
+                }
+                Some(i)
+            }
+            None => free_operative(ops, &held),
         };
         let Some(i) = pick else {
-            waits.push(format!("network {target}: no idle operative"));
+            waits.push(format!(
+                "network {target}: no free operative (each is on a mission, an operation or named \
+                 by an open network entry)"
+            ));
             continue;
         };
         let mut args = json!({"operative": i, "mission": "build_intel_network"});
@@ -8063,6 +8091,68 @@ mod tests {
         state.affairs.intel = None;
         let held = network_held(&mut state, &tools, &plan["intelligence"], START + 10 * DAY);
         assert!(held.is_empty());
+    }
+
+    #[test]
+    fn one_operative_named_by_two_open_networks_serves_the_first_and_the_second_waits() {
+        // bu161g (29 Nov 2026): POL (until 60) and HOL (until 50) both named operative 1 and took
+        // it from each other 28 times, every order Verified, neither network built
+        let tools = fake(vec![(
+            "hoi4_intelligence",
+            json!({"operatives": {"list": [
+                    {"idle": false, "operation": null, "mission": "build_intel_network", "mission_target": "FRA"},
+                    {"idle": true, "operation": null, "mission": null}]},
+                "intel_network": {"networks": [{"target": "FRA", "strength": 20.0}]}}),
+        )]);
+        let plan = json!({"intelligence": {"networks": [
+            {"operative": 0, "state_id": 16, "target": "FRA", "until": 60},
+            {"operative": 1, "state_id": 10, "target": "POL", "until": 60},
+            {"operative": 1, "state_id": 7, "target": "HOL", "until": 50},
+            {"state_id": 99, "target": "DEN", "until": 50}]}});
+        let mut state = State::default();
+        state.done.insert("intel:agency".into(), START);
+        state.done.insert("intel:op:0".into(), START);
+        state.done.insert("intel:op:1".into(), START);
+        let out = step(&mut state, &tools, &plan, "l", START).unwrap();
+        assert_eq!(
+            out.as_deref(),
+            Some("intelligence network POL operative 1: true Verified")
+        );
+        // operative 1 now builds the Polish network: HOL waits for it, DEN finds no free one
+        tools.reply(
+            "hoi4_intelligence",
+            json!({"operatives": {"list": [
+                    {"idle": false, "operation": null, "mission": "build_intel_network", "mission_target": "FRA"},
+                    {"idle": true, "operation": null, "mission": "build_intel_network", "mission_target": "POL"}]},
+                "intel_network": {"networks": [{"target": "FRA", "strength": 20.0},
+                    {"target": "POL", "strength": 10.0}]}}),
+        );
+        state.affairs.intel = None;
+        for day in 1..20 {
+            step(&mut state, &tools, &plan, "l", START + day * DAY).unwrap();
+            state.affairs.intel = None;
+        }
+        let sent: Vec<Value> = actions(&tools)
+            .into_iter()
+            .filter(|(n, _)| n == "hoi4_operative_assign")
+            .map(|(_, a)| a)
+            .collect();
+        assert_eq!(sent.len(), 1, "{sent:?}");
+        let why = &state.affairs.notes["intelligence"];
+        assert!(
+            why.contains("network HOL: operative 1 builds the POL network first"),
+            "{why}"
+        );
+        assert!(why.contains("network DEN: no free operative"), "{why}");
+        // the pure pick: a mission, an operation or an open entry's name keeps an operative
+        let held = HashMap::from([(2usize, "POL".to_string())]);
+        let ops = [
+            json!({"idle": true, "operation": null, "mission": "counter_intelligence"}),
+            json!({"idle": true, "operation": "x", "mission": null}),
+            json!({"idle": true, "operation": null, "mission": null}),
+            json!({"idle": true, "operation": null, "mission": null}),
+        ];
+        assert_eq!(free_operative(&ops, &held), Some(3));
     }
 
     #[test]

@@ -5372,7 +5372,8 @@ pub(super) fn air_plan_step(
     let entries: &[Value] = &live;
     // T160-3: below the plan's fuel reserve in a quiet period no entry flies (the air idle rule
     // holds the wings already up); an entry the plan marks `fuel_exempt` still does
-    let ratio = if plan["manage"]["fuel_reserve"].is_number() {
+    // a plain share or the dated list [[date, share], ...] (#575): both read the stock
+    let ratio = if !plan["manage"]["fuel_reserve"].is_null() {
         tools
             .call("hoi4_resources", &json!({}))
             .ok()
@@ -6030,6 +6031,41 @@ fn air_idle_step(
                 .iter()
                 .any(|e| e["fuel_exempt"] == json!(true) && wing_matches(e, w))
     };
+    // below the plan's fuel reserve every wing on a cut mission stands down in this one pass: one
+    // wing per air sweep left the rest burning fuel for days (w163b, 29 Nov 2026: 28 wings recalled
+    // one a sweep while the stock sat under the reserve)
+    if let (Some(held), true) = (&reserve, !cut.is_empty()) {
+        let names: Vec<(String, &str)> = cut
+            .iter()
+            .flat_map(|mission| {
+                wings
+                    .iter()
+                    .filter(usable)
+                    .filter(|w| !exempt(w))
+                    .filter(|w| flies(w, mission))
+                    .map(move |w| (text(&w["wing"]).to_string(), *mission))
+            })
+            .fold(Vec::new(), |mut acc, (n, m)| {
+                if !acc.iter().any(|(a, _): &(String, &str)| *a == n) {
+                    acc.push((n, m));
+                }
+                acc
+            });
+        if !names.is_empty() {
+            let mut done = Vec::new();
+            for (name, mission) in &names {
+                let (ok, why) =
+                    state.act(tools, lease, "hoi4_air_hold", json!({"wing": name}), "ah")?;
+                state.skip(now, "airidle", name, if ok { 30 * DAY } else { 7 * DAY });
+                done.push(format!("{name} off {mission}: {ok} {why}"));
+            }
+            return Ok(Some(format!(
+                "air: {held}: {} wing(s) stand down in one pass: {}",
+                names.len(),
+                done.join("; ")
+            )));
+        }
+    }
     for mission in cut {
         if let Some(w) = wings
             .iter()
@@ -13539,6 +13575,42 @@ mod tests {
             "{out:?}"
         );
         assert!(actions(&tools).iter().any(|(n, _)| n == "hoi4_air_hold"));
+    }
+
+    /// T163-4 (w163b, 29 Nov 2026): under the plan's fuel reserve the wings were recalled one per
+    /// air sweep; every wing on a cut mission now stands down in the one pass (the dated reserve
+    /// form reads the stock too).
+    #[test]
+    fn below_the_fuel_reserve_every_flying_wing_stands_down_in_one_pass() {
+        let mut read = air_read();
+        read["wings"][0]["missions"] = json!(["air_superiority"]);
+        read["wings"][0]["region"] = json!({"id": 10, "name": "Italy"});
+        read["wings"][2]["missions"] = json!(["air_superiority"]);
+        read["wings"][2]["region"] = json!({"id": 10, "name": "Italy"});
+        let tools = fake(vec![
+            ("hoi4_air", read),
+            (
+                "hoi4_resources",
+                json!({"fuel": {"ratio": 0.3, "stock": 30000.0}}),
+            ),
+        ]);
+        let plan = json!({"manage": {"fuel_floor": 0.1,
+            "fuel_reserve": [["1939.10.1", 0.5]]}, "war": {"enemies": ["POL"]}});
+        // the dated reserve in force: the game date is past its row
+        let mut state = State {
+            last_hour: crate::plan_predicate::date_hour("1940.1.5").unwrap(),
+            ..Default::default()
+        };
+        let out = air_idle_step(&mut state, &tools, &plan, "l", START)
+            .unwrap()
+            .unwrap_or_default();
+        assert!(out.contains("3 wing(s) stand down in one pass"), "{out}");
+        let held: Vec<String> = actions(&tools)
+            .into_iter()
+            .filter(|(n, _)| n == "hoi4_air_hold")
+            .map(|(_, a)| text(&a["wing"]).to_string())
+            .collect();
+        assert_eq!(held.len(), 3, "{held:?}");
     }
 
     #[test]

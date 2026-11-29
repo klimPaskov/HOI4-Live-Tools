@@ -997,6 +997,24 @@
         "pattern": "^\\d{4}[.-]\\d{1,2}[.-]\\d{1,2}$"
       }
     },
+    "focus_wargoals": {
+      "type": "object",
+      "x-owner": "executor",
+      "description": "{focus key: [{target, type, expire_days, delay_days}]}: the war goals a focus's reward makes (directly or through its events), written from the game files by facts.py focus-wargoals for the focuses a diplomacy declare row needs. The focus lane computes each one's earliest finish: the declare row's date (its when's date >= atom) minus delay_days + expire_days, one day kept; the focus does not start while a start now (its days less the banked focus progress) would finish before that",
+      "additionalProperties": {
+        "type": "array",
+        "items": {
+          "type": "object",
+          "properties": {
+            "target": {"type": "string"},
+            "type": {"type": ["string", "null"]},
+            "expire_days": {"type": "number"},
+            "delay_days": {"type": "number"}
+          },
+          "required": ["target", "expire_days"]
+        }
+      }
+    },
     "focus_harmless": {
       "type": "array",
       "x-owner": "executor",

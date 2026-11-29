@@ -435,6 +435,14 @@ fn a_focus_chain_counts_the_days_still_before_a_deadline() {
         None
     );
     assert_eq!(focus_point_days("FOCUS_POINT_DAYS_X = 3"), None);
+    // the banked progress of an empty slot (T160-7)
+    assert_eq!(
+        define_number(
+            "\tMAX_SAVED_FOCUS_PROGRESS = 10,\t\t-- This much progress can be saved",
+            "MAX_SAVED_FOCUS_PROGRESS"
+        ),
+        Some(10.0)
+    );
     // every member of an open group serves D, also the one the shortest chain does not take
     let mut serving = catalog.serving("D", &Snapshot(json!({"tag": "ZZA", "completed": ["A"]})));
     serving.sort();

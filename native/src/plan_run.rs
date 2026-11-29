@@ -4741,6 +4741,141 @@ fn focus_deadlines(plan: &Value) -> Vec<(String, GameHour, String)> {
     rows
 }
 
+/// T160-7: days of progress the game holds for the next focus: while the slot has stood empty
+/// since `empty_since`, that many days up to the files' MAX_SAVED_FOCUS_PROGRESS (the reply's
+/// `saved_progress_max_days`); 0 while a focus runs or when the files do not say. Pure.
+fn banked_days(reply: &Value, empty_since: Option<GameHour>, now: GameHour) -> f64 {
+    let (Some(max), Some(since)) = (reply["saved_progress_max_days"].as_f64(), empty_since) else {
+        return 0.0;
+    };
+    ((now - since).max(0) as f64 / DAY as f64).min(max.max(0.0))
+}
+
+/// The declaration dates the plan's `diplomacy` declare rows give `target` (the `date >= D` atoms
+/// of their `when`, the latest of a row's), earliest first. Pure.
+fn declaration_dates(plan: &Value, target: &str) -> Vec<GameHour> {
+    fn dates(v: &Value, out: &mut Vec<GameHour>) {
+        match v {
+            Value::String(t) => {
+                let t = t.trim();
+                let t = t.strip_prefix("date:").unwrap_or(t).trim();
+                if let Some(d) = t.strip_prefix("date").map(str::trim) {
+                    if let Some(h) = d
+                        .strip_prefix(">=")
+                        .or_else(|| d.strip_prefix('>'))
+                        .and_then(|d| crate::plan_predicate::date_hour(d.trim()))
+                    {
+                        out.push(h);
+                    }
+                }
+            }
+            Value::Array(items) => items.iter().for_each(|x| dates(x, out)),
+            Value::Object(map) => map.values().for_each(|x| dates(x, out)),
+            _ => {}
+        }
+    }
+    let mut out: Vec<GameHour> = list(plan, "diplomacy")
+        .iter()
+        .filter(|r| {
+            text(&r["action"]) == "declare" && text(&r["target"]).eq_ignore_ascii_case(target)
+        })
+        .filter_map(|r| {
+            let mut d = Vec::new();
+            dates(&r["when"], &mut d);
+            d.into_iter().max()
+        })
+        .collect();
+    out.sort_unstable();
+    out
+}
+
+/// T160-7: the earliest finish of every war-goal focus (`focus_wargoals` {focus: [{target, type,
+/// expire_days, delay_days}]}, written from the files by `facts.py focus-wargoals`): its war goal
+/// lapses `delay + expire` days after the focus completes, so it must finish no earlier than the
+/// declaration date minus that, one day kept so the goal stands on the day. The latest such date
+/// of a focus wins, with why. Pure.
+fn wargoal_earliest(plan: &Value) -> Vec<(String, GameHour, String)> {
+    let mut out: Vec<(String, GameHour, String)> = Vec::new();
+    let Some(map) = plan["focus_wargoals"].as_object() else {
+        return out;
+    };
+    for (key, goals) in map {
+        let mut best: Option<(GameHour, String)> = None;
+        for g in goals.as_array().map(Vec::as_slice).unwrap_or_default() {
+            let target = text(&g["target"]).trim().to_uppercase();
+            let expire = g["expire_days"].as_f64().unwrap_or(0.0);
+            if target.is_empty() || expire <= 0.0 {
+                continue;
+            }
+            let delay = g["delay_days"].as_f64().unwrap_or(0.0).max(0.0);
+            let Some(declare) = declaration_dates(plan, &target).into_iter().next() else {
+                continue;
+            };
+            let life = ((expire + delay - 1.0).max(0.0) * DAY as f64).round() as GameHour;
+            let at = declare - life;
+            if best.as_ref().is_none_or(|(b, _)| at > *b) {
+                best = Some((
+                    at,
+                    format!(
+                        "its {} war goal on {target} lapses {expire} days after it ({delay} days of \
+                         events first) and the declaration is {} (focus_wargoals)",
+                        text(&g["type"]),
+                        hour_ymd(declare)
+                    ),
+                ));
+            }
+        }
+        if let Some((at, why)) = best {
+            out.push((key.clone(), at, why));
+        }
+    }
+    out.sort();
+    out
+}
+
+/// The war-goal focuses that may not start yet: a start now would finish (its days less the banked
+/// progress) before its earliest finish (`wargoal_earliest`). One read of the files' days.
+fn wargoal_windows(
+    state: &State,
+    tools: &dyn Tools,
+    plan: &Value,
+    completed: &[String],
+    now: GameHour,
+) -> HashMap<String, String> {
+    let mut out = HashMap::new();
+    let guards: Vec<(String, GameHour, String)> = wargoal_earliest(plan)
+        .into_iter()
+        .filter(|(k, _, _)| !completed.contains(k))
+        .collect();
+    if guards.is_empty() {
+        return out;
+    }
+    let keys: Vec<&String> = guards.iter().map(|(k, _, _)| k).collect();
+    let reply = tools
+        .call("hoi4_focus_available", &json!({"focuses": keys}))
+        .unwrap_or(Value::Null);
+    let banked = banked_days(&reply, state.stages.owned_empty_since[1], now);
+    for (key, earliest, why) in guards {
+        let days = list(&reply, "focuses")
+            .iter()
+            .find(|r| r["focus"].as_str() == Some(key.as_str()))
+            .and_then(|r| r["days"].as_f64())
+            .unwrap_or(0.0);
+        let takes = ((days - banked).max(0.0) * DAY as f64).round() as GameHour;
+        if now + takes < earliest {
+            out.insert(
+                key,
+                format!(
+                    "not before {} (finishes no earlier than {}: {why})",
+                    hour_ymd(earliest - takes),
+                    hour_ymd(earliest)
+                ),
+            );
+        }
+    }
+    out
+}
+
 /// The slack of every open focus deadline from the files' chain of each (hoi4_focus_available
 /// `chain`, `chain_days`): the date minus now minus the chain's days. A deadline the files cannot
 /// time is left out. Pure apart from the one read.
@@ -4748,6 +4883,7 @@ fn focus_slacks(
     tools: &dyn Tools,
     deadlines: &[(String, GameHour, String)],
     completed: &[String],
+    empty_since: Option<GameHour>,
     now: GameHour,
 ) -> Vec<FocusSlack> {
     let open: Vec<&(String, GameHour, String)> = deadlines
@@ -4762,6 +4898,8 @@ fn focus_slacks(
     let Ok(reply) = tools.call("hoi4_focus_available", &json!({"focuses": keys})) else {
         return Vec::new();
     };
+    // T160-7: the progress the game banked while the slot stood empty comes off the next chain
+    let banked = banked_days(&reply, empty_since, now);
     let mut out = Vec::new();
     for (key, by, source) in open {
         let Some(row) = list(&reply, "focuses")
@@ -4780,7 +4918,7 @@ fn focus_slacks(
             source: source.clone(),
             chain: strings(&row, "chain"),
             serving: strings(&row, "serving"),
-            slack: by - now - (days * DAY as f64).round() as GameHour,
+            slack: by - now - ((days - banked).max(0.0) * DAY as f64).round() as GameHour,
             left: by - now,
         });
     }
@@ -4901,7 +5039,13 @@ fn judge_focus_deadlines(
         }
     }
     let deadlines = focus_deadlines(plan);
-    let rows = focus_slacks(tools, &deadlines, completed, now);
+    let rows = focus_slacks(
+        tools,
+        &deadlines,
+        completed,
+        state.stages.owned_empty_since[1],
+        now,
+    );
     for s in rows.iter().filter(|s| s.slack < 0) {
         if !state.stages.focus_late.insert(s.key.clone()) {
             continue;
@@ -5072,7 +5216,11 @@ fn focus_lane_inner(
         // `focus_when`: a focus kept for its window (a one-shot benefit taken when it pays, e.g.
         // a focus held after its prerequisite until a date or a state): not started while its
         // predicate does not hold; the keys after it go on meanwhile
-        let window = focus_windows(state, tools, plan, &completed, now);
+        let mut window = focus_windows(state, tools, plan, &completed, now);
+        // T160-7: a war-goal focus finishes no earlier than its goal can stand to the declaration
+        for (key, why) in wargoal_windows(state, tools, plan, &completed, now) {
+            window.entry(key).or_insert(why);
+        }
         let startable = |state: &State, keys: &[String]| -> Vec<String> {
             if held.is_some() {
                 return Vec::new();
@@ -26136,6 +26284,77 @@ mod tests {
         );
         // No refusal was counted: the game was never asked.
         assert!(state.stages.focus_refused.is_empty());
+    }
+
+    /// T160-7 (bu161g, 29 Nov 2026: GER_danzig_or_war done 1939.6.24, its take_state goal on
+    /// Poland lapsed 1939.8.24, a week before the planned declaration): the lane holds a war-goal
+    /// focus until a start finishes no earlier than the goal can stand to the declaration, and the
+    /// days banked by an empty slot come off the chain.
+    #[test]
+    fn a_war_goal_focus_finishes_no_earlier_than_its_goal_stands_to_the_declaration() {
+        let d = |t: &str| crate::plan_predicate::date_hour(t).unwrap();
+        let plan = json!({"focus_path": ["DZG", "F"],
+            "diplomacy": [{"id": "dip_pol", "action": "declare", "target": "POL",
+                "when": {"all": ["focus_completed:DZG", "date >= 1939.9.1"]}}],
+            "focus_wargoals": {"DZG": [{"target": "POL", "type": "take_state",
+                "expire_days": 60, "delay_days": 1}]}});
+        let guards = wargoal_earliest(&plan);
+        assert_eq!(guards.len(), 1);
+        // 1939.9.1 less 60 days of goal and 1 of events, one day kept: 1939.7.3
+        assert_eq!(hour_ymd(guards[0].1), "1939.7.3");
+        assert!(
+            guards[0].2.contains("take_state war goal on POL"),
+            "{}",
+            guards[0].2
+        );
+        // banked days: the slot empty 4 days of a cap of 10, the cap after 12 days
+        let reply = json!({"saved_progress_max_days": 10.0});
+        let now = d("1939.5.1");
+        assert_eq!(banked_days(&reply, Some(now - 4 * DAY), now), 4.0);
+        assert_eq!(banked_days(&reply, Some(now - 12 * DAY), now), 10.0);
+        assert_eq!(banked_days(&reply, None, now), 0.0);
+        assert_eq!(banked_days(&json!({}), Some(now - 12 * DAY), now), 0.0);
+        let reads = fake(vec![
+            ("hoi4_research", json!({"slots": [{"researching": "x"}]})),
+            (
+                "hoi4_focus_completed",
+                json!({"active_key": null, "completed": []}),
+            ),
+            (
+                "hoi4_focus_available",
+                json!({"wars": [], "saved_progress_max_days": 10.0, "focuses": [
+                    {"focus": "DZG", "state": "available", "days": 70.0},
+                    {"focus": "F", "state": "available", "days": 35.0}]}),
+            ),
+        ]);
+        let tools = ActionReplies {
+            reads: &reads,
+            actions: RefCell::new(vec![]),
+            replies: RefCell::new([Ok(json!({"receipt": {"status": "Verified"}}))].into()),
+        };
+        // 1939.4.1: 70 days would finish 1939.6.10, before 1939.7.3: DZG waits, F goes on
+        let mut state = State::default();
+        tick(&mut state, &tools, &plan, "l", d("1939.4.1")).unwrap();
+        assert_eq!(focus_starts(&tools), ["F"]);
+        // no banked days (the test's clock leaves the tick's own empty-slot mark meaningless)
+        state.stages.owned_empty_since[1] = None;
+        let windows = wargoal_windows(&state, &tools, &plan, &[], d("1939.4.1"));
+        assert!(
+            windows["DZG"].starts_with("not before 1939.4.24"),
+            "{:?}",
+            windows
+        );
+        // ten banked days (the slot empty since 1939.4.20): 60 days left, so from 1939.5.4
+        state.stages.owned_empty_since[1] = Some(d("1939.4.20"));
+        let windows = wargoal_windows(&state, &tools, &plan, &[], d("1939.5.3"));
+        assert!(
+            windows["DZG"].starts_with("not before 1939.5.4"),
+            "{windows:?}"
+        );
+        let windows = wargoal_windows(&state, &tools, &plan, &[], d("1939.5.4"));
+        assert!(windows.is_empty(), "{windows:?}");
+        // a plan without the declaration or the facts holds nothing
+        assert!(wargoal_earliest(&json!({"focus_wargoals": plan["focus_wargoals"]})).is_empty());
     }
 
     fn deadline_reads(c2_chain_days: f64, c1: &str) -> Fake {

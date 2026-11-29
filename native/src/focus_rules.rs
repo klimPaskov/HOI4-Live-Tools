@@ -76,6 +76,9 @@ pub struct Catalog {
     unlockable: HashSet<String>,
     /// Days one focus point takes (`NFocus.FOCUS_POINT_DAYS` of `common/defines`).
     days_per_point: Option<f64>,
+    /// Days of progress the game banks while no focus is selected
+    /// (`NFocus.MAX_SAVED_FOCUS_PROGRESS`).
+    saved_days: Option<f64>,
 }
 
 /// The effect that opens a focus from script.
@@ -104,11 +107,16 @@ fn blocks(block: &[Entry], key: &str) -> Vec<Vec<Entry>> {
 
 /// `FOCUS_POINT_DAYS = <n>` of a defines file (the days one focus point takes).
 fn focus_point_days(defines: &str) -> Option<f64> {
+    define_number(defines, "FOCUS_POINT_DAYS").filter(|d| *d > 0.0)
+}
+
+/// `<name> = <n>` of a defines file, the first such line.
+fn define_number(defines: &str, name: &str) -> Option<f64> {
     defines
         .lines()
         .map(str::trim_start)
         .find(|l| {
-            l.strip_prefix("FOCUS_POINT_DAYS")
+            l.strip_prefix(name)
                 .is_some_and(|rest| rest.trim_start().starts_with('='))
         })
         .and_then(|l| l.split('=').nth(1))
@@ -118,7 +126,6 @@ fn focus_point_days(defines: &str) -> Option<f64> {
                 .next()
                 .and_then(|n| n.parse::<f64>().ok())
         })
-        .filter(|d| *d > 0.0)
 }
 
 impl Catalog {
@@ -258,16 +265,26 @@ impl Catalog {
                     }
                 }
             }
-            catalog.days_per_point =
-                std::fs::read_to_string(dir.join("common/defines/00_defines.lua"))
-                    .ok()
-                    .and_then(|t| focus_point_days(&t));
+            let defines = std::fs::read_to_string(dir.join("common/defines/00_defines.lua")).ok();
+            catalog.days_per_point = defines.as_deref().and_then(focus_point_days);
+            catalog.saved_days = defines
+                .as_deref()
+                .and_then(|t| define_number(t, "MAX_SAVED_FOCUS_PROGRESS"))
+                .filter(|d| *d >= 0.0);
             catalog
         })
     }
     /// Set the days one focus point takes (the defines' FOCUS_POINT_DAYS; tests and loaders).
     pub fn set_days_per_point(&mut self, days: Option<f64>) {
         self.days_per_point = days;
+    }
+    /// Days of progress the game banks while no focus is selected (MAX_SAVED_FOCUS_PROGRESS).
+    pub fn saved_days(&self) -> Option<f64> {
+        self.saved_days
+    }
+    /// Set the banked days (tests and loaders).
+    pub fn set_saved_days(&mut self, days: Option<f64>) {
+        self.saved_days = days;
     }
     /// Days the focus takes at its plain cost (no focus-speed modifier): None when its cost or
     /// the days per point are not known.
