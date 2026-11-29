@@ -23,7 +23,7 @@ import copy
 DETAIL_KEYS = {
     "research_path", "research_priority", "research_fallback", "research_fallback_prefixes",
     "research_fallback_categories", "research_fallback_exclude", "research_bonuses",
-    "focus_path", "focus_fallback", "focus_when", "focus_harmless",
+    "focus_path", "focus_fallback", "focus_when", "focus_harmless", "focus_slip",
     "politics", "politics_auto", "decisions", "decision_rules", "event_rules", "event_options",
     "production", "production_priority", "production_min_idle", "stockpile_targets", "auto_import",
     "training", "training_rules", "disband", "templates", "designs", "mio", "trade", "doctrines",

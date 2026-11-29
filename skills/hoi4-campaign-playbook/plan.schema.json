@@ -1005,6 +1005,12 @@
         "type": "string"
       }
     },
+    "focus_slip": {
+      "type": "number",
+      "minimum": 0,
+      "x-owner": "executor",
+      "description": "days of margin taken off every focus deadline slack before a filler is judged (a refusal or a longer branch may need them); a chain already late holds fillers at slack 0 until its own date passes; default 0"
+    },
     "focus_when": {
       "type": "object",
       "x-owner": "executor",

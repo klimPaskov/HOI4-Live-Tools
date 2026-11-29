@@ -56,7 +56,10 @@
 //!                          ties); a key in no open chain is a filler. A chain whose slack turns
 //!                          negative is named the day it happens (`checkpoint_missed`, `early`)
 //!   focus_harmless         focus keys that may fill the slot while deadline chains are open (no list:
-//!                          any key may); a filler longer than the least open slack waits either way
+//!                          any key may); a filler longer than the least open slack waits either way;
+//!                          a chain already late holds fillers at slack 0 until its own date passes
+//!   focus_slip             days of margin taken off every deadline slack before a filler is
+//!                          judged (a refusal or a longer branch may need them); default 0
 //!   skip_hours             {"tech":72,"tech_fallback":168,"focus":24,"focus_blocked":240,"focus_unavailable":24}:
 //!                          game hours a refused key is left alone (defaults shown); all optional
 //!                          The digest carries one `research` line and one `focus` line per run (like `construction`)
@@ -1704,6 +1707,8 @@ struct FocusSlack {
     serving: Vec<String>,
     /// Game hours left after the chain's days at plain cost (negative: it cannot finish in time).
     slack: GameHour,
+    /// Game hours to the date itself (the date passed: zero or less).
+    left: GameHour,
 }
 
 /// Refused focuses one tick may open (each look costs seconds of the input lane).
@@ -2342,6 +2347,12 @@ impl State {
         if let Some(why) = self.cp_still_short(tools, &signature) {
             self.last_ok = Some(false);
             return Ok((false, why));
+        }
+        if name == "hoi4_production_add" {
+            if let Some(why) = empty_line_of(tools, &args) {
+                self.last_ok = Some(false);
+                return Ok((false, why));
+            }
         }
         // One lane per object in a tick: an object another lane ordered in this tick waits for
         // the next tick (it reads that order's effect then), so two lanes never act on the same
@@ -4790,6 +4801,7 @@ fn focus_slacks(
             chain: strings(&row, "chain"),
             serving: strings(&row, "serving"),
             slack: by - now - (days * DAY as f64).round() as GameHour,
+            left: by - now,
         });
     }
     out
@@ -4852,19 +4864,44 @@ fn filler_refusal(
             return Some("not a deadline chain's and not marked harmless (focus_harmless)".into());
         }
     }
-    let tight = slacks
+    // T160-2: the plan's slip allowance (`focus_slip`, days) comes off every slack, so a filler
+    // never eats the margin a refusal or a longer branch needs (b7 wrote it as 576 hold clauses)
+    let slip = plan["focus_slip"]
+        .as_f64()
+        .filter(|d| d.is_finite() && *d > 0.0)
+        .map_or(0, |d| (d * DAY as f64).round() as GameHour);
+    // T160-1: a chain already late (slack below zero) keeps holding fillers at slack zero until its
+    // date passes: it left the test before, and with every chain late any filler could start
+    // (walk 160: Molotov-Ribbentrop refused 30 days, a 70-day filler took the slot)
+    let (tight, room) = slacks
         .iter()
-        .filter(|s| s.slack >= 0)
-        .min_by_key(|s| s.slack)?;
+        .filter(|s| s.left > 0)
+        .map(|s| (s, (s.slack - slip).max(0)))
+        .min_by_key(|(_, room)| *room)?;
     let days = days?;
     let hours = (days * DAY as f64).round() as GameHour;
-    (hours > tight.slack).then(|| {
-        format!(
-            "a filler of {days:.0} days would make {} late (its chain leaves {} days to {})",
-            tight.key,
-            tight.slack / DAY,
-            tight.source
-        )
+    (hours > room).then(|| {
+        if tight.slack < 0 {
+            format!(
+                "a filler of {days:.0} days waits: {} is already {} days late (its chain cannot meet {}); \
+                 its chain alone has the slot until that date",
+                tight.key,
+                (-tight.slack + DAY - 1) / DAY,
+                tight.source
+            )
+        } else {
+            format!(
+                "a filler of {days:.0} days would make {} late (its chain leaves {} days to {}{})",
+                tight.key,
+                tight.slack / DAY,
+                tight.source,
+                if slip > 0 {
+                    format!(", less the plan's slip of {} days", slip / DAY)
+                } else {
+                    String::new()
+                }
+            )
+        }
     })
 }
 
@@ -16087,7 +16124,11 @@ pub fn observe_alarms(tools: &dyn Tools, plan: &Value) -> Vec<Value> {
     let focus = read("hoi4_focus_completed", json!({"limit": 1}));
     let armies = read("hoi4_armies", json!({}));
     let events = read("hoi4_events", json!({}));
-    let lines = read("hoi4_production_lines", json!({"limit": 128}));
+    // every page: one page of 128 is not the list, and the idle-factory alarm counted the lines
+    // behind it as idle (bu161c-f: fighter and CAS lines at 409/410 behind ~400 empty convoy lines)
+    let lines = plan_manage::all_lines(tools)
+        .ok()
+        .map(|l| json!({ "lines": l }));
     let wars = read("hoi4_wars", json!({}));
     let game_hour = read("hoi4_overview", json!({})).and_then(|o| o["date"]["raw"].as_i64());
     crate::alarms::compute(
@@ -16103,6 +16144,34 @@ pub fn observe_alarms(tools: &dyn Tools, plan: &Value) -> Vec<Value> {
             game_hour,
         },
     )
+}
+
+/// An own line of the equipment a `hoi4_production_add` names that holds no factory (requested
+/// but none active): a second line of it would hold none either and only lengthen the list. The
+/// add is refused before any input with the line to raise or close instead. Unknown (no read, no
+/// active count) is no evidence: the add goes. Every caller of the add passes here (bu161b-c, 29
+/// Nov 2026: ~400 convoy lines of one dockyard each, none active, added one a pass).
+fn empty_line_of(tools: &dyn Tools, args: &Value) -> Option<String> {
+    let wanted = args["equipment"].as_str().filter(|e| !e.is_empty())?;
+    let base = !wanted.ends_with(|c: char| c.is_ascii_digit());
+    let rows = plan_manage::all_lines(tools).ok()?;
+    rows.iter().find_map(|row| {
+        let equipment = row["equipment_id"].as_str()?;
+        let same = equipment == wanted || (base && plan_manage::family(equipment) == wanted);
+        let counters = &row["factory_counters"];
+        let active = counters["active_factories_raw_signed"].as_i64()?;
+        (same && active == 0).then(|| {
+            let index = row["entry_index"].as_i64().unwrap_or(-1);
+            let requested = counters["requested_factories_raw_signed"]
+                .as_i64()
+                .unwrap_or(0);
+            format!(
+                "empty_line_exists: line {index} of {equipment} asks {requested} and holds no \
+                 factory; a second line would hold none either: raise or close line {index} \
+                 (hoi4_production_set) instead"
+            )
+        })
+    })
 }
 
 /// Air mission for a wing's aircraft type in war: fighters (legacy `fighter_equipment_*`,
@@ -16726,6 +16795,60 @@ mod tests {
             .contains(&format!("refused {END_SAVE_ROUNDS} times")));
         assert!(e.message.contains("germany.14 option 0"));
         assert!(e.message.contains("autosave"));
+    }
+
+    #[test]
+    fn an_add_beside_an_empty_line_of_its_equipment_is_refused_before_input() {
+        let lines = |active: i64| {
+            json!({"lines": [
+                {"entry_index": 0, "line_kind": "military", "equipment_id": "infantry_equipment_1",
+                 "factory_counters": {"requested_factories_raw_signed": 10, "active_factories_raw_signed": 10}},
+                {"entry_index": 7, "line_kind": "naval", "equipment_id": "convoy_1",
+                 "factory_counters": {"requested_factories_raw_signed": 1, "active_factories_raw_signed": active}}]})
+        };
+        let adds = |tools: &Fake| {
+            tools
+                .calls
+                .borrow()
+                .iter()
+                .filter(|(n, _)| n == "hoi4_production_add")
+                .count()
+        };
+        let tools = fake(vec![("hoi4_production_lines", lines(0))]);
+        let mut state = State::default();
+        let args = json!({"equipment": "convoy_1", "factories": 1});
+        let (ok, why) = state
+            .act(&tools, "l", "hoi4_production_add", args.clone(), "cv")
+            .unwrap();
+        assert!(!ok);
+        assert!(why.starts_with("empty_line_exists: line 7 of convoy_1"), "{why}");
+        assert_eq!(adds(&tools), 0, "nothing sent");
+        // a base key names its family
+        let (ok, _) = state
+            .act(
+                &tools,
+                "l",
+                "hoi4_production_add",
+                json!({"equipment": "convoy", "factories": 1}),
+                "cv",
+            )
+            .unwrap();
+        assert!(!ok);
+        // the line holds a dockyard: a second line is the caller's choice
+        let tools = fake(vec![("hoi4_production_lines", lines(1))]);
+        let mut state = State::default();
+        let (ok, _) = state
+            .act(&tools, "l", "hoi4_production_add", args.clone(), "cv")
+            .unwrap();
+        assert!(ok);
+        assert_eq!(adds(&tools), 1);
+        // no line read: no evidence, the add goes
+        let tools = fake(vec![]);
+        let mut state = State::default();
+        let (ok, _) = state
+            .act(&tools, "l", "hoi4_production_add", args, "cv")
+            .unwrap();
+        assert!(ok);
     }
 
     struct Fake {
@@ -26066,6 +26189,7 @@ mod tests {
             chain: chain.iter().map(|c| c.to_string()).collect(),
             serving: Vec::new(),
             slack: days * DAY,
+            left: (days + 100) * DAY,
         };
         let slacks = vec![slack("D", &["C", "D"], 20), slack("E", &["E"], 50)];
         let open = json!({});
@@ -26092,6 +26216,20 @@ mod tests {
         assert_eq!(deadline_first(&path, &[]), path);
         // with no open deadline nothing is a filler
         assert_eq!(filler_refusal("G", &marked, &[], Some(700.0)), None);
+        // T160-2: the plan's slip comes off every slack: 14 days fit 20, not 20 less a 10-day slip
+        let slipped = json!({"focus_slip": 10});
+        assert_eq!(filler_refusal("F", &open, &slacks, Some(9.0)), None);
+        assert!(filler_refusal("F", &slipped, &slacks, Some(14.0))
+            .is_some_and(|w| w.contains("slip of 10 days")));
+        assert_eq!(filler_refusal("F", &slipped, &slacks, Some(9.0)), None);
+        // T160-1: a chain already late holds every filler of known length until its date passes
+        let late = vec![slack("D", &["C", "D"], -30), slack("E", &["E"], 50)];
+        assert!(filler_refusal("F", &open, &late, Some(5.0))
+            .is_some_and(|w| w.contains("D is already 30 days late")));
+        assert_eq!(filler_refusal("C", &open, &late, Some(90.0)), None, "its own chain goes");
+        let mut passed = late.clone();
+        passed[0].left = 0;
+        assert_eq!(filler_refusal("F", &open, &passed, Some(35.0)), None, "E leaves 50 days");
     }
 
     #[test]

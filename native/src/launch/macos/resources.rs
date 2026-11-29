@@ -73,7 +73,9 @@ const NAMES: [&str; 7] = [
     "chromium",
     "coal",
 ];
-const LINE_LIMIT: usize = 256;
+// the production list's own bound (production_lines LINE_LIMIT): at 256 the shortages read failed
+// invalid_array from 257 lines on (bu161e, 29 Nov 2026: 42 failures in a row, taken for idle factories)
+const LINE_LIMIT: usize = 2048;
 /// Owners of the fields read here (macOS 1.19.4.1 RTTI names and vtables).
 const COUNTRY: Class = Class::new("CCountry", 0x357e388);
 const RESOURCE_DB: Class = Class::new("CStrategicResourceDatabase", RESOURCE_DB_VTABLE);

@@ -277,10 +277,22 @@ impl GameJournal {
             },
         })
     }
-    fn append(&mut self, record: Receipt) -> Result<Receipt> {
+    fn append(&mut self, mut record: Receipt) -> Result<Receipt> {
         let mut line = serde_json::to_vec(&record)
             .map_err(|e| Error::new("invalid_journal", e.to_string()))?;
         line.push(b'\n');
+        // An outcome whose detail outgrows one record keeps its status with a bounded detail: a
+        // terminal record that could not be written left its intent open, the call answered
+        // action_uncertain and the executor's whole step ended, although the game had taken the
+        // order (bu161c-e, 29 Nov 2026: production receipts listed all ~400 lines, about 16 KiB,
+        // so every add, set and close from ~380 lines on was closed as orphaned 10 s later). An
+        // intent stays whole or is refused before any input.
+        if line.len() > LINE_LIMIT && record.status != Status::Dispatching {
+            record.detail = compact_detail(&record.detail, line.len());
+            line = serde_json::to_vec(&record)
+                .map_err(|e| Error::new("invalid_journal", e.to_string()))?;
+            line.push(b'\n');
+        }
         if line.len() > LINE_LIMIT
             || self
                 .file
@@ -701,6 +713,30 @@ impl GameJournal {
         })
     }
 }
+/// A detail too large for one journal record, bounded: its scalar fields stay, every array or
+/// object in it becomes its element count, and `compacted` holds the original size in bytes.
+/// A detail that is still too large keeps only that size.
+fn compact_detail(detail: &Value, bytes: usize) -> Value {
+    let mut out = serde_json::Map::new();
+    out.insert("compacted".into(), serde_json::json!({ "bytes": bytes }));
+    if let Value::Object(fields) = detail {
+        for (key, value) in fields {
+            let kept = match value {
+                Value::Array(items) => serde_json::json!({ "count": items.len() }),
+                Value::Object(items) => serde_json::json!({ "count": items.len() }),
+                Value::String(s) => Value::String(bounded(s, 200)),
+                other => other.clone(),
+            };
+            out.insert(key.clone(), kept);
+        }
+    }
+    let out = Value::Object(out);
+    let fits = matches!(serde_json::to_vec(&out), Ok(v) if v.len() <= LINE_LIMIT / 2);
+    if !fits {
+        return serde_json::json!({ "compacted": { "bytes": bytes } });
+    }
+    out
+}
 /// One bounded line without control characters.
 fn bounded(text: &str, limit: usize) -> String {
     let mut out = String::new();
@@ -799,6 +835,57 @@ mod tests {
         drop(j);
         std::fs::remove_dir_all(dir).unwrap();
     }
+    #[test]
+    fn an_outcome_too_large_for_one_record_keeps_its_status_with_a_bounded_detail() {
+        let dir = dir("oversized-outcome");
+        let e = epoch();
+        let lines: Vec<Value> = (0..600)
+            .map(|i| json!({"equipment": format!("convoy_{i}"), "factories": 1}))
+            .collect();
+        let big = json!({"lines": lines, "backend": "inprocess"});
+        assert!(serde_json::to_vec(&big).unwrap().len() > LINE_LIMIT);
+        {
+            let mut j = journal(&dir);
+            let r = j
+                .execute(
+                    "big",
+                    &e,
+                    json!({"kind":"production_set","line":410}),
+                    &mut || Ok(Outcome::Reached(big.clone())),
+                    &mut || Ok(()),
+                )
+                .expect("a terminal record is always written");
+            assert_eq!(r.status, Status::Verified);
+            assert_eq!(r.detail["lines"]["count"], 600);
+            assert_eq!(r.detail["backend"], "inprocess");
+            assert!(r.detail["compacted"]["bytes"].as_u64().unwrap() > LINE_LIMIT as u64);
+            assert!(j.unresolved().is_none(), "no intent stays open");
+        }
+        // the journal reopens with the record durable
+        let j = journal(&dir);
+        assert_eq!(j.receipts["big"].status, Status::Verified);
+        // an intent itself is never cut: too large, it is refused before any input
+        drop(j);
+        let mut j = journal(&dir);
+        let mut sent = false;
+        let huge = json!({"kind":"production_add","note": "x".repeat(LINE_LIMIT)});
+        let err = j
+            .execute(
+                "intent",
+                &e,
+                huge,
+                &mut || Ok(Outcome::Unknown),
+                &mut || {
+                    sent = true;
+                    Ok(())
+                },
+            )
+            .unwrap_err();
+        assert_eq!(err.code, "journal_full");
+        assert!(!sent);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
     #[test]
     fn truncated_or_oversized_record_is_never_accepted_as_durable() {
         let dir = dir("incomplete-record");

@@ -94,14 +94,15 @@ def assignable(snap, prev):
                      f"queued: an idle factory builds nothing, queue more projects (each takes at most "
                      f"15 factories)", idle=idle))
     mil = g(eco, "factories", "military")
-    if mil and prod.get("lines"):
+    whole = prod.get("lines_complete", True)
+    if mil and prod.get("lines") and whole:
         free = mil - (prod.get("military_assigned") or 0)
         if free > 0 and "military_factories_unassigned" not in have:
             out.append(F("military_factories_unassigned", "high",
                          f"{free} of {mil} military factories are on no production line: their output is lost",
                          free=free, total=mil))
     nav = g(eco, "factories", "naval")
-    if nav and prod.get("lines"):
+    if nav and prod.get("lines") and whole:
         free = nav - (prod.get("naval_assigned") or 0)
         if free > 0 and "free_dockyards" not in have:
             out.append(F("dockyards_unassigned", "medium",

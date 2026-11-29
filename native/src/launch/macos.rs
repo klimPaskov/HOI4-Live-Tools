@@ -3813,7 +3813,12 @@ impl MacClock {
             };
             let mut settle = || {
                 let now = production::lines(process)?;
-                let detail = json!({"lines":now.iter().map(|l| json!({"equipment":l.key,"factories":l.requested})).collect::<Vec<_>>()});
+                // the lines of this equipment (by place and handle) and the list's length: a
+                // receipt that listed every line outgrew its record at ~380 lines (bu161c)
+                let detail = json!({"line_count": now.len(), "lines": now.iter().enumerate()
+                    .filter(|(_, l)| l.key.as_deref() == Some(key))
+                    .map(|(i, l)| json!({"index": i, "handle": l.handle, "equipment": l.key, "factories": l.requested}))
+                    .collect::<Vec<_>>()});
                 let with_key: Vec<_> = now
                     .iter()
                     .filter(|l| l.key.as_deref() == Some(key))
