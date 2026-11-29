@@ -17,8 +17,9 @@
 //! supply drops to MIN_TRAIN_SUPPLY_FACTOR 0.5), train_line_missing (no line makes trains at
 //! all), starving_hubs_low:<army> (an army below the supply floor whose hubs are not fully
 //! motorised), lane_due_idle:<rule> (the officer corps, the command-power traits, the agency,
-//! special projects or fleet admirals with plan rows due and no order of that rule taken by the
-//! game for a month, with the rule's own cause). Each read is a pure memory read (no input),
+//! operatives, intelligence networks and operations, special projects, or fleet admirals and the
+//! task forces' planned missions with plan rows due and no order of that rule taken by the game
+//! for a month, with the rule's own cause). Each read is a pure memory read (no input),
 //! once a game day with the alerts.
 use super::{list, text, GameHour, State, Tools, DAY};
 use serde_json::{json, Value};
@@ -567,16 +568,23 @@ const DUE_RULES: [(&str, &[&str]); 5] = [
         ],
     ),
     ("special_projects", &["hoi4_special_project_assign"]),
-    ("navy", &["hoi4_fleet_admiral"]),
+    (
+        "navy",
+        &[
+            "hoi4_fleet_admiral",
+            "hoi4_fleet_mission",
+            "hoi4_fleet_region",
+        ],
+    ),
 ];
 
 fn due_what(rule: &str) -> &'static str {
     match rule {
         "officer_corps" => "the plan's officer_corps spirits whose when holds and are not bought",
         "cp_spend" => "the plan's commanders traits not given while command power sits at its cap",
-        "intelligence" => "the plan's agency and operatives not founded or recruited",
+        "intelligence" => "the plan's agency, operatives, networks and operations not founded, recruited, built or run",
         "special_projects" => "a facility free while a project of its kind is open",
-        "navy" => "the plan's fleet admirals not assigned",
+        "navy" => "the plan's fleet admirals not assigned and task forces not on their planned mission",
         _ => "due plan rows",
     }
 }
@@ -647,7 +655,7 @@ fn due_count(
             let recruited = (0..16)
                 .take_while(|i| state.done.contains_key(&format!("intel:op:{i}")))
                 .count();
-            agency + wanted.saturating_sub(recruited)
+            agency + wanted.saturating_sub(recruited) + intel_rows_due(state, tools, &cfg, now)
         }
         "special_projects" => {
             if !plan["special_projects"].is_object() {
@@ -658,17 +666,94 @@ fn due_count(
                 .map(|read| idle_facilities(&read).len())
                 .unwrap_or(0)
         }
-        "navy" => super::plan_military::admiral_plans(&plan["navy"])
-            .iter()
-            .filter(|(fleet, _)| {
-                !state.done.keys().any(|k| {
-                    k.strip_prefix("nadm:")
-                        .is_some_and(|f| super::plan_military::same_name(f, fleet))
+        "navy" => {
+            let admirals = super::plan_military::admiral_plans(&plan["navy"])
+                .iter()
+                .filter(|(fleet, _)| {
+                    !state.done.keys().any(|k| {
+                        k.strip_prefix("nadm:")
+                            .is_some_and(|f| super::plan_military::same_name(f, fleet))
+                    })
                 })
-            })
-            .count(),
+                .count();
+            // the planned missions the task forces do not run (one fleets read, no input)
+            let missions = if list(&plan["navy"], "fleets").is_empty()
+                && !plan["navy"]["convoy_escort"].is_object()
+            {
+                0
+            } else {
+                match tools.call("hoi4_fleets", &json!({})) {
+                    Ok(read) => super::plan_military::missions_due(
+                        state,
+                        tools,
+                        &plan["navy"],
+                        list(&read, "fleets"),
+                        now,
+                    ),
+                    Err(_) => 0,
+                }
+            };
+            admirals + missions
+        }
         _ => 0,
     }
+}
+
+/// The plan's intelligence networks and operations due now and not done: a network whose `when`
+/// holds and whose strength (hoi4_intelligence, a memory read) is below its `until` (100 by
+/// default) with no operative building it; an operation whose `when` holds with runs left (the
+/// rule's own done-memory `intel:opn:<k>:<n>`) and not running against its target.
+fn intel_rows_due(state: &mut State, tools: &dyn Tools, cfg: &Value, now: GameHour) -> usize {
+    let networks = list(cfg, "networks").to_vec();
+    let operations = list(cfg, "operations").to_vec();
+    if networks.is_empty() && operations.is_empty() {
+        return 0;
+    }
+    let Ok(read) = tools.call("hoi4_intelligence", &json!({})) else {
+        return 0;
+    };
+    let mut due = 0;
+    for net in &networks {
+        let target = text(&net["target"]).trim().to_uppercase();
+        if target.is_empty() || !holds(state, tools, &net["when"], now) {
+            continue;
+        }
+        let strength = list(&read["intel_network"], "networks")
+            .iter()
+            .find(|n| text(&n["target"]) == target)
+            .and_then(|n| n["strength"].as_f64())
+            .unwrap_or(0.0);
+        let building = list(&read["operatives"], "list").iter().any(|o| {
+            text(&o["mission"]) == "build_intel_network" && text(&o["mission_target"]) == target
+        });
+        if strength < net["until"].as_f64().unwrap_or(100.0) && !building {
+            due += 1;
+        }
+    }
+    for (k, entry) in operations.iter().enumerate() {
+        let operation = text(&entry["operation"]).trim().to_string();
+        let target = text(&entry["target"]).trim().to_uppercase();
+        if operation.is_empty() || target.is_empty() || !holds(state, tools, &entry["when"], now) {
+            continue;
+        }
+        let runs = entry["runs"].as_u64().unwrap_or(
+            if entry["repeat_until"]["collaboration"].is_number() {
+                5
+            } else {
+                1
+            },
+        ) as usize;
+        let done = (0..runs)
+            .take_while(|n| state.done.contains_key(&format!("intel:opn:{k}:{n}")))
+            .count();
+        let running = list(&read["operations_running"], "list")
+            .iter()
+            .any(|o| text(&o["operation"]) == operation && text(&o["target"]) == target);
+        if done < runs && !running {
+            due += 1;
+        }
+    }
+    due
 }
 
 /// The rules with plan rows due and no order of theirs taken by the game for LANE_DUE_IDLE:

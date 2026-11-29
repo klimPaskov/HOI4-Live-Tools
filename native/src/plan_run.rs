@@ -18829,6 +18829,53 @@ mod tests {
     }
 
     #[test]
+    fn networks_operations_and_fleet_missions_count_as_due_rows() {
+        // handoff 154: the idle-lane row counted the agency and operatives only, and the
+        // admirals only
+        let tools = fake(vec![
+            (
+                "hoi4_intelligence",
+                json!({"intel_network": {"networks": [{"target": "POL", "strength": 40.0}]},
+                    "operatives": {"list": [{"mission": "build_intel_network", "mission_target": "FRA"}]},
+                    "operations_running": {"list": []}}),
+            ),
+            (
+                "hoi4_fleets",
+                json!({"fleets": [{"fleet": "Kriegsmarine", "task_forces": [
+                    {"task_force": "TF 1", "mission": {"name": "hold"}},
+                    {"task_force": "TF 2", "mission": {"name": "patrol"}},
+                    {"task_force": "TF 3", "mission": {"name": "reserve"}}]}]}),
+            ),
+        ]);
+        let plan = json!({
+            "intelligence": {
+                // POL below its until (40 of 50); FRA has an operative building it
+                "networks": [{"target": "POL", "until": 50}, {"target": "FRA"}],
+                "operations": [{"operation": "op_steal_tech", "target": "POL"},
+                    {"operation": "op_coup", "target": "ROM"}]},
+            "navy": {"fleets": [{"fleet": "Kriegsmarine",
+                "missions": [{"mission": "patrol", "regions": []}]}]}});
+        let mut state = State::default();
+        // the second operation has run its one run already
+        state.done.insert("intel:opn:1:0".into(), START);
+        assert!(plan_omissions::lanes_due(&mut state, &tools, &plan, START).is_empty());
+        assert_eq!(
+            plan_omissions::lanes_due(&mut state, &tools, &plan, START + 30 * DAY),
+            // POL's network and the tech operation; TF 1 not on patrol (TF 2 is, TF 3 reserve)
+            vec![("intelligence", 2, 30 * DAY), ("navy", 1, 30 * DAY)]
+        );
+        // a mission order the game took restarts the navy month
+        state.done.insert(
+            format!("{}hoi4_fleet_mission", plan_omissions::TOOL_OK),
+            START + 10 * DAY,
+        );
+        assert_eq!(
+            plan_omissions::lanes_due(&mut state, &tools, &plan, START + 30 * DAY),
+            vec![("intelligence", 2, 30 * DAY)]
+        );
+    }
+
+    #[test]
     fn recruiting_needs_the_key_a_price_under_the_cap_and_power_above_the_plans_picks() {
         // no idle scientist fits the empty naval facility
         let read = sp_read(

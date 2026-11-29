@@ -102,6 +102,8 @@
 //!                               flag (wars[].enemy_capitulated) when set; else TAG owns and controls no
 //!                               state (annexed or in exile, even while the game keeps the war), or
 //!                               the war is over and a peace conference is open or TAG owns no state
+//!   wargoal_against:<TAG>       hoi4_diplomacy_state own_war_goals: the player holds a war goal on
+//!                               TAG (attacker the player, target TAG), as the memory read lists them
 //!   surrender_progress:<TAG>    hoi4_wars wars.wars[] row of the war with TAG, field
 //!                               enemy_surrender_progress (0..1: the share of TAG's surrender limit
 //!                               reached, the bar under TAG's flag in the war overview; 1 is the
@@ -275,6 +277,7 @@ const ATOMS: &[(&str, Kind, bool)] = &[
     ("phase", Kind::Flag, true),
     ("exists", Kind::Flag, true),
     ("capitulated", Kind::Flag, true),
+    ("wargoal_against", Kind::Flag, true),
     ("owner", Kind::Tag, true),
     ("controller", Kind::Tag, true),
     ("state_controller", Kind::Tag, true),
@@ -377,6 +380,25 @@ pub(crate) fn project_open(sp: &Value, key: &str) -> std::result::Result<bool, S
 
 /// The game's own capitulated flag of enemy `tag` from a hoi4_wars read (`enemy_capitulated` of
 /// its war row): None when the row or the flag is not read.
+/// Whether a hoi4_diplomacy_state read lists a war goal of the player's on `tag`.
+fn own_wargoal_against(read: &Value, tag: &str) -> std::result::Result<bool, String> {
+    let me = read["player"]["tag"]
+        .as_str()
+        .filter(|t| !t.is_empty())
+        .ok_or("hoi4_diplomacy_state names no player")?;
+    let goals = read["own_war_goals"]
+        .as_array()
+        .ok_or("hoi4_diplomacy_state lists no own_war_goals")?;
+    Ok(goals.iter().any(|g| {
+        g["attacker"]["tag"]
+            .as_str()
+            .is_some_and(|a| a.eq_ignore_ascii_case(me))
+            && g["target"]["tag"]
+                .as_str()
+                .is_some_and(|t| t.eq_ignore_ascii_case(tag))
+    }))
+}
+
 pub(crate) fn game_capitulated(wars: &Value, tag: &str) -> Option<bool> {
     wars["wars"]["wars"]
         .as_array()?
@@ -1566,6 +1588,15 @@ fn reading(atom: &Atom, ctx: &mut Ctx) -> Read<Reading> {
             }
             Ok(Reading::Number(factories(ctx, &tag)? / own))
         }
+        "wargoal_against" => {
+            // the player's own war goals as the diplomacy state lists them (memory, no panel):
+            // one whose attacker is the player and whose target is TAG
+            let tag = tag_arg(atom)?;
+            let read = ctx
+                .read("hoi4_diplomacy_state", &json!({}))
+                .ok_or("hoi4_diplomacy_state unreadable")?;
+            Ok(Reading::Flag(own_wargoal_against(read, &tag)?))
+        }
         "exists" => {
             let tag = tag_arg(atom)?;
             let read = ctx
@@ -1912,6 +1943,25 @@ mod tests {
             false_atoms(&when, &mut ctx),
             vec!["at_war_with:FRA".to_string(), "xp:army >= 60".to_string()]
         );
+    }
+
+    #[test]
+    fn a_war_goal_against_a_country_is_read_from_the_own_war_goals() {
+        let mut f = game();
+        // no read: unknown, never false
+        assert_eq!(eval(&f, json!("wargoal_against:POL")), Truth::Unknown);
+        f.replies.insert(
+            "hoi4_diplomacy_state",
+            json!({"player": {"tag": "GER"}, "own_war_goals": [
+                {"type": "take_state", "attacker": {"tag": "GER"}, "target": {"tag": "POL"}},
+                {"type": "puppet", "attacker": {"tag": "FRA"}, "target": {"tag": "GER"}}]}),
+        );
+        assert_eq!(eval(&f, json!("wargoal_against:POL")), Truth::True);
+        // another country's goal on us is not ours
+        assert_eq!(eval(&f, json!("wargoal_against:FRA")), Truth::False);
+        f.replies
+            .insert("hoi4_diplomacy_state", json!({"player": {"tag": "GER"}}));
+        assert_eq!(eval(&f, json!("wargoal_against:POL")), Truth::Unknown);
     }
 
     #[test]
