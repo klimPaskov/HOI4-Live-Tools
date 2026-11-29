@@ -692,8 +692,10 @@ struct Planned {
     general: String,
     /// The army or army group the general leads (its card's assign_trait button).
     leads: Option<String>,
-    /// An own army (not a group) whose panel opens the commander list.
-    list_army: Option<String>,
+    /// Own armies (not groups) whose panel opens the commander list, the general's own first:
+    /// any army's commander slot lists every leader, so one whose selection does not read back
+    /// gives way to the next.
+    list_armies: Vec<String>,
     want: Option<(String, String)>,
     prefer: Vec<String>,
     catalog: Arc<Catalog>,
@@ -743,16 +745,7 @@ fn plan(
         })
         .collect();
     let leads = led.first().map(|t| t.name.clone());
-    let list_army = led
-        .iter()
-        .find(|t| !t.is_group)
-        .map(|t| t.name.clone())
-        .or_else(|| {
-            snap.targets
-                .iter()
-                .find(|t| !t.is_group)
-                .map(|t| t.name.clone())
-        });
+    let list_armies = list_armies(&led, &snap.targets);
     if !list_only {
         let held = read(process, country_status::command_power).ok().flatten();
         if let Some((code, message)) = cp_refusal(catalog.assign_cost, held, &name) {
@@ -769,12 +762,30 @@ fn plan(
     Ok(Planned {
         general: name,
         leads,
-        list_army,
+        list_armies,
         want,
         prefer,
         catalog,
     })
 }
+
+/// Armies whose panel can open the commander list, at most LIST_ARMIES: the ones the general leads
+/// first, then the others in the commander read's order (an unassigned field marshal leads none:
+/// bu150b, 29 Nov 2026, the first army of the read did not take the selection and the call failed
+/// with "select army: expected game change not observed"). Pure.
+fn list_armies(led: &[&commanders::Target], all: &[commanders::Target]) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for t in led.iter().copied().chain(all.iter()) {
+        if !t.is_group && !out.contains(&t.name) {
+            out.push(t.name.clone());
+        }
+        if out.len() == LIST_ARMIES {
+            break;
+        }
+    }
+    out
+}
+const LIST_ARMIES: usize = 3;
 
 /// The general's row in the commander list brought into the list's band; returns the centre of
 /// its traits button.
@@ -878,13 +889,21 @@ fn open_tree(
             }
         }
     }
-    let Some(army) = p.list_army.as_deref() else {
+    if p.list_armies.is_empty() {
         return Err(refuse(
             "no_own_army",
             "The commander list opens from an own army's panel and the country has no army; nothing was changed",
         ));
-    };
-    armies::select_army_quick(process, keys, army)?;
+    }
+    let mut selected = Err(Error::new("no_own_army", "no army selected"));
+    for army in &p.list_armies {
+        selected = armies::select_army_quick(process, keys, army);
+        if selected.is_ok() {
+            break;
+        }
+        clear_notices(process, keys)?;
+    }
+    selected?;
     pause(300);
     keys.click(pk::GAME, armies::COMMANDER_SLOT.0, armies::COMMANDER_SLOT.1)?;
     wait(process, "commander list open", armies::leader_list_open)?;
@@ -1462,6 +1481,31 @@ pub(super) fn tools() -> Vec<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_commander_list_opens_from_the_generals_army_else_from_the_next_ones() {
+        let t = |name: &str, is_group: bool, commander: Option<&str>| commanders::Target {
+            name: name.into(),
+            is_group,
+            commander: commander.map(String::from),
+        };
+        let all = vec![
+            t("Heeresgruppe Nord", true, Some("Fedor von Bock")),
+            t("1. Armee", false, None),
+            t("2. Armee", false, Some("Gerd von Rundstedt")),
+            t("3. Armee", false, None),
+            t("4. Armee", false, None),
+        ];
+        // an unassigned field marshal leads nothing: three armies to try, groups left out
+        assert_eq!(list_armies(&[], &all), ["1. Armee", "2. Armee", "3. Armee"]);
+        // a general's own army comes first, once
+        let led = [&all[3]];
+        assert_eq!(
+            list_armies(&led, &all),
+            ["3. Armee", "1. Armee", "2. Armee"]
+        );
+        assert!(list_armies(&[], &all[..1]).is_empty());
+    }
 
     #[test]
     fn a_trait_key_goes_to_the_module_as_character_codes_or_not_at_all() {

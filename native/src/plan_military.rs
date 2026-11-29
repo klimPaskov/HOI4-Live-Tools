@@ -2749,6 +2749,62 @@ fn fleet_plans(cfg: &Value) -> Vec<FleetPlan> {
     out
 }
 
+/// How many task forces of the plan's listed fleets (hoi4_fleets `fleets`) do not run the mission
+/// the navy rule would give them now: the first mission entry whose `when` holds and whose
+/// `task_force` (if named) is theirs, on no reserve, no repair order and no order already taken
+/// for that entry (the rule's own choice, for the idle-lane omission row).
+pub(super) fn missions_due(
+    state: &mut State,
+    tools: &dyn Tools,
+    cfg: &Value,
+    fleets: &[Value],
+    now: GameHour,
+) -> usize {
+    let mut due = 0;
+    for fp in fleet_plans(cfg) {
+        let Some(row) = fleets
+            .iter()
+            .find(|f| same_name(&fp.fleet, text(&f["fleet"])))
+        else {
+            continue;
+        };
+        for tf in list(row, "task_forces") {
+            let tname = text(&tf["task_force"]).to_string();
+            let Some(current) = tf["mission"]["name"].as_str() else {
+                continue;
+            };
+            if tname.is_empty()
+                || current == "reserve"
+                || state.done.contains_key(&format!("nrep:{tname}"))
+            {
+                continue;
+            }
+            let mut chosen = None;
+            for (key, m) in &fp.missions {
+                if m["task_force"]
+                    .as_str()
+                    .is_some_and(|t| !same_name(t, &tname))
+                {
+                    continue;
+                }
+                if when_holds(state, tools, &m["when"], now) == Truth::True {
+                    chosen = Some((key.clone(), m["mission"].as_str().unwrap_or("").trim()));
+                    break;
+                }
+            }
+            let Some((key, mission)) = chosen else {
+                continue;
+            };
+            let given =
+                current != "hold" && state.done.contains_key(&format!("nmis:{tname}:{key}"));
+            if !mission.is_empty() && mission != current && !given {
+                due += 1;
+            }
+        }
+    }
+    due
+}
+
 /// The reserve fleet as hoi4_fleets lists it: the last of several fleets, every task force of
 /// it on the reserve mission (the tools' own test, fleetops.rs reserve_index).
 fn reserve_fleet(fleets: &[Value]) -> Option<&str> {
