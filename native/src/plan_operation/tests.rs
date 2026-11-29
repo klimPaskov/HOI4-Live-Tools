@@ -1322,8 +1322,10 @@ fn an_operation_whose_trigger_held_prepares_with_its_free_formations_only() {
 #[test]
 fn the_prepare_names_supply_work_the_game_did_not_queue_and_does_not_ask_again() {
     // p141b (29 Nov 2026): railway toward 9470/3283 refused railway_not_queued 5 times
-    let mut state = State::default();
-    state.last_ok = Some(false);
+    let mut state = State {
+        last_ok: Some(false),
+        ..Default::default()
+    };
     supply_work_queued(
         &mut state,
         "op",
