@@ -152,6 +152,18 @@ pub(super) const SUPPLY_DEFINES: [&str; 3] = [
 
 /// `SUPPLY_DEFINES` from a content folder (see there).
 pub(super) fn defines_in(dir: &std::path::Path) -> Value {
+    let mut out = serde_json::Map::new();
+    for name in SUPPLY_DEFINES {
+        if let Some(v) = define_in(dir, name) {
+            out.insert(name.to_string(), json!(v));
+        }
+    }
+    Value::Object(out)
+}
+
+/// One define as the running game loads it from a content folder (see `SUPPLY_DEFINES`): the
+/// last assignment over `common/defines/*.lua` in name order; None when no file carries it.
+pub(super) fn define_in(dir: &std::path::Path, name: &str) -> Option<f64> {
     let mut files: Vec<std::path::PathBuf> = std::fs::read_dir(dir.join("common/defines"))
         .map(|r| {
             r.filter_map(|e| e.ok().map(|e| e.path()))
@@ -160,18 +172,10 @@ pub(super) fn defines_in(dir: &std::path::Path) -> Value {
         })
         .unwrap_or_default();
     files.sort();
-    let mut out = serde_json::Map::new();
-    for f in files {
-        let Ok(text) = std::fs::read_to_string(&f) else {
-            continue;
-        };
-        for name in SUPPLY_DEFINES {
-            if let Some(v) = define_value(&text, name) {
-                out.insert(name.to_string(), json!(v));
-            }
-        }
-    }
-    Value::Object(out)
+    files
+        .iter()
+        .filter_map(|f| define_value(&std::fs::read_to_string(f).ok()?, name))
+        .next_back()
 }
 
 /// The last assignment of `name` in a defines file (`NAME = 60.0,` inside its block, or

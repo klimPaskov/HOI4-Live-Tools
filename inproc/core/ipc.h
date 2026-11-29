@@ -47,7 +47,7 @@ typedef struct {
     void (*log)(const char *json_members);
 } ipc_backend;
 
-#define IPC_MAX_FAMILIES 48 /* engineer 149: 34 families with promote */
+#define IPC_MAX_FAMILIES 48 /* engineer 159: 35 families with railway */
 typedef struct {
     int post_enabled;           /* opt-in given AND every capability resolved */
     /* stage 2: per family (IPC_ALLOWED[1..]), opted in by the launcher AND every command type of it resolved */

@@ -1101,6 +1101,22 @@ Stop at once on: a crash, any `unexplained`, a division moving that was not name
 differs from the right click's, a battle that a right click would not open, or a post the game's check refused.
 Pass -> IPC_LIVE_PASSED entry 23 (move) = 1.
 
+### S20-MOVE FINISH (tools 159, 29 Nov: about 5 minutes; what is left after s115a M1-M5 and s126a's 9/9 receipts)
+Same start (family `move` opted in, HOI4_BACKEND=inprocess), any own save at peace with an army of 3+ divisions.
+F1 standing in the target while marching away: pick division D of army A standing in province P. Send D to a
+neighbouring own province Q by `hoi4_army_move {"army":A,"province_id":Q,"divisions":[D]}` while PAUSED (Verified, the
+move arrow P -> Q shows). Still paused, `hoi4_army_move {"army":A,"province_id":P,"divisions":[D]}`: the receipt is
+Verified with `in_process.posted` 1 (D is ordered again, not skipped as "standing there"); the arrow to Q is gone; detail
+shows divisions_there 1 (D stands in P with no march) or divisions_heading 1. Write which, and the call's wall time.
+F2 the same call once more: Verified "already heading or standing there: nothing was sent", no post (the module log has
+no new move.division line).
+F3 M6 save and reload: unpause 2 game hours, `hoi4_save {}` (Verified, a save written), then quit the game normally and
+load that save WITHOUT the module (a plain launch: no HOI4_INPROC): the save loads, the divisions of F1 and of any move
+by command stand where they marched, nothing reads out of place (no stray arrow, no division of another army moved).
+Write the save name and the load time.
+Pass: F1-F3, no crash. With M1-M5 (s115a) and the receipts (s126a) this is the whole session: set IPC_LIVE_PASSED for
+move to 1 (inproc/core/ipc.c) in the next tools batch.
+
 ## Session S21-PARADROP: the in-process module, paradrops (family `orders2`, tool `hoi4_paradrop`; about 30 minutes) -- after S20-MOVE
 
 Built by engineer 106 (28 Nov 2026), offline-proven only: `orders2.paradrop_source` (COrderSetParadropSourceCommand 12729,
@@ -1800,3 +1816,27 @@ NSMenuBarTrackingSession on the main thread. Only if a stall happens in a run: t
 `input_health` {code input_menu_tracking, escape_sent true, clock_moved true} and the monitor opens input_menu_tracking.
 Pass: T1-T4; T5 when a stall occurs. endrun.sh (harness) now waits 20 s after SIGTERM, then SIGKILLs and writes
 `closed.txt` with the way the game ended.
+
+## Session S43-RAILWAY: a railway by command (in process, family `railway`; about 10 minutes) -- any save at peace or war
+Build: e159 (tools 159). Module family `railway` named in HOI4_INPROC_POST and HOI4_BACKEND=inprocess. Any save where we
+control a supply hub or port with land beyond it that has no railway (Germany 1936: Königsberg's hub toward the east of
+East Prussia; Italy 1936: a hub in Libya). Speed 1 or paused: a paused game runs commands too.
+T0 hello: families.railway resolved, live_passed false; railway.build ON, type 19705.
+T1 queue a railway between two own provinces: hoi4_railway_build {from_province: <an own hub or port>, to_province: <an own
+province 4-10 steps away without a railway>, request_id, lease_token}. The receipt is Verified and detail.queued reads
+"queued: level N (from 0) from province A to B, k provinces"; no window opened, nothing clicked. Write N (it should be the
+start's railway level, at least 1), A, B, k.
+T2 read the construction queue: hoi4_construction_queue {} lists one more line of line_kind railway; the construction view
+(the railway line on the map) shows the same path from A to B. The plan executor's next supply note reads the same
+"queued: level N ..." text (hoi4_plan_run, or its log, if an operation's supply step runs).
+T3 the same call again with a new request_id: refused railway_queued before any post (it names the queued line).
+T4 cancel: hoi4_construction_order {line: <the railway line's index from T2>, action: "remove"} (the construction family):
+the line is gone from hoi4_construction_queue and the map.
+T5 a path the game refuses: hoi4_railway_build {from_province: <an own province with no railway, no hub, no port>,
+to_province: <a neighbour>, ...}: not_a_railway_node before any post (the MCP's own rule); then with level 6 (above the
+game's 5): invalid_arguments naming NSupply.MAX_RAILWAY_LEVEL. If you can find an own path the game refuses (e.g. through a
+province we control but may not build in), write the reply: refused_by_game_check with the path, nothing posted.
+T6 level: hoi4_railway_build {..., level: 2} on a new way: Verified, detail.queued "level 2 (from 0)"; cancel it (T4).
+T7 no crash or leak sign over a minute of play after T1-T6 (the command's own destructor frees the path array).
+Pass: T0-T4 and T7 (T5/T6 written). Then IPC_LIVE_PASSED for railway may be set to 1 (auto mode then takes it), and the
+plan executor's supply prepare queues railways by command.

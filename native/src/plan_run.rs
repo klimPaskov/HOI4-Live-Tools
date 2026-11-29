@@ -2787,7 +2787,16 @@ impl State {
                 self.last_result = body["result"].clone();
                 let status = body["receipt"]["status"].as_str().unwrap_or("").to_string();
                 match status.as_str() {
-                    "Verified" => Ok((true, status)),
+                    // engineer 159: a railway queued by command names the line the game queued
+                    // ("queued: level N (from M) from province A to B, k provinces"), so the
+                    // plan's notes say what the supply work is, not only that it was taken
+                    "Verified" => Ok((
+                        true,
+                        match body["receipt"]["detail"]["queued"].as_str() {
+                            Some(q) if name == "hoi4_railway_build" => format!("Verified: {q}"),
+                            _ => status,
+                        },
+                    )),
                     "NotApplied" | "Diverged" if self.stop_on_failure => Err(Error::new(
                         "plan_action_failed",
                         format!("{name} returned {status}; standing plan stopped"),
@@ -3280,22 +3289,7 @@ fn tick_inner(
         let (ruled, how) = ruled
             .flatten()
             .map_or((None, String::new()), |(i, how)| (Some(i), how));
-        let chosen = plan["event_options"][&key].as_u64().or_else(|| {
-            // {"event_prefix_options": {"DOD_": "last"}}: a rule for a whole family of events
-            plan["event_prefix_options"]
-                .as_object()?
-                .iter()
-                .find_map(|(prefix, v)| {
-                    key.starts_with(prefix.as_str()).then(|| {
-                        if v == "last" {
-                            list(top, "options").len().saturating_sub(1) as u64
-                        } else {
-                            v.as_u64().unwrap_or(0)
-                        }
-                    })
-                })
-        });
-        let chosen = ruled.or(chosen);
+        let chosen = ruled.or(planned_option(plan, &key, top));
         // A choice event no rule names is the model's for `wait_events_days`; unanswered after
         // that it takes option 0, the one the game itself takes when the event times out. Left
         // open it blocked every other step until that timeout (g17a, 17 Nov 2026:
@@ -6413,10 +6407,7 @@ fn production_step(
         if !ok && why.contains("No producible design") {
             // the refusal's list of offered models is cut short in the receipt: the offered
             // newer model named there, else the next two model numbers, one call each
-            let tries: Vec<String> = match newer_offered(&equipment, &why) {
-                Some(newer) => vec![newer],
-                None => successors(&equipment, 2),
-            };
+            let tries: Vec<String> = untried_models(&equipment, &why);
             for newer in tries {
                 args["equipment"] = json!(newer);
                 let (ok2, why2) =
@@ -6466,6 +6457,20 @@ fn newer_offered(equipment: &str, why: &str) -> Option<String> {
         .filter(|(b, n, _)| *b == base && *n > asked)
         .min_by_key(|(_, n, _)| *n)
         .map(|(_, _, t)| t)
+}
+
+/// The models a 'No producible design' refusal leaves to try for `equipment`: the next newer
+/// offered model of its kind; none when the refusal lists what is offered and no newer one of the
+/// kind is among them (engineer 159: p155a sent medium_tank_flame_chassis_2 and _3 and
+/// light_tank_aa_chassis_2 and _3 blind after the list had shown none of them: 4 of its 6
+/// unverified production adds); the next two model numbers only when the refusal carries no list.
+/// Pure.
+fn untried_models(equipment: &str, why: &str) -> Vec<String> {
+    match newer_offered(equipment, why) {
+        Some(newer) => vec![newer],
+        None if why.contains("offered: ") => Vec::new(),
+        None => successors(equipment, 2),
+    }
 }
 
 /// The next `n` model names after `equipment` (`ship_hull_submarine_1` -> `_2`, `_3`). Pure.
@@ -15143,6 +15148,130 @@ fn option_index(options: &[Value], wanted: &str) -> Option<usize> {
     }
 }
 
+/// The option the plan names for an open event without a condition: `event_options` by its key,
+/// else `event_prefix_options` for a whole family ({"DOD_": "last"} or an index).
+fn planned_option(plan: &Value, key: &str, top: &Value) -> Option<u64> {
+    plan["event_options"][key].as_u64().or_else(|| {
+        plan["event_prefix_options"]
+            .as_object()?
+            .iter()
+            .find_map(|(prefix, v)| {
+                key.starts_with(prefix.as_str()).then(|| {
+                    if v == "last" {
+                        list(top, "options").len().saturating_sub(1) as u64
+                    } else {
+                        v.as_u64().unwrap_or(0)
+                    }
+                })
+            })
+    })
+}
+
+/// Save rounds of `end_save`: each refused round answers the events then open (an answer can open
+/// the next event of a chain), the last one only reports.
+const END_SAVE_ROUNDS: usize = 4;
+
+/// engineer 159 (T155-4): the save that closes a leg or a segment, with the events in the way
+/// answered by the executor's own rule. The game refuses its Save while an event window is open
+/// (events_open), and a leg's close pauses the game first, so an event the executor would have
+/// answered after `wait_events_days` never lapses. Each refused round reads the open events and
+/// answers each once, listed last first as the tick does: the plan's `event_rules` (an option by
+/// its name; an unknown condition falls back), then `event_options` / `event_prefix_options`, else
+/// option 0, the choice the game itself takes when the event times out (the executor's choice for
+/// a lapsed event: the leg ends, so the event cannot wait). Then the save is tried again. A save
+/// still refused after END_SAVE_ROUNDS is the typed error `end_save_refused` naming every refusal
+/// and every answer: never a silent success, and the caller knows the continue file still names
+/// the last save the game wrote itself (an autosave).
+pub fn end_save(
+    state: &mut State,
+    tools: &dyn Tools,
+    plan_path: &Path,
+    lease: &str,
+    request_id: &str,
+) -> Result<Value> {
+    let plan = read_plan(plan_path)?;
+    let now = game_hour(state, tools);
+    let mut answered: Vec<Value> = Vec::new();
+    let mut refusals: Vec<String> = Vec::new();
+    for round in 1..=END_SAVE_ROUNDS {
+        let args = json!({"request_id": format!("{request_id}-save{round}"), "lease_token": lease});
+        let e = match tools.call("hoi4_save", &args) {
+            Ok(mut saved) => {
+                saved["save_rounds"] = json!(round);
+                saved["events_answered"] = json!(answered);
+                if !refusals.is_empty() {
+                    saved["refused_before"] = json!(refusals);
+                }
+                return Ok(saved);
+            }
+            Err(e) => e,
+        };
+        refusals.push(format!("{}: {}", e.code, e.message));
+        if e.code != "events_open" || round == END_SAVE_ROUNDS {
+            continue;
+        }
+        let events = tools.call("hoi4_events", &json!({}))?;
+        for top in list(&events, "events").iter().rev() {
+            let key = text(&top["event"]).to_string();
+            if key.is_empty() || answered.iter().any(|a| a["event"] == json!(key)) {
+                continue;
+            }
+            let (option, how) = match event_rule_choice(state, tools, &plan, &key, top, now) {
+                Some(Some((i, how))) => (i, how),
+                ruled => match planned_option(&plan, &key, top) {
+                    Some(i) => (i, " (the plan's event_options)".to_string()),
+                    None => (
+                        0,
+                        format!(
+                            " (the game's own timeout choice: the leg ends{})",
+                            if ruled.is_some() {
+                                "; the plan's rule could not be judged"
+                            } else {
+                                ""
+                            }
+                        ),
+                    ),
+                },
+            };
+            let (ok, why) = state.act(
+                tools,
+                lease,
+                "hoi4_event_choose",
+                json!({"event": key, "option": option}),
+                "ev",
+            )?;
+            answered.push(json!({"event": key, "option": option, "how": how.trim(),
+                "ok": ok, "result": why}));
+        }
+    }
+    Err(Error::new(
+        "end_save_refused",
+        format!(
+            "The end save was refused {} times: {}. Events answered: {}. No save was written by \
+             this call: the game's continue file still names the last save it wrote itself (an \
+             autosave), so a continue from it is not this leg's end",
+            refusals.len(),
+            refusals.join(" | "),
+            if answered.is_empty() {
+                "none".to_string()
+            } else {
+                answered
+                    .iter()
+                    .map(|a| {
+                        format!(
+                            "{} option {} ({})",
+                            text(&a["event"]),
+                            a["option"],
+                            text(&a["result"])
+                        )
+                    })
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            }
+        ),
+    ))
+}
+
 /// 1. `event_rules` for the open event: None when no rule decides (event_options and the
 ///    defaults do), Some(None) when a rule's condition reads unknown (the event waits), else the
 ///    option index and how it was chosen.
@@ -16472,6 +16601,131 @@ mod tests {
             .unwrap();
         assert!(ok);
         assert_eq!(sent(&enough), 1);
+    }
+
+    /// T155-4: a game whose Save is refused while germany.14 is open; answering it lets the save
+    /// through. `chain` opens a second event after the first answer.
+    struct EndSaveGame {
+        open: RefCell<Vec<&'static str>>,
+        chain: RefCell<Option<&'static str>>,
+        calls: RefCell<Vec<(String, Value)>>,
+    }
+    impl Tools for EndSaveGame {
+        fn call(&self, name: &str, args: &Value) -> Result<Value> {
+            self.calls
+                .borrow_mut()
+                .push((name.to_string(), args.clone()));
+            match name {
+                "hoi4_save" if !self.open.borrow().is_empty() => Err(Error::new(
+                    "events_open",
+                    format!(
+                        "Answer the open event(s) first: {}",
+                        self.open.borrow().join(", ")
+                    ),
+                )),
+                "hoi4_save" => Ok(json!({"saved": "GER_1939_10_08_18.hoi4", "tries": 1})),
+                "hoi4_events" => Ok(json!({"events": self.open.borrow().iter().map(|k| json!({
+                    "event": k, "options": ["Accept", "Refuse"],
+                    "option_keys": ["a", "b"]})).collect::<Vec<_>>()})),
+                "hoi4_event_choose" => {
+                    let key = args["event"].as_str().unwrap_or("").to_string();
+                    self.open.borrow_mut().retain(|k| *k != key);
+                    if let Some(next) = self.chain.borrow_mut().take() {
+                        self.open.borrow_mut().push(next);
+                    }
+                    Ok(json!({"receipt": {"status": "Verified"}}))
+                }
+                _ => Ok(json!({})),
+            }
+        }
+    }
+    fn end_save_plan(plan: Value) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "end_save_{}_{}",
+            std::process::id(),
+            plan.to_string().len()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("plan.json");
+        std::fs::write(&path, plan.to_string()).unwrap();
+        path
+    }
+    fn answers(game: &EndSaveGame) -> Vec<Value> {
+        game.calls
+            .borrow()
+            .iter()
+            .filter(|(n, _)| n == "hoi4_event_choose")
+            .map(|(_, a)| json!([a["event"], a["option"]]))
+            .collect()
+    }
+
+    #[test]
+    fn an_end_save_answers_the_open_event_by_the_plan_and_saves() {
+        let game = EndSaveGame {
+            open: RefCell::new(vec!["germany.14"]),
+            chain: RefCell::new(None),
+            calls: RefCell::new(Vec::new()),
+        };
+        let path = end_save_plan(json!({"event_options": {"germany.14": 1}}));
+        let mut state = State::default();
+        let saved = end_save(&mut state, &game, &path, "l", "end").unwrap();
+        assert_eq!(saved["saved"], "GER_1939_10_08_18.hoi4");
+        assert_eq!(saved["save_rounds"], 2);
+        assert_eq!(answers(&game), vec![json!(["germany.14", 1])]);
+        assert!(saved["refused_before"][0]
+            .as_str()
+            .unwrap()
+            .starts_with("events_open"));
+    }
+
+    #[test]
+    fn an_end_save_takes_the_timeout_choice_without_a_rule_and_follows_a_chain() {
+        let game = EndSaveGame {
+            open: RefCell::new(vec!["germany.14"]),
+            chain: RefCell::new(Some("germany.15")),
+            calls: RefCell::new(Vec::new()),
+        };
+        let path = end_save_plan(json!({}));
+        let mut state = State::default();
+        let saved = end_save(&mut state, &game, &path, "l", "end").unwrap();
+        assert_eq!(saved["save_rounds"], 3);
+        assert_eq!(
+            answers(&game),
+            vec![json!(["germany.14", 0]), json!(["germany.15", 0])]
+        );
+        assert!(saved["events_answered"][0]["how"]
+            .as_str()
+            .unwrap()
+            .contains("timeout choice"));
+    }
+
+    #[test]
+    fn an_end_save_still_refused_is_reported_never_a_silent_success() {
+        // the answer is refused every time: the event stays open
+        struct Stuck;
+        impl Tools for Stuck {
+            fn call(&self, name: &str, _args: &Value) -> Result<Value> {
+                match name {
+                    "hoi4_save" => Err(Error::new(
+                        "events_open",
+                        "Answer the open event(s) first: germany.14",
+                    )),
+                    "hoi4_events" => Ok(json!({"events": [{"event": "germany.14",
+                        "options": ["Accept", "Refuse"]}]})),
+                    "hoi4_event_choose" => Err(Error::new("event_covered", "covered")),
+                    _ => Ok(json!({})),
+                }
+            }
+        }
+        let path = end_save_plan(json!({"auto_events": true}));
+        let mut state = State::default();
+        let e = end_save(&mut state, &Stuck, &path, "l", "end").unwrap_err();
+        assert_eq!(e.code, "end_save_refused");
+        assert!(e
+            .message
+            .contains(&format!("refused {END_SAVE_ROUNDS} times")));
+        assert!(e.message.contains("germany.14 option 0"));
+        assert!(e.message.contains("autosave"));
     }
 
     struct Fake {
@@ -17979,6 +18233,28 @@ mod tests {
         let first = acted(tick(&mut state, &b, &plan, "l", START).unwrap());
         assert!(first.starts_with("construct air_base 42"), "{first}");
         assert_eq!(state.done.get("conlast:air_base:42"), Some(&START));
+    }
+
+    #[test]
+    fn a_refusal_that_lists_the_offered_models_is_not_followed_by_blind_tries() {
+        let why = "invalid_target: No producible design of this equipment is offered; offered: \
+                   infantry_equipment_1, medium_tank_chassis_1, light_tank_chassis_2";
+        assert!(untried_models("medium_tank_flame_chassis_1", why).is_empty());
+        assert_eq!(
+            untried_models("light_tank_chassis_1", why),
+            vec!["light_tank_chassis_2".to_string()]
+        );
+        // no list in the refusal: the next two model numbers
+        assert_eq!(
+            untried_models(
+                "ship_hull_submarine_1",
+                "invalid_target: No producible design"
+            ),
+            vec![
+                "ship_hull_submarine_2".to_string(),
+                "ship_hull_submarine_3".to_string()
+            ]
+        );
     }
 
     #[test]

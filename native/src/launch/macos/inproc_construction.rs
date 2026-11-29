@@ -7,8 +7,8 @@
 //! - move: SetProductionLinePlacement(line, index, placed-by-hand byte) as the view's move posts it, the byte computed by
 //!   the view's own rule from the neighbours at the new place.
 //!
-//! Railways are another command (CBuildRailwayCommand carries a province path the UI's own route finder computes): they
-//! stay on the mouse. hoi4_construction_add and hoi4_construction_order keep their names, schemas and Verified
+//! Railways are another command (CBuildRailwayCommand carries a province path): engineer 159 routes them through their
+//! own family `railway` (railway.rs draws the path; off in auto until S43-RAILWAY passes). hoi4_construction_add and hoi4_construction_order keep their names, schemas and Verified
 //! read-backs; the mouse path stays the fallback in the same call. The family is off under `HOI4_BACKEND=auto` until
 //! its live session (S14-CONSTRUCTION) passes.
 use super::inproc::{Channel, Routed};

@@ -7,6 +7,11 @@
 //! `map/unitstacks.txt` positions, projected through the live camera. Verified by the own
 //! construction queue holding more lines than before (railway lines carry a path, not a state
 //! building, so the line count is the evidence).
+//!
+//! engineer 159: with the module's `railway` family the order goes by command instead
+//! (CBuildRailwayCommand, the construction view's own railway command): the path is drawn here
+//! over own-controlled land and the receipt names the railway line the game queued. The mouse
+//! stays the route without the family (off under HOI4_BACKEND=auto until S43-RAILWAY passes).
 use super::mapdata;
 use super::ui::{clear_notices, find_state, read};
 use crate::{
@@ -23,7 +28,7 @@ const GAME: (u32, u32) = (1920, 1080);
 const MAP_LEFT: f64 = 740.0;
 
 pub(super) fn tool() -> Value {
-    json!({"name":"hoi4_railway_build","description":"Queue ONE railway with the game's railway construction mode: Shift+Click on a start node (a supply hub, naval base or the capital; the game builds the shortest path re-using existing railways) and a click on the target province. Give the start as `from_province` or `from_state` (its supply hub or naval base from the map files) and the target as `to_province` or `to_state` (its supply hub, else its largest victory point). Both ends are checked live before any input: the start must be an own railway node now (a supply hub or naval base read from the game, or the capital) and both ends own-controlled. `from_nearest_node:true` replaces a missing start, or one that is no own node, with the own railway node the network already feeds (capital, port, hub with a railway) nearest to the target over own-controlled land (the game re-uses existing railways, so the line is the same); the result says start_replaced. `to_nearest_node:true` makes the target the own railway node nearest to the given province (a railway feeds a hub, the hub feeds the provinces around it; a railway to a plain province only helps as part of the way to a hub); the result says target_node_for_province. `leg:true` (with a start) lets the target lie beyond own control: the way from the start to the target over land is computed from the map files (railways of map/railways.txt preferred, as the game re-uses them) and the railway goes to the last province of its own-controlled run from the start, so a plan names the two ends and the railway follows the front one leg at a time; the result says leg_of; refusals leg_built (every province of the own part of the way already has a railway: the next leg waits for more land), railway_complete (the whole way has one) and no_way. The receipt is journaled under request_id (Verified when the own construction queue holds one more line or one more railway level; a retry of the same id settles, it never clicks again). Typed refusals before input: not_a_railway_node and end_not_controlled (both name the nearest own node), route_not_controlled (own-controlled land does not join the start and the target: names the states on the way the player does not control; with from_nearest_node:true the start is replaced by an own node the target reaches instead), no_node_reachable (no own node reaches the target over own land: use a port, trucks or a hub), no_node_in_state, province_not_in_state, unknown_state. railway_not_queued after the clicks means the game refused the path (often: it already stands or is queued at its highest level). Railways cost 170 per level (+130 per existing level) and are the way to carry supply from the capital to far fronts.","inputSchema":{"type":"object","properties":{"from_province":{"type":"integer","minimum":1,"maximum":99999},"from_state":{"type":"integer","minimum":1,"maximum":4095},"to_province":{"type":"integer","minimum":1,"maximum":99999},"to_state":{"type":"integer","minimum":1,"maximum":4095},"from_nearest_node":{"type":"boolean"},"to_nearest_node":{"type":"boolean"},"leg":{"type":"boolean"},"request_id":{"type":"string"},"lease_token":{"type":"string"}},"required":["request_id","lease_token"],"additionalProperties":false}})
+    json!({"name":"hoi4_railway_build","description":"Queue ONE railway with the game's railway construction mode: Shift+Click on a start node (a supply hub, naval base or the capital; the game builds the shortest path re-using existing railways) and a click on the target province. Give the start as `from_province` or `from_state` (its supply hub or naval base from the map files) and the target as `to_province` or `to_state` (its supply hub, else its largest victory point). Both ends are checked live before any input: the start must be an own railway node now (a supply hub or naval base read from the game, or the capital) and both ends own-controlled. `from_nearest_node:true` replaces a missing start, or one that is no own node, with the own railway node the network already feeds (capital, port, hub with a railway) nearest to the target over own-controlled land (the game re-uses existing railways, so the line is the same); the result says start_replaced. `to_nearest_node:true` makes the target the own railway node nearest to the given province (a railway feeds a hub, the hub feeds the provinces around it; a railway to a plain province only helps as part of the way to a hub); the result says target_node_for_province. `leg:true` (with a start) lets the target lie beyond own control: the way from the start to the target over land is computed from the map files (railways of map/railways.txt preferred, as the game re-uses them) and the railway goes to the last province of its own-controlled run from the start, so a plan names the two ends and the railway follows the front one leg at a time; the result says leg_of; refusals leg_built (every province of the own part of the way already has a railway: the next leg waits for more land), railway_complete (the whole way has one) and no_way. The receipt is journaled under request_id (Verified when the own construction queue holds one more line or one more railway level; a retry of the same id settles, it never clicks again). Typed refusals before input: not_a_railway_node and end_not_controlled (both name the nearest own node), route_not_controlled (own-controlled land does not join the start and the target: names the states on the way the player does not control; with from_nearest_node:true the start is replaced by an own node the target reaches instead), no_node_reachable (no own node reaches the target over own land: use a port, trucks or a hub), no_node_in_state, province_not_in_state, unknown_state. railway_not_queued after the clicks means the game refused the path (often: it already stands or is queued at its highest level). With the module's railway family (HOI4_BACKEND=inprocess with railway opted in, until its live session passes) the railway goes by command instead of the mouse: the path is drawn over own-controlled land (existing railways preferred), cut to the provinces that still need work, and posted as the construction view's own railway command; `level` (that route only) builds to that level, else to the level of the railway at the start (at least 1), never above the game's NSupply.MAX_RAILWAY_LEVEL. Verified then names the line the game queued (detail.queued: 'queued: level N (from M) from province A to B, k provinces'); refused_by_game_check is the game's own refusal of the path; railway_queued (a queued line already covers the way), railway_complete and no_way are refusals before input. The railway's cost per level is the rail_way building's in common/buildings; railways carry supply from the capital to far fronts.","inputSchema":{"type":"object","properties":{"level":{"type":"integer","minimum":1,"maximum":100},"from_province":{"type":"integer","minimum":1,"maximum":99999},"from_state":{"type":"integer","minimum":1,"maximum":4095},"to_province":{"type":"integer","minimum":1,"maximum":99999},"to_state":{"type":"integer","minimum":1,"maximum":4095},"from_nearest_node":{"type":"boolean"},"to_nearest_node":{"type":"boolean"},"leg":{"type":"boolean"},"request_id":{"type":"string"},"lease_token":{"type":"string"}},"required":["request_id","lease_token"],"additionalProperties":false}})
 }
 
 /// Supply hub provinces listed in `map/supply_nodes.txt` (`level province` per line).
@@ -863,6 +868,357 @@ pub(super) fn resolve(
     })
 }
 
+// ---------------------------------------------------------------------------
+// engineer 159: the railway by command (the module's `railway` family, CBuildRailwayCommand).
+//
+// The construction view's railway tool posts the province path its route finder drew; the game's
+// own check takes it when one end is a railway node of the player (a supply node, a province with
+// a railway or one on a queued railway line), the other end and every province one the player may
+// build in, and each step goes to a province the previous one touches. So the MCP draws the path
+// itself, over own-controlled land, and the game's answer is the check.
+
+/// The province path a railway command carries from `from` to `to` (both ends included): the
+/// cheapest way through provinces `buildable` accepts, where a step into a province that already
+/// has a railway (`laid`) costs RAIL_STEP and any other step 10 (the network is re-used, as the
+/// game's own route finder does), at most `limit` provinces looked at. None when `to` is not
+/// reached. Each province is asked once.
+pub(super) fn command_way(
+    neighbours: &HashMap<i32, Vec<i32>>,
+    from: i32,
+    to: i32,
+    mut buildable: impl FnMut(i32) -> Result<bool>,
+    mut laid: impl FnMut(i32) -> Result<bool>,
+    limit: usize,
+) -> Result<Option<Vec<i32>>> {
+    use std::cmp::Reverse;
+    use std::collections::BinaryHeap;
+    let mut ok: HashMap<i32, bool> = HashMap::new();
+    let mut rail: HashMap<i32, bool> = HashMap::new();
+    let mut cost: HashMap<i32, u32> = HashMap::from([(from, 0)]);
+    let mut back: HashMap<i32, i32> = HashMap::new();
+    let mut heap = BinaryHeap::from([Reverse((0u32, from))]);
+    let mut seen = 0usize;
+    while let Some(Reverse((c, p))) = heap.pop() {
+        if c > cost.get(&p).copied().unwrap_or(u32::MAX) {
+            continue;
+        }
+        if p == to {
+            let mut way = vec![p];
+            let mut at = p;
+            while at != from {
+                at = back[&at];
+                way.push(at);
+            }
+            way.reverse();
+            return Ok(Some(way));
+        }
+        seen += 1;
+        if seen > limit {
+            return Ok(None);
+        }
+        for &q in neighbours.get(&p).map(Vec::as_slice).unwrap_or(&[]) {
+            let usable = match ok.get(&q) {
+                Some(v) => *v,
+                None => {
+                    let v = buildable(q)?;
+                    ok.insert(q, v);
+                    v
+                }
+            };
+            if !usable {
+                continue;
+            }
+            let on_rail = match rail.get(&q) {
+                Some(v) => *v,
+                None => {
+                    let v = laid(q)?;
+                    rail.insert(q, v);
+                    v
+                }
+            };
+            let next = c + if on_rail { RAIL_STEP } else { 10 };
+            if next < cost.get(&q).copied().unwrap_or(u32::MAX) {
+                cost.insert(q, next);
+                back.insert(q, p);
+                heap.push(Reverse((next, q)));
+            }
+        }
+    }
+    Ok(None)
+}
+
+/// The part of a way (its railway level per province in `levels`) a railway to `target` still
+/// has to lay, as an inclusive index range: the leading and the trailing runs that stand at the
+/// target already are cut, keeping the last province of the leading run as the start and the
+/// first of the trailing run as the end (both hold a railway, so either is a railway node for the
+/// game's check). None when every province stands at the target.
+pub(super) fn work_span(levels: &[u32], target: u32) -> Option<(usize, usize)> {
+    let first = levels.iter().position(|l| *l < target)?;
+    let last = levels.iter().rposition(|l| *l < target)?;
+    let start = first.saturating_sub(1);
+    let end = (last + 1).min(levels.len().saturating_sub(1));
+    (end > start).then_some((start, end))
+}
+
+/// The level a railway command builds to: the level asked, or else the level of the network at
+/// the start (at least 1: a new line continues the line it joins). A level above the game's
+/// maximum (NSupply.MAX_RAILWAY_LEVEL, read from the defines) is refused, and one above the
+/// start's level is refused while the maximum is unknown (the tool caps at it; nothing here
+/// guesses it). Err: the reason.
+pub(super) fn target_level(
+    asked: Option<u32>,
+    start_level: u32,
+    max: Option<u32>,
+) -> std::result::Result<u32, String> {
+    match (asked, max) {
+        (Some(0), _) => Err("level must be 1 or more".to_string()),
+        (Some(n), Some(m)) if n > m => Err(format!(
+            "level {n} is above the game's maximum railway level {m} (NSupply.MAX_RAILWAY_LEVEL)"
+        )),
+        (Some(n), None) if n > start_level.max(1) => Err(format!(
+            "level {n} is above the railway at the start ({start_level}) and the game's maximum \
+             railway level (NSupply.MAX_RAILWAY_LEVEL) is not in the defines"
+        )),
+        (Some(n), _) => Ok(n),
+        (None, Some(m)) => Ok(start_level.max(1).min(m.max(1))),
+        (None, None) => Ok(start_level.max(1)),
+    }
+}
+
+/// A queued railway line that already covers `path`: one with the same two ends (either way), or
+/// one whose path holds every province of `path` in a row (either way). The construction view
+/// raises such a line's level instead of adding a line; a second line would only queue the same
+/// work twice.
+pub(super) fn queued_on<'a>(
+    lines: &'a [crate::construction::RailwayLine],
+    path: &[i32],
+) -> Option<&'a crate::construction::RailwayLine> {
+    let (Some(a), Some(b)) = (path.first(), path.last()) else {
+        return None;
+    };
+    let rev: Vec<i32> = path.iter().rev().copied().collect();
+    lines.iter().find(|l| {
+        let ends = (l.path.first(), l.path.last());
+        ends == (Some(a), Some(b))
+            || ends == (Some(b), Some(a))
+            || (path.len() <= l.path.len()
+                && l.path
+                    .windows(path.len())
+                    .any(|w| w == path || w == rev.as_slice()))
+    })
+}
+
+/// A railway command ready to post: the path, the level it builds to, the railway level of each
+/// province of the path now, and the game's maximum when the defines carry it.
+#[derive(Debug, Clone)]
+pub(super) struct CommandPlan {
+    pub path: Vec<i32>,
+    pub target: u32,
+    pub levels: Vec<u32>,
+    pub max: Option<u32>,
+    /// the way before it was cut to the work (its first and last province, its length)
+    pub way: (i32, i32, usize),
+}
+impl CommandPlan {
+    pub(super) fn json(&self) -> Value {
+        json!({"path_provinces": self.path.len(),
+            "path_from": self.path.first(), "path_to": self.path.last(),
+            "target_level": self.target,
+            "lowest_level_on_path": self.levels.iter().min(),
+            "max_level": self.max,
+            "way_from": self.way.0, "way_to": self.way.1, "way_provinces": self.way.2})
+    }
+}
+
+/// The railway command for a resolved route (no input, no post): the way from the start node to
+/// the target over own-controlled land, preferring provinces with a railway; the level it builds
+/// to (`target_level`); the way cut to the provinces that still need work; and a queued line
+/// that already covers it refused. Typed refusals: railway_complete, railway_queued, no_way,
+/// invalid_arguments (the level).
+pub(super) fn command_plan(
+    process: &dyn Process,
+    route: &Route,
+    asked_level: Option<u32>,
+) -> Result<CommandPlan> {
+    let dir = &route.dir;
+    let max = super::supply::define_in(dir, "MAX_RAILWAY_LEVEL")
+        .filter(|v| v.is_finite() && *v >= 1.0)
+        .map(|v| v as u32);
+    let map = super::front_plan::static_map(dir)?;
+    let (from, to) = (route.from_province, route.to_province);
+    let (way, levels) = live(process, dir, |l| {
+        let level = |p: i32| -> Result<u32> {
+            Ok(super::supplymem::province_rail(l.r, l.image, &l.sys, p)?
+                .map_or(0, |x| x.rail_level))
+        };
+        let Some(way) = command_way(
+            &map.prov_adj,
+            from,
+            to,
+            |p| l.own(p),
+            |p| Ok(level(p)? > 0),
+            LEG_SEARCH_LIMIT,
+        )?
+        else {
+            return Ok((None, Vec::new()));
+        };
+        let levels = way.iter().map(|p| level(*p)).collect::<Result<Vec<_>>>()?;
+        Ok((Some(way), levels))
+    })?;
+    let Some(way) = way else {
+        return Err(Error::new(
+            "no_way",
+            format!(
+                "No way through own-controlled land joins province {from} and province {to} \
+                 (land neighbours of the map files, impassable borders left out). Nothing was sent"
+            ),
+        ));
+    };
+    let start_level = levels.first().copied().unwrap_or(0);
+    let target = target_level(asked_level, start_level, max)
+        .map_err(|why| Error::new("invalid_arguments", format!("{why}. Nothing was sent")))?;
+    let Some((a, b)) = work_span(&levels, target) else {
+        return Err(Error::new(
+            "railway_complete",
+            format!(
+                "Every province of the way from {from} to {to} ({} provinces) has a railway of \
+                 level {target} or more already. Nothing was sent",
+                way.len()
+            ),
+        ));
+    };
+    let plan = CommandPlan {
+        path: way[a..=b].to_vec(),
+        target,
+        levels: levels[a..=b].to_vec(),
+        max,
+        way: (from, to, way.len()),
+    };
+    let queued = read(process, crate::construction::railway_lines)?;
+    if let Some(line) = queued_on(&queued, &plan.path) {
+        return Err(Error::new(
+            "railway_queued",
+            format!(
+                "A queued railway line already runs from province {} to province {} ({} provinces, \
+                 level {} to {}) over this way (wanted level {target} from {} to {}): the \
+                 construction view would raise that line, and a second line queues the same \
+                 work twice. Nothing was sent",
+                line.path.first().copied().unwrap_or(0),
+                line.path.last().copied().unwrap_or(0),
+                line.path.len(),
+                line.from_level,
+                line.to_level,
+                plan.path[0],
+                plan.path[plan.path.len() - 1],
+            ),
+        ));
+    }
+    Ok(plan)
+}
+
+/// The read-back of a posted railway command: the queued railway line that was not there before
+/// and runs along the posted path, as "queued: level N (from M) from province A to B, k provinces".
+pub(super) fn queued_line_note(
+    before: &[crate::construction::RailwayLine],
+    after: &[crate::construction::RailwayLine],
+    path: &[i32],
+) -> Option<(String, Value)> {
+    let line = after
+        .iter()
+        .find(|l| l.path == path && !before.iter().any(|b| b.address == l.address))?;
+    let note = format!(
+        "queued: level {} (from {}) from province {} to {}, {} provinces",
+        line.to_level,
+        line.from_level,
+        path[0],
+        path[path.len() - 1],
+        path.len()
+    );
+    let body = json!({"queued": note, "line": format!("0x{:x}", line.address),
+        "from_level": line.from_level, "to_level": line.to_level,
+        "from_province": path[0], "to_province": path[path.len() - 1],
+        "provinces": path.len()});
+    Some((note, body))
+}
+
+/// What the in-process railway post came to.
+pub(super) enum InprocRailway {
+    /// posted and read back: the receipt body
+    Queued(Value),
+    /// the game's own check refused the path; nothing was posted
+    Refused(Error),
+    /// posted, but no new line along the path within the settle time
+    NotSeen(Value),
+    /// the module did not post it (its policy, the main thread, the channel): the mouse decides
+    Gui(String),
+}
+
+/// Post the planned railway through the module's `railway` family (one CBuildRailwayCommand,
+/// the player's own country as its object) and read the own queue back for a new line along the
+/// path (up to `inproc::IPC_SETTLE`; the game runs a command on its next frame, paused or not).
+pub(super) fn post_in_process(
+    process: &dyn Process,
+    ch: &mut super::inproc::Channel,
+    route: &Route,
+    plan: &CommandPlan,
+) -> Result<InprocRailway> {
+    let before = read(process, crate::construction::railway_lines)?;
+    let mut req =
+        super::inproc_units::request("railway.build", &[0], &[], &[i64::from(plan.target)], None)?;
+    req["provs"] = json!(plan
+        .path
+        .iter()
+        .map(i32::to_string)
+        .collect::<Vec<_>>()
+        .join(","));
+    let reply = match ch.post_raw(req) {
+        Ok(r) => r,
+        Err(e) => return Ok(InprocRailway::Gui(format!("{}: {}", e.code, e.message))),
+    };
+    let what = "this railway path now: one end a railway node of ours, every province one we may \
+                build in, each step to a neighbour";
+    let module = match super::inproc_units::routed(reply.clone(), what) {
+        super::inproc::Routed::Done(body) => body,
+        super::inproc::Routed::Refused(what) => {
+            let mut e = super::inproc::refused_error(&what);
+            e.message = format!(
+                "{} (path {} -> {}, {} provinces, level {})",
+                e.message,
+                plan.path[0],
+                plan.path[plan.path.len() - 1],
+                plan.path.len(),
+                plan.target
+            );
+            return Ok(InprocRailway::Refused(e));
+        }
+        super::inproc::Routed::Gui => {
+            return Ok(InprocRailway::Gui(
+                reply["reason"]
+                    .as_str()
+                    .or_else(|| reply["error"].as_str())
+                    .unwrap_or("the module did not post it")
+                    .to_string(),
+            ))
+        }
+    };
+    let deadline = Instant::now() + super::inproc::IPC_SETTLE;
+    loop {
+        let after = read(process, crate::construction::railway_lines)?;
+        if let Some((_, mut body)) = queued_line_note(&before, &after, &plan.path) {
+            body["route"] = route.json();
+            body["plan"] = plan.json();
+            body["in_process"] = module;
+            return Ok(InprocRailway::Queued(body));
+        }
+        if Instant::now() >= deadline {
+            return Ok(InprocRailway::NotSeen(json!({"route": route.json(),
+                "plan": plan.json(), "in_process": module,
+                "note": "posted; no new railway line along the path within the settle time"})));
+        }
+        crate::phase::sleep(Duration::from_millis(30));
+    }
+}
+
 /// Queue work now: construction lines plus the levels queued on railway lines (the readback
 /// and the receipt baseline of hoi4_railway_build).
 pub(super) fn queue_work_now(process: &dyn Process) -> Result<i64> {
@@ -1005,6 +1361,122 @@ mod tests {
         assert_eq!(leg_end(&way, |p| Ok(p != 3)).unwrap(), 1);
         assert_eq!(leg_end(&way, |p| Ok(p != 2)).unwrap(), 0);
         assert_eq!(leg_end(&way, |_| Ok(true)).unwrap(), 3);
+    }
+
+    fn line(address: u64, path: &[i32], from: i32, to: i32) -> crate::construction::RailwayLine {
+        crate::construction::RailwayLine {
+            address,
+            path: path.to_vec(),
+            from_level: from,
+            to_level: to,
+        }
+    }
+
+    #[test]
+    fn a_command_way_runs_through_own_land_only_and_reuses_railways() {
+        // 1 - 2 - 3 - 4 with a railway on 2 and 3, and 1 - 9 - 4 without one
+        let n: HashMap<i32, Vec<i32>> = HashMap::from([
+            (1, vec![2, 9]),
+            (2, vec![1, 3]),
+            (3, vec![2, 4]),
+            (4, vec![3, 9]),
+            (9, vec![1, 4]),
+        ]);
+        let laid = |p: i32| Ok(p == 2 || p == 3);
+        assert_eq!(
+            command_way(&n, 1, 4, |_| Ok(true), laid, 100).unwrap(),
+            Some(vec![1, 2, 3, 4])
+        );
+        // 3 is not ours: the way goes round by 9, every province of it one we may build in
+        assert_eq!(
+            command_way(&n, 1, 4, |p| Ok(p != 3), laid, 100).unwrap(),
+            Some(vec![1, 9, 4])
+        );
+        // no own way at all
+        assert_eq!(
+            command_way(&n, 1, 4, |p| Ok(p != 3 && p != 9), laid, 100).unwrap(),
+            None
+        );
+        // each province is asked once, however often the search meets it
+        let mut asked: Vec<i32> = Vec::new();
+        command_way(
+            &n,
+            1,
+            4,
+            |p| {
+                asked.push(p);
+                Ok(true)
+            },
+            |_| Ok(false),
+            100,
+        )
+        .unwrap();
+        let mut unique = asked.clone();
+        unique.sort_unstable();
+        unique.dedup();
+        assert_eq!(asked.len(), unique.len());
+    }
+
+    #[test]
+    fn the_work_span_cuts_what_stands_at_the_target_keeping_a_railway_end() {
+        // the start node and two provinces at level 2, then new land: start on the last railway
+        assert_eq!(work_span(&[2, 2, 2, 0, 0], 2), Some((2, 4)));
+        // a railway at the far end too: end on its first province
+        assert_eq!(work_span(&[2, 0, 0, 3, 3], 2), Some((0, 3)));
+        // a start without a railway (a port or the capital) stays the start
+        assert_eq!(work_span(&[0, 0, 1], 1), Some((0, 2)));
+        // the whole way stands at the target
+        assert_eq!(work_span(&[3, 3, 3], 3), None);
+        assert_eq!(work_span(&[3, 3, 3], 2), None);
+        // one province below the target in the middle: its two neighbours are the ends
+        assert_eq!(work_span(&[2, 2, 1, 2, 2], 2), Some((1, 3)));
+        assert_eq!(work_span(&[], 1), None);
+    }
+
+    #[test]
+    fn the_target_level_follows_the_start_and_never_passes_the_game_maximum() {
+        assert_eq!(target_level(None, 0, Some(5)), Ok(1));
+        assert_eq!(target_level(None, 3, Some(5)), Ok(3));
+        assert_eq!(target_level(None, 3, None), Ok(3));
+        assert_eq!(target_level(Some(4), 1, Some(5)), Ok(4));
+        assert!(target_level(Some(6), 1, Some(5))
+            .unwrap_err()
+            .contains("maximum railway level 5"));
+        assert!(target_level(Some(0), 1, Some(5)).is_err());
+        // the maximum unknown: a level above the start's is refused, never guessed
+        assert_eq!(target_level(Some(2), 2, None), Ok(2));
+        assert!(target_level(Some(3), 2, None)
+            .unwrap_err()
+            .contains("not in the defines"));
+    }
+
+    #[test]
+    fn a_queued_line_over_the_way_is_found_by_its_ends_or_its_run() {
+        let lines = [line(0xa, &[5, 6, 7, 8], 0, 1), line(0xb, &[20, 21], 1, 2)];
+        assert_eq!(queued_on(&lines, &[5, 9, 8]).map(|l| l.address), Some(0xa));
+        assert_eq!(queued_on(&lines, &[8, 9, 5]).map(|l| l.address), Some(0xa));
+        assert_eq!(queued_on(&lines, &[6, 7]).map(|l| l.address), Some(0xa));
+        assert_eq!(queued_on(&lines, &[7, 6]).map(|l| l.address), Some(0xa));
+        assert_eq!(queued_on(&lines, &[21, 20]).map(|l| l.address), Some(0xb));
+        assert!(queued_on(&lines, &[6, 8]).is_none());
+        assert!(queued_on(&lines, &[1, 2, 3, 4, 5, 6]).is_none());
+        assert!(queued_on(&lines, &[]).is_none());
+    }
+
+    #[test]
+    fn the_read_back_names_the_new_line_along_the_path() {
+        let before = [line(0xa, &[1, 2, 3], 0, 1)];
+        let after = [line(0xa, &[1, 2, 3], 0, 1), line(0xc, &[3, 4, 5], 0, 2)];
+        let (note, body) = queued_line_note(&before, &after, &[3, 4, 5]).unwrap();
+        assert_eq!(
+            note,
+            "queued: level 2 (from 0) from province 3 to 5, 3 provinces"
+        );
+        assert_eq!(body["line"], "0xc");
+        assert_eq!(body["queued"], note);
+        // an old line along the same path is no read-back of this post
+        assert!(queued_line_note(&before, &before, &[1, 2, 3]).is_none());
+        assert!(queued_line_note(&before, &after, &[3, 4]).is_none());
     }
 
     /// The ways of an operation's supply axis on the real map files (not in CI: they need an

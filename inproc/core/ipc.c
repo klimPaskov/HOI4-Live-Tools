@@ -15,8 +15,8 @@
 #include <time.h>
 #include <unistd.h>
 
-const char *const IPC_ALLOWED[] = {"set_game_speed", "production", "air", "airwing", "production2", "orders", "orders2", "units", "picks", "events", "decisions", "diplomacy", "holds", "research", "politics", "construction", "training", "mio", "navy", "doctrine", "projects", "navyhq", "move", "raids", "diplomacy2", "leader", "faction", "decrypt", "cfocus", "faction2", "exercise", "occupation", "ability", "promote"};
-const int IPC_ALLOWED_COUNT = 34;
+const char *const IPC_ALLOWED[] = {"set_game_speed", "production", "air", "airwing", "production2", "orders", "orders2", "units", "picks", "events", "decisions", "diplomacy", "holds", "research", "politics", "construction", "training", "mio", "navy", "doctrine", "projects", "navyhq", "move", "raids", "diplomacy2", "leader", "faction", "decrypt", "cfocus", "faction2", "exercise", "occupation", "ability", "promote", "railway"};
+const int IPC_ALLOWED_COUNT = 35;
 /* airwing (engineer 71, 24 Nov): split, merge, disband, attach, detach, region by id / hold; OFF in auto until its
  * live session (S3-AIRWING in docs/LIVE_VALIDATION_QUEUE.md) passes */
 const int IPC_LIVE_PASSED[] = {1 /* S1, 23 Nov */, 1 /* S2 production, 24 Nov */, 1 /* S2 air, 24 Nov */,
@@ -108,7 +108,9 @@ const int IPC_LIVE_PASSED[] = {1 /* S1, 23 Nov */, 1 /* S2 production, 24 Nov */
                                 1 /* promote (engineer 149, 29 Nov: split from `leader` so the promotion, which passed, does
                                    * not wait on the trait step): a general to field marshal by the leader list's own
                                    * CPromoteUnitLeaderCommand (S31-TRAIT T6 PASSED live 29 Nov 2026, s141A: command power
-                                   * 54 -> 14) */};
+                                   * 54 -> 14) */,
+                                0 /* railway (engineer 159, 29 Nov): a railway along a province path by the construction
+                                   * view's own CBuildRailwayCommand (S43-RAILWAY) */};
 
 int ipc_family_of(const char *op) {
     const char *dot = op ? strchr(op, '.') : NULL;
@@ -125,7 +127,7 @@ static long long mono_ms(void) {
 
 int ipc_optin_valid(const char *list, char *why, size_t n) {
     if (!list || !*list) { snprintf(why, n, "no opt-in: HOI4_INPROC_POST not given"); return 0; }
-    char buf[256]; snprintf(buf, sizeof buf, "%s", list);
+    char buf[1024]; snprintf(buf, sizeof buf, "%s", list); /* engineer 159: every family named is 288 bytes */
     int any = 0;
     for (char *save = NULL, *tok = strtok_r(buf, ",", &save); tok; tok = strtok_r(NULL, ",", &save)) {
         int ok = 0;
@@ -139,7 +141,7 @@ int ipc_optin_valid(const char *list, char *why, size_t n) {
 
 int ipc_optin_has(const char *list, const char *name) {
     if (!list) return 0;
-    char buf[256]; snprintf(buf, sizeof buf, "%s", list);
+    char buf[1024]; snprintf(buf, sizeof buf, "%s", list); /* engineer 159: every family named is 288 bytes */
     for (char *save = NULL, *tok = strtok_r(buf, ",", &save); tok; tok = strtok_r(NULL, ",", &save))
         if (!strcmp(tok, name)) return 1;
     return 0;
@@ -314,7 +316,7 @@ static void handle(int fd, const ipc_backend *b, ipc_policy *p, rate_state *rs, 
                         if (n < 0 || (size_t)n >= sizeof allow - aa) { allow[aa] = 0; break; }
                         aa += (size_t)n;
                     }
-                    char fams[4096] = ""; size_t fa = 0;
+                    char fams[8192] = ""; size_t fa = 0; /* engineer 159: 35 families with their reasons */
                     for (int i = 1; i < IPC_ALLOWED_COUNT && i < IPC_MAX_FAMILIES && fa < sizeof fams - 1; i++) {
                         int n = snprintf(fams + fa, sizeof fams - fa, "%s\"%s\":{\"on\":%s,\"live_passed\":%s,\"reason\":\"%s\"}",
                                                i > 1 ? "," : "", IPC_ALLOWED[i], p->fam_on[i] ? "true" : "false",

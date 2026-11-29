@@ -484,6 +484,15 @@ fn nudge(state: &mut State, kinds: &[&str]) -> usize {
     before - state.bad.len()
 }
 
+/// The offer window's maximum an amount_above_available refusal names ("The window's maximum is
+/// 39 units"). Pure.
+fn window_maximum(why: &str) -> Option<i64> {
+    let (_, rest) = why.split_once("maximum is ")?;
+    rest.split(|c: char| !c.is_ascii_digit())
+        .next()
+        .and_then(|n| n.parse().ok())
+}
+
 /// How long a refused order rests (engineer 102, 28 Nov 2026: the plain 30 days of the missing
 /// line, the trade pair and the officer corps pick, reviewed). The game's own refusal (a rule, a
 /// requirement, a slot, a relation: `game_rule_refusal`) stands until research, a law, the market
@@ -3400,14 +3409,31 @@ fn trade_judge_rule(
                 (country.clone(), *units, format!("buy ({why})"))
             }
         };
-        let (country, amount, what) = order;
-        let (ok, why) = state.act(
+        let (country, mut amount, what) = order;
+        let (mut ok, mut why) = state.act(
             tools,
             lease,
             "hoi4_trade_set",
             json!({"resource": resource, "country": country, "amount": amount}),
             "tj",
         )?;
+        // engineer 159: the offer window's own maximum is the most this seller gives now; the
+        // same order is sent once at it (p155a: 72 tungsten from Sweden refused three times
+        // against a maximum of 39, and the deficit stayed open)
+        if !ok && super::plan_military::code(&why) == "amount_above_available" {
+            if let Some(max) = window_maximum(&why).filter(|m| *m > 0 && *m < amount) {
+                let first = why.clone();
+                amount = max;
+                (ok, why) = state.act(
+                    tools,
+                    lease,
+                    "hoi4_trade_set",
+                    json!({"resource": resource, "country": country, "amount": amount}),
+                    "tj",
+                )?;
+                why = format!("{why} (at the window's maximum after: {first})");
+            }
+        }
         if !ok {
             state.skip(now, "mtradej", "x", DAY);
             state.skip(
@@ -9881,6 +9907,15 @@ fn air_plan_batch(
 mod tests {
     use super::super::{date_hour, extras_step, tick};
     use super::*;
+
+    #[test]
+    fn the_offer_windows_maximum_is_read_from_its_refusal() {
+        assert_eq!(
+            window_maximum("amount_above_available: The window's maximum is 39 units"),
+            Some(39)
+        );
+        assert_eq!(window_maximum("amount_above_available: busy"), None);
+    }
     use crate::error::Error;
     use std::cell::RefCell;
 
