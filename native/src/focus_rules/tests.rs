@@ -399,3 +399,44 @@ fn live_facts_come_from_the_read_tools() {
     assert_eq!(state("ZZA_dlc_branch")["state"], "unknown");
     assert_eq!(state("ZZA_late")["state"], "unavailable");
 }
+
+#[test]
+fn a_focus_chain_counts_the_days_still_before_a_deadline() {
+    let mut catalog = Catalog::default();
+    catalog.add_focus_file(
+        r#"focus_tree = { id = t
+            focus = { id = A cost = 10 }
+            focus = { id = B cost = 5 prerequisite = { focus = A } }
+            focus = { id = C cost = 7 }
+            focus = { id = D cost = 3 prerequisite = { focus = B focus = C } prerequisite = { focus = A } }
+            focus = { id = E prerequisite = { focus = A } }
+        }"#,
+    );
+    // without the defines' days per point nothing is timed
+    let none = json!({"tag": "ZZA", "completed": []});
+    assert_eq!(catalog.chain("D", &Snapshot(none.clone())), None);
+    catalog.set_days_per_point(focus_point_days(
+        "NFocus = {\n\tFOCUS_POINT_DAYS = 7,  -- a week\n}",
+    ));
+    assert_eq!(catalog.days("A"), Some(70.0));
+    // D needs A (its second group) and B or C: with A needed anyway, B adds 35 days and C 49,
+    // so B is taken and A counted once
+    let (chain, days) = catalog.chain("D", &Snapshot(none)).unwrap();
+    assert_eq!(chain, ["A", "B", "D"]);
+    assert_eq!(days, (10.0 + 5.0 + 3.0) * 7.0);
+    // a completed prerequisite takes no time
+    let done_a = json!({"tag": "ZZA", "completed": ["A"]});
+    let (chain, days) = catalog.chain("D", &Snapshot(done_a)).unwrap();
+    assert_eq!(chain, ["B", "D"]);
+    assert_eq!(days, 56.0);
+    // a focus without a cost cannot be timed
+    assert_eq!(
+        catalog.chain("E", &Snapshot(json!({"tag": "ZZA", "completed": []}))),
+        None
+    );
+    assert_eq!(focus_point_days("FOCUS_POINT_DAYS_X = 3"), None);
+    // every member of an open group serves D, also the one the shortest chain does not take
+    let mut serving = catalog.serving("D", &Snapshot(json!({"tag": "ZZA", "completed": ["A"]})));
+    serving.sort();
+    assert_eq!(serving, ["B", "C", "D"]);
+}

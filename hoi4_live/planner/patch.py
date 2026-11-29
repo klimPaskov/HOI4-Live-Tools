@@ -23,7 +23,7 @@ import copy
 DETAIL_KEYS = {
     "research_path", "research_priority", "research_fallback", "research_fallback_prefixes",
     "research_fallback_categories", "research_fallback_exclude", "research_bonuses",
-    "focus_path", "focus_fallback",
+    "focus_path", "focus_fallback", "focus_when", "focus_harmless",
     "politics", "politics_auto", "decisions", "decision_rules", "event_rules", "event_options",
     "production", "production_priority", "production_min_idle", "stockpile_targets", "auto_import",
     "training", "training_rules", "disband", "templates", "designs", "mio", "trade", "doctrines",
@@ -32,7 +32,7 @@ DETAIL_KEYS = {
     "air_plan", "navy", "manage", "alarms", "occupation", "vp_targets", "hold_targets", "intelligence",
     "war",  # its sub-keys other than the strategy ones below
 }
-STRATEGY_KEYS = {"goal", "phases", "checkpoints", "horizons", "contingencies", "force_posture", "army_layout",
+STRATEGY_KEYS = {"goal", "phases", "checkpoints", "focus_deadlines", "horizons", "contingencies", "force_posture", "army_layout",
                  "army_group", "armies", "war_by_phase", "peace", "diplomacy", "faction", "invasions",
                  "war.enemies", "war.axes", "war.theatre", "war.guard_states"}
 OPS = ("extend", "replace_tail", "set", "add", "remove")

@@ -48,6 +48,15 @@
 //!   focus_when             {focus key: predicate}: that focus is kept for its window: not started
 //!                          while the predicate does not hold (false or unknown); the keys after it
 //!                          go on meanwhile; the focus line names the keys kept and why
+//!   focus_deadlines        {focus key: "YYYY.MM.DD"}: the focus must be completed by then; every
+//!                          checkpoint whose `must` names `focus_completed:<key>` is a deadline too.
+//!                          The focus files give each deadline's chain (the focus and its incomplete
+//!                          prerequisites, days at plain cost); slack = date - now - chain days. The
+//!                          startable chain key with the least slack goes first (path order breaks
+//!                          ties); a key in no open chain is a filler. A chain whose slack turns
+//!                          negative is named the day it happens (`checkpoint_missed`, `early`)
+//!   focus_harmless         focus keys that may fill the slot while deadline chains are open (no list:
+//!                          any key may); a filler longer than the least open slack waits either way
 //!   skip_hours             {"tech":72,"tech_fallback":168,"focus":24,"focus_blocked":240,"focus_unavailable":24}:
 //!                          game hours a refused key is left alone (defaults shown); all optional
 //!                          The digest carries one `research` line and one `focus` line per run (like `construction`)
@@ -1674,10 +1683,34 @@ struct Stages {
     /// Focuses a missed checkpoint needs (`focus_completed:` rows of its `must`), started ahead of
     /// the path until done: the plan's "revise" for a focus is the focus lane's order.
     focus_urgent: Vec<String>,
+    /// The focus deadlines' slack as last judged (game hour judged, rows), once a game day.
+    focus_slacks: Option<(GameHour, Vec<FocusSlack>)>,
+    /// Deadline keys whose chain can no longer finish by the date: named once, the day it happens.
+    focus_late: HashSet<String>,
+}
+
+/// One focus deadline of the plan and how much time its chain leaves.
+#[derive(Clone, Debug, PartialEq)]
+struct FocusSlack {
+    /// The focus that must be completed.
+    key: String,
+    /// By when (game hour) and where the date comes from (a checkpoint id or `focus_deadlines`).
+    by: GameHour,
+    source: String,
+    /// The focuses still to complete for it, prerequisites first (the shortest way).
+    chain: Vec<String>,
+    /// Every open focus that can serve it (all members of its open prerequisite groups, deep):
+    /// the plan may take another member than the shortest chain does.
+    serving: Vec<String>,
+    /// Game hours left after the chain's days at plain cost (negative: it cannot finish in time).
+    slack: GameHour,
 }
 
 /// Refused focuses one tick may open (each look costs seconds of the input lane).
 const FOCUS_PROBES_PER_TICK: u32 = 2;
+/// Path and fallback keys judged by the files per tick (one `hoi4_focus_available` takes 32).
+const FOCUS_ASK_PATH: usize = 28;
+const FOCUS_ASK_FALLBACK: usize = 4;
 /// GUI failures in a row after which a focus goes behind the other startable ones.
 const FOCUS_GUI_FAILS: u32 = 2;
 /// A focus refused again waits `2^n` times the blocked window, up to this many doublings.
@@ -4678,6 +4711,202 @@ fn research_lane(
     Ok(None)
 }
 
+/// The plan's focus deadlines: `focus_deadlines` {focus key: "YYYY.MM.DD"} and every checkpoint
+/// whose `must` names `focus_completed:<key>` (or `focus_done:<key>`) with its `by`; the earliest
+/// date per key, with where it comes from. Pure.
+fn focus_deadlines(plan: &Value) -> Vec<(String, GameHour, String)> {
+    let mut out: HashMap<String, (GameHour, String)> = HashMap::new();
+    let mut put = |key: &str, by: GameHour, source: String| {
+        let key = key.trim();
+        if key.is_empty() {
+            return;
+        }
+        match out.get(key) {
+            Some((at, _)) if *at <= by => {}
+            _ => {
+                out.insert(key.to_string(), (by, source));
+            }
+        }
+    };
+    if let Some(map) = plan["focus_deadlines"].as_object() {
+        for (key, date) in map {
+            if let Some(by) = date.as_str().and_then(crate::plan_predicate::date_hour) {
+                put(key, by, "focus_deadlines".into());
+            }
+        }
+    }
+    for c in list(plan, "checkpoints") {
+        let Some(by) = c["by"].as_str().and_then(crate::plan_predicate::date_hour) else {
+            continue;
+        };
+        let id = item_id(c).unwrap_or_default();
+        for must in list(c, "must") {
+            let Some(m) = must.as_str() else { continue };
+            if let Some(key) = m
+                .strip_prefix("focus_completed:")
+                .or_else(|| m.strip_prefix("focus_done:"))
+            {
+                put(key, by, format!("checkpoint {id}"));
+            }
+        }
+    }
+    let mut rows: Vec<(String, GameHour, String)> =
+        out.into_iter().map(|(k, (by, src))| (k, by, src)).collect();
+    rows.sort_by(|a, b| a.1.cmp(&b.1).then(a.0.cmp(&b.0)));
+    rows
+}
+
+/// The slack of every open focus deadline from the files' chain of each (hoi4_focus_available
+/// `chain`, `chain_days`): the date minus now minus the chain's days. A deadline the files cannot
+/// time is left out. Pure apart from the one read.
+fn focus_slacks(
+    tools: &dyn Tools,
+    deadlines: &[(String, GameHour, String)],
+    completed: &[String],
+    now: GameHour,
+) -> Vec<FocusSlack> {
+    let open: Vec<&(String, GameHour, String)> = deadlines
+        .iter()
+        .filter(|(k, _, _)| !completed.contains(k))
+        .take(32)
+        .collect();
+    if open.is_empty() {
+        return Vec::new();
+    }
+    let keys: Vec<&String> = open.iter().map(|(k, _, _)| k).collect();
+    let Ok(reply) = tools.call("hoi4_focus_available", &json!({"focuses": keys})) else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for (key, by, source) in open {
+        let Some(row) = list(&reply, "focuses")
+            .iter()
+            .find(|r| r["focus"].as_str() == Some(key.as_str()))
+            .cloned()
+        else {
+            continue;
+        };
+        let Some(days) = row["chain_days"].as_f64() else {
+            continue;
+        };
+        out.push(FocusSlack {
+            key: key.clone(),
+            by: *by,
+            source: source.clone(),
+            chain: strings(&row, "chain"),
+            serving: strings(&row, "serving"),
+            slack: by - now - (days * DAY as f64).round() as GameHour,
+        });
+    }
+    out
+}
+
+/// The path with the deadline chains first: the path keys that serve an open deadline ordered by
+/// the least slack of the deadlines they serve, the chain's own keys first, then path order; then
+/// the other path keys in their order. Pure.
+fn deadline_first(path: &[String], slacks: &[FocusSlack]) -> Vec<String> {
+    // path key -> (least slack of the deadlines it serves, its place in that chain: a key the
+    // shortest chain does not take comes after the chain's own keys)
+    let mut least: HashMap<&str, (GameHour, usize)> = HashMap::new();
+    for s in slacks {
+        for key in path {
+            let at = match s.chain.iter().position(|c| c == key) {
+                Some(at) => at,
+                None if s.serving.contains(key) => s.chain.len(),
+                None => continue,
+            };
+            let best = least.entry(key.as_str()).or_insert((s.slack, at));
+            *best = (*best).min((s.slack, at));
+        }
+    }
+    // only keys the plan lists move: a prerequisite group's other members may exclude the
+    // plan's own branch, so the lane never starts an unlisted one for a deadline
+    let mut chained: Vec<String> = path
+        .iter()
+        .filter(|k| least.contains_key(k.as_str()))
+        .cloned()
+        .collect();
+    // a stable sort: path order breaks ties
+    chained.sort_by_key(|k| least[k.as_str()]);
+    chained.extend(
+        path.iter()
+            .filter(|k| !least.contains_key(k.as_str()))
+            .cloned(),
+    );
+    chained
+}
+
+/// Whether a key may fill the slot while deadline chains are open: a chain key always; another
+/// key only when the plan marks it harmless (`focus_harmless`; with no such list every key may)
+/// and, when its days are known, only when they fit in the least slack of the open chains (a
+/// filler longer than that makes a deadline fail). Returns why not. Pure.
+fn filler_refusal(
+    key: &str,
+    plan: &Value,
+    slacks: &[FocusSlack],
+    days: Option<f64>,
+) -> Option<String> {
+    if slacks.is_empty()
+        || slacks
+            .iter()
+            .any(|s| s.chain.iter().chain(&s.serving).any(|c| c == key))
+    {
+        return None;
+    }
+    if let Some(harmless) = plan["focus_harmless"].as_array() {
+        if !harmless.iter().any(|h| h.as_str() == Some(key)) {
+            return Some("not a deadline chain's and not marked harmless (focus_harmless)".into());
+        }
+    }
+    let tight = slacks
+        .iter()
+        .filter(|s| s.slack >= 0)
+        .min_by_key(|s| s.slack)?;
+    let days = days?;
+    let hours = (days * DAY as f64).round() as GameHour;
+    (hours > tight.slack).then(|| {
+        format!(
+            "a filler of {days:.0} days would make {} late (its chain leaves {} days to {})",
+            tight.key,
+            tight.slack / DAY,
+            tight.source
+        )
+    })
+}
+
+/// Judge the deadlines once a game day; a deadline whose chain can no longer finish in time is
+/// named once, the day it happens, as a missed checkpoint (the feed wakes the player and the
+/// strategist; the checkpoint itself is still judged on its date).
+fn judge_focus_deadlines(
+    state: &mut State,
+    tools: &dyn Tools,
+    plan: &Value,
+    completed: &[String],
+    now: GameHour,
+) -> Vec<FocusSlack> {
+    if let Some((at, rows)) = &state.stages.focus_slacks {
+        if now - *at < DAY {
+            return rows.clone();
+        }
+    }
+    let deadlines = focus_deadlines(plan);
+    let rows = focus_slacks(tools, &deadlines, completed, now);
+    for s in rows.iter().filter(|s| s.slack < 0) {
+        if !state.stages.focus_late.insert(s.key.clone()) {
+            continue;
+        }
+        let detail = json!({"focus": s.key, "by": s.by, "source": s.source, "chain": s.chain,
+            "late_days": (-s.slack + DAY - 1) / DAY, "early": true, "game_hour": now});
+        crate::watch::feed().note(crate::watch::CHECKPOINT_MISSED, true, detail.clone());
+        state
+            .strategy
+            .news
+            .push(json!({"kind": crate::watch::CHECKPOINT_MISSED, "detail": detail}));
+    }
+    state.stages.focus_slacks = Some((now, rows.clone()));
+    rows
+}
+
 /// The national focus (a lane): the next focus of the path, else the fallback. Its stage line
 /// is also the lane's note, so the no_national_focus row quotes it (t1939n, 27 Nov 2026: the
 /// line lived in the digest alone and the row read "no reason given" for 81 days).
@@ -4781,14 +5010,19 @@ fn focus_lane_inner(
     now: GameHour,
 ) -> Result<Option<String>> {
     let focus = tools.call("hoi4_focus_completed", &json!({"limit": 100}))?;
+    // the deadlines are judged every day, a focus running or not: a chain that can no longer
+    // finish in time is named the day it happens
+    let slacks = judge_focus_deadlines(state, tools, plan, &strings(&focus, "completed"), now);
     if let Some(active) = focus["active_key"].as_str() {
         state.stages.focus = Some((format!("focus: active {active}"), false));
     } else {
         let completed = strings(&focus, "completed");
         state.stages.focus_urgent.retain(|k| !completed.contains(k));
+        // the chain with the least slack to its deadline goes first (the plan's path order
+        // breaks ties and orders the rest)
         let path = focus_order(
             &state.stages.focus_urgent,
-            &strings(plan, "focus_path"),
+            &deadline_first(&strings(plan, "focus_path"), &slacks),
             &completed,
             &state.stages.focus_gui_fails,
         );
@@ -4837,6 +5071,7 @@ fn focus_lane_inner(
                     !completed.contains(*f)
                         && !state.skipped(now, "focus", f)
                         && !window.contains_key(*f)
+                        && filler_refusal(f, plan, &slacks, None).is_none()
                 })
                 .cloned()
                 .collect()
@@ -4854,8 +5089,21 @@ fn focus_lane_inner(
                 state.ledger_forget("hoi4_focus_start", &json!({"focus": key}));
             }
         }
-        let mut candidates: Vec<String> = startable(state, &path).into_iter().take(8).collect();
-        candidates.extend(startable(state, &fallback).into_iter().take(4));
+        // As many keys as one files question takes (FOCUS_ASK_PATH + FOCUS_ASK_FALLBACK = 32): a
+        // key the files call unavailable costs no input, so a short list let the keys the files
+        // refuse every day fill it and hide an unjudged key behind them, and the rescue then
+        // started file-available keys after it (bu4g, 29 Nov 2026: eight refused path keys hid
+        // GER_danzig_or_war, unknown on has_civil_war, while Molotov-Ribbentrop and Anti-Comintern
+        // started ahead of it)
+        let mut candidates: Vec<String> = startable(state, &path)
+            .into_iter()
+            .take(FOCUS_ASK_PATH)
+            .collect();
+        candidates.extend(
+            startable(state, &fallback)
+                .into_iter()
+                .take(FOCUS_ASK_FALLBACK),
+        );
         // What the game's own files and the readable state settle is asked first, without input:
         // a focus known to be unavailable is never opened (one shakedown opened three such
         // focuses about a hundred times at 7 to 12 s each).
@@ -4890,8 +5138,15 @@ fn focus_lane_inner(
                     state.bad.remove(&skip_key("focus", &key));
                     state.ledger_forget("hoi4_focus_start", &json!({"focus": key}));
                 }
-                candidates = startable(state, &path).into_iter().take(8).collect();
-                candidates.extend(startable(state, &fallback).into_iter().take(4));
+                candidates = startable(state, &path)
+                    .into_iter()
+                    .take(FOCUS_ASK_PATH)
+                    .collect();
+                candidates.extend(
+                    startable(state, &fallback)
+                        .into_iter()
+                        .take(FOCUS_ASK_FALLBACK),
+                );
                 known = focus_verdicts(tools, &candidates);
             }
         }
@@ -4907,6 +5162,16 @@ fn focus_lane_inner(
         // same second, all unjudged).
         let mut unjudged_tried = false;
         for key in candidates {
+            if let Some(why) = filler_refusal(&key, plan, &slacks, known.days.get(&key).copied()) {
+                // a filler that would make a deadline late waits for the chain (read again
+                // after a game day, no input spent)
+                state.skip(now, "focus", &key, DAY);
+                state
+                    .stages
+                    .focus_why
+                    .insert(key, format!("filler held: {why}"));
+                continue;
+            }
             if let Some(what) = known.unknown.get(&key) {
                 if unjudged_tried {
                     state.stages.focus_why.insert(
@@ -5038,16 +5303,43 @@ fn focus_lane_inner(
             let open: Vec<String> = path
                 .iter()
                 .chain(&fallback)
-                .filter(|f| !completed.contains(*f) && !window.contains_key(*f))
+                .filter(|f| {
+                    !completed.contains(*f)
+                        && !window.contains_key(*f)
+                        && filler_refusal(f, plan, &slacks, None).is_none()
+                })
                 .take(32)
                 .cloned()
                 .collect();
             if !open.is_empty() {
                 if let Ok(reply) = tools.call("hoi4_focus_available", &json!({"focuses": open})) {
+                    // an unjudged key the game has not refused stands in its place in the
+                    // order: a file-available key behind it does not jump it (bu4g); it is
+                    // tried, and the game decides
+                    let unjudged: Vec<String> = list(&reply, "focuses")
+                        .iter()
+                        .filter(|r| r["state"] == json!("unknown"))
+                        .filter_map(|r| r["focus"].as_str().map(str::to_string))
+                        .filter(|k| {
+                            !state.skipped(now, "focus", k)
+                                && !state.stages.focus_refused.contains_key(k)
+                        })
+                        .collect();
+                    // a filler too long for the least slack is no rescue either
                     let ready: Vec<String> = list(&reply, "focuses")
                         .iter()
-                        .filter(|r| r["state"] == json!("available"))
-                        .filter_map(|r| r["focus"].as_str().map(str::to_string))
+                        .filter(|r| {
+                            r["state"] == json!("available")
+                                || r["focus"]
+                                    .as_str()
+                                    .is_some_and(|k| unjudged.iter().any(|u| u == k))
+                        })
+                        .filter_map(|r| {
+                            let key = r["focus"].as_str()?;
+                            filler_refusal(key, plan, &slacks, r["days"].as_f64())
+                                .is_none()
+                                .then(|| key.to_string())
+                        })
                         .collect();
                     // `open` is in focus_order: a key the GUI failed comes after every other
                     // ready one, so the rescue never sends it again while another can start
@@ -5065,6 +5357,9 @@ fn focus_lane_inner(
                             })
                         })
                         .cloned()
+                        // after this tick's refusal an unjudged key waits for the next tick,
+                        // and nothing behind it starts meanwhile
+                        .filter(|k| !(unjudged_tried && unjudged.contains(k)))
                     {
                         state.ledger_forget("hoi4_focus_start", &json!({"focus": key}));
                         let (ok, why) = state.act(
@@ -14968,6 +15263,8 @@ struct FocusVerdicts {
     unknown: HashMap<String, String>,
     /// the countries at war with the player, sorted and joined (None: not read)
     wars: Option<String>,
+    /// key -> the days the focus takes at plain cost (when the files time it)
+    days: HashMap<String, f64>,
 }
 
 /// Ask `hoi4_focus_available` about `keys`. A server without the tool, a game whose files
@@ -15000,6 +15297,9 @@ fn focus_verdicts(tools: &dyn Tools, keys: &[String]) -> FocusVerdicts {
         let Some(key) = row["focus"].as_str() else {
             continue;
         };
+        if let Some(days) = row["days"].as_f64() {
+            out.days.insert(key.to_string(), days);
+        }
         if row["state"] == json!("unknown") {
             let what: String = row["unknown"][0]
                 .as_str()
@@ -25359,6 +25659,188 @@ mod tests {
         );
         // No refusal was counted: the game was never asked.
         assert!(state.stages.focus_refused.is_empty());
+    }
+
+    fn deadline_reads(c2_chain_days: f64, c1: &str) -> Fake {
+        fake(vec![
+            ("hoi4_research", json!({"slots": [{"researching": "x"}]})),
+            (
+                "hoi4_focus_completed",
+                json!({"active_key": null, "completed": ["Done"]}),
+            ),
+            (
+                "hoi4_focus_available",
+                json!({"wars": [], "focuses": [
+                    {"focus": "F", "state": "available", "days": 70.0, "chain": ["F"], "chain_days": 70.0},
+                    {"focus": "C1", "state": c1, "why": ["needs X"], "days": 35.0, "chain": ["C1"], "chain_days": 35.0},
+                    {"focus": "C2", "state": "unavailable", "why": ["needs C1"], "days": 35.0,
+                     "chain": ["C1", "C2"], "chain_days": c2_chain_days}]}),
+            ),
+        ])
+    }
+
+    #[test]
+    fn the_chain_with_the_least_slack_goes_first_and_a_long_filler_waits() {
+        // the path lists a 70-day filler first; the checkpoint wants C2 (after C1, 70 days in
+        // all) within 100 days: 30 days of slack, so C1 starts and the filler waits
+        let reads = deadline_reads(70.0, "available");
+        let tools = ActionReplies {
+            reads: &reads,
+            actions: RefCell::new(vec![]),
+            replies: RefCell::new([Ok(json!({"receipt": {"status": "Verified"}}))].into()),
+        };
+        let mut state = State::default();
+        let t0 = crate::plan_predicate::date_hour("1936.1.1").unwrap();
+        let by = crate::plan_predicate::date_hour("1936.4.10").unwrap();
+        let days_to = (by - t0) / DAY;
+        assert!((95..=105).contains(&days_to), "{days_to}");
+        let plan = json!({"focus_path": ["F", "C1"],
+            "checkpoints": [{"id": "cp_c2", "by": "1936.4.10", "must": ["focus_completed:C2"]}]});
+        tick(&mut state, &tools, &plan, "l", t0).unwrap();
+        assert_eq!(focus_starts(&tools), ["C1"]);
+        assert!(state.strategy.news.is_empty(), "{:?}", state.strategy.news);
+        // C1 cannot start yet: the 70-day filler still waits, nothing starts
+        let reads = deadline_reads(70.0, "unavailable");
+        let tools = ActionReplies {
+            reads: &reads,
+            actions: RefCell::new(vec![]),
+            replies: RefCell::new([Ok(json!({"receipt": {"status": "Verified"}}))].into()),
+        };
+        let mut state = State::default();
+        tick(&mut state, &tools, &plan, "l", t0).unwrap();
+        assert!(
+            focus_starts(&tools).is_empty(),
+            "{:?}",
+            focus_starts(&tools)
+        );
+        assert!(
+            state
+                .stages
+                .focus_why
+                .get("F")
+                .is_some_and(|w| w.starts_with("filler held")),
+            "{:?}",
+            state.stages.focus_why
+        );
+    }
+
+    #[test]
+    fn a_deadline_its_chain_can_no_longer_meet_is_named_the_day_it_happens() {
+        let reads = deadline_reads(140.0, "available");
+        let tools = ActionReplies {
+            reads: &reads,
+            actions: RefCell::new(vec![]),
+            replies: RefCell::new(
+                [
+                    Ok(json!({"receipt": {"status": "Verified"}})),
+                    Ok(json!({"receipt": {"status": "Verified"}})),
+                ]
+                .into(),
+            ),
+        };
+        let mut state = State::default();
+        let t0 = crate::plan_predicate::date_hour("1936.1.1").unwrap();
+        let plan = json!({"focus_path": ["F", "C1"],
+            "focus_deadlines": {"C2": "1936.4.10"}});
+        tick(&mut state, &tools, &plan, "l", t0).unwrap();
+        let named: Vec<&Value> = state
+            .strategy
+            .news
+            .iter()
+            .filter(|n| n["kind"] == json!(crate::watch::CHECKPOINT_MISSED))
+            .collect();
+        assert_eq!(named.len(), 1, "{:?}", state.strategy.news);
+        assert_eq!(named[0]["detail"]["focus"], json!("C2"));
+        assert_eq!(named[0]["detail"]["source"], json!("focus_deadlines"));
+        // the late chain still goes first; with no slack left the filler is not held for it
+        assert_eq!(focus_starts(&tools).first().map(String::as_str), Some("C1"));
+        // named once
+        tick(&mut state, &tools, &plan, "l", t0 + 2 * DAY).unwrap();
+        let again = state
+            .strategy
+            .news
+            .iter()
+            .filter(|n| n["kind"] == json!(crate::watch::CHECKPOINT_MISSED))
+            .count();
+        assert_eq!(again, 1);
+    }
+
+    #[test]
+    fn deadlines_come_from_the_plans_map_and_its_focus_checkpoints() {
+        let plan = json!({"focus_deadlines": {"A": "1937.1.1", "B": "bad"},
+            "checkpoints": [
+                {"id": "c1", "by": "1936.6.1", "must": ["focus_completed:A", "date >= 1936.1.1"]},
+                {"id": "c2", "by": "1936.9.1", "must": ["focus_done:C"]},
+                {"id": "c3", "must": ["focus_completed:D"]}]});
+        let rows = focus_deadlines(&plan);
+        let keys: Vec<(&str, &str)> = rows
+            .iter()
+            .map(|(k, _, s)| (k.as_str(), s.as_str()))
+            .collect();
+        // the earliest date per key wins; a checkpoint with no date names none
+        assert_eq!(keys, [("A", "checkpoint c1"), ("C", "checkpoint c2")]);
+    }
+
+    #[test]
+    fn fillers_come_only_from_harmless_rows_and_only_when_they_fit_the_slack() {
+        let slack = |key: &str, chain: &[&str], days: i64| FocusSlack {
+            key: key.into(),
+            by: 0,
+            source: "checkpoint x".into(),
+            chain: chain.iter().map(|c| c.to_string()).collect(),
+            serving: Vec::new(),
+            slack: days * DAY,
+        };
+        let slacks = vec![slack("D", &["C", "D"], 20), slack("E", &["E"], 50)];
+        let open = json!({});
+        assert_eq!(filler_refusal("C", &open, &slacks, Some(90.0)), None);
+        assert_eq!(filler_refusal("F", &open, &slacks, Some(14.0)), None);
+        assert!(
+            filler_refusal("F", &open, &slacks, Some(35.0)).is_some_and(|w| w.contains("D late"))
+        );
+        let marked = json!({"focus_harmless": ["F"]});
+        assert_eq!(filler_refusal("F", &marked, &slacks, Some(14.0)), None);
+        assert!(filler_refusal("G", &marked, &slacks, Some(7.0)).is_some());
+        // the path: chains by least slack (C and D before E), then the rest in path order
+        let path: Vec<String> = ["F", "E", "D", "G", "C"]
+            .iter()
+            .map(|k| k.to_string())
+            .collect();
+        assert_eq!(deadline_first(&path, &slacks), ["C", "D", "E", "F", "G"]);
+        // G is another member of D's open prerequisite group: it serves D, so it is no filler
+        // and moves up behind the chain's own keys; an unlisted chain key never joins the path
+        let mut serving = slacks.clone();
+        serving[0].serving = vec!["G".into(), "X".into()];
+        assert_eq!(filler_refusal("G", &marked, &serving, Some(700.0)), None);
+        assert_eq!(deadline_first(&path, &serving), ["C", "D", "G", "E", "F"]);
+        assert_eq!(deadline_first(&path, &[]), path);
+        // with no open deadline nothing is a filler
+        assert_eq!(filler_refusal("G", &marked, &[], Some(700.0)), None);
+    }
+
+    #[test]
+    fn keys_the_files_refuse_every_day_never_hide_an_unjudged_key_from_its_turn() {
+        // nine path keys the files refuse, then an unjudged key U, then a file-available A: U is
+        // tried before A (bu4g: Molotov-Ribbentrop and Anti-Comintern started ahead of Danzig)
+        let mut rows: Vec<(String, &str, &str)> = (0..9)
+            .map(|i| (format!("R{i}"), "unavailable", "needs X"))
+            .collect();
+        rows.push(("U".into(), "unknown", "has_civil_war"));
+        rows.push(("A".into(), "available", ""));
+        let rows: Vec<(&str, &str, &str)> =
+            rows.iter().map(|(k, s, w)| (k.as_str(), *s, *w)).collect();
+        let reads = focus_reads_knowing(&rows, &[]);
+        let tools = ActionReplies {
+            reads: &reads,
+            actions: RefCell::new(vec![]),
+            replies: RefCell::new([Ok(json!({"receipt": {"status": "Verified"}}))].into()),
+        };
+        let mut state = State::default();
+        let mut path: Vec<String> = (0..9).map(|i| format!("R{i}")).collect();
+        path.extend(["U".to_string(), "A".to_string()]);
+        let plan = json!({"focus_path": path});
+        tick(&mut state, &tools, &plan, "l", START).unwrap();
+        assert_eq!(focus_starts(&tools), ["U"]);
     }
 
     #[test]

@@ -56,6 +56,8 @@ pub struct Focus {
     /// Each group needs one completed member.
     pub prerequisites: Vec<Vec<String>>,
     pub exclusive: Vec<String>,
+    /// Focus points (`cost`); each point takes the game's FOCUS_POINT_DAYS days.
+    pub cost: Option<f64>,
     available: Vec<Vec<Entry>>,
     bypass: Vec<Vec<Entry>>,
     allow_branch: Vec<Vec<Entry>>,
@@ -72,6 +74,8 @@ pub struct Catalog {
     scripted: HashMap<String, Vec<Entry>>,
     /// Focuses some script unlocks (`unlock_national_focus`).
     unlockable: HashSet<String>,
+    /// Days one focus point takes (`NFocus.FOCUS_POINT_DAYS` of `common/defines`).
+    days_per_point: Option<f64>,
 }
 
 /// The effect that opens a focus from script.
@@ -96,6 +100,25 @@ fn blocks(block: &[Entry], key: &str) -> Vec<Vec<Entry>> {
             Val::Scalar(_) => None,
         })
         .collect()
+}
+
+/// `FOCUS_POINT_DAYS = <n>` of a defines file (the days one focus point takes).
+fn focus_point_days(defines: &str) -> Option<f64> {
+    defines
+        .lines()
+        .map(str::trim_start)
+        .find(|l| {
+            l.strip_prefix("FOCUS_POINT_DAYS")
+                .is_some_and(|rest| rest.trim_start().starts_with('='))
+        })
+        .and_then(|l| l.split('=').nth(1))
+        .and_then(|v| {
+            v.trim()
+                .split(|c: char| !(c.is_ascii_digit() || c == '.'))
+                .next()
+                .and_then(|n| n.parse::<f64>().ok())
+        })
+        .filter(|d| *d > 0.0)
 }
 
 impl Catalog {
@@ -167,6 +190,7 @@ impl Catalog {
                 .iter()
                 .flat_map(|group| scalars(group, "focus"))
                 .collect(),
+            cost: body.number("cost"),
             available: blocks(body, "available"),
             bypass: blocks(body, "bypass"),
             allow_branch: blocks(body, "allow_branch"),
@@ -234,8 +258,104 @@ impl Catalog {
                     }
                 }
             }
+            catalog.days_per_point =
+                std::fs::read_to_string(dir.join("common/defines/00_defines.lua"))
+                    .ok()
+                    .and_then(|t| focus_point_days(&t));
             catalog
         })
+    }
+    /// Set the days one focus point takes (the defines' FOCUS_POINT_DAYS; tests and loaders).
+    pub fn set_days_per_point(&mut self, days: Option<f64>) {
+        self.days_per_point = days;
+    }
+    /// Days the focus takes at its plain cost (no focus-speed modifier): None when its cost or
+    /// the days per point are not known.
+    pub fn days(&self, id: &str) -> Option<f64> {
+        Some(self.focuses.get(id)?.cost? * self.days_per_point?)
+    }
+    /// The focuses still to complete before and including `id`, in an order the slot can take
+    /// them (prerequisites first), and their days at plain cost: for each prerequisite group no
+    /// member of which is completed, the member whose own chain is the shortest. None when a
+    /// needed focus is unknown, its days unknown, or a completion cannot be read.
+    pub fn chain(&self, id: &str, facts: &dyn Facts) -> Option<(Vec<String>, f64)> {
+        let mut order: Vec<String> = Vec::new();
+        self.chain_into(id, facts, &mut order, 0)?;
+        let days = order.iter().map(|f| self.days(f)).sum::<Option<f64>>()?;
+        Some((order, days))
+    }
+    /// Every focus not completed that can serve `id`: the members of each of its prerequisite
+    /// groups with no completed member, and theirs in turn (a plan may take another member of a
+    /// group than the shortest chain does). Bounded by the tree's depth.
+    pub fn serving(&self, id: &str, facts: &dyn Facts) -> Vec<String> {
+        let mut out: Vec<String> = Vec::new();
+        let mut todo: Vec<(String, u32)> = vec![(id.to_string(), 0)];
+        while let Some((key, depth)) = todo.pop() {
+            if depth > 64 || out.contains(&key) || facts.completed(&key) == Truth::True {
+                continue;
+            }
+            out.push(key.clone());
+            let Some(focus) = self.focuses.get(&key) else {
+                continue;
+            };
+            for group in &focus.prerequisites {
+                if group.iter().any(|p| facts.completed(p) == Truth::True) {
+                    continue;
+                }
+                todo.extend(group.iter().map(|p| (p.clone(), depth + 1)));
+            }
+        }
+        out
+    }
+    fn chain_into(
+        &self,
+        id: &str,
+        facts: &dyn Facts,
+        order: &mut Vec<String>,
+        depth: u32,
+    ) -> Option<()> {
+        if order.iter().any(|f| f == id) {
+            return Some(());
+        }
+        match facts.completed(id) {
+            Truth::True => return Some(()),
+            Truth::Unknown => return None,
+            Truth::False => {}
+        }
+        // a tree deeper than any game's is a loop in a mod's files
+        if depth > 64 {
+            return None;
+        }
+        let focus = self.focuses.get(id)?;
+        // the groups with one member first: what they bring is needed anyway, and a choice in a
+        // group of several then counts it as listed
+        let mut groups: Vec<&Vec<String>> = focus.prerequisites.iter().collect();
+        groups.sort_by_key(|g| g.len());
+        for group in groups {
+            let parts: Vec<Truth> = group.iter().map(|p| facts.completed(p)).collect();
+            if parts.contains(&Truth::True) {
+                continue;
+            }
+            if parts.contains(&Truth::Unknown) {
+                return None;
+            }
+            // the member whose own remaining chain (beyond what is already listed) is shortest
+            let best = group
+                .iter()
+                .filter_map(|member| {
+                    let mut trial = order.clone();
+                    self.chain_into(member, facts, &mut trial, depth + 1)?;
+                    let extra = trial[order.len()..]
+                        .iter()
+                        .map(|f| self.days(f))
+                        .sum::<Option<f64>>()?;
+                    Some((extra, trial))
+                })
+                .min_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal))?;
+            *order = best.1;
+        }
+        order.push(id.to_string());
+        Some(())
     }
     pub fn len(&self) -> usize {
         self.focuses.len()
