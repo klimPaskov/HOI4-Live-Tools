@@ -346,6 +346,30 @@ class MonitorTest(unittest.TestCase):
         det._plan_rules({})
         assert det.issues["checkpoint_missed:cp_f"]["lane"] == "focus"
 
+    def test_a_doctrine_counted_done_that_the_game_does_not_hold_is_named(self):
+        # build-up 1 (29 Nov 2026): Grand Battleplan counted done from 1936.12, Mobile Warfare read all along
+        plan = {"doctrines": [
+            {"id": "gbp", "folder": "land", "grand_doctrine": "grand_battleplan", "subdoctrine": "grand_assault",
+             "track": "operations"},
+            {"id": "inf", "folder": "land", "subdoctrine": "commandos", "track": "infantry"}]}
+        state = {"done": {"doc:id:gbp:grand": 1, "doc:id:inf": 1}}
+        det = Detector(str(self.tmp), plan=plan, plan_state=state)
+        det.date = "1937.06.01.00"
+        det.days = game_days(det.date)
+        held = {"doctrines": {"folders": [{"folder": "land", "grand_doctrine": "new_mobile_warfare",
+                                           "tracks": [{"track": "infantry", "subdoctrine": "commandos"},
+                                                      {"track": "operations", "subdoctrine": None}]}]}}
+        out = det._plan_rules(held)
+        assert out == ["doctrine_done_not_held:gbp"], out
+        it = det.issues["doctrine_done_not_held:gbp"]
+        assert it["text"].startswith("plan says adopted, game says not") and "grand_battleplan" in it["text"]
+        assert it["class"] == "tool_use" and it["lane"] == "extras"
+        # once the game holds it nothing is raised; no doctrine read raises nothing
+        held["doctrines"]["folders"][0]["grand_doctrine"] = "grand_battleplan"
+        det2 = Detector(str(self.tmp / "b"), plan=plan, plan_state=state)
+        assert det2._doctrine_done_not_held(held) == []
+        assert det2._doctrine_done_not_held({}) == []
+
 
     def test_answers_are_constrained_to_allowed_actions(self):
         tmp_path = self.tmp
