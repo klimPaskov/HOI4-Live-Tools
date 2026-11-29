@@ -8531,11 +8531,11 @@ fn naval_queue_decide(
     ))
 }
 
-/// An empty naval line (0 dockyards asked) beside another line of the same equipment: it builds
-/// nothing and only lengthens the list (bu161c, 29 Nov 2026: ~400 empty convoy_1 lines from the
-/// floor step's adds; new lines could no longer be read back, so the 1937 fighter line was
-/// refused as action_uncertain). The highest index first; when every line of the equipment is
-/// empty the lowest one stays.
+/// An empty naval line (no active dockyard) beside another line of the same equipment: it builds
+/// nothing and only lengthens the list (bu161c, 29 Nov 2026: ~400 convoy_1 lines from the floor
+/// step's adds, each asking 1 dockyard of 10 and holding none; new lines could no longer be read
+/// back, so the 1937 fighter line was refused as action_uncertain). The highest index first; when
+/// every line of the equipment is empty the lowest one stays.
 fn empty_naval_duplicate(read: &[Value]) -> Option<(i64, String)> {
     let naval: Vec<(i64, &str, i64)> = read
         .iter()
@@ -8544,7 +8544,7 @@ fn empty_naval_duplicate(read: &[Value]) -> Option<(i64, String)> {
             (
                 l["entry_index"].as_i64().unwrap_or(-1),
                 text(&l["equipment_id"]),
-                l["factory_counters"]["requested_factories_raw_signed"]
+                l["factory_counters"]["active_factories_raw_signed"]
                     .as_i64()
                     .unwrap_or(0),
             )
@@ -8592,7 +8592,7 @@ fn naval_queue_rule(
         // the next empty duplicate on the next tick; a refusal rests a day
         state.skip(now, "mnq", "x", if ok { 0 } else { DAY });
         let line = format!(
-            "closed empty {equipment} line {index} (0 dockyards beside another {equipment} line): {ok}"
+            "closed empty {equipment} line {index} (no active dockyard, beside another {equipment} line): {ok}"
         );
         note(state, "naval_queue", line.clone());
         return Ok(Some(format!("naval queue: {line} {why}")));
@@ -14618,7 +14618,8 @@ mod tests {
     fn empty_duplicate_naval_lines_close_highest_first_and_one_stays() {
         let row = |i: i64, eq: &str, n: i64| {
             json!({"entry_index": i, "line_kind": "naval", "equipment_id": eq,
-                   "factory_counters": {"requested_factories_raw_signed": n}})
+                   "factory_counters": {"requested_factories_raw_signed": 1,
+                                        "active_factories_raw_signed": n}})
         };
         let mil = json!({"entry_index": 0, "line_kind": "military", "equipment_id": "convoy_1",
                          "factory_counters": {"requested_factories_raw_signed": 0}});
