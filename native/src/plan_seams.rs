@@ -248,6 +248,8 @@ const CP_WINDOW_REST_DAYS: i64 = 20 * 365;
 const CP_GENERAL_REST_DAYS: i64 = 180;
 /// The same rest at war: combat earns parent traits and skill within weeks.
 const CP_WAR_REST_DAYS: i64 = 14;
+/// The rest key of the generals picked by division count (no plan trait), as one.
+const CP_AUTO: &str = "(any general)";
 const CP_PICK_REFUSALS: &[&str] = &[
     "unknown_commander",
     "general_not_listed",
@@ -480,6 +482,11 @@ fn cp_spend_step(
             held.push(format!("{pick}: {why}"));
             continue;
         }
+        if trait_name.is_none() && state.skipped(now, "cpp", CP_AUTO) {
+            let why = state.seams.cp_why.get(CP_AUTO).cloned().unwrap_or_default();
+            held.push(format!("{pick}: not asked ({why})"));
+            continue;
+        }
         let mut args = json!({"general": general});
         match &trait_name {
             Some(t) => args["trait"] = json!(t),
@@ -558,6 +565,18 @@ fn cp_spend_step(
             let rest = (rest << repeats).min(CP_GENERAL_REST_DAYS.max(rest));
             state.skip(now, "cpp", &pick, rest * DAY);
             state.seams.cp_why.insert(pick.clone(), why.clone());
+            // In peace a general whose open slots show only locked traits has none because their
+            // parent traits are earned in combat, and so has every other general who has not
+            // fought: the next general is not opened for the same answer (bu150b/bu153b, 29 Nov
+            // 2026: Küchler, List, Weichs, Witzleben, Kesselring... refused 'every entry locked'
+            // one after another, 40 answers in two runs). The first war reading lifts it.
+            if trait_name.is_none() && !war && code == "no_enabled_trait" {
+                state.skip(now, "cpp", CP_AUTO, CP_GENERAL_REST_DAYS * DAY);
+                state.seams.cp_why.insert(
+                    CP_AUTO.to_string(),
+                    format!("{general} showed every assignable trait locked in peace"),
+                );
+            }
         }
         let line = format!("command power {cp:.0} of {max:.0}: trait for {pick}: {ok} {why}");
         note(state, key, line.clone());
@@ -2864,14 +2883,19 @@ mod tests {
         let peace = json!({"war": {"enemies": ["POL"]}});
         let mut state = State::default();
         step(clocked(&mut state, START), &f, &peace, "l", START).unwrap();
-        step(
-            clocked(&mut state, START + DAY + 1),
-            &f,
-            &peace,
-            "l",
-            START + DAY + 1,
-        )
-        .unwrap();
+        // the first general's 'every entry locked' answers for the others in peace: no second ask
+        assert_eq!(
+            step(
+                clocked(&mut state, START + DAY + 1),
+                &f,
+                &peace,
+                "l",
+                START + DAY + 1,
+            )
+            .unwrap(),
+            None
+        );
+        assert_eq!(actions(&f).len(), 1);
         assert_eq!(
             step(
                 clocked(&mut state, START + 2 * DAY + 2),
