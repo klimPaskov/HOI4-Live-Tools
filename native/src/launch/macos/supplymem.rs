@@ -80,6 +80,10 @@ const NODE_SLOT_LIMIT: usize = 128;
 const RAIL_PROVINCES: u64 = 0x08;
 const RAIL_INFO_VTABLE: u64 = 0x35a4748;
 const RAIL_STATUS: u64 = 0x10;
+/// `CProvinceRailwayInfo` +0x38: sorted array of 8-byte links {i32 neighbour province, i32 level}
+/// (data +0x38, count +0x44), read by the railway command's execution in 1.19.4.1 and 1.20.1.
+const RAIL_LINKS: u64 = 0x38;
+const LINK_STRIDE: u64 = 8;
 const STATUS_BUILDINGS: u64 = 0x38;
 const BUILDING_TEMPLATE: u64 = 0x1b0;
 const BUILDING_LEVEL: u64 = 0x40;
@@ -328,6 +332,66 @@ pub(super) fn province_rail(
         }
     }
     Ok(Some(out))
+}
+
+/// The railway links of a province as the game's railway network holds them: (neighbour
+/// province, railway level of the link between the two), sorted by neighbour. This is what the
+/// railway command's own execution reads (CBuildRailwayCommand, 1.20.1 0x100220f80 / 1.19.4.1
+/// 0x100220840: for each step of the path, the level stored at the step's province for the
+/// previous province, a missing link reading 0; the lowest of those against the target decides
+/// whether a line is queued). A province's `rail_way` building level is not that: it can read
+/// lower or higher than a given link through it (427 of 3213 provinces differ from their highest
+/// link in map/railways.txt), so the work a railway still needs is measured on these links.
+pub(super) fn province_links(
+    r: &Reader<'_>,
+    image: u64,
+    sys: &Systems,
+    province: i32,
+) -> Result<Vec<(i32, u32)>> {
+    let abi = r.string_abi();
+    let (_, data, count) =
+        r.array_header(sys.railway + fld(abi, &RAILWAY_MANAGER, RAIL_PROVINCES)?)?;
+    if province < 0 || province as usize >= count {
+        return Err(Error::new(
+            "invalid_index",
+            "Province outside the railway map",
+        ));
+    }
+    let info = r.u64(data + 8 * province as u64)?;
+    if info == 0 {
+        return Ok(Vec::new());
+    }
+    typed(r, image, info, RAIL_INFO_VTABLE, "province railway info")?;
+    let (_, links, n) = r.array_header(info + fld(abi, &RAIL_INFO, RAIL_LINKS)?)?;
+    if n > 64 {
+        return Err(Error::new(
+            "invalid_array",
+            format!(
+                "Province {province} reads {n} railway links (a province has a few neighbours)"
+            ),
+        ));
+    }
+    if n == 0 {
+        return Ok(Vec::new());
+    }
+    let raw = r.read(links, n * LINK_STRIDE as usize)?;
+    Ok(raw
+        .chunks_exact(LINK_STRIDE as usize)
+        .map(|c| {
+            (
+                i32::from_le_bytes(c[0..4].try_into().unwrap()),
+                u32::from_le_bytes(c[4..8].try_into().unwrap()),
+            )
+        })
+        .collect())
+}
+
+/// The level of the railway link between `a` and its neighbour `b` in `a`'s links (0: none).
+pub(super) fn link_level(links: &[(i32, u32)], b: i32) -> u32 {
+    links
+        .iter()
+        .find(|(n, _)| *n == b)
+        .map_or(0, |(_, level)| *level)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -626,6 +690,38 @@ mod tests {
         assert_eq!(
             province_rail(&r, IMAGE, &sys, 9).unwrap_err().code,
             "invalid_index"
+        );
+    }
+    #[test]
+    fn reads_province_railway_links_not_the_building_level() {
+        let mem = Mem::new();
+        let (_, sys) = world(&mem);
+        let r = Reader::new(&mem);
+        // province 6 reads rail_way 2 as a building; its links: to 5 at level 3, to 7 none
+        // stored, to 2 at level 1 (the game's own sorted pairs)
+        let infos = r.u64(sys.railway + RAIL_PROVINCES).unwrap();
+        let info = r.u64(infos + 8 * 6).unwrap();
+        let links = mem.alloc(0x40);
+        for (i, (n, l)) in [(2, 1), (5, 3)].iter().enumerate() {
+            mem.i32(links + 8 * i as u64, *n);
+            mem.i32(links + 8 * i as u64 + 4, *l);
+        }
+        mem.u64(info + RAIL_LINKS, links);
+        mem.i32(info + RAIL_LINKS + 8, 4);
+        mem.i32(info + RAIL_LINKS + 12, 2);
+        let got = province_links(&r, IMAGE, &sys, 6).unwrap();
+        assert_eq!(got, vec![(2, 1), (5, 3)]);
+        assert_eq!(link_level(&got, 5), 3);
+        assert_eq!(link_level(&got, 7), 0);
+        assert!(province_links(&r, IMAGE, &sys, 3).unwrap().is_empty());
+        assert_eq!(
+            province_links(&r, IMAGE, &sys, 9).unwrap_err().code,
+            "invalid_index"
+        );
+        mem.i32(info + RAIL_LINKS + 12, 5);
+        assert_eq!(
+            province_links(&r, IMAGE, &sys, 6).unwrap_err().code,
+            "invalid_array"
         );
     }
     fn division(mem: &Mem, need: f64, ratio: f64) -> u64 {

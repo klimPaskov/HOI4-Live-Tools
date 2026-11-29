@@ -662,18 +662,14 @@ pub(super) fn resolve(
                 ),
             )
         })?;
+        // laid: every LINK of the own part holds a railway in the game's network (a province's
+        // own railway level says nothing about the link to the next province of the way)
         let (i, laid) = live(process, &dir, |l| {
             let i = leg_end(&way, |q| l.own(q))?;
-            let mut laid = true;
-            for q in &way[..=i] {
-                let level = super::supplymem::province_rail(l.r, l.image, &l.sys, *q)?
-                    .map_or(0, |x| x.rail_level);
-                if level == 0 {
-                    laid = false;
-                    break;
-                }
-            }
-            Ok((i, laid))
+            let links = way_links(&way[..=i], |q| {
+                super::supplymem::province_links(l.r, l.image, &l.sys, q)
+            })?;
+            Ok((i, links.iter().all(|level| *level > 0)))
         })?;
         if i == 0 {
             return Err(Error::new(
@@ -694,7 +690,7 @@ pub(super) fn resolve(
                     "leg_built"
                 },
                 format!(
-                    "Every province of the own part of the way from {p} toward {asked_p} \
+                    "Every link of the own part of the way from {p} toward {asked_p} \
                      ({} of {} provinces, to province {}) already has a railway{}. Nothing was \
                      clicked",
                     i + 1,
@@ -878,22 +874,22 @@ pub(super) fn resolve(
 // itself, over own-controlled land, and the game's answer is the check.
 
 /// The province path a railway command carries from `from` to `to` (both ends included): the
-/// cheapest way through provinces `buildable` accepts, where a step into a province that already
-/// has a railway (`laid`) costs RAIL_STEP and any other step 10 (the network is re-used, as the
-/// game's own route finder does), at most `limit` provinces looked at. None when `to` is not
-/// reached. Each province is asked once.
+/// cheapest way through provinces `buildable` accepts, where a step along an existing railway link
+/// (`laid(p, q)`: the game's network holds a link between the two) costs RAIL_STEP and any other
+/// step 10 (the network is re-used, as the game's own route finder does), at most `limit`
+/// provinces looked at. None when `to` is not reached. Each province and each step is asked once.
 pub(super) fn command_way(
     neighbours: &HashMap<i32, Vec<i32>>,
     from: i32,
     to: i32,
     mut buildable: impl FnMut(i32) -> Result<bool>,
-    mut laid: impl FnMut(i32) -> Result<bool>,
+    mut laid: impl FnMut(i32, i32) -> Result<bool>,
     limit: usize,
 ) -> Result<Option<Vec<i32>>> {
     use std::cmp::Reverse;
     use std::collections::BinaryHeap;
     let mut ok: HashMap<i32, bool> = HashMap::new();
-    let mut rail: HashMap<i32, bool> = HashMap::new();
+    let mut rail: HashMap<(i32, i32), bool> = HashMap::new();
     let mut cost: HashMap<i32, u32> = HashMap::from([(from, 0)]);
     let mut back: HashMap<i32, i32> = HashMap::new();
     let mut heap = BinaryHeap::from([Reverse((0u32, from))]);
@@ -928,11 +924,11 @@ pub(super) fn command_way(
             if !usable {
                 continue;
             }
-            let on_rail = match rail.get(&q) {
+            let on_rail = match rail.get(&(p, q)) {
                 Some(v) => *v,
                 None => {
-                    let v = laid(q)?;
-                    rail.insert(q, v);
+                    let v = laid(p, q)?;
+                    rail.insert((p, q), v);
                     v
                 }
             };
@@ -947,17 +943,31 @@ pub(super) fn command_way(
     Ok(None)
 }
 
-/// The part of a way (its railway level per province in `levels`) a railway to `target` still
-/// has to lay, as an inclusive index range: the leading and the trailing runs that stand at the
-/// target already are cut, keeping the last province of the leading run as the start and the
-/// first of the trailing run as the end (both hold a railway, so either is a railway node for the
-/// game's check). None when every province stands at the target.
-pub(super) fn work_span(levels: &[u32], target: u32) -> Option<(usize, usize)> {
-    let first = levels.iter().position(|l| *l < target)?;
-    let last = levels.iter().rposition(|l| *l < target)?;
-    let start = first.saturating_sub(1);
-    let end = (last + 1).min(levels.len().saturating_sub(1));
-    (end > start).then_some((start, end))
+/// The part of a way a railway to `target` still has to lay, from the railway level of each of
+/// its links (`links[i]`: the link between province i and province i + 1, as the game's network
+/// holds it), as an inclusive PROVINCE index range: the leading and the trailing links that stand
+/// at the target already are cut. The game's command measures exactly this: the lowest link level
+/// on the posted path against the target, and nothing is queued when it is not below (CBuildRailway
+/// Command's execution). The start kept is the province where the first link below the target
+/// begins: the way's start node, or a province on a railway link at the target (a railway node for
+/// the game's check). None when every link stands at the target.
+pub(super) fn work_span(links: &[u32], target: u32) -> Option<(usize, usize)> {
+    let first = links.iter().position(|l| *l < target)?;
+    let last = links.iter().rposition(|l| *l < target)?;
+    Some((first, last + 1))
+}
+
+/// The railway level of each link of `way` (way.len() - 1 values) read the way the game's command
+/// reads it: at the step's province, the level stored for the previous province (0: no link).
+pub(super) fn way_links(
+    way: &[i32],
+    mut links_of: impl FnMut(i32) -> Result<Vec<(i32, u32)>>,
+) -> Result<Vec<u32>> {
+    let mut out = Vec::with_capacity(way.len().saturating_sub(1));
+    for w in way.windows(2) {
+        out.push(super::supplymem::link_level(&links_of(w[1])?, w[0]));
+    }
+    Ok(out)
 }
 
 /// The level a railway command builds to: the level asked, or else the level of the network at
@@ -1009,11 +1019,16 @@ pub(super) fn queued_on<'a>(
 }
 
 /// A railway command ready to post: the path, the level it builds to, the railway level of each
-/// province of the path now, and the game's maximum when the defines carry it.
+/// link of the path now (the game's measure) and of each province (its `rail_way` building, for
+/// the receipt only), and the game's maximum when the defines carry it.
 #[derive(Debug, Clone)]
 pub(super) struct CommandPlan {
     pub path: Vec<i32>,
     pub target: u32,
+    /// link levels along `path` (path.len() - 1): the game queues a line only when one is below
+    /// the target
+    pub links: Vec<u32>,
+    /// the `rail_way` building level of each province of `path` (not the game's measure)
     pub levels: Vec<u32>,
     pub max: Option<u32>,
     /// the way before it was cut to the work (its first and last province, its length)
@@ -1023,18 +1038,26 @@ impl CommandPlan {
     pub(super) fn json(&self) -> Value {
         json!({"path_provinces": self.path.len(),
             "path_from": self.path.first(), "path_to": self.path.last(),
+            "path": self.path,
             "target_level": self.target,
-            "lowest_level_on_path": self.levels.iter().min(),
+            "link_levels": self.links,
+            "lowest_link_level": self.links.iter().min(),
+            "province_levels": self.levels,
             "max_level": self.max,
             "way_from": self.way.0, "way_to": self.way.1, "way_provinces": self.way.2})
     }
 }
 
+/// The level of the network a railway from `start` joins: its highest link (0 when it has none).
+fn start_level(links: &[(i32, u32)]) -> u32 {
+    links.iter().map(|(_, l)| *l).max().unwrap_or(0)
+}
+
 /// The railway command for a resolved route (no input, no post): the way from the start node to
-/// the target over own-controlled land, preferring provinces with a railway; the level it builds
-/// to (`target_level`); the way cut to the provinces that still need work; and a queued line
-/// that already covers it refused. Typed refusals: railway_complete, railway_queued, no_way,
-/// invalid_arguments (the level).
+/// the target over own-controlled land, preferring steps along existing railway links; the level
+/// it builds to (`target_level`, from the start's highest link); the way cut to the links that
+/// still need work, measured on the game's own link levels; and a queued line that already covers
+/// it refused. Typed refusals: railway_complete, railway_queued, no_way, invalid_arguments.
 pub(super) fn command_plan(
     process: &dyn Process,
     route: &Route,
@@ -1046,24 +1069,37 @@ pub(super) fn command_plan(
         .map(|v| v as u32);
     let map = super::front_plan::static_map(dir)?;
     let (from, to) = (route.from_province, route.to_province);
-    let (way, levels) = live(process, dir, |l| {
-        let level = |p: i32| -> Result<u32> {
-            Ok(super::supplymem::province_rail(l.r, l.image, &l.sys, p)?
-                .map_or(0, |x| x.rail_level))
+    let (way, links, levels, joins) = live(process, dir, |l| {
+        let cache: std::cell::RefCell<HashMap<i32, Vec<(i32, u32)>>> = Default::default();
+        let links_of = |p: i32| -> Result<Vec<(i32, u32)>> {
+            if let Some(v) = cache.borrow().get(&p) {
+                return Ok(v.clone());
+            }
+            let v = super::supplymem::province_links(l.r, l.image, &l.sys, p)?;
+            cache.borrow_mut().insert(p, v.clone());
+            Ok(v)
         };
         let Some(way) = command_way(
             &map.prov_adj,
             from,
             to,
             |p| l.own(p),
-            |p| Ok(level(p)? > 0),
+            |p, q| Ok(super::supplymem::link_level(&links_of(q)?, p) > 0),
             LEG_SEARCH_LIMIT,
         )?
         else {
-            return Ok((None, Vec::new()));
+            return Ok((None, Vec::new(), Vec::new(), 0));
         };
-        let levels = way.iter().map(|p| level(*p)).collect::<Result<Vec<_>>>()?;
-        Ok((Some(way), levels))
+        let links = way_links(&way, &links_of)?;
+        let levels = way
+            .iter()
+            .map(|p| {
+                Ok(super::supplymem::province_rail(l.r, l.image, &l.sys, *p)?
+                    .map_or(0, |x| x.rail_level))
+            })
+            .collect::<Result<Vec<_>>>()?;
+        let joins = start_level(&links_of(from)?);
+        Ok((Some(way), links, levels, joins))
     })?;
     let Some(way) = way else {
         return Err(Error::new(
@@ -1074,22 +1110,24 @@ pub(super) fn command_plan(
             ),
         ));
     };
-    let start_level = levels.first().copied().unwrap_or(0);
-    let target = target_level(asked_level, start_level, max)
+    let target = target_level(asked_level, joins, max)
         .map_err(|why| Error::new("invalid_arguments", format!("{why}. Nothing was sent")))?;
-    let Some((a, b)) = work_span(&levels, target) else {
+    let Some((a, b)) = work_span(&links, target) else {
         return Err(Error::new(
             "railway_complete",
             format!(
-                "Every province of the way from {from} to {to} ({} provinces) has a railway of \
-                 level {target} or more already. Nothing was sent",
-                way.len()
+                "Every railway link of the way from {from} to {to} ({} provinces) stands at level \
+                 {target} or more already (link levels {:?}, as the game's railway network holds \
+                 them). Nothing was sent",
+                way.len(),
+                links
             ),
         ));
     };
     let plan = CommandPlan {
         path: way[a..=b].to_vec(),
         target,
+        links: links[a..b].to_vec(),
         levels: levels[a..=b].to_vec(),
         max,
         way: (from, to, way.len()),
@@ -1114,6 +1152,15 @@ pub(super) fn command_plan(
         ));
     }
     Ok(plan)
+}
+
+/// The link levels along `path` now (the game's measure), for a receipt after a post.
+pub(super) fn links_now(process: &dyn Process, dir: &Path, path: &[i32]) -> Result<Vec<u32>> {
+    live(process, dir, |l| {
+        way_links(path, |p| {
+            super::supplymem::province_links(l.r, l.image, &l.sys, p)
+        })
+    })
 }
 
 /// The read-back of a posted railway command: the queued railway line that was not there before
@@ -1201,7 +1248,14 @@ pub(super) fn post_in_process(
             ))
         }
     };
-    let deadline = Instant::now() + super::inproc::IPC_SETTLE;
+    // A running game executes the command in a later frame than a paused one does (s163a was
+    // paused and every post queued at once; w163b ran and read nothing within 1 s): the read-back
+    // waits the settle time AND, while the clock runs, until the game has passed at least one hour
+    // after the post, up to SETTLE_RUNNING.
+    let posted_at = Instant::now();
+    let hour0 = crate::game::clock_context(process)
+        .ok()
+        .map(|c| (c.paused, c.date_raw));
     loop {
         let after = read(process, crate::construction::railway_lines)?;
         if let Some((_, mut body)) = queued_line_note(&before, &after, &plan.path) {
@@ -1210,14 +1264,41 @@ pub(super) fn post_in_process(
             body["in_process"] = module;
             return Ok(InprocRailway::Queued(body));
         }
-        if Instant::now() >= deadline {
+        let waited = posted_at.elapsed();
+        let ticked = || match (hour0, crate::game::clock_context(process).ok()) {
+            (Some((false, h)), Some(now)) => now.paused || now.date_raw > h,
+            _ => true,
+        };
+        if waited >= SETTLE_RUNNING || (waited >= super::inproc::IPC_SETTLE && ticked()) {
+            // the game's own measure after the post: the lowest link level on the posted path
+            // against the target says whether its execution had anything to queue
+            let now = links_now(process, &route.dir, &plan.path).ok();
+            let verdict = match now.as_ref().and_then(|l| l.iter().min()) {
+                Some(low) if *low >= plan.target => format!(
+                    "every link of the posted path reads level {low} or more now, at or above the \
+                     target {}: the game's execution had nothing to queue",
+                    plan.target
+                ),
+                Some(low) => format!(
+                    "the lowest link of the posted path reads {low}, below the target {}: the \
+                     game should have queued a line; the post was not executed",
+                    plan.target
+                ),
+                None => "link levels after the post unreadable".to_string(),
+            };
             return Ok(InprocRailway::NotSeen(json!({"route": route.json(),
                 "plan": plan.json(), "in_process": module,
+                "link_levels_after": now, "verdict": verdict,
+                "waited_ms": waited.as_millis() as u64,
+                "clock_before": hour0.map(|(p, h)| json!({"paused": p, "hour": h})),
                 "note": "posted; no new railway line along the path within the settle time"})));
         }
         crate::phase::sleep(Duration::from_millis(30));
     }
 }
+
+/// The longest read-back after a railway post while the game runs (it must pass one game hour).
+const SETTLE_RUNNING: Duration = Duration::from_secs(5);
 
 /// Queue work now: construction lines plus the levels queued on railway lines (the readback
 /// and the receipt baseline of hoi4_railway_build).
@@ -1382,7 +1463,8 @@ mod tests {
             (4, vec![3, 9]),
             (9, vec![1, 4]),
         ]);
-        let laid = |p: i32| Ok(p == 2 || p == 3);
+        // railway links 1-2, 2-3 and 3-4 (either way)
+        let laid = |p: i32, q: i32| Ok((p - q).abs() == 1 && p.max(q) <= 4);
         assert_eq!(
             command_way(&n, 1, 4, |_| Ok(true), laid, 100).unwrap(),
             Some(vec![1, 2, 3, 4])
@@ -1407,7 +1489,7 @@ mod tests {
                 asked.push(p);
                 Ok(true)
             },
-            |_| Ok(false),
+            |_, _| Ok(false),
             100,
         )
         .unwrap();
@@ -1415,22 +1497,63 @@ mod tests {
         unique.sort_unstable();
         unique.dedup();
         assert_eq!(asked.len(), unique.len());
+        // two provinces that both lie on railways but share no link: the step between them is
+        // no railway step (w163b: provinces read a level while the link between them had none)
+        let side: HashMap<i32, Vec<i32>> = HashMap::from([
+            (1, vec![2, 5]),
+            (2, vec![1, 4]),
+            (5, vec![1, 4]),
+            (4, vec![2, 5]),
+        ]);
+        // links 1-2 and 5-4 exist (north-south lines), 2-4 does not, 1-5 does not
+        let links = |p: i32, q: i32| Ok(matches!((p.min(q), p.max(q)), (1, 2) | (4, 5)));
+        let way = command_way(&side, 1, 4, |_| Ok(true), links, 100)
+            .unwrap()
+            .unwrap();
+        assert_eq!(way.len(), 3);
     }
 
     #[test]
-    fn the_work_span_cuts_what_stands_at_the_target_keeping_a_railway_end() {
-        // the start node and two provinces at level 2, then new land: start on the last railway
-        assert_eq!(work_span(&[2, 2, 2, 0, 0], 2), Some((2, 4)));
-        // a railway at the far end too: end on its first province
-        assert_eq!(work_span(&[2, 0, 0, 3, 3], 2), Some((0, 3)));
+    fn link_levels_are_read_at_each_step_for_the_previous_province() {
+        // the game's own lookup: at province b, the level stored for a
+        let store: HashMap<i32, Vec<(i32, u32)>> =
+            HashMap::from([(2, vec![(1, 3), (3, 1)]), (3, vec![(2, 1)]), (4, vec![])]);
+        let got = way_links(&[1, 2, 3, 4], |p| {
+            Ok(store.get(&p).cloned().unwrap_or_default())
+        })
+        .unwrap();
+        assert_eq!(got, vec![3, 1, 0]);
+        assert!(way_links(&[7], |_| Ok(Vec::new())).unwrap().is_empty());
+    }
+
+    #[test]
+    fn the_work_span_cuts_the_links_that_stand_at_the_target() {
+        // provinces 0..4, links 0-1 and 1-2 at level 2, then new land: start on province 2
+        assert_eq!(work_span(&[2, 2, 0, 0], 2), Some((2, 4)));
+        // a railway at the far end too: end where it begins
+        assert_eq!(work_span(&[0, 0, 3, 3], 2), Some((0, 2)));
         // a start without a railway (a port or the capital) stays the start
-        assert_eq!(work_span(&[0, 0, 1], 1), Some((0, 2)));
-        // the whole way stands at the target
-        assert_eq!(work_span(&[3, 3, 3], 3), None);
-        assert_eq!(work_span(&[3, 3, 3], 2), None);
-        // one province below the target in the middle: its two neighbours are the ends
-        assert_eq!(work_span(&[2, 2, 1, 2, 2], 2), Some((1, 3)));
+        assert_eq!(work_span(&[0, 1], 1), Some((0, 1)));
+        // every link stands at the target: nothing for the game's execution to queue
+        assert_eq!(work_span(&[3, 3], 3), None);
+        assert_eq!(work_span(&[3, 3], 2), None);
+        // one link below the target in the middle: its two provinces are the ends
+        assert_eq!(work_span(&[2, 1, 2, 2], 2), Some((1, 2)));
         assert_eq!(work_span(&[], 1), None);
+    }
+
+    #[test]
+    fn the_work_is_measured_on_links_not_on_province_levels() {
+        // w163b 587 -> 495 shape: every province reads a railway building of level 1 or more
+        // while one link on the way has none; and the reverse: a province reading 0 between two
+        // links at the target. The game's command measures links (the lowest against the target).
+        let way_with_gap = [1u32, 0, 1, 1];
+        assert_eq!(work_span(&way_with_gap, 1), Some((1, 2)));
+        let complete_links = [2u32, 2, 2];
+        assert_eq!(work_span(&complete_links, 2), None);
+        // the start's level is the highest link it has
+        assert_eq!(start_level(&[(4, 1), (9, 3)]), 3);
+        assert_eq!(start_level(&[]), 0);
     }
 
     #[test]
