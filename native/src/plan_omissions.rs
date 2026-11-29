@@ -545,7 +545,7 @@ pub(super) fn derived(
 /// The done-memory prefix of a tool's last order the game took (`State::act`).
 pub(super) const TOOL_OK: &str = "toolok:";
 /// The done-memory prefix of the hour a rule's plan rows were first seen due without its order.
-const DUE_SINCE: &str = "lanedue:";
+pub(super) const DUE_SINCE: &str = "lanedue:";
 /// How long a rule may hold due plan rows without one order taken: a month, the slowest cadence
 /// of the rules (the officer corps, the agency and the command-power rule look weekly at most).
 const LANE_DUE_IDLE: GameHour = 30 * DAY;
