@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-"""Generate docs/TOOLS_MACOS.md from the tool descriptors in native/src/launch/macos*.rs (static, no game needed).
-Usage: python3 scripts/gen_tool_index.py > docs/TOOLS_MACOS.md"""
+"""Generate docs/dev/TOOLS_MACOS.md from the tool descriptors in native/src/launch/macos*.rs (static, no game needed).
+Usage: python3 scripts/gen_tool_index.py > docs/dev/TOOLS_MACOS.md"""
 import re, sys, pathlib, json
 root = pathlib.Path(__file__).resolve().parent.parent / "native/src/launch"
 files = [root / "macos.rs"] + sorted((root / "macos").rglob("*.rs"))

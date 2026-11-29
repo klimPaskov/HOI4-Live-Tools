@@ -8,7 +8,7 @@ something stops. Everything here is what the `hoi4-live` command does today.
 
 - A Mac with Apple silicon (M1 or later). This is the only system where a campaign is played end to end today:
   Linux and Windows have runtimes in the install, but neither has played a campaign on the current game version.
-- Hearts of Iron IV from Steam, version 1.19.4.1. `hoi4-live doctor` tells you if your version is not the one the
+- Hearts of Iron IV from Steam, version 1.20.1.0. `hoi4-live doctor` tells you if your version is not the one the
   runtime reads.
 - A coding client with a model that can use tools, for example Claude Code. The agent in your client is the
   player; it follows a written plan and the program does the routine work.
@@ -17,7 +17,7 @@ something stops. Everything here is what the `hoi4-live` command does today.
 ## 1. Install and check
 
 ```sh
-curl -fsSL https://github.com/klimPaskov/HOI4-Live-Tools/releases/latest/download/install.sh | sh
+curl -fsSL https://github.com/klimPaskov/HOI4-Live-Tools/releases/download/v1.5.0-beta.1/install.sh | sh
 hoi4-live doctor
 ```
 

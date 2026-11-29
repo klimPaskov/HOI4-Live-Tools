@@ -953,7 +953,7 @@ class Supervisor:
 
     # ------------------------------------------------------------------------------------------ planner
     def start_planner(self, load_facts=True):
-        """The rolling planner (docs/ROLLING_PLAN.md) beside the executor; HOI4_LIVE_PLANNER=off leaves it out."""
+        """The rolling planner (docs/dev/ROLLING_PLAN.md) beside the executor; HOI4_LIVE_PLANNER=off leaves it out."""
         if os.environ.get("HOI4_LIVE_PLANNER") == "off" or not os.path.exists(os.path.join(self.run, "plan.json")):
             return None
         from ..planner import facts as pf, gates as pg, worker as pw

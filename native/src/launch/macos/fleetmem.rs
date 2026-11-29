@@ -1,7 +1,7 @@
 //! Shared read-only decoding of macOS 089EA519 objects used by the naval, air
 //! and design reads: equipment variants/types/modules, provinces and strategic
 //! regions. Every offset was mapped live on 26 October 2026 (Germany, April
-//! 1938) and checked against vanilla files; see docs/PLAYBOOK_TOOL_GAPS.md.
+//! 1938) and checked against vanilla files; see docs/dev/PLAYBOOK_TOOL_GAPS.md.
 //! Nothing here writes memory or touches the UI.
 use crate::{
     error::{Error, Result},

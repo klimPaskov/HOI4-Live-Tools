@@ -12,7 +12,7 @@ normal-UI metas and game-mechanic exploits; it never permits privileged access.
 Do not switch a losing FAIR run to META or relabel earlier actions.
 
 For this repository read applicable `AGENTS.md` and the current
-`docs/LINUX_RUST_HANDOFF.md` first. `docs/HANDOFF_MAC.md` preserves the original
+`docs/dev/LINUX_RUST_HANDOFF.md` first. `docs/dev/HANDOFF_MAC.md` preserves the original
 campaign specifications; its old Mac test order is superseded.
 This playbook supplies strategy, not evidence that the MCP implements it or that
 live acceptance passed. Discover tool schemas and capabilities at run time.
@@ -44,7 +44,7 @@ and goal, use the [strategist skill](../hoi4-strategist/SKILL.md). It reads thes
 strategy knowledge base and does not copy them.
 
 Missing tools and reliability defects are tracked in
-[PLAYBOOK_TOOL_GAPS](../../docs/PLAYBOOK_TOOL_GAPS.md). Where a playbook rule needs a
+[PLAYBOOK_TOOL_GAPS](../../docs/dev/PLAYBOOK_TOOL_GAPS.md). Where a playbook rule needs a
 tool that does not exist, hand back with the exact gap; never improvise raw input.
 
 ## Non-negotiable campaign boundary

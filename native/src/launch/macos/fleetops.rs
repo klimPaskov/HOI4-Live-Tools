@@ -658,7 +658,7 @@ fn in_process(process: &dyn Process, plan: &Plan) -> Result<Option<Value>> {
 }
 
 // ---- tool list ------------------------------------------------------------------------------------
-/// The tools a live run has verified on 1.19.4 (docs/LIVE_VERIFICATION_1_19_4.md); every other one keeps the
+/// The tools a live run has verified on 1.19.4 (docs/dev/LIVE_VERIFICATION_1_19_4.md); every other one keeps the
 /// UNVALIDATED prefix. The gap register (scripts/hoi4facts/gap_register.py check) fails when a register row
 /// records a live run while the descriptor still says UNVALIDATED.
 const LIVE: &[(&str, &str)] = &[

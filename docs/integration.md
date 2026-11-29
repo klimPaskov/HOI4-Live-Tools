@@ -18,7 +18,7 @@ python install.py [install] [--prefix DIR] [--register auto|all|none|claude,code
 python install.py update | doctor | status | register | unregister | uninstall [--purge]
 ```
 
-Since the release after 1.4.2 an install also writes, by default: `native\` (the native runtime for macOS on Apple
+Since 1.5.0-beta.1 an install also writes, by default: `native\` (the native runtime for macOS on Apple
 silicon and Linux x86_64, downloaded from the same release and checked against `SHA256SUMS.txt`; exit code 5 when
 that fails), the `hoi4-live` command in the prefix, and a link to it in `~/.local/bin` or
 `%LOCALAPPDATA%\Microsoft\WindowsApps` when that folder is on the PATH. A caller that declares its writes passes
@@ -84,5 +84,5 @@ the user, never started on an agent's own initiative.
 
 A new release changes `__version__`, `pyproject.toml` and the changelog together (`scripts/build_release.py` refuses
 a mismatch), is built with `scripts/build_release.py`, and the bootstrap's pinned version, URL, SHA-256 and size and
-the manifest's matching parameters are updated to it ([RELEASING.md](RELEASING.md)). Running the bootstrap again, or
+the manifest's matching parameters are updated to it ([RELEASING.md](dev/RELEASING.md)). Running the bootstrap again, or
 `python install.py` from a newer archive, upgrades in place.

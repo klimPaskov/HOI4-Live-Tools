@@ -1,38 +1,49 @@
-# Public status (11 October 2026)
+# Status
 
-Python 3.9+ stdio MCP. The Windows 1.1.0 baseline provides session control,
-capture/OCR, popup handling, telemetry generation, state and briefings, economy,
-diplomacy, army orders, navy/air missions, standing orders, a background clock,
-campaign journal and tool-call logging. See [tools.md](tools.md).
+HOI4 Live Tools is **under active development**. This page says what is in the current pre-release (1.5.0-beta.1),
+what has been tested live and what has not. Nothing here is a finished, accepted product.
 
-Release 1.4.0 (9 November 2026) passed its live acceptance on Windows with HOI4 1.19.4.2: install and selftest,
-launch to the main menu, DLC copy and restore in a scratch user folder, the `-debug` MAP_ERROR stop and
-`hoi4_new_game`. The console-based mod checks and the custom Select Country screen were not exercised; the
-results and the four problems found are in the 1.4.0 entry of [the changelog](../CHANGELOG.md).
+## Platforms
 
-Paths and process discovery have a platform interface with Windows and macOS
-implementations. macOS desktop, OCR, launch, memory and recorder integration are
-unfinished; the complete server cannot yet run on a Mac. This is a development
-handoff, not a claim that macOS live play works.
+| | macOS (Apple silicon) | Windows | Linux (x86_64) |
+| --- | --- | --- | --- |
+| Runtime | Native runtime (reads the game's memory) | Python server (reads the screen) | Native runtime |
+| Tools | 196 ([reference](TOOL_REFERENCE.md)) | 52 ([reference](tools.md)) | the same 196 as macOS |
+| Game build | 1.20.1.0 (checksum 724a) exactly | no build check; last live run on 1.19.4.2 | 1.20.1.0 (layout table) |
+| Registered with MCP clients | yes: `hoi4-live-play` (native) and `hoi4-live` (Python) | yes: `hoi4-live` | not yet |
+| `hoi4-live play` (a campaign from a plan) | yes | hands the campaign to the Python server | not yet: the runtime reads only a game its own launcher started |
+| Mod testing | plays and reads a modded game; a campaign starts from a plan | the full toolkit: launch with mods, console, events, `error.log`, saves | no |
+| In-game command module | experimental, single player ([details](IN_GAME_MODULE.md)) | no | no |
 
-The `wip/governor-memory` branch preserves the stopped implementation:
-owned-process read-only Windows memory snapshots, durable governor plans,
-research/popup routines, bounded condition waits, campaign visibility filters,
-configuration backup/restore and segmented recording. Its tests passed on
-Windows (457 tests, 15 skipped for absent fixtures). It has not passed a live
-two-year small-model campaign. Unsupported plan sections fail explicitly.
+macOS is the platform everything is developed and tested on. The native runtime's Windows reader passed a first live
+read check on 1.20.0.0; it cannot act yet and is not part of this release. On Linux the 1.20.1.0 table was generated
+from the macOS build and the previous Linux table, and its reads were checked live on 1.20.0.0; no campaign has been
+played on Linux on the current game version.
 
-Campaign attempts did not satisfy the showcase goals. Run 2 ended 24 March 1939
-after the Austrian war, armies concentrated in Vienna, 14 home states lost and
-74% surrender progress. A real crash produced a dump. Run 3 reached roughly
-1 September 1936 before the user closed the game; it was not a verified crash.
-The major problems were frequent clock stops, slow UI actions, unreliable unit
-selection/order verification and shortages discovered too late.
+## What has been tested live (macOS, 1.20.1.0)
 
-Read [HANDOFF_MAC.md](HANDOFF_MAC.md) first. The historical reports are
-[campaign run 3](archive/handoff_2026-10-11_campaign_run3.md) and
-[redesign spike](archive/handoff_2026-10-11_redesign.md). Their original statements about
-what was unfinished describe their own stop times; the WIP branch came later.
-Raw saves, recordings, dumps, private mod content and original history remain
-local and are not published. The fixture text files are minimal parser samples,
-not loadable campaign checkpoints. Screenshot fixtures are cropped vanilla UI.
+- **Reads**: the clock, the economy, research, focus, production, construction, armies, fronts, battles, fleets, air
+  wings, diplomacy, intelligence, supply, weather and the interface tree, without pausing the game.
+- **Actions by ordinary input**: most tool families, each verified from memory after the click.
+- **In-game command module**: 24 command families passed their live tests (game speed, production, air, air wings,
+  orders and battle plans, units, decisions, diplomacy, fleet and front holds, research, politics, construction,
+  military industrial organisations, navy, doctrine, division moves, decryption, continuous focus, exercises,
+  promotions and railways). 11 more (events, training, special projects, naval headquarters, raids, leaders,
+  factions, occupation, general abilities and two further diplomacy and faction families) are built and not
+  live-passed: they are used only when you ask for them explicitly.
+- **Campaigns** (played live through the developer test setup, not yet through a fresh install end to end): Italy
+  against Ethiopia was won repeatedly on 1.19.4.1. On 1.20.1.0, Germany's war on Poland from a 1939 save built by the
+  tools ended in 19 and 26 days. The western campaign (the Low Countries and France) is not won yet, and no full
+  1936-1945 campaign has been finished.
+
+## Known gaps
+
+- Tools marked "not live-tested" in the [tool reference](TOOL_REFERENCE.md) have passed only offline tests.
+- Army headquarters (a DLC this project's test copy does not own) are not supported.
+- A plain "attach and read" mode for mod tests on macOS, without a campaign plan, does not exist yet.
+- The Windows Python server's console-based mod checks (`hoi4_smoke_namespace`, `hoi4_check_trigger`,
+  `hoi4_check_focus`, `hoi4_sweep_loc`) were run live once, on 1.19.4.2.
+- When Steam updates the game to a build the runtime has no table for, the native runtime refuses to attach until a
+  release for that build ships ([Game versions](GAME_VERSIONS.md)).
+
+The [changelog](../CHANGELOG.md) lists every change.

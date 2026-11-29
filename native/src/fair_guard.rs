@@ -49,9 +49,9 @@
 //!                               equipment key (fair.submarines)
 //!   hoi4_paradrop               more than 18 divisions named in one drop (fair.paratroopers)
 //!
-//! Allowed under FAIR by the owner's decision of 28 Nov 2026 (PROGRAMME-1123.md, "Owner's decisions,
-//! 28 Nov"): "FAIR allows, on the agent's own initiative: volunteer divisions, air volunteers,
-//! lend-lease and attaches", and "The Soviet COLLABORATION government operation: allowed". So no
+//! Allowed under FAIR by the maintainer's decision of 28 Nov 2026: "FAIR allows, on the agent's
+//! own initiative: volunteer divisions, air volunteers, lend-lease and attaches", and "The Soviet
+//! COLLABORATION government operation: allowed". So no
 //! guard here refuses volunteers, air volunteers, lend-lease, attaches or a collaboration
 //! government. Paratroop drops are "not used by default under FAIR" (his words); the
 //! airborne rule (plan_airborne.rs) applies that default (META or a roleplay request turns them on).

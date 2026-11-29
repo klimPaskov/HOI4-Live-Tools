@@ -3,7 +3,7 @@
 xlayout fails a read whose key is missing from the table with `layout_unmapped` (never a guess), so a
 tool added on macOS silently refuses on Linux until its keys are mapped. This test makes every new key
 visible: it must be mapped (scripts/gen_linux_layout.py `extend`, `generate` with the ELF, or a live
-entry) or listed in scripts/data/xlayout-unmapped-1.20.1.0.json, which docs/PORTING_STATUS.md explains.
+entry) or listed in scripts/data/xlayout-unmapped-1.20.1.0.json, which docs/dev/PORTING_STATUS.md explains.
 Static scan only; no game binary is read.
 """
 

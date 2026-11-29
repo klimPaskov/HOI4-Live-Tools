@@ -1,6 +1,7 @@
-# Windows Python runtime reference
+# Windows: the Python server
 
-This document describes the Python runtime (1.2.0). The Linux-first Rust migration is tracked in the [project README](../README.md).
+This page describes the Python server, the runtime HOI4 Live Tools uses on Windows (and, not live-tested, on macOS).
+The native runtime used for campaigns on macOS is described in the [project README](../README.md).
 
 An MCP server that lets AI agents drive a running Hearts of Iron IV on Windows: launch and load games, read the
 screen (dates, popups, text, the top bar, tooltips, open panels, the map), run time while answering events, fire
@@ -15,11 +16,8 @@ going on: a structured state model and a one-page briefing of the player's count
   missions (phase 4); and the campaign loop (phase 5): run time until something needs a decision, answer events by
   policy, keep a journal, and follow the playbook in [skills/hoi4-live-campaign](../skills/hoi4-live-campaign/SKILL.md).
 
-Version 1.1.0: 43 baseline tools, exercised on Windows HOI4 1.19.2, including the telemetry companion mod the
-server generates. Recorded campaign attempts did not meet the showcase goals; see the
-[campaign handoff](archive/handoff_2026-10-11_campaign_run3.md). Raw evidence stays local.
-See [docs/STATUS.md](STATUS.md) for what
-works, the exit-check evidence and known limits, and [docs/PLAN.md](PLAN.md) for the roadmap.
+It serves 52 tools ([reference](tools.md)). The mod-testing tools were last run live on Windows with HOI4 1.19.4.2;
+recorded campaign attempts with this server did not reach their goals. See [Status](STATUS.md).
 
 ## Requirements
 
@@ -408,7 +406,7 @@ cd tests
 python -m unittest discover -s . -p "test_*.py"
 ```
 
-Releases are built and checked as described in [docs/RELEASING.md](RELEASING.md); how the HOI4 Mod Setup app and
+Releases are built and checked as described in [docs/dev/RELEASING.md](dev/RELEASING.md); how the HOI4 Mod Setup app and
 the Agentic HOI4 Modding package install and use the server is in [docs/integration.md](integration.md).
 
 Tests cover the protocol (framing, lifecycle, errors, batches, cancellation), schema validation (every tool schema

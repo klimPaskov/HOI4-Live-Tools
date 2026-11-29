@@ -101,7 +101,7 @@ under `skills/hoi4-campaign-playbook/references/`): `generic-playbook.md`, `stra
 `templates-equipment-production.md`, `politics-diplomacy-espionage.md`, `rules-and-modes.md`, `exploits.md` (META only),
 `nation-openers.md`; a scenario reference from `INDEX.md` when one exists. `tactics.md` lists every tactic in
 one line with its id (PR01, OP13, ...): scan it once before item 3; the steps below name the ids each item must
-decide. Tool status (what is live-verified): `docs/LIVE_VERIFICATION_1_19_4.md`.
+decide. Tool status (what is live-verified): `docs/dev/LIVE_VERIFICATION_1_19_4.md`.
 
 Each item below gives: **Facts** (commands), the steps, **Resolution** (the key or call), **Check**
 (lint rule or rubric row).
@@ -1251,7 +1251,7 @@ the army survives".
    update in it extends first) and numeric `targets` (divisions, factories, equipment fill, PP reserve,
    VP or states held), never item lists. The goal, phases, checkpoints and war axes still cover the
    whole run. In a supervised campaign the rolling planner extends the detail from the live state
-   before each horizon ends and raises a deviation when one ends behind its targets (docs/ROLLING_PLAN.md).
+   before each horizon ends and raises a deviation when one ends behind its targets (docs/dev/ROLLING_PLAN.md).
    The detail horizon's end is `_validator.stop_date` only: never write `stop_on_date` before the run's end,
    because the executor pauses the game there and a campaign run never pauses itself (lint `plan.stop_date`).
 6. A dated checkpoint for every focus gate the plan cannot decide offline (item 12) and one `owner:` atom per

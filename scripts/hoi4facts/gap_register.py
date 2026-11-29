@@ -3,7 +3,7 @@
 tool carry it out in the game, and has that run live.
 
 Usage:
-    gap_register.py build [--out docs/GAP_REGISTER.md]    # write the register page from the data
+    gap_register.py build [--out docs/dev/GAP_REGISTER.md]    # write the register page from the data
     gap_register.py check                               # exit 1 with one line per problem (CI)
     gap_register.py blocked [--format md|json]          # the levers no tool carries yet (strategist, lint)
 
@@ -46,7 +46,7 @@ if os.path.dirname(HERE) not in sys.path:
 PLAYBOOK = os.path.join(ROOT, "skills", "hoi4-campaign-playbook")
 DATA = os.path.join(PLAYBOOK, "gap-register.json")
 CATALOGUE = os.path.join(PLAYBOOK, "tools.schema.json")
-PAGE = os.path.join(ROOT, "docs", "GAP_REGISTER.md")
+PAGE = os.path.join(ROOT, "docs", "dev", "GAP_REGISTER.md")
 SKILLS = os.path.join(ROOT, "skills")
 # Where a row's playbook file is looked up (a bare name, or a path from the repository root).
 DOC_DIRS = (os.path.join(PLAYBOOK, "references"), PLAYBOOK, os.path.join(SKILLS, "hoi4-strategist", "references"),

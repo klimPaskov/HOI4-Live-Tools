@@ -14,7 +14,7 @@ must never prepare or rescue a showcase. Germany and Nationalist China use FAIR;
 the third showcase, Poland, uses META. Both modes prohibit console/debug/eval,
 forced effects, save editing, memory writes, hidden intelligence and undo reloads.
 
-Check [the Mac continuation status](../../docs/MAC_CONTINUATION_STATUS.md) for
+Check [the Mac continuation status](../../docs/dev/MAC_CONTINUATION_STATUS.md) for
 proven capabilities and remaining implementation gaps. A declared plan or an
 offline test is not evidence that its actions work in the live game. Do not start
 acceptance until the prerequisites and supported action adapters are ready.

@@ -21,7 +21,7 @@ plane module designers, MIOs, the intelligence agency and BBA air were mostly ne
 |---|---|---|
 | **1 Nov, 10 DLC** | Run live on 1.19.4.1 with the 10 DLCs | Caller report for this inventory (1 Nov 2026) |
 | **1 Nov, gate** | Used live in the first 1.19.4 two-year Germany gate (3 DLCs: "The first 1.19.4 gate ran without By Blood Alone", `plans/germany-fair-1936-1938.md` "1.19.4 gate notes") | Commits 1aad8fb, 9bf0049, 862a375, 90b3ce3, c2a8475 |
-| **31 Oct, 3 DLC** | Named in the live table of `docs/HOI4_1_19_4_UPDATE.md` ("Verified with real actions (journal receipt + memory readback)") | `HOI4_1_19_4_UPDATE.md` |
+| **31 Oct, 3 DLC** | Named in the live table of `docs/dev/HOI4_1_19_4_UPDATE.md` ("Verified with real actions (journal receipt + memory readback)") | `HOI4_1_19_4_UPDATE.md` |
 | **31 Oct, 3 DLC, blanket** | A read covered only by "All read tools pass" in `HOI4_1_19_4_UPDATE.md`; no per-tool record, and at peace only | `HOI4_1_19_4_UPDATE.md` |
 | **1.19.3 only (date)** | Live evidence exists only on the old build (Mach-O 089EA519); not re-run on 1.19.4 | `PLAYBOOK_TOOL_GAPS.md` sections 6c, 11-14, commits of 18-26 Oct |
 | **never** | No live run recorded; descriptor or doc says so (`UNVALIDATED (no live test yet)`, `validated:false`) | descriptors, `LIVE_VALIDATION_QUEUE.md` |
@@ -36,7 +36,7 @@ Priority: **P1** needed for the Germany, China or Poland campaign; **P2** useful
 
 ## 1. Every macOS tool
 
-The macOS server lists 151 tools: 123 from `native/src/launch/macos*.rs` (the 122 in `docs/TOOLS_MACOS.md` plus
+The macOS server lists 151 tools: 123 from `native/src/launch/macos*.rs` (the 122 in `docs/dev/TOOLS_MACOS.md` plus
 `hoi4_save`) and 28 common ones from `native/src/protocol.rs` and the construction and production preview modules
 (`hoi4_capabilities`, `hoi4_overview`, `hoi4_economy`, research, focus and construction diagnostics, ...). Table 1a
 holds the 126 player and plumbing tools, table 1b the 25 diagnostic, staged-primitive and debug tools.
@@ -108,7 +108,7 @@ holds the 126 player and plumbing tools, table 1b the 25 diagnostic, staged-prim
 
 | Tool | A/R | Last live verification | Game state needed to verify | P |
 |---|---|---|---|---|
-| `hoi4_country_status` | R | 31 Oct, 3 DLC, blanket (descriptor: "Unvalidated until the live checks of docs/COUNTRY_STATUS_WARS_DESIGN.md are recorded") | any, compare with top bar | P1 |
+| `hoi4_country_status` | R | 31 Oct, 3 DLC, blanket (descriptor: "Unvalidated until the live checks of docs/dev/COUNTRY_STATUS_WARS_DESIGN.md are recorded") | any, compare with top bar | P1 |
 | `hoi4_politics_options` | A | 31 Oct, 3 DLC. Category `research_production` under AAT (MIO slots): never | any | P1 |
 | `hoi4_politics_choose` | A | 1-2 Nov, 10 DLC (success path, "verified") | PP 150 for a law or advisor | P1 |
 | `hoi4_decisions_list` | A | 31 Oct, 3 DLC | any | P1 |
@@ -450,7 +450,7 @@ Each needs its own live pass in A, D or G before the campaigns start.
   `hoi4_naval_invasion`, `hoi4_faction_create`, `hoi4_diplomacy_incoming` and the `format!`-built fleet tools
   (`hoi4_fleet_split` ...), and empty argument lists for `hoi4_army_move` and `hoi4_plan`, so `check_calls.py`
   reports the first group as unknown and accepts any arguments for the second.
-- `docs/TOOLS_MACOS.md` was regenerated on 9 November (it gained `hoi4_construction_order`, `hoi4_army_attack` and
+- `docs/dev/TOOLS_MACOS.md` was regenerated on 9 November (it gained `hoi4_construction_order`, `hoi4_army_attack` and
   `hoi4_railway_build`). The generator still marks lease-taking tools whose `lease_token` comes late in the schema as
   `R` (it looks only at the first 1500 characters after the description), misses `hoi4_occupation_law` (its
   description is built with `format!` without the `{}` prefix the generator expects) and lists none of the common
@@ -462,4 +462,4 @@ Each needs its own live pass in A, D or G before the campaigns start.
   purchase, MIO actions, designers, template editor, naval tools, peace tools, air rebase, faction creation,
   occupation law, railway build, construction order, disband). Their "(c) Tools" sections are out of date, and several
   titles still say "HOI4 1.19.3".
-- `docs/MANAGEMENT_MATRIX.md` dated from 21 October; refreshed on 9 November from the coverage audit.
+- `docs/dev/MANAGEMENT_MATRIX.md` dated from 21 October; refreshed on 9 November from the coverage audit.

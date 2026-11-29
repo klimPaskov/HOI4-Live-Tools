@@ -1,5 +1,5 @@
 """The monitor's own model calls: Tier 1 (an escalation packet, a small model) and Tier 2 (a gate
-review, a strong model), billed to an API key and bounded (docs/MONITORING.md).
+review, a strong model), billed to an API key and bounded (docs/dev/MONITORING.md).
 
 The key is read from the file HOI4_LIVE_ANTHROPIC_KEY_FILE names, for the call only (it is handed to
 the client, never put in the environment, a log or an error message). Before every call the budget

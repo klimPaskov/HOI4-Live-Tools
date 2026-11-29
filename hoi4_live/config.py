@@ -40,7 +40,7 @@ DEFAULTS = {
     # normalised scale below; each launcher adapter maps it to its provider and clamps a missing level.
     # Defaults decided by the user: Claude strategist sonnet/xhigh, player haiku/medium, revisions xhigh.
     # The critic (sonnet/high, fresh context) is a proposal. OpenAI models are left for the user to set.
-    # The planner makes the rolling plan's detail updates while the game runs (docs/ROLLING_PLAN.md): a
+    # The planner makes the rolling plan's detail updates while the game runs (docs/dev/ROLLING_PLAN.md): a
     # cheaper, faster model than the strategist; strategy changes escalate to the strategist.
     # The researcher writes the sourced decision table (RUN/decisions.md) before the strategist: the playbook,
     # optional private sources, web research for the country and the game files; it may search the web.

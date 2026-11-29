@@ -476,7 +476,7 @@ with countries not in E are reported as `peace_border` (no front possible).
   defines (`BASE_GENERATE_WARGOAL_DAILY_PP 0.2`, `MIN_WARGOAL_JUSTIFY_COST`,
   `WARGOAL_WORLD_TENSION_REDUCTION -0.5` at 100 percent tension; the cost to justify falls
   as tension rises, which matches m007/m008 notes of about 160 days at 50 percent tension
-  and about 10 days at 91 percent; `docs/PLAYBOOK_TOOL_GAPS.md`). The **current**
+  and about 10 days at 91 percent; `docs/dev/PLAYBOOK_TOOL_GAPS.md`). The **current**
   justification progress and the remaining days of a completed goal are **not read
   anywhere**: `hoi4_diplomacy` lists action rows with name/enabled/cost only and only
   verifies row changes (for example "Justify War goal" becoming "Cancel Justification").

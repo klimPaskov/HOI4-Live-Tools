@@ -5,7 +5,7 @@
 measures are disarmed until they recover, checkpoints already handled, strategy triggers waiting for their
 confirmation) is a plain dict, so the worker can keep it in a file across restarts.
 
-Stability (docs/ROLLING_PLAN.md D9):
+Stability (docs/dev/ROLLING_PLAN.md D9):
   * cooldown   a trigger id fires at most once per its cooldown in game days;
   * hysteresis a days-based horizon trigger is disarmed when it fires and re-armed only when its queue has
                recovered past RECOVER x the low-water mark (an update that did not help cannot re-fire it at

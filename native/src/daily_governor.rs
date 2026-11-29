@@ -1,7 +1,7 @@
 //! Private prerequisite for durable daily routine. No process reader, pause,
 //! engine callback, input transport, MCP command or strategic chooser lives here.
 // Windows has no input backend yet, so nothing binds the management tools there: this code is
-// compiled and unit-tested on Windows but not reachable (docs/PORTING_STATUS.md).
+// compiled and unit-tested on Windows but not reachable (docs/dev/PORTING_STATUS.md).
 #![cfg_attr(windows, allow(dead_code))]
 mod production;
 #[cfg(unix)]

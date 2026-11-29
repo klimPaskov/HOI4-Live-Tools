@@ -1228,7 +1228,7 @@ Live validation procedure for the next session (all unvalidated parts):
 
 Built from the game's GUI definitions and localisation without touching a running game; unit tests use fakes only.
 Every description starts `UNVALIDATED (no live test yet):` and every result carries `validated:false`. What to compare on
-screen for each one is in `docs/LIVE_VALIDATION_QUEUE.md`. Code: `native/src/launch/macos/{kit,fleetops,invasion,faction}.rs`
+screen for each one is in `docs/dev/LIVE_VALIDATION_QUEUE.md`. Code: `native/src/launch/macos/{kit,fleetops,invasion,faction}.rs`
 (`kit.rs` holds the shared harness: journaled intent, fixed fence deadline, window discovery by GUI name and by RTTI vtable,
 pop-up list reads, in-process baselines for idempotent retries).
 
@@ -1258,7 +1258,7 @@ memory field to verify them), and a helper that repeats invasions (FAIR: one del
 
 Built without any live access from the game's `.gui` files, the RTTI vtable map and the existing helpers; every tool
 is described `UNVALIDATED (no live test yet):` and returns `validated:false`. What to compare on screen is queued per
-tool in `docs/LIVE_VALIDATION_QUEUE.md`.
+tool in `docs/dev/LIVE_VALIDATION_QUEUE.md`.
 
 | Tool | Route | Refusals before input | Read-back |
 | --- | --- | --- | --- |

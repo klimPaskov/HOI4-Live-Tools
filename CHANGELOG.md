@@ -2,6 +2,47 @@
 
 ## 1.5.0-beta.1 (pre-release) - 2026-11-29
 
+The first public pre-release since 1.4.2. **Under active development**: not a final release, and no campaign has been
+accepted as finished. The release is published on GitHub only.
+
+### In plain words
+
+- **HOI4 1.20.1.0.** The macOS runtime in the release reads the current game build (it is generated from the sources
+  for each macOS build); Linux has a table for 1.20.1.0. The 1.4.2 runtimes read only 1.19.4.1.
+- **The in-game command module (experimental, macOS, single player).** An optional module, included in the macOS
+  download, posts the same commands a player's click posts, through the game's own checks: faster and more precise
+  than moving the mouse. 24 command families passed their live tests; 11 more are built and used only on request.
+  Off unless you start the game with it ([guide](docs/IN_GAME_MODULE.md)).
+- **196 native tools** (from about 120 in 1.4.2): railways, weather, paratroopers, commander abilities and traits,
+  promotions, exercises, decryption, continuous focus, faction goals and intelligence slots, one diplomacy tool for
+  any action (volunteers, attachés, lend-lease, expeditionary forces, war goals by key), MIO traits by name, special
+  projects, the alert row, and the game's own capitulation flag ([reference](docs/TOOL_REFERENCE.md)).
+- **A stronger executor.** Operations with start lines kept within supply and width, second echelons, armour aimed
+  by value, encirclements and battle plans; the war step every game day while an operation runs; refusals change the
+  next decision instead of repeating; idle resources spent by computed value unless the plan saves them with a date;
+  trade cut to the need; a dated fuel reserve; production and research that follow the plan's dated rows.
+- **Computed decisions.** Evaluators compute designs, templates, research order, doctrines, production lines, the
+  force and air power a war needs, and a fuel ledger from the game's files, for any country or mod, and the
+  strategist uses them before it writes a plan.
+- **Mods the tools have never seen.** The agent reads what a mod adds (`facts.py mod-diff`), inspects and uses a
+  mod's own panels (`hoi4_ui_inspect`, `hoi4_ui_act`) and keeps what worked as skills. On Windows, overhaul mods that
+  rename menus, months and panels are handled by an interface profile from the mod's own files.
+- **The product.** One-line installers per release, `hoi4-live doctor`, `hoi4-live play` (attach to your game, run a
+  plan, a supervisor in the background), `hoi4-live report` and `hoi4-live stop`; the installer now also installs
+  the native runtime on macOS and Linux; `hoi4-live update` never goes back from a pre-release to an older release.
+- **FAIR as rule-set switches**: multiplayer rules, then a player's roleplay instruction, then the FAIR defaults.
+- **Documentation rewritten for public use**: install per platform, the generated tool reference, plans and the
+  executor, mod testing, troubleshooting; development records moved to `docs/dev/`.
+
+### Known limits
+
+- macOS on Apple silicon is the tested platform. Windows: the Python server (mod testing), last live on 1.19.4.2.
+  Linux: for developers (no client registration, no `hoi4-live play`).
+- Tools marked "not live-tested" in the reference have passed only offline tests.
+- No full 1936 campaign has been finished; Germany against the Low Countries and France is not won yet.
+
+### In detail
+
 Windows reader: the full ownership census (owner, parent, executable files, module list) runs at the snapshot
 boundaries instead of around every read batch. Between them each read checks the held process handles: the
 zero-timeout wait refuses a game or supervisor that has exited, and the PID and creation time confirm the pinned
@@ -80,8 +121,8 @@ A campaign through the product, start to report: what the private developer rig 
   `manage.command_power_max`, else the game's define, never below the power held.
 - The sitrep says when the agency has operatives but no intelligence network abroad (no operation can start)
   and when resistance in an occupied state is above the game's own target.
-- docs/LIVE_VALIDATION_QUEUE.md: what each tool has shown in the game on 1.19.4.1 and the ordered probes still to
-  run; docs/TOOLS_MACOS.md lists every catalogued tool.
+- docs/dev/LIVE_VALIDATION_QUEUE.md: what each tool has shown in the game on 1.19.4.1 and the ordered probes still to
+  run; docs/dev/TOOLS_MACOS.md lists every catalogued tool.
 - Publish the game clock to a file (opt-in, off by default): `clock_file` in the run's `settings.json` or
   `HOI4_LIVE_CLOCK_FILE` names a file the supervisor rewrites about once a second with the pause flag, the speed
   and the date (reads only), and removes when the run ends.
@@ -422,7 +463,7 @@ macOS and Linux builds. The Windows Python server gains the new test-mode tools;
 - `hoi4_research_start` can replace the research in a busy slot (`replace: true`).
 - Orders that the game answers with a receipt now settle as errors when the receipt is a refusal, the camera
   is reset more reliably, error messages say what was missing, and the campaign playbook gained notes on army
-  organisation and the war operating loop. Details are in [the macOS tool list](docs/TOOLS_MACOS.md).
+  organisation and the war operating loop. Details are in [the macOS tool list](docs/dev/TOOLS_MACOS.md).
 
 ### Launch check
 
@@ -513,7 +554,7 @@ The native Linux runtime gets the macOS management toolset on HOI4 1.19.4.1:
 
 - `hoi4-live-native` for Linux x86_64 now accepts only HOI4 1.19.4.1 (GNU build ID `2265e6e7...`) and
   binds about 120 tools with `--bind-management`. 104 of them were run live against the Linux game,
-  including a declared war ([Linux live verification](docs/LIVE_VERIFICATION_LINUX_1_19_4.md)).
+  including a declared war ([Linux live verification](docs/dev/LIVE_VERIFICATION_LINUX_1_19_4.md)).
 - The macOS build gets the fixes found on Linux (air mode detection, the intelligence agency,
   "Delete task force" and "Agency Created!" pop-ups, stable confirmation clicks).
 - The Windows Python package is unchanged apart from its version.
@@ -530,7 +571,7 @@ The native Linux runtime gets the macOS management toolset on HOI4 1.19.4.1:
   `scripts/linux_build_migrate.py`.
 - Live verification on Linux: 104 tools run against the game, including a declared war with fronts,
   offensives and battle plans, air, navy, special projects, the intelligence agency, events and the
-  plan runner ([record](docs/LIVE_VERIFICATION_LINUX_1_19_4.md)). Peace conferences and operatives
+  plan runner ([record](docs/dev/LIVE_VERIFICATION_LINUX_1_19_4.md)). Peace conferences and operatives
   were not reached on Linux. The older Linux-only GUI diagnostics written for 1.19.3 refuse on
   1.19.4.1.
 - Linux differences fixed: view and popup roots, the fleet panel, navy leaders, trade offers, MIO and
@@ -1180,7 +1221,7 @@ Launch environment for every launcher (Python `hoi4_launch` and the native Linux
   The construction panel and the strategic air region window are closed before
   every action, and training finds a template row by its drawn name when the
   game hides decommissioned templates.
-- `docs/WINDOWS_HANDOFF.md`: what the Windows port needs and what the macOS runs
+- `docs/dev/WINDOWS_HANDOFF.md`: what the Windows port needs and what the macOS runs
   taught.
 - A country-agnostic campaign playbook (`skills/hoi4-campaign-playbook/
   references/generic-playbook.md`): army caps, army groups and field marshals,
@@ -1725,7 +1766,7 @@ First release. 40 tools, live-verified on Hearts of Iron IV 1.19.2 with a large 
   `hoi4_journal`.
 - Installer (`install.py`): private Python environment, launcher that needs no hard-coded Python, per-user
   registration for Claude Code, Codex, Cursor and OpenCode, upgrade in place, clean uninstall.
-- Release archive builder and checklist (`scripts/build_release.py`, `docs/RELEASING.md`).
+- Release archive builder and checklist (`scripts/build_release.py`, `docs/dev/RELEASING.md`).
 
 Known limits: see `docs/STATUS.md` (the phase 4 exit check was not repeated end to end on the final code; the
 two-year campaign runs of the plan were not made).

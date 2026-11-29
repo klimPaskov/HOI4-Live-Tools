@@ -1,7 +1,7 @@
 # Mid-game revision
 
 In a supervised campaign most changes never reach this procedure: the rolling planner in the play
-supervisor (docs/ROLLING_PLAN.md) extends research, focus, politics, production and construction from the
+supervisor (docs/dev/ROLLING_PLAN.md) extends research, focus, politics, production and construction from the
 live state when a queue runs low, before a horizon ends and on its schedule, and gates and applies each
 update in the background. It escalates here (full mode, `--revision full`) only for a strategy trigger:
 an unexpected war or peace, a phase that asks for a revision, two checkpoints or two horizons missed, a

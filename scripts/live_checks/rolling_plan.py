@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Live checks of the rolling planner (docs/ROLLING_PLAN.md). Never run in CI; needs a running campaign.
+"""Live checks of the rolling planner (docs/dev/ROLLING_PLAN.md). Never run in CI; needs a running campaign.
 
     python3 scripts/live_checks/rolling_plan.py --prefix INSTALL [--minutes 20] [--out FOLDER]
 

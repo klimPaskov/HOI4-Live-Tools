@@ -689,7 +689,7 @@ HOI4 has not yet run. No native command adapter is validated on Mac or Linux.
   raw input escape routes and unfiltered enemy information are rejected.
   Direct background handlers also enforce normalized arguments, policy,
   own-country visibility and ownership. Ordinary prelaunch status remains usable.
-- One versioned [policy file](../../hoi4_live/game/play_policy.json) defines FAIR and
+- One versioned [policy file](../../../hoi4_live/game/play_policy.json) defines FAIR and
   META. Deterministic FAIR land-order review can bind a unique army name to its
   stable owned ID, require public state IDs and complete templates, reject
   leg-infantry/cavalry plus line-armor compositions, and bound target churn.
@@ -722,7 +722,7 @@ HOI4 has not yet run. No native command adapter is validated on Mac or Linux.
 
 ## Playbook and campaign assignment
 
-Use [hoi4-campaign-playbook](../../skills/hoi4-campaign-playbook/SKILL.md). Its seven
+Use [hoi4-campaign-playbook](../../../skills/hoi4-campaign-playbook/SKILL.md). Its seven
 references cover the explicit house rules, continuous operating loop, economy,
 research, logistics, army planning, encirclements, air/naval support, invasion
 readiness and country objectives. A dated source ledger distinguishes historical

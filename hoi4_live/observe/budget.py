@@ -1,5 +1,5 @@
 """The API budget: a ledger of every model call billed to an API key, across runs, and the caps
-checked before a call (docs/MONITORING.md, "Model calls and the budget").
+checked before a call (docs/dev/MONITORING.md, "Model calls and the budget").
 
 Files (beside the key file, or where HOI4_LIVE_API_LEDGER points):
   api-ledger.json  {"runs": {run: {role: {model: {calls, input, output, cache_read, cache_write, usd}}}},

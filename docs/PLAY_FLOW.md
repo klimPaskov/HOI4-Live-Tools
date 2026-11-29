@@ -195,7 +195,7 @@ What each piece needs per system:
 | Piece | macOS (Apple silicon) | Linux x86_64 | Windows |
 | --- | --- | --- | --- |
 | Find the user's game | yes (`ps`) | yes (`ps`) | yes (`tasklist`) |
-| Attach (`--attach`) | yes, HOI4 1.19.4.1 | not yet: the runtime holds only games its owned launcher started under its own X display | no native runtime yet |
+| Attach (`--attach`) | yes, HOI4 1.20.1.0 | not yet: the runtime holds only games its owned launcher started under its own X display | no native runtime yet |
 | Input into the user's window | yes, windowed 1920x1080 | not yet: input is bound to the owned X display | no native runtime yet |
 | Supervisor and `hoi4-live-play` proxy | yes | yes (stdlib, same code) | yes (named pipe; same code) |
 | `play` today | attaches and hands over | prints what is missing | hands the campaign to the Python server |

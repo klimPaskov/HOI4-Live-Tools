@@ -1,4 +1,4 @@
-//! The run monitor's open issues and its lessons, as the executor reads them (docs/MONITORING.md).
+//! The run monitor's open issues and its lessons, as the executor reads them (docs/dev/MONITORING.md).
 //!
 //! The monitor (`observe.py watch RUN`, rules only, no model) writes `RUN/issues_open.json`: each
 //! open issue with the executor lane that owns it. Lessons live in the learned store beside the
@@ -303,7 +303,7 @@ fn args_match(want: &Value, args: Option<&Value>) -> bool {
 }
 
 impl Issues {
-    /// Record what an offered lane did with the open issues it owns (docs/MONITORING.md): the
+    /// Record what an offered lane did with the open issues it owns (docs/dev/MONITORING.md): the
     /// monitor reads `RUN/issue_outcomes.jsonl` and keeps the answer on the issue, so "acted"
     /// means an order passed and a lane that waits says what for. A repeated answer is not
     /// written again.

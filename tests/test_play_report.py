@@ -223,6 +223,8 @@ class ReviewTests(unittest.TestCase):
                                                                                     True))
         args = install.build_parser().parse_args(["play", "--continue", "--until", "1939.09.01"])
         self.assertEqual((args.continue_run, args.until), ("last", "1939.09.01"))
+        args = install.build_parser().parse_args(["play", "ITA", "win", "--idle-pause", "0"])
+        self.assertEqual((args.value, args.more, args.idle_pause), ("ITA", ["win"], 0))
 
 
 if __name__ == "__main__":

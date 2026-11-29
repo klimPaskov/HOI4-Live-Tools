@@ -7,7 +7,7 @@ current by hand; the check in `tests/test_xlayout_coverage.py` keeps the Linux l
 
 Game version: HOI4 1.19.4.1 on macOS (1.20.0.0 through the generated variant below), 1.20.1.0 on Linux.
 A newer build needs its own layout table, made with
-`scripts/game_migrate.py` ([Game versions](GAME_VERSIONS.md) has the steps, the measured accuracy and
+`scripts/game_migrate.py` ([Game versions](../GAME_VERSIONS.md) has the steps, the measured accuracy and
 what a user gets on an unsupported build). Every port must be on the same game version as the macOS
 keys' build or have its own table for its build. The keys stay the macOS 1.19.4.1 values for good: macOS
 1.20.0.0 runs on a runtime generated from the migration map (`scripts/macos_build_variant.py`), so the

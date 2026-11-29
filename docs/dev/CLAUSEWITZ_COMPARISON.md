@@ -83,7 +83,7 @@ sections below preserve earlier measurement conditions
 and limitations rather than current setup instructions.
 
 Reference: [smerss/Clausewitz-MCP](https://github.com/smerss/Clausewitz-MCP), commit
-`97c85437081904d5ad07bae1623ec58d1c0a5b9e`. See [NOTICE](../NOTICE) for attribution.
+`97c85437081904d5ad07bae1623ec58d1c0a5b9e`. See [NOTICE](../../NOTICE) for attribution.
 The benchmark used a separate reference checkout against generated test processes,
 without game offsets, memory writes or injected game commands. Subsequent user
 steering selected it as the engine foundation; the pinned source and first active
@@ -111,7 +111,7 @@ unmodified upstream, prove faster commands, or establish completeness. Rust
 at that checkpoint exposed observations and bounded waits only. Later Rust runs
 added ordinary clock/research/focus controls and bounded daily workers;
 Windows/macOS native live adapters remain unfinished. See [live evidence and
-limitations](CLAUSEWITZ_VALIDATION.md) and [the Rust preview](../native/README.md).
+limitations](CLAUSEWITZ_VALIDATION.md) and [the Rust preview](NATIVE_RUNTIME.md).
 
 ## Owned Rust clock checkpoint — 13 October 2026
 

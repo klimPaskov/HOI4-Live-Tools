@@ -10,12 +10,12 @@ acceptance is not passed.
 **Earlier Mac continuation:** read [Mac continuation checkpoint](MAC_CONTINUATION_STATUS.md)
 first for implemented Mac support, the locked-desktop smoke-test blocker, remaining
 internal gaps and the Germany/China FAIR plus Poland META assignment. Use the new
-[campaign playbook](../skills/hoi4-campaign-playbook/SKILL.md). The implementation
+[campaign playbook](../../skills/hoi4-campaign-playbook/SKILL.md). The implementation
 status below records the original handoff and is superseded by that checkpoint.
 
 11 October 2026. Public source: <https://github.com/klimPaskov/HOI4-Live-Tools>.
 This is the single entry point for continuing with Codex on a Mac. Read the root
-[AGENTS.md](../AGENTS.md), then continue on `wip/governor-memory` or a feature
+[AGENTS.md](../../AGENTS.md), then continue on `wip/governor-memory` or a feature
 branch based on it. `master` is the sanitized Windows baseline plus this handoff.
 Python 3.9+ and stdio MCP remain the contract. Windows and macOS are both required
 targets; macOS live control is **not implemented end to end yet**.
@@ -365,7 +365,7 @@ Windows MSVC RTTI. That is an architectural inference, not binary compatibility:
 Mach-O sections, dyld/ASLR, libc++ string/container layout, x86_64/arm64 and
 version-specific fields/calling conventions still need independent discovery.
 The reference's native calls are not verified on Mac. Preserve its MIT notice
-for any copied code; record file-level provenance. [NOTICE](../NOTICE) attributes
+for any copied code; record file-level provenance. [NOTICE](../../NOTICE) attributes
 the design/safety lessons already consulted; no upstream source was copied in
 this publication work. Keep reference code out of the release unless explicitly
 ported with its license intact.
@@ -470,7 +470,7 @@ This handoff publication did not change those downstream pins.
 ## First prompt to paste into Codex on the Mac
 
 ```text
-Work autonomously; never ask questions. You are the gpt-6-astra builder for the public HOI4 Live Tools repo https://github.com/klimPaskov/HOI4-Live-Tools. Read AGENTS.md and docs/HANDOFF_MAC.md first (especially "Live speed" and "Two play modes"), then docs/archive/handoff_2026-10-11_campaign_run3.md, docs/archive/handoff_2026-10-11_redesign.md and the WIP static-layout evidence. Inspect git status, branches and history; preserve unrelated work. Create feat/macos-governor from origin/wip/governor-memory. The Windows game is reserved for other mod testing: develop and test on this Mac only.
+Work autonomously; never ask questions. You are the gpt-6-astra builder for the public HOI4 Live Tools repo https://github.com/klimPaskov/HOI4-Live-Tools. Read AGENTS.md and docs/dev/HANDOFF_MAC.md first (especially "Live speed" and "Two play modes"), then docs/dev/archive/handoff_2026-10-11_campaign_run3.md, docs/dev/archive/handoff_2026-10-11_redesign.md and the WIP static-layout evidence. Inspect git status, branches and history; preserve unrelated work. Create feat/macos-governor from origin/wip/governor-memory. The Windows game is reserved for other mod testing: develop and test on this Mac only.
 
 Study the reference MCP https://github.com/smerss/Clausewitz-MCP closely (MIT; clone it into a scratch folder): how it reads live game state from process memory without pausing (RTTI walk, serializer field maps, offset tables), how it posts ordinary player commands through the game's own command queue (CCommandQueue::Post, same legality checks as clicks, batched per attach, read-only guard), its hoi4_wait_for event-driven waiting, per-day micro engine, combat planner and encirclement search. The macOS build uses the Itanium C++ ABI like that project's Linux target, so its discovery approach maps closely to the Mac; still discover Mac Mach-O layouts independently and never assume Linux or Windows offsets. Reuse ideas or code with MIT attribution in NOTICE.
 
