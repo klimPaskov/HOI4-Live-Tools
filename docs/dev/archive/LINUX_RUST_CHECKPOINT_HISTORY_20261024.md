@@ -2247,7 +2247,7 @@ an ordinary yield is neither a missing MCP response nor permission for a new cal
 - Run one Luna medium player with exclusive input. First pass the clean two-year
   gate, then the recorded FAIR Germany and Nationalist China campaigns and META
   Poland showcase. Preserve the original campaign specifications in the
-  [Mac handoff](../HANDOFF_MAC.md) and [campaign playbook](../../skills/hoi4-campaign-playbook/SKILL.md).
+  [Mac handoff](../HANDOFF_MAC.md) and [campaign playbook](../../../skills/hoi4-campaign-playbook/SKILL.md).
 - FAIR is the default: Normal difficulty, historical AI, vanilla rules and
   observational live-play helpers only. No console/debug/effects, hidden enemy
   intelligence, save editing or reload-to-undo. Strong ordinary strategy,
@@ -2278,7 +2278,7 @@ enter campaign dispatch; the failed native posting path stays disabled.
 Keep game assets, credentials, private paths, saves, recordings, journals and
 logs outside Git. Audit the full reachable history of every pushed branch/tag;
 never push `private/*`, `--all`, `--mirror` or arbitrary tags. Follow
-[AGENTS.md](../../AGENTS.md) for tests, commit trailers and release boundaries.
+[AGENTS.md](../../../AGENTS.md) for tests, commit trailers and release boundaries.
 
 Detailed evidence is in [Linux validation](../CLAUSEWITZ_VALIDATION.md),
 [the measured comparison](../CLAUSEWITZ_COMPARISON.md) and

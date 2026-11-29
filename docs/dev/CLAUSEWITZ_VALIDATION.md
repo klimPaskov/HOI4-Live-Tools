@@ -157,7 +157,7 @@ movement, screenshot or recording. Synthetic frame timing proves neither game
 throughput nor presentation.
 
 The Rust launcher now has an explicit optional private-profile selector,
-[documented here](OWNED_LINUX_LAUNCHER.md#arm64-linux-with-fex). It passes only
+[documented here](../OWNED_LINUX_LAUNCHER.md#arm64-linux-with-fex). It passes only
 the selected path to the owned child and validates pinned files before launch
 and endpoint publication. Its later installed-game check is recorded above;
 earlier failed games are not reclassified.
@@ -2690,7 +2690,7 @@ and identity refusal, replacement-socket preservation and hung shutdown. The
 reader refreshes bounded mappings and captures a private boot/`AT_RANDOM` witness
 to refuse same-file exec across snapshot boundaries. These safeguards do not make
 running snapshots atomic or establish ordinary command safety. Setup and remaining
-limitations are in [the launcher preview](OWNED_LINUX_LAUNCHER.md).
+limitations are in [the launcher preview](../OWNED_LINUX_LAUNCHER.md).
 
 ## First Rust observation port
 
@@ -2721,7 +2721,7 @@ Portable Rust tests cover protocol isolation, denied raw commands, malformed
 arrays, changed clocks, process replacement and the player tag-index mapping.
 Linux-specific parser tests additionally run in the actual guest. The legacy
 Python suite still passes **952 tests, 37 skipped**. Offline checks are not live
-acceptance. See [Rust setup and limitations](../native/README.md).
+acceptance. See [Rust setup and limitations](NATIVE_RUNTIME.md).
 
 ## Measured preflight
 
@@ -3504,8 +3504,8 @@ remain unfinished.
 
 The findings above refer to upstream `calling/{mem,process/linux,api,game,
 commands,combat,ragemicro,turnloop}.py` and `mcp/server.py` at the pinned commit.
-Clausewitz-MCP is Copyright (c) 2026 smerss, MIT licensed. See [NOTICE](../NOTICE)
-and [the retained provenance](../third_party/clausewitz_mcp/UPSTREAM.json).
+Clausewitz-MCP is Copyright (c) 2026 smerss, MIT licensed. See [NOTICE](../../NOTICE)
+and [the retained provenance](../../third_party/clausewitz_mcp/UPSTREAM.json).
 
 
 ## Bounded pointer transport and renderer widths

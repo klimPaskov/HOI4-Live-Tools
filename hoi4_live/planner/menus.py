@@ -1,4 +1,4 @@
-"""Menus with the calculators' numbers, and the default pick of each (docs/ROLLING_PLAN.md D5).
+"""Menus with the calculators' numbers, and the default pick of each (docs/dev/ROLLING_PLAN.md D5).
 
 `build(plan, snap, horizon, triggers, facts, ledger)` returns {domain: menu} for the domains the triggers touch
 (every domain for a checkpoint, schedule or strategy trigger). A menu is

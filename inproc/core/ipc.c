@@ -18,7 +18,7 @@
 const char *const IPC_ALLOWED[] = {"set_game_speed", "production", "air", "airwing", "production2", "orders", "orders2", "units", "picks", "events", "decisions", "diplomacy", "holds", "research", "politics", "construction", "training", "mio", "navy", "doctrine", "projects", "navyhq", "move", "raids", "diplomacy2", "leader", "faction", "decrypt", "cfocus", "faction2", "exercise", "occupation", "ability", "promote", "railway"};
 const int IPC_ALLOWED_COUNT = 35;
 /* airwing (engineer 71, 24 Nov): split, merge, disband, attach, detach, region by id / hold; OFF in auto until its
- * live session (S3-AIRWING in docs/LIVE_VALIDATION_QUEUE.md) passes */
+ * live session (S3-AIRWING in docs/dev/LIVE_VALIDATION_QUEUE.md) passes */
 const int IPC_LIVE_PASSED[] = {1 /* S1, 23 Nov */, 1 /* S2 production, 24 Nov */, 1 /* S2 air, 24 Nov */,
                                 1 /* airwing (S3-AIRWING PASSED live 28 Nov 2026, o96a 1940 + s96b 1936: hold, region by id
                                    * over no-base regions 22-145 ms, range refusals unposted, split, merge, attach, disband,

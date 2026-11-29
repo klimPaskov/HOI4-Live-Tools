@@ -164,7 +164,7 @@ def main(argv=None):
     ap.add_argument("--strict", action="store_true", help="treat warnings as errors")
     ap.add_argument("--lessons", default=os.environ.get("HOI4_LIVE_LEARNED"),
                     help="a learned store (learned/): its lessons of scope plan/country/any warn on plan rows "
-                         "they contradict (docs/MONITORING.md)")
+                         "they contradict (docs/dev/MONITORING.md)")
     args = ap.parse_args(argv)
     with open(args.plan, encoding="utf-8") as fh:
         plan = json.load(fh)

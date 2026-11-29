@@ -91,13 +91,13 @@ names), `stop_on_date`, research/focus fallbacks and a validated Germany plan te
 gate with these tools ran reliably (no freeze) but left alarms open; the final rerun is waiting on macOS
 task-port reauthorization (the right's 10-hour timeout expired: -60007; it needs a local password prompt).
 
-**Update (26 October, morning):** the macOS server now exposes 119 tools (`docs/TOOLS_MACOS.md`, generated), 2,641 Rust
+**Update (26 October, morning):** the macOS server now exposes 119 tools (`docs/dev/TOOLS_MACOS.md`, generated), 2,641 Rust
 tests pass. Checked live at native 1080p: special projects (six tools), template editor, equipment/ship designs and production
 retargeting, naval missions/regions/admirals/fleets and naval production, air wings/rebase/missions, diplomacy by tag with trade,
 war goals and declare war, resources/shortages/industry/economy detail, supply (state side validated against the game's formula),
 templates and commander stats, front/encirclement planner, server-side date stop (offline-tested), reads of doctrines, MIOs,
 intelligence, fleets, convoys, air and designs. Not live-validated (19 tools marked UNVALIDATED, queue in
-`docs/LIVE_VALIDATION_QUEUE.md`): peace conference actions, doctrine adoption, agency/operatives, MIO actions, fleet merge/split/
+`docs/dev/LIVE_VALIDATION_QUEUE.md`): peace conference actions, doctrine adoption, agency/operatives, MIO actions, fleet merge/split/
 balance/reserve/delete/assign, naval invasion, faction create/leave, incoming proposals. Known gaps: per-division supply percentage
 unconfirmed on screen, trade deals/manpower/stability/war support exact values not in memory, per-wing air controls.
 The macOS task-port right expired at about 09:19; the next live session starts with `security authorize -u system.privilege.taskport`
@@ -250,7 +250,7 @@ All showcase recordings must come from native macOS at 1920×1080 or higher.
 Read [the current handoff](LINUX_RUST_HANDOFF.md),
 [controller contract](MAC_CONTROLLER.md),
 [validation record](CLAUSEWITZ_VALIDATION.md) and
-[playbook](../skills/hoi4-campaign-playbook/SKILL.md).
+[playbook](../../skills/hoi4-campaign-playbook/SKILL.md).
 The former long checkpoint is preserved byte-for-byte in
 [the 24 October Mac archive](archive/MAC_CHECKPOINT_HISTORY_20261024.md).
 Earlier stop times and process identities in that archive are historical.

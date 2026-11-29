@@ -15,7 +15,7 @@
 //! Every offset below was mapped live on macOS 089EA519 on 26 October 2026
 //! (Germany, January 1938) by diffing the facility object across ordinary UI
 //! actions and by joining against what the screen showed; see the
-//! `docs/PLAYBOOK_TOOL_GAPS.md` section "Special projects". Nothing is copied
+//! `docs/dev/PLAYBOOK_TOOL_GAPS.md` section "Special projects". Nothing is copied
 //! from another platform.
 use super::commanders::closest_names;
 use super::special_project_rules::{self as rules, Rules};

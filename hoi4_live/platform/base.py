@@ -3,7 +3,7 @@
 `hoi4_live.platform.current()` returns the backend for the running OS (Windows, macOS, or a generic POSIX fallback).
 A feature a backend does not provide yet raises `PlatformNotSupported` naming the feature, never an AttributeError.
 
-Status of the groups (see docs/HANDOFF_MAC.md for the migration plan):
+Status of the groups (see docs/dev/HANDOFF_MAC.md for the migration plan):
 
     paths      documents folder, HOI4 user dir, Steam game dir, executable path, local data dir, temp dir   IMPLEMENTED
     process    find pids by name, liveness, terminate, image path                                           IMPLEMENTED

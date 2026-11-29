@@ -220,7 +220,7 @@ fn check_bootstrap(path: &Path) -> Result<()> {
 }
 
 /// Windows: a regular file that is no reparse point. Owner-only access (the ACL) is not checked
-/// yet; the Windows port has no live session (docs/PORTING_STATUS.md).
+/// yet; the Windows port has no live session (docs/dev/PORTING_STATUS.md).
 #[cfg(windows)]
 fn private_file(metadata: &std::fs::Metadata) -> Result<()> {
     use std::os::windows::fs::MetadataExt;

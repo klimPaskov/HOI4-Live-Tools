@@ -35,7 +35,7 @@ pub(super) fn allowed_mode(mode: inproc::Mode) -> Result<()> {
         _ => Err(Error::new(
             "paradrop_unvalidated",
             "hoi4_paradrop runs through the in-process module only, and only with HOI4_BACKEND=inprocess until its \
-             live session S21-PARADROP passes (docs/LIVE_VALIDATION_QUEUE.md); nothing was posted",
+             live session S21-PARADROP passes (docs/dev/LIVE_VALIDATION_QUEUE.md); nothing was posted",
         )),
     }
 }

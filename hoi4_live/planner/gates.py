@@ -1,4 +1,4 @@
-"""The gate subset an update passes before it is applied (docs/ROLLING_PLAN.md section 4).
+"""The gate subset an update passes before it is applied (docs/dev/ROLLING_PLAN.md section 4).
 
     shape      only allowed operations; strategy keys only in an escalated update with a reason
     invariants ids kept, nothing done listed again, strategy keys unchanged unless escalated, nothing the

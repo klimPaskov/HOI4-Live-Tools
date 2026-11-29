@@ -8,7 +8,7 @@ file provenance; acknowledgement is at the end of the project README.
 ## Implemented migration checkpoint
 
 The pinned runtime source and MCP entry point are in
-[`third_party/clausewitz_mcp`](../third_party/clausewitz_mcp/README.integration.md).
+[`third_party/clausewitz_mcp`](../../third_party/clausewitz_mcp/README.integration.md).
 The commit and per-file hashes are recorded in `UPSTREAM.json`. No binary caches,
 game dumps or generated game tables were imported. The upstream source remains
 unchanged so subsequent ports can be reviewed against an exact baseline.
@@ -19,7 +19,7 @@ its native handle, identity validation and bounded exact reads. No platform is
 automatically attached by importing the shared engine. This is the first active
 component, **not completion of the game-engine migration**.
 
-The first Rust observation port now lives in [`native/`](../native/README.md).
+The first Rust observation port now lives in [`native/`](NATIVE_RUNTIME.md).
 It ports this foundation's typed reads, own-country focus/research semantics and
 calendar, with independently recovered current Linux build layouts. A real
 upstream Luna smoke passed selected ordinary actions and one day of advancement,

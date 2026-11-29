@@ -369,7 +369,7 @@ mod plan_omissions;
 mod plan_divisions;
 #[path = "plan_logistics.rs"]
 mod plan_logistics;
-// the run monitor's open issues and lessons (docs/MONITORING.md)
+// the run monitor's open issues and lessons (docs/dev/MONITORING.md)
 #[path = "plan_issues.rs"]
 mod plan_issues;
 // Game speed by the war the country manages (peace 3, a war to manage 2; a human's choice kept).
@@ -441,7 +441,7 @@ pub fn arg_built(tool: &str, arg: &str) -> bool {
 /// orders, shakedown sk2). `act` refuses any tool not listed here; a test checks every tool
 /// named at an `act` call is listed. Add a tool only once its handler journals a receipt.
 /// The tools with a bulk path and the `manage.bulk` name that turns it on. A path is off until
-/// its live probe passes (docs/LIVE_VALIDATION_QUEUE.md, BATCHING PROBES); a passed path is on
+/// its live probe passes (docs/dev/LIVE_VALIDATION_QUEUE.md, BATCHING PROBES); a passed path is on
 /// by default (`BULK_DEFAULT`).
 pub const BULK_PATHS: &[(&str, &str)] = &[
     ("hoi4_production_set", "production_chords"),
@@ -2704,7 +2704,7 @@ impl State {
             rest = rest.min(RESOURCE_WAIT);
             why = Rest::Repeated;
         }
-        // what the run's lessons say about this refusal (docs/MONITORING.md): a transient cause
+        // what the run's lessons say about this refusal (docs/dev/MONITORING.md): a transient cause
         // rests briefly and is never given up, a permanent one rests as given up, a wait its days
         self.issues.refresh();
         let order_args: Option<Value> = signature
@@ -4090,7 +4090,7 @@ fn issue_lanes(
         let (result, _) = close_turn(state, name, opened, result);
         state.round.timed(name, result.is_some(), started);
         record_turn(state, name, result.as_ref(), &all_before, now);
-        // the lane's typed answer for the issues it owns (docs/MONITORING.md): an order passed,
+        // the lane's typed answer for the issues it owns (docs/dev/MONITORING.md): an order passed,
         // was refused, or the lane wrote why it waits; a lane that neither acts nor says why has
         // no rule for the issue
         // every rule family's notes, not the manage rules' alone (the navy, intelligence and MIO

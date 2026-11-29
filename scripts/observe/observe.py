@@ -13,7 +13,7 @@
       one quantity over time (see hoi4_live/observe/history.py for paths).
   observe.py watch RUN [--poll 10]
       the issue monitor for the whole life of a run: RUN/issues.jsonl, ISSUES.md, issues_open.json,
-      GATE.md and gates/, COSTS.md, COVERAGE.md (docs/MONITORING.md). Reads files only.
+      GATE.md and gates/, COSTS.md, COVERAGE.md (docs/dev/MONITORING.md). Reads files only.
   observe.py monitor RUN [--out DIR]
       replay the monitor over a finished run and print what it would have caught and when.
   observe.py costs RUN / observe.py coverage RUN

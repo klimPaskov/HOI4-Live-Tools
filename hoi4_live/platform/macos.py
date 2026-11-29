@@ -1,6 +1,6 @@
 """macOS backend (paths and processes only so far; window, capture, input, launch and memory are the first Mac tasks).
 
-The Steam layout is taken from the plan in docs/HANDOFF_MAC.md and is UNVERIFIED on a real Mac: confirm the folder
+The Steam layout is taken from the plan in docs/dev/HANDOFF_MAC.md and is UNVERIFIED on a real Mac: confirm the folder
 names listed there before relying on game_dir()."""
 
 import os

@@ -14,7 +14,7 @@ use super::journal;
 use crate::error::{Error, Result};
 use serde_json::{json, Value};
 
-/// Set when S25-VOLUNTEERS passes live (docs/LIVE_VALIDATION_QUEUE.md); the module's IPC_LIVE_PASSED entry moves with it.
+/// Set when S25-VOLUNTEERS passes live (docs/dev/LIVE_VALIDATION_QUEUE.md); the module's IPC_LIVE_PASSED entry moves with it.
 const LIVE_PASSED: bool = false;
 /// The module's own limit per request (it chunks them into actions).
 pub(super) const MAX_DIVISIONS: usize = 64;
@@ -76,7 +76,7 @@ pub(super) fn allowed_mode(mode: inproc::Mode) -> Result<()> {
         _ => Err(Error::new(
             "volunteers_unvalidated",
             "send_volunteers / recall_volunteers / expeditionary_force run through the in-process module only, and only with \
-             HOI4_BACKEND=inprocess until their live sessions (S25-VOLUNTEERS, S27-DIPLOMACY-ANY) pass (docs/LIVE_VALIDATION_QUEUE.md); \
+             HOI4_BACKEND=inprocess until their live sessions (S25-VOLUNTEERS, S27-DIPLOMACY-ANY) pass (docs/dev/LIVE_VALIDATION_QUEUE.md); \
              nothing was posted",
         )),
     }

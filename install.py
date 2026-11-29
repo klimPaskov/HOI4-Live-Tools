@@ -109,8 +109,10 @@ TOOL_TIMEOUT_SEC = 1800
 # scripts/hoi4facts and validate_plan.py are the planning tools: the rolling planner binds the game files' facts
 # and gates every plan revision with them (hoi4_live/planner/facts.py, gates.py)
 PAYLOAD_DIRS = ("hoi4_live", "skills", "scripts/hoi4facts")
-PAYLOAD_DOCS = ("docs/tools.md", "docs/integration.md", "docs/STATUS.md", "docs/PLAN.md",
-                "docs/OWNED_LINUX_LAUNCHER.md", "docs/PLAY_FLOW.md")
+PAYLOAD_DOCS = ("docs/README.md", "docs/INSTALL.md", "docs/STATUS.md", "docs/CAMPAIGN_GUIDE.md", "docs/PLAYING.md",
+                "docs/MOD_TESTING.md", "docs/LEARNING.md", "docs/IN_GAME_MODULE.md", "docs/TOOL_REFERENCE.md",
+                "docs/tools.md", "docs/GAME_VERSIONS.md", "docs/TROUBLESHOOTING.md", "docs/integration.md",
+                "docs/OWNED_LINUX_LAUNCHER.md", "docs/PLAY_FLOW.md", "docs/LEGACY_WINDOWS_USAGE.md")
 PAYLOAD_FILES = ("README.md", "CHANGELOG.md", "LICENSE", "NOTICE", "config.json", "requirements.txt",
                  "pyproject.toml", "hoi4-live-tools.cmd", "hoi4-live-tools", "install.py", "scripts/validate_plan.py")
 SKIP_NAMES = {"__pycache__", ".pytest_cache"}
@@ -1177,6 +1179,7 @@ def cmd_play(args, out):
     argv += ["--launch"] if args.launch else []
     argv += ["--wait", str(args.wait)] if args.wait else []
     argv += ["--until", args.until] if args.until else []
+    argv += ["--idle-pause", str(args.idle_pause)] if args.idle_pause is not None else []
     argv += ["--continue"] + ([args.continue_run] if args.continue_run != "last" else []) if args.continue_run else []
     argv += [part for part in [args.value] + list(args.more) if part]
     return run_app_module(prefix, argv, "play")
@@ -1372,6 +1375,8 @@ def build_parser():
     parser.add_argument("--plan", default=None, help="play: a strategist plan folder instead of a shipped plan")
     parser.add_argument("--launch", action="store_true", help="play: ask Steam to start the game")
     parser.add_argument("--wait", type=int, default=None, help="play: minutes to wait for the game (default 15)")
+    parser.add_argument("--idle-pause", dest="idle_pause", type=int, default=None, metavar="MINUTES",
+                        help="play: pause the game after this many minutes without a call from the agent (0: never)")
     parser.add_argument("--until", default=None, metavar="DATE",
                         help="play: end the run at this game date, for example 1938.01.01 (paused and saved there)")
     parser.add_argument("--continue", dest="continue_run", nargs="?", const="last", default=None, metavar="RUN",

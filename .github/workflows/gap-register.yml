@@ -30,3 +30,5 @@ jobs:
       # high-impact row a country plan fixes names its general decider); the failing ones only report. Rewrite the
       # baseline with --game GAME_DIR --write-baseline after a game update or when a failing check passes.
       - run: python scripts/coverage/coverage_matrix.py --inventory scripts/coverage/baseline.json --repo . --baseline scripts/coverage/baseline.json --strict
+      # The public tool reference is generated from the tool schema; it must match.
+      - run: python scripts/gen_tool_reference.py --check

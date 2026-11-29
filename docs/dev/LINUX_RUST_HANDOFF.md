@@ -183,7 +183,7 @@ The current paused component tests provide no real-time-per-year measurement.
 
 ## Preserve and verify
 
-- Read root `AGENTS.md`, the [campaign playbook](../skills/hoi4-campaign-playbook/SKILL.md)
+- Read root `AGENTS.md`, the [campaign playbook](../../skills/hoi4-campaign-playbook/SKILL.md)
   and [controller contract](MAC_CONTROLLER.md). Do not reset unrelated WIP or
   `wip/governor-memory`.
 - Verify PID creation, executable, UID and parent ownership. Back up settings and
@@ -205,7 +205,7 @@ The current paused component tests provide no real-time-per-year measurement.
 [Validation record](CLAUSEWITZ_VALIDATION.md),
 [Clausewitz comparison](CLAUSEWITZ_COMPARISON.md),
 [Mac controller](MAC_CONTROLLER.md),
-[Linux launcher](OWNED_LINUX_LAUNCHER.md),
+[Linux launcher](../OWNED_LINUX_LAUNCHER.md),
 [Windows handoff](WINDOWS_HANDOFF.md),
 [recording contract](MAC_RECORDING.md).
 

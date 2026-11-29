@@ -1,7 +1,7 @@
 # Windows native port
 
 The released Windows Python package and the Rust preview are separate. See
-[Windows usage](LEGACY_WINDOWS_USAGE.md) for the release. The Rust server still
+[Windows usage](../LEGACY_WINDOWS_USAGE.md) for the release. The Rust server still
 reports `platform_unavailable` for Windows game attachment. No Windows HOI4
 campaign or native input acceptance is claimed.
 
@@ -10,7 +10,7 @@ The per-platform state and the order of the remaining steps are in
 
 ## Current foundation
 
-[`platform/windows`](../native/src/platform/windows.rs) is an internal read-only
+[`platform/windows`](../../native/src/platform/windows.rs) is an internal read-only
 foundation with injected tests and a Win32 implementation. It implements neither
 `platform::Process` nor `memory::ReadMemory`, registers no tool or CLI option, and
 changes no existing session format. The production build allowlist is empty:
@@ -35,7 +35,7 @@ deadline. No Windows read latency has been qualified.
 
 The supported subset is native x64 Windows, unelevated processes, local paths,
 regular non-reparse executable files and bounded PE32+ headers. Other cases
-refuse. See [module policies and provenance](../native/src/platform/windows/README.md)
+refuse. See [module policies and provenance](../../native/src/platform/windows/README.md)
 for exact limits and the test contract.
 
 ## Verification

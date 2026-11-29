@@ -1,5 +1,5 @@
 {
- "_about": "The capability gap register: one row per lever the project knows. Edit here, then run python scripts/hoi4facts/gap_register.py build (docs/GAP_REGISTER.md) and check. The status is computed; see the script's docstring for the fields.",
+ "_about": "The capability gap register: one row per lever the project knows. Edit here, then run python scripts/hoi4facts/gap_register.py build (docs/dev/GAP_REGISTER.md) and check. The status is computed; see the script's docstring for the fields.",
  "rows": [
   {
    "id": "politics.economy_law_jump",
@@ -5608,7 +5608,7 @@
    "payoff": "low",
    "why": "A drop costs 50 transports a division (90 for two, 135 for three) and 70% air superiority: worth it only where it decides a capitulation VP, a port an invasion needs, or a pocket",
    "closing": "live",
-   "owner": "S21-PARADROP (docs/LIVE_VALIDATION_QUEUE.md), then paradrop::LIVE_PASSED; para template, transport line and special-forces doctrine (S18 D2) in the strategist's plan"
+   "owner": "S21-PARADROP (docs/dev/LIVE_VALIDATION_QUEUE.md), then paradrop::LIVE_PASSED; para template, transport line and special-forces doctrine (S18 D2) in the strategist's plan"
   },
   {
    "id": "air.raids",

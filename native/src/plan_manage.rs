@@ -1401,7 +1401,7 @@ fn alerts(state: &mut State, tools: &dyn Tools, plan: &Value, now: GameHour) {
     // marshals, banked power, open doctrine tracks...), longest open first with the rest
     omissions.extend(super::plan_omissions::derived(state, tools, plan, now));
     // the run monitor's open issues that no executor lane acts on (a plan decision, a tool fault,
-    // an escalated issue with its packet) go to the player with the rest (docs/MONITORING.md)
+    // an escalated issue with its packet) go to the player with the rest (docs/dev/MONITORING.md)
     state.issues.refresh();
     let names = super::issue_owner_names(plan);
     omissions.extend(state.issues.wake_rows(&names, Some(now)));

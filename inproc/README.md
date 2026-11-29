@@ -19,9 +19,10 @@ Only the route changes, and the mouse path stays the fallback inside the same ca
   "in-process module not available on this OS yet".
 - **Single player only.** Every post checks that the session's server is the single-player one and
   refuses otherwise. Multiplayer stays closed until a two-client test (sessions S1-MP and S2-MP in
-  `docs/LIVE_VALIDATION_QUEUE.md`) has passed.
-- **Not loaded by the published package.** Nothing in the released server or launcher injects the
-  module. It is a maintainer opt-in (below).
+  `docs/dev/LIVE_VALIDATION_QUEUE.md`) has passed.
+- **Shipped, off by default.** The macOS release archive carries the built module (`libhoi4live_inproc.dylib`)
+  and this file (`MODULE.md`); the installer puts both in `native/`. Nothing loads it unless you start the game with
+  it: [docs/IN_GAME_MODULE.md](../docs/IN_GAME_MODULE.md) is the user guide. Experimental.
 
 ## How it loads, and what stays off
 
@@ -50,21 +51,15 @@ and `HOI4_BACKEND` picks the route per call:
 
 So with nothing set, or on Windows and Linux, every tool runs exactly as it did without the module.
 
-## Families (HOI4 1.20.1.0, 28 November 2026)
+## Families (HOI4 1.20.1.0)
 
-Live-passed, so used under `auto` once opted in: `set_game_speed`, production, air, airwing,
-production2, orders, orders2, units, picks, decisions, diplomacy, holds, research, politics,
-construction, mio and navy.
+Live-passed, so used under `auto` once opted in (24): `set_game_speed`, `production`, `air`, `airwing`,
+`production2`, `orders`, `orders2`, `units`, `picks`, `decisions`, `diplomacy`, `holds`, `research`, `politics`,
+`construction`, `mio`, `navy`, `doctrine`, `move`, `decrypt`, `cfocus`, `exercise`, `promote`, `railway`.
 
-Not live-passed, so used only under `inprocess`:
-
-- training: stopped live. The line count was not exact, and a refused add left a queue behind. The fix
-  (lines posted as the remainder after each read, and a failed queue cancelled) waits for its re-run.
-- events: stopped live. The answer executes, but the event window stays open.
-- doctrine: S18-DOCTRINE has not passed. Doctrine picks take the mouse path on 1.20.1.0.
-- projects: S19-PROJECTS has not been run.
-
-Each family's session, steps and pass rule are in `docs/LIVE_VALIDATION_QUEUE.md` (S0 to S19).
+Not live-passed, so used only under `inprocess` (11): `events`, `training`, `projects`, `navyhq`, `raids`,
+`diplomacy2`, `leader`, `faction`, `faction2`, `occupation`, `ability`. `IPC_LIVE_PASSED` in `core/ipc.c` is the
+source of truth; each family's live session, steps and pass rule are in `docs/dev/LIVE_VALIDATION_QUEUE.md`.
 
 ## Limits
 
