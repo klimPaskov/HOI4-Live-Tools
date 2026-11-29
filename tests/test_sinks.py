@@ -265,3 +265,26 @@ class LoopCloses(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class IdleBySinkTest(unittest.TestCase):
+    def test_one_line_per_sink_due_before_held_with_who_acts(self):
+        from hoi4_live.observe.idle_days import by_sink
+        fs = [
+            {"code": "air_wings_without_mission", "severity": "low", "subject": None,
+             "text": "held by the plan: 27 air wing(s) have no mission (fuel below the reserve)",
+             "numbers": {"left_by_plan": True}},
+            {"code": "mio_traits", "severity": "high", "subject": None,
+             "text": "mio traits can be unlocked (open 108 days)", "numbers": {"days_open": 108,
+                                                                              "owner_rule": "mio"}},
+            {"code": "lane_wait_outlived", "severity": "high", "subject": "mio_traits",
+             "text": "mio_traits open 108 days", "numbers": {"days_open": 108, "owner": "mio"}},
+            {"code": "issue:mio_traits", "severity": "high", "subject": None, "text": "copy"},
+        ]
+        rows = by_sink(fs)
+        self.assertEqual([r["sink"] for r in rows], ["MIO points", "air wings"])
+        self.assertEqual(rows[0]["state"], "due")
+        self.assertEqual(rows[0]["who_acts"], ["mio"])
+        self.assertEqual(rows[0]["more"], 1)
+        self.assertEqual(rows[1]["state"], "held by the plan")
+        self.assertIn("fuel below the reserve", rows[1]["held_why"])
