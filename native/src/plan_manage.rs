@@ -9460,9 +9460,35 @@ fn balance_once(
             }
         }
     }
+    // A production entry built in dockyards (convoys, hulls) is no military target: its line is a
+    // naval line the military list never shows, so the balance saw "a target with no line" and
+    // added one every pass (bu141a, 29 Nov 2026: 280 convoy_1 lines from the plan's one-dockyard
+    // convoy row; the list filled to the read's 128 rows, new military lines could not be read
+    // back and 18 of 49 military factories stood idle). Naval is read from the game: a naval line
+    // of the family, or a design the naval production panel offers.
+    let mut naval: HashSet<String> = rows
+        .iter()
+        .filter(|l| l["line_kind"] == json!("naval"))
+        .map(|l| family(text(&l["equipment_id"])).to_string())
+        .collect();
+    let mut offered_read = false;
     for entry in list(plan, "production") {
         let equipment = text(&entry["equipment"]);
         if equipment.is_empty() || entry["remove"] == json!(true) {
+            continue;
+        }
+        if entry["factories"].is_i64() && !naval.contains(family(equipment)) && !offered_read {
+            offered_read = true;
+            if let Ok(o) = tools.call("hoi4_naval_production_options", &json!({})) {
+                naval.extend(
+                    list(&o, "designs")
+                        .iter()
+                        .map(|d| family(text(&d["equipment"])).to_string())
+                        .filter(|f| !f.is_empty()),
+                );
+            }
+        }
+        if naval.contains(family(equipment)) {
             continue;
         }
         let a = archetype_row(&stock, equipment).unwrap_or_else(|| family(equipment).to_string());
@@ -14383,6 +14409,48 @@ mod tests {
                      "factory_counters": {"requested_factories_raw_signed": 8}, "output": {"efficiency": 40.0}}]}),
             ),
         ]
+    }
+
+    #[test]
+    fn a_dockyard_production_entry_is_no_military_target_of_the_balance() {
+        for with_line in [true, false] {
+            let mut replies = lines_with(3);
+            if with_line {
+                replies[1] = (
+                    "hoi4_production_lines",
+                    json!({"lines": [
+                        {"entry_index": 0, "line_kind": "military", "equipment_id": "infantry_equipment_1",
+                         "factory_counters": {"requested_factories_raw_signed": 12}, "output": {"efficiency": 55.0}},
+                        {"entry_index": 1, "line_kind": "military", "equipment_id": "artillery_equipment_1",
+                         "factory_counters": {"requested_factories_raw_signed": 8}, "output": {"efficiency": 40.0}},
+                        {"entry_index": 2, "line_kind": "naval", "equipment_id": "convoy_1",
+                         "factory_counters": {"requested_factories_raw_signed": 1}, "output": {"efficiency": 10.0}}]}),
+                );
+            }
+            replies.push((
+                "hoi4_naval_production_options",
+                json!({"designs": [{"equipment": "convoy_1", "convoy": true, "design_id": 7}]}),
+            ));
+            replies.push((
+                "hoi4_stockpile",
+                json!({"equipment": [
+                    {"archetype": "infantry_equipment", "fielded_short": 0.0, "days_of_cover": 80.0, "variants": []},
+                    {"archetype": "artillery_equipment", "fielded_short": 0.0, "days_of_cover": 80.0, "variants": []}]}),
+            ));
+            let tools = fake(replies);
+            let plan = json!({"manage": {}, "production": [
+                {"equipment": "infantry_equipment_1", "factories": 12},
+                {"equipment": "convoy_1", "factories": 1}]});
+            let mut state = State::default();
+            for d in 0..6 {
+                let _ = balance_rule(&mut state, &tools, &plan, "l", START + d * 3 * DAY).unwrap();
+            }
+            let convoy: Vec<_> = actions(&tools)
+                .into_iter()
+                .filter(|(n, a)| n == "hoi4_production_add" && a["equipment"] == json!("convoy_1"))
+                .collect();
+            assert!(convoy.is_empty(), "with_line {with_line}: {convoy:?}");
+        }
     }
 
     #[test]
