@@ -465,6 +465,8 @@ class CoverageKeys(unittest.TestCase):
                 "fleet_training_fuel": None, "fleet_training_resume": None,
                 # plan_seams.rs: fuel-burning armies leave the exercises below the floor (bu141a)
                 "exercise_fuel": None, "exercise_fuel_resume": None,
+                # plan_manage.rs: the fuel held for the next operation in quiet periods (T160-3)
+                "fuel_reserve": None,
                 "air_reserve_min": 50,
                 # plan_military.rs: wings to the attacking armies (air_attach_rule)
                 "air_attach": {},

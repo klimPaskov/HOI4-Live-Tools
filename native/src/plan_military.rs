@@ -3483,6 +3483,39 @@ fn navy_step(
             if waiting {
                 continue;
             }
+            // T160-3: below the plan's fuel reserve in a quiet period (no operation executing) a
+            // task force burns no fuel on its mission: it goes on hold (one order) and takes its
+            // mission again once the stock is back above the reserve or an operation executes;
+            // an entry with `fuel_exempt` (a convoy escort the plan needs) keeps sailing
+            if m["fuel_exempt"] != json!(true) && plan["manage"]["fuel_reserve"].is_number() {
+                let ratio = *fuel.get_or_insert_with(|| {
+                    tools
+                        .call("hoi4_resources", &json!({}))
+                        .ok()
+                        .and_then(|r| r["fuel"]["ratio"].as_f64())
+                });
+                if let Some(held) = super::plan_manage::fuel_reserve_hold(state, plan, ratio) {
+                    note(state, "navy_wait", format!("navy waits: {held}"));
+                    if current == "hold" || state.skipped(now, "navres", &tname) {
+                        continue;
+                    }
+                    state.skip(now, "navres", &tname, 7 * DAY);
+                    let (ok, why) = state.act(
+                        tools,
+                        lease,
+                        "hoi4_fleet_mission",
+                        json!({"task_force": tname, "mission": "hold"}),
+                        "nm",
+                    )?;
+                    if ok || code(&why) == "nothing_to_change" {
+                        let prefix = format!("nmis:{tname}:");
+                        state.done.retain(|k, _| !k.starts_with(&prefix));
+                    }
+                    return Ok(Some(format!(
+                        "navy: {tname} ({fleet}) {current} -> hold: {held}: {ok} {why}"
+                    )));
+                }
+            }
             if mission == "training" {
                 // g141a (29 Nov 2026): six training task forces burned the fuel 0.80 -> 0.23 in
                 // 183 peace days (zero by September) while the air training was held. Ships
