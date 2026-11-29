@@ -17,19 +17,28 @@ FUEL LEDGER. Inputs, all read:
   live               state["fuel"] = {"stock", "capacity"} (hoi4_economy_detail fuel)
 
   capacity  = (BASE_FUEL_CAPACITY + 1000 x sum(levels x max_fuel_building)) x (1 + max_fuel_factor)
-  gain/hour = (BASE_FUEL_GAIN + BASE_FUEL_GAIN_PER_OIL x excess oil + sum(levels x fuel_gain_from_states))
-              x (1 + fuel_gain_factor) [?: whether the factor multiplies the base and the oil part too]
+  gain/hour = BASE_FUEL_GAIN + BASE_FUEL_GAIN_PER_OIL x excess oil x (1 + fuel_gain_factor)
+              + sum(levels x fuel_gain_from_states) x (1 + fuel_gain_factor_from_states) (measured: bu141a and g141b
+              gained 4.20 an hour with 1 excess oil and fuel_gain_factor 0.1; the whole sum x 1.1 would be 4.4)
   use/hour  = sum over attacking divisions of fuel x ARMY_FUEL_COST_MULT x (ARMY_COMBAT_FUEL_MULT +
               ARMY_MOVEMENT_FUEL_MULT) (an attack moves and fights; idle divisions burn ARMY_IDLE_FUEL_MULT)
               + planes x fuel_consumption x MISSION_FUEL_COSTS[mission] x FUEL_COST_MULT
   stock at the war date = the live stock, else the history's set_fuel_ratio (STARTING_FUEL_RATIO when it sets none)
               x capacity at the history's date, plus the gain
-              over the peace days, capped at capacity (peace use such as exercises is not counted)
+              over the peace days, capped at capacity (peace use is the PEACE LEDGER's, below)
   per war day = 24 x (use - gain); the stock target for W war days = W x that; days the stock carries the offensive;
               refineries that close the hourly gap; fuel silos when the target is above capacity.
-  [?] THE DIVISION FUEL UNIT is not verified in game: the division view's tables give one figure per battalion (a
-  motorised anti-tank battalion of 36 trucks at 1.2 shows 1.2), so the ledger takes fuel_consumption once per
-  battalion, per hour while moving or fighting. One live read of one division's use settles it.
+  THE DIVISION FUEL UNIT: fuel_consumption once per battalion, an hour while moving, fighting or training. Measured
+  in the build-up bu141a: Panzergruppe Ost (3 Panzer-Division with Panzer I Ausf. A at 2.25, 1 motorised division)
+  exercising burned 23.7 an hour against 24.9 computed (0.95).
+
+PEACE LEDGER (peace_fuel): income (fuel_income) against each peace consumer: army exercises (the exercising
+  divisions' fuel x ARMY_TRAINING_FUEL_MULT x ARMY_FUEL_COST_MULT; infantry burns nothing), air training wings,
+  fleet training (each ship's history variant fuel_consumption x NNavy.MISSION_FUEL_COSTS TRAIN x NNavy.FUEL_COST_MULT,
+  measured: study g141a's whole German fleet training burned 43 an hour, computed 42.7; ships on hold in port
+  cost NNavy.ON_BASE_FUEL_COST), the stock by month, the dates it reaches zero and the floor, and the cheapest fix
+  (oil to import, refineries, the largest consumer). The fielded divisions hold their forced history variants
+  (force_equipment_variants), so a designer tank's fuel is the variant's.
 
 AXIS SUPPLY. Inputs, all read:
   map/supply_nodes.txt, map/railways.txt (mapgraph), the owned states, the capital
@@ -150,6 +159,234 @@ def mission_costs(sit, key="NAir.MISSION_FUEL_COSTS"):
     return {n: float(vals[i]) for i, n in enumerate(names) if i < len(vals)}
 
 
+def excess_oil(sit, trade_law=None):
+    """(excess oil, where from): the live snapshot's excess oil, else the files' balance (world.resources: owned
+    states' oil with the infrastructure and supply-route bonuses, minus the trade law's min_export share, minus the
+    start lines' needs); trade_law: the balance under that law instead of the history's (a law the plan adopts)."""
+    live = (sit.state.get("resources") or {}).get("oil")
+    if isinstance(live, (int, float)) and not trade_law:
+        return max(0.0, float(live)), "live snapshot (excess oil)"
+    res = sit.world.resources(sit.tag)
+    bal = (res.get("balance") or {}).get("oil") or {}
+    share, law = res.get("min_export") or 0.0, res.get("trade_law")
+    if trade_law:
+        from ..world import _numbers
+        law = trade_law
+        share = _numbers(sit.world.ideas().get(trade_law, {}).get("modifier"), deep=True).get("min_export") or 0.0
+    p = float(bal.get("produced", 0.0))
+    exported = float(math.ceil(p * share - 0.5))                   # whole units, as world.resources
+    out = p - exported - float(bal.get("needed", 0.0))
+    return max(0.0, out), (f"files: {p:g} produced (state oil x infrastructure and supply-route bonuses) - "
+                           f"{exported:g} exported ({law} min_export {share:g}) - {bal.get('needed', 0):g} for the start "
+                           f"production lines (later lines not counted)")
+
+
+def fuel_income(sit, oil=None, trade_law=None):
+    """Fuel gained an hour = BASE_FUEL_GAIN + BASE_FUEL_GAIN_PER_OIL x excess oil x (1 + fuel_gain_factor) + the
+    refineries' fuel_gain_from_states x (1 + fuel_gain_factor_from_states). The base gain takes no factor: the build-up
+    bu141a and study g141b measured 4.20 an hour with excess oil 1 and fuel_gain_factor 0.10 (fuel_refining 0.2,
+    partial_economic_mobilisation -0.1): 2 + 2 x 1 x 1.1 = 4.2 [?: one measured point; the whole sum x 1.1 gives 4.4]."""
+    base_gain = _d(sit, "BASE_FUEL_GAIN", 2.0)
+    per_oil = _d(sit, "BASE_FUEL_GAIN_PER_OIL", 2.0)
+    blds = fuel_buildings(sit)
+    levels, _ = building_levels(sit, list(blds))
+    states = sum(levels[b] * r.get("fuel_gain_from_states", 0.0) for b, r in blds.items()) \
+        + sit.modifier("fuel_gain_from_states")
+    src = "given"
+    if oil is None:
+        oil, src = excess_oil(sit, trade_law)
+    oil = max(0.0, float(oil))
+    f, fs = sit.modifier("fuel_gain_factor"), sit.modifier("fuel_gain_factor_from_states")
+    hour = base_gain + per_oil * oil * (1 + f) + states * (1 + fs)
+    return {"hour": round(hour, 4), "base": base_gain, "oil": oil, "oil_from": src, "from_oil": round(per_oil * oil * (1 + f), 4),
+            "refineries": states, "from_refineries": round(states * (1 + fs), 4), "factor": f, "factor_states": fs,
+            "why": f"{base_gain:g} + {per_oil:g} x {oil:g} oil x (1 + {f:g}) + {states:g} from refineries x (1 + {fs:g})"}
+
+
+def fielded_divisions(sit, builder=None):
+    """[{name, template, count, fuel, supply, equipment}] of the country's divisions (history OOB, or the live
+    snapshot's division list when it has templates), each template with the equipment its divisions hold: a forced
+    variant (force_equipment_variants: a designer variant by version_name from the history's create_equipment_variant,
+    or a plain equipment key), else the newest equipment the techs give, else for a designer chassis the history's
+    newest variant of that archetype. fuel = the division's fuel an hour while moving, fighting or training (divstats:
+    each needed equipment's fuel_consumption once per battalion)."""
+    from .. import divstats
+    from . import design, template
+    b = builder or template.Builder(sit, None, None, designs=False)
+    v = design.Vehicles.of(sit.game)
+    oob = sit.world.oob(sit.tag)
+    tpls = oob.get("templates") or {}
+    variants = {}
+    for x in (sit.world.country(sit.tag) or {}).get("variants") or []:
+        name = str(x.get("v") or "").strip('"')
+        if name and x.get("type"):
+            variants[name] = x
+    by_arch = {}
+    for name, x in variants.items():
+        by_arch.setdefault(b.data.archetype(x["type"]), []).append(x)
+
+    def held(ek, version):
+        arch = b.data.archetype(ek)
+        x = variants.get(version or "")
+        if x and v.slots(x["type"]):
+            return arch, dict(design.stats(v, x["type"], x.get("modules") or {}, x.get("upgrades") or {})), \
+                f"{version} ({x['type']}, {x.get('src')})"
+        return arch, ek, ek
+
+    groups = {}
+    for d in oob.get("divisions") or []:
+        forced = tuple(sorted((k, (f or {}).get("version_name")) for k, f in (d.get("force_equipment") or {}).items()))
+        key = (d.get("template"), forced)
+        groups[key] = groups.get(key, 0) + 1
+    out = []
+    for (name, forced), n in sorted(groups.items(), key=lambda kv: str(kv[0])):
+        bats, sup = divstats.template_units(tpls.get(name) or {})
+        eq = dict(b.equipment)
+        notes = []
+        for ek, version in forced:
+            arch, pick, why = held(ek, version)
+            eq[arch] = pick
+            notes.append(why)
+        for unit in set(bats) | set(sup):
+            for need in (b.data.units.get(unit) or {}).get("need", {}):
+                arch = b.data.archetype(need)
+                if arch in eq or not by_arch.get(arch):
+                    continue
+                x = by_arch[arch][-1]
+                if not v.slots(x["type"]):
+                    continue
+                eq[arch] = dict(design.stats(v, x["type"], x.get("modules") or {}, x.get("upgrades") or {}))
+                notes.append(f"{x['v']} ({x['type']}: the history's last variant of {arch})")
+        div = divstats.division(b.data, bats, sup, eq, b.mods) or {}
+        out.append({"name": name, "template": name, "count": n, "fuel": div.get("fuel", 0.0),
+                    "supply": div.get("supply", 0.0), "equipment": notes})
+    return out
+
+
+PEACE_METHOD = ("income = fuel_income; exercise = the exercising divisions' fuel an hour x ARMY_TRAINING_FUEL_MULT x "
+                "ARMY_FUEL_COST_MULT x (1 + army_fuel_consumption_factor) (infantry burns nothing: its equipment has no "
+                "fuel_consumption; ARMY_IDLE_FUEL_MULT for the others); air training = planes x fuel_consumption x "
+                "NAir.MISSION_FUEL_COSTS TRAINING x NAir.FUEL_COST_MULT x (1 + air_fuel_consumption_factor); fleet "
+                "training = ships x their variant's fuel_consumption x NNavy.MISSION_FUEL_COSTS TRAIN x NNavy.FUEL_COST_MULT; ships "
+                "on hold in port cost NNavy.ON_BASE_FUEL_COST; capacity = (BASE_FUEL_CAPACITY + 1,000 x the buildings' "
+                "max_fuel_building) x (1 + max_fuel_factor): a falling ratio with a flat stock is a rising capacity "
+                "(infrastructure and silos built)")
+
+
+def peace_fuel(sit, until, exercise="none", air_training=None, fleet_training="none", oil=None, trade_law=None,
+               floor=None):
+    """The peace-time fuel ledger: income, each consumer an hour, the stock by month to `until`, the date it reaches
+    zero and the date it falls under `floor` (a share of capacity). exercise: "none", "all" (every fielded division)
+    or [template names]; air_training: {"planes", "fuel"}; fleet_training: "none", "all" or [fleet names];
+    trade_law: a law the plan adopts (its min_export sets the excess oil)."""
+    from ..world import day_number
+    from .. import force as fm
+    r = fuel(sit, [])
+    capacity, stock0 = float(r["capacity"]), float(r["stock_now"])
+    inc = fuel_income(sit, oil, trade_law)
+    rows = []
+    t_mult = _d(sit, "ARMY_TRAINING_FUEL_MULT", 1.0)
+    a_mult = _d(sit, "ARMY_FUEL_COST_MULT", 0.5)
+    a_fac = sit.modifier("army_fuel_consumption_factor")
+    divs = fielded_divisions(sit)
+    ex = [] if exercise in (None, "none") else divs if exercise == "all" else \
+        [d for d in divs if d["template"] in set(exercise)]
+    for d in ex:
+        h = d["fuel"] * d["count"] * t_mult * a_mult * (1 + a_fac)
+        if h:
+            rows.append({"name": f"exercise: {d['count']} x {d['template']}", "hour": round(h, 3),
+                         "why": f"{d['count']} x {d['fuel']:g} x ARMY_TRAINING_FUEL_MULT {t_mult:g} x ARMY_FUEL_COST_MULT "
+                                f"{a_mult:g} x (1 + {a_fac:g})" + (f"; equipment {', '.join(d['equipment'])}"
+                                                                   if d["equipment"] else "")})
+    free = [d for d in ex if not d["fuel"]]
+    if free:
+        rows.append({"name": "exercise: " + ", ".join(f"{d['count']} x {d['template']}" for d in free), "hour": 0.0,
+                     "why": "no needed equipment burns fuel"})
+    air_mult = float(_first(sit.define("NAir.FUEL_COST_MULT"), 0.35))
+    if air_training and air_training.get("planes"):
+        m = mission_costs(sit).get("TRAINING", 1.0)
+        af = sit.modifier("air_fuel_consumption_factor")
+        h = float(air_training["planes"]) * float(air_training.get("fuel") or 0.0) * m * air_mult * (1 + af)
+        rows.append({"name": f"air training: {air_training['planes']:g} planes", "hour": round(h, 3),
+                     "why": f"{air_training['planes']:g} x {air_training.get('fuel', 0):g} x TRAINING {m:g} x "
+                            f"NAir.FUEL_COST_MULT {air_mult:g} x (1 + {af:g})"})
+    if fleet_training not in (None, "none"):
+        nm = mission_costs(sit, "NNavy.MISSION_FUEL_COSTS")
+        m = next((c for k, c in nm.items() if k.startswith("TRAIN")), 1.0)
+        n_mult = float(_first(sit.define("NNavy.FUEL_COST_MULT"), 0.1))
+        from . import design
+        v = design.Vehicles.of(sit.game)
+        variants = {str(x.get("v") or "").strip('"'): x for x in (sit.world.country(sit.tag) or {}).get("variants") or []
+                    if x.get("type")}
+
+        def ship_fuel(hull, version):
+            x = variants.get(version or "")
+            if x and x["type"] == hull and v.slots(hull):
+                return float(design.stats(v, hull, x.get("modules") or {}, x.get("upgrades") or {}).get(
+                    "fuel_consumption", 0.0))
+            return fm.fuel_use(sit.game, hull) or 0.0
+
+        for fl in sit.world.oob(sit.tag).get("fleets") or []:
+            if fleet_training != "all" and fl.get("name") not in set(fleet_training):
+                continue
+            rows_v = fl.get("versions") or [{"hull": hh, "version_name": None, "n": n}
+                                            for hh, n in (fl.get("ships") or {}).items()]
+            per = sum(ship_fuel(x["hull"], x["version_name"]) * x["n"] for x in rows_v)
+            h = per * m * n_mult
+            rows.append({"name": f"fleet training: {fl.get('name')} ({sum((fl.get('ships') or {}).values())} ships)",
+                         "hour": round(h, 3), "why": f"ships' fuel_consumption {per:g} (each ship's history variant: "
+                                                     f"hull + modules) x TRAIN {m:g} x NNavy.FUEL_COST_MULT {n_mult:g}"})
+    use = sum(x["hour"] for x in rows)
+    net = inc["hour"] - use
+    d0, d1 = day_number(sit.date), day_number(until)
+    by_month, zero, under = [], None, None
+    keep = floor * capacity if floor is not None else None
+    y, mo = (int(x) for x in str(sit.date).split(".")[:2])
+    while True:
+        mo += 1
+        if mo > 12:
+            y, mo = y + 1, 1
+        day = day_number(f"{y}.{mo}.1")
+        if day > d1:
+            break
+        st = min(capacity, max(0.0, stock0 + net * 24 * (day - d0)))
+        by_month.append({"date": f"{y}.{mo}.1", "stock": round(st), "ratio": round(st / capacity, 3) if capacity else None})
+    if net < 0:
+        days = stock0 / (-net * 24)
+        zero = _date_after(sit.date, days)
+        if keep is not None and stock0 > keep:
+            under = _date_after(sit.date, (stock0 - keep) / (-net * 24))
+    per_ref = [(b2, rr["fuel_gain_from_states"] * (1 + inc["factor_states"]), rr.get("base_cost"))
+               for b2, rr in fuel_buildings(sit).items() if rr.get("fuel_gain_from_states")]
+    fix = {}
+    if net < 0:
+        oil_each = _d(sit, "BASE_FUEL_GAIN_PER_OIL", 2.0) * (1 + inc["factor"])
+        fix["oil_to_import"] = math.ceil(-net / oil_each) if oil_each else None
+        fix["oil_why"] = f"each excess oil adds {oil_each:g} an hour"
+        if per_ref:
+            b2, g, cost = max(per_ref, key=lambda x: x[1])
+            fix["refineries"] = {"building": b2, "count": math.ceil(-net / g), "per_level_hour": round(g, 3),
+                                 "cost": round(math.ceil(-net / g) * (cost or 0))}
+        if rows:
+            top = max(rows, key=lambda x: x["hour"])
+            fix["largest_consumer"] = top["name"]
+    return {"country": sit.tag, "date": sit.date, "until": until, "capacity": round(capacity),
+            "capacity_why": r["capacity_why"], "stock_now": round(stock0), "stock_from": r["stock_from"],
+            "ratio_now": round(stock0 / capacity, 3) if capacity else None, "income": inc, "rows": rows,
+            "use_hour": round(use, 3), "net_hour": round(net, 3), "net_day": round(net * 24, 1),
+            "zero_date": zero, "floor": floor, "floor_date": under, "by_month": by_month, "fixes": fix,
+            "fielded": [{k: d[k] for k in ("template", "count", "fuel")} for d in divs], "method": PEACE_METHOD,
+            "defines": [sit.define_src(k) for k in ("BASE_FUEL_GAIN", "BASE_FUEL_GAIN_PER_OIL",
+                                                     "ARMY_TRAINING_FUEL_MULT", "ARMY_FUEL_COST_MULT",
+                                                     "ARMY_IDLE_FUEL_MULT", "NAir.FUEL_COST_MULT",
+                                                     "NNavy.FUEL_COST_MULT", "NNavy.ON_BASE_FUEL_COST")]}
+
+
+def _date_after(date, days):
+    from ..world import day_number, from_day
+    return from_day(day_number(date) + int(days))
+
+
 def fuel(sit, divisions, war_date=None, war_days=None, planes=None, oil=None, enemy=None, training=None,
          build_date=None, floor=None):
     """The fuel ledger. divisions: [{"name", "count", "fuel"}] (fuel an hour of one division, divstats);
@@ -159,8 +396,6 @@ def fuel(sit, divisions, war_date=None, war_days=None, planes=None, oil=None, en
     budget keeps (default the war's stock target over capacity, at most 1)."""
     from ..world import day_number
     capb = _d(sit, "BASE_FUEL_CAPACITY", 50000)
-    base_gain = _d(sit, "BASE_FUEL_GAIN", 2.0)
-    per_oil = _d(sit, "BASE_FUEL_GAIN_PER_OIL", 2.0)
     start_ratio = _d(sit, "STARTING_FUEL_RATIO", 0.25)
     army_mult = _d(sit, "ARMY_FUEL_COST_MULT", 0.5)
     combat = _d(sit, "ARMY_COMBAT_FUEL_MULT", 1.0)
@@ -172,22 +407,8 @@ def fuel(sit, divisions, war_date=None, war_days=None, planes=None, oil=None, en
     levels, lsrc = building_levels(sit, list(blds))
     cap_k = sum(levels[b] * r.get("max_fuel_building", 0.0) for b, r in blds.items()) + sit.modifier("max_fuel_building")
     capacity = (capb + 1000.0 * cap_k) * (1 + sit.modifier("max_fuel_factor"))
-    gain_states = sum(levels[b] * r.get("fuel_gain_from_states", 0.0) for b, r in blds.items()) \
-        + sit.modifier("fuel_gain_from_states")
-    oil_src = "given"
-    if oil is None:
-        live = (sit.state.get("resources") or {}).get("oil")
-        if isinstance(live, (int, float)):
-            oil, oil_src = float(live), "live snapshot (excess oil)"
-        else:
-            bal = (sit.world.resources(sit.tag).get("balance") or {}).get("oil") or {}
-            oil = float(bal.get("balance", 0.0))
-            oil_src = (f"history: {bal.get('produced', 0):g} produced - {bal.get('exported', 0):g} exported - "
-                       f"{bal.get('needed', 0):g} for the start production lines (technology resource bonuses "
-                       f"and later lines not counted)")
-    oil = max(0.0, oil)
-    factor = sit.modifier("fuel_gain_factor")
-    gain = (base_gain + per_oil * oil + gain_states) * (1 + factor)
+    inc = fuel_income(sit, oil)
+    oil, oil_src, factor, gain = inc["oil"], inc["oil_from"], inc["factor_states"], inc["hour"]
     live_fuel = sit.state.get("fuel") or {}
     if isinstance(live_fuel.get("capacity"), (int, float)):
         capacity = float(live_fuel["capacity"])
@@ -230,7 +451,7 @@ def fuel(sit, divisions, war_date=None, war_days=None, planes=None, oil=None, en
                                                        f"{sit.modifier('max_fuel_factor'):g})",
            "levels": {b: levels[b] for b in blds if levels[b]}, "levels_from": lsrc,
            "gain_hour": round(gain, 2),
-           "gain_why": f"({base_gain:g} + {per_oil:g} x {oil:g} oil + {gain_states:g} from refineries) x (1 + {factor:g})",
+           "gain_why": inc["why"],
            "oil": oil, "oil_from": oil_src, "stock_now": round(stock0), "stock_from": stock_src,
            "stock_at_war": round(stock_war), "war_date": war_date,
            "use_hour": round(use, 2), "rows": rows, "net_hour": round(net, 2), "per_war_day": round(per_day),
