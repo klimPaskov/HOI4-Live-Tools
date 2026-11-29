@@ -282,15 +282,20 @@ pub(super) fn list(process: &dyn Process, keys: &dyn GameInput) -> Result<Value>
         .collect::<Vec<_>>()))
 }
 
-/// Whether the decision view shows `key` taken relative to `before`: a timer
-/// for it appeared or its entry left the list. A button merely turning
-/// disabled is not proof (the panel refreshes entry states lazily).
-fn taken(now: &[Row], before: &[Row], key: &str) -> bool {
-    let was = before.iter().any(|r| r.key == key && !r.timed);
-    let timed_before = before.iter().any(|r| r.key == key && r.timed);
-    let timed_now = now.iter().any(|r| r.key == key && r.timed);
-    let row_now = now.iter().any(|r| r.key == key && !r.timed);
-    (timed_now && !timed_before) || (was && !row_now)
+/// Whether the decision view shows `key` taken relative to `before`: one more timer of it
+/// appeared, or one fewer open row of it (the row `title` names, for a targeted decision) is
+/// left. A button merely turning disabled is not proof (the panel refreshes entry states
+/// lazily). Rows are counted, not looked up by key alone: two countries' rows of one targeted
+/// decision (GER_operational_planning on POL and on FRA) left one row of the key after the take,
+/// and the take read back as not taken twice (handoff 159).
+fn taken(now: &[Row], before: &[Row], key: &str, title: Option<&str>) -> bool {
+    let timers = |rows: &[Row]| rows.iter().filter(|r| r.key == key && r.timed).count();
+    let open = |rows: &[Row]| {
+        rows.iter()
+            .filter(|r| r.key == key && !r.timed && title.is_none_or(|t| r.title == t))
+            .count()
+    };
+    timers(now) > timers(before) || open(now) < open(before)
 }
 pub(super) fn state(process: &dyn Process) -> Result<Vec<Value>> {
     let found = read(process, |r, i| {
@@ -370,8 +375,9 @@ pub(super) fn take(
             ));
         }
     }
+    let title = row.targeted.then_some(row.title.as_str());
     if !row.targeted && in_process(row.decision)? {
-        return wait_taken(process, &before, key, pp_before);
+        return wait_taken(process, &before, key, title, pp_before);
     }
     // Glide the row into the list area in one movement, only while the panel is open
     // (a row not laid out yet is searched downwards one event at a time).
@@ -418,16 +424,24 @@ pub(super) fn take(
     keys.click(GAME, x, y)?;
     // A confirmation appears only for some decisions: stop waiting for it once one of the
     // proofs below shows.
-    super::ui::accept_command_until(process, keys, |r, i| Ok(taken(&rows(r, i)?, &before, key)))?;
-    wait_taken(process, &before, key, pp_before)
+    super::ui::accept_command_until(process, keys, |r, i| {
+        Ok(taken(&rows(r, i)?, &before, key, title))
+    })?;
+    wait_taken(process, &before, key, title, pp_before)
 }
 
 /// Proof: political power spent, a timer started or the entry left the list (within 3 s).
-fn wait_taken(process: &dyn Process, before: &[Row], key: &str, pp_before: i64) -> Result<()> {
+fn wait_taken(
+    process: &dyn Process,
+    before: &[Row],
+    key: &str,
+    title: Option<&str>,
+    pp_before: i64,
+) -> Result<()> {
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
     loop {
         if political_power(process)? < pp_before
-            || read(process, |r, i| Ok(taken(&rows(r, i)?, before, key)))?
+            || read(process, |r, i| Ok(taken(&rows(r, i)?, before, key, title)))?
         {
             return Ok(());
         }
@@ -468,12 +482,13 @@ mod tests {
     #[test]
     fn taken_needs_a_change_for_this_decision() {
         let before = vec![row("a", false, true), row("b", false, true)];
-        assert!(!taken(&before, &before, "a"));
-        assert!(taken(&[row("b", false, true)], &before, "a"));
+        assert!(!taken(&before, &before, "a", None));
+        assert!(taken(&[row("b", false, true)], &before, "a", None));
         assert!(!taken(
             &[row("a", false, false), row("b", false, true)],
             &before,
-            "a"
+            "a",
+            None
         ));
         assert!(taken(
             &[
@@ -482,8 +497,23 @@ mod tests {
                 row("b", false, true)
             ],
             &before,
-            "a"
+            "a",
+            None
         ));
-        assert!(!taken(&[row("a", false, true)], &before, "a"));
+        assert!(!taken(&[row("a", false, true)], &before, "a", None));
+    }
+    #[test]
+    fn a_targeted_take_is_judged_by_its_own_row_when_two_countries_share_the_decision() {
+        let titled = |title: &str| Row {
+            title: title.into(),
+            targeted: true,
+            ..row("plan", false, true)
+        };
+        let before = vec![titled("Poland"), titled("France")];
+        // Poland's row left, France's stays: taken (by key alone it read as not taken)
+        assert!(taken(&[titled("France")], &before, "plan", Some("Poland")));
+        // France's row left instead: Poland's take is not proven
+        assert!(!taken(&[titled("Poland")], &before, "plan", Some("Poland")));
+        assert!(!taken(&before, &before, "plan", Some("Poland")));
     }
 }

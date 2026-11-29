@@ -4938,13 +4938,28 @@ pub(super) fn air_plan_step(
         })
         .collect();
     let entries: &[Value] = &live;
+    // T160-3: below the plan's fuel reserve in a quiet period no entry flies (the air idle rule
+    // holds the wings already up); an entry the plan marks `fuel_exempt` still does
+    let ratio = if plan["manage"]["fuel_reserve"].is_number() {
+        tools
+            .call("hoi4_resources", &json!({}))
+            .ok()
+            .and_then(|r| r["fuel"]["ratio"].as_f64())
+    } else {
+        None
+    };
+    let reserve = fuel_reserve_hold(state, plan, ratio);
     let active: Vec<bool> = entries
         .iter()
         .map(|e| {
             !e.as_object().is_some_and(|o| o.is_empty())
+                && (reserve.is_none() || e["fuel_exempt"] == json!(true))
                 && when_holds(state, tools, &e["when"], now) == Truth::True
         })
         .collect();
+    if let Some(held) = &reserve {
+        note(state, "air_reserve_fuel", format!("air plan waits: {held}"));
+    }
     // the nearest base with room needs the own states' map centres: learned here when an active
     // entry names a base region and an own base has no centre yet (w47r2, 23 Nov 2026: the
     // centres came only from an executing operation, so in the peace prepare the fallback found
@@ -5010,10 +5025,13 @@ pub(super) fn air_plan_step(
     // follows the fighting like an entry's wing: to the base nearest it, then its mission over
     // the nearest contact region (t1939l, 24 Nov 2026: 91% of the planes flew over Poland for
     // a week after its capitulation; the Polish entries had ended and nothing claimed them)
-    if let Some(line) = orphans_follow(
-        state, tools, plan, lease, now, all_wings, &owners, &mut room,
-    )? {
-        return Ok(Some(line));
+    // (not below the fuel reserve in a quiet period: the air idle rule holds them instead)
+    if reserve.is_none() {
+        if let Some(line) = orphans_follow(
+            state, tools, plan, lease, now, all_wings, &owners, &mut room,
+        )? {
+            return Ok(Some(line));
+        }
     }
     for (index, entry) in entries.iter().enumerate() {
         let owned: Vec<&Value> = all_wings
@@ -5277,6 +5295,44 @@ pub(super) fn air_plan_step(
     Ok(None)
 }
 
+/// T160-3: the plan's fuel reserve for the next operation (`manage.fuel_reserve`, a share of the
+/// capacity or a percent) holds back in a quiet period (no operation executing, at peace or at
+/// war): below it the wings and the task forces burn no fuel on missions, so the next attack starts
+/// with the stock it needs (b7-WEST wrote it into each air entry's `when`; the fleet had no rule).
+/// Returns why it holds, or None (no reserve, the ratio unread or above it, an operation
+/// executing). Pure apart from the state it reads.
+pub(super) fn fuel_reserve_hold(state: &State, plan: &Value, ratio: Option<f64>) -> Option<String> {
+    let reserve = plan["manage"]["fuel_reserve"]
+        .as_f64()
+        .filter(|r| r.is_finite() && *r > 0.0)
+        .map(|r| if r > 1.0 { r / 100.0 } else { r })?;
+    let ratio = ratio?;
+    (ratio < reserve && !super::plan_operation::executing_any(state)).then(|| {
+        format!(
+            "fuel {:.2} of capacity, below the plan's reserve {reserve:.2} for the next operation \
+             (manage.fuel_reserve) and no operation executing",
+            round3(ratio)
+        )
+    })
+}
+
+/// Missions held, in this order, while the fuel reserve holds in a quiet period: every mission.
+const RESERVE_CUT_ORDER: [&str; 13] = [
+    "training",
+    "strategic_bombing",
+    "port_strike",
+    "logistics_strike",
+    "naval_patrol",
+    "recon",
+    "naval_mines",
+    "naval_minesweeping",
+    "air_supply",
+    "naval_strike",
+    "interception",
+    "cas",
+    "air_superiority",
+];
+
 /// Missions held first when fuel runs short at war: the ones that do not hold the front.
 const FUEL_CUT_ORDER: [&str; 9] = [
     "training",
@@ -5499,17 +5555,36 @@ fn air_idle_step(
     // fuel first: training goes below the training floor, the rear missions below the floor
     let days_floor = m["fuel_days_floor"].as_f64().unwrap_or(30.0);
     let short = fuel_days_left(state).is_some_and(|d| d < days_floor);
+    let reserve = fuel_reserve_hold(state, plan, fuel);
     let cut: &[&str] = match fuel {
         Some(f) if war && (f < floor || short) => &FUEL_CUT_ORDER,
+        _ if reserve.is_some() => &RESERVE_CUT_ORDER,
         Some(f) if f < train_floor => &FUEL_CUT_ORDER[..1],
         _ => &[],
     };
+    // under the reserve a wing a fuel_exempt air plan entry names keeps flying
+    let exempt = |w: &&Value| {
+        reserve.is_some()
+            && list(plan, "air_plan")
+                .iter()
+                .any(|e| e["fuel_exempt"] == json!(true) && wing_matches(e, w))
+    };
     for mission in cut {
-        if let Some(w) = wings.iter().filter(usable).find(|w| flies(w, mission)) {
+        if let Some(w) = wings
+            .iter()
+            .filter(usable)
+            .filter(|w| !exempt(w))
+            .find(|w| flies(w, mission))
+        {
             let name = text(&w["wing"]).to_string();
             let (ok, why) =
                 state.act(tools, lease, "hoi4_air_hold", json!({"wing": name}), "ah")?;
             state.skip(now, "airidle", &name, if ok { 30 * DAY } else { 7 * DAY });
+            if let Some(held) = &reserve {
+                return Ok(Some(format!(
+                    "air: {held}: {name} off {mission}: {ok} {why}"
+                )));
+            }
             return Ok(Some(format!(
                 "air fuel {:.2} (training floor {train_floor}, floor {floor}): {name} off {mission}: {ok} {why}",
                 fuel.unwrap_or(0.0)
@@ -12299,6 +12374,33 @@ mod tests {
     }
 
     #[test]
+    fn below_the_fuel_reserve_in_a_quiet_period_only_an_exempt_air_entry_flies() {
+        let tools = fake(vec![
+            ("hoi4_air", air_read()),
+            ("hoi4_resources", json!({"fuel": {"ratio": 0.3}})),
+        ]);
+        let mut plan = json!({"manage": {"fuel_reserve": 0.5}, "air_plan": [
+            {"airframe": "small_plane_airframe_0", "version": "CR.32", "base_region": 273,
+             "mission": "air_superiority", "region": 273}]});
+        let mut state = State::default();
+        air_plan_step(&mut state, &tools, &plan, "l", START).unwrap();
+        assert!(
+            !actions(&tools)
+                .iter()
+                .any(|(n, _)| n.starts_with("hoi4_air")),
+            "{:?}",
+            actions(&tools)
+        );
+        assert!(state.manage.notes["air_reserve_fuel"].contains("manage.fuel_reserve"));
+        plan["air_plan"][0]["fuel_exempt"] = json!(true);
+        let mut state = State::default();
+        air_plan_step(&mut state, &tools, &plan, "l", START).unwrap();
+        assert!(actions(&tools)
+            .iter()
+            .any(|(n, _)| n.starts_with("hoi4_air")));
+    }
+
+    #[test]
     fn the_air_plan_rebases_and_assigns_and_switches() {
         let tools = fake(vec![("hoi4_air", air_read())]);
         let plan = json!({"air_plan": [
@@ -14748,6 +14850,26 @@ mod tests {
         assert_eq!(empty_naval_duplicate(&read), Some((6, "convoy_1".into())));
         let read = vec![row(5, "convoy_1", 0), row(3, "ship_hull_light_2", 0), mil];
         assert_eq!(empty_naval_duplicate(&read), None);
+    }
+
+    #[test]
+    fn the_fuel_reserve_holds_only_below_it_and_only_while_no_operation_executes() {
+        let mut state = State::default();
+        let plan = json!({"manage": {"fuel_reserve": 40}});
+        let held = fuel_reserve_hold(&state, &plan, Some(0.3)).expect("below the reserve");
+        assert!(
+            held.contains("0.40") && held.contains("manage.fuel_reserve"),
+            "{held}"
+        );
+        assert!(fuel_reserve_hold(&state, &plan, Some(0.5)).is_none());
+        // an unread ratio is no evidence; no reserve, no hold
+        assert!(fuel_reserve_hold(&state, &plan, None).is_none());
+        assert!(fuel_reserve_hold(&state, &json!({}), Some(0.1)).is_none());
+        // an operation executes: the reserve is for it, the wings and ships fly
+        state.done.insert("op:west:exec".into(), 0);
+        assert!(fuel_reserve_hold(&state, &plan, Some(0.3)).is_none());
+        state.done.insert("op:west:end".into(), 0);
+        assert!(fuel_reserve_hold(&state, &plan, Some(0.3)).is_some());
     }
 
     #[test]

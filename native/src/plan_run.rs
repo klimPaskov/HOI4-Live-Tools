@@ -3500,12 +3500,8 @@ fn sweep(
         {
             continue;
         }
-        if lane_waits_for_attack(
-            name,
-            plan_operation::executing_any(state),
-            state.sched.turns.get(name).copied(),
-            now,
-        ) || opening_holds(state, tools, plan, name, now)
+        if war_holds_lane(state, name, now)
+            || opening_holds(state, tools, plan, name, now)
             || (name.starts_with("air") && air_waits_for_war(state, tools, plan, now))
         {
             continue;
@@ -3838,13 +3834,7 @@ fn lanes_tick_inner(
         // (an operation active at war or preparing counted too), the design companies were never
         // assigned or given a trait and no network was built from September 1939 on (g17n,
         // g17o, 23 Nov 2026: Germany is at war with Britain from the Polish war to the end).
-        if lane_waits_for_attack(
-            name,
-            plan_operation::executing_any(state),
-            state.sched.turns.get(name).copied(),
-            now,
-        ) || opening_holds(state, tools, plan, name, now)
-        {
+        if war_holds_lane(state, name, now) || opening_holds(state, tools, plan, name, now) {
             trace_lanes(now, &format!("pass {name} held"));
             continue;
         }
@@ -4022,12 +4012,7 @@ fn overdue_turns(
         }
         let (name, step) = lanes[i];
         if state.sched.tick_turned.contains(name)
-            || lane_waits_for_attack(
-                name,
-                plan_operation::executing_any(state),
-                state.sched.turns.get(name).copied(),
-                now,
-            )
+            || war_holds_lane(state, name, now)
             || opening_holds(state, tools, plan, name, now)
             || (name.starts_with("air") && air_waits_for_war(state, tools, plan, now))
         {
@@ -4086,12 +4071,7 @@ fn issue_lanes(
             continue;
         };
         if state.sched.tick_turned.contains(name)
-            || lane_waits_for_attack(
-                name,
-                plan_operation::executing_any(state),
-                state.sched.turns.get(name).copied(),
-                now,
-            )
+            || war_holds_lane(state, name, now)
             || (name.starts_with("air") && air_waits_for_war(state, tools, plan, now))
             || opening_holds(state, tools, plan, name, now)
             || !state.issues.take_turn(name, now)
@@ -5790,6 +5770,51 @@ fn lane_waits_for_attack(
 ) -> bool {
     executing
         && WAR_DEFERRED_LANES.contains(&name)
+        && last.is_some_and(|at| now.saturating_sub(at) < DEFERRED_MAX_WAIT)
+}
+
+/// Lanes that are the war's own work: never held for an executing attack, however slow.
+const WAR_WORK_LANES: [&str; 14] = [
+    "hold",
+    "overdrawn",
+    "armies",
+    "command",
+    "war",
+    "casualties",
+    "invasion",
+    "airborne",
+    "army_groups",
+    "navy",
+    "logistics",
+    "seams",
+    "rests",
+    "incoming",
+];
+
+/// Whether a lane waits this pass for an executing attack: a WAR_DEFERRED_LANES lane, or any
+/// lane outside the war's own work whose last order was slow (measured: SLOW_STEP_SECONDS), each
+/// at most DEFERRED_MAX_WAIT after its last turn. War 158 (w155a, 29 Nov 2026): 1.18 acting war
+/// turns a war day, with gaps of 27-64 game hours while politics, designs and diplomacy orders
+/// by mouse took 9-18 s of wall each; an order by the game's own command never waits.
+fn war_holds_lane(state: &State, name: &str, now: GameHour) -> bool {
+    let executing = plan_operation::executing_any(state);
+    let last = state.sched.turns.get(name).copied();
+    lane_waits_for_attack(name, executing, last, now)
+        || slow_lane_waits(name, executing, state.round.slow(name), last, now)
+}
+
+/// [`war_holds_lane`]'s measured part; pure.
+fn slow_lane_waits(
+    name: &str,
+    executing: bool,
+    slow: bool,
+    last: Option<GameHour>,
+    now: GameHour,
+) -> bool {
+    executing
+        && slow
+        && !name.starts_with("air")
+        && !WAR_WORK_LANES.contains(&name)
         && last.is_some_and(|at| now.saturating_sub(at) < DEFERRED_MAX_WAIT)
 }
 
@@ -16283,6 +16308,38 @@ mod tests {
             Some(0),
             DAY
         ));
+        // war 158: a slow peace order (politics by mouse) waits for an executing attack, at most
+        // DEFERRED_MAX_WAIT; a fast one, the war's own lanes and the air never wait
+        assert!(super::slow_lane_waits("politics", true, true, Some(0), DAY));
+        assert!(super::slow_lane_waits("designs", true, true, Some(0), DAY));
+        assert!(!super::slow_lane_waits(
+            "politics",
+            true,
+            false,
+            Some(0),
+            DAY
+        ));
+        assert!(!super::slow_lane_waits(
+            "politics",
+            false,
+            true,
+            Some(0),
+            DAY
+        ));
+        assert!(!super::slow_lane_waits(
+            "politics",
+            true,
+            true,
+            Some(0),
+            super::DEFERRED_MAX_WAIT
+        ));
+        assert!(!super::slow_lane_waits("politics", true, true, None, DAY));
+        for lane in ["hold", "overdrawn", "navy", "air_superiority", "logistics"] {
+            assert!(
+                !super::slow_lane_waits(lane, true, true, Some(0), DAY),
+                "{lane}"
+            );
+        }
     }
 
     /// t1939n (27 Nov 2026): omission rows past their deadline read "lane training says: no
