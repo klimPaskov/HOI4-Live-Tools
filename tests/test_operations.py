@@ -180,9 +180,16 @@ class Poland(unittest.TestCase):
         found = self.errors(self.changed(lambda op: op["formations"][2]["divisions"].update({PZ: 9})),
                             "war.attack_force")
         self.assertTrue(any("more divisions than the forecast" in m for m in found), found)
-        found = self.errors(self.changed(lambda op: op["formations"][3]["divisions"].update({INF: 6})),
-                            "war.attack_force")
-        self.assertTrue(any("attacks with 58 divisions" in m for m in found), found)
+        # the attack ratio is held against the enemy's start order of battle (no longer grown at the game's
+        # AI's peace rate: the AI is no yardstick); a ratio the war asks for above what the operation brings fails
+        plan = self.changed(lambda op: op["formations"][3]["divisions"].update({INF: 6}))
+        wars = plan.setdefault("force_design", {}).setdefault("wars", [])
+        for w in wars:
+            w["attack_ratio"] = 5
+        if not wars:
+            wars.append({"id": plan["operations"][0]["war"], "enemies": ["POL"], "attack_ratio": 5})
+        found = self.errors(plan, "war.attack_force")
+        self.assertTrue(any("attacks with 58 divisions" in m and "ratio 5 wanted" in m for m in found), found)
 
     def test_plans_are_drawn_a_month_before_and_executed_on_the_war_day(self):
         found = self.errors(self.changed(lambda op: op.update(prepare_from="date >= 1939.8.20")),

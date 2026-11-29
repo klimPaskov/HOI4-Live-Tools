@@ -68,10 +68,6 @@ class Helpers(unittest.TestCase):
     def test_date_gate_and_baseline_interpolation(self):
         self.assertEqual(lf._date_gate({"all": ["date >= 1938.3.1", "xp:army >= 20"]}), derive.day("1938.3.1"))
         self.assertIsNone(lf._date_gate("xp:army >= 20"))
-        rows = [{"date": "1939.01.01", "military_factories": 51}, {"date": "1939.09.01", "military_factories": 67}]
-        self.assertEqual(lf.ai_on(rows, derive.day("1939.9.1"), "military_factories"), 67)
-        self.assertIsNone(lf.ai_on(rows, derive.day("1940.1.1"), "military_factories"))
-        self.assertTrue(51 < lf.ai_on(rows, derive.day("1939.5.1"), "military_factories") < 67)
 
     def test_the_plan_dates_its_own_switch(self):
         class L:
@@ -82,13 +78,6 @@ class Helpers(unittest.TestCase):
         self.assertEqual(economy.plan_switch(L), derive.day("1938.7.1"))
         L.plan["construction"] = [{"building": "arms_factory"}]
         self.assertIsNone(economy.plan_switch(L))
-
-    def test_the_ai_air_read_is_in_the_baseline(self):
-        rows = lf.baseline_rows("GER")
-        row = next(r for r in rows if r["date"] == "1939.09.01")
-        self.assertEqual((row["fighters"], row["cas"]), (2400, 950))
-        self.assertEqual(row["air_read"], "contaminated")
-        self.assertEqual((row["fighters_estimate"], row["cas_estimate"]), (1340, 530))
 
 
 @unittest.skipUnless(HAVE_GAME, f"game files not found at {GAME_DIR}")
@@ -125,13 +114,14 @@ class InGame(unittest.TestCase):
         self.assertLess(abs(got["hp"] - 67) / 67, 0.02)
         self.assertLess(abs(got["soft_attack"] - 92) / 92, 0.03)
 
-    def test_a_war_plan_gets_firepower_and_dominance_facts(self):
+    def test_a_war_plan_gets_firepower_facts_and_no_ai_yardstick(self):
         out = lint_plan.lint(germany_at_war(), self.game)
         force = out["facts"].get("force") or {}
-        self.assertIn("dominance", force)
+        self.assertNotIn("dominance", force)
         self.assertTrue(force.get("firepower"))
         rules = {f["rule"] for f in out["findings"]}
-        self.assertTrue(rules & {"force.firepower", "force.dominance"}, sorted(rules)[:40])
+        self.assertNotIn("force.dominance", rules)
+        self.assertNotIn("plan.ai_baseline", rules)
 
 
 if __name__ == "__main__":

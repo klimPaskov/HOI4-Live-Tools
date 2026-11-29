@@ -69,7 +69,7 @@ THIS_PASS = {"focus.condition", "focus.condition_unchecked", "decision.condition
              "diplomacy.borders_unheld",
              "plan.stop_date", "manage.owner", "production.start_lines", "production.duplicate_line",
              "production.priority_all", "production.missing_line", "production.need_balance",
-             "production.parked_request", "production.need_cap", "construction.capacity", "plan.ai_baseline"}
+             "production.parked_request", "production.need_cap", "construction.capacity"}
 # the keys the live engineer settled on 17 Nov (doctrine fill, gather, faction calls): newer than the hand plans
 ENGINEER_KEY_RULES = {"doctrines.defaults", "armies.gather", "faction.call_allies"}
 THIS_PASS |= ENGINEER_KEY_RULES
@@ -441,6 +441,24 @@ class HandPlans(unittest.TestCase):
                             os.path.join(PLANS, ETH), "--game", GAME_DIR, "--json"], capture_output=True, text=True)
         self.assertEqual(r.returncode, 1, r.stderr)
         self.assertEqual(json.loads(r.stdout)["errors"], 2)
+
+    def test_cli_refuses_a_tree_without_the_schema_or_the_executor_sources(self):
+        # H164-1 (29 Nov): a scripts-only tree linted b8 to 49 errors instead of 134 without a word
+        import shutil
+        import subprocess
+        import tempfile
+        tmp = tempfile.mkdtemp()
+        try:
+            shutil.copytree(os.path.join(ROOT, "scripts"), os.path.join(tmp, "scripts"),
+                            ignore=shutil.ignore_patterns("__pycache__"))
+            r = subprocess.run([sys.executable, os.path.join(tmp, "scripts", "hoi4facts", "lint_plan.py"),
+                                os.path.join(PLANS, ETH), "--game", GAME_DIR, "--json"],
+                               capture_output=True, text=True)
+            self.assertEqual(r.returncode, 2, r.stdout[-400:])
+            self.assertIn("plan.schema.json", r.stderr)
+            self.assertIn("plan_run.rs", r.stderr)
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
 
     def test_cli_exit_status_and_json(self):
         buf = io.StringIO()

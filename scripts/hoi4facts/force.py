@@ -313,66 +313,15 @@ def side_aggregate(lint, tags):
             "submarines": sum(r["submarines"] for r in rows)}
 
 
-def ai_growth_rate():
-    """Divisions a year per start military factory the game's own AI added in peace, measured in this install's
-    baselines (skills/hoi4-campaign-playbook/baselines/*.json, rows up to `peace_until`): the rate the start
-    order of battle of an enemy is grown by to the war's first day. None without a baseline."""
-    import glob
-    import json
-    import os
-    here = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-    rates = []
-    for path in sorted(glob.glob(os.path.join(here, "skills", "hoi4-campaign-playbook", "baselines", "*.json"))):
-        try:
-            with open(path, encoding="utf-8") as fh:
-                b = json.load(fh)
-        except (OSError, ValueError):
-            continue
-        until = b.get("peace_until")
-        rows = [r for r in b.get("rows") or [] if until is None or r.get("date", "") <= until]
-        if len(rows) < 2 or not rows[0].get("military_factories"):
-            continue
-        d0, d1 = derive.day(rows[0]["date"]), derive.day(rows[-1]["date"])
-        if d0 is None or d1 is None or d1 <= d0:
-            continue
-        rates.append((rows[-1]["divisions"] - rows[0]["divisions"]) / ((d1 - d0) / 365.0)
-                     / rows[0]["military_factories"])
-    return sum(rates) / len(rates) if rates else None
-
-
-def start_military_factories(lint, tag):
-    cache = lint.__dict__.setdefault("_start_mil", {})
-    if tag not in cache:
-        try:
-            sb = derive.state_buildings(lint.game, lint.ctx, lint.start)
-            cache[tag] = sum((sb.get(sid) or {}).get("arms_factory", 0) for sid, r in lint.world.states().items()
-                             if r.get("owner") == tag)
-        except Exception:  # noqa: BLE001
-            cache[tag] = 0
-    return cache[tag]
-
-
 def grown(lint, side, day, grow=None):
-    """The side's start aggregate with its land force grown to day at the AI's peace rate (ai_growth_rate): an
-    estimate of the enemy the war meets, the floor of the start OOB kept. Adds divisions_est, width_est,
-    tank_battalions_est and growth_why."""
+    """The side's start aggregate as the estimate of the enemy the war meets. Adds divisions_est, width_est,
+    tank_battalions_est and growth_why. It used to be grown at the game's own AI's peace rate in the
+    baselines; the AI is no yardstick (the owner's rule, LINT-NOISE 29 Nov), so the read start order of battle
+    stands until an evaluator sizes the enemy."""
     out = dict(side)
-    rate = ai_growth_rate()
-    start = derive.day(lint.start)
-    if rate is None or day is None or start is None or day <= start or not side["divisions"]:
-        out.update(divisions_est=side["divisions"], width_est=side["width"],
-                   tank_battalions_est=side["tank_battalions"], growth_why="no growth estimate (no baseline)")
-        return out
-    years = (day - start) / 365.0
-    tags = [t for t in side["tags"] if grow is None or t in grow]
-    mil = sum(start_military_factories(lint, t) for t in tags)
-    add = rate * mil * years
-    f = (side["divisions"] + add) / side["divisions"]
-    out.update(divisions_est=int(round(side["divisions"] + add)), width_est=round(side["width"] * f, 1),
-               tank_battalions_est=int(round(side["tank_battalions"] * f)),
-               growth_why=f"{side['divisions']} start divisions + {rate:.2f} a year per start military factory "
-                          f"(the AI's peace rate in the baselines) x {mil} factories of {', '.join(tags)} x "
-                          f"{years:.1f} years")
+    out.update(divisions_est=side["divisions"], width_est=side["width"],
+               tank_battalions_est=side["tank_battalions"],
+               growth_why="start order of battle (no growth: the game's AI is no yardstick)")
     return out
 
 

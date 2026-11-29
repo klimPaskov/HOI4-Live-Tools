@@ -457,28 +457,21 @@ Read: `economy-build-orders.md` §1.2, §2, §3, §7, §8; `supply-logistics-dep
 13. **Slots for every factory the targets need.** The free slots of the states the construction list names
     cover every civilian and military factory the horizon targets add, or `construction_fallback_any_own_state`
     is true (lint `construction.capacity`, error).
-14. **The game's own AI is the floor, never the target.** Where `skills/hoi4-campaign-playbook/baselines/<TAG>-<year>.json`
-    exists (the AI playing the same country and start, read from its own saves), civilian, military and total
-    factory targets and checkpoints, and the forecast of the plan's own levers, are at or above its marks on
-    the same dates (lint `plan.ai_baseline`, error). A written reason does not lift the factory floor: only a
-    hard game constraint in `goal.ai_baseline_constraint` that the lint confirms (`no_free_slots` by a date,
-    or `law_unavailable` for a law not offered or gated shut under the plan's timeline). Close a gap with the
-    levers (`facts.economy.levers`): economy and trade laws as early as their gates open, construction
-    advisors, construction and building-slot techs early, the focuses that give factories, slots or speed, a
-    smaller import budget. Divisions are held to the AI up to the first war day (error; later marks a warning
-    `goal.ai_baseline_why` can answer) as EQUIPPED divisions: the forecast starts a division only with its
-    whole need in stock, and the executor trains the same way (it waits for one batch's need of every
-    equipment the template uses, beyond the plan's `only_if_stockpile`). The AI's count is not equipped
-    strength (it fields under-equipped divisions), so meet it with lines sized to the factory-days each
-    equipment takes per division, the binding one first, not with more training lines.
+14. **The game's own AI is no yardstick.** Factory targets, checkpoints and divisions come from the plan's own
+    needs (`evaluate.py`, `facts.economy.forecast`, the force table), never from the AI's marks. `facts.ai_baseline`
+    still shows the AI playing the same country as context; no lint finding is drawn from it. Close a gap to
+    the need with the levers (`facts.economy.levers`): economy and trade laws as early as their gates open,
+    construction advisors, construction and building-slot techs early, the focuses that give factories, slots
+    or speed, a smaller import budget. Size the training lines to the factory-days each equipment takes per
+    division, the binding one first: the forecast and the executor start a division only with its equipment.
 15. **Targets are the forecast.** Horizon targets for civilian and military factories match what the plan's
     levers give on that date: above it by more than 10% is a target the plan does not back (warning
     `economy.unbacked`), below it is a plan that aims low (warning `economy.below_forecast`). Count annexed
-    and gifted factories (they need no slot) when reading the gap to the AI.
+    and gifted factories (they need no slot).
 Resolution: executor `construction`, `construction_plan` (stable `id`s), `construction_min_idle`,
 `construction_queue_depth`, `auto_import`, `trade`, `goal.ai_baseline_constraint`; plan.md §4. Check: lint
 `construction.front`, `construction.infrastructure`, `construction.capacity`, `construction.switch`,
-`decision.unreachable`, `plan.ai_baseline`, `economy.unbacked`, `economy.below_forecast`; rubric row 4.
+`decision.unreachable`, `economy.unbacked`, `economy.below_forecast`; rubric row 4.
 
 ### 11. Research
 Read: `research-doctrines-projects.md` §1, §3.1, §3.5, §4.4, §7.
@@ -772,20 +765,17 @@ contingency; plan.md §16. Check: rubric row 6.
 Read: `war-operating-loop.md` §2-§6; `war-air-naval-peace.md` §1-§4; `strategy.md` "Land operations";
 `generic-playbook.md` §4. Facts: `F vp <ENEMY>`, `F route <from> <to> [--avoid-rivers]`,
 `F province <id>`, `F weather <region>`, `F terrain-width <theatre>`.
-00. **Quality before numbers.** A force that matches the AI's division count can deal a fifth of its damage.
-   Per war day (lint `facts.force.quality`, `facts.force.firepower`, `facts.force.dominance`; rules
-   `force.template_floor`, `force.staff`, `force.exercise`, `force.firepower`, `force.regular`, `force.idle_xp`,
-   `force.idle_pp`, `force.staff_domain`, `force.cas_generation`, `force.air_range`, `force.dominance`).
-   The AI's marks are a FLOOR, never the target: level with the AI is a loss. Size every attacking template
-   with the calculator (`python3 scripts/hoi4facts/divstats.py --tag <TAG> --battalions ... --support ...
-   --equipment ...`: soft attack, breakthrough, HP, defence, width from the game files) so its soft attack and
-   breakthrough beat both the AI's template for our country on that date and the enemy's main template by
-   `force_design.dominance_margin` (default 10%): a second line artillery battalion where production allows,
-   one tank battalion more than the AI's, support companies it lacks. Fighters and close air support staged
-   over the operation, military factories and divisions above the AI's by the margin on every war day; no
-   baseline date with fewer total or military factories than the AI. Where the arithmetic cannot give a
-   margin on an axis by the war day, say which axis, the best reachable figure and what it costs elsewhere,
-   and put quality on the attacking formations first. Air wings over an operation are based on states that
+00. **Quality before numbers.** A force that matches a division count can deal a fifth of its damage.
+   Per war day (lint `facts.force.quality`, `facts.force.firepower`; rules `force.template_floor`,
+   `force.staff`, `force.exercise`, `force.firepower`, `force.regular`, `force.idle_xp`, `force.idle_pp`,
+   `force.staff_domain`, `force.cas_generation`, `force.air_range`). The game's own AI is no yardstick. Size
+   every attacking template with the calculator (`python3 scripts/hoi4facts/divstats.py --tag <TAG>
+   --battalions ... --support ... --equipment ...`: soft attack, breakthrough, HP, defence, width from the
+   game files) so its soft attack and breakthrough beat the enemy's main template: a second line artillery
+   battalion where production allows, support companies it lacks. Size fighters and close air support over
+   the operation with `evaluate.py air`. Where the arithmetic cannot give a margin on an axis by the war day,
+   say which axis, the best reachable figure and what it costs elsewhere, and put quality on the attacking
+   formations first. Air wings over an operation are based on states that
    touch its front or the enemy (inland bases did not reach the border regions in the bed). Then:
    the main line template carries line artillery (at least what the game's own AI fields on that date:
    baselines `templates`) with the artillery line sized to it; the armoured divisions carry the best tank the

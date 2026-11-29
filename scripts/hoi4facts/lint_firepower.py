@@ -17,12 +17,6 @@ are not the bar; the damage a division deals, the experience it fights with and 
                        day, or the army chief seat a non-army officer (traits from common/characters).
   force.cas_generation the close air support line on the war day builds an older airframe than the newest the
                        start technologies and the research path give by then.
-  force.dominance      the steamroll bar (the AI's marks are a floor, never the target): on each land war day the
-                       attacking templates' soft attack and breakthrough, the fighters and close air support staged
-                       over the operation, the military factories and the divisions must exceed the game's own AI's
-                       for our country on that date (baselines) by force_design.dominance_margin (default
-                       DOMINANCE_MARGIN): a warning under the margin, an error at or under the AI. Every baseline date
-                       up to the last war: total and military factories under the AI's is an error.
   force.air_range      an air_plan wing staged for an operation's war is based in a state that touches neither the
                        operation's front, a formation's own states nor the enemy (the live bed: inland bases did not
                        reach the regions over the Polish border).
@@ -38,7 +32,6 @@ PREPARE_STOP_DAYS = 30  # a war without an operation: exercises stop this long b
 XP_IDLE = 100.0        # army experience lying idle on a war day (the price of a doctrine) [H]
 PP_WAR_IDLE = 250.0    # political power lying idle on a war day (two advisors) [H]
 HIGH_COMMAND = (3, 4, 5)
-DOMINANCE_MARGIN = 0.10  # how far above the AI's marks the plan must stand on a war day [owner: steamroll the AI]
 RULES = ("force.firepower", "force.regular", "force.idle_xp", "force.idle_pp", "force.staff_domain",
          "force.cas_generation", "force.air_range")
 
@@ -208,127 +201,12 @@ def check(ctx, wars, ops, ai_templates):
         _air(ctx, w, ops, data, techs, day, where)
     if facts:
         lint.facts.setdefault("force", {})["firepower"] = facts
-    dominance(ctx, land, facts)
+    # force.dominance (against the game's own AI) is gone: the AI is no yardstick (the owner's rule)
     if land:
         first = min(w["start"] for w in land)
         _staff(ctx, first)
         for w in land:
             _idle(ctx, w)
-
-
-def baseline_rows(tag):
-    """The AI baseline rows for the tag (skills/hoi4-campaign-playbook/baselines), date-sorted."""
-    import glob
-    import json
-    here = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-    rows = []
-    for path in sorted(glob.glob(os.path.join(here, "skills", "hoi4-campaign-playbook", "baselines", "*.json"))):
-        try:
-            with open(path, encoding="utf-8") as fh:
-                b = json.load(fh)
-        except (OSError, ValueError):
-            continue
-        if b.get("tag") == tag:
-            rows += [r for r in b.get("rows") or [] if isinstance(r.get("date"), str)]
-    return sorted(rows, key=lambda r: derive.day(r["date"]))
-
-
-def ai_on(rows, day, key):
-    """The AI's value of `key` on day (linear between baseline rows; None outside them)."""
-    pts = [(derive.day(r["date"]), r[key]) for r in rows if isinstance(r.get(key), (int, float))]
-    if not pts or day < pts[0][0] or day > pts[-1][0]:
-        return None
-    for (d0, v0), (d1, v1) in zip(pts, pts[1:] + [pts[-1]]):
-        if d0 <= day <= d1:
-            return v0 if d1 == d0 else v0 + (v1 - v0) * (day - d0) / (d1 - d0)
-    return pts[-1][1]
-
-
-def dominance(ctx, land, facts):
-    lint, tl = ctx.lint, ctx.tl
-    fd = lint.plan.get("force_design") if isinstance(lint.plan.get("force_design"), dict) else {}
-    margin = fd.get("dominance_margin") if isinstance(fd.get("dominance_margin"), (int, float)) else DOMINANCE_MARGIN
-    rows = baseline_rows(lint.tag)
-    if not rows or not land:
-        return
-    table = []
-    by_war = {f["war"]: f for f in facts}
-
-    def judge(where, label, ours, ai, rows_out, unsure=None):
-        """unsure: why the AI's figure is not a firm read (an upper bound or an estimate): the rule then warns."""
-        if ours is None or ai is None or ai <= 0:
-            return
-        ratio = ours / ai
-        row = {"what": label, "ours": round(ours, 1), "ai": round(ai, 1), "ratio": round(ratio, 3)}
-        if unsure:
-            row["ai_read"] = unsure
-        rows_out.append(row)
-        if ratio <= 1.0:
-            lint.add("warning" if unsure else "error", "force.dominance", where,
-                     f"{label}: {ours:.0f} against the game's own AI's {ai:.0f} ({ratio:.0%}"
-                     f"{', ' + unsure if unsure else ''}): level or under the AI is a loss; the bar is at least "
-                     f"{1 + margin:.0%} of the AI")
-        elif ratio < 1 + margin:
-            lint.add("warning", "force.dominance", where,
-                     f"{label}: {ours:.0f} against the AI's {ai:.0f} ({ratio:.0%}), under the {1 + margin:.0%} margin")
-
-    for w in land:
-        day = w["start"]
-        where = f"force_design ({w['id']})"
-        out = []
-        tag = f"{w['id']} ({_fmt(day)})"
-        f = by_war.get(w["id"]) or {}
-        for kind in ("line", "armour"):
-            r = f.get(kind) or {}
-            if r.get("ai"):
-                for st in ("soft_attack", "breakthrough"):
-                    judge(where, f"{tag} {kind} template {r['template']} {st.replace('_', ' ')}", r.get(st),
-                          r["ai"].get(st), out)
-        judge(where, f"{tag} military factories", lint.military_on(day), ai_on(rows, day, "military_factories"), out)
-        army = ctx.army(day)
-        judge(where, f"{tag} divisions", sum(army.values()) if army else None, ai_on(rows, day, "divisions"), out)
-        op = _op_of(lint, w["id"])
-        regions = set((op.get("air") or {}).get("regions") or []) if op else set()
-        for mission, key in (("air_superiority", "fighters"), ("cas", "cas")):
-            ai = ai_on(rows, day, key)
-            if ai is None or not regions:
-                continue
-            unsure = None
-            src = next((r for r in rows if r.get(key) is not None and derive.day(r["date"]) == day), None)
-            if src is None:
-                src = min((r for r in rows if r.get(key) is not None),
-                          key=lambda r: abs((derive.day(r["date"]) or 0) - day), default={})
-            if src.get("air_read") in ("contaminated", "upper_bound"):
-                est = src.get(f"{key}_estimate")
-                if isinstance(est, (int, float)) and src.get(key):
-                    ai = ai * est / src[key]
-                    unsure = f"estimate from an upper-bound read of {src[key]}"
-                else:
-                    unsure = "upper-bound read"
-            staged = sum(r.get("count") or 0 for r in lint.list_of("air_plan")
-                         if r.get("mission") == mission and r.get("region") in regions
-                         and (_date_gate(r.get("when")) or tl.start) <= day)
-            judge(where, f"{tag} {key} staged over the operation", staged, ai, out, unsure)
-        table.append({"war": w["id"], "date": _fmt(day), "rows": out})
-    last = max(w["start"] for w in land)
-    # a plan continued from a save: the factories before the save's date are the save's, not the plan's
-    seen = __import__((__package__ or "hoi4facts") + ".economy", fromlist=["observed_economy"]).observed_economy(lint)
-    first = max(tl.start, seen[0]) if seen else tl.start
-    for r in rows:
-        d = derive.day(r["date"])
-        if d is None or d > last or d < first:
-            continue
-        mil = lint.military_on(d)
-        fc = getattr(lint, "_econ_fc", None) or {}
-        civ = next((x["civ"] for x in fc.get("rows") or [] if x.get("date") == derive.fmt(derive.date_of(d))), None)
-        if mil is not None and mil < r["military_factories"]:
-            lint.add("error", "force.dominance", "construction",
-                     f"{r['date']}: {mil:.0f} military factories against the AI's {r['military_factories']}")
-        if mil is not None and civ is not None and civ + mil < r["military_factories"] + r["civilian_factories"]:
-            lint.add("error", "force.dominance", "construction",
-                     f"{r['date']}: {civ + mil:.0f} factories against the AI's "
-                     f"{r['military_factories'] + r['civilian_factories']}")
-    lint.facts.setdefault("force", {})["dominance"] = {"margin": margin, "wars": table}
 
 
 def _ops_of(lint, war_id):
@@ -614,5 +492,5 @@ def _date_gate(pred):
     return None
 
 
-__all__ = ["check", "RULES", "xp_pool", "dominance"]
+__all__ = ["check", "RULES", "xp_pool"]
 
