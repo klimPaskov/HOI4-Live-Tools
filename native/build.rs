@@ -14,7 +14,8 @@ fn main() {
     // A macOS target checked from another host (cargo check / clippy --target aarch64-apple-darwin on Linux or
     // Windows) has no xcrun: the macOS code paths are type-checked against an empty recorder. Such a build cannot
     // link for macOS anyway, so no binary carries the placeholder.
-    if !env::var("HOST").unwrap_or_default().contains("apple-darwin") {
+    let host = env::var("HOST").unwrap_or_default();
+    if !host.contains("apple-darwin") {
         println!("cargo:warning=macOS recorder not built on a non-macOS host (type-check only)");
         std::fs::write(&output, b"").expect("write the recorder placeholder");
         return;
