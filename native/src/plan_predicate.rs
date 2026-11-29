@@ -74,6 +74,9 @@
 //!   banked_mastery:<track>      track key, or the subdoctrine it holds): hoi4_doctrines
 //!                               folders[].tracks[] (validated:false until a track is seen
 //!                               holding a subdoctrine on screen)                    readable
+//!   doctrine:<id>               the doctrine <id> is held: a folder's grand doctrine or a track's
+//!                               subdoctrine (hoi4_doctrines folders[].grand_doctrine,
+//!                               folders[].tracks[].subdoctrine; a string or {id})    readable
 //!   project_done:<key>          special project <key> completed: true once the special-project
 //!                               step saw it leave its facility unstopped and leave the visible
 //!                               pool (Ctx::projects_done, from the done-memory); false while a
@@ -268,6 +271,7 @@ const ATOMS: &[(&str, Kind, bool)] = &[
     ("focus_done", Kind::Flag, true),
     ("tech_done", Kind::Flag, true),
     ("project_done", Kind::Flag, true),
+    ("doctrine", Kind::Flag, true),
     ("phase", Kind::Flag, true),
     ("exists", Kind::Flag, true),
     ("capitulated", Kind::Flag, true),
@@ -313,6 +317,39 @@ pub(crate) fn track_mastery(
     row[field]
         .as_f64()
         .ok_or_else(|| format!("{track}: {field} not read"))
+}
+
+/// Whether doctrine `id` is held in a hoi4_doctrines read: a folder's grand doctrine or a track's
+/// subdoctrine (each a string or an object with `id`). Err when the read lists no folders, or
+/// when a folder or track of the read could not tell what it holds and none holds `id`.
+pub(crate) fn doctrine_held(read: &Value, id: &str) -> std::result::Result<bool, String> {
+    fn held(v: &Value) -> Option<&str> {
+        v.as_str().or_else(|| v["id"].as_str())
+    }
+    let folders = read["folders"]
+        .as_array()
+        .ok_or("hoi4_doctrines lists no folders")?;
+    let mut unread = false;
+    for f in folders {
+        let grand = &f["grand_doctrine"];
+        if held(grand) == Some(id) {
+            return Ok(true);
+        }
+        unread |= !grand.is_null() && held(grand).is_none();
+        for t in f["tracks"].as_array().into_iter().flatten() {
+            let sub = &t["subdoctrine"];
+            if held(sub) == Some(id) {
+                return Ok(true);
+            }
+            unread |= !sub.is_null() && held(sub).is_none();
+        }
+    }
+    if unread {
+        return Err(format!(
+            "doctrine {id} not seen, and a folder or track of hoi4_doctrines was not read"
+        ));
+    }
+    Ok(false)
 }
 
 /// Whether special project `key` is still open in a hoi4_special_projects read: Ok(true) when a
@@ -1590,6 +1627,15 @@ fn reading(atom: &Atom, ctx: &mut Ctx) -> Read<Reading> {
             ctx.paged("hoi4_research", "researched")?.contains(arg),
         )),
         "phase" => Ok(Reading::Flag(ctx.phase.as_deref() == Some(arg))),
+        "doctrine" => {
+            if arg.is_empty() {
+                return Err("doctrine needs a grand doctrine or subdoctrine id".into());
+            }
+            let read = ctx
+                .read("hoi4_doctrines", &json!({}))
+                .ok_or("hoi4_doctrines unreadable")?;
+            doctrine_held(read, arg).map(Reading::Flag)
+        }
         "project_done" => {
             if ctx.projects_done.contains(arg) {
                 return Ok(Reading::Flag(true));
@@ -1799,6 +1845,40 @@ mod tests {
         assert_eq!(eval(&f, json!("banked_mastery:armor > 0")), Truth::True);
         assert_eq!(eval(&f, json!("mastery:armor > 0")), Truth::Unknown);
         assert_eq!(eval(&f, json!("mastery:naval_x > 0")), Truth::Unknown);
+    }
+
+    #[test]
+    fn a_doctrine_is_held_as_the_grand_doctrine_or_a_track_s_subdoctrine() {
+        let mut f = game();
+        f.replies.insert(
+            "hoi4_doctrines",
+            json!({"folders": [
+                {"folder": "land", "grand_doctrine": {"id": "grand_battleplan"}, "tracks": [
+                    {"track": "infantry", "subdoctrine": "commandos"},
+                    {"track": "armor", "subdoctrine": null}]},
+                {"folder": "air", "grand_doctrine": "new_battlefield_support", "tracks": []}]}),
+        );
+        assert_eq!(eval(&f, json!("doctrine:grand_battleplan")), Truth::True);
+        assert_eq!(
+            eval(&f, json!("doctrine:new_battlefield_support")),
+            Truth::True
+        );
+        assert_eq!(eval(&f, json!("doctrine:commandos")), Truth::True);
+        assert_eq!(eval(&f, json!("doctrine:mobile_warfare")), Truth::False);
+        assert_eq!(
+            eval(&f, json!({"not": "doctrine:mobile_warfare"})),
+            Truth::True
+        );
+        // a track whose subdoctrine could not be read: an absent id is unknown, not false
+        f.replies.insert(
+            "hoi4_doctrines",
+            json!({"folders": [{"folder": "land", "grand_doctrine": "grand_battleplan",
+                                "tracks": [{"track": "armor", "subdoctrine": {"name": "?"}}]}]}),
+        );
+        assert_eq!(eval(&f, json!("doctrine:grand_battleplan")), Truth::True);
+        assert_eq!(eval(&f, json!("doctrine:mobile_warfare")), Truth::Unknown);
+        f.replies.remove("hoi4_doctrines");
+        assert_eq!(eval(&f, json!("doctrine:grand_battleplan")), Truth::Unknown);
     }
 
     #[test]

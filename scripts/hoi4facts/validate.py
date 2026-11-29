@@ -1333,6 +1333,9 @@ def check_predicates(game, plan, rep, schema=None, meta=None):
                 rep.error(f"{label}: no equipment {arg} in common/units/equipment")
             elif name == "project_done" and _special_projects(game) and arg not in _special_projects(game):
                 rep.error(f"{label}: no special project {arg} in common/special_projects/projects")
+            elif name == "doctrine" and (game.doctrines()["grand"] or game.doctrines()["sub"]) \
+                    and arg not in game.doctrines()["grand"] and arg not in game.doctrines()["sub"]:
+                rep.error(f"{label}: no grand doctrine or subdoctrine {arg} in common/doctrines")
             elif name == "mission_days" and arg not in game.decisions():
                 rep.error(f"{label}: no decision or mission {arg} in common/decisions")
     return n

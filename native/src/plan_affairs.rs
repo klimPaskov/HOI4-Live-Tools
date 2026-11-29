@@ -313,6 +313,9 @@ fn code(why: &str) -> &str {
 
 /// How long a due declaration waits for its operation's prepare to read back.
 const OP_DECLARE_WAIT: GameHour = 10 * DAY;
+/// The done-memory prefix of the pool (XP x 100) at which the game refused a design for want of
+/// experience: the design is not sent again until the pool is larger.
+const DESIGN_XP_REFUSED: &str = "desxp:";
 
 /// One section's view of the tick.
 struct Run<'a> {
@@ -498,6 +501,7 @@ fn designs_step(state: &mut State, run: &Run<'_>) -> Result<Option<String>> {
         let named = entry["modules"].as_object().map_or(0, Map::len)
             + entry["upgrades"].as_object().map_or(0, Map::len);
         let need = entry["xp"].as_f64().unwrap_or(5.0 * named as f64);
+        let mut have_xp: Option<f64> = None;
         if let Some(b) = branch.filter(|_| need > 0.0) {
             let read = xp.get_or_insert_with(|| tools.call("hoi4_doctrines", &json!({})).ok());
             // an unreadable XP leaves the check to the tool's own insufficient_experience
@@ -509,6 +513,7 @@ fn designs_step(state: &mut State, run: &Run<'_>) -> Result<Option<String>> {
                 super::plan_xp::Spender::Ref(format!("design:{id}"))
             });
             let (before, _) = super::plan_xp::ahead(state, tools, plan, b, &who, now);
+            have_xp = have;
             if let Some(have) = have {
                 if have < need + before {
                     waits.push(format!(
@@ -516,6 +521,20 @@ fn designs_step(state: &mut State, run: &Run<'_>) -> Result<Option<String>> {
                     ));
                     blocked.insert(b);
                     continue;
+                }
+                // the game refused this design at a pool this large: its price (every module
+                // and modifier) is above it, whatever the plan estimated (bu150b/bu153b, 29 Nov
+                // 2026: d_ju87a and d_he115a priced 9-10 by the plan, refused at 10.9 air XP,
+                // re-sent weekly)
+                if let Some(at) = state.done.get(&format!("{DESIGN_XP_REFUSED}{key}")) {
+                    let refused_at = *at as f64 / 100.0;
+                    if have <= refused_at {
+                        waits.push(format!(
+                            "{label}: {b} XP {have} not above {refused_at}, the pool the game refused it at"
+                        ));
+                        blocked.insert(b);
+                        continue;
+                    }
                 }
             }
         }
@@ -560,7 +579,15 @@ fn designs_step(state: &mut State, run: &Run<'_>) -> Result<Option<String>> {
                     state.skip(now, "des", &key, 6);
                     return Ok(Some(format!("design {kind} {label}: {ok} {why}")));
                 }
-                "insufficient_experience" => 7,
+                "insufficient_experience" => {
+                    if let Some(have) = have_xp {
+                        state.done.insert(
+                            format!("{DESIGN_XP_REFUSED}{key}"),
+                            (have * 100.0).round() as GameHour,
+                        );
+                    }
+                    7
+                }
                 "kind_mismatch"
                 | "base_unknown"
                 | "base_ambiguous"
@@ -5571,6 +5598,44 @@ mod tests {
         assert!(!state.skipped(START + 6, "des", "design:id:p1"));
         tools.accept("hoi4_design_create");
         let out = step(&mut state, &tools, &plan, "l", START + DAY).unwrap();
+        assert_eq!(out.as_deref(), Some("design plane p1: true Verified"));
+    }
+
+    #[test]
+    fn a_design_the_game_priced_above_the_pool_waits_until_the_pool_grows() {
+        // bu150b/bu153b (29 Nov 2026): d_he115a priced 10 by the plan, refused at 10.9 air XP
+        // and re-sent every week
+        let tools = fake(vec![
+            (
+                "hoi4_doctrines",
+                json!({"experience": {"air": {"value": 10.9}}}),
+            ),
+            ("hoi4_designs", json!({"designs": []})),
+        ]);
+        tools.refuse("hoi4_design_create", "insufficient_experience");
+        let plan = json!({"designs": [{"id": "p1", "kind": "plane",
+            "base": "small_plane_naval_bomber_airframe_1", "name": "He 115 A", "xp": 10}]});
+        let mut state = State::default();
+        let out = step(&mut state, &tools, &plan, "l", START).unwrap();
+        assert!(out.unwrap().contains("insufficient_experience"));
+        // past the rest, the same pool: not sent again
+        assert_eq!(
+            step(&mut state, &tools, &plan, "l", START + 8 * DAY).unwrap(),
+            None
+        );
+        assert_eq!(actions(&tools).len(), 1);
+        assert!(
+            state.affairs.notes["designs"].contains("not above 10.9"),
+            "{}",
+            state.affairs.notes["designs"]
+        );
+        // a larger pool: sent
+        tools.reply(
+            "hoi4_doctrines",
+            json!({"experience": {"air": {"value": 14.0}}}),
+        );
+        tools.accept("hoi4_design_create");
+        let out = step(&mut state, &tools, &plan, "l", START + 9 * DAY).unwrap();
         assert_eq!(out.as_deref(), Some("design plane p1: true Verified"));
     }
 
