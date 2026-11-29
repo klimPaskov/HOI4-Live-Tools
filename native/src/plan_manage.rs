@@ -5025,10 +5025,13 @@ pub(super) fn air_plan_step(
     // follows the fighting like an entry's wing: to the base nearest it, then its mission over
     // the nearest contact region (t1939l, 24 Nov 2026: 91% of the planes flew over Poland for
     // a week after its capitulation; the Polish entries had ended and nothing claimed them)
-    if let Some(line) = orphans_follow(
-        state, tools, plan, lease, now, all_wings, &owners, &mut room,
-    )? {
-        return Ok(Some(line));
+    // (not below the fuel reserve in a quiet period: the air idle rule holds them instead)
+    if reserve.is_none() {
+        if let Some(line) = orphans_follow(
+            state, tools, plan, lease, now, all_wings, &owners, &mut room,
+        )? {
+            return Ok(Some(line));
+        }
     }
     for (index, entry) in entries.iter().enumerate() {
         let owned: Vec<&Value> = all_wings
@@ -12368,6 +12371,33 @@ mod tests {
                 {"base_id": 1, "state_id": 2, "region": {"id": 10, "name": "Italy"}, "free": -20},
                 {"base_id": 3, "state_id": 550, "region": {"id": 273, "name": "Ethiopia"}, "free": 100},
                 {"base_id": 4, "state_id": 551, "region": {"id": 273, "name": "Ethiopia"}, "free": 300}]})
+    }
+
+    #[test]
+    fn below_the_fuel_reserve_in_a_quiet_period_only_an_exempt_air_entry_flies() {
+        let tools = fake(vec![
+            ("hoi4_air", air_read()),
+            ("hoi4_resources", json!({"fuel": {"ratio": 0.3}})),
+        ]);
+        let mut plan = json!({"manage": {"fuel_reserve": 0.5}, "air_plan": [
+            {"airframe": "small_plane_airframe_0", "version": "CR.32", "base_region": 273,
+             "mission": "air_superiority", "region": 273}]});
+        let mut state = State::default();
+        air_plan_step(&mut state, &tools, &plan, "l", START).unwrap();
+        assert!(
+            !actions(&tools)
+                .iter()
+                .any(|(n, _)| n.starts_with("hoi4_air")),
+            "{:?}",
+            actions(&tools)
+        );
+        assert!(state.manage.notes["air_reserve_fuel"].contains("manage.fuel_reserve"));
+        plan["air_plan"][0]["fuel_exempt"] = json!(true);
+        let mut state = State::default();
+        air_plan_step(&mut state, &tools, &plan, "l", START).unwrap();
+        assert!(actions(&tools)
+            .iter()
+            .any(|(n, _)| n.starts_with("hoi4_air")));
     }
 
     #[test]
