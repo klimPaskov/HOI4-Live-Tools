@@ -199,9 +199,18 @@ fn strict_intent_and_result_persistence_failures_keep_quarantine() {
         }
         let result = j.execute_strict("lost", &epoch(), action(), Value::Null, &mut || {
             assert!(!fail_intent, "Failed intent cannot dispatch");
-            // Oversized final result refuses after the original intent is durable.
+            // An oversized final result keeps its status with a bounded detail (bu161c: a
+            // receipt that listed ~400 production lines was refused and the action orphaned).
             StrictOutcome::Verified(json!({"result":"x".repeat(LINE_LIMIT)}))
         });
+        if !fail_intent {
+            let receipt = result.expect("a compacted result is durable");
+            assert_eq!(receipt.status, Status::Verified);
+            assert!(!j.blocked());
+            drop(j);
+            std::fs::remove_dir_all(d).unwrap();
+            continue;
+        }
         assert!(result.is_err());
         assert!(j.blocked());
         assert_eq!(
