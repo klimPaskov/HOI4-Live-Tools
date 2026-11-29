@@ -9234,6 +9234,26 @@ fn production_floors(
     production_floors_removed(plan, stock, now).0
 }
 
+/// A dated row built in dockyards (convoys; a family the game reads as naval) is no floor of the
+/// military factories: the floor step found no military line of it and added a naval line with 0
+/// dockyards on every pass (bu161c, 29 Nov 2026: plan b7's one-dockyard convoy row, 395 convoy_1
+/// adds in nine game months, ~400 empty convoy lines in the save, the idle factory never placed).
+fn drop_naval_floors(
+    floors: &mut HashMap<String, i64>,
+    equipment: &mut HashMap<String, String>,
+    naval: &HashSet<String>,
+) {
+    let out: Vec<String> = floors
+        .keys()
+        .filter(|a| equipment.get(*a).is_some_and(|e| naval.contains(family(e))))
+        .cloned()
+        .collect();
+    for a in out {
+        floors.remove(&a);
+        equipment.remove(&a);
+    }
+}
+
 /// [`production_floors`] and the archetypes the plan removed with no floor reached since.
 #[allow(clippy::type_complexity)]
 fn production_floors_removed(
@@ -9587,6 +9607,7 @@ fn balance_once(
         }
     }
     ((b.floors, b.floor_equipment), b.removed) = production_floors_removed(plan, &stock, now);
+    drop_naval_floors(&mut b.floors, &mut b.floor_equipment, &naval);
     b.priority = strings(plan, "production_priority")
         .iter()
         .map(|k| archetype_row(&stock, k).unwrap_or_else(|| family(k).to_string()))
@@ -14543,6 +14564,27 @@ mod tests {
                 .collect();
             assert!(convoy.is_empty(), "with_line {with_line}: {convoy:?}");
         }
+    }
+
+    #[test]
+    fn a_dated_dockyard_row_is_no_floor_of_the_military_factories() {
+        let plan = json!({"production_floors": true, "production": [
+            {"equipment": "infantry_equipment_1", "factories": 12, "from": "1936.1.1"},
+            {"equipment": "convoy_1", "factories": 1, "from": "1936.1.1"}]});
+        let stock = json!({"equipment": []});
+        let ((mut floors, mut equipment), _) =
+            production_floors_removed(&plan, &stock, date_hour("1937.1.1").expect("date"));
+        assert!(floors.contains_key("convoy"), "{floors:?}");
+        drop_naval_floors(
+            &mut floors,
+            &mut equipment,
+            &HashSet::from(["convoy".to_string()]),
+        );
+        assert_eq!(
+            floors,
+            HashMap::from([("infantry_equipment".to_string(), 12)])
+        );
+        assert!(!equipment.contains_key("convoy"));
     }
 
     #[test]
