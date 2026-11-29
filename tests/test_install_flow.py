@@ -384,6 +384,28 @@ class FlowTests(Sandbox):
             with open(claude, encoding="utf-8") as f:
                 self.assertNotIn("hoi4-live", json.load(f)["mcpServers"])
 
+    def test_update_from_a_newer_pre_release_keeps_it(self):
+        self.publish()
+        code, text = self.run_main("update", *self.ARGS)
+        self.assertEqual(code, install.EXIT_OK, text)
+        path = os.path.join(self.prefix, "install.json")
+        with open(path, encoding="utf-8") as f:
+            record = json.load(f)
+        record["version"] = "99.0.0-beta.1"
+        with open(path, "w", encoding="utf-8") as f:
+            json.dump(record, f)
+        code, text = self.run_main("update", *self.ARGS)
+        self.assertEqual(code, install.EXIT_OK, text)
+        self.assertIn("is older, so nothing was changed", text)
+        self.assertEqual(self.record()["version"], "99.0.0-beta.1")
+
+    def test_version_key_orders_pre_releases_before_their_release(self):
+        key = install.version_key
+        self.assertLess(key("1.4.2"), key("1.5.0-beta.1"))
+        self.assertLess(key("1.5.0-beta.2"), key("1.5.0-beta.10"))
+        self.assertLess(key("1.5.0-beta.10"), key("1.5.0-rc.1"))
+        self.assertLess(key("1.5.0-rc.1"), key("1.5.0"))
+
     def test_uninstall_removes_only_this_installs_registrations(self):
         other = os.path.join(self.tmp, "elsewhere", "app", install.launcher_name())
         claude = os.path.join(self.home, ".claude.json")

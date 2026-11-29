@@ -3,7 +3,8 @@
     python scripts/package_native.py --binary native/target/release/hoi4-live-native --platform linux-x86_64 --out dist
 
 Writes dist/hoi4-live-native-<version>-<platform>.tar.gz holding hoi4-live-native-<version>-<platform>/ with the
-binary, LICENSE, NOTICE, README.md, CHANGELOG.md and the native README. Entries have fixed times and owners and a
+binary, LICENSE, NOTICE, README.md, CHANGELOG.md and the native README, plus any `--add NAME=PATH` file (the macOS
+release adds the in-game command module and its README). Entries have fixed times and owners and a
 gzip header without a timestamp, so the same binary gives the same archive. The version is the native crate's.
 """
 
@@ -33,7 +34,7 @@ def add(tar, name, data, mode):
     tar.addfile(info, io.BytesIO(data))
 
 
-def package(binary, platform, out_dir):
+def package(binary, platform, out_dir, extra=()):
     version = crate_version()
     top = f"hoi4-live-native-{version}-{platform}"
     exe = "hoi4-live-native.exe" if platform.startswith("windows") else "hoi4-live-native"
@@ -45,6 +46,13 @@ def package(binary, platform, out_dir):
             files.append((name, path, 0o644))
     if platform.startswith("macos"):
         files.append(("debugger.entitlements", os.path.join(ROOT, "native", "macos", "debugger.entitlements"), 0o644))
+    for spec in extra:
+        name, sep, path = spec.partition("=")
+        if not sep or not name or "/" in name or "\\" in name or name in {f[0] for f in files}:
+            raise SystemExit(f"--add needs NAME=PATH with a new plain file name, not {spec!r}")
+        if not os.path.isfile(path):
+            raise SystemExit(f"--add {name}: {path} is not a file")
+        files.append((name, path, 0o644))
     os.makedirs(out_dir, exist_ok=True)
     raw = io.BytesIO()
     with tarfile.open(fileobj=raw, mode="w", format=tarfile.PAX_FORMAT) as tar:
@@ -63,8 +71,10 @@ def main():
     parser.add_argument("--binary", required=True)
     parser.add_argument("--platform", required=True, help="e.g. linux-x86_64, macos-arm64")
     parser.add_argument("--out", default=os.path.join(ROOT, "dist"))
+    parser.add_argument("--add", action="append", default=[], metavar="NAME=PATH",
+                        help="one more file in the archive's top folder (repeatable)")
     args = parser.parse_args()
-    print(package(args.binary, args.platform, args.out))
+    print(package(args.binary, args.platform, args.out, args.add))
 
 
 if __name__ == "__main__":

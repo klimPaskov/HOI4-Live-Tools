@@ -63,15 +63,27 @@ audit of the exact branch.
 10. **After release.** Record the version in `docs/STATUS.md` and, for a machine that runs agents, run
     `python install.py` from the new archive so the installed copy matches.
 
-## What the tag workflow publishes
+## What the release workflow builds
 
-Pushing the tag `v<version>` runs `.github/workflows/release.yml`. It builds the Python archive and the native
-archives (Linux x86_64, macOS arm64 signed with the debugger entitlement), copies `install.py`, `install.sh` and
-`install.ps1` beside them, writes `SHA256SUMS.txt` over all of them, installs the release from those files with
-`install.sh` as a last check, attests every file and creates the GitHub release. The one-line installers in the
-README download `install.sh` or `install.ps1` from `releases/latest/download/`, so they work from the first
-release that carries these files. The tag must match `hoi4_live/__init__.py`, `pyproject.toml` and
-`native/Cargo.toml`.
+`.github/workflows/release.yml` runs when a tag `v<version>` is pushed, or by hand (Actions > Release > Run
+workflow, with the tag name as input) from a branch. It builds:
+
+- `hoi4-live-tools-<version>.zip`: the Python server and the `hoi4-live` command (every system);
+- `hoi4-live-native-<version>-macos-arm64.tar.gz`: the native runtime for the current macOS game build, generated
+  from the canonical sources and the migration map named in the workflow (`MACOS_MAP`), signed ad hoc with the
+  debugger entitlement, plus the experimental in-game command module (`libhoi4live_inproc.dylib`, x86_64 like the
+  game under Rosetta) and its README (`MODULE.md`);
+- `hoi4-live-native-<version>-linux-x86_64.tar.gz`: the native runtime for Linux (it reads every build that has a
+  table in `native/layouts/`);
+- `install.py`, `install.sh`, `install.ps1`: the one-line installers. The attached copies of `install.sh` and
+  `install.ps1` are pinned to the release they came from (`scripts/pin_installer_version.py`), because a
+  pre-release is never GitHub's "latest";
+- `SHA256SUMS.txt` over all of them, and a build attestation for each file.
+
+It installs the release from those files with `install.sh` as a last check and then creates the GitHub release as a
+**draft**. A version with a pre-release identifier (`1.5.0-beta.1`) is also flagged as a pre-release. Nothing is
+public until a maintainer reads the draft and presses Publish; a draft made by hand from a branch creates its tag
+only then. The version in `hoi4_live/__init__.py`, `pyproject.toml` and `native/Cargo.toml` must equal the tag.
 
 ## What the archive contains
 

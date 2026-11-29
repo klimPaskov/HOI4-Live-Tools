@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 1.5.0-beta.1 (pre-release) - 2026-11-29
 
 Windows reader: the full ownership census (owner, parent, executable files, module list) runs at the snapshot
 boundaries instead of around every read batch. Between them each read checks the held process handles: the
