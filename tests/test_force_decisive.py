@@ -13,14 +13,6 @@ from hoi4facts import force, lint_plan  # noqa: E402
 from test_force_design import GAME_DIR, HAVE_GAME, germany_at_war  # noqa: E402
 
 
-class Growth(unittest.TestCase):
-    def test_the_ai_peace_rate_comes_from_the_baselines(self):
-        rate = force.ai_growth_rate()
-        self.assertIsNotNone(rate)
-        self.assertGreater(rate, 0.5)  # Germany's AI: 37 to 129 divisions from 28 factories in 3.7 peace years
-        self.assertLess(rate, 2.0)
-
-
 @unittest.skipUnless(HAVE_GAME, f"game files not found at {GAME_DIR}")
 class Decisive(unittest.TestCase):
     @classmethod
@@ -44,10 +36,14 @@ class Decisive(unittest.TestCase):
         self.assertEqual(row["war"], "war_pol")
         self.assertTrue(row["problems"])
 
-    def test_the_enemy_is_grown_to_the_war(self):
+    def test_the_enemy_is_its_start_order_of_battle_not_the_ai_grown(self):
+        # the game's AI is no yardstick (the owner's rule): no growth at the AI's peace rate
         need = next(n for n in self.out["facts"]["force"]["needs"] if n["war"] == "war_pol")
-        self.assertGreater(need["front"]["divisions_est"], need["front"]["divisions"])
-        self.assertIn("peace rate", need["front"]["growth_why"])
+        self.assertEqual(need["front"]["divisions_est"], need["front"]["divisions"])
+        self.assertNotIn("peace rate", need["front"]["growth_why"])
+        row = self.out["facts"]["force"]["decisive"][0]
+        self.assertNotIn("ai_divisions", row)
+        self.assertFalse([p for p in row["problems"] if "AI" in p], row["problems"])
 
     def test_a_design_without_modules_is_costed_on_the_chassis(self):
         f = self.rules("force.design_cost")

@@ -160,8 +160,9 @@ def focus_schedule(path, fallback, tree, meta, days_per, start, horizon, facts_a
     path / fallback: focus ids in plan order; tree: {focus: {"prereq": [set], "exclusive": set}}; meta:
     {focus: {"available": block or None, "cost": float}}; facts_at(day, completed) -> Facts; changes: days on
     which the plan's conditions change (a war starts or ends), so a blocked slot is tried again then; holds:
-    {focus: day} the plan's focus_when keeps a focus from starting before (the executor takes the next listed
-    focus meanwhile); the slot is tried again on each such day.
+    {focus: day} the plan's focus_when keeps a focus from starting before, or {focus: held(day, done) -> bool}
+    (the executor takes the next listed focus meanwhile); the slot is tried again on each such day and on the
+    `changes` days.
 
     Each time the slot is free the first focus of the path, then of the fallback, that can start is taken:
     prerequisites done, no exclusive focus done, `available` not False. Returns
@@ -178,7 +179,8 @@ def focus_schedule(path, fallback, tree, meta, days_per, start, horizon, facts_a
     holds = {k: d for k, d in (holds or {}).items() if d is not None}
     listed = [(k, "path") for k in path] + [(k, "fallback") for k in fallback]
     rows, idle = [], []
-    changes = sorted(d for d in set(changes) | set(holds.values()) if start < d < horizon)
+    changes = sorted(d for d in set(changes) | {v for v in holds.values() if not callable(v)}
+                     if start < d < horizon)
     last_why = {}
 
     def state(k, day):
@@ -192,8 +194,12 @@ def focus_schedule(path, fallback, tree, meta, days_per, start, horizon, facts_a
         hit = sorted(info["exclusive"] & done)
         if hit:
             return False, "mutually exclusive with " + ", ".join(hit)
-        if day < holds.get(k, day):
-            return False, "held by the plan's focus_when until day %d" % holds[k]
+        h = holds.get(k)
+        if callable(h):
+            if h(day, done):
+                return False, "held by the plan's focus_when"
+        elif h is not None and day < h:
+            return False, "held by the plan's focus_when until day %d" % h
         gate = (meta.get(k) or {}).get("available")
         if not gate:
             return True, None

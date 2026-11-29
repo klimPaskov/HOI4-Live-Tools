@@ -189,7 +189,9 @@ def decisions(lint, tl):
     end = max([d for d, _ in lint.horizon()] or [tl.start + 365])
     for where, key, day in wanted:
         d = index.get(key)
-        if d is None:
+        if d is None or day >= end:
+            # a row dated at or after the horizon cannot be judged inside it (never "closed from X to the
+            # horizon" with X after the horizon)
             continue
         cat = cats.get(d["category"]) or {}
         blocks = [(cat.get("visible"), f"category {d['category']} visible"),
@@ -343,6 +345,8 @@ def politics(lint, tl):
     done0 = set(lint.meta.get("completed_focuses", []) or [])
     chars = {}
     for where, idea, first in planned:
+        if first is not None and first >= end:
+            continue  # planned at or after the horizon: nothing to judge inside it
         roles = cond.advisor_conditions(w, lint.tag, idea)
         # a character with several advisor roles is judged by the role of the category the plan picks it for
         cat = (_entry(lint, where) or {}).get("category")

@@ -29,22 +29,8 @@ Production is a set of factory targets per equipment over all lines, the ones th
                              than the free slots of the states its construction list names, while
                              construction_fallback_any_own_state is not true: civilian factories stand idle
                              once the listed states are full.
-  plan.ai_baseline           (error) where a baseline of the game's own AI exists for the country and start
-                             (skills/hoi4-campaign-playbook/baselines/<TAG>-<year>.json), a plan checkpoint or horizon
-                             target below BASELINE_SLACK of the AI's civilian, military or total factories on that
-                             date, or the forecast of the plan's own levers below FORECAST_SLACK of them up to the first war day
-                             (the forecast leaves out what conquest adds). A written
-                             reason does not lift it: only goal.ai_baseline_constraint entries the lint confirms
-                             (no_free_slots: the forecast finds no free slot outside the construction risk by then;
-                             law_unavailable: the law is not offered or its gate is closed under the plan's timeline).
-                             A civilian shortfall alone is a warning (plan.ai_baseline at "split"): on a date where
-                             the forecast meets the AI's military factories and its total (civilian + military), an
-                             earlier switch is the plan's choice of what the factories make, not a smaller economy;
-                             goal.ai_baseline_why says why the split wins the war.
-                             Divisions are reported (info), not held: a stated divisions target, or the army
-                             forecast (the executor's training queues, caps and training time, each division
-                             started only with its equipment in stock from the planned lines), below BASELINE_SLACK
-                             of the AI's divisions. The army's floor is the force table (lint_force.py).
+  (plan.ai_baseline is gone: the game's own AI is no yardstick, the owner's rule. facts.ai_baseline still
+   reports the factories and divisions against the AI's baseline as context, and no finding is drawn from it.)
   economy.unbacked           (warning) a civilian or military target more than UNBACKED_SLACK above what the plan's
                              own levers give on that date (facts.economy.forecast).
   economy.below_forecast     (warning) a target below what the plan's own levers give: the plan aims low.
@@ -581,11 +567,9 @@ def _seen_mark(v, seen):
     return out
 
 def baseline(lint, tl, table, fc=None, lev=()):
-    """plan.ai_baseline: the plan's factory marks (checkpoints, horizon targets) and the forecast of its own
-    levers against the game's own AI on the same dates. Factories below BASELINE_SLACK of the AI's are an error
-    unless goal.ai_baseline_constraint names a hard game constraint the lint confirms. Divisions likewise up to
-    the first war day (the army forecast counts the equipment the planned lines make); later division marks
-    stay a warning goal.ai_baseline_why can answer."""
+    """facts.ai_baseline: the plan's factory marks (checkpoints, horizon targets) and the forecast of its own
+    levers against the game's own AI on the same dates, reported as context only: the AI is no yardstick (the
+    owner's rule), so no finding is drawn from it."""
     b = load_baseline(lint.tag, lint.start)
     if not b:
         return
@@ -652,42 +636,9 @@ def baseline(lint, tl, table, fc=None, lev=()):
                                  "forecast_checked_until": (fc or {}).get("war"), "why": why,
                                  "constraints": [{"constraint": c, "confirmed": True, "how": h} for c, h in held]
                                  + [{"constraint": c, "confirmed": False, "how": h} for c, h in refused]}
-    if refused:
-        lint.add("error", "plan.ai_baseline", "goal.ai_baseline_constraint",
-                 "constraints the lint cannot confirm: " + "; ".join(f"{json.dumps(c)}: {h}" for c, h in refused))
-    covered = bool(held)
-    lever_text = ", ".join(f"{x['kind']} {x['id']} ({x['gives']}; +{x['gain']} by the first war day)"
-                           for x in list(lev)[:6] if x.get("gain")) or "none found"
-    if marks and not covered:
-        lint.add("error", "plan.ai_baseline", "checkpoints",
-                 f"the plan schedules fewer factories than the game's own AI reaches as {lint.tag} ({b.get('ai')} "
-                 f"AI, {b.get('difficulty')}): " + "; ".join(m for _, m in marks[:6])
-                 + (" ..." if len(marks) > 6 else "")
-                 + ". A written reason does not lift this floor; raise the targets with the levers that reach them "
-                   "(facts.economy.forecast, facts.economy.levers: " + lever_text + "), or name a hard game "
-                   "constraint in goal.ai_baseline_constraint (no_free_slots, law_unavailable) the lint can confirm")
-    if fc_marks and not covered:
-        lint.add("error", "plan.ai_baseline", "construction",
-                 f"the plan's own levers (facts.economy.forecast, switch {fc.get('switch')}) build fewer factories "
-                 f"than the game's own AI: " + "; ".join(m for _, m in fc_marks[:6])
-                 + ". Use more of what the game offers (laws by date, construction advisors and focuses, "
-                   "construction and building-slot techs early, civilian-first to the switch date, build in every "
-                   "state outside the construction risk, a smaller import budget): " + lever_text)
-    if split:
-        lint.add("warning", "plan.ai_baseline", "split",
-                 "fewer civilian factories than the game's own AI while the plan's forecast meets its military and "
-                 "total factories on the same dates (an earlier switch): " + "; ".join(m for _, m in split[:6])
-                 + (" ..." if len(split) > 6 else "") + ". goal.ai_baseline_why: say what the military "
-                 "factory-days buy by the first war day and what the civilian factories cost later"
-                 + (f" (given: {why})" if why else ""))
-    # Divisions: the count against the AI is reported, not a floor. A division count says nothing of what the
-    # force is made of (a plan reached the AI's count with one infantry template and no armour for its wars);
-    # the floor is the force table's readiness (lint_force.py force.readiness, force.breakthrough).
-    if div_errors or div_marks:
-        lint.add("info", "plan.ai_baseline", "training",
-                 f"division count against the game's own AI as {lint.tag} (reported, not a floor; force.readiness "
-                 "holds the force table): " + "; ".join((div_errors + div_marks)[:6])
-                 + (" ..." if len(div_errors) + len(div_marks) > 6 else ""))
+    # The game's own AI is no yardstick (the owner's rule: never copy the game AI, LINT-NOISE 29 Nov): the
+    # numbers above stay in facts.ai_baseline as context and no finding is drawn from them. What a plan must
+    # reach is judged against its own needs (production.need_*, force.readiness, force.breakthrough).
 
 
 def _atoms(pred):

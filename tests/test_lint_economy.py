@@ -80,8 +80,8 @@ class _StubTimeline:
 
 
 class CivilianSplit(unittest.TestCase):
-    """plan.ai_baseline: the AI is a floor on what the factories make. An earlier switch that meets the AI's
-    military and total factories is the plan's split (a warning), a smaller economy is an error. No game read."""
+    """facts.ai_baseline: the factories against the game's AI, reported as context; no finding (the owner's rule:
+    the game's AI is no yardstick). No game read."""
 
     def run_baseline(self, civ, mil):
         lint = _StubLint([{"id": "h1", "until": "1939.9.1", "targets": {"civilian_factories": civ}}])
@@ -93,21 +93,13 @@ class CivilianSplit(unittest.TestCase):
         lint_economy.baseline(lint, _StubTimeline(), None, {"rows": rows, "war": "1939.9.1", "switch": "1937.6.1"})
         return [x for x in lint.found if x[1] == "plan.ai_baseline"], lint.facts["ai_baseline"]
 
-    def test_an_earlier_switch_that_meets_military_and_total_is_a_warning(self):
-        found, facts = self.run_baseline(73, 106)  # against the AI's 104 / 67 on 1939.9.1: 179 against 171
-        self.assertFalse([x for x in found if x[0] == "error"], found)
-        warn = [x for x in found if x[0] == "warning" and x[2] == "split"]
-        self.assertTrue(warn, found)
-        self.assertIn("civilian factories 73", warn[0][3])
+    def test_the_split_is_context_and_never_a_finding(self):
+        # the game's AI is no yardstick (the owner's rule): the comparison stays in the facts only
+        for civ, mil in ((73, 106), (73, 90), (73, 50)):
+            found, facts = self.run_baseline(civ, mil)
+            self.assertFalse(found, (civ, mil, found))
+        _, facts = self.run_baseline(73, 106)  # against the AI's 104 / 67 on 1939.9.1: 179 against 171
         self.assertTrue(facts["civilian_split"])
-
-    def test_fewer_factories_in_all_stays_an_error(self):
-        found, _ = self.run_baseline(73, 90)  # 163 against 171 in all
-        self.assertTrue([x for x in found if x[0] == "error"], found)
-
-    def test_fewer_military_factories_stays_an_error(self):
-        found, _ = self.run_baseline(73, 50)  # 50 against the AI's 67 (under the forecast slack)
-        self.assertTrue([x for x in found if x[0] == "error"], found)
 
 
 class Baseline(unittest.TestCase):
@@ -186,34 +178,14 @@ class Germany(unittest.TestCase):
         self.assertTrue(f)
         self.assertEqual(f[0]["severity"], "error")
 
-    def test_below_the_ai_is_an_error(self):
-        f = self.rules(self.lopsided, "plan.ai_baseline")
-        errors = [x for x in f if x["severity"] == "error"]
-        self.assertTrue(errors, f)
-        self.assertTrue(any("civilian factories 80 by 1939.09.01 against the AI's 104" in x["message"]
-                            for x in errors), errors)
-        # divisions: the count against the AI is reported (info), not a floor (the force table is: lint_force)
-        self.assertFalse([x for x in errors if x["where"] == "training"], errors)
-        infos = [x for x in f if x["severity"] == "info" and x["where"] == "training"]
-        self.assertTrue(any("the AI's 51" in x["message"] for x in infos), f)
-
-    def test_a_written_reason_does_not_lift_the_factory_floor(self):
-        plan = copy.deepcopy(self.lopsided_plan)
-        plan["goal"]["ai_baseline_why"] = "the safe states allow no more"
-        out = lint_plan.lint(plan, self.game)
-        errors = [x for x in self.rules(out, "plan.ai_baseline") if x["severity"] == "error"]
-        self.assertTrue(errors)
-        # divisions are never a warning or an error: the count is reported
-        self.assertFalse([x for x in self.rules(out, "plan.ai_baseline") if x["severity"] != "info"
-                          and x["where"] == "training"])
-
-    def test_the_division_count_is_reported_with_what_holds_it(self):
-        out = lint_plan.lint(copy.deepcopy(self.lopsided_plan), self.game)
-        infos = [x for x in self.rules(out, "plan.ai_baseline") if x["severity"] == "info"
-                 and x["where"] == "training"]
-        self.assertTrue(infos)
+    def test_the_ai_is_no_yardstick(self):
+        # the owner's rule (never copy the game AI; LINT-NOISE 29 Nov): the factories and divisions against the
+        # AI's baseline stay in facts.ai_baseline as context, and no finding is drawn from them
+        self.assertFalse(self.rules(self.lopsided, "plan.ai_baseline"))
+        below = self.lopsided["facts"]["ai_baseline"]["below"]
+        self.assertTrue(any("civilian factories 80 by 1939.09.01 against the AI's 104" in m for m in below), below)
         # the lopsided plan makes no support equipment: that is what holds its infantry
-        self.assertIn("by support_equipment", infos[0]["message"])
+        self.assertTrue(any("by support_equipment" in m for m in below), below)
 
     def test_entries_of_one_template_add_their_queues_and_equipment_holds_them(self):
         def timeline(training):
@@ -235,7 +207,7 @@ class Germany(unittest.TestCase):
         self.assertLess(two.army_at(day)[0], at(free_two, "1937.1.1"))
         self.assertEqual(two.limit_at(day).get("Infanterie-Division"), "support_equipment")
 
-    def test_only_a_confirmed_constraint_lifts_it(self):
+    def test_a_constraint_is_still_judged_as_context(self):
         plan = copy.deepcopy(self.lopsided_plan)
         plan["goal"]["ai_baseline_constraint"] = [{"kind": "no_free_slots", "date": "1939.9.1"},
                                                   {"kind": "law_unavailable", "law": "war_economy",
@@ -244,8 +216,7 @@ class Germany(unittest.TestCase):
         cons = out["facts"]["ai_baseline"]["constraints"]
         self.assertEqual(len(cons), 2)
         self.assertFalse(cons[0]["confirmed"], cons)  # Germany has free slots in 1939
-        errors = [x for x in self.rules(out, "plan.ai_baseline") if x["severity"] == "error"]
-        self.assertTrue(any("cannot confirm" in x["message"] for x in errors), errors)
+        self.assertFalse(self.rules(out, "plan.ai_baseline"))
 
     def test_the_forecast_counts_the_plan_levers(self):
         fc = self.lopsided["facts"]["economy"]["forecast"]

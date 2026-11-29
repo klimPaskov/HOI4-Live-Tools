@@ -423,8 +423,6 @@ module's docstring has the detail:
   production.missing_line  a family the planned divisions need that no line makes or stocks
   production.need_balance  one family far above its need while another sits far below
   construction.capacity    the factory targets need more slots than the listed states have, no fallback
-  plan.ai_baseline         factory marks, or the forecast of the plan's own levers, below the game's own AI
-                           (divisions against the AI: info, the count reported; the floor is force.readiness)
   economy.unbacked         (warning) targets above what the plan's own levers give (facts.economy.forecast)
   economy.below_forecast   (warning) targets below what the plan's own levers give
   economy.resource_source  a resource the lines need beyond the own output with no named source (conquest by a
@@ -500,9 +498,6 @@ Each war's shape on its first day (lint_war_shape.py):
   force.staff_domain       a navy or air officer in the army chief or a high-command seat before the land wars
   force.cas_generation     the CAS line builds an older airframe than the one researched by the war day
   force.air_range          a wing over an operation based in a state touching neither its front nor the enemy
-  force.dominance          a war day's attack quality, air over the operation, military factories or divisions at
-                           or under the AI's (error) or under it plus force_design.dominance_margin (warning); a
-                           baseline date with fewer total or military factories than the AI (error)
   war.operation_required   a land war against more than 30 enemy divisions with no operation (lint_operations.py)
   war.operation_refs       an operation names a war, group, army, template or next operation the plan lacks; a line
                            army with own orders; a hold on the operation's own group; over the game's command caps
@@ -539,7 +534,7 @@ if __package__ in (None, ""):
     from hoi4facts.validate import (Report, ctx_of, load_schema, parse_predicate, parse_when,  # noqa: E402
                                     predicate_dates, predicate_table, resolve_meta, start_of, start_oobs,
                                     start_tech_set, template_columns,
-                                    predicate_can_hold)
+                                    predicate_can_hold, parse_atom)
     from hoi4facts.validate import _world as world_of  # noqa: E402
 else:
     from . import calc as calcmod
@@ -551,7 +546,7 @@ else:
     from . import research as researchmod
     from .validate import (Report, ctx_of, load_schema, parse_predicate, parse_when, predicate_dates,
                            predicate_table, resolve_meta, start_of, start_oobs, start_tech_set, template_columns,
-                           predicate_can_hold)
+                           predicate_can_hold, parse_atom)
     from .validate import _world as world_of
 
 DEFAULT_GAME_DIR = os.path.expanduser("~/Library/Application Support/Steam/steamapps/common/Hearts of Iron IV")
@@ -644,8 +639,7 @@ NEW_RULES |= {"war.axes_missing", "war.objective_not_at_war", "war.hold_sector",
               "war.recovery_phase", "war.guarantor", "war.declaration_gate", "war.attack_force",
               "war.operation_required", "war.operation_refs", "war.operation_timing", "war.operation_line",
               "war.operation_support", "war.armour_terrain", "force.template_floor", "force.staff", "force.exercise", "force.firepower", "force.regular",
-              "force.idle_xp", "force.idle_pp", "force.staff_domain", "force.cas_generation", "force.air_range",
-              "force.dominance"}  # lint_war_shape.py  # bombers, designed cost, decisive wars
+              "force.idle_xp", "force.idle_pp", "force.staff_domain", "force.cas_generation", "force.air_range"}  # lint_war_shape.py  # bombers, designed cost, decisive wars
 SEVERITIES = ("error", "warning", "info")
 _PRED_TAG = re.compile(r"^(capitulated|at_war|at_war_with|exists|not_exists|not_at_war):([A-Z][A-Z0-9]{2})$")
 _PRED_STATE = re.compile(r"^(state_controller|owner|controller):(\d+)\s*==?\s*([A-Z][A-Z0-9]{2})$"
@@ -1191,27 +1185,82 @@ class Lint:
         return start, end, enemies
 
     def focus_holds(self, listed):
-        """{focus: day} from the plan's focus_when (the executor keeps a listed focus while its predicate does not
-        hold, plan_focus): the day its date atoms hold and, for `divisions:<template> >= N`, the first day the
-        army forecast (conditions.Timeline, the plan's training) fields N of that template. A predicate with
-        nothing datable holds no day (None: the focus is not held in the walk)."""
+        """{focus: held(day, done) -> bool} from the plan's focus_when, read the way the executor's focus lane
+        reads it (plan_run.rs focus_windows): a listed focus waits on a day its predicate is not true. all/any/not
+        are evaluated; `date` atoms against the day; focus_completed/focus_done against the walk's done set;
+        `divisions:<template> >= N` against the first day the army forecast (conditions.Timeline, the plan's
+        training) fields N of that template; an atom the walk cannot read counts as holding (the lane would ask
+        the game). Before (LINT-NOISE 29 Nov), the latest date atom held the key until that day, so a guard
+        `any(focus done, date <= T)` read as "held until T" and 20 b8 keys never started."""
         fw = self.plan.get("focus_when") if isinstance(self.plan.get("focus_when"), dict) else {}
         out = {}
-        fc = None
+        fc = [None]
+
+        def divisions_day(t, need):
+            if fc[0] is None:
+                conditions = __import__((__package__ or "hoi4facts") + ".conditions", fromlist=["Timeline"])
+                fc[0] = conditions.Timeline(self).forecast()
+            hit = next((fc[0]["rows"][i][0] for i, bt in enumerate(fc[0]["by_template"])
+                        if bt.get(t.strip(), 0) >= need), None)
+            return hit if hit is not None else derive.day(self.start) + 100 * 365
+
+        def true_on(pred, day, done):
+            if isinstance(pred, list):
+                return all(true_on(p, day, done) for p in pred)
+            if isinstance(pred, dict) and len(pred) == 1:
+                key, val = next(iter(pred.items()))
+                parts = val if isinstance(val, list) else [val]
+                if key == "not":
+                    return not true_on(val, day, done)
+                if key == "all":
+                    return all(true_on(p, day, done) for p in parts)
+                if key == "any":
+                    return any(true_on(p, day, done) for p in parts)
+                return True
+            atom, _ = parse_atom(pred, self.table)
+            if not atom:
+                return True
+            if atom["name"] == "const":
+                return bool(atom["value"])
+            if atom["name"] == "date":
+                d = derive.day(atom["value"])
+                return {">=": day >= d, ">": day > d, "<=": day <= d, "<": day < d,
+                        "==": day == d, "!=": day != d}.get(atom["op"], True)
+            if atom["name"] in ("focus_completed", "focus_done"):
+                return atom["arg"] in done
+            if atom["name"] == "divisions" and atom["op"] in (">=", ">") and atom["arg"]:
+                need = int(atom["value"]) + (1 if atom["op"] == ">" else 0)
+                return day >= divisions_day(atom["arg"], need)
+            return True
+
         for k, pred in fw.items():
             if k not in listed or pred is None:
                 continue
-            days = [derive.day(d) for d in predicate_dates(pred, self.table) if derive.day(d) is not None]
-            for t, op, n in re.findall(r"divisions:([^\"<>=!]+?)\s*(>=|>)\s*(\d+)", json.dumps(pred, ensure_ascii=False)):
-                if fc is None:
-                    conditions = __import__((__package__ or "hoi4facts") + ".conditions", fromlist=["Timeline"])
-                    fc = conditions.Timeline(self).forecast()
-                need = int(n) + (1 if op == ">" else 0)
-                hit = next((fc["rows"][i][0] for i, bt in enumerate(fc["by_template"])
-                            if bt.get(t.strip(), 0) >= need), None)
-                days.append(hit if hit is not None else derive.day(self.start) + 100 * 365)
-            if days:
-                out[k] = max(days)
+            out[k] = (lambda pred: lambda day, done: not true_on(pred, day, done))(pred)
+        return out
+
+    def focus_hold_days(self, listed):
+        """The days on which a focus_when predicate can change (its date atoms, a day after a `<=` bound), so
+        the walk tries a waiting slot again then."""
+        fw = self.plan.get("focus_when") if isinstance(self.plan.get("focus_when"), dict) else {}
+        out = set()
+
+        def walk(pred):
+            if isinstance(pred, list):
+                for p in pred:
+                    walk(p)
+            elif isinstance(pred, dict):
+                for v in pred.values():
+                    walk(v)
+            else:
+                atom, _ = parse_atom(pred, self.table)
+                if atom and atom["name"] == "date" and derive.day(atom["value"]) is not None:
+                    d = derive.day(atom["value"])
+                    out.add(d + (1 if atom["op"] in (">", "<=") else 0))
+
+        for k, pred in fw.items():
+            if k in listed and pred is not None:
+                walk(pred)
         return out
 
     def focus_slot(self, path, fallback, tree, fmeta, days_per):
@@ -1247,9 +1296,13 @@ class Lint:
         self._focus_done = [(int(r["end"]), r["focus"]) for r in sched["rows"]]
         holds = self.focus_holds(path + fallback)
         if holds:
+            hold_days = self.focus_hold_days(path + fallback)
             sched = plan_gates.focus_schedule(path, fallback, tree, fmeta, days_per, start, horizon, facts_at,
-                                              self.meta.get("completed_focuses", []), changes, holds=holds)
-            self.facts["focus"]["holds"] = {k: derive.fmt(derive.date_of(int(d))) for k, d in holds.items()}
+                                              self.meta.get("completed_focuses", []),
+                                              sorted(set(changes) | hold_days), holds=holds)
+            fw = self.plan["focus_when"]
+            self.facts["focus"]["holds"] = {k: fw[k] if isinstance(fw[k], str)
+                                            else json.dumps(fw[k], ensure_ascii=False)[:200] for k in holds}
         day = lambda d: derive.fmt(derive.date_of(int(d)))  # noqa: E731
         self._focus_done = [(int(r["end"]), r["focus"]) for r in sched["rows"]]
         self.facts["focus"]["schedule"] = [dict(r, start=day(r["start"]), end=day(r["end"])) for r in sched["rows"]]
@@ -2611,13 +2664,37 @@ class Lint:
         return True
 
     def horizon(self):
-        """[(day, label)] the plan must finish by: goal.deadline and the plan horizon."""
+        """[(day, label)] the plan must finish by: goal.deadline and the plan horizon. A plan horizon
+        (_validator.stop_date / stop_on_date) before the plan's own last war is stale (LINT-NOISE 29 Nov: b8 and
+        West kept 1939.9.1 from the build-up era and run to 1941, so rows dated 1940 read as "closed from 1940
+        to the horizon 1939"): the last war's end stands in for it, the latest of the operations'
+        success.capitulated_by and the diplomacy declare rows' dates."""
         out = []
         if self.goal.get("deadline") and derive.day(self.goal["deadline"]) is not None:
             out.append((derive.day(self.goal["deadline"]), "goal deadline"))
         if self.stop and derive.day(self.stop) is not None:
-            out.append((derive.day(self.stop), "plan horizon"))
+            stop = derive.day(self.stop)
+            last = self.last_war_day()
+            if last is not None and last > stop:
+                out.append((last, "plan horizon (the last war's end; the stated %s is before it)" % self.stop))
+            else:
+                out.append((stop, "plan horizon"))
         return out
+
+    def last_war_day(self):
+        """The latest day the plan's own wars name: operations' success.capitulated_by and the date atoms of
+        the diplomacy declare rows' `when`; None when it names none."""
+        days = []
+        for op in self.list_of("operations"):
+            by = (op.get("success") or {}).get("capitulated_by") if isinstance(op.get("success"), dict) else None
+            for d in (by.values() if isinstance(by, dict) else [by]):
+                if derive.day(d) is not None:
+                    days.append(derive.day(d))
+        for row in self.list_of("diplomacy"):
+            if row.get("action") == "declare":
+                days += [derive.day(d) for d in predicate_dates(row.get("when"), self.table)
+                         if derive.day(d) is not None]
+        return max(days) if days else None
 
     def trigger_day(self, when):
         """Day a construction trigger fires: its date, the `by` of the vp target that takes the
@@ -6418,6 +6495,18 @@ def load_game(game_dir, userdir=None, mod_args=()):
     return Game(game_dir, mods)
 
 
+def missing_sources():
+    """The files the lint reads besides the plan and the game that this tree lacks: the plan schema (the
+    predicate atoms, so every focus_when, decision and operation gate is dated) and the executor sources
+    (plan_keys.EXECUTOR_SOURCES: the keys the executor reads). Without them the lint still ran and silently
+    gave 49 errors on b8 instead of 134 (H164-1, 29 Nov); it now refuses."""
+    out = []
+    if load_schema() is None:
+        out.append(getattr(plan_keys, "SCHEMA_PATH", "skills/hoi4-campaign-playbook/plan.schema.json"))
+    out += [p for p in plan_keys.EXECUTOR_SOURCES if not os.path.exists(p)]
+    return out
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("plan")
@@ -6434,6 +6523,11 @@ def main(argv=None):
                     help="a learned store (learned/): lessons of scope plan/country/any that a plan row contradicts "
                          "are warnings (rule lesson:<id>)")
     args = ap.parse_args(argv)
+    missing = missing_sources()
+    if missing:
+        print("lint_plan: this tree lacks files the lint reads (run it from a full checkout of the repo):\n  "
+              + "\n  ".join(missing), file=sys.stderr)
+        return 2
     try:
         with open(args.plan, encoding="utf-8") as fh:
             plan = json.load(fh)

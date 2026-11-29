@@ -387,10 +387,8 @@ class Ctx:
     def decisive(self):
         """force.decisive: each offensive war is planned to be won fast: a planned duration and its reasons
         (force_design.wars[].duration_days and decisive), the breakthrough force on the axes, air superiority
-        over the front, at least the game's own AI's division count on that date (a sanity floor), and our
-        divisions against the enemy's estimated strength. facts.force.decisive gives the numbers."""
-        from . import lint_economy
-        base = lint_economy.load_baseline(self.lint.tag, self.lint.start)
+        over the front, and our divisions against the enemy's start strength. facts.force.decisive gives the
+        numbers. (The game's own AI's division count is no floor: the owner's rule.)"""
         named = self.fd_list("wars")
         rows = []
         for w in self.offensive():
@@ -402,7 +400,6 @@ class Ctx:
             ours = sum(army.values())
             front = need.get("front") or {}
             enemy = front.get("divisions_est") or front.get("divisions") or 0
-            floor = _baseline_at(base, w["start"], "divisions")
             problems = []
             days = need.get("planned_days")
             if days is None:
@@ -428,15 +425,12 @@ class Ctx:
                 have = self.air_have("fighter", w["start"])[0]
                 if have < READY_SLACK * f["want"]:
                     problems.append(f"about {round(have)} fighters against the {f['want']} that win the air")
-            if floor and ours < floor:
-                problems.append(f"{round(ours)} divisions, under the game's own AI's {round(floor)} on that date "
-                                "(a floor, not a target)")
             if enemy and ours < 0.5 * enemy:
                 problems.append(f"{round(ours)} divisions against about {enemy} enemy divisions "
                                 f"({front.get('growth_why', 'start OOB')}): the line cannot hold the rest of the "
                                 "front while the axes break through")
             rows.append({"war": w["id"], "date": w["start_date"], "planned_days": days, "divisions": round(ours),
-                         "enemy_divisions_est": enemy, "ai_divisions": floor, "problems": problems})
+                         "enemy_divisions_est": enemy, "problems": problems})
             if problems:
                 self.lint.add("error", "force.decisive", f"force_design.wars {w['id']}",
                               f"{w['id']} ({w['start_date']}) is not planned to be won fast: " + "; ".join(problems)
@@ -657,18 +651,6 @@ class Ctx:
                 self.lint.add("warning", "force.budget", f"force_design.budget[{i}]",
                               f"on {r.get('from')} the lines put " + ", ".join(off)
                               + " of the military factories: size the lines to the budget")
-
-
-def _baseline_at(base, day, key):
-    """The AI baseline's value of `key` on day, linear between its rows (None outside them or without one)."""
-    if not base:
-        return None
-    pts = [(derive.day(r.get("date")), r.get(key)) for r in base.get("rows") or [] if r.get(key) is not None]
-    pts = [(d, v) for d, v in pts if d is not None]
-    for (d0, v0), (d1, v1) in zip(pts, pts[1:]):
-        if d0 <= day <= d1:
-            return v0 + (v1 - v0) * (day - d0) / max(1, d1 - d0)
-    return None
 
 
 def plane_fams_start(lint, g):

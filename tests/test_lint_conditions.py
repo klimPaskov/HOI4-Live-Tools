@@ -211,7 +211,28 @@ class GermanyConditions(unittest.TestCase):
         lt.focus()
         row = next(r for r in lt.facts["focus"]["schedule"] if r["focus"] == k)
         self.assertGreaterEqual(derive.day(row["start"]), derive.day("1937.6.1"))
-        self.assertEqual(lt.facts["focus"]["holds"], {k: "1937.06.01"})
+        self.assertEqual(lt.facts["focus"]["holds"], {k: "date >= 1937.6.1"})
+
+    def test_a_focus_when_guard_is_read_per_day_as_the_lane_reads_it(self):
+        # LINT-NOISE (29 Nov): b8's guards any(focus done, date <= T) were read as "held until T" (the latest date
+        # atom), so the lint started the key at T or never; the lane starts it while the guard is true
+        plan = copy.deepcopy(self.plan)
+        k = plan["focus_path"][0]
+        plan["focus_when"] = {k: {"any": ["focus_completed:GER_never_listed", "date <= 1937.6.1"]}}
+        lt = lint_plan.Lint(plan, self.game)
+        lt.focus()
+        row = next(r for r in lt.facts["focus"]["schedule"] if r["focus"] == k)
+        self.assertLess(derive.day(row["start"]), derive.day("1936.2.1"))
+        # past its bound the guard closes: a not-yet-started key waits for ever (the lane would too)
+        held = lt.focus_holds([k])[k]
+        self.assertFalse(held(derive.day("1937.6.1"), set()))
+        self.assertTrue(held(derive.day("1937.6.2"), set()))
+        self.assertFalse(held(derive.day("1937.6.2"), {"GER_never_listed"}))
+        # not() and an atom the walk cannot read (it counts as holding)
+        plan["focus_when"] = {k: {"all": [{"not": "date < 1937.1.1"}, "at_war_with:POL"]}}
+        held = lint_plan.Lint(plan, self.game).focus_holds([k])[k]
+        self.assertTrue(held(derive.day("1936.12.31"), set()))
+        self.assertFalse(held(derive.day("1937.1.1"), set()))
 
     def test_queue_from_is_a_run_of_stages_like_dated_rows(self):
         def army(training):
