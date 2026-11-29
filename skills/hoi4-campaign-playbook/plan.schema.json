@@ -1831,7 +1831,7 @@
           "when": {
             "$ref": "#/definitions/trigger",
             "x-owner": "executor",
-            "description": "only the owner:<state>=<TAG> form is read for layout entries"
+            "description": "owner:<state>=<TAG> (the game's state owner) or any plan predicate (e.g. capitulated:POL, controls_state:10): the role forms once it holds. An occupied state keeps its owner until a peace, so gate a role on a conquered state by control or capitulation, not by owner"
           },
           "axis": {
             "$ref": "#/definitions/state_ids",
