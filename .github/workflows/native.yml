@@ -14,6 +14,7 @@ concurrency:
 permissions:
   contents: read
 jobs:
+  # macOS stays on a pull request: this is the pull request's one macOS job (the Python workflow then skips its own).
   offline:
     strategy:
       fail-fast: false

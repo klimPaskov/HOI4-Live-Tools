@@ -13,19 +13,43 @@ concurrency:
 permissions:
   contents: read
 jobs:
+  # A pull request runs Linux, Windows and ONE macOS job; every master commit runs the full set. The one macOS job of a
+  # pull request is the native Rust job (Native Rust workflow) when the pull request changes native/ or third_party/,
+  # and otherwise the macOS Python 3.13 job here.
+  matrix:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: read
+    outputs:
+      include: ${{ steps.pick.outputs.include }}
+    steps:
+      - id: pick
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVENT: ${{ github.event_name }}
+          PR: ${{ github.event.pull_request.number }}
+          REPO: ${{ github.repository }}
+        run: |
+          base='{"os":"windows-latest","python":"3.9"},{"os":"windows-latest","python":"3.13"},{"os":"ubuntu-latest","python":"3.13"},{"os":"ubuntu-24.04","python":"3.9"}'
+          mac313='{"os":"macos-latest","python":"3.13"}'
+          if [ "$EVENT" != "pull_request" ]; then
+            include="[$base,{\"os\":\"macos-latest\",\"python\":\"3.9\"},$mac313]"
+          elif gh api "repos/$REPO/pulls/$PR/files" --paginate --jq '.[].filename' | grep -qE '^(native|third_party)/'; then
+            include="[$base]"
+          else
+            include="[$base,$mac313]"
+          fi
+          echo "include=$include" >> "$GITHUB_OUTPUT"
+          echo "$include"
   offline:
+    needs: matrix
     strategy:
       fail-fast: false
+      # ubuntu-latest (26.04) has no Python 3.9 build; the 3.9 job runs on 24.04.
       matrix:
-        os: [windows-latest, ubuntu-latest, macos-latest]
-        python: ['3.9', '3.13']
-        # ubuntu-latest (26.04) has no Python 3.9 build; the 3.9 job runs on 24.04.
-        exclude:
-          - os: ubuntu-latest
-            python: '3.9'
-        include:
-          - os: ubuntu-24.04
-            python: '3.9'
+        include: ${{ fromJSON(needs.matrix.outputs.include) }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 15
     env:
