@@ -10409,6 +10409,8 @@ fn special_projects_step(
                             state.skip(now, "spno", k, 30 * DAY);
                         }
                     }
+                    // the facility stays free: the next tick picks among the offered ones
+                    again(state);
                 }
                 _ => state.skip(now, "spfac", &id.to_string(), 30 * DAY),
             }
