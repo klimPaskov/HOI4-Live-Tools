@@ -159,16 +159,11 @@ pub(super) fn take_alarms(state: &mut State) -> Vec<Value> {
     std::mem::take(&mut state.seams.alarms)
 }
 
-/// Raise a `wake_player` alarm once per `reason` per `manage.wake_repeat_days` (7).
+/// Raise a `wake_player` alarm for `reason` when its situation is new (plan_manage `wake_due`).
 fn wake(state: &mut State, plan: &Value, now: GameHour, rule: &str, reason: &str, message: String) {
-    if state.skipped(now, "wake", reason) {
+    if !super::plan_manage::wake_due(state, plan, now, reason, &message, &json!({})) {
         return;
     }
-    let days = plan["manage"]["wake_repeat_days"]
-        .as_i64()
-        .filter(|d| *d > 0)
-        .unwrap_or(7);
-    state.skip(now, "wake", reason, days * DAY);
     state.seams.alarms.retain(|a| a["reason"] != json!(reason));
     state.seams.alarms.push(
         json!({"code": "wake_player", "rule": rule, "reason": reason,
@@ -2947,6 +2942,8 @@ mod tests {
             }
         }
         state.pcache = None;
+        // the same refusal after the game moved on (the unchanged hold is not what this tests)
+        state.inputs_changed();
         let again = step(clocked(&mut state, later), &f, &peace, "l", later)
             .unwrap()
             .unwrap();

@@ -230,6 +230,9 @@ pub(super) struct Memory {
     pub(super) convoy_reserve: Option<(f64, String)>,
     /// Alert name -> the game hour it was first seen in the current unbroken run of days.
     pub(super) alert_since: HashMap<String, GameHour>,
+    /// Wake reason -> the situation it was raised for ([`situation_of`]): the same situation is
+    /// not woken again (a reminder only when the plan sets `manage.wake_repeat_days`).
+    woken: HashMap<String, u64>,
     /// What the executor's own reads find open (plan_omissions.rs), item -> first seen.
     pub(super) derived_since: HashMap<String, GameHour>,
     /// The cp_spend rule's last two command power readings a game day or more apart (game
@@ -265,6 +268,9 @@ pub(super) struct Memory {
     pp_idle_since: Option<GameHour>,
     /// `politics_auto`: what the last options read of each order slot found.
     pp_reads: HashMap<String, SlotRead>,
+    /// `politics_by_value`: after a scan that bought nothing, the price of the cheapest option
+    /// worth more than its seat's holder that the free power could not pay (None: none was).
+    ppval_wait: Option<f64>,
     /// `politics_auto`: ideas the game refused at an order slot, until when they are passed over
     /// there (the slot's next choice is the next idea of its order, not the refused one again).
     pp_refused: HashMap<String, Vec<(String, GameHour)>>,
@@ -432,7 +438,64 @@ fn round3(v: f64) -> f64 {
     (v * 1000.0).round() / 1000.0
 }
 
-/// Raise a `wake_player` alarm once per `reason` per `manage.wake_repeat_days` (7).
+/// What a wake names, without its magnitudes: the message and the evidence with every digit and
+/// number left out. Days open, amounts, game hours drift every day while the situation stays the
+/// same; which alert, which item, which option, which owner and the owner's judgement do not.
+/// Pure.
+pub(super) fn situation_of(message: &str, evidence: &Value) -> u64 {
+    use std::hash::{Hash, Hasher};
+    fn strip(v: &Value) -> Value {
+        match v {
+            Value::Number(_) => Value::Null,
+            Value::String(t) => Value::String(t.chars().filter(|c| !c.is_ascii_digit()).collect()),
+            Value::Array(a) => Value::Array(a.iter().map(strip).collect()),
+            Value::Object(o) => {
+                Value::Object(o.iter().map(|(k, v)| (k.clone(), strip(v))).collect())
+            }
+            other => other.clone(),
+        }
+    }
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    message
+        .chars()
+        .filter(|c| !c.is_ascii_digit())
+        .collect::<String>()
+        .hash(&mut h);
+    strip(evidence).to_string().hash(&mut h);
+    h.finish()
+}
+
+/// Whether a wake for `reason` goes out now: NO WAKE FOR AN UNCHANGED SITUATION (owner, 29 Nov
+/// 2026, film169: the same eleven standing alerts woke the player every 7.8 game days, 1191
+/// wakes in three game years, each answered by nothing). A reason whose situation
+/// ([`situation_of`]) is the one it was last raised for stays judged until it changes or ends
+/// (an alert's spell ending forgets it); only a plan that asks for reminders
+/// (`manage.wake_repeat_days`) hears the same situation again after that many days.
+pub(super) fn wake_due(
+    state: &mut State,
+    plan: &Value,
+    now: GameHour,
+    reason: &str,
+    message: &str,
+    evidence: &Value,
+) -> bool {
+    let situation = situation_of(message, evidence);
+    let repeat = plan["manage"]["wake_repeat_days"]
+        .as_i64()
+        .filter(|d| *d > 0);
+    if state.manage.woken.get(reason) == Some(&situation)
+        && (repeat.is_none() || state.skipped(now, "wake", reason))
+    {
+        return false;
+    }
+    state.manage.woken.insert(reason.to_string(), situation);
+    if let Some(days) = repeat {
+        state.skip(now, "wake", reason, days * DAY);
+    }
+    true
+}
+
+/// Raise a `wake_player` alarm for `reason` when its situation is new ([`wake_due`]).
 fn wake(
     state: &mut State,
     plan: &Value,
@@ -442,14 +505,9 @@ fn wake(
     message: String,
     evidence: Value,
 ) {
-    if state.skipped(now, "wake", reason) {
+    if !wake_due(state, plan, now, reason, &message, &evidence) {
         return;
     }
-    let days = plan["manage"]["wake_repeat_days"]
-        .as_i64()
-        .filter(|d| *d > 0)
-        .unwrap_or(7);
-    state.skip(now, "wake", reason, days * DAY);
     state.manage.alarms.retain(|a| a["reason"] != json!(reason));
     state.manage.alarms.push(
         json!({"code": "wake_player", "rule": rule, "reason": reason,
@@ -1238,6 +1296,7 @@ fn alerts(state: &mut State, tools: &dyn Tools, plan: &Value, now: GameHour) {
         .as_i64()
         .filter(|d| *d > 0)
         .unwrap_or(14);
+    let lit_before: BTreeSet<String> = state.manage.alert_since.keys().cloned().collect();
     let mut seen: HashSet<String> = HashSet::new();
     let mut lines: Vec<String> = Vec::new();
     for alert in list(&read, "alerts") {
@@ -1317,8 +1376,16 @@ fn alerts(state: &mut State, tools: &dyn Tools, plan: &Value, now: GameHour) {
                     );
                     continue;
                 }
-                let cleared = nudge(state, kinds);
-                lines.push(format!("{name}: {step} step nudged ({cleared} timers)"));
+                // the alert's appearance is the change the step answers: its timers end the
+                // day it lights, not every day it stays lit (film169: insufficient_resources
+                // re-opened the Trade view and modify_officer_corps the politics seats daily
+                // for years while the steps had judged them)
+                if since == now {
+                    let cleared = nudge(state, kinds);
+                    lines.push(format!("{name}: {step} step nudged ({cleared} timers)"));
+                } else {
+                    lines.push(format!("{name}: {step} step owns it (lit since its nudge)"));
+                }
                 if name == "missing_equipment_production" && now - since >= persist * DAY {
                     // The game raises it for equipment that reinforcements (divisions, garrisons,
                     // air wings) or queued divisions request and no line makes. Army gaps are
@@ -1392,10 +1459,20 @@ fn alerts(state: &mut State, tools: &dyn Tools, plan: &Value, now: GameHour) {
             }
         }
     }
+    // the alert row gained or lost an alert: something every rule may read has changed
+    if lit_before != seen.iter().cloned().collect::<BTreeSet<String>>() {
+        state.inputs_changed();
+    }
     state
         .manage
         .alert_since
         .retain(|name, _| seen.contains(name));
+    // an alert's spell ended: its wake is forgotten, so a new spell is a new situation
+    state.manage.woken.retain(|reason, _| {
+        reason
+            .strip_prefix("alert:")
+            .is_none_or(|name| seen.contains(name))
+    });
     let mut omissions = omission_rows(state, &read, &ignore, now);
     // what the game has no alert for but the executor's reads see open (unassigned field
     // marshals, banked power, open doctrine tracks...), longest open first with the rest
@@ -7039,6 +7116,12 @@ fn politics_by_value(
         let last = note_of(state, "politics_by_value").unwrap_or("not read yet");
         return Ok(ByValue::Nothing(format!("by value: {last}")));
     }
+    // every seat's window was opened and nothing was worth buying: not again until something
+    // changed or the power reached the price of an option worth more than its seat holds
+    if state.judged_unchanged("ppval") && state.manage.ppval_wait.is_none_or(|p| budget < p) {
+        let last = note_of(state, "politics_by_value").unwrap_or("not read yet");
+        return Ok(ByValue::Nothing(format!("by value: {last}")));
+    }
     state.skip(now, "ppval", "x", recheck);
     let ctx: &crate::pick_value::Ctx = ctx.get_or_insert_with(|| {
         let economy = tools.call("hoi4_economy", &json!({})).unwrap_or_default();
@@ -7052,6 +7135,7 @@ fn politics_by_value(
     type Best = (f64, String, i64, String, String, f64, f64, f64);
     let mut best: Option<Best> = None;
     let mut unpriced = 0usize;
+    let mut next_price: Option<f64> = None;
     for (category, seed) in VALUE_SEATS {
         let Ok(first) = tools.call(
             "hoi4_politics_options",
@@ -7125,6 +7209,9 @@ fn politics_by_value(
                 let Some(v) = value_of(i) else {
                     continue;
                 };
+                if v > held_value && cost > budget {
+                    next_price = Some(next_price.map_or(cost, |p: f64| p.min(cost)));
+                }
                 if cost > budget || v <= held_value {
                     continue;
                 }
@@ -7156,8 +7243,11 @@ fn politics_by_value(
             recheck / DAY
         );
         note(state, "politics_by_value", why.clone());
+        state.manage.ppval_wait = next_price;
+        state.judge_nothing("ppval");
         return Ok(ByValue::Nothing(format!("by value: {why}")));
     };
+    state.judgement_spent("ppval");
     let (ok, why) = state.act(
         tools,
         lease,
@@ -7537,6 +7627,21 @@ pub(super) fn politics_auto_step(
                 continue;
             }
         }
+        // THE SEAT'S WINDOW IS NOT REOPENED FOR AN UNCHANGED SITUATION (film169: 210 opens of
+        // the laws and advisors windows in four game months, none bought anything): a seat read
+        // and judged "nothing to buy" is read again only once something changed (the inputs
+        // epoch) or the power grew enough for an idea that read found disabled.
+        let judged = format!("pauto:{slot_key}");
+        if state.judged_unchanged(&judged) {
+            let last = state.manage.pp_reads.get(&slot_key);
+            if !last.is_some_and(|r| r.disabled && pp >= r.pp + grow) {
+                let why = last.map_or("read lately", |r| r.why.as_str()).to_string();
+                seen.push(format!(
+                    "{slot_key} {why}: not read again until something changes"
+                ));
+                continue;
+            }
+        }
         match when_holds(state, tools, &entry["when"], now) {
             Truth::True => {}
             Truth::False => {
@@ -7642,6 +7747,7 @@ pub(super) fn politics_auto_step(
             Ok(idea) => idea,
             Err((why, disabled)) => {
                 state.skip(now, "pauto", &slot_key, recheck);
+                state.judge_nothing(&judged);
                 let shown = if disabled {
                     format!(
                         "{why} (a wanted idea is disabled: read again at PP {})",
@@ -11245,6 +11351,127 @@ mod tests {
     }
 
     #[test]
+    fn a_standing_alert_wakes_once_per_situation_and_nudges_its_step_only_when_it_lights() {
+        // film169 (29 Nov 2026): eleven standing alerts woke the player every 7.8 game days for
+        // three game years (1191 wakes), and insufficient_resources / modify_officer_corps
+        // cleared the trade and politics steps' timers every day they stayed lit
+        let tools = fake(vec![(
+            "hoi4_alerts",
+            json!({"alerts": [{"frame": 39, "alert": "unassigned_divisions"}]}),
+        )]);
+        let plan = json!({"armies": {"max": 24}, "manage": {"alert_persist_days": 3,
+            "off": ["manpower", "stability", "equipment_fill", "resources", "stockpile", "trucks"]}});
+        let mut state = State::default();
+        let epoch0 = state.inputs_epoch;
+        step(&mut state, &tools, &plan, "l", START).unwrap();
+        assert_eq!(
+            state.inputs_epoch,
+            epoch0 + 1,
+            "an alert lit: the inputs changed"
+        );
+        // the step's timer set after the alert lit is not cleared by the alert staying lit
+        state.skip(START + DAY, "armycreate", "x", 30 * DAY);
+        let mut woken = 0;
+        for day in 1..120 {
+            step(&mut state, &tools, &plan, "l", START + day * DAY).unwrap();
+            woken += wakes(&mut state)
+                .iter()
+                .filter(|a| a["reason"] == "alert:unassigned_divisions")
+                .count();
+            if day < 30 {
+                assert!(
+                    state.skipped(START + day * DAY, "armycreate", "x"),
+                    "day {day}: nudged although the alert only stayed lit"
+                );
+            }
+        }
+        assert_eq!(woken, 1, "one wake for one unchanged situation in 120 days");
+        assert_eq!(
+            state.inputs_epoch,
+            epoch0 + 1,
+            "nothing changed after it lit"
+        );
+        // the alert ends and lights again: a new spell is a new situation
+        let gone = fake(vec![("hoi4_alerts", json!({"alerts": []}))]);
+        step(&mut state, &gone, &plan, "l", START + 121 * DAY).unwrap();
+        assert_eq!(state.inputs_epoch, epoch0 + 2);
+        for day in 122..130 {
+            step(&mut state, &tools, &plan, "l", START + day * DAY).unwrap();
+            woken += wakes(&mut state)
+                .iter()
+                .filter(|a| a["reason"] == "alert:unassigned_divisions")
+                .count();
+        }
+        assert_eq!(woken, 2);
+    }
+
+    #[test]
+    fn a_wake_repeats_when_what_it_names_changes_never_for_its_numbers() {
+        let plan = json!({});
+        let mut state = State::default();
+        let ev = |item: &str, n: f64| json!({"item": item, "days": n, "need": n * 3.0});
+        assert!(wake_due(
+            &mut state,
+            &plan,
+            START,
+            "r",
+            "stock 12 days",
+            &ev("guns", 12.0)
+        ));
+        assert!(!wake_due(
+            &mut state,
+            &plan,
+            START + DAY,
+            "r",
+            "stock 9 days",
+            &ev("guns", 9.0)
+        ));
+        assert!(!wake_due(
+            &mut state,
+            &plan,
+            START + 90 * DAY,
+            "r",
+            "stock 3 days",
+            &ev("guns", 3.0)
+        ));
+        assert!(wake_due(
+            &mut state,
+            &plan,
+            START + 91 * DAY,
+            "r",
+            "stock 3 days",
+            &ev("trucks", 3.0)
+        ));
+        // a plan that asks for reminders hears the same situation again after its days
+        let remind = json!({"manage": {"wake_repeat_days": 10}});
+        let mut state = State::default();
+        assert!(wake_due(
+            &mut state,
+            &remind,
+            START,
+            "r",
+            "m",
+            &ev("guns", 1.0)
+        ));
+        assert!(!wake_due(
+            &mut state,
+            &remind,
+            START + 9 * DAY,
+            "r",
+            "m",
+            &ev("guns", 2.0)
+        ));
+        assert!(wake_due(
+            &mut state,
+            &remind,
+            START + 10 * DAY,
+            "r",
+            "m",
+            &ev("guns", 2.0)
+        ));
+    }
+
+    #[test]
     fn a_persisting_alert_wakes_after_alert_persist_days() {
         let tools = fake(vec![(
             "hoi4_alerts",
@@ -11322,6 +11549,7 @@ mod tests {
         // each refusal rests the identical order (1, then 3, then 9 game hours)
         for hour in [START, START + 1, START + 4, START + 5] {
             state.clock = hour;
+            state.inputs_changed(); // the game moves between tries: the unchanged hold is not under test here
             state
                 .act(
                     &tools,

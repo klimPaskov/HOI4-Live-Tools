@@ -5124,6 +5124,8 @@ fn a_group_with_two_fronts_spreads_its_divisions_and_each_border_gets_its_own_de
         *game.refuse_all.borrow_mut() = true;
         let tries = |st: &mut State, at: GameHour| -> usize {
             st.clock = at;
+            // border fronts run inside the operation (`one` sets it), on the war's scale
+            st.op_acting = true;
             game.calls.borrow_mut().clear();
             let _ = border_fronts(st, &game, "op", &json!({}), &units, &roster, &wars, "l", at);
             game.orders()

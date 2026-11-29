@@ -840,6 +840,22 @@ pub struct State {
     /// change cannot cure (a tool fault), so no step's "fresh try" re-sends it (not persisted: a
     /// new server life, e.g. after a fix, starts afresh). See `State::repeat_held`.
     refusal_hold: HashMap<String, (String, u32, GameHour)>,
+    /// THE GAME'S INPUTS, COUNTED (owner, 29 Nov 2026, film169: "duplicate actions ... it opens
+    /// and reopens the laws, the advisors"): bumped each time something any rule reads may have
+    /// changed under the executor: the game's own alert row gained or lost an alert (a focus or a
+    /// technology done, a seat filled, a trait point arrived), a war began or ended. A judgement
+    /// "nothing to do" or an order the game did not take is kept with the count it was made at,
+    /// and is made or sent again only once the count moved (see [`State::unchanged_refusal`]).
+    pub(super) inputs_epoch: u64,
+    /// Orders not taken twice in a row, by signature and by class (the order without its
+    /// magnitudes: an amount, a count): (failures in a row, inputs epoch at the last one). Such
+    /// an order is not sent again until the inputs epoch moved or an order of the same tool was
+    /// taken; the ledger's rests still space the tries that an input change allows.
+    unchanged_fail: HashMap<String, (u32, u64)>,
+    /// Judgements "nothing to do" by key, with the inputs epoch they were made at: a step that
+    /// judged and found nothing does not look again (open a window, list a tree) until the epoch
+    /// moved ([`State::judged_unchanged`]).
+    judged: HashMap<String, u64>,
     /// Re-sends stopped by `repeat_held`, by signature: (by a lesson, by the ledger).
     repeats_stopped: HashMap<String, (u32, u32)>,
     /// Orders given up this run, waiting to be reported once (wake_player alarms).
@@ -1771,6 +1787,9 @@ impl Default for State {
             failed_cost: HashMap::new(),
             failed_run: HashMap::new(),
             refusal_hold: HashMap::new(),
+            inputs_epoch: 0,
+            unchanged_fail: HashMap::new(),
+            judged: HashMap::new(),
             repeats_stopped: HashMap::new(),
             gave_up: Vec::new(),
             wall: None,
@@ -2109,6 +2128,26 @@ fn resource_wait(cause: &str) -> bool {
 /// Refusals in a row with the same reason after which an identical order is held.
 const REPEAT_HOLD_AFTER: u32 = 2;
 
+/// An order's class: the tool and its arguments without their magnitudes (every number left
+/// out, the request and lease fields too), so an amount or count walked down after a refusal is
+/// still the same order to the unchanged-situation hold. Pure.
+fn order_class(name: &str, args: &Value) -> String {
+    fn strip(v: &Value) -> Value {
+        match v {
+            Value::Number(_) => Value::Null,
+            Value::Array(a) => Value::Array(a.iter().map(strip).collect()),
+            Value::Object(o) => Value::Object(
+                o.iter()
+                    .filter(|(k, _)| k.as_str() != "request_id" && k.as_str() != "lease_token")
+                    .map(|(k, v)| (k.clone(), strip(v)))
+                    .collect(),
+            ),
+            other => other.clone(),
+        }
+    }
+    format!("class:{name} {}", strip(args))
+}
+
 /// The reason code of a refusal (`code: text` -> `code`).
 fn refusal_code(cause: &str) -> String {
     cause.split(':').next().unwrap_or("").trim().to_string()
@@ -2326,6 +2365,30 @@ impl State {
                 return Ok((false, why));
             }
         }
+        if let Some(why) = self.unchanged_refusal(name, &signature, &args) {
+            let counts = self.repeats_stopped.entry(signature.clone()).or_default();
+            counts.1 += 1;
+            if counts.1 == 1 {
+                // the first hold of this order is diagnosed once for the player, with the game's
+                // last answer (the ledger's give-up report, reached now before any repeat)
+                let mut shown = args.clone();
+                if let Some(object) = shown.as_object_mut() {
+                    object.remove("request_id");
+                    object.remove("lease_token");
+                }
+                let last = self
+                    .failed_run
+                    .get(&signature)
+                    .map(|(_, c)| c.clone())
+                    .unwrap_or_default();
+                self.gave_up.push(json!({"code": "wake_player", "rule": "unchanged",
+                    "reason": format!("order_given_up:{signature}"),
+                    "message": format!("{name} was not taken twice in a row ({last}) and is held: the executor does not send it unchanged again until something it depends on changes; do it another way or change the plan item that asks for it"),
+                    "evidence": {"tool": name, "args": shown, "last_refusal": last}}));
+            }
+            self.last_ok = Some(false);
+            return Ok((false, why));
+        }
         if let Some(why) = self.backing_off(&signature) {
             // a re-send of an order refused twice for the same reason, stopped: by a lesson of
             // the run (its rest is the lesson's) or by the ledger's own rest
@@ -2466,6 +2529,14 @@ impl State {
                 let run = self.failed_run.entry(signature.clone()).or_default();
                 run.0 += 1;
                 run.1 = cause.clone();
+                if !resource_wait(&cause) {
+                    let epoch = self.inputs_epoch;
+                    for key in [signature.clone(), order_class(name, &args)] {
+                        let e = self.unchanged_fail.entry(key).or_insert((0, epoch));
+                        e.0 += 1;
+                        e.1 = epoch;
+                    }
+                }
                 if !passing_failure(&cause) {
                     let code = refusal_code(&cause);
                     let hold = self
@@ -2508,6 +2579,10 @@ impl State {
                 }
             }
             Ok((true, _)) => {
+                // an order of this tool the game took changes what its siblings meet (a market
+                // bought from, a slot filled, a point spent): their unchanged holds end
+                let prefix = format!("{name} ");
+                self.unchanged_fail.retain(|k, _| !k.starts_with(&prefix));
                 self.refusal_hold.remove(&signature);
                 self.failures.remove(&signature);
                 self.failed_wall.remove(&signature);
@@ -2543,6 +2618,9 @@ impl State {
         self.failed_wall.remove(&signature);
         self.failed_cost.remove(&signature);
         self.failed_run.remove(&signature);
+        // the step reports the game moved under this order: its unchanged hold ends too (its
+        // class keeps counting, so magnitude variants of it are still bounded)
+        self.unchanged_fail.remove(&signature);
     }
     /// [`State::ledger_forget`] for every recorded order of tool `name` whose arguments `keep`
     /// selects (a design made cures every add of its equipment, whatever factory count it asked).
@@ -2611,6 +2689,50 @@ impl State {
         Some(format!(
             "skipped: refused {n} times for {code}; lesson {} holds this identical order (repeat stopped)",
             lesson.id
+        ))
+    }
+    /// Something any rule reads may have changed (see `inputs_epoch`): every judgement and hold
+    /// kept against the old count may be made again.
+    pub(super) fn inputs_changed(&mut self) {
+        self.inputs_epoch += 1;
+    }
+    /// Whether `key` was judged "nothing to do" and nothing has changed since.
+    pub(super) fn judged_unchanged(&self, key: &str) -> bool {
+        self.judged.get(key) == Some(&self.inputs_epoch)
+    }
+    /// `key` was judged "nothing to do" now; [`State::judged_unchanged`] holds until the inputs
+    /// epoch moves.
+    pub(super) fn judge_nothing(&mut self, key: &str) {
+        self.judged.insert(key.to_string(), self.inputs_epoch);
+    }
+    /// A judgement of `key` is no longer standing (the step acted on it).
+    pub(super) fn judgement_spent(&mut self, key: &str) {
+        self.judged.remove(key);
+    }
+    /// NO ORDER REPEATED FOR AN UNCHANGED SITUATION: an order the game did not take twice in a
+    /// row (any reason but a resource that accrues, which `cp_still_short` and the resource rest
+    /// answer), or whose class (the order without its magnitudes) failed three times in a row, is
+    /// not sent again while the inputs epoch stands where it stood at the last failure. War
+    /// orders while a war runs or an operation prepares are left to the war's own scale (the front
+    /// moves every hour).
+    /// Some(reason) while held.
+    fn unchanged_refusal(&self, name: &str, signature: &str, args: &Value) -> Option<String> {
+        if (self.war_active || self.op_acting) && (war_order(name) || name == "hoi4_event_choose") {
+            return None;
+        }
+        let class = order_class(name, args);
+        let held = |key: &str, after: u32| {
+            self.unchanged_fail
+                .get(key)
+                .filter(|(n, at)| *n >= after && *at == self.inputs_epoch)
+                .map(|(n, _)| *n)
+        };
+        let n =
+            held(signature, REPEAT_HOLD_AFTER).or_else(|| held(&class, REPEAT_HOLD_AFTER + 1))?;
+        Some(format!(
+            "skipped: not taken {n} times in a row and nothing the order depends on has changed \
+             since (no alert raised or cleared, no war begun or ended, no order of {name} taken); \
+             it is not sent unchanged"
         ))
     }
     /// An order the game refused for command power is not sent again while the command power
@@ -12244,7 +12366,11 @@ fn war_step(
         }
     };
     if !lines_only {
-        state.war_active = !pre_war && !enemies.is_empty();
+        let active = !pre_war && !enemies.is_empty();
+        if active != state.war_active {
+            state.inputs_changed();
+        }
+        state.war_active = active;
     }
     // Objective strikes (`war.strike`): once on, the step owns the driven armies and the rest of
     // the war step (battle plans, rests, pocket fall-back, stall answers) does not run.
@@ -14910,12 +15036,45 @@ fn decisions_step(
         }
         return take_by_value(state, tools, plan, lease, &[], now);
     }
-    let mut offered = tools.call("hoi4_decisions_list", &json!({"lease_token": lease}))?;
     let pending: Vec<String> = rules
         .iter()
         .map(|r| r.1.clone())
         .chain(wanted.iter().cloned())
         .collect();
+    // THE PANEL IS NOT REOPENED FOR AN UNCHANGED SITUATION (film169: 489 reads of the decisions
+    // panel, 270 of them in three game months, for rules whose decisions the game did not
+    // offer): the last read stands while nothing changed (the inputs epoch), the pending rules
+    // are the same and political power affords the same rows of that read.
+    let pp_now = plan_manage::political_power(tools);
+    let affords = |offered: &Value| -> String {
+        list(offered, "decisions")
+            .iter()
+            .filter(|d| pending.iter().any(|p| text(&d["decision"]) == p))
+            .map(|d| match (d["cost"].as_f64(), pp_now) {
+                (Some(cost), Some(pp)) => format!("{}:{}", text(&d["decision"]), pp + 1e-6 >= cost),
+                _ => text(&d["decision"]).to_string(),
+            })
+            .collect::<Vec<_>>()
+            .join(",")
+    };
+    let seen_key =
+        |offered: &Value| format!("decisions:{}|{}", pending.join(","), affords(offered));
+    let reuse = state
+        .manage
+        .decisions_seen
+        .as_ref()
+        .map(|(_, o)| o.clone())
+        .filter(|o| state.judged_unchanged(&seen_key(o)));
+    if reuse.is_some() {
+        plan_manage::note(
+            state,
+            "decisions",
+            "nothing pending is offered or affordable and nothing changed since the last read \
+             of the panel: not reopened",
+        );
+        return take_by_value(state, tools, plan, lease, &pending, now);
+    }
+    let mut offered = tools.call("hoi4_decisions_list", &json!({"lease_token": lease}))?;
     judge_decisions(state, tools, plan, &mut offered, &pending, now);
     state.manage.decisions_seen = Some((now, offered.clone()));
     plan_manage::note(
@@ -14994,6 +15153,9 @@ fn decisions_step(
             return Ok(Some(format!("decision {key}: {ok} {why}")));
         }
     }
+    // read and nothing pending taken: judged until something changes
+    let judged = seen_key(&offered);
+    state.judge_nothing(&judged);
     take_by_value(state, tools, plan, lease, &pending, now)
 }
 
@@ -18761,6 +18923,7 @@ mod tests {
         acted(tick(&mut state, &b, &plan, "l", START).unwrap());
         acted(tick(&mut state, &b, &plan, "l", START + 1).unwrap());
         // first rest 10 days; refused again after it: 20 days
+        state.inputs_changed(); // the game moves between tries: the unchanged hold is not under test here
         let again = acted(tick(&mut state, &b, &plan, "l", START + 10 * DAY + 2).unwrap());
         assert!(again.contains("construct arms_factory 4: false"), "{again}");
         assert_eq!(
@@ -18768,6 +18931,7 @@ mod tests {
             Tick::Nothing
         );
         b.full.clear();
+        state.inputs_changed(); // a slot freed: the game changed
         let later = acted(tick(&mut state, &b, &plan, "l", START + 31 * DAY).unwrap());
         assert!(
             later.starts_with("construct arms_factory 4: true"),
@@ -21484,6 +21648,117 @@ mod tests {
     }
 
     #[test]
+    fn an_order_not_taken_twice_is_not_sent_again_until_something_changes() {
+        // film169 (29 Nov 2026): 36 order classes sent 3 to 11 times unchanged and not taken
+        // (trade_set to sellers with nothing to sell, general traits the tree does not show,
+        // a design the game refused, a special project and an operative re-sent)
+        struct Refuse(RefCell<Vec<String>>);
+        impl Tools for Refuse {
+            fn call(&self, name: &str, args: &Value) -> Result<Value> {
+                self.0
+                    .borrow_mut()
+                    .push(format!("{name} {}", args["amount"]));
+                Ok(json!({"receipt": {"status": "NotApplied"}}))
+            }
+        }
+        let tools = Refuse(RefCell::new(Vec::new()));
+        let mut state = State {
+            clock: START,
+            wall: Some(0),
+            ..State::default()
+        };
+        let buy = |state: &mut State, amount: i64, hour: GameHour| -> String {
+            state.clock = hour;
+            state
+                .act(
+                    &tools,
+                    "l",
+                    "hoi4_trade_set",
+                    json!({"resource": "tungsten", "country": "Sweden", "amount": amount}),
+                    "t",
+                )
+                .unwrap()
+                .1
+        };
+        // months apart, the ledger's rests long over: the same order twice, then held
+        for k in 0..6 {
+            buy(&mut state, 24, START + k * 100 * DAY);
+        }
+        assert_eq!(tools.0.borrow().len(), 2, "{:?}", tools.0.borrow());
+        let why = buy(&mut state, 24, START + 700 * DAY);
+        assert!(
+            why.contains("nothing the order depends on has changed"),
+            "{why}"
+        );
+        // the player hears it once, with the game's answer
+        let held: Vec<&Value> = state
+            .gave_up
+            .iter()
+            .filter(|a| a["rule"] == "unchanged")
+            .collect();
+        assert_eq!(held.len(), 1);
+        // the amount walked down is still the same order: its class holds after three
+        buy(&mut state, 16, START + 800 * DAY);
+        buy(&mut state, 8, START + 900 * DAY);
+        assert_eq!(tools.0.borrow().len(), 3, "{:?}", tools.0.borrow());
+        // something changed (an alert raised or cleared, a war): one more try each
+        state.inputs_changed();
+        buy(&mut state, 24, START + 1000 * DAY);
+        assert_eq!(tools.0.borrow().len(), 4);
+        // a resource that accrues is a wait answered elsewhere, never this hold
+        assert!(state
+            .unchanged_fail
+            .keys()
+            .all(|k| !k.contains("insufficient")));
+    }
+
+    #[test]
+    fn an_order_of_the_same_tool_taken_frees_its_held_siblings() {
+        struct Market(RefCell<usize>);
+        impl Tools for Market {
+            fn call(&self, _: &str, args: &Value) -> Result<Value> {
+                *self.0.borrow_mut() += 1;
+                let status = if args["country"] == "Portugal" {
+                    "Verified"
+                } else {
+                    "NotApplied"
+                };
+                Ok(json!({"receipt": {"status": status}}))
+            }
+        }
+        let tools = Market(RefCell::new(0));
+        let mut state = State {
+            clock: START,
+            wall: Some(0),
+            ..State::default()
+        };
+        let buy = |state: &mut State, country: &str, hour: GameHour| -> bool {
+            state.clock = hour;
+            state
+                .act(
+                    &tools,
+                    "l",
+                    "hoi4_trade_set",
+                    json!({"resource": "tungsten", "country": country, "amount": 8}),
+                    "t",
+                )
+                .unwrap()
+                .0
+        };
+        buy(&mut state, "Sweden", START);
+        buy(&mut state, "Sweden", START + 100 * DAY);
+        buy(&mut state, "Sweden", START + 200 * DAY);
+        assert_eq!(*tools.0.borrow(), 2);
+        assert!(buy(&mut state, "Portugal", START + 201 * DAY));
+        buy(&mut state, "Sweden", START + 300 * DAY);
+        assert_eq!(
+            *tools.0.borrow(),
+            4,
+            "the market changed: Sweden is asked again"
+        );
+    }
+
+    #[test]
     fn an_order_that_keeps_failing_is_given_up_and_reported_once() {
         struct Refuse(RefCell<usize>);
         impl Tools for Refuse {
@@ -21500,6 +21775,8 @@ mod tests {
         };
         let send = |state: &mut State, name: &str, hour: GameHour| -> String {
             state.clock = hour;
+            // the game moves between tries: the ledger's rests are what this tests
+            state.inputs_changed();
             state
                 .act(
                     &tools,
@@ -21709,6 +21986,9 @@ mod tests {
         };
         let send = |state: &mut State, hour: GameHour| -> String {
             state.clock = hour;
+            // the game moves between tries: the ledger's rests are what this tests (the
+            // unchanged-situation hold has its own tests)
+            state.inputs_changed();
             state
                 .act(
                     &tools,
@@ -21838,6 +22118,7 @@ mod tests {
         for day in 0..40 {
             let now = START + day * 4 * DAY;
             state.clock = now;
+            state.inputs_changed(); // the game moves between tries: the unchanged hold is not under test here
             if let Some(out) = layout_step(&mut state, &tools, &plan, "l", now).unwrap() {
                 outs.push(out);
             }
@@ -21951,6 +22232,7 @@ mod tests {
         for day in 0..3 {
             let now = START + day * 3 * DAY;
             state.clock = now;
+            state.inputs_changed(); // the game moves between tries: the unchanged hold is not under test here
             layout_step(&mut state, &tools, &plan, "l", now).unwrap();
         }
         assert_eq!(tools.sent("hoi4_army_create"), 3);
@@ -22894,6 +23176,7 @@ mod tests {
         for _ in 0..40 {
             construction_plan_step(&mut state, &tools, &plan, "l", now).unwrap();
             state.failures.clear(); // the ledger's own back-off is not under test here
+            state.inputs_changed(); // the game moves between tries: the unchanged hold is not under test here
             now += DAY;
         }
         // one order per try for the three items (they go together), not three tries each
@@ -22932,6 +23215,7 @@ mod tests {
             // a refused item rests a week per failure
             now += 7 * DAY * GameHour::from(PLAN_ITEM_TRIES);
             state.failures.clear(); // the ledger's own back-off is not under test here
+            state.inputs_changed(); // the game moves between tries: the unchanged hold is not under test here
         }
         assert_eq!(*tools.0.borrow(), PLAN_ITEM_TRIES);
         // and not sooner: a fresh failure rests the item for a week
@@ -28411,6 +28695,35 @@ mod tests {
 
     /// g92a (27 Nov 2026): decisions_available stood open 148 days with "deliberately not taken"
     /// and nobody was asked.
+    #[test]
+    fn the_decisions_panel_is_not_reopened_for_an_unchanged_situation() {
+        // film169 (29 Nov 2026): 489 reads of the decisions panel, 270 in three game months, for
+        // a rule whose decision the game did not offer
+        let plan = json!({"decision_rules": [{"decision": "GER_wanted"}]});
+        let tools = fake(vec![(
+            "hoi4_decisions_list",
+            json!({"decisions": [
+                {"decision": "GER_other", "enabled": false, "active_timer": false}]}),
+        )]);
+        let opened = |t: &Fake| {
+            t.calls
+                .borrow()
+                .iter()
+                .filter(|(n, _)| n == "hoi4_decisions_list")
+                .count()
+        };
+        let mut state = State::default();
+        for day in 0..60 {
+            state.clock = START + day * DAY;
+            state.bad.clear();
+            decisions_step(&mut state, &tools, &plan, "l", START + day * DAY).unwrap();
+        }
+        assert_eq!(opened(&tools), 1);
+        state.inputs_changed();
+        decisions_step(&mut state, &tools, &plan, "l", START + 61 * DAY).unwrap();
+        assert_eq!(opened(&tools), 2, "something changed: read again");
+    }
+
     #[test]
     fn decisions_no_entry_wants_go_to_the_player_then_stand_as_left_past_the_grace() {
         let plan = json!({"decision_rules": [{"decision": "GER_cancel_mefos", "never": true}]});
