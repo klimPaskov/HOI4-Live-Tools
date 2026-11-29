@@ -5107,8 +5107,8 @@ fn a_group_with_two_fronts_spreads_its_divisions_and_each_border_gets_its_own_de
         let mut st = State::default();
         st.done.insert(key("op", "by_command"), 1);
         st.done.insert(key("op", "deep_line"), 1);
-        // the Belgian root is known as the border front (the first spread above marked it)
-        st.done.insert(key("op", "bfront:Army Group 1:110"), START);
+        // the group's two fronts were spread already (above): this block starts at the attack
+        st.done.insert(key("op", "spread:Army Group 1:2"), START);
         *game.refuse_all.borrow_mut() = true;
         let tries = |st: &mut State, at: GameHour| -> usize {
             st.clock = at;
