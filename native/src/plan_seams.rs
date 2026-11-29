@@ -937,7 +937,7 @@ fn exercise_step(
                     .map(|a| resolve(state, a))
                     .filter(|a| !a.is_empty())
                     .collect();
-                let short = exercise_fuel_short(tools, plan, true);
+                let short = fuel_reason(tools, plan, entry, true);
                 let mut held_back = 0;
                 let idle: Vec<String> = list(&read, "armies")
                     .iter()
@@ -953,10 +953,9 @@ fn exercise_step(
                     .collect();
                 if idle.is_empty() {
                     let line = match short {
-                        Some(s) if held_back > 0 => format!(
-                            "exercising; {held_back} idle armies burn fuel and wait: {}",
-                            s.label()
-                        ),
+                        Some(s) if held_back > 0 => {
+                            format!("exercising; {held_back} idle armies burn fuel and wait: {s}")
+                        }
                         _ => "exercising (every army exercises)".to_string(),
                     };
                     note(state, &key, line);
@@ -1024,7 +1023,7 @@ fn exercise_step(
         // armoured army's exercise burned 568 fuel a day for ~0.01 army XP a day (bu141a, 29 Nov
         // 2026: the stock 0.80 -> 0.24 in eighteen months of peace).
         if on {
-            if let Some(short) = exercise_fuel_short(tools, plan, true) {
+            if let Some(short) = fuel_reason(tools, plan, entry, true) {
                 let burners = burning_armies(tools);
                 let before = armies.len();
                 armies.retain(|a| !burners.as_ref().is_none_or(|b| b.contains(a)));
@@ -1033,8 +1032,7 @@ fn exercise_step(
                         state,
                         &key,
                         format!(
-                            "waits: all {before} armies burn fuel (or their fuel use is unreadable): {}",
-                            short.label()
+                            "waits: all {before} armies burn fuel (or their fuel use is unreadable): {short}"
                         ),
                     );
                     state.skip(now, "ex", &id, 7 * DAY);
@@ -1126,6 +1124,21 @@ fn exercise_fuel_short(tools: &dyn Tools, plan: &Value, starting: bool) -> Optio
     })
 }
 
+/// An exercise entry with `fuel_free_only`: only armies that burn no fuel exercise under it.
+fn fuel_free_only(entry: &Value) -> bool {
+    entry["fuel_free_only"].as_bool() == Some(true)
+}
+
+/// Why fuel-burning armies do not exercise under this entry now: the entry takes only armies that
+/// burn none (`fuel_free_only`), or the stock is under the plan's line (see
+/// [`exercise_fuel_short`]). None: every army may exercise.
+fn fuel_reason(tools: &dyn Tools, plan: &Value, entry: &Value, starting: bool) -> Option<String> {
+    if fuel_free_only(entry) {
+        return Some("the entry exercises only armies that burn no fuel (fuel_free_only)".into());
+    }
+    exercise_fuel_short(tools, plan, starting).map(|s| s.label())
+}
+
 /// Whether an army's divisions burn fuel (hoi4_armies fuel_use_base > 0, computed from the held
 /// equipment's fuel_consumption). An unreadable figure counts as burning: under the floor only
 /// armies known to burn none exercise.
@@ -1158,11 +1171,12 @@ fn exercise_fuel_hold(
     id: &str,
     entry: &Value,
 ) -> Result<Option<String>> {
-    if exercise_fuel(plan).is_none() || state.skipped(now, "exfuel", id) {
+    if (exercise_fuel(plan).is_none() && !fuel_free_only(entry)) || state.skipped(now, "exfuel", id)
+    {
         return Ok(None);
     }
     state.skip(now, "exfuel", id, 7 * DAY);
-    let Some(short) = exercise_fuel_short(tools, plan, false) else {
+    let Some(short) = fuel_reason(tools, plan, entry, false) else {
         return Ok(None);
     };
     let key = format!("xp_budget.army:{id}");
@@ -1185,10 +1199,7 @@ fn exercise_fuel_hold(
         note(
             state,
             &key,
-            format!(
-                "exercising; no exercising army burns fuel ({})",
-                short.label()
-            ),
+            format!("exercising; no exercising army burns fuel ({short})"),
         );
         return Ok(None);
     }
@@ -1201,9 +1212,8 @@ fn exercise_fuel_hold(
         state,
         &key,
         format!(
-            "fuel hold: {} fuel-burning armies stop exercising ({}): {ok} {why}",
-            burning.len(),
-            short.label()
+            "fuel hold: {} fuel-burning armies stop exercising ({short}): {ok} {why}",
+            burning.len()
         ),
     );
     Ok(Some(format!(
@@ -2255,6 +2265,65 @@ mod tests {
             actions(&f2)[0].1["armies"],
             json!(["Panzergruppe Ost", "Armee Nord"])
         );
+    }
+
+    #[test]
+    fn a_fuel_free_only_exercise_takes_every_army_that_burns_no_fuel_whatever_the_stock() {
+        // plan 148's ask (bu141b: a game-made 'Army 1' of infantry never exercised because the
+        // plan could name only its own formations)
+        let mut f = game();
+        f.replies.insert(
+            "hoi4_wars",
+            json!({"wars": {"at_war": false, "enemies": []}}),
+        );
+        f.replies
+            .insert("hoi4_resources", json!({"fuel": {"ratio": 0.95}}));
+        f.replies.insert(
+            "hoi4_armies",
+            json!({"armies": [
+                {"army": "Panzergruppe Ost", "division_count": 6, "exercising": false,
+                 "fuel_use_base": 906.0},
+                {"army": "Army 1", "division_count": 10, "exercising": false,
+                 "fuel_use_base": 0.0},
+                {"army": "Armee Nord", "division_count": 9, "exercising": false,
+                 "fuel_use_base": 0.0}]}),
+        );
+        let plan = json!({"xp_budget": {"army": [
+            {"id": "x", "cost": 0, "purpose": "exercise", "fuel_free_only": true}]}});
+        let mut state = State::default();
+        let out = step(clocked(&mut state, START), &f, &plan, "l", START)
+            .unwrap()
+            .unwrap();
+        assert!(out.contains("exercise x: start: true"), "{out}");
+        assert_eq!(actions(&f)[0].1["armies"], json!(["Army 1", "Armee Nord"]));
+        // Army 1 takes a Panzer division while it exercises: the hold stops it, with no fuel
+        // line in the plan and a full stock
+        f.replies.insert(
+            "hoi4_armies",
+            json!({"armies": [
+                {"army": "Panzergruppe Ost", "division_count": 6, "exercising": false,
+                 "fuel_use_base": 906.0},
+                {"army": "Army 1", "division_count": 11, "exercising": true,
+                 "fuel_use_base": 151.0},
+                {"army": "Armee Nord", "division_count": 9, "exercising": true,
+                 "fuel_use_base": 0.0}]}),
+        );
+        let out = step(
+            clocked(&mut state, START + DAY),
+            &f,
+            &plan,
+            "l",
+            START + DAY,
+        )
+        .unwrap()
+        .unwrap();
+        assert!(
+            out.contains("exercise x: fuel hold 1 armies: true"),
+            "{out}"
+        );
+        let sent = actions(&f);
+        assert_eq!(sent[1].1["armies"], json!(["Army 1"]));
+        assert_eq!(sent[1].1["on"], json!(false));
     }
 
     #[test]

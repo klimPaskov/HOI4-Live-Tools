@@ -8667,6 +8667,11 @@
             },
             "description": "purpose exercise only: army names or army_layout name_hints that exercise (none: every own army)"
           },
+          "fuel_free_only": {
+            "type": "boolean",
+            "default": false,
+            "description": "purpose exercise only: only armies whose divisions burn no fuel exercise (hoi4_armies fuel_use_base 0, from the held equipment's fuel use); an exercising army that takes a fuel-burning division is stopped within 7 days and starts again when it burns none. With no `armies` list it covers every own army, so the plan need not name game-made armies"
+          },
           "purpose": {
             "type": "string",
             "enum": [
