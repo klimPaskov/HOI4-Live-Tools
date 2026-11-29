@@ -1697,8 +1697,11 @@ struct FocusSlack {
     /// By when (game hour) and where the date comes from (a checkpoint id or `focus_deadlines`).
     by: GameHour,
     source: String,
-    /// The focuses still to complete for it, prerequisites first.
+    /// The focuses still to complete for it, prerequisites first (the shortest way).
     chain: Vec<String>,
+    /// Every open focus that can serve it (all members of its open prerequisite groups, deep):
+    /// the plan may take another member than the shortest chain does.
+    serving: Vec<String>,
     /// Game hours left after the chain's days at plain cost (negative: it cannot finish in time).
     slack: GameHour,
 }
@@ -4791,32 +4794,40 @@ fn focus_slacks(
             by: *by,
             source: source.clone(),
             chain: strings(&row, "chain"),
+            serving: strings(&row, "serving"),
             slack: by - now - (days * DAY as f64).round() as GameHour,
         });
     }
     out
 }
 
-/// The path with the deadline chains first: every key of an open deadline's chain (also one the
-/// path does not list) ordered by the least slack of the chains it serves, prerequisites first
-/// within a chain, then path order; then the other path keys in their order. Pure.
+/// The path with the deadline chains first: the path keys that serve an open deadline ordered by
+/// the least slack of the deadlines they serve, the chain's own keys first, then path order; then
+/// the other path keys in their order. Pure.
 fn deadline_first(path: &[String], slacks: &[FocusSlack]) -> Vec<String> {
-    // key -> (least slack of the chains it serves, its place in that chain)
+    // path key -> (least slack of the deadlines it serves, its place in that chain: a key the
+    // shortest chain does not take comes after the chain's own keys)
     let mut least: HashMap<&str, (GameHour, usize)> = HashMap::new();
     for s in slacks {
-        for (at, key) in s.chain.iter().enumerate() {
+        for key in path {
+            let at = match s.chain.iter().position(|c| c == key) {
+                Some(at) => at,
+                None if s.serving.contains(key) => s.chain.len(),
+                None => continue,
+            };
             let best = least.entry(key.as_str()).or_insert((s.slack, at));
             *best = (*best).min((s.slack, at));
         }
     }
-    let place = |k: &str| path.iter().position(|p| p == k).unwrap_or(path.len());
-    let mut chained: Vec<String> = least.keys().map(|k| k.to_string()).collect();
-    chained.sort_by(|a, b| {
-        least[a.as_str()]
-            .cmp(&least[b.as_str()])
-            .then(place(a.as_str()).cmp(&place(b.as_str())))
-            .then(a.cmp(b))
-    });
+    // only keys the plan lists move: a prerequisite group's other members may exclude the
+    // plan's own branch, so the lane never starts an unlisted one for a deadline
+    let mut chained: Vec<String> = path
+        .iter()
+        .filter(|k| least.contains_key(k.as_str()))
+        .cloned()
+        .collect();
+    // a stable sort: path order breaks ties
+    chained.sort_by_key(|k| least[k.as_str()]);
     chained.extend(
         path.iter()
             .filter(|k| !least.contains_key(k.as_str()))
@@ -4835,7 +4846,11 @@ fn filler_refusal(
     slacks: &[FocusSlack],
     days: Option<f64>,
 ) -> Option<String> {
-    if slacks.is_empty() || slacks.iter().any(|s| s.chain.iter().any(|c| c == key)) {
+    if slacks.is_empty()
+        || slacks
+            .iter()
+            .any(|s| s.chain.iter().chain(&s.serving).any(|c| c == key))
+    {
         return None;
     }
     if let Some(harmless) = plan["focus_harmless"].as_array() {
@@ -25726,6 +25741,7 @@ mod tests {
             by: 0,
             source: "checkpoint x".into(),
             chain: chain.iter().map(|c| c.to_string()).collect(),
+            serving: Vec::new(),
             slack: days * DAY,
         };
         let slacks = vec![slack("D", &["C", "D"], 20), slack("E", &["E"], 50)];
@@ -25744,6 +25760,12 @@ mod tests {
             .map(|k| k.to_string())
             .collect();
         assert_eq!(deadline_first(&path, &slacks), ["C", "D", "E", "F", "G"]);
+        // G is another member of D's open prerequisite group: it serves D, so it is no filler
+        // and moves up behind the chain's own keys; an unlisted chain key never joins the path
+        let mut serving = slacks.clone();
+        serving[0].serving = vec!["G".into(), "X".into()];
+        assert_eq!(filler_refusal("G", &marked, &serving, Some(700.0)), None);
+        assert_eq!(deadline_first(&path, &serving), ["C", "D", "G", "E", "F"]);
         assert_eq!(deadline_first(&path, &[]), path);
         // with no open deadline nothing is a filler
         assert_eq!(filler_refusal("G", &marked, &[], Some(700.0)), None);

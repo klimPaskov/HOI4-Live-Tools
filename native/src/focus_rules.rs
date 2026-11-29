@@ -284,6 +284,29 @@ impl Catalog {
         let days = order.iter().map(|f| self.days(f)).sum::<Option<f64>>()?;
         Some((order, days))
     }
+    /// Every focus not completed that can serve `id`: the members of each of its prerequisite
+    /// groups with no completed member, and theirs in turn (a plan may take another member of a
+    /// group than the shortest chain does). Bounded by the tree's depth.
+    pub fn serving(&self, id: &str, facts: &dyn Facts) -> Vec<String> {
+        let mut out: Vec<String> = Vec::new();
+        let mut todo: Vec<(String, u32)> = vec![(id.to_string(), 0)];
+        while let Some((key, depth)) = todo.pop() {
+            if depth > 64 || out.contains(&key) || facts.completed(&key) == Truth::True {
+                continue;
+            }
+            out.push(key.clone());
+            let Some(focus) = self.focuses.get(&key) else {
+                continue;
+            };
+            for group in &focus.prerequisites {
+                if group.iter().any(|p| facts.completed(p) == Truth::True) {
+                    continue;
+                }
+                todo.extend(group.iter().map(|p| (p.clone(), depth + 1)));
+            }
+        }
+        out
+    }
     fn chain_into(
         &self,
         id: &str,

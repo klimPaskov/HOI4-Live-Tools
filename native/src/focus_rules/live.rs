@@ -292,6 +292,7 @@ pub fn report(
             if let Some((chain, days)) = catalog.chain(focus, facts) {
                 row["chain"] = json!(chain);
                 row["chain_days"] = json!(days);
+                row["serving"] = json!(catalog.serving(focus, facts));
             }
             row
         })

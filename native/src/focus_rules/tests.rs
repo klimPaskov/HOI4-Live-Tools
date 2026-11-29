@@ -435,4 +435,8 @@ fn a_focus_chain_counts_the_days_still_before_a_deadline() {
         None
     );
     assert_eq!(focus_point_days("FOCUS_POINT_DAYS_X = 3"), None);
+    // every member of an open group serves D, also the one the shortest chain does not take
+    let mut serving = catalog.serving("D", &Snapshot(json!({"tag": "ZZA", "completed": ["A"]})));
+    serving.sort();
+    assert_eq!(serving, ["B", "C", "D"]);
 }
