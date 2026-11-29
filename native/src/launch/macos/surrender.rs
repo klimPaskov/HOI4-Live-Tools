@@ -262,6 +262,47 @@ pub(super) fn value(
     }
 }
 
+/// The game's own capitulated flag of a country, the one CHasCapitulatedTrigger reads (macOS
+/// 1.20.0.0 and 1.20.1.0 0x1018b5de0, vtable slot 23 of 22CHasCapitulatedTrigger: the scope's
+/// CCountry, the pointer at +0xd30, the byte at +0x310 compared with the trigger's yes/no). It is
+/// set when the country capitulates (the country_capitulated news) and cleared when it comes back
+/// (UNCAPITULATE_LEVEL). A capitulation is public: every player sees the news.
+const CAPITULATION_DATA: u64 = 0xd30;
+const CAPITULATED: u64 = 0x310;
+
+/// Ok(capitulated) of `country` (a live CCountry pointer); an unreadable pointer or a byte that is
+/// not 0 or 1 is an error, never a guess.
+pub(super) fn capitulated(r: &Reader<'_>, country: u64) -> Result<bool> {
+    let abi = r.string_abi();
+    let data = r.u64(country + fld(abi, &COUNTRY, CAPITULATION_DATA)?)?;
+    if data == 0 {
+        return Err(Error::new(
+            "invalid_value",
+            "the country's capitulation data pointer is null",
+        ));
+    }
+    match r.byte(data + CAPITULATED)? {
+        0 => Ok(false),
+        1 => Ok(true),
+        b => Err(Error::new(
+            "invalid_value",
+            format!("the capitulated flag reads {b}, not 0 or 1"),
+        )),
+    }
+}
+
+/// `{key: bool}` from [`capitulated`], or `{key: null, key_reason: why}`.
+pub(super) fn capitulated_value(r: &Reader<'_>, country: Option<u64>, key: &str) -> Value {
+    let reason = |why: String| json!({ key: null, format!("{key}_reason"): why });
+    let Some(country) = country else {
+        return reason("not_read: the country is not in the tag table".into());
+    };
+    match capitulated(r, country) {
+        Ok(c) => json!({ key: c }),
+        Err(e) => reason(format!("not_read: {}: {}", e.code, e.message)),
+    }
+}
+
 /// The last assignment of `name` in a defines text (`NAME = 0.8,` inside its block), comments cut.
 fn define(text: &str, name: &str) -> Option<f64> {
     let dotted = format!(".{name}");

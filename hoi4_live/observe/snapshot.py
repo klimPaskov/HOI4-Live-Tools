@@ -400,9 +400,12 @@ def _wars(raw, states_by_tag, player):
     for war in g(w, "wars", "wars", default=[]) or []:
         t = g(war, "enemy", "tag")
         if t:
+            # the game's own capitulated flag (a capitulation with colonies left is still one)
             results[t] = {"result": war.get("result"), "started": g(war, "started", "iso"),
                           "states_controlled": g(war, "enemy_land", "states_controlled"),
-                          "states_owned": g(war, "enemy_land", "states_owned")}
+                          "states_owned": g(war, "enemy_land", "states_owned"),
+                          "capitulated": war.get("enemy_capitulated"),
+                          "surrender_progress": war.get("enemy_surrender_progress")}
     for t in set(enemies) | set(results):
         e = per.setdefault(t, {"tag": t})
         e.update({k: v for k, v in (results.get(t) or {}).items() if v is not None})
@@ -450,9 +453,10 @@ def _wars(raw, states_by_tag, player):
             "states_controlled": controlled,
             "fighting": list(g(w, "wars", "fighting", default=[]) or []),
             "won": list(g(w, "wars", "wars_won", default=[]) or []),
+            "capitulated": list(g(w, "wars", "capitulated", default=[]) or []),
             "per_enemy": per, "own_states_lost": own_lost, "threatened": threatened, "borders": borders,
             "allies_at_war": list(g(w, "wars", "allies_at_war", default=[]) or []),
-            "missing": ["surrender progress", "war score", "war participation"]}
+            "missing": ["war score", "war participation"]}
 
 
 def _air(raw):
