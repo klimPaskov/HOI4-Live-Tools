@@ -30,7 +30,8 @@ its mouse path.
 | doctrine | S18-DOCTRINE | PASSED 28 Nov (S18 D2/D3 s115a, S29 D1/D2 s129a): on under `auto` |
 | projects | S19-PROJECTS | not run |
 | navyhq | S20-NAVYHQ | not runnable yet: the command is found, but no read gives a headquarters' address |
-| move | S20-MOVE | not run: division moves by command (hoi4_army_move), off under `auto` |
+| move | S20-MOVE | PASSED 29 Nov (M1-M5 s115a, receipts s126a, FINISH F1-F3 s163a/s163b): division moves by command (hoi4_army_move), on under `auto` |
+| railway | S43-RAILWAY | PASSED 29 Nov T0-T7 (s163a): a railway by the construction view's own command (hoi4_railway_build), on under `auto`; a remove of a queued line (hoi4_construction_order) takes effect but reads back action_unconfirmed while railway lines stand in the queue |
 | leader | S31-TRAIT | trait on a field marshal FAILED 29 Nov (s141A; the lookup is fixed since, rerun T1-T5): a general's trait by its key (hoi4_general_trait trait), off under `auto` |
 | promote | S31-TRAIT T6 | PASSED 29 Nov (s141A, command power 54 -> 14): the promotion to field marshal (hoi4_general_trait promote:true), its own family since 29 Nov, on under `auto` |
 | faction | S32-FACTION | not run: a faction goal by its key and the spymaster role (hoi4_diplomacy_act faction_goal / become_spymaster), off under `auto` |

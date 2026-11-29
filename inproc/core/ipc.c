@@ -78,8 +78,10 @@ const int IPC_LIVE_PASSED[] = {1 /* S1, 23 Nov */, 1 /* S2 production, 24 Nov */
                                    * unattach (S19-PROJECTS) */,
                                 0 /* navyhq (engineer 102, 28 Nov): an admiral to a naval headquarters (S20-NAVYHQ; no
                                    * read gives a headquarters' address yet) */,
-                                0 /* move (engineer 105, 28 Nov): a division's move order to a province, the right click's
-                                   * CMoveCommand (S20-MOVE) */,
+                                1 /* move (engineer 105, 28 Nov): a division's move order to a province, the right click's
+                                   * CMoveCommand (S20-MOVE PASSED live: M1-M5 s115a 28 Nov, receipts s126a 9/9, FINISH F1-F3
+                                   * s163a/s163b 29 Nov 2026: a division standing in the target while marching away is ordered
+                                   * back, a repeat sends nothing, save + plain reload) */,
                                 0 /* raids (engineer 118, 28 Nov): a prepared raid's Launch and Cancel (S23-RAID; raid
                                    * creation and the raid instance read are not built yet) */,
                                 0 /* diplomacy2 (engineer 122, 28 Nov): every other diplomatic action class the game has
@@ -109,8 +111,9 @@ const int IPC_LIVE_PASSED[] = {1 /* S1, 23 Nov */, 1 /* S2 production, 24 Nov */
                                    * not wait on the trait step): a general to field marshal by the leader list's own
                                    * CPromoteUnitLeaderCommand (S31-TRAIT T6 PASSED live 29 Nov 2026, s141A: command power
                                    * 54 -> 14) */,
-                                0 /* railway (engineer 159, 29 Nov): a railway along a province path by the construction
-                                   * view's own CBuildRailwayCommand (S43-RAILWAY) */};
+                                1 /* railway (engineer 159, 29 Nov): a railway along a province path by the construction
+                                   * view's own CBuildRailwayCommand (S43-RAILWAY PASSED live 29 Nov 2026, s163a 1939: T0-T7,
+                                   * queued lines read back, railway_queued on a repeat, remove, refusals unposted) */};
 
 int ipc_family_of(const char *op) {
     const char *dot = op ? strchr(op, '.') : NULL;
