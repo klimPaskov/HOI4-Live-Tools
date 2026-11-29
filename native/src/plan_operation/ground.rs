@@ -71,6 +71,19 @@ pub(super) struct Prov {
 }
 
 /// The provinces of a `hoi4_province_graph` read (impassable borders left out).
+/// A fort level as the province graph writes it: the history's number, which the reader emits
+/// as a float (`10.0`); an integer reads the same. w155a (29 Nov 2026): every level read as an
+/// integer only, so the Maginot's bunker 10 in Alsace (11502, 9559) weighed nothing: the
+/// armour's objective 28 read 'cost 6.7; 9575 forest, 11502 plains' and the group's battle at
+/// 9559 stood 7 days. Pure.
+pub(super) fn fort_level(v: &Value) -> Option<i64> {
+    v.as_i64().or_else(|| {
+        v.as_f64()
+            .filter(|l| l.is_finite())
+            .map(|l| l.round() as i64)
+    })
+}
+
 pub(super) fn read_graph(read: &Value) -> HashMap<i64, Prov> {
     let mut out = HashMap::new();
     for row in list(read, "provinces") {
@@ -80,7 +93,7 @@ pub(super) fn read_graph(read: &Value) -> HashMap<i64, Prov> {
         let forts = list(row, "forts_in_history")
             .iter()
             .filter(|f| text(&f["building"]) == "bunker")
-            .filter_map(|f| f["level"].as_i64())
+            .filter_map(|f| fort_level(&f["level"]))
             .max()
             .unwrap_or(0);
         let borders = list(row, "borders")
@@ -940,6 +953,13 @@ mod tests {
         assert_eq!(seen[&6], 5.0);
         let enemy = enemy_provinces(&g, &[7].into(), &HashSet::new(), &HashSet::new());
         assert!(enemy.contains(&1));
+        // the province graph writes the history's levels as floats (the Maginot's 10.0)
+        let maginot = json!({"provinces": [{"province": 11502, "state_id": 28,
+            "terrain": "plains", "forts_in_history": [{"building": "bunker", "level": 10.0}],
+            "borders": []}]});
+        assert_eq!(read_graph(&maginot)[&11502].forts, 10);
+        assert_eq!(fort_level(&json!(2)), Some(2));
+        assert_eq!(fort_level(&json!("x")), None);
     }
 
     #[test]

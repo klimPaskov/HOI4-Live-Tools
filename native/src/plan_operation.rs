@@ -5795,7 +5795,7 @@ fn crossing_penalty(row: &Value, border: &Value) -> f64 {
     let forts: i64 = list(row, "forts_in_history")
         .iter()
         .filter(|f| text(&f["building"]) == "bunker")
-        .filter_map(|f| f["level"].as_i64())
+        .filter_map(|f| ground::fort_level(&f["level"]))
         .max()
         .unwrap_or(0);
     river + terrain + FORT_STEP * forts as f64
@@ -5827,7 +5827,7 @@ fn crossings(graph: &Value, targets: &[i64], from: &[i64]) -> Vec<(i64, i64, f64
             let pen = crossing_penalty(row, b);
             let forts = list(row, "forts_in_history")
                 .iter()
-                .filter_map(|f| f["level"].as_i64())
+                .filter_map(|f| ground::fort_level(&f["level"]))
                 .max()
                 .unwrap_or(0);
             let what = format!(
