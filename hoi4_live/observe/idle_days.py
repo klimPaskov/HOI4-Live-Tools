@@ -114,6 +114,61 @@ def sink_of(issue):
     return None
 
 
+SEV_RANK = {"high": 0, "medium": 1, "low": 2}
+
+
+def _finding_sink(f):
+    """The sink a snapshot finding counts for: its own code, else the item an executor row names
+    (lane_wait_outlived / lane_silent carry the row's item as subject)."""
+    code = str(f.get("code") or "")
+    if code in ("lane_wait_outlived", "lane_silent"):
+        code = str(f.get("subject") or "")
+    if code.startswith("issue:"):
+        return None  # the issue copy of a finding: the finding itself counts
+    return sink_of({"code": code, "subject": f.get("subject"), "tool": (f.get("numbers") or {}).get("tool")})
+
+
+def by_sink(findings):
+    """One line per sink from a snapshot's findings (owner, 29 Nov 2026: "I see a lot of things
+    still being idle"): what is unspent (the finding's own words), what use is due now or why the
+    plan holds it, and who acts (the owning lane), sorted by cost: due before held, then the
+    severity, then the longest open. A sink with only held findings reads "held by the plan"."""
+    rows = {}
+    for f in findings or []:
+        s = _finding_sink(f)
+        if not s:
+            continue
+        numbers = f.get("numbers") or {}
+        held = bool(numbers.get("left_by_plan")) or str(f.get("text") or "").startswith("held by the plan")
+        days = numbers.get("days_open") or 0
+        r = rows.setdefault(s, {"sink": s, "due": [], "held": [], "lanes": set(), "severity": "low",
+                                "days_open": 0})
+        (r["held"] if held else r["due"]).append(str(f.get("text") or f.get("code"))[:220])
+        code = str(f.get("code") or "")
+        lane = R.lane_of(code) if code not in ("lane_wait_outlived", "lane_silent") else numbers.get("owner")
+        if numbers.get("owner_rule"):
+            lane = numbers["owner_rule"]
+        if lane:
+            r["lanes"].add(str(lane))
+        if not held and SEV_RANK.get(f.get("severity"), 3) < SEV_RANK.get(r["severity"], 3):
+            r["severity"] = f.get("severity")
+        r["days_open"] = max(r["days_open"], days if isinstance(days, (int, float)) else 0)
+    out = []
+    for r in rows.values():
+        out.append({
+            "sink": r["sink"],
+            "state": "due" if r["due"] else "held by the plan",
+            "severity": r["severity"] if r["due"] else "low",
+            "days_open": r["days_open"],
+            "unspent": (r["due"] or r["held"])[0],
+            "held_why": r["held"][0] if r["held"] and not r["due"] else None,
+            "more": max(0, len(r["due"]) + len(r["held"]) - 1),
+            "who_acts": sorted(r["lanes"]) or ["the player"],
+        })
+    out.sort(key=lambda x: (x["state"] != "due", SEV_RANK.get(x["severity"], 3), -x["days_open"]))
+    return out
+
+
 class IdleDays:
     def __init__(self):
         self.days = {}        # sink -> idle game days
@@ -189,9 +244,11 @@ class IdleDays:
         return f"; left by the plan {round(self.left[sink], 1):g} days: {self.left_why.get(sink, '')[:140]}"
 
     def rows(self):
+        """Every sink: open now first, then by idle days (the cost so far), the quiet ones last."""
         names = [s for s, _ in SINKS] + [ALERTS]
-        return [(s, round(self.days.get(s, 0), 1), round(self.longest.get(s, 0), 1), self.open_now.get(s, []))
+        rows = [(s, round(self.days.get(s, 0), 1), round(self.longest.get(s, 0), 1), self.open_now.get(s, []))
                 for s in names]
+        return sorted(rows, key=lambda r: (not r[3], -r[1]))
 
     def table(self, lane_turns=None):
         """The gate packet's table: every sink, idle days so far, the longest spell, open now, and

@@ -5736,6 +5736,27 @@ pub(super) fn air_plan_step(
     Ok(None)
 }
 
+/// The reserve share in force at `now`: a number, or (T163-1) a dated list [[date, share], ...]
+/// whose latest reached date gives the share (before the first date: no reserve); pure.
+fn reserve_share(v: &Value, now: GameHour) -> Option<f64> {
+    if let Some(f) = v.as_f64() {
+        return Some(f);
+    }
+    let mut best: Option<(GameHour, f64)> = None;
+    for row in v.as_array()? {
+        let (Some(date), Some(share)) = (
+            row[0].as_str().and_then(crate::plan_predicate::date_hour),
+            row[1].as_f64(),
+        ) else {
+            continue;
+        };
+        if date <= now && best.is_none_or(|(d, _)| date >= d) {
+            best = Some((date, share));
+        }
+    }
+    best.map(|(_, s)| s)
+}
+
 /// T160-3: the plan's fuel reserve for the next operation (`manage.fuel_reserve`, a share of the
 /// capacity or a percent) holds back in a quiet period (no operation executing, at peace or at
 /// war): below it the wings and the task forces burn no fuel on missions, so the next attack starts
@@ -5743,8 +5764,7 @@ pub(super) fn air_plan_step(
 /// Returns why it holds, or None (no reserve, the ratio unread or above it, an operation
 /// executing). Pure apart from the state it reads.
 pub(super) fn fuel_reserve_hold(state: &State, plan: &Value, ratio: Option<f64>) -> Option<String> {
-    let reserve = plan["manage"]["fuel_reserve"]
-        .as_f64()
+    let reserve = reserve_share(&plan["manage"]["fuel_reserve"], state.last_hour)
         .filter(|r| r.is_finite() && *r > 0.0)
         .map(|r| if r > 1.0 { r / 100.0 } else { r })?;
     let ratio = ratio?;
@@ -15297,6 +15317,21 @@ mod tests {
     fn the_fuel_reserve_holds_only_below_it_and_only_while_no_operation_executes() {
         let mut state = State::default();
         let plan = json!({"manage": {"fuel_reserve": 40}});
+        // T163-1: a dated reserve (the plan's monthly shares), the latest reached date in force
+        let dated = json!({"manage": {"fuel_reserve": [["1939.10.1", 0.57], ["1940.1.1", 0.43]]}});
+        let d = |s: &str| crate::plan_predicate::date_hour(s).unwrap();
+        assert_eq!(
+            reserve_share(&dated["manage"]["fuel_reserve"], d("1939.9.30")),
+            None
+        );
+        assert_eq!(
+            reserve_share(&dated["manage"]["fuel_reserve"], d("1939.12.6")),
+            Some(0.57)
+        );
+        assert_eq!(
+            reserve_share(&dated["manage"]["fuel_reserve"], d("1940.2.3")),
+            Some(0.43)
+        );
         let held = fuel_reserve_hold(&state, &plan, Some(0.3)).expect("below the reserve");
         assert!(
             held.contains("0.40") && held.contains("manage.fuel_reserve"),
