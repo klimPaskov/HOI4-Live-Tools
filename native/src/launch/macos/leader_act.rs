@@ -1217,6 +1217,27 @@ pub(super) fn prefer_arg(args: &serde_json::Map<String, Value>) -> Result<Vec<St
     }
 }
 
+/// list:true without a general: every assignable trait of the scripts (key, name, type, terrain), the costs from the
+/// defines and the country's army leaders by name with the traits held where their template read. Pure.
+pub(super) fn catalog_listing(
+    catalog: &Catalog,
+    leaders: Option<&[super::units::Leader]>,
+) -> Value {
+    let traits: Vec<Value> = catalog
+        .assignable
+        .iter()
+        .map(|t| json!({"key":t.key,"name":catalog.display(&t.key),"type":t.kind,"terrain":t.terrain}))
+        .collect();
+    let generals = leaders.map(|ls| {
+        ls.iter()
+            .map(|l| json!({"name":l.name,"traits":l.template_read.then(|| l.traits.clone())}))
+            .collect::<Vec<_>>()
+    });
+    json!({"assignable_traits":traits,"assign_cost":catalog.assign_cost,"promote_cost":catalog.promote_cost,
+        "generals":generals,
+        "basis":"common/unit_leader and the defines (so mods work); generals = the country's army leaders in memory (null: unread). Which traits one general may pick now: list:true with general opens its trait tree"})
+}
+
 /// The trait keys an own general holds (the country's leader list in memory); None unread.
 fn owned_traits(process: &dyn Process, general: &str) -> Option<Vec<String>> {
     let leaders = read(process, super::units::leaders).ok()?;
@@ -1224,6 +1245,7 @@ fn owned_traits(process: &dyn Process, general: &str) -> Option<Vec<String>> {
     leaders
         .into_iter()
         .find(|l| l.name.trim().to_lowercase() == wanted)
+        .filter(|l| l.template_read)
         .map(|l| l.traits)
 }
 
@@ -1255,6 +1277,20 @@ pub(super) fn call(
             "lease_token",
         ],
     )?;
+    if args.get("general").is_none() && mgmt::flag(args, "list")? {
+        // live 141 (S31): list:true without a general reads the catalog and the roster, no window, no input
+        if args.contains_key("trait") || args.contains_key("prefer") || args.contains_key("promote")
+        {
+            return Err(Error::new(
+                "invalid_arguments",
+                "list:true without general takes no trait, prefer or promote",
+            ));
+        }
+        return Ok(catalog_listing(
+            catalog(process)?.as_ref(),
+            read(process, super::units::leaders).ok().as_deref(),
+        ));
+    }
     let id = super::string(args, "request_id")?;
     let token = super::string(args, "lease_token")?;
     let general = name_arg(args, "general")?;
@@ -1360,6 +1396,19 @@ fn promote_call(
     authority: &InputAuthority,
     actions: &mut super::journal::GameJournal,
 ) -> Result<Value> {
+    // live 141 (S31 T7): a second promotion of a general this campaign already saw promoted answered
+    // insufficient_command_power; the rank is not read from memory, so this server's own Verified promotion is
+    // the answer (a field marshal from the game's start still meets the game's own check)
+    if let Ok(epoch) = guard.observe(process).map(|o| o.epoch) {
+        if actions.verified_in_campaign(&epoch, "general_promote", "general", general) {
+            return Err(Error::new(
+                "already_field_marshal",
+                format!(
+                    "{general} was promoted to field marshal in this campaign (a Verified promotion); nothing was posted"
+                ),
+            ));
+        }
+    }
     let resolved: RefCell<Option<(String, Option<f64>)>> = RefCell::new(None);
     let job = Job {
         kind: "general_promote",
@@ -1406,7 +1455,7 @@ fn promote_call(
 
 pub(super) fn tools() -> Vec<Value> {
     vec![
-        json!({"name":"hoi4_general_trait","description":"Live-verified (pp13, 17 Nov 2026: a list and an assignment): give an own army general an assignable trait for command power (NDefines UNIT_LEADER_ASSIGN_TRAIT_COST, read from the game's defines; 15 in 1.19.4) with the game's own trait tree window: the card's trait button when the general leads an army or army group, else an own army's panel, its commander list and the general's Traits button; then the trait's entry in the tree. `general` is the name hoi4_commanders lists; `trait` is an assignable trait's script key or localised name (from common/unit_leader, so mods work); without `trait` the first trait the tree lets the general pick is taken, the earliest of `prefer` (keys or names) first. list:true opens the tree and returns every entry (name, script key, assignable, state owned/available/locked, can_pick), the free trait slots shown, command power and the cost, changing nothing. Typed refusals before input: unknown_commander (closest names), trait_unknown, trait_not_assignable (a trait the game grants), insufficient_command_power (\"costs N command power and M are held\"), catalog_unavailable; from the window before the click: no_own_army, general_not_listed, wrong_leader, trait_not_offered (lists the tree), trait_owned, trait_unavailable, no_free_trait_slot, no_enabled_trait, trait_not_visible. Verified by the entry turning to the owned state, else by command power dropping by about the cost. With the in-process module family `leader` on, the trait is learned by the trait tree's own command (the trait by its key from the game's trait database; the game's own check decides and a refusal is refused_by_game_check with nothing clicked), verified from the general's own trait list; otherwise, or when the module cannot take it, the window path runs in the same call. promote:true (alone, no trait/prefer/list) promotes the general to field marshal by the game's own promote command (module family `leader` only, no mouse path; cost NDefines PROMOTE_LEADER_CP_COST times the leader's modifier, read from the game): refusals insufficient_command_power (\"costs N command power and M are held\"), promotion_refused (already a field marshal), unknown_commander, in_process_unavailable; verified by the command power it took (promoted).","inputSchema":{"type":"object","properties":{"general":{"type":"string","maxLength":128},"trait":{"type":"string","maxLength":128},"prefer":{"type":"array","items":{"type":"string","maxLength":128},"maxItems":24},"list":{"type":"boolean"},"promote":{"type":"boolean"},"request_id":{"type":"string"},"lease_token":{"type":"string"}},"required":["general","request_id","lease_token"],"additionalProperties":false}}),
+        json!({"name":"hoi4_general_trait","description":"Live-verified (pp13, 17 Nov 2026: a list and an assignment): give an own army general an assignable trait for command power (NDefines UNIT_LEADER_ASSIGN_TRAIT_COST, read from the game's defines; 15 in 1.19.4) with the game's own trait tree window: the card's trait button when the general leads an army or army group, else an own army's panel, its commander list and the general's Traits button; then the trait's entry in the tree. `general` is the name hoi4_commanders lists; `trait` is an assignable trait's script key or localised name (from common/unit_leader, so mods work); without `trait` the first trait the tree lets the general pick is taken, the earliest of `prefer` (keys or names) first. list:true opens the tree and returns every entry (name, script key, assignable, state owned/available/locked, can_pick), the free trait slots shown, command power and the cost, changing nothing. list:true without general (no window, no input) returns every assignable trait of the scripts (key, name, type, terrain), the costs and the country's army leaders by name (field marshals included) with the traits they hold. Typed refusals before input: unknown_commander (closest names), trait_unknown, trait_not_assignable (a trait the game grants), insufficient_command_power (\"costs N command power and M are held\"), catalog_unavailable; from the window before the click: no_own_army, general_not_listed, wrong_leader, trait_not_offered (lists the tree), trait_owned, trait_unavailable, no_free_trait_slot, no_enabled_trait, trait_not_visible. Verified by the entry turning to the owned state, else by command power dropping by about the cost. With the in-process module family `leader` on, the trait is learned by the trait tree's own command (the trait by its key from the game's trait database; the game's own check decides and a refusal is refused_by_game_check with nothing clicked), verified from the general's own trait list; otherwise, or when the module cannot take it, the window path runs in the same call. promote:true (alone, no trait/prefer/list) promotes the general to field marshal by the game's own promote command (module family `leader` only, no mouse path; cost NDefines PROMOTE_LEADER_CP_COST times the leader's modifier, read from the game): refusals insufficient_command_power (\"costs N command power and M are held\"), promotion_refused (already a field marshal), already_field_marshal (this campaign already saw the general promoted, before any post), unknown_commander, in_process_unavailable; verified by the command power it took (promoted).","inputSchema":{"type":"object","properties":{"general":{"type":"string","maxLength":128},"trait":{"type":"string","maxLength":128},"prefer":{"type":"array","items":{"type":"string","maxLength":128},"maxItems":24},"list":{"type":"boolean"},"promote":{"type":"boolean"},"request_id":{"type":"string"},"lease_token":{"type":"string"}},"required":["request_id","lease_token"],"additionalProperties":false}}),
     ]
 }
 
@@ -1669,5 +1718,46 @@ mod tests {
             assert!(TOOLS.contains(&t["name"].as_str().unwrap()));
         }
         assert_eq!(tools().len(), TOOLS.len());
+    }
+
+    #[test]
+    fn a_list_without_a_general_names_the_traits_and_every_leader_field_marshals_too() {
+        // live 141 (S31): list:true needed a general, and a promoted field marshal was not found
+        let catalog = Catalog {
+            assignable: vec![TraitDef {
+                key: "logistics_wizard".into(),
+                kind: "all".into(),
+                terrain: false,
+            }],
+            assign_cost: 15.0,
+            promote_cost: Some(40.0),
+            ..Catalog::default()
+        };
+        let leader = |name: &str, read: bool| super::super::units::Leader {
+            id: String::new(),
+            name: name.into(),
+            skill: 0,
+            attack: 0,
+            defense: 0,
+            planning: 0,
+            logistics: 0,
+            traits: if read {
+                vec!["trickster".into()]
+            } else {
+                Vec::new()
+            },
+            template_read: read,
+        };
+        let ls = [
+            leader("Gerd von Rundstedt", false),
+            leader("Fedor von Bock", true),
+        ];
+        let l = catalog_listing(&catalog, Some(&ls));
+        assert_eq!(l["assignable_traits"][0]["key"], "logistics_wizard");
+        assert_eq!(l["promote_cost"], 40.0);
+        assert_eq!(l["generals"][0]["name"], "Gerd von Rundstedt");
+        assert!(l["generals"][0]["traits"].is_null());
+        assert_eq!(l["generals"][1]["traits"][0], "trickster");
+        assert!(catalog_listing(&catalog, None)["generals"].is_null());
     }
 }

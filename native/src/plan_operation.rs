@@ -59,6 +59,8 @@ mod capacity;
 mod ground;
 #[path = "plan_operation/pace.rs"]
 mod pace;
+#[path = "plan_operation/ready.rs"]
+mod ready;
 #[path = "plan_operation/weather_gate.rs"]
 mod weather_gate;
 
@@ -267,6 +269,7 @@ pub(super) fn refresh(state: &mut State, tools: &dyn Tools, plan: &Value, now: G
         return;
     }
     state.op_owned_at = Some(stamp);
+    let mut at_war_now: Option<Vec<String>> = None;
     for (i, op) in ops.iter().enumerate() {
         let id = op_id(op, i);
         if state.done.contains_key(&key(&id, "prep")) || state.done.contains_key(&key(&id, "end")) {
@@ -275,8 +278,28 @@ pub(super) fn refresh(state: &mut State, tools: &dyn Tools, plan: &Value, now: G
         if op["prepare_from"].is_null() && op["execute_on"].is_null() {
             continue;
         }
-        let from = !op["prepare_from"].is_null() && holds(state, tools, &op["prepare_from"], now);
-        let on = !op["execute_on"].is_null() && holds(state, tools, &op["execute_on"], now);
+        let at_war = at_war_now
+            .get_or_insert_with(|| {
+                tools
+                    .call("hoi4_wars", &json!({}))
+                    .map(|w| war_tags(&w))
+                    .unwrap_or_default()
+            })
+            .clone();
+        let from = !op["prepare_from"].is_null()
+            && holds(
+                state,
+                tools,
+                &neighbour_free(op, ops, &at_war, &op["prepare_from"]),
+                now,
+            );
+        let on = !op["execute_on"].is_null()
+            && holds(
+                state,
+                tools,
+                &neighbour_free(op, ops, &at_war, &op["execute_on"]),
+                now,
+            );
         if !(from || on) {
             // THE WAR STARTS WHERE IT CAN: an operation whose enemy is already at war with us
             // starts with the force it has free and a border it can reach, whatever its plan
@@ -343,6 +366,46 @@ pub(super) fn refresh(state: &mut State, tools: &dyn Tools, plan: &Value, now: G
     }
     publish(&owned);
     state.op_owned = owned;
+}
+
+/// NOT HELD BY A NEIGHBOUR'S CAPITULATION (war engineer 146): once one of the operation's own
+/// enemies is at war with us, a `capitulated:<TAG>` part of its `prepare_from` or `execute_on`
+/// whose country is another operation's enemy (not its own) holds: the war it waits for is on,
+/// and the neighbour's war is a separate campaign the plan's formations decide, not a gate
+/// (`start: "trigger"` keeps the plan's trigger as written). A top-level atom or an `all` list's
+/// atoms are read so; other forms stay as written. Pure. w129a (28 Nov 2026): France at war since
+/// 1939, op_france's trigger named Belgium's and Holland's capitulation; the main army group
+/// attacked France on W+21.9, after Belgium was out.
+fn neighbour_free(op: &Value, ops: &[Value], at_war: &[String], when: &Value) -> Value {
+    let own = strings(op, "enemies");
+    if op["start"] == json!("trigger") || !own.iter().any(|e| at_war.contains(e)) {
+        return when.clone();
+    }
+    let neighbour = |atom: &str| {
+        atom.strip_prefix("capitulated:").is_some_and(|t| {
+            let t = t.trim();
+            !own.iter().any(|e| e == t)
+                && ops
+                    .iter()
+                    .any(|o| strings(o, "enemies").iter().any(|e| e == t))
+        })
+    };
+    match when {
+        Value::String(s) if neighbour(s.trim()) => Value::Null,
+        Value::Object(m) if m.len() == 1 && m.get("all").is_some_and(Value::is_array) => {
+            let kept: Vec<Value> = list(when, "all")
+                .iter()
+                .filter(|a| !a.as_str().is_some_and(|s| neighbour(s.trim())))
+                .cloned()
+                .collect();
+            if kept.is_empty() {
+                Value::Null
+            } else {
+                json!({ "all": kept })
+            }
+        }
+        _ => when.clone(),
+    }
 }
 
 /// The army names an operation's formations and holds use (as the plan writes them).
@@ -1663,6 +1726,347 @@ fn supply_pace(
     );
     state.skip(now, "opsupply", &u.name, DAY / 4);
     Ok(Paced::Held)
+}
+
+/// The game's battle plan attack defines (`ready::Defines`, from `hoi4_army_hq`), read once a
+/// server life; None while unreadable (asked again a game day later).
+fn attack_defines(state: &mut State, tools: &dyn Tools, now: GameHour) -> Option<ready::Defines> {
+    if state.attack_defines.is_none() && !state.skipped(now, "opdefines", "x") {
+        match tools.call("hoi4_army_hq", &json!({})) {
+            Ok(read) if ready::Defines::of(&read).is_some() => {
+                state.attack_defines = Some(read["defines"].clone());
+            }
+            _ => state.skip(now, "opdefines", "x", DAY),
+        }
+    }
+    state
+        .attack_defines
+        .as_ref()
+        .and_then(|d| ready::Defines::of(&json!({ "defines": d })))
+}
+
+/// Whether `ready_pace` holds the attacker resting or names it attacking exhausted.
+fn worn(state: &State, id: &str, name: &str) -> bool {
+    state
+        .done
+        .contains_key(&key(id, &format!("readyheld:{name}")))
+        || state
+            .done
+            .contains_key(&key(id, &format!("exhausted:{name}")))
+}
+
+/// The armies of a unit: a group's member armies, else the army itself.
+fn unit_members(roster: &Value, u: &Unit) -> HashSet<String> {
+    if u.role == Role::Group {
+        list(roster, "armies")
+            .iter()
+            .filter(|r| r["army_group"].as_str() == Some(u.name.as_str()))
+            .map(|r| text(&r["army"]).to_string())
+            .collect()
+    } else {
+        HashSet::from([u.name.clone()])
+    }
+}
+
+/// What one attacker reads now for the attack rule (`ready::Reading`): organisation from
+/// hoi4_supply, planning from the roster, its battles from hoi4_battles (`with_battles`); None
+/// when its divisions read no organisation.
+fn ready_reading(
+    tools: &dyn Tools,
+    u: &Unit,
+    roster: &Value,
+    with_battles: bool,
+) -> Option<ready::Reading> {
+    let members = unit_members(roster, u);
+    let supply = tools.call("hoi4_supply", &json!({})).ok()?;
+    let (org_mean, org_fighting) = ready::organisation(&supply, &members)?;
+    let mut r = ready::Reading {
+        org_mean,
+        org_fighting,
+        planning: ready::planning(roster, &members),
+        ..Default::default()
+    };
+    if with_battles {
+        if let Ok(battles) = tools.call("hoi4_battles", &json!({"divisions": true})) {
+            let army_of: HashMap<String, String> = list(&supply, "divisions")
+                .iter()
+                .filter_map(|d| {
+                    let id = d["id"]
+                        .as_str()
+                        .map(String::from)
+                        .or_else(|| d["id"].as_i64().map(|n| n.to_string()))?;
+                    Some((id, text(&d["army"]).to_string()))
+                })
+                .collect();
+            let odds = pace::battle_odds(&battles, &members, &army_of);
+            r.battles = odds.battles;
+            r.lost = odds.lost;
+        }
+    }
+    Some(r)
+}
+
+/// The attacker's rested organisation (the highest mean its divisions were read at,
+/// `op:<id>:orgpeak:<unit>` in hundredths) and its planning cap with whether its planning stood
+/// still for a game day (`planpeak`, `planrise`), updated with this reading.
+fn ready_peaks(
+    state: &mut State,
+    id: &str,
+    u: &Unit,
+    r: &ready::Reading,
+    defs: &ready::Defines,
+    now: GameHour,
+) -> (f64, f64, bool) {
+    let ok = key(id, &format!("orgpeak:{}", u.name));
+    let org = (r.org_mean * 100.0).round() as i64;
+    let peak = state.done.get(&ok).copied().unwrap_or(0).max(org);
+    state.done.insert(ok, peak);
+    let (pk, rk, lk) = (
+        key(id, &format!("planpeak:{}", u.name)),
+        key(id, &format!("planrise:{}", u.name)),
+        key(id, &format!("planlast:{}", u.name)),
+    );
+    let mut flat = false;
+    if let Some(p) = r.planning {
+        let milli = (p * 1000.0).round() as i64;
+        let top = state.done.get(&pk).copied().unwrap_or(0).max(milli);
+        state.done.insert(pk.clone(), top);
+        if state.done.get(&lk).is_none_or(|l| milli > *l) {
+            state.done.insert(rk.clone(), now);
+        }
+        state.done.insert(lk, milli);
+        flat = p > 0.0
+            && state
+                .done
+                .get(&rk)
+                .is_some_and(|t| now.saturating_sub(*t) >= DAY);
+    }
+    let cap = ready::planning_cap(defs, state.done.get(&pk).map(|m| *m as f64 / 1000.0));
+    (peak as f64 / 100.0, cap, flat)
+}
+
+/// THE ATTACK RESTS WHEN IT IS WORN AND LOSING (`ready.pace`, on unless false; war engineer 146):
+/// an executing attacker whose battles the game marks mostly lost while its fighting divisions
+/// stand below the balanced mode's organisation share of their rested organisation stops its
+/// arrow (front and line kept), while another of the operation's attackers carries the attack or
+/// at once below the rush mode's share (the game's plan would not attack with them in any mode).
+/// It executes again when its fighting divisions hold the careful mode's share and its planning
+/// is within a day's gain of its cap (or stood still for a day), or after `rest_max_days`. A worn
+/// attacker that may not rest is named "attacking exhausted" in the notes and the done-memory
+/// (`op:<id>:exhausted:<unit>`, the monitor's attacking_exhausted). Every share is the game's own
+/// (`ready::Defines`); see ready.rs for the w129a numbers it answers.
+#[allow(clippy::too_many_arguments)]
+fn ready_pace(
+    state: &mut State,
+    tools: &dyn Tools,
+    plan: &Value,
+    id: &str,
+    op: &Value,
+    u: &Unit,
+    units: &[Unit],
+    roster: &Value,
+    at_war: &[String],
+    lease: &str,
+    now: GameHour,
+) -> Result<Paced> {
+    if op["ready"]["pace"] == json!(false) || !at_war.contains(&u.enemy) {
+        return Ok(Paced::Go);
+    }
+    let hk = key(id, &format!("readyheld:{}", u.name));
+    let ek = key(id, &format!("exhausted:{}", u.name));
+    let held_since = state.done.get(&hk).copied();
+    if state.skipped(now, "opready", &u.name) {
+        return Ok(if held_since.is_some() {
+            Paced::Held
+        } else {
+            Paced::Go
+        });
+    }
+    state.skip(now, "opready", &u.name, DAY / 4);
+    let Some(defs) = attack_defines(state, tools, now) else {
+        return Ok(Paced::Go);
+    };
+    let Some(r) = ready_reading(tools, u, roster, held_since.is_none()) else {
+        return Ok(Paced::Go);
+    };
+    let (peak, cap, flat) = ready_peaks(state, id, u, &r, &defs, now);
+    let nk = format!("{id}:ready:{}", u.name);
+    let Some(since) = held_since else {
+        let carry = units.iter().any(|v| {
+            attacker(v)
+                && v.name != u.name
+                && executing(roster, &v.name)
+                && !state
+                    .done
+                    .contains_key(&key(id, &format!("readyheld:{}", v.name)))
+        });
+        match ready::running(&defs, &r, peak, carry) {
+            ready::Running::Go => {
+                state.done.remove(&ek);
+                if state
+                    .op_notes
+                    .get(&nk)
+                    .is_some_and(|n| n.contains("exhausted"))
+                {
+                    state.op_notes.remove(&nk);
+                }
+                return Ok(Paced::Go);
+            }
+            ready::Running::Exhausted(why) => {
+                state.done.entry(ek).or_insert(now);
+                state.op_notes.insert(nk, format!("{}: {why}", u.name));
+                return Ok(Paced::Go);
+            }
+            ready::Running::Rest(why) => {
+                // a rest is a refinement: at most once per refine_days per army
+                if !refine_due(state, id, op, &u.name, now) {
+                    state.done.entry(ek).or_insert(now);
+                    state.op_notes.insert(
+                        nk,
+                        format!("{}: {why}; it rested lately: it goes on", u.name),
+                    );
+                    return Ok(Paced::Go);
+                }
+                refined(state, id, &u.name, now);
+                state.done.insert(hk, now);
+                state.done.remove(&ek);
+                let line = format!(
+                    "{}: {why}: it stops its arrow and rests (front and line kept) until its \
+                     divisions hold {:.0} organisation and planning near {cap:.2}",
+                    u.name,
+                    defs.org_careful * peak
+                );
+                state.op_notes.insert(nk, line.clone());
+                if executing(roster, &u.name) {
+                    return Ok(Paced::Acted(order(
+                        state,
+                        tools,
+                        lease,
+                        id,
+                        &line,
+                        "hoi4_army_plan",
+                        json!({"army": u.name, "execute": false}),
+                    )?));
+                }
+                return Ok(Paced::Held);
+            }
+        }
+    };
+    let waited = now.saturating_sub(since);
+    let (_, rest_max) = op_limits(plan, op);
+    match ready::ready(&defs, &r, peak, cap, flat) {
+        Ok(()) => {
+            state.done.remove(&hk);
+            state.op_notes.insert(
+                nk,
+                format!(
+                    "{}: rested {:.1} days: organisation {:.0} of {peak:.0}, planning {}: the \
+                     attack goes on",
+                    u.name,
+                    waited as f64 / DAY as f64,
+                    r.org_fighting,
+                    r.planning
+                        .map_or("unread".to_string(), |p| format!("{p:.2}"))
+                ),
+            );
+            Ok(Paced::Go)
+        }
+        Err(short) if waited >= rest_max => {
+            state.done.remove(&hk);
+            state.op_notes.insert(
+                nk,
+                format!(
+                    "{}: rested {:.1} days, the most the plan allows: the attack goes on with {short}",
+                    u.name,
+                    waited as f64 / DAY as f64
+                ),
+            );
+            Ok(Paced::Go)
+        }
+        Err(short) => {
+            state.op_notes.insert(
+                nk,
+                format!(
+                    "{}: rests {:.1} days: {short}",
+                    u.name,
+                    waited as f64 / DAY as f64
+                ),
+            );
+            Ok(Paced::Held)
+        }
+    }
+}
+
+/// THE PHASE COMMENCES READY (war engineer 146): at war an attacker of the operation that has
+/// not executed yet waits until its divisions hold the organisation and the planning the game
+/// says they can reach (`ready::ready`), at most `rest_max_days` from the first wait; never
+/// before a declaration (the date counts more there, and the planning was built in peace).
+/// Some(the note) while it waits. The reads are a quarter day apart; between them the last
+/// answer stands.
+#[allow(clippy::too_many_arguments)]
+fn commence_wait(
+    state: &mut State,
+    tools: &dyn Tools,
+    plan: &Value,
+    id: &str,
+    op: &Value,
+    u: &Unit,
+    roster: &Value,
+    now: GameHour,
+) -> Option<String> {
+    if op["ready"]["pace"] == json!(false) {
+        return None;
+    }
+    let wk = key(id, &format!("commence:{}", u.name));
+    let nk = format!("{id}:commence:{}", u.name);
+    if state.skipped(now, "opcommence", &u.name) {
+        return state
+            .done
+            .contains_key(&wk)
+            .then(|| state.op_notes.get(&nk).cloned().unwrap_or_default());
+    }
+    state.skip(now, "opcommence", &u.name, DAY / 4);
+    let defs = attack_defines(state, tools, now)?;
+    let r = ready_reading(tools, u, roster, false)?;
+    let (peak, cap, flat) = ready_peaks(state, id, u, &r, &defs, now);
+    let first = *state.done.entry(wk.clone()).or_insert(now);
+    let (_, rest_max) = op_limits(plan, op);
+    let waited = now.saturating_sub(first);
+    match ready::ready(&defs, &r, peak, cap, flat) {
+        Err(short) if waited < rest_max => {
+            let note = format!(
+                "operation {id}: {} waits to commence its attack for {short} ({:.1} of at most \
+                 {:.0} days)",
+                u.name,
+                waited as f64 / DAY as f64,
+                rest_max as f64 / DAY as f64
+            );
+            state.op_notes.insert(nk, note.clone());
+            Some(note)
+        }
+        out => {
+            state.done.remove(&wk);
+            state.op_notes.insert(
+                nk,
+                match out {
+                    Ok(()) => format!(
+                        "operation {id}: {} commences ready after {:.1} days (organisation {:.0} \
+                         of {peak:.0}, planning {})",
+                        u.name,
+                        waited as f64 / DAY as f64,
+                        r.org_fighting,
+                        r.planning
+                            .map_or("unread".to_string(), |p| format!("{p:.2}"))
+                    ),
+                    Err(short) => format!(
+                        "operation {id}: {} commences after the most the plan allows with {short}",
+                        u.name
+                    ),
+                },
+            );
+            None
+        }
+    }
 }
 
 /// The war step's supply relief (a railway toward the worst-fed province, a level of trucks,
@@ -3691,8 +4095,8 @@ fn one(
     // a free start executes once its war is on (its plan trigger is what did not hold)
     let free = state.done.contains_key(&key(id, "freestart"))
         && strings(op, "enemies").iter().any(|e| at_war.contains(e));
-    if !pre && !free && (op["execute_on"].is_null() || !holds(state, tools, &op["execute_on"], now))
-    {
+    let execute_on = neighbour_free(op, list(plan, "operations"), &at_war, &op["execute_on"]);
+    if !pre && !free && (op["execute_on"].is_null() || !holds(state, tools, &execute_on, now)) {
         state.op_notes.insert(
             id.to_string(),
             format!("operation {id}: prepared, waits for execute_on"),
@@ -3735,6 +4139,14 @@ fn one(
             continue;
         }
         if state.skipped(now, "opexec", &u.name) {
+            continue;
+        }
+        // THE PHASE COMMENCES READY: at war (not in the pass before a declaration) an attacker
+        // waits for the organisation and planning the game says it can reach
+        if !pre
+            && at_war.contains(&u.enemy)
+            && commence_wait(state, tools, plan, id, op, u, roster, now).is_some()
+        {
             continue;
         }
         state.skip(now, "opexec", &u.name, 3);
@@ -3922,6 +4334,19 @@ fn war_modes(
         state.done.insert(lo, total.0.round() as i64);
         state.done.insert(le, total.1.round() as i64);
         let (mode, why) = pace::choose(&odds, window, total, &rule);
+        // AN EXHAUSTED ATTACK IS NOT RUSHED (war engineer 146): in rush the game's plan attacks
+        // with divisions down to the rush share of their organisation; an attacker named
+        // attacking exhausted (`ready_pace`) that may not rest attacks balanced, where the game
+        // itself keeps its worn divisions out of the attack (w129a, 28 Nov 2026: France was
+        // attacked in rush at organisation 26-36 of about 70)
+        let (mode, why) = if mode == "rush" && worn(state, id, &u.name) {
+            (
+                "balanced",
+                format!("{why}; attacking exhausted: balanced keeps its worn divisions out of the attack"),
+            )
+        } else {
+            (mode, why)
+        };
         // the attack WINS when it presses on the losses' word (not only for want of losses): the
         // supply pace lets such an attacker go on (see `supply_pace`)
         let judged = window.0 + window.1 >= rule.min_losses || total.0 + total.1 >= rule.min_losses;
@@ -8699,6 +9124,17 @@ fn advance(
             }
             Paced::Acted(line) => return Ok(Some(line)),
         }
+        // THE ATTACK RESTS WHEN IT IS WORN AND LOSING, and goes on rested (ready_pace)
+        match ready_pace(
+            state, tools, plan, id, op, u, units, roster, at_war, lease, now,
+        )? {
+            Paced::Go => {}
+            Paced::Held => {
+                note_not_executing(state, id, u, false, at_war, now);
+                continue;
+            }
+            Paced::Acted(line) => return Ok(Some(line)),
+        }
         // REPAIR: the offensive on the wanted line executes (a new arrow on an executing front
         // starts unexecuted: the plan is stopped and executed again)
         let arrow = arrow_executing(roster, u, &wanted);
@@ -9175,7 +9611,16 @@ fn stuck_push_step(
         return Ok(None);
     };
     let g = ground::read_graph(&graph);
-    let armies = attacking_armies(units, roster);
+    let mut armies = attacking_armies(units, roster);
+    // a worn attacker (resting, or attacking exhausted: `ready_pace`) feeds no battle from more
+    // sides (w129a, 28 Nov 2026: stuck points fed battles the game marked lost at organisation
+    // 26-36 'from more sides')
+    for u in units.iter().filter(|u| worn(state, id, &u.name)) {
+        armies.remove(&u.name);
+        for m in unit_members(roster, u) {
+            armies.remove(&m);
+        }
+    }
     let days = cfg["days"].as_i64().filter(|d| *d >= 1).unwrap_or(5);
     let pushed = |p: i64| {
         state

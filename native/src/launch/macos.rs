@@ -868,7 +868,7 @@ pub fn mac_tool_list() -> Vec<Value> {
         json!({"name":"hoi4_construction_order","description":"Reorder or remove one own construction line with its row buttons in the construction panel: action top (Shift+Click on the up arrow), up, down, bottom or remove (the row's close button). `line` is the 0-based index as hoi4_construction_queue lists the lines; the first lines get the civilian factories (15 per line), so put the supply hub or railway the front needs first. Verified by the line's new position in the own queue (or its absence after remove).","inputSchema":{"type":"object","properties":{"line":{"type":"integer","minimum":0,"maximum":127},"action":{"type":"string","enum":["top","up","down","bottom","remove"]},"request_id":{"type":"string"},"lease_token":{"type":"string"}},"required":["line","action","request_id","lease_token"],"additionalProperties":false}}),
         json!({"name":"hoi4_save","description":"Save the running game with the game's own Save dialog (Escape, Save, Save) under the name the game proposes (country and date), overwriting a save of the same name, and verify that a save file was written in the run's userdata/save games. Use it at the end of a campaign segment so the next launch continues exactly from this point (no turns are replayed). The game stays paused if it was paused; a game that was running is unpaused again after the save (resumed:true).","inputSchema":{"type":"object","properties":{"request_id":{"type":"string"},"lease_token":{"type":"string"}},"required":["request_id","lease_token"],"additionalProperties":false}}),
         json!({"name":"hoi4_war_risk","description":"Read-only, before justifying or declaring war on `country`: which countries would join that war on its side (its faction, every country guaranteeing it, its overlord and subjects) and which of our borders with them are not held (need a division in every border state and two per state). hoi4_diplomacy_act declare_war refuses with war_would_widen in that case unless accept_widening:true. Memory and map files only; no input.","inputSchema":{"type":"object","properties":{"country":{"type":"string","pattern":"^([A-Z0-9]{3}|\\?[0-9]{1,5})$"}},"required":["country"],"additionalProperties":false}}),
-        json!({"name":"hoi4_diplomacy_act","description":"Take ONE diplomatic action toward a country with the ordinary diplomacy view. Address it by `country` (tag, e.g. POL) or `state_id`. `action` is a canonical key (improve_relations, guarantee, revoke_guarantee, non_aggression_pact, ask_military_access, offer_military_access, revoke_military_access, ask_docking_rights, offer_docking_rights, send_attache, invite_to_faction, join_faction, kick_from_faction, call_to_arms, request_licence_production, start_lend_lease, request_lend_lease, send_volunteers, expeditionary_force, return_expeditions, boost_party_popularity, stage_coup, embargo, justify_war_goal, add_war_goal, cancel_war_goal, declare_war, ...) or an exact row name from hoi4_diplomacy. justify_war_goal / add_war_goal also need `war_goal` (type, e.g. Conquer) and 1..5 `states` by name (preview them first with hoi4_diplomacy). declare_war needs `confirm:\"declare_war\"` and a completed war goal; without one the call is refused with war_goal_required and nothing is sent. Typed refusals before any input: action_not_offered (lists the offered rows), action_disabled, war_goal_required, ai_would_refuse (the game's red cross on the row; pass try_anyway:true to send anyway), nothing_to_change, confirmation_required, dialog_unsupported (dialogs that need choices the tool cannot make yet), war_would_widen (declare_war: the target's faction, guarantors or overlord/subjects border us where the border is not held; lists them; accept_widening:true overrides). The receipt is settled from memory by the one relation, war goal, war or faction membership the action can create or remove (see hoi4_diplomacy_state); an AI refusal is a NotApplied receipt. send_volunteers / recall_volunteers carry `army` (the army whose divisions go) and optionally `division_ids` within it, and go through the in-process module's diplomacy family (the view's own action; HOI4_BACKEND=inprocess until S25-VOLUNTEERS): the game's own check decides (volunteer cap, divisions required, recall lock, war and ideology gates; refused_by_game posts nothing). Air volunteers are a rebase of wings to the receiver's air base (hoi4_air_rebase). Any other key that hoi4_diplomacy catalog:true lists with route in_process (a game action class with no view row the tool reads: air_base_access, offer_air_base_access, naval_blockade, peace_proposal, reduce_autonomy, increase_autonomy, request_access_to_license_production, cancel_licensed_production, or one a later game adds) takes `country` only and goes through the module's diplomacy2 family (HOI4_BACKEND=inprocess until S27-DIPLOMACY-ANY); a key whose shape the module cannot build is refused dialog_unsupported and nothing is sent. justify_war_goal may instead carry `war_goal_key` (the game's own key from common/wargoals, e.g. take_state, annex_everything, topple_government) and `state_ids` (the states a take-state goal names; none for a goal on the whole country): the module's diplomacy2 family then builds the justification by the action's own constructor and the game's own check decides (HOI4_BACKEND=inprocess until S27-DIPLOMACY-ANY). expeditionary_force with `army` (and optionally `division_ids`) goes the same way as send_volunteers, through the diplomacy2 family. request_licence_production with `equipment` (1..16 of the licensor's design names or equipment type keys, as the licence dialog lists the licensor's designs; a type key picks its newest design) and call_to_arms / join_allies with `enemy` (the tag whose war the ally is called into or joins) go through the diplomacy2 family too (HOI4_BACKEND=inprocess until their live step passes): the game's own check decides. action faction_goal sets a goal of our faction (we lead it): `faction_goal` is the goal's key or localised name from common/factions/goals (so mods work; list:true lists key, name, category, group and changes nothing); action become_spymaster makes us the faction's spymaster. Both go only through the in-process module's faction family (no mouse path; HOI4_BACKEND=inprocess until S32-FACTION): the game's own check decides (a faction, the goal available to it, a free slot of its category, the initiative; an empty spymaster slot), refused_by_game_check posts nothing; faction_goal_unknown names the closest keys; goal_in_list is the module's read-back of the faction's goal list. action faction_intel_slot puts one of our political advisors into a slot of the faction's intelligence: `intel_slot` (spymaster, head_of_cryptology, head_of_counter_intelligence, head_of_operations) and `advisor` (the character's key; only a political advisor with a trait the defines list in FACTION_INTELLIGENCE_ALLOWED_ADVISOR_TRAIT, from the game files, so mods work; list:true lists them, advisor_not_allowed otherwise); action faction_program adds our special project `facility` (its id from hoi4_special_projects) to the faction's joint research; action faction_attach_scientist attaches our `scientist` (character id) to our joint research `facility`. These go only through the module's faction2 family (no mouse path; HOI4_BACKEND=inprocess until S36-FACTION2): the game's own check decides (a faction, the slot free or ours, the faction initiative), refused_by_game_check posts nothing; read_back is the module's read of the slot record or the joint research list.","inputSchema":{"type":"object","properties":{"faction_goal":{"type":"string","maxLength":128},"list":{"type":"boolean"},"intel_slot":{"type":"string","enum":["spymaster","head_of_cryptology","head_of_counter_intelligence","head_of_operations"]},"advisor":{"type":"string","pattern":"^[A-Za-z0-9_]{1,63}$"},"facility":{"type":"integer","minimum":0},"scientist":{"type":"integer","minimum":0},"country":{"type":"string","pattern":"^([A-Z0-9]{3}|\\?[0-9]{1,5})$"},"equipment":{"type":"array","items":{"type":"string","minLength":1,"maxLength":128},"minItems":1,"maxItems":16},"enemy":{"type":"string","pattern":"^([A-Z0-9]{3}|\\?[0-9]{1,5})$"},"army":{"type":"string"},"division_ids":{"type":"array","items":{"type":"string"},"minItems":1,"maxItems":64},"state_id":{"type":"integer","minimum":1,"maximum":4095},"action":{"type":"string"},"war_goal":{"type":"string"},"war_goal_key":{"type":"string","pattern":"^[A-Za-z0-9_]{1,39}$"},"state_ids":{"type":"array","items":{"type":"integer","minimum":1,"maximum":100000},"maxItems":64},"states":{"type":"array","items":{"type":"string"},"maxItems":5},"try_anyway":{"type":"boolean"},"accept_widening":{"type":"boolean"},"confirm":{"type":"string"},"request_id":{"type":"string"},"lease_token":{"type":"string"}},"required":["action","request_id","lease_token"],"additionalProperties":false}}),
+        json!({"name":"hoi4_diplomacy_act","description":"Take ONE diplomatic action toward a country with the ordinary diplomacy view. Address it by `country` (tag, e.g. POL) or `state_id`. `action` is a canonical key (improve_relations, guarantee, revoke_guarantee, non_aggression_pact, ask_military_access, offer_military_access, revoke_military_access, ask_docking_rights, offer_docking_rights, send_attache, invite_to_faction, join_faction, kick_from_faction, call_to_arms, request_licence_production, start_lend_lease, request_lend_lease, send_volunteers, expeditionary_force, return_expeditions, boost_party_popularity, stage_coup, embargo, justify_war_goal, add_war_goal, cancel_war_goal, declare_war, ...) or an exact row name from hoi4_diplomacy. justify_war_goal / add_war_goal also need `war_goal` (type, e.g. Conquer) and 1..5 `states` by name (preview them first with hoi4_diplomacy). declare_war needs `confirm:\"declare_war\"` and a completed war goal; without one the call is refused with war_goal_required and nothing is sent. Typed refusals before any input: action_not_offered (lists the offered rows), action_disabled, war_goal_required, ai_would_refuse (the game's red cross on the row; pass try_anyway:true to send anyway), nothing_to_change, confirmation_required, dialog_unsupported (dialogs that need choices the tool cannot make yet), war_would_widen (declare_war: the target's faction, guarantors or overlord/subjects border us where the border is not held; lists them; accept_widening:true overrides). The receipt is settled from memory by the one relation, war goal, war or faction membership the action can create or remove (see hoi4_diplomacy_state); an AI refusal is a NotApplied receipt. send_volunteers / recall_volunteers carry `army` (the army whose divisions go) and optionally `division_ids` within it, and go through the in-process module's diplomacy family (the view's own action; HOI4_BACKEND=inprocess until S25-VOLUNTEERS): the game's own check decides (volunteer cap, divisions required, recall lock, war and ideology gates; refused_by_game posts nothing). Air volunteers are a rebase of wings to the receiver's air base (hoi4_air_rebase). Any other key that hoi4_diplomacy catalog:true lists with route in_process (a game action class with no view row the tool reads: air_base_access, offer_air_base_access, naval_blockade, peace_proposal, reduce_autonomy, increase_autonomy, request_access_to_license_production, cancel_licensed_production, or one a later game adds) takes `country` only and goes through the module's diplomacy2 family (HOI4_BACKEND=inprocess until S27-DIPLOMACY-ANY); a key whose shape the module cannot build is refused dialog_unsupported and nothing is sent. justify_war_goal may instead carry `war_goal_key` (the game's own key from common/wargoals, e.g. take_state, annex_everything, topple_government) and `state_ids` (the states a take-state goal names; none for a goal on the whole country): the module's diplomacy2 family then builds the justification by the action's own constructor and the game's own check decides (HOI4_BACKEND=inprocess until S27-DIPLOMACY-ANY). expeditionary_force with `army` (and optionally `division_ids`) goes the same way as send_volunteers, through the diplomacy2 family. request_licence_production with `equipment` (1..16 of the licensor's design names or equipment type keys, as the licence dialog lists the licensor's designs; a type key picks its newest design) and call_to_arms / join_allies with `enemy` (the tag whose war the ally is called into or joins) go through the diplomacy2 family too (HOI4_BACKEND=inprocess until their live step passes): the game's own check decides. start_lend_lease with `lend_lease` (1..16 rows of {equipment: one of our design names or an equipment type key, amount, per: month (whole units each month, the default), share (a percentage of our production of it) or once (whole units once)}) fills the lend-lease dialog's rows and goes through the module's diplomacy family (HOI4_BACKEND=inprocess until its live step passes): the game's own check decides (stock, relations); fuel rows are not built. action faction_goal sets a goal of our faction (we lead it): `faction_goal` is the goal's key or localised name from common/factions/goals (so mods work; list:true lists key, name, category, group and available (the game's own check for setting it now, asked through the faction family without posting; null without it), available goals first, and changes nothing); action become_spymaster makes us the faction's spymaster. Both go only through the in-process module's faction family (no mouse path; HOI4_BACKEND=inprocess until S32-FACTION): the game's own check decides (a faction, the goal available to it, a free slot of its category, the initiative; an empty spymaster slot), refused_by_game_check posts nothing and is the reply (never action_unconfirmed); faction_goal_unknown names the closest keys; goal_in_list is the module's read-back of the faction's goal list. action faction_intel_slot puts one of our political advisors into a slot of the faction's intelligence: `intel_slot` (spymaster, head_of_cryptology, head_of_counter_intelligence, head_of_operations) and `advisor` (the character's key; only a political advisor with a trait the defines list in FACTION_INTELLIGENCE_ALLOWED_ADVISOR_TRAIT, from the game files, so mods work; list:true lists them, advisor_not_allowed otherwise); action faction_program adds our special project `facility` (its id from hoi4_special_projects) to the faction's joint research; action faction_attach_scientist attaches our `scientist` (character id) to our joint research `facility`. These go only through the module's faction2 family (no mouse path; HOI4_BACKEND=inprocess until S36-FACTION2): the game's own check decides (a faction, the slot free or ours, the faction initiative), refused_by_game_check posts nothing; read_back is the module's read of the slot record or the joint research list.","inputSchema":{"type":"object","properties":{"faction_goal":{"type":"string","maxLength":128},"list":{"type":"boolean"},"intel_slot":{"type":"string","enum":["spymaster","head_of_cryptology","head_of_counter_intelligence","head_of_operations"]},"advisor":{"type":"string","pattern":"^[A-Za-z0-9_]{1,63}$"},"facility":{"type":"integer","minimum":0},"scientist":{"type":"integer","minimum":0},"country":{"type":"string","pattern":"^([A-Z0-9]{3}|\\?[0-9]{1,5})$"},"equipment":{"type":"array","items":{"type":"string","minLength":1,"maxLength":128},"minItems":1,"maxItems":16},"lend_lease":{"type":"array","items":{"type":"object","properties":{"equipment":{"type":"string","minLength":1,"maxLength":128},"amount":{"type":"number","exclusiveMinimum":0},"per":{"type":"string","enum":["month","share","once"]}},"required":["equipment","amount"],"additionalProperties":false},"minItems":1,"maxItems":16},"enemy":{"type":"string","pattern":"^([A-Z0-9]{3}|\\?[0-9]{1,5})$"},"army":{"type":"string"},"division_ids":{"type":"array","items":{"type":"string"},"minItems":1,"maxItems":64},"state_id":{"type":"integer","minimum":1,"maximum":4095},"action":{"type":"string"},"war_goal":{"type":"string"},"war_goal_key":{"type":"string","pattern":"^[A-Za-z0-9_]{1,39}$"},"state_ids":{"type":"array","items":{"type":"integer","minimum":1,"maximum":100000},"maxItems":64},"states":{"type":"array","items":{"type":"string"},"maxItems":5},"try_anyway":{"type":"boolean"},"accept_widening":{"type":"boolean"},"confirm":{"type":"string"},"request_id":{"type":"string"},"lease_token":{"type":"string"}},"required":["action","request_id","lease_token"],"additionalProperties":false}}),
         commanders::tool(),
         supply::tool(),
         template_get::tool(),
@@ -890,14 +890,14 @@ pub fn mac_tool_list() -> Vec<Value> {
         doctrine_act::tool(),
         json!({"name":"hoi4_army_commander","description":"Assign a general (by the full name hoi4_commanders lists, a part of it that names one commander only such as the surname, or the character id) to an own army, or a field marshal to an own army group (use the army group's name), from the panel's commander list. Verified when the army's commander is that general. Refused before any click with army_unknown (lists valid armies/groups), unknown_commander (5 closest names) or commander_unavailable (already leads another army/group; pass reassign: true to move them).","inputSchema":{"type":"object","properties":{"army":{"type":"string"},"general":{"type":"string"},"reassign":{"type":"boolean"},"request_id":{"type":"string"},"lease_token":{"type":"string"}},"required":["army","general","request_id","lease_token"],"additionalProperties":false}}),
         json!({"name":"hoi4_air_wings","description":"Own air wings with air base, assigned region and missions, from the Air Forces Overview (opens it). Changes nothing in the game.","inputSchema":{"type":"object","properties":{"lease_token":{"type":"string"}},"required":["lease_token"],"additionalProperties":false}}),
-        json!({"name":"hoi4_air_mission","description":"Give an own air wing (exact name) a mission over a strategic air region with the game's ordinary controls: wing row of the Air Forces Overview (L), the mission button, the Find view centres `state_id` (any state inside the wanted region) and a right click assigns. Pass `region` (region id or display name, e.g. 'Eastern Germany') instead of or with `state_id`: the state is then chosen from the game's files and the result is verified to be that region; a sea region (no state in it, e.g. 'English Channel') is reached by centring the nearest state and clicking the region's own sea provinces on screen. Missions: air_superiority, cas, interception, strategic_bombing, naval_strike, kamikaze, port_strike, logistics_strike, air_supply, training, naval_mines, naval_minesweeping, recon, naval_patrol. Typed refusals before input: wing_unknown, wing_ambiguous, invalid_arguments (unknown mission), region_unknown, region_state_mismatch; the game's own disabling (mission not offered / needs more planes) surfaces as invalid_target. Verified from the wing's mission mask and region id in memory (hoi4_air). No percent or intensity control exists in the game's air UI; aggressiveness and day/night are per-wing cycle buttons not driven by this tool. Training needs neither state_id nor region (the first wing's own base state stands in).","inputSchema":{"type":"object","properties":{"wing":{"type":"string","maxLength":128},"wings":{"type":"array","items":{"type":"string","maxLength":128},"minItems":1,"maxItems":24,"description":"Several wings (instead of wing) given the same mission over the same region in one input sequence: selected together in the overview (a click, then Shift+clicks), one mission click, one region click; a wing the selection does not take is ordered alone. The receipt is Verified when all fly it, Diverged when some do (detail.wings names each, result.failed says why)"},"mission":{"type":"string"},"state_id":{"type":"integer","minimum":1,"maximum":4095},"region":{"anyOf":[{"type":"string","maxLength":96},{"type":"integer","minimum":1,"maximum":4095}]},"bulk":{"type":"boolean","description":"With wings: the bases whose every wing is listed are ordered by one click on the base circle (it selects all its wings), one mission or rebase order for all, read back at the end; the other wings and any the base order missed take the single path in the same call. Off until its live probe passes."},"request_id":{"type":"string"},"lease_token":{"type":"string"}},"required":["mission","request_id","lease_token"],"additionalProperties":false}}),
-        json!({"name":"hoi4_air_rebase","description":"Rebase one own air wing to the air base of a state with ordinary input: strategic air map (F3), the wing's row of the Air Forces Overview, the Find view centres `state_id`, the base's circle is located from the game's own map icon objects and right clicked. The wing flies a transfer (status 'To <base>'); verified from the wing's transfer destination in memory (hoi4_air `transfer_to_base_id`), the base id changes on arrival. Typed refusals before any input: wing_unknown, wing_ambiguous, air_base_unknown (state without an own air base; lists own base states), nothing_to_change (already based or already flying there), air_base_full (capacity minus wings stationed or incoming). The game set no range limit on a transfer in the test (a 570 km fighter wing was accepted 207 map units away); if it refuses anyway the tool reports rebase_refused. Map mode is restored afterwards.","inputSchema":{"type":"object","properties":{"wings":{"type":"array","items":{"type":"string","maxLength":128},"minItems":1,"maxItems":24,"description":"Several wings (instead of wing) to the same base in one call: one air mode, each selected and right-clicked onto the base in turn (the camera stays on the base). Verified when all transfer, Diverged when some do (detail.wings, result.failed)"},"wing":{"type":"string","maxLength":128},"state_id":{"type":"integer","minimum":1,"maximum":4095},"bulk":{"type":"boolean","description":"With wings: the bases whose every wing is listed are ordered by one click on the base circle (it selects all its wings), one mission or rebase order for all, read back at the end; the other wings and any the base order missed take the single path in the same call. Off until its live probe passes."},"request_id":{"type":"string"},"lease_token":{"type":"string"}},"required":["state_id","request_id","lease_token"],"additionalProperties":false}}),
+        json!({"name":"hoi4_air_mission","description":"Give an own air wing (exact name) a mission over a strategic air region with the game's ordinary controls: wing row of the Air Forces Overview (L), the mission button, the Find view centres `state_id` (any state inside the wanted region) and a right click assigns. Pass `region` (region id or display name, e.g. 'Eastern Germany') instead of or with `state_id`: the state is then chosen from the game's files and the result is verified to be that region; a sea region (no state in it, e.g. 'English Channel') is reached by centring the nearest state and clicking the region's own sea provinces on screen. Missions: air_superiority, cas, interception, strategic_bombing, naval_strike, kamikaze, port_strike, logistics_strike, air_supply, training, naval_mines, naval_minesweeping, recon, naval_patrol. Typed refusals before input: wing_unknown, wing_ambiguous, invalid_arguments (unknown mission), region_unknown, region_state_mismatch; the game's own disabling (mission not offered / needs more planes) surfaces as invalid_target. Verified from the wing's mission mask and region id in memory (hoi4_air). No percent or intensity control exists in the game's air UI; aggressiveness and day/night are per-wing cycle buttons not driven by this tool. Training needs neither state_id nor region (the first wing's own base state stands in).","inputSchema":{"type":"object","properties":{"wing":{"type":"string","maxLength":128},"wings":{"type":"array","items":{"type":"string","maxLength":128},"minItems":1,"maxItems":24,"description":"Several wings (instead of wing) given the same mission over the same region in one input sequence: selected together in the overview (a click, then Shift+clicks), one mission click, one region click; a wing the selection does not take is ordered alone. The receipt is Verified when all fly it, Diverged when some do (detail.wings names each, result.failed says why)"},"mission":{"type":"string"},"state_id":{"type":"integer","minimum":1,"maximum":4095},"region":{"anyOf":[{"type":"string","maxLength":96},{"type":"integer","minimum":1,"maximum":4095}]},"bulk":{"type":"boolean","description":"With wings: the bases whose every wing is listed are ordered by one click on the base circle (it selects all its wings), one mission or rebase order for all, read back at the end; the other wings and any the base order missed take the single path in the same call. Off until its live probe passes."},"no_mouse":{"type":"boolean","description":"When the in-process module takes the order and hands it back (its own refusal or no answer), end with mouse_declined instead of driving the mouse (the executor sets it in war turns); without the module the mouse path runs as usual"},"request_id":{"type":"string"},"lease_token":{"type":"string"}},"required":["mission","request_id","lease_token"],"additionalProperties":false}}),
+        json!({"name":"hoi4_air_rebase","description":"Rebase one own air wing to the air base of a state with ordinary input: strategic air map (F3), the wing's row of the Air Forces Overview, the Find view centres `state_id`, the base's circle is located from the game's own map icon objects and right clicked. The wing flies a transfer (status 'To <base>'); verified from the wing's transfer destination in memory (hoi4_air `transfer_to_base_id`), the base id changes on arrival. Typed refusals before any input: wing_unknown, wing_ambiguous, air_base_unknown (state without an own air base; lists own base states), nothing_to_change (already based or already flying there), air_base_full (capacity minus wings stationed or incoming). The game set no range limit on a transfer in the test (a 570 km fighter wing was accepted 207 map units away); if it refuses anyway the tool reports rebase_refused. Map mode is restored afterwards.","inputSchema":{"type":"object","properties":{"wings":{"type":"array","items":{"type":"string","maxLength":128},"minItems":1,"maxItems":24,"description":"Several wings (instead of wing) to the same base in one call: one air mode, each selected and right-clicked onto the base in turn (the camera stays on the base). Verified when all transfer, Diverged when some do (detail.wings, result.failed)"},"wing":{"type":"string","maxLength":128},"state_id":{"type":"integer","minimum":1,"maximum":4095},"bulk":{"type":"boolean","description":"With wings: the bases whose every wing is listed are ordered by one click on the base circle (it selects all its wings), one mission or rebase order for all, read back at the end; the other wings and any the base order missed take the single path in the same call. Off until its live probe passes."},"no_mouse":{"type":"boolean","description":"When the in-process module takes the order and hands it back (its own refusal or no answer), end with mouse_declined instead of driving the mouse (the executor sets it in war turns); without the module the mouse path runs as usual"},"request_id":{"type":"string"},"lease_token":{"type":"string"}},"required":["state_id","request_id","lease_token"],"additionalProperties":false}}),
         json!({"name":"hoi4_air_wing_create","description":"Found a new air wing from reserve aircraft at an own air base: strategic air map, Find view centres `state_id`, left click on the base circle, the N shortcut ('Add new Air Wing'), the reserve row of `aircraft` (variant name such as 'Ju 86' or class name such as 'Inter-War Fighter', case-insensitive) moves up to 100 planes of that variant into the wing (the game's own limit per click), Ok. Reserve aircraft come from production or from disbanding a wing. Typed refusals: air_base_unknown, air_base_full (before input); no_reserve_aircraft (the game refuses the window when the reserve is empty), aircraft_not_in_reserve (lists what is in reserve), aircraft_ambiguous, create_unavailable (Ok disabled, e.g. no manpower) while driving; nothing is created in those cases. Verified from the new wing's name appearing at that base in memory (hoi4_air). The wing gets the game's default name and 'Deploying from Reserves' status.","inputSchema":{"type":"object","properties":{"state_id":{"type":"integer","minimum":1,"maximum":4095},"aircraft":{"type":"string","maxLength":96},"request_id":{"type":"string"},"lease_token":{"type":"string"}},"required":["state_id","aircraft","request_id","lease_token"],"additionalProperties":false}}),
         json!({"name":"hoi4_air_wing_disband","description":"Disband one own air wing (row of the Air Forces Overview, toolbar Disband, OK of the confirmation); all its equipment returns to the reserve. Typed refusals before input: wing_unknown, wing_ambiguous; disband_unavailable if the game disables the button. Verified from the wing's absence in memory (hoi4_air).","inputSchema":{"type":"object","properties":{"wing":{"type":"string","maxLength":128},"request_id":{"type":"string"},"lease_token":{"type":"string"}},"required":["wing","request_id","lease_token"],"additionalProperties":false}}),
         json!({"name":"hoi4_air_wing_split","description":"Split one own air wing in two halves with the toolbar's Split button (shortcut D) after selecting it in the Air Forces Overview: the original keeps half of its aircraft, a new wing of the same type, base and orders takes the rest and gets the game's default name. Typed refusals before input: wing_unknown, wing_ambiguous, wing_in_transfer, nothing_to_change (fewer than 2 aircraft); split_unavailable if the game disables the button. Verified from memory: one more wing at the base and fewer aircraft in the original. This and hoi4_air_wing_create (up to 100 aircraft per click) are the ways to size wings; hoi4_air_wing_merge joins them again.","inputSchema":{"type":"object","properties":{"wing":{"type":"string","maxLength":128},"request_id":{"type":"string"},"lease_token":{"type":"string"}},"required":["wing","request_id","lease_token"],"additionalProperties":false}}),
         json!({"name":"hoi4_air_wing_merge","description":"Merge own air wings of one aircraft type at one air base with the toolbar's Merge button. The game's map stack and merge work on every wing of that type at the base, so `wing` is joined with all others of its type there; give `with` to name the single expected partner (refused with merge_group_larger when more than two wings of the type are there). The first wing is selected through its Air Forces Overview row, the stack item of the type beside the base circle joins with a Shift click, the game's selection array decides that exactly the group is selected, then Merge; the first wing survives with the aircraft (a wing holds at most 100: merging 40+80+40 bombers left wings of 100 and 60). Typed refusals before input: wing_unknown, wing_ambiguous, invalid_arguments (same wing twice), merge_different_base, merge_different_type, no_merge_partner, merge_group_larger, wing_in_transfer; merge_unavailable if the game disables the button, selection_lost if the group could not be selected (nothing is merged then). Verified from memory: fewer wings of the group left holding all their aircraft.","inputSchema":{"type":"object","properties":{"wing":{"type":"string","maxLength":128},"with":{"type":"string","maxLength":128},"request_id":{"type":"string"},"lease_token":{"type":"string"}},"required":["wing","request_id","lease_token"],"additionalProperties":false}}),
-        json!({"name":"hoi4_air_hold","description":"Stop an own air wing's mission (the toolbar's Hold Air Wings button, shortcut H): the wing keeps its base and stands by (its panel row reads 'Standing by', the Air Forces Overview's Area column empties); its assigned region is cleared, the last mission selection stays in memory. A wing on training (pilot exercises, which has no region) is stopped by its training button instead, verified by the training bit leaving its mission mask. Typed refusals before input: wing_unknown, wing_ambiguous, nothing_to_change (already standing by); hold_unavailable if the game disables the button. Verified from the wing's assigned region pointer in memory.","inputSchema":{"type":"object","properties":{"wing":{"type":"string","maxLength":128},"request_id":{"type":"string"},"lease_token":{"type":"string"}},"required":["wing","request_id","lease_token"],"additionalProperties":false}}),
-        json!({"name":"hoi4_air_attach","description":"Attach own air wings to an army the game's way: each wing is selected alone (its Air Forces Overview row) and the army's card is right-clicked (\"Right-Click to attach Airwings to Army\"). An attached wing flies for that army's battles and follows it. Fighters and close air support attach; naval and strategic bombers and wings in pilot exercises cannot. Read back from memory: the wing's attached-army link must name the army's object after the click (a wing already linked to it is left alone, already:true); the result lists per wing attached and ms. Attaching to another army moves the wing. A wing loaded attached from a save may read unlinked and is then attached again. Refused before input: an unknown army.","inputSchema":{"type":"object","properties":{"wings":{"type":"array","items":{"type":"string","maxLength":128},"minItems":1,"maxItems":24},"army":{"type":"string","maxLength":128},"request_id":{"type":"string"},"lease_token":{"type":"string"}},"required":["wings","army","request_id","lease_token"],"additionalProperties":false}}),
+        json!({"name":"hoi4_air_hold","description":"Stop an own air wing's mission (the toolbar's Hold Air Wings button, shortcut H): the wing keeps its base and stands by (its panel row reads 'Standing by', the Air Forces Overview's Area column empties); its assigned region is cleared, the last mission selection stays in memory. A wing on training (pilot exercises, which has no region) is stopped by its training button instead, verified by the training bit leaving its mission mask. Typed refusals before input: wing_unknown, wing_ambiguous, nothing_to_change (already standing by); hold_unavailable if the game disables the button. Verified from the wing's assigned region pointer in memory.","inputSchema":{"type":"object","properties":{"wing":{"type":"string","maxLength":128},"no_mouse":{"type":"boolean","description":"When the in-process module takes the order and hands it back (its own refusal or no answer), end with mouse_declined instead of driving the mouse (the executor sets it in war turns); without the module the mouse path runs as usual"},"request_id":{"type":"string"},"lease_token":{"type":"string"}},"required":["wing","request_id","lease_token"],"additionalProperties":false}}),
+        json!({"name":"hoi4_air_attach","description":"Attach own air wings to an army the game's way: each wing is selected alone (its Air Forces Overview row) and the army's card is right-clicked (\"Right-Click to attach Airwings to Army\"). An attached wing flies for that army's battles and follows it. Fighters and close air support attach; naval and strategic bombers and wings in pilot exercises cannot. Read back from memory: the wing's attached-army link must name the army's object after the click (a wing already linked to it is left alone, already:true); the result lists per wing attached and ms. Attaching to another army moves the wing. A wing loaded attached from a save may read unlinked and is then attached again. Refused before input: an unknown army.","inputSchema":{"type":"object","properties":{"wings":{"type":"array","items":{"type":"string","maxLength":128},"minItems":1,"maxItems":24},"army":{"type":"string","maxLength":128},"no_mouse":{"type":"boolean","description":"When the in-process module takes the order and hands it back (its own refusal or no answer), end with mouse_declined instead of driving the mouse (the executor sets it in war turns); without the module the mouse path runs as usual"},"request_id":{"type":"string"},"lease_token":{"type":"string"}},"required":["wings","army","request_id","lease_token"],"additionalProperties":false}}),
         json!({"name":"hoi4_air_region_probe","description":"What the player's air map shows for one strategic air region: Find view centres `state_id`, a left click on the region opens the game's region window, which is read (region name, active aircraft by type for us and the enemy: fighters, bombers, close air support, anti-air guns; detection and efficiency percentages) and closed again; `region` (id or display name) instead of `state_id` picks a state inside it from the game files. Adds enemy_air_superiority_estimate: the enemy's share of the active fighters weighted by each side's efficiency shown (theirs / (ours + theirs)), null with no fighter on either side; an estimate from what the window shows, not the game's own superiority figure (not located in memory). Orders nothing; moves the cursor and clicks, so it needs the input lease. Only what the air map displays; no hidden enemy information.","inputSchema":{"type":"object","properties":{"state_id":{"type":"integer","minimum":1,"maximum":4095},"region":{"anyOf":[{"type":"string","maxLength":96},{"type":"integer","minimum":1,"maximum":4095}]},"lease_token":{"type":"string"}},"required":["lease_token"],"additionalProperties":false}}),
         json!({"name":"hoi4_air_regions","description":"Own wings and air bases grouped by strategic air region, read from memory and the game's map files (no input, never pauses): per region its name, own wings assigned (aircraft, type, missions, base state), aircraft total and the own air bases inside with capacity, aircraft stationed and free capacity; plus the wings that have no region. Enemy presence is not in memory: use hoi4_air_region_probe for the regions that matter. regions[].enemy_air_superiority is not yet built: always null with enemy_air_superiority_reason.","inputSchema":{"type":"object","properties":{},"additionalProperties":false}}),
         json!({"name":"hoi4_army_group_create","description":"Group two or more own armies into a new army group (army cards with Shift, then the new-army-group card). Give it a field marshal with hoi4_army_commander using the army group's name. Verified when all the armies belong to one new army group.","inputSchema":{"type":"object","properties":{"armies":{"type":"array","items":{"type":"string"},"minItems":2,"maxItems":12},"request_id":{"type":"string"},"lease_token":{"type":"string"}},"required":["armies","request_id","lease_token"],"additionalProperties":false}}),
@@ -1512,6 +1512,100 @@ fn not_applied_is_error(value: Value) -> Result<Value> {
 /// adopts into empty slots only and refuses a filled one before input (grand_doctrine_set,
 /// track_occupied), so the argument is refused (gap register doctrines.replace_doctrine).
 ///
+/// engineer 144: hoi4_occupation_law with `state`: the occupation law of that one state by the state view's own
+/// CSetStateOverrideOccupationPolicyCommand (module family `occupation`; the law key goes as character codes and the
+/// module writes it as the command's std::string, long form past 22 characters). The key must be a law of
+/// common/occupation_laws (mods included) and is refused before any post otherwise; the game's own check decides the
+/// rest (a state we or an ally control, its occupation record) and a refusal is refused_by_game_check. The per-state
+/// override is not read back yet: the module's posted count is the verdict.
+fn occupation_state_law(
+    args: &serde_json::Map<String, Value>,
+    process: &(dyn Process + Send + Sync),
+    guard: &mut Guard,
+    authority: &InputAuthority,
+    actions: &mut journal::GameJournal,
+    mut ch: inproc::Channel,
+) -> Result<Value> {
+    let law = string(args, "law")?;
+    if args.get("via_state").is_some() {
+        return Err(Error::new(
+            "invalid_arguments",
+            "state sets that state's own law; via_state belongs to the default law",
+        ));
+    }
+    let state = args
+        .get("state")
+        .and_then(Value::as_i64)
+        .filter(|s| (1..=4095).contains(s))
+        .ok_or_else(|| Error::new("invalid_arguments", "state must be a state id 1..4095"))?;
+    if law.is_empty()
+        || law.len() > 63
+        || !law.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+    {
+        return Err(Error::new(
+            "invalid_arguments",
+            "law: an occupation law key (letters, digits, _; 1..63)",
+        ));
+    }
+    let exe = process
+        .identity()
+        .ok_or_else(|| Error::new("map_data_unavailable", "Game identity unavailable"))?
+        .exe
+        .clone();
+    let laws = occlaw::laws(&game_content(&exe)?.content);
+    if !laws.is_empty() && !laws.iter().any(|l| l.key == law) {
+        let keys: Vec<&str> = laws.iter().map(|l| l.key.as_str()).collect();
+        return Err(Error::new(
+            "invalid_arguments",
+            format!(
+                "{law} is no occupation law of common/occupation_laws ({}); nothing was sent",
+                keys.join(", ")
+            ),
+        ));
+    }
+    let mut vals = vec![state];
+    vals.extend(law.bytes().map(i64::from));
+    let req = inproc_units::request("occupation.state_law", &[0], &[], &vals, None)?;
+    let id = string(args, "request_id")?;
+    let token = string(args, "lease_token")?;
+    let epoch = guard.observe(process)?.epoch;
+    authority.authorize(token, &epoch)?;
+    let what = json!({"kind":"occupation_state_law","state":state,"law":law});
+    let mut reply = Value::Null;
+    let refused = std::cell::Cell::new(false);
+    let mut settle = || -> Result<journal::Outcome> {
+        Ok(if refused.get() {
+            journal::Outcome::Unchanged(json!({"refused_by_game_check": true}))
+        } else {
+            journal::Outcome::Unobservable
+        })
+    };
+    let mut dispatch = || {
+        authority.authorize(token, &epoch)?;
+        match ch.post_raw(req.clone()) {
+            Ok(body) => match inproc_units::routed(body, "this law for this state now (a state we or an ally control, its occupation record)") {
+                inproc::Routed::Done(body) => {
+                    reply = body;
+                    Ok(())
+                }
+                inproc::Routed::Refused(what) => {
+                    refused.set(true);
+                    Err(inproc::refused_error(&what))
+                }
+                inproc::Routed::Gui => Err(Error::new(
+                    "in_process_unavailable",
+                    "the module did not post it (see its log); there is no mouse path for one state's law, so nothing was sent",
+                )),
+            },
+            Err(e) => Err(e),
+        }
+    };
+    let receipt = actions.execute(id, &epoch, what, &mut settle, &mut dispatch)?;
+    Ok(
+        json!({"receipt":receipt,"in_process":reply,"verification":"posted (the per-state law is not read back yet)"}),
+    )
+}
+
 /// `force_government` on hoi4_peace_take: the peace conference's force-government demand
 /// (peace.rs reads its button, `force_government_action`, among the window's controls): picked
 /// with one state of the loser, it turns the country's government to the demander's ideology. The
@@ -3928,11 +4022,16 @@ impl MacClock {
                 let gone = divisions.iter().filter(|d| !still.contains(d)).count();
                 let posted = posted_n.get().min(divisions.len());
                 let not_sent: Vec<String> = asked_ids.iter().skip(posted).cloned().collect();
-                Ok(volunteers::transfer_outcome(
-                    gone,
-                    posted,
-                    divisions.len(),
-                    &not_sent,
+                // engineer 145: the ids that left (the recall names them: volunteers abroad stand in no army of ours)
+                let sent: Vec<String> = divisions
+                    .iter()
+                    .zip(asked_ids.iter())
+                    .filter(|(d, _)| !still.contains(d))
+                    .map(|(_, id)| id.clone())
+                    .collect();
+                Ok(volunteers::with_sent(
+                    volunteers::transfer_outcome(gone, posted, divisions.len(), &not_sent),
+                    sent,
                 ))
             };
             let mut dispatch = || {
@@ -4054,7 +4153,28 @@ impl MacClock {
             let goal = if goal_action {
                 let all = inproc_faction::goals(process)?;
                 if list {
-                    return Ok(json!({"faction_goals":inproc_faction::list_json(&all)}));
+                    // engineer 144 (live 141 S32): each goal carries the game's own answer for setting it now, asked
+                    // through the faction family without posting (check only); without the family it is null
+                    let mut answers = vec![None; all.len()];
+                    let asked = match inproc::route("faction") {
+                        Some(mut ch) => {
+                            for (i, g) in all.iter().enumerate() {
+                                answers[i] = inproc_faction::goal_check(&mut ch, &g.key);
+                            }
+                            true
+                        }
+                        _ => false,
+                    };
+                    let available = answers.iter().filter(|a| **a == Some(true)).count();
+                    return Ok(json!({
+                        "faction_goals":inproc_faction::list_json(&all, &answers),
+                        "available_count":asked.then_some(available),
+                        "basis":if asked {
+                            "available = the game's own check for setting the goal now (a faction we lead, the goal open to it, a free slot of its category, the initiative)"
+                        } else {
+                            "available is null: the module's faction family is not serving (HOI4_BACKEND=inprocess with faction opted in); the list is every goal of common/factions/goals"
+                        }
+                    }));
                 }
                 let asked = args
                     .get("faction_goal")
@@ -4107,7 +4227,15 @@ impl MacClock {
             let mut reply = Value::Null;
             // the module reads the faction's goal list back itself (executed = the goal is in the list); the spymaster
             // slot is not read yet: the posted count after the game's own check is the verdict
-            let mut settle = || -> Result<journal::Outcome> { Ok(journal::Outcome::Unobservable) };
+            // live 141 (S32): a refusal by the game's own check closes as that refusal, not action_unconfirmed
+            let refused = std::cell::Cell::new(false);
+            let mut settle = || -> Result<journal::Outcome> {
+                Ok(if refused.get() {
+                    journal::Outcome::Unchanged(json!({"refused_by_game_check": true}))
+                } else {
+                    journal::Outcome::Unobservable
+                })
+            };
             let mut dispatch = || {
                 authority.authorize(token, &epoch)?;
                 let ch = route
@@ -4118,7 +4246,10 @@ impl MacClock {
                         reply = body;
                         Ok(())
                     }
-                    inproc::Routed::Refused(what) => Err(inproc::refused_error(&what)),
+                    inproc::Routed::Refused(what) => {
+                        refused.set(true);
+                        Err(inproc::refused_error(&what))
+                    }
                     inproc::Routed::Gui => Err(Error::new(
                         "in_process_unavailable",
                         "the module did not post it (see its log); there is no mouse path, so nothing was sent",
@@ -4237,6 +4368,128 @@ impl MacClock {
                     inproc::Routed::Gui => Err(Error::new(
                         "in_process_unavailable",
                         "the module did not post the justification (see its log): nothing was sent",
+                    )),
+                }
+            };
+            let receipt = actions.execute(id, &epoch, what, &mut settle, &mut dispatch)?;
+            return Ok(json!({"receipt":receipt,"in_process":reply}));
+        }
+        if name == "hoi4_diplomacy_act"
+            && args.get("action").and_then(Value::as_str) == Some("start_lend_lease")
+            && args.get("lend_lease").is_some()
+        {
+            // engineer 145: a lend-lease offer names our designs, each with its amount and pool (`lend_lease`: rows of
+            // {equipment, amount, per}), as the lend-lease dialog fills its rows. It goes through the module's diplomacy
+            // family (the hand row diplomacy.lend_lease; HOI4_BACKEND=inprocess until its live step passes); the game's
+            // own check decides (stock, relations, war). Without `lend_lease` the view's row is driven as before.
+            allowed(
+                args,
+                &[
+                    "action",
+                    "country",
+                    "lend_lease",
+                    "request_id",
+                    "lease_token",
+                ],
+            )?;
+            let country = string(args, "country")?.to_string();
+            if !volunteers::valid_tag(&country) {
+                return Err(Error::new(
+                    "invalid_arguments",
+                    "country must be a country tag such as ITA",
+                ));
+            }
+            let rows: Vec<Value> = args
+                .get("lend_lease")
+                .and_then(Value::as_array)
+                .cloned()
+                .unwrap_or_default();
+            if rows.is_empty() || rows.len() > inproc_diplomacy::LEND_LEASE_MAX {
+                return Err(Error::new(
+                    "invalid_arguments",
+                    format!(
+                        "lend_lease: 1..{} rows of {{equipment, amount, per}}",
+                        inproc_diplomacy::LEND_LEASE_MAX
+                    ),
+                ));
+            }
+            let mut wanted = Vec::new();
+            for row in &rows {
+                let equipment = row.get("equipment").and_then(Value::as_str).unwrap_or("");
+                let amount = row.get("amount").and_then(Value::as_f64).unwrap_or(0.0);
+                let per = row.get("per").and_then(Value::as_str).unwrap_or("month");
+                let kind = inproc_diplomacy::lend_lease_kind(per).ok_or_else(|| {
+                    Error::new("invalid_arguments", "per is month, share or once")
+                })?;
+                if equipment.is_empty() {
+                    return Err(Error::new(
+                        "invalid_arguments",
+                        "each lend_lease row names its equipment (a design name or an equipment type key)",
+                    ));
+                }
+                wanted.push((equipment.to_string(), kind, amount));
+            }
+            let id = string(args, "request_id")?;
+            let token = string(args, "lease_token")?;
+            let observed = guard.observe(process)?;
+            let epoch = observed.epoch;
+            authority.authorize(token, &epoch)?;
+            let mut route = inproc::route("diplomacy");
+            if route.is_none() {
+                return Err(Error::new(
+                    "in_process_unavailable",
+                    "start_lend_lease with lend_lease runs through the module's diplomacy family (HOI4_BACKEND=inprocess with diplomacy opted in, until its live step passes); nothing was sent",
+                ));
+            }
+            let tag_index = ui::read(process, |r, i| {
+                diplomacy_state::tag_index_of(r, i, &country)
+            })?;
+            // our own designs, matched as the licence request matches the licensor's (a design's shown name, else the
+            // newest design of that equipment type)
+            let own: Vec<_> = designs::read_all(process)?
+                .into_iter()
+                .map(|d| d.variant)
+                .collect();
+            let mut items = Vec::new();
+            for (equipment, kind, amount) in &wanted {
+                let picked = designs::pick_for_licence(&own, std::slice::from_ref(equipment))?;
+                items.push((picked.first().copied().unwrap_or(0), *kind, *amount));
+            }
+            let req = inproc_diplomacy::lend_lease_request(tag_index, &items)?;
+            let what = json!({"kind":"diplomacy_act","action":"start_lend_lease","op":inproc_diplomacy::LEND_LEASE_OP,
+                "country":country,"lend_lease":rows});
+            let mut reply = Value::Null;
+            let refused = std::cell::Cell::new(false);
+            let mut settle = || -> Result<journal::Outcome> {
+                if refused.get() {
+                    Ok(journal::Outcome::Unchanged(
+                        json!({"refused_by_game_check": true}),
+                    ))
+                } else {
+                    Ok(journal::Outcome::Unobservable)
+                }
+            };
+            let mut req = Some(req);
+            let mut dispatch = || {
+                authority.authorize(token, &epoch)?;
+                let ch = route
+                    .as_mut()
+                    .ok_or_else(|| Error::new("in_process_unavailable", "no channel"))?;
+                let r = req
+                    .take()
+                    .ok_or_else(|| Error::new("in_process_unavailable", "already sent"))?;
+                match inproc_diplomacy::post_prepared(ch, r, "this lend-lease offer now") {
+                    inproc::Routed::Done(body) => {
+                        reply = body;
+                        Ok(())
+                    }
+                    inproc::Routed::Refused(what) => {
+                        refused.set(true);
+                        Err(inproc::refused_error(&what))
+                    }
+                    inproc::Routed::Gui => Err(Error::new(
+                        "in_process_unavailable",
+                        "the module did not post the offer (see its log): nothing was sent",
                     )),
                 }
             };
@@ -4779,6 +5032,20 @@ impl MacClock {
                             if let (false, Some(why)) =
                                 (try_anyway, inproc_diplomacy::would_refuse(total, &parts))
                             {
+                                // engineer 145: an attaché refused for the receiver's opinion says so, with the
+                                // threshold from the game's defines (the executor improves relations first)
+                                let gate = (spec.map(|s| s.key) == Some("send_attache"))
+                                    .then(|| {
+                                        let texts = mgmt::game_dir(process)
+                                            .map(|d| volunteers::define_texts(&d))
+                                            .unwrap_or_default();
+                                        inproc_diplomacy::attache_opinion_gate(&texts, &parts)
+                                    })
+                                    .flatten();
+                                let why = match gate {
+                                    Some(g) => format!("{why}; {g}"),
+                                    None => why,
+                                };
                                 return Err(Error::new("ai_would_refuse", why));
                             }
                         }
@@ -6057,7 +6324,10 @@ impl MacClock {
             return air::list(process, &self.keys);
         }
         if name == "hoi4_air_attach" {
-            allowed(args, &["wings", "army", "request_id", "lease_token"])?;
+            allowed(
+                args,
+                &["wings", "army", "no_mouse", "request_id", "lease_token"],
+            )?;
             let wings: Vec<String> = args
                 .get("wings")
                 .and_then(Value::as_array)
@@ -6081,6 +6351,10 @@ impl MacClock {
             if let Some(mut ch) = inproc::route("airwing") {
                 if let Some(v) = airattach::attach_inprocess(process, &mut ch, &wings, &army)? {
                     return Ok(v);
+                }
+                // engineer 145: the war turn's air orders do not fall back to the mouse
+                if args.get("no_mouse").and_then(Value::as_bool) == Some(true) {
+                    return Err(inproc::mouse_declined("the attach of these wings"));
                 }
             }
             self.keys.preflight()?;
@@ -6148,6 +6422,10 @@ impl MacClock {
             // The bulk path (a base click selects every wing at the base; airact::missions_by_base,
             // airact::rebase_by_base), the single path its fallback in the same call.
             let bulk = args.get("bulk").and_then(Value::as_bool).unwrap_or(false);
+            let no_mouse = args
+                .get("no_mouse")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
             let op = match name {
                 "hoi4_air_mission" => {
                     allowed(
@@ -6159,6 +6437,7 @@ impl MacClock {
                             "state_id",
                             "region",
                             "bulk",
+                            "no_mouse",
                             "request_id",
                             "lease_token",
                         ],
@@ -6262,6 +6541,7 @@ impl MacClock {
                             "wings",
                             "state_id",
                             "bulk",
+                            "no_mouse",
                             "request_id",
                             "lease_token",
                         ],
@@ -6337,7 +6617,7 @@ impl MacClock {
                     }
                 }
                 _ => {
-                    allowed(args, &["wing", "request_id", "lease_token"])?;
+                    allowed(args, &["wing", "no_mouse", "request_id", "lease_token"])?;
                     Air::Hold {
                         wing: airact::text_arg(args, "wing", 128)?,
                     }
@@ -6612,6 +6892,12 @@ impl MacClock {
                         inproc::Routed::Refused(what) => return Err(inproc::refused_error(&what)),
                         inproc::Routed::Gui => {}
                     }
+                    // engineer 145 (w129a: 8 mouse fallbacks of 7.7-53.9 s inside war turns): an order the module
+                    // could take and handed back does not go to the mouse when the caller asks so (the executor in a
+                    // war turn); an order with no in-process path (a new wing) still takes the mouse
+                    if no_mouse && !matches!(op, Air::Create { .. }) {
+                        return Err(inproc::mouse_declined("this air order"));
+                    }
                     // refused or not run: the GUI path decides, in this same call
                     bounded_keys.preflight()?;
                 }
@@ -6788,6 +7074,14 @@ impl MacClock {
                 args,
                 &["law", "via_state", "state", "request_id", "lease_token"],
             )?;
+            if args.get("state").is_some() {
+                // engineer 144: the law of ONE state, the state view's own command through the module's occupation
+                // family (HOI4_BACKEND=inprocess with occupation opted in, until S40-OCCSTATE passes); without the
+                // family it stays not_yet_built below
+                if let Some(ch) = inproc::route("occupation") {
+                    return occupation_state_law(args, process, guard, authority, actions, ch);
+                }
+            }
             refuse_unbuilt_args(name, args)?;
             let law = string(args, "law")?;
             if law.is_empty()

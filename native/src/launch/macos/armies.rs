@@ -2584,15 +2584,59 @@ pub(super) fn first_divisions(view: &Value, army: &str, count: usize) -> Option<
 pub(super) fn division_ptrs(r: &Reader<'_>, image: u64, ids: &[String]) -> Result<Vec<u64>> {
     let u = ui(r)?;
     let country = own_country(r, image)?;
-    let (_, data, count) = r.array_header(country + u.country_divisions)?;
     let mut by_id = BTreeMap::new();
+    divisions_by_id(r, image, &u, country, &mut by_id, true)?;
+    // engineer 134 (live 141 S25 V5): divisions sent abroad as volunteers leave our own division list
+    // and stand in the receiver's; their handles stay ours, so an id missing here is looked up in the
+    // other countries' lists (the game's own recall check still decides whether the division is ours)
+    if ids.iter().any(|id| !by_id.contains_key(id.as_str())) {
+        let g = game::layout(r);
+        let gs = r.u64(image + g.gs_global)?;
+        let (_, data, count) = r.array_header(gs + g.countries)?;
+        for index in 0..count.min(1024) as u64 {
+            let other = r.u64(data + index * 8)?;
+            if other == 0 || other == country || r.u64(other)? != image + g.country_vtable {
+                continue;
+            }
+            divisions_by_id(r, image, &u, other, &mut by_id, false)?;
+            if ids.iter().all(|id| by_id.contains_key(id.as_str())) {
+                break;
+            }
+        }
+    }
+    ids.iter()
+        .map(|id| {
+            by_id.get(id.as_str()).copied().ok_or_else(|| {
+                Error::new(
+                    "unknown_division",
+                    format!("{id} is not an own division and stands in no country's division list"),
+                )
+            })
+        })
+        .collect()
+}
+
+/// The divisions of one country's list by id (`TYPE:TOKEN`); `own` demands the exact division type, another
+/// country's list skips what is not one.
+fn divisions_by_id(
+    r: &Reader<'_>,
+    image: u64,
+    u: &Ui,
+    country: u64,
+    by_id: &mut BTreeMap<String, u64>,
+    own: bool,
+) -> Result<()> {
+    let (_, data, count) = r.array_header(country + u.country_divisions)?;
     for index in 0..count.min(4096) as u64 {
         let division = r.u64(data + index * 8)?;
         if r.u64(division)? != image + u.division_vtable {
-            return Err(Error::new(
-                "invalid_army_type",
-                "Exact own division required",
-            ));
+            if own {
+                return Err(Error::new(
+                    "invalid_army_type",
+                    "Exact own division required",
+                ));
+            }
+            continue;
         }
         let handle = r.read(division + u.division_handle, 8)?;
         let id = format!(
@@ -2600,15 +2644,9 @@ pub(super) fn division_ptrs(r: &Reader<'_>, image: u64, ids: &[String]) -> Resul
             u32::from_le_bytes(handle[..4].try_into().unwrap()),
             u32::from_le_bytes(handle[4..].try_into().unwrap())
         );
-        by_id.insert(id, division);
+        by_id.entry(id).or_insert(division);
     }
-    ids.iter()
-        .map(|id| {
-            by_id.get(id.as_str()).copied().ok_or_else(|| {
-                Error::new("unknown_division", format!("{id} is not an own division"))
-            })
-        })
-        .collect()
+    Ok(())
 }
 
 /// engineer 134: a division's id (`TYPE:TOKEN`, as hoi4_armies lists them) from its address.

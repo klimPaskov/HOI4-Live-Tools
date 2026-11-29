@@ -7916,3 +7916,205 @@ fn a_released_surplus_is_never_more_than_the_fronts_hold_beyond_their_battles() 
         .expect("released");
     assert_eq!(args["divisions"].as_array().unwrap().len(), 4);
 }
+
+/// The game's attack defines as hoi4_army_hq answers them (1.20.1.0), over a theatre.
+struct WithDefines<'a>(&'a Game);
+impl Tools for WithDefines<'_> {
+    fn call(&self, name: &str, args: &Value) -> Result<Value> {
+        if name == "hoi4_army_hq" {
+            return Ok(
+                json!({"defines": {"PLANNING_MAX": 0.3, "PLANNING_GAIN": 0.02,
+                "PLAN_ATTACK_MIN_ORG_FACTOR_LOW": 0.85, "PLAN_ATTACK_MIN_ORG_FACTOR_MED": 0.7,
+                "PLAN_ATTACK_MIN_ORG_FACTOR_HIGH": 0.45}}),
+            );
+        }
+        self.0.call(name, args)
+    }
+}
+
+/// hoi4_supply rows of Mitte's four divisions at these organisations.
+fn mitte_orgs(orgs: [f64; 4]) -> Value {
+    json!({"divisions": orgs.iter().enumerate()
+        .map(|(i, o)| json!({"id": format!("m{i}"), "army": "Mitte", "organisation": o}))
+        .collect::<Vec<_>>()})
+}
+
+/// hoi4_battles with `n` attacks of Mitte's first division, `lost` of them marked lost.
+fn mitte_battles(n: usize, lost: usize) -> Value {
+    json!({"list": (0..n).map(|i| {
+        let (ours, theirs) = if i < lost { (10.0, 100.0) } else { (100.0, 10.0) };
+        json!({"our_side": "attacker",
+               "attacker": {"engaged_divisions": [{"id": "m0"}], "hours_until_broken": ours},
+               "defender": {"tags": ["FRA"], "hours_until_broken": theirs}})
+    }).collect::<Vec<_>>()})
+}
+
+#[test]
+fn a_worn_front_losing_its_battles_rests_while_another_carries_the_attack_and_goes_on_rested() {
+    // w129a (28 Nov 2026): France attacked in rush at organisation 26-36 against 60-69 in
+    // Belgium, planning 0.10-0.15 against 0.25-0.38, 4-7 of 6-11 attacks marked lost
+    let game = Game::new();
+    for a in ["Mitte", "Nord"] {
+        game.unit(a, |r| {
+            r["plan_executing"] = json!(true);
+            r["planning"] = json!({"mean": 0.12});
+        });
+    }
+    let tools = WithDefines(&game);
+    let plan = json!({});
+    let op = json!({"id": "op_x"});
+    let mut mitte = unit("Mitte".into(), Role::Wing, &Value::Null, &Value::Null);
+    mitte.enemy = "FRA".into();
+    let mut nord = unit("Nord".into(), Role::Wing, &Value::Null, &Value::Null);
+    nord.enemy = "FRA".into();
+    let units = vec![mitte.clone(), nord];
+    let at_war = vec!["FRA".to_string()];
+    let mut state = State::default();
+    let roster = game.roster.borrow().clone();
+    let pace = |state: &mut State, now: GameHour| {
+        ready_pace(
+            state, &tools, &plan, "op_x", &op, &mitte, &units, &roster, &at_war, "l", now,
+        )
+        .unwrap()
+    };
+    // rested before its battles: organisation 70, nothing lost: it attacks
+    *game.supply.borrow_mut() = Some(mitte_orgs([68.0, 70.0, 70.0, 72.0]));
+    *game.battles.borrow_mut() = Some(mitte_battles(0, 0));
+    assert_eq!(pace(&mut state, START), Paced::Go);
+    // worn (its fighting half at 36.5 of 70: under the balanced 49, over the rush 31.5) and
+    // losing 6 of 9 while Nord carries the attack: it stops its arrow
+    *game.supply.borrow_mut() = Some(mitte_orgs([35.0, 38.0, 60.0, 65.0]));
+    *game.battles.borrow_mut() = Some(mitte_battles(9, 6));
+    let got = pace(&mut state, START + DAY);
+    assert!(
+        matches!(&got, Paced::Acted(l) if l.contains("attacking exhausted") && l.contains("rests")),
+        "{got:?}"
+    );
+    assert!(game
+        .orders()
+        .iter()
+        .any(|(n, a)| n == "hoi4_army_plan" && a == &json!({"army": "Mitte", "execute": false})));
+    // still worn: it rests
+    assert_eq!(pace(&mut state, START + 2 * DAY), Paced::Held);
+    // organisation back over the careful 59.5, planning within a day of its cap: it goes on
+    *game.supply.borrow_mut() = Some(mitte_orgs([62.0, 64.0, 66.0, 68.0]));
+    game.unit("Mitte", |r| r["planning"] = json!({"mean": 0.29}));
+    let roster = game.roster.borrow().clone();
+    let got = ready_pace(
+        &mut state,
+        &tools,
+        &plan,
+        "op_x",
+        &op,
+        &mitte,
+        &units,
+        &roster,
+        &at_war,
+        "l",
+        START + 6 * DAY,
+    )
+    .unwrap();
+    assert_eq!(got, Paced::Go);
+    assert!(!state.done.contains_key("op:op_x:readyheld:Mitte"));
+    // alone (Nord not executing) and still able to attack in rush: it goes on, named
+    game.unit("Nord", |r| r["plan_executing"] = json!(false));
+    *game.supply.borrow_mut() = Some(mitte_orgs([35.0, 38.0, 60.0, 65.0]));
+    let roster = game.roster.borrow().clone();
+    let mut fresh = State::default();
+    fresh.done.insert("op:op_x:orgpeak:Mitte".into(), 7000);
+    let got = ready_pace(
+        &mut fresh, &tools, &plan, "op_x", &op, &mitte, &units, &roster, &at_war, "l", START,
+    )
+    .unwrap();
+    assert_eq!(got, Paced::Go);
+    assert!(fresh.done.contains_key("op:op_x:exhausted:Mitte"));
+    assert!(fresh.op_notes["op_x:ready:Mitte"].contains("no other front carries"));
+    // without the game's defines nothing is judged
+    let mut blind = State::default();
+    blind.done.insert("op:op_x:orgpeak:Mitte".into(), 7000);
+    assert_eq!(
+        ready_pace(
+            &mut blind, &game, &plan, "op_x", &op, &mitte, &units, &roster, &at_war, "l", START,
+        )
+        .unwrap(),
+        Paced::Go
+    );
+}
+
+#[test]
+fn an_attack_at_war_commences_with_its_planning_near_the_cap_or_after_the_most_the_plan_allows() {
+    let game = Game::new();
+    game.unit("Mitte", |r| r["planning"] = json!({"mean": 0.1}));
+    *game.supply.borrow_mut() = Some(mitte_orgs([70.0, 70.0, 70.0, 70.0]));
+    let tools = WithDefines(&game);
+    let plan = json!({"war": {"rest_max_days": 5}});
+    let op = json!({"id": "op_x"});
+    let mut mitte = unit("Mitte".into(), Role::Wing, &Value::Null, &Value::Null);
+    mitte.enemy = "FRA".into();
+    let roster = game.roster.borrow().clone();
+    let mut state = State::default();
+    let wait = commence_wait(
+        &mut state, &tools, &plan, "op_x", &op, &mitte, &roster, START,
+    )
+    .expect("it waits");
+    assert!(wait.contains("planning 0.10 of 0.30"), "{wait}");
+    // planning that stood still for days stands at the cap where it is: it commences
+    assert!(commence_wait(
+        &mut state,
+        &tools,
+        &plan,
+        "op_x",
+        &op,
+        &mitte,
+        &roster,
+        START + 5 * DAY
+    )
+    .is_none());
+    // planning near the cap: at once
+    game.unit("Mitte", |r| r["planning"] = json!({"mean": 0.29}));
+    let roster = game.roster.borrow().clone();
+    assert!(commence_wait(
+        &mut State::default(),
+        &tools,
+        &plan,
+        "op_x",
+        &op,
+        &mitte,
+        &roster,
+        START
+    )
+    .is_none());
+}
+
+#[test]
+fn a_neighbours_capitulation_does_not_hold_an_operation_whose_war_is_on() {
+    // w129a: op_france waited on capitulated:BEL/HOL while France had been at war since 1939
+    let ops = vec![
+        json!({"id": "op_lowlands", "enemies": ["BEL", "HOL", "LUX"]}),
+        json!({"id": "op_france", "enemies": ["FRA"]}),
+    ];
+    let fra = &ops[1];
+    let when = json!({"all": ["at_war_with:FRA", "capitulated:BEL", "capitulated:HOL"]});
+    let at_war = vec!["FRA".to_string()];
+    assert_eq!(
+        neighbour_free(fra, &ops, &at_war, &when),
+        json!({"all": ["at_war_with:FRA"]})
+    );
+    assert_eq!(
+        neighbour_free(fra, &ops, &at_war, &json!("capitulated:BEL")),
+        Value::Null
+    );
+    // its own enemy's capitulation, a country no operation fights, or no war yet: as written
+    assert_eq!(
+        neighbour_free(fra, &ops, &at_war, &json!("capitulated:FRA")),
+        json!("capitulated:FRA")
+    );
+    assert_eq!(
+        neighbour_free(fra, &ops, &at_war, &json!("capitulated:ITA")),
+        json!("capitulated:ITA")
+    );
+    assert_eq!(neighbour_free(fra, &ops, &[], &when), when);
+    // the plan keeps its trigger with start: "trigger"
+    let kept = json!({"id": "op_france", "enemies": ["FRA"], "start": "trigger"});
+    assert_eq!(neighbour_free(&kept, &ops, &at_war, &when), when);
+}

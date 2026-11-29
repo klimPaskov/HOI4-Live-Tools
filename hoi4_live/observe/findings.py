@@ -599,6 +599,43 @@ def battles(snap):
             out.append(F("battle_low_organisation", "medium",
                          f"our attack on {where} fights at organisation {x['our_org']} "
                          f"({', '.join(x.get('our_templates') or []) or '?'})", subject=x["province"]))
+    out += attacking_exhausted(snap)
+    return out
+
+
+def attacking_exhausted(snap):
+    """ATTACKING EXHAUSTED (war engineer 146): most of our attacks are battles the game marks lost
+    while our attackers stand at less organisation than the defenders (compared with each other, no
+    bare number), or the executor names an attacker worn out and losing that may not rest. Said
+    before the days are lost: w129a (28 Nov 2026) attacked France for 45 days at organisation 26-36
+    against 60-69 in Belgium, 4-7 of every 6-11 attacks marked lost, 0.5 French losses per German."""
+    out = []
+    b = snap.get("battles") or {}
+    attacks = [x for x in (b.get("list") or []) if x.get("we") == "attacker"] if b.get("readable") else []
+    worn = [x for x in attacks
+            if x.get("winning") == "defender" and x.get("our_org") is not None
+            and x.get("their_org") is not None and x["our_org"] < x["their_org"]]
+    if attacks and 2 * len(worn) > len(attacks):
+        enemies = sorted({e for x in worn for e in (x.get("enemy") or [])})
+        org = sum(x["our_org"] for x in worn) / len(worn)
+        theirs = sum(x["their_org"] for x in worn) / len(worn)
+        plans = [x["our_planning"] for x in worn if x.get("our_planning") is not None]
+        plan_txt = f", planning {sum(plans) / len(plans):.2f}" if plans else ""
+        out.append(F("attacking_exhausted", "high",
+                     f"attacking exhausted: {len(worn)} of our {len(attacks)} attacks are battles the game marks "
+                     f"lost with our attackers at organisation {org:.0f} against the defenders' {theirs:.0f}"
+                     f"{plan_txt}: rest the worn front (stop its plan; it builds organisation and planning) while "
+                     f"another carries the attack, or attack balanced so the game keeps worn divisions out",
+                     subject="/".join(enemies) or "battles", battles=len(attacks), lost_worn=len(worn),
+                     our_org=round(org, 1), their_org=round(theirs, 1)))
+    for name, o in (g(snap, "executor", "operations", default={}) or {}).items():
+        if not isinstance(o, dict) or o.get("ended"):
+            continue
+        for army in o.get("exhausted") or []:
+            out.append(F("attacking_exhausted", "high",
+                         f"operation {name}: {army} attacks worn out and losing and no other front carries the "
+                         f"attack (the executor's attack rule): it attacks balanced; give it a fresh echelon or "
+                         f"another front to carry the attack", subject=army, owner="executor"))
     return out
 
 

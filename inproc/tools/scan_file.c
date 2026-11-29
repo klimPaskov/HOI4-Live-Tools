@@ -132,6 +132,12 @@ int main(int argc, char **argv) {
             const cmd_type *x = stage2_find(&t.st2, argv[a] + 10);
             got = x ? ((uint64_t)x->act_units_off << 16) | ((uint64_t)x->act_units_inline << 8) | x->act_units_cap : 0;
         }
+        /* engineer 145: lend-lease's three equipment pools (kind 0, 1, 2; 16 bits each, high to low) and the pool add */
+        else if (!strncmp(argv[a], "act_pools:", 10)) {
+            const cmd_type *x = stage2_find(&t.st2, argv[a] + 10);
+            got = x ? ((uint64_t)x->act_units_off << 32) | ((uint64_t)x->act_units_inline << 16) | x->act_units_cap : 0;
+        }
+        else if (!strncmp(argv[a], "act_fill:", 9)) { const cmd_type *x = stage2_find(&t.st2, argv[a] + 9); got = x ? x->act_fill_fn : 0; }
         else if (!strncmp(argv[a], "act_goal_off:", 13)) { const cmd_type *x = stage2_find(&t.st2, argv[a] + 13); got = x ? x->act_goal_off : 0; }
         /* engineer 105: a unit action's facts (move.division): its province constructor, and its offsets packed as
          * handle, path data, path count, second array, first flag byte (one byte each, high to low) */

@@ -172,6 +172,9 @@ RULES = {
     "battle_across_river": ("gameplay", "war", 3, 3, "an attack across a river fights at a penalty"),
     "battle_being_lost": ("gameplay", "war", 3, 3, "a battle being lost costs men and ground"),
     "battle_low_organisation": ("gameplay", "war", 3, 3, "attackers at low organisation lose the battle"),
+    "attacking_exhausted": ("gameplay", "war", 1, 3,
+                            "worn attackers in battles the game marks lost cost more men than the enemy's; "
+                            "a day of it is a day lost"),
     "peace_conference_open": ("gameplay", "peace", 0, 0, "a peace conference waits for its demands"),
     "events_open": ("idling", "events", 2, 3, "an open event blocks other input"),
     "events_or_decisions_timeout": ("idling", "events", 2, 3, "a choice left to time out is the game's choice"),

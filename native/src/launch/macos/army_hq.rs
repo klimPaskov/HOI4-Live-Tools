@@ -35,8 +35,12 @@ pub(super) const TOOL: &str = "hoi4_army_hq";
 /// The DLC whose feature bit the executable's scaling routine tests (see the module comment).
 pub(super) const ENGINE_GATE_DLC: &str = "Thunder at Our Gates";
 
-/// The NMilitary defines of the mechanic, in the order they are reported.
-const DEFINES: [&str; 21] = [
+/// The NMilitary defines of the mechanic, in the order they are reported; then the defines of a
+/// battle plan's attack the executor reads from the same answer (war engineer 146): the planning
+/// a division gains a day and loses a day while executing, and the organisation share below which
+/// the game's own plan does not attack with a division in each execution mode (NAI
+/// PLAN_ATTACK_MIN_ORG_FACTOR_LOW / _MED / _HIGH for careful / balanced / rush).
+const DEFINES: [&str; 26] = [
     "COMMS_MAX_DISTANCE",
     "PLANNING_CAP_COMMS_SCALING",
     "PLANNING_CAP_NO_HQ_SCALING",
@@ -58,6 +62,11 @@ const DEFINES: [&str; 21] = [
     "UNIT_LEADER_MODIFIER_COOLDOWN_MANPOWER_EXPONENT",
     "ARMY_HQ_REQUISITION_MINIMUM_REMAINING_PERCENTAGE",
     "PLANNING_MAX",
+    "PLANNING_GAIN",
+    "PLANNING_DECAY",
+    "PLAN_ATTACK_MIN_ORG_FACTOR_LOW",
+    "PLAN_ATTACK_MIN_ORG_FACTOR_MED",
+    "PLAN_ATTACK_MIN_ORG_FACTOR_HIGH",
 ];
 
 /// A define's value: a number or a `{ a, b, c }` table of numbers.
@@ -305,7 +314,7 @@ pub(super) fn call(process: &dyn Process, args: &Map<String, Value>) -> Result<V
 }
 
 pub(super) fn tool() -> Value {
-    json!({"name": "hoi4_army_hq", "description": "Read-only, no input (files of the running game only): whether army headquarters (deployable generals, 1.20) are in force in this game and what they are worth. active:false when the DLC the executable gates the mechanic on (engine_gate_dlc, Thunder at Our Gates) is not enabled: the game then scales no army's planning for want of an HQ and no HQ can be deployed, so there is nothing to do. With the DLC: worth.with_hq per proximity setting (close/medium/far = provinces behind the front) and worth.without_hq give the planning cap, planning speed, leader-modifier and ability scaling from the defines (1.20.1.0: 0.95/0.9/0.85 vs 0.8 for planning, leader modifiers x1.04 at close); deploy and withdraw days from the HQ template's manpower; the HQ battalions and their command-power cost. Every number is read from common/defines and common/units at call time (a mod's override wins), never assumed.", "inputSchema": {"type": "object", "properties": {}, "additionalProperties": false}})
+    json!({"name": "hoi4_army_hq", "description": "Read-only, no input (files of the running game only): whether army headquarters (deployable generals, 1.20) are in force in this game and what they are worth. active:false when the DLC the executable gates the mechanic on (engine_gate_dlc, Thunder at Our Gates) is not enabled: the game then scales no army's planning for want of an HQ and no HQ can be deployed, so there is nothing to do. With the DLC: worth.with_hq per proximity setting (close/medium/far = provinces behind the front) and worth.without_hq give the planning cap, planning speed, leader-modifier and ability scaling from the defines (1.20.1.0: 0.95/0.9/0.85 vs 0.8 for planning, leader modifiers x1.04 at close); deploy and withdraw days from the HQ template's manpower; the HQ battalions and their command-power cost. `defines` also carries the battle plan's attack defines (PLANNING_MAX, PLANNING_GAIN, PLANNING_DECAY and PLAN_ATTACK_MIN_ORG_FACTOR_LOW/MED/HIGH: the organisation share below which the game's plan does not attack with a division in careful/balanced/rush). Every number is read from common/defines and common/units at call time (a mod's override wins), never assumed.", "inputSchema": {"type": "object", "properties": {}, "additionalProperties": false}})
 }
 
 #[cfg(test)]

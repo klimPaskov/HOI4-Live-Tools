@@ -473,6 +473,30 @@ class Battles(unittest.TestCase):
         s = build({}, trigger="start")
         self.assertFalse(s["battles"]["readable"])
 
+    def test_attacks_lost_at_less_organisation_than_the_defender_read_attacking_exhausted(self):
+        # w129a (28 Nov 2026): France attacked at organisation 26-36, 4-7 of 6-11 attacks lost
+        def row(win, ours, theirs):
+            return {"province": 1, "we": "attacker", "winning": win, "our_org": ours,
+                    "their_org": theirs, "our_planning": 0.12, "enemy": ["FRA"]}
+        snap = {"battles": {"readable": True, "list": [
+            row("defender", 31.0, 55.0), row("defender", 28.0, 60.0), row("attacker", 40.0, 20.0)]}}
+        got = [f for f in F.attacking_exhausted(snap)]
+        self.assertEqual([f["code"] for f in got], ["attacking_exhausted"])
+        self.assertEqual(got[0]["subject"], "FRA")
+        self.assertIn("2 of our 3 attacks", got[0]["text"])
+        # most attacks won, or lost at more organisation than theirs: not exhaustion
+        snap["battles"]["list"] = [row("defender", 31.0, 55.0), row("attacker", 40.0, 20.0),
+                                   row("defender", 60.0, 50.0)]
+        self.assertEqual(F.attacking_exhausted(snap), [])
+        # the executor's own word, from its done-memory (runfiles)
+        from hoi4_live.observe import runfiles
+        ops = runfiles.operations({"op:op_france:exec": 1, "op:op_france:exhausted:Army 7": 2,
+                                   "op:op_france:readyheld:Army 9": 3})
+        self.assertEqual(ops["op_france"]["exhausted"], ["Army 7"])
+        self.assertEqual(ops["op_france"]["resting"], ["Army 9"])
+        got = F.attacking_exhausted({"executor": {"operations": ops}})
+        self.assertEqual([(f["code"], f["subject"]) for f in got], [("attacking_exhausted", "Army 7")])
+
 
 class EquipmentShort(unittest.TestCase):
     def test_a_short_archetype_names_what_its_lines_make_not_an_unread_net(self):
