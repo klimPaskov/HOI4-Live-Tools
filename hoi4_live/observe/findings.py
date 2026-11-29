@@ -639,6 +639,35 @@ def attacking_exhausted(snap):
     return out
 
 
+def war_idle_row(snap):
+    return next((r for r in (snap or {}).get("lane_turns") or []
+                 if isinstance(r, dict) and r.get("kind") == "war_idle"), None)
+
+
+def war_cadence(snap, prev=None):
+    """THE WAR'S CADENCE BY GAME DAY (war engineer 151): every game day at war that ended with no
+    war turn (none that acted, none that looked and found nothing due) is an issue with its cause,
+    as the executor counts it (`war_idle` row: `silent` days with their causes). Said for the days
+    new since the previous snapshot. p141b (29 Nov 2026): 51 of 84 war days without an acting war
+    turn, read only after the leg."""
+    row = war_idle_row(snap)
+    if not row:
+        return []
+    total = int(row.get("silent_days") or 0)
+    before = war_idle_row(prev[-1]) if prev else None
+    seen = int((before or {}).get("silent_days") or 0) if before else 0
+    new = total - seen if total >= seen else total
+    if new <= 0:
+        return []
+    days = (row.get("silent") or [])[-new:]
+    causes = "; ".join(f"day {d.get('day')}: {d.get('cause')}" for d in days[-3:])
+    return [F("war_day_without_turn", "high",
+              f"{new} game day(s) at war without a war turn since the last snapshot "
+              f"({total} of {row.get('war_days')} war days so far): {causes}",
+              subject="war cadence", owner="executor", new=new, silent_days=total,
+              war_days=row.get("war_days"))]
+
+
 def findings(snap, prev=None, state_regions=None):
     prev = prev or []
     out = from_omissions(snap)
@@ -650,6 +679,7 @@ def findings(snap, prev=None, state_regions=None):
     out += supply_and_stock(snap)
     out += affairs(snap)
     out += executor(snap)
+    out += war_cadence(snap, prev)
     out += game_flags(snap, out)
     # how long each finding has been open: consecutive earlier snapshots with the same code+subject
     for f in out:

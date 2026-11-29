@@ -333,6 +333,19 @@ pub(super) fn refresh(state: &mut State, tools: &dyn Tools, plan: &Value, now: G
                     continue;
                 }
             }
+            // ITS OWN TRIGGER HELD, PART OF ITS FORCE FREE: it prepares with its formations no
+            // running operation holds; the shared ones stay with the operation that started
+            // first (`owned` below) until they are handed on. w150a (29 Nov 2026): op_france
+            // named Panzergruppe Nord as its second wave, op_lowlands held it, so op_france
+            // waited from Poland's capitulation to the declaration hour: no group, no planning,
+            // Panzergruppe Ost still in Poland on 10 May, Luxembourg faced by nobody.
+            if !op["prepare_from"].is_null() && holds(state, tools, &op["prepare_from"], now) {
+                if let Some(why) = partial_start(state, tools, ops, op, &id) {
+                    state.done.insert(key(&id, "prep"), now);
+                    state.op_notes.insert(id.clone(), why);
+                    continue;
+                }
+            }
             state.op_notes.insert(
                 id.clone(),
                 format!("operation {id}: waits for operation {oid} (it holds the same armies) to finish"),
@@ -506,6 +519,53 @@ fn free_start(
         } else {
             format!("; the rest joins as it is handed on: {}", held.join(", "))
         }
+    ))
+}
+
+/// A FORMATION FREE (pure on the roster): the operation's formation armies (holds left out: a
+/// hold two operations share stays with the first) on the map with divisions that no running
+/// operation holds or that one handed on. Some(the note) when at least one is free.
+fn partial_start(
+    state: &State,
+    tools: &dyn Tools,
+    ops: &[Value],
+    op: &Value,
+    id: &str,
+) -> Option<String> {
+    let roster = tools.call("hoi4_armies", &json!({"threat": false})).ok()?;
+    let holder = |name: &str| -> Option<String> {
+        ops.iter().enumerate().find_map(|(j, other)| {
+            let oid = op_id(other, j);
+            (oid != id
+                && started(state, &oid)
+                && !released(state, &oid, name)
+                && army_hints(other)
+                    .iter()
+                    .any(|h| name_of(state, &roster, h) == name))
+            .then_some(oid)
+        })
+    };
+    let mut free = Vec::new();
+    let mut held = Vec::new();
+    for f in list(op, "formations") {
+        let name = name_of(state, &roster, text(&f["army"]));
+        if name.is_empty()
+            || army_row(&roster, &name).is_none_or(|r| r["division_count"].as_i64() == Some(0))
+        {
+            continue;
+        }
+        match holder(&name) {
+            None => free.push(name),
+            Some(o) => held.push(format!("{name} ({o})")),
+        }
+    }
+    if free.is_empty() {
+        return None;
+    }
+    Some(format!(
+        "operation {id}: prepares with the formations no running operation holds ({}); the rest joins as it is handed on: {}",
+        free.join(", "),
+        held.join(", ")
     ))
 }
 
@@ -975,6 +1035,29 @@ fn units(state: &State, id: &str, op: &Value, roster: &Value) -> (Vec<Unit>, Opt
             u.line = far;
         }
         out.push(u);
+    } else if let [only] = line_names
+        .iter()
+        .filter(|n| army_row(roster, n).is_some())
+        .collect::<Vec<_>>()
+        .as_slice()
+    {
+        // ONE LINE ARMY ON THE MAP AND NO GROUP (a group needs two): it carries the
+        // operation's front and offensive itself until a second line army is there to form the
+        // group with. w150a (29 Nov 2026): Armee West Süd was op_france's only line army on the
+        // map (Rhein, Garnison West, Weißrussland never formed), no group could form, no unit
+        // faced Luxembourg ("0 divisions facing it ... ()") and its war lasted to W+30.
+        if let Some(pos) = out
+            .iter()
+            .position(|u| u.name == **only && u.role == Role::Line)
+        {
+            let mut u = unit((*only).clone(), Role::Wing, &op["front"], &op["offensive"]);
+            let far = deep(state, id);
+            if !far.is_empty() {
+                u.anchor = None;
+                u.line = far;
+            }
+            out[pos] = u;
+        }
     }
     for hold in list(op, "holds") {
         let armies: Vec<String> = list(hold, "armies")
@@ -1889,7 +1972,7 @@ fn ready_pace(
     let Some(r) = ready_reading(tools, u, roster, held_since.is_none()) else {
         return Ok(Paced::Go);
     };
-    let (peak, cap, flat) = ready_peaks(state, id, u, &r, &defs, now);
+    let (peak, _, _) = ready_peaks(state, id, u, &r, &defs, now);
     let nk = format!("{id}:ready:{}", u.name);
     let Some(since) = held_since else {
         let carry = units.iter().any(|v| {
@@ -1932,9 +2015,9 @@ fn ready_pace(
                 state.done.remove(&ek);
                 let line = format!(
                     "{}: {why}: it stops its arrow and rests (front and line kept) until its \
-                     divisions hold {:.0} organisation and planning near {cap:.2}",
+                     divisions hold {:.0} organisation (the balanced attack's share)",
                     u.name,
-                    defs.org_careful * peak
+                    defs.org_balanced * peak
                 );
                 state.op_notes.insert(nk, line.clone());
                 if executing(roster, &u.name) {
@@ -1954,7 +2037,7 @@ fn ready_pace(
     };
     let waited = now.saturating_sub(since);
     let (_, rest_max) = op_limits(plan, op);
-    match ready::ready(&defs, &r, peak, cap, flat) {
+    match ready::rested(&defs, &r, peak) {
         Ok(()) => {
             state.done.remove(&hk);
             state.op_notes.insert(
@@ -2130,7 +2213,23 @@ fn winning(state: &State, id: &str, op: &Value, name: &str, now: GameHour) -> bo
 fn idle_arrows(roster: &Value, name: &str) -> bool {
     offensives(roster, name).iter().any(|off| {
         off["executing"] != json!(true) && off["divisions"].as_i64().is_none_or(|d| d > 0)
-    })
+    }) || idle_fronts(roster, name)
+}
+
+/// A FRONT OF AN ATTACKER THAT HOLDS DIVISIONS AND DOES NOT EXECUTE while another of its orders
+/// does (pure): a front drawn or given divisions after the execute (a spread onto a new border
+/// front) starts unexecuted and carries no arrow, so the arrow checks never saw it. p141b (29 Nov
+/// 2026): Panzergruppe Nord's second front (3 of 11 divisions) stood unexecuted from W+1.4, when
+/// the spread drew it, to W+8.5, when a stalled line finally sent an execute.
+fn idle_fronts(roster: &Value, name: &str) -> bool {
+    let fronts: Vec<&Value> = orders(roster, name)
+        .iter()
+        .filter(|o| o["kind"] == json!("front"))
+        .collect();
+    fronts.iter().any(|o| o["executing"] == json!(true))
+        && fronts.iter().any(|o| {
+            o["executing"] != json!(true) && o["divisions"].as_i64().is_some_and(|d| d > 0)
+        })
 }
 
 /// The read-back of the commitment: an attacker at war that does not execute (an arrow of its
@@ -3667,6 +3766,27 @@ pub(super) fn unready(state: &State, plan: &Value, target: &str) -> Option<Strin
                 && strings(op, "enemies").iter().any(|e| e == target)
         })
         .map(|(id, _)| id)
+}
+
+/// What holds an operation's prepare, from its notes: an army short against a small enemy of
+/// its opening (with the army and the numbers), the planning gate, its own wait. Sorted.
+pub(super) fn short_notes(state: &State, id: &str) -> Vec<String> {
+    let opening = format!("{id}:opening:");
+    let planning = format!("{id}:planning");
+    let supply = format!("{id}:supply_work");
+    let mut out: Vec<String> = state
+        .op_notes
+        .iter()
+        .filter(|(k, v)| {
+            (k.starts_with(&opening) && (v.contains("SHORT") || v.contains("refused")))
+                || **k == planning
+                || (**k == supply && v.contains("NOT QUEUED"))
+                || (k.as_str() == id && v.contains(" waits "))
+        })
+        .map(|(_, v)| v.clone())
+        .collect();
+    out.sort_unstable();
+    out
 }
 
 /// An operation is prepared (read back as ready, or primed: its attack reads back and only a
@@ -9895,11 +10015,14 @@ fn prepare_supply(
             shown.join("; ")
         ),
     );
+    // a railway the game did not queue for a target is that target's answer for this
+    // operation (the tool names why); a target the game refused is not asked again
     let recent = |state: &State, q: i64| {
-        state
-            .done
-            .get(&key(id, &format!("prail:{q}")))
-            .is_some_and(|t| now.saturating_sub(*t) < 30 * DAY)
+        state.done.contains_key(&key(id, &format!("prailno:{q}")))
+            || state
+                .done
+                .get(&key(id, &format!("prail:{q}")))
+                .is_some_and(|t| now.saturating_sub(*t) < 30 * DAY)
     };
     // WORTH A RAILWAY: a province short by less than one of its divisions' share of the need is
     // short by its stack, not by its line (the capacity spread takes one division off it); a
@@ -9930,7 +10053,7 @@ fn prepare_supply(
             return Ok(None);
         };
         state.done.insert(key(id, &format!("prail:{p}")), now);
-        return Ok(Some(order(
+        let line = order(
             state,
             tools,
             lease,
@@ -9941,10 +10064,12 @@ fn prepare_supply(
             ),
             "hoi4_railway_build",
             json!({"to_province": p, "to_state": s, "to_nearest_node": true, "from_nearest_node": true}),
-        )?));
+        )?;
+        supply_work_queued(state, id, p, s, n, r, &line, now);
+        return Ok(Some(line));
     };
     state.done.insert(key(id, &format!("prail:{q}")), now);
-    Ok(Some(order(
+    let line = order(
         state,
         tools,
         lease,
@@ -9955,7 +10080,64 @@ fn prepare_supply(
         ),
         "hoi4_railway_build",
         json!({"to_province": q, "from_nearest_node": true}),
-    )?))
+    )?;
+    supply_work_queued(state, id, q, s, n, r, &line, now);
+    Ok(Some(line))
+}
+
+/// THE PREPARE CONFIRMS ITS SUPPLY WORK: a railway the game took is kept in the operation's
+/// notes as queued; one it refused (a deferred order goes again) stands there as NOT QUEUED with
+/// the tool's reason and the divisions it leaves short, and its target is not asked again in
+/// this operation. p141b (29 Nov 2026): railways toward 9470 and 3283 refused 'railway_not_queued'
+/// five times, retried every ~10 days, the attackers at 45-63% of their supply need, and no note
+/// said the work was missing.
+#[allow(clippy::too_many_arguments)]
+fn supply_work_queued(
+    state: &mut State,
+    id: &str,
+    target: i64,
+    s: i64,
+    n: i64,
+    r: f64,
+    line: &str,
+    now: GameHour,
+) {
+    let nk = format!("{id}:supply_work");
+    let head = format!("operation {id}: supply work: ");
+    let mut rows: Vec<String> = state
+        .op_notes
+        .get(&nk)
+        .map(|v| {
+            v.strip_prefix(head.as_str())
+                .unwrap_or(v)
+                .split(" | ")
+                .map(str::to_string)
+                .collect()
+        })
+        .unwrap_or_default();
+    rows.retain(|row| !row.contains(&format!("province {target} ")));
+    let row = if state.last_ok == Some(true) {
+        format!("railway to province {target} (state {s}) queued")
+    } else if line.contains(": false deferred") {
+        // the war's next input turn sends it again
+        state.done.remove(&key(id, &format!("prail:{target}")));
+        return;
+    } else {
+        state
+            .done
+            .insert(key(id, &format!("prailno:{target}")), now);
+        let why = line.split(": false ").nth(1).unwrap_or(line);
+        format!(
+            "railway to province {target} (state {s}) NOT QUEUED: {n} divisions stay at {:.0}% of their need: {}",
+            r * 100.0,
+            why.chars().take(160).collect::<String>()
+        )
+    };
+    rows.push(row);
+    let keep = rows.len().saturating_sub(4);
+    state
+        .op_notes
+        .insert(nk, format!("{head}{}", rows[keep..].join(" | ")));
 }
 
 /// ARMOUR WHERE IT CAN BREAK THROUGH (`armour_ground`, on unless `false`), once a game day per

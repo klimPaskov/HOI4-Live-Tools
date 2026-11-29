@@ -1756,13 +1756,19 @@ fn diplomacy_items(
         // from the first tick of the prepare, weeks before the declaration's own `when`, so it
         // had always run out: b1f (18 Nov 2026) declared on the day its focus completed with the
         // West hold undrawn, and France took four states while no attack executed.
-        if action == "declare_war" {
-            if let Some(op) = super::plan_operation::unready(state, plan, &target) {
-                super::plan_operation::mark_due(state, &op, now);
+        // ONE HOLD FOR THE WHOLE OPENING (war engineer 151): an operation still preparing against
+        // ANY member of the opening holds every member, so the gate that holds one holds all and
+        // the group goes in one hour once the wait ends; a member gathered behind the first is
+        // never held again here. w150a (29 Nov 2026): Holland and Belgium went at 05.10 09h,
+        // Luxembourg was held 10 days by op_france's prepare and declared on 05.21.
+        if action == "declare_war" && declared.is_empty() && ready.is_empty() {
+            let held = opening_holds_by_ops(state, tools, plan, &target, now);
+            if !held.is_empty() {
                 let first = *state.done.entry(format!("declwait:{key}")).or_insert(now);
                 if now - first < OP_DECLARE_WAIT {
                     waits.push(format!(
-                        "{label}: operation {op} still preparing ({} of {} days waited)",
+                        "{label}: the opening waits for {} ({} of {} days waited), declared together",
+                        held.join("; "),
                         (now - first) / DAY,
                         OP_DECLARE_WAIT / DAY
                     ));
@@ -1881,8 +1887,21 @@ fn diplomacy_items(
         return Ok(Some(declared.join("; ")));
     }
     if declarations_only {
-        // checked again in a quarter of a game day (the predicates are reads)
+        // checked again in a quarter of a game day (the predicates are reads); a held opening
+        // stands in the notes with the army that holds it (the monitor reads it)
         state.skip(now, "mdecl", "x", DAY / 4);
+        let together: Vec<&String> = waits
+            .iter()
+            .filter(|w| w.contains("declared together"))
+            .collect();
+        if !together.is_empty() {
+            let line = together
+                .iter()
+                .map(|w| w.as_str())
+                .collect::<Vec<_>>()
+                .join("; ");
+            note(state, "diplomacy", line);
+        }
     } else if !waits.is_empty() {
         note(state, "diplomacy", waits.join("; "));
         state.skip(now, "mdip", "x", DAY);
@@ -1890,13 +1909,97 @@ fn diplomacy_items(
     Ok(None)
 }
 
-/// The enemies one opening declares together: every enemy of each plan operation that names
-/// `target` (empty when none does).
+/// THE OPENING (the declarations made in one hour): `target`, every declaration whose `when` is
+/// the same condition as `target`'s (one condition, one hour), and every enemy of each plan
+/// operation that names one of those. A declaration with no condition joins only by an
+/// operation. w150a (29 Nov 2026): Holland, Belgium and Luxembourg had the same `when`, but
+/// Luxembourg was op_france's enemy and Holland op_lowlands': the opening read {HOL, BEL} and
+/// Luxembourg went 11 days later.
 fn opening_members(plan: &Value, target: &str) -> HashSet<String> {
-    list(plan, "operations")
-        .iter()
-        .filter(|op| strings(op, "enemies").iter().any(|e| e == target))
-        .flat_map(|op| strings(op, "enemies"))
+    let mut seeds: HashSet<String> = HashSet::from([target.to_string()]);
+    if let Some(when) = declaration_item(plan, target)
+        .map(|i| &i["when"])
+        .filter(|w| !condition_empty(w))
+    {
+        for item in list(plan, "diplomacy") {
+            if dip_action(text(&item["action"])).as_deref() == Some("declare_war")
+                && item["when"] == *when
+            {
+                seeds.insert(dip_target(item));
+            }
+        }
+    }
+    let mut out = seeds.clone();
+    for op in list(plan, "operations") {
+        let enemies = strings(op, "enemies");
+        if enemies.iter().any(|e| seeds.contains(e)) {
+            out.extend(enemies);
+        }
+    }
+    if out.len() == 1 {
+        // no operation names it and no other declaration shares its hour: a lone declaration
+        out.clear();
+    }
+    out
+}
+
+fn condition_empty(when: &Value) -> bool {
+    match when {
+        Value::Null => true,
+        Value::String(s) => s.trim().is_empty(),
+        Value::Array(a) => a.is_empty(),
+        Value::Object(m) => m.is_empty(),
+        _ => false,
+    }
+}
+
+/// The operations still preparing against the opening's members whose war is still to be
+/// declared, each with what holds it (its short army notes): empty when none holds. Each such
+/// operation is marked due (its secondary steps stop holding the war).
+fn opening_holds_by_ops(
+    state: &mut State,
+    tools: &dyn Tools,
+    plan: &Value,
+    target: &str,
+    now: GameHour,
+) -> Vec<String> {
+    let mut members: Vec<String> = opening_members(plan, target).into_iter().collect();
+    if members.is_empty() {
+        members.push(target.to_string());
+    }
+    members.sort_unstable();
+    let mut ops: Vec<(String, Vec<String>)> = Vec::new();
+    for m in members {
+        let pending = m == target
+            || declaration_item(plan, &m)
+                .is_some_and(|other| !state.done.contains_key(&dip_key(other, "declare_war", &m)));
+        if !pending
+            || super::judge(state, tools, &json!(format!("at_war_with:{m}")), now) == Truth::True
+        {
+            continue;
+        }
+        let Some(op) = super::plan_operation::unready(state, plan, &m) else {
+            continue;
+        };
+        match ops.iter_mut().find(|(o, _)| *o == op) {
+            Some((_, tags)) => tags.push(m),
+            None => ops.push((op, vec![m])),
+        }
+    }
+    ops.into_iter()
+        .map(|(op, tags)| {
+            super::plan_operation::mark_due(state, &op, now);
+            let why = super::plan_operation::short_notes(state, &op);
+            format!(
+                "operation {op} still preparing (against {}){}",
+                tags.join(", "),
+                if why.is_empty() {
+                    String::new()
+                } else {
+                    format!(": {}", why.join(" / "))
+                }
+            )
+        })
         .collect()
 }
 
@@ -5934,6 +6037,92 @@ mod tests {
             declare_due_step(&mut fresh, &tools, &quiet, "l", START).unwrap(),
             None
         );
+    }
+
+    fn same_hour_plan() -> Value {
+        let when = json!({"all": ["date >= 1940.5.10"]});
+        json!({"operations": [
+                {"id": "op_low", "enemies": ["BEL", "HOL"]},
+                {"id": "op_fra", "enemies": ["FRA", "LUX"]}],
+            "diplomacy": [
+                {"id": "dow_hol", "action": "declare", "target": "HOL", "accept_widening": true, "when": when},
+                {"id": "dow_bel", "action": "declare", "target": "BEL", "accept_widening": true, "when": when},
+                {"id": "dow_den", "action": "declare", "target": "DEN", "accept_widening": true,
+                 "when": "date >= 1940.5.9"},
+                {"id": "dow_lux", "action": "declare", "target": "LUX", "accept_widening": true, "when": when}]})
+    }
+
+    #[test]
+    fn declarations_of_one_condition_are_one_opening_across_operations() {
+        // w150a (29 Nov 2026): Holland and Belgium (op_lowlands) at 05.10 09h, Luxembourg
+        // (op_france, the same `when`) 11 days later
+        let plan = same_hour_plan();
+        let members = opening_members(&plan, "HOL");
+        let mut m: Vec<&String> = members.iter().collect();
+        m.sort();
+        assert_eq!(m, ["BEL", "FRA", "HOL", "LUX"]);
+        // a declaration of another condition and no shared operation is alone
+        assert!(opening_members(&plan, "DEN").is_empty());
+        let tools = fake(vec![
+            ("hoi4_diplomacy", declare_rows(true)),
+            (
+                "hoi4_war_risk",
+                json!({"country": "HOL", "would_join": [], "borders_not_held": []}),
+            ),
+        ]);
+        let mut state = State::default();
+        state.done.insert("dip:id:dow_den".into(), 1);
+        let now = date_hour("1940.5.10").unwrap() + 9;
+        let out = declare_due_step(&mut state, &tools, &plan, "l", now)
+            .unwrap()
+            .unwrap();
+        let sent: Vec<String> = actions(&tools)
+            .iter()
+            .map(|(_, a)| text(&a["country"]).to_string())
+            .collect();
+        assert_eq!(sent, vec!["HOL", "BEL", "LUX"], "{out}");
+    }
+
+    #[test]
+    fn an_operation_preparing_against_one_member_holds_the_whole_opening_and_names_the_army() {
+        let plan = same_hour_plan();
+        let tools = fake(vec![
+            ("hoi4_diplomacy", declare_rows(true)),
+            (
+                "hoi4_war_risk",
+                json!({"country": "HOL", "would_join": [], "borders_not_held": []}),
+            ),
+        ]);
+        let mut state = State::default();
+        state.done.insert("dip:id:dow_den".into(), 1);
+        state.done.insert("op:op_fra:prep".into(), 1);
+        state.op_notes.insert(
+            "op_fra:opening:LUX".into(),
+            "operation op_fra: LUX before the war: 0 divisions facing it against 38 (Armee West Süd) SHORT: the army is filled before the declaration".into(),
+        );
+        let now = date_hour("1940.5.10").unwrap() + 9;
+        let out = declare_due_step(&mut state, &tools, &plan, "l", now).unwrap();
+        assert!(actions(&tools).is_empty(), "{out:?}");
+        // the hold stands in the notes with the operation and its short army
+        let notes = serde_json::to_string(&state.affairs.notes).unwrap();
+        assert!(
+            notes.contains("operation op_fra still preparing (against LUX)"),
+            "{notes}"
+        );
+        assert!(notes.contains("Armee West Süd"), "{notes}");
+        assert!(notes.contains("declared together"), "{notes}");
+        // the wait ends for all at once: the three in one pass
+        let later = now + OP_DECLARE_WAIT;
+        state.pcache = None;
+        state.bad.clear();
+        let out = declare_due_step(&mut state, &tools, &plan, "l", later)
+            .unwrap()
+            .unwrap();
+        let sent: Vec<String> = actions(&tools)
+            .iter()
+            .map(|(_, a)| text(&a["country"]).to_string())
+            .collect();
+        assert_eq!(sent, vec!["HOL", "BEL", "LUX"], "{out}");
     }
 
     #[test]

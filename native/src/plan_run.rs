@@ -1085,7 +1085,33 @@ pub(super) struct WarWatch {
     /// The longest gap between two acting war turns with what took the wall and how many war
     /// orders waited in it (hours, from, to, instead, deferred).
     longest_acted_gap: Option<(GameHour, GameHour, GameHour, String, u64)>,
+    /// THE WAR'S CADENCE BY GAME DAY (war engineer 151): the day being counted, the war days
+    /// seen, and every war day that ended with no war turn (neither one that acted nor one that
+    /// looked and found nothing due) with its cause; the newest [`SILENT_KEPT`] are kept.
+    /// p141b (29 Nov 2026): 51 of 84 war days without an acting turn, read only after the leg.
+    day: Option<WarDay>,
+    /// The last war turn that looked and found nothing due while nothing waited (the watchdog's
+    /// clock starts again from it, see [`WarWatch::blocker`]).
+    last_looked: Option<GameHour>,
+    war_days: u32,
+    silent_days: u32,
+    silent: Vec<(i64, String)>,
 }
+
+/// One game day of the war's cadence (see [`WarWatch::roll`]).
+#[derive(Default, Clone, Debug)]
+pub(super) struct WarDay {
+    day: i64,
+    war: bool,
+    ticks: u32,
+    offers: u32,
+    acted: u32,
+    looked: u32,
+    deferred: u64,
+}
+
+/// The silent war days the gate row keeps (the newest).
+const SILENT_KEPT: usize = 30;
 
 /// Whether the war's turn runs by command alone (its mouse orders wait for its next input tick):
 /// while an operation acts and the lanes are owed the input, unless a declaration is due or the
@@ -1109,6 +1135,95 @@ impl WarWatch {
     /// `n` war orders waited for the input in this offer.
     fn deferred(&mut self, n: u64) {
         self.deferred_since += n;
+        if let Some(d) = self.day.as_mut() {
+            d.deferred += n;
+        }
+    }
+
+    /// A tick at `now`; `war`: at war. A game day that ended at war with no war turn (none that
+    /// acted, none that looked and found nothing due) is a silent day with its cause; a day no
+    /// tick reached at all while at war is one too. Pure.
+    fn roll(&mut self, now: GameHour, war: bool) {
+        let today = now.div_euclid(DAY);
+        match self.day.as_mut() {
+            Some(d) if d.day == today => {
+                d.war |= war;
+                d.ticks += 1;
+                return;
+            }
+            _ => {}
+        }
+        if let Some(prev) = self.day.take() {
+            if prev.war {
+                self.war_days += 1;
+                if prev.acted == 0 && prev.looked == 0 {
+                    let cause = self.silent_cause(&prev);
+                    self.silent_push(prev.day, cause);
+                }
+                // days between two ticks at war: no tick reached them
+                if war {
+                    for skipped in prev.day + 1..today {
+                        self.war_days += 1;
+                        self.silent_push(
+                            skipped,
+                            format!(
+                                "no executor tick in this game day (the tick before began on day {}): the wall went to: {}",
+                                prev.day,
+                                Self::line_of(&self.acted_instead)
+                            ),
+                        );
+                    }
+                }
+            }
+        }
+        self.day = Some(WarDay {
+            day: today,
+            war,
+            ticks: 1,
+            ..WarDay::default()
+        });
+    }
+
+    /// Why a war day had no war turn; pure.
+    fn silent_cause(&self, d: &WarDay) -> String {
+        let wall = Self::line_of(&self.acted_instead);
+        if d.offers == 0 {
+            format!(
+                "the war's turn was not offered in {} tick(s): the wall went to: {wall}",
+                d.ticks
+            )
+        } else if d.deferred > 0 {
+            format!(
+                "offered {} time(s), {} war order(s) waited for the input every time: the wall went to: {wall}",
+                d.offers, d.deferred
+            )
+        } else {
+            format!(
+                "offered {} time(s), no turn reached its end: the wall went to: {wall}",
+                d.offers
+            )
+        }
+    }
+
+    fn silent_push(&mut self, day: i64, cause: String) {
+        self.silent_days += 1;
+        self.silent.push((day, cause));
+        if self.silent.len() > SILENT_KEPT {
+            self.silent.remove(0);
+        }
+    }
+
+    /// The war's turn ran and found nothing due (no order sent, none deferred): a turn of the
+    /// day's cadence, and no sign of a held war for the watchdog. p141b (29 Nov 2026): 'no
+    /// acting war turn for 28 game hours while an operation executes' 26 times with 0 orders
+    /// waiting, op_france waiting for its date.
+    fn looked(&mut self, now: GameHour) {
+        if let Some(d) = self.day.as_mut() {
+            d.looked += 1;
+        }
+        if self.last_acted.is_some() && self.deferred_since == 0 {
+            self.last_looked = Some(now);
+        }
     }
 
     /// What ran since the last offer, the costliest first; pure.
@@ -1134,7 +1249,7 @@ impl WarWatch {
     /// for longer than its limit: how long, what took the wall since its last acting turn and
     /// how many of its orders waited for the input (None while it acts in time); pure.
     fn blocker(&self, now: GameHour) -> Option<String> {
-        let last = self.last_acted?;
+        let last = self.last_acted?.max(self.last_looked.unwrap_or(0));
         let idle = now.saturating_sub(last);
         (self.limit > 0 && idle > self.limit).then(|| {
             format!(
@@ -1154,9 +1269,13 @@ impl WarWatch {
     /// The war's turn is offered at `now`; `executing`: an operation executes; `limit`: game hours.
     fn offered(&mut self, now: GameHour, executing: bool, limit: GameHour) {
         self.limit = limit;
+        if let Some(d) = self.day.as_mut() {
+            d.offers += 1;
+        }
         if !executing {
             self.last_offer = None;
             self.last_acted = None;
+            self.last_looked = None;
             self.instead.clear();
             self.acted_instead.clear();
             self.deferred_since = 0;
@@ -1180,6 +1299,9 @@ impl WarWatch {
 
     /// The war's turn acted at `now` while an operation executed.
     fn acted(&mut self, now: GameHour) {
+        if let Some(d) = self.day.as_mut() {
+            d.acted += 1;
+        }
         if let Some(prev) = self.last_acted {
             let gap = now.saturating_sub(prev);
             self.longest_acted = self.longest_acted.max(gap);
@@ -1200,7 +1322,10 @@ impl WarWatch {
 
     /// The gate's row; None before any offer while an operation executed; pure.
     fn row(&self) -> Option<Value> {
-        let (gap, from, to, instead) = self.longest.clone()?;
+        if self.longest.is_none() && self.war_days == 0 {
+            return None;
+        }
+        let (gap, from, to, instead) = self.longest.clone().unwrap_or_default();
         let mut row = json!({"kind": "war_idle", "lane": "(war)",
             "limit_hours": self.limit,
             "over": self.over,
@@ -1208,7 +1333,10 @@ impl WarWatch {
             "from": from,
             "to": to,
             "instead": instead,
-            "longest_acted_hours": self.longest_acted});
+            "longest_acted_hours": self.longest_acted,
+            "war_days": self.war_days,
+            "silent_days": self.silent_days,
+            "silent": self.silent.iter().map(|(d, why)| json!({"day": d, "hour": d * DAY, "cause": why})).collect::<Vec<_>>()});
         if let Some((_, from, to, instead, deferred)) = &self.longest_acted_gap {
             row["acted_from"] = json!(from);
             row["acted_to"] = json!(to);
@@ -3226,6 +3354,8 @@ fn lanes_turns(
     now: GameHour,
 ) -> Result<Tick> {
     state.sched.begin_tick(now);
+    let at_war = state.war_active;
+    state.sched.war_watch.roll(now, at_war);
     trace_lanes(now, "tick");
     let many = plan["scheduler"]["many_lanes"] != json!(false);
     let started = std::time::Instant::now();
@@ -3768,6 +3898,11 @@ fn war_lane_turn(
             now,
             &format!("war_turn by command: {deferred} order(s) wait for its input turn"),
         );
+    }
+    // a turn that found nothing due (no order, none deferred) looked: the war's cadence holds
+    if line.is_none() && deferred == 0 {
+        state.sched.war_watch.looked(now);
+        trace_lanes(now, "war_turn quiet: nothing due");
     }
     // every order of the turn waited for the input: nothing was done, the lanes have the tick
     let line = line.filter(|_| !(by_command_only && state.sched.acts_sent == sent && deferred > 0));
