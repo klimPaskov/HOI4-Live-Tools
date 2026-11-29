@@ -2387,6 +2387,12 @@ impl State {
             .act_seconds
             .unwrap_or_else(|| began.elapsed().as_secs());
         self.last_ok = Some(matches!(&result, Ok((true, _))));
+        if self.last_ok == Some(true) {
+            // the last order of this tool the game took: a lane's due rows count their idle
+            // days from it (plan_omissions `lanes_due`)
+            self.done
+                .insert(format!("{}{name}", plan_omissions::TOOL_OK), self.clock);
+        }
         match &result {
             // Refused before input because the land is not held yet (railway ends or the land
             // between): the step waits for it on game time; the ledger would give the order up
@@ -18780,6 +18786,43 @@ mod tests {
             sp_actions(&tools).last().unwrap().1,
             json!({"facility_id": 3, "project": "sp_land_c"})
         );
+    }
+
+    #[test]
+    fn a_lane_with_due_rows_and_no_order_for_a_month_is_named() {
+        // plan 148 (29 Nov 2026): the officer corps, intelligence, generals and fleets sat a year
+        // with plan rows due and no monitor issue
+        let tools = fake(vec![]);
+        let plan = json!({
+            "officer_corps": [{"slot": "army:0", "spirit": "Political Loyalty", "cost": 20}],
+            "navy": {"fleets": [{"fleet": "Kriegsmarine", "admiral": "Erich Raeder"}]}});
+        let mut state = State::default();
+        assert!(plan_omissions::lanes_due(&mut state, &tools, &plan, START).is_empty());
+        assert!(plan_omissions::lanes_due(&mut state, &tools, &plan, START + 29 * DAY).is_empty());
+        assert_eq!(
+            plan_omissions::lanes_due(&mut state, &tools, &plan, START + 30 * DAY),
+            vec![("officer_corps", 1, 30 * DAY), ("navy", 1, 30 * DAY)]
+        );
+        // an order of the rule's tool the game took restarts its month; the other rule stays
+        state.done.insert(
+            format!("{}hoi4_officer_corps", plan_omissions::TOOL_OK),
+            START + 20 * DAY,
+        );
+        state
+            .done
+            .insert("nadm:kriegsmarine".into(), START + 25 * DAY);
+        assert!(plan_omissions::lanes_due(&mut state, &tools, &plan, START + 30 * DAY).is_empty());
+        assert!(!state.done.contains_key("lanedue:navy"));
+        assert_eq!(
+            plan_omissions::lanes_due(&mut state, &tools, &plan, START + 50 * DAY),
+            vec![("officer_corps", 1, 30 * DAY)]
+        );
+        // bought: nothing is due and the count clears
+        state
+            .done
+            .insert("ofc:army:0:Political Loyalty".into(), START + 60 * DAY);
+        assert!(plan_omissions::lanes_due(&mut state, &tools, &plan, START + 90 * DAY).is_empty());
+        assert!(!state.done.contains_key("lanedue:officer_corps"));
     }
 
     #[test]

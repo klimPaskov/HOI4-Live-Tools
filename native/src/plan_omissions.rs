@@ -16,7 +16,9 @@
 //! trains: logistics strikes or captures eat it; with fewer trains than the network needs
 //! supply drops to MIN_TRAIN_SUPPLY_FACTOR 0.5), train_line_missing (no line makes trains at
 //! all), starving_hubs_low:<army> (an army below the supply floor whose hubs are not fully
-//! motorised). Each read is a pure memory read (no input),
+//! motorised), lane_due_idle:<rule> (the officer corps, the command-power traits, the agency,
+//! special projects or fleet admirals with plan rows due and no order of that rule taken by the
+//! game for a month, with the rule's own cause). Each read is a pure memory read (no input),
 //! once a game day with the alerts.
 use super::{list, text, GameHour, State, Tools, DAY};
 use serde_json::{json, Value};
@@ -514,6 +516,21 @@ pub(super) fn derived(
             ));
         }
     }
+    // lanes with plan rows due and no order of theirs taken for a month
+    for (rule, rows, idle) in lanes_due(state, tools, plan, now) {
+        let item = format!("lane_due_idle:{rule}");
+        let cause = lane_cause(state, rule, now);
+        open.push((
+            item,
+            format!(
+                "{rows} due plan row(s) of {rule} and no {rule} order taken by the game for {} days: {}",
+                idle / DAY,
+                due_what(rule)
+            ),
+            rule,
+            Some(cause),
+        ));
+    }
     let seen: Vec<String> = open.iter().map(|(i, ..)| i.clone()).collect();
     let since: &mut HashMap<String, GameHour> = &mut state.manage.derived_since;
     since.retain(|k, _| seen.contains(k));
@@ -523,6 +540,182 @@ pub(super) fn derived(
             row(&item, (now - first) / DAY, todo, owner, note.as_deref())
         })
         .collect()
+}
+
+/// The done-memory prefix of a tool's last order the game took (`State::act`).
+pub(super) const TOOL_OK: &str = "toolok:";
+/// The done-memory prefix of the hour a rule's plan rows were first seen due without its order.
+pub(super) const DUE_SINCE: &str = "lanedue:";
+/// How long a rule may hold due plan rows without one order taken: a month, the slowest cadence
+/// of the rules (the officer corps, the agency and the command-power rule look weekly at most).
+const LANE_DUE_IDLE: GameHour = 30 * DAY;
+
+/// The rules whose plan rows can sit due while the lane does nothing (plan 148, ask 9: the
+/// officer corps, special projects, intelligence, generals and fleets idle for a year with rows
+/// due), and the tools their orders go through.
+const DUE_RULES: [(&str, &[&str]); 5] = [
+    ("officer_corps", &["hoi4_officer_corps"]),
+    ("cp_spend", &["hoi4_general_trait"]),
+    (
+        "intelligence",
+        &[
+            "hoi4_agency_create",
+            "hoi4_agency_upgrade",
+            "hoi4_operative_recruit",
+            "hoi4_operative_assign",
+            "hoi4_operation_start",
+        ],
+    ),
+    ("special_projects", &["hoi4_special_project_assign"]),
+    ("navy", &["hoi4_fleet_admiral"]),
+];
+
+fn due_what(rule: &str) -> &'static str {
+    match rule {
+        "officer_corps" => "the plan's officer_corps spirits whose when holds and are not bought",
+        "cp_spend" => "the plan's commanders traits not given while command power sits at its cap",
+        "intelligence" => "the plan's agency and operatives not founded or recruited",
+        "special_projects" => "a facility free while a project of its kind is open",
+        "navy" => "the plan's fleet admirals not assigned",
+        _ => "due plan rows",
+    }
+}
+
+/// Whether a plan row's `when` holds now (no `when` holds).
+fn holds(state: &mut State, tools: &dyn Tools, when: &Value, now: GameHour) -> bool {
+    match when {
+        Value::Null => true,
+        Value::String(s) if s.trim().is_empty() => true,
+        w => super::judge(state, tools, w, now) == super::Truth::True,
+    }
+}
+
+/// How many of `rule`'s plan rows are due now and not done (each rule's own done-memory).
+fn due_count(
+    state: &mut State,
+    tools: &dyn Tools,
+    plan: &Value,
+    rule: &str,
+    now: GameHour,
+) -> usize {
+    match rule {
+        "officer_corps" => {
+            let rows: Vec<Value> = list(plan, "officer_corps").to_vec();
+            let mut due = 0;
+            for e in &rows {
+                let open = super::plan_xp::spirit_key(e).is_some_and(|k| {
+                    !state.done.contains_key(&k) && super::plan_manage::ofc_refused(state, &k) < 3
+                });
+                if open && holds(state, tools, &e["when"], now) {
+                    due += 1;
+                }
+            }
+            due
+        }
+        "cp_spend" => {
+            if cp_stuck(&state.manage.cp_samples).is_none() {
+                return 0;
+            }
+            list(plan, "commanders")
+                .iter()
+                .flat_map(|c| {
+                    let g = text(&c["general"]).to_string();
+                    super::strings(c, "traits")
+                        .into_iter()
+                        .map(move |t| (g.clone(), t))
+                })
+                .filter(|(g, t)| {
+                    !g.is_empty()
+                        && !state.done.contains_key(&format!("cps:{g}:{t}"))
+                        && !state.done.contains_key(&format!("cpx:{g}:{t}"))
+                })
+                .count()
+        }
+        "intelligence" => {
+            let cfg = plan["intelligence"].clone();
+            if !cfg.is_object() || !holds(state, tools, &cfg["when"], now) {
+                return 0;
+            }
+            let agency = usize::from(
+                cfg["agency"] == json!(true) && !state.done.contains_key("intel:agency"),
+            );
+            let wanted = match &cfg["operatives"] {
+                Value::Number(n) => n.as_u64().unwrap_or(0).min(16) as usize,
+                Value::Array(v) => v.len().min(16),
+                _ => 0,
+            };
+            let recruited = (0..16)
+                .take_while(|i| state.done.contains_key(&format!("intel:op:{i}")))
+                .count();
+            agency + wanted.saturating_sub(recruited)
+        }
+        "special_projects" => {
+            if !plan["special_projects"].is_object() {
+                return 0;
+            }
+            tools
+                .call("hoi4_special_projects", &json!({}))
+                .map(|read| idle_facilities(&read).len())
+                .unwrap_or(0)
+        }
+        "navy" => super::plan_military::admiral_plans(&plan["navy"])
+            .iter()
+            .filter(|(fleet, _)| {
+                !state.done.keys().any(|k| {
+                    k.strip_prefix("nadm:")
+                        .is_some_and(|f| super::plan_military::same_name(f, fleet))
+                })
+            })
+            .count(),
+        _ => 0,
+    }
+}
+
+/// The rules with plan rows due and no order of theirs taken by the game for LANE_DUE_IDLE:
+/// (rule, rows due, idle game hours). A rule's idle time runs from the later of the hour its
+/// rows were first seen due and its tools' last order taken; no row due clears it.
+pub(super) fn lanes_due(
+    state: &mut State,
+    tools: &dyn Tools,
+    plan: &Value,
+    now: GameHour,
+) -> Vec<(&'static str, usize, GameHour)> {
+    let mut out = Vec::new();
+    for (rule, rule_tools) in DUE_RULES {
+        let key = format!("{DUE_SINCE}{rule}");
+        let rows = due_count(state, tools, plan, rule, now);
+        if rows == 0 {
+            state.done.remove(&key);
+            continue;
+        }
+        let since = *state.done.entry(key).or_insert(now);
+        let acted = rule_tools
+            .iter()
+            .filter_map(|t| state.done.get(&format!("{TOOL_OK}{t}")).copied())
+            .max();
+        let from = acted.map_or(since, |a| a.max(since));
+        let idle = now.saturating_sub(from);
+        if idle >= LANE_DUE_IDLE {
+            out.push((rule, rows, idle));
+        }
+    }
+    out
+}
+
+/// Why `rule` did not act: its own last note, else what its lane said at its turns (or that it
+/// never had a turn: the scheduler's silence).
+fn lane_cause(state: &State, rule: &str, now: GameHour) -> String {
+    let own = super::plan_manage::note_of(state, rule)
+        .or_else(|| super::plan_affairs::note_of(state, rule))
+        .or_else(|| super::plan_military::note_of(state, rule))
+        .or_else(|| super::plan_seams::note_of(state, rule));
+    let lane = super::lane_reason(state, rule, now).map(|(r, _)| r);
+    match (own, lane) {
+        (Some(n), Some(l)) => format!("{rule}: {n}; {l}"),
+        (Some(n), None) => format!("{rule}: {n}"),
+        (None, Some(l)) => l,
+        (None, None) => format!("{rule}: no note and no lane turn recorded"),
+    }
 }
 
 #[cfg(test)]

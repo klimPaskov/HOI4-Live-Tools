@@ -7695,7 +7695,12 @@ pub(super) fn day0_step(
         return Ok(None);
     }
     let first = state.con.baseline.is_none_or(|b| b >= now);
-    let other_work = state.done.keys().any(|k| k != KEY);
+    // the executor's own bookkeeping (a tool's last order taken, a rule's due rows) is no work
+    let other_work = state.done.keys().any(|k| {
+        k != KEY
+            && !k.starts_with(super::plan_omissions::TOOL_OK)
+            && !k.starts_with(super::plan_omissions::DUE_SINCE)
+    });
     let paused = || {
         tools
             .call("hoi4_overview", &json!({}))

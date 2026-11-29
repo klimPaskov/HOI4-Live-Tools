@@ -106,6 +106,10 @@ RULES = {
     "conscription_above_need": ("gameplay", "politics", 30, 60,
                                 "a law's penalties paid for men nobody trains; a month covers the training rows' "
                                 "catch-up"),
+    "lane_due_idle": ("idling", None, 0, 0,
+                      "the executor names it only after a month with plan rows due and no order of the rule "
+                      "taken by the game (the slowest rule cadence), with the rule's own cause: it is late on "
+                      "sight"),
     "lane_wait_outlived": ("idling", None, 0, 0,
                            "the owning rule has said the same thing past the row's own deadline: the wait "
                            "outlived its reason"),
