@@ -519,13 +519,12 @@ def _divisions(a, sit):
     for x in a.division or []:
         name, _, n = x.rpartition(":")
         asked[name or x] = int(n) if n.isdigit() else 1
-    for name, n in sorted(counts.items(), key=lambda kv: str(kv[0])):
-        if name in asked:
+    from hoi4facts.evaluators import logistics
+    for d in logistics.fielded_divisions(sit, b):
+        if d["template"] in asked or not d["fuel"]:
             continue
-        bats, sup = divstats.template_units(tpls.get(name) or {})
-        div = b.division(bats, sup) or {}
-        if div.get("fuel"):
-            out.append({"name": f"{name} (fielded)", "count": n, "fuel": div["fuel"], "supply": div.get("supply", 0.0)})
+        out.append({"name": f"{d['template']} (fielded)", "count": d["count"], "fuel": d["fuel"],
+                    "supply": d.get("supply", 0.0)})
     for name, n in asked.items():
         if name in tpls:
             bats, sup = divstats.template_units(tpls[name])

@@ -109,6 +109,8 @@ def run(spec, game_dir, mods=(), dlcs=None):
                                         fighter_ratio=spec.get("fighter_ratio"), war_date=war,
                                         front=out.get("force") if (out.get("force") or {}).get("battle_width") else None))
     step("fuel", lambda: _fuel(wsit, enemies, out, war, spec.get("war_days") or 30, spec.get("fuel_build_date")))
+    step("fuel_peace", lambda: _ev("logistics").peace_fuel(sit, war, exercise="all", floor=(out.get("fuel") or {}).get(
+        "training_budget", {}).get("floor")) if war else None)
     step("training", lambda: _ev("production").training(sit, "line", count=(out.get("force") or {}).get("missing"),
                                                          need_date=war, enemies=enemies) if war else None)
     step("experience", lambda: _ev("experience").evaluate(sit))
@@ -200,6 +202,10 @@ def summary(d):
     put("fuel_refineries", lambda: d["fuel"]["refineries_for_shortfall"]["count"])
     put("fuel_silos", lambda: d["fuel"]["silos"]["count"])
     put("air_training_planes", lambda: d["fuel"]["training_budget"]["planes_until_war"])
+    put("fuel_peace_exercise_per_day", lambda: round(24 * sum(x["hour"] for x in d["fuel_peace"]["rows"]
+                                                              if x["name"].startswith("exercise")), 1))
+    put("fuel_peace_income_per_day", lambda: round(24 * d["fuel_peace"]["income"]["hour"], 1))
+    put("fuel_peace_zero_date", lambda: d["fuel_peace"]["zero_date"])
     put("training_at_once", lambda: d["training"]["in_training"])
     for br in ("army", "navy", "air"):
         put(f"xp_{br}_income", lambda br=br: d["experience"][br]["income"])
@@ -302,6 +308,15 @@ def lines(data, args_text):
                    + f"); training {tb.get('planes_until_war')} planes through the peace at floor {tb.get('floor')} "
                    f"({tb.get('planes_steady')} once the stock is at the floor, {tb.get('planes_per_extra_refinery')} per "
                    f"extra refinery) ({cmd} fuel {w} {en} --war-date {data['war_date']} --war-days {fu.get('war_days')})")
+    fp = data.get("fuel_peace")
+    if fp:
+        ex = [x for x in fp["rows"] if x["name"].startswith("exercise") and x["hour"]]
+        out.append(f"- [C] computed peace fuel: income {fp['income']['hour'] * 24:,.1f} a day; every army exercising "
+                   f"burns {sum(x['hour'] for x in ex) * 24:,.1f} a day ("
+                   + ", ".join(x["name"].replace("exercise: ", "") for x in ex) + "; infantry burns nothing)"
+                   + (f": zero on {fp['zero_date']}, so exercise only the armies without these divisions"
+                      if fp.get("zero_date") else "")
+                   + f" ({cmd} fuel-peace {base} --until {data['war_date']} --exercise all)")
     tr = data.get("training")
     if tr:
         out.append(f"- [C] computed training: {tr['in_training']} line divisions in training at once ({tr['binding']}) "
