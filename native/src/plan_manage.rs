@@ -8531,6 +8531,38 @@ fn naval_queue_decide(
     ))
 }
 
+/// An empty naval line (0 dockyards asked) beside another line of the same equipment: it builds
+/// nothing and only lengthens the list (bu161c, 29 Nov 2026: ~400 empty convoy_1 lines from the
+/// floor step's adds; new lines could no longer be read back, so the 1937 fighter line was
+/// refused as action_uncertain). The highest index first; when every line of the equipment is
+/// empty the lowest one stays.
+fn empty_naval_duplicate(read: &[Value]) -> Option<(i64, String)> {
+    let naval: Vec<(i64, &str, i64)> = read
+        .iter()
+        .filter(|l| l["line_kind"] == json!("naval"))
+        .map(|l| {
+            (
+                l["entry_index"].as_i64().unwrap_or(-1),
+                text(&l["equipment_id"]),
+                l["factory_counters"]["requested_factories_raw_signed"]
+                    .as_i64()
+                    .unwrap_or(0),
+            )
+        })
+        .filter(|l| l.0 >= 0 && !l.1.is_empty())
+        .collect();
+    naval
+        .iter()
+        .filter(|l| l.2 == 0)
+        .filter(|l| {
+            naval
+                .iter()
+                .any(|o| o.1 == l.1 && o.0 != l.0 && (o.2 > 0 || o.0 < l.0))
+        })
+        .max_by_key(|l| l.0)
+        .map(|l| (l.0, l.1.to_string()))
+}
+
 /// Rule: the start naval queue (manage.off "naval_queue"): hulls the plan does not name are
 /// removed once their ship in progress is under half built (PR06, PR07). The game's
 /// "outdated equipment in production" alert for a hull the plan does name is the plan's choice
@@ -8549,6 +8581,22 @@ fn naval_queue_rule(
     let Ok(read) = all_lines(tools) else {
         return Ok(None);
     };
+    if let Some((index, equipment)) = empty_naval_duplicate(&read) {
+        let (ok, why) = state.act(
+            tools,
+            lease,
+            "hoi4_production_set",
+            json!({"line": index, "equipment": equipment, "factories": 0}),
+            "nq",
+        )?;
+        // the next empty duplicate on the next tick; a refusal rests a day
+        state.skip(now, "mnq", "x", if ok { 0 } else { DAY });
+        let line = format!(
+            "closed empty {equipment} line {index} (0 dockyards beside another {equipment} line): {ok}"
+        );
+        note(state, "naval_queue", line.clone());
+        return Ok(Some(format!("naval queue: {line} {why}")));
+    }
     let naval: Vec<(i64, String, Option<f64>)> = read
         .iter()
         .filter(|l| l["line_kind"] == json!("naval"))
@@ -14564,6 +14612,29 @@ mod tests {
                 .collect();
             assert!(convoy.is_empty(), "with_line {with_line}: {convoy:?}");
         }
+    }
+
+    #[test]
+    fn empty_duplicate_naval_lines_close_highest_first_and_one_stays() {
+        let row = |i: i64, eq: &str, n: i64| {
+            json!({"entry_index": i, "line_kind": "naval", "equipment_id": eq,
+                   "factory_counters": {"requested_factories_raw_signed": n}})
+        };
+        let mil = json!({"entry_index": 0, "line_kind": "military", "equipment_id": "convoy_1",
+                         "factory_counters": {"requested_factories_raw_signed": 0}});
+        let read = vec![
+            mil.clone(),
+            row(1, "convoy_1", 5),
+            row(2, "convoy_1", 0),
+            row(3, "ship_hull_light_2", 0),
+            row(4, "convoy_1", 0),
+        ];
+        assert_eq!(empty_naval_duplicate(&read), Some((4, "convoy_1".into())));
+        // all empty: the lowest stays, the rest go
+        let read = vec![row(5, "convoy_1", 0), row(6, "convoy_1", 0)];
+        assert_eq!(empty_naval_duplicate(&read), Some((6, "convoy_1".into())));
+        let read = vec![row(5, "convoy_1", 0), row(3, "ship_hull_light_2", 0), mil];
+        assert_eq!(empty_naval_duplicate(&read), None);
     }
 
     #[test]
