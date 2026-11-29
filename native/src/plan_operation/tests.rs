@@ -7857,10 +7857,41 @@ fn surplus_bed(receiver_limit: Option<i64>) -> (Game, Value, Value, Vec<Unit>, V
          "formations": [{"army": "WestB", "role": "wing"}]}]});
     let op = plan["operations"][0].clone();
     let units = vec![unit("Mitte".into(), Role::Line, &Value::Null, &Value::Null)];
-    let wars = json!({"wars": {"enemies": ["BEL"]},
+    // the next operation's enemy is at war with us too: its war is due
+    let wars = json!({"wars": {"enemies": ["BEL", "FRA"]},
         "borders": [{"neighbour_tag": "BEL", "neighbour_states": [6],
                      "own_border_states": [980], "uncovered_own_border_states": []}]});
     (game, plan, op, units, wars)
+}
+
+#[test]
+fn a_fighting_operation_gives_no_surplus_to_a_next_operation_that_is_not_due() {
+    // w155a: op_france's surplus went to op_sov, at peace with the Soviet Union
+    let (game, plan, op, units, _) = surplus_bed(Some(24));
+    let wars = json!({"wars": {"enemies": ["BEL"]},
+        "borders": [{"neighbour_tag": "BEL", "neighbour_states": [6],
+                     "own_border_states": [980], "uncovered_own_border_states": []}]});
+    let mut state = State::default();
+    state.done.insert(key("op_low", "exec"), START - 3 * DAY);
+    let roster = game.roster.borrow().clone();
+    for t in [START, START + DAY / 2, START + DAY, START + 2 * DAY] {
+        let _ = stacking(
+            &mut state, &game, &plan, "op_low", &op, &units, &roster, &wars, "l", t,
+        );
+    }
+    assert!(!game.orders().iter().any(|(n, _)| n == "hoi4_army_detach"));
+    let note = state
+        .op_notes
+        .get("op_low:surplus")
+        .cloned()
+        .unwrap_or_default();
+    assert!(note.contains("stay with it"), "{note}");
+    // once the operation's own enemy has capitulated (the game's flag), the surplus may leave
+    let next = &plan["operations"][1];
+    let done = json!({"wars": {"enemies": ["BEL"],
+        "wars": [{"enemy": {"tag": "BEL"}, "enemy_capitulated": true}]}});
+    assert!(surplus_may_leave(&op, next, &done));
+    assert!(!surplus_may_leave(&op, next, &wars));
 }
 
 #[test]
@@ -8327,4 +8358,117 @@ fn a_neighbours_capitulation_does_not_hold_an_operation_whose_war_is_on() {
     // the plan keeps its trigger with start: "trigger"
     let kept = json!({"id": "op_france", "enemies": ["FRA"], "start": "trigger"});
     assert_eq!(neighbour_free(&kept, &ops, &at_war, &when), when);
+}
+
+#[test]
+fn a_finished_operations_force_joins_the_next_operation_that_attacks_already() {
+    // w155a: op_lowlands ended at W+10.5 while op_france attacked; its four armies (81
+    // divisions) stood on the idle-army hold's front to W+35
+    let game = Game::new();
+    for a in ["Mitte", "Sued", "Panzer", "Nord", "Other"] {
+        game.unit(a, |r| r["division_count"] = json!(12));
+    }
+    let plan = json!({"war": {"me": "GER"}, "operations": [
+        {"id": "op_low", "enemies": ["BEL"], "on_capitulation": {"next": "op_fra"},
+         "formations": [{"army": "Mitte", "role": "line"}, {"army": "Sued", "role": "line"},
+                        {"army": "Panzer", "role": "mobile"}, {"army": "Nord", "role": "wing"},
+                        {"army": "Other", "role": "line"}]},
+        {"id": "op_fra", "enemies": ["FRA"], "front": {"enemy": "FRA", "own_states": [42]},
+         "offensive": {"target_line": [18, 29, 785]},
+         "formations": [{"army": "WestB", "role": "wing"}]}]});
+    let low = plan["operations"][0].clone();
+    let fra = plan["operations"][1].clone();
+    let roster = game.roster.borrow().clone();
+    let wars = json!({"wars": {"enemies": ["BEL", "FRA"]}});
+    let mut state = State::default();
+    // op_fra prepares but does not attack yet: nothing is handed on (it prepares with its own)
+    state.done.insert(key("op_fra", "prep"), START - 10 * DAY);
+    assert!(hand_on_force(&mut state, &plan, "op_low", &low, &roster, &wars, START).is_empty());
+    // op_fra attacks: the whole force joins it
+    state.done.insert(key("op_fra", "exec"), START - DAY);
+    let mut got = hand_on_force(&mut state, &plan, "op_low", &low, &roster, &wars, START);
+    got.sort();
+    assert_eq!(got, vec!["Mitte", "Nord", "Other", "Panzer", "Sued"]);
+    assert!(owned_names(&state, &plan, &fra, &roster).contains(&"Mitte".to_string()));
+    // the group whose every army joined fights as one group on its own front; the army in no
+    // group as a wing of its own; op_fra's own wing is not doubled
+    let taken: HashSet<String> = ["WestB".to_string()].into();
+    let units = joined_units(
+        &state,
+        "op_fra",
+        &fra,
+        &roster,
+        &[18, 29, 785],
+        &taken,
+        None,
+    );
+    let g = units
+        .iter()
+        .find(|u| u.name == "Army Group 1")
+        .expect("the group fights");
+    assert_eq!(g.role, Role::Wing);
+    let mut m = g.members.clone();
+    m.sort();
+    assert_eq!(m, vec!["Mitte", "Nord", "Panzer", "Sued"]);
+    assert_eq!(g.enemy, "FRA");
+    assert_eq!(g.line.len(), SOLO_STATES);
+    let o = units
+        .iter()
+        .find(|u| u.name == "Other")
+        .expect("the lone army fights");
+    assert!(o.members.is_empty() && o.role == Role::Wing);
+    assert_eq!(units.len(), 2);
+    // a handed-on army is never fed forward as an echelon of op_fra's group
+    assert!(handed_force(&state, "op_fra", "Mitte"));
+    // no enemy of the next operation at war: nothing is handed on
+    let mut fresh = State::default();
+    fresh.done.insert(key("op_fra", "prep"), START - 10 * DAY);
+    fresh.done.insert(key("op_fra", "exec"), START - DAY);
+    let peace = json!({"wars": {"enemies": ["BEL"]}});
+    assert!(hand_on_force(&mut fresh, &plan, "op_low", &low, &roster, &peace, START).is_empty());
+}
+
+#[test]
+fn a_supply_hold_the_game_does_not_keep_is_void() {
+    // w155a: Army Group 3 read "waits for its supply" 27 days while its front executed
+    let game = Game::new();
+    let roster = {
+        let mut r = game.roster.borrow().clone();
+        r["army_groups"][0]["plan"] =
+            json!([{"kind": "front", "id": 1, "executing": true, "divisions": 20}]);
+        r
+    };
+    let plan = json!({"war": {"me": "GER"}});
+    let op = json!({"id": "op", "enemies": ["POL"], "supply": {"floor": 35}});
+    let u = unit(
+        "Army Group 1".into(),
+        Role::Group,
+        &json!({"enemy": "POL"}),
+        &Value::Null,
+    );
+    let mut state = State::default();
+    let hk = key("op", "supplyheld:Army Group 1");
+    state.done.insert(hk.clone(), START - 5 * DAY);
+    let _ = supply_pace(
+        &mut state,
+        &game,
+        &plan,
+        "op",
+        &op,
+        &u,
+        &roster,
+        &["POL".to_string()],
+        "l",
+        START,
+    );
+    let note = state
+        .op_notes
+        .get("op:supply:Army Group 1")
+        .cloned()
+        .unwrap_or_default();
+    assert!(
+        note.contains("the hold is void") || !state.done.contains_key(&hk),
+        "{note}"
+    );
+    assert!(!state.done.get(&hk).is_some_and(|t| *t == START - 5 * DAY));
 }

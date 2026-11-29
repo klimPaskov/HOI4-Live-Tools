@@ -1059,6 +1059,22 @@ fn units(state: &State, id: &str, op: &Value, roster: &Value) -> (Vec<Unit>, Opt
             out[pos] = u;
         }
     }
+    // THE FORCE FOLLOWS THE NEXT ENEMY: the armies a finished operation handed on fight here
+    let mut taken: HashSet<String> = out.iter().map(|u| u.name.clone()).collect();
+    for hold in list(op, "holds") {
+        for a in list(hold, "armies") {
+            taken.insert(name_of(state, roster, text(&a["army"])));
+        }
+    }
+    out.extend(joined_units(
+        state,
+        id,
+        op,
+        roster,
+        &op_line,
+        &taken,
+        group.as_deref(),
+    ));
     for hold in list(op, "holds") {
         let armies: Vec<String> = list(hold, "armies")
             .iter()
@@ -1705,6 +1721,23 @@ fn supply_pace(
         return Ok(Paced::Go);
     }
     let hk = key(id, &format!("supplyheld:{}", u.name));
+    // A HOLD THE GAME DOES NOT KEEP IS VOID: an attacker held for its supply that the game reads
+    // executing (its stop never went out, or an execute of the declaration's burst came after
+    // it) attacks all the same; kept as held, it only shut out its own repairs. It is judged
+    // afresh (a due stop goes out then). w155a (29 Nov 2026): Army Group 3 read "waits for its
+    // supply" from W-0.2 to W+27.1 while its front executed; two new arrows with 20 divisions
+    // stood unexecuted W+16 to W+27 because the repair after the hold never ran
+    if state.done.contains_key(&hk) && executing(roster, &u.name) {
+        state.done.remove(&hk);
+        state.bad.remove(&super::skip_key("opsupply", &u.name));
+        state.op_notes.insert(
+            format!("{id}:supply:{}", u.name),
+            format!(
+                "{}: held for its supply but executing in the game: the hold is void, judged afresh",
+                u.name
+            ),
+        );
+    }
     let held_since = state.done.get(&hk).copied();
     // a quarter day between reads (held or not); a held one stays held meanwhile
     if state.skipped(now, "opsupply", &u.name) {
@@ -4586,6 +4619,33 @@ fn commit_lines(
     lease: &str,
     now: GameHour,
 ) -> Result<Option<String>> {
+    // a joined group (THE FORCE FOLLOWS THE NEXT ENEMY) commits whole the same way once its
+    // own front stands
+    for u in units
+        .iter()
+        .filter(|u| u.role == Role::Wing && !u.members.is_empty() && has_front(roster, &u.name))
+    {
+        for m in &u.members {
+            let k = key(id, &format!("clrwar:{m}"));
+            if !has_orders(roster, m) || state.done.contains_key(&k) {
+                continue;
+            }
+            state.done.insert(k, now);
+            let line = order(
+                state,
+                tools,
+                lease,
+                id,
+                &format!(
+                    "{m} stands in {} with an order of its own: cleared, it fights on {}'s front",
+                    u.name, u.name
+                ),
+                "hoi4_army_plan",
+                json!({"army": m, "clear_orders": true}),
+            )?;
+            return Ok(Some(line));
+        }
+    }
     let Some(g) = group.filter(|g| has_front(roster, g)) else {
         return Ok(None);
     };
@@ -6413,7 +6473,11 @@ fn stacking(
         let released: Vec<String> = released_to_group(state, id, op)
             .iter()
             .map(|h| resolve(state, h))
-            .chain(joined_armies(state, id))
+            .chain(
+                joined_armies(state, id)
+                    .into_iter()
+                    .filter(|a| !handed_force(state, id, a)),
+            )
             .collect();
         for r in released {
             let outside = army_row(roster, &r)
@@ -6650,7 +6714,8 @@ fn stacking(
     // in 28 days; the overstack itself came from 1-4 province arrows, which the deep line ends)
     if cfg["thin_at_war"] != json!(true) {
         // what the line has no room for goes on to the next operation (never back and forth)
-        if let Some(line) = release_surplus(state, tools, plan, id, op, roster, &seen, lease, now)?
+        if let Some(line) =
+            release_surplus(state, tools, plan, id, op, roster, wars, &seen, lease, now)?
         {
             return Ok(Some(line));
         }
@@ -6785,6 +6850,175 @@ fn next_operation<'a>(plan: &'a Value, op: &Value) -> Option<&'a Value> {
         .find(|o| text(&o["id"]) == next_id)
 }
 
+/// THE FORCE FOLLOWS THE NEXT ENEMY: when an operation ends and its `on_capitulation.next`
+/// executes already (its war is on and its attack runs), every army the ending operation owned
+/// joins the next one (`op:<next>:joined:<army>` and `op:<next>:force:<army>`), so no idle-army
+/// hold or loan rule takes it:
+/// in the next operation it fights on a front of its own (`joined_units`). An army the next
+/// operation names already is its own anyway. Returns the armies handed on.
+/// w155a (29 Nov 2026): op_lowlands ended at W+10.5 with Belgium out; op_france already
+/// attacked, so its four armies (81 divisions, organisation 35-43) were left to the idle-army
+/// hold, joined the Westwall hold's front on the French border and stood there, "meets an enemy,
+/// holds where it stands", to W+35 while France held 397 of its 398 victory points.
+fn hand_on_force(
+    state: &mut State,
+    plan: &Value,
+    id: &str,
+    op: &Value,
+    roster: &Value,
+    wars: &Value,
+    now: GameHour,
+) -> Vec<String> {
+    let Some(next) = next_operation(plan, op) else {
+        return Vec::new();
+    };
+    let next_id = text(&next["id"]).to_string();
+    let fighting = war_tags(wars);
+    let attacks = started(state, &next_id)
+        && state.done.contains_key(&key(&next_id, "exec"))
+        && strings(next, "enemies")
+            .iter()
+            .any(|e| fighting.contains(e));
+    if !attacks {
+        return Vec::new();
+    }
+    let theirs: HashSet<String> = army_hints(next)
+        .iter()
+        .map(|h| name_of(state, roster, h))
+        .collect();
+    let mut out = Vec::new();
+    for name in owned_names(state, plan, op, roster) {
+        let Some(row) = army_row(roster, &name) else {
+            continue;
+        };
+        if theirs.contains(&name) || row["division_count"].as_i64().unwrap_or(0) == 0 {
+            continue;
+        }
+        state
+            .done
+            .insert(key(&next_id, &format!("joined:{name}")), now);
+        state
+            .done
+            .insert(key(&next_id, &format!("force:{name}")), now);
+        out.push(name);
+    }
+    out
+}
+
+/// The units the armies another operation handed on to this one fight as (`hand_on_force`,
+/// `op:<id>:joined:<army>`), the plan's own formations and the operation's game group left out:
+/// the joined armies of one game army group that holds no other army fight as that group, on
+/// ONE front of its own (one field marshal's front per border piece) with its own offensive on
+/// the operation's line states nearest them; a joined army in no group (or in a group it shares)
+/// fights as a wing on its own front the same way. Members of such a group are its `members`
+/// (their own orders are cleared once the group's front stands: `commit_lines`). Pure.
+fn joined_units(
+    state: &State,
+    id: &str,
+    op: &Value,
+    roster: &Value,
+    op_line: &[i64],
+    taken: &HashSet<String>,
+    group: Option<&str>,
+) -> Vec<Unit> {
+    let joined: Vec<String> = joined_armies(state, id)
+        .into_iter()
+        .filter(|a| !taken.contains(a) && army_row(roster, a).is_some())
+        // a surplus released early is fed forward as an echelon (`stacking`), not a unit
+        .filter(|a| handed_force(state, id, a))
+        .collect();
+    let enemy = op["front"]["enemy"]
+        .as_str()
+        .map(str::to_string)
+        .or_else(|| strings(op, "enemies").first().cloned())
+        .unwrap_or_default();
+    let wing = |name: String, members: Vec<String>, line: Vec<i64>| Unit {
+        own_states: Vec::new(),
+        name,
+        role: Role::Wing,
+        members,
+        enemy: enemy.clone(),
+        click: None,
+        anchor: line.first().copied(),
+        line,
+        spear: false,
+        side: None,
+        own_enemy: false,
+        ring: false,
+        path: Vec::new(),
+        enemies: Vec::new(),
+    };
+    let mut by_group: Vec<(String, Vec<String>)> = Vec::new();
+    let mut out = Vec::new();
+    for a in &joined {
+        let g = army_row(roster, a)
+            .and_then(|r| r["army_group"].as_str())
+            .filter(|g| Some(*g) != group && group_row(roster, g).is_some())
+            .map(str::to_string);
+        // a group fights whole only when every army in it is a joined one
+        let whole = g.as_ref().is_some_and(|g| {
+            list(roster, "armies")
+                .iter()
+                .filter(|r| r["army_group"].as_str() == Some(g.as_str()))
+                .all(|r| joined.iter().any(|j| j == text(&r["army"])))
+        });
+        match g.filter(|_| whole) {
+            Some(g) => match by_group.iter().position(|(n, _)| *n == g) {
+                Some(i) => by_group[i].1.push(a.clone()),
+                None => by_group.push((g, vec![a.clone()])),
+            },
+            None => {
+                let line = solo_line(state, roster, a, op_line);
+                out.push(wing(a.clone(), Vec::new(), line));
+            }
+        }
+    }
+    for (g, members) in by_group {
+        let line = nearest_line(state, roster, &members, op_line);
+        out.push(wing(g, members, line));
+    }
+    out
+}
+
+/// Whether `army` came to the operation with a finished operation's force (`hand_on_force`).
+fn handed_force(state: &State, id: &str, army: &str) -> bool {
+    state.done.contains_key(&key(id, &format!("force:{army}")))
+}
+
+/// The SOLO_STATES states of `op_line` nearest the divisions of `armies` (map centres; the
+/// line's first states when none is known). Pure.
+fn nearest_line(state: &State, roster: &Value, armies: &[String], op_line: &[i64]) -> Vec<i64> {
+    let (mut x, mut z, mut n) = (0.0, 0.0, 0.0);
+    for a in armies {
+        let Some(at) = army_row(roster, a).and_then(|r| r["states"].as_object()) else {
+            continue;
+        };
+        for (sid, count) in at {
+            let (Ok(sid), Some(count)) = (sid.parse::<i32>(), count.as_f64()) else {
+                continue;
+            };
+            if let Some(p) = state.centers.get(&sid) {
+                x += p.0 * count;
+                z += p.1 * count;
+                n += count;
+            }
+        }
+    }
+    let mut line: Vec<i64> = op_line.to_vec();
+    if n > 0.0 {
+        let (x, z) = (x / n, z / n);
+        let d = |s: &i64| {
+            state
+                .centers
+                .get(&(*s as i32))
+                .map_or(f64::MAX, |p| (p.0 - x).powi(2) + (p.1 - z).powi(2))
+        };
+        line.sort_by(|a, b| d(a).total_cmp(&d(b)));
+    }
+    line.truncate(SOLO_STATES);
+    line
+}
+
 /// The armies an operation released early to its next operation (`op:<id>:surplus:<army>`).
 fn surplus_armies(state: &State, id: &str) -> Vec<String> {
     let pre = key(id, "surplus:");
@@ -6807,6 +7041,19 @@ fn joined_armies(state: &State, id: &str) -> Vec<String> {
         .collect();
     out.sort();
     out
+}
+
+/// Whether an operation's surplus may leave for `next`: always once none of the operation's own
+/// enemies fights on (at war and not capitulated by the game's flag), else only while one of
+/// `next`'s enemies fights us. Pure.
+fn surplus_may_leave(op: &Value, next: &Value, wars: &Value) -> bool {
+    let fighting = war_tags(wars);
+    let at = |o: &Value| {
+        strings(o, "enemies").iter().any(|e| {
+            fighting.contains(e) && crate::plan_predicate::game_capitulated(wars, e) != Some(true)
+        })
+    };
+    !at(op) || at(next)
 }
 
 /// The surplus an operation may release to its next operation from one stacking read: the
@@ -6874,6 +7121,7 @@ fn release_surplus(
     id: &str,
     op: &Value,
     roster: &Value,
+    wars: &Value,
     seen: &StackRead,
     lease: &str,
     now: GameHour,
@@ -6883,6 +7131,25 @@ fn release_surplus(
     };
     let next_id = text(&next["id"]).to_string();
     let sk = key(id, "relseen");
+    // A FIGHTING OPERATION GIVES NOTHING TO ONE THAT IS NOT DUE: while an enemy of this operation
+    // is at war, its surplus goes on only to a next operation whose own enemy is at war with us
+    // too; otherwise it stays with this operation (its spread by capacity and its rests use it).
+    // w155a (29 Nov 2026): op_france sent 13, 18, 17, 9, 13, 8 and 4 divisions (Guderian's and
+    // Hoth's new armies among them) to op_sov, at peace with the Soviet Union, between W+4.7 and
+    // W+33.6 while France held 397 of its 398 victory points
+    if !surplus_may_leave(op, next, wars) {
+        if state.done.remove(&sk).is_some() || seen.total > seen.room {
+            state.op_notes.insert(
+                format!("{id}:surplus"),
+                format!(
+                    "operation {id}: {} over the line's room stay with it: the next operation \
+                     {next_id} has no enemy at war with us while {id} fights",
+                    releasable(seen)
+                ),
+            );
+        }
+        return Ok(None);
+    }
     let over = releasable(seen);
     let min_surplus = op["stacking"]["min_surplus"]
         .as_i64()
@@ -8994,6 +9261,9 @@ fn advance(
         }
         state.done.insert(key(id, "end"), now);
         let next = op["on_capitulation"]["next"].as_str().unwrap_or("");
+        // THE FORCE FOLLOWS THE NEXT ENEMY: a next operation already attacking takes the whole
+        // force of this one (its armies join it and fight there on fronts of their own)
+        let joined = hand_on_force(state, plan, id, op, roster, wars, now);
         if !next.is_empty() {
             state.done.entry(key(next, "prep")).or_insert(now);
         }
@@ -9003,8 +9273,13 @@ fn advance(
             strings(op, "enemies").join(", "),
             if next.is_empty() {
                 String::new()
-            } else {
+            } else if joined.is_empty() {
                 format!("; {next} prepares")
+            } else {
+                format!(
+                    "; {next} attacks already and takes its force: {}",
+                    joined.join(", ")
+                )
             }
         );
         state.op_notes.insert(id.to_string(), line.clone());
