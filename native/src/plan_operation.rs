@@ -1659,7 +1659,7 @@ enum Paced {
 /// The divisions-weighted supply percent of a unit (an army, or every army of a group) from a
 /// full hoi4_supply read; None when no division of it reads a supply figure.
 fn unit_supply(read: &Value, roster: &Value, u: &Unit) -> Option<f64> {
-    let members: HashSet<String> = if u.role == Role::Group {
+    let members: HashSet<String> = if u.role == Role::Group || joined_group(u) {
         list(roster, "armies")
             .iter()
             .filter(|r| r["army_group"].as_str() == Some(u.name.as_str()))
@@ -1873,7 +1873,7 @@ fn worn(state: &State, id: &str, name: &str) -> bool {
 
 /// The armies of a unit: a group's member armies, else the army itself.
 fn unit_members(roster: &Value, u: &Unit) -> HashSet<String> {
-    if u.role == Role::Group {
+    if u.role == Role::Group || joined_group(u) {
         list(roster, "armies")
             .iter()
             .filter(|r| r["army_group"].as_str() == Some(u.name.as_str()))
@@ -4479,7 +4479,7 @@ fn war_modes(
         .unwrap_or_default();
     for u in due {
         state.skip(now, "opmodeauto", &u.name, rule.days * DAY);
-        let members: HashSet<String> = if u.role == Role::Group {
+        let members: HashSet<String> = if u.role == Role::Group || joined_group(u) {
             list(roster, "armies")
                 .iter()
                 .filter(|r| r["army_group"].as_str() == Some(u.name.as_str()))
@@ -6415,7 +6415,7 @@ fn stacking(
         .chain(
             units
                 .iter()
-                .filter(|u| u.role == Role::Group)
+                .filter(|u| u.role == Role::Group || joined_group(u))
                 .flat_map(|u| u.members.iter().cloned()),
         )
         .collect();
@@ -6429,7 +6429,7 @@ fn stacking(
         .chain(
             units
                 .iter()
-                .filter(|u| u.role == Role::Group)
+                .filter(|u| u.role == Role::Group || joined_group(u))
                 .flat_map(|u| u.members.iter().cloned()),
         )
         .collect();
@@ -6977,6 +6977,12 @@ fn joined_units(
         out.push(wing(g, members, line));
     }
     out
+}
+
+/// Whether a unit is a game group a finished operation handed on (`joined_units`): a wing whose
+/// divisions stand in its member armies.
+fn joined_group(u: &Unit) -> bool {
+    u.role == Role::Wing && !u.members.is_empty()
 }
 
 /// Whether `army` came to the operation with a finished operation's force (`hand_on_force`).
