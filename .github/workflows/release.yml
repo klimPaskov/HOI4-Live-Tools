@@ -1,9 +1,24 @@
 name: Release
+# A release is always created as a DRAFT: a maintainer reads it and publishes it by hand. A version with a pre-release
+# identifier (1.5.0-beta.1) is also flagged as a pre-release, so it never becomes "latest".
+#   - push a tag v<version>: builds from the tag;
+#   - or run the workflow by hand (Actions > Release > Run workflow) with the tag name: builds from the chosen branch
+#     and creates the draft with that tag name; the tag itself is created only when the draft is published.
 on:
   push:
     tags: ['v*.*.*']
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Release tag, v<version> (must match the version in the sources), e.g. v1.5.0-beta.1'
+        required: true
 permissions:
   contents: read
+env:
+  TAG: ${{ inputs.tag || github.ref_name }}
+  # The macOS game build the released macOS runtime reads (see docs/GAME_VERSIONS.md): the runtime is generated from
+  # the canonical sources and this migration map.
+  MACOS_MAP: native/layouts/migrations/macos-DFA875A5-to-B8BF4554.json
 jobs:
   python:
     runs-on: ubuntu-latest
@@ -13,7 +28,7 @@ jobs:
         with:
           python-version: '3.13'
       - name: Tag matches the package version
-        run: test "v$(python -c 'import install; print(install.read_version("."))')" = "$GITHUB_REF_NAME"
+        run: test "v$(python -c 'import install; print(install.read_version("."))')" = "$TAG"
       - run: python scripts/build_release.py --out dist
       - uses: actions/upload-artifact@v4
         with:
@@ -37,17 +52,38 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - name: Tag matches the crate version
         shell: bash
-        run: test "v$(sed -n 's/^version = "\(.*\)"/\1/p' native/Cargo.toml | head -1)" = "$GITHUB_REF_NAME"
+        run: test "v$(sed -n 's/^version = "\(.*\)"/\1/p' native/Cargo.toml | head -1)" = "$TAG"
       - run: cargo test --manifest-path native/Cargo.toml --locked --release
-      - run: cargo build --manifest-path native/Cargo.toml --locked --release --bin hoi4-live-native
+      - if: runner.os == 'Linux'
+        name: Build (Linux reads every supported build through native/layouts)
+        run: |
+          cargo build --manifest-path native/Cargo.toml --locked --release --bin hoi4-live-native
+          echo "BIN=native/target/release/hoi4-live-native" >> "$GITHUB_ENV"
+      - if: runner.os == 'macOS'
+        name: Build the runtime for the current macOS game build (generated from the migration map)
+        run: |
+          python3 scripts/macos_build_variant.py "$MACOS_MAP" --src native --out "$RUNNER_TEMP/variant" \
+            --report "$RUNNER_TEMP/variant-report.json"
+          python3 scripts/macos_build_variant.py "$MACOS_MAP" --verify "$RUNNER_TEMP/variant"
+          cargo build --manifest-path "$RUNNER_TEMP/variant/native/Cargo.toml" --locked --release --bin hoi4-live-native
+          echo "BIN=$RUNNER_TEMP/variant/native/target/release/hoi4-live-native" >> "$GITHUB_ENV"
       - if: runner.os == 'macOS'
         name: Ad-hoc sign with the debugger entitlement
         run: |
-          codesign --force --sign - --entitlements native/macos/debugger.entitlements native/target/release/hoi4-live-native
-          codesign --display --entitlements - native/target/release/hoi4-live-native
-          codesign --verify --strict native/target/release/hoi4-live-native
-          codesign --display --entitlements - native/target/release/hoi4-live-native 2>&1 | grep -q com.apple.security.cs.debugger
-      - run: python3 scripts/package_native.py --binary native/target/release/hoi4-live-native --platform ${{ matrix.platform }} --out dist
+          codesign --force --sign - --entitlements native/macos/debugger.entitlements "$BIN"
+          codesign --display --entitlements - "$BIN"
+          codesign --verify --strict "$BIN"
+          codesign --display --entitlements - "$BIN" 2>&1 | grep -q com.apple.security.cs.debugger
+          "$BIN" --supported-builds
+      - if: runner.os == 'macOS'
+        name: Build the in-game command module (experimental, x86_64 like the game under Rosetta)
+        run: |
+          zsh inproc/build.sh
+          file inproc/build/libhoi4live_inproc.dylib | grep -q x86_64
+          codesign --verify inproc/build/libhoi4live_inproc.dylib
+          echo "EXTRA=--add libhoi4live_inproc.dylib=inproc/build/libhoi4live_inproc.dylib --add MODULE.md=inproc/README.md" >> "$GITHUB_ENV"
+      - run: python3 scripts/package_native.py --binary "$BIN" --platform ${{ matrix.platform }} --out dist $EXTRA
+        shell: bash
       - uses: actions/upload-artifact@v4
         with:
           name: native-${{ matrix.platform }}
@@ -67,8 +103,10 @@ jobs:
           path: dist
           merge-multiple: true
       # The one-line installers fetch install.py from the release and check it against SHA256SUMS.txt.
-      - name: Installer files
-        run: cp install.py install.sh install.ps1 dist/
+      - name: Installer files (the one-line installers of a release install that release by default)
+        run: |
+          cp install.py install.sh install.ps1 dist/
+          python scripts/pin_installer_version.py dist "${TAG#v}"
       - name: SHA256SUMS
         working-directory: dist
         run: |
@@ -92,12 +130,12 @@ jobs:
             dist/SHA256SUMS.txt
       - name: Release notes from the changelog
         run: |
-          version="${GITHUB_REF_NAME#v}"
+          version="${TAG#v}"
           awk -v v="$version" '$0 ~ "^## "v" " {on=1; next} on && /^(## |### Native runtime)/ {exit} on {print}' CHANGELOG.md > notes.md
           test -s notes.md
           {
             echo
-            echo "Full list of changes: [CHANGELOG.md](https://github.com/$GITHUB_REPOSITORY/blob/$GITHUB_REF_NAME/CHANGELOG.md)."
+            echo "Full list of changes: [CHANGELOG.md](https://github.com/$GITHUB_REPOSITORY/blob/$GITHUB_SHA/CHANGELOG.md)."
             echo
             echo "Verify a download: \`sha256sum -c SHA256SUMS.txt --ignore-missing\` and"
             echo "\`gh attestation verify <file> --repo $GITHUB_REPOSITORY\`."
@@ -106,6 +144,11 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release create "$GITHUB_REF_NAME" --verify-tag --title "$GITHUB_REF_NAME" --notes-file notes.md \
+          flags=(--draft --target "$GITHUB_SHA")
+          case "$TAG" in *-*) flags+=(--prerelease) ;; esac
+          if [ "$GITHUB_EVENT_NAME" = push ]; then flags+=(--verify-tag); fi
+          title="HOI4 Live Tools ${TAG#v}"
+          case "$TAG" in *-*) title="$title (pre-release)" ;; esac
+          gh release create "$TAG" "${flags[@]}" --title "$title" --notes-file notes.md \
             dist/hoi4-live-tools-*.zip dist/hoi4-live-native-*.tar.gz dist/SHA256SUMS.txt \
             dist/install.py dist/install.sh dist/install.ps1

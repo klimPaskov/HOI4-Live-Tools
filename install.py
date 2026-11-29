@@ -171,6 +171,16 @@ def read_version(src):
     return match.group(1)
 
 
+def version_key(version):
+    """A sortable key of a release version: 1.4.2 < 1.5.0-beta.1 < 1.5.0-beta.2 < 1.5.0 (semantic versioning)."""
+    m = re.fullmatch(r"(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?(?:\+.*)?", (version or "").strip())
+    if not m:
+        return (0, 0, 0, 0, ())
+    pre = m.group(4)
+    parts = tuple((0, int(p), "") if p.isdigit() else (1, 0, p) for p in pre.split(".")) if pre else ()
+    return (int(m.group(1)), int(m.group(2)), int(m.group(3)), 0 if pre else 1, parts)
+
+
 def payload_files(src):
     """(relative path, absolute path) of every file an install or archive contains, sorted."""
     found = []
@@ -1061,6 +1071,13 @@ def cmd_install(args, out, from_release=False):
         local = os.path.isfile(os.path.join(src, "hoi4_live", "__init__.py"))
         if from_release or not local or (args.version and args.version != read_version(src)):
             sums, version = release_sums(args.version)
+            installed = (previous or {}).get("version")
+            if from_release and installed and not args.version and version_key(version) < version_key(installed):
+                # A pre-release is never GitHub's "latest": an update from one would otherwise go back to the last
+                # stable release.
+                out.info(f"HOI4 Live Tools {installed} is installed; the latest release, {version}, is older, so "
+                         "nothing was changed. Pass --version X.Y.Z to install a given release.")
+                return EXIT_OK
             if from_release and previous and previous.get("version") == version and not args.version:
                 out.info(f"HOI4 Live Tools {version} is the latest release; installing it again")
             work = tempfile.mkdtemp(prefix="hoi4live_dl_")
