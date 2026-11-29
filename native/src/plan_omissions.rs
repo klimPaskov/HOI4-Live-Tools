@@ -195,9 +195,13 @@ pub(super) fn idle_facilities(read: &Value) -> Vec<String> {
             continue;
         }
         let spec = text(&f["specialization"]);
+        // a project the breakthrough points cannot pay is no work for the facility yet: it
+        // waits, with its reason in the special_projects note (w163b, 29 Nov 2026: "8 open
+        // land projects" for 108 days while the game disabled Start for each, short of points)
         let open = list(read, "projects")
             .iter()
             .filter(|p| text(&p["specialization"]) == spec && p["running_in_facility_id"].is_null())
+            .filter(|p| project_affordable(read, p) != Some(false))
             .count();
         // a scientist with no project open does basic research (breakthrough points, a
         // research bonus): that is work; a facility with nobody in it does nothing
@@ -209,6 +213,111 @@ pub(super) fn idle_facilities(read: &Value) -> Vec<String> {
             "facility {id} ({}) runs nothing: {open} open {} project(s), {free_scientists} free scientist(s)",
             spec.replace("specialization_", ""),
             spec.replace("specialization_", "")
+        ));
+    }
+    out
+}
+
+/// Units one civilian factory buys at list price (common/resources: cic = 0.125).
+const UNITS_PER_CIV: f64 = 8.0;
+
+/// Resources whose imports stand above the lines' need by at least one civilian factory's
+/// units, from the trade judgement's last Trade view table (balance over the plan's reserve);
+/// pure. Each with "N steel imported, M needed".
+pub(super) fn imports_above_need(table: &Value) -> Vec<(String, String)> {
+    let mut out = Vec::new();
+    for r in list(table, "resources") {
+        let imported = r["imported"].as_f64().unwrap_or(0.0);
+        let balance = r["balance"].as_f64().unwrap_or(0.0);
+        let reserve = r["reserve"].as_f64().unwrap_or(0.0);
+        let over = (balance - reserve).min(imported);
+        if imported <= 0.0 || over <= UNITS_PER_CIV {
+            continue;
+        }
+        let resource = text(&r["resource"]).to_string();
+        let needed = r["needed"]
+            .as_f64()
+            .map_or_else(|| "?".to_string(), |n| format!("{n:.0}"));
+        out.push((
+            resource.clone(),
+            format!(
+                "{imported:.0} {resource} imported, {needed} needed, balance {balance:+.0}{}: about {:.0} \
+                 civilian factories pay for {resource} nothing uses; the trade lane cuts it at the \
+                 dearest seller",
+                if reserve > 0.0 {
+                    format!(" over a reserve of {reserve:.0}")
+                } else {
+                    String::new()
+                },
+                over / UNITS_PER_CIV
+            ),
+        ));
+    }
+    out
+}
+
+/// A specialization's short name ("specialization_land" -> "land").
+fn spec_short(s: &str) -> &str {
+    s.trim_start_matches("specialization_")
+}
+
+/// Whether the breakthrough points held pay a project's vanilla cost (`rules.breakthrough_cost`
+/// of hoi4_special_projects {rules:true}); None when the read carries no rules; pure.
+pub(super) fn project_affordable(read: &Value, project: &Value) -> Option<bool> {
+    let cost = project["rules"]["breakthrough_cost"].as_object()?;
+    let held = |spec: &str| {
+        list(read, "specializations")
+            .iter()
+            .find(|s| spec_short(text(&s["specialization"])) == spec_short(spec))
+            .and_then(|s| s["breakthrough_points"].as_i64())
+    };
+    Some(
+        cost.iter()
+            .all(|(spec, c)| held(spec).is_some_and(|h| h >= c.as_i64().unwrap_or(0))),
+    )
+}
+
+/// Facilities with no project whose open projects all cost more breakthrough points than are
+/// held: each with the points held, the cheapest cost and the progress toward the next point;
+/// pure. This is a wait the game sets, not idleness.
+pub(super) fn facilities_waiting_for_points(read: &Value) -> Vec<String> {
+    let mut out = Vec::new();
+    for f in list(read, "facilities") {
+        if !f["project"].is_null() {
+            continue;
+        }
+        let spec = text(&f["specialization"]);
+        let open: Vec<&Value> = list(read, "projects")
+            .iter()
+            .filter(|p| text(&p["specialization"]) == spec && p["running_in_facility_id"].is_null())
+            .collect();
+        if open.is_empty()
+            || open
+                .iter()
+                .any(|p| project_affordable(read, p) != Some(false))
+        {
+            continue;
+        }
+        let cheapest = open
+            .iter()
+            .filter_map(|p| p["rules"]["breakthrough_cost"][spec_short(spec)].as_i64())
+            .min();
+        let row = list(read, "specializations")
+            .iter()
+            .find(|s| spec_short(text(&s["specialization"])) == spec_short(spec));
+        let held = row
+            .and_then(|s| s["breakthrough_points"].as_i64())
+            .unwrap_or(0);
+        let progress = row
+            .and_then(|s| s["breakthrough_progress_percent"].as_f64())
+            .unwrap_or(0.0);
+        out.push(format!(
+            "facility {} ({}) waits for breakthrough points: {held} held, the cheapest of {} open \
+             project(s) costs {}, {progress:.0}% toward the next point",
+            f["facility_id"].as_i64().unwrap_or(0),
+            spec_short(spec),
+            open.len(),
+            cheapest.map_or_else(|| "?".to_string(), |c| c.to_string())
         ));
     }
     out
@@ -456,7 +565,7 @@ pub(super) fn derived(
         }
     }
     // special projects: a facility running nothing while something could run there
-    if let Ok(read) = tools.call("hoi4_special_projects", &json!({})) {
+    if let Ok(read) = tools.call("hoi4_special_projects", &json!({"rules": true})) {
         let idle = idle_facilities(&read);
         if !idle.is_empty() {
             open.push((
@@ -533,6 +642,19 @@ pub(super) fn derived(
             "production",
             super::plan_manage::note_of(state, "production_balance").map(String::from),
         ));
+    }
+    // imports above the need, from the trade judgement's last Trade view table (no view opened
+    // here): the owner sees "N steel imported, M needed" within days of it being true, with the
+    // trade lane's own note on why it was not cut yet
+    if let Some((_, table)) = &state.manage.trade_table {
+        for (resource, todo) in imports_above_need(table) {
+            open.push((
+                format!("import_above_need:{resource}"),
+                todo,
+                "trade",
+                super::plan_manage::note_of(state, "trade").map(String::from),
+            ));
+        }
     }
     // lanes with plan rows due and no order of theirs taken for a month
     for (rule, rows, idle) in lanes_due(state, tools, plan, now) {
@@ -679,7 +801,7 @@ fn due_count(
                 return 0;
             }
             tools
-                .call("hoi4_special_projects", &json!({}))
+                .call("hoi4_special_projects", &json!({"rules": true}))
                 .map(|read| idle_facilities(&read).len())
                 .unwrap_or(0)
         }
@@ -840,6 +962,59 @@ mod tests {
                 {"army_group": "Army Group 2", "field_marshal": null, "plan": []},
                 {"army_group": "Army Group 1", "field_marshal": "Rundstedt", "plan": []},
                 {"army_group": "Shell", "field_marshal": null, "plan": []}]})
+    }
+
+    #[test]
+    fn imports_above_the_need_are_named_with_their_numbers() {
+        let table = json!({"resources": [
+            {"resource": "steel", "balance": 227.0, "imported": 24.0, "needed": 172.0, "reserve": 0.0},
+            {"resource": "tungsten", "balance": 8.0, "imported": 40.0, "needed": 41.0, "reserve": 4.0},
+            {"resource": "rubber", "balance": -10.0, "imported": 0.0}]});
+        let rows = imports_above_need(&table);
+        assert_eq!(rows.len(), 1, "{rows:?}");
+        assert_eq!(rows[0].0, "steel");
+        assert!(
+            rows[0]
+                .1
+                .starts_with("24 steel imported, 172 needed, balance +227"),
+            "{}",
+            rows[0].1
+        );
+    }
+
+    /// w163b (29 Nov 2026): "8 open land projects" for 108 days while the game disabled Start
+    /// for each, short of breakthrough points: a wait the game sets, not an idle facility.
+    #[test]
+    fn a_facility_whose_projects_the_points_cannot_pay_waits_and_is_not_idle() {
+        let read = json!({
+            "specializations": [{"specialization": "land", "breakthrough_points": 1,
+                                 "breakthrough_progress_percent": 40.0}],
+            "facilities": [{"facility_id": 3499, "specialization": "land", "project": null,
+                            "scientist": {"name": "Eduard Grote"}}],
+            "scientists": [],
+            "projects": [
+                {"key": "sp_a", "specialization": "land", "running_in_facility_id": null,
+                 "rules": {"breakthrough_cost": {"land": 2}}},
+                {"key": "sp_b", "specialization": "land", "running_in_facility_id": null,
+                 "rules": {"breakthrough_cost": {"land": 3}}}]});
+        assert!(idle_facilities(&read).is_empty());
+        let waits = facilities_waiting_for_points(&read);
+        assert_eq!(waits.len(), 1);
+        assert!(
+            waits[0].contains("1 held, the cheapest of 2 open project(s) costs 2"),
+            "{}",
+            waits[0]
+        );
+        // one point more: the cheaper project is work, the facility idles until it starts
+        let mut more = read.clone();
+        more["specializations"][0]["breakthrough_points"] = json!(2);
+        assert_eq!(idle_facilities(&more).len(), 1);
+        assert!(facilities_waiting_for_points(&more).is_empty());
+        // without rules the read cannot judge the price: the project counts as open
+        let mut bare = read.clone();
+        bare["projects"][0]["rules"] = Value::Null;
+        assert_eq!(project_affordable(&bare, &bare["projects"][0]), None);
+        assert_eq!(idle_facilities(&bare).len(), 1);
     }
 
     #[test]

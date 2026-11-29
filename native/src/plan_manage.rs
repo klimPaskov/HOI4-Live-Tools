@@ -87,7 +87,12 @@
 //!                    enemy, land or a safe and delivering sea route first, a coming enemy only
 //!                    when nobody else sells, then the discount, then fewer convoys. A contract
 //!                    delivering under `min_delivery` (0.8) or one a better-placed seller can
-//!                    replace is cancelled first (trade_judge_rule)
+//!                    replace is cancelled first (trade_judge_rule). Imports above the need are
+//!                    cut first: the Trade view's balance less `reserve` {"<resource>": units or
+//!                    {"units","why"}} and the due production rows' need (priced from the running
+//!                    lines) is taken off the dearest contract in whole civilian factories; a line
+//!                    or state change re-judges the next game day; never an enemy of the game's
+//!                    own war list (trade_cut_step)
 //!   air_plan         [{"wing"?|"airframe"+"version"?,"region","mission","base_state"?|"base_region"?,
 //!                    "when"?,"switch_when"?,"then_region"?,"then_mission"?|"fallback_mission"?}] every 3
 //!                    game days from hoi4_air: each matching wing (exact `wing`, else every wing of that
@@ -278,6 +283,13 @@ pub(super) struct Memory {
     ofc_slot_shift: HashMap<String, usize>,
     /// (game hour, fuel stock) samples of the fuel rule, the last 30 game days.
     fuel_samples: Vec<(GameHour, f64)>,
+    /// The trade judgement's last line-and-state signature (a change re-judges at once).
+    pub(super) trade_sig: Option<u64>,
+    /// The trade judgement's last Trade view table (game hour, resources with balance, produced,
+    /// imported, exported; civilian factories): the omission rows read it, never the view.
+    pub(super) trade_table: Option<(GameHour, Value)>,
+    /// What the last cut check kept and why (appended to the trade note).
+    trade_kept: String,
     /// Since when free convoys have been below `manage.convoys_free` of the stock.
     convoys_low_since: Option<GameHour>,
     /// Civilian factories (hoi4_economy) at the last auto-import budget check.
@@ -1097,6 +1109,21 @@ fn route(alert: &str) -> Route {
             Route::Step("special_projects", &[], &["special_projects"])
         }
         "admiral_assignable" => Route::Step("navy", &["nadm"], &["navy"]),
+        // tools 165: the four frames w163b showed unnamed for 108 days, each with its owner
+        "division_no_equipment" => Route::Step(
+            "production",
+            &["mbal", "prodset"],
+            &["production", "production_priority"],
+        ),
+        "few_manpower" => Route::Step("training", &["train"], &["training", "politics"]),
+        "air_reserve_unused" => Route::Step(
+            "air",
+            &["aircheck", "airwing", "mair", "airplan"],
+            &["air", "air_plan"],
+        ),
+        "no_crypto_is_being_decrypted" => {
+            Route::Step("intelligence", &[], &["intelligence", "decryption"])
+        }
         _ => Route::Wake("an alert the executor does not know"),
     }
 }
@@ -2954,6 +2981,10 @@ struct TradeWorld {
     /// route blocked): `trade.judge.min_delivery`, default 0.8 (the game's own AI cancels below
     /// MIN_DELIVERED_TRADE_FRACTION 0.8).
     min_delivery: f64,
+    /// Sellers whose contract this judgement set within its own period: their convoys are still
+    /// being assigned, so a low delivery is no failure yet (w163b, 29 Nov 2026: 8 rubber from
+    /// Brazil cancelled at "1/8" days after it was bought).
+    young: HashSet<String>,
 }
 
 fn member(set: &HashSet<String>, country: &str) -> bool {
@@ -2972,7 +3003,7 @@ impl TradeWorld {
     /// Why this seller's goods would not arrive: a failing contract, or a sea route while sea
     /// routes are unsafe.
     fn unsafe_route(&self, s: &Seller) -> Option<String> {
-        if s.contracted > 0 && (s.delivered as f64) < self.min_delivery * s.contracted as f64 {
+        if self.failing(s) {
             return Some(format!(
                 "delivers {}/{} (convoys sunk or the route blocked)",
                 s.delivered, s.contracted
@@ -2984,6 +3015,12 @@ impl TradeWorld {
             }
         }
         None
+    }
+    /// A contract delivering under `min_delivery` of its units, once it is past its first period.
+    fn failing(&self, s: &Seller) -> bool {
+        s.contracted > 0
+            && (s.delivered as f64) < self.min_delivery * s.contracted as f64
+            && !member(&self.young, &s.country)
     }
 }
 
@@ -3091,9 +3128,7 @@ fn trade_decide(
         if s.contracted <= 0 {
             continue;
         }
-        let failing =
-            s.contracted > 0 && (s.delivered as f64) < world.min_delivery * s.contracted as f64;
-        if failing || (!good(s) && alternative) {
+        if world.failing(s) || (!good(s) && alternative) {
             return Some(TradeAct::Cancel(s.country.clone(), why.clone()));
         }
     }
@@ -3108,6 +3143,173 @@ fn trade_decide(
     let want = ((deficit / 8.0).ceil() * 8.0) as i64 + best.contracted;
     let units = want.min(best.available);
     Some(TradeAct::Buy(best.country.clone(), units, why.clone()))
+}
+
+/// Units one civilian factory buys at price 1 (common/resources: cic = 0.125 for every vanilla
+/// resource).
+const UNITS_PER_CIV: f64 = 8.0;
+
+/// Civilian factories a contract of `units` costs at `price` (whole factories).
+fn contract_factories(units: i64, price: f64) -> i64 {
+    if units <= 0 {
+        return 0;
+    }
+    (units as f64 * price / UNITS_PER_CIV - 1e-9)
+        .ceil()
+        .max(1.0) as i64
+}
+
+/// One resource as the Trade view's table shows it (hoi4_trade without `resource`): the game's
+/// own balance and imports.
+#[derive(Clone, Debug, PartialEq)]
+struct TradeRow {
+    resource: String,
+    balance: f64,
+    produced: f64,
+    imported: f64,
+    exported: f64,
+    /// The lines' need ("needed" column), when it reads as a number.
+    needed: Option<f64>,
+}
+
+/// A table cell read as a number ("+12", "-3.5", 40); None for a text the view did not fill.
+fn cell(v: &Value) -> Option<f64> {
+    if let Some(f) = v.as_f64() {
+        return Some(f);
+    }
+    let t = v.as_str()?.trim().replace(['+', ','], "");
+    t.parse().ok()
+}
+
+/// The Trade view's resource table; rows whose balance or imports do not read are left out.
+fn trade_rows(view: &Value) -> Vec<TradeRow> {
+    list(view, "resources")
+        .iter()
+        .filter_map(|r| {
+            Some(TradeRow {
+                resource: text(&r["resource"]).to_string(),
+                balance: cell(&r["balance"])?,
+                produced: cell(&r["produced"]).unwrap_or(0.0),
+                imported: cell(&r["imported"])?,
+                exported: cell(&r["exported"]).unwrap_or(0.0),
+                needed: cell(&r["needed"]),
+            })
+        })
+        .filter(|r| !r.resource.is_empty())
+        .collect()
+}
+
+/// What the plan holds above the lines' need of a resource (`trade.judge.reserve`
+/// {"tungsten": {"units": 8, "why": ...}} or {"tungsten": 8}); 0 without a stated reserve.
+fn trade_reserve(plan: &Value, resource: &str) -> (f64, String) {
+    let r = &plan["trade"]["judge"]["reserve"][resource];
+    let units = r["units"].as_f64().or_else(|| r.as_f64()).unwrap_or(0.0);
+    (units.max(0.0), text(&r["why"]).to_string())
+}
+
+/// The cut of one resource's imports: the contract to lower first (failing or unsafe routes, a
+/// coming enemy, then the dearest price, then the most convoys) and the amount it keeps, so the
+/// balance stays at or above what the lines and the plan need (`surplus` = balance - reserve -
+/// due need) and only whole civilian factories come back. None when no contract can give a
+/// whole factory back. Returns (country, amount kept, units cut, factories freed, why).
+fn import_cut(
+    world: &TradeWorld,
+    sellers: &[Seller],
+    surplus: f64,
+) -> Option<(String, i64, i64, i64, String)> {
+    if surplus < 1.0 {
+        return None;
+    }
+    let (ranked, _) = rank_sellers(world, sellers);
+    for (s, why) in ranked.iter().rev().filter(|(s, _)| s.contracted > 0) {
+        let price = world.price(&s.country);
+        // the least the contract may keep, then up to its whole factories' worth
+        let least = (s.contracted as f64 - surplus.floor()).max(0.0);
+        let factories_kept = (least * price / UNITS_PER_CIV - 1e-9).ceil().max(0.0);
+        let mut keep = if factories_kept <= 0.0 {
+            0
+        } else {
+            ((factories_kept * UNITS_PER_CIV / price) + 1e-9).floor() as i64
+        };
+        keep = keep.min(s.contracted);
+        if (keep as f64) < least - 1e-9 {
+            keep = s.contracted;
+        }
+        let freed = contract_factories(s.contracted, price) - contract_factories(keep, price);
+        if freed <= 0 || keep >= s.contracted {
+            continue;
+        }
+        return Some((
+            s.country.clone(),
+            keep,
+            s.contracted - keep,
+            freed,
+            why.clone(),
+        ));
+    }
+    None
+}
+
+/// Each resource's need from the plan's production rows that are due and not yet on lines:
+/// (factories the rows ask beyond the lines' own) x (the resource a factory of that archetype
+/// uses, read from a running line of it; with none, the most any running line uses a factory: a
+/// bound, said so). From hoi4_production_shortages' line allocations; pure.
+fn due_row_need(
+    floors: &HashMap<String, i64>,
+    lines: &[Value],
+    archetype_of: &dyn Fn(&str) -> String,
+) -> (HashMap<String, f64>, Vec<String>) {
+    let mut on_line: HashMap<String, f64> = HashMap::new();
+    let mut per_factory: HashMap<String, HashMap<String, f64>> = HashMap::new();
+    let mut bound: HashMap<String, f64> = HashMap::new();
+    for l in lines {
+        let f = l["factories"].as_f64().unwrap_or(0.0);
+        if f <= 0.0 {
+            continue;
+        }
+        let a = archetype_of(text(&l["equipment"]));
+        *on_line.entry(a.clone()).or_default() += f;
+        for r in list(l, "resources") {
+            let (Some(name), Some(amount)) =
+                (r["resource"].as_str(), r["allocated_per_day"].as_f64())
+            else {
+                continue;
+            };
+            let each = amount / f;
+            let e = per_factory.entry(a.clone()).or_default();
+            let v = e.entry(name.to_string()).or_default();
+            *v = v.max(each);
+            let b = bound.entry(name.to_string()).or_default();
+            *b = b.max(each);
+        }
+    }
+    let mut need: HashMap<String, f64> = HashMap::new();
+    let mut said = Vec::new();
+    let mut rows: Vec<(&String, &i64)> = floors.iter().collect();
+    rows.sort();
+    for (a, f) in rows {
+        let missing = *f as f64 - on_line.get(a).copied().unwrap_or(0.0);
+        if missing <= 0.0 {
+            continue;
+        }
+        match per_factory.get(a) {
+            Some(use_of) => {
+                for (r, each) in use_of {
+                    *need.entry(r.clone()).or_default() += missing * each;
+                }
+                said.push(format!("{a} +{missing:.0} factories due"));
+            }
+            None => {
+                for (r, each) in &bound {
+                    *need.entry(r.clone()).or_default() += missing * each;
+                }
+                said.push(format!(
+                    "{a} +{missing:.0} factories due (no line yet: priced at the dearest line's use)"
+                ));
+            }
+        }
+    }
+    (need, said)
 }
 
 /// The tags (and names) the plan's wars name: `war.enemies`, operations[].enemies, diplomacy
@@ -3184,6 +3386,19 @@ fn trade_judge_rule(
     if !judge.is_object() || judge["on"] == json!(false) || off(plan, "trade") {
         return Ok(None);
     }
+    // the need moves with the lines and the states: a line opened or closed, a design changed,
+    // a state gained or lost re-judges at once instead of at the next period (w163b, 29 Nov
+    // 2026: 24 steel bought in 1936 for a deficit of the free-trade law still came in at 1940
+    // with steel 227 over its need)
+    if !state.skipped(now, "mtradesig", "x") {
+        state.skip(now, "mtradesig", "x", DAY);
+        if let Some(sig) = trade_signature(tools) {
+            if state.manage.trade_sig.is_some_and(|s| s != sig) {
+                state.unskip("mtradej", "x");
+            }
+            state.manage.trade_sig = Some(sig);
+        }
+    }
     if state.skipped(now, "mtradej", "x") {
         return Ok(None);
     }
@@ -3257,8 +3472,25 @@ fn trade_judge_rule(
                 .to_string()
         })
     };
+    // every country at war with us, by tag and by the name the Trade view lists (a colony of an
+    // enemy the plan never named: w163b sent 24 rubber to British Malaya and 19 to British Raj,
+    // each refused by the game, every month of the war)
+    let mut enemies = with_names(plan, &enemies_tags);
+    if let Ok(wars) = tools.call("hoi4_wars", &json!({})) {
+        enemies.extend(war_enemy_names(&wars));
+    }
+    // the contracts this judgement set within its own period are still assigning convoys
+    let young: HashSet<String> = state
+        .done
+        .iter()
+        .filter_map(|(k, at)| {
+            let country = k.strip_prefix("tradej:set:")?.split_once('@')?.1;
+            (now - *at < every * DAY).then(|| country.to_string())
+        })
+        .collect();
     let world = TradeWorld {
-        enemies: with_names(plan, &enemies_tags),
+        enemies,
+        young,
         rivals: with_names(plan, &rivals_tags),
         prefer: with_names(plan, &strings(judge, "prefer")),
         price: judge["discounts"]
@@ -3282,6 +3514,11 @@ fn trade_judge_rule(
         .as_f64()
         .filter(|v| *v > 0.0)
         .unwrap_or(1.0);
+    // imports above the need come back first: a cut is certain and frees civilian factories for
+    // construction; a resource that is short is never cut (its balance is below the reserve)
+    if let Some(out) = trade_cut_step(state, tools, plan, lease, now, &world, shortages.as_ref())? {
+        return Ok(Some(out));
+    }
     let mut left: Vec<String> = Vec::new();
     for (resource, deficit) in deficits {
         let short_factories: f64 = shortages
@@ -3341,24 +3578,7 @@ fn trade_judge_rule(
             left.push(format!("{resource}: hoi4_trade unreadable"));
             continue;
         };
-        let sellers: Vec<Seller> = list(&view, "partners")
-            .iter()
-            .map(|p| {
-                let (delivered, contracted) = pair(text(&p["delivered_over_contracted"]));
-                Seller {
-                    country: text(&p["country"]).trim().to_string(),
-                    available: pair(text(&p["available"])).1,
-                    delivered,
-                    contracted,
-                    convoys: first_number(
-                        &p["convoys"]
-                            .as_str()
-                            .map_or_else(|| p["convoys"].to_string(), String::from),
-                    ),
-                }
-            })
-            .filter(|s| !s.country.is_empty())
-            .collect();
+        let sellers = sellers_of(&view);
         // a seller whose deal did not hold rests 30 days for this resource: the next seller
         // is asked (g92a, 27 Nov 2026: oil from Italy NotApplied, units bought 0, asked again;
         // the deficit stayed open all run)
@@ -3442,6 +3662,8 @@ fn trade_judge_rule(
                 &format!("{resource}@{country}"),
                 refusal_rest(&why),
             );
+        } else {
+            remember_contract(state, &resource, &country, amount, now);
         }
         let line = format!(
             "{resource} {deficit:.1} short: {what} {amount} from {country}: {ok}{}",
@@ -3450,12 +3672,222 @@ fn trade_judge_rule(
         note(state, "trade", format!("{line}; {}", left.join("; ")));
         return Ok(Some(format!("trade: {line} {why}")));
     }
+    let kept = state.manage.trade_kept.clone();
     if !left.is_empty() {
-        note(state, "trade", left.join("; "));
+        note(state, "trade", format!("{}{kept}", left.join("; ")));
     } else {
-        note(state, "trade", "no deficit");
+        note(state, "trade", format!("no deficit{kept}"));
     }
     Ok(None)
+}
+
+/// A contract this judgement set (amount > 0) is young for one period; a cancelled one is
+/// forgotten.
+fn remember_contract(state: &mut State, resource: &str, country: &str, amount: i64, now: GameHour) {
+    let key = format!("tradej:set:{resource}@{country}");
+    if amount > 0 {
+        state.done.insert(key, now);
+    } else {
+        state.done.remove(&key);
+    }
+}
+
+/// The partners of one resource as hoi4_trade {resource} lists them.
+fn sellers_of(view: &Value) -> Vec<Seller> {
+    list(view, "partners")
+        .iter()
+        .map(|p| {
+            let (delivered, contracted) = pair(text(&p["delivered_over_contracted"]));
+            Seller {
+                country: text(&p["country"]).trim().to_string(),
+                available: pair(text(&p["available"])).1,
+                delivered,
+                contracted,
+                convoys: first_number(
+                    &p["convoys"]
+                        .as_str()
+                        .map_or_else(|| p["convoys"].to_string(), String::from),
+                ),
+            }
+        })
+        .filter(|s| !s.country.is_empty())
+        .collect()
+}
+
+/// The countries at war with us (hoi4_wars): tags and the names the game gives them.
+fn war_enemy_names(wars: &Value) -> HashSet<String> {
+    let mut out: HashSet<String> = list(&wars["wars"], "enemies")
+        .iter()
+        .filter_map(|t| t.as_str().or_else(|| t["tag"].as_str()))
+        .map(str::to_string)
+        .collect();
+    for w in list(&wars["wars"], "wars") {
+        for k in ["tag", "name"] {
+            if let Some(v) = w["enemy"][k].as_str().filter(|v| !v.is_empty()) {
+                out.insert(v.to_string());
+            }
+        }
+    }
+    out
+}
+
+/// What the lines run and the states give, as one number: the equipment of every running line
+/// and each resource's production in civilian-factory steps (hoi4_production_shortages and
+/// hoi4_resources, both memory reads). None when either is unreadable.
+fn trade_signature(tools: &dyn Tools) -> Option<u64> {
+    use std::hash::{Hash, Hasher};
+    let lines = tools.call("hoi4_production_shortages", &json!({})).ok()?;
+    let res = tools.call("hoi4_resources", &json!({})).ok()?;
+    let mut running: Vec<String> = list(&lines, "lines")
+        .iter()
+        .filter(|l| l["factories"].as_f64().unwrap_or(0.0) > 0.0)
+        .map(|l| text(&l["equipment"]).to_string())
+        .collect();
+    running.sort();
+    running.dedup();
+    let mut produced: Vec<(String, i64)> = res["resources"]
+        .as_object()?
+        .iter()
+        .map(|(k, r)| {
+            let p = r["produced"].as_f64().unwrap_or(0.0);
+            (k.clone(), (p / UNITS_PER_CIV).round() as i64)
+        })
+        .collect();
+    produced.sort();
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    running.hash(&mut h);
+    produced.hash(&mut h);
+    Some(h.finish())
+}
+
+/// The surplus cut (trade_judge_rule): the Trade view's table gives each resource's balance and
+/// imports (the game's own numbers, kept for the omission rows); a resource whose balance stays
+/// above the plan's reserve and the due rows' need by at least one contract's whole civilian
+/// factory is cut at its dearest seller (hoi4_trade_set to the amount kept). One cut per call;
+/// another resource with a surplus is judged the next game day, not a period later.
+fn trade_cut_step(
+    state: &mut State,
+    tools: &dyn Tools,
+    plan: &Value,
+    lease: &str,
+    now: GameHour,
+    world: &TradeWorld,
+    shortages: Option<&Value>,
+) -> Result<Option<String>> {
+    state.manage.trade_kept.clear();
+    let Ok(view) = tools.call("hoi4_trade", &json!({"lease_token": lease})) else {
+        return Ok(None);
+    };
+    let rows = trade_rows(&view);
+    if rows.is_empty() {
+        return Ok(None);
+    }
+    state.manage.trade_table = Some((
+        now,
+        json!({"resources": rows.iter().map(|r| json!({"resource": r.resource, "balance": r.balance,
+            "produced": r.produced, "imported": r.imported, "exported": r.exported, "needed": r.needed,
+            "reserve": trade_reserve(plan, &r.resource).0})).collect::<Vec<_>>(),
+            "civilian_factories": view["civilian_factories"].clone()}),
+    ));
+    // the due rows' need, priced from the running lines
+    let (due, due_said) = match (shortages, stockpile(state, tools, now)) {
+        (Some(sh), Some(stock)) => {
+            let (floors, _) = production_floors(plan, &stock, now);
+            let of = |e: &str| archetype_row(&stock, e).unwrap_or_else(|| family(e).to_string());
+            due_row_need(&floors, &list(sh, "lines"), &of)
+        }
+        _ => (HashMap::new(), vec![]),
+    };
+    let mut candidates: Vec<(TradeRow, f64, f64, String)> = rows
+        .into_iter()
+        .filter(|r| r.imported > 0.0)
+        .map(|r| {
+            let (reserve, why) = trade_reserve(plan, &r.resource);
+            let need = due.get(&r.resource).copied().unwrap_or(0.0);
+            (r, reserve, need, why)
+        })
+        .collect();
+    candidates.sort_by(|a, b| (b.0.balance - b.1 - b.2).total_cmp(&(a.0.balance - a.1 - a.2)));
+    let mut kept: Vec<String> = Vec::new();
+    let mut todo: Vec<(String, String, i64, String)> = Vec::new();
+    for (row, reserve, need, why) in &candidates {
+        let surplus = row.balance - reserve - need;
+        let held = format!(
+            "{} {:.0} imported, balance {:+.0}{}{}",
+            row.resource,
+            row.imported,
+            row.balance,
+            if *reserve > 0.0 {
+                format!(", reserve {reserve:.0} ({why})")
+            } else {
+                String::new()
+            },
+            if *need > 0.0 {
+                format!(", {need:.1} for due rows")
+            } else {
+                String::new()
+            }
+        );
+        if surplus < 1.0 {
+            kept.push(format!("{held}: kept, all needed"));
+            continue;
+        }
+        let Ok(v) = tools.call(
+            "hoi4_trade",
+            &json!({"resource": row.resource, "lease_token": lease, "limit": 60}),
+        ) else {
+            kept.push(format!("{held}: sellers unreadable"));
+            continue;
+        };
+        let sellers = sellers_of(&v);
+        match import_cut(world, &sellers, surplus) {
+            Some((country, keep, cut, freed, why)) => todo.push((
+                row.resource.clone(),
+                country,
+                keep,
+                format!("{held}: cut {cut} ({why}), {freed} civilian factories back to construction"),
+            )),
+            None => kept.push(format!(
+                "{held}: {surplus:.0} over the need, less than a whole civilian factory of any contract"
+            )),
+        }
+    }
+    if !due_said.is_empty() {
+        kept.push(format!("due rows counted: {}", due_said.join(", ")));
+    }
+    if !kept.is_empty() {
+        state.manage.trade_kept = format!("; imports: {}", kept.join("; "));
+    }
+    let Some((resource, country, keep, what)) = todo.first().cloned() else {
+        return Ok(None);
+    };
+    if state.skipped(now, "tradesell", &format!("{resource}@{country}")) {
+        return Ok(None);
+    }
+    let (ok, why) = state.act(
+        tools,
+        lease,
+        "hoi4_trade_set",
+        json!({"resource": resource, "country": country, "amount": keep}),
+        "tj",
+    )?;
+    if ok {
+        remember_contract(state, &resource, &country, keep, now);
+    } else {
+        state.skip(
+            now,
+            "tradesell",
+            &format!("{resource}@{country}"),
+            refusal_rest(&why),
+        );
+    }
+    if todo.len() > 1 || !ok {
+        // the next surplus (or this one again) the next game day
+        state.skip(now, "mtradej", "x", DAY);
+    }
+    let line = format!("{what}: {keep} kept from {country}: {ok}");
+    note(state, "trade", line.clone());
+    Ok(Some(format!("trade: {line} {why}")))
 }
 
 /// Whether the trade judgement runs (the auto-import rules stand aside then).
@@ -4959,6 +5391,15 @@ pub(super) fn air_plan_step(
         .collect();
     if let Some(held) = &reserve {
         note(state, "air_reserve_fuel", format!("air plan waits: {held}"));
+        // the wings' alert quotes the plan's wait under its own name (w163b, 29 Nov 2026: 27
+        // wings held under the reserve read as "idle" 108 days)
+        note(
+            state,
+            "air_wings_without_mission",
+            format!("air plan waits: {held}"),
+        );
+    } else {
+        state.manage.notes.remove("air_wings_without_mission");
     }
     // the nearest base with room needs the own states' map centres: learned here when an active
     // entry names a base region and an own base has no centre yet (w47r2, 23 Nov 2026: the
@@ -5309,8 +5750,8 @@ pub(super) fn fuel_reserve_hold(state: &State, plan: &Value, ratio: Option<f64>)
     let ratio = ratio?;
     (ratio < reserve && !super::plan_operation::executing_any(state)).then(|| {
         format!(
-            "fuel {:.2} of capacity, below the plan's reserve {reserve:.2} for the next operation \
-             (manage.fuel_reserve) and no operation executing",
+            "{LEFT_BY_PLAN}: fuel {:.2} of capacity, below the plan's reserve {reserve:.2} for the \
+             next operation (manage.fuel_reserve) and no operation executing",
             round3(ratio)
         )
     })
@@ -15401,6 +15842,149 @@ mod tests {
             trade_decide(&w, &after, 7.0, (true, String::new())),
             Some(TradeAct::Buy("Romania".into(), 8, "land".into()))
         );
+    }
+
+    /// w163b (29 Nov 2026): 24 steel from Sweden (bought in 1936 for a free-trade deficit) still
+    /// came in at 1940 with steel 227 over the lines' need; tungsten 40 from Sweden with a
+    /// balance of 8 is all needed (cutting 8 frees no whole factory at Sweden's price).
+    #[test]
+    fn imports_above_the_need_are_cut_at_the_dearest_seller_in_whole_factories() {
+        let mut w = world();
+        w.price.insert("Sweden".into(), 0.8);
+        let steel = vec![seller("Sweden", 60, (24, 24), 0.0)];
+        assert_eq!(
+            import_cut(&w, &steel, 227.0),
+            Some(("Sweden".into(), 0, 24, 3, "land, price x0.80".into()))
+        );
+        let tungsten = vec![seller("Sweden", 40, (40, 40), 0.0)];
+        assert_eq!(import_cut(&w, &tungsten, 8.0), None);
+        // 20 over the need: Sweden's 40 at x0.80 (4 factories) keeps 20 (2 factories)
+        assert_eq!(
+            import_cut(&w, &tungsten, 20.0).map(|c| (c.1, c.3)),
+            Some((20, 2))
+        );
+        // two sellers: the dearer (a coming enemy) is cut first
+        w.rivals.insert("Romania".into());
+        let two = vec![
+            seller("Sweden", 40, (16, 16), 0.0),
+            seller("Romania", 40, (16, 16), 0.0),
+        ];
+        assert_eq!(import_cut(&w, &two, 40.0).unwrap().0, "Romania");
+        // no surplus: nothing
+        assert_eq!(import_cut(&w, &two, 0.5), None);
+    }
+
+    #[test]
+    fn the_trade_table_reads_signed_cells_and_the_reserve_and_due_rows_hold_imports() {
+        let view = json!({"resources": [
+            {"resource": "steel", "balance": "+227", "produced": 500, "imported": 24, "exported": "101"},
+            {"resource": "rubber", "balance": -10, "produced": 36, "imported": 0, "exported": 9},
+            {"resource": "oil", "balance": "?", "imported": 3}]});
+        let rows = trade_rows(&view);
+        assert_eq!(rows.len(), 2);
+        assert_eq!((rows[0].balance, rows[0].imported), (227.0, 24.0));
+        assert_eq!(rows[1].balance, -10.0);
+        let plan = json!({"trade": {"judge": {"reserve": {"tungsten": {"units": 8, "why": "war"}, "steel": 4}}}});
+        assert_eq!(trade_reserve(&plan, "tungsten"), (8.0, "war".into()));
+        assert_eq!(trade_reserve(&plan, "steel").0, 4.0);
+        assert_eq!(trade_reserve(&plan, "coal").0, 0.0);
+        // due rows: 2 more rifle factories priced from the rifle line, 1 flame chassis with no
+        // line priced at the dearest line's use (a bound)
+        let lines = vec![
+            json!({"equipment": "infantry_equipment_1", "factories": 10,
+                   "resources": [{"resource": "steel", "allocated_per_day": 20.0}]}),
+            json!({"equipment": "medium_tank_chassis_1", "factories": 5,
+                   "resources": [{"resource": "steel", "allocated_per_day": 15.0},
+                                 {"resource": "chromium", "allocated_per_day": 10.0}]}),
+        ];
+        let floors: HashMap<String, i64> = [
+            ("infantry_equipment".to_string(), 12),
+            ("medium_tank_chassis".to_string(), 5),
+            ("medium_tank_flame_chassis".to_string(), 1),
+        ]
+        .into_iter()
+        .collect();
+        let (need, said) = due_row_need(&floors, &lines, &|e: &str| family(e).to_string());
+        assert!((need["steel"] - (2.0 * 2.0 + 3.0)).abs() < 1e-9, "{need:?}");
+        assert!((need["chromium"] - 2.0).abs() < 1e-9, "{need:?}");
+        assert_eq!(said.len(), 2, "{said:?}");
+    }
+
+    #[test]
+    fn the_judgement_cuts_a_surplus_import_and_never_buys_from_a_country_at_war() {
+        let tools = fake(vec![
+            (
+                "hoi4_auto_import",
+                json!({"auto_import": {"enabled": false}}),
+            ),
+            (
+                "hoi4_resources",
+                json!({"resources": {"rubber": {"shortage": {"short": true, "deficit": 12.0}}},
+                       "fuel": {"ratio": 0.9}}),
+            ),
+            (
+                "hoi4_production_shortages",
+                json!({"lines": [{"equipment": "motorized_equipment_1", "factories": 20,
+                                  "short_of": ["rubber"]}]}),
+            ),
+            (
+                "hoi4_wars",
+                json!({"wars": {"enemies": ["MAL"], "wars": [{"enemy": {"tag": "MAL", "name": "British Malaya"}}]}}),
+            ),
+            (
+                "hoi4_trade",
+                json!({"resources": [
+                        {"resource": "steel", "balance": 227, "produced": 500, "imported": 24}],
+                       "partners": [
+                        {"country": "Sweden", "delivered_over_contracted": "24/24",
+                         "available": "24/60", "convoys": "0"},
+                        {"country": "British Malaya", "delivered_over_contracted": "0/0",
+                         "available": "0/40", "convoys": "0"}]}),
+            ),
+        ]);
+        let plan = json!({"trade": {"judge": {"on": true, "names": {"SWE": "Sweden"},
+            "discounts": {"SWE": -0.2}}}});
+        let mut state = State::default();
+        let out = trade_judge_rule(&mut state, &tools, &plan, "l", START)
+            .unwrap()
+            .unwrap();
+        assert!(
+            out.contains("cut 24") && out.contains("0 kept from Sweden: true"),
+            "{out}"
+        );
+        let acts = actions(&tools);
+        assert_eq!(acts[0].1["resource"], "steel");
+        assert_eq!(acts[0].1["amount"], 0);
+        // a period later: the steel is cut (the view shows no import); rubber is bought, never
+        // from British Malaya (at war with us, a name the plan never gave)
+        set_reply(
+            &tools,
+            "hoi4_trade",
+            json!({"resources": [{"resource": "steel", "balance": 203, "produced": 500, "imported": 0}],
+                   "partners": [
+                    {"country": "British Malaya", "delivered_over_contracted": "0/0",
+                     "available": "0/40", "convoys": "0"},
+                    {"country": "Sweden", "delivered_over_contracted": "0/0",
+                     "available": "0/16", "convoys": "0"}]}),
+        );
+        let out = trade_judge_rule(&mut state, &tools, &plan, "l", START + 7 * DAY)
+            .unwrap()
+            .unwrap();
+        assert!(out.contains("from Sweden: true"), "{out}");
+        assert!(!actions(&tools)
+            .iter()
+            .any(|(_, a)| a["country"] == "British Malaya"));
+        // a contract set this period is not cancelled for a low delivery while its convoys are
+        // assigned (w163b: 8 rubber from Brazil cancelled at 1/8 days after it was bought)
+        let mut w = world();
+        w.young.insert("Sweden".into());
+        let fresh = vec![seller("Sweden", 16, (1, 16), 0.0)];
+        assert_eq!(trade_decide(&w, &fresh, 0.0, (true, String::new())), None);
+        w.young.clear();
+        assert!(matches!(
+            trade_decide(&w, &fresh, 0.0, (true, String::new())),
+            Some(TradeAct::Cancel(..))
+        ));
     }
 
     #[test]

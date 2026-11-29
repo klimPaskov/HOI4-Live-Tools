@@ -487,7 +487,8 @@ class MonitorTest(unittest.TestCase):
         fs = from_omissions({"omissions": [{"item": "missing_equipment_production", "days_open": 0,
                                             "owner": "production", "owner_note": note,
                                             "left_by_plan": True}]})
-        assert fs[0]["numbers"]["left_by_plan"] is True and "(left by the plan)" in fs[0]["text"]
+        assert fs[0]["numbers"]["left_by_plan"] is True and fs[0]["text"].startswith("held by the plan: ")
+        assert fs[0]["severity"] == "low"
         det.raise_issue("missing_equipment_production", "missing_equipment_production", fs[0]["text"],
                         "medium", fs[0]["numbers"], origin="omission")
         det._set_date("1936.01.11.12")

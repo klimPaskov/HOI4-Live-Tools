@@ -10606,7 +10606,7 @@ fn special_projects_step(
         return Ok(None);
     }
     state.skip(now, "spcheck", "x", 7 * DAY);
-    let sp = tools.call("hoi4_special_projects", &json!({}))?;
+    let sp = tools.call("hoi4_special_projects", &json!({"rules": true}))?;
     sp_completions(state, &sp, now);
     // an action is followed by a fresh read on the next tick, not after 7 game days
     let again = |state: &mut State| {
@@ -10761,6 +10761,16 @@ fn special_projects_step(
             .filter(|p| text(&p["specialization"]) == spec && p["running_in_facility_id"].is_null())
             .map(|p| text(&p["key"]).to_string())
             .filter(|k| !running.contains(k) && !stopped_projects.contains(k))
+            // a project the breakthrough points cannot pay is not sent (the game disables its
+            // Start: w163b, 29 Nov 2026, 6 refusals project_not_startable in one leg)
+            .filter(|k| {
+                list(&sp, "projects")
+                    .iter()
+                    .find(|p| text(&p["key"]) == k.as_str())
+                    .is_none_or(|p| {
+                        super::plan_omissions::project_affordable(&sp, p) != Some(false)
+                    })
+            })
             // a project the game refused (done already, short of points, a missing tech) or did
             // not offer in the facility's window is not picked again for a while
             .filter(|k| !state.skipped(now, "spno", k))
@@ -10773,7 +10783,13 @@ fn special_projects_step(
         let mut args = json!({"facility_id": id});
         let what = match (&scientist, &project) {
             (_, None) if held || !basic => {
-                status.push(if held {
+                let waits: Vec<String> = super::plan_omissions::facilities_waiting_for_points(&sp)
+                    .into_iter()
+                    .filter(|w| w.starts_with(&format!("facility {id} ")))
+                    .collect();
+                status.push(if let Some(w) = waits.first() {
+                    w.clone()
+                } else if held {
                     format!(
                         "facility {id} ({spec}): its scientist waits, no {spec} project is open \
                          (none offered or every one runs or was stopped by the plan)"

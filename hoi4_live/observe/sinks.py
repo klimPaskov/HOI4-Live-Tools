@@ -304,6 +304,35 @@ def waits(snap, prev):
     return out
 
 
+# units one civilian factory buys at list price (common/resources: cic = 0.125)
+UNITS_PER_CIV = 8.0
+
+
+def imports(snap):
+    """Imports above the lines' need (owner, 29 Nov 2026: "too much iron is being imported for no
+    reason"): a resource whose balance stays above zero by at least one civilian factory's units
+    while some of it comes in by trade pays factories for nothing. Named with the trade lane as its
+    owner; the executor's own row (import_above_need:<resource>, from the Trade view) wins."""
+    out = []
+    have = _items(snap)
+    for name, r in sorted((g(snap, "economy", "resources", default={}) or {}).items()):
+        imported, balance = r.get("imported"), r.get("balance")
+        if not imported or balance is None or f"import_above_need:{name}" in have:
+            continue
+        cut = min(imported, balance)
+        # more than one factory's units: a cut of exactly one leaves no margin at all
+        if cut <= UNITS_PER_CIV:
+            continue
+        out.append(F("import_above_need", "high" if cut >= imported else "medium",
+                     f"{imported:.0f} {name} imported, {r.get('needed') or 0:.0f} needed by the lines, balance "
+                     f"{balance:+.0f}: about {cut / UNITS_PER_CIV:.0f} civilian factories pay for {name} nothing "
+                     f"uses; the trade lane cuts it at the dearest seller (trade.judge; its reserve key holds "
+                     f"some back with a reason)",
+                     subject=name, imported=imported, needed=r.get("needed"), balance=balance,
+                     civilian_factories=round(cut / UNITS_PER_CIV, 1), source=r.get("trade_source")))
+    return out
+
+
 def findings(snap, prev=None, game_dir=None):
     prev = list(prev or [])
     facts = gamerules.facts(game_dir)
@@ -318,4 +347,5 @@ def findings(snap, prev=None, game_dir=None):
     out += special_projects(snap)
     out += laws(snap, prev, game_dir, idle_men=any(x["code"] == "manpower_idle" for x in out))
     out += waits(snap, prev)
+    out += imports(snap)
     return [f for f in out if f["code"] not in have]

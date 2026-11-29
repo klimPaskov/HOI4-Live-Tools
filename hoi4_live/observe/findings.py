@@ -71,7 +71,10 @@ def from_omissions(snap):
             text += " (the rule's note contradicts the read)"
         sev = "high" if (days or 0) >= 14 else "medium"
         if o.get("left_by_plan"):
-            text += " (left by the plan)"
+            # the plan decided to wait, with its reason: the owner sees the choice, not "idle"
+            # (owner, 29 Nov 2026: "not started yet" is never a fault by itself)
+            text = f"held by the plan: {text}"
+            sev = "low"
         out.append(F(o.get("item") or "omission", sev, text, owner="server omissions",
                      days_open=days, owner_rule=o.get("owner"),
                      owner_note=str(o["owner_note"])[:300] if o.get("owner_note") else None,
@@ -669,6 +672,20 @@ def war_cadence(snap, prev=None):
               war_days=row.get("war_days"))]
 
 
+def held_by_plan(snap, out):
+    """A finding of the snapshot's own reads (wings without a mission, task forces on hold) whose
+    executor row says the plan holds it with a reason is no idleness: severity low and the reason
+    in the text, so the owner sees the plan's wait and can overrule it."""
+    held = {o.get("item"): o.get("owner_note") for o in snap.get("omissions") or []
+            if isinstance(o, dict) and o.get("left_by_plan")}
+    for f in out:
+        why = held.get(f.get("code"))
+        if why and f.get("owner") != "server omissions":
+            f["severity"] = "low"
+            f["text"] = f"held by the plan: {f['text']} ({str(why)[:160]})"
+            f.setdefault("numbers", {})["left_by_plan"] = True
+
+
 def findings(snap, prev=None, state_regions=None):
     prev = prev or []
     out = from_omissions(snap)
@@ -682,6 +699,7 @@ def findings(snap, prev=None, state_regions=None):
     out += executor(snap)
     out += war_cadence(snap, prev)
     out += game_flags(snap, out)
+    held_by_plan(snap, out)
     # how long each finding has been open: consecutive earlier snapshots with the same code+subject
     for f in out:
         n = 0
