@@ -14,6 +14,7 @@ concurrency:
 permissions:
   contents: read
 jobs:
+  # macOS stays on a pull request: this is the pull request's one macOS job (the Python workflow then skips its own).
   offline:
     strategy:
       fail-fast: false
@@ -32,6 +33,12 @@ jobs:
         run: |
           rustup target add aarch64-unknown-linux-musl
           cargo clippy --manifest-path native/Cargo.toml --target aarch64-unknown-linux-musl --all-targets --locked -- -D warnings
+      # The macOS code paths type-checked from Linux (no linking, no macOS tests): the same check runs on Windows.
+      - if: runner.os == 'Linux'
+        name: Check macOS compilation
+        run: |
+          rustup target add aarch64-apple-darwin
+          cargo clippy --manifest-path native/Cargo.toml --target aarch64-apple-darwin --all-targets --locked -- -D warnings
       - run: cargo test --manifest-path native/Cargo.toml --locked
       - if: runner.os == 'Windows'
         name: Report owned Windows reader fixture outcome
