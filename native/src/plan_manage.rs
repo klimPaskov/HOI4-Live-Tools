@@ -8839,6 +8839,52 @@ struct BalanceIn {
     removed: HashSet<String>,
     /// A shortfall this many days of production long or longer may pull from a surplus line.
     pull_days: f64,
+    /// Equipment the game offers no producible design of (a recent add was refused for it and no
+    /// design was made since): no new line is asked for it, its floor and need wait and the idle
+    /// factories go to the next line (bu150b, 29 Nov 2026: the medium-tank floor came first on
+    /// every pass, its add was refused 'No producible design' and 199.9 factory-days stood idle).
+    unbuildable: HashSet<String>,
+}
+
+/// The state key that remembers a 'No producible design' refusal of `equipment`.
+fn no_design_key(equipment: &str) -> String {
+    format!("nodesign:{equipment}")
+}
+
+/// The state key holding the game hour of the last design the executor made.
+pub(super) const DESIGN_MADE: &str = "design:made";
+
+/// How long a 'No producible design' refusal keeps the equipment off new lines when no design
+/// is made meanwhile (a researched technology may bring a design the executor did not make).
+const NO_DESIGN_HOLD: GameHour = 30 * DAY;
+
+/// Remembers a production add refused because the game offers no producible design of
+/// `equipment`, so the next decision is a different one. Other refusals are not remembered here.
+pub(super) fn mark_no_design(state: &mut State, equipment: &str, why: &str, now: GameHour) {
+    if why.contains("No producible design") && !equipment.is_empty() {
+        state.done.insert(no_design_key(equipment), now);
+    }
+}
+
+/// Whether `equipment` had no producible design at its last add and nothing has changed since:
+/// held for NO_DESIGN_HOLD, ended at once by any design the executor makes after the refusal.
+pub(super) fn no_design(state: &State, equipment: &str, now: GameHour) -> bool {
+    let Some(at) = state.done.get(&no_design_key(equipment)).copied() else {
+        return false;
+    };
+    let made = state.done.get(DESIGN_MADE).copied();
+    now - at < NO_DESIGN_HOLD && made.is_none_or(|m| m < at)
+}
+
+/// Every equipment [`no_design`] holds now.
+fn unbuildable_now(state: &State, now: GameHour) -> HashSet<String> {
+    state
+        .done
+        .keys()
+        .filter_map(|k| k.strip_prefix("nodesign:"))
+        .filter(|e| no_design(state, e, now))
+        .map(str::to_string)
+        .collect()
 }
 
 /// Days of production the archetype's shortfall stands for (0 when its stock covers the need,
@@ -8970,7 +9016,9 @@ fn balance_decide(b: &BalanceIn) -> Option<BalanceAct> {
                     });
                 }
                 None => {
-                    if let Some(variant) = b.variant.get(arche) {
+                    if let Some(variant) =
+                        b.variant.get(arche).filter(|v| !b.unbuildable.contains(*v))
+                    {
                         return Some(BalanceAct::Add {
                             equipment: variant.clone(),
                             factories: idle.min(2.max(idle / 4)),
@@ -9095,15 +9143,19 @@ fn floor_decide<'a>(
                         line.equipment
                     ),
                 }),
-                None => b
+                None => match b
                     .floor_equipment
                     .get(arche)
                     .or_else(|| b.variant.get(arche))
-                    .map(|v| BalanceAct::Add {
+                {
+                    // no producible design of it: the next floor gets the idle factories
+                    Some(v) if b.unbuildable.contains(v) => continue,
+                    v => v.map(|v| BalanceAct::Add {
                         equipment: v.clone(),
                         factories: give,
                         why: format!("{idle} idle: the plan's {v} line ({floor} factories by now)"),
                     }),
+                },
             };
         }
         let Some(line) = line_of(arche) else {
@@ -9318,6 +9370,7 @@ fn balance_once(
         pull_days: plan["manage"]["balance_pull_days"]
             .as_f64()
             .unwrap_or(120.0),
+        unbuildable: unbuildable_now(state, now),
         ..Default::default()
     };
     for line in rows.iter().filter(|l| l["line_kind"] == json!("military")) {
@@ -9620,11 +9673,15 @@ fn balance_once(
             )?;
             if ok {
                 state.done.insert(format!("prod:{equipment}"), now);
+            } else {
+                mark_no_design(state, equipment, &r, now);
             }
             (ok, r, why.clone())
         }
     };
-    if !ok {
+    // a refused add for want of a design is remembered (mark_no_design): the next pass feeds
+    // another line at once instead of resting the whole balance
+    if !ok && !why.contains("No producible design") {
         state.skip(now, "mbal", "x", 2 * DAY);
     }
     note(state, "production_balance", format!("{what}: {ok}"));
@@ -15322,6 +15379,70 @@ mod tests {
             }) => assert_eq!((index, factories), (8, 0)),
             other => panic!("{other:?}"),
         }
+    }
+
+    #[test]
+    fn a_floor_with_no_producible_design_hands_the_idle_factories_on() {
+        // bu150b: the medium-tank floor came first, its add was refused 'No producible design'
+        // on every pass and the rifles' floor never got the idle factories
+        let mut b = BalanceIn {
+            total: 15,
+            priority: vec!["medium_tank_chassis".into(), "infantry_equipment".into()],
+            ..Default::default()
+        };
+        b.lines = vec![pl(0, "infantry_equipment_1", 10, 10, 10.0)];
+        b.floors.insert("medium_tank_chassis".into(), 10);
+        b.floor_equipment
+            .insert("medium_tank_chassis".into(), "medium_tank_chassis_1".into());
+        b.floors.insert("infantry_equipment".into(), 12);
+        match balance_decide(&b) {
+            Some(BalanceAct::Add { equipment, .. }) => {
+                assert_eq!(equipment, "medium_tank_chassis_1")
+            }
+            other => panic!("{other:?}"),
+        }
+        b.unbuildable.insert("medium_tank_chassis_1".into());
+        match balance_decide(&b) {
+            Some(BalanceAct::Set {
+                index, factories, ..
+            }) => assert_eq!((index, factories), (0, 12)),
+            other => panic!("{other:?}"),
+        }
+        // a need with no line and no design is no new line either
+        b.floors.clear();
+        b.need.insert("medium_tank_chassis".into(), 50.0);
+        b.variant
+            .insert("medium_tank_chassis".into(), "medium_tank_chassis_1".into());
+        assert!(!matches!(balance_decide(&b), Some(BalanceAct::Add { .. })));
+    }
+
+    #[test]
+    fn a_no_design_refusal_holds_until_a_design_is_made() {
+        let mut state = State::default();
+        let e = "medium_tank_chassis_1";
+        mark_no_design(
+            &mut state,
+            e,
+            "invalid_target: the line's button is disabled",
+            START,
+        );
+        assert!(!no_design(&state, e, START));
+        mark_no_design(
+            &mut state,
+            e,
+            "invalid_target: No producible design of this equipment is offered; offered: x",
+            START,
+        );
+        assert!(no_design(&state, e, START + DAY));
+        assert!(unbuildable_now(&state, START + DAY).contains(e));
+        // the hold ends by itself
+        assert!(!no_design(&state, e, START + NO_DESIGN_HOLD));
+        // or at once when a design is made after the refusal
+        state.done.insert(DESIGN_MADE.into(), START + 2 * DAY);
+        assert!(!no_design(&state, e, START + 3 * DAY));
+        // a design made before the refusal does not end it
+        mark_no_design(&mut state, e, "No producible design", START + 4 * DAY);
+        assert!(no_design(&state, e, START + 5 * DAY));
     }
 
     #[test]
