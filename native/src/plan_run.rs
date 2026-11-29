@@ -379,6 +379,9 @@ pub use plan_speed::note_agent_speed;
 // One spending order per experience pool (plan key `xp_budget`).
 #[path = "plan_xp.rs"]
 mod plan_xp;
+// Idle sinks spent by the evaluators' ranking unless the plan saves with a date (`idle_sinks`).
+#[path = "plan_sinks.rs"]
+mod plan_sinks;
 
 /// Game time is counted in in-game hours (the `raw` value of the `date` object
 /// that `hoi4_overview` returns). Every skip, cooldown and patience below is a
@@ -11018,6 +11021,8 @@ fn doctrine_fill(
     }
     state.skip(now, "docfill", "x", 14 * DAY);
     let read = tools.call("hoi4_doctrines", &json!({"include_catalog": true}))?;
+    // one line per folder or track for the doctrines note (the omission row's reason)
+    let mut lines: Vec<String> = Vec::new();
     let pending: HashSet<String> = list(plan, "doctrines")
         .iter()
         .enumerate()
@@ -11049,7 +11054,53 @@ fn doctrine_fill(
             .as_f64()
             .or_else(|| read["experience"][kind]["value"].as_f64())
             .unwrap_or(0.0);
-        let preferred: Vec<String> = strings(&plan["doctrine_defaults"], key);
+        // what this folder's experience buys with no plan row due: the plan's own defaults,
+        // then the evaluators' ranking (idle_sinks.<pool>.rank.<folder>, best value first); a
+        // dated saving holds it; with neither a default nor a ranking it is held with that
+        // reason (owner, 29 Nov 2026: no invented ranking, so no "first the game offers")
+        let pool = plan_sinks::xp_pool(kind);
+        if let Some(why) = plan_sinks::saving(plan, pool, now) {
+            lines.push(format!(
+                "{key}: {xp:.0} experience held, {}: {why}",
+                plan_manage::LEFT_BY_PLAN
+            ));
+            continue;
+        }
+        let ranked = plan_sinks::rank(plan, pool, key);
+        let mut preferred: Vec<String> = strings(&plan["doctrine_defaults"], key);
+        for r in &ranked {
+            if !preferred.contains(&r.id) {
+                preferred.push(r.id.clone());
+            }
+        }
+        let by_value = |id: &str| -> String {
+            ranked.iter().position(|r| r.id == id).map_or_else(
+                || "the plan's doctrine_defaults".to_string(),
+                |at| {
+                    let r = &ranked[at];
+                    format!(
+                        "by value {:.4}, rank {} of {} ({}){}",
+                        r.value,
+                        at + 1,
+                        ranked.len(),
+                        text(&plan["idle_sinks"][pool]["evaluator"]),
+                        if r.why.is_empty() {
+                            String::new()
+                        } else {
+                            format!(": {}", r.why)
+                        }
+                    )
+                },
+            )
+        };
+        if preferred.is_empty() {
+            lines.push(format!(
+                "{key}: {xp:.0} experience held, {}: {}",
+                plan_manage::LEFT_BY_PLAN,
+                plan_sinks::held_reason(plan, pool)
+            ));
+            continue;
+        }
         if folder["grand_doctrine"].is_null() {
             // A folder no plan entry names and with no grand doctrine (pr2: naval and air sat
             // empty all run and the doctrines alert stayed 467 days): the plan's default for the
@@ -11060,9 +11111,13 @@ fn doctrine_fill(
             let options = list(folder, "available_grand_doctrines");
             let choice = preferred
                 .iter()
-                .find_map(|p| options.iter().find(|o| text(&o["id"]) == p.as_str()))
-                .or_else(|| options.first());
+                .find_map(|p| options.iter().find(|o| text(&o["id"]) == p.as_str()));
             let Some(choice) = choice else {
+                lines.push(format!(
+                        "{key}: no grand doctrine, {}: none the plan or the evaluators name is offered ({})",
+                        plan_manage::LEFT_BY_PLAN,
+                        preferred.join(", ")
+                    ));
                 continue;
             };
             let cost = choice["estimated_cost_after_reduction"]
@@ -11071,11 +11126,7 @@ fn doctrine_fill(
                 .unwrap_or(f64::MAX);
             let id = text(&choice["id"]).to_string();
             if xp - reserve < cost {
-                plan_manage::note(
-                    state,
-                    "doctrines",
-                    format!("{key}: no grand doctrine yet; {id} costs {cost:.0}, {xp:.0} held ({reserve:.0} kept back)"),
-                );
+                lines.push(format!("{key}: no grand doctrine yet; {id} costs {cost:.0}, {xp:.0} held ({reserve:.0} kept back)"));
                 continue;
             }
             let (ok, why) = state.act(
@@ -11088,8 +11139,17 @@ fn doctrine_fill(
             if !ok {
                 state.skip(now, "docfilltrack", &format!("{key}:grand"), 60 * DAY);
             }
+            let reason = by_value(&id);
+            plan_manage::note(
+                state,
+                "doctrines_by_value",
+                format!("{key}: grand doctrine {id} for {cost:.0} of {xp:.0} xp, no plan row due, {reason}: {ok}"),
+            );
+            if !lines.is_empty() {
+                plan_manage::note(state, "doctrines", lines.join("; "));
+            }
             return Ok(Some(format!(
-                "doctrine fill {key}: grand doctrine {id} ({cost:.0} of {xp:.0} xp): {ok} {why}"
+                "doctrine fill {key}: grand doctrine {id} ({cost:.0} of {xp:.0} xp; {reason}): {ok} {why}"
             )));
         }
         for track in list(folder, "tracks") {
@@ -11113,21 +11173,23 @@ fn doctrine_fill(
             let choice = preferred
                 .iter()
                 .find_map(|p| options.iter().find(|o| text(&o["id"]) == p.as_str()))
-                .or_else(|| options.first())
                 .copied();
             let Some(choice) = choice else {
+                if !options.is_empty() {
+                    lines.push(format!(
+                            "{key} track {name} empty, {}: none of the {} subdoctrines the plan or the evaluators name is offered here",
+                            plan_manage::LEFT_BY_PLAN,
+                            preferred.len()
+                        ));
+                }
                 continue;
             };
             let cost = price(choice);
             if xp - reserve < cost {
-                plan_manage::note(
-                    state,
-                    "doctrines",
-                    format!(
+                lines.push(format!(
                         "{key} track {name} empty: {} costs {cost:.0}, {xp:.0} held ({reserve:.0} kept back)",
                         text(&choice["id"])
-                    ),
-                );
+                    ));
                 continue;
             }
             let id = text(&choice["id"]).to_string();
@@ -11141,10 +11203,22 @@ fn doctrine_fill(
             if !ok {
                 state.skip(now, "docfilltrack", &format!("{key}:{name}"), 60 * DAY);
             }
+            let reason = by_value(&id);
+            plan_manage::note(
+                state,
+                "doctrines_by_value",
+                format!("{key}/{name}: {id} for {cost:.0} of {xp:.0} xp, no plan row due, {reason}: {ok}"),
+            );
+            if !lines.is_empty() {
+                plan_manage::note(state, "doctrines", lines.join("; "));
+            }
             return Ok(Some(format!(
-                "doctrine fill {key}/{name}: {id} ({cost:.0} of {xp:.0} xp): {ok} {why}"
+                "doctrine fill {key}/{name}: {id} ({cost:.0} of {xp:.0} xp; {reason}): {ok} {why}"
             )));
         }
+    }
+    if !lines.is_empty() {
+        plan_manage::note(state, "doctrines", lines.join("; "));
     }
     Ok(None)
 }
@@ -27030,16 +27104,31 @@ mod tests {
             step.starts_with("doctrine fill land/infantry: inf_b"),
             "{step}"
         );
-        // without a default: the first offered, 100 > 120 - the plan's reserve of 30: waits;
-        // naval too poor; air has no grand doctrine (the plan's decision): nothing
-        let plan = json!({"manage": {"xp_reserve": {"army": 30}}});
+        // neither a default nor the evaluators' ranking: held with the reason, nothing adopted
+        // (owner, 29 Nov 2026: no invented ranking, so not the first the game offers)
+        let plan = json!({});
+        let mut state = State::default();
+        let sent = adopted(&tools).len();
+        assert_eq!(
+            doctrine_fill(&mut state, &tools, &plan, "l", START).unwrap(),
+            None
+        );
+        let held = plan_manage::note_of(&state, "doctrines").unwrap_or("");
+        assert!(held.contains(plan_manage::LEFT_BY_PLAN), "{held}");
+        assert_eq!(adopted(&tools).len(), sent);
+        // the evaluators' ranking, best value first (inf_a 0.05 over inf_b 0.01), logged with
+        // its value; 100 > 120 - the plan's reserve of 30 waits
+        let ranking = json!({"evaluator": "force.subdoctrines", "rank": {"land": [
+            {"id": "inf_b", "track": "infantry", "value": 0.01},
+            {"id": "inf_a", "track": "infantry", "value": 0.05, "why": "attacker R"}]}});
+        let plan = json!({"idle_sinks": {"army_experience": ranking},
+            "manage": {"xp_reserve": {"army": 30}}});
         let mut state = State::default();
         assert_eq!(
             doctrine_fill(&mut state, &tools, &plan, "l", START).unwrap(),
             None
         );
-        // no reserve is kept in code: without the plan's, the first offered is adopted
-        let plan = json!({});
+        let plan = json!({"idle_sinks": {"army_experience": ranking}});
         let mut state = State::default();
         let step = doctrine_fill(&mut state, &tools, &plan, "l", START)
             .unwrap()
@@ -27048,13 +27137,35 @@ mod tests {
             step.starts_with("doctrine fill land/infantry: inf_a"),
             "{step}"
         );
+        assert!(
+            step.contains("by value 0.0500, rank 1 of 2 (force.subdoctrines): attacker R"),
+            "{step}"
+        );
+        let logged = plan_manage::note_of(&state, "doctrines_by_value").unwrap_or("");
+        assert!(logged.contains("no plan row due"), "{logged}");
         // checked every 14 days, not every tick
         assert_eq!(
             doctrine_fill(&mut state, &tools, &plan, "l", START + DAY).unwrap(),
             None
         );
-        // a folder without a grand doctrine takes the plan's default, else the first offered,
-        // once its experience covers it (pr2: naval and air sat empty all run)
+        // the plan's dated saving holds the pool, with its reason
+        let mut saving = ranking.clone();
+        saving["saving_for"] = json!({"what": "the grand doctrine swap", "until": "1940.1.1"});
+        let plan = json!({"idle_sinks": {"army_experience": saving}});
+        let mut state = State::default();
+        let sent = adopted(&tools).len();
+        assert_eq!(
+            doctrine_fill(&mut state, &tools, &plan, "l", START).unwrap(),
+            None
+        );
+        assert_eq!(adopted(&tools).len(), sent);
+        let held = plan_manage::note_of(&state, "doctrines").unwrap_or("");
+        assert!(
+            held.contains("saved for the grand doctrine swap until 1940.1.1"),
+            "{held}"
+        );
+        // a folder without a grand doctrine takes the plan's default once its experience covers
+        // it (pr2: naval and air sat empty all run)
         let read = json!({"experience": {"air": {"value": 120.0}}, "folders": [
             {"folder": "air", "grand_doctrine": null, "experience": 120.0, "tracks": [],
              "available_grand_doctrines": [

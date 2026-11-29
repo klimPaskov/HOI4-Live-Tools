@@ -504,6 +504,19 @@ def cmd_doctrine(a, sit):
     return r, text_doctrine(r)
 
 
+def cmd_sinks(a, sit):
+    """The plan's idle_sinks value (evaluators/sinks.py); with --plan, merged into that plan's (its dated savings kept)
+    and printed as the whole plan."""
+    from hoi4facts.evaluators import sinks
+    built = sinks.build(sit, a.enemy or None, planning_days=a.planning_days, war_date=a.war_date)
+    if a.plan:
+        with open(a.plan) as f:
+            plan = json.load(f)
+        plan["idle_sinks"] = sinks.merge(plan.get("idle_sinks"), built)
+        return plan, sinks.text(plan["idle_sinks"], sit.tag, sit.date)
+    return {"idle_sinks": built, "country": sit.tag, "date": sit.date}, sinks.text(built, sit.tag, sit.date)
+
+
 def _divisions(a, sit):
     """[{name, count, fuel, supply}] from --division ROLE:N / TEMPLATE:N, plus the fielded divisions that burn fuel."""
     from hoi4facts import divstats
@@ -813,6 +826,7 @@ COMMANDS = {
     "production": cmd_production,
     "refresh": cmd_refresh,
     "research": cmd_research,
+    "sinks": cmd_sinks,
     "subdoctrine": cmd_subdoctrine,
     "supply": cmd_supply,
     "template": cmd_template,
@@ -863,6 +877,10 @@ def parser():
     p.add_argument("--war-date", default=None, help="count the rewards each track reaches by this date")
     p.add_argument("--mastery", default=None, help="JSON file: [{date, read}] two or more hoi4_doctrines reads "
                                                    "(measures the mastery rate per track)")
+    p = add("sinks")
+    p.add_argument("--planning-days", type=int, default=14, help="offensive length the planning bonus is averaged over")
+    p.add_argument("--war-date", default=None, help="count the subdoctrine rewards each track reaches by this date")
+    p.add_argument("--plan", default=None, help="a plan JSON: print it with idle_sinks merged (its dated savings kept)")
     p = add("doctrine")
     p.add_argument("--planning-days", type=int, nargs="+", default=[14, 30],
                    help="offensive lengths the planning bonus is averaged over")

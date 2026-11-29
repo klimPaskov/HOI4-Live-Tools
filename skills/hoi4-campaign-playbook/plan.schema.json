@@ -1130,6 +1130,11 @@
           "type": "boolean",
           "default": true
         },
+        "by_value": {
+          "type": "boolean",
+          "default": true,
+          "description": "true (default): when the order and the vacancy fill find nothing to buy for the hold grace (idle_wake_days), the free power buys the enabled option of most value gain per power over its seat's holder (pick_value over the option's effects), unless idle_sinks.political_power.saving_for holds it; every buy is logged (politics_by_value); false leaves the idle power to the player's wake"
+        },
         "threshold": {
           "type": "number",
           "default": 100,
@@ -7076,11 +7081,55 @@
     "doctrine_defaults": {
       "type": "object",
       "x-owner": "executor",
-      "description": "per folder (land, naval, air, special_forces) the subdoctrine ids in preference order the executor puts on an empty track once experience covers it (after the plan's doctrines entries); without it the first subdoctrine the game offers on the track",
+      "description": "per folder (land, naval, air, special_forces) the subdoctrine (or grand doctrine) ids in preference order the executor puts on an empty track once experience covers it (after the plan's doctrines entries), before the evaluators' ranking in idle_sinks; with neither the folder is held with that reason",
       "additionalProperties": {
         "type": "array",
         "items": {
           "type": "string"
+        }
+      }
+    },
+    "idle_sinks": {
+      "type": "object",
+      "x-owner": "executor",
+      "description": "owner, 29 Nov 2026: what a piling resource buys when the plan has no row due for it: per pool (political_power, army_experience, navy_experience, air_experience, command_power, mio_points, operatives, scientists, breakthrough_points, civilian_factories, military_factories) the evaluators' ranking (scripts/hoi4facts/evaluate.py sinks), a dated saving, or why it is held; the doctrine fill takes doctrine_defaults then the ranking and holds a folder that has neither with the reason (no first-offered fallback); political power is valued at run time (politics_auto.by_value)",
+      "additionalProperties": {
+        "type": "object",
+        "properties": {
+          "evaluator": {
+            "type": "string",
+            "description": "the evaluator the ranking comes from (e.g. force.subdoctrines)"
+          },
+          "rank": {
+            "type": "object",
+            "description": "per folder (land, naval, air) the buys of this pool, any order (the executor sorts by value): each {id, track?, value, why?}",
+            "additionalProperties": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "id": {"type": "string"},
+                  "track": {"type": "string"},
+                  "value": {"type": "number"},
+                  "why": {"type": "string"}
+                },
+                "required": ["id"]
+              }
+            }
+          },
+          "held": {
+            "type": "string",
+            "description": "why this pool has no ranking (no evaluator yet): the lane holds it with this reason"
+          },
+          "saving_for": {
+            "type": "object",
+            "description": "what the plan saves this pool for and until when: the lane spends nothing by value before `until`",
+            "properties": {
+              "what": {"type": "string"},
+              "until": {"type": "string", "description": "game date YYYY.M.D"}
+            },
+            "required": ["until"]
+          }
         }
       }
     }

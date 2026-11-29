@@ -26,10 +26,15 @@ use serde_json::{json, Value};
 use std::collections::HashMap;
 
 /// One row in the shape of the alert rows (plan_manage.rs `omission_rows`).
+/// A row whose owner's note says the plan leaves it (`plan_manage::LEFT_BY_PLAN`: a dated saving,
+/// a pool no evaluator ranks) is the plan's choice with its reason, listed apart from idleness.
 fn row(item: &str, days: i64, todo: String, owner: &str, note: Option<&str>) -> Value {
+    let left_by_plan =
+        note.is_some_and(|n| n.to_lowercase().contains(super::plan_manage::LEFT_BY_PLAN));
     json!({"item": item, "days_open": days, "todo": todo, "owner": owner,
         "owner_note": note.map_or(Value::Null, |n| json!(n)),
-        "note_contradicts_read": false, "source": "executor_read"})
+        "note_contradicts_read": false, "source": "executor_read",
+        "left_by_plan": left_by_plan})
 }
 
 /// Field marshals and generals free in a commander read: (field marshals, generals); pure.
@@ -460,7 +465,19 @@ pub(super) fn derived(
         let saving = pol
             .as_deref()
             .is_some_and(|n| n.contains("saved for") || n.contains("power is saved"));
-        if !saving {
+        // the plan's dated saving (idle_sinks.political_power.saving_for): held, with its reason
+        if let Some(why) = super::plan_sinks::saving(plan, "political_power", now) {
+            if pp - reserve > 0.0 {
+                open.push((
+                    "political_power_unspent".to_string(),
+                    format!(
+                        "political power {pp:.0} ({reserve:.0} held for the plan's picks) waits"
+                    ),
+                    "politics",
+                    Some(format!("{}: {why}", super::plan_manage::LEFT_BY_PLAN)),
+                ));
+            }
+        } else if !saving {
             // the decisions step's own last read, at most a month old (hoi4_decisions_list
             // opens the panel: this read never sends input)
             let seen = state

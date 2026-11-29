@@ -6948,6 +6948,219 @@ fn offered_in_order(
     valued.into_iter().map(|(_, o)| o).chain(unvalued).collect()
 }
 
+/// What the idle-power step came to.
+enum ByValue {
+    /// bought: the digest line
+    Bought(String),
+    /// the plan's dated saving holds the power
+    Saving(String),
+    /// nothing bought, with why
+    Nothing(String),
+}
+
+/// The seats the idle-power step reads: each category with the seat its first read asks for
+/// (the read lists every seat of the category).
+const VALUE_SEATS: [(&str, i64); 3] = [
+    ("government", 0),
+    ("research_production", 5),
+    ("military_staff", 0),
+];
+
+/// Idle political power by computed value (owner, 29 Nov 2026: with no plan row due for a
+/// resource that piles up, the executor spends it by the evaluators' ranking of what it buys
+/// now, unless the plan names what it saves for with a date). Runs when `politics_auto` found
+/// nothing to buy in its order or a vacant seat: every seat of every category is read once; each
+/// enabled option is valued for this country (crate::pick_value over the option's effects from
+/// the game's scripts, the value model of evaluators/value.py) against what the seat holds now
+/// (a vacant seat holds nothing worth anything); the option with the largest gain per political
+/// power the free power pays is bought. A seat whose holder's value the read does not carry is
+/// left (no blind replacement), an idea this step replaced is never bought back (no churn), and
+/// `never`, the conscription laws the plan allows and the game's recent refusals are respected.
+/// A scan that buys nothing reads again after `recheck`; `politics_auto.by_value: false` turns it
+/// off. The spend is logged (`politics_by_value`) with both values, the price and the reason.
+#[allow(clippy::too_many_arguments)]
+fn politics_by_value(
+    state: &mut State,
+    tools: &dyn Tools,
+    plan: &Value,
+    lease: &str,
+    now: GameHour,
+    budget: f64,
+    never: &[String],
+    conscription: &[String],
+    recheck: GameHour,
+    ctx: &mut Option<crate::pick_value::Ctx>,
+) -> Result<ByValue> {
+    if plan["politics_auto"]["by_value"] == json!(false) {
+        return Ok(ByValue::Nothing(
+            "by value off (politics_auto.by_value: false)".to_string(),
+        ));
+    }
+    if let Some(why) = super::plan_sinks::saving(plan, "political_power", now) {
+        return Ok(ByValue::Saving(why));
+    }
+    if state.skipped(now, "ppval", "x") {
+        let last = note_of(state, "politics_by_value").unwrap_or("not read yet");
+        return Ok(ByValue::Nothing(format!("by value: {last}")));
+    }
+    state.skip(now, "ppval", "x", recheck);
+    let ctx: &crate::pick_value::Ctx = ctx.get_or_insert_with(|| {
+        let economy = tools.call("hoi4_economy", &json!({})).unwrap_or_default();
+        let slots = tools
+            .call("hoi4_research", &json!({}))
+            .ok()
+            .map(|r| list(&r, "slots").len() as f64);
+        crate::pick_value::Ctx::from_reads(&economy, slots, plan)
+    });
+    // (gain per power, category, slot, holder, idea, value, holder's value, cost)
+    type Best = (f64, String, i64, String, String, f64, f64, f64);
+    let mut best: Option<Best> = None;
+    let mut unpriced = 0usize;
+    for (category, seed) in VALUE_SEATS {
+        let Ok(first) = tools.call(
+            "hoi4_politics_options",
+            &json!({"category": category, "slot": seed, "lease_token": lease}),
+        ) else {
+            continue;
+        };
+        let seats: Vec<i64> = match first["slots"].as_array() {
+            Some(s) => s
+                .iter()
+                .filter(|x| x["unavailable"].is_null())
+                .filter_map(|x| x["slot"].as_i64())
+                .collect(),
+            None => vec![seed],
+        };
+        for seat in seats {
+            let read = if seat == seed {
+                first.clone()
+            } else {
+                match tools.call(
+                    "hoi4_politics_options",
+                    &json!({"category": category, "slot": seat, "lease_token": lease}),
+                ) {
+                    Ok(r) => r,
+                    Err(_) => continue,
+                }
+            };
+            let holder = read["current"]
+                .as_str()
+                .or(read["current"]["idea"].as_str())
+                .unwrap_or("")
+                .to_string();
+            let value_of =
+                |i: &Value| crate::pick_value::value(&i["effects"], ctx, plan).map(|(v, _, _)| v);
+            let options = list(&read, "options");
+            let held_value = if holder.is_empty() {
+                Some(0.0)
+            } else {
+                options
+                    .iter()
+                    .find(|i| text(&i["idea"]) == holder)
+                    .and_then(value_of)
+            };
+            let Some(held_value) = held_value else {
+                continue;
+            };
+            let slot_key = format!("{category}:{seat}");
+            for i in options {
+                let idea = text(&i["idea"]);
+                let government_0 = category == "government" && seat == 0;
+                if idea.is_empty()
+                    || idea == holder
+                    || i["enabled"] != json!(true)
+                    || never.iter().any(|n| n == idea)
+                    || (government_0 && !conscription.iter().any(|c| c == idea))
+                    || state
+                        .done
+                        .contains_key(&format!("ppval:out:{category}:{idea}"))
+                    || state
+                        .manage
+                        .pp_refused
+                        .get(&slot_key)
+                        .is_some_and(|l| l.iter().any(|(r, until)| r == idea && *until > now))
+                {
+                    continue;
+                }
+                let Some(cost) = i["cost"].as_f64().filter(|c| *c > 0.0) else {
+                    unpriced += 1;
+                    continue;
+                };
+                let Some(v) = value_of(i) else {
+                    continue;
+                };
+                if cost > budget || v <= held_value {
+                    continue;
+                }
+                let per = (v - held_value) / cost;
+                if best.as_ref().is_none_or(|b| per > b.0) {
+                    best = Some((
+                        per,
+                        category.to_string(),
+                        seat,
+                        holder.clone(),
+                        idea.to_string(),
+                        v,
+                        held_value,
+                        cost,
+                    ));
+                }
+            }
+        }
+    }
+    let Some((per, category, slot, holder, idea, v, held_value, cost)) = best else {
+        let why = format!(
+            "nothing the {budget:.0} free power pays is worth more than what the seats hold (each \
+             option valued against its seat's holder{}); read again in {} days",
+            if unpriced > 0 {
+                format!("; {unpriced} options without a price in the read")
+            } else {
+                String::new()
+            },
+            recheck / DAY
+        );
+        note(state, "politics_by_value", why.clone());
+        return Ok(ByValue::Nothing(format!("by value: {why}")));
+    };
+    let (ok, why) = state.act(
+        tools,
+        lease,
+        "hoi4_politics_choose",
+        json!({"category": category, "slot": slot, "idea": idea}),
+        "pv",
+    )?;
+    let from = if holder.is_empty() {
+        "vacant"
+    } else {
+        holder.as_str()
+    };
+    let at = crate::calendar::decode(i32::try_from(now).unwrap_or(0))
+        .map_or_else(|_| format!("hour {now}"), |d| d.text);
+    let line = format!(
+        "{at} {category}:{slot} {from} -> {idea} for {cost:.0} PP: value {v:.2} against {held_value:.2} \
+         factory-years ({per:.4} a power), no plan row due and no dated saving: {ok}"
+    );
+    note(state, "politics_by_value", line.clone());
+    if ok {
+        if !holder.is_empty() {
+            state
+                .done
+                .insert(format!("ppval:out:{category}:{holder}"), now);
+        }
+        // the next buy may follow the next game day
+        state.skip(now, "ppval", "x", DAY);
+    } else {
+        let list = state
+            .manage
+            .pp_refused
+            .entry(format!("{category}:{slot}"))
+            .or_default();
+        list.push((idea.clone(), now + recheck));
+        state.skip(now, "ppval", "x", DAY);
+    }
+    Ok(ByValue::Bought(format!("politics by value {line} {why}")))
+}
+
 /// Political power now (hoi4_economy).
 pub(super) fn political_power(tools: &dyn Tools) -> Option<f64> {
     tools
@@ -7498,6 +7711,43 @@ pub(super) fn politics_auto_step(
     let idle_days = cfg["idle_wake_days"]
         .as_i64()
         .unwrap_or(super::plan_xp::HOLD_GRACE / DAY);
+    // nothing in the order or a vacant seat for the hold grace: the power goes by computed value
+    // (or waits for the plan's dated saving) before anyone is woken
+    if now.saturating_sub(since) >= idle_days * DAY {
+        match politics_by_value(
+            state,
+            tools,
+            plan,
+            lease,
+            now,
+            budget,
+            &never,
+            &conscription,
+            recheck,
+            &mut value_ctx,
+        )? {
+            // the idle clock keeps running: power still free the next game day buys the next
+            ByValue::Bought(line) => {
+                note(
+                    state,
+                    "politics_auto",
+                    format!("PP {pp_text} ({reserve_text}): spent by value: {line}"),
+                );
+                return Ok(Some(line));
+            }
+            ByValue::Saving(why) => {
+                state.manage.pp_idle_since = None;
+                note(
+                    state,
+                    "politics_auto",
+                    format!("PP {pp_text} ({reserve_text}): {why}"),
+                );
+                return Ok(None);
+            }
+            ByValue::Nothing(why) => seen.push(why),
+        }
+    }
+
     // what the game offers now that the power pays (the decisions step's last read): the
     // player picks by value from these, the executor does not price them
     let offers: Vec<String> = state
@@ -14961,6 +15211,82 @@ mod tests {
         let acts = actions(&tools);
         assert_eq!(acts.len(), 1);
         assert_eq!(acts[0].1["idea"], "X_minister");
+    }
+
+    /// Owner, 29 Nov 2026: power with no plan row due goes by computed value after the hold
+    /// grace, unless the plan saves with a date; every buy is logged with both values and the
+    /// price; a replaced holder is never bought back.
+    #[test]
+    fn idle_power_buys_the_best_gain_per_power_after_the_grace_unless_the_plan_saves() {
+        let effects = |k: &str, v: f64| json!({"parts": [{"days": null, "modifiers": {k: v}}], "once": {}, "unread": []});
+        let read = json!({"current": "old_hand",
+            "slots": [{"slot": 0, "current": "old_hand"}],
+            "options": [
+                {"idea": "old_hand", "enabled": false, "cost": 150.0,
+                 "effects": effects("production_speed_buildings_factor", 0.02)},
+                {"idea": "builder", "enabled": true, "cost": 150.0,
+                 "effects": effects("production_speed_buildings_factor", 0.1)},
+                {"idea": "harmful", "enabled": true, "cost": 50.0,
+                 "effects": effects("consumer_goods_factor", 0.05)},
+                {"idea": "unpriced", "enabled": true,
+                 "effects": effects("production_speed_buildings_factor", 0.2)}]});
+        let mut economy = pp(200.0);
+        economy["factory_trigger_count"] = json!({"military": 28, "civilian": 35, "naval": 10});
+        let tools = fake(vec![
+            ("hoi4_economy", economy),
+            ("hoi4_politics_options", read),
+        ]);
+        let plan = json!({"politics_auto": {"fill_vacant": false, "order": []}});
+        let mut state = State::default();
+        // inside the hold grace: nothing bought, nothing woken
+        assert_eq!(
+            politics_auto_step(&mut state, &tools, &plan, "l", START).unwrap(),
+            None
+        );
+        assert!(actions(&tools).is_empty());
+        // past it: the best gain per power the free power pays (builder over old_hand; the
+        // government seat 0 takes only the plan's conscription laws)
+        let out = politics_auto_step(&mut state, &tools, &plan, "l", START + 8 * DAY)
+            .unwrap()
+            .expect("idle power buys by value");
+        assert!(
+            out.contains("research_production:0 old_hand -> builder"),
+            "{out}"
+        );
+        let acts = actions(&tools);
+        assert_eq!(acts.len(), 1);
+        assert_eq!(acts[0].1["idea"], "builder");
+        let logged = &state.manage.notes["politics_by_value"];
+        assert!(
+            logged.contains("for 150 PP") && logged.contains("no plan row due"),
+            "{logged}"
+        );
+        assert!(state
+            .done
+            .contains_key("ppval:out:research_production:old_hand"));
+        // the plan's dated saving holds the power: no buy, the reason in the note
+        let saving = json!({"politics_auto": {"fill_vacant": false, "order": []},
+            "idle_sinks": {"political_power": {"saving_for":
+                {"what": "the war economy law", "until": "1940.1.1"}}}});
+        let tools2 = fake(vec![
+            ("hoi4_economy", pp(200.0)),
+            (
+                "hoi4_politics_options",
+                json!({"current": null, "options": []}),
+            ),
+        ]);
+        let mut state = State::default();
+        politics_auto_step(&mut state, &tools2, &saving, "l", START).unwrap();
+        assert_eq!(
+            politics_auto_step(&mut state, &tools2, &saving, "l", START + 8 * DAY).unwrap(),
+            None
+        );
+        assert!(actions(&tools2).is_empty());
+        let n = &state.manage.notes["politics_auto"];
+        assert!(
+            n.contains("saved for the war economy law until 1940.1.1"),
+            "{n}"
+        );
     }
 
     #[test]
