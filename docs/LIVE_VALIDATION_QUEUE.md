@@ -31,7 +31,8 @@ its mouse path.
 | projects | S19-PROJECTS | not run |
 | navyhq | S20-NAVYHQ | not runnable yet: the command is found, but no read gives a headquarters' address |
 | move | S20-MOVE | not run: division moves by command (hoi4_army_move), off under `auto` |
-| leader | S31-TRAIT | not run: a general's trait by its key and the promotion to field marshal (hoi4_general_trait trait / promote:true), off under `auto` |
+| leader | S31-TRAIT | trait on a field marshal FAILED 29 Nov (s141A; the lookup is fixed since, rerun T1-T5): a general's trait by its key (hoi4_general_trait trait), off under `auto` |
+| promote | S31-TRAIT T6 | PASSED 29 Nov (s141A, command power 54 -> 14): the promotion to field marshal (hoi4_general_trait promote:true), its own family since 29 Nov, on under `auto` |
 | faction | S32-FACTION | not run: a faction goal by its key and the spymaster role (hoi4_diplomacy_act faction_goal / become_spymaster), off under `auto` |
 | decrypt | S33-DECRYPT | PASSED 29 Nov T1-T6 (s141B): start / stop decrypting a country by command, on under `auto`; T7/T8 (activate a broken cipher) open |
 | cfocus | S34-CFOCUS | PASSED 29 Nov T1-T5, T7 (t141E): set and drop the continuous focus by command, on under `auto`; T6 reply class fixed after the run, T8/T9 open |
