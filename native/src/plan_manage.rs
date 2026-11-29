@@ -8557,6 +8557,38 @@ fn naval_queue_decide(
     ))
 }
 
+/// An empty naval line (no active dockyard) beside another line of the same equipment: it builds
+/// nothing and only lengthens the list (bu161c, 29 Nov 2026: ~400 convoy_1 lines from the floor
+/// step's adds, each asking 1 dockyard of 10 and holding none; new lines could no longer be read
+/// back, so the 1937 fighter line was refused as action_uncertain). The highest index first; when
+/// every line of the equipment is empty the lowest one stays.
+fn empty_naval_duplicate(read: &[Value]) -> Option<(i64, String)> {
+    let naval: Vec<(i64, &str, i64)> = read
+        .iter()
+        .filter(|l| l["line_kind"] == json!("naval"))
+        .map(|l| {
+            (
+                l["entry_index"].as_i64().unwrap_or(-1),
+                text(&l["equipment_id"]),
+                l["factory_counters"]["active_factories_raw_signed"]
+                    .as_i64()
+                    .unwrap_or(0),
+            )
+        })
+        .filter(|l| l.0 >= 0 && !l.1.is_empty())
+        .collect();
+    naval
+        .iter()
+        .filter(|l| l.2 == 0)
+        .filter(|l| {
+            naval
+                .iter()
+                .any(|o| o.1 == l.1 && o.0 != l.0 && (o.2 > 0 || o.0 < l.0))
+        })
+        .max_by_key(|l| l.0)
+        .map(|l| (l.0, l.1.to_string()))
+}
+
 /// Rule: the start naval queue (manage.off "naval_queue"): hulls the plan does not name are
 /// removed once their ship in progress is under half built (PR06, PR07). The game's
 /// "outdated equipment in production" alert for a hull the plan does name is the plan's choice
@@ -8575,6 +8607,22 @@ fn naval_queue_rule(
     let Ok(read) = all_lines(tools) else {
         return Ok(None);
     };
+    if let Some((index, equipment)) = empty_naval_duplicate(&read) {
+        let (ok, why) = state.act(
+            tools,
+            lease,
+            "hoi4_production_set",
+            json!({"line": index, "equipment": equipment, "factories": 0}),
+            "nq",
+        )?;
+        // the next empty duplicate on the next tick; a refusal rests a day
+        state.skip(now, "mnq", "x", if ok { 0 } else { DAY });
+        let line = format!(
+            "closed empty {equipment} line {index} (no active dockyard, beside another {equipment} line): {ok}"
+        );
+        note(state, "naval_queue", line.clone());
+        return Ok(Some(format!("naval queue: {line} {why}")));
+    }
     let naval: Vec<(i64, String, Option<f64>)> = read
         .iter()
         .filter(|l| l["line_kind"] == json!("naval"))
@@ -9260,6 +9308,26 @@ fn production_floors(
     production_floors_removed(plan, stock, now).0
 }
 
+/// A dated row built in dockyards (convoys; a family the game reads as naval) is no floor of the
+/// military factories: the floor step found no military line of it and added a naval line with 0
+/// dockyards on every pass (bu161c, 29 Nov 2026: plan b7's one-dockyard convoy row, 395 convoy_1
+/// adds in nine game months, ~400 empty convoy lines in the save, the idle factory never placed).
+fn drop_naval_floors(
+    floors: &mut HashMap<String, i64>,
+    equipment: &mut HashMap<String, String>,
+    naval: &HashSet<String>,
+) {
+    let out: Vec<String> = floors
+        .keys()
+        .filter(|a| equipment.get(*a).is_some_and(|e| naval.contains(family(e))))
+        .cloned()
+        .collect();
+    for a in out {
+        floors.remove(&a);
+        equipment.remove(&a);
+    }
+}
+
 /// [`production_floors`] and the archetypes the plan removed with no floor reached since.
 #[allow(clippy::type_complexity)]
 fn production_floors_removed(
@@ -9613,6 +9681,7 @@ fn balance_once(
         }
     }
     ((b.floors, b.floor_equipment), b.removed) = production_floors_removed(plan, &stock, now);
+    drop_naval_floors(&mut b.floors, &mut b.floor_equipment, &naval);
     b.priority = strings(plan, "production_priority")
         .iter()
         .map(|k| archetype_row(&stock, k).unwrap_or_else(|| family(k).to_string()))
@@ -14578,6 +14647,51 @@ mod tests {
                 .collect();
             assert!(convoy.is_empty(), "with_line {with_line}: {convoy:?}");
         }
+    }
+
+    #[test]
+    fn empty_duplicate_naval_lines_close_highest_first_and_one_stays() {
+        let row = |i: i64, eq: &str, n: i64| {
+            json!({"entry_index": i, "line_kind": "naval", "equipment_id": eq,
+                   "factory_counters": {"requested_factories_raw_signed": 1,
+                                        "active_factories_raw_signed": n}})
+        };
+        let mil = json!({"entry_index": 0, "line_kind": "military", "equipment_id": "convoy_1",
+                         "factory_counters": {"requested_factories_raw_signed": 0}});
+        let read = vec![
+            mil.clone(),
+            row(1, "convoy_1", 5),
+            row(2, "convoy_1", 0),
+            row(3, "ship_hull_light_2", 0),
+            row(4, "convoy_1", 0),
+        ];
+        assert_eq!(empty_naval_duplicate(&read), Some((4, "convoy_1".into())));
+        // all empty: the lowest stays, the rest go
+        let read = vec![row(5, "convoy_1", 0), row(6, "convoy_1", 0)];
+        assert_eq!(empty_naval_duplicate(&read), Some((6, "convoy_1".into())));
+        let read = vec![row(5, "convoy_1", 0), row(3, "ship_hull_light_2", 0), mil];
+        assert_eq!(empty_naval_duplicate(&read), None);
+    }
+
+    #[test]
+    fn a_dated_dockyard_row_is_no_floor_of_the_military_factories() {
+        let plan = json!({"production_floors": true, "production": [
+            {"equipment": "infantry_equipment_1", "factories": 12, "from": "1936.1.1"},
+            {"equipment": "convoy_1", "factories": 1, "from": "1936.1.1"}]});
+        let stock = json!({"equipment": []});
+        let ((mut floors, mut equipment), _) =
+            production_floors_removed(&plan, &stock, date_hour("1937.1.1").expect("date"));
+        assert!(floors.contains_key("convoy"), "{floors:?}");
+        drop_naval_floors(
+            &mut floors,
+            &mut equipment,
+            &HashSet::from(["convoy".to_string()]),
+        );
+        assert_eq!(
+            floors,
+            HashMap::from([("infantry_equipment".to_string(), 12)])
+        );
+        assert!(!equipment.contains_key("convoy"));
     }
 
     #[test]
