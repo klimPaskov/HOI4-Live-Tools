@@ -988,6 +988,23 @@
       "type": "boolean",
       "x-owner": "executor"
     },
+    "focus_deadlines": {
+      "type": "object",
+      "x-owner": "executor",
+      "description": "{focus key: \"YYYY.MM.DD\"}: the focus must be completed by then (every checkpoint whose must names focus_completed:<key> is a deadline too). The focus files give each deadline's chain (the focus and its incomplete prerequisites, days at plain cost); slack = date - now - chain days. The startable chain key with the least slack goes first; a chain whose slack turns negative is named the day it happens (checkpoint_missed, early)",
+      "additionalProperties": {
+        "type": "string",
+        "pattern": "^\\d{4}[.-]\\d{1,2}[.-]\\d{1,2}$"
+      }
+    },
+    "focus_harmless": {
+      "type": "array",
+      "x-owner": "executor",
+      "description": "focus keys that may fill the slot while deadline chains are open (no list: any key may); a filler longer than the least open slack waits either way",
+      "items": {
+        "type": "string"
+      }
+    },
     "focus_when": {
       "type": "object",
       "x-owner": "executor",
