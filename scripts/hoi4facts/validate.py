@@ -923,10 +923,10 @@ def check_army_layout(game, plan, meta, rep, good):
         later = "when" in e
         if later:
             w = parse_when(e["when"])
-            if w[0] != "owner":
-                rep.error(f"{label}: when {e['when']!r}: the layout reads only owner:<state>=<TAG>")
-            else:
+            if w[0] == "owner":
                 _check_when(rep, label, e["when"], game, None)
+            # any other clause is a plan predicate (plan_run.rs layout_when_open), e.g. capitulated:POL:
+            # an occupied state keeps its owner until a peace, so an owner clause on it may never open
         if not e["templates"]:
             rep.error(f"{label}: templates is empty (the role stays empty)")
         if oobs:

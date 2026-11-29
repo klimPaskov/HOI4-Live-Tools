@@ -6454,7 +6454,7 @@ fn owner_roles_missing(state: &mut State, tools: &dyn Tools, plan: &Value, now: 
     for e in list(plan, "army_layout") {
         let h = text(&e["name_hint"]);
         if h.is_empty()
-            || !text(&e["when"]).starts_with("owner:")
+            || e["when"].is_null()
             || state.layout.contains_key(h)
             || state.done.contains_key(&format!("layout:impossible:{h}"))
             || state.done.contains_key(&format!("layoutshare0:{h}"))
@@ -6464,7 +6464,7 @@ fn owner_roles_missing(state: &mut State, tools: &dyn Tools, plan: &Value, now: 
         }
         let k = format!("layoutopen:{h}");
         if !state.skipped(now, "layoutwhen", h) {
-            if layout_when_open(tools, e) {
+            if layout_when_open(state, tools, e, now) {
                 state.done.insert(k.clone(), now);
             } else {
                 state.done.remove(&k);
@@ -7636,15 +7636,8 @@ fn layout_step(
         {
             continue;
         }
-        if let Some(rest) = text(&e["when"]).strip_prefix("owner:") {
-            let (id, tag) = rest.split_once('=').unwrap_or(("0", ""));
-            let row = tools
-                .call("hoi4_states", &json!({"query": id.trim()}))
-                .map(|v| list(&v, "states").first().cloned().unwrap_or_default())
-                .unwrap_or_default();
-            if text(&row["owner"]) != tag.trim() {
-                continue;
-            }
+        if !e["when"].is_null() && !layout_when_open(state, tools, e, now) {
+            continue;
         }
         // The army standing in the entry's state that no other role holds yet.
         let base = armies
@@ -8085,7 +8078,14 @@ fn form_strike_role(
     }
     let count = entry["count"].as_u64().unwrap_or(1).max(1) as usize;
     let need = if named {
-        let open = |x: &Value| layout_when_open(tools, x);
+        let mut gates: HashMap<String, bool> = HashMap::new();
+        for x in list(plan, "army_layout") {
+            if !x["when"].is_null() {
+                let open = layout_when_open(state, tools, x, now);
+                gates.insert(text(&x["name_hint"]).to_string(), open);
+            }
+        }
+        let open = |x: &Value| gates.get(text(&x["name_hint"])).copied().unwrap_or(true);
         // what each army holds of each template now (the formations ahead of this one in their
         // operation are served first: see role_target)
         let held = tools
@@ -8667,14 +8667,17 @@ fn quota_filter(cands: &[Cand], quota: &HashMap<String, usize>) -> Vec<Cand> {
         .collect()
 }
 
-/// Whether an army_layout entry's `when` holds now: none, or `owner:<state>=<TAG>` as the game
-/// shows it (the layout's own reading of that clause); any other clause: no.
-fn layout_when_open(tools: &dyn Tools, e: &Value) -> bool {
+/// Whether an army_layout entry's `when` holds now: none; `owner:<state>=<TAG>` as the game shows
+/// the state's owner; any other predicate as the plan's predicates read it (e.g. `capitulated:POL`
+/// or `controls_state:10`: an occupied state keeps its owner until a peace, so an owner clause on a
+/// conquered state never opens while the enemy's allies fight on, w150a 29 Nov 2026: four West
+/// armies gated on owner:10=GER never formed).
+fn layout_when_open(state: &mut State, tools: &dyn Tools, e: &Value, now: GameHour) -> bool {
     if e["when"].is_null() {
         return true;
     }
     let Some(rest) = text(&e["when"]).strip_prefix("owner:") else {
-        return false;
+        return judge(state, tools, &e["when"], now).is_true();
     };
     let (id, tag) = rest.split_once('=').unwrap_or(("0", ""));
     tools
@@ -22240,6 +22243,34 @@ mod tests {
         assert_eq!(tools.0.get(), 2);
         state.layout.insert("Nord".into(), "Army 9".into());
         assert!(!owner_roles_missing(&mut state, &tools, &plan, 111));
+    }
+
+    #[test]
+    fn a_layout_gate_other_than_owner_is_read_as_a_plan_predicate() {
+        // w150a: four West armies gated on owner:10=GER never formed (Warsaw stays Polish-owned
+        // under occupation); the gate is now any plan predicate, e.g. capitulated:POL
+        let tools = fake(vec![(
+            "hoi4_wars",
+            json!({"wars": {"enemies": ["POL", "FRA"], "wars_won": ["POL"]}}),
+        )]);
+        let plan = json!({
+            "army_layout": [
+                {"name_hint": "Rhein", "templates": ["Inf"], "when": "capitulated:POL"},
+                {"name_hint": "Later", "templates": ["Inf"], "when": "capitulated:FRA"},
+                {"name_hint": "Dated", "templates": ["Inf"], "when": "date >= 2000.1.1"}
+            ],
+            "operations": [{"formations": [{"army": "Rhein"}, {"army": "Later"}, {"army": "Dated"}]}]
+        });
+        let now = super::date_hour("1939.10.1").unwrap();
+        let mut state = State::default();
+        let open: Vec<bool> = list(&plan, "army_layout")
+            .iter()
+            .map(|e| layout_when_open(&mut state, &tools, e, now))
+            .collect();
+        assert_eq!(open, vec![true, false, false]);
+        assert!(owner_roles_missing(&mut state, &tools, &plan, now));
+        assert!(state.done.contains_key("layoutopen:Rhein"));
+        assert!(!state.done.contains_key("layoutopen:Later"));
     }
 
     #[test]
