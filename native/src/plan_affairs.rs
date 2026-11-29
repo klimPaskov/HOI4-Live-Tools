@@ -492,6 +492,7 @@ fn designs_step(state: &mut State, run: &Run<'_>) -> Result<Option<String>> {
         }
         if !name.is_empty() && design_named(tools, &name).is_some() {
             state.done.insert(key, now);
+            design_made(state, plan, entry, now);
             continue;
         }
         let named = entry["modules"].as_object().map_or(0, Map::len)
@@ -529,6 +530,18 @@ fn designs_step(state: &mut State, run: &Run<'_>) -> Result<Option<String>> {
                 args.insert(field.into(), entry[field].clone());
             }
         }
+        // the first version takes the best module the refresh list offers now (a gun whose
+        // technology comes later is put in by the refresh then), so the design is made the day
+        // its chassis can be, not the day its best module can
+        let best = first_version_modules(state, tools, entry, now);
+        if !best.is_empty() {
+            let modules = args
+                .entry("modules")
+                .or_insert_with(|| Value::Object(Map::new()));
+            if let Some(m) = modules.as_object_mut() {
+                m.extend(best);
+            }
+        }
         let (ok, why) = state.act(
             tools,
             run.lease,
@@ -539,8 +552,14 @@ fn designs_step(state: &mut State, run: &Run<'_>) -> Result<Option<String>> {
         let c = code(&why);
         if ok || c == "name_taken" || c == "nothing_to_change" {
             state.done.insert(key, now);
+            design_made(state, plan, entry, now);
         } else {
             let days = match c {
+                // a window over the designer: the next tick after it closes tries again
+                "events_open" | "selection_lost" | "ui_blocked" => {
+                    state.skip(now, "des", &key, 6);
+                    return Ok(Some(format!("design {kind} {label}: {ok} {why}")));
+                }
                 "insufficient_experience" => 7,
                 "kind_mismatch"
                 | "base_unknown"
@@ -570,6 +589,93 @@ fn designs_step(state: &mut State, run: &Run<'_>) -> Result<Option<String>> {
         state.skip(now, "mdes", "x", DAY);
     }
     Ok(None)
+}
+
+/// The slots of a design's first version whose refresh list offers a module now: slot -> the
+/// best available candidate (an unreadable gate leaves the plan's own module in that slot).
+fn first_version_modules(
+    state: &mut State,
+    tools: &dyn Tools,
+    entry: &Value,
+    now: GameHour,
+) -> Map<String, Value> {
+    let mut out = Map::new();
+    let Some(slots) = entry["refresh"]["slots"].as_object() else {
+        return out;
+    };
+    for (slot, cands) in slots {
+        let Some(cands) = cands.as_array() else {
+            continue;
+        };
+        if let Ok(Some(m)) = best_available(state, tools, cands, "module", now) {
+            out.insert(slot.clone(), json!(m));
+        }
+    }
+    out
+}
+
+/// The equipment a designs item's lines make: its `production`, its base type and every
+/// production row that names the item.
+fn design_equipment(plan: &Value, entry: &Value) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    let mut add = |e: &str| {
+        let e = e.trim();
+        if !e.is_empty() && !out.iter().any(|o| o == e) {
+            out.push(e.to_string());
+        }
+    };
+    add(text(&entry["production"]));
+    if let Some(b) = entry["base"].as_str() {
+        add(b);
+    }
+    if let Some(id) = item_id(entry) {
+        for row in list(plan, "production") {
+            if row["design"].as_str().map(str::trim) == Some(id.as_str()) {
+                add(text(&row["equipment"]));
+            }
+        }
+    }
+    out
+}
+
+/// A design was made (or found made): the lines that waited for it are asked for at once, the
+/// same tick (the production lane's rest and the balance's 'no producible design' hold end).
+fn design_made(state: &mut State, plan: &Value, entry: &Value, now: GameHour) {
+    state
+        .done
+        .insert(super::plan_manage::DESIGN_MADE.to_string(), now);
+    for equipment in design_equipment(plan, entry) {
+        state.unskip("prod", &equipment);
+        state.ledger_forget_where("hoi4_production_add", |a| {
+            a["equipment"].as_str() == Some(equipment.as_str())
+        });
+    }
+    state.unskip("mbal", "x");
+}
+
+/// What a production row's line waits for when the game offers no producible design of it: the
+/// designs item it names (or the one that makes its equipment) not made yet, with that item's
+/// gate. None when no such item waits.
+pub(super) fn design_wait(state: &State, plan: &Value, row: &Value) -> Option<String> {
+    let equipment = text(&row["equipment"]).trim().to_string();
+    let named = row["design"].as_str().map(str::trim);
+    let entry = list(plan, "designs").iter().find(|e| {
+        let id = item_id(e);
+        match named {
+            Some(n) => id.as_deref() == Some(n),
+            None => design_equipment(plan, e).contains(&equipment),
+        }
+    })?;
+    let id = item_id(entry)?;
+    if state.done.contains_key(&format!("design:id:{id}")) {
+        return None;
+    }
+    let when = &entry["when"];
+    Some(if when.is_null() {
+        format!("design {id}, not made yet")
+    } else {
+        format!("design {id}, not made yet: its when {when} does not hold")
+    })
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -5371,6 +5477,93 @@ mod tests {
         assert_eq!(step(&mut state, &tools, &plan, "l", START).unwrap(), None);
         assert!(actions(&tools).is_empty());
         assert!(state.affairs.notes["designs"].contains("f1 refresh: a tech gate is unknown"));
+    }
+
+    /// bu150b (29 Nov 2026): the medium tank's planned gun came with a 1939 technology, so no
+    /// design was made all 1937 and the medium line was refused 'No producible design'.
+    #[test]
+    fn a_needed_design_is_made_with_the_best_module_now_and_its_line_is_asked_at_once() {
+        let tools = fake(vec![
+            (
+                "hoi4_doctrines",
+                json!({"experience": {"army": {"value": 50.0}}}),
+            ),
+            ("hoi4_designs", json!({"designs": []})),
+            (
+                "hoi4_research",
+                json!({"researched": [{"id": "interwar_antitank"}]}),
+            ),
+        ]);
+        let plan = json!({"manage": {"off": ["mio_lines"]},
+            "designs": [{"id": "t1", "kind": "tank", "base": "medium_tank_chassis_1",
+                "name": "Panzer III F", "xp": 0,
+                "modules": {"main_armament_slot": "tank_medium_cannon",
+                    "engine_type_slot": "tank_gasoline_engine"},
+                "refresh": {"slots": {"main_armament_slot": [
+                    {"module": "tank_medium_cannon", "tech": "artillery1"},
+                    "tank_high_velocity_cannon"]}}}],
+            "production": [{"equipment": "medium_tank_chassis_1", "factories": 5, "design": "t1",
+                "from": "1936.1.1"}]});
+        let mut state = State::default();
+        // the line was refused for want of a design: the lane rests and the balance holds it
+        let refused = "invalid_target: No producible design of this equipment is offered";
+        state.skip(START, "prod", "medium_tank_chassis_1", 14 * DAY);
+        state.skip(START, "mbal", "x", 2 * DAY);
+        super::super::plan_manage::mark_no_design(
+            &mut state,
+            "medium_tank_chassis_1",
+            refused,
+            START,
+        );
+        let sig = r#"hoi4_production_add {"bulk":true,"equipment":"medium_tank_chassis_1","factories":5}"#;
+        state.failures.insert(sig.into(), vec![START]);
+        assert_eq!(
+            design_wait(&state, &plan, &list(&plan, "production")[0]).as_deref(),
+            Some("design t1, not made yet")
+        );
+        let out = step(&mut state, &tools, &plan, "l", START + 1).unwrap();
+        assert_eq!(out.as_deref(), Some("design tank t1: true Verified"));
+        let sent = actions(&tools);
+        assert_eq!(
+            sent[0].1["modules"],
+            json!({"main_armament_slot": "tank_high_velocity_cannon",
+                "engine_type_slot": "tank_gasoline_engine"})
+        );
+        // the same tick the line may be asked again
+        assert!(!state.skipped(START + 2, "prod", "medium_tank_chassis_1"));
+        assert!(!state.skipped(START + 2, "mbal", "x"));
+        assert!(!super::super::plan_manage::no_design(
+            &state,
+            "medium_tank_chassis_1",
+            START + 2
+        ));
+        assert!(!state.failures.contains_key(sig));
+        assert_eq!(
+            design_wait(&state, &plan, &list(&plan, "production")[0]),
+            None
+        );
+    }
+
+    #[test]
+    fn a_design_refused_under_an_event_is_tried_again_within_hours() {
+        let tools = fake(vec![
+            (
+                "hoi4_doctrines",
+                json!({"experience": {"air": {"value": 50.0}}}),
+            ),
+            ("hoi4_designs", json!({"designs": []})),
+        ]);
+        tools.refuse("hoi4_design_create", "events_open");
+        let plan = json!({"designs": [{"id": "p1", "kind": "plane", "base": "small_plane_cas_airframe_1",
+            "name": "Ju 87 A", "xp": 0}]});
+        let mut state = State::default();
+        let out = step(&mut state, &tools, &plan, "l", START).unwrap();
+        assert!(out.unwrap().contains("events_open"));
+        assert!(state.skipped(START + 5, "des", "design:id:p1"));
+        assert!(!state.skipped(START + 6, "des", "design:id:p1"));
+        tools.accept("hoi4_design_create");
+        let out = step(&mut state, &tools, &plan, "l", START + DAY).unwrap();
+        assert_eq!(out.as_deref(), Some("design plane p1: true Verified"));
     }
 
     #[test]

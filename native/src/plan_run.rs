@@ -2491,6 +2491,30 @@ impl State {
         self.failed_cost.remove(&signature);
         self.failed_run.remove(&signature);
     }
+    /// [`State::ledger_forget`] for every recorded order of tool `name` whose arguments `keep`
+    /// selects (a design made cures every add of its equipment, whatever factory count it asked).
+    fn ledger_forget_where(&mut self, name: &str, keep: impl Fn(&Value) -> bool) {
+        let prefix = format!("{name} ");
+        let mut found: Vec<Value> = Vec::new();
+        for signature in self
+            .failures
+            .keys()
+            .chain(self.failed_run.keys())
+            .chain(self.refusal_hold.keys())
+        {
+            if let Some(args) = signature
+                .strip_prefix(&prefix)
+                .and_then(|a| serde_json::from_str::<Value>(a).ok())
+            {
+                if keep(&args) && !found.contains(&args) {
+                    found.push(args);
+                }
+            }
+        }
+        for args in found {
+            self.ledger_forget(name, &args);
+        }
+    }
     /// LESSONS THAT ACT: after the second refusal in a row for the same reason, an identical
     /// order the run's lessons answer (the monitor writes a run lesson at that second refusal)
     /// is held for the lesson's time on every step's say-so, also after a step forgot the ledger
@@ -6000,6 +6024,9 @@ fn production_step(
         if state.done.contains_key(&format!("prod:{equipment}"))
             || state.skipped(now, "prod", &equipment)
             || !reached(line, now)
+            // no producible design at the last add and none made since: asked again once a
+            // design is made (plan_affairs.rs designs) or the hold ends
+            || plan_manage::no_design(state, &equipment, now)
         {
             continue;
         }
@@ -6105,7 +6132,14 @@ fn production_step(
             // executor added are known to be young
             state.done.insert(format!("prodadd:{equipment}"), now);
         } else {
+            plan_manage::mark_no_design(state, &equipment, &why, now);
             state.skip(now, "prod", &equipment, 14 * DAY);
+            // the design the row names and why it is not made yet, so the refusal names its cause
+            if why.contains("No producible design") {
+                if let Some(wait) = plan_affairs::design_wait(state, plan, line) {
+                    held.push_str(&format!(" (waits for {wait})"));
+                }
+            }
         }
         return Ok(Some(format!("production {equipment}: {ok} {why}{held}")));
     }
