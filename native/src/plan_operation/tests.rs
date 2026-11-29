@@ -1410,9 +1410,9 @@ fn a_lone_line_army_in_no_group_carries_the_operations_front() {
         "formations": [{"army": "Other", "role": "line"}, {"army": "Rhein", "role": "line"}]});
     let roster = Game::new().roster.borrow().clone();
     let state = State::default();
-    let (units, group) = units(&state, "op_fra", &op, &roster);
+    let (got, group) = units(&state, "op_fra", &op, &roster);
     assert!(group.is_none());
-    let other = units.iter().find(|u| u.name == "Other").unwrap();
+    let other = got.iter().find(|u| u.name == "Other").unwrap();
     assert_eq!(other.role, Role::Wing);
     assert_eq!(other.enemy, "LUX");
     assert!(other.enemies.iter().any(|e| e == "BEL"), "{other:?}");
@@ -1422,8 +1422,8 @@ fn a_lone_line_army_in_no_group_carries_the_operations_front() {
         json!({"army": "Rhein", "army_group": null, "commander": "x", "plan": [],
                      "exercising": false, "division_count": 9}),
     );
-    let (units, _) = units(&state, "op_fra", &op, &roster2);
-    assert!(units.iter().all(|u| u.role != Role::Wing), "{units:?}");
+    let (got, _) = units(&state, "op_fra", &op, &roster2);
+    assert!(got.iter().all(|u| u.role != Role::Wing), "{got:?}");
 }
 
 #[test]

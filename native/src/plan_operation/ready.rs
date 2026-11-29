@@ -184,6 +184,29 @@ pub(super) fn ready(
     }
 }
 
+/// Whether a RESTING attacker may attack again (war engineer 151): its fighting divisions back at
+/// the share of its rested organisation the game's balanced plan attacks with. The planning it
+/// rebuilds while it rests is said, not waited for: from a stop it gains the game's daily rate
+/// and its cap is weeks away. Err(what is missing) otherwise; an unread figure holds nothing.
+/// p141b (29 Nov 2026): Panzergruppe Nord rested W+11.4 to W+24.3 for the careful share (37 of
+/// 43) at about one organisation a day in winter, Panzergruppe Ost W+8.7 to W+15.8, while the
+/// infantry took Warsaw; w150a: Panzergruppe Ost 'rests 4.3 days: organisation 21 of the 26 the
+/// careful attack needs, planning 0.00 of 0.30'.
+pub(super) fn rested(defs: &Defines, r: &Reading, peak: f64) -> Result<(), String> {
+    if peak > 0.0 && r.org_fighting < defs.org_balanced * peak {
+        return Err(format!(
+            "organisation {:.0} of the {:.0} the balanced attack needs ({:.2} of {peak:.0}){}",
+            r.org_fighting,
+            defs.org_balanced * peak,
+            defs.org_balanced,
+            r.planning
+                .map(|p| format!(", planning {p:.2}"))
+                .unwrap_or_default()
+        ));
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -291,5 +314,25 @@ mod tests {
             ..r
         };
         assert_eq!(ready(&defs(), &unread, 0.0, 0.38, false), Ok(()));
+    }
+
+    #[test]
+    fn a_rest_ends_at_the_balanced_share_without_waiting_for_the_planning_cap() {
+        // p141b: Panzergruppe Nord rested 13.5 days for the careful share (37 of 43)
+        let r = Reading {
+            org_mean: 32.0,
+            org_fighting: 31.0,
+            planning: Some(0.04),
+            battles: 0,
+            lost: 0,
+        };
+        assert_eq!(rested(&defs(), &r, 43.0), Ok(()));
+        let worn = Reading {
+            org_fighting: 25.0,
+            ..r
+        };
+        let why = rested(&defs(), &worn, 43.0).unwrap_err();
+        assert!(why.contains("organisation 25 of the 30"), "{why}");
+        assert!(why.contains("planning 0.04"), "{why}");
     }
 }

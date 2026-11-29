@@ -1972,7 +1972,7 @@ fn ready_pace(
     let Some(r) = ready_reading(tools, u, roster, held_since.is_none()) else {
         return Ok(Paced::Go);
     };
-    let (peak, cap, flat) = ready_peaks(state, id, u, &r, &defs, now);
+    let (peak, _, _) = ready_peaks(state, id, u, &r, &defs, now);
     let nk = format!("{id}:ready:{}", u.name);
     let Some(since) = held_since else {
         let carry = units.iter().any(|v| {
@@ -2015,9 +2015,9 @@ fn ready_pace(
                 state.done.remove(&ek);
                 let line = format!(
                     "{}: {why}: it stops its arrow and rests (front and line kept) until its \
-                     divisions hold {:.0} organisation and planning near {cap:.2}",
+                     divisions hold {:.0} organisation (the balanced attack's share)",
                     u.name,
-                    defs.org_careful * peak
+                    defs.org_balanced * peak
                 );
                 state.op_notes.insert(nk, line.clone());
                 if executing(roster, &u.name) {
@@ -2037,7 +2037,7 @@ fn ready_pace(
     };
     let waited = now.saturating_sub(since);
     let (_, rest_max) = op_limits(plan, op);
-    match ready::ready(&defs, &r, peak, cap, flat) {
+    match ready::rested(&defs, &r, peak) {
         Ok(()) => {
             state.done.remove(&hk);
             state.op_notes.insert(
