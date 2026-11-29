@@ -598,3 +598,39 @@ fn a_call_that_sent_no_input_leaves_another_lanes_menu_open() {
     keys.click((1920, 1080), 10.0, 10.0).unwrap();
     assert_eq!(sent_on_this_thread(), before + 1);
 }
+
+#[test]
+fn a_clock_that_stands_after_our_key_is_a_stall_once() {
+    let game = Keys::default();
+    game.game().hour = 100;
+    let (keys, watch) = game.watched(OPEN);
+    keys.press_code(vk::F2).unwrap();
+    // too early to judge: the game date moves within a fraction of a second when it runs
+    assert_eq!(watch.key_stall(Duration::from_secs(60)), None);
+    // a second key at the same standing hour keeps the first key's time
+    keys.press_code(vk::F1).unwrap();
+    let stall = watch
+        .key_stall(Duration::ZERO)
+        .expect("the clock stood after the key");
+    assert_eq!(stall.hour, 100);
+    // reported once
+    assert_eq!(watch.key_stall(Duration::ZERO), None);
+}
+
+#[test]
+fn a_moving_or_paused_clock_after_our_key_is_no_stall() {
+    let game = Keys::default();
+    let (keys, watch) = game.watched(OPEN);
+    keys.press_code(vk::F2).unwrap();
+    game.game().hour += 1;
+    assert_eq!(watch.key_stall(Duration::ZERO), None);
+    // the note was dropped when the clock moved: a standing clock later is not tied to it
+    assert_eq!(watch.key_stall(Duration::ZERO), None);
+    game.game().paused = true;
+    keys.press_code(vk::F2).unwrap();
+    assert_eq!(watch.key_stall(Duration::ZERO), None);
+    // no key sent: nothing to judge
+    let quiet = Keys::default();
+    let (_, watch) = quiet.watched(OPEN);
+    assert_eq!(watch.key_stall(Duration::ZERO), None);
+}

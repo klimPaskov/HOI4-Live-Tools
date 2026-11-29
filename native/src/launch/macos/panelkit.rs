@@ -1439,6 +1439,61 @@ pub(super) fn shown_root_search(r: &Reader<'_>, i: u64, name: &str) -> Result<Op
     }
     Ok(None)
 }
+/// The shown root container named `name` held at field `field` of the interface-manager view
+/// in slot `slot` (a place [`root_field_search`] found).
+pub(super) fn root_at(r: &Reader<'_>, i: u64, slot: u64, field: u64, name: &str) -> Option<u64> {
+    let idler = r.u64(i + game::layout(r).idler_global).ok()?;
+    let manager = r
+        .u64(idler + fld(r.string_abi(), &IDLER, MANAGER).ok()?)
+        .ok()?;
+    let view = r.u64(manager + slot).ok()?;
+    if !plausible(view) {
+        return None;
+    }
+    shown_named(r, i, r.u64(view + field).ok()?, name)
+}
+/// How far into each view [`root_field_search`] looks (the map-mode bar's root sits about 10 KB
+/// into its view on 1.19.4.1).
+const FIELD_SCAN: [usize; 2] = [0x4000, 0x1000];
+/// The shown root container named `name` held directly in a field of an interface-manager view,
+/// for roots kept deep inside their view where [`shown_root_search`] does not look: (manager
+/// slot, field, root). At most a bounded number of candidate pointers are checked.
+pub(super) fn root_field_search(
+    r: &Reader<'_>,
+    i: u64,
+    name: &str,
+) -> Result<Option<(u64, u64, u64)>> {
+    let idler = r.u64(i + game::layout(r).idler_global)?;
+    let manager = r.u64(idler + fld(r.string_abi(), &IDLER, MANAGER)?)?;
+    if !plausible(manager) {
+        return Ok(None);
+    }
+    let slots = r.read(manager, MANAGER_SCAN)?;
+    let mut budget: u32 = 250_000;
+    for (s, c) in slots.chunks_exact(8).enumerate() {
+        let view = u64::from_le_bytes(c.try_into().unwrap());
+        if !plausible(view) {
+            continue;
+        }
+        let Some(fields) = FIELD_SCAN.iter().find_map(|&n| r.read(view, n).ok()) else {
+            continue;
+        };
+        for (f, d) in fields.chunks_exact(8).enumerate() {
+            let p = u64::from_le_bytes(d.try_into().unwrap());
+            if !plausible(p) {
+                continue;
+            }
+            if budget == 0 {
+                return Ok(None);
+            }
+            budget -= 1;
+            if let Some(root) = shown_named(r, i, p, name) {
+                return Ok(Some(((s * 8) as u64, (f * 8) as u64, root)));
+            }
+        }
+    }
+    Ok(None)
+}
 /// Probe-only (`SLOT_HEX:FIELD_HEX`): named GUI containers referenced from the object at
 /// manager slot SLOT + FIELD (offsets 0..0x800).
 pub(super) fn debug_slot_object(process: &dyn Process, spec: &str) -> Result<serde_json::Value> {

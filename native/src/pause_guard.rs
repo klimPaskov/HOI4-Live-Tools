@@ -56,6 +56,24 @@ struct State {
     /// scope only answers for the changes after its start.
     caused: Option<bool>,
     changes: u64,
+    /// The clock after the first key of a run of keys sent while it stood at one hour: a key the
+    /// system took instead of the game can stop the game's clock (see [`Watch::key_stall`]).
+    key_note: Option<KeyNote>,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct KeyNote {
+    at: Instant,
+    clock: Clock,
+}
+
+/// The game clock stood still after one of our keys.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Stall {
+    /// The game date in hours where it stands.
+    pub hour: i32,
+    /// How long ago the key was sent.
+    pub since: Duration,
 }
 
 /// Notes pause-capable keys and attributes pause changes to them.
@@ -143,6 +161,47 @@ impl Watch {
             at: Instant::now(),
             hour: before.hour,
         });
+    }
+    /// Note the clock right after a key. A later key while the clock still stands at the same
+    /// running hour keeps the first note, so a stall is timed from the key that began it.
+    fn note_key(&self) {
+        let Some(clock) = (self.probe)() else { return };
+        let mut state = self.lock();
+        let keep = state
+            .key_note
+            .is_some_and(|n| !n.clock.paused && n.clock == clock);
+        if !keep {
+            state.key_note = Some(KeyNote {
+                at: Instant::now(),
+                clock,
+            });
+        }
+    }
+    /// The clock has stood at one hour, unpaused, for at least `after` since one of our keys
+    /// (once per stall: the note is cleared when it is reported, when the clock moves and when
+    /// the game is paused). A running game's date moves within a fraction of a second at any
+    /// speed, so this is the sign of a key the system took (macOS menu tracking) or a hung game;
+    /// the caller confirms the cause before it acts.
+    pub(crate) fn key_stall(&self, after: Duration) -> Option<Stall> {
+        let note = self.lock().key_note?;
+        if note.clock.paused {
+            self.lock().key_note = None;
+            return None;
+        }
+        let now = (self.probe)()?;
+        if now.paused || now.hour != note.clock.hour {
+            self.lock().key_note = None;
+            return None;
+        }
+        let since = note.at.elapsed();
+        if since < after {
+            return None;
+        }
+        self.lock().key_note = None;
+        Some(Stall {
+            hour: now.hour,
+            since,
+        })
     }
     /// A deliberate clock key ends any open suspicion: the change that follows is wanted.
     fn deliberate(&self) {
@@ -337,6 +396,7 @@ impl<'a> Watched<'a> {
         let before = self.watch.before_key(code);
         let result = send();
         self.watch.after_key(code, before);
+        self.watch.note_key();
         result
     }
 }

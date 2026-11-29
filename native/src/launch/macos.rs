@@ -111,6 +111,8 @@ mod live_reads_mgmt;
 mod live_reads_navalair;
 mod loc;
 mod mapdata;
+mod mapmode;
+mod menu_guard;
 mod mgmt;
 mod mio_act;
 mod mios;
@@ -1207,6 +1209,11 @@ impl MacClock {
             && name != "hoi4_time"
             && !name.starts_with("hoi4_peace")
             && process.identity() == self.process.identity();
+        // A key the system took instead of the game (macOS menu tracking) stops the game clock:
+        // the stall after our last key is looked at before an action starts and after it ends.
+        let health_before = (guard_pause && arguments.get("lease_token").is_some())
+            .then(|| menu_guard::check(process, &*self.keys, &self.pause))
+            .flatten();
         let scope = guard_pause.then(|| self.pause.begin());
         let menus_before = ui::menus_closed();
         let sent_before = crate::pause_guard::sent_on_this_thread();
@@ -1266,11 +1273,16 @@ impl MacClock {
         let Some(scope) = scope else {
             return result;
         };
-        let verdict = if crate::pause_guard::sent_on_this_thread() == sent_before {
+        let sent = crate::pause_guard::sent_on_this_thread() != sent_before;
+        let verdict = if !sent {
             scope.untouched()
         } else {
             end_pause_scope(self.process.as_ref(), &*self.keys, scope, menus_before)
         };
+        let health = health_before.or_else(|| {
+            sent.then(|| menu_guard::check(process, &*self.keys, &self.pause))
+                .flatten()
+        });
         // One context line per action for the run report: which actions changed the pause
         // state, whether the change was our own input and whether it was put back.
         eprintln!(
@@ -1288,8 +1300,18 @@ impl MacClock {
                 "paused_after": verdict.after,
                 "self_pause": verdict.ours,
                 "restored": verdict.restored,
+                "input_health": health,
                 "executor": crate::autopilot::autopilot().in_step()})
         );
+        let result = match health {
+            Some(report) => result.map(|mut value| {
+                if let Some(object) = value.as_object_mut() {
+                    object.insert("input_health".into(), report);
+                }
+                value
+            }),
+            None => result,
+        };
         if !verdict.ours {
             return result;
         }
@@ -1374,7 +1396,7 @@ impl MacClock {
         }
         let process = self.process.as_ref();
         panelkit::close_panels(process, &*self.keys)?;
-        self.keys.press_code(122)?;
+        mapmode::press_slot(process, &*self.keys, 122)?;
         crate::phase::sleep(std::time::Duration::from_millis(150));
         army_screen_prepared();
         Ok(())
@@ -7270,8 +7292,10 @@ impl MacClock {
             let epoch = guard.observe(process)?.epoch;
             authority.authorize(token, &epoch)?;
             self.keys.preflight()?;
-            self.keys.press_code(code)?;
-            return Ok(json!({"mode": string(args, "mode")?, "key": key, "read_back": false}));
+            let by = mapmode::press_slot(process, &*self.keys, code)?;
+            return Ok(
+                json!({"mode": string(args, "mode")?, "key": key, "by": by, "read_back": false}),
+            );
         }
         if name == "hoi4_division_disband" {
             allowed(args, &["army", "divisions", "request_id", "lease_token"])?;

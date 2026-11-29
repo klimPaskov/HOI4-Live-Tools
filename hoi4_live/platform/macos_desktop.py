@@ -15,6 +15,7 @@ from dataclasses import dataclass
 import numpy as np
 
 from ..errors import CapabilityUnavailable, GameNotRunning, ToolError
+from . import key_hazards
 
 
 def unavailable(feature, reason, remedy=None):
@@ -816,6 +817,9 @@ class Input:
             raise ToolError("empty key combination")
         if any(p not in MODIFIER_FLAGS for p in parts[:-1]):
             raise ToolError("only modifiers may precede the final key in a chord")
+        why = key_hazards.reserved(parts[:-1], parts[-1])
+        if why:
+            raise ToolError(why, {"error": "input_reserved_chord"})
         for _ in range(max(1, int(times))):
             pressed = []
             try:

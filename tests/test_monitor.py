@@ -681,6 +681,22 @@ class MonitorTest(unittest.TestCase):
             Monitor(run, str(base / "out"), replay=True, store=str(base / "s")).replay()
 
 
+    def test_a_clock_stopped_by_our_key_is_an_issue_whoever_sent_it(self):
+        det = Detector(str(self.tmp))
+        det.clock("1939.02.19.23", False, 0)
+        det.server_action({"executor": False, "tool": "hoi4_fleet_mission", "ok": False,
+                           "error": "input_readback_failed", "ms": 3500,
+                           "input_health": {"code": "input_menu_tracking", "stalled_ms": 4200,
+                                            "menu_tracking": True, "escape_sent": True,
+                                            "clock_moved": True, "detail": "menu tracking; one Escape"}})
+        it = det.issues["input_menu_tracking"]
+        assert it["class"] == "technical" and it["severity"] == "high"
+        assert it["numbers"]["escape_sent"] is True
+        # an action line without a stall raises nothing
+        det.server_action({"executor": False, "tool": "hoi4_time", "ok": True, "input_health": None})
+        assert list(det.issues) == ["input_menu_tracking"]
+
+
 class LaneTurnsAtTheGate(unittest.TestCase):
     def test_a_starved_lane_is_listed_first_with_its_turns(self):
         # t1939o (27 Nov 2026): decisions, resources and intelligence had no turn in 56 days

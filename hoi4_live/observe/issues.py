@@ -421,6 +421,15 @@ class Detector:
 
     def server_action(self, a):
         """One [action] line of the server (the executor's own calls are marked executor:true)."""
+        health = a.get("input_health")
+        if isinstance(health, dict) and health.get("code"):
+            # the game clock stood still after one of our keys (macOS menu tracking: one Escape
+            # was sent), whoever sent the key
+            code = health["code"]
+            self.raise_issue(code, code, health.get("detail") or code, severity="high",
+                             numbers={k: health.get(k) for k in ("stalled_ms", "menu_tracking",
+                                                                 "escape_sent", "clock_moved")},
+                             tool=a.get("tool"), origin="server")
         if not a.get("executor"):
             return
         tool = a.get("tool") or ""

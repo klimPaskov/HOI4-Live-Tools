@@ -3,7 +3,7 @@
 //! process; anything else refuses before sending. Needs the Accessibility
 //! permission of the responsible app. Clicks target game-logical points inside
 //! the owned window's content rectangle. No text, activation or engine call.
-use super::key_once;
+use super::{key_hazards, key_once};
 mod occlusion;
 use crate::{
     error::{Error, Result},
@@ -42,6 +42,7 @@ extern "C" {
     fn CGEventCreate(source: CFTypeRef) -> CFTypeRef;
     fn CGEventGetLocation(event: CFTypeRef) -> Point;
     fn CGEventSetFlags(event: CFTypeRef, flags: u64);
+    fn CGEventGetFlags(event: CFTypeRef) -> u64;
     fn CGEventSourceFlagsState(state: i32) -> u64;
     fn CGEventSourceButtonState(state: i32, button: u32) -> bool;
     fn CGEventSourceKeyState(state: i32, key: u16) -> bool;
@@ -1099,6 +1100,11 @@ impl<'p> MacKeys<'p> {
     }
     fn press_modified(&self, code: u16, modifier_key: u16, modifier_flags: u64) -> Result<()> {
         const FLAGS_CHANGED: u32 = 12;
+        // A chord the system reserves never reaches the game and can stop it (Control+F2 put
+        // the app into menu tracking, bu4e 29 Nov 2026): refuse before any event.
+        if let Some(why) = key_hazards::reserved(code, modifier_flags, user_hotkeys()) {
+            return Err(Error::new("input_reserved_chord", why));
+        }
         self.preflight()?;
         let pause = |ms: u64| crate::phase::sleep(std::time::Duration::from_millis(ms));
         // SAFETY: a null source is allowed; every event is released after posting.
@@ -1227,31 +1233,11 @@ impl<'p> MacKeys<'p> {
     }
     fn press_raw(&self, code: u16) -> Result<()> {
         self.preflight()?;
-        // A stuck Fn flag turns letter keys into system shortcuts (Fn+Q opens
-        // Quick Note and steals focus), so refuse instead of typing into them.
-        // SAFETY: no pointers; reads the HID system modifier state.
-        if unsafe { CGEventSourceFlagsState(1) } & 0x80_0000 != 0 {
-            // Release it with a flags-changed event for the Fn key; if it is
-            // really held by a finger the flag returns and nothing is sent.
-            // SAFETY: a null source is allowed; the event is released after posting.
-            unsafe {
-                let event = CGEventCreateKeyboardEvent(std::ptr::null(), 63, false);
-                if !event.is_null() {
-                    CGEventSetType(event, 12);
-                    CGEventSetFlags(event, 0);
-                    CGEventPost(HID_EVENT_TAP, event);
-                    CFRelease(event);
-                }
-            }
-            crate::phase::sleep(std::time::Duration::from_millis(150));
-            // SAFETY: no pointers; reads the HID system modifier state.
-            if unsafe { CGEventSourceFlagsState(1) } & 0x80_0000 != 0 {
-                return Err(Error::new(
-                    "input_modifier_stuck",
-                    "The Fn modifier is held or stuck; no key was sent",
-                ));
-            }
-        }
+        // A modifier left down in the session turns a plain key into a chord: Fn+Q opens Quick
+        // Note and steals focus; Control+F2 moves the keyboard focus to the menu bar, the app's
+        // main thread then sits in menu tracking and the game clock stops (bu4e, 29 Nov 2026:
+        // the navy map-mode key). Release what is left down; refuse when it stays.
+        release_stray_modifiers()?;
         for down in [true, false] {
             if down {
                 self.preflight()?;
@@ -1262,6 +1248,10 @@ impl<'p> MacKeys<'p> {
                 if event.is_null() {
                     return Err(Error::new("input_unavailable", "Key event unavailable"));
                 }
+                // A null source can give the event the session's modifiers: a plain key carries
+                // none of the four chord modifiers (the system's own Fn bit of a function key
+                // stays).
+                CGEventSetFlags(event, plain_key_flags(CGEventGetFlags(event)));
                 CGEventPost(HID_EVENT_TAP, event);
                 CFRelease(event);
             }
@@ -1269,6 +1259,91 @@ impl<'p> MacKeys<'p> {
         }
         Ok(())
     }
+}
+
+/// The flags of a plain key event: the event's own flags without the four chord modifiers and
+/// their left/right device bits.
+fn plain_key_flags(flags: u64) -> u64 {
+    flags & !(key_hazards::MODIFIERS | key_hazards::DEVICE_MODIFIER_BITS)
+}
+/// Modifier keys (flag bit, left and right key codes) a plain key must not carry.
+const STRAY_MODIFIERS: [(u64, [u16; 2]); 5] = [
+    (key_hazards::SHIFT, [56, 60]),
+    (key_hazards::CONTROL, [59, 62]),
+    (key_hazards::OPTION, [58, 61]),
+    (key_hazards::COMMAND, [55, 54]),
+    (0x80_0000, [63, 63]),
+];
+/// Release a modifier the session still holds (one of ours whose release was lost) with a
+/// flags-changed event per key; a modifier really held by a finger comes back and nothing is
+/// sent (`input_modifier_stuck`).
+fn release_stray_modifiers() -> Result<()> {
+    // SAFETY: no pointers; reads the HID system modifier state.
+    let held = |bit: u64| unsafe { CGEventSourceFlagsState(1) } & bit != 0;
+    let stray: Vec<_> = STRAY_MODIFIERS
+        .iter()
+        .filter(|(bit, _)| held(*bit))
+        .collect();
+    if stray.is_empty() {
+        return Ok(());
+    }
+    for (_, keys) in &stray {
+        for key in keys {
+            // SAFETY: a null source is allowed; the event is released after posting.
+            unsafe {
+                let event = CGEventCreateKeyboardEvent(std::ptr::null(), *key, false);
+                if !event.is_null() {
+                    CGEventSetType(event, 12);
+                    CGEventSetFlags(event, 0);
+                    CGEventPost(HID_EVENT_TAP, event);
+                    CFRelease(event);
+                }
+            }
+        }
+    }
+    crate::phase::sleep(std::time::Duration::from_millis(150));
+    if let Some((bit, _)) = stray.iter().find(|(bit, _)| held(*bit)) {
+        return Err(Error::new(
+            "input_modifier_stuck",
+            format!("A modifier (flag 0x{bit:x}) is held or stuck; no key was sent"),
+        ));
+    }
+    Ok(())
+}
+/// The chords the user's own system settings reserve, read once from the user's
+/// `com.apple.symbolichotkeys` preferences (a read of the user's settings; nothing is changed).
+/// Empty when unreadable: the class rules of `key_hazards` still hold.
+fn user_hotkeys() -> &'static [key_hazards::Chord] {
+    static CHORDS: std::sync::OnceLock<Vec<key_hazards::Chord>> = std::sync::OnceLock::new();
+    CHORDS.get_or_init(|| {
+        use std::process::{Command, Stdio};
+        let read = || -> Option<serde_json::Value> {
+            let exported = Command::new("/usr/bin/defaults")
+                .args(["export", "com.apple.symbolichotkeys", "-"])
+                .stderr(Stdio::null())
+                .output()
+                .ok()?;
+            if !exported.status.success() {
+                return None;
+            }
+            let mut convert = Command::new("/usr/bin/plutil")
+                .args(["-convert", "json", "-o", "-", "-"])
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::null())
+                .spawn()
+                .ok()?;
+            {
+                use std::io::Write;
+                convert.stdin.take()?.write_all(&exported.stdout).ok()?;
+            }
+            let out = convert.wait_with_output().ok()?;
+            serde_json::from_slice(&out.stdout).ok()
+        };
+        read()
+            .map(|prefs| key_hazards::parse_symbolic_hotkeys(&prefs))
+            .unwrap_or_default()
+    })
 }
 
 impl MacKeys<'static> {
