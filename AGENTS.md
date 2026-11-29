@@ -11,7 +11,8 @@ HOI4 Live Tools is an MCP server that lets an AI agent play and test Hearts of I
 - `inproc/`: the experimental in-game command module (macOS, C). Off unless the game is started with it.
 - `hoi4_live/`: the Python package: the `hoi4-live` command (install, doctor, play, report), the play supervisor and
   the `hoi4-live-play` proxy, and the Windows screen-reading server.
-- `skills/`: the campaign playbook, the plan schema, shipped plans and the strategist skill.
+- `skills/`: the [campaign playbook](skills/hoi4-campaign-playbook/SKILL.md) (strategy, the plan schema, shipped
+  plans) and the [strategist](skills/hoi4-strategist/SKILL.md), which writes and reviews campaign plans.
 - `scripts/`: game-file facts (`scripts/hoi4facts/`), the strategist, build-variant and migration tools, release
   packaging.
 - `install.py`, `install.sh`, `install.ps1`: the installer and the one-line wrappers.
