@@ -9185,6 +9185,10 @@ fn layout_names_step(
         .layout
         .iter()
         .filter(|(hint, army)| !army.is_empty() && hint != army)
+        // an operation's second echelon is kept in the same memory under `echelon:<op>:<army>`:
+        // that key is no role name (w163b, 29 Nov 2026: "layout: Army 2 renamed
+        // echelon:op_lowlands:Armee Pommern: false owned_by_operation")
+        .filter(|(hint, _)| !hint.starts_with("echelon:"))
         .filter(|(hint, _)| !state.skipped(now, "layoutname", hint))
         .map(|(hint, army)| (hint.clone(), army.clone()))
         .collect();
