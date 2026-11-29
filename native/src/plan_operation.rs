@@ -4112,6 +4112,8 @@ fn one(
         )? {
             return Ok(Some(line));
         }
+        // the force a finished operation handed on gets its line on the capitulation path
+        joined_line(state, tools, plan, id, op, roster, &at_war, now);
         if let Some(line) = reserves(
             state,
             tools,
@@ -6170,14 +6172,17 @@ fn stack_carry(divisions: i64, supply: f64, demand: f64, max: i64) -> i64 {
 /// A province holds at most its cap (`caps`: province -> the divisions its battles take, see
 /// `width_caps`; `max` elsewhere). With `by_width` a province of a state where the armour stands
 /// is thinned by its width cap alone (never for supply: the breakthrough keeps its weight, but no
-/// more divisions than its battles take). Pure.
-fn stack_read_caps(
+/// more divisions than its battles take). In `peace` the start line's reading: only the
+/// provinces `caps` names (the front provinces) count, and every one of them is kept within its
+/// carry whatever its supply share (no attrition floor: see THE START LINE IN PEACE). Pure.
+fn stack_read_mode(
     read: &Value,
     line: &HashSet<String>,
     pick: &HashSet<String>,
     max: i64,
     caps: &HashMap<i64, i64>,
     by_width: bool,
+    peace: bool,
 ) -> StackRead {
     let mut out = StackRead::default();
     let rows: HashMap<String, &Value> = list(read, "divisions")
@@ -6232,6 +6237,13 @@ fn stack_read_caps(
         if !on_line {
             continue;
         }
+        if peace
+            && !p["province_id"]
+                .as_i64()
+                .is_some_and(|id| caps.contains_key(&id))
+        {
+            continue;
+        }
         let pmax = p["province_id"]
             .as_i64()
             .and_then(|id| caps.get(&id).copied())
@@ -6282,7 +6294,7 @@ fn stack_read_caps(
             (Some(sup), Some(dem)) if dem > 0.0 => sup / dem,
             _ => 1.0,
         };
-        if ratio >= STACK_ATTRITION && n <= pmax {
+        if !peace && ratio >= STACK_ATTRITION && n <= pmax {
             continue;
         }
         let over = (n - carry).min(n / 2).min(ours.len() as i64);
@@ -6362,6 +6374,51 @@ fn stack_station(
     )
 }
 
+/// Whether the operation's line stands: a front of its group, a line army or a wing reads back
+/// (before that its divisions are still assembling, see `stacking`).
+fn line_stands(units: &[Unit], roster: &Value) -> bool {
+    units
+        .iter()
+        .filter(|u| matches!(u.role, Role::Group | Role::Line | Role::Wing))
+        .any(|u| has_front(roster, &u.name))
+}
+
+/// The own states on a border with a country any operation of the plan names as an enemy, or
+/// with a country hostile to us (`hoi4_wars` borders): the start lines.
+fn enemy_border_states(plan: &Value, wars: &Value) -> HashSet<i64> {
+    let enemies: HashSet<String> = list(plan, "operations")
+        .iter()
+        .flat_map(|o| strings(o, "enemies"))
+        .collect();
+    list(wars, "borders")
+        .iter()
+        .filter(|b| b["hostile"] == json!(true) || enemies.contains(text(&b["neighbour_tag"])))
+        .flat_map(|b| ints(&b["own_border_states"]))
+        .collect()
+}
+
+/// A second echelon's station before the war: the own state nearest `from` (map centres) that is
+/// not `from` and lies on no start line (`banned`), so the echelon waits on fed ground behind
+/// the line and no other operation's start line is stacked with it. Pure.
+fn rear_station(
+    centres: &HashMap<i32, (f64, f64)>,
+    own: &[i64],
+    banned: &HashSet<i64>,
+    from: Option<i64>,
+) -> Option<i64> {
+    let at = from.and_then(|s| centres.get(&(s as i32)).copied());
+    own.iter()
+        .copied()
+        .filter(|s| Some(*s) != from && !banned.contains(s))
+        .filter_map(|s| {
+            let (x, z) = centres.get(&(s as i32)).copied()?;
+            let d = at.map_or(0.0, |(x0, z0)| ((x - x0).powi(2) + (z - z0).powi(2)).sqrt());
+            Some((d, s))
+        })
+        .min_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)))
+        .map(|(_, s)| s)
+}
+
 /// STACKING (`stacking`, on unless `false` or `{"enabled": false}`; keys `max_per_province` 11,
 /// `min_surplus` 3, `station`): no province of the operation holds more of its line, wing and
 /// spearhead divisions than its supply feeds and the battle's width takes. Twice a game day the
@@ -6374,6 +6431,19 @@ fn stack_station(
 /// into its line army) when the line's provinces have room for it (provinces taken, divisions
 /// lost) or when its line army has worn down below STACK_TIRED of its organisation; the next
 /// check then takes the most worn divisions back: a rotation. One order per call.
+///
+/// THE START LINE IN PEACE (`stacking.peace`, on unless `false`): once the line stands (a front
+/// of the operation's group or line armies reads back) the same reads run before the war, on the
+/// FRONT PROVINCES only (those touching an enemy province: the assembly stacks behind are not
+/// the front's), and every front province is kept within its carry: the divisions its supply
+/// feeds at STACK_FLOOR of their need and its battles' width takes (no attrition floor in peace:
+/// months on a starving start line cost the attack its organisation). The surplus forms the
+/// second echelon as at war, stationed by `rear_station` on a state that touches none of the
+/// plan's enemies, and is never fed forward before the war (the group's front would only pull it
+/// back); at war it goes forward as the line's provinces have room, by the feed forward. w163b
+/// (29 Nov 2026): 22 divisions stood seven months on province 9575 at 29-34% of their need
+/// (width 8) and 21 on 11435 at 19-23% (width 6); the Luxembourg attackers entered the war at
+/// organisation 29 of 46, were exhausted on day 6 at 9% supply and Luxembourg held on day 14.
 #[allow(clippy::too_many_arguments)]
 fn stacking(
     state: &mut State,
@@ -6392,12 +6462,13 @@ fn stacking(
         return Ok(None);
     }
     let width = by_width(op);
-    // at war only: before the attack the divisions are still marching to their line and the
-    // assembly stacks are not the front's (w46b1, 23 Nov 2026: in the paused prepare 14 of
-    // Panzergruppe Nord's 15 divisions were taken out at their start province). By width the
-    // standing line's capacity is noted once a game day (what its battles will take against
-    // what stands on it), no order.
-    if !state.done.contains_key(&key(id, "exec")) {
+    let exec = state.done.contains_key(&key(id, "exec"));
+    // before the attack the divisions may still be marching to their line and the assembly
+    // stacks are not the front's (w46b1, 23 Nov 2026: in the paused prepare 14 of Panzergruppe
+    // Nord's 15 divisions were taken out at their start province): in peace only a line that
+    // stands is thinned (`line_stands`), and only on its front provinces. Without the peace
+    // thinning, by width the standing line's capacity is noted once a game day, no order.
+    if !exec && !(cfg["peace"] != json!(false) && line_stands(units, roster)) {
         if width && !state.skipped(now, "opwfc", id) {
             state.skip(now, "opwfc", id, DAY);
             width_forecast(state, tools, id, op, units, wars, now);
@@ -6450,13 +6521,17 @@ fn stacking(
     // CONCENTRATION AND WIDTH: each front province's cap is what the battles it faces take
     // (terrain width, directions, the divisions' width), and the battles' reserves beyond what
     // the plan keeps there are surplus too, attacking or not
-    let caps = if width {
+    // (in peace always: the caps name the front provinces, the only ones thinned before the war)
+    let caps = if width || !exec {
         width_caps(state, tools, id, op, &read, &line, wars, now)
     } else {
         HashMap::new()
     };
-    let mut seen = stack_read_caps(&read, &line, &pick, max, &caps, width);
-    if width {
+    if !exec && caps.is_empty() {
+        return Ok(None);
+    }
+    let mut seen = stack_read_mode(&read, &line, &pick, max, &caps, width || !exec, !exec);
+    if width && exec {
         battle_reserves(state, tools, id, op, &read, &pick, &mut seen);
     }
     let ech = echelons(state, id);
@@ -6474,7 +6549,8 @@ fn stacking(
     // at war): it becomes the echelon of the group's line army with the most room and is fed
     // forward like one (w46c1, 23 Nov 2026: Armee Süd, 20 divisions, released on Holland's
     // ground, stood at its station with no order for the rest of the war)
-    let group = units.iter().find(|u| u.role == Role::Group);
+    // (at war only: in peace the regroup takes a released reserve into the group)
+    let group = units.iter().find(|u| u.role == Role::Group && exec);
     let mut ech = ech;
     if let Some(g) = group {
         // and so does a surplus another operation released early to this one
@@ -6516,8 +6592,9 @@ fn stacking(
         }
     }
     // 1. FEED FORWARD: room on the line for a whole echelon, or its line army worn down; an
-    // echelon larger than its army takes (24) goes forward in parts (hoi4_army_detach into it)
-    for (src, e) in &ech {
+    // echelon larger than its army takes (24) goes forward in parts (hoi4_army_detach into it);
+    // never before the war: the group's front would pull it straight back onto the start line
+    for (src, e) in ech.iter().filter(|_| exec) {
         let Some(row) = army_row(roster, e) else {
             continue;
         };
@@ -6679,8 +6756,18 @@ fn stacking(
         let own = own_states_of(state, tools, plan);
         // FLANK GUARD: the echelon stands on the spearhead's corridor (the deepest state of its
         // axis we hold), so the armour's path is held behind it
-        let guard = flank_station(state, tools, plan, id, op, units, roster, &own);
-        let Some(station) = guard.or_else(|| stack_station(state, op, wars, &own, from)) else {
+        // in peace the corridor and the empty border states are the start line itself: the
+        // echelon waits on a state behind it that touches none of the plan's enemies
+        let station = if exec {
+            flank_station(state, tools, plan, id, op, units, roster, &own)
+                .or_else(|| stack_station(state, op, wars, &own, from))
+        } else {
+            op["stacking"]["station"].as_i64().or_else(|| {
+                let banned = enemy_border_states(plan, wars);
+                rear_station(&state.centers, &own, &banned, from)
+            })
+        };
+        let Some(station) = station else {
             state.op_notes.insert(
                 format!("{id}:stacking"),
                 format!("operation {id}: echelon {e} of {src}: no station found"),
@@ -6720,7 +6807,8 @@ fn stacking(
     // its order (planning 0) for an echelon that stands behind on area defence or without a
     // front, and the feed forward and the opening move it again (w92c, 28 Nov 2026: 13 moves
     // in 28 days; the overstack itself came from 1-4 province arrows, which the deep line ends)
-    if cfg["thin_at_war"] != json!(true) {
+    // (in peace the start line is thinned: no order runs there yet, see THE START LINE IN PEACE)
+    if exec && cfg["thin_at_war"] != json!(true) {
         // what the line has no room for goes on to the next operation (never back and forth)
         if let Some(line) =
             release_surplus(state, tools, plan, id, op, roster, wars, &seen, lease, now)?
@@ -6760,7 +6848,7 @@ fn stacking(
         let count = row["division_count"].as_i64().unwrap_or(0);
         // never the whole army, at most what one order moves
         // never more than a third of the army at once, at most what one order moves
-        let take: Vec<String> = ids
+        let mut take: Vec<String> = ids
             .iter()
             .take(((count / 3).max(0) as usize).min(18))
             .cloned()
@@ -6772,12 +6860,13 @@ fn stacking(
             continue;
         }
         let into = ech.iter().find(|(s, _)| s == army).map(|(_, e)| e.clone());
-        // an echelon full to 24 is not given more
+        // an echelon full to 24 is not given more (one nearly full takes what fits)
         if let Some(e) = &into {
             let size = army_row(roster, e)
                 .and_then(|r| r["division_count"].as_i64())
                 .unwrap_or(0);
-            if size + take.len() as i64 > 24 {
+            take.truncate((24 - size).max(0) as usize);
+            if take.is_empty() {
                 continue;
             }
         }
@@ -6817,8 +6906,9 @@ fn stacking(
             state.done.remove(&key(id, &format!("echord:{e}")));
         }
         let line = format!(
-            "operation {id}: {} of {army}'s divisions over their provinces' supply and width (top province {} holds {}, carries {}) form the second echelon {}: {ok} {why}",
+            "operation {id}: {} of {army}'s divisions over their provinces' supply and width{} (top province {} holds {}, carries {}) form the second echelon {}: {ok} {why}",
             take.len(),
+            if exec { "" } else { " on the start line before the war" },
             seen.top.1,
             seen.top.0,
             seen.top.2,
@@ -6934,6 +7024,9 @@ fn joined_units(
         // a surplus released early is fed forward as an echelon (`stacking`), not a unit
         .filter(|a| handed_force(state, id, a))
         .collect();
+    // the capitulation path worked out for the joined force (`joined_line`), else the line
+    let stored = stored_joined_line(state, id);
+    let op_line: &[i64] = if stored.is_empty() { op_line } else { &stored };
     let enemy = op["front"]["enemy"]
         .as_str()
         .map(str::to_string)
@@ -6985,6 +7078,132 @@ fn joined_units(
         out.push(wing(g, members, line));
     }
     out
+}
+
+/// The joined force's line `joined_line` stored (`op:<id>:jline:<i>`), empty when none.
+fn stored_joined_line(state: &State, id: &str) -> Vec<i64> {
+    (0..SOLO_STATES as i64)
+        .map_while(|i| state.done.get(&key(id, &format!("jline:{i}"))).copied())
+        .collect()
+}
+
+/// THE CAPITULATION PATH (pure): from `rows` (state, worth, centre) the state with the most worth
+/// for the distance from `from` (worth / (1 + distance / DEEP_CLUSTER)), then the next best whose
+/// centre lies within 2 x DEEP_CLUSTER of it, so the line is one piece of ground.
+fn capitulation_line(rows: &[(i64, f64, (f64, f64))], from: (f64, f64)) -> Vec<i64> {
+    let dist = |a: (f64, f64), b: (f64, f64)| ((a.0 - b.0).powi(2) + (a.1 - b.1).powi(2)).sqrt();
+    let mut scored: Vec<(f64, i64, (f64, f64))> = rows
+        .iter()
+        .filter(|(_, w, _)| *w > 0.0)
+        .map(|(s, w, c)| (w / (1.0 + dist(*c, from) / DEEP_CLUSTER), *s, *c))
+        .collect();
+    scored.sort_by(|a, b| b.0.total_cmp(&a.0).then(a.1.cmp(&b.1)));
+    let Some(&(_, first, at)) = scored.first() else {
+        return Vec::new();
+    };
+    let mut line = vec![first];
+    if let Some(&(_, s, _)) = scored
+        .iter()
+        .skip(1)
+        .find(|(_, _, c)| dist(*c, at) <= 2.0 * DEEP_CLUSTER)
+    {
+        line.push(s);
+    }
+    line.truncate(SOLO_STATES);
+    line
+}
+
+/// THE FORCE TURNS ON THE CAPITULATION PATH: once a game day while armies a finished operation
+/// handed on fight here (`hand_on_force`), their line is the enemy's own unheld land that brings
+/// its capitulation nearest for the distance: every state owned and still held by an enemy this
+/// operation is fought for (`aims_at`), worth one per province and ten per victory point (the
+/// surrender progress counts victory points), weighed by the distance from the joined armies'
+/// divisions (`capitulation_line`). Without it each joined army took the two states of the
+/// current line nearest its divisions, held or not, of any enemy: w163b (29 Nov 2026) at W+14.1
+/// Army 1 (17 divisions, in Antwerp and Holland) was given [980, 8], the Ardennes and
+/// Luxembourg, instead of the north of France.
+#[allow(clippy::too_many_arguments)]
+fn joined_line(
+    state: &mut State,
+    tools: &dyn Tools,
+    plan: &Value,
+    id: &str,
+    op: &Value,
+    roster: &Value,
+    at_war: &[String],
+    now: GameHour,
+) {
+    let joined: Vec<String> = joined_armies(state, id)
+        .into_iter()
+        .filter(|a| handed_force(state, id, a) && army_row(roster, a).is_some())
+        .collect();
+    if joined.is_empty() || state.skipped(now, "opjline", id) {
+        return;
+    }
+    state.skip(now, "opjline", id, DAY);
+    let (mut x, mut z, mut n) = (0.0, 0.0, 0.0);
+    for a in &joined {
+        let Some(at) = army_row(roster, a).and_then(|r| r["states"].as_object()) else {
+            continue;
+        };
+        for (sid, count) in at {
+            let (Ok(sid), Some(count)) = (sid.parse::<i32>(), count.as_f64()) else {
+                continue;
+            };
+            if let Some(p) = state.centers.get(&sid) {
+                x += p.0 * count;
+                z += p.1 * count;
+                n += count;
+            }
+        }
+    }
+    if n == 0.0 {
+        return;
+    }
+    let me = player(tools, plan);
+    let mut rows: Vec<(i64, f64, (f64, f64))> = Vec::new();
+    for t in strings(op, "enemies")
+        .into_iter()
+        .filter(|t| at_war.contains(t) && aims_at(op, t))
+    {
+        let Ok(read) = tools.call("hoi4_states", &json!({"query": t})) else {
+            continue;
+        };
+        for r in list(&read, "states") {
+            let Some(sid) = r["state_id"].as_i64() else {
+                continue;
+            };
+            // the enemy's own land, still held by its side
+            if r["owner"].as_str().is_some_and(|o| o != t) || text(&r["controller"]) == me {
+                continue;
+            }
+            let (Some(cx), Some(cz)) = (r["x"].as_f64(), r["z"].as_f64()) else {
+                continue;
+            };
+            state.centers.insert(sid as i32, (cx, cz));
+            let provinces = list(r, "provinces").len().max(1) as f64;
+            let vp = r["victory_points_total"].as_f64().unwrap_or(0.0);
+            rows.push((sid, provinces + 10.0 * vp, (cx, cz)));
+        }
+    }
+    let line = capitulation_line(&rows, (x / n, z / n));
+    if line.is_empty() {
+        return;
+    }
+    for i in 0..SOLO_STATES as i64 {
+        state.done.remove(&key(id, &format!("jline:{i}")));
+    }
+    for (i, s) in line.iter().enumerate() {
+        state.done.insert(key(id, &format!("jline:{i}")), *s);
+    }
+    state.op_notes.insert(
+        format!("{id}:jline"),
+        format!(
+            "operation {id}: the force handed on ({}) attacks on the capitulation path {line:?} (worth 1 a province + 10 a victory point for the distance, of {} enemy states)",
+            joined.join(", "),
+            rows.len()
+        ),
+    );
 }
 
 /// Whether a unit is a game group a finished operation handed on (`joined_units`): a wing whose
@@ -10447,6 +10666,34 @@ fn supply_work_queued(
         .insert(nk, format!("{head}{}", rows[keep..].join(" | ")));
 }
 
+/// Whether an operation is fought for `tag`'s capitulation: its `surrender_limit` names it (an
+/// operation without one: every enemy it names).
+fn aims_at(op: &Value, tag: &str) -> bool {
+    match op["surrender_limit"].as_object().filter(|m| !m.is_empty()) {
+        Some(m) => m.contains_key(tag),
+        None => strings(op, "enemies").iter().any(|e| e == tag),
+    }
+}
+
+/// Whether `tag` is another operation's to take: the operation `id` is not fought for its
+/// capitulation (`aims_at`) and another operation of the plan that executes (prepared and
+/// attacking, not finished) names it among its enemies and is fought for it.
+fn fought_elsewhere(state: &State, plan: &Value, id: &str, tag: &str) -> bool {
+    let mine = list(plan, "operations")
+        .iter()
+        .find(|o| text(&o["id"]) == id)
+        .is_some_and(|o| aims_at(o, tag));
+    !mine
+        && list(plan, "operations").iter().any(|o| {
+            let other = text(&o["id"]);
+            other != id
+                && started(state, other)
+                && state.done.contains_key(&key(other, "exec"))
+                && strings(o, "enemies").iter().any(|e| e == tag)
+                && aims_at(o, tag)
+        })
+}
+
 /// ARMOUR WHERE IT CAN BREAK THROUGH (`armour_ground`, on unless `false`), once a game day per
 /// spearhead formation at war:
 /// - OFF ROUGH GROUND: when most of its divisions that stand in battles wait in the reserves of
@@ -10505,10 +10752,22 @@ fn armour_ground(
         return;
     }
     let me = player(tools, plan);
-    let tags: Vec<String> = strings(op, "enemies")
+    // an enemy another executing operation fights is that operation's ground: the armour goes for
+    // the enemies only this operation takes (w163b, 29 Nov 2026: op_france's Panzergruppe Ost
+    // turned from Sedan to Antwerp 977 at W+6.4 because Belgium, op_lowlands' enemy, was among
+    // op_france's border enemies, then to Luxembourg; France held 398 of 398 points on day 14)
+    let mut tags: Vec<String> = strings(op, "enemies")
         .into_iter()
         .filter(|t| at_war.contains(t))
         .collect();
+    let own_only: Vec<String> = tags
+        .iter()
+        .filter(|t| !fought_elsewhere(state, plan, id, t))
+        .cloned()
+        .collect();
+    if !own_only.is_empty() {
+        tags = own_only;
+    }
     let mut contact: Vec<i64> = list(wars, "borders")
         .iter()
         .filter(|b| tags.iter().any(|t| t == text(&b["neighbour_tag"])))

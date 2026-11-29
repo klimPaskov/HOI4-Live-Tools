@@ -4287,6 +4287,18 @@ fn the_opening_sends_an_echelon_to_a_small_enemy_short_of_force_or_past_its_dead
 }
 
 /// The supply-only stack read (no width caps).
+/// The war reading of `stack_read_mode` (no peace rule).
+fn stack_read_caps(
+    read: &Value,
+    line: &HashSet<String>,
+    pick: &HashSet<String>,
+    max: i64,
+    caps: &HashMap<i64, i64>,
+    by_width: bool,
+) -> StackRead {
+    stack_read_mode(read, line, pick, max, caps, by_width, false)
+}
+
 fn stack_read(read: &Value, line: &HashSet<String>, pick: &HashSet<String>, max: i64) -> StackRead {
     stack_read_caps(read, line, pick, max, &HashMap::new(), false)
 }
@@ -8471,4 +8483,281 @@ fn a_supply_hold_the_game_does_not_keep_is_void() {
         "{note}"
     );
     assert!(!state.done.get(&hk).is_some_and(|t| *t == START - 5 * DAY));
+}
+
+#[test]
+fn the_start_line_is_thinned_in_peace_into_an_echelon_behind_it_that_goes_forward_only_at_war() {
+    let game = Game::new();
+    let a = ids("a", 22);
+    game.unit("WestA", |r| {
+        r["division_count"] = json!(22);
+        r["states"] = json!({"42": 22});
+    });
+    // w163b 1940.05.06: 22 divisions on 9575 at 10 of their 34 supply, facing Luxembourg's forest
+    let mut divs: Vec<(&str, &str, f64)> = a.iter().map(|d| (d.as_str(), "WestA", 46.0)).collect();
+    divs[3].2 = 20.0;
+    let mut read = supply_read(&[(9575, 42, 10.0, 34.0, divs)]);
+    for d in read["divisions"].as_array_mut().unwrap() {
+        d["template"] = json!("Inf");
+    }
+    *game.supply.borrow_mut() = Some(read);
+    *game.templates.borrow_mut() =
+        Some(json!({"templates": [{"template": "Inf", "totals": {"width": 24.0}}]}));
+    *game.graph.borrow_mut() = Some(json!({"provinces": [
+        graph_row(9575, 42, "plains", &[(13375, 0.0)]),
+        graph_row(13375, 8, "forest", &[(9575, 0.0)])]}));
+    *game.divs.borrow_mut() = a
+        .iter()
+        .map(|d| (d.clone(), "WestA".to_string(), "Inf".to_string()))
+        .collect();
+    // Nassau 55 lies behind; Westfalen 56 is another operation's start line (Holland)
+    *game.own.borrow_mut() = vec![(42, 0.0, 0.0), (56, 5.0, 0.0), (55, 8.0, 0.0)];
+    let op = json!({"id": "op_fra", "enemies": ["LUX"], "refine_days": 1});
+    let plan = json!({"war": {"me": "GER"},
+        "operations": [op.clone(), {"id": "op_low", "enemies": ["HOL"]}]});
+    let wars = json!({"wars": {"enemies": []}, "borders": [
+        {"neighbour_tag": "LUX", "neighbour_states": [8], "own_border_states": [42]},
+        {"neighbour_tag": "HOL", "neighbour_states": [36], "own_border_states": [56]}]});
+    let units = vec![unit("WestA".into(), Role::Line, &Value::Null, &Value::Null)];
+    let mut state = State::default();
+    let roster = game.roster.borrow().clone();
+    // first read: seen once, nothing moves
+    let first = stacking(
+        &mut state, &game, &plan, "op_fra", &op, &units, &roster, &wars, "l", START,
+    )
+    .unwrap();
+    assert!(first.is_none(), "{first:?}");
+    let note = state.op_notes["op_fra:width"].clone();
+    assert!(note.contains("9575: 22 of 3"), "{note}");
+    // second read: the forest takes three from one side: the surplus leaves, a third of the
+    // army at once, the most worn first, before any war
+    let line = stacking(
+        &mut state,
+        &game,
+        &plan,
+        "op_fra",
+        &op,
+        &units,
+        &roster,
+        &wars,
+        "l",
+        START + DAY / 2,
+    )
+    .unwrap()
+    .expect("an echelon in peace");
+    assert!(line.contains("on the start line before the war"), "{line}");
+    let det = game
+        .orders()
+        .into_iter()
+        .find(|(n, _)| n == "hoi4_army_detach")
+        .unwrap();
+    let moved = strings(&det.1, "divisions");
+    assert_eq!(moved.len(), 7);
+    assert_eq!(moved[0], "a03");
+    assert_eq!(
+        state.layout.get("echelon:op_fra:WestA").map(String::as_str),
+        Some("Army 9")
+    );
+    // the echelon waits behind the line, on no start line of the plan
+    game.unit("Army 9", |r| {
+        r["division_count"] = json!(7);
+        r["states"] = json!({"42": 7});
+    });
+    game.unit("WestA", |r| r["division_count"] = json!(15));
+    let roster = game.roster.borrow().clone();
+    let line = stacking(
+        &mut state,
+        &game,
+        &plan,
+        "op_fra",
+        &op,
+        &units,
+        &roster,
+        &wars,
+        "l",
+        START + DAY,
+    )
+    .unwrap()
+    .expect("a station order");
+    assert!(line.contains("holds its station 55"), "{line}");
+    // in peace it is never fed forward, whatever room the line reads
+    game.unit(
+        "Army 9",
+        |r| r["plan"] = json!([{"kind": "area_defense", "executing": false, "offensives": []}]),
+    );
+    let roster = game.roster.borrow().clone();
+    let spread: Vec<SupplyRow<'_>> = (0..3)
+        .map(|i| {
+            (
+                9575 + i as i64,
+                42,
+                20.0,
+                1.0,
+                vec![(["b0", "b1", "b2"][i], "WestA", 46.0)],
+            )
+        })
+        .collect();
+    *game.supply.borrow_mut() = Some(supply_read(&spread));
+    game.calls.borrow_mut().clear();
+    for t in [START + 3 * DAY, START + 4 * DAY] {
+        let _ = stacking(
+            &mut state, &game, &plan, "op_fra", &op, &units, &roster, &wars, "l", t,
+        )
+        .unwrap();
+    }
+    assert!(!game.orders().iter().any(|(n, _)| n == "hoi4_army_merge"));
+    // at war the rested echelon goes forward into the room its line has
+    state.done.insert(key("op_fra", "exec"), START + 4 * DAY);
+    let line = stacking(
+        &mut state,
+        &game,
+        &plan,
+        "op_fra",
+        &op,
+        &units,
+        &roster,
+        &wars,
+        "l",
+        START + 5 * DAY,
+    )
+    .unwrap()
+    .expect("a feed forward");
+    assert!(line.contains("fed forward into WestA"), "{line}");
+}
+
+#[test]
+fn a_line_still_assembling_is_not_thinned_in_peace_and_the_peace_key_turns_it_off() {
+    let game = Game::new();
+    let op = json!({"id": "op_fra", "enemies": ["LUX"]});
+    let units = vec![unit("Sued".into(), Role::Line, &Value::Null, &Value::Null)];
+    let mut state = State::default();
+    let roster = game.roster.borrow().clone();
+    // Sued has no front yet: nothing is read
+    assert!(stacking(
+        &mut state,
+        &game,
+        &json!({}),
+        "op_fra",
+        &op,
+        &units,
+        &roster,
+        &json!({}),
+        "l",
+        START
+    )
+    .unwrap()
+    .is_none());
+    assert!(game.calls.borrow().is_empty());
+    // WestA's front stands, but the plan keeps the peace thinning off
+    let op = json!({"id": "op_fra", "enemies": ["LUX"], "stacking": {"peace": false}});
+    let units = vec![unit("WestA".into(), Role::Line, &Value::Null, &Value::Null)];
+    assert!(stacking(
+        &mut state,
+        &game,
+        &json!({}),
+        "op_fra",
+        &op,
+        &units,
+        &roster,
+        &json!({}),
+        "l",
+        START
+    )
+    .unwrap()
+    .is_none());
+    assert!(game.calls.borrow().is_empty());
+}
+
+#[test]
+fn a_peace_echelon_station_lies_on_no_start_line() {
+    let centres: HashMap<i32, (f64, f64)> = [
+        (42, (0.0, 0.0)),
+        (51, (2.0, 0.0)),
+        (56, (5.0, 0.0)),
+        (55, (8.0, 0.0)),
+    ]
+    .into();
+    let plan = json!({"operations": [{"id": "a", "enemies": ["LUX", "BEL"]},
+        {"id": "b", "enemies": ["HOL"]}]});
+    let wars = json!({"borders": [
+        {"neighbour_tag": "LUX", "own_border_states": [42]},
+        {"neighbour_tag": "BEL", "own_border_states": [42, 51]},
+        {"neighbour_tag": "HOL", "own_border_states": [51, 56]},
+        {"neighbour_tag": "SWI", "own_border_states": [53]}]});
+    let banned = enemy_border_states(&plan, &wars);
+    assert_eq!(banned, [42, 51, 56].into());
+    assert_eq!(
+        rear_station(&centres, &[42, 51, 56, 55], &banned, Some(42)),
+        Some(55)
+    );
+    assert_eq!(rear_station(&centres, &[42, 51], &banned, Some(42)), None);
+}
+
+#[test]
+fn the_armour_leaves_an_enemy_another_executing_operation_is_fought_for() {
+    let plan = json!({"operations": [
+        {"id": "op_low", "enemies": ["BEL", "HOL"], "surrender_limit": {"BEL": 0.5, "HOL": 0.5}},
+        {"id": "op_fra", "enemies": ["FRA", "LUX", "BEL"], "surrender_limit": {"FRA": 0.3}}]});
+    let mut state = State::default();
+    // op_lowlands not executing: Belgium is op_france's to take as well
+    assert!(!fought_elsewhere(&state, &plan, "op_fra", "BEL"));
+    for id in ["op_low", "op_fra"] {
+        state.done.insert(key(id, "prep"), START);
+        state.done.insert(key(id, "exec"), START);
+    }
+    assert!(fought_elsewhere(&state, &plan, "op_fra", "BEL"));
+    // Luxembourg is no other operation's; Belgium stays op_lowlands' own
+    assert!(!fought_elsewhere(&state, &plan, "op_fra", "LUX"));
+    assert!(!fought_elsewhere(&state, &plan, "op_low", "BEL"));
+    // op_lowlands done: Belgium is no longer another operation's
+    state.done.insert(key("op_low", "end"), START + DAY);
+    assert!(!fought_elsewhere(&state, &plan, "op_fra", "BEL"));
+}
+
+#[test]
+fn the_force_handed_on_turns_on_the_capitulation_path_not_the_nearest_states_of_the_line() {
+    // the northern group stands in Antwerp; the north of France (Nord 29, Picardy 785) is near,
+    // Paris (16) is worth most but far; Luxembourg-side Champagne (18) lies far to the south-east
+    let rows = vec![
+        (29, 5.0 + 10.0 * 6.0, (10.0, 0.0)),
+        (785, 4.0 + 10.0 * 3.0, (20.0, 20.0)),
+        (16, 3.0 + 10.0 * 40.0, (30.0, 120.0)),
+        (18, 4.0 + 10.0 * 2.0, (120.0, 60.0)),
+    ];
+    let line = capitulation_line(&rows, (0.0, 0.0));
+    assert_eq!(line[0], 16, "Paris carries the surrender: {line:?}");
+    // a far first pick takes its neighbour within reach of it, not the nearest of the line
+    let near = vec![(29, 65.0, (10.0, 0.0)), (785, 34.0, (20.0, 20.0))];
+    assert_eq!(capitulation_line(&near, (0.0, 0.0)), vec![29, 785]);
+    assert!(capitulation_line(&[], (0.0, 0.0)).is_empty());
+    // a stored line is what the joined force's wing attacks
+    let game = Game::new();
+    let mut state = State::default();
+    state.done.insert(key("op_fra", "joined:Other"), START);
+    state.done.insert(key("op_fra", "force:Other"), START);
+    let roster = game.roster.borrow().clone();
+    let op = json!({"id": "op_fra", "enemies": ["FRA"], "front": {"enemy": "FRA"}});
+    let units = joined_units(
+        &state,
+        "op_fra",
+        &op,
+        &roster,
+        &[980, 8],
+        &HashSet::new(),
+        None,
+    );
+    assert_eq!(units.len(), 1);
+    assert_eq!(units[0].line, vec![980, 8]);
+    state.done.insert(key("op_fra", "jline:0"), 29);
+    state.done.insert(key("op_fra", "jline:1"), 785);
+    let units = joined_units(
+        &state,
+        "op_fra",
+        &op,
+        &roster,
+        &[980, 8],
+        &HashSet::new(),
+        None,
+    );
+    assert_eq!(units[0].line, vec![29, 785]);
 }
