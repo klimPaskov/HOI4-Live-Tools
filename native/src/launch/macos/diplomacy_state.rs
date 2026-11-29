@@ -781,6 +781,14 @@ fn wars_value(
                 "enemy_surrender_progress",
             ),
         );
+        merge(
+            &mut row,
+            super::surrender::capitulated_value(
+                r,
+                w.country_of.get(&enemy).copied(),
+                "enemy_capitulated",
+            ),
+        );
         wars.push(row);
     }
     let allies: Vec<Value> = picture.allies.iter().map(|t| names.who(*t)).collect();

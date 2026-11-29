@@ -6267,6 +6267,27 @@ fn an_enemy_met_on_land_that_keeps_only_land_overseas_is_out_of_the_operation() 
 }
 
 #[test]
+fn an_enemy_that_un_capitulated_and_holds_our_border_comes_back() {
+    // w150a: Belgium capitulated on day 11, came back while no operation faced it
+    let border = json!([{"neighbour_tag": "BEL", "neighbour_states": [6],
+        "neighbour_divisions_in_border_states": 4}]);
+    let back = json!({"wars": {"wars": [{"enemy": {"tag": "BEL"}, "enemy_capitulated": false}]},
+        "borders": border});
+    assert!(came_back(&back, "BEL"));
+    // still capitulated, or the flag unread: it stays out
+    let still = json!({"wars": {"wars": [{"enemy": {"tag": "BEL"}, "enemy_capitulated": true}]},
+        "borders": border});
+    assert!(!came_back(&still, "BEL"));
+    let unread = json!({"wars": {"wars": [{"enemy": {"tag": "BEL"}}]}, "borders": border});
+    assert!(!came_back(&unread, "BEL"));
+    // no division on our border: not back
+    let empty = json!({"wars": {"wars": [{"enemy": {"tag": "BEL"}, "enemy_capitulated": false}]},
+        "borders": [{"neighbour_tag": "BEL", "neighbour_states": [6],
+            "neighbour_divisions_in_border_states": 0}]});
+    assert!(!came_back(&empty, "BEL"));
+}
+
+#[test]
 fn the_refinements_wait_while_the_opening_s_own_orders_do_not_stand() {
     // w101c (28 Nov 2026): three sheds went out in the declaration's burst before Army 7 executed
     // and before the rush modes; the next war turn came at W+3

@@ -3931,6 +3931,14 @@ fn one(
         // retook 20 points): out only with no state touching ours
         // (none of its divisions on our border: its states there are empty, w43n1)
         let touching = crate::plan_predicate::border_held(wars, e);
+        // BACK IN: an enemy that un-capitulated (the game's own flag reads false again) and holds
+        // our border with its divisions is faced again (w150a, 29 Nov 2026: Belgium capitulated on
+        // day 11, op_lowlands marked it out and released its units, the Allies walked back in and
+        // Belgium came back while no operation faced it)
+        if state.done.contains_key(&ok) && at_war.contains(e) && came_back(wars, e) {
+            state.done.remove(&ok);
+            continue;
+        }
         if !at_war.contains(e)
             || state.done.contains_key(&ok)
             || left_the_land(state, id, wars, e)
@@ -10598,6 +10606,13 @@ fn widen_wings(units: &mut [Unit], enemies: &[String], wars: &Value) {
             }
         }
     }
+}
+
+/// An enemy that un-capitulated: the game's own capitulated flag reads false (not unread) and
+/// its divisions hold our border again. Pure.
+fn came_back(wars: &Value, tag: &str) -> bool {
+    crate::plan_predicate::border_held(wars, tag)
+        && crate::plan_predicate::game_capitulated(wars, tag) == Some(false)
 }
 
 /// LAND LOST: an enemy we fought on a land front that now has no land touching ours (`hoi4_wars`

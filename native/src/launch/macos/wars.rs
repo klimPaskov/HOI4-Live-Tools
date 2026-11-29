@@ -439,6 +439,7 @@ fn war_results(result: &mut Value, states: &[StateRow]) {
     };
     let mut won: Vec<String> = Vec::new();
     let mut fighting: Vec<String> = Vec::new();
+    let mut capitulated: Vec<String> = Vec::new();
     for war in wars.iter_mut() {
         let Some(tag) = war["enemy"]["tag"].as_str().map(str::to_string) else {
             continue;
@@ -446,7 +447,14 @@ fn war_results(result: &mut Value, states: &[StateRow]) {
         let owned = states.iter().filter(|s| s.owner == tag).count();
         let controlled = states.iter().filter(|s| s.controller == tag).count();
         war["enemy_land"] = json!({"states_owned": owned, "states_controlled": controlled});
-        war["result"] = json!(if owned == 0 && controlled == 0 {
+        // the game's own flag first (w150a, 29 Nov 2026: Holland and Belgium capitulated on days
+        // 5 and 11 with colonies or a corner left, and every reading said "never capitulated")
+        let flag = war["enemy_capitulated"].as_bool();
+        war["result"] = json!(if flag == Some(true) {
+            won.push(tag.clone());
+            capitulated.push(tag.clone());
+            format!("CAPITULATED: {tag} has capitulated (the game's own flag); it owns {owned} and controls {controlled} state(s), a peace conference or annexation follows")
+        } else if owned == 0 && controlled == 0 {
             won.push(tag.clone());
             format!("WON: {tag} owns and controls no state any more (annexed, or a government in exile with no land); nothing is left to fight. The game keeps the war relation, which does not change the result")
         } else if controlled == 0 {
@@ -459,6 +467,7 @@ fn war_results(result: &mut Value, states: &[StateRow]) {
     }
     result["wars"]["wars_won"] = json!(won);
     result["wars"]["fighting"] = json!(fighting);
+    result["wars"]["capitulated"] = json!(capitulated);
 }
 
 /// An enemy still at war that holds land but none touching ours (`land_front` false): an overseas
@@ -1240,6 +1249,25 @@ mod tests {
         assert_eq!(v["wars"]["wars"][0]["land_front"], false);
         assert_eq!(v["wars"]["wars"][1]["land_front"], true);
         assert_eq!(v["wars"]["no_land_front"], json!(["HOL"]));
+        // the game's capitulated flag decides first: a remnant across the sea is capitulated
+        let mut v = json!({"wars": {"wars": [
+            {"enemy": {"tag": "HOL"}, "enemy_capitulated": true},
+            {"enemy": {"tag": "BEL"}, "enemy_capitulated": false}]},
+            "borders": []});
+        let states = [
+            row(1, "GER", "GER"),
+            row(309, "HOL", "HOL"),
+            row(6, "BEL", "BEL"),
+        ];
+        war_results(&mut v, &states);
+        land_fronts(&mut v);
+        assert!(v["wars"]["wars"][0]["result"]
+            .as_str()
+            .unwrap()
+            .starts_with("CAPITULATED: HOL"));
+        assert_eq!(v["wars"]["capitulated"], json!(["HOL"]));
+        assert_eq!(v["wars"]["wars_won"], json!(["HOL"]));
+        assert_eq!(v["wars"]["fighting"], json!(["BEL"]));
         // occupied but still owning land: capitulated
         let states = [row(1, "GER", "GER"), row(3, "CZE", "GER")];
         let mut v = json!({"wars": {"wars": [{"enemy": {"tag": "CZE"}}]}});

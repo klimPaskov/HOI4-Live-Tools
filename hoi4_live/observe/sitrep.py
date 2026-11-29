@@ -109,7 +109,8 @@ def render(snap, prev=None, run=None, findings=None):
                 trend.append(f"{label}: VP {be.get('vp_held_by_us')}, cas "
                              f"{(e.get('casualties_own') or 0) - (be.get('casualties_own') or 0):,}:"
                              f"{(e.get('casualties_enemy') or 0) - (be.get('casualties_enemy') or 0):,}")
-        L.append(f"  {tag}{' (at war)' if e.get('at_war') else ''}: VP held {n(e.get('vp_held_by_us'))}/"
+        cap = {True: " CAPITULATED", False: " not capitulated"}.get(e.get("capitulated"), "")
+        L.append(f"  {tag}{' (at war)' if e.get('at_war') else ''}{cap}: VP held {n(e.get('vp_held_by_us'))}/"
                  f"{n(e.get('vp_total'))}, casualties ours:theirs {e.get('casualties_own') or 0:,}:"
                  f"{e.get('casualties_enemy') or 0:,}, states we control {e.get('states_we_control')}"
                  + (f" | {' | '.join(trend)}" if trend else ""))

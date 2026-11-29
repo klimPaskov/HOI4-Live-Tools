@@ -298,6 +298,20 @@ class MoreFindings(unittest.TestCase):
         self.assertEqual(f["open_snapshots"], 1)
 
 
+class WarsCapitulated(unittest.TestCase):
+    def test_the_games_capitulated_flag_reaches_per_enemy(self):
+        from hoi4_live.observe.snapshot import _wars
+        raw = {"wars": {"wars": {"at_war": True, "enemies": ["HOL", "BEL"], "capitulated": ["HOL"],
+                                 "wars": [{"enemy": {"tag": "HOL"}, "enemy_capitulated": True,
+                                           "enemy_surrender_progress": 1.0},
+                                          {"enemy": {"tag": "BEL"}, "enemy_capitulated": False}]}}}
+        w = _wars(raw, {}, "GER")
+        self.assertIs(w["per_enemy"]["HOL"]["capitulated"], True)
+        self.assertEqual(w["per_enemy"]["HOL"]["surrender_progress"], 1.0)
+        self.assertIs(w["per_enemy"]["BEL"]["capitulated"], False)
+        self.assertEqual(w["capitulated"], ["HOL"])
+
+
 class RecordedBodies(unittest.TestCase):
     def setUp(self):
         with open(RECORDED) as f:

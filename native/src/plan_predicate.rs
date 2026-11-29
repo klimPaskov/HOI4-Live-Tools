@@ -95,7 +95,8 @@
 //!                               scaled down). Both unknown today: the tools report the fields null
 //!                               with a reason until they are located in memory (gap register
 //!                               navy.dominance_intel_read)
-//!   capitulated:<TAG>           hoi4_wars + hoi4_events + hoi4_states: TAG owns and controls no
+//!   capitulated:<TAG>           hoi4_wars + hoi4_events + hoi4_states: the game's own capitulated
+//!                               flag (wars[].enemy_capitulated) when set; else TAG owns and controls no
 //!                               state (annexed or in exile, even while the game keeps the war), or
 //!                               the war is over and a peace conference is open or TAG owns no state
 //!   surrender_progress:<TAG>    hoi4_wars wars.wars[] row of the war with TAG, field
@@ -335,6 +336,16 @@ pub(crate) fn project_open(sp: &Value, key: &str) -> std::result::Result<bool, S
         "project {key} is neither running nor in the visible pool, and was not seen completing \
          in this run (done earlier or not visible yet)"
     ))
+}
+
+/// The game's own capitulated flag of enemy `tag` from a hoi4_wars read (`enemy_capitulated` of
+/// its war row): None when the row or the flag is not read.
+pub(crate) fn game_capitulated(wars: &Value, tag: &str) -> Option<bool> {
+    wars["wars"]["wars"]
+        .as_array()?
+        .iter()
+        .find(|w| w["enemy"]["tag"].as_str() == Some(tag))?["enemy_capitulated"]
+        .as_bool()
 }
 
 /// Whether `tag` still holds our border in a hoi4_wars read: its divisions stand in its states
@@ -1411,6 +1422,16 @@ fn reading(atom: &Atom, ctx: &mut Ctx) -> Read<Reading> {
             // 2026).
             let tag = tag_arg(atom)?;
             if enemies(ctx)?.contains(&tag) {
+                // the game's own capitulated flag first (w150a, 29 Nov 2026: Belgium capitulated on
+                // day 11 and read false three weeks later; Holland, capitulated on day 5 with its
+                // colonies left, read false again): a set flag is the answer
+                if ctx
+                    .read("hoi4_wars", &json!({}))
+                    .and_then(|w| game_capitulated(w, &tag))
+                    == Some(true)
+                {
+                    return Ok(Reading::Flag(true));
+                }
                 // hoi4_wars names the enemies that control none of their states (capitulated,
                 // exiled or annexed): the game's own war relation stays with an exile for good
                 // (g17j3 19 Nov 2026: Poland in exile read "not capitulated" for 282 days)
@@ -1848,6 +1869,16 @@ mod tests {
                 "wars_won": ["POL"]}}),
         );
         assert_eq!(eval(&f, json!("capitulated:POL")), Truth::True);
+        // the game's own flag first: Belgium holding most of its land but capitulated (w150a)
+        let mut f = game();
+        f.replies.insert(
+            "hoi4_wars",
+            json!({"wars": {"at_war": true, "enemies": ["BEL"], "fighting": ["BEL"],
+                "wars_won": [], "wars": [{"enemy": {"tag": "BEL"}, "enemy_capitulated": true}]}}),
+        );
+        assert_eq!(eval(&f, json!("capitulated:BEL")), Truth::True);
+        assert_eq!(game_capitulated(&f.replies["hoi4_wars"], "BEL"), Some(true));
+        assert_eq!(game_capitulated(&f.replies["hoi4_wars"], "HOL"), None);
     }
     #[test]
     fn an_enemy_left_with_a_remnant_of_its_victory_points_is_out() {
