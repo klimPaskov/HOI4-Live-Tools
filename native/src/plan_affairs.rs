@@ -1109,12 +1109,8 @@ fn line_design_step(state: &mut State, run: &Run<'_>) -> Result<Option<String>> 
             continue;
         };
         let design_type = text(&found["hull_or_chassis"]).to_string();
-        let rows = lines.get_or_insert_with(|| {
-            tools
-                .call("hoi4_production_lines", &json!({"limit": 128}))
-                .map(|r| list(&r, "lines").to_vec())
-                .unwrap_or_default()
-        });
+        let rows =
+            lines.get_or_insert_with(|| super::plan_manage::all_lines(tools).unwrap_or_default());
         // The line to switch: one of the plan's equipment, a line of another type than the
         // design's first (a separate line of the new tier may already run beside it).
         let of_equipment = |l: &&Value| {
@@ -3702,7 +3698,7 @@ fn mio_lines(state: &mut State, run: &Run<'_>) -> Result<Option<String>> {
     {
         return Ok(None);
     }
-    let Ok(read) = tools.call("hoi4_production_lines", &json!({"limit": 128})) else {
+    let Ok(read) = super::plan_manage::lines_reply(tools) else {
         state.skip(now, "miol", "x", DAY);
         return Ok(None);
     };

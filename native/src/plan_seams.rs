@@ -657,8 +657,8 @@ fn production_order_step(
         return Ok(None);
     }
     let key = "production_priority";
-    let lines = match tools.call("hoi4_production_lines", &json!({"limit": 128})) {
-        Ok(read) => list(&read, "lines").to_vec(),
+    let lines = match super::plan_manage::all_lines(tools) {
+        Ok(read) => read,
         Err(e) => {
             note(state, key, format!("hoi4_production_lines unreadable: {e}"));
             state.skip(now, "spo", "x", DAY);
