@@ -838,6 +838,65 @@ fn the_watchdog_line_names_what_held_the_war_step_and_the_orders_that_waited() {
 }
 
 #[test]
+fn every_war_day_without_a_war_turn_is_named_with_its_cause() {
+    // p141b (29 Nov 2026): 51 of 84 war days without an acting war turn, read after the leg
+    let mut watch = WarWatch::default();
+    let d0 = START - START.rem_euclid(DAY);
+    // day 0: a turn that acted
+    watch.roll(d0 + 1, true);
+    watch.offered(d0 + 1, true, DAY);
+    watch.acted(d0 + 1);
+    // day 1: a turn that looked and found nothing due: no silence, and no watchdog alarm
+    watch.roll(d0 + DAY + 1, true);
+    watch.offered(d0 + DAY + 1, true, DAY);
+    watch.looked(d0 + DAY + 1);
+    // day 2: two ticks, the war never offered (politics took the wall)
+    watch.roll(d0 + 2 * DAY + 1, true);
+    watch.spent("politics", 21.0);
+    watch.roll(d0 + 2 * DAY + 12, true);
+    // day 3: offered, every order deferred
+    watch.roll(d0 + 3 * DAY + 1, true);
+    watch.offered(d0 + 3 * DAY + 1, true, DAY);
+    watch.deferred(3);
+    // day 6: no tick reached days 4 and 5
+    watch.roll(d0 + 6 * DAY + 1, true);
+    // day 7: at peace, no turn: not a war day
+    watch.roll(d0 + 7 * DAY + 1, false);
+    watch.roll(d0 + 8 * DAY + 1, false);
+    let row = watch.row().unwrap();
+    assert_eq!(row["war_days"], 7, "{row}");
+    assert_eq!(row["silent_days"], 5, "{row}");
+    let silent = row["silent"].as_array().unwrap();
+    let days: Vec<i64> = silent
+        .iter()
+        .map(|s| s["day"].as_i64().unwrap() - d0 / DAY)
+        .collect();
+    assert_eq!(days, [2, 3, 4, 5, 6], "{row}");
+    let cause = |i: usize| silent[i]["cause"].as_str().unwrap().to_string();
+    assert!(
+        cause(0).contains("not offered in 2 tick(s)") && cause(0).contains("politics 21.0 s"),
+        "{}",
+        cause(0)
+    );
+    assert!(
+        cause(1).contains("3 war order(s) waited for the input"),
+        "{}",
+        cause(1)
+    );
+    assert!(cause(2).contains("no executor tick"), "{}", cause(2));
+    // a turn that looked restarts the watchdog's clock while nothing waits
+    let mut watch = WarWatch::default();
+    watch.offered(START, true, DAY);
+    watch.acted(START);
+    watch.offered(START + 20, true, DAY);
+    watch.looked(START + 20);
+    assert!(watch.blocker(START + 30).is_none());
+    watch.deferred(1);
+    watch.looked(START + 40);
+    assert!(watch.blocker(START + 50).is_some(), "an order waits");
+}
+
+#[test]
 fn an_overdue_war_takes_the_input_instead_of_waiting_for_its_next_tick() {
     // p129b: 126 game hours without an acting war turn, its orders waiting behind the lanes
     let mut watch = WarWatch::default();

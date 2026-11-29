@@ -1288,6 +1288,145 @@ fn an_operation_never_takes_the_armies_of_a_running_one() {
 }
 
 #[test]
+fn an_operation_whose_trigger_held_prepares_with_its_free_formations_only() {
+    // w150a (29 Nov 2026): op_france named Panzergruppe Nord (op_lowlands') as its second wave
+    // and waited for op_lowlands to finish: no prepare before the declaration hour
+    let game = Game::new();
+    let mut plan = plan();
+    plan["operations"].as_array_mut().unwrap().push(json!(
+        {"id": "op_fra", "enemies": ["FRA"], "prepare_from": "", "execute_on": "at_war_with:HOL",
+         "formations": [{"army": "Other", "role": "line"}, {"army": "Panzer", "role": "mobile"}]}));
+    let mut state = State::default();
+    prepared(&mut state, &game, &plan);
+    assert!(
+        state.done.contains_key("op:op_fra:prep"),
+        "{:?}",
+        state.op_notes.get("op_fra")
+    );
+    assert!(
+        state.op_notes["op_fra"].contains("no running operation holds (Other)"),
+        "{}",
+        state.op_notes["op_fra"]
+    );
+    // the shared formation stays with the operation that started first
+    assert_eq!(
+        state.op_owned.get("Panzer").map(String::as_str),
+        Some("op_pol")
+    );
+    assert_eq!(
+        state.op_owned.get("Other").map(String::as_str),
+        Some("op_fra")
+    );
+}
+
+#[test]
+fn the_prepare_names_supply_work_the_game_did_not_queue_and_does_not_ask_again() {
+    // p141b (29 Nov 2026): railway toward 9470/3283 refused railway_not_queued 5 times
+    let mut state = State::default();
+    state.last_ok = Some(false);
+    supply_work_queued(
+        &mut state,
+        "op",
+        9470,
+        66,
+        15,
+        0.55,
+        "operation op: supply before the attack: railway toward province 9470: false railway_not_queued: Shift+Click queued no railway within 5 s",
+        START,
+    );
+    assert!(state.done.contains_key("op:op:prailno:9470"));
+    state.last_ok = Some(true);
+    supply_work_queued(
+        &mut state,
+        "op",
+        3283,
+        63,
+        5,
+        0.45,
+        "ok: true Verified",
+        START + 1,
+    );
+    let note = &state.op_notes["op:supply_work"];
+    assert!(
+        note.contains("province 9470 (state 66) NOT QUEUED: 15 divisions stay at 55%"),
+        "{note}"
+    );
+    assert!(note.contains("railway_not_queued"), "{note}");
+    assert!(note.contains("province 3283 (state 63) queued"), "{note}");
+    assert!(
+        note.starts_with("operation op: supply work: railway"),
+        "{note}"
+    );
+    // the declaration's hold names it
+    assert!(short_notes(&state, "op")
+        .iter()
+        .any(|n| n.contains("NOT QUEUED")));
+    // a deferred order is not an answer: asked again
+    state.last_ok = None;
+    state.done.insert("op:op:prail:777".into(), START);
+    supply_work_queued(
+        &mut state,
+        "op",
+        777,
+        1,
+        2,
+        0.1,
+        "x: false deferred: the lanes",
+        START + 2,
+    );
+    assert!(!state.done.contains_key("op:op:prail:777"));
+    assert!(!state.done.contains_key("op:op:prailno:777"));
+}
+
+#[test]
+fn a_front_with_divisions_that_does_not_execute_beside_an_executing_one_is_idle() {
+    // p141b (29 Nov 2026): Panzergruppe Nord's second front (3 divisions) unexecuted W+1.4-W+8.5
+    let roster = |second: Value| {
+        json!({"armies": [{"army": "Pz", "plan": [
+            {"kind": "front", "executing": true, "divisions": 8,
+             "offensives": [{"id": 27, "executing": true, "divisions": 8}]},
+            second]}]})
+    };
+    let r = roster(json!({"kind": "front", "executing": false, "divisions": 3, "offensives": []}));
+    assert!(idle_arrows(&r, "Pz"));
+    // an empty front, or one that executes, holds nobody still
+    let r = roster(json!({"kind": "front", "executing": false, "divisions": 0, "offensives": []}));
+    assert!(!idle_arrows(&r, "Pz"));
+    let r = roster(json!({"kind": "front", "executing": true, "divisions": 3, "offensives": []}));
+    assert!(!idle_arrows(&r, "Pz"));
+    // nothing executes at all (before the war's execute): not this check's
+    let r = json!({"armies": [{"army": "Pz", "plan": [
+        {"kind": "front", "executing": false, "divisions": 3, "offensives": []}]}]});
+    assert!(!idle_arrows(&r, "Pz"));
+}
+
+#[test]
+fn a_lone_line_army_in_no_group_carries_the_operations_front() {
+    // w150a (29 Nov 2026): op_france's only line army on the map stood in no group, so no unit
+    // faced Luxembourg (the opening read "0 divisions facing it ... ()")
+    let op = json!({"id": "op_fra", "enemies": ["FRA", "LUX"],
+        "front": {"enemy": "LUX", "enemies": ["BEL"], "own_states": [42], "click_state": 8},
+        "offensive": {"axis": [42, 8, 18], "target_line": [8, 18]},
+        "formations": [{"army": "Other", "role": "line"}, {"army": "Rhein", "role": "line"}]});
+    let roster = Game::new().roster.borrow().clone();
+    let state = State::default();
+    let (units, group) = units(&state, "op_fra", &op, &roster);
+    assert!(group.is_none());
+    let other = units.iter().find(|u| u.name == "Other").unwrap();
+    assert_eq!(other.role, Role::Wing);
+    assert_eq!(other.enemy, "LUX");
+    assert!(other.enemies.iter().any(|e| e == "BEL"), "{other:?}");
+    // two line armies on the map: the group is formed in the prepare, nobody fronts alone
+    let mut roster2 = roster.clone();
+    roster2["armies"].as_array_mut().unwrap().push(
+        json!({"army": "Rhein", "army_group": null, "commander": "x", "plan": [],
+                     "exercising": false, "division_count": 9}),
+    );
+    let (units, _) = units(&state, "op_fra", &op, &roster2);
+    assert!(units.iter().all(|u| u.role != Role::Wing), "{units:?}");
+}
+
+#[test]
 fn a_cut_army_name_is_found_on_the_map() {
     let roster = json!({"armies": [{"army": "Grenzschutz Ostpreus"}, {"army": "Nord"}]});
     assert_eq!(

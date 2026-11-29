@@ -172,6 +172,8 @@ RULES = {
     "battle_across_river": ("gameplay", "war", 3, 3, "an attack across a river fights at a penalty"),
     "battle_being_lost": ("gameplay", "war", 3, 3, "a battle being lost costs men and ground"),
     "battle_low_organisation": ("gameplay", "war", 3, 3, "attackers at low organisation lose the battle"),
+    "war_day_without_turn": ("idling", "war", 0, 1,
+                             "a game day at war with no war turn is a day the war was not managed"),
     "attacking_exhausted": ("gameplay", "war", 1, 3,
                             "worn attackers in battles the game marks lost cost more men than the enemy's; "
                             "a day of it is a day lost"),

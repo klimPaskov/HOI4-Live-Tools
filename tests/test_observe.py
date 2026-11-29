@@ -498,6 +498,30 @@ class Battles(unittest.TestCase):
         self.assertEqual([(f["code"], f["subject"]) for f in got], [("attacking_exhausted", "Army 7")])
 
 
+class WarCadence(unittest.TestCase):
+    def test_a_war_day_without_a_war_turn_is_an_issue_with_its_cause(self):
+        # p141b (29 Nov 2026): 51 of 84 war days without an acting war turn
+        from hoi4_live.observe import findings as Fd
+        from hoi4_live.observe import issue_rules
+        def snap(silent):
+            return {"lane_turns": [{"kind": "war_idle", "war_days": 10, "silent_days": len(silent),
+                                    "silent": [{"day": d, "cause": c} for d, c in silent]}]}
+        a = snap([(1, "the war's turn was not offered in 2 tick(s): the wall went to: politics 21.0 s")])
+        got = Fd.war_cadence(a, [])
+        self.assertEqual([f["code"] for f in got], ["war_day_without_turn"])
+        self.assertIn("politics 21.0 s", got[0]["text"])
+        self.assertIn("war_day_without_turn", issue_rules.RULES)
+        # nothing new since the previous snapshot: no finding; one more day: one finding of 1
+        self.assertEqual(Fd.war_cadence(a, [a]), [])
+        b = snap([(1, "x"), (4, "offered 3 time(s), 2 war order(s) waited for the input every time")])
+        got = Fd.war_cadence(b, [a])
+        self.assertEqual(got[0]["numbers"]["new"], 1)
+        self.assertIn("day 4", got[0]["text"])
+        self.assertNotIn("day 1", got[0]["text"])
+        # no row (no war): nothing
+        self.assertEqual(Fd.war_cadence({}, []), [])
+
+
 class EquipmentShort(unittest.TestCase):
     def test_a_short_archetype_names_what_its_lines_make_not_an_unread_net(self):
         # t1939n (27 Nov 2026): "+0.0/day" for support equipment whose line made 4.25 a day
