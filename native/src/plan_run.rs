@@ -10141,6 +10141,29 @@ fn sp_completions(state: &mut State, sp: &Value, now: GameHour) {
     }
 }
 
+/// The project keys the facility's own window offers now (hoi4_special_projects_panel with
+/// facility_id: `available_now`); None when the window could not be read.
+fn special_projects_offered(
+    tools: &dyn Tools,
+    lease: &str,
+    facility: i64,
+) -> Option<HashSet<String>> {
+    let read = tools
+        .call(
+            "hoi4_special_projects_panel",
+            &json!({"facility_id": facility, "lease_token": lease}),
+        )
+        .ok()?;
+    let rows = read["projects"].as_array()?;
+    Some(
+        rows.iter()
+            .filter(|p| p["available_now"] == json!(true))
+            .map(|p| text(&p["key"]).to_string())
+            .filter(|k| !k.is_empty())
+            .collect(),
+    )
+}
+
 /// Special projects (`special_projects`), read from hoi4_special_projects every 7 game days and
 /// again on the next tick after an action, one action per tick:
 ///   stop           [{"id"?,"project"|"scientist"|"facility_id","when"?,"unassign"?}] first: once
@@ -10330,6 +10353,9 @@ fn special_projects_step(
             .filter(|p| text(&p["specialization"]) == spec && p["running_in_facility_id"].is_null())
             .map(|p| text(&p["key"]).to_string())
             .filter(|k| !running.contains(k) && !stopped_projects.contains(k))
+            // a project the game refused (done already, short of points, a missing tech) or did
+            // not offer in the facility's window is not picked again for a while
+            .filter(|k| !state.skipped(now, "spno", k))
             .collect();
         let project = priority
             .iter()
@@ -10369,6 +10395,23 @@ fn special_projects_step(
         let (ok, why) = state.act(tools, lease, "hoi4_special_project_assign", args, "sj")?;
         if ok {
             again(state);
+        } else if let Some(project) = &project {
+            // the refusal changes the next pick (p141b, 29 Nov 2026: sp_air_radar, completed in
+            // the 1939 start, was sent 5 times and the engineering vehicles 3 times, the facility
+            // idle 30 days between): this project rests, and the facility's own window says
+            // which projects the game offers now; the next tick picks among those
+            state.skip(now, "spno", project, 60 * DAY);
+            let offered = special_projects_offered(tools, lease, id);
+            match offered {
+                Some(on) if !on.is_empty() => {
+                    for k in &pool {
+                        if !on.contains(k) {
+                            state.skip(now, "spno", k, 30 * DAY);
+                        }
+                    }
+                }
+                _ => state.skip(now, "spfac", &id.to_string(), 30 * DAY),
+            }
         } else {
             state.skip(now, "spfac", &id.to_string(), 30 * DAY);
         }
@@ -18656,6 +18699,47 @@ mod tests {
                 "hoi4_special_project_assign".to_string(),
                 json!({"facility_id": 3, "project": "sp_land_b"})
             )]
+        );
+    }
+
+    #[test]
+    fn a_refused_project_rests_and_the_next_pick_is_one_the_facility_window_offers() {
+        // p141b: sp_air_radar (completed in the 1939 start) was sent five times, 30 days apart
+        let read = sp_read(
+            &[(3, "land", Some("Bo"), None)],
+            &[],
+            &[
+                ("sp_land_a", "land"),
+                ("sp_land_b", "land"),
+                ("sp_land_c", "land"),
+            ],
+            25,
+            &[],
+        );
+        let tools = fake(vec![
+            ("hoi4_special_projects", read),
+            (
+                "hoi4_special_projects_panel",
+                json!({"projects": [{"key": "sp_land_a", "available_now": false},
+                    {"key": "sp_land_c", "available_now": true}]}),
+            ),
+        ]);
+        tools.refuse("hoi4_special_project_assign", "not_applied");
+        let plan = json!({"special_projects": {"priority": ["sp_land_a", "sp_land_b"]}});
+        let mut state = State::default();
+        special_projects_step(&mut state, &tools, &plan, "l", START).unwrap();
+        assert!(state.skipped(START + 1, "spno", "sp_land_a"));
+        assert!(state.skipped(START + 1, "spno", "sp_land_b"));
+        assert!(!state.skipped(START + 1, "spno", "sp_land_c"));
+        assert!(!state.skipped(START + 1, "spfac", "3"));
+        tools
+            .refuse
+            .borrow_mut()
+            .remove("hoi4_special_project_assign");
+        special_projects_step(&mut state, &tools, &plan, "l", START + 1).unwrap();
+        assert_eq!(
+            sp_actions(&tools).last().unwrap().1,
+            json!({"facility_id": 3, "project": "sp_land_c"})
         );
     }
 
