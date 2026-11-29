@@ -3794,7 +3794,7 @@ fn trade_cut_step(
         (Some(sh), Some(stock)) => {
             let (floors, _) = production_floors(plan, &stock, now);
             let of = |e: &str| archetype_row(&stock, e).unwrap_or_else(|| family(e).to_string());
-            due_row_need(&floors, &list(sh, "lines"), &of)
+            due_row_need(&floors, list(sh, "lines"), &of)
         }
         _ => (HashMap::new(), vec![]),
     };
@@ -15854,7 +15854,13 @@ mod tests {
         let steel = vec![seller("Sweden", 60, (24, 24), 0.0)];
         assert_eq!(
             import_cut(&w, &steel, 227.0),
-            Some(("Sweden".into(), 0, 24, 3, "land, price x0.80".into()))
+            Some((
+                String::from("Sweden"),
+                0,
+                24,
+                3,
+                String::from("land, price x0.80")
+            ))
         );
         let tungsten = vec![seller("Sweden", 40, (40, 40), 0.0)];
         assert_eq!(import_cut(&w, &tungsten, 8.0), None);
@@ -15885,7 +15891,7 @@ mod tests {
         assert_eq!((rows[0].balance, rows[0].imported), (227.0, 24.0));
         assert_eq!(rows[1].balance, -10.0);
         let plan = json!({"trade": {"judge": {"reserve": {"tungsten": {"units": 8, "why": "war"}, "steel": 4}}}});
-        assert_eq!(trade_reserve(&plan, "tungsten"), (8.0, "war".into()));
+        assert_eq!(trade_reserve(&plan, "tungsten"), (8.0, String::from("war")));
         assert_eq!(trade_reserve(&plan, "steel").0, 4.0);
         assert_eq!(trade_reserve(&plan, "coal").0, 0.0);
         // due rows: 2 more rifle factories priced from the rifle line, 1 flame chassis with no
