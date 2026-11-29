@@ -10584,6 +10584,7 @@ fn extras_step(
             for (k, d) in [(grand_key.as_str(), grand), (key.as_str(), sub.or(grand))] {
                 let Some(d) = d else { continue };
                 if !state.done.contains_key(k)
+                    || list(&read, "folders").is_empty()
                     || state.doc_refused.get(k).copied().unwrap_or(0) >= 3
                     || doctrine_taken(&read, d)
                 {
@@ -25676,6 +25677,51 @@ mod tests {
             "{step}"
         );
         assert_eq!(adopted(&tools), vec![json!({"doctrine": "air_g2"})]);
+    }
+
+    #[test]
+    fn a_grand_doctrine_counted_done_but_not_held_is_adopted_again_by_replace() {
+        // bu141a-c, 29 Nov 2026: plan_state held doc:id:gbp done; the game read Mobile Warfare
+        let plan = json!({"doctrines": [
+            {"id": "gbp", "folder": "land", "grand_doctrine": "grand_battleplan", "replace": true, "xp": 100}]});
+        let tools = fake(vec![(
+            "hoi4_doctrines",
+            json!({"experience": {"army": {"value": 330.0}},
+                "folders": [{"folder": "land", "grand_doctrine": {"id": "new_mobile_warfare"},
+                    "tracks": [{"track": "infantry", "subdoctrine": {"id": "commandos"}}]}]}),
+        )]);
+        let mut state = State::default();
+        state.done.insert("doc:id:gbp".into(), START);
+        let step = doctrine_pass(&mut state, &tools, &plan, 0).unwrap();
+        assert!(step.starts_with("doctrine grand_battleplan"), "{step}");
+        assert_eq!(
+            adopted(&tools),
+            vec![json!({"doctrine": "grand_battleplan", "replace": true})]
+        );
+    }
+
+    #[test]
+    fn a_filled_slot_refusal_is_never_done_and_lets_the_next_entry_spend() {
+        // bu141a, 29 Nov 2026: "grand_doctrine_set: The land folder already holds ..." was
+        // counted done because it said "already"; siege_artillery (never offered) then held the
+        // army queue for a year
+        let plan = json!({"doctrines": [
+            {"id": "gbp", "folder": "land", "grand_doctrine": "grand_battleplan", "xp": 100},
+            {"id": "inf", "folder": "land", "track": "infantry", "subdoctrine": "mobile_infantry", "xp": 100}]});
+        let tools = doctrine_tools();
+        tools.refuse_with(
+            "hoi4_doctrine_adopt",
+            "grand_doctrine_set",
+            "The land folder already holds GRAND_DOCTRINE_MOBILE_WARFARE",
+        );
+        let mut state = State::default();
+        doctrine_pass(&mut state, &tools, &plan, 0).unwrap();
+        assert!(!state.done.contains_key("doc:id:gbp"));
+        doctrine_pass(&mut state, &tools, &plan, 1).unwrap();
+        let sent = adopted(&tools);
+        assert_eq!(sent.len(), 2, "{sent:?}");
+        assert_eq!(sent[1]["doctrine"], json!("mobile_infantry"));
+        assert!(!state.done.contains_key("doc:id:gbp"));
     }
 
     #[test]
