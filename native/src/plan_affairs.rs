@@ -3762,6 +3762,19 @@ fn mio_refused(state: &mut State, now: GameHour, kind: &str, org: &str, why: &st
     state.skip(now, kind, org, days * DAY);
 }
 
+/// A refusal about the trait itself, not the organisation: only that trait waits (build-up 1, 29
+/// Nov 2026: a row the game never offered held the queue behind it; the same rule as doctrines).
+fn trait_own_refusal(why: &str) -> bool {
+    matches!(
+        code(why),
+        "trait_unavailable" | "trait_not_visible" | "trait_unknown" | "trait_key_unresolved"
+    )
+}
+/// The skip key of one organisation's trait.
+fn trait_wait_key(org: &str, r: &TraitRef) -> String {
+    format!("{org}:{}", r.label())
+}
+
 /// The design companies in the old chain order: the plan's organisations, lines, traits.
 #[cfg_attr(not(test), allow(dead_code))]
 fn mio_step(state: &mut State, run: &Run<'_>) -> Result<Option<String>> {
@@ -3811,6 +3824,9 @@ fn mio_plan(state: &mut State, run: &Run<'_>) -> Result<Option<String>> {
         for t in list(entry, "traits") {
             match TraitRef::of(t) {
                 Some(r) if state.done.contains_key(&r.done(&org)) => {}
+                // a trait the game refused by itself (not offered, not visible, unknown) waits
+                // alone: the next listed trait goes instead of the whole organisation waiting
+                Some(r) if state.skipped(now, "miotr", &trait_wait_key(&org, &r)) => {}
                 Some(r) if next.is_some() => {
                     if rest.len() < 16 {
                         rest.push(r);
@@ -3908,6 +3924,8 @@ fn mio_plan(state: &mut State, run: &Run<'_>) -> Result<Option<String>> {
             let (ok, why) = state.act(tools, run.lease, "hoi4_mio_trait", args, "mi")?;
             if ok || code(&why) == "trait_already_queued" {
                 state.done.insert(r.done(&org), now);
+            } else if trait_own_refusal(&why) {
+                mio_refused(state, now, "miotr", &trait_wait_key(&org, &r), &why);
             } else {
                 mio_refused(state, now, "mio", &org, &why);
             }
@@ -7348,6 +7366,12 @@ mod tests {
         tools.refuse("hoi4_mio_trait", "trait_unavailable");
         let out = step(&mut state, &tools, &plan, "l", START + 2).unwrap();
         assert!(out.unwrap().contains("trait 5: false trait_unavailable"));
+        // the refused trait waits alone: the next listed one goes (a row the game never offers
+        // no longer holds the queue)
+        let out = step(&mut state, &tools, &plan, "l", START + 3).unwrap();
+        assert!(out
+            .unwrap()
+            .contains("trait armor_focus: false trait_unavailable"));
         assert_eq!(
             step(&mut state, &tools, &plan, "l", START + 13 * DAY).unwrap(),
             None
@@ -7375,11 +7399,11 @@ mod tests {
         );
         assert!(again.affairs.notes["mio"].contains("best trait"));
         let sent = actions(&tools);
-        assert_eq!(sent.len(), 4);
+        assert_eq!(sent.len(), 5);
         assert_eq!(sent[0].1["trait_index"], 3);
         assert_eq!(sent[0].1["slot"], 1);
-        assert_eq!(sent[3].1["trait"], "armor_focus");
-        assert!(sent[3].1.get("trait_index").is_none());
+        assert_eq!(sent[4].1["trait"], "armor_focus");
+        assert!(sent[4].1.get("trait_index").is_none());
     }
 
     #[test]

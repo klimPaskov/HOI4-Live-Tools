@@ -365,6 +365,40 @@ class Detector:
             return key
         return None
 
+    def _doctrine_done_not_held(self, snap):
+        """A doctrine entry the executor counts done (plan_state done doc:id:<id>, or <id>:grand) whose
+        grand doctrine or subdoctrine the game's doctrine read does not hold: the plan says adopted, the
+        game says not (build-up 1, 29 Nov 2026: Grand Battleplan counted done from 1936.12 while every
+        snapshot read Mobile Warfare, and the war legs inherited the mark)."""
+        out = []
+        folders = (snap.get("doctrines") or {}).get("folders") or []
+        if not folders:
+            return out
+        done = self.plan_state.get("done") or {}
+        grands = {f.get("grand_doctrine") for f in folders if f.get("grand_doctrine")}
+        subs = {t.get("subdoctrine") for f in folders for t in f.get("tracks") or [] if t.get("subdoctrine")}
+        for e in self.plan.get("doctrines") or []:
+            if not isinstance(e, dict) or not e.get("id"):
+                continue
+            k = f"doc:id:{e['id']}"
+            grand = e.get("grand_doctrine") or None
+            sub = e.get("subdoctrine") or e.get("doctrine") or None
+            missing = []
+            if grand and (f"{k}:grand" in done or (not sub and k in done)) and grand not in grands:
+                missing.append(grand)
+            if sub and k in done and sub not in subs and sub not in grands:
+                missing.append(sub)
+            if not missing:
+                continue
+            key = f"doctrine_done_not_held:{e['id']}"
+            self.raise_issue(key, "doctrine_done_not_held",
+                             f"plan says adopted, game says not: doctrine entry {e['id']} counts done but the "
+                             f"game holds {', '.join(sorted(grands)) or 'no grand doctrine'} and not "
+                             f"{', '.join(missing)}", "high", {"missing": missing}, subject=e["id"],
+                             tool="hoi4_doctrine_adopt")
+            out.append(key)
+        return out
+
     def _plan_rules(self, snap):
         out = []
         hour = (snap.get("executor") or {}).get("game_hour")
@@ -385,6 +419,7 @@ class Detector:
                                  f"is past and not met; the plan says: {cp.get('else') or 'nothing'}", "high",
                                  subject=cp["id"], lane=R.checkpoint_lane(cp.get("must")))
                 out.append(key)
+        out.extend(self._doctrine_done_not_held(snap))
         fielded = (snap.get("land") or {}).get("division_count")
         rows = (self.plan.get("force_design") or {}).get("land") if isinstance(self.plan.get("force_design"), dict) else None
         if fielded and isinstance(rows, list) and self.days is not None:

@@ -161,6 +161,9 @@ RULES = {
                           "supply falling on an attacking front stops the attack before the enemy does"),
     "checkpoint_missed": ("gameplay", "gate", 0, 0,
                           "the plan's dated checkpoint is past and not met: the plan's later steps assume it"),
+    "doctrine_done_not_held": ("tool_use", "extras", 0, 0,
+                               "the executor will never adopt a doctrine it counts done; every day banks the "
+                               "experience the plan meant for it"),
     "force_behind_plan": ("gameplay", "training", 30, 30,
                           "the operations were sized on the plan's forecast; a month short is a training or "
                           "production gap, not noise"),
@@ -280,6 +283,8 @@ ALTERNATIVES = {
         "raise the training queues of the plan's templates (plan edit: training caps)",
         "move the operation's date later (plan edit: operation when)",
     ],
+    "doctrine_done_not_held": ["update a binary that reads the doctrine back (the executor reopens the entry)",
+                               "adopt it by hand with hoi4_doctrine_adopt (replace for a grand doctrine)"],
     "checkpoint_missed": ["revise the plan's later rows that assume the checkpoint (plan edit)",
                           "take the contingency the plan names for it"],
 }
