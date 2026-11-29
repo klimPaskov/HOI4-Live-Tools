@@ -6172,22 +6172,9 @@ fn stack_carry(divisions: i64, supply: f64, demand: f64, max: i64) -> i64 {
 /// A province holds at most its cap (`caps`: province -> the divisions its battles take, see
 /// `width_caps`; `max` elsewhere). With `by_width` a province of a state where the armour stands
 /// is thinned by its width cap alone (never for supply: the breakthrough keeps its weight, but no
-/// more divisions than its battles take). Pure.
-#[cfg(test)]
-fn stack_read_caps(
-    read: &Value,
-    line: &HashSet<String>,
-    pick: &HashSet<String>,
-    max: i64,
-    caps: &HashMap<i64, i64>,
-    by_width: bool,
-) -> StackRead {
-    stack_read_mode(read, line, pick, max, caps, by_width, false)
-}
-
-/// `stack_read_caps`, and in `peace` the start line's reading: only the provinces `caps` names
-/// (the front provinces) count, and every one of them is kept within its carry whatever its
-/// supply share (no attrition floor: see THE START LINE IN PEACE). Pure.
+/// more divisions than its battles take). In `peace` the start line's reading: only the
+/// provinces `caps` names (the front provinces) count, and every one of them is kept within its
+/// carry whatever its supply share (no attrition floor: see THE START LINE IN PEACE). Pure.
 fn stack_read_mode(
     read: &Value,
     line: &HashSet<String>,

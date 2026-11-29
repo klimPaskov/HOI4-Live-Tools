@@ -4287,6 +4287,18 @@ fn the_opening_sends_an_echelon_to_a_small_enemy_short_of_force_or_past_its_dead
 }
 
 /// The supply-only stack read (no width caps).
+/// The war reading of `stack_read_mode` (no peace rule).
+fn stack_read_caps(
+    read: &Value,
+    line: &HashSet<String>,
+    pick: &HashSet<String>,
+    max: i64,
+    caps: &HashMap<i64, i64>,
+    by_width: bool,
+) -> StackRead {
+    stack_read_mode(read, line, pick, max, caps, by_width, false)
+}
+
 fn stack_read(read: &Value, line: &HashSet<String>, pick: &HashSet<String>, max: i64) -> StackRead {
     stack_read_caps(read, line, pick, max, &HashMap::new(), false)
 }
