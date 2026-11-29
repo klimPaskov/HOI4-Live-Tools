@@ -14,7 +14,8 @@
 //!   is never left with one division (o96a, 28 Nov 2026: one German division in Luxembourg
 //!   against 18 French ones).
 //!
-//! cap = max(min(width, supply), hold), at least one while it faces an enemy province. The caps
+//! cap = max(min(width, supply), min(hold, supply)), at least one while it faces an enemy
+//! province (supply unread: the width and the hold as they are). The caps
 //! are the weights the unit's divisions are spread over its fronts by (`hoi4_army_plan
 //! distribute {weights}`), so a narrow forest stretch with no railway gets what it can fight
 //! with and feed, and the rest goes to the stretches with room.
@@ -187,6 +188,13 @@ pub(super) fn rooms(
             let width = (width - 1e-9).ceil().max(0.0) as i64;
             let hold = (hold * hold_ratio - 1e-9).ceil().max(0.0) as i64;
             let fight = supply.map_or(width, |c| width.min(c));
+            // THE HOLD NEVER STARVES THE LINE: the divisions held against a massing enemy are
+            // never more than the supply reaching the stretch feeds (a stack beyond its supply
+            // loses the organisation it was put there to defend with). w155a (29 Nov 2026):
+            // op_france's two Saar provinces read "57 of 58 (width 12, supply 16, hold 58)" for
+            // months: 61 divisions stood there at 10-16% of their need and went to war at
+            // organisation 17-24 against the 39-47 of the group fed in the north
+            let hold = supply.map_or(hold, |c| hold.min(c));
             let mut cap = fight.max(hold);
             if facing > 0 {
                 cap = cap.max(1);
@@ -1015,6 +1023,37 @@ mod tests {
         assert_eq!(r[0].hold, 18);
         assert_eq!(r[0].cap, 18);
         assert_eq!(r[0].supply, None);
+    }
+
+    #[test]
+    fn the_hold_of_a_massing_enemy_never_lifts_a_stretch_above_its_supply() {
+        let g = theatre();
+        let enemy: HashSet<i64> = [10, 11, 12, 13].into();
+        // w155a: 58 French seen behind a two-province stretch fed for 16 divisions
+        let seen = HashMap::from([(980, 58.0)]);
+        let read = json!({"provinces": [
+            {"province_id": 1, "divisions": 33, "supply": 3.3, "demand": 33.0},
+            {"province_id": 2, "divisions": 28, "supply": 3.3, "demand": 28.0}]});
+        let stretches = vec![Stretch {
+            id: 158,
+            provinces: vec![1, 2],
+            divisions: 61,
+        }];
+        let r = rooms(
+            &g,
+            &stretches,
+            &enemy,
+            &|_| 20.0,
+            &feed(&read),
+            &seen,
+            FEED_FLOOR,
+            HOLD_RATIO,
+        );
+        let fed = r[0].supply.unwrap();
+        assert!(fed < 58, "{:?}", r[0]);
+        assert_eq!(r[0].hold, fed);
+        assert_eq!(r[0].cap, fed.max(r[0].width));
+        assert!(r[0].free() < 0);
     }
 
     fn battle(province: i64, engaged: i64, reserve: &[(&str, f64, i64)], directions: u64) -> Value {
