@@ -16821,7 +16821,10 @@ mod tests {
             .act(&tools, "l", "hoi4_production_add", args.clone(), "cv")
             .unwrap();
         assert!(!ok);
-        assert!(why.starts_with("empty_line_exists: line 7 of convoy_1"), "{why}");
+        assert!(
+            why.starts_with("empty_line_exists: line 7 of convoy_1"),
+            "{why}"
+        );
         assert_eq!(adds(&tools), 0, "nothing sent");
         // a base key names its family
         let (ok, _) = state
@@ -26226,10 +26229,18 @@ mod tests {
         let late = vec![slack("D", &["C", "D"], -30), slack("E", &["E"], 50)];
         assert!(filler_refusal("F", &open, &late, Some(5.0))
             .is_some_and(|w| w.contains("D is already 30 days late")));
-        assert_eq!(filler_refusal("C", &open, &late, Some(90.0)), None, "its own chain goes");
+        assert_eq!(
+            filler_refusal("C", &open, &late, Some(90.0)),
+            None,
+            "its own chain goes"
+        );
         let mut passed = late.clone();
         passed[0].left = 0;
-        assert_eq!(filler_refusal("F", &open, &passed, Some(35.0)), None, "E leaves 50 days");
+        assert_eq!(
+            filler_refusal("F", &open, &passed, Some(35.0)),
+            None,
+            "E leaves 50 days"
+        );
     }
 
     #[test]

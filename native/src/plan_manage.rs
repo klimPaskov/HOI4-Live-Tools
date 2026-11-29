@@ -14767,7 +14767,11 @@ mod tests {
         let made = HashSet::from(["infantry_equipment".to_string()]);
         assert_eq!(
             floors_without_line(&floors, &equipment, &made),
-            vec![("fighter".to_string(), 5, "small_plane_airframe_1".to_string())]
+            vec![(
+                "fighter".to_string(),
+                5,
+                "small_plane_airframe_1".to_string()
+            )]
         );
         let made = HashSet::from(["infantry_equipment".to_string(), "fighter".to_string()]);
         assert!(floors_without_line(&floors, &equipment, &made).is_empty());
@@ -14789,7 +14793,9 @@ mod tests {
                     .filter(|i| *i != 5)
                     .map(|i| json!({"entry_index": i, "line_kind": "naval", "equipment_id": "convoy_1"}))
                     .collect();
-                Ok(json!({"lines": lines, "next_offset": if end < 300 { json!(end) } else { Value::Null }}))
+                Ok(
+                    json!({"lines": lines, "next_offset": if end < 300 { json!(end) } else { Value::Null }}),
+                )
             }
         }
         let tools = Paged(RefCell::new(vec![]));
