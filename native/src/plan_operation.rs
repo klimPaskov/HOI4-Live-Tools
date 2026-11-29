@@ -6171,6 +6171,7 @@ fn stack_carry(divisions: i64, supply: f64, demand: f64, max: i64) -> i64 {
 /// `width_caps`; `max` elsewhere). With `by_width` a province of a state where the armour stands
 /// is thinned by its width cap alone (never for supply: the breakthrough keeps its weight, but no
 /// more divisions than its battles take). Pure.
+#[cfg(test)]
 fn stack_read_caps(
     read: &Value,
     line: &HashSet<String>,
