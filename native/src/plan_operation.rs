@@ -11558,10 +11558,38 @@ fn border_fronts(
                 "hoi4_army_offensive",
                 args,
             )?;
+            border_draw_rest(state, id, &u.name, fid, now);
             return Ok(Some(out));
         }
     }
     Ok(None)
+}
+
+/// After a border front's own deep offensive was sent: a failed one (w129a, 29 Nov 2026: Armee
+/// West Süd's offensive against LUX from front 62 was posted and never executed, ten times, 3.6 s
+/// of the war turn each, once a game day; the target line moves a little each day, so the
+/// ledger's same-order rest never caught it) rests the front twice as long after each failure in
+/// a row, up to `BORDER_DRAW_REST_MAX`; one that went through clears the count. Deferrals (the
+/// order was not sent) count nothing.
+const BORDER_DRAW_REST_MAX: GameHour = 4 * DAY;
+fn border_draw_rest(state: &mut State, id: &str, army: &str, fid: i64, now: GameHour) {
+    let fk = key(id, &format!("opbfail:{army}:{fid}"));
+    if state.last_ok == Some(true) {
+        state.done.remove(&fk);
+        return;
+    }
+    let deferred = state
+        .op_notes
+        .get(id)
+        .is_some_and(|l| l.contains(": false deferred"));
+    if deferred {
+        return;
+    }
+    // the count of failures in a row, kept in the done map's value
+    let n = state.done.get(&fk).copied().unwrap_or(0) + 1;
+    state.done.insert(fk, n);
+    let rest = (DAY << n.min(8)).min(BORDER_DRAW_REST_MAX);
+    state.skip(now, "opbdraw", &format!("{army}:{fid}"), rest);
 }
 
 /// The divisions of a unit (an army, or every army of a group) as a `hoi4_supply` read lists them,
