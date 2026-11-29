@@ -216,6 +216,9 @@ class Recorder:
         have = {(f.get("code"), f.get("subject")) for f in snap["findings"]}
         snap["findings"] += [f for f in sinks_mod.findings(snap, self.prev, self.game_dir)
                              if (f["code"], f.get("subject")) not in have]
+        # the owner's view: one line per sink, what is unspent, what is due or held, who acts
+        from .idle_days import by_sink
+        snap["idle_by_sink"] = by_sink(snap["findings"])
         name = snap["date"]
         path = os.path.join(self.state_dir, name + ".json")
         k = 2

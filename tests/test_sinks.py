@@ -265,3 +265,73 @@ class LoopCloses(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class ImportsAboveNeedTest(unittest.TestCase):
+    """Owner, 29 Nov 2026: "too much iron is being imported for no reason" (w163b: 24 steel from
+    Sweden, bought in 1936, still came in at 1940 with steel 227 over the lines' need)."""
+
+    def test_the_snapshot_derives_imports_from_the_trade_law_share(self):
+        from hoi4_live.observe import snapshot
+        raw = {"resources": {"resources": {
+                   "steel": {"produced": 500.0, "needed_by_production": 172.0, "balance": 227.0},
+                   "tungsten": {"produced": 12.0, "needed_by_production": 41.0, "balance": 8.0},
+                   "rubber": {"produced": 36.0, "needed_by_production": 37.0, "balance": -10.0}}},
+               "economy_detail": {"trade": {"min_export": 0.25}}}
+        eco = snapshot._economy(raw)
+        r = eco["resources"]
+        self.assertEqual(r["steel"]["imported"], 24.0)
+        self.assertEqual(r["tungsten"]["imported"], 40.0)
+        self.assertEqual(r["rubber"]["imported"], 0.0)
+        self.assertEqual(r["steel"]["exported"], 125.0)
+        self.assertEqual(eco["trade_civilian_estimate"], 8.0)
+        snap = {"economy": eco, "omissions": []}
+        fs = sinks.imports(snap)
+        self.assertEqual([f["subject"] for f in fs], ["steel"])
+        self.assertIn("24 steel imported, 172 needed", fs[0]["text"])
+        # the executor's own row wins
+        snap["omissions"] = [{"item": "import_above_need:steel"}]
+        self.assertEqual(sinks.imports(snap), [])
+
+    def test_without_the_law_share_nothing_is_guessed(self):
+        from hoi4_live.observe import snapshot
+        raw = {"resources": {"resources": {
+            "steel": {"produced": 500.0, "needed_by_production": 172.0, "balance": 227.0}}}}
+        eco = snapshot._economy(raw)
+        self.assertIsNone(eco["resources"]["steel"]["imported"])
+        self.assertEqual(sinks.imports({"economy": eco}), [])
+
+
+class HeldByPlanTest(unittest.TestCase):
+    def test_wings_held_under_the_fuel_reserve_are_low_with_the_reason(self):
+        snap = {"omissions": [{"item": "air_wings_without_mission", "left_by_plan": True,
+                               "owner_note": "air plan waits: left by the plan: fuel 0.56 below the reserve 0.57"}]}
+        out = [{"code": "air_wings_without_mission", "severity": "medium", "owner": "findings",
+                "text": "27 air wing(s) have no mission", "numbers": {"wings": 27}}]
+        findings_mod.held_by_plan(snap, out)
+        self.assertEqual(out[0]["severity"], "low")
+        self.assertTrue(out[0]["text"].startswith("held by the plan: "))
+        self.assertIn("reserve 0.57", out[0]["text"])
+
+
+class IdleBySinkTest(unittest.TestCase):
+    def test_one_line_per_sink_due_before_held_with_who_acts(self):
+        from hoi4_live.observe.idle_days import by_sink
+        fs = [
+            {"code": "air_wings_without_mission", "severity": "low", "subject": None,
+             "text": "held by the plan: 27 air wing(s) have no mission (fuel below the reserve)",
+             "numbers": {"left_by_plan": True}},
+            {"code": "mio_traits", "severity": "high", "subject": None,
+             "text": "mio traits can be unlocked (open 108 days)", "numbers": {"days_open": 108,
+                                                                              "owner_rule": "mio"}},
+            {"code": "lane_wait_outlived", "severity": "high", "subject": "mio_traits",
+             "text": "mio_traits open 108 days", "numbers": {"days_open": 108, "owner": "mio"}},
+            {"code": "issue:mio_traits", "severity": "high", "subject": None, "text": "copy"},
+        ]
+        rows = by_sink(fs)
+        self.assertEqual([r["sink"] for r in rows], ["MIO points", "air wings"])
+        self.assertEqual(rows[0]["state"], "due")
+        self.assertEqual(rows[0]["who_acts"], ["mio"])
+        self.assertEqual(rows[0]["more"], 1)
+        self.assertEqual(rows[1]["state"], "held by the plan")
+        self.assertIn("fuel below the reserve", rows[1]["held_why"])

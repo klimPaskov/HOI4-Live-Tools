@@ -144,15 +144,36 @@ def _economy(raw):
     res = raw.get("resources") or {}
     ftc = ec.get("factory_trigger_count") or {}
     resources = {}
+    # the trade law's export share (economy_detail min_export, the game's modifier): what the
+    # production keeps is produced x (1 - share); what is available beyond that came in by trade.
+    # Checked on w163b (29 Nov 2026, limited_exports 0.25) for all seven resources: steel 500
+    # produced, 399 available = 375 kept + 24 imported (the 24 bought from Sweden in 1936),
+    # tungsten 12 -> 49 = 9 + 40 (Sweden's 40), rubber 36 -> 27 = 27 + 0.
+    share = num(deep(ed, "min_export"))
+    trade_civ = 0.0
     for name, r in (res.get("resources") or {}).items():
         if not isinstance(r, dict):
             continue
+        produced = num(r.get("produced"))
+        needed = num(r.get("needed_by_production"))
+        balance = num(r.get("balance"))
+        imported = num(r.get("imported"))
+        exported = num(r.get("exported"))
+        source = "read" if imported is not None else None
+        if imported is None and None not in (share, produced, needed, balance):
+            available = balance + needed
+            imported = round(max(0.0, available - produced * (1 - share)), 1)
+            exported = round(produced * share, 1)
+            source = "derived from the trade law's export share"
+        if imported:
+            trade_civ += imported / 8.0
         resources[name] = {
-            "produced": num(r.get("produced")),
-            "needed": num(r.get("needed_by_production")),
-            "balance": num(r.get("balance")),
-            "imported": num(r.get("imported")),
-            "exported": num(r.get("exported")),
+            "produced": produced,
+            "needed": needed,
+            "balance": balance,
+            "imported": imported,
+            "exported": exported,
+            "trade_source": source,
             "short": bool(g(r, "shortage", "in_deficit") or (num(r.get("balance"), 0) < 0)),
         }
     fuel = res.get("fuel") or {}
@@ -164,6 +185,9 @@ def _economy(raw):
         "civilian_for_projects": ec.get("civilian_factories_available_for_projects"),
         "consumer_goods": num(deep(ed, "taken_by_consumer_goods_raw")),
         "trade_civilian": num(deep(ed, "trade_civilian_factories")),
+        # civilian factories the imports cost at list price (one buys 8 units: common/resources
+        # cic 0.125); a discount makes the true count lower
+        "trade_civilian_estimate": round(trade_civ, 1) if share is not None else None,
         "resources": resources,
         "fuel": {"stock": num(fuel.get("stock")), "capacity": num(fuel.get("capacity")),
                  "ratio": num(fuel.get("ratio"))},

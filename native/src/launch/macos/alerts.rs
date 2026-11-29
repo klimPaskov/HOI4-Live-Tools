@@ -140,6 +140,25 @@ pub(super) fn label(frame: u32) -> Option<(&'static str, &'static str)> {
             "a planned raid can be launched: no typed raid tool yet; the player decides",
         ),
         62 => ("raid_detected", "an enemy raid on us is detected"),
+        // Named from the 1.20.1 sprite strip against the executable's alert names and the
+        // game's alert texts (tools 165, 29 Nov 2026: w163b showed frames 4, 15, 17 and 49
+        // unnamed for 108 days at war). Hover to confirm; each names its owning lane.
+        4 => (
+            "division_no_equipment",
+            "divisions lack equipment (reinforcement waits on the stockpile): the production lane (hoi4_stockpile fielded_short, hoi4_production_set on the short line)",
+        ),
+        15 => (
+            "few_manpower",
+            "the manpower pool is low: the training lane and the conscription law (hoi4_politics_options; the plan's law row decides when)",
+        ),
+        17 => (
+            "air_reserve_unused",
+            "planes stand in the stockpile while wings could take them: the air lane (hoi4_air_wing_create or reinforce, the plan's air_plan deploy)",
+        ),
+        49 => (
+            "no_crypto_is_being_decrypted",
+            "no enemy cipher is being decrypted: the intelligence lane (hoi4_decryption; needs an agency)",
+        ),
         63 => (
             "scientist_unassigned",
             "a facility has no scientist: hoi4_special_project_recruit / hoi4_special_project_assign",

@@ -135,6 +135,10 @@ ALERTS = {
     "raid_available": ([], None),
     "raid_launchable": ([], None),
     "raid_detected": (None, None),
+    "division_no_equipment": (["production", "production_priority"], "military_lines"),
+    "few_manpower": (["training", "politics"], "training"),
+    "air_reserve_unused": (["air", "air_plan"], "air_wings"),
+    "no_crypto_is_being_decrypted": (["intelligence"], "operatives"),
 }
 
 

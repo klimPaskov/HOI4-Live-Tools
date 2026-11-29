@@ -132,6 +132,18 @@ RULES = {
     "special_project_facility_idle": ("idling", "extras", 7, 14,
                                       "a facility without a project wastes its scientist's days"),
     "no_national_focus": ("idling", "focus", 1, 1, "a day without a focus is a day of focus lost"),
+    "import_above_need": ("idling", "trade", 7, 14,
+                          "a civilian factory paid for imports above the lines' need builds nothing; the trade "
+                          "lane re-judges when a line or a state changes, so a week at war and two in peace "
+                          "cover its period (w163b: 24 steel bought in 1936 still came in at 1940, 227 over need)"),
+    "division_no_equipment": ("gameplay", "production", 7, 14,
+                              "divisions under strength fight below their numbers; the short line is raised by need"),
+    "few_manpower": ("gameplay", "training", 14, 30,
+                     "a low pool stops reinforcement and training; the law's date is the plan's computed choice"),
+    "air_reserve_unused": ("idling", "air_plan", 7, 14,
+                           "planes in the stockpile fly nothing; the air plan's deploy forms or reinforces wings"),
+    "no_crypto_is_being_decrypted": ("idling", "intelligence", 14, 30,
+                                     "a cipher not worked on gives no decryption bonus at the war"),
     "unassigned_divisions": ("idling", "war", 3, 30, "divisions in no army take no orders"),
     # --- gameplay ---------------------------------------------------------------------------
     "province_overstacked": ("gameplay", "war", 3, 14,
