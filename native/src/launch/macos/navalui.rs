@@ -323,6 +323,9 @@ pub(super) struct Entry {
     /// The game shows the entry: a panel holding more task forces than its list has rows hides the rows
     /// outside its view (live 129, g129a: the sixth task force of a fleet).
     pub shown: bool,
+    /// A window stands for the entry now (false: a list recycling fewer windows than task forces
+    /// holds none for it; `select` is then empty and the list must scroll).
+    pub placed: bool,
 }
 /// Task force entries of the open panel with their select button state.
 pub(super) fn entries(r: &Reader<'_>, image: u64) -> Result<Vec<Entry>> {
@@ -337,21 +340,47 @@ pub(super) fn entries(r: &Reader<'_>, image: u64) -> Result<Vec<Entry>> {
     for window in &windows {
         flags.push(gui_tree::visible(r, *window)?);
     }
-    // live 141 (s141A, #525): six task forces failed here again; the counts say which shape the panel had
-    let picked = entry_rows(&windows, &flags, tf_count).ok_or_else(|| {
+    let mut tf_names = Vec::with_capacity(tf_count);
+    for index in 0..tf_count as u64 {
+        let tf = r.u64(tf_data + 8 * index)?;
+        tf_names.push(r.string_bounded(tf + fld(abi, &TASK_FORCE, TF_NAME)?, 128)?);
+    }
+    // Each entry window shows its task force's name in its `unit_name` box (naviesview.gui
+    // taskforce_view_entry): rows are matched by that name, so a pooled list with spare windows,
+    // a list that recycles fewer windows than task forces, or windows in another order all map.
+    // live 141 (s141A, #525): the index rules alone failed on a fleet of six task forces.
+    let window_names: Vec<Option<String>> =
+        windows.iter().map(|w| window_name(r, image, *w)).collect();
+    let picked = match_rows(&tf_names, &windows, &flags, &window_names).ok_or_else(|| {
         Error::new(
             "invalid_gui",
             format!(
-                "Task force list and shown entries disagree: {tf_count} task forces, {} entry windows, {} shown",
+                "Task force list and shown entries disagree: {tf_count} task forces, {} entry windows, {} shown, {} named",
                 windows.len(),
-                flags.iter().filter(|f| **f).count()
+                flags.iter().filter(|f| **f).count(),
+                window_names.iter().filter(|n| n.is_some()).count()
             ),
         )
     })?;
     let mut out = Vec::new();
-    for (index, (window, shown)) in picked.into_iter().enumerate() {
-        let tf = r.u64(tf_data + 8 * index as u64)?;
-        let name = r.string_bounded(tf + fld(abi, &TASK_FORCE, TF_NAME)?, 128)?;
+    for (name, row) in tf_names.into_iter().zip(picked) {
+        let Some((window, shown)) = row else {
+            // no window stands for it now: the list must scroll to bring it in
+            out.push(Entry {
+                name,
+                select: Rect {
+                    x: 0,
+                    y: 0,
+                    w: 0,
+                    h: 0,
+                },
+                selected: false,
+                y: 0,
+                shown: false,
+                placed: false,
+            });
+            continue;
+        };
         let select = child_of(r, image, window, "select_btn")?;
         let rect = gui_tree::rect_unclipped(r, image, select, GAME)?;
         let label = label_at(r, select)?;
@@ -367,9 +396,72 @@ pub(super) fn entries(r: &Reader<'_>, image: u64) -> Result<Vec<Entry>> {
             selected: label.eq_ignore_ascii_case("back"),
             y: top.y,
             shown,
+            placed: true,
         });
     }
     Ok(out)
+}
+/// The task force name an entry window shows (its `unit_name` edit box); None when unreadable or
+/// empty.
+fn window_name(r: &Reader<'_>, image: u64, window: u64) -> Option<String> {
+    let edit = gui_tree::child(r, image, window, "unit_name").ok()??;
+    edit_text(r, image, edit)
+        .ok()
+        .map(|n| n.trim().to_string())
+        .filter(|n| !n.is_empty())
+}
+/// Whether a shown name stands for a task force name: equal ignoring case and spacing, or a cut
+/// copy of it (a long name may be cut in the box).
+fn names_match(shown: &str, name: &str) -> bool {
+    let norm = |s: &str| {
+        s.split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ")
+            .to_lowercase()
+    };
+    let (a, b) = (norm(shown), norm(name));
+    a == b || (a.chars().count() >= 20 && b.starts_with(&a))
+}
+/// Per task force (list order) the entry window standing for it and whether it is shown; None for
+/// a task force no window stands for (a list that recycles fewer windows than task forces: it
+/// must scroll). By the windows' shown names when they read: every task force takes an unused
+/// window of its name (a shown one first), and every shown named window must be taken (else the
+/// reads disagree and the index rules decide). Without names: the index rules (entry_rows), then
+/// the first windows of a pool longer than the list when no window past the task forces is shown.
+pub(super) fn match_rows<T: Copy>(
+    task_forces: &[String],
+    windows: &[T],
+    shown: &[bool],
+    names: &[Option<String>],
+) -> Option<Vec<Option<(T, bool)>>> {
+    if shown.len() != windows.len() || names.len() != windows.len() {
+        return None;
+    }
+    if names.iter().any(Option::is_some) {
+        let mut used = vec![false; windows.len()];
+        let mut rows = Vec::with_capacity(task_forces.len());
+        for tf in task_forces {
+            let fits =
+                |j: usize| !used[j] && names[j].as_deref().is_some_and(|n| names_match(n, tf));
+            let pick = (0..windows.len())
+                .find(|&j| fits(j) && shown[j])
+                .or_else(|| (0..windows.len()).find(|&j| fits(j)));
+            if let Some(j) = pick {
+                used[j] = true;
+            }
+            rows.push(pick.map(|j| (windows[j], shown[j])));
+        }
+        let stray = (0..windows.len()).any(|j| shown[j] && names[j].is_some() && !used[j]);
+        if !stray && rows.iter().any(Option::is_some) {
+            return Some(rows);
+        }
+    }
+    if let Some(rows) = entry_rows(windows, shown, task_forces.len()) {
+        return Some(rows.into_iter().map(Some).collect());
+    }
+    let n = task_forces.len();
+    (windows.len() > n && !shown[n..].iter().any(|s| *s))
+        .then(|| (0..n).map(|j| Some((windows[j], shown[j]))).collect())
 }
 /// The entry windows that stand for the task forces, in list order, with whether each is shown: the shown windows
 /// when they are as many as the task forces (the view keeps spare windows hidden); else every window when the

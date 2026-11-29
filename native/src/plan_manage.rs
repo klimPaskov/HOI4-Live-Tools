@@ -1457,6 +1457,16 @@ pub(super) fn training_step(
             );
             continue;
         }
+        // the entry's `when` first: a row dated after its template is designed waits on its date,
+        // not as a missing template (g141a, 29 Nov 2026: Panzer-Division (M) read "no such
+        // template" for 76 days before its 1937.12.30 row)
+        if when_holds(state, tools, &tr["when"], now) != Truth::True {
+            tell(
+                &mut quiet,
+                format!("{template}@{}: its when does not hold", tr["deploy_state"]),
+            );
+            continue;
+        }
         let Some(have) = list(&templates, "templates")
             .iter()
             .find(|t| text(&t["template"]) == template)
@@ -1469,13 +1479,6 @@ pub(super) fn training_step(
             continue;
         };
         let queue = row_queue(tr, now);
-        if when_holds(state, tools, &tr["when"], now) != Truth::True {
-            tell(
-                &mut quiet,
-                format!("{template}@{}: its when does not hold", tr["deploy_state"]),
-            );
-            continue;
-        }
         // an entry whose deploy state the game refused rests (and adds no queue meanwhile)
         let place = format!("{template}@{}", tr["deploy_state"]);
         if state.skipped(now, "traindeploy", &place) {

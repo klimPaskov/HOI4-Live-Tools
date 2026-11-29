@@ -27,16 +27,17 @@ its mouse path.
 | training | S15-TRAINING | stopped 28 Nov: the line count was not exact, and a refused add left a queue. The remainder-per-read fix is merged, and its re-run is owed |
 | mio | S16-MIO | passed 27 Nov |
 | navy | S17-NAVY | passed 28 Nov |
-| doctrine | S18-DOCTRINE | not passed: takes the mouse path |
+| doctrine | S18-DOCTRINE | PASSED 28 Nov (S18 D2/D3 s115a, S29 D1/D2 s129a): on under `auto` |
 | projects | S19-PROJECTS | not run |
 | navyhq | S20-NAVYHQ | not runnable yet: the command is found, but no read gives a headquarters' address |
 | move | S20-MOVE | not run: division moves by command (hoi4_army_move), off under `auto` |
-| leader | S31-TRAIT | not run: a general's trait by its key and the promotion to field marshal (hoi4_general_trait trait / promote:true), off under `auto` |
+| leader | S31-TRAIT | trait on a field marshal FAILED 29 Nov (s141A; the lookup is fixed since, rerun T1-T5): a general's trait by its key (hoi4_general_trait trait), off under `auto` |
+| promote | S31-TRAIT T6 | PASSED 29 Nov (s141A, command power 54 -> 14): the promotion to field marshal (hoi4_general_trait promote:true), its own family since 29 Nov, on under `auto` |
 | faction | S32-FACTION | not run: a faction goal by its key and the spymaster role (hoi4_diplomacy_act faction_goal / become_spymaster), off under `auto` |
-| decrypt | S33-DECRYPT | not run: start / stop decrypting a country and activate a broken cipher (hoi4_agency_upgrade decryption), off under `auto` |
-| cfocus | S34-CFOCUS | not run: set and drop the continuous focus (hoi4_focus_start continuous), off under `auto` |
+| decrypt | S33-DECRYPT | PASSED 29 Nov T1-T6 (s141B): start / stop decrypting a country by command, on under `auto`; T7/T8 (activate a broken cipher) open |
+| cfocus | S34-CFOCUS | PASSED 29 Nov T1-T5, T7 (t141E): set and drop the continuous focus by command, on under `auto`; T6 reply class fixed after the run, T8/T9 open |
 | faction2 | S36-FACTION2 | not run: an advisor in a faction intelligence slot, a facility into the joint research, a scientist on it (hoi4_diplomacy_act faction_intel_slot / faction_program / faction_attach_scientist), off under `auto` |
-| exercise | S37-EXERCISE | not run: start / stop an army's exercise and its stop at the training maximum by the plan bar's own command (hoi4_army_exercise), off under `auto` |
+| exercise | S37-EXERCISE | PASSED 29 Nov T1/T3/T4 (s141A): start / stop an army's exercise and its stop at the training maximum by the plan bar's own command, on under `auto`; T2 repeat answers nothing_to_change since; T5 (army group) and T6 (refusal) open |
 | multiplayer | S1-MP, S2-MP | not run (needs two clients); every post refuses outside single player |
 
 ## Proof state of the registered tools (23 November 2026)

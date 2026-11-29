@@ -2019,6 +2019,17 @@ fn commence_wait(
     }
     let wk = key(id, &format!("commence:{}", u.name));
     let nk = format!("{id}:commence:{}", u.name);
+    // one wait per attacker within rest_max_days: an execute that fails or is put off after the
+    // wait ended is retried at once, not preceded by a second wait of the same length
+    let ck = key(id, &format!("commenced:{}", u.name));
+    let (_, rest_max) = op_limits(plan, op);
+    if state
+        .done
+        .get(&ck)
+        .is_some_and(|t| now.saturating_sub(*t) < rest_max)
+    {
+        return None;
+    }
     if state.skipped(now, "opcommence", &u.name) {
         return state
             .done
@@ -2030,7 +2041,6 @@ fn commence_wait(
     let r = ready_reading(tools, u, roster, false)?;
     let (peak, cap, flat) = ready_peaks(state, id, u, &r, &defs, now);
     let first = *state.done.entry(wk.clone()).or_insert(now);
-    let (_, rest_max) = op_limits(plan, op);
     let waited = now.saturating_sub(first);
     match ready::ready(&defs, &r, peak, cap, flat) {
         Err(short) if waited < rest_max => {
@@ -2046,6 +2056,7 @@ fn commence_wait(
         }
         out => {
             state.done.remove(&wk);
+            state.done.insert(ck, now);
             state.op_notes.insert(
                 nk,
                 match out {
@@ -11365,10 +11376,38 @@ fn border_fronts(
                 "hoi4_army_offensive",
                 args,
             )?;
+            border_draw_rest(state, id, &u.name, fid, now);
             return Ok(Some(out));
         }
     }
     Ok(None)
+}
+
+/// After a border front's own deep offensive was sent: a failed one (w129a, 29 Nov 2026: Armee
+/// West Süd's offensive against LUX from front 62 was posted and never executed, ten times, 3.6 s
+/// of the war turn each, once a game day; the target line moves a little each day, so the
+/// ledger's same-order rest never caught it) rests the front twice as long after each failure in
+/// a row, up to `BORDER_DRAW_REST_MAX`; one that went through clears the count. Deferrals (the
+/// order was not sent) count nothing.
+const BORDER_DRAW_REST_MAX: GameHour = 4 * DAY;
+fn border_draw_rest(state: &mut State, id: &str, army: &str, fid: i64, now: GameHour) {
+    let fk = key(id, &format!("opbfail:{army}:{fid}"));
+    if state.last_ok == Some(true) {
+        state.done.remove(&fk);
+        return;
+    }
+    let deferred = state
+        .op_notes
+        .get(id)
+        .is_some_and(|l| l.contains(": false deferred"));
+    if deferred {
+        return;
+    }
+    // the count of failures in a row, kept in the done map's value
+    let n = state.done.get(&fk).copied().unwrap_or(0) + 1;
+    state.done.insert(fk, n);
+    let rest = (DAY << n.min(8)).min(BORDER_DRAW_REST_MAX);
+    state.skip(now, "opbdraw", &format!("{army}:{fid}"), rest);
 }
 
 /// The divisions of a unit (an army, or every army of a group) as a `hoi4_supply` read lists them,

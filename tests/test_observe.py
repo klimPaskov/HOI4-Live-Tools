@@ -331,6 +331,18 @@ class RecordedBodies(unittest.TestCase):
         self.assertIn("NOT READABLE", text)
 
 
+class PoliticsIdeas(unittest.TestCase):
+    def test_the_snapshot_lists_the_active_ideas_and_advisers(self):
+        raw = {"economy_detail": {"laws": {"trade": {"id": "free_trade"}},
+                                  "other_ideas": [{"id": "GER_hjalmar_schacht", "modifiers": []},
+                                                  {"id": "sour_loser", "modifiers": []}]}}
+        p = build(raw)["politics"]
+        self.assertEqual(p["ideas"], ["GER_hjalmar_schacht", "sour_loser"])
+        self.assertEqual(p["laws"], {"trade": "free_trade"})
+        self.assertFalse(any(m.startswith("ideas") for m in p["missing"]))
+        self.assertIn("ideas (hoi4_economy_detail other_ideas unread)", build({})["politics"]["missing"])
+
+
 class RecorderLoop(unittest.TestCase):
     def setUp(self):
         self.dir = tempfile.mkdtemp()

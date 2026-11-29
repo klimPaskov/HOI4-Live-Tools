@@ -472,6 +472,22 @@ pub(super) fn list_band(entries: &[nui::Entry], panel: (i32, i32)) -> (i32, i32)
         _ => panel,
     }
 }
+/// The wheel direction that brings an entry with no window into the list: rows move up (-1) when
+/// it comes after the placed entries, down (+1) when before them; 0 when it has a window (its
+/// position is known).
+pub(super) fn search_sign(entries: &[nui::Entry], name: &str) -> i32 {
+    let Some(at) = entries.iter().position(|e| same_name(&e.name, name)) else {
+        return 0;
+    };
+    if entries[at].placed {
+        return 0;
+    }
+    let first = entries.iter().position(|e| e.placed);
+    match first {
+        Some(f) if at < f => 1,
+        _ => -1,
+    }
+}
 pub(super) fn select_task_force(
     process: &dyn Process,
     keys: &dyn GameInput,
@@ -505,7 +521,9 @@ pub(super) fn select_task_force(
         // force of a fleet was never selectable), within the panel's own band.
         let (top, bottom) = list_band(&entries, (250, 1000));
         if !entry.shown || entry.select.y < top || entry.select.y + entry.select.h > bottom {
-            // One glide brings the entry into the panel's list, then it is looked at afresh.
+            // One glide brings the entry into the panel's list, then it is looked at afresh. An
+            // entry no window stands for yet (a list recycling its windows) is searched for one
+            // wheel event at a time towards its side of the placed entries.
             let want = name.to_string();
             super::glide::glide(
                 process,
@@ -514,13 +532,13 @@ pub(super) fn select_task_force(
                     at: (200.0, 600.0),
                     pixels: 240,
                     band: (f64::from(top), f64::from(bottom)),
-                    search: 0,
+                    search: search_sign(&entries, name),
                 },
                 || Ok(()),
                 move |r, i| {
                     Ok(nui::entries(r, i)?
                         .iter()
-                        .find(|e| same_name(&e.name, &want))
+                        .find(|e| same_name(&e.name, &want) && e.placed)
                         .map(|e| super::glide::span_y(&e.select)))
                 },
             )?;
@@ -1239,6 +1257,7 @@ mod tests {
             selected: false,
             y,
             shown,
+            placed: true,
         };
         let list = [e(300, true), e(400, true), e(500, true), e(600, false)];
         assert_eq!(list_band(&list, (250, 1000)), (300, 530));
@@ -1247,6 +1266,65 @@ mod tests {
             list_band(&[e(200, true), e(990, true)], (250, 1000)),
             (250, 1000)
         );
+    }
+    #[test]
+    fn task_force_rows_are_matched_by_the_names_their_windows_show() {
+        let tfs: Vec<String> = (1..=6).map(|k| format!("Reserve fleet {k}")).collect();
+        let named = |ks: &[usize]| -> Vec<Option<String>> {
+            ks.iter()
+                .map(|k| (*k > 0).then(|| format!("reserve fleet {k}")))
+                .collect()
+        };
+        // a pool longer than the list: eight windows, five shown, the sixth hidden, two spares
+        // still naming a fleet opened before
+        let windows = [10, 11, 12, 13, 14, 15, 16, 17];
+        let shown = [true, true, true, true, true, false, false, false];
+        let names = named(&[1, 2, 3, 4, 5, 6, 7, 8]);
+        let rows = nui::match_rows(&tfs, &windows, &shown, &names).unwrap();
+        assert_eq!(rows[5], Some((15, false)));
+        assert!(rows[..5].iter().all(|r| r.is_some_and(|r| r.1)));
+        // a recycled list: five windows scrolled one row down show 2..6, the first has none
+        let rows = nui::match_rows(
+            &tfs,
+            &[20, 21, 22, 23, 24],
+            &[true; 5],
+            &named(&[2, 3, 4, 5, 6]),
+        )
+        .unwrap();
+        assert_eq!(rows[0], None);
+        assert_eq!(rows[5], Some((24, true)));
+        // windows in another order
+        let rows = nui::match_rows(&tfs[..2], &[30, 31], &[true, true], &named(&[2, 1])).unwrap();
+        assert_eq!(rows, vec![Some((31, true)), Some((30, true))]);
+        // a shown window naming no task force of this fleet: the index rules decide
+        assert!(nui::match_rows(&tfs[..2], &[1, 2, 3], &[true; 3], &named(&[1, 2, 9])).is_none());
+        // no names: the pool rule (no window past the task forces shown)
+        let rows = nui::match_rows(
+            &tfs,
+            &windows,
+            &shown,
+            &[None, None, None, None, None, None, None, None],
+        )
+        .unwrap();
+        assert_eq!(rows[5], Some((15, false)));
+        // the search direction for an entry with no window
+        let e = |n: &str, placed: bool| nui::Entry {
+            name: n.into(),
+            select: crate::gui_tree::Rect {
+                x: 0,
+                y: 0,
+                w: 0,
+                h: 0,
+            },
+            selected: false,
+            y: 0,
+            shown: placed,
+            placed,
+        };
+        let list = [e("a", false), e("b", true), e("c", true), e("d", false)];
+        assert_eq!(search_sign(&list, "a"), 1);
+        assert_eq!(search_sign(&list, "d"), -1);
+        assert_eq!(search_sign(&list, "b"), 0);
     }
     #[test]
     fn a_fleet_title_cut_at_31_characters_matches_its_full_name_only() {

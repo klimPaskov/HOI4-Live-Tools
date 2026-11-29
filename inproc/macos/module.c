@@ -2289,18 +2289,19 @@ static int be_post2(const char *op, const char *objs, const char *vals, const ch
          * resolves to it and the owner is the player; the game's own "can do" decides), one command each. No read gives a
          * raid instance's address yet: off until S23-RAID */
         if (nv || flag || (obj2 && *obj2) || (provs && *provs) || (divs && *divs)) why = "raids ops take no vals, flag, obj2, provs or divs";
+    } else if (!strcmp(op, "promote.leader")) {
+        /* engineer 131 / 149: a general promoted to field marshal (CPromoteUnitLeaderCommand; family `promote`, split
+         * from `leader` on 29 Nov): objs = ONE own unit leader; nothing else; the game's own can-promote decides (a
+         * general, not yet a field marshal, command power for the cost) */
+        if (j->n != 1) why = "exactly one leader";
+        else if (nv || flag || (obj2 && *obj2) || (provs && *provs) || (divs && *divs)) why = "promote.leader takes no vals, flag, obj2, provs or divs";
     } else if (!strncmp(op, "leader.", 7)) {
         /* engineer 127: a general's assignable trait, the trait tree's own command (CLearnTraitCommand).
          *   learn_trait: objs = ONE own unit leader (CUnitLeader, the auth object); vals = the trait's key as character
          *                codes (1..32, as justify passes its war goal key); the trait comes from the game's own leader
          *                trait database by that key and must be exactly a CUnitLeaderTrait; the game's own "can do"
          *                decides the rest (not owned yet, prerequisites, slots, command power) */
-        /*   promote:     objs = ONE own unit leader; nothing else (engineer 131: CPromoteUnitLeaderCommand; the game's own
-         *                can-promote decides: a general, not yet a field marshal, command power for the cost) */
-        if (!strcmp(op, "leader.promote")) {
-            if (j->n != 1) why = "exactly one leader";
-            else if (nv || flag || (obj2 && *obj2) || (provs && *provs) || (divs && *divs)) why = "leader.promote takes no vals, flag, obj2, provs or divs";
-        } else {
+        {
             if (strcmp(op, "leader.learn_trait")) why = "unknown leader op";
             else if (j->n != 1) why = "exactly one leader";
             else if (flag || (obj2 && *obj2) || (provs && *provs) || (divs && *divs)) why = "leader.learn_trait takes no flag, obj2, provs or divs";

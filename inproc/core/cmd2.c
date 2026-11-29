@@ -499,7 +499,7 @@ const cmd_spec CMD2_SPECS[] = {
      * leader's own can-promote (0x101945810: rank +0xcb4 == 1, a general, and the country's command power >= the
      * promote cost from the defines times the leader's cost modifier). Execution sets the rank to 0 (field marshal,
      * 0x101945980) and takes the power. Auth (0x100b3be00): the leader's owner is the sender, as learn_trait. */
-    {"leader", "leader.promote", "CPromoteUnitLeaderCommand", 0x30, BUILD_FIELDS, CTOR_NONE, 0, 0x24, "11CUnitLeader", 1,
+    {"promote", "promote.leader", "CPromoteUnitLeaderCommand", 0x30, BUILD_FIELDS, CTOR_NONE, 0, 0x24, "11CUnitLeader", 1,
      {{"leader", 0x24, FK_REF, 0, 0x28b7, 0}}, OBJ2_NONE, 0, AUTH_HANDLE},
     /* ---- faction (engineer 131, 28 Nov): the faction leader's own choices. Read from 1.20.0.0 (1.20.1.0 identical).
      * goal: NFactions::CAddFactionGoalCommand (0x38; factory 0x100f32540, vtable 0x1035465e0): tag +0x24 (0x283e), the

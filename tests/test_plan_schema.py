@@ -463,6 +463,8 @@ class CoverageKeys(unittest.TestCase):
                 "air_training_days": None,
                 # plan_military.rs: fleet training held below the training fuel floor (g141a)
                 "fleet_training_fuel": None, "fleet_training_resume": None,
+                # plan_seams.rs: fuel-burning armies leave the exercises below the floor (bu141a)
+                "exercise_fuel": None, "exercise_fuel_resume": None,
                 "air_reserve_min": 50,
                 # plan_military.rs: wings to the attacking armies (air_attach_rule)
                 "air_attach": {},
