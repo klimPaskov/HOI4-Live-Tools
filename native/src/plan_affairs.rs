@@ -3962,6 +3962,12 @@ fn mio_lines(state: &mut State, run: &Run<'_>) -> Result<Option<String>> {
         if state.done.contains_key(&key) || state.skipped(now, "miol", &handle) {
             continue;
         }
+        // another line of the same equipment was answered 'takes no organisation' (the game has
+        // none of this country for it): this one is not asked (p141b, 29 Nov 2026: nine convoy
+        // lines asked one by one, nine refusals)
+        if state.skipped(now, "mionone", &equipment) {
+            continue;
+        }
         // the plan's organisation for the equipment, else the catalogue's that names the
         // equipment itself (its key is then known, so the trait rule can queue its traits)
         let org = planned_line_org(plan, &equipment)
@@ -3992,6 +3998,8 @@ fn mio_lines(state: &mut State, run: &Run<'_>) -> Result<Option<String>> {
             match code(&why) {
                 "line_takes_no_organization" => {
                     state.done.insert(key, now);
+                    // a focus or a decision may unlock an organisation later: asked again then
+                    state.skip(now, "mionone", &equipment, 180 * DAY);
                 }
                 "roster_unreadable" | "row_not_visible" => {
                     // The tool cannot pick from the line's roster: the line is settled and named
@@ -7388,7 +7396,8 @@ mod tests {
         let lines = json!({"lines": [
             {"entry_index": 0, "equipment_id": "infantry_equipment_1", "line_handle": "0xa"},
             {"entry_index": 1, "equipment_id": "support_equipment_1", "line_handle": "0xb"},
-            {"entry_index": 2, "equipment_id": "convoy_1", "line_handle": "0xc"}]});
+            {"entry_index": 2, "equipment_id": "convoy_1", "line_handle": "0xc"},
+            {"entry_index": 3, "equipment_id": "convoy_1", "line_handle": "0xd"}]});
         let tools = fake(vec![("hoi4_production_lines", lines)]);
         let plan = json!({"mio": [{"organisation": "GER_mauser_organization",
             "line": "infantry_equipment_2", "design_team": true, "traits": [1]}]});
@@ -7408,7 +7417,8 @@ mod tests {
         tools.refuse("hoi4_mio_line", "line_takes_no_organization");
         let out = step(&mut state, &tools, &plan, "l", START + 3).unwrap();
         assert!(out.unwrap().contains("convoy_1 -> first offered: false"));
-        // every line settled: nothing more this week, the convoy line is not tried again
+        // every line settled: nothing more this week, the convoy line is not tried again and
+        // the second convoy line is not asked at all
         assert_eq!(
             step(&mut state, &tools, &plan, "l", START + 4).unwrap(),
             None
