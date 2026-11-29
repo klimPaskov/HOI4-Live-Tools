@@ -389,6 +389,26 @@ class RecorderLoop(unittest.TestCase):
         self.assertTrue(d.startswith("CHANGES 1940.07.26.08 -> 1940.08.07.08"))
         self.assertIn("now at war with BEL", d)
 
+    def test_the_production_list_is_read_past_its_first_page(self):
+        first = [{"equipment_id": "convoy_1", "line_kind": "naval",
+                  "factory_counters": {"active_factories_raw_signed": 0}}] * 128
+        rest = [{"equipment_id": "medium_tank_chassis_1", "line_kind": "military",
+                 "factory_counters": {"active_factories_raw_signed": 20,
+                                      "requested_factories_raw_signed": 20}}]
+        base = self.client
+
+        def client(tool, args):
+            if tool == "hoi4_production_lines":
+                self.calls.append(tool)
+                return {"lines": first if not args.get("offset") else rest}
+            return base(tool, args)
+        rec = Recorder(self.dir, client, every_days=7)
+        raw, _, ms = rec.read_all()
+        self.assertEqual(len(raw["production_lines"]["lines"]), 129)
+        self.assertEqual(raw["production_lines"]["lines"][-1]["equipment_id"], "medium_tank_chassis_1")
+        self.assertEqual(self.calls.count("hoi4_production_lines"), 2)
+        self.assertIn("production_lines_pages", ms)
+
     def test_replay_of_a_call_log(self):
         log = os.path.join(self.dir, "calls.jsonl")
         with open(log, "w") as f:
