@@ -298,6 +298,13 @@ pub(super) struct Memory {
     pub(super) trade_table: Option<(GameHour, Value)>,
     /// What the last cut check kept and why (appended to the trade note).
     trade_kept: String,
+    /// Units per block the Trade offer window last showed (learned from its own refusal "it
+    /// offers 14 and 21 units"): the judge asks whole blocks of this, not the files' 8.
+    pub(super) trade_block: Option<i64>,
+    /// LEARN-1: what the game refused per seller ("resource@country", lower case): (the refusal,
+    /// the units that seller had available then). A fact for the run: the seller is not asked
+    /// again for that resource until its row in the Trade view changes.
+    pub(super) trade_refused: HashMap<String, (String, i64)>,
     /// Since when free convoys have been below `manage.convoys_free` of the stock.
     convoys_low_since: Option<GameHour>,
     /// Civilian factories (hoi4_economy) at the last auto-import budget check.
@@ -3084,6 +3091,9 @@ struct TradeWorld {
     /// being assigned, so a low delivery is no failure yet (w163b, 29 Nov 2026: 8 rubber from
     /// Brazil cancelled at "1/8" days after it was bought).
     young: HashSet<String>,
+    /// Units the offer window sells per block, as the game's own window last showed it
+    /// (`State::manage.trade_block`); 0: not seen yet, the files' 8 (cic 0.125) stands.
+    block: f64,
 }
 
 fn member(set: &HashSet<String>, country: &str) -> bool {
@@ -3092,6 +3102,14 @@ fn member(set: &HashSet<String>, country: &str) -> bool {
 }
 
 impl TradeWorld {
+    /// Units one block (one civilian factory at price 1) buys: the game's window when seen.
+    fn block(&self) -> f64 {
+        if self.block > 0.0 {
+            self.block
+        } else {
+            UNITS_PER_CIV
+        }
+    }
     fn price(&self, country: &str) -> f64 {
         let c = country.trim().to_lowercase();
         self.price
@@ -3197,9 +3215,15 @@ enum TradeAct {
 /// factory spent on trade is weighed one to one against a military factory's output
 /// (`trade.judge.civ_worth` changes the weight with its reason); a deficit whose lost output is
 /// below the purchase's cost is left, and said so: 1-2 units on a minor line).
-fn worth_buying(deficit: f64, short_factories: f64, price: f64, civ_worth: f64) -> (bool, String) {
+fn worth_buying(
+    deficit: f64,
+    short_factories: f64,
+    price: f64,
+    civ_worth: f64,
+    block: f64,
+) -> (bool, String) {
     let lost = short_factories * (0.05 * deficit).min(1.0);
-    let civs = (deficit / 8.0).ceil().max(1.0) * price;
+    let civs = (deficit / block).ceil().max(1.0) * price;
     let cost = civs * civ_worth;
     (
         lost > cost,
@@ -3238,8 +3262,10 @@ fn trade_decide(
         return Some(TradeAct::Accept(buy.1));
     }
     let (best, why) = ranked.iter().find(|(s, _)| s.available > s.contracted)?;
-    // whole civilian factories: a seller with less than 8 left still costs one
-    let want = ((deficit / 8.0).ceil() * 8.0) as i64 + best.contracted;
+    // whole blocks as the game's window sells them (one civilian factory each; a seller with
+    // less than a block left still costs one)
+    let block = world.block();
+    let want = ((deficit / block).ceil() * block) as i64 + best.contracted;
     let units = want.min(best.available);
     Some(TradeAct::Buy(best.country.clone(), units, why.clone()))
 }
@@ -3324,11 +3350,12 @@ fn import_cut(
         let price = world.price(&s.country);
         // the least the contract may keep, then up to its whole factories' worth
         let least = (s.contracted as f64 - surplus.floor()).max(0.0);
-        let factories_kept = (least * price / UNITS_PER_CIV - 1e-9).ceil().max(0.0);
+        let block = world.block();
+        let factories_kept = (least * price / block - 1e-9).ceil().max(0.0);
         let mut keep = if factories_kept <= 0.0 {
             0
         } else {
-            ((factories_kept * UNITS_PER_CIV / price) + 1e-9).floor() as i64
+            ((factories_kept * block / price) + 1e-9).floor() as i64
         };
         keep = keep.min(s.contracted);
         if (keep as f64) < least - 1e-9 {
@@ -3608,6 +3635,7 @@ fn trade_judge_rule(
             .unwrap_or_default(),
         sea_unsafe,
         min_delivery: fraction(&judge["min_delivery"], 0.8),
+        block: state.manage.trade_block.map_or(0.0, |b| b as f64),
     };
     let civ_worth = judge["civ_worth"]
         .as_f64()
@@ -3646,7 +3674,7 @@ fn trade_judge_rule(
         {
             let cheapest = world.price.values().copied().fold(1.0, f64::min);
             let value = (short_factories > 0.0)
-                .then(|| worth_buying(deficit, short_factories, cheapest, civ_worth));
+                .then(|| worth_buying(deficit, short_factories, cheapest, civ_worth, world.block()));
             match value {
                 Some((true, said)) => {
                     overruled = Some(format!(
@@ -3678,27 +3706,26 @@ fn trade_judge_rule(
             continue;
         };
         let sellers = sellers_of(&view);
-        // a seller whose deal did not hold rests 30 days for this resource: the next seller
-        // is asked (g92a, 27 Nov 2026: oil from Italy NotApplied, units bought 0, asked again;
-        // the deficit stayed open all run)
-        let resting: Vec<String> = sellers
-            .iter()
-            .filter(|s| state.skipped(now, "tradesell", &format!("{resource}@{}", s.country)))
-            .map(|s| s.country.clone())
-            .collect();
-        let sellers: Vec<Seller> = sellers
-            .into_iter()
-            .filter(|s| !resting.contains(&s.country))
-            .collect();
+        // LEARN-1: a seller the game refused for this resource is a fact of the run, not a timer:
+        // it is not asked again until its own row in the Trade view changes (its units
+        // available); the next seller is asked instead (film179, 1937.09-1938.04: 65 refused
+        // tungsten orders, five sellers taken in turn, each re-asked when its 7-day rest ran out)
+        let (sellers, resting, changed) =
+            unrefused_sellers(&state.manage.trade_refused, &resource, sellers);
+        // a refused seller whose offer moved is a new situation: its fact and the ledger's record
+        // of the refused order go, so it is asked again (once)
+        for country in changed {
+            state.manage.trade_refused.remove(&refused_key(&resource, &country));
+            let (r, c) = (resource.clone(), country.to_lowercase());
+            state.ledger_forget_where("hoi4_trade_set", |a| {
+                text(&a["resource"]) == r && text(&a["country"]).trim().to_lowercase() == c
+            });
+        }
         let (ranked, mut excluded) = rank_sellers(&world, &sellers);
-        excluded.extend(
-            resting
-                .iter()
-                .map(|c| format!("{c}: its last deal for {resource} did not hold (rests 30 days)")),
-        );
+        excluded.extend(resting);
         let best_price = ranked.first().map_or(1.0, |(s, _)| world.price(&s.country));
         let buy = if short_factories > 0.0 {
-            worth_buying(deficit, short_factories, best_price, civ_worth)
+            worth_buying(deficit, short_factories, best_price, civ_worth, world.block())
         } else {
             // a country-wide need no line shows (coal for energy, oil for fuel): bought
             (
@@ -3753,16 +3780,44 @@ fn trade_judge_rule(
                 why = format!("{why} (at the window's maximum after: {first})");
             }
         }
-        if !ok {
-            state.skip(now, "mtradej", "x", DAY);
-            state.skip(
-                now,
-                "tradesell",
-                &format!("{resource}@{country}"),
-                refusal_rest(&why),
-            );
-        } else {
+        // the window sells whole blocks and named the two it offers around the amount: the block
+        // is the game's, learned for the run, and the same seller is asked once at the block that
+        // covers the need (film179: "it offers 21 and 28 units, not 24" refused 5 of 5 for each
+        // of five sellers, because the judge asked in the files' blocks of 8)
+        if !ok && super::plan_military::code(&why) == "amount_not_offered" {
+            if let Some((low, high)) = offered_blocks(&why) {
+                if high > low {
+                    state.manage.trade_block = Some(high - low);
+                }
+                let at = if amount > 0 { high } else { low };
+                if at != amount && at >= 0 {
+                    let first = why.clone();
+                    amount = at;
+                    (ok, why) = state.act(
+                        tools,
+                        lease,
+                        "hoi4_trade_set",
+                        json!({"resource": resource, "country": country, "amount": amount}),
+                        "tj",
+                    )?;
+                    why = format!("{why} (at the block the window offers after: {first})");
+                }
+            }
+        }
+        if ok {
             remember_contract(state, &resource, &country, amount, now);
+            forget_block_if_off(state, amount);
+        } else {
+            // the refusal is a fact about this seller; the next seller is judged the next day
+            let available = sellers
+                .iter()
+                .find(|s| s.country == country)
+                .map_or(-1, |s| s.available);
+            state.manage.trade_refused.insert(
+                refused_key(&resource, &country),
+                (super::plan_military::code(&why).to_string(), available),
+            );
+            state.skip(now, "mtradej", "x", DAY);
         }
         let line = format!(
             "{resource} {deficit:.1} short: {what} {amount} from {country}: {ok}{}",
@@ -3780,9 +3835,67 @@ fn trade_judge_rule(
     Ok(None)
 }
 
+/// The key of a seller's refusal fact ("resource@country", lower case).
+fn refused_key(resource: &str, country: &str) -> String {
+    format!("{resource}@{}", country.trim()).to_lowercase()
+}
+
+/// LEARN-1: the sellers the game has not refused for `resource`, and a line for each one it has
+/// (its refusal stands while its units available read as they did then), and the refused
+/// sellers whose row changed since (asked again: the caller drops their facts). Pure.
+fn unrefused_sellers(
+    refused: &HashMap<String, (String, i64)>,
+    resource: &str,
+    sellers: Vec<Seller>,
+) -> (Vec<Seller>, Vec<String>, Vec<String>) {
+    let mut out = Vec::new();
+    let mut said = Vec::new();
+    let mut changed = Vec::new();
+    for s in sellers {
+        match refused.get(&refused_key(resource, &s.country)) {
+            Some((code, at)) if *at == s.available => said.push(format!(
+                "{}: refused {resource} ({code}); not asked again until its offer changes",
+                s.country
+            )),
+            Some(_) => {
+                changed.push(s.country.clone());
+                out.push(s);
+            }
+            None => out.push(s),
+        }
+    }
+    (out, said, changed)
+}
+
+/// The two amounts an amount_not_offered refusal names ("it offers 21 and 28 units, not 24").
+/// Pure.
+fn offered_blocks(why: &str) -> Option<(i64, i64)> {
+    let (_, rest) = why.split_once("it offers ")?;
+    let mut n = rest
+        .split(|c: char| !c.is_ascii_digit())
+        .filter(|t| !t.is_empty())
+        .map(|t| t.parse::<i64>().ok());
+    let low = n.next()??;
+    let high = n.next()??;
+    Some((low.min(high), low.max(high)))
+}
+
+/// A verified amount that is not a whole number of the learned block shows the block changed
+/// (a law or modifier): the learned block is dropped and the next refusal teaches it again.
+fn forget_block_if_off(state: &mut State, amount: i64) {
+    if let Some(b) = state.manage.trade_block {
+        if amount > 0 && b > 0 && amount % b != 0 {
+            state.manage.trade_block = None;
+        }
+    }
+}
+
 /// A contract this judgement set (amount > 0) is young for one period; a cancelled one is
 /// forgotten.
 fn remember_contract(state: &mut State, resource: &str, country: &str, amount: i64, now: GameHour) {
+    let fact = refused_key(resource, country);
+    state.manage.trade_refused.remove(&format!("cut:{fact}"));
+    state.manage.trade_refused.remove(&fact);
     let key = format!("tradej:set:{resource}@{country}");
     if amount > 0 {
         state.done.insert(key, now);
@@ -3960,7 +4073,12 @@ fn trade_cut_step(
     let Some((resource, country, keep, what)) = todo.first().cloned() else {
         return Ok(None);
     };
-    if state.skipped(now, "tradesell", &format!("{resource}@{country}")) {
+    let cut_key = format!("cut:{}", refused_key(&resource, &country));
+    if let Some((code, _)) = state.manage.trade_refused.get(&cut_key) {
+        // LEARN-1: this cut was refused by the game; it is not re-sent until a deal with the
+        // seller is set again (remember_contract drops the fact)
+        let line = format!("{what}: the cut from {country} was refused ({code}); not re-sent");
+        note(state, "trade", line);
         return Ok(None);
     }
     let (ok, why) = state.act(
@@ -3972,12 +4090,14 @@ fn trade_cut_step(
     )?;
     if ok {
         remember_contract(state, &resource, &country, keep, now);
+        forget_block_if_off(state, keep);
+    } else if let Some((low, high)) = offered_blocks(&why).filter(|(l, h)| h > l) {
+        // the window's block, learned: the next cut is judged in it (the next day)
+        state.manage.trade_block = Some(high - low);
     } else {
-        state.skip(
-            now,
-            "tradesell",
-            &format!("{resource}@{country}"),
-            refusal_rest(&why),
+        state.manage.trade_refused.insert(
+            cut_key,
+            (super::plan_military::code(&why).to_string(), -1),
         );
     }
     if todo.len() > 1 || !ok {
@@ -16729,7 +16849,7 @@ mod tests {
     #[test]
     fn a_short_cheap_deficit_is_left_and_a_costly_one_bought() {
         // 1 unit short on a 2-factory line: 0.1 factories of output against one civilian factory
-        let (buy, why) = worth_buying(1.0, 2.0, 1.0, 1.0);
+        let (buy, why) = worth_buying(1.0, 2.0, 1.0, 1.0, 8.0);
         assert!(!buy, "{why}");
         let w = world();
         let sellers = vec![seller("Romania", 16, (0, 0), 0.0)];
@@ -16738,10 +16858,10 @@ mod tests {
             Some(TradeAct::Accept(ref r)) if r.contains("buying costs 1.00 civilian factories")
         ));
         // 3 rubber short on 30 truck factories: 4.5 factories of output for one civilian factory
-        assert!(worth_buying(3.0, 30.0, 1.0, 1.0).0);
+        assert!(worth_buying(3.0, 30.0, 1.0, 1.0, 8.0).0);
         // a discount makes a marginal purchase worth it
-        assert!(!worth_buying(2.0, 9.0, 1.0, 1.0).0);
-        assert!(worth_buying(2.0, 9.0, 0.8, 1.0).0);
+        assert!(!worth_buying(2.0, 9.0, 1.0, 1.0, 8.0).0);
+        assert!(worth_buying(2.0, 9.0, 0.8, 1.0, 8.0).0);
     }
 
     #[test]
@@ -16822,6 +16942,145 @@ mod tests {
             resources_step(&mut state, &tools, &plan, "l", START + 7 * DAY).unwrap(),
             None
         );
+    }
+
+    /// A Trade view whose offer window sells blocks of `block` units: an amount off the block is
+    /// refused with the window's own words; `refusing` sellers refuse every order.
+    struct BlockMarket {
+        calls: RefCell<Vec<(String, Value)>>,
+        view: RefCell<Value>,
+        block: i64,
+        refusing: Vec<&'static str>,
+    }
+    impl Tools for BlockMarket {
+        fn call(&self, name: &str, args: &Value) -> Result<Value> {
+            self.calls
+                .borrow_mut()
+                .push((name.to_string(), args.clone()));
+            match name {
+                "hoi4_trade_set" => {
+                    let amount = args["amount"].as_i64().unwrap_or(0);
+                    if self.refusing.contains(&text(&args["country"])) {
+                        return Err(Error::new("not_applied", "units bought 0"));
+                    }
+                    if amount % self.block != 0 {
+                        let low = amount / self.block * self.block;
+                        return Err(Error::new(
+                            "amount_not_offered",
+                            format!(
+                                "The window sells in blocks: it offers {low} and {} units, not {amount}; nothing was sent",
+                                low + self.block
+                            ),
+                        ));
+                    }
+                    Ok(json!({"receipt": {"status": "Verified"}}))
+                }
+                "hoi4_trade" => Ok(self.view.borrow().clone()),
+                "hoi4_resources" => Ok(json!({"resources": {"tungsten": {"shortage":
+                    {"short": true, "deficit": 15.0}}}, "fuel": {"ratio": 0.9}})),
+                "hoi4_production_shortages" => Ok(json!({"lines": [{"equipment": "artillery_equipment_1",
+                    "factories": 30, "short_of": ["tungsten"]}]})),
+                _ => Ok(json!({})),
+            }
+        }
+    }
+    fn market(block: i64, refusing: Vec<&'static str>) -> BlockMarket {
+        BlockMarket {
+            calls: RefCell::new(Vec::new()),
+            view: RefCell::new(json!({"partners": [
+                {"country": "Sweden", "delivered_over_contracted": "0/0",
+                 "available": "0/40", "convoys": "0"},
+                {"country": "Portugal", "delivered_over_contracted": "0/0",
+                 "available": "0/30", "convoys": "0"}]})),
+            block,
+            refusing,
+        }
+    }
+    fn trade_sends(m: &BlockMarket) -> Vec<(String, i64)> {
+        m.calls
+            .borrow()
+            .iter()
+            .filter(|(n, _)| n == "hoi4_trade_set")
+            .map(|(_, a)| (text(&a["country"]).to_string(), a["amount"].as_i64().unwrap_or(-1)))
+            .collect()
+    }
+
+    /// film179 (1937.09-1938.04): the judge asked tungsten in the files' blocks of 8 (16, 24, 32)
+    /// while the window sold blocks of 7; 65 orders refused "it offers 21 and 28 units, not 24",
+    /// five sellers in turn, each re-asked when its rest ran out. LEARN-1: the window's block is
+    /// learned from its first refusal, the same seller is asked once at the block that covers the
+    /// need, and every later judgement asks whole blocks of 7.
+    #[test]
+    fn the_trade_judge_learns_the_windows_block_and_never_resends_an_amount_it_does_not_sell() {
+        let tools = market(7, vec![]);
+        let plan = json!({"trade": {"judge": {"on": true}}});
+        let mut state = State::default();
+        let out = trade_judge_rule(&mut state, &tools, &plan, "l", START)
+            .unwrap()
+            .unwrap();
+        assert!(out.contains("from Sweden: true"), "{out}");
+        assert_eq!(
+            trade_sends(&tools),
+            vec![("Sweden".to_string(), 16), ("Sweden".to_string(), 21)]
+        );
+        assert_eq!(state.manage.trade_block, Some(7));
+        assert!(state.manage.trade_refused.is_empty());
+        // the next judgement (another resource short, or this one again) asks in blocks of 7
+        let w = TradeWorld {
+            block: 7.0,
+            ..world()
+        };
+        let s = vec![seller("Portugal", 30, (0, 0), 0.0)];
+        assert!(matches!(
+            trade_decide(&w, &s, 15.0, (true, String::new())),
+            Some(TradeAct::Buy(_, 21, _))
+        ));
+        assert_eq!(
+            offered_blocks("amount_not_offered: it offers 21 and 28 units, not 24"),
+            Some((21, 28))
+        );
+    }
+
+    /// LEARN-1: a seller the game refused is not asked again while its row reads as it did; the
+    /// judgement moves on to the next seller, then says the need cannot be met, and asks the
+    /// refused seller again only once its offer changes.
+    #[test]
+    fn a_refused_seller_is_a_fact_until_its_offer_changes_and_the_judge_moves_on() {
+        let tools = market(8, vec!["Sweden", "Portugal"]);
+        let plan = json!({"trade": {"judge": {"on": true}}});
+        let mut state = State::default();
+        let out = trade_judge_rule(&mut state, &tools, &plan, "l", START)
+            .unwrap()
+            .unwrap();
+        assert!(out.contains("from Sweden: false"), "{out}");
+        let out = trade_judge_rule(&mut state, &tools, &plan, "l", START + DAY)
+            .unwrap()
+            .unwrap();
+        assert!(out.contains("from Portugal: false"), "{out}");
+        // both refused: every later judgement sends nothing and says why
+        for day in 2..40 {
+            let _ = trade_judge_rule(&mut state, &tools, &plan, "l", START + day * DAY).unwrap();
+        }
+        assert_eq!(
+            trade_sends(&tools),
+            vec![("Sweden".to_string(), 16), ("Portugal".to_string(), 16)]
+        );
+        assert!(
+            note_of(&state, "trade").is_some_and(|n| n.contains("not asked again until its offer changes")),
+            "{:?}",
+            note_of(&state, "trade")
+        );
+        // Sweden's row changes (more to sell): it is asked again, once
+        *tools.view.borrow_mut() = json!({"partners": [
+            {"country": "Sweden", "delivered_over_contracted": "0/0",
+             "available": "0/64", "convoys": "0"},
+            {"country": "Portugal", "delivered_over_contracted": "0/0",
+             "available": "0/30", "convoys": "0"}]});
+        for day in 40..60 {
+            let _ = trade_judge_rule(&mut state, &tools, &plan, "l", START + day * DAY).unwrap();
+        }
+        assert_eq!(trade_sends(&tools).len(), 3, "{:?}", trade_sends(&tools));
+        assert_eq!(trade_sends(&tools)[2].0, "Sweden");
     }
 
     /// g96a (28 Nov 2026, 1936): "rubber 3.0 left" for 153 days by the plan's accept (until

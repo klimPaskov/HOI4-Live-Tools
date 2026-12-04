@@ -93,6 +93,10 @@ pub(super) struct Memory {
     cp_why: BTreeMap<String, String>,
     /// cp_spend: how many times in a row each pick was refused with the same answer.
     cp_same: BTreeMap<String, u32>,
+    /// cp_spend LEARN-1: a pick the game refused for the general's level (no free slot, every
+    /// entry locked, not assignable or offered yet): (the refusal, his level then, from
+    /// hoi4_commanders). Not asked again until his level reads otherwise.
+    cp_level_fact: BTreeMap<String, (String, i64)>,
     /// cp_spend: whether the last reading was at war (the first war reading clears the rests).
     cp_war: bool,
 }
@@ -257,6 +261,26 @@ const CP_PICK_REFUSALS: &[&str] = &[
     "no_free_trait_slot",
     "no_enabled_trait",
 ];
+
+/// Trait refusals that hold until the general's level changes (LEARN-1).
+const CP_LEVEL_REFUSALS: &[&str] = &[
+    "no_free_trait_slot",
+    "no_enabled_trait",
+    "trait_not_assignable",
+    "trait_not_offered",
+];
+
+/// A general's level as hoi4_commanders reads it: skill and the traits he holds (either moving
+/// opens or fills a trait slot). None when he is not listed. Pure.
+pub(super) fn general_level(read: &Value, general: &str) -> Option<i64> {
+    let c = list(read, "commanders")
+        .iter()
+        .find(|c| text(&c["name"]) == general)?
+        .clone();
+    let skill = c["skill"].as_i64()?;
+    let traits = c["traits"].as_array().map_or(0, Vec::len) as i64;
+    Some(skill * 100 + traits)
+}
 
 /// What a promotion's answer means for the next decision (engineer 131).
 #[derive(Debug, PartialEq, Eq)]
@@ -467,11 +491,33 @@ fn cp_spend_step(
     }
     let prefer = strings(&plan["manage"], "cp_trait_prefer");
     let mut held: Vec<String> = Vec::new();
+    // the generals' levels, read once when a level fact stands (hoi4_commanders, memory)
+    let mut levels: Option<Option<Value>> = None;
     for (general, trait_name) in picks {
         let pick = match &trait_name {
             Some(t) => format!("{general}:{t}"),
             None => general.clone(),
         };
+        if let Some((code, at)) = state.seams.cp_level_fact.get(&pick).cloned() {
+            let read = levels
+                .get_or_insert_with(|| tools.call("hoi4_commanders", &json!({})).ok())
+                .as_ref();
+            match read.and_then(|r| general_level(r, &general)) {
+                Some(level) if level == at => {
+                    held.push(format!(
+                        "{pick}: refused {code} at this level; not asked until he gains one"
+                    ));
+                    continue;
+                }
+                Some(_) => {
+                    // he gained a level (or a trait): a new situation, asked again now
+                    state.seams.cp_level_fact.remove(&pick);
+                    state.seams.cp_same.remove(&pick);
+                    state.unskip("cpp", &pick);
+                }
+                None => {}
+            }
+        }
         if state.skipped(now, "cpp", &pick) {
             let why = state.seams.cp_why.get(&pick).cloned().unwrap_or_default();
             held.push(format!("{pick}: {why}"));
@@ -508,6 +554,12 @@ fn cp_spend_step(
                 state.done.insert(format!("cps:{general}:{t}"), now);
             }
             // the next pick next tick, not next week
+            state.skip(now, "cps", "x", DAY);
+        } else if code == "trait_unknown" {
+            // LEARN-1: the trait is not in this general's tree: dropped for the run
+            if let Some(t) = &trait_name {
+                state.done.insert(format!("cps:{general}:{t}"), now);
+            }
             state.skip(now, "cps", "x", DAY);
         } else if code == "insufficient_command_power" {
             let days = super::plan_military::cp_wait_days(&why);
@@ -559,6 +611,19 @@ fn cp_spend_step(
             };
             let rest = (rest << repeats).min(CP_GENERAL_REST_DAYS.max(rest));
             state.skip(now, "cpp", &pick, rest * DAY);
+            // LEARN-1: a refusal for his level is a fact until his level reads otherwise (the
+            // timer above stands only when the level cannot be read)
+            if CP_LEVEL_REFUSALS.contains(&code.as_str()) {
+                let read = levels
+                    .get_or_insert_with(|| tools.call("hoi4_commanders", &json!({})).ok())
+                    .as_ref();
+                if let Some(level) = read.and_then(|r| general_level(r, &general)) {
+                    state
+                        .seams
+                        .cp_level_fact
+                        .insert(pick.clone(), (code.clone(), level));
+                }
+            }
             state.seams.cp_why.insert(pick.clone(), why.clone());
             // In peace a general whose open slots show only locked traits has none because their
             // parent traits are earned in combat, and so has every other general who has not
@@ -2819,6 +2884,54 @@ mod tests {
         );
         assert!(actions(&f).is_empty());
         assert!(!state.seams.notes.contains_key("cp_spend"));
+    }
+
+    /// film179 (T173-2): Manstein refused no_free_trait_slot 1936.10, 1937.04, 1937.10, each when a
+    /// half-year rest ran out, his level unchanged. LEARN-1: the refusal is a fact until his level
+    /// reads otherwise; the lane moves on to the next general; a level gained asks him again at once.
+    #[test]
+    fn a_general_refused_for_his_level_is_not_asked_again_until_his_level_changes() {
+        let mut f = cp_game(75.0);
+        f.refusing.insert(
+            TRAIT_TOOL,
+            ("no_free_trait_slot", "the general has no free trait slot"),
+        );
+        f.replies.insert(
+            "hoi4_commanders",
+            json!({"commanders": [
+                {"name": "Gerd von Rundstedt", "skill": 3, "traits": ["a"]},
+                {"name": "Erwin Rommel", "skill": 2, "traits": []}]}),
+        );
+        let plan = json!({});
+        let mut state = State::default();
+        let mut now = START;
+        for _ in 0..400 {
+            let _ = step(clocked(&mut state, now), &f, &plan, "l", now).unwrap();
+            now += DAY;
+        }
+        let asked = |f: &Fake, g: &str| {
+            actions(f)
+                .iter()
+                .filter(|(n, a)| n == TRAIT_TOOL && a["general"] == json!(g))
+                .count()
+        };
+        // each general once in 400 days (the old rests re-asked every half year)
+        assert_eq!(asked(&f, "Gerd von Rundstedt"), 1);
+        assert_eq!(asked(&f, "Erwin Rommel"), 1);
+        assert!(state.seams.cp_level_fact.contains_key("Gerd von Rundstedt"));
+        // Rundstedt gains a level: asked again, the next day
+        f.replies.insert(
+            "hoi4_commanders",
+            json!({"commanders": [
+                {"name": "Gerd von Rundstedt", "skill": 4, "traits": ["a"]},
+                {"name": "Erwin Rommel", "skill": 2, "traits": []}]}),
+        );
+        for _ in 0..3 {
+            let _ = step(clocked(&mut state, now), &f, &plan, "l", now).unwrap();
+            now += DAY;
+        }
+        assert_eq!(asked(&f, "Gerd von Rundstedt"), 2);
+        assert_eq!(asked(&f, "Erwin Rommel"), 1);
     }
 
     #[test]

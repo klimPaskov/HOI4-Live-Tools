@@ -847,6 +847,10 @@ pub struct State {
     /// "nothing to do" or an order the game did not take is kept with the count it was made at,
     /// and is made or sent again only once the count moved (see [`State::unchanged_refusal`]).
     pub(super) inputs_epoch: u64,
+    /// LEARN-1, special projects: a project the game refused or a facility window did not offer
+    /// -> the visible project pool (its keys, hashed) at the refusal. Not picked again while the
+    /// pool reads the same (a completed project stays in the pool and never comes back).
+    pub(super) sp_refused: HashMap<String, u64>,
     /// Orders not taken twice in a row, by signature and by class (the order without its
     /// magnitudes: an amount, a count): (failures in a row, inputs epoch at the last one). Such
     /// an order is not sent again until the inputs epoch moved or an order of the same tool was
@@ -1788,6 +1792,7 @@ impl Default for State {
             failed_run: HashMap::new(),
             refusal_hold: HashMap::new(),
             inputs_epoch: 0,
+            sp_refused: HashMap::new(),
             unchanged_fail: HashMap::new(),
             judged: HashMap::new(),
             repeats_stopped: HashMap::new(),
@@ -10828,6 +10833,22 @@ fn sp_completions(state: &mut State, sp: &Value, now: GameHour) {
 
 /// The project keys the facility's own window offers now (hoi4_special_projects_panel with
 /// facility_id: `available_now`); None when the window could not be read.
+/// The visible project pool's keys as one number (LEARN-1: a refused project waits for it to
+/// change). Pure.
+fn sp_pool_signature(sp: &Value) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut keys: Vec<&str> = list(sp, "projects")
+        .iter()
+        .map(|p| text(&p["key"]))
+        .filter(|k| !k.is_empty())
+        .collect();
+    keys.sort_unstable();
+    keys.dedup();
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    keys.hash(&mut h);
+    h.finish()
+}
+
 fn special_projects_offered(
     tools: &dyn Tools,
     lease: &str,
@@ -10885,6 +10906,7 @@ fn special_projects_step(
     state.skip(now, "spcheck", "x", 7 * DAY);
     let sp = tools.call("hoi4_special_projects", &json!({"rules": true}))?;
     sp_completions(state, &sp, now);
+    let pool_sig = sp_pool_signature(&sp);
     // an action is followed by a fresh read on the next tick, not after 7 game days
     let again = |state: &mut State| {
         state.bad.remove(&skip_key("spcheck", "x"));
@@ -11047,8 +11069,10 @@ fn special_projects_step(
                     .is_none_or(|p| plan_omissions::project_affordable(&sp, p) != Some(false))
             })
             // a project the game refused (done already, short of points, a missing tech) or did
-            // not offer in the facility's window is not picked again for a while
-            .filter(|k| !state.skipped(now, "spno", k))
+            // not offer in the facility's window is not picked again while the pool reads as it
+            // did then (LEARN-1; film179: the engineering vehicles, finished in 1936, re-sent 7
+            // times a month or two apart on the old 30/60-day rests)
+            .filter(|k| state.sp_refused.get(k) != Some(&pool_sig))
             .collect();
         let project = priority
             .iter()
@@ -11099,13 +11123,13 @@ fn special_projects_step(
             // the 1939 start, was sent 5 times and the engineering vehicles 3 times, the facility
             // idle 30 days between): this project rests, and the facility's own window says
             // which projects the game offers now; the next tick picks among those
-            state.skip(now, "spno", project, 60 * DAY);
+            state.sp_refused.insert(project.clone(), pool_sig);
             let offered = special_projects_offered(tools, lease, id);
             match offered {
                 Some(on) if !on.is_empty() => {
                     for k in &pool {
                         if !on.contains(k) {
-                            state.skip(now, "spno", k, 30 * DAY);
+                            state.sp_refused.insert(k.clone(), pool_sig);
                         }
                     }
                     // the facility stays free: the next tick picks among the offered ones
@@ -19939,9 +19963,9 @@ mod tests {
         let plan = json!({"special_projects": {"priority": ["sp_land_a", "sp_land_b"]}});
         let mut state = State::default();
         special_projects_step(&mut state, &tools, &plan, "l", START).unwrap();
-        assert!(state.skipped(START + 1, "spno", "sp_land_a"));
-        assert!(state.skipped(START + 1, "spno", "sp_land_b"));
-        assert!(!state.skipped(START + 1, "spno", "sp_land_c"));
+        assert!(state.sp_refused.contains_key("sp_land_a"));
+        assert!(state.sp_refused.contains_key("sp_land_b"));
+        assert!(!state.sp_refused.contains_key("sp_land_c"));
         assert!(!state.skipped(START + 1, "spfac", "3"));
         tools
             .refuse
@@ -19952,6 +19976,16 @@ mod tests {
             sp_actions(&tools).last().unwrap().1,
             json!({"facility_id": 3, "project": "sp_land_c"})
         );
+        // LEARN-1: a year on, with the same pool, the refused projects are never sent again
+        // (the old rests re-sent them every 30-60 days; film179: the engineering vehicles x7)
+        let sent = sp_actions(&tools).len();
+        tools.refuse("hoi4_special_project_assign", "not_applied");
+        let sig = sp_pool_signature(&tools.replies["hoi4_special_projects"]);
+        state.sp_refused.insert("sp_land_c".into(), sig);
+        for day in 2..400 {
+            special_projects_step(&mut state, &tools, &plan, "l", START + day * DAY).unwrap();
+        }
+        assert_eq!(sp_actions(&tools).len(), sent, "{:?}", sp_actions(&tools));
     }
 
     #[test]
