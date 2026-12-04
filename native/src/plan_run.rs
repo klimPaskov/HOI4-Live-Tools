@@ -2502,6 +2502,10 @@ impl State {
             .act_seconds
             .unwrap_or_else(|| began.elapsed().as_secs());
         self.last_ok = Some(matches!(&result, Ok((true, _))));
+        // the speed rule's work count (plan_speed.rs): the orders the game took
+        if self.last_ok == Some(true) {
+            self.round.took += 1;
+        }
         if self.last_ok == Some(true) {
             // the last order of this tool the game took: a lane's due rows count their idle
             // days from it (plan_omissions `lanes_due`)
@@ -6300,6 +6304,12 @@ struct Round {
     heavy_days: Vec<GameHour>,
     /// (game hour, real seconds) of every action, the last LOAD_KEEP (the management load).
     costs: Vec<(GameHour, f64)>,
+    /// Orders the game took, counted (see [`State::act`]), and the count at the last lane action:
+    /// an action none of whose orders the game took did no work, so it is no management load for
+    /// the speed rule (SPEED-1, film179: 68 of 113 trade actions sent only refused orders and
+    /// held speed 3).
+    took: u64,
+    took_seen: u64,
     /// The game hour the pass began.
     began: GameHour,
     /// The last finished pass that acted: lanes and game hours (the digest's `pass`).
@@ -6321,8 +6331,10 @@ impl Round {
     /// counted as input ticks rationed the operation to a few turns a week).
     fn war_acted(&mut self, now: GameHour, input: bool) {
         self.war_last = true;
-        self.acted_at = Some(now);
-        self.heavy_day(now);
+        if self.worked() {
+            self.acted_at = Some(now);
+            self.heavy_day(now);
+        }
         if input {
             self.war_streak += 1;
         }
@@ -6331,10 +6343,22 @@ impl Round {
 
     /// Lane `name` acted (its weight for the speed rule).
     fn lane_acted(&mut self, name: &str, now: GameHour) {
+        if !self.worked() {
+            return;
+        }
         self.acted_at = Some(now);
         if !lane_minor(name) {
             self.heavy_day(now);
         }
+    }
+
+    /// Whether the action just reported did work: the game took at least one of its orders. A
+    /// turn whose every order was refused, or that sent none (a held order's note, a given-up
+    /// issue: film179 254 of 1047 lane actions), changed nothing in the game.
+    fn worked(&mut self) -> bool {
+        let took = self.took - self.took_seen;
+        self.took_seen = self.took;
+        took > 0
     }
 
     /// Lane `name`'s step returned (`acted`: it gave an order) after it began at `started`.
