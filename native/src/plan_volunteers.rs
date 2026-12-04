@@ -21,6 +21,42 @@ pub(super) fn retry_after(code: &str) -> GameHour {
     }
 }
 
+/// A request id the server accepts (launch/macos/journal.rs valid_id: 1-96 bytes of ASCII
+/// letters, digits and `-_.:`): each part is slugged (spaces, umlauts, punctuation -> `_`) and
+/// joined with `-`; a long id keeps its last part (the game hour that makes it unique).
+/// Live d231a: 'vol-send-vol_spain_land-Legion Condor-60764272' was refused 16 times.
+pub(super) fn rid(parts: &[&str]) -> String {
+    let slug = |p: &str| -> String {
+        p.chars()
+            .map(|c| {
+                if c.is_ascii_alphanumeric() || "-_.:".contains(c) {
+                    c
+                } else {
+                    '_'
+                }
+            })
+            .collect()
+    };
+    let mut out: Vec<String> = parts.iter().map(|p| slug(p)).collect();
+    if out.iter().all(|p| p.is_empty()) {
+        out = vec!["vol".into()];
+    }
+    let id = out.join("-");
+    if id.len() <= 96 {
+        return id;
+    }
+    let tail = out.last().cloned().unwrap_or_default();
+    let tail = &tail[tail.len().saturating_sub(40)..];
+    format!("{}-{tail}", &id[..95 - tail.len()])
+}
+
+/// A refusal that can never succeed unchanged (the request itself is wrong): the action is
+/// stopped and logged once as a tool fault, never retried on a timer (live d231a: an invalid
+/// request id sent 16 times, every ~8 days).
+pub(super) fn tool_fault(code: &str) -> bool {
+    matches!(code, "invalid_arguments" | "invalid_request")
+}
+
 const SENT: &str = "volunteers_sent";
 const DONE: &str = "volunteers_done";
 const FOREVER: GameHour = 1_000_000 * DAY;
@@ -194,7 +230,7 @@ fn rows_step(
         let mut args = args;
         args["action"] = json!(key);
         args["country"] = json!(tag);
-        args["request_id"] = json!(format!("vol-{key}-{id}-{now}"));
+        args["request_id"] = json!(rid(&["vol", key, &id, &now.to_string()]));
         args["lease_token"] = json!(lease);
         let reply = tools.call("hoi4_diplomacy_act", &args);
         // a recall posted by the module has no read-back yet (volunteers abroad): unconfirmed is its answer
@@ -252,6 +288,16 @@ fn rows_step(
                         "{id}: the rest stays home (the game's cap is full)"
                     ));
                     continue;
+                }
+                if tool_fault(e.code) {
+                    state.skip(now, DONE, &id, FOREVER);
+                    state.done.insert(format!("volfault:{id}:{key}"), now);
+                    let line = format!(
+                        "volunteers {id}: {key} STOPPED, tool fault {} ({}): the request is wrong, not the game; never retried",
+                        e.code, e.message
+                    );
+                    super::plan_manage::note(state, "volunteers_fault", line.clone());
+                    return Ok(Some(line));
                 }
                 state.skip(now, "volunteers_try", &id, retry_after(e.code));
                 if key == "send_attache"
@@ -651,6 +697,8 @@ fn force_step(
     let unsent: Vec<String> = names
         .iter()
         .filter(|n| !sent_army(state, n))
+        // a send stopped by a tool fault is not asked again
+        .filter(|n| !state.done.contains_key(&format!("volfault:{id}:send:{n}")))
         .cloned()
         .collect();
     if open && !unsent.is_empty() && !state.skipped(now, "volunteers_try", id) {
@@ -685,7 +733,7 @@ fn force_step(
                 continue;
             }
             let args = json!({"action": "send_volunteers", "army": n, "country": tag,
-                "request_id": format!("vol-send-{id}-{n}-{now}"), "lease_token": lease});
+                "request_id": rid(&["vol-send", id, n, &now.to_string()]), "lease_token": lease});
             return Ok(Some(match tools.call("hoi4_diplomacy_act", &args) {
                 Ok(body) => {
                     let gone = strs(&body["receipt"]["detail"]["sent"]);
@@ -706,6 +754,15 @@ fn force_step(
                     state.skip(now, SENT, id, FOREVER);
                     let line = format!("volunteers {id}: send_volunteers {n} -> {tag} ({} division(s) left: {gone:?})", gone.len());
                     super::plan_manage::note(state, "volunteers_force", line.clone());
+                    line
+                }
+                Err(e) if tool_fault(e.code) => {
+                    state.done.insert(format!("volfault:{id}:send:{n}"), now);
+                    let line = format!(
+                        "volunteers {id}: send_volunteers {n} STOPPED, tool fault {} ({}): the request is wrong, not the game; never retried",
+                        e.code, e.message
+                    );
+                    super::plan_manage::note(state, "volunteers_fault", line.clone());
                     line
                 }
                 Err(e) => {
@@ -1152,7 +1209,7 @@ fn improve_relations(tools: &dyn Tools, tag: &str, lease: &str, now: GameHour) -
         .call(
             "hoi4_diplomacy_act",
             &json!({"action": "improve_relations", "country": tag,
-                "request_id": format!("vol-improve-{tag}-{now}"), "lease_token": lease}),
+                "request_id": rid(&["vol-improve", tag, &now.to_string()]), "lease_token": lease}),
         )
         .map(|_| ())
 }
@@ -1162,7 +1219,7 @@ fn stop_improving(tools: &dyn Tools, tag: &str, lease: &str, now: GameHour) {
     let _ = tools.call(
         "hoi4_diplomacy_act",
         &json!({"action": "stop_improving_relations", "country": tag,
-            "request_id": format!("vol-stopimprove-{tag}-{now}"), "lease_token": lease}),
+            "request_id": rid(&["vol-stopimprove", tag, &now.to_string()]), "lease_token": lease}),
     );
 }
 
@@ -1774,6 +1831,90 @@ mod tests {
         assert!(give_up(&mut state, "v", 2 * DAY));
         assert!(state.done.contains_key("volfm:v"));
         assert!(!give_up(&mut state, "w", 0), "counted per row");
+    }
+
+    #[test]
+    fn every_request_id_the_step_makes_passes_the_servers_rule() {
+        // the server's rule (launch/macos/journal.rs valid_id)
+        let valid = |id: &str| {
+            !id.is_empty()
+                && id.len() <= 96
+                && id
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b"-_.:".contains(&b))
+        };
+        let now = 60764272.to_string();
+        let long =
+            "Panzerarmee Weißrussland (Süd), 2./3. Abteilung & Kampfgruppe \"Nord\" ".repeat(3);
+        for name in [
+            "Legion Condor",
+            "Legion Condor II",
+            "Armee Weißrussland",
+            "Panzergruppe Süd",
+            "Army 1/2, 'Nord' (Ost)!",
+            "?440",
+            "",
+            long.as_str(),
+        ] {
+            for id in [
+                rid(&["vol-send", "vol_spain_land", name, &now]),
+                rid(&["vol", "recall_volunteers", name, &now]),
+                rid(&["vol-improve", name, &now]),
+            ] {
+                assert!(valid(&id), "{name:?} -> {id:?}");
+                assert!(id.ends_with(&now), "the unique hour stays: {id}");
+            }
+        }
+        assert_eq!(
+            rid(&["vol-send", "vol_spain_land", "Legion Condor", "60764272"]),
+            "vol-send-vol_spain_land-Legion_Condor-60764272"
+        );
+        assert_ne!(
+            rid(&["vol-send", "v", "Legion Condor", "1"]),
+            rid(&["vol-send", "v", "Legion Condor II", "1"])
+        );
+    }
+
+    #[test]
+    fn a_send_the_server_calls_invalid_is_stopped_once_not_retried() {
+        // live d231a: send_volunteers refused 'invalid_arguments (Invalid request_id)' 16 times
+        struct Bad(Force);
+        impl Tools for Bad {
+            fn call(&self, name: &str, args: &Value) -> Result<Value> {
+                if name == "hoi4_diplomacy_act" {
+                    self.0
+                        .calls
+                        .borrow_mut()
+                        .push((name.to_string(), args.clone()));
+                    return Err(crate::error::Error::new(
+                        "invalid_arguments",
+                        "Invalid request_id",
+                    ));
+                }
+                self.0.call(name, args)
+            }
+        }
+        let tools = Bad(Force::new(true));
+        let plan = force_plan();
+        let mut state = State::default();
+        let t0 = crate::plan_predicate::date_hour("1936.6.1").unwrap();
+        run_days(&mut state, &tools, &plan, t0, 150);
+        let sends = tools
+            .0
+            .names()
+            .iter()
+            .filter(|n| n.contains("send_volunteers"))
+            .count();
+        assert_eq!(
+            sends,
+            2,
+            "one try per army, then stopped: {:?}",
+            tools.0.names()
+        );
+        assert!(state
+            .done
+            .keys()
+            .any(|k| k.starts_with("volfault:vol_spain:send:")));
     }
 
     #[test]

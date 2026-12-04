@@ -7849,7 +7849,11 @@ fn armies_step(
         // armies below a formation's size are folded into others (plan_formations.rs gives
         // every army its general; `min_for_general` no longer leaves small ones without)
         let min_general = cfg["min_divisions"].as_u64().unwrap_or(3);
-        let roster = tools.call("hoi4_armies", &json!({}))?;
+        let mut roster = tools.call("hoi4_armies", &json!({}))?;
+        // builder 231 (live d231a, 1936.06.04-15): armies an operation or a volunteer force owns are
+        // not this step's to split, fill or fold (two one-division legions looked like merge
+        // candidates and were asked and refused daily): they are left out, not refused
+        plan_operation::hide_owned(state, &mut roster);
         // "states": [ids] limits army creation to those states, in that order (the theatre
         // first), so home garrisons do not cost the war its ticks.
         let only: Vec<i64> = list(cfg, "states")
@@ -20794,6 +20798,58 @@ mod tests {
         assert!(
             matches!(&step, Tick::Acted(s) if s.starts_with("army_merge Army 1 -> Army 3: true")),
             "{step:?}"
+        );
+    }
+
+    #[test]
+    fn a_volunteer_force_is_never_asked_to_merge_by_the_armies_step() {
+        // live d231a (bins/v1201-e231a, 1936.06.04-15): the two one-division legions of the
+        // volunteer force were proposed to each other daily and refused owned_by_operation
+        struct Roster(RefCell<Vec<Value>>);
+        impl Tools for Roster {
+            fn call(&self, name: &str, args: &Value) -> Result<Value> {
+                match name {
+                    "hoi4_research" => Ok(json!({"slots": [{"researching": "a"}]})),
+                    "hoi4_focus_completed" => Ok(json!({"active_key": "f"})),
+                    "hoi4_economy" => Ok(json!({"factory_trigger_count": {"military": 0},
+                        "civilian_factories_available_for_projects": 0})),
+                    "hoi4_armies" => Ok(json!({"unassigned_by_state": [], "armies": [
+                        {"army": "Legion Condor", "division_count": 1, "commander": "Ewald von Kleist"},
+                        {"army": "Legion Condor II", "division_count": 1, "commander": "Friedrich Paulus"},
+                        {"army": "Panzergruppe Ost", "division_count": 2, "commander": "Maximilian von Weichs"},
+                        {"army": "Armee Mitte", "division_count": 20, "commander": "Günther von Kluge"}]})),
+                    "hoi4_army_merge" | "hoi4_army_split" => {
+                        self.0.borrow_mut().push(json!([name, args]));
+                        Ok(json!({"receipt": {"status": "Verified"}}))
+                    }
+                    _ => Ok(json!({})),
+                }
+            }
+        }
+        // the film plan's row (e231/film-4b89e8b7cef4), its send far off: only ownership matters
+        let plan = json!({"armies": {"max": 24, "min_divisions": 3, "min_for_general": 3},
+            "volunteers": [{"id": "vol_spain_land", "target": "SPR", "kind": "land", "why": "t",
+                "when": "date >= 1950.1.1", "form": {"templates": ["Panzer-Division"], "divisions": 1,
+                "armies": [{"army": "Legion Condor"}, {"army": "Legion Condor II"}],
+                "group": {"name": "Condor"}}}]});
+        let mut state = State::default();
+        let tools = Roster(RefCell::new(vec![]));
+        let mut now = START;
+        for _ in 0..12 {
+            let _ = tick(&mut state, &tools, &plan, "l", now).unwrap();
+            now += DAY;
+        }
+        let sent = tools.0.borrow();
+        assert!(
+            sent.iter()
+                .all(|c| !c.to_string().contains("Legion Condor")),
+            "{sent:?}"
+        );
+        // the other small army is still folded as before
+        assert!(
+            sent.iter()
+                .any(|c| c[1]["source"] == "Panzergruppe Ost" && c[1]["target"] == "Armee Mitte"),
+            "{sent:?}"
         );
     }
 
