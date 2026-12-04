@@ -9749,7 +9749,9 @@ const LEG_DAYS: i64 = 14;
 fn item_failed(state: &mut State, item: &Value, key: &str, label: &str, why: &str, now: GameHour) {
     let code = why.split(':').next().unwrap_or("").trim();
     // the land between is not held yet: the item waits for it, the tries are not spent
-    if why.starts_with("skipped:")
+    // a hold (the game refused it and nothing it meets has changed) is a try that failed: it
+    // counts towards giving the item up; the ledger's other skips sent nothing and do not
+    if (why.starts_with("skipped:") && !why.starts_with("skipped: held:"))
         || matches!(
             code,
             "end_not_controlled" | "route_not_controlled" | "leg_built"
@@ -21906,14 +21908,14 @@ mod tests {
         // most 60): in game time, however little wall time passed
         send(&mut state, "hoi4_army_create", START, 0);
         assert_eq!(*tools.0.borrow(), 1);
+        // builder 206: the game moved under the order (an unknown refusal is held until it does)
+        state.inputs_changed();
         let why = send(&mut state, "hoi4_army_create", START + 59 * DAY, 100_000);
         assert_eq!(*tools.0.borrow(), 1);
         assert!(
             why.starts_with("skipped: the last try of this order failed after 47 s on the input; it waits 1 more game days"),
             "{why}"
         );
-        // builder 206: the game moved under the order (an unknown refusal is held until it does)
-        state.inputs_changed();
         send(&mut state, "hoi4_army_create", START + 60 * DAY, 100_001);
         assert_eq!(*tools.0.borrow(), 2);
         // a war order that held the input 9 s rests 9 * 16 game hours (6 days) while a war runs

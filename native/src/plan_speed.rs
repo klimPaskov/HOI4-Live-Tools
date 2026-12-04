@@ -128,6 +128,14 @@ fn day_ms(state: &State, speed: i64) -> f64 {
         .unwrap_or(DAY_MS_DEFAULT[(speed.clamp(1, 5) - 1) as usize]) as f64
 }
 
+/// The day length the heavy weight is judged by at game speed `speed` (plan_run.rs
+/// HEAVY_GAME_DAYS): the measured one, kept within half and twice this Mac's film179 measure, so
+/// one bad sample (a read gap while the game stalled) cannot make every action minor or heavy.
+fn heavy_day_ms(state: &State, speed: i64) -> f64 {
+    let base = DAY_MS_DEFAULT[(speed.clamp(1, 5) - 1) as usize] as f64;
+    day_ms(state, speed).clamp(0.5 * base, 2.0 * base)
+}
+
 /// Whether the measured load leaves the executor time at game speed `speed`; pure but for reads.
 fn light_at(state: &State, speed: i64, now: GameHour, window: GameHour) -> bool {
     state.round.load(now, window) * 1000.0 <= LOAD_SHARE * day_ms(state, speed)
@@ -555,8 +563,8 @@ pub(super) fn step(
     let preparing = super::plan_operation::preparing(state);
     // heavy is weighed against the speed it would be done at (plan_run.rs HEAVY_GAME_DAYS): work
     // the executor cannot do in time at 4 holds 3; work it cannot do in time at 5 keeps 5 off
-    let heavy4 = state.round.heavy_days(day_ms(state, 4));
-    let heavy5 = state.round.heavy_days(day_ms(state, 5));
+    let heavy4 = state.round.heavy_days(heavy_day_ms(state, 4));
+    let heavy5 = state.round.heavy_days(heavy_day_ms(state, 5));
     let window: Vec<GameHour> = heavy4
         .iter()
         .copied()
@@ -591,9 +599,8 @@ pub(super) fn step(
             .done
             .get("spdw:changed_real")
             .is_none_or(|at| real.saturating_sub(*at) >= DWELL_REAL);
-    let since_far = |days: &[GameHour]| {
-        far_at.is_some_and(|at| days.last().is_some_and(|d| *d >= at / 24))
-    };
+    let since_far =
+        |days: &[GameHour]| far_at.is_some_and(|at| days.last().is_some_and(|d| *d >= at / 24));
     let heavy_since_far = since_far(&heavy4) || (far_held && since_far(&heavy5));
     learn_day(state, current + 1, !paused, now, real_ms());
     let light = light_at(state, 4, now, LOAD_WINDOW);
@@ -1353,7 +1360,9 @@ mod tests {
         for day in 0..120 {
             real += 100;
             set_real(real);
-            if step(&mut st, &tools, &plan, "l", t0 + day * DAY).unwrap().is_some()
+            if step(&mut st, &tools, &plan, "l", t0 + day * DAY)
+                .unwrap()
+                .is_some()
                 && st.done.contains_key("spd:phase:far")
             {
                 at5 = Some(day);
