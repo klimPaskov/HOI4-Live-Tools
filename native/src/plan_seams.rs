@@ -1315,13 +1315,22 @@ fn exercise_lane(
         return Ok(None);
     }
     let (wanted, all) = operation_armies(state, tools, plan, now);
-    let wanted = match all {
+    let mut wanted = match all {
         Some(why) => armies
             .iter()
             .map(|a| (text(&a["army"]).to_string(), why.clone()))
             .collect(),
         None => wanted,
     };
+    // A volunteer force's armies are its own step's alone from the plan's start to the recall
+    // (plan_volunteers::own): the lane neither starts nor keeps an exercise on them.
+    for (army, owner) in &state.op_owned {
+        if owner.starts_with("volunteers:") {
+            wanted
+                .entry(army.clone())
+                .or_insert_with(|| format!("volunteer force {owner}"));
+        }
+    }
     // The game's word on the armies this lane started: one that reads not exercising, holds no
     // division it did not hold at the order and was not taken into use, was stopped at the
     // maximum.
@@ -3483,5 +3492,63 @@ mod tests {
             army_case(&memory, &row(2, 1), &free, None, false, 0),
             ArmyCase::Leave(why) if why.contains("in use")
         ));
+    }
+
+    /// Seat D meets seat B (integrator 219, cut4): a volunteer force's armies are its own step's
+    /// alone (plan_volunteers::own puts them in op_owned): the lane starts no exercise on them
+    /// and stops one that runs; the other idle armies still exercise.
+    #[test]
+    fn a_volunteer_force_army_is_not_exercised_by_the_lane() {
+        let mut f = game();
+        f.replies
+            .insert("hoi4_wars", json!({"wars": {"at_war": false}}));
+        f.replies.insert(
+            "hoi4_armies",
+            json!({"armies": [
+                {"army": "Armee Nord", "exercising": false, "division_count": 2,
+                 "divisions": ["1", "2"]},
+                {"army": "Legion Condor", "exercising": false, "division_count": 2,
+                 "divisions": ["3", "4"]},
+                {"army": "Legion Sued", "exercising": true, "division_count": 1,
+                 "divisions": ["5"]}]}),
+        );
+        f.replies.insert(
+            "hoi4_supply",
+            json!({"divisions": [
+                {"army": "Armee Nord", "equipment_fill_min": 1.0, "province_headroom": 2.0},
+                {"army": "Legion Condor", "equipment_fill_min": 1.0, "province_headroom": 2.0},
+                {"army": "Legion Sued", "equipment_fill_min": 1.0, "province_headroom": 2.0}]}),
+        );
+        let plan = json!({});
+        let mut state = State::default();
+        for a in ["Legion Condor", "Legion Sued"] {
+            state
+                .op_owned
+                .insert(a.to_string(), "volunteers:spain".to_string());
+        }
+        for day in 0..4 {
+            let t = START + day * DAY;
+            let _ = step(clocked(&mut state, t), &f, &plan, "l", t).unwrap();
+        }
+        let sent = actions(&f);
+        let names = |a: &Value| -> Vec<String> {
+            a["armies"]
+                .as_array()
+                .map(|l| l.iter().filter_map(|v| v.as_str()).map(str::to_string).collect())
+                .unwrap_or_default()
+        };
+        let started: Vec<String> = sent
+            .iter()
+            .filter(|(_, a)| a["stop_at_max"] == json!(true))
+            .flat_map(|(_, a)| names(a))
+            .collect();
+        assert!(started.iter().any(|n| n == "Armee Nord"), "{sent:?}");
+        assert!(!started.iter().any(|n| n.starts_with("Legion")), "{sent:?}");
+        assert!(
+            sent.iter().any(|(_, a)| a["stop_at_max"] != json!(true)
+                && names(a).iter().any(|n| n == "Legion Sued")),
+            "{sent:?} {:?}",
+            state.seams.notes
+        );
     }
 }
