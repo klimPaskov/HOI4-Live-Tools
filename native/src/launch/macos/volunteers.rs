@@ -69,10 +69,18 @@ impl Action {
     }
 }
 
+/// engineer 231: the live session's own switch. `HOI4_LIVE_TRIAL` names the unvalidated routes a live test runs under
+/// `HOI4_BACKEND=auto` (comma list; `volunteers` opens send/recall here), so the session that passes S25 runs the
+/// campaign's own backend and every other route as the film does. Unset in campaigns until the pass sets LIVE_PASSED.
+pub(super) fn trial(list: Option<&str>) -> bool {
+    list.is_some_and(|l| l.split(',').any(|w| w.trim() == "volunteers"))
+}
+
 pub(super) fn allowed_mode(mode: inproc::Mode) -> Result<()> {
     match mode {
         inproc::Mode::InProcess => Ok(()),
         inproc::Mode::Auto if LIVE_PASSED => Ok(()),
+        inproc::Mode::Auto if trial(std::env::var("HOI4_LIVE_TRIAL").ok().as_deref()) => Ok(()),
         _ => Err(Error::new(
             "volunteers_unvalidated",
             "send_volunteers / recall_volunteers / expeditionary_force run through the in-process module only, and only with \
@@ -371,5 +379,14 @@ mod tests {
         assert_eq!(Action::from_key("recall_volunteers"), Some(Action::Recall));
         assert_eq!(Action::from_key("send_attache"), None);
         assert_eq!(Action::from_key("guarantee"), None);
+    }
+
+    #[test]
+    fn the_live_trial_switch_names_volunteers_only() {
+        assert!(trial(Some("volunteers")));
+        assert!(trial(Some("paradrop, volunteers")));
+        assert!(!trial(Some("volunteer")));
+        assert!(!trial(Some("")));
+        assert!(!trial(None));
     }
 }

@@ -3421,6 +3421,8 @@ fn tick_inner(
     state.bulk = bulk_paths(plan);
     // operations own their armies from their prepare on: worked out before any step orders one
     plan_operation::refresh(state, tools, plan, now);
+    // engineer 231: the volunteer forces own their armies the same way (plan_volunteers.rs)
+    plan_volunteers::own(state, plan);
     // 1. events (they block every other input)
     let events = tools.call("hoi4_events", &json!({}))?;
     if list(&events, "events").is_empty() {

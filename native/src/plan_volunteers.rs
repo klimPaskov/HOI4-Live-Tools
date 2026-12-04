@@ -9,7 +9,7 @@
 //! rule sets decide (`volunteers`, `attaches`: allowed in FAIR on the agent's own initiative, owner 28 Nov).
 use serde_json::{json, Value};
 
-use super::{list, text, GameHour, State, Tools, DAY};
+use super::{list, strings, text, GameHour, State, Tools, DAY};
 use crate::error::Result;
 
 /// How long to wait before pressing again after an error code from the tool: a refusal by the game is retried next
@@ -72,6 +72,18 @@ fn rows_step(
         let id = text(&row["id"]).to_string();
         let base = text(&row["target"]).to_string();
         let kind = text(&row["kind"]);
+        // engineer 231: a recalled force is given back once home: its armies merge into the armies they were raised
+        // from, so their generals and the field marshal are free for the plan's own formations (no reassignment)
+        if kind == "land"
+            && row["form"].is_object()
+            && state.done.contains_key(&format!("volrecalled:{id}"))
+            && !state.done.contains_key(&format!("volreleased:{id}"))
+        {
+            if let Some(step) = release(state, tools, row, &id, lease, now, &mut notes)? {
+                return Ok(Some(step));
+            }
+            continue;
+        }
         if id.is_empty() || base.is_empty() || state.skipped(now, DONE, &id) {
             continue;
         }
@@ -86,7 +98,11 @@ fn rows_step(
             ));
             continue;
         }
-        if !matches!(kind, "land" | "attache") || state.skipped(now, "volunteers_try", &id) {
+        // a force row checks its own weekly retry at the send (raising and leading go on meanwhile)
+        let form = kind == "land" && row["form"].is_object();
+        if !matches!(kind, "land" | "attache")
+            || (!form && state.skipped(now, "volunteers_try", &id))
+        {
             continue;
         }
         // the side helped: fixed once sent, else resolved from the game's countries now
@@ -100,6 +116,8 @@ fn rows_step(
                 let prefs = side_prefs(&row["side"]);
                 match pick_side(&base, &prefs, world.as_ref().unwrap_or(&Value::Null)) {
                     Some(t) => t,
+                    // the force is raised and led before the civil war has its sides; it is sent once one is found
+                    None if form => String::new(),
                     None => {
                         notes.push(format!(
                             "{id}: no side of {base}'s civil war rules by {} yet",
@@ -110,9 +128,28 @@ fn rows_step(
                 }
             }
         };
+        // engineer 231: a land row with `form` raises its own force (armies of the plan's templates, each under the
+        // general chosen once, an army group under the field marshal), sends each army, then fights it abroad on the
+        // host's front (one army-group front, executed); the recall below stays as it was
+        if form {
+            if !rules.allows("volunteers") {
+                continue;
+            }
+            if let Some(step) =
+                force_step(state, tools, row, &id, &tag, ended, lease, now, &mut notes)?
+            {
+                return Ok(Some(step));
+            }
+            if !(sent && ended) {
+                continue;
+            }
+        }
         let (key, args) = match kind {
             "land" => {
-                let army = text(&row["army"]).to_string();
+                let army = match text(&row["army"]) {
+                    "" => form_armies(row).first().cloned().unwrap_or_default(),
+                    a => a.to_string(),
+                };
                 if army.is_empty() {
                     notes.push(format!(
                         "{id}: a land row needs `army` (the hoi4_armies name)"
@@ -128,12 +165,7 @@ fn rows_step(
                     .get(&id)
                     .cloned()
                     .unwrap_or_default();
-                let sent_ids = state
-                    .manage
-                    .volunteer_sent
-                    .get(&id)
-                    .cloned()
-                    .unwrap_or_default();
+                let sent_ids = sent_ids(state, &id);
                 if sent && ended {
                     // the volunteers stand in the receiver's list, in no army of ours: named by id
                     if sent_ids.is_empty() {
@@ -180,6 +212,8 @@ fn rows_step(
                     "recall_volunteers" => {
                         state.skip(now, DONE, &id, FOREVER);
                         state.manage.volunteer_rest.remove(&id);
+                        // engineer 231: the force is the plan's ordinary armies again once home
+                        state.done.insert(format!("volrecalled:{id}"), now);
                     }
                     "send_attache" => {
                         state.skip(now, DONE, &id, FOREVER);
@@ -257,6 +291,763 @@ fn rows_step(
         super::plan_manage::note(state, "volunteers", notes.join("; "));
     }
     Ok(None)
+}
+
+/// engineer 231: the names of the armies a land row's `form` raises, in order.
+fn form_armies(row: &Value) -> Vec<String> {
+    list(&row["form"], "armies")
+        .iter()
+        .map(|a| text(&a["army"]).to_string())
+        .filter(|a| !a.is_empty())
+        .collect()
+}
+
+/// engineer 231: the army group a land row's `form` puts its armies in (two or more armies).
+fn form_group(row: &Value) -> Option<String> {
+    let g = text(&row["form"]["group"]["name"]);
+    (!g.is_empty() && form_armies(row).len() >= 2).then(|| g.to_string())
+}
+
+/// engineer 231: the division ids a row sent (memory, else the persisted done-memory `volid:<row>:<id>`).
+fn sent_ids(state: &State, id: &str) -> Vec<String> {
+    if let Some(v) = state
+        .manage
+        .volunteer_sent
+        .get(id)
+        .filter(|v| !v.is_empty())
+    {
+        return v.clone();
+    }
+    let prefix = format!("volid:{id}:");
+    let mut v: Vec<String> = state
+        .done
+        .keys()
+        .filter_map(|k| k.strip_prefix(&prefix).map(str::to_string))
+        .collect();
+    v.sort();
+    v
+}
+
+/// engineer 231: the armies and the army group of the plan's volunteer forces are theirs alone from the plan's start to
+/// the recall: the layout, gather, merge, exercise and war steps neither see nor order them (the operations' own
+/// ownership map, refreshed each tick; called right after it). The force's own step orders them (op_acting).
+pub(super) fn own(state: &mut State, plan: &Value) {
+    for row in list(plan, "volunteers") {
+        let id = text(&row["id"]);
+        if id.is_empty()
+            || !row["form"].is_object()
+            || state.done.contains_key(&format!("volreleased:{id}"))
+        {
+            continue;
+        }
+        let owner = format!("volunteers:{id}");
+        for a in form_armies(row).into_iter().chain(form_group(row)) {
+            state.op_owned.entry(a).or_insert_with(|| owner.clone());
+        }
+    }
+}
+
+/// The game hour a key of the done-memory was set (None: never).
+fn done_at(state: &State, key: &str) -> Option<GameHour> {
+    state.done.get(key).copied()
+}
+
+/// One order to an army the volunteers own (the operations' guard lets the owner through).
+fn own_act(
+    state: &mut State,
+    tools: &dyn Tools,
+    lease: &str,
+    name: &str,
+    args: Value,
+) -> Result<(bool, String)> {
+    let was = state.op_acting;
+    state.op_acting = true;
+    let r = state.act(tools, lease, name, args, "vol");
+    state.op_acting = was;
+    r
+}
+
+/// The general a force's army (or army group) gets: the first of the plan's `prefer` list the game offers now (not
+/// leading another army or group, his army role visible), with the plan's reasons; None while none is free.
+fn choose_leader(
+    state: &mut State,
+    tools: &dyn Tools,
+    prefer: &[String],
+    for_army: &str,
+    now: GameHour,
+) -> Option<(String, String)> {
+    let read = tools.call("hoi4_commanders", &json!({})).ok()?;
+    let rows = list(&read, "commanders");
+    let mut passed = Vec::new();
+    for want in prefer {
+        let Some(c) = rows.iter().find(|c| text(&c["name"]) == want.as_str()) else {
+            passed.push(format!("{want}: not in the roster"));
+            continue;
+        };
+        let taken = c["assigned_to"]["name"]
+            .as_str()
+            .is_some_and(|n| n != for_army);
+        if taken {
+            passed.push(format!("{want}: leads {}", text(&c["assigned_to"]["name"])));
+            continue;
+        }
+        if !super::plan_formations::role_visible(state, tools, c, now) {
+            passed.push(format!(
+                "{want}: his army role is hidden until {}",
+                c["visible_when"]
+            ));
+            continue;
+        }
+        return Some((want.clone(), passed.join("; ")));
+    }
+    None
+}
+
+/// engineer 231: the force of a land row with `form`, one action a step:
+/// 1. RAISE each army of `form.armies` that stands nowhere yet: `form.divisions` divisions (per army) of the
+///    `form.templates` (in that order) detached from the home armies no operation owns, renamed to the plan's name;
+/// 2. its GENERAL once: the first of the army's `general` list free now (chosen once and kept: no churn; the plan says
+///    why in `form.why`);
+/// 3. two or more armies: one ARMY GROUP named `form.group.name` under the first free `form.group.field_marshal`
+///    (promoted first when `promote` and he is no field marshal yet: PROMOTE_LEADER_CP_COST);
+/// 4. SEND each army while `when` holds and the host is at war (one army a call, the game's own check decides);
+/// 5. FIGHT: once arrived (the transfer days past), the group (or the lone army) gets ONE front along the host's
+///    border with its enemy (hoi4_army_front against + host) and executes it; a front gone is drawn again after two
+///    weeks, never more often.
+#[allow(clippy::too_many_arguments)]
+fn force_step(
+    state: &mut State,
+    tools: &dyn Tools,
+    row: &Value,
+    id: &str,
+    tag: &str,
+    ended: bool,
+    lease: &str,
+    now: GameHour,
+    notes: &mut Vec<String>,
+) -> Result<Option<String>> {
+    if ended || state.skipped(now, "volforce", id) {
+        return Ok(None);
+    }
+    let form = &row["form"];
+    let prepare = if form["prepare"].is_null() {
+        &row["when"]
+    } else {
+        &form["prepare"]
+    };
+    if !prepare.is_null()
+        && super::judge(state, tools, prepare, now) != crate::plan_predicate::Truth::True
+    {
+        return Ok(None);
+    }
+    let names = form_armies(row);
+    if names.is_empty() {
+        notes.push(format!("{id}: form.armies names no army"));
+        return Ok(None);
+    }
+    let abroad = sent_ids(state, id);
+    let mut q = json!({"threat": false});
+    if !abroad.is_empty() {
+        q["abroad"] = json!(abroad);
+    }
+    let roster = tools.call("hoi4_armies", &q)?;
+    let row_of = |n: &str| -> Option<Value> {
+        list(&roster, "armies")
+            .iter()
+            .find(|a| text(&a["army"]) == n)
+            .cloned()
+    };
+    let sent_army = |state: &State, n: &str| state.done.contains_key(&format!("volsent:{id}:{n}"));
+    // 1. raise
+    for (k, n) in names.iter().enumerate() {
+        if sent_army(state, n) || row_of(n).is_some() {
+            continue;
+        }
+        if state.skipped(now, "volraise", n) {
+            return Ok(None);
+        }
+        return raise(state, tools, row, n, k, &roster, lease, now).map(Some);
+    }
+    // 2. each army's general, once
+    for (k, n) in names.iter().enumerate() {
+        let key = format!("volgen:{n}");
+        if state.done.contains_key(&key) || state.skipped(now, "volgen", n) {
+            continue;
+        }
+        let prefer = strings(&list(form, "armies")[k], "general");
+        let have = row_of(n).and_then(|a| a["commander"].as_str().map(str::to_string));
+        if let Some(h) = &have {
+            if prefer.is_empty() || prefer.contains(h) {
+                state.done.insert(key, now);
+                continue;
+            }
+        }
+        if prefer.is_empty() || sent_army(state, n) {
+            continue;
+        }
+        let Some((general, passed)) = choose_leader(state, tools, &prefer, n, now) else {
+            state.skip(now, "volgen", n, 7 * DAY);
+            notes.push(format!(
+                "{id}: no general of {prefer:?} is free for {n} (asked again in a week)"
+            ));
+            continue;
+        };
+        let (ok, why) = own_act(
+            state,
+            tools,
+            lease,
+            "hoi4_army_commander",
+            json!({"army": n, "general": general}),
+        )?;
+        if ok {
+            state.done.insert(key, now);
+        } else {
+            state.skip(now, "volgen", n, 7 * DAY);
+        }
+        let skipped = if passed.is_empty() {
+            String::new()
+        } else {
+            format!(" (passed over: {passed})")
+        };
+        let line = format!(
+            "volunteers {id}: general {general} -> {n}: {ok} {why}{skipped}; why: {}",
+            text(&form["why"])
+        );
+        super::plan_manage::note(state, "volunteers_force", line.clone());
+        return Ok(Some(line));
+    }
+    // 3. the army group and its field marshal
+    if let Some(group) = form_group(row) {
+        let home: Vec<Value> = names
+            .iter()
+            .filter(|n| !sent_army(state, n))
+            .filter_map(|n| row_of(n))
+            .collect();
+        let gkey = format!("volgroup:{id}");
+        if !state.done.contains_key(&gkey)
+            && home.len() == names.len()
+            && !state.skipped(now, "volgroup", id)
+        {
+            let parents: Vec<&str> = home.iter().map(|a| text(&a["army_group"])).collect();
+            if parents.iter().all(|p| *p == group) {
+                state.done.insert(gkey.clone(), now);
+            } else if !parents[0].is_empty() && parents.iter().all(|p| *p == parents[0]) {
+                let from = parents[0].to_string();
+                let (ok, why) = own_act(
+                    state,
+                    tools,
+                    lease,
+                    "hoi4_army_rename",
+                    json!({"army": from, "name": group}),
+                )?;
+                if ok {
+                    state.done.insert(gkey.clone(), now);
+                } else {
+                    state.skip(now, "volgroup", id, 7 * DAY);
+                }
+                return Ok(Some(format!(
+                    "volunteers {id}: army group {from} named {group}: {ok} {why}"
+                )));
+            } else {
+                let (ok, why) = own_act(
+                    state,
+                    tools,
+                    lease,
+                    "hoi4_army_group_create",
+                    json!({"armies": names}),
+                )?;
+                if !ok {
+                    state.skip(now, "volgroup", id, 7 * DAY);
+                }
+                return Ok(Some(format!(
+                    "volunteers {id}: army group of {names:?}: {ok} {why}"
+                )));
+            }
+        }
+        let fkey = format!("volfm:{id}");
+        if state.done.contains_key(&gkey)
+            && !state.done.contains_key(&fkey)
+            && !state.skipped(now, "volfm", id)
+        {
+            let spec = &form["group"];
+            let prefer = strings(spec, "field_marshal");
+            let have = list(&roster, "army_groups")
+                .iter()
+                .find(|g| text(&g["army_group"]) == group)
+                .and_then(|g| g["field_marshal"].as_str().map(str::to_string));
+            match have {
+                Some(h) if prefer.is_empty() || prefer.contains(&h) => {
+                    state.done.insert(fkey, now);
+                }
+                _ if prefer.is_empty() => {}
+                _ => {
+                    let Some((fm, passed)) = choose_leader(state, tools, &prefer, &group, now)
+                    else {
+                        state.skip(now, "volfm", id, 7 * DAY);
+                        notes.push(format!(
+                            "{id}: no field marshal of {prefer:?} is free for {group}"
+                        ));
+                        return Ok(None);
+                    };
+                    let pkey = format!("volprom:{fm}");
+                    if spec["promote"].as_bool() == Some(true) && !state.done.contains_key(&pkey) {
+                        let (ok, why) = state.act(
+                            tools,
+                            lease,
+                            "hoi4_general_trait",
+                            json!({"general": fm, "promote": true}),
+                            "vol",
+                        )?;
+                        let code = super::plan_military::code(&why).to_string();
+                        match super::plan_seams::promotion_answer(ok, &code) {
+                            super::plan_seams::PromotionAnswer::Done => {
+                                state.done.insert(pkey, now);
+                            }
+                            super::plan_seams::PromotionAnswer::WaitPower => {
+                                let days = super::plan_military::cp_wait_days(&why);
+                                state.skip(now, "volfm", id, days.max(1) * DAY);
+                            }
+                            // no route or a refusal: tried at most FM_TRIES times, then the group stands
+                            // without a field marshal (its armies keep their generals): no repeated refusal
+                            _ => {
+                                if give_up(state, id, now) {
+                                    notes.push(format!("{id}: {fm} could not be promoted ({why}): {group} stands without a field marshal"));
+                                } else {
+                                    state.skip(now, "volfm", id, 14 * DAY);
+                                }
+                            }
+                        }
+                        return Ok(Some(format!("volunteers {id}: promote {fm} to field marshal for {group}: {ok} {why}")));
+                    }
+                    let (ok, why) = own_act(
+                        state,
+                        tools,
+                        lease,
+                        "hoi4_army_commander",
+                        json!({"army": group, "general": fm}),
+                    )?;
+                    if ok {
+                        state.done.insert(fkey, now);
+                    } else if !give_up(state, id, now) {
+                        state.skip(now, "volfm", id, 7 * DAY);
+                    }
+                    let skipped = if passed.is_empty() {
+                        String::new()
+                    } else {
+                        format!(" (passed over: {passed})")
+                    };
+                    let line = format!(
+                        "volunteers {id}: field marshal {fm} -> {group}: {ok} {why}{skipped}"
+                    );
+                    super::plan_manage::note(state, "volunteers_force", line.clone());
+                    return Ok(Some(line));
+                }
+            }
+        }
+    }
+    // 4. send, once the war is on
+    let open = row["when"].is_null()
+        || super::judge(state, tools, &row["when"], now) == crate::plan_predicate::Truth::True;
+    let unsent: Vec<String> = names
+        .iter()
+        .filter(|n| !sent_army(state, n))
+        .cloned()
+        .collect();
+    if open && !unsent.is_empty() && !state.skipped(now, "volunteers_try", id) {
+        let world = countries(tools);
+        let host_at_war = list(&world, "countries")
+            .iter()
+            .find(|c| text(&c["tag"]) == tag)
+            .is_some_and(|c| c["at_war_with"].as_array().is_some_and(|w| !w.is_empty()));
+        if !host_at_war {
+            state.skip(now, "volunteers_try", id, 7 * DAY);
+            notes.push(if tag.is_empty() {
+                format!("{id}: no side of the civil war to help yet: the host is at war with nobody (no volunteers can go)")
+            } else {
+                format!("{id}: {tag} is at war with nobody yet (no volunteers can go)")
+            });
+            return Ok(None);
+        }
+        for n in &unsent {
+            // the general goes with his army: an army whose general is not settled waits (a week at most)
+            let settled = state.done.contains_key(&format!("volgen:{n}"))
+                || strings(
+                    &list(form, "armies")[names.iter().position(|x| x == n).unwrap_or(0)],
+                    "general",
+                )
+                .is_empty()
+                || done_at(state, &format!("volfirst:{id}")).is_some_and(|t| now >= t + 7 * DAY);
+            if row_of(n).is_none() {
+                continue;
+            }
+            if !settled {
+                state.done.entry(format!("volfirst:{id}")).or_insert(now);
+                continue;
+            }
+            let args = json!({"action": "send_volunteers", "army": n, "country": tag,
+                "request_id": format!("vol-send-{id}-{n}-{now}"), "lease_token": lease});
+            return Ok(Some(match tools.call("hoi4_diplomacy_act", &args) {
+                Ok(body) => {
+                    let gone = strs(&body["receipt"]["detail"]["sent"]);
+                    for d in &gone {
+                        state.done.insert(format!("volid:{id}:{d}"), now);
+                    }
+                    state
+                        .manage
+                        .volunteer_sent
+                        .entry(id.to_string())
+                        .or_default()
+                        .extend(gone.iter().cloned());
+                    state
+                        .manage
+                        .volunteer_side
+                        .insert(id.to_string(), tag.to_string());
+                    state.done.insert(format!("volsent:{id}:{n}"), now);
+                    state.skip(now, SENT, id, FOREVER);
+                    let line = format!("volunteers {id}: send_volunteers {n} -> {tag} ({} division(s) left: {gone:?})", gone.len());
+                    super::plan_manage::note(state, "volunteers_force", line.clone());
+                    line
+                }
+                Err(e) => {
+                    state.skip(now, "volunteers_try", id, retry_after(e.code));
+                    format!(
+                        "volunteers {id}: send_volunteers {n} -> {tag}: {} ({})",
+                        e.code, e.message
+                    )
+                }
+            }));
+        }
+    }
+    // 5. fight abroad: one front of the host against its enemy, executed
+    let arrived: Vec<String> = names
+        .iter()
+        .filter(|n| {
+            done_at(state, &format!("volsent:{id}:{n}")).is_some_and(|t| now >= t + ARRIVAL)
+        })
+        .cloned()
+        .collect();
+    if arrived.is_empty() || state.skipped(now, "volfront", id) {
+        return Ok(None);
+    }
+    let rows: Vec<Value> = arrived.iter().filter_map(|n| row_of(n)).collect();
+    if rows.is_empty() {
+        state.skip(now, "volfront", id, 7 * DAY);
+        notes.push(format!(
+            "{id}: {arrived:?} not readable abroad ({} division id(s) registered): no front can be drawn",
+            abroad.len()
+        ));
+        return Ok(None);
+    }
+    // the order goes to the army group the volunteers stand in (the field marshal divides it), else the army
+    let group = rows[0]["army_group"]
+        .as_str()
+        .filter(|g| !g.is_empty())
+        .map(str::to_string);
+    let (target, has_plan, executing) = match &group {
+        Some(g) => {
+            let gr = list(&roster, "army_groups")
+                .iter()
+                .find(|x| text(&x["army_group"]) == g)
+                .cloned();
+            let has = gr
+                .as_ref()
+                .is_some_and(|x| x["plan"].as_array().is_some_and(|p| !p.is_empty()));
+            let exe = gr
+                .as_ref()
+                .and_then(|x| x["plan"].as_array())
+                .is_some_and(|p| p.iter().any(|o| o["executing"].as_bool() == Some(true)));
+            (g.clone(), has, exe)
+        }
+        None => {
+            let a = &rows[0];
+            let has = a["battle_plan_orders"].as_i64().unwrap_or(0) > 0;
+            (
+                text(&a["army"]).to_string(),
+                has,
+                a["plan_executing"].as_bool() == Some(true),
+            )
+        }
+    };
+    if has_plan && executing {
+        return Ok(None);
+    }
+    state.skip(now, "volfront", id, FRONT_AGAIN);
+    if has_plan {
+        let (ok, why) = own_act(
+            state,
+            tools,
+            lease,
+            "hoi4_army_plan",
+            json!({"army": target, "execute": true}),
+        )?;
+        return Ok(Some(format!(
+            "volunteers {id}: {target} executes its front in {tag}'s war: {ok} {why}"
+        )));
+    }
+    let world = countries(tools);
+    let Some(enemy) = enemy_of(tag, &world) else {
+        notes.push(format!("{id}: {tag} is at war with nobody: no front"));
+        return Ok(None);
+    };
+    let at = rows[0]["main_state"].as_i64().unwrap_or(0);
+    if at <= 0 {
+        notes.push(format!(
+            "{id}: {target} stands in no state yet (in transit)"
+        ));
+        state.skip(now, "volfront", id, 2 * DAY);
+        return Ok(None);
+    }
+    let (ok, why) = own_act(
+        state,
+        tools,
+        lease,
+        "hoi4_army_front",
+        json!({"army": target, "state_id": at, "against": enemy, "host": tag}),
+    )?;
+    let mut line =
+        format!("volunteers {id}: {target} front along {tag}'s border with {enemy}: {ok} {why}");
+    if ok {
+        let (ok2, why2) = own_act(
+            state,
+            tools,
+            lease,
+            "hoi4_army_plan",
+            json!({"army": target, "execute": true}),
+        )?;
+        line.push_str(&format!("; executed: {ok2} {why2}"));
+    }
+    super::plan_manage::note(state, "volunteers_force", line.clone());
+    Ok(Some(line))
+}
+
+/// Days after the recall before the force is looked for at home: VOLUNTEERS_RECALL_DAYS_PER_UNIT 2 a division (at most
+/// 4 here) plus the transfer (VOLUNTEERS_TRANSFER_SPEED 14) and margin.
+const HOME_AFTER: GameHour = 24 * DAY;
+/// How long a release may keep trying before the force is left to the plan's ordinary steps as it stands.
+const RELEASE_GIVE_UP: GameHour = 90 * DAY;
+
+/// engineer 231: the recalled force goes back to the plan: each army home merges into the army it was raised from
+/// (the done-memory `voldonor:<army>:<donor>`), so the empty army and its group disappear and the general and field
+/// marshal are free for the formations the plan gives them later (Kleist's Panzergruppe Süd, Manstein's army after
+/// Poland): the plan's own steps assign them without reassigning anyone.
+#[allow(clippy::too_many_arguments)]
+fn release(
+    state: &mut State,
+    tools: &dyn Tools,
+    row: &Value,
+    id: &str,
+    lease: &str,
+    now: GameHour,
+    notes: &mut Vec<String>,
+) -> Result<Option<String>> {
+    let since = done_at(state, &format!("volrecalled:{id}")).unwrap_or(now);
+    if now < since + HOME_AFTER || state.skipped(now, "volrelease", id) {
+        return Ok(None);
+    }
+    let names = form_armies(row);
+    let roster = tools.call("hoi4_armies", &json!({"threat": false}))?;
+    let present = |n: &str| {
+        list(&roster, "armies")
+            .iter()
+            .any(|a| text(&a["army"]) == n)
+    };
+    let left: Vec<String> = names.iter().filter(|n| present(n)).cloned().collect();
+    if left.is_empty() || now >= since + RELEASE_GIVE_UP {
+        state.done.insert(format!("volreleased:{id}"), now);
+        let line = if left.is_empty() {
+            format!("volunteers {id}: the force is home and merged back; its armies are the plan's again")
+        } else {
+            format!(
+                "volunteers {id}: {left:?} not merged back in {} days: left to the plan's steps as they stand",
+                RELEASE_GIVE_UP / DAY
+            )
+        };
+        super::plan_manage::note(state, "volunteers_force", line.clone());
+        return Ok(Some(line));
+    }
+    let n = &left[0];
+    let prefix = format!("voldonor:{n}:");
+    let donor = state
+        .done
+        .keys()
+        .find_map(|k| k.strip_prefix(&prefix).map(str::to_string));
+    let Some(donor) = donor.filter(|d| present(d)) else {
+        // the army it came from is gone: the next force army takes it, else it stays an army of the plan's own
+        if let Some(other) = left.get(1).cloned() {
+            let (ok, why) = own_act(
+                state,
+                tools,
+                lease,
+                "hoi4_army_merge",
+                json!({"source": n, "target": other}),
+            )?;
+            if !ok {
+                state.skip(now, "volrelease", id, 7 * DAY);
+            }
+            return Ok(Some(format!(
+                "volunteers {id}: {n} merges into {other} (the army it was raised from is gone): {ok} {why}"
+            )));
+        }
+        state.done.insert(format!("volreleased:{id}"), now);
+        notes.push(format!(
+            "{id}: {n} stays an army of its own (the army it was raised from is gone)"
+        ));
+        return Ok(None);
+    };
+    let (ok, why) = own_act(
+        state,
+        tools,
+        lease,
+        "hoi4_army_merge",
+        json!({"source": n, "target": donor}),
+    )?;
+    if !ok {
+        state.skip(now, "volrelease", id, 7 * DAY);
+    }
+    let line = format!("volunteers {id}: home: {n} merges back into {donor}: {ok} {why}");
+    super::plan_manage::note(state, "volunteers_force", line.clone());
+    Ok(Some(line))
+}
+
+/// Refused field-marshal steps (promotion or assignment) a force tries before it goes on without one.
+const FM_TRIES: usize = 3;
+
+/// Count one refused field-marshal step; at FM_TRIES the step is closed (`volfm:<id>` done) and true is returned.
+fn give_up(state: &mut State, id: &str, now: GameHour) -> bool {
+    let prefix = format!("volfmtry:{id}:");
+    let n = state.done.keys().filter(|k| k.starts_with(&prefix)).count() + 1;
+    state.done.insert(format!("{prefix}{n}"), now);
+    if n >= FM_TRIES {
+        state.done.insert(format!("volfm:{id}"), now);
+        return true;
+    }
+    false
+}
+
+/// Transfer days (VOLUNTEERS_TRANSFER_SPEED 14 in 1.20.1) and two days' margin before the force is looked for abroad.
+const ARRIVAL: GameHour = 16 * DAY;
+/// How soon a front the volunteers lost (or never got) is drawn again.
+const FRONT_AGAIN: GameHour = 14 * DAY;
+
+/// The host's enemy: the country at war with it that holds the most states (a civil war's other side).
+pub(super) fn enemy_of(host: &str, world: &Value) -> Option<String> {
+    list(world, "countries")
+        .iter()
+        .filter(|c| {
+            c["at_war_with"]
+                .as_array()
+                .is_some_and(|w| w.iter().any(|t| t.as_str() == Some(host)))
+        })
+        .max_by_key(|c| c["states"].as_i64().unwrap_or(0))
+        .map(|c| text(&c["tag"]).to_string())
+}
+
+/// Raise one army of the force: `form.divisions` divisions of `form.templates` (first template first) from the home
+/// armies no operation or other force owns (the one holding most of them first), detached as one new army and given
+/// the plan's name in the same step (a nameless army would be raised again).
+#[allow(clippy::too_many_arguments)]
+fn raise(
+    state: &mut State,
+    tools: &dyn Tools,
+    row: &Value,
+    name: &str,
+    k: usize,
+    roster: &Value,
+    lease: &str,
+    now: GameHour,
+) -> Result<String> {
+    let form = &row["form"];
+    let id = text(&row["id"]);
+    let templates = strings(form, "templates");
+    let per = form["divisions"].as_u64().unwrap_or(1).clamp(1, 18) as usize;
+    let present: Vec<String> = list(roster, "armies")
+        .iter()
+        .map(|a| text(&a["army"]).to_string())
+        .collect();
+    let supply = tools.call("hoi4_supply", &json!({}))?;
+    let divs = list(&supply, "divisions");
+    // per donor army: its divisions of the templates, the plan's template order first
+    let mut best: Option<(String, Vec<String>)> = None;
+    for donor in &present {
+        if state.op_owned.contains_key(donor) || donor == name {
+            continue;
+        }
+        let mut pick: Vec<(usize, String)> = divs
+            .iter()
+            .filter(|d| text(&d["army"]) == donor.as_str())
+            .filter_map(|d| {
+                let t = text(&d["template"]);
+                templates
+                    .iter()
+                    .position(|x| x == t)
+                    .map(|p| (p, text(&d["id"]).to_string()))
+            })
+            .filter(|(_, i)| !i.is_empty())
+            .collect();
+        pick.sort();
+        let size = list(roster, "armies")
+            .iter()
+            .find(|a| text(&a["army"]) == donor.as_str())
+            .and_then(|a| a["division_count"].as_u64())
+            .unwrap_or(0) as usize;
+        let ids: Vec<String> = pick.into_iter().map(|(_, i)| i).take(per).collect();
+        // the donor keeps a division (the game keeps a lone division in its army)
+        if ids.is_empty() || ids.len() >= size {
+            continue;
+        }
+        if best.as_ref().is_none_or(|(_, b)| ids.len() > b.len()) {
+            best = Some((donor.clone(), ids));
+        }
+    }
+    let Some((donor, pick)) = best else {
+        state.skip(now, "volraise", name, 7 * DAY);
+        return Ok(format!(
+            "volunteers {id}: no home army holds divisions of {templates:?} for {name} (asked again in a week)"
+        ));
+    };
+    let (ok, why) = state.act(
+        tools,
+        lease,
+        "hoi4_army_detach",
+        json!({"army": donor, "divisions": pick}),
+        "vol",
+    )?;
+    if !ok {
+        state.skip(now, "volraise", name, 3 * DAY);
+        return Ok(format!(
+            "volunteers {id}: raise {name} (army {}) from {donor}: {ok} {why}",
+            k + 1
+        ));
+    }
+    let after = tools.call("hoi4_armies", &json!({"threat": false}))?;
+    let Some(new) = list(&after, "armies")
+        .iter()
+        .map(|a| text(&a["army"]).to_string())
+        .find(|n| !present.contains(n))
+    else {
+        state.skip(now, "volraise", name, DAY);
+        return Ok(format!(
+            "volunteers {id}: raise {name}: detached from {donor}, no new army seen"
+        ));
+    };
+    // the army it goes back to after the recall (release)
+    state.done.insert(format!("voldonor:{name}:{donor}"), now);
+    let (ok2, why2) = own_act(
+        state,
+        tools,
+        lease,
+        "hoi4_army_rename",
+        json!({"army": new, "name": name}),
+    )?;
+    if !ok2 {
+        state.skip(now, "volraise", name, 3 * DAY);
+    }
+    let line = format!(
+        "volunteers {id}: raised {name} from {donor}: {} division(s) {pick:?} ({ok} {why}); named {name}: {ok2} {why2}",
+        pick.len()
+    );
+    super::plan_manage::note(state, "volunteers_force", line.clone());
+    Ok(line)
 }
 
 /// The strings of a JSON array (missing or not an array: none).
@@ -605,5 +1396,390 @@ mod tests {
     fn refusals_retry_weekly_and_a_missing_route_monthly() {
         assert_eq!(retry_after("refused_by_game"), 7 * DAY);
         assert_eq!(retry_after("volunteers_unvalidated"), 30 * DAY);
+    }
+
+    /// engineer 231: a small game for the force: armies (home and abroad), the supply read's divisions, the
+    /// commanders, the civil war, and the orders the force sends.
+    struct Force {
+        calls: std::cell::RefCell<Vec<(String, Value)>>,
+        armies: std::cell::RefCell<Vec<Value>>,
+        groups: std::cell::RefCell<Vec<Value>>,
+        abroad: std::cell::RefCell<Vec<String>>,
+        at_war: bool,
+    }
+    impl Force {
+        fn new(at_war: bool) -> Self {
+            Force {
+                calls: Default::default(),
+                armies: std::cell::RefCell::new(vec![
+                    json!({"army": "Panzergruppe Ost", "army_group": null, "commander": "Heinz Guderian",
+                        "division_count": 4, "divisions": ["p1", "p2", "p3", "m1"], "main_state": 64,
+                        "battle_plan_orders": 0}),
+                    json!({"army": "Armee Mitte", "army_group": null, "commander": "Günther von Kluge",
+                        "division_count": 2, "divisions": ["i1", "i2"], "main_state": 66, "battle_plan_orders": 0}),
+                ]),
+                groups: Default::default(),
+                abroad: Default::default(),
+                at_war,
+            }
+        }
+        fn names(&self) -> Vec<String> {
+            self.calls
+                .borrow()
+                .iter()
+                .map(|(n, a)| match n.as_str() {
+                    "hoi4_diplomacy_act" => format!("{n}:{}", text(&a["action"])),
+                    _ => n.clone(),
+                })
+                .collect()
+        }
+        fn army_mut<R>(&self, name: &str, f: impl FnOnce(&mut Value) -> R) -> Option<R> {
+            self.armies
+                .borrow_mut()
+                .iter_mut()
+                .find(|a| text(&a["army"]) == name)
+                .map(f)
+        }
+    }
+    impl Tools for Force {
+        fn call(&self, name: &str, args: &Value) -> Result<Value> {
+            let ok = Ok(json!({"receipt": {"status": "Verified"}}));
+            match name {
+                "hoi4_armies" => {
+                    let abroad: Vec<String> = strings(args, "abroad");
+                    let rows: Vec<Value> = self
+                        .armies
+                        .borrow()
+                        .iter()
+                        .filter(|a| {
+                            a["abroad"].as_bool() != Some(true)
+                                || strings(a, "divisions").iter().all(|d| abroad.contains(d))
+                        })
+                        .cloned()
+                        .collect();
+                    return Ok(
+                        json!({"armies": rows, "army_groups": self.groups.borrow().clone()}),
+                    );
+                }
+                "hoi4_supply" => {
+                    let mut divs = Vec::new();
+                    for a in self.armies.borrow().iter() {
+                        for d in strings(a, "divisions") {
+                            let t = if d.starts_with('p') {
+                                "Panzer-Division"
+                            } else if d.starts_with('m') {
+                                "Infanterie-Division (mot.)"
+                            } else {
+                                "Infanterie-Division"
+                            };
+                            divs.push(json!({"id": d, "army": a["army"], "template": t}));
+                        }
+                    }
+                    return Ok(json!({"divisions": divs}));
+                }
+                "hoi4_commanders" => {
+                    return Ok(json!({"commanders": [
+                    {"name": "Heinz Guderian", "assigned_to": {"kind": "army", "name": "Panzergruppe Ost"}},
+                    {"name": "Ewald von Kleist", "assigned_to": null},
+                    {"name": "Erich von Manstein", "assigned_to": null},
+                    {"name": "Fedor von Bock", "assigned_to": null}]}))
+                }
+                "hoi4_diplomacy_countries" => {
+                    return Ok(if self.at_war {
+                        spain_at_war()
+                    } else {
+                        json!({"countries": [{"tag": "SPR", "ideology": "democratic", "states": 26, "at_war_with": []}]})
+                    })
+                }
+                _ => {}
+            }
+            self.calls
+                .borrow_mut()
+                .push((name.to_string(), args.clone()));
+            match name {
+                "hoi4_army_detach" => {
+                    let pick = strings(args, "divisions");
+                    self.army_mut(text(&args["army"]), |a| {
+                        let left: Vec<String> = strings(a, "divisions")
+                            .into_iter()
+                            .filter(|d| !pick.contains(d))
+                            .collect();
+                        a["division_count"] = json!(left.len());
+                        a["divisions"] = json!(left);
+                    });
+                    let n = self.armies.borrow().len() + 1;
+                    self.armies.borrow_mut().push(json!({"army": format!("Army {n}"), "army_group": null,
+                        "commander": null, "division_count": pick.len(), "divisions": pick, "main_state": 64,
+                        "battle_plan_orders": 0}));
+                    ok
+                }
+                "hoi4_army_rename" => {
+                    let (from, to) = (
+                        text(&args["army"]).to_string(),
+                        text(&args["name"]).to_string(),
+                    );
+                    if self.army_mut(&from, |a| a["army"] = json!(to)).is_none() {
+                        for g in self
+                            .groups
+                            .borrow_mut()
+                            .iter_mut()
+                            .filter(|g| text(&g["army_group"]) == from)
+                        {
+                            g["army_group"] = json!(to);
+                        }
+                        for a in self
+                            .armies
+                            .borrow_mut()
+                            .iter_mut()
+                            .filter(|a| text(&a["army_group"]) == from)
+                        {
+                            a["army_group"] = json!(to);
+                        }
+                    }
+                    ok
+                }
+                "hoi4_army_commander" => {
+                    let (army, g) = (text(&args["army"]).to_string(), args["general"].clone());
+                    if self
+                        .army_mut(&army, |a| a["commander"] = g.clone())
+                        .is_none()
+                    {
+                        for x in self
+                            .groups
+                            .borrow_mut()
+                            .iter_mut()
+                            .filter(|x| text(&x["army_group"]) == army)
+                        {
+                            x["field_marshal"] = g.clone();
+                        }
+                    }
+                    ok
+                }
+                "hoi4_army_group_create" => {
+                    for n in strings(args, "armies") {
+                        self.army_mut(&n, |a| a["army_group"] = json!("Army Group 1"));
+                    }
+                    self.groups.borrow_mut().push(
+                        json!({"army_group": "Army Group 1", "field_marshal": null, "plan": []}),
+                    );
+                    ok
+                }
+                "hoi4_diplomacy_act" if text(&args["action"]) == "send_volunteers" => {
+                    let army = text(&args["army"]).to_string();
+                    let ids = self
+                        .army_mut(&army, |a| {
+                            a["abroad"] = json!(true);
+                            a["main_state"] = json!(175);
+                            strings(a, "divisions")
+                        })
+                        .unwrap_or_default();
+                    self.abroad.borrow_mut().extend(ids.iter().cloned());
+                    Ok(json!({"receipt": {"status": "Reached", "detail": {"sent": ids}}}))
+                }
+                "hoi4_army_front" => {
+                    let target = text(&args["army"]).to_string();
+                    for g in self
+                        .groups
+                        .borrow_mut()
+                        .iter_mut()
+                        .filter(|g| text(&g["army_group"]) == target)
+                    {
+                        g["plan"] = json!([{"kind": "front", "id": 1, "executing": false}]);
+                    }
+                    ok
+                }
+                "hoi4_army_merge" => {
+                    let src = text(&args["source"]).to_string();
+                    self.armies.borrow_mut().retain(|a| text(&a["army"]) != src);
+                    ok
+                }
+                "hoi4_army_plan" => {
+                    let target = text(&args["army"]).to_string();
+                    for g in self
+                        .groups
+                        .borrow_mut()
+                        .iter_mut()
+                        .filter(|g| text(&g["army_group"]) == target)
+                    {
+                        g["plan"] = json!([{"kind": "front", "id": 1, "executing": true}]);
+                    }
+                    ok
+                }
+                _ => ok,
+            }
+        }
+    }
+
+    fn force_plan() -> Value {
+        json!({"volunteers": [{"id": "vol_spain", "target": "SPR", "side": ["fascism", "neutrality"], "kind": "land",
+            "when": "date >= 1936.7.1", "until": "date >= 1939.4.1",
+            "form": {"prepare": "date >= 1936.6.1", "templates": ["Panzer-Division"], "divisions": 1,
+                "armies": [{"army": "Legion Condor", "general": ["Heinz Guderian", "Ewald von Kleist"]},
+                           {"army": "Legion Condor II", "general": ["Erich von Manstein"]}],
+                "group": {"name": "Condor", "field_marshal": ["Fedor von Bock"], "promote": true},
+                "why": "x"}, "why": "x"}]})
+    }
+
+    fn run_days(
+        state: &mut State,
+        tools: &dyn Tools,
+        plan: &Value,
+        from: GameHour,
+        days: i64,
+    ) -> Vec<String> {
+        let mut out = Vec::new();
+        for d in 0..days {
+            let t = from + d * DAY + 1;
+            state.clock = t;
+            own(state, plan);
+            if let Some(line) = volunteers_step(state, tools, plan, "l", t).unwrap() {
+                out.push(line);
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn a_force_is_raised_led_grouped_sent_once_and_fights_on_the_hosts_front() {
+        let tools = Force::new(true);
+        let plan = force_plan();
+        let mut state = State::default();
+        let t0 = crate::plan_predicate::date_hour("1936.6.1").unwrap();
+        let lines = run_days(&mut state, &tools, &plan, t0, 60);
+        let names = tools.names();
+        assert_eq!(
+            names,
+            [
+                // raise both armies: one Panzer-Division each from Panzergruppe Ost, named at once
+                "hoi4_army_detach",
+                "hoi4_army_rename",
+                "hoi4_army_detach",
+                "hoi4_army_rename",
+                // Guderian leads Panzergruppe Ost: Kleist is the first free one; Manstein for the second army
+                "hoi4_army_commander",
+                "hoi4_army_commander",
+                // the group, its name, the promotion, the field marshal
+                "hoi4_army_group_create",
+                "hoi4_army_rename",
+                "hoi4_general_trait",
+                "hoi4_army_commander",
+                // the war is on (1936.7.1): each army goes
+                "hoi4_diplomacy_act:send_volunteers",
+                "hoi4_diplomacy_act:send_volunteers",
+                // arrived: ONE front for the group against the Republic, executed
+                "hoi4_army_front",
+                "hoi4_army_plan",
+            ],
+            "{lines:#?}"
+        );
+        let calls = tools.calls.borrow();
+        assert_eq!(calls[0].1["army"], "Panzergruppe Ost");
+        assert_eq!(
+            calls[4].1,
+            json!({"army": "Legion Condor", "general": "Ewald von Kleist",
+            "request_id": calls[4].1["request_id"], "lease_token": "l"})
+        );
+        assert_eq!(calls[5].1["general"], "Erich von Manstein");
+        assert_eq!(calls[7].1["name"], "Condor");
+        assert_eq!(calls[8].1["promote"], json!(true));
+        assert_eq!(calls[9].1["army"], "Condor");
+        assert_eq!(calls[10].1["country"], "SPR");
+        assert_eq!(calls[12].1["army"], "Condor");
+        assert_eq!(calls[12].1["against"], "?440");
+        assert_eq!(calls[12].1["host"], "SPR");
+        assert_eq!(calls[13].1["execute"], json!(true));
+        drop(calls);
+        // the force's armies are its own: no other step may order them
+        assert_eq!(
+            state.op_owned.get("Legion Condor").map(String::as_str),
+            Some("volunteers:vol_spain")
+        );
+        assert_eq!(
+            state.op_owned.get("Condor").map(String::as_str),
+            Some("volunteers:vol_spain")
+        );
+        // the general's choice says why the first one was passed over
+        assert!(lines.iter().any(|l| l.contains("Ewald von Kleist")
+            && l.contains("Heinz Guderian: leads Panzergruppe Ost")));
+        // nothing is sent twice and the executing front is left alone for months
+        let more = run_days(&mut state, &tools, &plan, t0 + 60 * DAY, 120);
+        let n = tools.calls.borrow().len();
+        assert_eq!(n, 14, "{more:#?}");
+        // the recall names the divisions that left, then the armies are the plan's again
+        let t1 = crate::plan_predicate::date_hour("1939.4.2").unwrap();
+        let out = run_days(&mut state, &tools, &plan, t1, 2);
+        assert!(
+            out.iter().any(|l| l.contains("recall_volunteers")),
+            "{out:?}"
+        );
+        let calls = tools.calls.borrow();
+        let recall = &calls.last().unwrap().1;
+        assert_eq!(recall["action"], "recall_volunteers");
+        assert_eq!(recall["division_ids"], json!(["p1", "p2"]));
+        drop(calls);
+        // still the force's until it is merged back home
+        state.op_owned.clear();
+        own(&mut state, &plan);
+        assert!(state.op_owned.contains_key("Legion Condor"));
+        // home again (the game moved them back): each army merges into Panzergruppe Ost, then the force is released
+        for a in tools.armies.borrow_mut().iter_mut() {
+            a["abroad"] = json!(false);
+        }
+        let out = run_days(&mut state, &tools, &plan, t1 + 2 * DAY, 30);
+        let merges: Vec<Value> = tools
+            .calls
+            .borrow()
+            .iter()
+            .filter(|(n, _)| n == "hoi4_army_merge")
+            .map(|(_, a)| a.clone())
+            .collect();
+        assert_eq!(merges.len(), 2, "{out:#?}");
+        assert_eq!(merges[0]["source"], "Legion Condor");
+        assert_eq!(merges[0]["target"], "Panzergruppe Ost");
+        assert_eq!(merges[1]["source"], "Legion Condor II");
+        assert!(state.done.contains_key("volreleased:vol_spain"), "{out:#?}");
+        state.op_owned.clear();
+        own(&mut state, &plan);
+        assert!(state.op_owned.is_empty());
+    }
+
+    #[test]
+    fn a_force_waits_for_the_war_and_never_asks_the_game_before_it() {
+        let tools = Force::new(false);
+        let plan = force_plan();
+        let mut state = State::default();
+        let t0 = crate::plan_predicate::date_hour("1936.6.1").unwrap();
+        run_days(&mut state, &tools, &plan, t0, 60);
+        let names = tools.names();
+        assert!(
+            !names.iter().any(|n| n.contains("send_volunteers")),
+            "{names:?}"
+        );
+        // raised and led while it waits
+        assert_eq!(
+            names.iter().filter(|n| *n == "hoi4_army_commander").count(),
+            3,
+            "{names:?}"
+        );
+        assert!(super::super::plan_manage::note_of(&state, "volunteers")
+            .is_some_and(|n| n.contains("at war with nobody")));
+    }
+
+    #[test]
+    fn a_refused_field_marshal_step_is_tried_three_times_then_the_group_goes_on_without_one() {
+        let mut state = State::default();
+        assert!(!give_up(&mut state, "v", 0));
+        assert!(!give_up(&mut state, "v", DAY));
+        assert!(!state.done.contains_key("volfm:v"));
+        assert!(give_up(&mut state, "v", 2 * DAY));
+        assert!(state.done.contains_key("volfm:v"));
+        assert!(!give_up(&mut state, "w", 0), "counted per row");
+    }
+
+    #[test]
+    fn the_hosts_enemy_is_the_side_at_war_with_it() {
+        assert_eq!(enemy_of("SPR", &spain_at_war()).as_deref(), Some("?440"));
+        assert_eq!(enemy_of("?440", &spain_at_war()).as_deref(), Some("SPR"));
+        assert_eq!(enemy_of("SOV", &spain_at_war()), None);
     }
 }

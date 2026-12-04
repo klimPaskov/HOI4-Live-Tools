@@ -199,14 +199,139 @@ fn own_country(r: &Reader<'_>, image: u64) -> Result<u64> {
     }
     Ok(country)
 }
+/// engineer 231 (volunteers abroad): divisions sent abroad as volunteers leave the own division list and stand in the
+/// receiver's (engineer 134's reading of live 141 S25 V5; their handles stay ours, the player still commands them). The
+/// ids the volunteers step sent are registered here (`note_abroad`: the send's read-back, or hoi4_armies `abroad`), and
+/// every own-division read below also walks them, found by id in the other countries' lists: so hoi4_armies lists the
+/// volunteers' army with its commander, group, states and plan, and the army tools find it by name. Only registered ids
+/// are looked for (no foreign division is ever taken for ours); an id no list holds (in transit, recalled, lost) is
+/// left out of the read. Each id remembers the country it was last found in, so a read walks one foreign list.
+static ABROAD: std::sync::Mutex<BTreeMap<String, u64>> = std::sync::Mutex::new(BTreeMap::new());
+
+/// Register division ids sent abroad as volunteers (the own-division reads then walk them too).
+pub(super) fn note_abroad(ids: &[String]) {
+    if let Ok(mut m) = ABROAD.lock() {
+        for id in ids {
+            if !id.is_empty() && id.len() <= 64 {
+                m.entry(id.clone()).or_insert(0);
+            }
+        }
+    }
+}
+
+/// The registered ids (hoi4_armies prints them as `abroad_registered`).
+pub(super) fn abroad_ids() -> Vec<String> {
+    ABROAD
+        .lock()
+        .map(|m| m.keys().cloned().collect())
+        .unwrap_or_default()
+}
+
+fn handle_id(r: &Reader<'_>, u: &Ui, division: u64) -> Result<String> {
+    let handle = r.read(division + u.division_handle, 8)?;
+    Ok(format!(
+        "{:08x}:{:08x}",
+        u32::from_le_bytes(handle[..4].try_into().unwrap()),
+        u32::from_le_bytes(handle[4..].try_into().unwrap())
+    ))
+}
+
+/// The registered volunteer divisions standing in another country's list: (id, address). Never fails: an unreadable
+/// list is skipped (the own read stays whole).
+fn abroad_divisions(r: &Reader<'_>, image: u64, u: &Ui, own: u64) -> Vec<(String, u64)> {
+    let wanted: BTreeMap<String, u64> = match ABROAD.lock() {
+        Ok(m) if !m.is_empty() => m.clone(),
+        _ => return Vec::new(),
+    };
+    let mut found: BTreeMap<String, (u64, u64)> = BTreeMap::new();
+    let walk = |country: u64, found: &mut BTreeMap<String, (u64, u64)>| {
+        let Ok((_, data, count)) = r.array_header(country + u.country_divisions) else {
+            return;
+        };
+        for index in 0..count.min(4096) as u64 {
+            let Ok(division) = r.u64(data + index * 8) else {
+                return;
+            };
+            if r.u64(division).ok() != Some(image + u.division_vtable) {
+                continue;
+            }
+            if let Ok(id) = handle_id(r, u, division) {
+                if wanted.contains_key(&id) {
+                    found.entry(id).or_insert((division, country));
+                }
+            }
+        }
+    };
+    // the countries they were last found in first, then every other country while one is missing
+    let hints: BTreeSet<u64> = wanted
+        .values()
+        .copied()
+        .filter(|c| *c != 0 && *c != own)
+        .collect();
+    for c in &hints {
+        if r.u64(*c).ok() == Some(image + game::layout(r).country_vtable) {
+            walk(*c, &mut found);
+        }
+    }
+    if found.len() < wanted.len() {
+        let g = game::layout(r);
+        if let Ok(gs) = r.u64(image + g.gs_global) {
+            if let Ok((_, data, count)) = r.array_header(gs + g.countries) {
+                for index in 0..count.min(1024) as u64 {
+                    let Ok(other) = r.u64(data + index * 8) else {
+                        break;
+                    };
+                    if other == 0
+                        || other == own
+                        || hints.contains(&other)
+                        || r.u64(other).ok() != Some(image + g.country_vtable)
+                    {
+                        continue;
+                    }
+                    walk(other, &mut found);
+                    if found.len() >= wanted.len() {
+                        break;
+                    }
+                }
+            }
+        }
+    }
+    if let Ok(mut m) = ABROAD.lock() {
+        for (id, (_, country)) in &found {
+            if let Some(slot) = m.get_mut(id) {
+                *slot = *country;
+            }
+        }
+    }
+    found.into_iter().map(|(id, (d, _))| (id, d)).collect()
+}
+
+/// The own division list's entries, then the registered volunteer divisions abroad that the own list does not hold.
+fn own_division_ptrs(r: &Reader<'_>, image: u64, u: &Ui, country: u64) -> Result<Vec<u64>> {
+    let (_, data, count) = r.array_header(country + u.country_divisions)?;
+    let mut out = Vec::with_capacity(count.min(4096));
+    for index in 0..count.min(4096) as u64 {
+        out.push(r.u64(data + index * 8)?);
+    }
+    let abroad = abroad_divisions(r, image, u, country);
+    if !abroad.is_empty() {
+        let own: BTreeSet<u64> = out.iter().copied().collect();
+        out.extend(
+            abroad
+                .into_iter()
+                .map(|(_, d)| d)
+                .filter(|d| !own.contains(d)),
+        );
+    }
+    Ok(out)
+}
+
 /// division id -> army (orders group pointer or 0).
 fn membership(r: &Reader<'_>, image: u64) -> Result<BTreeMap<String, u64>> {
     let u = ui(r)?;
     let country = own_country(r, image)?;
-    let (_, data, count) = r.array_header(country + u.country_divisions)?;
     let mut out = BTreeMap::new();
-    for index in 0..count.min(4096) as u64 {
-        let division = r.u64(data + index * 8)?;
+    for division in own_division_ptrs(r, image, &u, country)? {
         if r.u64(division)? != image + u.division_vtable {
             return Err(Error::new(
                 "invalid_army_type",
@@ -233,10 +358,8 @@ fn planning(r: &Reader<'_>, image: u64) -> Result<BTreeMap<String, f64>> {
     let u = ui(r)?;
     let at = fld(r.string_abi(), &DIVISION, DIVISION_PLANNING)?;
     let country = own_country(r, image)?;
-    let (_, data, count) = r.array_header(country + u.country_divisions)?;
     let mut out = BTreeMap::new();
-    for index in 0..count.min(4096) as u64 {
-        let division = r.u64(data + index * 8)?;
+    for division in own_division_ptrs(r, image, &u, country)? {
         if r.u64(division)? != image + u.division_vtable {
             continue;
         }
@@ -271,7 +394,28 @@ fn planning_of(planning: &BTreeMap<String, f64>, ids: &[String]) -> Value {
 /// division id -> state id where it stands (None while moving or unknown).
 pub(super) fn division_states(r: &Reader<'_>, image: u64) -> Result<BTreeMap<String, Option<i32>>> {
     let country = own_country(r, image)?;
-    division_states_of(r, image, country)
+    let mut out = division_states_of(r, image, country)?;
+    // engineer 231: the volunteers abroad stand where the receiver's list says
+    let u = ui(r)?;
+    let l = crate::construction::layout(r);
+    for (id, division) in abroad_divisions(r, image, &u, country) {
+        if out.contains_key(&id) {
+            continue;
+        }
+        let location = r.u64(division + u.division_location)?;
+        let state = if location != 0 && r.u64(location)? == image + l.province_vtable {
+            let state = r.u64(location + l.province_state)?;
+            if state != 0 && r.u64(state)? == image + l.state_vtable {
+                Some(r.i32(state + l.state_id)?)
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+        out.insert(id, state);
+    }
+    Ok(out)
 }
 /// division id -> state id of another country's divisions (the same CCountry division list the
 /// own read walks; the caller passes a country pointer of the game state's country table).
@@ -315,10 +459,8 @@ pub(super) fn division_provinces(
     let u = ui(r)?;
     let l = crate::construction::layout(r);
     let country = own_country(r, image)?;
-    let (_, data, count) = r.array_header(country + u.country_divisions)?;
     let mut out = BTreeMap::new();
-    for index in 0..count.min(4096) as u64 {
-        let division = r.u64(data + index * 8)?;
+    for division in own_division_ptrs(r, image, &u, country)? {
         let handle = r.read(division + u.division_handle, 8)?;
         let id = format!(
             "{:08x}:{:08x}",
@@ -340,10 +482,8 @@ pub(super) fn division_provinces(
 pub(super) fn division_headings(r: &Reader<'_>, image: u64) -> Result<BTreeMap<String, i32>> {
     let u = ui(r)?;
     let country = own_country(r, image)?;
-    let (_, data, count) = r.array_header(country + u.country_divisions)?;
     let mut out = BTreeMap::new();
-    for index in 0..count.min(4096) as u64 {
-        let division = r.u64(data + index * 8)?;
+    for division in own_division_ptrs(r, image, &u, country)? {
         let handle = r.read(division + u.division_handle, 8)?;
         let id = format!(
             "{:08x}:{:08x}",
@@ -2508,12 +2648,30 @@ pub(super) fn group_address(r: &Reader<'_>, image: u64, army: &str) -> Result<u6
 /// The addresses of the divisions an orders group commands (engineer 74, for orders2 new_root/assign): an army's own
 /// divisions, or for an army group those of its armies; the module checks each one again before posting.
 pub(super) fn group_division_ptrs(r: &Reader<'_>, image: u64, group: u64) -> Result<Vec<u64>> {
+    group_ptrs(r, image, group, true)
+}
+
+/// engineer 231: the divisions of an orders group in the OWN list only (the volunteers' send read-back: a division
+/// that left for the receiver's list has gone, wherever its army now is).
+pub(super) fn group_division_ptrs_home(r: &Reader<'_>, image: u64, group: u64) -> Result<Vec<u64>> {
+    group_ptrs(r, image, group, false)
+}
+
+fn group_ptrs(r: &Reader<'_>, image: u64, group: u64, abroad: bool) -> Result<Vec<u64>> {
     let u = ui(r)?;
     let country = own_country(r, image)?;
-    let (_, data, count) = r.array_header(country + u.country_divisions)?;
     let mut out = Vec::new();
-    for index in 0..count.min(4096) as u64 {
-        let division = r.u64(data + index * 8)?;
+    let all = if abroad {
+        own_division_ptrs(r, image, &u, country)?
+    } else {
+        let (_, data, count) = r.array_header(country + u.country_divisions)?;
+        let mut v = Vec::with_capacity(count.min(4096));
+        for index in 0..count.min(4096) as u64 {
+            v.push(r.u64(data + index * 8)?);
+        }
+        v
+    };
+    for division in all {
         if r.u64(division)? != image + u.division_vtable {
             return Err(Error::new(
                 "invalid_army_type",
@@ -3940,10 +4098,8 @@ fn army_provinces(r: &Reader<'_>, image: u64, army: &str) -> Result<Vec<i32>> {
     let group = group_named(r, image, army)?;
     let country = own_country(r, image)?;
     let province_vtable = image + crate::construction::layout(r).province_vtable;
-    let (_, data, count) = r.array_header(country + u.country_divisions)?;
     let mut out = Vec::new();
-    for index in 0..count.min(4096) as u64 {
-        let division = r.u64(data + index * 8)?;
+    for division in own_division_ptrs(r, image, &u, country)? {
         // A division of an army in the army group `army` stands with the group.
         let own = r.u64(division + u.division_group)?;
         if own != group && (own == 0 || r.u64(own + u.army_group)? != group) {
@@ -4799,10 +4955,8 @@ pub(super) fn headings(r: &Reader<'_>, image: u64, army: &str) -> Result<Vec<i32
     let u = ui(r)?;
     let group = group_named(r, image, army)?;
     let country = own_country(r, image)?;
-    let (_, data, count) = r.array_header(country + u.country_divisions)?;
     let mut out = Vec::new();
-    for index in 0..count.min(4096) as u64 {
-        let division = r.u64(data + index * 8)?;
+    for division in own_division_ptrs(r, image, &u, country)? {
         if r.u64(division + u.division_group)? == group {
             out.push(r.i32(division + u.heading_for)?);
         }
@@ -4818,10 +4972,8 @@ pub(super) fn heading_for(
     let u = ui(r)?;
     let group = group_named(r, image, army)?;
     let country = own_country(r, image)?;
-    let (_, data, count) = r.array_header(country + u.country_divisions)?;
     let (mut heading, mut total) = (0, 0);
-    for index in 0..count.min(4096) as u64 {
-        let division = r.u64(data + index * 8)?;
+    for division in own_division_ptrs(r, image, &u, country)? {
         if r.u64(division + u.division_group)? != group {
             continue;
         }
@@ -4842,10 +4994,8 @@ pub(super) fn divisions_heading_for(
 ) -> Result<(usize, usize)> {
     let u = ui(r)?;
     let country = own_country(r, image)?;
-    let (_, data, count) = r.array_header(country + u.country_divisions)?;
     let (mut heading, mut listed) = (0, 0);
-    for index in 0..count.min(4096) as u64 {
-        let division = r.u64(data + index * 8)?;
+    for division in own_division_ptrs(r, image, &u, country)? {
         let handle = r.read(division + u.division_handle, 8)?;
         let id = format!(
             "{:08x}:{:08x}",

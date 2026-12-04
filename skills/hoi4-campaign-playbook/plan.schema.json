@@ -127,7 +127,7 @@
     "volunteers": {
       "type": "array",
       "x-owner": "executor",
-      "description": "volunteer forces and the attaché (plan_volunteers.rs, through hoi4_diplomacy_act's send_volunteers / recall_volunteers / send_attache): a land row sends `army` to `target` once while `when` holds and `until` does not, and recalls it once `until` holds; an attache row sends the attaché once `when` holds (refused by the receiver's AI for its opinion of us, the rule improves relations first and asks weekly; the threshold is the game's NAI.DIPLOMACY_ACCEPT_ATTACHE_OPINION_TRASHHOLD); an air row is a rebase of wings to the receiver's air base (hoi4_air_rebase), noted, not sent. A land send goes one group per call by the game's cap, the rest in the next calls; the recall names the divisions that left. The game's own check decides (cap 0.05 x the receiver's provinces + 0.05 x own divisions, VOLUNTEERS_DIVISIONS_REQUIRED own divisions, recall locked after arrival; scripts/hoi4facts/volunteers.py computes the window). Rule sets volunteers / attaches (FAIR allows both, owner 28 Nov). Until S25-VOLUNTEERS passes the module path needs HOI4_BACKEND=inprocess",
+      "description": "volunteer forces and the attaché (plan_volunteers.rs, through hoi4_diplomacy_act's send_volunteers / recall_volunteers / send_attache): a land row sends `army` to `target` once while `when` holds and `until` does not, and recalls it once `until` holds; an attache row sends the attaché once `when` holds (refused by the receiver's AI for its opinion of us, the rule improves relations first and asks weekly; the threshold is the game's NAI.DIPLOMACY_ACCEPT_ATTACHE_OPINION_TRASHHOLD); an air row is a rebase of wings to the receiver's air base (hoi4_air_rebase), noted, not sent. A land send goes one group per call by the game's cap, the rest in the next calls; the recall names the divisions that left. The game's own check decides (cap 0.05 x the receiver's provinces + 0.05 x own divisions, VOLUNTEERS_DIVISIONS_REQUIRED own divisions, recall locked after arrival; scripts/hoi4facts/volunteers.py computes the window). Rule sets volunteers / attaches (FAIR allows both, owner 28 Nov). Until S25-VOLUNTEERS passes the module path needs HOI4_BACKEND=inprocess | engineer 231: a land row with `form` raises its own force (armies, generals, an army group under a field marshal), sends it and fights it on the host's front (see form).",
       "items": {
         "type": "object",
         "required": [
@@ -191,6 +191,102 @@
             "type": "string",
             "minLength": 1,
             "description": "land: the army whose divisions go (hoi4_armies name), formed in peace of divisions no operation needs inside the recall lock"
+          },
+          "form": {
+            "type": "object",
+            "additionalProperties": false,
+            "x-owner": "executor",
+            "description": "engineer 231, land rows: the force the row raises, leads and fights with (plan_volunteers.rs force_step), one action a step: each army of `armies` that stands nowhere is raised from `divisions` divisions of `templates` (template order first) detached from the home armies no operation owns and named at once; each army gets the first FREE general of its `general` list once (no reassignment later); two or more armies form ONE army group `group.name` under the first free `group.field_marshal` (promoted first when `promote`, PROMOTE_LEADER_CP_COST 40); each army is sent while `when` holds and the host is at war (its general settled first: he travels with his army); once arrived (VOLUNTEERS_TRANSFER_SPEED 14 days) the group (or the lone army) gets ONE front along the host's border with its enemy (hoi4_army_front against + host) and executes it; the recall (until) names the divisions that left; 24 days after it each army home merges back into the army it was raised from (hoi4_army_merge), which frees its general and the field marshal for the plan. Every name list is taken once, first FREE one wins; a field-marshal step the game refuses 3 times is dropped (the group stands without one). The force's armies and group are owned by the row (no layout, gather, merge, exercise or war step orders them) until that release. `army` is not needed with form (the first army is the row's army)",
+            "required": [
+              "templates",
+              "armies"
+            ],
+            "properties": {
+              "prepare": {
+                "$ref": "#/definitions/predicate",
+                "description": "when raising starts (default: the row's when): before the war so the generals are in place when it begins"
+              },
+              "templates": {
+                "type": "array",
+                "minItems": 1,
+                "maxItems": 8,
+                "items": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 128
+                },
+                "description": "division templates the force is raised from, preferred first (the game's template names as hoi4_supply lists them)"
+              },
+              "divisions": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 2,
+                "description": "divisions per army (the module posts one action of the send's inline places, 2, per call: an army fits one action; the game's cap (SEND_VOLUNTEERS_DESCRIPTION 'limited by your number of Divisions / their Provinces') bounds the sum)"
+              },
+              "armies": {
+                "type": "array",
+                "minItems": 1,
+                "maxItems": 4,
+                "items": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "army"
+                  ],
+                  "properties": {
+                    "army": {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 20,
+                      "description": "the army's name (renamed to it when raised; 20 characters at most, the rename tool's limit)"
+                    },
+                    "general": {
+                      "type": "array",
+                      "minItems": 1,
+                      "maxItems": 12,
+                      "items": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 128
+                      },
+                      "description": "generals in preference (the plan's computed choice first); the first one free now (leads no other army or group, his army role visible) is assigned once"
+                    }
+                  }
+                }
+              },
+              "group": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "name"
+                ],
+                "properties": {
+                  "name": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 20
+                  },
+                  "field_marshal": {
+                    "type": "array",
+                    "minItems": 1,
+                    "maxItems": 12,
+                    "items": {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 128
+                    },
+                    "description": "field marshals in preference; the first free one leads the group (FIELD_MARSHAL_XP_RATIO 0.3 of the group's experience)"
+                  },
+                  "promote": {
+                    "type": "boolean",
+                    "description": "promote the chosen general to field marshal first when he is not one (hoi4_general_trait promote:true; a refusal because he already is one ends it)"
+                  }
+                }
+              },
+              "why": {
+                "type": "string"
+              }
+            }
           },
           "side": {
             "description": "the side of `target`'s civil war the row helps, resolved from the game when the row is sent: `target` itself or a country created in the game (?<index>) at war with it, whose ruling ideology comes first in this list ('ours' = the player's ruling ideology; ideology keys of common/ideologies); a tie goes to the side with more states. 1.20.1 with La Resistance: SPR is the Nationalists (ruling neutrality), the Republic a created country (democratic). Without `side` the row goes to `target`. The side found stays for the recall",

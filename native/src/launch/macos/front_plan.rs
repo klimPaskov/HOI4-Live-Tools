@@ -1844,9 +1844,12 @@ pub(super) fn border_front_provinces(
     dir: &Path,
     against: &str,
     own_states: Option<&[i32]>,
+    host: Option<&str>,
 ) -> Result<Vec<Vec<i32>>> {
     let g = live_graph(process, dir, BTreeSet::from([against.to_string()]))?;
-    let mine = |s: i32| g.controller.get(&s).is_some_and(|c| *c == g.player);
+    // engineer 231: the volunteers' host stands where the player would (default the player)
+    let side = host.unwrap_or(g.player.as_str()).to_string();
+    let mine = |s: i32| g.controller.get(&s).is_some_and(|c| *c == side);
     let theirs = |s: i32| g.controller.get(&s).is_some_and(|c| c == against);
     let mut own = BTreeSet::new();
     let mut enemy = BTreeSet::new();
@@ -1862,7 +1865,7 @@ pub(super) fn border_front_provinces(
     if chains.is_empty() {
         return Err(Error::new(
             "no_border",
-            format!("No own border against {against} in the given states"),
+            format!("No border of {side} against {against} in the given states"),
         ));
     }
     Ok(chains)

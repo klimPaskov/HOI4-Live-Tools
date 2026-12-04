@@ -141,6 +141,7 @@ def check(lint):
             elif planes and v["planes"] > AIR_VOLUNTEER_PLANES_RATIO * planes:
                 lint.add("warning", "trace.volunteers", where, "%d planes is above 20%% of the %d the air plan "
                          "fields (AIR_VOLUNTEER_PLANES_RATIO)" % (v["planes"], planes))
-        elif not v.get("divisions"):
+        elif not v.get("divisions") and not (isinstance(v.get("form"), dict) and v["form"].get("armies")):
+            # a row with `form` names its divisions per army (form.divisions x form.armies, builder 231)
             lint.add("warning", "trace.volunteers", where, "a land volunteer row names its divisions")
     return lint

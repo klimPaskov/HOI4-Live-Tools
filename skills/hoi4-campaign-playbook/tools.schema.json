@@ -449,6 +449,15 @@
    "inputSchema": {
     "additionalProperties": false,
     "properties": {
+     "abroad": {
+      "description": "division ids sent abroad as volunteers (a send's receipt names them in detail.sent): they stand in the receiver's division list, so the read looks them up there and lists their army (commander, army group, states, plan) with the own ones; the ids are remembered for the rest of the session (every later read includes them)",
+      "items": {
+       "maxLength": 64,
+       "type": "string"
+      },
+      "maxItems": 256,
+      "type": "array"
+     },
      "threat": {
       "type": "boolean"
      }
@@ -829,16 +838,16 @@
     "additionalProperties": false,
     "properties": {
      "against": {
-      "description": "in-process only: the front along the whole own border against this tag, or against each of several tags in one call (own_states narrows it): one plan root per border section, each with its share of the divisions; a tag with no border in the states is named in coverage.no_border",
+      "description": "in-process only: the front along the whole own border against this tag (or ?<index>, a country created in the game), or against each of several tags in one call (own_states narrows it): one plan root per border section, each with its share of the divisions; a tag with no border in the states is named in coverage.no_border",
       "oneOf": [
        {
-        "maxLength": 3,
+        "maxLength": 6,
         "minLength": 3,
         "type": "string"
        },
        {
         "items": {
-         "maxLength": 3,
+         "maxLength": 6,
          "minLength": 3,
          "type": "string"
         },
@@ -865,6 +874,12 @@
       "maxItems": 12,
       "minItems": 2,
       "type": "array"
+     },
+     "host": {
+      "description": "in-process only, with against: the country whose side of the border the front stands on (default the player): volunteers hold their host's front against its enemy (a tag, or ?<index> for a country created in the game); own_states then names the host's states",
+      "maxLength": 6,
+      "minLength": 3,
+      "type": "string"
      },
      "lease_token": {
       "type": "string"
