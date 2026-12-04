@@ -2519,7 +2519,8 @@ impl State {
         self.last_ok = Some(matches!(&result, Ok((true, _))));
         // the speed rule's work count (plan_speed.rs): the orders the game took
         if self.last_ok == Some(true) {
-            self.round.took += 1;
+            self.round
+                .order_took(order_objects(&args), began.elapsed().as_secs_f64());
         }
         if self.last_ok == Some(true) {
             // the last order of this tool the game took: a lane's due rows count their idle
@@ -2714,7 +2715,7 @@ impl State {
             self.gave_up.push(json!({"code": "wake_player", "rule": "repeat_held",
                 "reason": format!("order_held:{signature}"),
                 "message": format!("{name} was refused {n} times in a row for {code}; lesson {} holds it: the executor does not send it unchanged again ({})", lesson.id, lesson.advice),
-                "evidence": {"tool": name, "args": shown, "refusals": n, "reason": code, "lesson": lesson.id}}));
+                "evidence": {"tool": name, "args": shown, "refusals": n, "reason": code, "last_refusal": code, "lesson": lesson.id}}));
         }
         Some(format!(
             "skipped: refused {n} times for {code}; lesson {} holds this identical order (repeat stopped)",
@@ -3683,7 +3684,7 @@ fn sweep(
         record_turn(state, name, result.as_ref(), &before, now);
         if let Some(line) = result {
             state.sched.turns.insert(name, now);
-            state.round.lane_acted(name, now);
+            state.round.lane_acted(now);
             trace_lanes(now, &format!("sweep {name} acted"));
             lines.push(line);
         }
@@ -4015,7 +4016,7 @@ fn lanes_tick_inner(
         record_turn(state, name, result.as_ref(), &before, now);
         if let Some(line) = result {
             state.round.acted.push(name);
-            state.round.lane_acted(name, now);
+            state.round.lane_acted(now);
             trace_lanes(now, &format!("pass {name} acted"));
             return Ok(Tick::Acted(line));
         }
@@ -4188,7 +4189,7 @@ fn overdue_turns(
         state.round.timed(name, result.is_some(), at);
         record_turn(state, name, result.as_ref(), &before, now);
         if let Some(line) = result {
-            state.round.lane_acted(name, now);
+            state.round.lane_acted(now);
             state.sched.fair_tick = Some((state.sched.tick_no, now));
             trace_lanes(now, &format!("fair {name} acted"));
             return Ok(Some(line));
@@ -4269,7 +4270,7 @@ fn issue_lanes(
         };
         state.issues.record_outcome(name, outcome, &reason, now);
         if let Some(line) = result {
-            state.round.lane_acted(name, now);
+            state.round.lane_acted(now);
             return Ok(Some(format!("{line} (monitor issue {id})")));
         }
     }
@@ -5881,7 +5882,7 @@ fn fast_lanes_turn(
         }
         if let Some(line) = result {
             state.sched.turns.insert(name, now);
-            state.round.lane_acted(name, now);
+            state.round.lane_acted(now);
             trace_lanes(now, &format!("fast {name}"));
             return Ok(Some(line));
         }
@@ -5924,149 +5925,38 @@ const FAIR_MAX_WAIT: GameHour = 3 * DAY;
 /// second, so a backlog clears over a few ticks without holding the war.
 const FAIR_BUDGET: std::time::Duration = std::time::Duration::from_millis(1500);
 
-/// How heavy a lane's action is for the speed rule (plan_speed.rs). MINOR: one to three clicks,
-/// none decides a battle within hours, so speed 4 loses nothing (owner, 23 Nov 2026: "4 speed is
-/// not only when there is nothing to do, but only like minor actions, like choosing a focus,
-/// choosin a research, spending pp, etc"). HEAVY: many inputs or reads, or orders whose timing
-/// matters within a day: speed 3 from its first action until it has been quiet for a while.
-/// A lane not listed is heavy. (lane, minor, why)
-pub(super) const LANE_WEIGHT: [(&str, bool, &str); 52] = [
-    ("research", true, "one pick in the research view"),
-    (
-        "factories",
-        true,
-        "free military factories to their lines: one set per line",
-    ),
-    ("focus", true, "one pick in the focus tree"),
-    ("politics", true, "a law, advisor or idea: one pick"),
-    ("officer_corps", true, "one officer-corps pick"),
-    ("decisions", true, "one decision: one click"),
-    ("learned", false, "a learned skill: up to twelve steps"),
-    ("extras", true, "a doctrine or a special project: one pick"),
-    ("mio", true, "a design company assigned: one pick"),
-    ("mio_traits", true, "a design company trait: one pick"),
-    (
-        "intelligence",
-        true,
-        "an agency upgrade or operative: one pick",
-    ),
-    ("country", true, "a country-wide setting: one click"),
-    ("continuous_focus", true, "one continuous focus pick"),
-    ("occupation", true, "an occupation law: one pick"),
-    ("import_budget", true, "a trade budget setting: one click"),
-    ("fuel", true, "a fuel setting: one click"),
-    ("manage", true, "the alert and ledger reads: no input"),
-    ("diplomacy", true, "one diplomatic action"),
-    ("volunteers", true, "one volunteer or attache action"),
-    ("faction", true, "one faction action"),
-    ("call_allies", true, "one call to arms"),
-    (
-        "incoming",
-        true,
-        "an answer to an incoming request: one click",
-    ),
-    ("decommission", true, "one ship decommissioned"),
-    ("seams", true, "a step waiting for its tool: nothing sent"),
-    (
-        "hold",
-        false,
-        "holding fronts: army orders, timing matters at war",
-    ),
-    (
-        "production",
-        false,
-        "production lines: several inputs per line",
-    ),
-    ("stockpile", false, "production rework for the stockpile"),
-    (
-        "logistics",
-        false,
-        "a train line or a hub's motorisation: a few orders",
-    ),
-    ("balance", false, "production rebalanced: many lines"),
-    ("naval_queue", false, "the naval queue: several inputs"),
-    ("dockyards", false, "dockyards assigned: several inputs"),
-    ("convoys", false, "convoy production: several inputs"),
-    (
-        "construction",
-        false,
-        "construction queue: a state, a building, a count each",
-    ),
-    ("trade", false, "trade deals: list reads and several clicks"),
-    (
-        "resources",
-        false,
-        "resource trade: list reads and several clicks",
-    ),
-    ("designs", false, "the designer: many inputs"),
-    (
-        "line_designs",
-        false,
-        "production lines switched to new designs",
-    ),
-    (
-        "mio_lines",
-        false,
-        "design companies matched to production lines",
-    ),
-    ("training", false, "training queues: several inputs"),
-    ("templates", false, "the division designer: many inputs"),
-    (
-        "template_cleanup",
-        false,
-        "templates removed: designer inputs",
-    ),
-    (
-        "air_plan",
-        false,
-        "air wings based and given missions: many orders",
-    ),
-    (
-        "air_reserve",
-        false,
-        "new air wings founded: several orders",
-    ),
-    (
-        "air_idle",
-        false,
-        "idle wings given missions: several orders",
-    ),
-    (
-        "overdrawn",
-        false,
-        "equipment overdraw answered: several reads and orders",
-    ),
-    (
-        "equipment",
-        false,
-        "equipment upgrades and lines: several orders",
-    ),
-    ("command", false, "army layout: merges, generals, groups"),
-    ("armies", false, "armies created and assigned: many inputs"),
-    ("war", false, "fronts, offensives, plans: the war's orders"),
-    (
-        "ship",
-        false,
-        "sea transfers: several orders, timing matters",
-    ),
-    (
-        "disband",
-        false,
-        "divisions disbanded: list reads and orders",
-    ),
-    ("army_groups", false, "army groups formed: several orders"),
-];
+/// How heavy an order is for the speed rule (plan_speed.rs), read from the order itself, never
+/// from the lane that sent it (owner, 4 Dec 2026: "4 speed is for minor one-click actions", 3
+/// for heavier peace work: army layout and orders, templates, production or construction
+/// rework, preparing an operation, air and navy setup). MINOR: one to three game objects
+/// changed (owner, 23 Nov 2026: "choosing a focus, choosing a research, spending pp"; one trade
+/// deal, one wing's mission, one line's factories). HEAVY: an action whose orders the game took
+/// changed more than three objects together (a rework of several lines, a march of several
+/// divisions, a layout) or kept the executor at a window job for ORDER_HEAVY_SECONDS (the
+/// designer, a disband, an operation started: film179 measured 8.4-18.4 s; a one-click order by
+/// mouse 0.7-5.6 s, by command under 0.2 s). Film179 by lane named 310 of 975 days heavy; by
+/// order 52 (builder 197).
+pub(super) const ORDER_HEAVY_OBJECTS: u64 = 4;
+/// See ORDER_HEAVY_OBJECTS: the real seconds of taken orders that make an action heavy.
+pub(super) const ORDER_HEAVY_SECONDS: f64 = 8.0;
+
+/// The game objects order `args` names: its longest list (armies, divisions, lines, states),
+/// else one; pure.
+pub(super) fn order_objects(args: &Value) -> u64 {
+    args.as_object()
+        .map(|o| {
+            o.values()
+                .filter_map(|v| v.as_array().map(|a| a.len() as u64))
+                .max()
+                .unwrap_or(1)
+                .max(1)
+        })
+        .unwrap_or(1)
+}
 
 /// How long the actions' costs are kept for the management load (game hours).
 const LOAD_KEEP: GameHour = 60 * DAY;
 
-/// Whether lane `name` is minor (see LANE_WEIGHT); pure.
-pub(super) fn lane_minor(name: &str) -> bool {
-    LANE_WEIGHT
-        .iter()
-        .find(|(n, _, _)| *n == name)
-        .is_some_and(|(_, minor, _)| *minor)
-}
 
 /// Whether a lane waits this pass: a WAR_DEFERRED_LANES lane waits only while an operation's
 /// attack executes, and at most DEFERRED_MAX_WAIT after its last turn (`last`); pure.
@@ -6325,8 +6215,8 @@ struct Round {
     lanes_at: Option<GameHour>,
     /// The game hour a lane or the war last acted (the speed rule's empty stretch).
     acted_at: Option<GameHour>,
-    /// The game days (hours / 24) a HEAVY lane (LANE_WEIGHT) or the war acted, the last few
-    /// weeks (the speed rule's 3).
+    /// The game days (hours / 24) an action with heavy orders (ORDER_HEAVY_OBJECTS) acted, the
+    /// last few weeks (the speed rule's 3).
     heavy_days: Vec<GameHour>,
     /// (game hour, real seconds) of every action, the last LOAD_KEEP (the management load).
     costs: Vec<(GameHour, f64)>,
@@ -6336,6 +6226,10 @@ struct Round {
     /// held speed 3).
     took: u64,
     took_seen: u64,
+    /// The objects and real seconds of the orders the game took since the last action was
+    /// reported (the per-order weight, see ORDER_HEAVY_OBJECTS).
+    took_objects: u64,
+    took_secs: f64,
     /// The game hour the pass began.
     began: GameHour,
     /// The last finished pass that acted: lanes and game hours (the digest's `pass`).
@@ -6357,9 +6251,11 @@ impl Round {
     /// counted as input ticks rationed the operation to a few turns a week).
     fn war_acted(&mut self, now: GameHour, input: bool) {
         self.war_last = true;
-        if self.worked() {
+        if let Some(heavy) = self.worked() {
             self.acted_at = Some(now);
-            self.heavy_day(now);
+            if heavy {
+                self.heavy_day(now);
+            }
         }
         if input {
             self.war_streak += 1;
@@ -6367,24 +6263,36 @@ impl Round {
         self.lanes_at.get_or_insert(now);
     }
 
-    /// Lane `name` acted (its weight for the speed rule).
-    fn lane_acted(&mut self, name: &str, now: GameHour) {
-        if !self.worked() {
+    /// A lane acted (the weight of the orders the game took, for the speed rule).
+    fn lane_acted(&mut self, now: GameHour) {
+        let Some(heavy) = self.worked() else {
             return;
-        }
+        };
         self.acted_at = Some(now);
-        if !lane_minor(name) {
+        if heavy {
             self.heavy_day(now);
         }
     }
 
-    /// Whether the action just reported did work: the game took at least one of its orders. A
-    /// turn whose every order was refused, or that sent none (a held order's note, a given-up
-    /// issue: film179 254 of 1047 lane actions), changed nothing in the game.
-    fn worked(&mut self) -> bool {
+    /// The game took an order naming `objects` objects after `secs` real seconds.
+    pub(super) fn order_took(&mut self, objects: u64, secs: f64) {
+        self.took += 1;
+        self.took_objects += objects;
+        self.took_secs += secs;
+    }
+
+    /// Whether the action just reported did work, and whether that work was heavy: None when the
+    /// game took none of its orders (a turn whose every order was refused, or that sent none: a
+    /// held order's note, a given-up issue; film179 254 of 1047 lane actions changed nothing);
+    /// Some(heavy) by the taken orders' own weight (ORDER_HEAVY_OBJECTS, ORDER_HEAVY_SECONDS).
+    fn worked(&mut self) -> Option<bool> {
         let took = self.took - self.took_seen;
+        let heavy =
+            self.took_objects >= ORDER_HEAVY_OBJECTS || self.took_secs >= ORDER_HEAVY_SECONDS;
         self.took_seen = self.took;
-        took > 0
+        self.took_objects = 0;
+        self.took_secs = 0.0;
+        (took > 0).then_some(heavy)
     }
 
     /// Lane `name`'s step returned (`acted`: it gave an order) after it began at `started`.
@@ -17026,39 +16934,34 @@ mod tests {
     }
 
     #[test]
-    fn every_lane_has_a_weight_and_the_one_click_picks_are_minor() {
-        let plan = json!({"war": {"enemies": ["FRA"]}, "training": {}, "disband": {}});
-        let mut names: Vec<&str> = super::lanes(&plan, false).iter().map(|l| l.0).collect();
-        names.extend(super::FAST_LANES.iter().map(|l| l.0));
-        names.extend(super::plan_military::LANES.iter().map(|l| l.0));
-        for n in &names {
-            assert!(
-                super::LANE_WEIGHT.iter().any(|(w, _, _)| w == n)
-                    || super::plan_military::LANES.iter().any(|l| l.0 == *n),
-                "lane {n} has no weight"
-            );
-        }
-        for minor in [
-            "research",
-            "focus",
-            "politics",
-            "decisions",
-            "officer_corps",
-            "mio_traits",
+    fn an_order_weighs_by_what_it_changes_not_by_its_lane() {
+        // film179's orders (game-actions.jsonl): one click on one object is minor whatever the
+        // lane, a rework or a window job is heavy
+        let mut round = super::Round::default();
+        assert_eq!(round.worked(), None, "nothing taken: no work");
+        // one trade deal (2.3 s by mouse), one wing's mission, one line's factories
+        for (args, secs) in [
+            (json!({"resource": "tungsten", "country": "CHI", "amount": 8}), 2.3),
+            (json!({"wings": [17], "mission": "air_superiority"}), 0.0),
+            (json!({"line": 3, "factories": 15}), 0.0),
+            (json!({"armies": ["A", "B", "C"], "on": true}), 0.0),
         ] {
-            assert!(super::lane_minor(minor), "{minor}");
+            round.order_took(super::order_objects(&args), secs);
+            assert_eq!(round.worked(), Some(false), "{args}");
         }
-        for heavy in [
-            "production",
-            "construction",
-            "templates",
-            "air_plan",
-            "command",
-            "war",
-            "unknown",
-        ] {
-            assert!(!super::lane_minor(heavy), "{heavy}");
+        // six lines rebalanced in one turn (film179 1937.01.02), a march of eight divisions
+        for _ in 0..6 {
+            round.order_took(super::order_objects(&json!({"line": 1, "factories": 3})), 0.0);
         }
+        assert_eq!(round.worked(), Some(true));
+        let march = json!({"divisions": [1, 2, 3, 4, 5, 6, 7, 8], "to": 4242});
+        round.order_took(super::order_objects(&march), 0.1);
+        assert_eq!(round.worked(), Some(true));
+        // a template edited in the designer (18.1 s): one object, a window job
+        round.order_took(1, 18.1);
+        assert_eq!(round.worked(), Some(true));
+        // a refused order adds nothing: the next action starts from zero
+        assert_eq!(round.worked(), None);
     }
 
     #[test]

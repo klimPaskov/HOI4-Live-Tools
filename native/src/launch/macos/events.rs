@@ -237,6 +237,7 @@ fn open_events(r: &Reader<'_>, image: u64) -> Result<Vec<Open>> {
             layout: kind,
         });
     }
+    note_seen(&out);
     Ok(out)
 }
 type Centres = (Option<Vec<(f64, f64)>>, Option<(f64, f64, f64)>);
@@ -686,6 +687,14 @@ pub(super) fn choose(
                     return Ok(());
                 }
             }
+            // one choice window left open over it took the click: it lies over this one
+            let choices: Vec<&Open> = now
+                .iter()
+                .filter(|x| x.event != top.event && x.options.len() > 1)
+                .collect();
+            if let [over] = choices.as_slice() {
+                note_over(over.window, now[j].window);
+            }
             let others: Vec<&str> = now
                 .iter()
                 .filter(|x| x.event != top.event)
@@ -805,6 +814,67 @@ fn click_option(
     }
 }
 
+/// STACKING OF EVENT WINDOWS (builder 197, film179 1938.01.05-18: GER_inner_circle.01 opened
+/// at 01h, AUS_political_events.59 at 14h on the same spot; each answer was refused naming the
+/// other, "answer GER first" / "answer AUS first", 7 times over 13 game days while both stayed
+/// open and held the lanes). The list order is not the stacking order (i18b), but a window
+/// opened later lies over an earlier one (i18b: the listed last lay under a later one; film179:
+/// the click on GER's fourth option was taken by AUS, opened later). Kept per window object:
+/// the read in which each was first seen, and the pairs a refused click proved (over, under).
+static SEEN: std::sync::Mutex<(u64, Vec<(u64, u64)>)> = std::sync::Mutex::new((0, Vec::new()));
+static OVER: std::sync::Mutex<Vec<(u64, u64)>> = std::sync::Mutex::new(Vec::new());
+
+/// A read of the open windows: the new ones are stamped with this read's number, the closed
+/// ones forgotten.
+fn note_seen(open: &[Open]) {
+    let Ok(mut seen) = SEEN.lock() else {
+        return;
+    };
+    seen.0 += 1;
+    let read = seen.0;
+    seen.1.retain(|(w, _)| open.iter().any(|o| o.window == *w));
+    for o in open {
+        if !seen.1.iter().any(|(w, _)| *w == o.window) {
+            seen.1.push((o.window, read));
+        }
+    }
+    drop(seen);
+    if let Ok(mut over) = OVER.lock() {
+        over.retain(|(a, b)| {
+            open.iter().any(|o| o.window == *a) && open.iter().any(|o| o.window == *b)
+        });
+    }
+}
+
+/// A click on window `under` was not taken while `over` stayed open over it.
+fn note_over(over: u64, under: u64) {
+    if let Ok(mut pairs) = OVER.lock() {
+        pairs.retain(|(a, b)| !(*a == under && *b == over));
+        if !pairs.contains(&(over, under)) {
+            pairs.push((over, under));
+        }
+    }
+}
+
+/// Whether window `under` lies below window `over`: a refused click proved it, else `under` was
+/// first seen in an earlier read than `over` (opened before it). Unknown (seen in the same
+/// read): false.
+fn lies_under(under: u64, over: u64) -> bool {
+    if let Ok(pairs) = OVER.lock() {
+        if pairs.contains(&(over, under)) {
+            return true;
+        }
+        if pairs.contains(&(under, over)) {
+            return false;
+        }
+    }
+    let Ok(seen) = SEEN.lock() else {
+        return false;
+    };
+    let at = |w: u64| seen.1.iter().find(|(x, _)| *x == w).map(|(_, r)| *r);
+    matches!((at(under), at(over)), (Some(a), Some(b)) if a < b)
+}
+
 /// The other windows with an option on the spot `at` of `open[at]`. A window with one option
 /// decides nothing: when it lies on the spot, the click may answer it instead and is sent again
 /// (o1j, 18 Nov 2026: a one-option window on the very spot of the MEFO event's first option
@@ -814,6 +884,10 @@ fn spot_sharers(open: &[Open], at: usize, spot: (f64, f64)) -> Result<Vec<u64>> 
     let mut solo = Vec::new();
     for e in open.iter().filter(|e| e.event != top.event) {
         if !e.centres.iter().flatten().any(|&c| same_spot(spot, c)) {
+            continue;
+        }
+        // a window lying under this one cannot take its click: this one's button is on top
+        if e.options.len() != 1 && lies_under(e.window, top.window) {
             continue;
         }
         if e.options.len() != 1 {
@@ -916,6 +990,32 @@ mod tests {
         let e = spot_sharers(&open, 0, (1043.0, 474.0)).unwrap_err();
         assert_eq!(e.code, "event_covered");
         assert!(e.message.contains("germany_mefo_bills.1"));
+    }
+
+    #[test]
+    fn two_choice_windows_on_one_spot_the_one_opened_later_is_answered() {
+        // film179 1938.01: GER_inner_circle.01 (four options) opened, then
+        // AUS_political_events.59 (two) on the same spot; each refused naming the other
+        let ger = window(0x7100, "GER_inner_circle.01", &[(1043.0, 474.0), (1043.0, 521.0), (1043.0, 568.0), (1043.0, 615.0)]);
+        let aus = window(0x7200, "AUS_political_events.59", &[(1043.0, 474.0), (1043.0, 521.0)]);
+        note_seen(std::slice::from_ref(&ger));
+        let open = vec![ger.clone(), aus.clone()];
+        note_seen(&open);
+        // AUS, opened later, lies on top: its answer goes; GER's stays refused, naming AUS
+        assert!(spot_sharers(&open, 1, (1043.0, 521.0)).unwrap().is_empty());
+        let e = spot_sharers(&open, 0, (1043.0, 474.0)).unwrap_err();
+        assert!(e.message.contains("AUS_political_events.59"), "{}", e.message);
+        // a refused click that proves the other order wins over the opening order
+        note_over(ger.window, aus.window);
+        assert!(spot_sharers(&open, 0, (1043.0, 474.0)).unwrap().is_empty());
+        assert!(spot_sharers(&open, 1, (1043.0, 521.0)).is_err());
+        // seen in the same read: the order is unknown, both refused as before
+        let a = window(0x7300, "x.1", &[(1043.0, 474.0), (1043.0, 521.0)]);
+        let b = window(0x7400, "y.1", &[(1043.0, 474.0), (1043.0, 521.0)]);
+        let both = vec![a, b];
+        note_seen(&both);
+        assert!(spot_sharers(&both, 0, (1043.0, 474.0)).is_err());
+        assert!(spot_sharers(&both, 1, (1043.0, 474.0)).is_err());
     }
 
     #[test]

@@ -332,6 +332,51 @@ pub(super) fn fact_class(name: &str, args: &Value) -> String {
     format!("fact:{name} {}", strip("", args))
 }
 
+/// LANES THAT RETRY A REFUSAL WITH NO KNOWN DEPENDENCY, each with why (builder 197). Everything
+/// else is held by default (see `refusal_fact`). A retry is right only where the refusal says the
+/// moment, not the order, was wrong: the window or panel the order needs is not open yet, the
+/// object is busy for a while, or the tool lost its place in a list it re-reads anyway. Pure.
+pub(super) fn retry_reason(name: &str, cause: &str) -> Option<&'static str> {
+    let code = super::refusal_code(cause);
+    // the game is in a state that passes by itself within hours or days
+    const PASSING: [(&str, &str); 6] = [
+        ("events_open", "an open event holds the window; it closes when answered"),
+        ("busy", "the object is busy with an earlier order that finishes by itself"),
+        ("in_progress", "an earlier order on it is still running"),
+        ("not_ready", "the panel or object is not ready yet; it becomes ready by itself"),
+        ("paused", "the game was paused for a human; it runs again"),
+        ("offscreen", "the row lay outside the visible list; the next read scrolls anew"),
+    ];
+    if let Some((_, why)) = PASSING.iter().find(|(c, _)| code.contains(c)) {
+        return Some(why);
+    }
+    // a war order's object moves every hour: the war's own scale answers it
+    if super::war_order(name) {
+        return Some("a war order's situation moves every hour (the war's scale answers it)");
+    }
+    None
+}
+
+/// The wake_player row of a given-up or held order. ONE SHAPE for every such row (the companion
+/// and the feed reader rely on it): {"code": "wake_player", "rule", "reason", "message",
+/// "evidence": {"tool", "args" (request and lease fields removed), "last_refusal"}}. Pure.
+pub(super) fn give_up_alarm(
+    rule: &str,
+    reason: String,
+    message: String,
+    tool: &str,
+    args: &Value,
+    last_refusal: &str,
+) -> Value {
+    let mut shown = args.clone();
+    if let Some(object) = shown.as_object_mut() {
+        object.remove("request_id");
+        object.remove("lease_token");
+    }
+    json!({"code": "wake_player", "rule": rule, "reason": reason, "message": message,
+        "evidence": {"tool": tool, "args": shown, "last_refusal": last_refusal}})
+}
+
 /// Reads `dep` now: (signature, the script's days bound). None: not a read, or unreadable.
 fn read_dep(tools: &dyn Tools, dep: &Dep) -> Option<(String, Option<i64>)> {
     let Dep::Read {
@@ -366,20 +411,42 @@ impl State {
         }
         let class = fact_class(name, args);
         match dependency(name, args) {
-            // no rule yet: raised once as a case needing a rule; the ledger's rests and the
-            // unchanged-situation hold still space it (see the handoff: a hold for the run broke
-            // retries 25 lanes depend on)
+            // no rule yet: HELD by default (builder 197) until something the order meets
+            // changes (a step reports the game moved under it, or an order of the same tool is
+            // taken), and raised once as a case needing a rule. Only a lane that declares why it
+            // retries (`retry_reason`: a window not yet open, a passing state) keeps its
+            // ledger's rests instead.
             None => {
+                let held = retry_reason(name, cause).is_none();
+                if held {
+                    let clock = self.clock;
+                    self.refusals.facts.insert(
+                        class.clone(),
+                        Fact {
+                            cause: cause.to_string(),
+                            dep: None,
+                            sig: None,
+                            at: clock,
+                            checked: clock,
+                            until: None,
+                            stopped: 0,
+                        },
+                    );
+                }
                 if self.refusals.raised.insert(class.clone()) {
-                    let mut shown = args.clone();
-                    if let Some(object) = shown.as_object_mut() {
-                        object.remove("request_id");
-                        object.remove("lease_token");
-                    }
-                    self.gave_up.push(json!({"code": "wake_player", "rule": "needs_rule",
-                        "reason": format!("refusal_without_rule:{class}"),
-                        "message": format!("{name} was refused ({cause}) and no read is known whose change could make it succeed: a rule is needed (plan_refusal::dependency); until then the ledger's rests space it"),
-                        "evidence": {"tool": name, "args": shown, "last_refusal": cause}}));
+                    let message = if held {
+                        format!("{name} was refused ({cause}) and no read is known whose change could make it succeed: it is held until a step reports the game moved under it or an order of the same kind is taken; a rule is needed (plan_refusal::dependency)")
+                    } else {
+                        format!("{name} was refused ({cause}) and no read is known whose change could make it succeed: a rule is needed (plan_refusal::dependency); it is retried on the ledger's rests because {}", retry_reason(name, cause).unwrap_or(""))
+                    };
+                    self.gave_up.push(give_up_alarm(
+                        "needs_rule",
+                        format!("refusal_without_rule:{class}"),
+                        message,
+                        name,
+                        args,
+                        cause,
+                    ));
                 }
             }
             // the lane reads it with input and keeps its own facts
@@ -434,9 +501,11 @@ impl State {
         }
         let why = match &fact.dep {
             None => format!(
-                "held: refused ({}) and no read is known that could change it; held for the run \
-                 (the player was told once)",
-                fact.cause
+                "held: refused ({}) {} game days ago and no read is known that could change it; \
+                 not sent until a step reports the game moved under it or an order of the same \
+                 kind is taken (the player was told once)",
+                fact.cause,
+                (clock - fact.at) / DAY
             ),
             Some(Dep::Lane(lane)) => format!(
                 "held: refused ({}); not sent again until the {lane} lane's own read of it changes",
@@ -469,9 +538,15 @@ impl State {
         Some(why)
     }
 
-    /// The order's class was taken: its fact ends.
+    /// The order's class was taken: its fact ends; an order of the same tool taken also ends
+    /// the facts of that tool held with no known dependency (the game took that kind of order
+    /// again: what it meets may have changed for its siblings too).
     pub(super) fn refusal_taken(&mut self, name: &str, args: &Value) {
         self.refusals.facts.remove(&fact_class(name, args));
+        let prefix = format!("fact:{name} ");
+        self.refusals
+            .facts
+            .retain(|k, f| !(f.dep.is_none() && k.starts_with(&prefix)));
     }
 
     /// A step reports the game moved under the order (`ledger_forget`: a focus completed, a war
@@ -482,7 +557,8 @@ impl State {
         // it); every other fact ends when a step reports the game moved under the order
         let class = fact_class(name, args);
         let keep = self.refusals.facts.get(&class).is_some_and(|f| {
-            !matches!(f.dep, Some(Dep::Lane(_)))
+            f.dep.is_some()
+                && !matches!(f.dep, Some(Dep::Lane(_)))
                 && (f.until.is_some() || !super::game_rule_refusal(&super::refusal_code(&f.cause)))
         });
         if !keep {
@@ -673,12 +749,69 @@ mod tests {
             state.clock = T0 + day * DAY;
             let _ = state.act(&g, "l", "hoi4_army_create", json!({"army": "A"}), "nk");
         }
-        let raised = state
+        let raised: Vec<&Value> = state
             .gave_up
             .iter()
             .filter(|g| g["rule"] == "needs_rule")
-            .count();
-        assert_eq!(raised, 1);
+            .collect();
+        assert_eq!(raised.len(), 1);
+        // builder 197: held by default, not re-sent on the ledger's rests
+        assert_eq!(sends(&g, "hoi4_army_create"), 1, "held after one refusal");
+        // THE ROW'S SHAPE (the companion and the feed reader rely on it)
+        let row = raised[0];
+        for key in ["code", "rule", "reason", "message"] {
+            assert!(row[key].is_string(), "{key}: {row}");
+        }
+        assert_eq!(row["code"], "wake_player");
+        assert_eq!(row["evidence"]["tool"], "hoi4_army_create");
+        assert_eq!(row["evidence"]["args"], json!({"army": "A"}));
+        assert_eq!(row["evidence"]["last_refusal"], "refused_by_game_check");
+        // a step reporting the game moved under the order frees it: sent once more
+        state.ledger_forget("hoi4_army_create", &json!({"army": "A"}));
+        state.clock += DAY;
+        let _ = state.act(&g, "l", "hoi4_army_create", json!({"army": "A"}), "nk");
+        assert_eq!(sends(&g, "hoi4_army_create"), 2);
+        assert_eq!(
+            state
+                .gave_up
+                .iter()
+                .filter(|g| g["rule"] == "needs_rule")
+                .count(),
+            1,
+            "raised once per class"
+        );
+    }
+
+    #[test]
+    fn an_unknown_refusal_ends_when_an_order_of_the_same_tool_is_taken_and_declared_retries_stay()
+    {
+        let mut state = State {
+            clock: T0,
+            wall: Some(1),
+            ..State::default()
+        };
+        let g = game("hoi4_army_create", "refused_by_game_check", vec![]);
+        let a = json!({"army": "A"});
+        let _ = state.act(&g, "l", "hoi4_army_create", a.clone(), "nk");
+        assert!(state.refusal_held(&g, "hoi4_army_create", &a).is_some());
+        // another army of the same tool taken: the game took that kind of order again
+        state.refusal_taken("hoi4_army_create", &json!({"army": "B"}));
+        assert!(state.refusal_held(&g, "hoi4_army_create", &a).is_none());
+        // a declared retry (a window not yet open) is not held, but still raised once
+        let w = game("hoi4_army_create", "panel_not_ready", vec![]);
+        let mut other = State {
+            clock: T0,
+            wall: Some(1),
+            ..State::default()
+        };
+        let _ = other.act(&w, "l", "hoi4_army_create", a.clone(), "nk");
+        assert!(other.refusal_held(&w, "hoi4_army_create", &a).is_none());
+        assert!(retry_reason("hoi4_army_create", "panel_not_ready: x").is_some());
+        assert!(retry_reason("hoi4_army_create", "refused_by_game_check").is_none());
+        let row = &other.gave_up[0];
+        assert!(row["message"]
+            .as_str()
+            .is_some_and(|m| m.contains("retried")));
     }
 
     #[test]

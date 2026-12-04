@@ -768,6 +768,23 @@ mod tests {
         assert!(diff(&a, &merged, Limits::default()).is_empty());
     }
     #[test]
+    fn a_wake_player_row_carries_rule_message_and_last_refusal_whole() {
+        // the companion reads these fields from feed.jsonl (the supervisor writes the observe
+        // rows as they are): the alarm rides whole as the row's detail
+        let feed = Feed::default();
+        let alarm = json!({"code": "wake_player", "rule": "needs_rule",
+            "reason": "refusal_without_rule:fact:hoi4_x {}", "message": "held",
+            "evidence": {"tool": "hoi4_x", "args": {}, "last_refusal": "refused_by_game_check"}});
+        feed.note("wake_player", true, alarm.clone());
+        let row = &feed.observe(0, &[], false, 50)["changes"][0];
+        assert_eq!(row["kind"], "wake_player");
+        assert_eq!(row["detail"], alarm);
+        for key in ["rule", "reason", "message"] {
+            assert!(row["detail"][key].is_string(), "{key}");
+        }
+        assert!(row["detail"]["evidence"]["last_refusal"].is_string());
+    }
+    #[test]
     fn observe_returns_changes_after_a_sequence_and_wait_wakes_on_a_change() {
         let feed = Feed::default();
         feed.push(sample(&[], &[], 40.0, 842), Limits::default());
