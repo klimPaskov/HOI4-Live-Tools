@@ -117,7 +117,7 @@ campaign plan: it lives in the report folder, never in the run folder's `plan.js
   against the mod before any launch. In a running session the mod folder is the plan's `mod.path` or `mod.name`, else
   the last enabled mod, and the game folder the running game's. A run takes the input lease for its steps (or uses
   `lease_token`) and releases it after.
-- **Proof status:** written and unit-tested against a fake game; not yet run in the game. Not built: a second launch
+- **Proof status:** the plan format and the Python runner ran in the game on 4 Dec (a plain game and The New Order 1.10.0c on 1.20.1, through the native server's tools); their faults (answering an event before its screenshot, option numbers instead of keys, a tool failure reported as a mod finding) are fixed in both runners. The native `hoi4_test` is written and unit-tested against a fake game, with the same report as the Python runner; not yet run in the game. Not built: a second launch
   mode in one session on macOS, top-bar windows (the interface walk), an old save on macOS, defines (balance runs),
   bounded day steps on the native server.
 
