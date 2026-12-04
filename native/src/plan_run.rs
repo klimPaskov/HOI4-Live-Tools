@@ -14944,6 +14944,25 @@ pub fn apply_overrides(plan: &mut Value, overrides: &Map<String, Value>) {
     }
 }
 
+/// How long a decisions read that found nothing pending to take stands while the decisions
+/// situation reads the same (a decision a date or an event offers is seen within this).
+const DECISIONS_REREAD: GameHour = 14 * DAY;
+
+/// What offers a decision, read without the panel: a war begun or ended, the game's own
+/// decisions alert lit or gone, the national focus in progress (a focus done starts the next).
+fn decisions_situation(state: &State, tools: &dyn Tools) -> String {
+    let focus = tools
+        .call("hoi4_overview", &json!({}))
+        .ok()
+        .map(|o| text(&o["focus"]["key"]).to_string())
+        .unwrap_or_default();
+    format!(
+        "war:{}|alert:{}|focus:{focus}",
+        state.war_active,
+        state.manage.alert_since.contains_key("decisions_available")
+    )
+}
+
 /// Whether the plan forbids a decision (`decision_rules` with "never": true): no path takes it.
 pub fn decision_forbidden(plan: &Value, decision: &str) -> bool {
     list(plan, "decision_rules")
@@ -15038,12 +15057,22 @@ fn decisions_step(
     };
     let seen_key =
         |offered: &Value| format!("decisions:{}|{}", pending.join(","), affords(offered));
+    // ... nor for an unchanged decisions situation (builder 230): an alert or an order anywhere
+    // moves the inputs epoch several times a game week (bu193fa: 19 panel reads, 17 with nothing
+    // taken); what offers a decision is a focus, a war, the game's own decisions alert or time,
+    // so the last read stands while those read the same, for at most DECISIONS_REREAD
+    let situation = decisions_situation(state, tools);
     let reuse = state
         .manage
         .decisions_seen
         .as_ref()
-        .map(|(_, o)| o.clone())
-        .filter(|o| state.judged_unchanged(&seen_key(o)));
+        .filter(|(at, o)| {
+            state.judged_unchanged(&seen_key(o))
+                || (now.saturating_sub(*at) < DECISIONS_REREAD
+                    && state.manage.decisions_held.as_ref()
+                        == Some(&(seen_key(o), situation.clone())))
+        })
+        .map(|(_, o)| o.clone());
     if reuse.is_some() {
         plan_manage::note(
             state,
@@ -15101,6 +15130,7 @@ fn decisions_step(
             args["target"] = json!(t);
         }
         let (ok, why) = state.act(tools, lease, "hoi4_decision_take", args, "dr")?;
+        state.manage.decisions_held = None;
         let on = target.map_or_else(String::new, |t| format!(" on {t}"));
         let rest = decision_rest(state, &skip, ok, now);
         state.skip(now, "dec", &skip, rest);
@@ -15123,6 +15153,7 @@ fn decisions_step(
                 json!({"decision": key}),
                 "de",
             )?;
+            state.manage.decisions_held = None;
             let rest = decision_rest(state, key, ok, now);
             state.skip(now, "dec", key, rest);
             if !ok {
@@ -15135,6 +15166,7 @@ fn decisions_step(
     // read and nothing pending taken: judged until something changes
     let judged = seen_key(&offered);
     state.judge_nothing(&judged);
+    state.manage.decisions_held = Some((judged, situation));
     take_by_value(state, tools, plan, lease, &pending, now)
 }
 
@@ -15270,6 +15302,7 @@ fn take_by_value(
         json!({"decision": key}),
         "dv",
     )?;
+    state.manage.decisions_held = None;
     let rest = decision_rest(state, &key, ok, now);
     state.skip(now, "dec", &key, rest);
     if !ok {
@@ -28720,6 +28753,54 @@ mod tests {
         state.inputs_changed();
         decisions_step(&mut state, &tools, &plan, "l", START + 61 * DAY).unwrap();
         assert_eq!(opened(&tools), 2, "something changed: read again");
+    }
+
+    /// builder 230 (bu193fa: the panel reopened 19 times in six months, after any alert or
+    /// order anywhere, and nothing pending was taken in 17): an alert elsewhere moves the inputs
+    /// epoch but not the decisions situation; a new focus, a war or 14 days do.
+    #[test]
+    fn the_decisions_panel_waits_for_its_own_situation_not_any_alert() {
+        let plan = json!({"decision_rules": [{"decision": "GER_wanted"}]});
+        let panel = json!({"decisions": [
+            {"decision": "GER_other", "enabled": false, "active_timer": false}]});
+        let tools = fake(vec![
+            ("hoi4_decisions_list", panel.clone()),
+            ("hoi4_overview", json!({"focus": {"key": "GER_a"}})),
+        ]);
+        let next = fake(vec![
+            ("hoi4_decisions_list", panel),
+            ("hoi4_overview", json!({"focus": {"key": "GER_b"}})),
+        ]);
+        let opened = |t: &Fake| {
+            t.calls
+                .borrow()
+                .iter()
+                .filter(|(n, _)| n == "hoi4_decisions_list")
+                .count()
+        };
+        let mut state = State::default();
+        decisions_step(&mut state, &tools, &plan, "l", START).unwrap();
+        assert_eq!(opened(&tools), 1);
+        for day in 1..10 {
+            state.inputs_changed();
+            state.bad.clear();
+            decisions_step(&mut state, &tools, &plan, "l", START + day * DAY).unwrap();
+        }
+        assert_eq!(opened(&tools), 1, "alerts elsewhere: not reopened");
+        state.inputs_changed();
+        state.bad.clear();
+        decisions_step(&mut state, &next, &plan, "l", START + 10 * DAY).unwrap();
+        assert_eq!(opened(&next), 1, "a focus done: read again");
+        for day in 11..24 {
+            state.inputs_changed();
+            state.bad.clear();
+            decisions_step(&mut state, &next, &plan, "l", START + day * DAY).unwrap();
+        }
+        assert_eq!(opened(&next), 1);
+        state.inputs_changed();
+        state.bad.clear();
+        decisions_step(&mut state, &next, &plan, "l", START + 25 * DAY).unwrap();
+        assert_eq!(opened(&next), 2, "14 days: read again");
     }
 
     #[test]

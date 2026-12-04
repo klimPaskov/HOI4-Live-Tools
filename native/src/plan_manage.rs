@@ -243,6 +243,21 @@ pub(super) struct Memory {
     /// The decisions step's last hoi4_decisions_list read (that read opens the panel, so the
     /// omissions read uses this copy and never opens it itself).
     pub(super) decisions_seen: Option<(GameHour, Value)>,
+    /// The last decisions read that found nothing pending to take: (its pending/affordable key,
+    /// the decisions situation then: war, the game's decisions alert, the running focus). The
+    /// panel is not reopened while both read the same, for at most `DECISIONS_REREAD` (builder
+    /// 230: bu193fa reopened it 19 times in six months, after any alert anywhere, and took
+    /// nothing in 17).
+    pub(super) decisions_held: Option<(String, String)>,
+    /// Whether hoi4_resources' pool slots 2 and 6 read as the Trade view's imported and exported
+    /// columns in this run (compared whenever the view is read anyway): Some(true) lets the
+    /// import-cut check judge from memory and open the view only for a cut; Some(false) or None
+    /// keeps the view read (builder 230).
+    pub(super) trade_memory: Option<bool>,
+    /// A short resource whose sellers were read and nothing could be ordered: the situation then
+    /// (deficit, enemies, refusals, block). Its Trade view is not reopened while it reads the
+    /// same (builder 230); the third field is what that read found.
+    pub(super) trade_nothing: HashMap<String, (GameHour, String, String)>,
     /// The next priority line in turn for idle factories when no shortage is known.
     feed_turn: usize,
     /// Air wings seen training (pilot exercises) -> since when, and the wings whose training
@@ -3333,6 +3348,69 @@ fn cell(v: &Value) -> Option<f64> {
     t.parse().ok()
 }
 
+/// The Trade view's table from memory (hoi4_resources): balance, produced (pool slot 0),
+/// imported (slot 2), exported (slot 6, a positive amount; the view shows it negative) and the
+/// lines' need. Trusted only after [`trade_memory_check`] matched the view in this run. Pure.
+fn memory_trade_rows(resources: &Value) -> Vec<TradeRow> {
+    let Some(map) = resources["resources"].as_object() else {
+        return Vec::new();
+    };
+    map.iter()
+        .filter_map(|(k, r)| {
+            let slot = |i: usize| r["slots"].as_array()?.get(i)?.as_f64();
+            Some(TradeRow {
+                resource: k.clone(),
+                balance: r["balance"].as_f64()?,
+                produced: r["produced"].as_f64().unwrap_or(0.0),
+                imported: slot(2)?,
+                exported: -slot(6)?,
+                needed: r["needed_by_production"].as_f64(),
+            })
+        })
+        .collect()
+}
+
+/// Whether the memory rows read as the view's imported and exported columns, resource by
+/// resource (within one unit: the view rounds). None when no resource could be compared. Pure.
+fn trade_memory_matches(view: &[TradeRow], memory: &[TradeRow]) -> Option<bool> {
+    let mut compared = 0;
+    for v in view {
+        let Some(m) = memory.iter().find(|m| m.resource == v.resource) else {
+            continue;
+        };
+        compared += 1;
+        if (v.imported - m.imported).abs() > 1.0
+            || (v.exported.abs() - m.exported.abs()).abs() > 1.0
+        {
+            return Some(false);
+        }
+    }
+    (compared > 0).then_some(true)
+}
+
+/// Every Trade view read is compared with the memory read of the same moment: the memory table
+/// is trusted for the run while every comparison matched, and never again after one did not.
+fn trade_memory_check(state: &mut State, tools: &dyn Tools, view: &Value) {
+    if state.manage.trade_memory == Some(false) {
+        return;
+    }
+    let Ok(res) = tools.call("hoi4_resources", &json!({})) else {
+        return;
+    };
+    match trade_memory_matches(&trade_rows(view), &memory_trade_rows(&res)) {
+        Some(true) => state.manage.trade_memory = Some(true),
+        Some(false) => {
+            state.manage.trade_memory = Some(false);
+            note(
+                state,
+                "trade_memory",
+                "the memory pool slots did not read as the Trade view's imported/exported: the view is read for the table this run",
+            );
+        }
+        None => {}
+    }
+}
+
 /// The Trade view's resource table; rows whose balance or imports do not read are left out.
 fn trade_rows(view: &Value) -> Vec<TradeRow> {
     list(view, "resources")
@@ -3726,6 +3804,25 @@ fn trade_judge_rule(
                 }
             }
         }
+        // a resource whose sellers were read and could be given no order is not read again
+        // while nothing that decides it moved (builder 230: the Trade view opened with nothing
+        // ordered in it)
+        let situation = trade_situation(state, &world, &resource, deficit, short_factories);
+        if let Some((at, said)) = state
+            .manage
+            .trade_nothing
+            .get(&resource)
+            .filter(|(at, key, _)| {
+                now.saturating_sub(*at) < TRADE_NOTHING_REREAD && *key == situation
+            })
+            .map(|(at, _, said)| (*at, said.clone()))
+        {
+            left.push(format!(
+                "{resource} {deficit:.1} short: {said} (its sellers read {} game days ago; nothing deciding it moved since: deficit, wars, refusals, block; the Trade view is reopened after 14 days)",
+                now.saturating_sub(at) / DAY
+            ));
+            continue;
+        }
         let Ok(view) = tools.call(
             "hoi4_trade",
             &json!({"resource": resource, "lease_token": lease, "limit": 60}),
@@ -3733,6 +3830,7 @@ fn trade_judge_rule(
             left.push(format!("{resource}: hoi4_trade unreadable"));
             continue;
         };
+        trade_memory_check(state, tools, &view);
         let sellers = sellers_of(&view);
         // LEARN-1: a seller the game refused for this resource is a fact of the run, not a timer:
         // it is not asked again until its own row in the Trade view changes (its units
@@ -3771,6 +3869,23 @@ fn trade_judge_rule(
             )
         };
         let act = trade_decide(&world, &sellers, deficit, buy);
+        let nothing = match &act {
+            None => Some(if excluded.is_empty() {
+                "no seller offers it".to_string()
+            } else {
+                format!("no seller offers it ({})", excluded.join("; "))
+            }),
+            Some(TradeAct::Accept(why)) => Some(format!("left as a temporary deficit: {why}")),
+            _ => None,
+        };
+        if let Some(said) = nothing {
+            state
+                .manage
+                .trade_nothing
+                .insert(resource.clone(), (now, situation.clone(), said));
+        } else {
+            state.manage.trade_nothing.remove(&resource);
+        }
         let order = match &act {
             None => {
                 left.push(format!(
@@ -3870,6 +3985,41 @@ fn trade_judge_rule(
         note(state, "trade", format!("no deficit{kept}"));
     }
     Ok(None)
+}
+
+/// How long a short resource's sellers read that gave no order stands while its situation reads
+/// the same: a refused seller's changed offer (LEARN-1) shows only in the view, so it is looked
+/// at again after this, not every judgement.
+const TRADE_NOTHING_REREAD: GameHour = 14 * DAY;
+
+/// What decides a short resource's order besides its sellers' rows: the deficit and the lines
+/// short of it in whole units, the countries at war with us, the refusals on record for it, the
+/// learned block and whether sea routes are unsafe. Pure.
+fn trade_situation(
+    state: &State,
+    world: &TradeWorld,
+    resource: &str,
+    deficit: f64,
+    short_factories: f64,
+) -> String {
+    let mut enemies: Vec<&String> = world.enemies.iter().collect();
+    enemies.sort();
+    let prefix = format!("{resource}@").to_lowercase();
+    let mut refused: Vec<String> = state
+        .manage
+        .trade_refused
+        .iter()
+        .filter(|(k, _)| k.starts_with(&prefix))
+        .map(|(k, (c, n))| format!("{k}:{c}:{n}"))
+        .collect();
+    refused.sort();
+    format!(
+        "{:.0}|{:.0}|{enemies:?}|{refused:?}|{:?}|{}",
+        deficit.round(),
+        short_factories.round(),
+        state.manage.trade_block,
+        world.sea_unsafe.is_some()
+    )
 }
 
 /// The key of a seller's refusal fact ("resource@country", lower case).
@@ -4031,10 +4181,32 @@ fn trade_cut_step(
     shortages: Option<&Value>,
 ) -> Result<Option<String>> {
     state.manage.trade_kept.clear();
-    let Ok(view) = tools.call("hoi4_trade", &json!({"lease_token": lease})) else {
-        return Ok(None);
+    // the table from memory once this run has shown that the pool slots read as the view's
+    // columns (builder 230: the Trade view was opened every judgement only to see the imports,
+    // 10 of 19 openings in bu193fa with nothing ordered); the view otherwise, compared
+    let remembered = (state.manage.trade_memory == Some(true))
+        .then(|| tools.call("hoi4_resources", &json!({})).ok())
+        .flatten()
+        .map(|r| memory_trade_rows(&r))
+        .filter(|rows| !rows.is_empty());
+    let from_memory = remembered.is_some();
+    let (rows, factories) = match remembered {
+        Some(rows) => (
+            rows,
+            state
+                .manage
+                .trade_table
+                .as_ref()
+                .map_or(Value::Null, |(_, t)| t["civilian_factories"].clone()),
+        ),
+        None => {
+            let Ok(view) = tools.call("hoi4_trade", &json!({"lease_token": lease})) else {
+                return Ok(None);
+            };
+            trade_memory_check(state, tools, &view);
+            (trade_rows(&view), view["civilian_factories"].clone())
+        }
     };
-    let rows = trade_rows(&view);
     if rows.is_empty() {
         return Ok(None);
     }
@@ -4043,7 +4215,7 @@ fn trade_cut_step(
         json!({"resources": rows.iter().map(|r| json!({"resource": r.resource, "balance": r.balance,
             "produced": r.produced, "imported": r.imported, "exported": r.exported, "needed": r.needed,
             "reserve": trade_reserve(plan, &r.resource).0})).collect::<Vec<_>>(),
-            "civilian_factories": view["civilian_factories"].clone()}),
+            "civilian_factories": factories, "from_memory": from_memory}),
     ));
     // the due rows' need, priced from the running lines
     let (due, due_said) = match (shortages, stockpile(state, tools, now)) {
@@ -4095,6 +4267,7 @@ fn trade_cut_step(
             kept.push(format!("{held}: sellers unreadable"));
             continue;
         };
+        trade_memory_check(state, tools, &v);
         let sellers = sellers_of(&v);
         match import_cut(world, &sellers, surplus) {
             Some((country, keep, cut, freed, why)) => todo.push((
@@ -7439,6 +7612,47 @@ fn politics_read_log(category: &str, slot: &Value, rule: &str, why: &str) {
     );
 }
 
+/// One line per windowless holders read (hoi4_politics_options slots_only: memory, no window).
+fn politics_holders_log(category: &str, rule: &str, why: &str) {
+    eprintln!(
+        "[politics_holders] {}",
+        json!({"category": category, "rule": rule, "why": why})
+    );
+}
+
+/// What an order entry that names its ideas would take at its seat, judged from the seat holders
+/// alone (no window): the ideas it ranks above the seat's holder that no other seat of the
+/// category holds. Empty: opening the seat's window cannot lead to a pick (builder 230, bu193fa:
+/// military_staff:2 held Goering, the entry's only idea, and its window and two vacant seats'
+/// windows were opened anyway). None for an entry that names no ideas (a vacancy fill: what it
+/// takes is what the window offers). Pure.
+fn order_wants_by_holders(
+    entry: &Value,
+    slot: i64,
+    listed: &[(i64, String)],
+    never: &[String],
+    conscription: &[String],
+) -> Option<Vec<String>> {
+    if strings(entry, "ideas").is_empty() {
+        return None;
+    }
+    let current = listed
+        .iter()
+        .find(|(n, _)| *n == slot)
+        .map_or("", |(_, h)| h.as_str());
+    let excluded: Vec<String> = never
+        .iter()
+        .cloned()
+        .chain(
+            listed
+                .iter()
+                .filter(|(n, h)| *n != slot && !h.is_empty())
+                .map(|(_, h)| h.clone()),
+        )
+        .collect();
+    Some(entry_wants(entry, current, &[], &excluded, conscription).0)
+}
+
 /// The ideas an order entry would take at its seat over `current` (the rule of
 /// [`politics_auto_choice`]) and whether one of them is not offered there at all.
 fn entry_wants(
@@ -7507,15 +7721,16 @@ fn politics_listing(state: &mut State, tools: &dyn Tools, lease: &str, now: Game
                 0
             });
         reads += 1;
-        politics_read_log(
+        politics_holders_log(
             &category,
-            &json!(seed),
             "listing",
             "the game's politics alert lit: a seat may have been vacated",
         );
+        // the holders are memory: the listing opens no window (builder 230, bu193fa: 5 seat
+        // windows opened for a listing, nothing chosen in any)
         match tools.call(
             "hoi4_politics_options",
-            &json!({"category": category, "slot": seed, "lease_token": lease}),
+            &json!({"category": category, "slot": seed, "slots_only": true, "lease_token": lease}),
         ) {
             Ok(read) if read["slots"].is_array() => politics_listed(state, &category, &read, now),
             _ => {
@@ -8207,6 +8422,45 @@ pub(super) fn politics_auto_step(
                 continue;
             }
         }
+        // the holders are memory: an entry whose ideas the seats already hold (its best idea at
+        // its seat, or another seat of the category holds it) opens no window (builder 230)
+        if let (Some(n), false) = (slot.as_i64(), strings(entry, "ideas").is_empty()) {
+            politics_holders_log(&category, "order", &format!("{slot_key}: {read_why}"));
+            if let Ok(h) = tools.call(
+                "hoi4_politics_options",
+                &json!({"category": category, "slot": n, "slots_only": true, "lease_token": lease}),
+            ) {
+                if h["slots"].is_array() {
+                    politics_listed(state, &category, &h, now);
+                }
+            }
+            let passed: Vec<String> = never
+                .iter()
+                .cloned()
+                .chain(
+                    state
+                        .manage
+                        .pp_refused
+                        .get(&slot_key)
+                        .into_iter()
+                        .flatten()
+                        .filter(|(_, until)| *until > now)
+                        .map(|(idea, _)| idea.clone()),
+                )
+                .collect();
+            let wants = state.manage.pp_listed.get(&category).and_then(|listed| {
+                order_wants_by_holders(entry, n, listed, &passed, &conscription)
+            });
+            if wants.is_some_and(|w| w.is_empty()) {
+                let holder = listed_holder(state, &category, n).unwrap_or("");
+                seen.push(format!(
+                    "{slot_key} holds {}: nothing the order ranks above it is free (the seats' holders, \
+                     read from memory; its window is not opened)",
+                    if holder.is_empty() { "nothing" } else { holder }
+                ));
+                continue;
+            }
+        }
         politics_read_log(&category, slot, "order", &read_why);
         let options = tools.call(
             "hoi4_politics_options",
@@ -8276,7 +8530,13 @@ pub(super) fn politics_auto_step(
         // rank (or holds anything, for a vacancy fill) takes its idea at another vacant seat of
         // the category that offers it (gr3 16 Nov 2026: Ribbentrop held seat 4, the order's
         // Göring entry stopped there while seat 5 stood vacant all year).
-        if choice.is_err() && !current.is_empty() {
+        // ... only when the entry wants an idea this seat does not offer at all: an idea it holds
+        // already, or one offered here but shut, is no reason to open other seats' windows
+        // (builder 230, bu193fa: 11 vacant seats' windows opened, nothing chosen in any)
+        let (wants_here, missing_here) =
+            entry_wants(entry, &current, &offered, &never_here, &conscription);
+        let chase = strings(entry, "ideas").is_empty() || (!wants_here.is_empty() && missing_here);
+        if choice.is_err() && !current.is_empty() && chase {
             let vacant = state
                 .manage
                 .pp_vacant
@@ -11847,8 +12107,13 @@ mod tests {
             .cloned()
             .collect()
     }
+    /// Window reads of `tool` (a slots_only politics read opens no window and is not counted).
     fn reads(f: &Fake, tool: &str) -> usize {
-        f.calls.borrow().iter().filter(|(n, _)| n == tool).count()
+        f.calls
+            .borrow()
+            .iter()
+            .filter(|(n, a)| n == tool && a["slots_only"] != json!(true))
+            .count()
     }
     fn wakes(state: &mut State) -> Vec<Value> {
         take_alarms(state)
@@ -16342,7 +16607,161 @@ mod tests {
             politics_auto_step(&mut state, &tools, &plan, "l", START + day * DAY).unwrap();
         }
         assert!(actions(&tools).is_empty(), "{:?}", actions(&tools));
+        // builder 230: the holders are memory, so the seat's window is not opened at all
+        assert_eq!(reads(&tools, "hoi4_politics_options"), 0);
+    }
+
+    /// builder 230 (bu193fa, 1938.09): military_staff:2 held Goering, the entry's only idea; its
+    /// seat window and the windows of the two vacant seats 1 and 5 were opened and nothing was
+    /// chosen. The holders are memory (slots_only): no window is opened for that entry.
+    #[test]
+    fn an_entry_whose_seat_holds_its_best_idea_opens_no_window() {
+        let tools = fake(vec![
+            ("hoi4_economy", pp(300.0)),
+            (
+                "hoi4_politics_options",
+                json!({"current": "GER_hermann_goring",
+                    "slots": [{"slot": 0, "current": "a"}, {"slot": 1, "current": null},
+                              {"slot": 2, "current": "GER_hermann_goring"}, {"slot": 5, "current": null}],
+                    "options": [{"idea": "GER_hermann_goring", "enabled": false, "cost": 25.0}]}),
+            ),
+        ]);
+        let plan = json!({"politics_auto": {"fill_vacant": false, "by_value": false,
+            "idle_wake_days": 400, "order": [
+            {"category": "military_staff", "slot": 2, "ideas": ["GER_hermann_goring"], "cost": 25}]}});
+        let mut state = State::default();
+        for day in 0..40 {
+            state.inputs_changed();
+            politics_auto_step(&mut state, &tools, &plan, "l", START + day * DAY).unwrap();
+        }
+        assert!(actions(&tools).is_empty(), "{:?}", actions(&tools));
+        assert_eq!(reads(&tools, "hoi4_politics_options"), 0);
+        assert!(
+            state.manage.notes["politics_auto"].contains("its window is not opened"),
+            "{}",
+            state.manage.notes["politics_auto"]
+        );
+        // an entry that wants a better idea than the holder still reads its seat
+        let plan = json!({"politics_auto": {"fill_vacant": false, "by_value": false,
+            "idle_wake_days": 400, "order": [
+            {"category": "military_staff", "slot": 2, "ideas": ["GER_better", "GER_hermann_goring"], "cost": 25}]}});
+        let tools = fake(vec![
+            ("hoi4_economy", pp(300.0)),
+            (
+                "hoi4_politics_options",
+                json!({"current": "GER_hermann_goring",
+                    "slots": [{"slot": 2, "current": "GER_hermann_goring"}],
+                    "options": [{"idea": "GER_hermann_goring", "enabled": false, "cost": 25.0}]}),
+            ),
+        ]);
+        let mut state = State::default();
+        politics_auto_step(&mut state, &tools, &plan, "l", START).unwrap();
         assert_eq!(reads(&tools, "hoi4_politics_options"), 1);
+    }
+
+    #[test]
+    fn the_wants_by_holders_leave_out_held_ideas_and_say_nothing_for_a_vacancy_fill() {
+        let listed = vec![
+            (1, String::new()),
+            (2, "g".to_string()),
+            (3, "s".to_string()),
+        ];
+        let e = |ideas: Value| json!({"category": "military_staff", "slot": 2, "ideas": ideas});
+        assert_eq!(
+            order_wants_by_holders(&e(json!(["g"])), 2, &listed, &[], &[]),
+            Some(vec![])
+        );
+        assert_eq!(
+            order_wants_by_holders(&e(json!(["b", "g"])), 2, &listed, &[], &[]),
+            Some(vec!["b".to_string()])
+        );
+        // held by another seat of the category, or never: not wanted
+        assert_eq!(
+            order_wants_by_holders(&e(json!(["s", "g"])), 2, &listed, &[], &[]),
+            Some(vec![])
+        );
+        assert_eq!(
+            order_wants_by_holders(&e(json!(["b", "g"])), 2, &listed, &["b".to_string()], &[]),
+            Some(vec![])
+        );
+        // a vacant seat wants the entry's ideas
+        assert_eq!(
+            order_wants_by_holders(&e(json!(["g", "x"])), 1, &listed, &[], &[]),
+            Some(vec!["x".to_string()])
+        );
+        assert_eq!(
+            order_wants_by_holders(&e(json!([])), 1, &listed, &[], &[]),
+            None
+        );
+    }
+
+    #[test]
+    fn the_memory_trade_table_is_trusted_only_where_it_reads_as_the_view() {
+        // g17k (calls.jsonl, 1936): the view's exported column and pool slot 6
+        let res = json!({"resources": {
+            "oil": {"balance": 57.0, "produced": 4.0, "needed_by_production": 0.0,
+                    "slots": [4.0, 0.0, 56.0, 57.0, 57.0, 0.0, 3.0, 3.0, 0.0, 0.0]},
+            "steel": {"balance": 2.0, "produced": 304.0, "needed_by_production": 59.0,
+                    "slots": [304.0, 0.0, 0.0, 61.0, 61.0, -59.0, 243.0, 243.0, 8.0, 0.0]}}});
+        let mem = memory_trade_rows(&res);
+        let oil = mem.iter().find(|r| r.resource == "oil").unwrap();
+        assert_eq!((oil.imported, oil.exported), (56.0, -3.0));
+        let view = |oil_imp: f64| {
+            trade_rows(&json!({"resources": [
+                {"resource": "oil", "imported": oil_imp, "exported": -3, "balance": 57, "produced": 4},
+                {"resource": "steel", "imported": 0, "exported": -243, "balance": 2, "produced": 304}]}))
+        };
+        assert_eq!(trade_memory_matches(&view(56.0), &mem), Some(true));
+        assert_eq!(trade_memory_matches(&view(48.0), &mem), Some(false));
+        assert_eq!(trade_memory_matches(&[], &mem), None);
+    }
+
+    /// builder 230: with the memory table trusted, the import-cut check opens no Trade view when
+    /// no import is above the need; before it is trusted, the view is read and compared.
+    #[test]
+    fn the_cut_check_reads_the_view_only_until_memory_matched_it() {
+        let res = json!({"resources": {
+            "oil": {"balance": 0.0, "produced": 4.0, "needed_by_production": 57.0,
+                    "slots": [4.0, 0.0, 56.0, 57.0, 57.0, -57.0, 3.0, 3.0, 0.0, 0.0]}}});
+        let view = json!({"civilian_factories": 40, "resources": [
+            {"resource": "oil", "imported": 56, "exported": -3, "balance": 0, "produced": 4}]});
+        let tools = fake(vec![("hoi4_resources", res), ("hoi4_trade", view)]);
+        let plan = json!({});
+        let world = TradeWorld {
+            enemies: HashSet::new(),
+            rivals: HashSet::new(),
+            prefer: HashSet::new(),
+            price: HashMap::new(),
+            sea_unsafe: None,
+            min_delivery: 0.8,
+            young: HashSet::new(),
+            block: 0.0,
+        };
+        let mut state = State::default();
+        assert!(
+            trade_cut_step(&mut state, &tools, &plan, "l", START, &world, None)
+                .unwrap()
+                .is_none()
+        );
+        assert_eq!(reads(&tools, "hoi4_trade"), 1);
+        assert_eq!(state.manage.trade_memory, Some(true));
+        for day in 1..5 {
+            trade_cut_step(
+                &mut state,
+                &tools,
+                &plan,
+                "l",
+                START + day * DAY,
+                &world,
+                None,
+            )
+            .unwrap();
+        }
+        assert_eq!(reads(&tools, "hoi4_trade"), 1, "judged from memory");
+        assert_eq!(
+            state.manage.trade_table.as_ref().unwrap().1["from_memory"],
+            json!(true)
+        );
     }
 
     #[test]

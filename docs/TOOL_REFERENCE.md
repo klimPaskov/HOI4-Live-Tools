@@ -1020,6 +1020,7 @@ _action_. List the ideas offered for one politics slot (opens the slot's selecti
 | --- | --- | --- |
 | `category` | government \| research_production \| military_staff | yes |
 | `slot` | integer | yes |
+| `slots_only` | boolean |  |
 
 ### `hoi4_war_goal_targets`
 
