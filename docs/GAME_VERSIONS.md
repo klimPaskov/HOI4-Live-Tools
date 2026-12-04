@@ -6,7 +6,8 @@ reading the game compare.
 
 ## Supported builds
 
-The macOS runtime in a release reads exactly one game build: **1.20.1.0** in 1.5.0-beta.1. The Linux runtime
+The macOS runtime in a release reads exactly one game build: **1.20.1.0** in 1.5.0-beta.1 (not published yet),
+**1.19.4.1** in the published 1.4.2. The Linux runtime
 reads every build that has a table in `native/layouts/` (1.20.1.0 today).
 
 | System | Game version | Build id | Native runtime (memory) | Python runtime (screen) |

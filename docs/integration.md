@@ -18,7 +18,8 @@ python install.py [install] [--prefix DIR] [--register auto|all|none|claude,code
 python install.py update | doctor | status | register | unregister | uninstall [--purge]
 ```
 
-Since 1.5.0-beta.1 an install also writes, by default: `native\` (the native runtime for macOS on Apple
+Since 1.5.0-beta.1 (in preparation, not published yet; the published 1.4.2 has none of this, and its `install.py`
+takes only `install`, `status`, `register`, `unregister` and `uninstall`) an install also writes, by default: `native\` (the native runtime for macOS on Apple
 silicon and Linux x86_64, downloaded from the same release and checked against `SHA256SUMS.txt`; exit code 5 when
 that fails), the `hoi4-live` command in the prefix, and a link to it in `~/.local/bin` or
 `%LOCALAPPDATA%\Microsoft\WindowsApps` when that folder is on the PATH. A caller that declares its writes passes
