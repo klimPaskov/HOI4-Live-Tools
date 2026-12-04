@@ -1,7 +1,8 @@
 # Status
 
-HOI4 Live Tools is **under active development**. This page says what is in the current pre-release (1.5.0-beta.1),
-what has been tested live and what has not. Nothing here is a finished, accepted product.
+HOI4 Live Tools is **under active development**. This page says what is in the next pre-release (1.5.0-beta.1,
+in preparation and not published yet; the latest published release is 1.4.2, see [Install](INSTALL.md)), what has been
+tested live and what has not. Nothing here is a finished, accepted product.
 
 ## Platforms
 

@@ -10,6 +10,15 @@ See [the current acceptance requirements](LINUX_RUST_HANDOFF.md). Source preview
 commits can be published separately after tests and a full reachable-history
 audit of the exact branch.
 
+## Docs on master never link an unpublished release
+
+README.md and docs/ on master are what a first-time user reads. They never link, and never give as a command, a
+release that is not published: a draft's files answer 404 to everyone but the maintainers. Until a release is
+published, the docs point the install at the latest published release, and the new release's commands stay in an
+HTML comment beside the place they go (README.md, docs/INSTALL.md, docs/CAMPAIGN_GUIDE.md). On the day of
+publication, move them back, remove the "not published yet" lines, and check every release link with
+`curl -sIL -o /dev/null -w "%{http_code}" <url>` (200 after redirects).
+
 ## Checklist
 
 1. **Version.** Set the same version in `hoi4_live/__init__.py`, `pyproject.toml` and the top entry of
