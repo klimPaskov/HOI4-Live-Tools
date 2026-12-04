@@ -53,6 +53,10 @@ struct Fake<'a> {
     dead: bool,
     calls: Vec<Value>,
     clock: f64,
+    /// an option key the game does not show (its trigger is false for this country)
+    hide: Option<&'static str>,
+    /// how many hoi4_event_choose calls fail with input_readback_failed first
+    flaky: usize,
 }
 impl<'a> Fake<'a> {
     fn new(idx: &'a Index, shot: &str, crash: Option<&'static str>) -> Self {
@@ -68,6 +72,8 @@ impl<'a> Fake<'a> {
             dead: false,
             calls: vec![],
             clock: 0.0,
+            hide: None,
+            flaky: 0,
         }
     }
     fn show(&self, eid: &str) -> Value {
@@ -75,6 +81,22 @@ impl<'a> Fake<'a> {
         let loc = &self.idx.loc["english"];
         let t = ev.title.clone().unwrap_or_default();
         let title = loc.get(&t).map_or(t.clone(), |e| e.value.clone());
+        let shown: Vec<&super::index::Opt> = ev
+            .options
+            .iter()
+            .filter(|o| o.name.as_deref() != self.hide)
+            .collect();
+        if self.hide.is_some() {
+            let keys: Vec<Option<String>> = shown.iter().map(|o| o.name.clone()).collect();
+            let opts: Vec<String> = shown
+                .iter()
+                .map(|o| {
+                    let n = o.name.clone().unwrap_or_default();
+                    loc.get(&n).map_or(n.clone(), |e| e.value.clone())
+                })
+                .collect();
+            return json!({"event": eid, "title": title, "answerable": true, "options": opts, "option_keys": keys});
+        }
         let opts: Vec<String> = ev
             .options
             .iter()
@@ -150,6 +172,10 @@ impl Game for Fake<'_> {
                 let Some(pos) = self.open.iter().position(|e| *e == eid) else {
                     return fail("event_not_open");
                 };
+                if self.flaky > 0 {
+                    self.flaky -= 1;
+                    return fail("input_readback_failed: the event window did not close");
+                }
                 let ev = self.idx.events.get(&eid).unwrap();
                 let i = match &args["option"] {
                     Value::Number(n) => n.as_u64().unwrap() as usize,
@@ -446,22 +472,18 @@ fn same_report_as_the_python_runner() {
     )
     .unwrap();
     let want = normalise(&want);
-    if got != want {
-        for k in ["calls", "report"] {
-            if got[k] != want[k] {
-                if let (Some(g), Some(w)) = (got[k].as_object(), want[k].as_object()) {
-                    for (kk, vv) in w {
-                        assert_eq!(g.get(kk), Some(vv), "report field {kk} differs");
-                    }
-                }
-                let (g, w) = (got[k].as_array().unwrap(), want[k].as_array().unwrap());
-                for (i, (a, b)) in g.iter().zip(w).enumerate() {
-                    assert_eq!(a, b, "{k}[{i}] differs");
-                }
-                assert_eq!(g.len(), w.len());
-            }
-        }
+    let (g, w) = (&got["report"], &want["report"]);
+    for (k, v) in w.as_object().unwrap() {
+        assert_eq!(g.get(k), Some(v), "report field {k} differs from the Python runner's");
     }
+    for k in g.as_object().unwrap().keys() {
+        assert!(w.get(k).is_some(), "report field {k} is not in the Python runner's report");
+    }
+    let (g, w) = (got["calls"].as_array().unwrap(), want["calls"].as_array().unwrap());
+    for (i, (a, b)) in g.iter().zip(w).enumerate() {
+        assert_eq!(a, b, "call {i} differs from the Python runner's");
+    }
+    assert_eq!(g.len(), w.len());
 }
 
 #[test]
@@ -564,4 +586,63 @@ fn index_time_on_a_large_mod() {
         i.sprites.len(),
         i.mod_files.len()
     );
+}
+
+fn run_with(plan: &Value, name: &str, set: impl FnOnce(&mut Fake)) -> (Value, Vec<Value>) {
+    let idx = idx();
+    let d = tmp(name);
+    let shot = d.join("shot.png");
+    std::fs::write(&shot, b"\x89PNG fake").unwrap();
+    let mut fake = Fake::new(&idx, shot.to_str().unwrap(), None);
+    set(&mut fake);
+    let rep = Runner::new(&mut fake, Some(&idx), plan, &d.join("out"), tools(), None).run();
+    (rep, fake.calls.clone())
+}
+
+/// live 193 tp193a: V1 fired germany.4, the drain answered it, and V2's screenshot showed the
+/// bare map. A claim with no steps of its own checks the state the claim before left.
+#[test]
+fn nothing_closes_a_window_the_next_claim_still_needs() {
+    let p = json!({"format": "hoi4-test-plan/1", "id": "order", "claims": [
+        {"id": "V1", "says": "fires", "act": [{"fire_event": "pls.1", "tag": "GER"}], "expect": [{"event_open": "pls.1"}]},
+        {"id": "V2", "says": "shown", "expect": [{"screenshot": {"window": true}, "look_for": "the window"}],
+         "restore": [{"choose": {"event": "pls.1", "option": "a"}}]}],
+        "explore": {"sweeps": ["error_log"], "live": false}});
+    let (rep, calls) = run_with(&p, "order", |_| {});
+    let shot = calls.iter().position(|c| c[0] == "hoi4_screenshot").unwrap();
+    let first_choose = calls.iter().position(|c| c[0] == "hoi4_event_choose").unwrap();
+    assert!(first_choose > shot, "an event was answered before the screenshot");
+    assert_eq!(rep["claims"][1]["verdict"], "PENDING_LOOK");
+}
+
+/// live 193: news.36 and reich.30 showed fewer options than the file (options hidden by their
+/// trigger); the runner matched by index. Shown options map by their keys; a hidden option is not
+/// checkable, never a FAIL or a finding.
+#[test]
+fn hidden_options_map_by_key_and_are_not_checkable() {
+    let mut p = plan();
+    p["claims"] = json!([{"id": "C1", "says": "two options", "act": [{"fire_event": "pls.1", "tag": "GER"}],
+        "expect": [{"event_open": "pls.1", "title_from_loc": true, "options": 2}], "restore": [{"choose": {"event": "pls.1", "option": "b"}}]}]);
+    p["blockers"] = json!([]);
+    let (rep, _) = run_with(&p, "hidden", |f| f.hide = Some("pls.1.a"));
+    let kinds: Vec<&str> = rep["findings"].as_array().unwrap().iter().map(|f| f["kind"].as_str().unwrap()).collect();
+    assert!(!kinds.contains(&"loc_mismatch"), "{kinds:?}");
+    assert!(!kinds.contains(&"option_failed"), "{kinds:?}");
+    // the file gives pls.1.a no trigger, so the count stays a real check here
+    assert_eq!(rep["claims"][0]["verdict"], "FAIL");
+    let nc = rep["not_covered"].to_string();
+    assert!(nc.contains("event_option pls.1 option 1") && nc.contains("NOT_CHECKABLE"), "{nc}");
+}
+
+/// live 193 tp193b: hoi4_event_choose answered input_readback_failed once and took the identical
+/// second try; three MAJOR findings were filed against the mod. One retry; a tool failure goes to
+/// tool_problems, never to the findings.
+#[test]
+fn a_tool_failure_is_not_a_mod_finding() {
+    let (rep, calls) = run_with(&plan(), "flaky", |f| f.flaky = 1);
+    assert_eq!(rep["tool_problems"], json!([]));
+    assert!(calls.iter().filter(|c| c[0] == "hoi4_event_choose").count() > 3);
+    let (rep, _) = run_with(&plan(), "flaky2", |f| f.flaky = 1000);
+    assert!(!rep["tool_problems"].as_array().unwrap().is_empty());
+    assert!(!rep["findings"].as_array().unwrap().iter().any(|f| f["kind"] == "option_failed"));
 }

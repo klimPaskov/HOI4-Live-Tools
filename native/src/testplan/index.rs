@@ -95,6 +95,8 @@ pub struct Opt {
     pub name: Option<String>,
     pub line: usize,
     pub has_trigger: bool,
+    /// The option's trigger as one line of script (what hides it), if any.
+    pub trigger: Option<String>,
 }
 #[derive(Clone, Debug)]
 pub struct Event {
@@ -105,6 +107,8 @@ pub struct Event {
     pub end: usize,
     pub in_mod: bool,
     pub title: Option<String>,
+    /// The title has variants chosen by triggers (a block, or several `title` entries).
+    pub title_conditional: bool,
     pub desc: Option<String>,
     pub picture: Option<String>,
     pub hidden: bool,
@@ -508,6 +512,9 @@ fn events(idx: &mut Index, rts: &[Root]) {
                     name: text_key(cw::get(o.block(), "name"), "text"),
                     line: o.line,
                     has_trigger: cw::get(o.block(), "trigger").is_some(),
+                    trigger: cw::get(o.block(), "trigger")
+                        .filter(|t| t.is_block())
+                        .map(|t| cw::to_text(t.block())),
                 })
                 .collect();
             idx.events.insert(
@@ -520,6 +527,8 @@ fn events(idx: &mut Index, rts: &[Root]) {
                     end: n.end,
                     in_mod,
                     title: text_key(cw::get(ev, "title"), "text"),
+                    title_conditional: cw::get(ev, "title").is_some_and(Node::is_block)
+                        || ev.iter().filter(|n| n.key == "title").count() > 1,
                     desc: text_key(cw::get(ev, "desc"), "text"),
                     picture: cw::get_str(ev, "picture").map(str::to_string),
                     hidden: cw::get_str(ev, "hidden") == Some("yes"),

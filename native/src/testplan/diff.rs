@@ -203,8 +203,19 @@ pub fn derive_plan(
         if e.options.iter().all(|o| !o.has_trigger) {
             open["options"] = json!(e.options.len());
         } else {
+            let t: Vec<String> = e
+                .options
+                .iter()
+                .filter_map(|o| {
+                    o.trigger.as_ref().map(|t| {
+                        format!("{} needs {}", o.name.as_deref().unwrap_or("?"), super::report::cut(t, 120))
+                    })
+                })
+                .collect();
             assumed.push(format!(
-                "event {id}: some options have a trigger, so the number of options shown is not checked"
+                "event {id}: options with a trigger are reachable only when it holds{}; the number of options shown is not checked, and an option hidden for the country is reported NOT_CHECKABLE: {}",
+                tag.as_ref().map(|t| format!(" for {t}")).unwrap_or_default(),
+                t.join("; ")
             ));
         }
         let mut c = json!({"id": format!("E-{id}"), "says": format!("{id} fires{} and shows its window with the title from its localisation and its options ({}:{})", tag.as_ref().map(|t| format!(" for {t}")).unwrap_or_default(), e.file, e.line),

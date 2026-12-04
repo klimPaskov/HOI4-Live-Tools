@@ -94,10 +94,6 @@
    }
   ],
   [
-   "hoi4_events",
-   {}
-  ],
-  [
    "hoi4_logs",
    {
     "set_mark": "claim-C3"
@@ -173,7 +169,7 @@
    "hoi4_event_choose",
    {
     "event": "pls.1",
-    "option": 0.0
+    "option": "pls.1.a"
    }
   ],
   [
@@ -205,7 +201,7 @@
    "hoi4_event_choose",
    {
     "event": "pls.1",
-    "option": 1.0
+    "option": "pls.1.b"
    }
   ],
   [
@@ -261,7 +257,7 @@
    "hoi4_event_choose",
    {
     "event": "pls.2",
-    "option": 0.0
+    "option": "pls.2.a"
    }
   ],
   [
@@ -458,9 +454,9 @@
       "ok": true
      }
     ],
-    "first_step": 17.0,
+    "first_step": 16.0,
     "id": "C3",
-    "last_step": 18.0,
+    "last_step": 17.0,
     "says": "No new error.log line from the mod's files while C1-C2 ran",
     "verdict": "PASS"
    },
@@ -476,9 +472,9 @@
       "question": "Look at screens/001_C4_screenshot.png: pls.1's window with a picture at its top? Answer with hoi4_test op=verdict claim=C4 check=0 ok=true or false and a note saying what you saw."
      }
     ],
-    "first_step": 20.0,
+    "first_step": 19.0,
     "id": "C4",
-    "last_step": 23.0,
+    "last_step": 22.0,
     "says": "The event window shows the event picture, not a blank frame",
     "verdict": "PENDING_LOOK"
    }
@@ -866,7 +862,7 @@
      {
       "args": {
        "event": "pls.1",
-       "option": 1.0
+       "option": "pls.1.b"
       },
       "tool": "hoi4_event_choose"
      }
@@ -1066,8 +1062,9 @@
   ],
   "plan": "pls-rearm-1",
   "server": "native",
-  "steps": 65.0,
+  "steps": 64.0,
   "stopped": null,
+  "tool_problems": [],
   "validation": {
    "changed_missing": [],
    "errors": [],

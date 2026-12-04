@@ -131,6 +131,7 @@ pub struct Parts<'a> {
     pub vanilla_lines: &'a [String],
     pub map_shots: &'a [String],
     pub plan_source: Option<&'a Value>,
+    pub tool_problems: &'a [Value],
 }
 
 pub fn now_iso() -> String {
@@ -227,7 +228,7 @@ pub fn build(p: Parts, verdict: Option<&str>) -> Value {
         "claims": p.claims, "findings": findings,
         "exploration": {"derived": p.derived.len(), "covered": items.iter().filter(|i| i["done"] == true).count(), "items": items},
         "not_covered": p.not_covered, "baseline": p.baseline,
-        "vanilla_error_lines": p.vanilla_lines, "map_mode_screens": p.map_shots,
+        "vanilla_error_lines": p.vanilla_lines, "map_mode_screens": p.map_shots, "tool_problems": p.tool_problems,
     });
     if let Some(src) = p.plan_source {
         rep["plan_source"] = src.clone();
@@ -405,6 +406,15 @@ pub fn markdown(rep: &Value) -> String {
             s(&i["about"]),
             s(&i["rule"])
         ));
+    }
+    let tp = rep["tool_problems"].as_array().cloned().unwrap_or_default();
+    if !tp.is_empty() {
+        out.push(String::new());
+        out.push("## Tool problems (not mod findings)".into());
+        out.push(String::new());
+        for t in &tp {
+            out.push(format!("- {} (step {}): {}", s(&t["what"]), t["step"], s(&t["answer"])));
+        }
     }
     out.push(String::new());
     out.push("## Not covered".into());

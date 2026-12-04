@@ -4,7 +4,7 @@
 //! guard, lock and run mark applies to each step. A failed step fails its claim and the run goes
 //! on unless the claim is a blocker; nothing is reported without evidence; duplicates merge.
 use super::index::{FlagUse, Index, OMap};
-use super::report::{self, cut, py_dumps, short};
+use super::report::{self, cut, short};
 use super::validate::{self as v, Tools};
 use serde_json::{json, Value};
 use std::cell::RefCell;
@@ -203,6 +203,8 @@ struct Shown {
     title: String,
     description: String,
     options: Vec<String>,
+    /// Per shown option, the script name the event file uses for it (native hoi4_events).
+    option_keys: Vec<Option<String>>,
     answerable: bool,
 }
 
@@ -241,6 +243,12 @@ fn open_events(body: &Value) -> Vec<Shown> {
                         .unwrap_or("")
                         .to_string(),
                 })
+                .collect(),
+            option_keys: r["option_keys"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .map(|k| k.as_str().map(str::to_string))
                 .collect(),
             answerable: r["answerable"].as_bool().unwrap_or(true),
         })
@@ -297,6 +305,7 @@ pub struct Runner<'a> {
     seen_lines: HashSet<String>,
     rows: Vec<Value>,
     pub plan_source: Option<Value>,
+    pub tool_problems: Vec<Value>,
 }
 
 impl<'a> Runner<'a> {
@@ -349,6 +358,7 @@ impl<'a> Runner<'a> {
             seen_lines: HashSet::new(),
             rows: Vec::new(),
             plan_source: None,
+            tool_problems: Vec::new(),
         }
     }
 
@@ -491,10 +501,21 @@ impl<'a> Runner<'a> {
         for ev in events {
             let eid = ev.event.clone();
             let fe = idx.and_then(|i| eid.as_deref().and_then(|e| i.events.get(e)));
+            // A title with trigger-chosen variants has no one key to compare with.
+            let title_key = fe.filter(|f| !f.title_conditional).and_then(|f| f.title.clone());
             let mut texts: Vec<(String, String, Option<String>)> =
-                vec![("title".into(), ev.title.clone(), fe.and_then(|f| f.title.clone()))];
+                vec![("title".into(), ev.title.clone(), title_key)];
+            // Shown options map to the file's by the script names the game reports; by index
+            // only when no option of the file can be hidden by a trigger.
+            let by_index = fe.is_some_and(|f| f.options.iter().all(|o| !o.has_trigger));
             for (i, t) in ev.options.iter().enumerate() {
-                let key = fe.and_then(|f| f.options.get(i)).and_then(|o| o.name.clone());
+                let key = if !ev.option_keys.is_empty() {
+                    ev.option_keys.get(i).cloned().flatten()
+                } else if by_index {
+                    fe.and_then(|f| f.options.get(i)).and_then(|o| o.name.clone())
+                } else {
+                    None
+                };
                 texts.push((format!("option {}", i + 1), t.clone(), key));
             }
             if !ev.description.is_empty() {
@@ -567,6 +588,12 @@ impl<'a> Runner<'a> {
     }
 
     fn mod_error_lines(&mut self, lines: &[String], repro: &Repro, about: &str) {
+        self.mod_error_lines_from(lines, repro, about, false);
+    }
+
+    /// `forced`: the lines follow an event the test fired out of its own context (a neighbour
+    /// of what changed), so they may come from the forced setup rather than from the mod.
+    fn mod_error_lines_from(&mut self, lines: &[String], repro: &Repro, about: &str, forced: bool) {
         for line in lines {
             if !self.seen_lines.insert(line.clone()) {
                 continue;
@@ -578,9 +605,13 @@ impl<'a> Runner<'a> {
                     "error_log_line",
                     &what,
                     json!({"file": f}),
-                    json!({"log": [line], "during": about}),
+                    if forced {
+                        json!({"log": [line], "during": about, "from_forced_setup": "the event was fired by the test outside the context the mod fires it in"})
+                    } else {
+                        json!({"log": [line], "during": about})
+                    },
                     repro.clone(),
-                    "certain",
+                    if forced { "likely" } else { "certain" },
                     "live",
                 );
             }
@@ -922,7 +953,12 @@ impl<'a> Runner<'a> {
                 self.call(&tool, args, "restore", &format!("{cid} restore"));
             }
         }
-        let oks: Vec<Value> = checks.iter().map(|x| x["ok"].clone()).collect();
+        let oks: Vec<Value> = checks
+            .iter()
+            .filter(|x| x.get("not_checkable").is_none() || x["ok"] == json!(false))
+            .map(|x| x["ok"].clone())
+            .collect();
+        let all_unknown = oks.is_empty() && !checks.is_empty();
         row["checks"] = json!(checks);
         if !failed.is_empty() || self.stopped.is_some() {
             row["verdict"] = json!("FAIL");
@@ -932,6 +968,9 @@ impl<'a> Runner<'a> {
                 failed.join("; ")
             };
             row["reason"] = json!(reason);
+        } else if all_unknown {
+            row["verdict"] = json!("NOT_CHECKABLE");
+            row["reason"] = json!(checks_of(&row).iter().filter_map(|x| x["not_checkable"].as_str()).collect::<Vec<_>>().join("; "));
         } else if oks.contains(&json!(false)) {
             row["verdict"] = json!("FAIL");
         } else if oks.contains(&Value::Null) {
@@ -1014,7 +1053,9 @@ impl<'a> Runner<'a> {
                 evs = open_events(&r.body);
             }
             let fe = self.idx.and_then(|i| i.events.get(want));
+            let conditional = fe.is_some_and(|f| f.title_conditional);
             let title = fe
+                .filter(|f| !f.title_conditional)
                 .and_then(|f| f.title.as_deref())
                 .filter(|t| !t.is_empty())
                 .and_then(|t| clean_loc(self.idx.and_then(|i| i.loc_value(t))));
@@ -1039,16 +1080,31 @@ impl<'a> Runner<'a> {
                     }
                 }
                 if let Some(n) = ch["options"].as_u64() {
-                    if e.options.len() as u64 != n {
+                    let hidden: Vec<String> = fe
+                        .map(|f| f.options.iter().filter_map(|o| o.trigger.clone().map(|t| format!("{}: {}", o.name.as_deref().unwrap_or("?"), cut(&t, 120)))).collect())
+                        .unwrap_or_default();
+                    if e.options.len() as u64 != n && !hidden.is_empty() && (e.options.len() as u64) < n {
+                        // Options hidden by their trigger are not shown to this country: the count
+                        // cannot be checked here (never a FAIL).
+                        out["not_checkable"] = json!(format!("{} of {n} option(s) shown; options with a trigger may be hidden for this country: {}", e.options.len(), hidden.join("; ")));
+                    } else if e.options.len() as u64 != n {
                         problems.push(format!("{} option(s), expected {n}", e.options.len()));
                     }
                 }
             } else {
                 problems.push("the event window is not open".to_string());
             }
-            out["ok"] = json!(problems.is_empty());
-            if !problems.is_empty() {
-                out["note"] = json!(problems.join("; "));
+            if conditional && ch["title_from_loc"] == true {
+                problems.push(String::new());
+            }
+            let real: Vec<&String> = problems.iter().filter(|p| !p.is_empty()).collect();
+            out["ok"] = json!(real.is_empty());
+            let mut notes: Vec<String> = real.iter().map(|p| p.to_string()).collect();
+            if conditional && ch["title_from_loc"] == true {
+                notes.push("the title has trigger-chosen variants: not compared with one loc key".into());
+            }
+            if !notes.is_empty() {
+                out["note"] = json!(notes.join("; "));
             }
         } else if ch["read"].is_object() {
             let tool = ch["read"]["tool"].as_str().unwrap_or("").to_string();
@@ -1185,8 +1241,14 @@ impl<'a> Runner<'a> {
             if let Some(t) = it["tag"].as_str().filter(|t| !t.is_empty()) {
                 fire["tag"] = json!(t);
             }
+            // Native events are chosen by the option's script name (hidden options shift indexes).
+            let option = if self.native() && it["option_key"].is_string() {
+                it["option_key"].clone()
+            } else {
+                it["option"].clone()
+            };
             let calls = self.step_call(&fire).and_then(|f| {
-                self.step_call(&json!({"choose": {"event": event, "option": it["option"]}}))
+                self.step_call(&json!({"choose": {"event": event, "option": option}}))
                     .map(|c| (f, c))
             });
             let ((tool, args), (ctool, cargs)) = match calls {
@@ -1214,20 +1276,35 @@ impl<'a> Runner<'a> {
                     "likely",
                     "live",
                 );
+            } else if evs
+                .iter()
+                .find(|e| e.event.as_deref() == Some(event.as_str()))
+                .is_some_and(|e| {
+                    !e.option_keys.is_empty()
+                        && it["option_key"]
+                            .as_str()
+                            .is_some_and(|k| !e.option_keys.iter().any(|x| x.as_deref() == Some(k)))
+                })
+            {
+                // The option is not offered in this state (its trigger is false): not a defect.
+                let trig = fe
+                    .and_then(|f| f.options.iter().find(|o| o.name.as_deref() == it["option_key"].as_str()))
+                    .and_then(|o| o.trigger.clone())
+                    .unwrap_or_default();
+                self.not_covered.push(json!({"item": format!("event_option {about}"), "reason": format!("NOT_CHECKABLE: the option is not shown to this country in this state; its trigger: {}", cut(&trig, 200))}));
+                self.drain_events(&rep, sweeps);
             } else {
                 rep.borrow_mut().push(json!({"tool": ctool, "args": cargs}));
-                let (c, crow) = self.call(&ctool, cargs, "explore", &about);
+                let (mut c, mut crow) = self.call(&ctool, cargs.clone(), "explore", &about);
+                if !c.ok && c.text.contains("input_readback_failed") {
+                    // a first click not taken: once more before it counts
+                    (c, crow) = self.call(&ctool, cargs, "explore", &about);
+                }
                 if !c.ok {
-                    self.finding(
-                        "major",
-                        "option_failed",
-                        &format!("choosing {about} failed"),
-                        json!({"key": it["option_key"], "file": fe.map(|f| f.file.clone())}),
-                        json!({"tool_answer": cut(&c.text, 200), "step": crow["n"]}),
-                        rep.clone(),
-                        "likely",
-                        "live",
-                    );
+                    // A choose that fails is the tool's or the input's problem, not the mod's:
+                    // reported apart from the findings.
+                    self.tool_problems.push(json!({"tool": ctool, "what": format!("choosing {about} failed"),
+                        "answer": cut(&c.text, 200), "step": crow["n"], "key": it["option_key"]}));
                 }
                 self.drain_events(&rep, sweeps);
             }
@@ -1237,7 +1314,8 @@ impl<'a> Runner<'a> {
                 "explore",
                 &about,
             );
-            self.mod_error_lines(&log_lines(&lg.body), &rep, &about);
+            let forced = it["depth"].as_i64().unwrap_or(0) > 0;
+            self.mod_error_lines_from(&log_lines(&lg.body), &rep, &about, forced);
         } else if kind == "trigger_fact" {
             let trigger = it["trigger"].as_str().unwrap_or("").to_string();
             let mut args = json!({"trigger": trigger});
@@ -1527,7 +1605,8 @@ impl<'a> Runner<'a> {
             .flatten()
             .filter_map(|b| b.as_str().map(str::to_string))
             .collect();
-        for c in plan["claims"].as_array().cloned().unwrap_or_default() {
+        let all_claims = plan["claims"].as_array().cloned().unwrap_or_default();
+        for (n, c) in all_claims.iter().cloned().enumerate() {
             let cid = c["id"].as_str().unwrap_or("").to_string();
             if self.stopped.is_some() || self.out_of_time() {
                 let reason = self
@@ -1545,7 +1624,16 @@ impl<'a> Runner<'a> {
             {
                 self.stopped = Some(format!("blocker claim {cid} failed"));
             }
-            self.drain_events(&repro(Vec::new()), &sweeps);
+            // What is left open is answered before the next claim acts; a next claim with no
+            // steps of its own checks the state this one left (an event window, say).
+            let next_acts = all_claims.get(n + 1).is_none_or(|x| {
+                ["setup", "act"]
+                    .iter()
+                    .any(|k| x[*k].as_array().is_some_and(|a| !a.is_empty()))
+            });
+            if next_acts {
+                self.drain_events(&repro(Vec::new()), &sweeps);
+            }
         }
         for it in items.iter_mut().filter(|i| i["live"] == true) {
             if self.stopped.is_some() || self.out_of_time() {
@@ -1584,7 +1672,7 @@ impl<'a> Runner<'a> {
         self.finish(None)
     }
 
-    pub fn finish(mut self, verdict: Option<&str>) -> Value {
+    pub fn finish(self, verdict: Option<&str>) -> Value {
         let findings: Vec<Value> = self
             .findings
             .vals
@@ -1614,6 +1702,7 @@ impl<'a> Runner<'a> {
                 vanilla_lines: &self.vanilla_lines,
                 map_shots: &self.map_shots,
                 plan_source: self.plan_source.as_ref(),
+                tool_problems: &self.tool_problems,
             },
             verdict,
         );
