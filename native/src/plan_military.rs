@@ -4006,7 +4006,7 @@ fn state_row(read: &Value, id: i64) -> Option<&Value> {
 
 /// Whether `State::act` refused an order because the failure ledger holds it.
 fn ledger_stopped(why: &str) -> bool {
-    why.starts_with("skipped:")
+    why.starts_with("skipped:") && !why.starts_with("skipped: held:")
 }
 
 /// Game hours before a hold move that is under way (or already there) is checked again.

@@ -7192,6 +7192,8 @@ mod tests {
             step(&mut state, &tools, &plan, "l", START + 3).unwrap(),
             None
         );
+        // builder 206: a game-check refusal is held until the game moves under it
+        state.inputs_changed();
         tools.accept("hoi4_diplomacy_act faction_program");
         assert_eq!(
             step(&mut state, &tools, &plan, "l", START + 8 * DAY)
@@ -7249,6 +7251,8 @@ mod tests {
             step(&mut state, &tools, &plan, "l", START + 3).unwrap(),
             None
         );
+        // builder 206: a game-check refusal is held until the game moves under it
+        state.inputs_changed();
         tools.accept("hoi4_diplomacy_act faction_goal");
         let out = step(&mut state, &tools, &plan, "l", START + 8 * DAY).unwrap();
         assert_eq!(
@@ -7407,6 +7411,8 @@ mod tests {
             step(&mut state, &tools, &plan, "l", START + 13 * DAY).unwrap(),
             None
         );
+        // builder 206: trait_unavailable (unlocked already) is held until the game moves
+        state.inputs_changed();
         tools.accept("hoi4_mio_trait");
         tools.refuse("hoi4_mio_trait", "trait_already_queued");
         let out = step(&mut state, &tools, &plan, "l", START + 15 * DAY).unwrap();
@@ -7456,6 +7462,8 @@ mod tests {
             step(&mut state, &tools, &plan, "l", START + 13 * DAY).unwrap(),
             None
         );
+        // builder 206: an unresolved key is held until the game moves under it
+        state.inputs_changed();
         tools.accept("hoi4_mio_trait");
         let out = step(&mut state, &tools, &plan, "l", START + 15 * DAY).unwrap();
         assert_eq!(
@@ -7693,6 +7701,9 @@ mod tests {
             step(&mut state, &tools, &plan, "l", START + 3).unwrap(),
             None
         );
+        // builder 206: policy_not_offered (the organisation's size or equipment rule it out) is
+        // held until the game moves under it, here a change seen
+        state.inputs_changed();
         tools.accept("hoi4_mio_policy");
         let out = step(&mut state, &tools, &plan, "l", START + 15 * DAY).unwrap();
         assert!(out
