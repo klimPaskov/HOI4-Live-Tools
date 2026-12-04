@@ -7,6 +7,7 @@ import os
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
@@ -55,6 +56,16 @@ class Defaults(unittest.TestCase):
     def test_repo_config_matches_defaults(self):
         with open(os.path.join(ROOT, "config.json"), encoding="utf-8") as f:
             self.assertEqual(json.load(f)["agents"], config.DEFAULTS["agents"])
+
+    def test_shipped_config_starts_in_testing_mode(self):
+        # The release archive ships this file and an install reads it when the user has no config.json of their
+        # own, so its mode is what a fresh install starts in: testing, the default (a campaign is asked for).
+        with open(os.path.join(ROOT, "config.json"), encoding="utf-8") as f:
+            self.assertEqual(json.load(f)["mode"], "test")
+        self.assertEqual(config.DEFAULTS["mode"], "test")
+        env = {k: v for k, v in os.environ.items() if k != "HOI4_LIVE_MODE"}
+        with mock.patch.dict(os.environ, env, clear=True):
+            self.assertEqual(config.load(path=os.path.join(ROOT, "config.json")).mode, "test")
 
     def test_openai_models_left_unset(self):
         s = config.agents_settings(config.DEFAULTS["agents"], env={"HOI4_LIVE_AGENT_PROVIDER": "openai"})
