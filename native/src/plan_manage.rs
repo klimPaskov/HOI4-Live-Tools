@@ -877,9 +877,29 @@ pub(super) fn missing_line_step(
         )?;
         if !ok {
             state.skip(now, "mlinee", family(&equipment), refusal_rest(&why));
+            let line = format!(
+                "missing equipment: one factory from {donor} ({have} -> {}) for a {equipment} line: {ok} {why}",
+                have - 1
+            );
+            note(state, key, line.clone());
+            return Ok(Some(line));
+        }
+        // A6: the freed factory goes to the new line in the same step. Freed in one turn and used
+        // in the next, it stood idle in between and the balance rule gave it straight back
+        // (film179 1937: motorized_equipment_1 4 -> 3 by this rule, 3 -> 4 by the balance a
+        // second later, twenty-one orders, the missing line never opened).
+        let (added, answer) = state.act(
+            tools,
+            lease,
+            "hoi4_production_add",
+            json!({"equipment": equipment, "factories": 1}),
+            "ml",
+        )?;
+        if !added {
+            state.skip(now, "mlinee", family(&equipment), refusal_rest(&answer));
         }
         let line = format!(
-            "missing equipment: one factory from {donor} ({have} -> {}) for a {equipment} line: {ok} {why}",
+            "missing equipment: one factory from {donor} ({have} -> {}) for a {equipment} line: {ok} {why}; line: {added} {answer}",
             have - 1
         );
         note(state, key, line.clone());
@@ -13711,6 +13731,17 @@ mod tests {
                 && out.contains("transport_plane_equipment_1"),
             "{out}"
         );
+        // A6 (film179): the freed factory goes to the new line in the same step, before the
+        // balance rule can give it back to the donor
+        assert!(
+            out.ends_with("line: true Verified") || out.contains("; line: true"),
+            "{out}"
+        );
+        let sent = actions(&tools);
+        assert_eq!(sent.len(), 2, "{sent:?}");
+        assert_eq!(sent[0].0, "hoi4_production_set");
+        assert_eq!(sent[1].0, "hoi4_production_add");
+        assert_eq!(sent[1].1["equipment"], "transport_plane_equipment_1");
         // a factory idle: the line itself, on one factory
         set_reply(
             &tools,

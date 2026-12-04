@@ -353,6 +353,11 @@ mod plan_route;
 #[path = "plan_seams.rs"]
 mod plan_seams;
 
+/// A setting turned back to the value it just left, by the same or another rule, is held for a
+/// while unless the state behind it changed (A6, plan_flip.rs).
+#[path = "plan_flip.rs"]
+mod plan_flip;
+
 /// Encirclement (find a pocket, close it with two pincers, hold the ring, reduce it, resume).
 #[path = "plan_encircle.rs"]
 mod plan_encircle;
@@ -964,6 +969,11 @@ pub struct State {
     ship: plan_ship::Memory,
     /// Steps ahead of their tools (plan_seams.rs): digest lines.
     seams: plan_seams::Memory,
+    /// Settings changed by the executor, for the reversal guard (plan_flip.rs).
+    flips: plan_flip::Memory,
+    /// The real state the next order is made on (plan_flip.rs): set by a rule just before its
+    /// `act`, taken (cleared) by that act.
+    act_basis: Option<String>,
     /// The encirclement operation: the pocket, its arms, the ring, pockets given up.
     encircle: plan_encircle::Memory,
     /// Army moves: the commitment rule, the budget and each move's reason.
@@ -1854,6 +1864,8 @@ impl Default for State {
             ship: Default::default(),
             routes: Default::default(),
             seams: Default::default(),
+            flips: Default::default(),
+            act_basis: None,
             encircle: Default::default(),
             moves: Moves::default(),
             disbanded: 0,
@@ -2339,6 +2351,21 @@ impl State {
                 ),
             ));
         }
+        // A6: an order that turns a setting back to the value our last change of it left, within
+        // plan_flip::REVERSAL_DAYS and on the same basis, is held (film179: motorisation 1 <-> 2
+        // nineteen times, the truck line 3 <-> 4 twenty-one times, every order Verified).
+        let basis = self.act_basis.take();
+        if let Some(why) = plan_flip::held(&self.flips, name, &args, basis.as_deref(), self.clock) {
+            if let Some((key, _)) = plan_flip::setting(name, &args) {
+                *self.flips.held.entry(key).or_default() += 1;
+            }
+            eprintln!(
+                "[reversal_held] {}",
+                json!({"tool": name, "tag": tag, "why": why})
+            );
+            self.last_ok = Some(false);
+            return Ok((false, why));
+        }
         // An army an operation owns takes land orders from that operation only.
         let mut args = args;
         if !self.op_acting {
@@ -2532,6 +2559,14 @@ impl State {
             if name == "hoi4_politics_choose" {
                 plan_manage::politics_taken(self, &args);
             }
+            plan_flip::record(
+                &mut self.flips,
+                name,
+                &args,
+                basis.as_deref(),
+                tag,
+                self.clock,
+            );
         }
         match &result {
             // Refused before input because the land is not held yet (railway ends or the land
