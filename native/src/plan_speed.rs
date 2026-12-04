@@ -16,16 +16,32 @@
 //! minor actions, like choosing a focus, choosin a research, spending pp, etc"; "speed 5 is fine
 //! too for long empty stretches"):
 //!   2  a war is managed (below);
-//!   3  HEAVY peace work (plan_run.rs LANE_WEIGHT: production and construction rework, army
-//!      layout, templates, training, air and navy setup, an operation preparing), from its first
-//!      action until no heavy lane has acted for HEAVY_QUIET;
+//!   3  HEAVY peace work under way (plan_run.rs LANE_WEIGHT: production and construction rework,
+//!      army layout, templates, training, air and navy setup, an operation preparing): heavy
+//!      actions on HEAVY_DAYS distinct days of the last HEAVY_WINDOW, or an operation preparing.
+//!      Only work that took effect counts: a lane turn whose every order the game refused did
+//!      nothing (plan_run.rs `Round::worked`). A lone heavy order is done at 4;
 //!   4  the normal speed while only MINOR one-click actions come due (a focus, a research, a law
 //!      or advisor, a decision, an officer-corps or doctrine pick, an event, a design-company
 //!      trait): the executor does them at 4 on their day;
-//!   5  a long empty stretch: no lane acted for EMPTY_QUIET, no open omission, and the next thing
-//!      the executor knows it will act on (a research slot or the focus completing, by the
-//!      durations it has seen; a date of the plan) further than FAR_ENTER; at 5 a game day passes
-//!      in under a second, so it steps down to 4 FAR_LEAVE before that thing.
+//!   5  a stretch without heavy work, only when no human is in the game: no heavy order taken
+//!      for EMPTY_QUIET and none under way, no NEW omission (a standing one that no lane acts on
+//!      is the player's, not the executor's work). MINOR picks run through it (owner, 4 Dec
+//!      2026: "yes, speed 5 can run through minor picks"), and only when the heavy work's rhythm
+//!      lets it hold for the dwell (RHYTHM): a focus, a research, power spent, a
+//!      decision, an adviser are done at 5. It ends at once for heavy work taken, a new
+//!      omission, a war or an attack (a dated declaration is war work DECLARE_LEAD ahead, an
+//!      operation preparing is heavy work), or a human seen. The plan's other dates are not
+//!      read: most are deadlines and notes (film179's plan: 367 dates), and a dated heavy row
+//!      ends 5 by its first order.
+//!
+//! SPEED-1 (owner, 4 Dec 2026, film179: "just sits doing nothing on speed 3"): 1936.01-1938.09
+//! in peace, alone, ran at 3 for 84% of the speed reads and never at 5: speed 3 held while ANY
+//! heavy action fell in the last two weeks (one refused trade or design order was enough; 4 came
+//! only after 14 days without one, so from 1937.08 it never came), speed 5 needed the next
+//! research or focus pick more than 60 days off (picks came every 21 days) and no open omission
+//! (standing alerts stayed open all run). Replayed on film179's records the rule below gives
+//! about 18% at 3, 80% at 4, 1% at 5 (e186/replay186.py).
 //! Hysteresis: a faster speed (3 -> 4, 4 -> 5) is taken at most once per RISE_HOLD after the last
 //! change; a slower one at once (heavy work starts, a lane acts during 5, a war).
 //!
@@ -76,14 +92,13 @@ const HEAVY_WINDOW: GameHour = 14 * 24;
 /// ...and speed 4 steps down to 3 only for heavy work on at least this many distinct days of the
 /// window (a single short heavy task is done at 4).
 const HEAVY_DAYS: usize = 3;
-/// Speed 5 needs this long without any lane acting.
+/// Speed 5 needs this long without a heavy order taken (minor picks do not count).
 const EMPTY_QUIET: GameHour = 2 * 24;
-/// Speed 5 only when the next known thing to act on is further than this (about two months).
-const FAR_ENTER: GameHour = 60 * 24;
-/// From speed 5 back down this long before the next known thing (a margin of more than a week).
-const FAR_LEAVE: GameHour = 10 * 24;
-/// Speed 5 at most this many times a run (owner: "speed 5 should be rare").
-const FAR_MAX: i64 = 5;
+/// STABILITY of speed 5: it starts only when the heavy work's own rhythm lets it hold for the
+/// dwell, heavy days over the last RHYTHM no more often than one a DWELL_GAME. Otherwise the
+/// next heavy order ends it within a game day or two, a second or two of real time (film179
+/// replayed without it: 5-stretches of 1 to 8 days).
+const RHYTHM: GameHour = 2 * DWELL_GAME;
 
 /// MANAGEMENT LOAD (owner, 23 Nov 2026: "5 speed is logical for like smaller countries or like
 /// isolated countries, where there isn't much to manage. And later in the game when everything
@@ -284,18 +299,21 @@ pub(super) fn wanted(plan: &Value, phase: &str) -> i64 {
 /// What the rule reads for the phase without a war (see `next_phase`).
 #[derive(Debug, Default, Clone, Copy)]
 pub(super) struct Calm {
-    /// A heavy action fell inside HEAVY_WINDOW, or an operation prepares.
-    pub heavy_recent: bool,
-    /// Heavy actions on HEAVY_DAYS distinct days of the window, or an operation prepares.
+    /// Heavy actions that took effect on HEAVY_DAYS distinct days of the window, or an operation
+    /// prepares: heavy work under way (a lone heavy order is done at 4).
     pub heavy_sustained: bool,
-    /// Speed 5 may start: alone (no human), budget left, no lane acted for EMPTY_QUIET, no open
-    /// omission, the next due thing further than FAR_ENTER.
+    /// Speed 5 may start: alone (no human), no heavy order taken for EMPTY_QUIET and none under
+    /// way, no new omission.
     pub far_ok: bool,
-    /// Speed 5 must end: a lane acted, an omission opened, or the next due thing is within
-    /// FAR_LEAVE (or unknown).
+    /// Speed 5 must end: heavy work took effect since it began, a new omission opened, or a
+    /// human was seen. Minor picks are done at 5.
     pub far_exit: bool,
     /// The dwell is over and the year's budget is not spent.
     pub may_change: bool,
+    /// The dwell is over (the budget aside): enough for 3 to step up once no heavy work is under
+    /// way. A spent budget holds a faster speed against new work, never speed 3 against an end
+    /// of work (film179 replayed: a budget spent by May held 3 to the year's end).
+    pub dwell_over: bool,
     /// The measured load leaves the executor time at speed 4.
     pub light: bool,
 }
@@ -307,7 +325,7 @@ pub(super) fn next_phase(now_phase: Option<&str>, war: bool, c: Calm) -> &'stati
         return "war";
     }
     let calm = || {
-        if c.heavy_recent || !c.light {
+        if c.heavy_sustained || !c.light {
             "peace"
         } else if c.far_ok {
             "far"
@@ -330,13 +348,12 @@ pub(super) fn next_phase(now_phase: Option<&str>, war: bool, c: Calm) -> &'stati
         Some("wait") if c.heavy_sustained || !c.light => "peace",
         Some("wait") if c.far_ok => "far",
         Some("wait") => "wait",
-        _ if !c.may_change || c.heavy_recent || !c.light => "peace",
-        _ if c.far_ok => "far",
+        _ if !c.dwell_over || c.heavy_sustained || !c.light => "peace",
+        _ if c.far_ok && c.may_change => "far",
         _ => "wait",
     }
 }
 
-/// Game hours to every future date in the plan, from any string value; pure.
 /// How long before a dated declaration its opening counts as war work (game hours).
 pub(super) const DECLARE_LEAD: GameHour = 3 * 24;
 /// How long after its date a declaration not yet out still counts as due (game hours).
@@ -403,96 +420,6 @@ fn date_clauses(when: &Value, out: &mut Vec<GameHour>) {
     }
 }
 
-fn plan_dates(plan: &Value, now: GameHour, out: &mut Vec<GameHour>) {
-    match plan {
-        Value::String(t) => {
-            let t = t
-                .trim_start_matches("date:")
-                .trim_start_matches(">=")
-                .trim();
-            if t.len() >= 8 && t.as_bytes()[4] == b'.' {
-                if let Some(h) = super::date_hour(t).filter(|h| *h > now) {
-                    out.push(h - now);
-                }
-            }
-        }
-        Value::Array(items) => items.iter().for_each(|v| plan_dates(v, now, out)),
-        Value::Object(map) => map.values().for_each(|v| plan_dates(v, now, out)),
-        _ => {}
-    }
-}
-
-/// Game hours to the next thing the executor knows it will act on, from memory reads (research
-/// slots and the focus, by the durations seen in this run) and the plan's dates; None when one
-/// of them cannot be told (an empty slot or no focus is due now: 0). Remembers what it saw:
-/// `spdr:<slot>:<tech>` / `spdf:<focus>` first seen, `spdr:obs` / `spdf:obs` the last
-/// duration seen.
-fn next_due(state: &mut State, tools: &dyn Tools, plan: &Value, now: GameHour) -> Option<GameHour> {
-    let mut due: Vec<GameHour> = Vec::new();
-    let research = tools.call("hoi4_research", &json!({})).ok()?;
-    let mut seen: Vec<String> = Vec::new();
-    for (i, slot) in list(&research, "slots").iter().enumerate() {
-        let Some(tech) = slot["researching"].as_str() else {
-            due.push(0);
-            continue;
-        };
-        let key = format!("spdr:{i}:{tech}");
-        let first = *state.done.entry(key.clone()).or_insert(now);
-        seen.push(key);
-        due.push(
-            state
-                .done
-                .get("spdr:obs")?
-                .saturating_sub(now - first)
-                .max(0),
-        );
-    }
-    // a slot whose technology changed: its duration is the latest seen
-    let gone: Vec<(String, GameHour)> = state
-        .done
-        .iter()
-        .filter(|(k, _)| k.starts_with("spdr:") && *k != "spdr:obs" && !seen.contains(k))
-        .map(|(k, at)| (k.clone(), *at))
-        .collect();
-    for (k, at) in gone {
-        state.done.remove(&k);
-        if now - at > 24 {
-            state.done.insert("spdr:obs".into(), now - at);
-        }
-    }
-    let focus = tools
-        .call("hoi4_focus_completed", &json!({"limit": 1}))
-        .ok()?;
-    match focus["active_key"].as_str() {
-        Some(active) => {
-            let key = format!("spdf:{active}");
-            let gone: Vec<(String, GameHour)> = state
-                .done
-                .iter()
-                .filter(|(k, _)| k.starts_with("spdf:") && *k != "spdf:obs" && **k != key)
-                .map(|(k, at)| (k.clone(), *at))
-                .collect();
-            for (k, at) in gone {
-                state.done.remove(&k);
-                if now - at > 24 {
-                    state.done.insert("spdf:obs".into(), now - at);
-                }
-            }
-            let first = *state.done.entry(key).or_insert(now);
-            due.push(
-                state
-                    .done
-                    .get("spdf:obs")?
-                    .saturating_sub(now - first)
-                    .max(0),
-            );
-        }
-        None => due.push(0),
-    }
-    plan_dates(plan, now, &mut due);
-    due.into_iter().min()
-}
-
 /// When the run's player (any caller outside the executor) last sent `hoi4_time`.
 static AGENT_SPEED: std::sync::Mutex<Option<std::time::Instant>> = std::sync::Mutex::new(None);
 /// How long after the player's `hoi4_time` a speed change counts as the agent's (wall time).
@@ -511,6 +438,25 @@ fn agent_speed_recent() -> bool {
         .ok()
         .and_then(|slot| *slot)
         .is_some_and(|at| at.elapsed() < AGENT_SPEED_WINDOW)
+}
+
+/// The open omissions that are new: the count differs from the one seen at the rule's last
+/// read, or the game's inputs moved since (`State::inputs_epoch`, plan_run.rs). A row that
+/// stays open with nothing changed (a standing alert no lane acts on, such as film179's
+/// decisions and naval-headquarters rows, open 973 days) was judged already: the player had its
+/// wake once (#584), and it is no work the executor will do at a lower speed.
+/// Remembers `spdw:omit_n` and `spdw:omit_epoch`.
+fn fresh_omissions(state: &mut State, open: usize) -> usize {
+    let epoch = state.inputs_epoch as GameHour;
+    let seen = state.done.get("spdw:omit_n").copied() == Some(open as GameHour)
+        && state.done.get("spdw:omit_epoch").copied() == Some(epoch);
+    state.done.insert("spdw:omit_n".into(), open as GameHour);
+    state.done.insert("spdw:omit_epoch".into(), epoch);
+    if seen {
+        0
+    } else {
+        open
+    }
 }
 
 /// What the rule does now; pure.
@@ -598,10 +544,13 @@ pub(super) fn step(
     // heavy work (speed 3) or only minor work (4), an empty stretch (5); a run's start counts as
     // heavy work and as an action until seen quiet
     let open = state.sched.omissions;
+    let fresh = fresh_omissions(state, open);
     if state.round.heavy_days.is_empty() {
-        state.round.heavy_days.push(now / 24);
+        for back in 0..HEAVY_DAYS as GameHour {
+            state.round.heavy_days.push(now / 24 - back);
+        }
     }
-    let acted_at = *state.round.acted_at.get_or_insert(now);
+    state.round.acted_at.get_or_insert(now);
     let preparing = super::plan_operation::preparing(state);
     let window: Vec<GameHour> = state
         .round
@@ -610,22 +559,33 @@ pub(super) fn step(
         .copied()
         .filter(|d| now / 24 - d < HEAVY_WINDOW / 24)
         .collect();
-    let heavy_recent = preparing || !window.is_empty();
     let heavy_sustained = preparing || window.len() >= HEAVY_DAYS;
     // a human in the game (multiplayer, a human host, or a speed a human chose in this run):
     // only the human may choose speed 5. The executor is alone only when the plan says so
     // (`speed.alone`, set by an unattended harness) and no human's speed change was seen.
     let alone =
         plan["speed"]["alone"] == json!(true) && !state.done.contains_key("spdw:human_seen");
-    let empty = !war && !heavy_recent && now.saturating_sub(acted_at) >= EMPTY_QUIET && open == 0;
+    // no heavy order taken for EMPTY_QUIET (minor picks run through speed 5)
+    let heavy_quiet = state
+        .round
+        .heavy_days
+        .last()
+        .is_none_or(|d| (now / 24).saturating_sub(*d) >= EMPTY_QUIET / 24);
+    let rhythm = state
+        .round
+        .heavy_days
+        .iter()
+        .filter(|d| (now / 24).saturating_sub(**d) < RHYTHM / 24)
+        .count() as GameHour
+        * DWELL_GAME
+        <= RHYTHM;
+    let empty = !war && !heavy_sustained && heavy_quiet && rhythm && fresh == 0;
     let now_phase: Option<&str> = ["war", "peace", "wait", "far"]
         .into_iter()
         .find(|p| state.done.contains_key(&format!("spd:phase:{p}")));
-    let due_in = if empty && (alone || now_phase == Some("far")) {
-        next_due(state, tools, plan, now)
-    } else {
-        None
-    };
+    let far_at = state.done.get("spd:phase:far").copied();
+    let heavy_since_far =
+        far_at.is_some_and(|at| state.round.heavy_days.last().is_some_and(|d| *d >= at / 24));
     let year = now / 24 / 365 - 5000;
     let year_key = format!("spdw:year:{year}");
     let spent = state.done.get(&year_key).copied().unwrap_or(0);
@@ -641,16 +601,12 @@ pub(super) fn step(
             .get("spdw:changed_real")
             .is_none_or(|at| real.saturating_sub(*at) >= DWELL_REAL);
     let calm = Calm {
-        heavy_recent,
         heavy_sustained,
         light,
-        far_ok: alone
-            && empty
-            && light_at(state, 5, now, FAR_LOAD_WINDOW)
-            && state.done.get("spdw:far_n").copied().unwrap_or(0) < FAR_MAX
-            && due_in.is_some_and(|d| d > FAR_ENTER),
-        far_exit: !empty || due_in.is_none_or(|d| d <= FAR_LEAVE),
+        far_ok: alone && empty && light_at(state, 5, now, FAR_LOAD_WINDOW),
+        far_exit: !alone || heavy_since_far || heavy_sustained || fresh > 0,
         may_change: dwell_over && spent < YEAR_BUDGET,
+        dwell_over,
     };
     let phase = next_phase(now_phase, war, calm);
     if now_phase != Some(phase) {
@@ -663,9 +619,6 @@ pub(super) fn step(
             if phase != "war" && now_phase != Some("war") {
                 *state.done.entry(year_key).or_insert(0) += 1;
             }
-        }
-        if phase == "far" {
-            *state.done.entry("spdw:far_n".into()).or_insert(0) += 1;
         }
     }
     let game = wanted(plan, phase);
@@ -680,15 +633,12 @@ pub(super) fn step(
     );
     let against = match (&reason, phase) {
         (Some(r), _) => format!(" while it manages a war ({r})"),
-        (None, "far") => format!(
-            " in a long empty stretch (no lane acted for 2 days, no open omission; the next thing to act on in {} days)",
-            due_in.unwrap_or(0) / 24
-        ),
+        (None, "far") => " in a stretch without heavy work (no heavy order for 2 days, heavy work no more than once a dwell, no new omission; minor picks are done at 5)".to_string(),
         (None, "wait") => " with only minor work due (picks, power, decisions)".to_string(),
         (None, _) => format!(
             " with heavy peace work under way (production, construction, armies, templates, air, an operation preparing){}",
-            if open > 0 {
-                format!("; {open} open omission(s)")
+            if fresh > 0 {
+                format!("; {fresh} new omission(s)")
             } else {
                 String::new()
             }
@@ -720,6 +670,8 @@ pub(super) fn step(
         }
         Decision::Set(speed) => {
             let (ok, why) = state.act(tools, lease, "hoi4_time", json!({"speed": speed}), "spd")?;
+            // the rule's own order is not a lane's work
+            state.round.took_seen = state.round.took;
             state.done.retain(|k, _| !k.starts_with("spd:set:"));
             // a refused change is not re-sent on a beat: the game's speed counts as the rule's
             state
@@ -955,71 +907,73 @@ mod tests {
         assert_eq!(wanted(&json!({"speed": {"wait": 5}}), "wait"), 4);
     }
 
-    fn calm(
-        heavy_recent: bool,
-        heavy_sustained: bool,
-        far_ok: bool,
-        far_exit: bool,
-        may_change: bool,
-    ) -> Calm {
+    fn calm(heavy_sustained: bool, far_ok: bool, far_exit: bool, may_change: bool) -> Calm {
         Calm {
-            heavy_recent,
             heavy_sustained,
             far_ok,
             far_exit,
             may_change,
+            dwell_over: may_change,
             light: true,
         }
     }
 
     #[test]
     fn the_phase_by_the_weight_of_the_work_with_dwell_and_war_at_once() {
-        // first phase: heavy work 3, minor work 4, an empty stretch 5
+        // first phase: heavy work under way 3, otherwise 4, an empty stretch 5
         assert_eq!(
-            next_phase(None, false, calm(true, false, false, true, true)),
+            next_phase(None, false, calm(true, false, true, true)),
             "peace"
         );
         assert_eq!(
-            next_phase(None, false, calm(false, false, false, true, true)),
+            next_phase(None, false, calm(false, false, true, true)),
             "wait"
+        );
+        assert_eq!(
+            next_phase(None, false, calm(false, true, false, true)),
+            "far"
         );
         // a war: 2 at once from any phase, dwell or not
         for p in ["peace", "wait", "far"] {
             assert_eq!(
-                next_phase(Some(p), true, calm(false, false, false, false, false)),
+                next_phase(Some(p), true, calm(false, false, false, false)),
                 "war"
             );
         }
         // stepping up waits out the dwell
         assert_eq!(
-            next_phase(Some("peace"), false, calm(false, false, false, true, false)),
+            next_phase(Some("peace"), false, calm(false, false, true, false)),
             "peace"
         );
         assert_eq!(
-            next_phase(Some("peace"), false, calm(false, false, false, true, true)),
+            next_phase(Some("peace"), false, calm(false, false, true, true)),
             "wait"
         );
-        // a single short heavy task at 4 is done at 4; sustained heavy work takes 3 after the dwell
+        // heavy work under way keeps 3; sustained heavy work takes 3 from 4 after the dwell
         assert_eq!(
-            next_phase(Some("wait"), false, calm(true, false, false, true, true)),
+            next_phase(Some("peace"), false, calm(true, false, true, true)),
+            "peace"
+        );
+        assert_eq!(
+            next_phase(Some("wait"), false, calm(true, false, true, false)),
             "wait"
         );
         assert_eq!(
-            next_phase(Some("wait"), false, calm(true, true, false, true, false)),
-            "wait"
-        );
-        assert_eq!(
-            next_phase(Some("wait"), false, calm(true, true, false, true, true)),
+            next_phase(Some("wait"), false, calm(true, false, true, true)),
             "peace"
         );
         // 5 only when allowed, left at once before the next due thing
         assert_eq!(
-            next_phase(Some("wait"), false, calm(false, false, true, false, true)),
+            next_phase(Some("wait"), false, calm(false, true, false, true)),
             "far"
         );
         assert_eq!(
-            next_phase(Some("far"), false, calm(false, false, false, true, false)),
+            next_phase(Some("far"), false, calm(false, false, true, false)),
             "wait"
+        );
+        assert_eq!(
+            next_phase(Some("far"), false, calm(true, false, true, false)),
+            "peace"
         );
         assert_eq!(wanted(&json!({}), "far"), 5);
     }
@@ -1036,6 +990,12 @@ mod tests {
             .borrow_mut()
             .insert("hoi4_focus_completed", json!({"active_key": "f1"}));
         tools
+    }
+
+    /// Lane `lane` acted at `at` with an order the game took.
+    fn did(st: &mut State, lane: &str, at: GameHour) {
+        st.round.took += 1;
+        st.round.lane_acted(lane, at);
     }
 
     fn set_real(secs: i64) {
@@ -1057,9 +1017,9 @@ mod tests {
         for day in 1..60 {
             set_real(day * 100);
             if day % 2 == 0 {
-                st.round.lane_acted("construction", t0 + day * DAY);
+                did(&mut st, "construction", t0 + day * DAY);
             } else {
-                st.round.lane_acted("research", t0 + day * DAY);
+                did(&mut st, "research", t0 + day * DAY);
             }
             if step(&mut st, &tools, &plan, "l", t0 + day * DAY)
                 .unwrap()
@@ -1072,7 +1032,7 @@ mod tests {
         // only minor work for two weeks: 4, once
         for day in 60..80 {
             set_real(day * 100);
-            st.round.lane_acted("focus", t0 + day * DAY);
+            did(&mut st, "focus", t0 + day * DAY);
             if let Some(out) = step(&mut st, &tools, &plan, "l", t0 + day * DAY).unwrap() {
                 assert!(out.contains("speed 3 -> 4"), "{out}");
                 changes += 1;
@@ -1081,13 +1041,13 @@ mod tests {
         assert_eq!(changes, 1);
         // one heavy task inside the quiet stretch: done at 4
         set_real(8100);
-        st.round.lane_acted("production", t0 + 81 * DAY);
+        did(&mut st, "production", t0 + 81 * DAY);
         assert!(step(&mut st, &tools, &plan, "l", t0 + 81 * DAY)
             .unwrap()
             .is_none());
         // the real-time dwell: game weeks passed but 10 real seconds: heavy days do not change it
         for day in [82, 83, 84] {
-            st.round.lane_acted("templates", t0 + day * DAY);
+            did(&mut st, "templates", t0 + day * DAY);
         }
         set_real(7900 + 10);
         st.done.insert("spdw:changed_real".into(), 7900);
@@ -1106,39 +1066,172 @@ mod tests {
     }
 
     #[test]
-    fn speed_five_only_alone_rare_and_left_before_the_next_due_thing() {
+    fn refused_orders_and_turns_that_sent_nothing_do_not_hold_speed_three() {
+        // film179 (1936.01-1938.09, peace): a trade or design turn every few days whose orders
+        // the game refused (trade_set 65 NotApplied) or that sent none (a held order's note, a
+        // given-up issue), minor picks taken between: the old rule held 3 for 84% of the run
+        const DAY: GameHour = 24;
+        let plan = json!({});
+        let tools = calm_game();
+        let mut st = State::default();
+        let t0 = 1000 * 365 * DAY;
+        set_real(0);
+        // the run's start is heavy work: 3
+        assert!(step(&mut st, &tools, &plan, "l", t0).unwrap().is_none());
+        assert!(st.done.contains_key("spd:phase:peace"));
+        let mut outs = Vec::new();
+        for day in 1..120 {
+            set_real(day * 100);
+            let at = t0 + day * DAY;
+            match day % 4 {
+                // a heavy lane's turn: its orders all refused
+                0 => st.round.lane_acted("trade", at),
+                // a heavy lane's turn that sent nothing ("not sent unchanged", "not started yet")
+                1 => st.round.lane_acted("designs", at),
+                // a minor pick the game took
+                2 => did(&mut st, "research", at),
+                _ => {}
+            }
+            if let Some(out) = step(&mut st, &tools, &plan, "l", at).unwrap() {
+                outs.push(out);
+            }
+        }
+        assert_eq!(outs.len(), 1, "{outs:?}");
+        assert!(outs[0].contains("speed 3 -> 4"), "{outs:?}");
+        // the same turns with orders the game took: heavy work under way, 3 holds
+        let mut busy = State::default();
+        set_real(0);
+        step(&mut busy, &tools, &plan, "l", t0).unwrap();
+        for day in 1..120 {
+            set_real(day * 100);
+            let at = t0 + day * DAY;
+            if day % 4 == 0 {
+                did(&mut busy, "trade", at);
+            }
+            assert!(step(&mut busy, &tools, &plan, "l", at).unwrap().is_none());
+        }
+        assert!(busy.done.contains_key("spd:phase:peace"));
+    }
+
+    #[test]
+    fn a_standing_omission_does_not_hold_the_speed_down_a_new_one_does() {
+        // film179: the decisions and naval-headquarters rows stayed open 973 days, no lane acting
+        // on them; speed 5 waited for "no open omission" all run
+        const DAY: GameHour = 24;
+        let alone = json!({"speed": {"alone": true}});
+        let tools = calm_game();
+        let mut st = State::default();
+        st.sched.omissions = 2;
+        let t0 = 1000 * 365 * DAY;
+        set_real(0);
+        step(&mut st, &tools, &alone, "l", t0).unwrap();
+        // a quiet month later the same two rows, nothing changed: 5
+        set_real(10_000);
+        let out = step(&mut st, &tools, &alone, "l", t0 + 30 * DAY)
+            .unwrap()
+            .unwrap();
+        assert!(out.contains("speed 3 -> 5"), "{out}");
+        // the rows unchanged: 5 holds
+        assert!(step(&mut st, &tools, &alone, "l", t0 + 31 * DAY)
+            .unwrap()
+            .is_none());
+        // the game's inputs moved (an alert lit): the open rows are new work, 4 at once
+        st.inputs_changed();
+        let out = step(&mut st, &tools, &alone, "l", t0 + 32 * DAY)
+            .unwrap()
+            .unwrap();
+        assert!(out.contains("speed 5 -> 4"), "{out}");
+    }
+
+    #[test]
+    fn speed_five_runs_through_minor_picks_and_ends_for_heavy_work_or_a_human() {
+        // owner, 4 Dec 2026: "yes, speed 5 can run through minor picks"
         const DAY: GameHour = 24;
         let t0 = 1000 * 365 * DAY;
         let run = |plan: &Value| {
             let tools = calm_game();
             let mut st = State::default();
-            st.done.insert("spdr:obs".into(), 100 * DAY);
-            st.done.insert("spdf:obs".into(), 120 * DAY);
             set_real(0);
             step(&mut st, &tools, plan, "l", t0).unwrap();
             set_real(10_000);
-            let out = step(&mut st, &tools, plan, "l", t0 + 15 * DAY).unwrap();
+            let out = step(&mut st, &tools, plan, "l", t0 + 30 * DAY).unwrap();
             (st, tools, out)
         };
         // a human may be present (no `speed.alone`): 4, never 5
         let (_, _, out) = run(&json!({}));
         assert!(out.unwrap().contains("speed 3 -> 4"));
-        // alone: 5 in the long empty stretch
+        // alone, the start's heavy work over: 5
         let alone = json!({"speed": {"alone": true}});
         let (mut st, tools, out) = run(&alone);
         let out = out.unwrap();
         assert!(
-            out.contains("speed 3 -> 5") && out.contains("empty"),
+            out.contains("speed 3 -> 5") && out.contains("minor picks are done at 5"),
             "{out}"
         );
-        // ten days before the research completes (first seen on day 15, 100 days): 4 at once
-        let out = step(&mut st, &tools, &alone, "l", t0 + 106 * DAY)
+        // a month of minor picks (research, focus, power, a decision): done at 5, no change
+        for day in 31..61 {
+            set_real(10_000 + day * 10);
+            let lane = ["research", "focus", "politics", "decisions"][(day % 4) as usize];
+            did(&mut st, lane, t0 + day * DAY);
+            assert!(step(&mut st, &tools, &alone, "l", t0 + day * DAY)
+                .unwrap()
+                .is_none());
+        }
+        // a heavy order the game took: 4 at once
+        did(&mut st, "production", t0 + 61 * DAY);
+        let out = step(&mut st, &tools, &alone, "l", t0 + 61 * DAY)
             .unwrap()
             .unwrap();
         assert!(out.contains("speed 5 -> 4"), "{out}");
-        // a human's change seen: never 5 again in this run
+        // heavy orders more often than once a dwell over the last two (61, 66, 76): 4, no 5
+        set_real(100_000);
+        for day in [66, 76] {
+            did(&mut st, "construction", t0 + day * DAY);
+        }
+        assert!(step(&mut st, &tools, &alone, "l", t0 + 83 * DAY)
+            .unwrap()
+            .is_none());
+        assert!(st.done.contains_key("spd:phase:wait"));
+        // a refused heavy order does not end 5
+        let (mut st, tools, _) = run(&alone);
+        st.round.lane_acted("trade", t0 + 31 * DAY);
+        assert!(step(&mut st, &tools, &alone, "l", t0 + 31 * DAY)
+            .unwrap()
+            .is_none());
+        // a human seen: 5 ends, and never again in this run
         st.done.insert("spdw:human_seen".into(), t0);
+        let out = step(&mut st, &tools, &alone, "l", t0 + 32 * DAY)
+            .unwrap()
+            .unwrap();
+        assert!(out.contains("speed 5 -> 4"), "{out}");
+        set_real(1_000_000);
+        assert!(step(&mut st, &tools, &alone, "l", t0 + 90 * DAY)
+            .unwrap()
+            .is_none());
         assert!(!st.done.contains_key("spd:phase:far"));
+    }
+
+    #[test]
+    fn a_dated_declaration_ends_speed_five_as_war_work() {
+        const DAY: GameHour = 24;
+        let plan = json!({"speed": {"alone": true}, "diplomacy": [
+            {"action": "declare", "target": "HOL", "when": "date >= 1936.3.1"}]});
+        let day = super::super::date_hour("1936.3.1").unwrap();
+        let t0 = day - 55 * DAY;
+        let tools = calm_game();
+        let mut st = State::default();
+        set_real(0);
+        step(&mut st, &tools, &plan, "l", t0).unwrap();
+        set_real(10_000);
+        let out = step(&mut st, &tools, &plan, "l", t0 + 30 * DAY)
+            .unwrap()
+            .unwrap();
+        assert!(out.contains("speed 3 -> 5"), "{out}");
+        // three days before the declaration's date: war work, 2 at once
+        let out = step(&mut st, &tools, &plan, "l", day - 2 * DAY)
+            .unwrap()
+            .unwrap();
+        assert!(out.contains("speed 5 -> 2"), "{out}");
     }
 
     #[test]
@@ -1149,13 +1242,11 @@ mod tests {
         // LIGHT: a few one-second picks a month (a small or isolated country)
         let tools = calm_game();
         let mut light = State::default();
-        light.done.insert("spdr:obs".into(), 100 * DAY);
-        light.done.insert("spdf:obs".into(), 120 * DAY);
         light.round.cost(t0 - 40 * DAY, 0.02);
         set_real(0);
         step(&mut light, &tools, &alone, "l", t0).unwrap();
         set_real(10_000);
-        let out = step(&mut light, &tools, &alone, "l", t0 + 15 * DAY)
+        let out = step(&mut light, &tools, &alone, "l", t0 + 30 * DAY)
             .unwrap()
             .unwrap();
         assert!(out.contains("-> 5"), "{out}");
@@ -1164,7 +1255,7 @@ mod tests {
         for h in 0..(15 * DAY) {
             if h % 4 == 0 {
                 busy.round.cost(t0 + h, 3.0);
-                busy.round.lane_acted("research", t0 + h);
+                did(&mut busy, "research", t0 + h);
             }
         }
         set_real(0);
@@ -1200,9 +1291,21 @@ mod tests {
         let year = t0 / 24 / 365 - 5000;
         st.done.insert(format!("spdw:year:{year}"), YEAR_BUDGET);
         set_real(100_000);
-        assert!(step(&mut st, &tools, &plan, "l", t0 + 30 * DAY)
+        // the heavy work of the run's start is over: 3 steps up to 4 even with the budget spent
+        // (a spent budget never holds 3 after the work ended)
+        let out = step(&mut st, &tools, &plan, "l", t0 + 30 * DAY)
+            .unwrap()
+            .unwrap();
+        assert!(out.contains("speed 3 -> 4"), "{out}");
+        // sustained heavy work at 4 with the budget spent: 4 holds
+        set_real(200_000);
+        for day in 40..47 {
+            did(&mut st, "construction", t0 + day * DAY);
+        }
+        assert!(step(&mut st, &tools, &plan, "l", t0 + 47 * DAY)
             .unwrap()
             .is_none());
+        assert!(st.done.contains_key("spd:phase:wait"));
     }
 
     #[test]
