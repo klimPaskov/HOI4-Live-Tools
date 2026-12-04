@@ -3960,11 +3960,6 @@ mod tests {
                 .op_owned
                 .insert(a.to_string(), "volunteers:spain".to_string());
         }
-        for day in [0, 8, 16, 24, 32] {
-            let t = START + day * DAY;
-            let _ = step(clocked(&mut state, t), &f, &plan, "l", t).unwrap();
-        }
-        let sent = actions(&f);
         let names = |a: &Value| -> Vec<String> {
             a["armies"]
                 .as_array()
@@ -3976,18 +3971,29 @@ mod tests {
                 })
                 .unwrap_or_default()
         };
-        let started: Vec<String> = sent
-            .iter()
-            .filter(|(_, a)| a["stop_at_max"] == json!(true))
-            .flat_map(|(_, a)| names(a))
-            .collect();
-        assert!(started.iter().any(|n| n == "Armee Nord"), "{sent:?}");
-        assert!(!started.iter().any(|n| n.starts_with("Legion")), "{sent:?}");
-        assert!(
-            sent.iter().any(|(_, a)| a["stop_at_max"] != json!(true)
-                && names(a).iter().any(|n| n == "Legion Sued")),
-            "{sent:?} {:?}",
-            state.seams.notes
+        // first pass: the running exercise on the force's army is stopped (a stop is the pass's
+        // one order)
+        let _ = step(clocked(&mut state, START), &f, &plan, "l", START).unwrap();
+        let sent = actions(&f);
+        assert_eq!(sent.len(), 1, "{sent:?}");
+        assert_eq!(sent[0].1["on"], json!(false), "{sent:?}");
+        assert_eq!(names(&sent[0].1), vec!["Legion Sued".to_string()], "{sent:?}");
+        // the game reads it stopped: the next pass starts the free army only
+        f.replies.insert(
+            "hoi4_armies",
+            json!({"armies": [
+                {"army": "Armee Nord", "exercising": false, "division_count": 2,
+                 "divisions": ["1", "2"]},
+                {"army": "Legion Condor", "exercising": false, "division_count": 2,
+                 "divisions": ["3", "4"]},
+                {"army": "Legion Sued", "exercising": false, "division_count": 1,
+                 "divisions": ["5"]}]}),
         );
+        let t = START + 8 * DAY;
+        let _ = step(clocked(&mut state, t), &f, &plan, "l", t).unwrap();
+        let sent = actions(&f);
+        assert_eq!(sent.len(), 2, "{sent:?}");
+        assert_eq!(sent[1].1["stop_at_max"], json!(true), "{sent:?}");
+        assert_eq!(names(&sent[1].1), vec!["Armee Nord".to_string()], "{sent:?}");
     }
 }
