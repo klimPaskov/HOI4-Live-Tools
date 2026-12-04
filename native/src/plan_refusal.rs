@@ -216,6 +216,9 @@ pub(super) fn dependency(name: &str, args: &Value) -> Option<Dep> {
             "the completed focuses (hoi4_focus_completed)",
         ),
         "hoi4_trade_set" => Some(Dep::Lane("trade")),
+        // the construction lane keeps its own full-state memory (construction_full_days) and
+        // splits a refused batch into single buildings before a state counts as full
+        "hoi4_construction_add" => Some(Dep::Lane("construction")),
         _ => None,
     }
 }
@@ -312,6 +315,11 @@ pub(super) fn fact_class(name: &str, args: &Value) -> String {
                 "index",
                 "option",
                 "operative",
+                // a trait named by its position in the organisation's tree (builder 206: trait 5
+                // refused held trait 3 and every other numbered trait of the organisation)
+                "trait",
+                // a research facility named by its number (faction programs)
+                "facility",
             ]
             .iter()
             .any(|w| k == *w || k.starts_with(&format!("{w}_")))
@@ -332,13 +340,13 @@ pub(super) fn fact_class(name: &str, args: &Value) -> String {
     format!("fact:{name} {}", strip("", args))
 }
 
-/// Whether a refusal with no known dependency is held by default (builder 197: written and OFF).
-/// Switched on, 23 tests fail that encode a re-send of a refused order as wanted (the ledger's
-/// rests and give-up after 5, the backoff doubling, construction states refused again, MIO
-/// traits, faction/peace/invasion orders, template edits; list in NOTES-1129 HANDOFF 197): each
-/// must be read as a real retry (declared in `retry_reason`) or rewritten to expect the hold
-/// before this goes on.
-pub(super) const DEFAULT_HOLD: bool = false;
+/// Whether a refusal with no known dependency is held (builder 197 wrote it OFF; builder 206
+/// switched it ON after a verdict on each of the 23 tests that encoded a re-send, NOTES-1129
+/// HANDOFF 206: real retries are declared in `retry_reason`, the construction lane keeps its own
+/// facts, the rest now expect the hold). The hold ends when the inputs epoch moves (an alert
+/// raised or cleared, a war begun or ended), an order of the same tool is taken, or a step
+/// reports the game moved under the order (`refusal_forget`); never on a timer.
+pub(super) const DEFAULT_HOLD: bool = true;
 
 /// LANES THAT RETRY A REFUSAL WITH NO KNOWN DEPENDENCY, each with why (builder 197). Everything
 /// else is held by default (see `refusal_fact`). A retry is right only where the refusal says the
@@ -369,6 +377,33 @@ pub(super) fn retry_reason(name: &str, cause: &str) -> Option<&'static str> {
     ];
     if let Some((_, why)) = PASSING.iter().find(|(c, _)| code.contains(c)) {
         return Some(why);
+    }
+    // builder 206, the verdicts on the 23 tests that encoded a re-send (NOTES-1129 HANDOFF 206):
+    // these refusals can pass while nothing the order reads changes
+    const MOVES_BY_ITSELF: [(&str, &str); 4] = [
+        (
+            "ai_would_refuse",
+            "the AI's answer moves with its opinion and the world tension day by day, which no read gives",
+        ),
+        (
+            "policy_not_allowed_now",
+            "the policy window's gate is a cooldown and political power, both pass with the days",
+        ),
+        (
+            "no_transports",
+            "convoys come from the dockyards day by day and return from other operations",
+        ),
+        (
+            "operative_unknown",
+            "an operative in recruitment appears when the recruitment finishes",
+        ),
+    ];
+    if let Some((_, why)) = MOVES_BY_ITSELF.iter().find(|(c, _)| code.starts_with(c)) {
+        return Some(why);
+    }
+    // a peace conference's points and offers change every round
+    if name.starts_with("hoi4_peace_") {
+        return Some("a peace conference's points and offers change every round");
     }
     // a war order's object moves every hour: the war's own scale answers it
     if super::war_order(name) {
@@ -440,12 +475,15 @@ impl State {
                 let held = DEFAULT_HOLD && retry_reason(name, cause).is_none();
                 if held {
                     let clock = self.clock;
+                    // builder 206: the hold ends when the inputs epoch moves (an alert raised or
+                    // cleared, a war begun or ended, an order of the same tool taken: the real
+                    // changes the unchanged-situation hold already answers), never on a timer
                     self.refusals.facts.insert(
                         class.clone(),
                         Fact {
                             cause: cause.to_string(),
                             dep: None,
-                            sig: None,
+                            sig: Some(format!("epoch:{}", self.inputs_epoch)),
                             at: clock,
                             checked: clock,
                             until: None,
@@ -523,15 +561,22 @@ impl State {
             return None;
         }
         let why = match &fact.dep {
+            None if fact.sig.as_deref() != Some(&format!("epoch:{}", self.inputs_epoch)) => {
+                // something every rule may read changed since the refusal: the order goes once
+                // more (its ledger's rests still space it)
+                self.refusals.facts.remove(&class);
+                return None;
+            }
             None => format!(
-                "held: refused ({}) {} game days ago and no read is known that could change it; \
-                 not sent until a step reports the game moved under it or an order of the same \
-                 kind is taken (the player was told once)",
+                "skipped: held: refused ({}) {} game days ago and no read is known that could change it; \
+                 not sent until the game moves under it (an alert raised or cleared, a war begun \
+                 or ended, a step's own read changed) or an order of the same kind is taken (the \
+                 player was told once)",
                 fact.cause,
                 (clock - fact.at) / DAY
             ),
             Some(Dep::Lane(lane)) => format!(
-                "held: refused ({}); not sent again until the {lane} lane's own read of it changes",
+                "skipped: held: refused ({}); not sent again until the {lane} lane's own read of it changes",
                 fact.cause
             ),
             Some(dep @ Dep::Read { what, .. }) => {
@@ -548,7 +593,7 @@ impl State {
                     }
                 }
                 format!(
-                    "held: refused ({}) {} game days ago; {what} reads as it did at the refusal, \
+                    "skipped: held: refused ({}) {} game days ago; {what} reads as it did at the refusal, \
                      so the same order cannot be met now: not sent until it changes",
                     fact.cause,
                     (clock - fact.at) / DAY
@@ -697,7 +742,7 @@ mod tests {
                 .unwrap();
             assert!(!ok);
             if day > 0 {
-                assert!(why.starts_with("held"), "{why}");
+                assert!(why.starts_with("skipped: held"), "{why}");
             }
         }
         assert_eq!(sends(&g, "hoi4_production_add"), 1);
@@ -808,6 +853,14 @@ mod tests {
             assert!(state.refusal_held(&g, "hoi4_army_create", &a).is_some());
             // another army of the same tool taken: the game took that kind of order again
             state.refusal_taken("hoi4_army_create", &json!({"army": "B"}));
+            assert!(state.refusal_held(&g, "hoi4_army_create", &a).is_none());
+            // builder 206: refused again, held; the game moved under it (the inputs epoch: an
+            // alert raised or cleared, a war begun or ended): it goes once more
+            state.clock = T0 + 2 * DAY;
+            let _ = state.act(&g, "l", "hoi4_army_create", a.clone(), "nk");
+            let why = state.refusal_held(&g, "hoi4_army_create", &a).unwrap();
+            assert!(why.starts_with("skipped: held"), "{why}");
+            state.inputs_changed();
             assert!(state.refusal_held(&g, "hoi4_army_create", &a).is_none());
         }
         // a declared retry (a window not yet open) is not held, but still raised once
