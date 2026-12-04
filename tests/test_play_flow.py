@@ -802,7 +802,7 @@ class ProxyTests(Folder):
         open(binary, "w").close()
 
         def run(args, **_kwargs):
-            self.assertEqual(args, [binary, "--list-tools"])
+            self.assertEqual(args[:2], [binary, "--list-tools"])
             return subprocess.CompletedProcess(args, 0, json.dumps({"tools": TOOLS}).encode(), b"")
         names = [t["name"] for t in proxy.offline_tools(self.prefix, run=run)]
         self.assertIn("hoi4_time", names)

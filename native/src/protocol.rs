@@ -158,13 +158,13 @@ fn tools(commands: Option<&dyn Commands>) -> Value {
         {"name":"hoi4_focus_node_detail","description":"Exact own focus key joined to complete current-item ownership and only the requested control/callback metadata. Optional raw Sprite/Text/Frame diagnostics; no input or eligibility authority.","inputSchema":{"type":"object","properties":{"focus_id":{"type":"string","minLength":1,"maxLength":128},"include_geometry":{"type":"boolean","default":false}},"required":["focus_id"],"additionalProperties":false}},
         {"name":"hoi4_focus_selected_detail","description":"Compact fresh exact own selected focus detail window. Start binding is window.start.ordinary_binding; the node symbol is a separate control. Refuses missing, different or multiple selected details. Optional existing raw renderer diagnostics; no client point, input or eligibility authority.","inputSchema":{"type":"object","properties":{"focus_id":{"type":"string","minLength":1,"maxLength":128},"include_geometry":{"type":"boolean","default":false}},"required":["focus_id"],"additionalProperties":false},"annotations":{"readOnlyHint":true}},
         {"name":"hoi4_technology_list","description":"Canonical loaded public technology IDs with bounded filtering/pagination. Catalog membership does not imply player research eligibility; available:true lists only techs not yet researched whose prerequisites are all researched. Pure reads; never pauses.","inputSchema":{"type":"object","properties":{"available":{"type":"boolean"},"filter":{"type":"string","maxLength":128},"offset":{"type":"integer","minimum":0,"maximum":8192},"limit":{"type":"integer","minimum":1,"maximum":100}},"additionalProperties":false}},
-        {"name":"hoi4_wait_for","description":"Bounded server wait for own focus/research change, game date, research UI, or all explicit until_assignments targets. Assignment targets check the first sample too and mean active focus/current slot assignment, not completion over game time or a durable plan receipt. Choose one target family. Date/assignment waits pin the current owned worker and wake on its terminal disposition or owner retirement; lifecycle evidence is historical and proves no completion. A wait begun without a worker does not attach to a later plan. UI/assignment matches do not authorize input. Wall timeout returns only an explicitly historical earlier accepted sample; no late target is accepted. Never pauses.","inputSchema":{"type":"object","properties":{"timeout_seconds":{"type":"integer","minimum":1,"maximum":50},"until_date":{"type":"array","items":{"type":"integer"},"minItems":3,"maxItems":3},"until_assignments":{"type":"object","properties":{"focus_id":{"type":"string","minLength":1,"maxLength":128,"pattern":"^[A-Za-z0-9_-]+$"},"research":{"type":"array","maxItems":32,"items":{"type":"object","properties":{"slot":{"type":"integer","minimum":0,"maximum":31},"technology_id":{"type":"string","minLength":1,"maxLength":256,"pattern":"^[A-Za-z0-9_]+$"}},"required":["slot","technology_id"],"additionalProperties":false}}},"anyOf":[{"required":["focus_id"]},{"required":["research"],"properties":{"research":{"minItems":1}}}],"additionalProperties":false},"until_research_ui":{"type":"object","properties":{"view":{"type":"string","enum":["panel","tree"]},"selected_slot":{"type":"integer","minimum":0,"maximum":31}},"required":["view"],"additionalProperties":false}},"additionalProperties":false}}
+        {"name":"hoi4_wait_for","description":"Wait on the server (up to timeout_seconds) for one target family: until_date, a focus/research change, until_research_ui, or until_assignments (active focus or slot assignment, checked on the first sample too; not completion). A timeout returns the last earlier sample marked historical. Never pauses.","inputSchema":{"type":"object","properties":{"timeout_seconds":{"type":"integer","minimum":1,"maximum":50},"until_date":{"type":"array","items":{"type":"integer"},"minItems":3,"maxItems":3},"until_assignments":{"type":"object","properties":{"focus_id":{"type":"string","minLength":1,"maxLength":128,"pattern":"^[A-Za-z0-9_-]+$"},"research":{"type":"array","maxItems":32,"items":{"type":"object","properties":{"slot":{"type":"integer","minimum":0,"maximum":31},"technology_id":{"type":"string","minLength":1,"maxLength":256,"pattern":"^[A-Za-z0-9_]+$"}},"required":["slot","technology_id"],"additionalProperties":false}}},"anyOf":[{"required":["focus_id"]},{"required":["research"],"properties":{"research":{"minItems":1}}}],"additionalProperties":false},"until_research_ui":{"type":"object","properties":{"view":{"type":"string","enum":["panel","tree"]},"selected_slot":{"type":"integer","minimum":0,"maximum":31}},"required":["view"],"additionalProperties":false}},"additionalProperties":false}}
     ]});
     if let Some(list) = value["tools"].as_array_mut() {
         list.push(json!({"name":"hoi4_operations","description":"Read-only: intelligence operations against a target and whether each can be prepared now, decided without opening the agency. Definitions come from the running game's content (common/operations and common/operation_phases with mods layered): days, network strength, operatives, equipment and civilian factories, required and awarded tokens, allowed targets and the phase choices with their extra costs. Each operation is judged against the own state read from memory (network strength in the target = its strongest covered state, recruited operatives not on an operation, collaboration, ruling ideology and its rules, wars, the equipment stockpile, the install's DLCs): verdict.visible and verdict.ready are true | false | unknown; false lists every failing piece with a code (network_too_weak, not_enough_operatives, missing_token, not_allowed, unavailable, requirements_unmet, not_visible, not_a_target); waits_for lists equipment the stockpile lacks now (missing_equipment: Prepare still works and the preparation takes it as it arrives, so it delays the commencement); unknown names the triggers the server cannot read (flags, focuses, national coverage, other countries' affairs). target = a tag (default: every country with an own network); operations = keys to judge; include_hidden lists operations whose visible conditions fail. No input, no lease, never pauses.","inputSchema":{"type":"object","properties":{"target":{"type":"string","minLength":3,"maxLength":3},"operations":{"type":"array","items":{"type":"string","minLength":1,"maxLength":128,"pattern":"^[A-Za-z0-9_]+$"},"maxItems":32},"include_hidden":{"type":"boolean"}},"additionalProperties":false},"annotations":{"readOnlyHint":true}}));
         list.push(json!({"name":"hoi4_focus_available","description":"Read-only: whether own national focuses can be started now, decided without opening the focus tree. The rules come from the focus files of the running game's content (the install with the enabled mods layered over it): prerequisites, mutually exclusive focuses and the available, bypass and allow_branch triggers, with scripted triggers expanded. They are judged against the own state read from memory: completed focuses, the loaded tree's keys, wars, the date, state owners and controllers, stability, war support, political power, manpower, factory counts, faction, overlord and subjects, researched technologies, and the install's DLCs. Each focus answers state available | unavailable | unknown: unavailable is certain and comes with why (the failing requirement in the game's own script words); unknown lists the triggers that cannot be read (ideas, flags, the ruling ideology, variables, leaders, other countries' affairs, any_/all_ scopes), and then only hoi4_focus_start can tell; bypass:true means taking the focus completes it at once without its reward. No input, no lease, never pauses.","inputSchema":{"type":"object","properties":{"focuses":{"type":"array","items":{"type":"string","minLength":1,"maxLength":128,"pattern":"^[A-Za-z0-9_-]+$"},"minItems":1,"maxItems":32}},"required":["focuses"],"additionalProperties":false},"annotations":{"readOnlyHint":true}}));
         list.push(json!({"name":"hoi4_observe","description":"What changed since your last look, from the server's watcher (it samples your own situation a few times a second): typed changes with a sequence number (event_opened, own_state_lost, war_started, army_moved, army_organisation_low, army_supply_low, army_plan_stopped, army_gone, alert_raised, research_slot_idle, focus_finished, peace_conference_opened ...; urgent ones marked) plus a short brief of now. Pass `since` = the `seq` of your previous reply; 0 gives the brief and the current seq. Optional kinds filter, urgent_only, limit. Pure read; answers at once even while an action runs.","inputSchema":{"type":"object","properties":{"since":{"type":"integer","minimum":0},"kinds":{"type":"array","items":{"type":"string"},"maxItems":32},"urgent_only":{"type":"boolean"},"limit":{"type":"integer","minimum":1,"maximum":200}},"additionalProperties":false}}));
-        list.push(json!({"name":"hoi4_state_snapshot","description":"Everything the pure reads can see, in one call: the bodies of every read tool that takes no lease (overview, country status, economy and its detail, resources, production lines and shortages, stockpile, construction queue, research bonuses, doctrines, commanders, armies with their orders, supply per division, province and state, wars, war statistics, diplomacy, air wings and regions, fleets, convoys, occupation, intelligence, MIOs, special projects, division templates, the game's alert row, open events, completed focuses and the watcher's brief with its open omissions), each under reads.<key> with its read time in read_ms.<key>; a read that fails answers {error} in its place. `since` is passed to the watcher (hoi4_observe) so its typed changes since that sequence come too; `skip` leaves keys out. The state recorder takes one per game week. Pure read: no lease, no input, no panel, never pauses.","inputSchema":{"type":"object","properties":{"since":{"type":"integer","minimum":0},"skip":{"type":"array","items":{"type":"string","maxLength":64},"maxItems":64}},"additionalProperties":false},"annotations":{"readOnlyHint":true}}));
+        list.push(json!({"name":"hoi4_state_snapshot","description":"Every lease-free read in one call (overview, country status, economy, resources, production, stockpile, construction, research, doctrines, commanders, armies, supply, wars, diplomacy, air, fleets, intelligence, MIOs, templates, alerts, open events, completed focuses, the watcher brief), each under reads.<key> with read_ms.<key>; a failed read answers {error} in its place. since adds the watcher's changes after that seq; skip leaves keys out. Pure read, never pauses.","inputSchema":{"type":"object","properties":{"since":{"type":"integer","minimum":0},"skip":{"type":"array","items":{"type":"string","maxLength":64},"maxItems":64}},"additionalProperties":false},"annotations":{"readOnlyHint":true}}));
         list.push(json!({"name":"hoi4_autopilot","description":"Turn the resident executor on or off: while on, the server runs one standing-plan step (the same rules as hoi4_plan_run) whenever no request of yours is waiting, so routine play (events, research, focus, construction, production, armies, war rules) goes on between your turns without blocking you; your requests always go first. What it did appears in hoi4_observe as autopilot_action. An army you order yourself (any hoi4_army_* action) is left to you by its war rules for war.player_claim_seconds (default 300); release:[names] hands armies back at once. {enabled:false} stops it; {} returns its status.","inputSchema":{"type":"object","properties":{"enabled":{"type":"boolean"},"interval_ms":{"type":"integer","minimum":250,"maximum":10000},"release":{"type":"array","items":{"type":"string"},"maxItems":64},"request_id":{"type":"string"},"lease_token":{"type":"string"}},"required":["lease_token"],"additionalProperties":false}}));
         list.push(json!({"name":"hoi4_wait_change","description":"Block until a change after `since` arrives (optionally only given kinds or urgent ones), or until timeout_seconds (1-30) pass; then reply like hoi4_observe with woke_because change|timeout. `now.omissions` lists what the game marks actionable and is still open (item, days_open, the game's todo, the executor rule that owns it, that rule's dated note, note_contradicts_read), longest open first, so a wake needs no alert read. Use it instead of polling: the reply comes within a few hundred milliseconds of the change. Pure read; never pauses.","inputSchema":{"type":"object","properties":{"since":{"type":"integer","minimum":0},"kinds":{"type":"array","items":{"type":"string"},"maxItems":32},"urgent_only":{"type":"boolean"},"timeout_seconds":{"type":"integer","minimum":1,"maximum":30},"limit":{"type":"integer","minimum":1,"maximum":200}},"required":["since"],"additionalProperties":false}}));
     }
@@ -557,6 +557,67 @@ impl Server {
             current_received = Instant::now();
         }
     }
+    /// `hoi4_session` with profile / tools / describe: the tool directory and the listing switch.
+    fn session_tools(
+        &self,
+        object: &serde_json::Map<String, Value>,
+        commands: Option<&dyn Commands>,
+    ) -> Result<Value> {
+        use crate::tool_profiles as tp;
+        let bad = |m: &str| Error::new("invalid_arguments", m);
+        if object
+            .keys()
+            .any(|k| !["profile", "tools", "describe"].contains(&k.as_str()))
+        {
+            return Err(bad("hoi4_session takes profile, tools and describe together, or probe_automation alone"));
+        }
+        let all = match commands {
+            Some(_) => tools(commands),
+            None => list_tools_offline(),
+        };
+        let mut out = serde_json::Map::new();
+        if let Some(p) = object.get("profile") {
+            let p = p
+                .as_str()
+                .and_then(tp::Profile::parse)
+                .ok_or_else(|| bad("profile is testing, campaign or full"))?;
+            tp::choose(p);
+            out.insert("switched_to".into(), json!(p.name()));
+            out.insert(
+                "note".into(),
+                json!("the next tools/list shows this profile; a client that does not re-list can call any tool by name now"),
+            );
+        }
+        let plan = commands.and_then(|c| c.plan_path());
+        let (profile, why) = tp::active(crate::session_mode::of(plan.as_deref()).kind);
+        match object.get("tools") {
+            None | Some(Value::Bool(false)) => {}
+            Some(Value::Bool(true)) => {
+                out.insert("directory".into(), tp::directory(&all, profile, why, None));
+            }
+            Some(Value::String(d)) => {
+                out.insert(
+                    "directory".into(),
+                    tp::directory(&all, profile, why, Some(d)),
+                );
+            }
+            Some(_) => return Err(bad("tools is true or a domain name")),
+        }
+        if let Some(d) = object.get("describe") {
+            let names: Vec<String> = match d {
+                Value::String(s) => vec![s.clone()],
+                Value::Array(a) => a
+                    .iter()
+                    .filter_map(|v| v.as_str().map(str::to_string))
+                    .take(16)
+                    .collect(),
+                _ => return Err(bad("describe is a tool name or a list of them")),
+            };
+            out.insert("described".into(), tp::describe(&all, &names));
+        }
+        out.insert("profile".into(), json!(profile.name()));
+        Ok(Value::Object(out))
+    }
     fn call(&self, name: &str, args: &Value, commands: Option<&dyn Commands>) -> Result<Value> {
         let object = args
             .as_object()
@@ -570,6 +631,13 @@ impl Server {
                 if object.len() == 1 && object.get("probe_automation") == Some(&json!(true)) =>
             {
                 Ok(crate::session_mode::probe_automation())
+            }
+            "hoi4_session"
+                if object.contains_key("profile")
+                    || object.contains_key("tools")
+                    || object.contains_key("describe") =>
+            {
+                self.session_tools(object, commands)
             }
             "hoi4_session" if object.is_empty() => {
                 let plan = commands.and_then(|c| c.plan_path());
@@ -1825,7 +1893,17 @@ impl Server {
                 json!({"protocolVersion":"2024-11-05","capabilities":{"tools":{}},"serverInfo":{"name":"hoi4-live-native","version":env!("CARGO_PKG_VERSION")}}),
             ),
             "ping" => Ok(json!({})),
-            "tools/list" => Ok(tools(commands)),
+            "tools/list" => {
+                // a profile shapes the listing only; every tool still works by name
+                let asked = msg["params"]["profile"]
+                    .as_str()
+                    .and_then(crate::tool_profiles::Profile::parse);
+                let profile = asked.unwrap_or_else(|| {
+                    let plan = commands.and_then(|c| c.plan_path());
+                    crate::tool_profiles::active(crate::session_mode::of(plan.as_deref()).kind).0
+                });
+                Ok(crate::tool_profiles::filter(tools(commands), profile))
+            }
             "tools/call" => {
                 let name = msg["params"]["name"].as_str().unwrap_or("");
                 let empty = json!({});

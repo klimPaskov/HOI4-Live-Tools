@@ -16,7 +16,7 @@ import sys
 import threading
 
 from .. import SERVER_NAME, __version__
-from ..tools import dispatch, registry
+from ..tools import dispatch, profiles, registry
 from . import jsonrpc
 
 log = logging.getLogger("hoi4_live.server")
@@ -121,7 +121,9 @@ class StdioServer:
         if method == "ping":
             return {}
         if method == "tools/list":
-            return {"tools": [t.listing() for t in sorted(registry.all_tools(), key=lambda t: t.name)]}
+            # a profile shapes the listing only; every tool is callable by name (tools/profiles.py)
+            asked = params.get("profile") if isinstance(params, dict) else None
+            return {"tools": profiles.listing(profiles.active(self.session, asked)[0])}
         if method in ("resources/list",):
             return {"resources": []}
         if method == "resources/templates/list":

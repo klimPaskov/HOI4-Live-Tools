@@ -122,7 +122,7 @@ _lock: acting_
 
 ### `hoi4_status`
 
-Situation check without acting: is the game running, its window and version, the playset, the session mode, who holds the desktop lock, recent saves, log freshness and (look=true) what the screen shows: screen class, in-game date, running/paused, open popups and console. Call it first.
+Situation check without acting: is the game running, its window and version, the playset, the session mode, who holds the desktop lock, recent saves, log freshness and (look=true) what the screen shows: screen class, in-game date, running/paused, open popups and console. Call it first. tools:true lists the tools not shown now by family, describe:[names] returns definitions, profile (testing|campaign|full) changes the listing; every tool works by name in every profile.
 
 _lock: none_
 
@@ -130,6 +130,9 @@ _lock: none_
 |---|---|---|---|---|
 | `look` | boolean |  | true | read the screen (date, popups, screen class) |
 | `screenshot` | boolean |  | false | attach a screenshot |
+| `tools` | ['boolean', 'string'] |  |  |  |
+| `describe` | array of string |  |  |  |
+| `profile` | testing \| campaign \| full |  |  |  |
 
 - `hoi4_status {}` (full status)
 - `hoi4_status {"look": false}` (process/lock only, instant)

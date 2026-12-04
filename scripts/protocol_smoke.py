@@ -40,10 +40,27 @@ def main():
     # The default session is testing: no FAIR/META rule refuses a test tool and
     # nothing marks the run.
     with tempfile.TemporaryDirectory(prefix='hoi4-stdio-smoke-') as root:
+        full = {'jsonrpc': '2.0', 'id': 5, 'method': 'tools/list', 'params': {'profile': 'full'}}
+        outside = {'jsonrpc': '2.0', 'id': 6, 'method': 'tools/call', 'params': {
+            'name': 'hoi4_journal', 'arguments': {}}}
+        directory = {'jsonrpc': '2.0', 'id': 7, 'method': 'tools/call', 'params': {
+            'name': 'hoi4_status', 'arguments': {'tools': True, 'describe': ['hoi4_army']}}}
         results = _run(root, None, [init, {'jsonrpc': '2.0', 'id': 2, 'method': 'tools/list'},
-                                    console, status])
+                                    console, status, full, outside, directory])
         assert results[1]['result']['serverInfo']['name'] == 'hoi4-live-tools'
-        assert len(results[2]['result']['tools']) >= 43
+        # the testing profile is listed by default; the full catalogue on request
+        listed = results[2]['result']['tools']
+        names = {t['name'] for t in listed}
+        assert {'hoi4_console', 'hoi4_logs', 'hoi4_screenshot', 'hoi4_status'} <= names, names
+        assert 'hoi4_army' not in names
+        assert len(json.dumps(listed, separators=(',', ':'))) < len(json.dumps(results[5]['result']['tools'],
+                                                                                 separators=(',', ':')))
+        assert len(results[5]['result']['tools']) >= 43
+        # a tool outside the profile still runs by name (a tool answer, not an unknown-tool error)
+        assert 'result' in results[6], results[6]
+        found = results[7]['result']['structuredContent']
+        assert found['described']['tools'][0]['name'] == 'hoi4_army', found
+        assert 'hoi4_army' in sum(found['directory']['by_family'].values(), []), found
         answer = results[3]['result']['structuredContent']
         assert answer.get('error') != 'play_policy_refused', answer
         assert not (answer.get('run_mark') or {}).get('marked'), answer
@@ -67,7 +84,30 @@ def main():
         assert len(files) == 1
         with open(files[0], encoding='utf-8') as handle:
             assert json.loads(handle.readline())['tool'] == 'hoi4_console'
-    print('stdio initialize, tools/list, testing default and campaign run mark passed')
+    _native_profiles()
+    print('stdio initialize, tools/list profiles, testing default and campaign run mark passed')
+
+
+TESTING_BUDGET = 15000
+
+
+def _native_profiles():
+    """The native runtime's profiles, when a built binary is beside the checkout (skipped otherwise)."""
+    root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    exe = 'hoi4-live-native' + ('.exe' if os.name == 'nt' else '')
+    binary = next((p for p in (os.path.join(root, 'native', 'target', k, exe) for k in ('release', 'debug'))
+                   if os.path.isfile(p)), None)
+    if binary is None:
+        print('native profiles skipped: no built hoi4-live-native')
+        return
+    sizes = {}
+    for profile in ('testing', 'campaign', 'full'):
+        out = subprocess.run([binary, '--list-tools', profile], capture_output=True, text=True, timeout=60)
+        tools = json.loads(out.stdout)['tools']
+        sizes[profile] = (len(tools), len(json.dumps(tools, separators=(',', ':'))))
+    assert sizes['testing'][1] < TESTING_BUDGET, sizes
+    assert sizes['testing'][1] < sizes['campaign'][1] < sizes['full'][1], sizes
+    print('native profiles (tools, characters):', sizes)
 
 
 if __name__ == '__main__':

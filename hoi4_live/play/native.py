@@ -81,8 +81,14 @@ class Native:
         self.notify("notifications/initialized")
         return result
 
-    def tools(self, timeout=60):
-        return self.rpc("tools/list", {}, timeout).get("tools") or []
+    def tools(self, timeout=60, profile="full"):
+        """The runtime's tools: every one by default (the supervisor's bookkeeping); profile=None gives the
+        listing the runtime shows a client now (its active profile: testing, campaign or full)."""
+        params = {"profile": profile} if profile else {}
+        return self.rpc("tools/list", params, timeout).get("tools") or []
+
+    def listed(self, timeout=3):
+        return self.tools(timeout, profile=None)
 
     def call(self, name, arguments, timeout=None):
         """(is_error, body): the tool's JSON body, or {"error": {"code", "message"}}."""

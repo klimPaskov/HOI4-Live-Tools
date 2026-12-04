@@ -1417,13 +1417,13 @@
    "source": "--list-tools"
   },
   "hoi4_check_trigger": {
-   "description": "Evaluate a trigger in the running game for a country and answer true or false per top-level condition, with the unmet ones named. Each condition is asked through the console as `eval_effect [scope = { ]if = { limit = { <condition> } log = \"<tag> TRUE\" else = { log = \"<tag> FALSE\" } }`, and the answer is read from game.log (the log effect writes there); nothing else in the game changes. `trigger` is the conditions as written in a script, with or without an outer `limit = { }`. A condition longer than the console takes is reported as too long (split it yourself). Only top-level conditions are asked: a false OR/AND/scope block is not yet explained by its children here (the Python server does that). Also returns the console's reply image and new error.log lines. Testing tool: open in a testing session (the default); in a campaign it is allowed on your explicit request and marks the run (hoi4_session). Campaign automation never calls it.",
+   "description": "Evaluate a trigger for a country: true or false per top-level condition, the unmet ones named. Each condition is asked through the console with an if/limit eval_effect that logs TRUE or FALSE to game.log; nothing in the game changes. trigger is script text, with or without an outer limit = { }. Children of a false OR/AND/scope block are not explained; a condition too long for the console is reported (split it). Also returns the reply image and new error.log lines. Testing tool: in a campaign allowed on explicit request and marks the run (hoi4_session); the executor never calls it.",
    "inputSchema": {
     "additionalProperties": false,
     "properties": {
      "blind": {
       "default": false,
-      "description": "skip reading whether the console is open (only when the window cannot be captured): toggles blind, no reply image",
+      "description": "only when the window cannot be captured: toggle without reading, no image",
       "type": "boolean"
      },
      "lease_token": {
@@ -1439,7 +1439,7 @@
       "type": "string"
      },
      "toggle_key_code": {
-      "description": "virtual key code of the console key (default 10, the ISO section key; 50 is the ANSI grave key)",
+      "description": "console key code (default 10, ISO; 50 ANSI)",
       "maximum": 127,
       "minimum": 0,
       "type": "integer"
@@ -1476,13 +1476,13 @@
    "source": "--list-tools"
   },
   "hoi4_console": {
-   "description": "Run console commands in the game, in order: the console is opened with its key, each command typed and sent with Return, and the console closed again. Whether the console is open is read from the screen before (an open console is not toggled again) and after (the close is checked). Returns what was typed, the console's reply as an image (its output area, captured after the last command and saved under the run folder), the new error.log and game.log lines, and (in a campaign) the run mark. keep_open leaves the console open. Characters: letters, digits, space and _ . , - = + : ; ' \" / ( ) [ ] { } < > ! ? @ # % & *. Testing tool: open in a testing session (the default); in a campaign it is allowed on your explicit request and marks the run (hoi4_session). Campaign automation never calls it.",
+   "description": "Run console commands in order (console opened, each command typed with Return, closed again; its open state is read before and after). Returns what was typed, the reply as an image, new error.log/game.log lines and, in a campaign, the run mark. keep_open leaves it open. Typable: letters, digits, space and _ . , - = + : ; ' \" / ( ) [ ] { } < > ! ? @ # % & *. Testing tool: in a campaign allowed on explicit request and marks the run (hoi4_session); the executor never calls it.",
    "inputSchema": {
     "additionalProperties": false,
     "properties": {
      "blind": {
       "default": false,
-      "description": "skip reading whether the console is open (only when the window cannot be captured): toggles blind, no reply image",
+      "description": "only when the window cannot be captured: toggle without reading, no image",
       "type": "boolean"
      },
      "commands": {
@@ -1506,7 +1506,7 @@
       "type": "string"
      },
      "toggle_key_code": {
-      "description": "virtual key code of the console key (default 10, the ISO section key; 50 is the ANSI grave key)",
+      "description": "console key code (default 10, ISO; 50 ANSI)",
       "maximum": 127,
       "minimum": 0,
       "type": "integer"
@@ -1965,7 +1965,7 @@
    "source": "--list-tools"
   },
   "hoi4_country_status": {
-   "description": "Own country status read from the top bar's text boxes in GUI memory: political power, stability, war support, manpower (free), fuel, supply, convoys and world tension. Pure read; no lease needed, no input, no cursor movement, never pauses. Every field is {value, unit, display, raw_text, precision, source:'topbar_text', validated:false}; values are the UI-rounded text the game shows (stability, war support and world tension as 0..1 fractions, manpower and convoys as counts). A field that cannot be read is value:null with a reason (widget_not_found, text_unreadable, text_empty, topbar_text_unparsed) and is listed in 'unavailable'. Fails with topbar_unmaterialized in menus. Unvalidated until the live checks of docs/dev/COUNTRY_STATUS_WARS_DESIGN.md are recorded. Beside the top bar, read from game memory: balances_of_power, every active balance of power in the world (id, owners as tags, own: true when the player owns it, value -1..1, range {min,max} the value stands in, side it leans to, left_side, right_side; ETH has one at the 1936 start, others come from focuses and events), and convoys {total, in_use, free, needed} (free is the top-bar figure).",
+   "description": "Own top-bar values read from interface memory: political power, stability, war support, free manpower, fuel, supply, convoys, world tension. Each field is {value, unit, display, raw_text, precision, source, validated:false} with the UI-rounded value (stability, war support, tension as 0..1); an unreadable field is value:null with a reason and listed in unavailable; fails with topbar_unmaterialized in menus. Also from memory: balances_of_power (id, owner tags, own, value -1..1, range, side) and convoys {total, in_use, free, needed}. Pure read, no lease, never pauses.",
    "inputSchema": {
     "additionalProperties": false,
     "properties": {},
@@ -2715,13 +2715,13 @@
    "source": "--list-tools"
   },
   "hoi4_eval_effect": {
-   "description": "Execute an inline effect through the console: `eval_effect <scope> = { <effect> }`, or without a scope on the player. Returns the command, the console's reply as an image, new error.log/game.log lines and the run mark in a campaign. Testing tool: open in a testing session (the default); in a campaign it is allowed on your explicit request and marks the run (hoi4_session). Campaign automation never calls it.",
+   "description": "Run an inline effect through the console: eval_effect <scope> = { <effect> } (no scope: the player). Returns the command, the reply image, new error.log/game.log lines and the run mark in a campaign. Testing tool: in a campaign allowed on explicit request and marks the run (hoi4_session); the executor never calls it.",
    "inputSchema": {
     "additionalProperties": false,
     "properties": {
      "blind": {
       "default": false,
-      "description": "skip reading whether the console is open (only when the window cannot be captured): toggles blind, no reply image",
+      "description": "only when the window cannot be captured: toggle without reading, no image",
       "type": "boolean"
      },
      "effect": {
@@ -2743,7 +2743,7 @@
       "type": "string"
      },
      "toggle_key_code": {
-      "description": "virtual key code of the console key (default 10, the ISO section key; 50 is the ANSI grave key)",
+      "description": "console key code (default 10, ISO; 50 ANSI)",
       "maximum": 127,
       "minimum": 0,
       "type": "integer"
@@ -2760,7 +2760,7 @@
    "test_tool": "marking"
   },
   "hoi4_event_choose": {
-   "description": "Choose an option of an open event by clicking it: `option` is the 0-based index in listed order, or the option's script key as hoi4_events lists it in option_keys (\"germany.14.a\", or just \"a\"), or its shown text (the list order is not the stacking order: single-option windows over it are acknowledged first; a choice window over it is named in event_covered). Verified when exactly that event window closes.",
+   "description": "Choose an option of an open event by clicking it. option is the 0-based index in listed order, the script key from option_keys (\"germany.14.a\" or \"a\"), or the shown text. Single-option windows on top are acknowledged first; a choice window on top is named in event_covered. Verified when exactly that window closes.",
    "inputSchema": {
     "additionalProperties": false,
     "properties": {
@@ -2799,7 +2799,7 @@
    "source": "--list-tools"
   },
   "hoi4_events": {
-   "description": "Open event windows in order (the last is on top) with their title and option texts. Pure read; no lease needed. Each event comes with its full text read from game memory (no screenshot): title, description (markup removed), the leader for leader/operative layouts, and every option text, so the event can be judged from the report alone. option_keys gives, per shown option, the name the event script uses for it (for example my_event.1.b; null when it cannot be told from the event files and the localisation), so a rule or a guide that names an option by its script name finds the right one even when an option is hidden.",
+   "description": "Open event windows in order (last on top), read from memory: title, description, leader for leader layouts, every option text, and option_keys (the script name of each shown option, e.g. my_event.1.b; null when unknown). Pure read, no lease.",
    "inputSchema": {
     "additionalProperties": false,
     "properties": {},
@@ -2938,13 +2938,13 @@
    "source": "--list-tools"
   },
   "hoi4_fire_event": {
-   "description": "Fire an event through the console: `event <id> [TAG]`; then the open event windows are read (hoi4_events: title, text, options). Returns them with new error.log/game.log lines and the run mark in a campaign. Testing tool: open in a testing session (the default); in a campaign it is allowed on your explicit request and marks the run (hoi4_session). Campaign automation never calls it.",
+   "description": "Fire an event through the console (event <id> [TAG]), then read the open event windows as hoi4_events does. Returns them, new error.log/game.log lines and the run mark in a campaign. Testing tool: in a campaign allowed on explicit request and marks the run (hoi4_session); the executor never calls it.",
    "inputSchema": {
     "additionalProperties": false,
     "properties": {
      "blind": {
       "default": false,
-      "description": "skip reading whether the console is open (only when the window cannot be captured): toggles blind, no reply image",
+      "description": "only when the window cannot be captured: toggle without reading, no image",
       "type": "boolean"
      },
      "event": {
@@ -2965,7 +2965,7 @@
       "type": "string"
      },
      "toggle_key_code": {
-      "description": "virtual key code of the console key (default 10, the ISO section key; 50 is the ANSI grave key)",
+      "description": "console key code (default 10, ISO; 50 ANSI)",
       "maximum": 127,
       "minimum": 0,
       "type": "integer"
@@ -3686,7 +3686,7 @@
    "source": "--list-tools"
   },
   "hoi4_logs": {
-   "description": "Read the game logs (error.log, game.log, system, system_debug (the GUI \"illegal position\" lines: file, line, element, container), setup, text, exceptions) of the running game's user folder: the lines written since a mark (session = when this server bound the game; console / eval / event = before the last test tool; or your own), folded so a repeated line shows once with its count, optionally filtered (grep: plain case-insensitive text). set_mark records a mark now; tail gives the last N raw lines. Pure file read, allowed in every session, never a mark.",
+   "description": "Read a game log (error, game, system, system_debug for GUI illegal-position lines, setup, text, exceptions) since a mark (session = when the server bound the game; console / eval / event = before the last test tool; or your own set_mark), repeated lines folded with counts, grep a case-insensitive filter; tail gives the last N raw lines. Pure file read, every session, never a mark.",
    "inputSchema": {
     "additionalProperties": false,
     "properties": {
@@ -5144,7 +5144,7 @@
    "source": "--list-tools"
   },
   "hoi4_screenshot": {
-   "description": "Screenshot of the owned game window: the whole client area, a rectangle [x, y, width, height] in game pixels (1920x1080 frame), or a named panel (\"console\": the console's output area, found by its frame). The full-size PNG is saved under the run folder (screenshots/) and its path returned; the image itself comes back in the answer, no wider than max_width (default 960, 0 = full size). Also says whether the console is open. Pure read: no lease, no input, never pauses, never a run mark. Use it to review the interface and attach the file to a finding.",
+   "description": "Screenshot of the owned game window: the client area, region [x, y, width, height] in game pixels (1920x1080 frame), or panel \"console\". The PNG is saved under the run folder (screenshots/) with its path returned, and the image is in the answer no wider than max_width (default 960, 0 = full). Also says whether the console is open. Pure read, never a run mark.",
    "inputSchema": {
     "additionalProperties": false,
     "properties": {
@@ -5181,12 +5181,36 @@
    "test_tool": "reading"
   },
   "hoi4_session": {
-   "description": "Which kind of session this is. TESTING (the default: no standing plan, or a plan with mode \"test\"): every tool is open, the console and the other test tools included, and no FAIR/META rule is checked. CAMPAIGN (a standing plan exists: hoi4_plan or hoi4-live play): the plan's rules (FAIR unless it says meta) are checked on every action; the test tools stay allowed on your explicit request but each use marks the run (test_marks.jsonl in the run directory: tool, time, game date, command) and a marked run is never a clean FAIR/META run. Returns session, rules, plan, clean_run (null outside a campaign) and the marks. probe_automation:true instead runs the test-tool guard inside the automation scope the executor uses and returns its refusal (test_tool_not_for_automation): proof that campaign automation cannot reach a test tool; it changes nothing. Pure read.",
+   "description": "The session kind and the tool directory. {} returns session (testing: the default, every tool open, no FAIR/META check; campaign: a standing plan exists, its rules are checked and each test-tool use marks the run), rules, plan, clean_run and marks. tools:true lists the tools not shown now, by domain (a domain name adds each one's purpose); describe:[names] returns their definitions; profile (testing|campaign|full) changes what tools/list shows. Every tool works by name in every profile. probe_automation:true (alone) proves the executor cannot reach a test tool. Pure read.",
    "inputSchema": {
     "additionalProperties": false,
     "properties": {
+     "describe": {
+      "items": {
+       "type": "string"
+      },
+      "maxItems": 16,
+      "type": [
+       "string",
+       "array"
+      ]
+     },
      "probe_automation": {
       "type": "boolean"
+     },
+     "profile": {
+      "enum": [
+       "testing",
+       "campaign",
+       "full"
+      ],
+      "type": "string"
+     },
+     "tools": {
+      "type": [
+       "boolean",
+       "string"
+      ]
      }
     },
     "type": "object"
@@ -5577,7 +5601,7 @@
    "source": "--list-tools"
   },
   "hoi4_state_snapshot": {
-   "description": "Everything the pure reads can see, in one call: the bodies of every read tool that takes no lease (overview, country status, economy and its detail, resources, production lines and shortages, stockpile, construction queue, research bonuses, doctrines, commanders, armies with their orders, supply per division, province and state, wars, war statistics, diplomacy, air wings and regions, fleets, convoys, occupation, intelligence, MIOs, special projects, division templates, the game's alert row, open events, completed focuses and the watcher's brief with its open omissions), each under reads.<key> with its read time in read_ms.<key>; a read that fails answers {error} in its place. `since` is passed to the watcher (hoi4_observe) so its typed changes since that sequence come too; `skip` leaves keys out. The state recorder takes one per game week. Pure read: no lease, no input, no panel, never pauses.",
+   "description": "Every lease-free read in one call (overview, country status, economy, resources, production, stockpile, construction, research, doctrines, commanders, armies, supply, wars, diplomacy, air, fleets, intelligence, MIOs, templates, alerts, open events, completed focuses, the watcher brief), each under reads.<key> with read_ms.<key>; a failed read answers {error} in its place. since adds the watcher's changes after that seq; skip leaves keys out. Pure read, never pauses.",
    "inputSchema": {
     "additionalProperties": false,
     "properties": {
@@ -5960,7 +5984,7 @@
    "source": "--list-tools"
   },
   "hoi4_time": {
-   "description": "Set desired pause or internal speed 0..4 (the game's speeds 1 to 5: 2 is the game's speed 3) with ordinary keys (Space, keypad +/-) sent only while the owned game window is front-most, each verified by fresh memory readback. Supply exactly one target and a stable request_id; uncertain dispatches are never replayed.",
+   "description": "Pause, unpause or set speed 0..4 (the game's speeds 1 to 5: 2 is the game's speed 3) with ordinary keys while the game window is front-most, each verified by memory readback. Give one target; an uncertain dispatch is never replayed.",
    "inputSchema": {
     "additionalProperties": false,
     "properties": {
@@ -6155,7 +6179,7 @@
    "source": "--list-tools"
   },
   "hoi4_ui_inspect": {
-   "description": "Read-only: every open window and its widgets from the game's interface memory, for panels no other tool knows (a mod's own mechanics, a new DLC). Each widget has a stable `id` (the path of .gui element names, e.g. \"topbar/decisionview_button\"; `#n` numbers repeated names, `#n` below a grid numbers its entries), `kind` (button, icon, text, container, grid, ...), `at` [x,y,w,h] on screen when known, `enabled:false` when the game greys it out, `text` for text boxes, and `script`: what the game's and the mod's interface files say (tooltip text, the scripted effect a mod's button runs, what it spends, what cannot be undone). Pass `window` (a window id or a widget id) to read one panel; `all:true` adds hidden widgets. No input, no lease, never pauses. Example: {\"window\": \"topbar\"}",
+   "description": "Every open window and its widgets from interface memory, for panels no other tool knows (a mod's mechanics, a new DLC). Each widget has id (.gui element path, e.g. topbar/decisionview_button; #n numbers repeats), kind, at [x,y,w,h], enabled:false when greyed, text, and script (tooltip, the scripted effect a button runs, its cost, what cannot be undone). window reads one window or widget subtree; all adds hidden widgets. No input, never pauses. Example: {\"window\": \"topbar\"}",
    "inputSchema": {
     "additionalProperties": false,
     "properties": {
@@ -6221,7 +6245,7 @@
    "source": "--list-tools"
   },
   "hoi4_wait_for": {
-   "description": "Bounded server wait for own focus/research change, game date, research UI, or all explicit until_assignments targets. Assignment targets check the first sample too and mean active focus/current slot assignment, not completion over game time or a durable plan receipt. Choose one target family. Date/assignment waits pin the current owned worker and wake on its terminal disposition or owner retirement; lifecycle evidence is historical and proves no completion. A wait begun without a worker does not attach to a later plan. UI/assignment matches do not authorize input. Wall timeout returns only an explicitly historical earlier accepted sample; no late target is accepted. Never pauses.",
+   "description": "Wait on the server (up to timeout_seconds) for one target family: until_date, a focus/research change, until_research_ui, or until_assignments (active focus or slot assignment, checked on the first sample too; not completion). A timeout returns the last earlier sample marked historical. Never pauses.",
    "inputSchema": {
     "additionalProperties": false,
     "properties": {

@@ -14,16 +14,40 @@ from .common import MODE, apply_mode, attach, result
 from .registry import PLANNED, ToolResult, all_tools, tool
 
 
+def _tool_directory(session, args):
+    from . import profiles
+    data = {}
+    if args.get("profile"):
+        profiles.choose(profiles.parse(args["profile"]))
+        data["switched_to"] = profiles.parse(args["profile"])
+        data["note"] = "the next tools/list shows this profile; any tool can be called by name now"
+    profile, why = profiles.active(session)
+    if args.get("tools"):
+        family = args["tools"] if isinstance(args["tools"], str) else None
+        data["directory"] = profiles.directory(profile, why, family)
+    if args.get("describe"):
+        data["described"] = profiles.describe(list(args["describe"]))
+    data["profile"] = profile
+    return result("tool directory (profile %s)" % profile, **data)
+
+
 @tool("hoi4_status",
       "Situation check without acting: is the game running, its window and version, the playset, the session mode, "
       "who holds the desktop lock, recent saves, log freshness and (look=true) what the screen shows: screen class, "
-      "in-game date, running/paused, open popups and console. Call it first.",
+      "in-game date, running/paused, open popups and console. Call it first. tools:true lists the tools not shown "
+      "now by family, describe:[names] returns definitions, profile (testing|campaign|full) changes the listing; "
+      "every tool works by name in every profile.",
       {"properties": {
           "look": {"type": "boolean", "default": True, "description": "read the screen (date, popups, screen class)"},
-          "screenshot": {"type": "boolean", "default": False, "description": "attach a screenshot"}}},
+          "screenshot": {"type": "boolean", "default": False, "description": "attach a screenshot"},
+          "tools": {"type": ["boolean", "string"]},
+          "describe": {"type": "array", "items": {"type": "string"}, "maxItems": 16},
+          "profile": {"type": "string", "enum": ["testing", "campaign", "full"]}}},
       family="session", lock="none",
       examples=[{"args": {}, "note": "full status"}, {"args": {"look": False}, "note": "process/lock only, instant"}])
 def hoi4_status(session, args):
+    if args.get("tools") or args.get("describe") or args.get("profile"):
+        return _tool_directory(session, args)
     cfg = session.cfg
     hwnd = session.window.find()
     version, raw = process.game_version(cfg.game_dir) if cfg.game_dir else (None, None)
