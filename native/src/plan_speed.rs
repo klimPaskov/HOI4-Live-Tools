@@ -619,6 +619,19 @@ pub(super) fn step(
         far_exit: !alone || heavy_since_far || heavy_sustained || fresh > 0,
         dwell_over,
     };
+    // why a faster speed is not taken now (the hold's reason, logged at every hold: bu193c ran
+    // at 3 from 09.01 to 11.27 with no line saying why)
+    let held_by = if !calm.dwell_over {
+        "the chosen speed holds its dwell (14 game days and 90 real seconds since the last change)"
+    } else if calm.heavy_sustained {
+        "heavy work the executor cannot do in time at the faster speed is under way"
+    } else if !calm.light {
+        "the executor's load at the faster speed is not light"
+    } else if !calm.far_ok {
+        "speed 5 waits for a stretch without heavy work (or speed.alone is off)"
+    } else {
+        "nothing holds a faster speed"
+    };
     let phase = next_phase(now_phase, war, calm);
     if now_phase != Some(phase) {
         state.done.retain(|k, _| !k.starts_with("spd:"));
@@ -658,6 +671,17 @@ pub(super) fn step(
     // human's choice and kept speed 3 through the declaration it wanted at speed 2)
     if decision == Decision::Human && agent_speed_recent() {
         decision = Decision::Set(set.unwrap_or(want));
+    }
+    if matches!(decision, Decision::Keep | Decision::Holds) {
+        let line = format!(
+            "speed {} held for the {phase} phase{against}; {held_by}",
+            current + 1
+        );
+        // stderr only when the reason changes (one line per hold, not per beat)
+        if super::plan_manage::note_of(state, "speed_hold") != Some(line.as_str()) {
+            eprintln!("[speed_hold] {line}");
+        }
+        super::plan_manage::note(state, "speed_hold", line);
     }
     match decision {
         Decision::Keep => Ok(None),

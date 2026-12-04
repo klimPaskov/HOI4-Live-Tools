@@ -2526,6 +2526,12 @@ impl State {
             // days from it (plan_omissions `lanes_due`)
             self.done
                 .insert(format!("{}{name}", plan_omissions::TOOL_OK), self.clock);
+            // a seat taken changes what every seat of its category holds and offers (an
+            // advisor hired in one seat leaves the others' lists): only that category's seats
+            // are read again (plan_manage `politics_taken`)
+            if name == "hoi4_politics_choose" {
+                plan_manage::politics_taken(self, &args);
+            }
         }
         match &result {
             // Refused before input because the land is not held yet (railway ends or the land
