@@ -9367,8 +9367,10 @@ fn layout_allows(state: &State, plan: &Value, army: &str, id: i32) -> bool {
 const LAYOUT_TRIES: u32 = 3;
 
 /// The answer of `State::act` when the failure ledger held the order back: nothing was sent.
+/// A hold (`skipped: held:`, the game refused it and nothing it meets changed) counts as a failed
+/// try, so an item the game keeps refusing is still given up.
 fn held_back(why: &str) -> bool {
-    why.starts_with("skipped:")
+    why.starts_with("skipped:") && !why.starts_with("skipped: held:")
 }
 
 /// Count one failure of layout item `key`; true when it reached LAYOUT_TRIES (and is reset).
@@ -21897,6 +21899,9 @@ mod tests {
             ..State::default()
         };
         let send = |state: &mut State, name: &str, hour: GameHour, wall: u64| -> String {
+            // builder 206: the game moves between tries (an unknown refusal is held until it
+            // does): the ledger's rests are what this tests
+            state.inputs_changed();
             state.clock = hour;
             state.wall = Some(wall);
             state
@@ -21908,8 +21913,6 @@ mod tests {
         // most 60): in game time, however little wall time passed
         send(&mut state, "hoi4_army_create", START, 0);
         assert_eq!(*tools.0.borrow(), 1);
-        // builder 206: the game moved under the order (an unknown refusal is held until it does)
-        state.inputs_changed();
         let why = send(&mut state, "hoi4_army_create", START + 59 * DAY, 100_000);
         assert_eq!(*tools.0.borrow(), 1);
         assert!(
