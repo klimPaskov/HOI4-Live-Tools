@@ -20,7 +20,6 @@ UNRESOLVED = [(re.compile(r"\$[A-Za-z0-9_|.]+\$"), "a $VARIABLE$ left in the tex
               (re.compile(r"\[[^\]]*(Get|\?|Root|ROOT|This|THIS|From|FROM)[^\]]*\]"), "a [scripted text] left literal"),
               (re.compile(r"§[A-Za-z!]"), "a colour code printed as text")]
 CRASH = re.compile(r"not running|process (is )?gone|process exited|no game (process|window)|game_exited", re.I)
-SEVERITY_ORDER = {"blocker": 0, "major": 1, "minor": 2, "needs_review": 3}
 
 
 def clean_loc(value):
