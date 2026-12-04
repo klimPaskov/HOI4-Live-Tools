@@ -70,6 +70,8 @@ release. Some of what is new is proven in the game, some is only written and uni
 - On macOS: `hoi4_check_focus`, the namespace smoke test, scenarios and the localisation sweep (the Windows Python
   server has them).
 - The work on the West (France) and the campaign reviewer.
+- The next executor changes, in progress: a faster speed held for its dwell, refusals of unknown cause held until the
+  game moves, and a trade cut sent once at a block the seller offers.
 
 ### Known limits
 
