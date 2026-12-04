@@ -15,7 +15,8 @@ release. Some of what is new is proven in the game, some is only written and uni
   (`hoi4_plan`, `hoi4-live play`). A test tool used in a campaign is no longer refused: it marks the run
   (`test_marks.jsonl` in the run folder), and a marked run is never counted as a clean run. The executor never calls a
   test tool by itself. On the Windows Python server, `HOI4_LIVE_MODE=campaign` starts a campaign session; with 1.4.2
-  you had to set `HOI4_LIVE_MODE=test` for mod testing, which is no longer needed.
+  you had to set `HOI4_LIVE_MODE=test` for mod testing, which is no longer needed (the settings file the release ships
+  now says testing too; it said campaign until this release).
 - **Test tools in the native runtime (macOS):** `hoi4_session` (testing or campaign, the rules, whether the run is
   clean), `hoi4_console` (checks whether the console is open, types the command, returns an image of the console's
   reply), `hoi4_eval_effect`, `hoi4_fire_event`, `hoi4_check_trigger` (true or false, and which top-level condition
