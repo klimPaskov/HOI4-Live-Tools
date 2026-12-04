@@ -50,7 +50,11 @@ fn run(spec: &Spec, days_: &[(i64, Vec<Enemy>)], armies: &[Army]) -> Vec<(i64, S
     for (d, en) in days_ {
         let j = judge(spec, en, armies, spec.start + d * H, &mut mem);
         for (kind, _, row) in j.rows {
-            out.push((*d, row["state"].as_str().unwrap().to_string(), kind.to_string()));
+            out.push((
+                *d,
+                row["state"].as_str().unwrap().to_string(),
+                kind.to_string(),
+            ));
         }
     }
     out
@@ -76,7 +80,11 @@ fn france_like(days_: &[i64]) -> Vec<(i64, Vec<Enemy>)> {
 #[test]
 fn a_stalled_costly_operation_is_failing_once_its_first_milestone_is_past() {
     let s = spec(51, &[("LUX", 4)], 28);
-    let rows = run(&s, &france_like(&[0, 2, 4, 6, 8, 10, 12, 14]), &[army("A", 1, true)]);
+    let rows = run(
+        &s,
+        &france_like(&[0, 2, 4, 6, 8, 10, 12, 14]),
+        &[army("A", 1, true)],
+    );
     let first = rows.iter().find(|r| r.2 == OPERATION_FAILING).unwrap();
     assert_eq!(first.1, "raised");
     // nothing before the plan's own first milestone (day 4), then two costly checks
@@ -105,8 +113,24 @@ fn an_operation_on_schedule_raises_nothing() {
         seq.push((
             d,
             vec![
-                enemy("HOL", 4, if hol_cap { 0 } else { 4 - d / 4 }, hs, hol_cap, 300.0 * d as f64, 1600.0 * d as f64),
-                enemy("BEL", 4, if bel_cap { 0 } else { 4 - d / 5 }, bs, bel_cap, 500.0 * d as f64, 1200.0 * d as f64),
+                enemy(
+                    "HOL",
+                    4,
+                    if hol_cap { 0 } else { 4 - d / 4 },
+                    hs,
+                    hol_cap,
+                    300.0 * d as f64,
+                    1600.0 * d as f64,
+                ),
+                enemy(
+                    "BEL",
+                    4,
+                    if bel_cap { 0 } else { 4 - d / 5 },
+                    bs,
+                    bel_cap,
+                    500.0 * d as f64,
+                    1200.0 * d as f64,
+                ),
             ],
         ));
     }
@@ -118,7 +142,11 @@ fn an_operation_on_schedule_raises_nothing() {
 fn a_held_operation_is_never_failing() {
     let mut s = spec(51, &[("LUX", 4)], 28);
     s.held = Some("waits for the navy".into());
-    let rows = run(&s, &france_like(&[0, 2, 4, 6, 8, 10, 30, 50]), &[army("A", 1, true)]);
+    let rows = run(
+        &s,
+        &france_like(&[0, 2, 4, 6, 8, 10, 30, 50]),
+        &[army("A", 1, true)],
+    );
     assert!(rows.iter().all(|r| r.2 != OPERATION_FAILING), "{rows:?}");
 }
 
@@ -138,7 +166,10 @@ fn the_raise_clears_when_progress_recovers() {
     }
     let rows = run(&s, &seq, &[army("A", 1, true)]);
     assert!(rows.iter().any(|r| r.1 == "raised"));
-    let cleared = rows.iter().find(|r| r.1 == "cleared" && r.2 == OPERATION_FAILING).unwrap();
+    let cleared = rows
+        .iter()
+        .find(|r| r.1 == "cleared" && r.2 == OPERATION_FAILING)
+        .unwrap();
     assert!(cleared.0 >= 12, "{rows:?}");
 }
 
@@ -168,7 +199,13 @@ fn formations_without_an_executable_order_are_raised_after_two_checks_and_cleare
     let j2 = judge(&s, &en, &idle, s.start + 2 * H, &mut mem);
     assert_eq!(j2.rows[0].0, OPERATION_STALLED_ORDERS);
     assert_eq!(j2.rows[0].2["evidence"]["stuck_formations"][0]["army"], "A");
-    let j3 = judge(&s, &en, &[army("A", 1, true), army("B", 1, true)], s.start + 4 * H, &mut mem);
+    let j3 = judge(
+        &s,
+        &en,
+        &[army("A", 1, true), army("B", 1, true)],
+        s.start + 4 * H,
+        &mut mem,
+    );
     assert_eq!(j3.rows[0].2["state"], "cleared");
 }
 
@@ -182,12 +219,31 @@ fn the_row_has_one_shape() {
     }
     let r = &rows[0].2;
     for f in [
-        "schema", "kind", "state", "operation", "verdict", "severity", "game_hour", "since_hour", "day",
-        "checkpoint", "summary", "evidence", "source",
+        "schema",
+        "kind",
+        "state",
+        "operation",
+        "verdict",
+        "severity",
+        "game_hour",
+        "since_hour",
+        "day",
+        "checkpoint",
+        "summary",
+        "evidence",
+        "source",
     ] {
         assert!(r.get(f).is_some(), "missing {f}");
     }
-    for f in ["progress", "need", "lag_days", "days_left", "casualties_since_start", "expected_rule", "reasons"] {
+    for f in [
+        "progress",
+        "need",
+        "lag_days",
+        "days_left",
+        "casualties_since_start",
+        "expected_rule",
+        "reasons",
+    ] {
         assert!(r["evidence"].get(f).is_some(), "missing evidence.{f}");
     }
 }

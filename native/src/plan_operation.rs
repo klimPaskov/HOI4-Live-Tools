@@ -57,13 +57,13 @@ use std::collections::{HashMap, HashSet};
 mod capacity;
 #[path = "plan_operation/ground.rs"]
 mod ground;
+/// The operational judge (L2): progress against the plan's need, `operation_failing` rows.
+#[path = "plan_judge.rs"]
+pub(super) mod judge;
 #[path = "plan_operation/pace.rs"]
 mod pace;
 #[path = "plan_operation/ready.rs"]
 mod ready;
-/// The operational judge (L2): progress against the plan's need, `operation_failing` rows.
-#[path = "plan_judge.rs"]
-pub(super) mod judge;
 #[path = "plan_operation/weather_gate.rs"]
 mod weather_gate;
 

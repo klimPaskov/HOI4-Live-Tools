@@ -366,8 +366,10 @@ pub(crate) fn judge(
         } else {
             let since = *mem.stalled_seen.entry(a.name.clone()).or_insert(now);
             if since < now {
-                stuck.push(json!({"army": a.name, "divisions": a.divisions, "orders": a.orders,
-                    "executing": a.executing, "since_day": round2(days(since - spec.start))}));
+                stuck.push(
+                    json!({"army": a.name, "divisions": a.divisions, "orders": a.orders,
+                    "executing": a.executing, "since_day": round2(days(since - spec.start))}),
+                );
             }
         }
     }
@@ -425,23 +427,51 @@ pub(crate) fn judge(
             rows.push((
                 OPERATION_FAILING,
                 true,
-                row(OPERATION_FAILING, "raised", spec, verdict, sev_word(severity), now, mem.raised, &evidence),
+                row(
+                    OPERATION_FAILING,
+                    "raised",
+                    spec,
+                    verdict,
+                    sev_word(severity),
+                    now,
+                    mem.raised,
+                    &evidence,
+                ),
             ));
         } else if severity != mem.severity {
             mem.severity = severity;
             rows.push((
                 OPERATION_FAILING,
                 true,
-                row(OPERATION_FAILING, "updated", spec, verdict, sev_word(severity), now, mem.raised, &evidence),
+                row(
+                    OPERATION_FAILING,
+                    "updated",
+                    spec,
+                    verdict,
+                    sev_word(severity),
+                    now,
+                    mem.raised,
+                    &evidence,
+                ),
             ));
         }
     } else if mem.raised.is_some()
-        && (progress >= 1.0 || (verdict != Verdict::Failing && (kept_pace || lag.is_some_and(|l| l <= 0))))
+        && (progress >= 1.0
+            || (verdict != Verdict::Failing && (kept_pace || lag.is_some_and(|l| l <= 0))))
     {
         rows.push((
             OPERATION_FAILING,
             false,
-            row(OPERATION_FAILING, "cleared", spec, verdict, "info", now, mem.raised, &evidence),
+            row(
+                OPERATION_FAILING,
+                "cleared",
+                spec,
+                verdict,
+                "info",
+                now,
+                mem.raised,
+                &evidence,
+            ),
         ));
         mem.raised = None;
         mem.severity = 0;
@@ -451,14 +481,32 @@ pub(crate) fn judge(
         rows.push((
             OPERATION_STALLED_ORDERS,
             true,
-            row(OPERATION_STALLED_ORDERS, "raised", spec, verdict, "high", now, Some(now), &evidence),
+            row(
+                OPERATION_STALLED_ORDERS,
+                "raised",
+                spec,
+                verdict,
+                "high",
+                now,
+                Some(now),
+                &evidence,
+            ),
         ));
     } else if stuck.is_empty() && mem.stalled_raised {
         mem.stalled_raised = false;
         rows.push((
             OPERATION_STALLED_ORDERS,
             false,
-            row(OPERATION_STALLED_ORDERS, "cleared", spec, verdict, "info", now, None, &evidence),
+            row(
+                OPERATION_STALLED_ORDERS,
+                "cleared",
+                spec,
+                verdict,
+                "info",
+                now,
+                None,
+                &evidence,
+            ),
         ));
     }
 
@@ -581,7 +629,10 @@ fn save(state: &mut State, id: &str, m: &Memory) {
     put("capitulated", m.capitulated);
     put("costly", m.costly_before as i64);
     put("severity", m.severity);
-    put("raise_progress", (m.progress_at_raise * MILLI).round() as i64);
+    put(
+        "raise_progress",
+        (m.progress_at_raise * MILLI).round() as i64,
+    );
     put("stalled", m.stalled_raised as i64);
     if let Some(g) = m.last_gain {
         put("gain", g);
@@ -600,7 +651,11 @@ fn save(state: &mut State, id: &str, m: &Memory) {
 /// The enemies an operation counts as its own: those it lists, at war with us, minus those
 /// another running operation lists earlier (an enemy shared by two operations is the one's that
 /// names it first in its `enemies`, ties to the earlier operation in the plan).
-pub(crate) fn primary_enemies(op: &Value, index: usize, running: &[(usize, &Value)]) -> Vec<String> {
+pub(crate) fn primary_enemies(
+    op: &Value,
+    index: usize,
+    running: &[(usize, &Value)],
+) -> Vec<String> {
     let mine = super::strings(op, "enemies");
     mine.iter()
         .enumerate()
@@ -620,13 +675,22 @@ pub(crate) fn primary_enemies(op: &Value, index: usize, running: &[(usize, &Valu
 }
 
 /// The plan's own need for an operation (see the module notes).
-pub(crate) fn spec_of(plan: &Value, op: &Value, id: &str, start: GameHour, enemies: &[String]) -> Spec {
+pub(crate) fn spec_of(
+    plan: &Value,
+    op: &Value,
+    id: &str,
+    start: GameHour,
+    enemies: &[String],
+) -> Spec {
     let date = |v: &Value| v.as_str().and_then(crate::plan_predicate::date_hour);
     let milestones = op["opening"]["deadline_days"]
         .as_object()
         .map(|m| {
             m.iter()
-                .filter_map(|(t, d)| d.as_f64().map(|d| (t.clone(), start + (d * DAY as f64).round() as GameHour)))
+                .filter_map(|(t, d)| {
+                    d.as_f64()
+                        .map(|d| (t.clone(), start + (d * DAY as f64).round() as GameHour))
+                })
                 .collect::<Vec<_>>()
         })
         .unwrap_or_default();
@@ -634,7 +698,9 @@ pub(crate) fn spec_of(plan: &Value, op: &Value, id: &str, start: GameHour, enemi
         .iter()
         .filter(|c| {
             let musts = c["must"].to_string();
-            enemies.iter().any(|e| musts.contains(&format!("capitulated:{e}")))
+            enemies
+                .iter()
+                .any(|e| musts.contains(&format!("capitulated:{e}")))
                 && date(&c["by"]).is_some_and(|b| b >= start)
         })
         .min_by_key(|c| date(&c["by"]))
@@ -665,7 +731,13 @@ pub(crate) fn spec_of(plan: &Value, op: &Value, id: &str, start: GameHour, enemi
 }
 
 /// The enemy readings from `hoi4_wars` (`wars.wars[]`) and `hoi4_war_stats`.
-pub(crate) fn enemies_of(op: &Value, tags: &[String], wars: &Value, stats: &Value, me: &str) -> Vec<Enemy> {
+pub(crate) fn enemies_of(
+    op: &Value,
+    tags: &[String],
+    wars: &Value,
+    stats: &Value,
+    me: &str,
+) -> Vec<Enemy> {
     let rows = wars["wars"]["wars"].as_array().cloned().unwrap_or_default();
     tags.iter()
         .filter_map(|tag| {
@@ -813,7 +885,16 @@ pub(super) fn check(
                 ..Spec::default()
             };
             let ev = json!({"day": null, "reasons": ["the operation ended"]});
-            let row = row(OPERATION_FAILING, "cleared", &spec, Verdict::OnTrack, "info", now, mem.raised, &ev);
+            let row = row(
+                OPERATION_FAILING,
+                "cleared",
+                &spec,
+                Verdict::OnTrack,
+                "info",
+                now,
+                mem.raised,
+                &ev,
+            );
             crate::watch::feed().note(OPERATION_FAILING, false, row);
             state.done.remove(&k(&id, "raised"));
         }
