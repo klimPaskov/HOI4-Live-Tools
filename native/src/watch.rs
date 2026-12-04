@@ -35,8 +35,16 @@ pub const ARMY_OUT_OF_SUPPLY: &str = "army_out_of_supply";
 /// given: armies, lines, research, production, construction): the player may unpause
 /// (detail: game_hour, actions).
 pub const SETUP_COMPLETE: &str = "setup_complete";
+/// The operational judge (plan_judge.rs) found an executing operation behind its plan's own
+/// schedule with the existing rules unable to help in time (row: schema, kind, state
+/// raised|updated|cleared, operation, verdict, severity, game_hour, since_hour, day, checkpoint,
+/// summary, evidence, source).
+pub const OPERATION_FAILING: &str = "operation_failing";
+/// Formations of an executing operation stood two judge checks with no executable order (same row
+/// shape as `operation_failing`).
+pub const OPERATION_STALLED_ORDERS: &str = "operation_stalled_orders";
 /// The change kinds the standing plan's strategy layer notes.
-pub const PLAN_KINDS: [&str; 7] = [
+pub const PLAN_KINDS: [&str; 9] = [
     GOAL_REACHED,
     GOAL_AT_RISK,
     CHECKPOINT_MISSED,
@@ -44,6 +52,8 @@ pub const PLAN_KINDS: [&str; 7] = [
     CONTINGENCY_TRIGGERED,
     CONSTRUCTION_BLOCKED,
     ARMY_OUT_OF_SUPPLY,
+    OPERATION_FAILING,
+    OPERATION_STALLED_ORDERS,
 ];
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::sync::{Condvar, Mutex, OnceLock};
