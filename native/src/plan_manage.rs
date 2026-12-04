@@ -4924,6 +4924,26 @@ fn fuel_rule(
     Ok(None)
 }
 
+/// The free convoys the convoy rule keeps: the plan's free share (`manage.convoys_free`, 0.1) of
+/// the stock or the need, whichever is larger, plus a coming landing's transports (they stay free
+/// until it sails).
+fn convoy_floor(state: &State, plan: &Value, total: f64, needed: f64) -> f64 {
+    let share = fraction(&plan["manage"]["convoys_free"], 0.1);
+    let reserve = state.manage.convoy_reserve.as_ref().map_or(0.0, |r| r.0);
+    (share * total.max(needed)).ceil() + reserve
+}
+
+/// Whether the convoys are short of their need now (hoi4_convoys: fewer free than the floor, or a
+/// need above the stock); None when unread.
+fn convoys_short(state: &State, tools: &dyn Tools, plan: &Value) -> Option<bool> {
+    let read = tools.call("hoi4_convoys", &json!({})).ok()?;
+    let c = &read["convoys"];
+    let (total, free) = (c["total"].as_f64()?, c["free"].as_f64()?);
+    let needed = c["needed"].as_f64().unwrap_or(0.0);
+    let floor = convoy_floor(state, plan, total, needed);
+    Some(!(free >= floor && needed <= total))
+}
+
 /// Rule 20 / W1-14: free convoys (hoi4_convoys) below `manage.convoys_free` (0.1) of the stock (or
 /// of what the game needs, when it needs more than the stock), or a need above the stock, put idle
 /// dockyards on convoys every 3 game days: `manage.rebalance_step` (3) more on the convoy line with
@@ -4931,8 +4951,10 @@ fn fuel_rule(
 /// a convoy comes from hoi4_naval_production_options (`convoy` of its designs and lines); idle
 /// dockyards are hoi4_economy's naval factories minus the naval lines' requests. With no idle
 /// dockyard (taking one from a warship line is a decision), no convoy design, or a shortage that
-/// outlasts `manage.deficit_wake_days`, the player is woken. With enough convoys, dockyards no line
-/// uses go to convoys the same way (no wake), unless `manage.idle_dockyards` is "keep".
+/// outlasts `manage.deficit_wake_days`, the player is woken. With enough convoys none is built
+/// (spare dockyards are the dockyard rule's, `manage.idle_dockyards` no longer turns them into
+/// convoys), and a convoy line is closed while the free convoys cover the need again above the
+/// floor.
 fn convoy_rule(
     state: &mut State,
     tools: &dyn Tools,
@@ -4960,29 +4982,56 @@ fn convoy_rule(
         return Ok(None);
     };
     let needed = counts.and_then(|c| c["needed"].as_f64()).unwrap_or(0.0);
-    // a coming sea operation's transports are needed too (they stay free until it sails)
-    let reserve = state.manage.convoy_reserve.as_ref().map_or(0.0, |r| r.0);
-    let floor = (share * total.max(needed)).ceil() + reserve;
-    // Enough convoys: dockyards no line uses still build convoys (more trade and sea supply for
-    // every war overseas) unless the plan keeps them (`manage.idle_dockyards`: "keep"). Without
-    // this owner the free-dockyards alert stayed open all campaign (live 15 Nov 2026).
+    let floor = convoy_floor(state, plan, total, needed);
+    // Enough convoys: no more are built. Convoys are built to the need (the game's `needed`:
+    // trade, sea supply, lend-lease in use; a coming landing's transports; the plan's free share
+    // `manage.convoys_free`) and no further, whatever `manage.idle_dockyards` says: film179 put
+    // every spare dockyard on convoys for three years (convoy_1 1 -> 14 dockyards, 598 convoys
+    // held with 9 needed on 1938.09.02) while no warship or submarine line ran, and their steel
+    // was the tank lines'. Spare dockyards are the dockyard rule's (the plan's hulls).
     let spare_only = free >= floor && needed <= total;
     if spare_only {
         state.manage.convoys_low_since = None;
+        let held = format!("{free} free of {total} (floor {floor}, needed {needed})");
+        // a convoy line while the free convoys cover the whole need again on top of the floor is
+        // closed: nothing it makes is needed, its dockyards and steel go to what the plan builds
+        if free >= floor + needed {
+            if let Ok(options) = tools.call("hoi4_naval_production_options", &json!({})) {
+                let line = list(&options, "naval_lines")
+                    .iter()
+                    .filter(|l| l["convoy"] == json!(true) && l["line_index"].is_i64())
+                    .filter(|l| l["requested_factories"].as_i64().unwrap_or(0) > 0)
+                    .max_by_key(|l| l["requested_factories"].as_i64().unwrap_or(0))
+                    .cloned();
+                if let Some(l) = line {
+                    let equipment = text(&l["equipment"]).to_string();
+                    let has = l["requested_factories"].as_i64().unwrap_or(0);
+                    let (ok, why) = state.act(
+                        tools,
+                        lease,
+                        "hoi4_production_set",
+                        json!({"line": l["line_index"], "equipment": equipment, "factories": 0}),
+                        "cv",
+                    )?;
+                    if !ok {
+                        state.skip(now, "mconvoy", "x", 7 * DAY);
+                    }
+                    let what = format!(
+                        "{equipment} line closed ({has} dockyards): the free convoys cover the need {needed} again above the floor {floor}"
+                    );
+                    note(state, "convoys", format!("{held}: {what}: {ok}"));
+                    return Ok(Some(format!("convoys {held}: {what}: {ok} {why}")));
+                }
+            }
+        }
         note(
             state,
             "convoys",
-            format!("{free} free of {total} (floor {floor}, needed {needed})"),
+            format!("{held}: no convoy is built above the need; spare dockyards are the dockyard rule's"),
         );
-        if m["idle_dockyards"] == json!("keep") {
-            return Ok(None);
-        }
+        return Ok(None);
     }
-    let since = if spare_only {
-        now
-    } else {
-        *state.manage.convoys_low_since.get_or_insert(now)
-    };
+    let since = *state.manage.convoys_low_since.get_or_insert(now);
     let mut evidence = json!({"free": free, "total": total, "needed": needed, "share": share,
         "floor": floor, "since_hour": since});
     let low = format!("{free} free of {total} (floor {floor}, needed {needed})");
@@ -4990,7 +5039,7 @@ fn convoy_rule(
         .as_i64()
         .filter(|d| *d > 0)
         .unwrap_or(14);
-    if !spare_only && now - since >= wake_days * DAY {
+    if now - since >= wake_days * DAY {
         wake(
             state,
             plan,
@@ -5028,9 +5077,6 @@ fn convoy_rule(
         .sum();
     let idle = dockyards - used;
     evidence["idle_dockyards"] = json!(idle);
-    if spare_only && idle <= 0 {
-        return Ok(None);
-    }
     if idle <= 0 {
         note(
             state,
@@ -5078,9 +5124,6 @@ fn convoy_rule(
             .filter(|d| d["convoy"] == json!(true) && !text(&d["equipment"]).is_empty())
             .max_by_key(|d| d["design_id"].as_i64().unwrap_or(0));
         let Some(design) = design else {
-            if spare_only {
-                return Ok(None);
-            }
             note(
                 state,
                 "convoys",
@@ -10282,20 +10325,25 @@ fn offered_for<'a>(offered: &'a [Offered], want: &DockWant) -> Option<&'a Offere
 }
 
 /// Idle dockyards (`naval` total minus what the naval lines request) go to the wanted families
-/// (the plan's `production[]` ship and convoy lines, then `navy.programme`), in this order:
-/// 1. a line of a wanted family below the game's cap per line, the least-manned first, raised up
-///    to the cap (an idle dockyard builds nothing: a planned line above its plan number still
-///    builds what the plan wants);
+/// (the plan's `production[]` ship lines, then `navy.programme`), in this order:
+/// 1. a line of a wanted family below its plan number (the family's dockyards, at most the game's
+///    cap per line), the least-manned first, raised to it;
 /// 2. a wanted family without a line gets one of the design the plan names, else the newest the
 ///    Production panel offers of that family: a plan written for ship_hull_submarine_1 builds
 ///    the submarine hull the country can build now. A family the panel offers nothing of is
 ///    passed over (returned in the skipped list, with the reason) and the next family is tried;
-/// 3. a family whose lines are all at the cap and below the plan's dockyards gets another line.
+/// 3. a line of a wanted family below the game's cap, the least-manned first, raised up to the
+///    cap (an idle dockyard builds nothing: a planned line above its plan number still builds
+///    what the plan wants);
+/// 4. a family whose lines are all at the cap and below the plan's dockyards gets another line.
 ///
-/// Families in `resting` (refused within the last 30 game days) are passed over too. What no
-/// wanted family takes is the convoy rule's (convoys, or `manage.idle_dockyards: "keep"`). Free
-/// dockyards stood open 300+ days in gr1-gr6 while the plan's own ship lines ran on one dockyard
-/// each, and all of g17n/g17o while ship_hull_submarine_1 was asked 13 times and never offered.
+/// Every want gets its planned dockyards and every wanted family its line before any line is
+/// filled past its number (film179: the convoy row of one dockyard was raised to 14 while the
+/// submarine row had no line from 1936.08 to 1940). Families in `resting` (refused within the last
+/// 30 game days) are passed over too. What no wanted family takes stays free (convoys are the
+/// convoy rule's, by need). Free dockyards stood open 300+ days in gr1-gr6 while the plan's own
+/// ship lines ran on one dockyard each, and all of g17n/g17o while ship_hull_submarine_1 was asked
+/// 13 times and never offered.
 fn dockyard_decide(
     lines: &[(i64, String, i64)],
     wants: &[DockWant],
@@ -10320,6 +10368,63 @@ fn dockyard_decide(
     let of = |w: &DockWant| -> Vec<&(i64, String, i64)> {
         lines.iter().filter(|l| family(&l.1) == w.family).collect()
     };
+    // 1. lines below their plan number (the family's dockyards less what its other lines hold)
+    let to_number = live
+        .iter()
+        .filter_map(|w| {
+            let t = w.target?;
+            let own = of(w);
+            let on: i64 = own.iter().map(|l| l.2).sum();
+            own.into_iter()
+                .filter(|l| l.2 < dockyard_cap(&l.1))
+                .min_by_key(|l| l.2)
+                .filter(|_| on < t)
+                .map(|l| (l, (l.2 + t - on).min(dockyard_cap(&l.1))))
+        })
+        .min_by_key(|(l, _)| l.2);
+    if let Some(((index, equipment, have), to)) = to_number {
+        let to = to.min(have + idle);
+        return (Some(DockAct::Set(*index, equipment.clone(), to)), skipped);
+    }
+    // 2. a wanted family with no line, 4. another line for a family below its number
+    let add = |missing_only: bool, skipped: &mut Vec<String>| -> Option<DockAct> {
+        for w in &live {
+            let own = of(w);
+            let on: i64 = own.iter().map(|l| l.2).sum();
+            let wants_more = if missing_only {
+                own.is_empty()
+            } else {
+                w.target.is_some_and(|t| t > on)
+            };
+            if !wants_more {
+                continue;
+            }
+            let Some(design) = offered_for(offered, w) else {
+                let line = format!("{}: no buildable design offered ({})", w.family, w.source);
+                if !skipped.contains(&line) {
+                    skipped.push(line);
+                }
+                continue;
+            };
+            let cap = dockyard_cap(&design.equipment);
+            // a first line takes what it can (as many idle dockyards as fit); a further line only
+            // the plan's dockyards the full lines leave
+            let room = match w.target {
+                Some(t) if !own.is_empty() => (t - on).clamp(1, cap),
+                _ => cap,
+            };
+            return Some(DockAct::Add(
+                design.equipment.clone(),
+                idle.min(room),
+                design.design,
+            ));
+        }
+        None
+    };
+    if let Some(act) = add(true, &mut skipped) {
+        return (Some(act), skipped);
+    }
+    // 3. lines below the game's cap
     let pick = live
         .iter()
         .flat_map(|w| of(w))
@@ -10329,37 +10434,8 @@ fn dockyard_decide(
         let to = (have + idle).min(dockyard_cap(equipment));
         return (Some(DockAct::Set(*index, equipment.clone(), to)), skipped);
     }
-    for w in &live {
-        let own = of(w);
-        let on: i64 = own.iter().map(|l| l.2).sum();
-        let wants_more = own.is_empty() || w.target.is_some_and(|t| t > on);
-        if !wants_more {
-            continue;
-        }
-        let Some(design) = offered_for(offered, w) else {
-            skipped.push(format!(
-                "{}: no buildable design offered ({})",
-                w.family, w.source
-            ));
-            continue;
-        };
-        let cap = dockyard_cap(&design.equipment);
-        // a first line takes what it can (as many idle dockyards as fit); a further line only
-        // the plan's dockyards the full lines leave
-        let room = match w.target {
-            Some(t) if !own.is_empty() => (t - on).clamp(1, cap),
-            _ => cap,
-        };
-        return (
-            Some(DockAct::Add(
-                design.equipment.clone(),
-                idle.min(room),
-                design.design,
-            )),
-            skipped,
-        );
-    }
-    (None, skipped)
+    let act = add(false, &mut skipped);
+    (act, skipped)
 }
 
 /// The hull families a `navy.programme` role builds, best first (vanilla keys; an entry's
@@ -10379,38 +10455,78 @@ fn role_families(role: &str) -> &'static [&'static str] {
     }
 }
 
-/// The plan's naval wants in order: `production[]` ship and convoy entries that are due (`from`),
-/// except families the plan closes (a `remove:true` entry with no later entry of the family
-/// adding it again), then the `navy.programme` entries whose `when` holds.
-fn dock_wants(state: &mut State, tools: &dyn Tools, plan: &Value, now: GameHour) -> Vec<DockWant> {
+/// The `production[]` hull families due now, each as its latest due entry leaves it (see
+/// [`dock_wants`]); pure.
+fn production_hull_wants(plan: &Value, now: GameHour) -> Vec<DockWant> {
     let entries = list(plan, "production");
-    let naval = |e: &Value| {
-        let k = text(&e["equipment"]);
-        k.starts_with("ship_hull") || k.starts_with("convoy")
+
+    let hull = |e: &Value| text(&e["equipment"]).starts_with("ship_hull");
+    let from = |e: &Value| -> GameHour {
+        match e.get("from") {
+            Some(v) if !v.is_null() => crate::alarms::stop_on_date(&json!({"stop_on_date": v}))
+                .ok()
+                .flatten()
+                .map_or(0, |(h, _)| h),
+            _ => 0,
+        }
     };
-    let mut out: Vec<DockWant> = Vec::new();
-    for (i, e) in entries.iter().enumerate() {
-        if !naval(e) || e["remove"] == json!(true) || !super::reached(e, now) {
+    let mut order: Vec<String> = Vec::new();
+    // family -> (closed, dockyards, design)
+    let mut last: HashMap<String, (bool, Option<i64>, Option<String>)> = HashMap::new();
+    let mut due: Vec<(GameHour, usize, &Value)> = entries
+        .iter()
+        .enumerate()
+        .filter(|(_, e)| hull(e) && super::reached(e, now))
+        .map(|(i, e)| (from(e), i, e))
+        .collect();
+    due.sort_by_key(|(at, i, _)| (*at, *i));
+    for (_, _, e) in due {
+        let fam = family(text(&e["equipment"])).to_string();
+        if !order.contains(&fam) {
+            order.push(fam.clone());
+        }
+        let slot = last.entry(fam).or_insert((false, None, None));
+        if e["remove"] == json!(true) {
+            *slot = (true, None, None);
             continue;
         }
-        let fam = family(text(&e["equipment"])).to_string();
-        // a later remove entry closes the family (an earlier one is undone by this entry)
-        let closed = entries[i + 1..].iter().any(|later| {
-            later["remove"] == json!(true) && family(text(&later["equipment"])) == fam
-        });
-        if closed || out.iter().any(|w| w.family == fam) {
+        slot.0 = false;
+        if let Some(n) = e["factories"].as_i64() {
+            slot.1 = Some(n);
+        }
+        if let Some(d) = e["design"]
+            .as_str()
+            .map(String::from)
+            .or_else(|| e["design"].as_i64().map(|d| d.to_string()))
+        {
+            slot.2 = Some(d);
+        }
+    }
+    let mut out: Vec<DockWant> = Vec::new();
+    for fam in order {
+        let (closed, target, design) = last.remove(&fam).unwrap_or((true, None, None));
+        if closed {
             continue;
         }
         out.push(DockWant {
             family: fam,
-            target: e["factories"].as_i64(),
-            design: e["design"]
-                .as_str()
-                .map(String::from)
-                .or_else(|| e["design"].as_i64().map(|d| d.to_string())),
+            target,
+            design,
             source: "production[]".into(),
         });
     }
+    out
+}
+
+/// The plan's naval wants in order: `production[]` ship entries that are due (`from`), as their
+/// family's latest due entry leaves it (by date, then list order: its dockyards and design, a
+/// later entry's design kept), except families whose latest due entry is a `remove:true` (a remove
+/// counts from its own date: film179's destroyer row of 4 dockyards had a remove dated 1937.3.22
+/// and counted as closed from 1936.1.1); then the `navy.programme` entries whose `when` holds.
+/// Convoys are never a want here: the convoy rule builds them by need (a convoy row was raised to
+/// the 15-dockyard cap before any hull got a line, film179 1936-1938).
+fn dock_wants(state: &mut State, tools: &dyn Tools, plan: &Value, now: GameHour) -> Vec<DockWant> {
+    let mut out = production_hull_wants(plan, now);
     for entry in list(&plan["navy"], "programme") {
         if when_holds(state, tools, &entry["when"], now) != Truth::True {
             continue;
@@ -10421,7 +10537,8 @@ fn dock_wants(state: &mut State, tools: &dyn Tools, plan: &Value, now: GameHour)
             None => role_families(&role).iter().map(|f| f.to_string()).collect(),
         };
         for fam in families {
-            if out.iter().any(|w| w.family == fam) {
+            // convoys: the convoy rule's, by need
+            if fam.starts_with("convoy") || out.iter().any(|w| w.family == fam) {
                 continue;
             }
             out.push(DockWant {
@@ -10557,11 +10674,24 @@ fn naval_queue_rule(
             )
         })
         .collect();
+    // the hulls production[] names: a family whose latest due row is a remove is unplanned from
+    // that date (its ship in progress past half finishes first); one whose remove is still to
+    // come, or whose rows are not due yet, stays planned
+    let wanted: HashSet<String> = production_hull_wants(plan, now)
+        .into_iter()
+        .map(|w| w.family)
+        .collect();
+    let closed: HashSet<String> = list(plan, "production")
+        .iter()
+        .filter(|e| super::reached(e, now))
+        .map(|e| family(text(&e["equipment"])).to_string())
+        .filter(|f| f.starts_with("ship_hull") && !wanted.contains(f))
+        .collect();
     let planned: Vec<String> = list(plan, "production")
         .iter()
         .filter(|e| e["remove"] != json!(true))
         .map(|e| text(&e["equipment"]).to_string())
-        .filter(|e| e.starts_with("ship_hull"))
+        .filter(|e| e.starts_with("ship_hull") && !closed.contains(family(e)))
         .collect();
     let kept: Vec<String> = naval
         .iter()
@@ -10623,7 +10753,8 @@ fn naval_queue_rule(
 /// value judgement: the panel offers the same designs until research or a new design changes
 /// them) and the next family is tried at the next check, so a refusal changes what is tried next
 /// instead of repeating it. Families passed over are noted with the reason; when no want can take
-/// the dockyards they are the convoy rule's.
+/// the dockyards they stay free. While the convoys are short of their need the convoy rule takes
+/// the idle dockyards first.
 fn dockyard_rule(
     state: &mut State,
     tools: &dyn Tools,
@@ -10663,6 +10794,15 @@ fn dockyard_rule(
     if wants.is_empty() {
         return Ok(None);
     }
+    // convoys short of their need come first: the convoy rule takes idle dockyards for them
+    if !off(plan, "convoys") && convoys_short(state, tools, plan) == Some(true) {
+        note(
+            state,
+            "dockyards",
+            format!("{idle} idle: the convoys are short of their need, the convoy rule's first"),
+        );
+        return Ok(None);
+    }
     let offered: Vec<Offered> = match tools.call("hoi4_naval_production_options", &json!({})) {
         Ok(options) => list(&options, "designs")
             .iter()
@@ -10692,7 +10832,7 @@ fn dockyard_rule(
             state,
             "dockyards",
             format!(
-                "{idle} idle dockyards; no wanted ship line can take them{passed}; offered: {}: the convoy rule's",
+                "{idle} idle dockyards; no wanted ship line can take them{passed}; offered: {}: they stay free (convoys are built by need only)",
                 offers.join(", ")
             ),
         );
@@ -14412,39 +14552,66 @@ mod tests {
     }
 
     #[test]
-    fn dockyards_no_line_uses_build_convoys_unless_the_plan_keeps_them() {
-        let replies = || {
-            vec![
-                (
-                    "hoi4_convoys",
-                    json!({"convoys": {"total": 50, "in_use": 10, "free": 40, "needed": 10}}),
-                ),
-                (
-                    "hoi4_naval_production_options",
-                    json!({"designs": [{"design_id": 2, "equipment": "convoy_1", "convoy": true}],
-                        "naval_lines": []}),
-                ),
-                (
-                    "hoi4_economy",
-                    json!({"factory_trigger_count": {"naval": 5}}),
-                ),
-            ]
+    fn convoys_covering_their_need_are_not_built_and_a_surplus_convoy_line_closes() {
+        // film179 1938.09.02: 598 convoys, 9 needed, 589 free; convoy_1 on 14 dockyards
+        let options = |dockyards: i64| {
+            json!({"designs": [{"design_id": 2, "equipment": "convoy_1", "convoy": true}],
+                "naval_lines": [{"line_index": 4, "equipment": "convoy_1", "convoy": true,
+                    "requested_factories": dockyards}]})
         };
-        let tools = fake(replies());
+        let tools = fake(vec![
+            (
+                "hoi4_convoys",
+                json!({"convoys": {"total": 598, "in_use": 9, "free": 589, "needed": 9}}),
+            ),
+            ("hoi4_naval_production_options", options(14)),
+            (
+                "hoi4_economy",
+                json!({"factory_trigger_count": {"naval": 14}}),
+            ),
+        ]);
+        // whatever idle_dockyards says: convoys are built to the need and no further
+        for plan in [
+            json!({"manage": {}}),
+            json!({"manage": {"idle_dockyards": "convoys"}}),
+        ] {
+            let mut state = State::default();
+            let out = convoy_rule(&mut state, &tools, &plan, "l", START)
+                .unwrap()
+                .unwrap();
+            assert!(out.contains("convoy_1 line closed (14 dockyards)"), "{out}");
+        }
+        let acts = actions(&tools);
+        assert_eq!(acts[0].0, "hoi4_production_set");
+        assert_eq!(acts[0].1["line"], 4);
+        assert_eq!(acts[0].1["factories"], 0);
+        // no convoy line and dockyards free: nothing is built, no wake
+        set_reply(
+            &tools,
+            "hoi4_naval_production_options",
+            json!({"designs": [{"design_id": 2, "equipment": "convoy_1", "convoy": true}],
+                "naval_lines": []}),
+        );
         let mut state = State::default();
         let plan = json!({"manage": {}});
         assert!(convoy_rule(&mut state, &tools, &plan, "l", START)
             .unwrap()
-            .is_some());
-        assert_eq!(actions(&tools)[0].1["equipment"], "convoy_1");
+            .is_none());
+        assert_eq!(actions(&tools).len(), 2);
         assert!(wakes(&mut state).is_empty());
-        let tools = fake(replies());
+        assert!(state.manage.notes["convoys"].contains("no convoy is built above the need"));
+        // just above the floor (free 12 of 50, need 10, floor 5): no line is closed
+        set_reply(
+            &tools,
+            "hoi4_convoys",
+            json!({"convoys": {"total": 50, "in_use": 10, "free": 12, "needed": 10}}),
+        );
+        set_reply(&tools, "hoi4_naval_production_options", options(3));
         let mut state = State::default();
-        let keep = json!({"manage": {"idle_dockyards": "keep"}});
-        assert!(convoy_rule(&mut state, &tools, &keep, "l", START)
+        assert!(convoy_rule(&mut state, &tools, &plan, "l", START)
             .unwrap()
             .is_none());
-        assert!(actions(&tools).is_empty());
+        assert_eq!(actions(&tools).len(), 2);
     }
 
     #[test]
@@ -18141,14 +18308,110 @@ mod tests {
                 {"role": "escort", "when": "date >= 1950.1.1", "why": "later"}]}});
         let wants = dock_wants(&mut state, &tools, &plan, START);
         let families: Vec<&str> = wants.iter().map(|w| w.family.as_str()).collect();
-        // the removed cruiser and the undated-yet battleship are not wanted; the programme's
-        // raid adds nothing new (submarines are planned already), convoys come last
+        // the cruiser is wanted until its remove row's date; the undated-yet battleship is not;
+        // the programme's raid adds nothing new (submarines are planned already); convoys are
+        // never a dockyard want (the convoy rule builds them by need)
         assert_eq!(
             families,
-            vec!["ship_hull_submarine", "ship_hull_light", "convoy"]
+            vec![
+                "ship_hull_submarine",
+                "ship_hull_light",
+                "ship_hull_cruiser"
+            ]
         );
         assert_eq!(wants[0].target, Some(4));
-        assert!(wants[2].source.starts_with("programme convoy"));
+        let d = |s: &str| crate::plan_predicate::date_hour(s).unwrap();
+        let later = dock_wants(&mut state, &tools, &plan, d("1938.1.1"));
+        let families: Vec<&str> = later.iter().map(|w| w.family.as_str()).collect();
+        assert_eq!(families, vec!["ship_hull_submarine", "ship_hull_light"]);
+    }
+
+    #[test]
+    fn film179_rows_a_removal_counts_from_its_date_and_the_latest_row_sets_the_number() {
+        // film179 / plan 233 rows: destroyers 4 dockyards until a remove dated 1937.3.22 (counted
+        // as closed from 1936.1.1 before); the submarine row 5 -> 6 (1936.6.7) -> 10 (1937.3.22)
+        // with the Typ VII B design from 1936.2.15 (the first row's 5 was used all game); the
+        // convoy row is no want
+        let plan = json!({"production": [
+            {"equipment": "convoy_1", "from": "1936.1.1", "factories": 1},
+            {"equipment": "ship_hull_light_2", "factories": 4, "from": "1936.1.1"},
+            {"equipment": "ship_hull_submarine_1", "factories": 5, "from": "1936.1.1"},
+            {"equipment": "ship_hull_submarine_1", "design": "Typ VII B", "from": "1936.2.15"},
+            {"equipment": "ship_hull_submarine_1", "design": "Typ VII B", "factories": 6, "from": "1936.06.07"},
+            {"equipment": "ship_hull_light_2", "remove": true, "from": "1937.03.22"},
+            {"equipment": "ship_hull_submarine_1", "design": "Typ VII B", "factories": 10, "from": "1937.03.22"}]});
+        let d = |s: &str| crate::plan_predicate::date_hour(s).unwrap();
+        let at = |date: &str| -> Vec<(String, Option<i64>, Option<String>)> {
+            production_hull_wants(&plan, d(date))
+                .into_iter()
+                .map(|w| (w.family, w.target, w.design))
+                .collect()
+        };
+        assert_eq!(
+            at("1936.1.1"),
+            vec![
+                ("ship_hull_light".into(), Some(4), None),
+                ("ship_hull_submarine".into(), Some(5), None)
+            ]
+        );
+        assert_eq!(
+            at("1936.7.1"),
+            vec![
+                ("ship_hull_light".into(), Some(4), None),
+                (
+                    "ship_hull_submarine".into(),
+                    Some(6),
+                    Some("Typ VII B".into())
+                )
+            ]
+        );
+        assert_eq!(
+            at("1937.4.1"),
+            vec![(
+                "ship_hull_submarine".into(),
+                Some(10),
+                Some("Typ VII B".into())
+            )]
+        );
+    }
+
+    #[test]
+    fn film179_every_want_gets_its_number_and_its_line_before_any_line_is_filled_to_the_cap() {
+        // film179 1936.08: the submarine start lines had finished; the destroyer line held 4 of
+        // its 4; 2 dockyards idle. Before: a convoy row's line (or any line below its cap) took
+        // the idle dockyards first and the submarine family never got a line again.
+        let none = HashSet::new();
+        let offered = vec![
+            offer("ship_hull_light_2", 14, "Z1936A"),
+            offer("ship_hull_submarine_1", 21, "Typ VII B"),
+        ];
+        let mut light = want("ship_hull_light");
+        light.target = Some(4);
+        let mut subs = want("ship_hull_submarine");
+        subs.target = Some(10);
+        let lines = vec![(3, "ship_hull_light_2".to_string(), 4)];
+        assert_eq!(
+            dockyard_decide(&lines, &[light.clone(), subs.clone()], &offered, &none, 2).0,
+            Some(DockAct::Add("ship_hull_submarine_1".into(), 2, Some(21)))
+        );
+        // a line below its number is raised to it first, the least-manned first
+        let lines = vec![
+            (3, "ship_hull_light_2".to_string(), 4),
+            (7, "ship_hull_submarine_1".to_string(), 3),
+        ];
+        assert_eq!(
+            dockyard_decide(&lines, &[light.clone(), subs.clone()], &offered, &none, 9).0,
+            Some(DockAct::Set(7, "ship_hull_submarine_1".into(), 10))
+        );
+        // every want at its number and with its line: idle dockyards fill a line to its cap
+        let lines = vec![
+            (3, "ship_hull_light_2".to_string(), 4),
+            (7, "ship_hull_submarine_1".to_string(), 10),
+        ];
+        assert_eq!(
+            dockyard_decide(&lines, &[light, subs], &offered, &none, 2).0,
+            Some(DockAct::Set(3, "ship_hull_light_2".into(), 6))
+        );
     }
 
     fn seller(country: &str, available: i64, contract: (i64, i64), convoys: f64) -> Seller {
