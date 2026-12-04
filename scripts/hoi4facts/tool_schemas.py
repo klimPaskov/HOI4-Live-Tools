@@ -182,8 +182,13 @@ def from_binary(binary=DEFAULT_BINARY):
                          encoding="utf-8").stdout
     tools = {}
     for t in json.loads(out)["tools"]:
-        tools.setdefault(t["name"], {"description": t.get("description", ""),
-                                     "inputSchema": t.get("inputSchema") or {}, "source": "--list-tools"})
+        row = {"description": t.get("description", ""),
+               "inputSchema": t.get("inputSchema") or {}, "source": "--list-tools"}
+        # testing tools carry a flag (marking: a campaign use marks the run; reading: a pure read)
+        test_tool = (t.get("_meta") or {}).get("hoi4_live/test_tool")
+        if test_tool:
+            row["test_tool"] = test_tool
+        tools.setdefault(t["name"], row)
     return dict(sorted(tools.items()))
 
 

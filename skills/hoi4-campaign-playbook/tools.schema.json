@@ -1463,7 +1463,8 @@
     ],
     "type": "object"
    },
-   "source": "--list-tools"
+   "source": "--list-tools",
+   "test_tool": "marking"
   },
   "hoi4_commanders": {
    "description": "Own army commanders: every commander who leads an own army or army group (name, rank, assigned_to) plus, while the army panel's commander list is open, every listed general with available true/false. Every army leader of the country is listed with id, skill, attack, defense, planning, logistics and traits (base values, matched against common/characters for five leaders); while the list is open, leaders it does not show (not recruited, foreign, retired) are only named in not_assignable; with the list closed they appear with listed_in_panel_or_assigned false and available null. Pure memory read: no lease, no input, no cursor. A leader whose army role the game keeps hidden until a trigger (common/characters `visible`, e.g. a focus) carries visible_when, that trigger as a plan predicate (unreadable triggers as unread_trigger atoms): such a leader is not assignable until it holds (an assignment reads back and the game removes him again). Use the names with hoi4_army_commander; it refuses unknown_commander, commander_unavailable and army_unknown before any click.",
@@ -1518,7 +1519,8 @@
     ],
     "type": "object"
    },
-   "source": "--list-tools"
+   "source": "--list-tools",
+   "test_tool": "marking"
   },
   "hoi4_construction_add": {
    "description": "Queue more of a building in an own state with ordinary input: construction panel, the building button, the game's Find view to centre the state (F, state_id, Return), then clicks at the screen centre. Verified from the own construction queue (the building located in that state); placement mode is switched off afterwards. Typed errors: building_select_failed (the building button click was sent, the selection never named it, no map click was sent), no_free_slot_or_not_allowed (one centre click did not raise the queue in the state: likely no free slot or building not allowed, not proven; check hoi4_state_slots; never repeat blindly), ui_blocked (names the notice pop-up classes and open events). Building keys: arms_factory, industrial_complex, dockyard, infrastructure, air_base, anti_air_building, radar_station, synthetic_refinery, fuel_silo, rocket_site, ... Province buildings (supply_node = supply hub, naval_base, bunker, coastal_bunker) are clicked on a province: pass province_id, or the tool tries the state's provinces nearest the centre in turn until the game accepts one (a supply hub needs a province the game allows, usually on a railway). Railways (rail_way) are not supported.",
@@ -2754,7 +2756,8 @@
     ],
     "type": "object"
    },
-   "source": "--list-tools"
+   "source": "--list-tools",
+   "test_tool": "marking"
   },
   "hoi4_event_choose": {
    "description": "Choose an option of an open event by clicking it: `option` is the 0-based index in listed order, or the option's script key as hoi4_events lists it in option_keys (\"germany.14.a\", or just \"a\"), or its shown text (the list order is not the stacking order: single-option windows over it are acknowledged first; a choice window over it is named in event_covered). Verified when exactly that event window closes.",
@@ -2981,7 +2984,8 @@
     ],
     "type": "object"
    },
-   "source": "--list-tools"
+   "source": "--list-tools",
+   "test_tool": "marking"
   },
   "hoi4_fleet_admiral": {
    "description": "Put an admiral in command of an own fleet (or unassign with unassign:true) through the fleet panel's 'Select Commander' list: Strategic Navy map mode, the fleet card, the commander portrait, the admiral's row (scrolled into view), a confirmation when he leads another fleet. With list:true it only opens the list and returns the admirals it offers (name, skill) without assigning. Typed refusals before input: fleet_unknown, reserve_fleet, nothing_to_change; unknown_commander lists the names offered. Verified from the fleet's leader in memory. The admirals' skills, traits and rank are the list's own; an admiral who leads another fleet is moved (the game's confirmation is accepted).",
@@ -3727,7 +3731,8 @@
     },
     "type": "object"
    },
-   "source": "--list-tools"
+   "source": "--list-tools",
+   "test_tool": "reading"
   },
   "hoi4_map_daynight": {
    "description": "Turn the map's day/night shading off (on:false, the default) or on: the game starts every session with it on, and at night the map is dark, so units, fronts and state colours are hard to read. One click on the toggle in the bottom-right map controls; the result is read back from the map's brightness (shading off brightens a map in night). In daylight nothing changes on screen: the result says no_visible_change, and the call is best made when the map shows night. A view change only.",
@@ -5172,7 +5177,8 @@
     },
     "type": "object"
    },
-   "source": "--list-tools"
+   "source": "--list-tools",
+   "test_tool": "reading"
   },
   "hoi4_session": {
    "description": "Which kind of session this is. TESTING (the default: no standing plan, or a plan with mode \"test\"): every tool is open, the console and the other test tools included, and no FAIR/META rule is checked. CAMPAIGN (a standing plan exists: hoi4_plan or hoi4-live play): the plan's rules (FAIR unless it says meta) are checked on every action; the test tools stay allowed on your explicit request but each use marks the run (test_marks.jsonl in the run directory: tool, time, game date, command) and a marked run is never a clean FAIR/META run. Returns session, rules, plan, clean_run and the marks. Pure read.",

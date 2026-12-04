@@ -44,7 +44,23 @@ pub fn handles(name: &str) -> bool {
 
 const NOTE: &str = "Testing tool: open in a testing session (the default); in a campaign it is allowed on your explicit request and marks the run (hoi4_session). Campaign automation never calls it.";
 
+/// Every testing tool, each flagged in its MCP `_meta` (`hoi4_live/test_tool`: "marking" when a
+/// campaign use marks the run, "reading" for pure reads) so a client sees it without parsing text.
 pub fn tools() -> Vec<Value> {
+    let mut list = described();
+    for t in &mut list {
+        let name = t["name"].as_str().unwrap_or("");
+        let kind = if crate::session_mode::MARKING_TOOLS.contains(&name) {
+            "marking"
+        } else {
+            "reading"
+        };
+        t["_meta"] = json!({ "hoi4_live/test_tool": kind });
+    }
+    list
+}
+
+fn described() -> Vec<Value> {
     let lease = json!({"type":"string"});
     let key = json!({"type":"integer","minimum":0,"maximum":127,"description":"virtual key code of the console key (default 10, the ISO section key; 50 is the ANSI grave key)"});
     let blind = json!({"type":"boolean","default":false,"description":"skip reading whether the console is open (only when the window cannot be captured): toggles blind, no reply image"});
@@ -610,6 +626,11 @@ mod tests {
                 leased,
                 t["name"] != LOGS_TOOL && t["name"] != crate::screenshot::TOOL
             );
+        }
+        for t in tools() {
+            let kind = t["_meta"]["hoi4_live/test_tool"].as_str().unwrap();
+            let marking = crate::session_mode::MARKING_TOOLS.contains(&t["name"].as_str().unwrap());
+            assert_eq!(kind, if marking { "marking" } else { "reading" });
         }
         assert_eq!(toggle_code(&m(json!({}))).unwrap(), 10);
         assert!(toggle_code(&m(json!({"toggle_key_code": 300}))).is_err());
