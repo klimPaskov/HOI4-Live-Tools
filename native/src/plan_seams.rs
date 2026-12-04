@@ -3960,7 +3960,7 @@ mod tests {
                 .op_owned
                 .insert(a.to_string(), "volunteers:spain".to_string());
         }
-        for day in 0..4 {
+        for day in [0, 8, 16, 24, 32] {
             let t = START + day * DAY;
             let _ = step(clocked(&mut state, t), &f, &plan, "l", t).unwrap();
         }
