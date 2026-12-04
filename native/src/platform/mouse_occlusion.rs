@@ -190,15 +190,57 @@ pub(crate) fn require_target(
         {
             continue;
         }
+        let transient = transient_cover(w)
+            .map(|why| format!(" {TRANSIENT}{why})"))
+            .unwrap_or_default();
         return Err(Error::new(
             "input_point_occluded",
             format!(
-                "Window {} owned by PID {} at level {} covers the pointer target",
+                "Window {} owned by PID {} at level {} covers the pointer target{transient}",
                 w.id, w.owner, w.layer
             ),
         ));
     }
     Err(metadata("No ordered window contains the pointer point"))
+}
+
+/// The Dock's window level, kCGDockWindowLevel in CGWindowLevel.h (the level
+/// CGWindowLevelForKey(kCGDockWindowLevelKey) returns; measured 20 for the Dock's window 11 in
+/// bu193fd, 4 Dec 2026).
+pub(crate) const DOCK_LEVEL: i32 = 20;
+
+/// The words an `input_point_occluded` refusal carries when its covering window goes away by
+/// itself (see [`transient_cover`]).
+pub(crate) const TRANSIENT: &str = "(transient: ";
+
+/// TRANSIENT FOREIGN WINDOWS: a window that covers the click point and leaves by itself within
+/// seconds, without anyone acting on it. Such a refusal is waited out and checked again (the
+/// click is still never sent while any foreign window covers the point); it says nothing about
+/// the order. Exactly two shapes count, both by their system owner:
+/// - the Dock's own window at the Dock level: a Dock set to hide keeps a display-sized window
+///   that is on screen only while the Dock is revealed (pointer at the screen edge, an app's
+///   icon bouncing for attention) and leaves once that ends (bu193fd, 4 Dec 2026: window 11 of
+///   the Dock at level 20 refused 14 clicks within one real minute, then was gone);
+/// - a Notification Center window above normal level: a banner leaves after a few seconds (an
+///   alert-style notification that stays is waited out and then refused as before).
+///
+/// Every other window (another application's, at any level, of any size) is no transient: a
+/// click must never land in another application, and nothing says it will go.
+pub(crate) fn transient_cover(w: &Window) -> Option<&'static str> {
+    match w.owner_name.as_deref() {
+        Some("Dock") if w.layer == DOCK_LEVEL => {
+            Some("the Dock's window, shown while the hidden Dock is revealed; it hides by itself")
+        }
+        Some("Notification Center") if w.layer > 0 => {
+            Some("a Notification Center banner; it leaves by itself")
+        }
+        _ => None,
+    }
+}
+
+/// Whether `e` refuses a click point only for a transient foreign window.
+pub(crate) fn is_transient(e: &Error) -> bool {
+    e.code == "input_point_occluded" && e.message.contains(TRANSIENT)
 }
 
 #[cfg(test)]

@@ -414,6 +414,13 @@ const GIVE_UP_AFTER: u32 = 5;
 /// germany_mefo_bills.1 right after the declaration rested about 8 game days, and every army
 /// execute and air mission of the war's first week was refused behind it).
 const EVENT_WAR_REST: GameHour = 6;
+/// The longest rest of any failed event answer (game hours): a day, so an answer that keeps
+/// failing goes again the next game day; the player is woken once the event has been open
+/// EVENT_STUCK_DAYS with its answer refused (`event_stuck`).
+const EVENT_REST_MAX: GameHour = DAY;
+/// Game days an event may stand open with its answer refused, held or covered before the player
+/// is woken (a competent player answers an event the same day).
+const EVENT_STUCK_DAYS: GameHour = 2;
 /// Game hours a second of wall time stands for while the game clock stands still (speed 3 runs
 /// about 22 game days a minute).
 const STILL_HOURS_PER_SECOND: u64 = 8;
@@ -897,6 +904,8 @@ pub struct State {
     /// One-shot work done (`pol:..`, `prod:..`, `doc:..`): key -> game hour it was done.
     done: HashMap<String, GameHour>,
     seen: HashMap<String, GameHour>,
+    /// A transient foreign window over the game (see [`CoverEpisode`]); None while none is known.
+    cover: Option<CoverEpisode>,
     seq: u64,
     war_assign: HashMap<String, i32>,
     war_stage: HashMap<String, u8>,
@@ -1830,6 +1839,7 @@ impl Default for State {
             last_hour: 0,
             done: HashMap::new(),
             seen: HashMap::new(),
+            cover: None,
             seq: 0,
             war_assign: HashMap::new(),
             war_stage: HashMap::new(),
@@ -2207,17 +2217,132 @@ fn game_rule_refusal(code: &str) -> bool {
 }
 
 fn passing_failure(cause: &str) -> bool {
-    [
-        "action_unconfirmed",
-        "gui_",
-        "readback",
-        "timeout",
-        "input_",
-        "torn",
-        "unreadable",
-    ]
-    .iter()
-    .any(|c| cause.starts_with(c))
+    covered_click(cause)
+        || [
+            "action_unconfirmed",
+            "gui_",
+            "readback",
+            "timeout",
+            "input_",
+            "torn",
+            "unreadable",
+        ]
+        .iter()
+        .any(|c| cause.starts_with(c))
+}
+
+/// A click another window covered: a TRANSIENT foreign window over the point (the revealed Dock,
+/// a banner: `input_point_occluded` marked transient, refused before any click; another
+/// application's window still counts as a failure) or another event window over an event's option
+/// (`event_covered`). It says nothing about the order itself: it never counts toward a hold
+/// that stops the order (`unchanged_refusal`, the refusal facts), and an event answer refused
+/// so goes again on the event scale, never given up (bu193fd, 4 Dec 2026: country_capitulated.0
+/// was refused twice while the Dock's window covered the display and was then held as "not
+/// taken 2 times in a row" until the game's own timeout closed it 12.4 days later).
+fn covered_click(cause: &str) -> bool {
+    transient_occlusion(cause)
+        || cause
+            .strip_prefix("deferred: ")
+            .is_some_and(transient_occlusion)
+        || cause.starts_with("event_covered")
+}
+
+/// A refusal before any click because a TRANSIENT foreign window covered the point: the
+/// revealed Dock's display-sized window or a Notification Center banner (the input layer marks
+/// it "(transient: ...)", platform/mouse_occlusion.rs `transient_cover`, after waiting it out for
+/// up to 10 s). Any other covering window (another application's) is not transient.
+fn transient_occlusion(cause: &str) -> bool {
+    cause.starts_with("input_point_occluded") && cause.contains("(transient: ")
+}
+
+/// Real seconds between two tries of an input order while a transient window covers the game:
+/// one order probes (its input layer waits up to 10 s more), the rest wait without input.
+const COVER_PROBE_SECS: u64 = 10;
+
+/// AN EPISODE OF A TRANSIENT WINDOW OVER THE GAME (live 193, 4 Dec 2026, sa203a 20:06:27-20:07:28
+/// and bu193fd 18:36-18:37: the Claude app's Dock icon bounced for attention and revealed the
+/// hidden Dock about 61 s; every click of every lane read input_point_occluded: trains, decisions
+/// lists, an air wing, event answers). While it lasts an order that needs the input is deferred
+/// (no failure, no hold, no give-up; the lane is offered again next tick), except one probe every
+/// COVER_PROBE_SECS; orders by command (no input) go as ever. The executor writes one stderr line
+/// when the episode begins and one when it ends, not one per refused click.
+#[derive(Clone, Debug, PartialEq)]
+struct CoverEpisode {
+    /// wall seconds when the first refusal came
+    since: u64,
+    /// wall seconds of the last probe
+    probe: u64,
+    /// what covered (the input layer's words)
+    what: String,
+    /// refusals and orders deferred without a try during the episode
+    refused: u32,
+    deferred: u32,
+}
+
+impl State {
+    /// Some(the deferral) while a transient window covers the game and `name` needs the input
+    /// (an unknown tool counts as needing it) and no probe is due.
+    fn cover_defers(&mut self, name: &str) -> Option<String> {
+        if tool_last_input(name) == Some(false) {
+            return None;
+        }
+        let now = self.wall_now();
+        let c = self.cover.as_mut()?;
+        if now.saturating_sub(c.probe) >= COVER_PROBE_SECS {
+            c.probe = now;
+            return None;
+        }
+        c.deferred += 1;
+        Some(format!(
+            "deferred: a transient window covers the game ({}) for {} s; orders that need the \
+             input go again when it leaves",
+            c.what,
+            now.saturating_sub(c.since)
+        ))
+    }
+    /// A transient refusal of `name`: the episode begins (one stderr line) or goes on.
+    fn cover_refused(&mut self, name: &str, why: &str) {
+        let now = self.wall_now();
+        match self.cover.as_mut() {
+            Some(c) => {
+                c.refused += 1;
+                c.probe = now;
+            }
+            None => {
+                let what = why
+                    .split_once("(transient: ")
+                    .map_or(why, |(_, w)| w.trim_end_matches(')'))
+                    .to_string();
+                eprintln!(
+                    "[cover] a transient window covers the game ({what}); first refused: {name}; \
+                     orders that need the input wait, one probe every {COVER_PROBE_SECS} s"
+                );
+                self.cover = Some(CoverEpisode {
+                    since: now,
+                    probe: now,
+                    what,
+                    refused: 1,
+                    deferred: 0,
+                });
+            }
+        }
+    }
+    /// An order of `name` was sent and not refused by a transient window: if it needed the input,
+    /// the episode is over (one stderr line with its length and counts).
+    fn cover_ended(&mut self, name: &str) {
+        if self.cover.is_none() || tool_last_input(name) == Some(false) {
+            return;
+        }
+        if let Some(c) = self.cover.take() {
+            eprintln!(
+                "[cover] ended after {} s ({}): {} order(s) refused, {} deferred without a try",
+                self.wall_now().saturating_sub(c.since),
+                c.what,
+                c.refused,
+                c.deferred
+            );
+        }
+    }
 }
 
 /// A focus start that failed for a passing reason (a GUI read or a readback), not because the
@@ -2409,7 +2534,12 @@ impl State {
             }
         }
         let war_scale = self.war_scale(name);
-        if !war_scale {
+        // AN OPEN EVENT IS ITS OWN REFRESH: its answer is never held on an unchanged situation
+        // or a learned refusal (no game hour need pass for those to lapse); it rests only on the
+        // ledger's game-time scale (`backing_off`, at most a day in peace), and an event left
+        // open with its answer refused wakes the player (`event_stuck`).
+        let event_answer = name == "hoi4_event_choose";
+        if !war_scale && !event_answer {
             if let Some(why) = self.refusal_held(tools, name, &args) {
                 self.last_ok = Some(false);
                 return Ok((false, why));
@@ -2456,7 +2586,10 @@ impl State {
             self.last_ok = Some(false);
             return Ok((false, why));
         }
-        if let Some(why) = self.repeat_held(&signature, name, &args) {
+        if let Some(why) = self
+            .repeat_held(&signature, name, &args)
+            .filter(|_| !event_answer)
+        {
             self.last_ok = Some(false);
             return Ok((false, why));
         }
@@ -2525,6 +2658,11 @@ impl State {
                     .to_string(),
             ));
         }
+        if let Some(why) = self.cover_defers(name) {
+            self.sched.deferred = true;
+            self.last_ok = Some(false);
+            return Ok((false, why));
+        }
         self.sched.acts_sent += 1;
         let clock = self.clock;
         if war_order(name) && self.war_bursting {
@@ -2542,7 +2680,18 @@ impl State {
         }
         let began = std::time::Instant::now();
         self.last_result = Value::Null;
-        let result = self.dispatch(tools, name, &args);
+        let mut result = self.dispatch(tools, name, &args);
+        if let Ok((false, why)) = &result {
+            if transient_occlusion(why) {
+                let why = why.clone();
+                self.cover_refused(name, &why);
+                self.sched.deferred = true;
+                result = Ok((false, format!("deferred: {why}")));
+            }
+        }
+        if !matches!(&result, Ok((false, why)) if why.starts_with("deferred: ")) {
+            self.cover_ended(name);
+        }
         let lasted = self
             .act_seconds
             .unwrap_or_else(|| began.elapsed().as_secs());
@@ -2575,6 +2724,9 @@ impl State {
             // Refused before input because the land is not held yet (railway ends or the land
             // between): the step waits for it on game time; the ledger would give the order up
             // and wake the player over a wait.
+            // a transient window over the game (the Dock revealed, a banner): no failure of the
+            // order, no hold, no give-up; it goes again on a later pass (see `CoverEpisode`)
+            Ok((false, why)) if why.starts_with("deferred: ") => {}
             Ok((false, why))
                 if why.starts_with("end_not_controlled")
                     || why.starts_with("route_not_controlled")
@@ -2597,7 +2749,7 @@ impl State {
                 let run = self.failed_run.entry(signature.clone()).or_default();
                 run.0 += 1;
                 run.1 = cause.clone();
-                if !resource_wait(&cause) {
+                if !resource_wait(&cause) && !covered_click(&cause) {
                     let epoch = self.inputs_epoch;
                     for key in [signature.clone(), order_class(name, &args)] {
                         let e = self.unchanged_fail.entry(key).or_insert((0, epoch));
@@ -2632,7 +2784,10 @@ impl State {
                         "reason": format!("order_given_up:{signature}"),
                         "message": format!("{name} was refused ({cause}); lesson {}: {}. The executor does not send it unchanged again for a long time", adv.id, adv.advice),
                         "evidence": {"tool": name, "args": shown, "failures": 1, "last_refusal": cause, "lesson": adv.id}}));
-                } else if run.0 == GIVE_UP_AFTER && treat != Some(plan_issues::Treat::Transient) {
+                } else if run.0 == GIVE_UP_AFTER
+                    && treat != Some(plan_issues::Treat::Transient)
+                    && !(name == "hoi4_event_choose" && covered_click(&cause))
+                {
                     // Diagnosed once: the order, how often it failed and the game's last
                     // answer go to the player; the executor stops sending it.
                     let mut shown = args.clone();
@@ -2796,7 +2951,7 @@ impl State {
     /// moves every hour).
     /// Some(reason) while held.
     fn unchanged_refusal(&self, name: &str, signature: &str, args: &Value) -> Option<String> {
-        if self.war_scale(name) {
+        if self.war_scale(name) || name == "hoi4_event_choose" {
             return None;
         }
         let class = order_class(name, args);
@@ -2868,7 +3023,10 @@ impl State {
         // a land or air order rests on the war's scale only while a war runs: a peacetime march
         // the game refuses is not offered again every few game hours (g17i: 84 refusals)
         let tool = signature.split(' ').next().unwrap_or("");
-        let event_at_war = tool == "hoi4_event_choose" && (self.war_active || self.op_events_now);
+        // an event answer rests on the event scale in peace too: an open event window takes the
+        // clicks of every other order under it, in peace as at war (bu193fd 1939.01-02: refused
+        // answers rested days while germany.55 and DOD_yugoslavia.32 stood open 13 days)
+        let event_at_war = tool == "hoi4_event_choose";
         // an operation's prepare order (its group, fronts, arrows, assembly) goes again within
         // hours: the war waits for it (g17m bed b38c, 19 Nov 2026: the regroup click failed its
         // read-back once after 4 s and rested five game days at a time until the war; Armee Süd
@@ -2898,6 +3056,7 @@ impl State {
         if quick && in_row < GIVE_UP_AFTER {
             rest = rest.min(EVENT_WAR_REST);
         }
+        let covered_event = event_at_war && covered_click(&cause);
         if resource_wait(&cause) {
             // short of experience, political or command power: a wait for the means, never a
             // give-up (g17j3: the Panzer (M) template was given up at 144 army experience for
@@ -2926,6 +3085,16 @@ impl State {
                     why = Rest::Repeated;
                 }
             }
+        }
+        // An event answer whose click another window covered goes again within hours whatever
+        // the count or a lesson says (the cover is answered or leaves; it is never given up),
+        // any other failed answer within a game day in peace: an open event is never left to
+        // the game's 13-day timeout by a rest (EVENT_REST_MAX).
+        if covered_event {
+            rest = rest.min(EVENT_WAR_REST);
+            why = Rest::Repeated;
+        } else if event_at_war {
+            rest = rest.min(EVENT_REST_MAX);
         }
         // The game refused the same order twice by its own rules and no game hour has passed
         // since: nothing the rules read can have changed, so the third is not sent until the
@@ -3441,47 +3610,52 @@ fn tick_inner(
     // first: one whose answer rests after failures, or that waits for the model, gives the
     // turn to the next. When none can be answered now the tick goes on to the other steps.
     let mut waiting: Option<(String, bool)> = None;
-    // An event whose answer the game refused goes after every other open event, rested or not
-    // (t1939h, 24 Nov 2026: news.234 lay under AAT_norway_news.2; its refused answer came due
-    // again in each 18-second tick and went first seven times, and the declared war's attack
-    // waited 14 game days behind it).
-    let refused = |key: &str| {
-        let prefix = format!("hoi4_event_choose {{\"event\":{}", json!(key));
-        state.failed_run.keys().any(|k| k.starts_with(&prefix))
-    };
-    // An answer refused as covered by an event that is still open is not sent again until that
-    // event is answered: the click cannot reach it (s7m, 24 Nov 2026: AAT_Sweden_ball_bearing.4
-    // and denmark_trade_deal.1 lay under germany_mefo_bills, a choice the model had two days
-    // for, and were sent ten times in three game days).
     let open_keys: Vec<String> = list(&events, "events")
         .iter()
         .map(|e| text(&e["event"]).to_string())
         .collect();
-    let covered: HashSet<String> = open_keys
-        .iter()
-        .filter(|key| {
-            let prefix = format!("hoi4_event_choose {{\"event\":{}", json!(key));
-            state.failed_run.iter().any(|(k, (_, cause))| {
-                k.starts_with(&prefix)
-                    && cause.contains("event_covered")
-                    && open_keys
-                        .iter()
-                        .any(|o| o != *key && cause.contains(o.as_str()))
-            })
-        })
-        .cloned()
-        .collect();
-    let mut order: Vec<&Value> = list(&events, "events").iter().rev().collect();
-    order.sort_by_key(|top| refused(text(&top["event"])));
+    // THE PATIENCE CLOCK STARTS WHEN THE EVENT IS FIRST LISTED, not when its turn first comes:
+    // a tick that answered another event first returned before it, and its wait began a tick
+    // later (bu193fd, 4 Dec 2026: DOD_yugoslavia.32 opened 1939.02.08 with germany.55; its wait
+    // began about five game days late and the game's own 13-day timeout closed it unanswered).
+    // An event no longer open is forgotten, so one that opens again later waits afresh.
+    let mut fresh: HashSet<String> = HashSet::new();
+    state.seen.retain(|k, _| open_keys.contains(k));
+    for key in &open_keys {
+        if !state.seen.contains_key(key) {
+            state.seen.insert(key.clone(), now);
+            fresh.insert(key.clone());
+        }
+    }
+    let stack = event_stack(&open_keys, &state.failed_run);
+    event_stuck(state, &open_keys, &stack, now);
+    let covered = &stack.covered;
+    // The list order is not the screen's stacking order (i18b, 18 Nov 2026: a later event drawn
+    // over the listed last one took its clicks, its answer failed, and the failure backoff
+    // then held the whole tick for weeks). Every open event gets its turn, the listed last
+    // first: one whose answer rests after failures, or that waits for the model, gives the
+    // turn to the next. When none can be answered now the tick goes on to the other steps.
+    // FRONT-MOST FIRST: an event a refused answer named as lying over it goes before every
+    // other (see `event_stack`); an event whose answer the game refused goes after every other
+    // open event, rested or not (t1939h, 24 Nov 2026: news.234 lay under AAT_norway_news.2; its
+    // refused answer came due again in each 18-second tick and went first seven times, and the
+    // declared war's attack waited 14 game days behind it).
+    let events_listed = list(&events, "events");
+    let order: Vec<&Value> = stack.order.iter().map(|&i| &events_listed[i]).collect();
     for top in order {
         let key = text(&top["event"]).to_string();
         if covered.contains(&key) {
             waiting.get_or_insert((key, false));
             continue;
         }
-        let new = !state.seen.contains_key(&key);
+        let new = fresh.contains(&key);
         let first = *state.seen.entry(key.clone()).or_insert(now);
         let auto = plan["auto_events"] != json!(false);
+        // an event a refused answer named as lying over another event: the one under it cannot
+        // be answered until it is, so it is answered now, the way a player clicks the front
+        // window first (bu193fa/bu193fd: germany.55, which the plan decides, lay under
+        // DOD_yugoslavia.32, which waited out the model's patience first)
+        let over = stack.lies_over.get(&key).cloned();
         // one option (or options the read could not list): nothing to decide, answered at
         // once; left open it timed out unanswered (g17j3: germany.88, the Danzig war goal,
         // closed by its timeout and the war came four months late)
@@ -3499,7 +3673,7 @@ fn tick_inner(
         // (or it has waited `wait_events_days`, below).
         // `event_rules` come first: an option by its name; an unknown condition waits.
         let ruled = event_rule_choice(state, tools, plan, &key, top, now);
-        if matches!(ruled, Some(None)) {
+        if matches!(ruled, Some(None)) && over.is_none() {
             waiting.get_or_insert((key, new));
             continue;
         }
@@ -3512,7 +3686,16 @@ fn tick_inner(
         // open it blocked every other step until that timeout (g17a, 17 Nov 2026:
         // denmark_trade_deal.1 and GER_inner_circle.03 open 13 days each).
         let lapsed = (waited > patience || state.op_events_now) && chosen.is_none() && !news;
-        let how = if lapsed {
+        let how = if let Some(under) = &over {
+            format!(
+                "{how} (it lies over {under}, whose answer waits for it: answered first{})",
+                if chosen.is_none() && !news {
+                    ", with the game's own timeout choice"
+                } else {
+                    ""
+                }
+            )
+        } else if lapsed {
             format!(
                 "{how} (unanswered {} game days: the game's own timeout choice)",
                 waited / DAY
@@ -3520,7 +3703,13 @@ fn tick_inner(
         } else {
             how
         };
-        if auto && (news || chosen.is_some() || waited > patience || state.op_events_now) {
+        if auto
+            && (news
+                || chosen.is_some()
+                || waited > patience
+                || state.op_events_now
+                || over.is_some())
+        {
             let option = chosen.unwrap_or(0);
             let args = json!({"event": key, "option": option});
             if state
@@ -3547,6 +3736,11 @@ fn tick_inner(
             }
             let began = std::time::Instant::now();
             let (ok, why) = state.act(tools, lease, "hoi4_event_choose", args, "ev")?;
+            // a transient window over the game: no failure; the event waits for the next pass
+            if !ok && why.starts_with("deferred: ") {
+                waiting.get_or_insert((key, false));
+                continue;
+            }
             // what the answer took counts in the war step's watchdog (it runs outside the lanes)
             if state.war_active || state.op_events_now {
                 *state
@@ -3560,6 +3754,60 @@ fn tick_inner(
                     .or_insert(0.0) += began.elapsed().as_secs_f64();
             }
             let line = format!("event {key} option {option}{how}: {ok} {why}");
+            // ON EVENT_COVERED THE FRONT WINDOW IS ANSWERED FIRST, IN THE SAME TICK: the events
+            // the refusal names as over this one (and not themselves covered) are answered now,
+            // front-most first, by the plan's rule or the game's own timeout choice; this one
+            // goes again once they are closed (bu193fd 1939.02.19: germany.55's refused answer
+            // named DOD_yugoslavia.32 over it; the next tick came two game days later, after
+            // the game's timeout had closed both, at speed 5).
+            if !ok && why.starts_with("event_covered") {
+                let fronts: Vec<String> = named_events(&why, &open_keys, &key)
+                    .into_iter()
+                    .filter(|o| !covered.contains(*o))
+                    .cloned()
+                    .collect();
+                let mut fronts: Vec<(usize, String)> = fronts
+                    .into_iter()
+                    .filter_map(|o| open_keys.iter().position(|k| *k == o).map(|i| (i, o)))
+                    .collect();
+                fronts.sort_by_key(|f| std::cmp::Reverse(f.0));
+                let mut answered = false;
+                for (i, over) in fronts {
+                    let front = &events_listed[i];
+                    let option = match event_rule_choice(state, tools, plan, &over, front, now) {
+                        Some(Some((i, _))) => Some(i),
+                        _ => None,
+                    }
+                    .or(planned_option(plan, &over, front));
+                    let how = if option.is_some() {
+                        "the plan's choice"
+                    } else {
+                        "the game's own timeout choice"
+                    };
+                    let option = option.unwrap_or(0);
+                    let args = json!({"event": over, "option": option});
+                    if state
+                        .backing_off(&format!("hoi4_event_choose {args}"))
+                        .is_some()
+                    {
+                        continue;
+                    }
+                    let (took, said) = state.act(tools, lease, "hoi4_event_choose", args, "ev")?;
+                    if !took && said.starts_with("deferred: ") {
+                        break;
+                    }
+                    answered = true;
+                    state.sched.more.push(format!(
+                        "event {over} option {option} (it lies over {key}: answered first, {how}): {took} {said}"
+                    ));
+                    if !took {
+                        break;
+                    }
+                }
+                if answered {
+                    return Ok(Tick::Acted(line));
+                }
+            }
             // At war a failed answer never takes the tick: the war's lanes get their turn after
             // it in the same tick. The answer goes again within hours (EVENT_WAR_REST), but each
             // failure ended the run, so the run that came due next tried the event first again
@@ -15716,6 +15964,112 @@ fn option_index(options: &[Value], wanted: &str) -> Option<usize> {
     }
 }
 
+/// The open events as a stack, from the refused answers' own words (`event_covered` names the
+/// windows over the one refused; the list order is not the stacking order, i18b).
+#[derive(Debug, Default, PartialEq)]
+struct EventStack {
+    /// indices into the open list in the order their turns come: an event named as lying over
+    /// another first, then the rest listed last first, then those whose answer was refused
+    order: Vec<usize>,
+    /// events whose answer was refused as covered by an event still open: not sent again until
+    /// it is answered (s7m, 24 Nov 2026: answers under germany_mefo_bills sent ten times in
+    /// three game days)
+    covered: HashSet<String>,
+    /// an event named as lying over a covered one (and not itself covered) -> the event under it
+    lies_over: HashMap<String, String>,
+}
+
+/// The open event ids a refusal's words name (exact ids, never a prefix: news.6 is not news.60).
+fn named_events<'a>(cause: &str, open: &'a [String], except: &str) -> Vec<&'a String> {
+    let words: HashSet<&str> = cause
+        .split(|c: char| !(c.is_ascii_alphanumeric() || c == '_' || c == '.' || c == '-'))
+        .map(|w| w.trim_matches('.'))
+        .filter(|w| !w.is_empty())
+        .collect();
+    open.iter()
+        .filter(|o| o.as_str() != except && words.contains(o.as_str()))
+        .collect()
+}
+
+/// [`EventStack`] of the open events `open` (list order) from the ledger's refused answers;
+/// pure.
+fn event_stack(open: &[String], failed_run: &HashMap<String, (u32, String)>) -> EventStack {
+    let mut stack = EventStack::default();
+    let mut under: Vec<(String, String)> = Vec::new();
+    for key in open {
+        let prefix = format!("hoi4_event_choose {{\"event\":{}", json!(key));
+        for (k, (_, cause)) in failed_run {
+            if !k.starts_with(&prefix) || !cause.contains("event_covered") {
+                continue;
+            }
+            for over in named_events(cause, open, key) {
+                stack.covered.insert(key.clone());
+                under.push((over.clone(), key.clone()));
+            }
+        }
+    }
+    under.sort();
+    for (over, key) in under {
+        // an event covered in its turn (two windows each naming the other, or a chain) stays
+        // where it is: the one over it goes first, and a pair that blocks itself is woken
+        // through `event_stuck`
+        if !stack.covered.contains(&over) {
+            stack.lies_over.entry(over).or_insert(key);
+        }
+    }
+    let refused = |key: &str| {
+        let prefix = format!("hoi4_event_choose {{\"event\":{}", json!(key));
+        failed_run.keys().any(|k| k.starts_with(&prefix))
+    };
+    let mut order: Vec<usize> = (0..open.len()).rev().collect();
+    order.sort_by_key(|&i| (!stack.lies_over.contains_key(&open[i]), refused(&open[i])));
+    stack.order = order;
+    stack
+}
+
+/// HOLDS END AND WAKE: an event open more than EVENT_STUCK_DAYS whose answer the game refused,
+/// or that waits under another window, wakes the player once, with the last refusal: the
+/// executor itself never sits on it in silence (bu193fd: country_capitulated.0 was held for
+/// good after two refusals, germany.55 refused as covered; film179: GER_inner_circle.01 and
+/// AUS_political_events.59 each refused naming the other, 13 game days). An event that closed is
+/// forgotten.
+fn event_stuck(state: &mut State, open: &[String], stack: &EventStack, now: GameHour) {
+    const TOLD: &str = "evstuck ";
+    state.done.retain(|k, _| {
+        k.strip_prefix(TOLD)
+            .is_none_or(|e| open.iter().any(|o| o == e))
+    });
+    for key in open {
+        let Some(first) = state.seen.get(key).copied() else {
+            continue;
+        };
+        if now.saturating_sub(first) <= EVENT_STUCK_DAYS * DAY {
+            continue;
+        }
+        let prefix = format!("hoi4_event_choose {{\"event\":{}", json!(key));
+        let last = state
+            .failed_run
+            .iter()
+            .filter(|(k, _)| k.starts_with(&prefix))
+            .map(|(_, (n, cause))| format!("{n} refusal(s), the last: {cause}"))
+            .next();
+        if last.is_none() && !stack.covered.contains(key) {
+            continue;
+        }
+        let told = format!("{TOLD}{key}");
+        if state.done.contains_key(&told) {
+            continue;
+        }
+        state.done.insert(told, now);
+        let days = now.saturating_sub(first) / DAY;
+        let why = last.unwrap_or_else(|| "it waits under another event window".to_string());
+        state.gave_up.push(json!({"code": "wake_player", "rule": "event_stuck",
+            "reason": format!("event_stuck:{key}"),
+            "message": format!("event {key} has stood open {days} game days and the executor's answer did not take ({why}); every order under its window waits. Answer it (hoi4_event_choose) or name its option in the plan (event_rules / event_options)"),
+            "evidence": {"event": key, "open_days": days, "last_refusal": why}}));
+    }
+}
+
 /// The option the plan names for an open event without a condition: `event_options` by its key,
 /// else `event_prefix_options` for a whole family ({"DOD_": "last"} or an index).
 fn planned_option(plan: &Value, key: &str, top: &Value) -> Option<u64> {
@@ -18460,7 +18814,14 @@ mod tests {
         );
         let step = tick(&mut state, &tools, &json!({}), "l", START).unwrap();
         assert!(
-            !matches!(&step, Tick::Acted(s) if s.contains("AAT_Sweden")),
+            !matches!(&step, Tick::Acted(s) if s.starts_with("event AAT_Sweden")),
+            "{step:?}"
+        );
+        // builder 236: the window over it is answered first, at once (its answer is the
+        // game's own timeout choice when no rule names it)
+        assert!(
+            matches!(&step, Tick::Acted(s) if s.starts_with("event germany_mefo_bills.3 option 0")
+                && s.contains("it lies over AAT_Sweden_ball_bearing.4")),
             "{step:?}"
         );
     }
@@ -21801,12 +22162,14 @@ mod tests {
             state.failed_cost.insert(sig.to_string(), 6);
             state.clock = START + 1;
         };
+        // builder 236 (bu193fd): in peace too, an open event window takes the clicks of every
+        // order under it; its failed answer goes again on the event scale, never days later
         let mut peace = State::default();
         fail(&mut peace, 1);
-        assert!(
-            peace.backing_off(sig).is_some(),
-            "in peace the slow failure rests"
-        );
+        assert_eq!(peace.backing_off(sig), None, "{:?}", peace.backing_off(sig));
+        fail(&mut peace, 3);
+        peace.clock = START + EVENT_WAR_REST;
+        assert_eq!(peace.backing_off(sig), None);
         let mut war = State {
             war_active: true,
             ..State::default()
@@ -29632,3 +29995,7 @@ mod tests {
         assert_eq!(detaches(&tools), 0);
     }
 }
+
+#[cfg(test)]
+#[path = "plan_run_event_tests.rs"]
+mod plan_run_event_tests;

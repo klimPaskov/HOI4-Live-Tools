@@ -359,3 +359,57 @@ fn the_full_display_notification_center_overlay_passes_but_its_banners_block() {
     };
     assert!(check(&[titled, game()]).is_ok());
 }
+
+#[test]
+fn the_revealed_dock_and_a_banner_are_transient_and_still_refuse_the_click() {
+    // bu193fd (4 Dec 2026): "Window 11 owned by PID 440 at level 20 covers the pointer target",
+    // the Dock's display-sized window while the hidden Dock was revealed
+    let dock = Window {
+        id: 11,
+        owner: 440,
+        layer: DOCK_LEVEL,
+        bounds: [0.0, 0.0, 1920.0, 1243.0],
+        owner_name: Some("Dock".into()),
+        name: None,
+        ..game()
+    };
+    let e = check(&[dock.clone(), game()]).unwrap_err();
+    assert_eq!(e.code, "input_point_occluded");
+    assert!(is_transient(&e), "{}", e.message);
+    // a Notification Center banner over the point: refused, transient
+    let banner = Window {
+        id: 32,
+        owner: 679,
+        layer: 23,
+        bounds: [800.0, 400.0, 360.0, 200.0],
+        owner_name: Some("Notification Center".into()),
+        name: None,
+        ..game()
+    };
+    let e = check(&[banner, game()]).unwrap_err();
+    assert!(is_transient(&e), "{}", e.message);
+    // another application's window is never transient, whatever its level or size
+    for other in [
+        overlay(),
+        Window {
+            owner_name: Some("Docker Desktop".into()),
+            ..dock.clone()
+        },
+        // a window called Dock off the Dock's level is not the Dock's reveal window
+        Window {
+            layer: 3,
+            ..dock.clone()
+        },
+    ] {
+        let e = check(&[other, game()]).unwrap_err();
+        assert_eq!(e.code, "input_point_occluded");
+        assert!(!is_transient(&e), "{}", e.message);
+    }
+    // the Dock behind the game, or off the point, refuses nothing
+    assert!(check(&[game(), dock.clone()]).is_ok());
+    let low = Window {
+        bounds: [0.0, 1180.0, 1920.0, 63.0],
+        ..dock
+    };
+    assert!(check(&[low, game()]).is_ok());
+}
