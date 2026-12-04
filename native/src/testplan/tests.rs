@@ -142,7 +142,10 @@ impl Game for Fake<'_> {
                     return ok(json!({"mark": m}), "mark");
                 }
                 if args.get("tail").is_some() {
-                    return ok(json!({"lines": [{"line": "tail line", "count": 1}]}), "tail");
+                    return ok(
+                        json!({"lines": [{"line": "tail line", "count": 1}]}),
+                        "tail",
+                    );
                 }
                 if args["log"] == "system_debug" {
                     return ok(
@@ -216,7 +219,13 @@ impl Game for Fake<'_> {
             "hoi4_check_trigger" => {
                 let t = args["trigger"].as_str().unwrap();
                 let res = if t.contains("has_country_flag") {
-                    let f = t.split('=').nth(1).unwrap().trim().trim_end_matches('}').trim();
+                    let f = t
+                        .split('=')
+                        .nth(1)
+                        .unwrap()
+                        .trim()
+                        .trim_end_matches('}')
+                        .trim();
                     self.flags.iter().any(|x| x == f)
                 } else {
                     !t.starts_with("is_debug")
@@ -228,7 +237,7 @@ impl Game for Fake<'_> {
                 };
                 ok(
                     json!({"check": {"result": res, "unmet": unmet}}),
-                    &format!("{}", if res { "True" } else { "False" }),
+                    if res { "True" } else { "False" },
                 )
             }
             "hoi4_economy" => ok(json!({"political_power": {"raw_signed": self.pp}}), ""),
@@ -273,39 +282,78 @@ fn run(plan: &Value, crash: Option<&'static str>, name: &str) -> (Value, PathBuf
 fn reader_keeps_lines_and_blocks() {
     let nodes = super::cw::parse("a = 1\n# c\nb = { c = \"x y\" d > 2 }\ne = { f g }\n");
     let keys: Vec<(String, usize)> = nodes.iter().map(|n| (n.key.clone(), n.line)).collect();
-    assert_eq!(keys, vec![("a".into(), 1), ("b".into(), 3), ("e".into(), 4)]);
+    assert_eq!(
+        keys,
+        vec![("a".into(), 1), ("b".into(), 3), ("e".into(), 4)]
+    );
     assert_eq!(super::cw::to_text(nodes[1].block()), "c = \"x y\" d > 2");
     assert_eq!(nodes[2].block()[1].key, "g");
-    assert_eq!(super::cw::parse("a = { b = 1")[0].block()[0].str(), Some("1"));
+    assert_eq!(
+        super::cw::parse("a = { b = 1")[0].block()[0].str(),
+        Some("1")
+    );
 }
 
 #[test]
 fn index_reads_what_the_files_define() {
     let i = idx();
-    let names: Vec<Option<String>> = i.events.get("pls.1").unwrap().options.iter().map(|o| o.name.clone()).collect();
+    let names: Vec<Option<String>> = i
+        .events
+        .get("pls.1")
+        .unwrap()
+        .options
+        .iter()
+        .map(|o| o.name.clone())
+        .collect();
     assert_eq!(names, vec![Some("pls.1.a".into()), Some("pls.1.b".into())]);
     assert!(i.events.get("pls.1").unwrap().in_mod);
     assert!(!i.events.get("van.1").unwrap().in_mod);
     assert_eq!(i.events.get("pls.1").unwrap().line, 4);
-    assert_eq!(i.focuses.get("PLS_rearm_more").unwrap().prerequisites, vec!["PLS_rearm"]);
-    assert_eq!(i.focuses.get("PLS_peace").unwrap().mutually_exclusive, vec!["PLS_rearm"]);
+    assert_eq!(
+        i.focuses.get("PLS_rearm_more").unwrap().prerequisites,
+        vec!["PLS_rearm"]
+    );
+    assert_eq!(
+        i.focuses.get("PLS_peace").unwrap().mutually_exclusive,
+        vec!["PLS_rearm"]
+    );
     assert_eq!(
         i.focuses.get("PLS_rearm").unwrap().available.as_deref(),
         Some("has_country_flag = pls_rearm_chosen")
     );
-    assert_eq!(i.sprites.get("GFX_pls_rearm_icon").unwrap().texture_exists, Some(false));
-    assert_eq!(i.sprites.get("GFX_report_event_generic").unwrap().texture_exists, Some(true));
+    assert_eq!(
+        i.sprites.get("GFX_pls_rearm_icon").unwrap().texture_exists,
+        Some(false)
+    );
+    assert_eq!(
+        i.sprites
+            .get("GFX_report_event_generic")
+            .unwrap()
+            .texture_exists,
+        Some(true)
+    );
     assert!(i.windows.contains("pls_window"));
     assert_eq!(
-        i.gui_texts.get("pls_window_title").unwrap()[0].element.as_deref(),
+        i.gui_texts.get("pls_window_title").unwrap()[0]
+            .element
+            .as_deref(),
         Some("pls_window_title")
     );
     assert_eq!(i.loc_value("pls.1.t"), Some("The Rearmament Debate"));
-    assert!(i.event_calls.iter().any(|c| c.from_id == "pls.2" && c.event == "pls.9" && c.line == 31));
+    assert!(i
+        .event_calls
+        .iter()
+        .any(|c| c.from_id == "pls.2" && c.event == "pls.9" && c.line == 31));
     assert!(i.flags_set.contains("pls_rearm_chosen"));
     assert!(i.flags_read.contains("pls_peace_vote"));
-    assert_eq!(i.ids_in_line("x events/pls_events.txt:34: y").as_deref(), Some("events/pls_events.txt"));
-    assert_eq!(i.ids_in_line("Unknown event pls.1 here").as_deref(), Some("events/pls_events.txt"));
+    assert_eq!(
+        i.ids_in_line("x events/pls_events.txt:34: y").as_deref(),
+        Some("events/pls_events.txt")
+    );
+    assert_eq!(
+        i.ids_in_line("Unknown event pls.1 here").as_deref(),
+        Some("events/pls_events.txt")
+    );
     assert_eq!(i.ids_in_line("Unknown event pls.10 here"), None);
 }
 
@@ -316,9 +364,15 @@ fn validation_refuses_up_front() {
     assert_eq!(res["ok"], true, "{res}");
     assert_eq!(res["server"], "native");
     assert_eq!(res["refused"], json!([]));
-    assert!(res["not_covered"][0]["item"].as_str().unwrap().contains("launch mode normal"));
+    assert!(res["not_covered"][0]["item"]
+        .as_str()
+        .unwrap()
+        .contains("launch mode normal"));
     let mut p = plan();
-    p["changed"]["events"].as_array_mut().unwrap().push(json!("pls.77"));
+    p["changed"]["events"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!("pls.77"));
     let claims = p["claims"].as_array_mut().unwrap();
     claims.push(json!({"id": "C5", "says": "x", "act": [{"days": 5}], "expect": [{"trigger": "always = yes"}]}));
     claims.push(json!({"id": "C6", "says": "x", "act": [{"console": ["set_var x = $y$"]}], "expect": [{"trigger": "always = yes"}]}));
@@ -330,7 +384,12 @@ fn validation_refuses_up_front() {
         .as_array()
         .unwrap()
         .iter()
-        .map(|r| (r["claim"].as_str().unwrap().into(), r["code"].as_str().unwrap().into()))
+        .map(|r| {
+            (
+                r["claim"].as_str().unwrap().into(),
+                r["code"].as_str().unwrap().into(),
+            )
+        })
         .collect();
     assert_eq!(
         refused,
@@ -348,7 +407,12 @@ fn validation_refuses_up_front() {
     let (res, _) = validate::validate_plan(&plan(), Some(&i), &Tools::from_list(&less), None);
     assert_eq!(res["refused"][0]["claim"], "C2");
     assert_eq!(res["refused"][0]["code"], "tool_missing");
-    let (res, clean) = validate::validate_plan(&json!({"format": "hoi4-test-plan/1", "id": "x", "claims": [{"id": "C1"}]}), None, &Tools::default(), None);
+    let (res, clean) = validate::validate_plan(
+        &json!({"format": "hoi4-test-plan/1", "id": "x", "claims": [{"id": "C1"}]}),
+        None,
+        &Tools::default(),
+        None,
+    );
     assert_eq!(res["ok"], false);
     assert!(clean.is_none());
 }
@@ -361,7 +425,12 @@ fn derived_list_follows_the_files() {
     let (items, cut) = validate::derive(&plan, &i);
     let about: Vec<(String, String)> = items
         .iter()
-        .map(|x| (x["kind"].as_str().unwrap().into(), x["about"].as_str().unwrap().into()))
+        .map(|x| {
+            (
+                x["kind"].as_str().unwrap().into(),
+                x["about"].as_str().unwrap().into(),
+            )
+        })
         .collect();
     for (k, a) in [
         ("event_option", "pls.1 option 1"),
@@ -377,14 +446,25 @@ fn derived_list_follows_the_files() {
     ] {
         assert!(about.contains(&(k.into(), a.into())), "{k} {a}");
     }
-    assert_eq!(about.iter().filter(|x| x.0 == "loc" && x.1 == "pls.1.t").count(), 1);
+    assert_eq!(
+        about
+            .iter()
+            .filter(|x| x.0 == "loc" && x.1 == "pls.1.t")
+            .count(),
+        1
+    );
     assert!(cut.is_empty());
     plan["explore"]["depth"] = json!(0);
     let (items0, _) = validate::derive(&plan, &i);
     assert!(!items0.iter().any(|x| x["about"] == "pls.2 option 1"));
     plan["explore"]["max_items"] = json!(1);
     let (_, cut) = validate::derive(&plan, &i);
-    assert!(!cut.is_empty() && cut.iter().all(|c| c["reason"].as_str().unwrap().contains("cap")));
+    assert!(
+        !cut.is_empty()
+            && cut
+                .iter()
+                .all(|c| c["reason"].as_str().unwrap().contains("cap"))
+    );
 }
 
 #[test]
@@ -394,7 +474,12 @@ fn the_ten_planted_defects_are_found() {
         .as_array()
         .unwrap()
         .iter()
-        .map(|c| (c["id"].as_str().unwrap().into(), c["verdict"].as_str().unwrap().into()))
+        .map(|c| {
+            (
+                c["id"].as_str().unwrap().into(),
+                c["verdict"].as_str().unwrap().into(),
+            )
+        })
         .collect();
     assert_eq!(
         verdicts,
@@ -427,21 +512,39 @@ fn the_ten_planted_defects_are_found() {
         ("flag_never_set", "pls_peace_vote"),
         ("illegal_position", "pls_icon"),
     ] {
-        assert!(kinds.contains(&(k.into(), key.into())), "{k} {key}: {kinds:?}");
+        assert!(
+            kinds.contains(&(k.into(), key.into())),
+            "{k} {key}: {kinds:?}"
+        );
     }
-    let err: Vec<&Value> = rep["findings"].as_array().unwrap().iter().filter(|f| f["kind"] == "error_log_line").collect();
+    let err: Vec<&Value> = rep["findings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|f| f["kind"] == "error_log_line")
+        .collect();
     assert_eq!(err.len(), 1);
     assert_eq!(err[0]["count"], 1);
     assert_eq!(err[0]["where"]["file"], "events/pls_events.txt");
     assert!(!err[0]["repro"].as_array().unwrap().is_empty());
     assert_eq!(rep["verdict"], "PENDING_LOOK");
-    assert_eq!(rep["exploration"]["covered"].as_u64().unwrap() + 2, rep["exploration"]["derived"].as_u64().unwrap());
+    assert_eq!(
+        rep["exploration"]["covered"].as_u64().unwrap() + 2,
+        rep["exploration"]["derived"].as_u64().unwrap()
+    );
     assert!(out.join("screens/001_C4_screenshot.png").exists());
     assert!(out.join("report.md").exists());
-    let modes: Vec<&str> = calls.iter().filter(|c| c[0] == "hoi4_map_mode").map(|c| c[1]["mode"].as_str().unwrap()).collect();
+    let modes: Vec<&str> = calls
+        .iter()
+        .filter(|c| c[0] == "hoi4_map_mode")
+        .map(|c| c[1]["mode"].as_str().unwrap())
+        .collect();
     assert_eq!(modes, vec!["political", "air", "supply", "political"]);
     let c4 = &rep["claims"][3]["checks"][0];
-    assert!(c4["question"].as_str().unwrap().contains("op=verdict claim=C4 check=0"));
+    assert!(c4["question"]
+        .as_str()
+        .unwrap()
+        .contains("op=verdict claim=C4 check=0"));
     // the testing agent's look settles it
     let rep2 = report::set_verdict(&out, "C4", 0, true, "picture shown").unwrap();
     assert_eq!(rep2["claims"][3]["verdict"], "PASS");
@@ -474,12 +577,22 @@ fn same_report_as_the_python_runner() {
     let want = normalise(&want);
     let (g, w) = (&got["report"], &want["report"]);
     for (k, v) in w.as_object().unwrap() {
-        assert_eq!(g.get(k), Some(v), "report field {k} differs from the Python runner's");
+        assert_eq!(
+            g.get(k),
+            Some(v),
+            "report field {k} differs from the Python runner's"
+        );
     }
     for k in g.as_object().unwrap().keys() {
-        assert!(w.get(k).is_some(), "report field {k} is not in the Python runner's report");
+        assert!(
+            w.get(k).is_some(),
+            "report field {k} is not in the Python runner's report"
+        );
     }
-    let (g, w) = (got["calls"].as_array().unwrap(), want["calls"].as_array().unwrap());
+    let (g, w) = (
+        got["calls"].as_array().unwrap(),
+        want["calls"].as_array().unwrap(),
+    );
     for (i, (a, b)) in g.iter().zip(w).enumerate() {
         assert_eq!(a, b, "call {i} differs from the Python runner's");
     }
@@ -491,7 +604,12 @@ fn a_failed_blocker_stops_the_rest() {
     let mut p = plan();
     p["claims"][0]["expect"][0]["options"] = json!(3);
     let (rep, _, _) = run(&p, None, "blocker");
-    let v: Vec<&str> = rep["claims"].as_array().unwrap().iter().map(|c| c["verdict"].as_str().unwrap()).collect();
+    let v: Vec<&str> = rep["claims"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|c| c["verdict"].as_str().unwrap())
+        .collect();
     assert_eq!(v, vec!["FAIL", "NOT_RUN", "NOT_RUN", "NOT_RUN"]);
     assert_eq!(rep["stopped"], "blocker claim C1 failed");
     assert_eq!(rep["findings"][0]["severity"], "blocker");
@@ -500,12 +618,20 @@ fn a_failed_blocker_stops_the_rest() {
 #[test]
 fn a_crash_is_one_blocker_with_the_crash_log_and_last_actions() {
     let (rep, out, _) = run(&plan(), Some("air"), "crash");
-    let crash: Vec<&Value> = rep["findings"].as_array().unwrap().iter().filter(|f| f["kind"] == "crash").collect();
+    let crash: Vec<&Value> = rep["findings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|f| f["kind"] == "crash")
+        .collect();
     assert_eq!(crash.len(), 1);
     assert_eq!(crash[0]["severity"], "blocker");
     assert!(crash[0]["what"].as_str().unwrap().contains("map mode air"));
     assert!(crash[0]["evidence"]["last_actions"].is_array());
-    assert!(crash[0]["repro"].as_array().unwrap().contains(&json!({"tool": "hoi4_map_mode", "args": {"mode": "air"}})));
+    assert!(crash[0]["repro"]
+        .as_array()
+        .unwrap()
+        .contains(&json!({"tool": "hoi4_map_mode", "args": {"mode": "air"}})));
     assert!(rep["stopped"].as_str().unwrap().starts_with("crash"));
     assert!(out.join("report.json").exists());
 }
@@ -522,7 +648,10 @@ fn a_failed_claim_does_not_stop_the_others() {
 
 #[test]
 fn clean_loc_matches_python() {
-    assert_eq!(clean_loc(Some("§YRearm§! now")).as_deref(), Some("Rearm now"));
+    assert_eq!(
+        clean_loc(Some("§YRearm§! now")).as_deref(),
+        Some("Rearm now")
+    );
     assert_eq!(clean_loc(Some("[ROOT.GetName]")), None);
 }
 
@@ -530,29 +659,69 @@ fn clean_loc_matches_python() {
 fn a_plan_is_derived_from_the_changed_files() {
     let i = idx();
     let changed = vec![
-        diff::Changed { rel: "events/pls_events.txt".into(), spans: None },
-        diff::Changed { rel: "common/national_focus/pls_focus.txt".into(), spans: None },
-        diff::Changed { rel: "localisation/english/pls_l_english.yml".into(), spans: Some(vec![(2, 3)]) },
+        diff::Changed {
+            rel: "events/pls_events.txt".into(),
+            spans: None,
+        },
+        diff::Changed {
+            rel: "common/national_focus/pls_focus.txt".into(),
+            spans: None,
+        },
+        diff::Changed {
+            rel: "localisation/english/pls_l_english.yml".into(),
+            spans: Some(vec![(2, 3)]),
+        },
     ];
     let (p, src) = diff::derive_plan(&i, &changed, Some("GER"), "changed files");
     assert_eq!(src["derived"], true);
     let (res, clean) = validate::validate_plan(&p, Some(&i), &tools(), None);
     assert_eq!(res["ok"], true, "{res}");
     assert_eq!(res["refused"], json!([]), "{res}");
-    let ids: Vec<&str> = p["claims"].as_array().unwrap().iter().map(|c| c["id"].as_str().unwrap()).collect();
-    assert!(ids.contains(&"E-pls.1") && ids.contains(&"E-pls.2") && ids.contains(&"F-PLS_rearm") && ids.contains(&"L-errors"), "{ids:?}");
+    let ids: Vec<&str> = p["claims"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|c| c["id"].as_str().unwrap())
+        .collect();
+    assert!(
+        ids.contains(&"E-pls.1")
+            && ids.contains(&"E-pls.2")
+            && ids.contains(&"F-PLS_rearm")
+            && ids.contains(&"L-errors"),
+        "{ids:?}"
+    );
     assert_eq!(p["changed"]["loc_keys"].as_array().unwrap().len(), 2);
     // the derived plan runs against the fake and finds the planted defects of what it covers
     let d = tmp("derived");
     let shot = d.join("shot.png");
     std::fs::write(&shot, b"\x89PNG").unwrap();
     let mut fake = Fake::new(&i, shot.to_str().unwrap(), None);
-    let mut r = Runner::new(&mut fake, Some(&i), clean.as_ref().unwrap(), &d.join("out"), tools(), None);
+    let mut r = Runner::new(
+        &mut fake,
+        Some(&i),
+        clean.as_ref().unwrap(),
+        &d.join("out"),
+        tools(),
+        None,
+    );
     r.plan_source = Some(src);
     let rep = r.run();
     assert_eq!(rep["plan_source"]["derived"], true);
-    let kinds: Vec<&str> = rep["findings"].as_array().unwrap().iter().map(|f| f["kind"].as_str().unwrap()).collect();
-    for k in ["missing_loc", "missing_sprite", "unknown_id", "raw_loc_key", "missing_texture", "loc_format", "error_log_line"] {
+    let kinds: Vec<&str> = rep["findings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|f| f["kind"].as_str().unwrap())
+        .collect();
+    for k in [
+        "missing_loc",
+        "missing_sprite",
+        "unknown_id",
+        "raw_loc_key",
+        "missing_texture",
+        "loc_format",
+        "error_log_line",
+    ] {
         assert!(kinds.contains(&k), "{k}: {kinds:?}");
     }
     let md = std::fs::read_to_string(d.join("out/report.md")).unwrap();
@@ -573,7 +742,10 @@ fn diff_spans_name_the_changed_definitions() {
 /// How long the index takes on a large mod (HOI4_TEST_MOD / HOI4_TEST_GAME; skipped without).
 #[test]
 fn index_time_on_a_large_mod() {
-    let (Ok(m), g) = (std::env::var("HOI4_TEST_MOD"), std::env::var("HOI4_TEST_GAME").ok()) else {
+    let (Ok(m), g) = (
+        std::env::var("HOI4_TEST_MOD"),
+        std::env::var("HOI4_TEST_GAME").ok(),
+    ) else {
         return;
     };
     let i = index::build(Path::new(&m), g.as_deref().map(Path::new), &[]);
@@ -609,9 +781,18 @@ fn nothing_closes_a_window_the_next_claim_still_needs() {
          "restore": [{"choose": {"event": "pls.1", "option": "a"}}]}],
         "explore": {"sweeps": ["error_log"], "live": false}});
     let (rep, calls) = run_with(&p, "order", |_| {});
-    let shot = calls.iter().position(|c| c[0] == "hoi4_screenshot").unwrap();
-    let first_choose = calls.iter().position(|c| c[0] == "hoi4_event_choose").unwrap();
-    assert!(first_choose > shot, "an event was answered before the screenshot");
+    let shot = calls
+        .iter()
+        .position(|c| c[0] == "hoi4_screenshot")
+        .unwrap();
+    let first_choose = calls
+        .iter()
+        .position(|c| c[0] == "hoi4_event_choose")
+        .unwrap();
+    assert!(
+        first_choose > shot,
+        "an event was answered before the screenshot"
+    );
     assert_eq!(rep["claims"][1]["verdict"], "PENDING_LOOK");
 }
 
@@ -625,13 +806,21 @@ fn hidden_options_map_by_key_and_are_not_checkable() {
         "expect": [{"event_open": "pls.1", "title_from_loc": true, "options": 2}], "restore": [{"choose": {"event": "pls.1", "option": "b"}}]}]);
     p["blockers"] = json!([]);
     let (rep, _) = run_with(&p, "hidden", |f| f.hide = Some("pls.1.a"));
-    let kinds: Vec<&str> = rep["findings"].as_array().unwrap().iter().map(|f| f["kind"].as_str().unwrap()).collect();
+    let kinds: Vec<&str> = rep["findings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|f| f["kind"].as_str().unwrap())
+        .collect();
     assert!(!kinds.contains(&"loc_mismatch"), "{kinds:?}");
     assert!(!kinds.contains(&"option_failed"), "{kinds:?}");
     // the file gives pls.1.a no trigger, so the count stays a real check here
     assert_eq!(rep["claims"][0]["verdict"], "FAIL");
     let nc = rep["not_covered"].to_string();
-    assert!(nc.contains("event_option pls.1 option 1") && nc.contains("NOT_CHECKABLE"), "{nc}");
+    assert!(
+        nc.contains("event_option pls.1 option 1") && nc.contains("NOT_CHECKABLE"),
+        "{nc}"
+    );
 }
 
 /// live 193 tp193b: hoi4_event_choose answered input_readback_failed once and took the identical
@@ -644,5 +833,9 @@ fn a_tool_failure_is_not_a_mod_finding() {
     assert!(calls.iter().filter(|c| c[0] == "hoi4_event_choose").count() > 3);
     let (rep, _) = run_with(&plan(), "flaky2", |f| f.flaky = 1000);
     assert!(!rep["tool_problems"].as_array().unwrap().is_empty());
-    assert!(!rep["findings"].as_array().unwrap().iter().any(|f| f["kind"] == "option_failed"));
+    assert!(!rep["findings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|f| f["kind"] == "option_failed"));
 }

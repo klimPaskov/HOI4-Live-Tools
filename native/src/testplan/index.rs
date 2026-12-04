@@ -88,6 +88,9 @@ impl<T> OMap<T> {
     pub fn len(&self) -> usize {
         self.keys.len()
     }
+    pub fn is_empty(&self) -> bool {
+        self.keys.is_empty()
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -285,8 +288,7 @@ pub fn effective_files(
     ext: &str,
     recursive: bool,
 ) -> Vec<(String, PathBuf, bool)> {
-    let mut files: std::collections::BTreeMap<String, (String, PathBuf, bool)> =
-        Default::default();
+    let mut files: std::collections::BTreeMap<String, (String, PathBuf, bool)> = Default::default();
     for r in rts {
         if r.replace_path.iter().any(|x| x == folder) {
             files.clear();
@@ -942,8 +944,10 @@ pub fn build(mod_dir: &Path, game_dir: Option<&Path>, other_mods: &[PathBuf]) ->
     let mut files: Vec<String> = all.iter().map(|p| rel_of(p, mod_dir)).collect();
     files.sort();
     idx.mod_files_lower = files.iter().map(|f| f.to_lowercase()).collect();
-    let mut by_len: Vec<(String, String)> =
-        files.iter().map(|f| (f.to_lowercase(), f.clone())).collect();
+    let mut by_len: Vec<(String, String)> = files
+        .iter()
+        .map(|f| (f.to_lowercase(), f.clone()))
+        .collect();
     by_len.sort_by(|a, b| b.0.len().cmp(&a.0.len()).then(a.0.cmp(&b.0)));
     idx.mod_files_by_len = by_len;
     idx.mod_files = files;
@@ -965,22 +969,38 @@ pub fn build(mod_dir: &Path, game_dir: Option<&Path>, other_mods: &[PathBuf]) ->
     add(
         0,
         &idx.events.keys,
-        idx.events.vals.iter().map(|e| (e.in_mod, e.file.clone())).collect(),
+        idx.events
+            .vals
+            .iter()
+            .map(|e| (e.in_mod, e.file.clone()))
+            .collect(),
     );
     add(
         1,
         &idx.focuses.keys,
-        idx.focuses.vals.iter().map(|e| (e.in_mod, e.file.clone())).collect(),
+        idx.focuses
+            .vals
+            .iter()
+            .map(|e| (e.in_mod, e.file.clone()))
+            .collect(),
     );
     add(
         2,
         &idx.decisions.keys,
-        idx.decisions.vals.iter().map(|e| (e.in_mod, e.file.clone())).collect(),
+        idx.decisions
+            .vals
+            .iter()
+            .map(|e| (e.in_mod, e.file.clone()))
+            .collect(),
     );
     add(
         3,
         &idx.ideas.keys,
-        idx.ideas.vals.iter().map(|e| (e.in_mod, e.file.clone())).collect(),
+        idx.ideas
+            .vals
+            .iter()
+            .map(|e| (e.in_mod, e.file.clone()))
+            .collect(),
     );
     idx.attribution = att;
     idx.seconds = t0.elapsed().as_secs_f64();

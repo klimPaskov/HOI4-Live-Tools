@@ -287,7 +287,12 @@ pub fn markdown(rep: &Value) -> String {
             out.push(format!("- error: {}", s(e)));
         }
         for m in val["changed_missing"].as_array().into_iter().flatten() {
-            out.push(format!("- {} `{}`: {}", s(&m["kind"]), s(&m["id"]), s(&m["reason"])));
+            out.push(format!(
+                "- {} `{}`: {}",
+                s(&m["kind"]),
+                s(&m["id"]),
+                s(&m["reason"])
+            ));
         }
         for r in val["refused"].as_array().into_iter().flatten() {
             out.push(format!(
@@ -320,7 +325,10 @@ pub fn markdown(rep: &Value) -> String {
                     if x["ok"] == false {
                         t += &format!(
                             " (observed {})",
-                            py_dumps(&x["observed"]).chars().take(80).collect::<String>()
+                            py_dumps(&x["observed"])
+                                .chars()
+                                .take(80)
+                                .collect::<String>()
                         );
                     }
                     if let Some(n) = x["note"].as_str().filter(|n| !n.is_empty()) {
@@ -396,7 +404,10 @@ pub fn markdown(rep: &Value) -> String {
         let fact = if i["fact"].is_null() {
             String::new()
         } else {
-            format!(" -> {}", py_dumps(&i["fact"]).chars().take(120).collect::<String>())
+            format!(
+                " -> {}",
+                py_dumps(&i["fact"]).chars().take(120).collect::<String>()
+            )
         };
         out.push(format!(
             "- {} {} {} {} ({}){fact}",
@@ -413,7 +424,12 @@ pub fn markdown(rep: &Value) -> String {
         out.push("## Tool problems (not mod findings)".into());
         out.push(String::new());
         for t in &tp {
-            out.push(format!("- {} (step {}): {}", s(&t["what"]), t["step"], s(&t["answer"])));
+            out.push(format!(
+                "- {} (step {}): {}",
+                s(&t["what"]),
+                t["step"],
+                s(&t["answer"])
+            ));
         }
     }
     out.push(String::new());
@@ -440,7 +456,10 @@ pub fn markdown(rep: &Value) -> String {
         "error.log lines before the plan: not read".into()
     });
     out.push(String::new());
-    let van = rep["vanilla_error_lines"].as_array().cloned().unwrap_or_default();
+    let van = rep["vanilla_error_lines"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default();
     if !van.is_empty() {
         out.push(format!(
             "New error.log lines that name no mod file ({}, not findings):",

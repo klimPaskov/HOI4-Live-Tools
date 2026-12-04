@@ -177,7 +177,10 @@ fn folders(
     Ok((chosen, others, game))
 }
 
-fn changed_of(args: &Map<String, Value>, mod_dir: &Path) -> Result<Option<(Vec<diff::Changed>, String)>> {
+fn changed_of(
+    args: &Map<String, Value>,
+    mod_dir: &Path,
+) -> Result<Option<(Vec<diff::Changed>, String)>> {
     if let Some(r) = args.get("git_range").and_then(Value::as_str) {
         let list = diff::from_git(mod_dir, r).map_err(|e| Error::new("git_failed", e))?;
         return Ok(Some((list, format!("git diff {r}"))));
@@ -209,7 +212,13 @@ fn out_dir(host: &dyn Host, args: &Map<String, Value>, plan_id: &str) -> PathBuf
         .unwrap_or_else(|| std::env::temp_dir().join("hoi4-live-tests"));
     let safe: String = plan_id
         .chars()
-        .map(|c| if c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.') { c } else { '_' })
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.') {
+                c
+            } else {
+                '_'
+            }
+        })
         .collect();
     base.join(format!(
         "{safe}_{}",
@@ -220,8 +229,20 @@ fn out_dir(host: &dyn Host, args: &Map<String, Value>, plan_id: &str) -> PathBuf
 pub fn call(host: &dyn Host, args: &Map<String, Value>) -> Result<Value> {
     let op = args.get("op").and_then(Value::as_str).unwrap_or("");
     let known = [
-        "op", "plan", "git_range", "changed_files", "country", "mod_dir", "game_dir", "other_mods",
-        "out_dir", "claim", "check", "ok", "note", "lease_token",
+        "op",
+        "plan",
+        "git_range",
+        "changed_files",
+        "country",
+        "mod_dir",
+        "game_dir",
+        "other_mods",
+        "out_dir",
+        "claim",
+        "check",
+        "ok",
+        "note",
+        "lease_token",
     ];
     if let Some(k) = args.keys().find(|k| !known.contains(&k.as_str())) {
         return Err(bad(format!("hoi4_test does not take {k}")));
@@ -237,19 +258,36 @@ pub fn call(host: &dyn Host, args: &Map<String, Value>) -> Result<Value> {
                 .and_then(|t| serde_json::from_str(&t).ok())
                 .unwrap_or(Value::Null);
             if op == "status" {
-                return Ok(json!({"plan": plan, "out": dir.display().to_string(), "verdict": rep["verdict"], "counts": rep["counts"]}));
+                return Ok(
+                    json!({"plan": plan, "out": dir.display().to_string(), "verdict": rep["verdict"], "counts": rep["counts"]}),
+                );
             }
             Ok(json!({"report": rep, "md": dir.join("report.md").display().to_string()}))
         }
         "verdict" => {
             let last = LAST.lock().unwrap_or_else(|p| p.into_inner()).clone();
             let (_, dir) = last.ok_or_else(|| bad("verdict needs a run in this server"))?;
-            let claim = args.get("claim").and_then(Value::as_str).ok_or_else(|| bad("verdict needs claim"))?;
-            let check = args.get("check").and_then(Value::as_u64).ok_or_else(|| bad("verdict needs check"))?;
-            let ok = args.get("ok").and_then(Value::as_bool).ok_or_else(|| bad("verdict needs ok"))?;
-            let note = args.get("note").and_then(Value::as_str).unwrap_or("").trim();
+            let claim = args
+                .get("claim")
+                .and_then(Value::as_str)
+                .ok_or_else(|| bad("verdict needs claim"))?;
+            let check = args
+                .get("check")
+                .and_then(Value::as_u64)
+                .ok_or_else(|| bad("verdict needs check"))?;
+            let ok = args
+                .get("ok")
+                .and_then(Value::as_bool)
+                .ok_or_else(|| bad("verdict needs ok"))?;
+            let note = args
+                .get("note")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .trim();
             if note.is_empty() {
-                return Err(bad("verdict needs a note: what you saw in the image (the reason is recorded)"));
+                return Err(bad(
+                    "verdict needs a note: what you saw in the image (the reason is recorded)",
+                ));
             }
             let rep = report::set_verdict(&dir, claim, check as usize, ok, note).map_err(bad)?;
             let cv = rep["claims"]
@@ -257,10 +295,14 @@ pub fn call(host: &dyn Host, args: &Map<String, Value>) -> Result<Value> {
                 .and_then(|c| c.iter().find(|c| c["id"] == claim))
                 .map(|c| c["verdict"].clone())
                 .unwrap_or(Value::Null);
-            Ok(json!({"claim": claim, "claim_verdict": cv, "verdict": rep["verdict"], "counts": rep["counts"]}))
+            Ok(
+                json!({"claim": claim, "claim_verdict": cv, "verdict": rep["verdict"], "counts": rep["counts"]}),
+            )
         }
         "validate" | "derive" | "run" => run_op(host, op, args),
-        _ => Err(bad("op must be validate, derive, run, status, report or verdict")),
+        _ => Err(bad(
+            "op must be validate, derive, run, status, report or verdict",
+        )),
     }
 }
 
@@ -269,8 +311,10 @@ fn pending_looks(rep: &Value) -> Vec<Value> {
     for c in rep["claims"].as_array().into_iter().flatten() {
         for (i, x) in c["checks"].as_array().into_iter().flatten().enumerate() {
             if x["ok"].is_null() && x["evidence"]["screenshot"].is_string() {
-                out.push(json!({"claim": c["id"], "check": i, "image": x["evidence"]["screenshot"],
-                    "look_for": x["look_for"], "question": x["question"]}));
+                out.push(
+                    json!({"claim": c["id"], "check": i, "image": x["evidence"]["screenshot"],
+                    "look_for": x["look_for"], "question": x["question"]}),
+                );
             }
         }
     }
@@ -291,7 +335,12 @@ fn run_op(host: &dyn Host, op: &str, args: &Map<String, Value>) -> Result<Value>
             let (changed, from) = changed_of(args, &mod_dir)?.ok_or_else(|| {
                 bad("give a plan, or git_range / changed_files to derive one from what changed")
             })?;
-            let (p, s) = diff::derive_plan(&idx, &changed, args.get("country").and_then(Value::as_str), &from);
+            let (p, s) = diff::derive_plan(
+                &idx,
+                &changed,
+                args.get("country").and_then(Value::as_str),
+                &from,
+            );
             source = Some(s);
             p
         }
@@ -333,10 +382,16 @@ fn run_op(host: &dyn Host, op: &str, args: &Map<String, Value>) -> Result<Value>
         .filter(|t| t["inputSchema"]["properties"].get("lease_token").is_some())
         .filter_map(|t| t["name"].as_str().map(str::to_string))
         .collect();
-    let mut lease = args.get("lease_token").and_then(Value::as_str).map(str::to_string);
+    let mut lease = args
+        .get("lease_token")
+        .and_then(Value::as_str)
+        .map(str::to_string);
     let mut own_lease = None;
     if lease.is_none() && tools.has("hoi4_input_lease") {
-        if let Ok(v) = host.call("hoi4_input_lease", &json!({"op": "acquire", "holder": "hoi4_test", "seconds": 900})) {
+        if let Ok(v) = host.call(
+            "hoi4_input_lease",
+            &json!({"op": "acquire", "holder": "hoi4_test", "seconds": 900}),
+        ) {
             lease = v["lease_token"].as_str().map(str::to_string);
             own_lease = lease.clone();
         }
@@ -356,12 +411,29 @@ fn run_op(host: &dyn Host, op: &str, args: &Map<String, Value>) -> Result<Value>
     r.plan_source = source;
     let rep = r.run();
     if let Some(l) = own_lease {
-        let _ = host.call("hoi4_input_lease", &json!({"op": "release", "lease_token": l}));
+        let _ = host.call(
+            "hoi4_input_lease",
+            &json!({"op": "release", "lease_token": l}),
+        );
     }
-    let findings: Vec<Value> = rep["findings"].as_array().into_iter().flatten().take(20).cloned().collect();
-    let nc: Vec<Value> = rep["not_covered"].as_array().into_iter().flatten().take(20).cloned().collect();
-    Ok(json!({"summary": format!("test plan {plan_id}: {} ({} finding(s))", rep["verdict"].as_str().unwrap_or(""), rep["counts"]["findings"]),
+    let findings: Vec<Value> = rep["findings"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .take(20)
+        .cloned()
+        .collect();
+    let nc: Vec<Value> = rep["not_covered"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .take(20)
+        .cloned()
+        .collect();
+    Ok(
+        json!({"summary": format!("test plan {plan_id}: {} ({} finding(s))", rep["verdict"].as_str().unwrap_or(""), rep["counts"]["findings"]),
         "verdict": rep["verdict"], "counts": rep["counts"], "paths": rep["paths"], "stopped": rep["stopped"],
         "findings": findings, "not_covered": nc, "pending_looks": pending_looks(&rep),
-        "plan_source": rep.get("plan_source").cloned().unwrap_or(Value::Null), "index": index_note}))
+        "plan_source": rep.get("plan_source").cloned().unwrap_or(Value::Null), "index": index_note}),
+    )
 }

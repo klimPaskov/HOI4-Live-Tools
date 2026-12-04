@@ -90,7 +90,11 @@ impl Tools {
         let s = self.schemas.get(tool)?;
         let schema = s.get("inputSchema").or_else(|| s.get("schema"))?;
         let e = schema["properties"][prop]["enum"].as_array()?;
-        Some(e.iter().filter_map(|v| v.as_str().map(str::to_string)).collect())
+        Some(
+            e.iter()
+                .filter_map(|v| v.as_str().map(str::to_string))
+                .collect(),
+        )
     }
     pub fn takes(&self, tool: &str, prop: &str) -> bool {
         self.schemas
@@ -99,7 +103,11 @@ impl Tools {
             .is_some_and(|s| s["properties"].get(prop).is_some())
     }
     pub fn server_kind(&self) -> &'static str {
-        if self.names.as_ref().is_some_and(|n| n.contains("hoi4_event_choose")) {
+        if self
+            .names
+            .as_ref()
+            .is_some_and(|n| n.contains("hoi4_event_choose"))
+        {
             "native"
         } else {
             "python"
@@ -141,7 +149,10 @@ fn option_index(idx: Option<&Index>, event: &str, option: &Value) -> Result<i64,
     }
     Err(refuse(
         "unknown_option",
-        format!("{event} has no option named {name:?} ({}:{})", ev.file, ev.line),
+        format!(
+            "{event} has no option named {name:?} ({}:{})",
+            ev.file, ev.line
+        ),
     ))
 }
 
@@ -158,7 +169,10 @@ fn typable(text: &str, server: &str) -> Result<(), Refused> {
             let b: Vec<String> = bad.iter().map(char::to_string).collect();
             return Err(refuse(
                 "untypable",
-                format!("the native console cannot type {} in '{shown}'", b.join(" ")),
+                format!(
+                    "the native console cannot type {} in '{shown}'",
+                    b.join(" ")
+                ),
             ));
         }
     }
@@ -375,10 +389,16 @@ pub fn validate_plan(
     });
     out["server"] = json!(server);
     if idx.is_none() {
-        push(&mut out["notes"], json!("no mod index: ids were not checked against the files"));
+        push(
+            &mut out["notes"],
+            json!("no mod index: ids were not checked against the files"),
+        );
     }
     if tools.names.is_none() {
-        push(&mut out["notes"], json!("no tool list: steps were not checked against the server"));
+        push(
+            &mut out["notes"],
+            json!("no tool list: steps were not checked against the server"),
+        );
     }
     if let Some(idx) = idx {
         for kind in CHANGED_KINDS {
@@ -408,7 +428,10 @@ pub fn validate_plan(
     for c in plan["claims"].as_array().into_iter().flatten() {
         let id = c["id"].as_str().unwrap_or("").to_string();
         if !seen.insert(id.clone()) {
-            push(&mut out["errors"], json!(format!("claim id {id} used twice")));
+            push(
+                &mut out["errors"],
+                json!(format!("claim id {id} used twice")),
+            );
             out["ok"] = json!(false);
         }
         let mut row = json!({"id": id, "calls": [], "checks": []});
@@ -449,7 +472,10 @@ pub fn validate_plan(
         let b = b.as_str().unwrap_or("");
         if let Some(c) = b.strip_prefix("claim:") {
             if !seen.contains(c) {
-                push(&mut out["errors"], json!(format!("blocker {b} names no claim")));
+                push(
+                    &mut out["errors"],
+                    json!(format!("blocker {b} names no claim")),
+                );
                 out["ok"] = json!(false);
             }
         }
@@ -622,10 +648,18 @@ pub fn derive(plan: &Value, idx: &Index) -> (Vec<Value>, Vec<Value>) {
         seen: HashSet::new(),
     };
     let changed = &plan["changed"];
-    let kinds = [("events", "event"), ("focuses", "focus"), ("decisions", "decision")];
+    let kinds = [
+        ("events", "event"),
+        ("focuses", "focus"),
+        ("decisions", "decision"),
+    ];
     let mut frontier: Vec<(String, String)> = kinds
         .iter()
-        .flat_map(|(k, kind)| strs(&changed[*k]).into_iter().map(|i| (kind.to_string(), i)))
+        .flat_map(|(k, kind)| {
+            strs(&changed[*k])
+                .into_iter()
+                .map(|i| (kind.to_string(), i))
+        })
         .collect();
     let mut done = HashSet::new();
     for depth in 0..=depth_max {
@@ -636,7 +670,11 @@ pub fn derive(plan: &Value, idx: &Index) -> (Vec<Value>, Vec<Value>) {
             }
             let why = format!(
                 "{kind} {ident}{}",
-                if depth == 0 { " (changed)" } else { " (neighbour)" }
+                if depth == 0 {
+                    " (changed)"
+                } else {
+                    " (neighbour)"
+                }
             );
             match kind.as_str() {
                 "event" => next.extend(event_items(&mut items, idx, &ident, depth, &why, &tag)),
@@ -669,8 +707,11 @@ pub fn derive(plan: &Value, idx: &Index) -> (Vec<Value>, Vec<Value>) {
                             json!({"trigger": a, "tag": tag}),
                         );
                     }
-                    let refs: Vec<&String> =
-                        f.prerequisites.iter().chain(&f.mutually_exclusive).collect();
+                    let refs: Vec<&String> = f
+                        .prerequisites
+                        .iter()
+                        .chain(&f.mutually_exclusive)
+                        .collect();
                     for p in &refs {
                         if !idx.focuses.contains(p) {
                             items.add(
@@ -743,7 +784,11 @@ pub fn derive(plan: &Value, idx: &Index) -> (Vec<Value>, Vec<Value>) {
     }
     let owners: HashSet<(String, String)> = kinds
         .iter()
-        .flat_map(|(k, kind)| strs(&changed[*k]).into_iter().map(|i| (kind.to_string(), i)))
+        .flat_map(|(k, kind)| {
+            strs(&changed[*k])
+                .into_iter()
+                .map(|i| (kind.to_string(), i))
+        })
         .collect();
     let mut touched: Vec<String> = idx
         .flags_set
@@ -769,7 +814,14 @@ pub fn derive(plan: &Value, idx: &Index) -> (Vec<Value>, Vec<Value>) {
         );
     }
     for k in strs(&changed["loc_keys"]) {
-        items.add("loc", &k, "a changed loc key", 0, false, json!({"key": k, "owner": "the plan"}));
+        items.add(
+            "loc",
+            &k,
+            "a changed loc key",
+            0,
+            false,
+            json!({"key": k, "owner": "the plan"}),
+        );
         for g in idx.gui_texts.get(&k).into_iter().flatten() {
             items.add(
                 "gui_text",
@@ -807,7 +859,14 @@ pub fn derive(plan: &Value, idx: &Index) -> (Vec<Value>, Vec<Value>) {
         items.add("define", &d, "a changed define", 0, false, json!({}));
     }
     for flag in strs(&changed["flags"]) {
-        items.add("flag", &flag, "a changed flag", 0, false, json!({"flag": flag}));
+        items.add(
+            "flag",
+            &flag,
+            "a changed flag",
+            0,
+            false,
+            json!({"flag": flag}),
+        );
     }
     for s in &sweeps {
         items.add("sweep", s, "sweep", 9, false, json!({"sweep": s}));

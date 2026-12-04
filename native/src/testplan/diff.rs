@@ -25,7 +25,14 @@ pub fn from_git(mod_dir: &Path, range: &str) -> Result<Vec<Changed>, String> {
     let out = std::process::Command::new("git")
         .arg("-C")
         .arg(mod_dir)
-        .args(["diff", "--unified=0", "--no-color", "--no-ext-diff", range, "--"])
+        .args([
+            "diff",
+            "--unified=0",
+            "--no-color",
+            "--no-ext-diff",
+            range,
+            "--",
+        ])
         .output()
         .map_err(|e| format!("git could not run: {e}"))?;
     if !out.status.success() {
@@ -86,7 +93,8 @@ fn touches(spans: &Option<Vec<(usize, usize)>>, line: usize, end: usize) -> bool
 }
 
 fn same(a: &str, b: &str) -> bool {
-    a.replace('\\', "/").eq_ignore_ascii_case(&b.replace('\\', "/"))
+    a.replace('\\', "/")
+        .eq_ignore_ascii_case(&b.replace('\\', "/"))
 }
 
 /// The derived plan and its source note (what changed, what was assumed).
@@ -110,7 +118,9 @@ pub fn derive_plan(
     for c in changed {
         let rel = c.rel.as_str();
         if !idx.has("files", rel) {
-            skipped.push(format!("{rel} (not in the mod folder now: deleted or outside it)"));
+            skipped.push(format!(
+                "{rel} (not in the mod folder now: deleted or outside it)"
+            ));
             continue;
         }
         add("files", rel);
@@ -186,7 +196,9 @@ pub fn derive_plan(
             .collect()
     };
     for id in ids("events") {
-        let Some(e) = idx.events.get(&id) else { continue };
+        let Some(e) = idx.events.get(&id) else {
+            continue;
+        };
         if !FIREABLE.contains(&e.kind.as_str()) || e.hidden {
             assumed.push(format!(
                 "event {id} is a {}{}: no window claim (its options are explored through the events that fire it)",
@@ -208,7 +220,11 @@ pub fn derive_plan(
                 .iter()
                 .filter_map(|o| {
                     o.trigger.as_ref().map(|t| {
-                        format!("{} needs {}", o.name.as_deref().unwrap_or("?"), super::report::cut(t, 120))
+                        format!(
+                            "{} needs {}",
+                            o.name.as_deref().unwrap_or("?"),
+                            super::report::cut(t, 120)
+                        )
                     })
                 })
                 .collect();
@@ -226,7 +242,9 @@ pub fn derive_plan(
         claims.push(c);
     }
     for id in ids("focuses") {
-        let Some(f) = idx.focuses.get(&id) else { continue };
+        let Some(f) = idx.focuses.get(&id) else {
+            continue;
+        };
         let scope = f.tag.clone().or_else(|| tag.clone());
         let mut act = json!({"effect": format!("complete_national_focus = {id}")});
         let mut exp = json!({"trigger": format!("has_completed_focus = {id}"), "is": true});
@@ -241,7 +259,9 @@ pub fn derive_plan(
             "act": [act], "expect": [exp, {"log": "error", "since": "claim", "from_mod": "none"}]}));
     }
     for id in ids("decisions") {
-        let Some(d) = idx.decisions.get(&id) else { continue };
+        let Some(d) = idx.decisions.get(&id) else {
+            continue;
+        };
         let Some(vis) = d.visible.as_deref().filter(|v| !v.is_empty()) else {
             assumed.push(format!(
                 "decision {id} has no visible block: shown whenever its category is; no claim"
@@ -252,7 +272,9 @@ pub fn derive_plan(
         if let Some(t) = &tag {
             exp["scope"] = json!(t);
         }
-        assumed.push(format!("decision {id} should appear at the plan's start: its visible block is expected true"));
+        assumed.push(format!(
+            "decision {id} should appear at the plan's start: its visible block is expected true"
+        ));
         claims.push(json!({"id": format!("D-{id}"), "says": format!("decision {id} appears (its visible block holds) ({}:{})", d.file, d.line),
             "expect": [exp]}));
     }
@@ -265,7 +287,9 @@ pub fn derive_plan(
     if claims.len() > 100 {
         let n = claims.len() - 100;
         claims.drain(99..claims.len() - 1);
-        assumed.push(format!("{n} claim(s) over the plan's limit of 100 were left out"));
+        assumed.push(format!(
+            "{n} claim(s) over the plan's limit of 100 were left out"
+        ));
     }
     let stamp = super::report::now_iso().replace([':', '-'], "");
     let mut plan = json!({"format": "hoi4-test-plan/1", "id": format!("derived-{}", &stamp[..15.min(stamp.len())]),

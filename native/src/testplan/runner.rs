@@ -268,7 +268,8 @@ fn norm_line(line: &str) -> String {
 }
 
 fn flag_json(f: &FlagUse, with_op: bool) -> Value {
-    let mut v = json!({"kind": f.kind, "id": f.id, "file": f.file, "line": f.line, "in_mod": f.in_mod});
+    let mut v =
+        json!({"kind": f.kind, "id": f.id, "file": f.file, "line": f.line, "in_mod": f.in_mod});
     if with_op {
         v["op"] = json!(f.op);
     }
@@ -328,7 +329,10 @@ impl<'a> Runner<'a> {
             .and_then(Value::as_str)
             .unwrap_or("plan")
             .to_string();
-        let not_covered = validation["not_covered"].as_array().cloned().unwrap_or_default();
+        let not_covered = validation["not_covered"]
+            .as_array()
+            .cloned()
+            .unwrap_or_default();
         let _ = std::fs::create_dir_all(out.join("screens"));
         let t0 = game.now();
         let mark: String = format!("plan-{plan_id}").chars().take(64).collect();
@@ -375,7 +379,9 @@ impl<'a> Runner<'a> {
         }
         if res.body["already_done"].as_bool().unwrap_or(false) {
             res.ok = false;
-            res.text = "the broker's repeat guard answered instead of the game (serve with MACPLAY_ALL=1)".into();
+            res.text =
+                "the broker's repeat guard answered instead of the game (serve with MACPLAY_ALL=1)"
+                    .into();
         }
         self.steps += 1;
         let files: Vec<String> = self
@@ -477,7 +483,10 @@ impl<'a> Runner<'a> {
     }
 
     fn out_of_time(&mut self) -> bool {
-        let mins = self.plan.as_ref().and_then(|p| p["budget"]["real_minutes"].as_f64());
+        let mins = self
+            .plan
+            .as_ref()
+            .and_then(|p| p["budget"]["real_minutes"].as_f64());
         match mins {
             Some(m) if m != 0.0 => self.game.now() - self.t0 > m * 60.0,
             _ => false,
@@ -502,7 +511,9 @@ impl<'a> Runner<'a> {
             let eid = ev.event.clone();
             let fe = idx.and_then(|i| eid.as_deref().and_then(|e| i.events.get(e)));
             // A title with trigger-chosen variants has no one key to compare with.
-            let title_key = fe.filter(|f| !f.title_conditional).and_then(|f| f.title.clone());
+            let title_key = fe
+                .filter(|f| !f.title_conditional)
+                .and_then(|f| f.title.clone());
             let mut texts: Vec<(String, String, Option<String>)> =
                 vec![("title".into(), ev.title.clone(), title_key)];
             // Shown options map to the file's by the script names the game reports; by index
@@ -512,7 +523,8 @@ impl<'a> Runner<'a> {
                 let key = if !ev.option_keys.is_empty() {
                     ev.option_keys.get(i).cloned().flatten()
                 } else if by_index {
-                    fe.and_then(|f| f.options.get(i)).and_then(|o| o.name.clone())
+                    fe.and_then(|f| f.options.get(i))
+                        .and_then(|o| o.name.clone())
                 } else {
                     None
                 };
@@ -809,7 +821,8 @@ impl<'a> Runner<'a> {
                         .flatten()
                         .filter(|p| p.op == "set")
                         .collect();
-                    let reads: Vec<&FlagUse> = idx.flags_read.get(flag).into_iter().flatten().collect();
+                    let reads: Vec<&FlagUse> =
+                        idx.flags_read.get(flag).into_iter().flatten().collect();
                     if !reads.is_empty() && sets.is_empty() {
                         let r = reads[0];
                         self.finding(
@@ -912,8 +925,12 @@ impl<'a> Runner<'a> {
                     if ch.get("read").is_some() && ch.get("delta").is_some() {
                         let args = ch["read"].get("args").cloned().unwrap_or_else(|| json!({}));
                         let tool = ch["read"]["tool"].as_str().unwrap_or("").to_string();
-                        let (r, _) = self.call(&tool, args, "read-before", &format!("{cid} before"));
-                        before.insert(i, path_get(&r.body, ch["read"]["path"].as_str().unwrap_or("")));
+                        let (r, _) =
+                            self.call(&tool, args, "read-before", &format!("{cid} before"));
+                        before.insert(
+                            i,
+                            path_get(&r.body, ch["read"]["path"].as_str().unwrap_or("")),
+                        );
                     }
                 }
             }
@@ -970,7 +987,11 @@ impl<'a> Runner<'a> {
             row["reason"] = json!(reason);
         } else if all_unknown {
             row["verdict"] = json!("NOT_CHECKABLE");
-            row["reason"] = json!(checks_of(&row).iter().filter_map(|x| x["not_checkable"].as_str()).collect::<Vec<_>>().join("; "));
+            row["reason"] = json!(checks_of(&row)
+                .iter()
+                .filter_map(|x| x["not_checkable"].as_str())
+                .collect::<Vec<_>>()
+                .join("; "));
         } else if oks.contains(&json!(false)) {
             row["verdict"] = json!("FAIL");
         } else if oks.contains(&Value::Null) {
@@ -1028,7 +1049,12 @@ impl<'a> Runner<'a> {
             if let Some(s) = ch["scope"].as_str().filter(|s| !s.is_empty()) {
                 args["scope"] = json!(s);
             }
-            let (r, row) = self.call("hoi4_check_trigger", args, "check", &format!("{cid} trigger"));
+            let (r, row) = self.call(
+                "hoi4_check_trigger",
+                args,
+                "check",
+                &format!("{cid} trigger"),
+            );
             let chk = check_of(&r.body).clone();
             let res = chk["result"].clone();
             let want = ch.get("is").cloned().unwrap_or(json!(true));
@@ -1038,7 +1064,10 @@ impl<'a> Runner<'a> {
             out["evidence"] = json!({"unmet": chk["unmet"], "step": row["n"]});
             if res.is_null() {
                 out["ok"] = json!(false);
-                out["note"] = json!(format!("the trigger was not answered: {}", cut(&r.text, 200)));
+                out["note"] = json!(format!(
+                    "the trigger was not answered: {}",
+                    cut(&r.text, 200)
+                ));
             }
         } else if let Some(want) = ch["event_open"].as_str() {
             let mut evs = last.map(open_events).unwrap_or_default();
@@ -1048,7 +1077,11 @@ impl<'a> Runner<'a> {
             if evs.is_empty() {
                 let native = self.native();
                 let tool = if native { "hoi4_events" } else { "hoi4_popups" };
-                let args = if native { json!({}) } else { json!({"action": "read"}) };
+                let args = if native {
+                    json!({})
+                } else {
+                    json!({"action": "read"})
+                };
                 let (r, _) = self.call(tool, args, "check", &format!("{cid} events"));
                 evs = open_events(&r.body);
             }
@@ -1063,7 +1096,8 @@ impl<'a> Runner<'a> {
             let hit: Vec<&Shown> = evs
                 .iter()
                 .filter(|e| {
-                    e.event.as_deref() == Some(want) || title.as_ref().is_some_and(|t| &e.title == t)
+                    e.event.as_deref() == Some(want)
+                        || title.as_ref().is_some_and(|t| &e.title == t)
                 })
                 .collect();
             out["observed"] = json!(evs
@@ -1081,9 +1115,25 @@ impl<'a> Runner<'a> {
                 }
                 if let Some(n) = ch["options"].as_u64() {
                     let hidden: Vec<String> = fe
-                        .map(|f| f.options.iter().filter_map(|o| o.trigger.clone().map(|t| format!("{}: {}", o.name.as_deref().unwrap_or("?"), cut(&t, 120)))).collect())
+                        .map(|f| {
+                            f.options
+                                .iter()
+                                .filter_map(|o| {
+                                    o.trigger.clone().map(|t| {
+                                        format!(
+                                            "{}: {}",
+                                            o.name.as_deref().unwrap_or("?"),
+                                            cut(&t, 120)
+                                        )
+                                    })
+                                })
+                                .collect()
+                        })
                         .unwrap_or_default();
-                    if e.options.len() as u64 != n && !hidden.is_empty() && (e.options.len() as u64) < n {
+                    if e.options.len() as u64 != n
+                        && !hidden.is_empty()
+                        && (e.options.len() as u64) < n
+                    {
                         // Options hidden by their trigger are not shown to this country: the count
                         // cannot be checked here (never a FAIL).
                         out["not_checkable"] = json!(format!("{} of {n} option(s) shown; options with a trigger may be hidden for this country: {}", e.options.len(), hidden.join("; ")));
@@ -1101,7 +1151,9 @@ impl<'a> Runner<'a> {
             out["ok"] = json!(real.is_empty());
             let mut notes: Vec<String> = real.iter().map(|p| p.to_string()).collect();
             if conditional && ch["title_from_loc"] == true {
-                notes.push("the title has trigger-chosen variants: not compared with one loc key".into());
+                notes.push(
+                    "the title has trigger-chosen variants: not compared with one loc key".into(),
+                );
             }
             if !notes.is_empty() {
                 out["note"] = json!(notes.join("; "));
@@ -1184,7 +1236,12 @@ impl<'a> Runner<'a> {
             if sc["panel"].as_str().is_some_and(|p| !p.is_empty()) && self.native() {
                 args["panel"] = sc["panel"].clone();
             }
-            let (r, row) = self.call("hoi4_screenshot", args, "check", &format!("{cid} screenshot"));
+            let (r, row) = self.call(
+                "hoi4_screenshot",
+                args,
+                "check",
+                &format!("{cid} screenshot"),
+            );
             let files: Vec<String> = row["files"]
                 .as_array()
                 .into_iter()
@@ -1200,11 +1257,24 @@ impl<'a> Runner<'a> {
             out["look_for"] = ch["look_for"].clone();
             out["evidence"] = json!({"screenshot": files.first()});
             if files.is_empty() {
-                out["note"] = json!(format!("no screenshot file came back: {}", cut(&r.text, 160)));
+                out["note"] = json!(format!(
+                    "no screenshot file came back: {}",
+                    cut(&r.text, 160)
+                ));
             } else {
                 // Mechanical detectors first: the interface text read of what is on screen.
-                if self.tools.names.as_ref().is_some_and(|n| n.contains("hoi4_ui_text")) {
-                    let (t, _) = self.call("hoi4_ui_text", json!({}), "check", &format!("{cid} ui text"));
+                if self
+                    .tools
+                    .names
+                    .as_ref()
+                    .is_some_and(|n| n.contains("hoi4_ui_text"))
+                {
+                    let (t, _) = self.call(
+                        "hoi4_ui_text",
+                        json!({}),
+                        "check",
+                        &format!("{cid} ui text"),
+                    );
                     let cands: Vec<Value> = t.body["candidates"]
                         .as_array()
                         .into_iter()
@@ -1214,7 +1284,9 @@ impl<'a> Runner<'a> {
                         .collect();
                     if t.ok && !cands.is_empty() {
                         out["ok"] = json!(false);
-                        out["note"] = json!("the interface text detector found text the game did not resolve");
+                        out["note"] = json!(
+                            "the interface text detector found text the game did not resolve"
+                        );
                         out["evidence"]["detector"] = json!(cands);
                     }
                 }
@@ -1264,7 +1336,11 @@ impl<'a> Runner<'a> {
             let evs = open_events(&r.body);
             self.look_at_events(&evs, &rep, sweeps);
             let fe = self.idx.and_then(|i| i.events.get(&event));
-            if !evs.iter().any(|e| e.event.as_deref() == Some(event.as_str())) && self.native() {
+            if !evs
+                .iter()
+                .any(|e| e.event.as_deref() == Some(event.as_str()))
+                && self.native()
+            {
                 let open: Vec<Value> = evs.iter().map(|e| json!(e.event)).collect();
                 self.finding(
                     "major",
@@ -1288,7 +1364,11 @@ impl<'a> Runner<'a> {
             {
                 // The option is not offered in this state (its trigger is false): not a defect.
                 let trig = fe
-                    .and_then(|f| f.options.iter().find(|o| o.name.as_deref() == it["option_key"].as_str()))
+                    .and_then(|f| {
+                        f.options
+                            .iter()
+                            .find(|o| o.name.as_deref() == it["option_key"].as_str())
+                    })
                     .and_then(|o| o.trigger.clone())
                     .unwrap_or_default();
                 self.not_covered.push(json!({"item": format!("event_option {about}"), "reason": format!("NOT_CHECKABLE: the option is not shown to this country in this state; its trigger: {}", cut(&trig, 200))}));
@@ -1303,8 +1383,10 @@ impl<'a> Runner<'a> {
                 if !c.ok {
                     // A choose that fails is the tool's or the input's problem, not the mod's:
                     // reported apart from the findings.
-                    self.tool_problems.push(json!({"tool": ctool, "what": format!("choosing {about} failed"),
-                        "answer": cut(&c.text, 200), "step": crow["n"], "key": it["option_key"]}));
+                    self.tool_problems.push(
+                        json!({"tool": ctool, "what": format!("choosing {about} failed"),
+                        "answer": cut(&c.text, 200), "step": crow["n"], "key": it["option_key"]}),
+                    );
                 }
                 self.drain_events(&rep, sweeps);
             }
@@ -1322,7 +1404,8 @@ impl<'a> Runner<'a> {
             if let Some(t) = it["tag"].as_str().filter(|t| !t.is_empty()) {
                 args["scope"] = json!(t);
             }
-            if let Err(r) = v::check_tools(&json!({"trigger": trigger}), &self.server, &self.tools) {
+            if let Err(r) = v::check_tools(&json!({"trigger": trigger}), &self.server, &self.tools)
+            {
                 self.not_covered
                     .push(json!({"item": format!("trigger {about}"), "reason": r.reason}));
                 return;
@@ -1360,7 +1443,12 @@ impl<'a> Runner<'a> {
                 if self.tools.names.is_some() && !self.tools.has("hoi4_popups") {
                     return;
                 }
-                let (r, _) = self.call("hoi4_popups", json!({"action": "read"}), "drain", "open popups");
+                let (r, _) = self.call(
+                    "hoi4_popups",
+                    json!({"action": "read"}),
+                    "drain",
+                    "open popups",
+                );
                 let evs = open_events(&r.body);
                 if evs.is_empty() {
                     return;
@@ -1497,7 +1585,12 @@ impl<'a> Runner<'a> {
                     .push(json!({"item": format!("sweep {about}"), "reason": "no hoi4_time"}));
                 return;
             }
-            self.call("hoi4_time", json!({"paused": false}), "sweep", &format!("{about} unpause"));
+            self.call(
+                "hoi4_time",
+                json!({"paused": false}),
+                "sweep",
+                &format!("{about} unpause"),
+            );
             let mut left = secs;
             while left > 0.0 && self.stopped.is_none() {
                 self.game.sleep(left.min(15.0));
@@ -1506,7 +1599,12 @@ impl<'a> Runner<'a> {
                     return;
                 }
             }
-            self.call("hoi4_time", json!({"paused": true}), "sweep", &format!("{about} pause"));
+            self.call(
+                "hoi4_time",
+                json!({"paused": true}),
+                "sweep",
+                &format!("{about} pause"),
+            );
             self.drain_events(&repro(Vec::new()), &["event_text".into(), "loc".into()]);
         } else {
             let days = self
@@ -1515,7 +1613,12 @@ impl<'a> Runner<'a> {
                 .and_then(|p| p["budget"]["game_days"].as_i64())
                 .filter(|d| *d != 0)
                 .unwrap_or(30);
-            self.call("hoi4_time", json!({"action": "step", "days": days}), "sweep", &format!("{about} {days} days"));
+            self.call(
+                "hoi4_time",
+                json!({"action": "step", "days": days}),
+                "sweep",
+                &format!("{about} {days} days"),
+            );
             self.alive(&format!("{about} ({days} days)"));
         }
     }
@@ -1584,7 +1687,11 @@ impl<'a> Runner<'a> {
         };
         self.not_covered.extend(cut);
         if self.idx.is_some() {
-            let files: Vec<Value> = items.iter().filter(|i| i["live"] != true).cloned().collect();
+            let files: Vec<Value> = items
+                .iter()
+                .filter(|i| i["live"] != true)
+                .cloned()
+                .collect();
             self.files_phase(&files);
         }
         self.start();
@@ -1613,15 +1720,15 @@ impl<'a> Runner<'a> {
                     .stopped
                     .clone()
                     .unwrap_or_else(|| "budget: real minutes spent".into());
-                self.claims.push(json!({"id": cid, "says": c["says"], "verdict": "NOT_RUN", "reason": reason}));
+                self.claims.push(
+                    json!({"id": cid, "says": c["says"], "verdict": "NOT_RUN", "reason": reason}),
+                );
                 continue;
             }
             let row = self.run_claim(&c, refused.get(&cid).map(String::as_str), &sweeps);
             let failed = row["verdict"] == "FAIL";
             self.claims.push(row);
-            if failed
-                && (c["blocker"] == true || blockers.contains(&format!("claim:{cid}")))
-            {
+            if failed && (c["blocker"] == true || blockers.contains(&format!("claim:{cid}"))) {
                 self.stopped = Some(format!("blocker claim {cid} failed"));
             }
             // What is left open is answered before the next claim acts; a next claim with no

@@ -87,7 +87,8 @@ pub trait Commands: Send + Sync {
         _process: &dyn Process,
     ) -> Option<std::sync::Arc<crate::fair_guard::Facts>> {
         None
-    }    /// The running game's install folder and its enabled mods (descriptor name, folder), for
+    }
+    /// The running game's install folder and its enabled mods (descriptor name, folder), for
     /// hoi4_test; None when this adapter cannot tell.
     fn test_content(
         &self,
@@ -230,7 +231,10 @@ impl crate::testplan::Host for TestHost<'_> {
     }
     fn call(&self, name: &str, args: &Value) -> Result<Value> {
         if name == crate::testplan::TOOL {
-            return Err(Error::new("invalid_arguments", "a test plan cannot call hoi4_test"));
+            return Err(Error::new(
+                "invalid_arguments",
+                "a test plan cannot call hoi4_test",
+            ));
         }
         self.server.call(name, args, self.commands)
     }

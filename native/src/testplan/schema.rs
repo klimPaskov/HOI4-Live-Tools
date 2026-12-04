@@ -110,19 +110,37 @@ pub fn validate(schema: &Value, value: &Value, path: &str) -> Result<Value, Stri
             return Err(format!("{path}: must be <= {}, got {x}", s["maximum"]));
         }
         if lim("exclusiveMinimum").is_some_and(|m| x <= m) {
-            return Err(format!("{path}: must be > {}, got {x}", s["exclusiveMinimum"]));
+            return Err(format!(
+                "{path}: must be > {}, got {x}",
+                s["exclusiveMinimum"]
+            ));
         }
         if lim("exclusiveMaximum").is_some_and(|m| x >= m) {
-            return Err(format!("{path}: must be < {}, got {x}", s["exclusiveMaximum"]));
+            return Err(format!(
+                "{path}: must be < {}, got {x}",
+                s["exclusiveMaximum"]
+            ));
         }
     }
     if let Some(text) = value.as_str() {
         let n = text.chars().count() as u64;
-        if s.get("minLength").and_then(Value::as_u64).is_some_and(|m| n < m) {
-            return Err(format!("{path}: must have at least {} characters", s["minLength"]));
+        if s.get("minLength")
+            .and_then(Value::as_u64)
+            .is_some_and(|m| n < m)
+        {
+            return Err(format!(
+                "{path}: must have at least {} characters",
+                s["minLength"]
+            ));
         }
-        if s.get("maxLength").and_then(Value::as_u64).is_some_and(|m| n > m) {
-            return Err(format!("{path}: must have at most {} characters", s["maxLength"]));
+        if s.get("maxLength")
+            .and_then(Value::as_u64)
+            .is_some_and(|m| n > m)
+        {
+            return Err(format!(
+                "{path}: must have at most {} characters",
+                s["maxLength"]
+            ));
         }
         if let Some(p) = s.get("pattern").and_then(Value::as_str) {
             if !pattern_search(p, text) {
@@ -132,10 +150,19 @@ pub fn validate(schema: &Value, value: &Value, path: &str) -> Result<Value, Stri
     }
     if let Some(list) = value.as_array() {
         let n = list.len() as u64;
-        if s.get("minItems").and_then(Value::as_u64).is_some_and(|m| n < m) {
-            return Err(format!("{path}: must have at least {} items", s["minItems"]));
+        if s.get("minItems")
+            .and_then(Value::as_u64)
+            .is_some_and(|m| n < m)
+        {
+            return Err(format!(
+                "{path}: must have at least {} items",
+                s["minItems"]
+            ));
         }
-        if s.get("maxItems").and_then(Value::as_u64).is_some_and(|m| n > m) {
+        if s.get("maxItems")
+            .and_then(Value::as_u64)
+            .is_some_and(|m| n > m)
+        {
             return Err(format!("{path}: must have at most {} items", s["maxItems"]));
         }
         if s.get("uniqueItems") == Some(&Value::Bool(true)) {
@@ -155,7 +182,10 @@ pub fn validate(schema: &Value, value: &Value, path: &str) -> Result<Value, Stri
     }
     if let Some(obj) = value.as_object() {
         let empty = Map::new();
-        let props = s.get("properties").and_then(Value::as_object).unwrap_or(&empty);
+        let props = s
+            .get("properties")
+            .and_then(Value::as_object)
+            .unwrap_or(&empty);
         let mut out = Map::new();
         for (k, v) in obj {
             if let Some(sub) = props.get(k) {
@@ -185,7 +215,12 @@ pub fn validate(schema: &Value, value: &Value, path: &str) -> Result<Value, Stri
                 }
             }
         }
-        for k in s.get("required").and_then(Value::as_array).into_iter().flatten() {
+        for k in s
+            .get("required")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+        {
             if let Some(k) = k.as_str() {
                 if !out.contains_key(k) {
                     return Err(format!("{}: is required", join(path, k)));
@@ -252,7 +287,10 @@ impl P<'_> {
         match c {
             'd' => Atom::Class(vec![('0', '9')], false),
             'w' => Atom::Class(vec![('a', 'z'), ('A', 'Z'), ('0', '9'), ('_', '_')], false),
-            's' => Atom::Class(vec![(' ', ' '), ('\t', '\t'), ('\n', '\n'), ('\r', '\r')], false),
+            's' => Atom::Class(
+                vec![(' ', ' '), ('\t', '\t'), ('\n', '\n'), ('\r', '\r')],
+                false,
+            ),
             c => Atom::Char(c),
         }
     }
@@ -427,10 +465,7 @@ pub fn pattern_search(pattern: &str, text: &str) -> bool {
     };
     let alts = p.alts();
     let s: Vec<char> = text.chars().collect();
-    (0..=s.len()).any(|start| {
-        alts.iter()
-            .any(|a| seq(a, &s, start, &mut |_| true))
-    })
+    (0..=s.len()).any(|start| alts.iter().any(|a| seq(a, &s, start, &mut |_| true)))
 }
 
 #[cfg(test)]
@@ -442,9 +477,15 @@ mod tests {
         assert!(!pattern_search("^[A-Z][A-Z0-9]{2}$", "GERM"));
         assert!(pattern_search("^[A-Za-z0-9_.-]+$", "pls-rearm.1"));
         assert!(!pattern_search("^[A-Za-z0-9_.-]+$", "a b"));
-        assert!(pattern_search("^(crash|claim:[A-Za-z0-9_.-]+)$", "claim:C1"));
+        assert!(pattern_search(
+            "^(crash|claim:[A-Za-z0-9_.-]+)$",
+            "claim:C1"
+        ));
         assert!(pattern_search("^(crash|claim:[A-Za-z0-9_.-]+)$", "crash"));
-        assert!(!pattern_search("^(crash|claim:[A-Za-z0-9_.-]+)$", "crashes"));
+        assert!(!pattern_search(
+            "^(crash|claim:[A-Za-z0-9_.-]+)$",
+            "crashes"
+        ));
         assert!(pattern_search("^hoi4_[a-z0-9_]+$", "hoi4_economy"));
         assert!(!pattern_search("^hoi4_[a-z0-9_]+$", "hoi4_"));
     }
@@ -456,6 +497,11 @@ mod tests {
         let v = validate(&s, &plan, "plan").unwrap();
         assert_eq!(v["claims"][0]["expect"][0]["is"], true);
         assert_eq!(v["explore"]["max_items"], 60);
-        assert!(validate(&s, &serde_json::json!({"format":"hoi4-test-plan/1","id":"x","claims":[{"id":"C1"}]}), "plan").is_err());
+        assert!(validate(
+            &s,
+            &serde_json::json!({"format":"hoi4-test-plan/1","id":"x","claims":[{"id":"C1"}]}),
+            "plan"
+        )
+        .is_err());
     }
 }
