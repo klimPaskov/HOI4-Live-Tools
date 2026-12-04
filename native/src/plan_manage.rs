@@ -3673,8 +3673,9 @@ fn trade_judge_rule(
             && !accept["until"].is_null()
         {
             let cheapest = world.price.values().copied().fold(1.0, f64::min);
-            let value = (short_factories > 0.0)
-                .then(|| worth_buying(deficit, short_factories, cheapest, civ_worth, world.block()));
+            let value = (short_factories > 0.0).then(|| {
+                worth_buying(deficit, short_factories, cheapest, civ_worth, world.block())
+            });
             match value {
                 Some((true, said)) => {
                     overruled = Some(format!(
@@ -3715,7 +3716,10 @@ fn trade_judge_rule(
         // a refused seller whose offer moved is a new situation: its fact and the ledger's record
         // of the refused order go, so it is asked again (once)
         for country in changed {
-            state.manage.trade_refused.remove(&refused_key(&resource, &country));
+            state
+                .manage
+                .trade_refused
+                .remove(&refused_key(&resource, &country));
             let (r, c) = (resource.clone(), country.to_lowercase());
             state.ledger_forget_where("hoi4_trade_set", |a| {
                 text(&a["resource"]) == r && text(&a["country"]).trim().to_lowercase() == c
@@ -3725,7 +3729,13 @@ fn trade_judge_rule(
         excluded.extend(resting);
         let best_price = ranked.first().map_or(1.0, |(s, _)| world.price(&s.country));
         let buy = if short_factories > 0.0 {
-            worth_buying(deficit, short_factories, best_price, civ_worth, world.block())
+            worth_buying(
+                deficit,
+                short_factories,
+                best_price,
+                civ_worth,
+                world.block(),
+            )
         } else {
             // a country-wide need no line shows (coal for energy, oil for fuel): bought
             (
@@ -4095,10 +4105,10 @@ fn trade_cut_step(
         // the window's block, learned: the next cut is judged in it (the next day)
         state.manage.trade_block = Some(high - low);
     } else {
-        state.manage.trade_refused.insert(
-            cut_key,
-            (super::plan_military::code(&why).to_string(), -1),
-        );
+        state
+            .manage
+            .trade_refused
+            .insert(cut_key, (super::plan_military::code(&why).to_string(), -1));
     }
     if todo.len() > 1 || !ok {
         // the next surplus (or this one again) the next game day
@@ -16978,8 +16988,10 @@ mod tests {
                 "hoi4_trade" => Ok(self.view.borrow().clone()),
                 "hoi4_resources" => Ok(json!({"resources": {"tungsten": {"shortage":
                     {"short": true, "deficit": 15.0}}}, "fuel": {"ratio": 0.9}})),
-                "hoi4_production_shortages" => Ok(json!({"lines": [{"equipment": "artillery_equipment_1",
-                    "factories": 30, "short_of": ["tungsten"]}]})),
+                "hoi4_production_shortages" => {
+                    Ok(json!({"lines": [{"equipment": "artillery_equipment_1",
+                    "factories": 30, "short_of": ["tungsten"]}]}))
+                }
                 _ => Ok(json!({})),
             }
         }
@@ -17001,7 +17013,12 @@ mod tests {
             .borrow()
             .iter()
             .filter(|(n, _)| n == "hoi4_trade_set")
-            .map(|(_, a)| (text(&a["country"]).to_string(), a["amount"].as_i64().unwrap_or(-1)))
+            .map(|(_, a)| {
+                (
+                    text(&a["country"]).to_string(),
+                    a["amount"].as_i64().unwrap_or(-1),
+                )
+            })
             .collect()
     }
 
@@ -17066,7 +17083,8 @@ mod tests {
             vec![("Sweden".to_string(), 16), ("Portugal".to_string(), 16)]
         );
         assert!(
-            note_of(&state, "trade").is_some_and(|n| n.contains("not asked again until its offer changes")),
+            note_of(&state, "trade")
+                .is_some_and(|n| n.contains("not asked again until its offer changes")),
             "{:?}",
             note_of(&state, "trade")
         );
