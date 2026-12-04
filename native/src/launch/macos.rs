@@ -2259,7 +2259,10 @@ impl MacClock {
             return Ok(full);
         }
         if name == legibility_tool::TOOL {
-            allowed(args, &["op", "query", "template", "symbol", "styles", "region"])?;
+            allowed(
+                args,
+                &["op", "query", "template", "symbol", "styles", "region"],
+            )?;
             if args.get("op").and_then(Value::as_str) != Some("show") {
                 return legibility_tool::run(process, args);
             }

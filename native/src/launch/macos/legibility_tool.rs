@@ -12,8 +12,8 @@
 
 use super::{armies, mapdata, template_get};
 use crate::error::{Error, Result};
-use crate::platform::Process;
 use crate::legibility::{self, Icon, TemplateIn, UnitDef};
+use crate::platform::Process;
 use serde_json::{json, Map, Value};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -230,14 +230,21 @@ pub(super) fn run(process: &dyn Process, args: &Map<String, Value>) -> Result<Va
                 .flatten()
                 .find(|t| t["template"] == template)
                 .cloned()
-                .ok_or_else(|| Error::new("template_unknown", format!("No own template named \"{template}\"")))?;
+                .ok_or_else(|| {
+                    Error::new(
+                        "template_unknown",
+                        format!("No own template named \"{template}\""),
+                    )
+                })?;
             let mut symbol = row["symbol"].clone();
             if let Some(n) = args.get("symbol").and_then(Value::as_u64) {
                 let icons = icons(&content);
                 let icon = icons
                     .iter()
                     .find(|i| u64::from(i.index) == n)
-                    .ok_or_else(|| Error::new("symbol_unknown", format!("No template symbol {n}")))?;
+                    .ok_or_else(|| {
+                        Error::new("symbol_unknown", format!("No template symbol {n}"))
+                    })?;
                 let unit_type = row["unit_type"].as_str().unwrap_or("");
                 if icon.shows.is_some() && !legibility::request_fits(icon, unit_type) {
                     return Err(Error::new(
