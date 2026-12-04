@@ -159,9 +159,11 @@ pub(super) fn ready(
     peak: f64,
     cap: f64,
     flat: bool,
+    org_flat: bool,
 ) -> Result<(), String> {
     let mut short = Vec::new();
-    if peak > 0.0 && r.org_fighting < defs.org_careful * peak {
+    // organisation that stood a game day without rising holds nothing (`org_stalled`)
+    if peak > 0.0 && r.org_fighting < defs.org_careful * peak && !org_flat {
         short.push(format!(
             "organisation {:.0} of the {:.0} the careful attack needs ({:.2} of {peak:.0})",
             r.org_fighting,
@@ -293,35 +295,37 @@ mod tests {
             battles: 0,
             lost: 0,
         };
-        assert_eq!(ready(&defs(), &r, 70.0, 0.38, false), Ok(()));
+        assert_eq!(ready(&defs(), &r, 70.0, 0.38, false, false), Ok(()));
         let worn = Reading {
             org_fighting: 50.0,
             ..r.clone()
         };
-        assert!(ready(&defs(), &worn, 70.0, 0.38, false)
+        assert!(ready(&defs(), &worn, 70.0, 0.38, false, false)
             .unwrap_err()
             .contains("organisation 50"));
+        // organisation that stood a day without rising is not waited for (w169b)
+        assert_eq!(ready(&defs(), &worn, 70.0, 0.38, false, true), Ok(()));
         let unplanned = Reading {
             planning: Some(0.12),
             ..r.clone()
         };
-        assert!(ready(&defs(), &unplanned, 70.0, 0.38, false)
+        assert!(ready(&defs(), &unplanned, 70.0, 0.38, false, false)
             .unwrap_err()
             .contains("planning 0.12 of 0.38"));
         // planning that stopped rising for a day stands at the cap where it is
-        assert_eq!(ready(&defs(), &unplanned, 70.0, 0.38, true), Ok(()));
+        assert_eq!(ready(&defs(), &unplanned, 70.0, 0.38, true, false), Ok(()));
         // nothing read: nothing held
         let unread = Reading {
             planning: None,
             ..r
         };
-        assert_eq!(ready(&defs(), &unread, 0.0, 0.38, false), Ok(()));
+        assert_eq!(ready(&defs(), &unread, 0.0, 0.38, false, false), Ok(()));
         // planning at nothing (no order holds it): not waited for
         let none = Reading {
             planning: Some(0.0),
             ..unread
         };
-        assert_eq!(ready(&defs(), &none, 0.0, 0.38, false), Ok(()));
+        assert_eq!(ready(&defs(), &none, 0.0, 0.38, false, false), Ok(()));
     }
 
     #[test]

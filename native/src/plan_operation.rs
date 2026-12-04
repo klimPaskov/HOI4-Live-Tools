@@ -2053,6 +2053,7 @@ fn ready_pace(
                 }
                 refined(state, id, &u.name, now);
                 state.done.insert(hk, now);
+                org_stall_clear(state, id, "rsorg", &u.name);
                 state.done.remove(&ek);
                 let line = format!(
                     "{}: {why}: it stops its arrow and rests (front and line kept) until its \
@@ -2078,8 +2079,25 @@ fn ready_pace(
     };
     let waited = now.saturating_sub(since);
     let (_, rest_max) = op_limits(plan, op);
+    // a rest whose organisation stood a game day without rising gains nothing more
+    let org_flat = org_stall_read(state, id, "rsorg", &u.name, r.org_fighting, now);
     match ready::rested(&defs, &r, peak) {
+        Err(short) if org_flat => {
+            state.done.remove(&hk);
+            org_stall_clear(state, id, "rsorg", &u.name);
+            state.op_notes.insert(
+                nk,
+                format!(
+                    "{}: rested {:.1} days: its organisation stood a day without rising ({short}): \
+                     waiting gains none, the attack goes on",
+                    u.name,
+                    waited as f64 / DAY as f64
+                ),
+            );
+            Ok(Paced::Go)
+        }
         Ok(()) => {
+            org_stall_clear(state, id, "rsorg", &u.name);
             state.done.remove(&hk);
             state.op_notes.insert(
                 nk,
@@ -2097,6 +2115,7 @@ fn ready_pace(
         }
         Err(short) if waited >= rest_max => {
             state.done.remove(&hk);
+            org_stall_clear(state, id, "rsorg", &u.name);
             state.op_notes.insert(
                 nk,
                 format!(
@@ -2119,6 +2138,52 @@ fn ready_pace(
             Ok(Paced::Held)
         }
     }
+}
+
+/// THE ORGANISATION STANDS STILL (pure): the highest fighting organisation read during a wait (in
+/// hundredths, with the hour it was first read) and whether it stood a game day without a new
+/// high. A wait for organisation that does not rise gains nothing: what holds it down (supply,
+/// attrition, weather) is not cured by waiting, so the bar is no longer waited for. w169b
+/// (29 Nov 2026): Panzergruppe Ost waited W+1.9 to W+10.3 for 20 of 24 at 19, 18, 18, 19 on a
+/// start line fed at 23-34%; w163b: Army Group 2 rested 7.1 days for a share it never reached.
+pub(super) fn org_stalled(
+    high: Option<(i64, GameHour)>,
+    org: i64,
+    now: GameHour,
+) -> ((i64, GameHour), bool) {
+    match high {
+        Some((h, at)) if org <= h => ((h, at), now.saturating_sub(at) >= DAY),
+        _ => ((org, now), false),
+    }
+}
+
+/// `org_stalled` kept in the done-memory under `op:<id>:<what>high:<unit>` / `<what>highat:`.
+fn org_stall_read(
+    state: &mut State,
+    id: &str,
+    what: &str,
+    unit: &str,
+    org: f64,
+    now: GameHour,
+) -> bool {
+    let (hk, ak) = (
+        key(id, &format!("{what}high:{unit}")),
+        key(id, &format!("{what}highat:{unit}")),
+    );
+    let high = state
+        .done
+        .get(&hk)
+        .copied()
+        .zip(state.done.get(&ak).copied());
+    let ((h, at), stalled) = org_stalled(high, (org * 100.0).round() as i64, now);
+    state.done.insert(hk, h);
+    state.done.insert(ak, at);
+    stalled
+}
+
+fn org_stall_clear(state: &mut State, id: &str, what: &str, unit: &str) {
+    state.done.remove(&key(id, &format!("{what}high:{unit}")));
+    state.done.remove(&key(id, &format!("{what}highat:{unit}")));
 }
 
 /// THE PHASE COMMENCES READY (war engineer 146): at war an attacker of the operation that has
@@ -2164,9 +2229,14 @@ fn commence_wait(
     let defs = attack_defines(state, tools, now)?;
     let r = ready_reading(tools, u, roster, false)?;
     let (peak, cap, flat) = ready_peaks(state, id, u, &r, &defs, now);
+    if !state.done.contains_key(&wk) {
+        org_stall_clear(state, id, "cmorg", &u.name);
+    }
     let first = *state.done.entry(wk.clone()).or_insert(now);
     let waited = now.saturating_sub(first);
-    match ready::ready(&defs, &r, peak, cap, flat) {
+    // organisation that stood a day without rising is not waited for (its cause is not time)
+    let org_flat = org_stall_read(state, id, "cmorg", &u.name, r.org_fighting, now);
+    match ready::ready(&defs, &r, peak, cap, flat, org_flat) {
         Err(short) if waited < rest_max => {
             let note = format!(
                 "operation {id}: {} waits to commence its attack for {short} ({:.1} of at most \
@@ -2180,16 +2250,22 @@ fn commence_wait(
         }
         out => {
             state.done.remove(&wk);
+            org_stall_clear(state, id, "cmorg", &u.name);
             state.done.insert(ck, now);
             state.op_notes.insert(
                 nk,
                 match out {
                     Ok(()) => format!(
                         "operation {id}: {} commences ready after {:.1} days (organisation {:.0} \
-                         of {peak:.0}, planning {})",
+                         of {peak:.0}{}, planning {})",
                         u.name,
                         waited as f64 / DAY as f64,
                         r.org_fighting,
+                        if org_flat && peak > 0.0 && r.org_fighting < defs.org_careful * peak {
+                            ": it stood a day without rising, waiting gains none"
+                        } else {
+                            ""
+                        },
                         r.planning
                             .map_or("unread".to_string(), |p| format!("{p:.2}"))
                     ),
@@ -11915,6 +11991,10 @@ fn border_fronts(
         if fronts.is_empty() {
             continue;
         }
+        // 0a. the border a capitulation opened is the next enemy's front, all of it
+        if let Some(line) = capitulation_redraw(state, tools, id, u, &fronts, wars, lease, now)? {
+            return Ok(Some(line));
+        }
         // 0. A MISSING BORDER PIECE: an enemy of the unit's front whose border lies in its own
         // states and that no root of the unit faces (a root drawn on another country's section,
         // or a piece the front never took) gets a root of its own by command once its war is on
@@ -12123,6 +12203,183 @@ fn border_fronts(
             border_draw_rest(state, id, &u.name, fid, now);
             return Ok(Some(out));
         }
+    }
+    Ok(None)
+}
+
+/// THE NEW BORDER AFTER A CAPITULATION (pure). `held`: own states the out enemy owned that now
+/// border the next enemy; `theirs`: the next enemy's states. Over the province graph `g`: the
+/// next enemy's provinces that touch the held states (the newly held border) and those the
+/// fronts' provinces touch. Some((the front to give the whole new border, its state to click,
+/// faced, border)) when part of the new border is faced by no front of the unit: the front that
+/// faces most of it (then the one with most divisions); None when the fronts face all of it.
+fn capitulation_gap(
+    g: &HashMap<i64, ground::Prov>,
+    held: &HashSet<i64>,
+    theirs: &HashSet<i64>,
+    fronts: &[Value],
+) -> Option<(i64, i64, usize, usize)> {
+    let enemy: HashSet<i64> = g
+        .iter()
+        .filter(|(_, r)| theirs.contains(&r.state))
+        .map(|(p, _)| *p)
+        .collect();
+    let touched = |own: &mut dyn Iterator<Item = i64>| -> HashSet<i64> {
+        own.flat_map(|p| {
+            g.get(&p)
+                .map(|r| r.borders.iter().map(|(q, _)| *q).collect::<Vec<_>>())
+                .unwrap_or_default()
+        })
+        .filter(|q| enemy.contains(q))
+        .collect()
+    };
+    let border = touched(
+        &mut g
+            .iter()
+            .filter(|(_, r)| held.contains(&r.state))
+            .map(|(p, _)| *p),
+    );
+    if border.is_empty() {
+        return None;
+    }
+    let mut faced: HashSet<i64> = HashSet::new();
+    let mut best: Option<(usize, i64, i64)> = None;
+    for f in fronts {
+        let Some(fid) = f["id"].as_i64() else {
+            continue;
+        };
+        let mine = touched(&mut front_provinces(f, g, &enemy).into_iter());
+        let on = mine.intersection(&border).count();
+        faced.extend(mine.intersection(&border).copied());
+        let rank = (on, f["divisions"].as_i64().unwrap_or(0), -fid);
+        if best.is_none_or(|b| rank > b) {
+            best = Some(rank);
+        }
+    }
+    if faced.len() >= border.len() {
+        return None;
+    }
+    let fid = -best?.2;
+    // the click: the next enemy's state that holds most of the unfaced border
+    let mut by_state: HashMap<i64, usize> = HashMap::new();
+    for p in border.difference(&faced) {
+        if let Some(r) = g.get(p) {
+            *by_state.entry(r.state).or_default() += 1;
+        }
+    }
+    let click = by_state
+        .into_iter()
+        .max_by_key(|(s, n)| (*n, -*s))
+        .map(|(s, _)| s)?;
+    Some((fid, click, faced.len(), border.len()))
+}
+
+/// THE FRONT FOLLOWS THE BORDER A CAPITULATION OPENED (by command). When an enemy of the
+/// operation is out (`op:<id>:out:<TAG>`) and its states we now hold border the unit's next
+/// enemy, a front of the unit that faces only part of that new border is given the whole of it
+/// (`hoi4_army_front against` the next enemy on those states, `replace_order`: the front keeps
+/// its id, its divisions and its arrows); REDRAWS tries per unit and out enemy, once a game day.
+/// Line armies and groups only (the armour keeps its narrow front). w169a (29 Nov 2026): Holland
+/// capitulated at W+6.5; Army Group 1's front 130, drawn against Holland, faced 2-4 of the 7
+/// Belgian provinces on the Dutch-Belgian border (6598, 6560, 11419, 9574, 11519, 6537, 3488)
+/// with 59 divisions behind 4 engaged until W+14 ('the line is narrower than the force'), and
+/// Belgium held all 86 of its victory points. The missing-piece check saw Belgium faced (it is
+/// a yes or no per country), so nothing was redrawn.
+#[allow(clippy::too_many_arguments)]
+fn capitulation_redraw(
+    state: &mut State,
+    tools: &dyn Tools,
+    id: &str,
+    u: &Unit,
+    fronts: &[Value],
+    wars: &Value,
+    lease: &str,
+    now: GameHour,
+) -> Result<Option<String>> {
+    if !matches!(u.role, Role::Group | Role::Line) || u.enemy.is_empty() {
+        return Ok(None);
+    }
+    let at_war = war_tags(wars);
+    if !at_war.contains(&u.enemy) {
+        return Ok(None);
+    }
+    let pre = key(id, "out:");
+    let outs: Vec<String> = state
+        .done
+        .keys()
+        .filter_map(|k| k.strip_prefix(&pre).map(str::to_string))
+        .filter(|t| *t != u.enemy)
+        .collect();
+    if outs.is_empty() || state.skipped(now, "opcapredraw", &u.name) {
+        return Ok(None);
+    }
+    state.skip(now, "opcapredraw", &u.name, DAY);
+    let borders: Vec<&Value> = list(wars, "borders")
+        .iter()
+        .filter(|b| text(&b["neighbour_tag"]) == u.enemy)
+        .collect();
+    let ours: HashSet<i64> = borders
+        .iter()
+        .flat_map(|b| ints(&b["own_border_states"]))
+        .collect();
+    let theirs: HashSet<i64> = borders
+        .iter()
+        .flat_map(|b| ints(&b["neighbour_states"]))
+        .collect();
+    for o in &outs {
+        let rk = key(id, &format!("capredraw:{}:{o}", u.name));
+        let n = state.done.get(&rk).copied().unwrap_or(0);
+        if n >= REDRAWS {
+            continue;
+        }
+        // the out enemy's own states that we hold on the next enemy's border
+        let Ok(read) = tools.call("hoi4_states", &json!({"query": o})) else {
+            continue;
+        };
+        let held: HashSet<i64> = list(&read, "states")
+            .iter()
+            .filter(|r| r["owner"].as_str().is_none_or(|w| w == o.as_str()))
+            .filter_map(|r| r["state_id"].as_i64())
+            .filter(|s| ours.contains(s))
+            .collect();
+        if held.is_empty() {
+            continue;
+        }
+        let mut ask: Vec<i64> = held.iter().chain(theirs.iter()).copied().collect();
+        ask.extend(fronts.iter().flat_map(|f| ints(&f["line"]["states"])));
+        let mut seen = HashSet::new();
+        ask.retain(|s| seen.insert(*s));
+        ask.sort_unstable();
+        ask.truncate(128);
+        let Ok(gread) = tools.call("hoi4_province_graph", &json!({"states": ask})) else {
+            continue;
+        };
+        let g = ground::read_graph(&gread);
+        let Some((fid, click, faced, border)) = capitulation_gap(&g, &held, &theirs, fronts) else {
+            state.op_notes.remove(&format!("{id}:capredraw:{}", u.name));
+            continue;
+        };
+        state.done.insert(rk, n + 1);
+        let mut own: Vec<i64> = held.into_iter().collect();
+        own.sort_unstable();
+        let why = format!(
+            "{}: {o} is out and its states {own:?} border {}: the fronts face {faced} of the {border} {} provinces there: front {fid} takes the whole new border",
+            u.name, u.enemy, u.enemy
+        );
+        state
+            .op_notes
+            .insert(format!("{id}:capredraw:{}", u.name), why.clone());
+        let line = order(
+            state,
+            tools,
+            lease,
+            id,
+            &why,
+            "hoi4_army_front",
+            json!({"army": u.name, "state_id": click, "against": u.enemy,
+                   "own_states": own, "replace_order": fid}),
+        )?;
+        return Ok(Some(line));
     }
     Ok(None)
 }
@@ -13757,7 +14014,7 @@ fn opening_tags(
         // forward when its battles have room, never by the opening (t1939n, 27 Nov 2026: six of
         // Army 3's divisions were taken out for width and merged back by the opening in the same
         // hour, then again on 13, 17, 18, 19 and 22 May, Belgium's piece two provinces wide)
-        let thinned: HashSet<String> = echelons(state, id)
+        let mut thinned: HashSet<String> = echelons(state, id)
             .into_iter()
             .map(|(s, _)| s)
             .chain(
@@ -13767,6 +14024,15 @@ fn opening_tags(
                     .cloned(),
             )
             .collect();
+        // BEFORE THE WAR the start line is one: once the stacking thinned any army of the
+        // operation there (its provinces over their supply and width), every echelon is the
+        // start line's surplus, and a fill into another army facing the same enemy stands on the
+        // same provinces again; the echelon goes forward by the feed at war. w169b (29 Nov 2026):
+        // 8 of Armee West Süd's divisions formed Army 5 at W-36.0, the opening merged Army 5 into
+        // Army 4 at W-30.5, and 9575/11435 held 19-24 divisions at 22-36% supply until W0.
+        if prewar && opening_line_full(state, id) {
+            thinned.extend(armies.iter().cloned());
+        }
         // infantry joins an infantry army first: a Panzergruppe sends other templates out again
         let mobile = |a: &str| {
             units
@@ -13897,6 +14163,13 @@ fn opening_tags(
         return Ok(Some(line));
     }
     Ok(None)
+}
+
+/// The stacking thinned an army of the operation (`op:<id>:thinned:<army>`): its start line
+/// stands over its supply and width.
+fn opening_line_full(state: &State, id: &str) -> bool {
+    let p = key(id, "thinned:");
+    state.done.keys().any(|k| k.starts_with(&p))
 }
 
 /// After an opening fill's order: only an order that took counts as sent and marks its target
