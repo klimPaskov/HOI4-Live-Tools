@@ -169,11 +169,14 @@ def _events(idx, rts):
             options = []
             for o in cw.all_of(ev, "option"):
                 if o.is_block():
+                    trig = cw.get(o.value, "trigger")
                     options.append({"name": _text_key(cw.get(o.value, "name")), "line": o.line,
-                                    "has_trigger": cw.get(o.value, "trigger") is not None})
+                                    "has_trigger": trig is not None,
+                                    "trigger": cw.to_text(trig) if isinstance(trig, list) else None})
             idx.events[ident] = {
                 "id": ident, "type": n.key, "file": rel, "line": n.line, "in_mod": in_mod,
                 "title": _text_key(cw.get(ev, "title")), "desc": _text_key(cw.get(ev, "desc")),
+                "title_conditional": isinstance(cw.get(ev, "title"), list) or len(cw.all_of(ev, "title")) > 1,
                 "picture": cw.get(ev, "picture") if isinstance(cw.get(ev, "picture"), str) else None,
                 "hidden": cw.get(ev, "hidden") == "yes", "options": options}
             body = [o for o in ev if o.key in ("option", "immediate", "after")]

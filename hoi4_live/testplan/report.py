@@ -54,6 +54,7 @@ def build(runner, verdict=None):
         "not_covered": runner.not_covered, "baseline": runner.baseline,
         "vanilla_error_lines": getattr(runner, "vanilla_lines", []),
         "map_mode_screens": getattr(runner, "map_shots", []),
+        "tool_problems": getattr(runner, "tool_problems", []),
     }
 
 
@@ -101,6 +102,9 @@ def _md(rep):
     for i in ex["items"]:
         fact = f" -> {json.dumps(i['fact'], default=str)[:120]}" if i.get("fact") else ""
         out.append(f"- {'x' if i['done'] else ' '} {i['id']} {i['kind']} {i['about']} ({i['rule']}){fact}")
+    if rep.get("tool_problems"):
+        out += ["", "## Tool problems (not mod findings)", ""]
+        out += [f"- {t['what']} (step {t['step']}): {t['answer']}" for t in rep["tool_problems"]]
     out += ["", "## Not covered", ""]
     out += [f"- {n['item']}: {n['reason']}" for n in rep["not_covered"]] or ["Nothing."]
     b = rep["baseline"]
