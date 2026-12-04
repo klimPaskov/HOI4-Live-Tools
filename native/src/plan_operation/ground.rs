@@ -436,6 +436,44 @@ pub(super) fn axis(
     None
 }
 
+/// The cost of reaching each state (pure): one Dijkstra from `starts` over the allowed states,
+/// the cheapest cost at which a province of each state is entered (the same step costs as
+/// `axis`). The start provinces' own states cost 0. States no way reaches are absent.
+pub(super) fn state_costs(ground: &Ground<'_>, starts: &[i64], w: &Weights) -> HashMap<i64, f64> {
+    let widest = ground.widest();
+    let infra = ground.best_infrastructure();
+    let mut dist: HashMap<i64, f64> = HashMap::new();
+    let mut heap = BinaryHeap::new();
+    let mut out: HashMap<i64, f64> = HashMap::new();
+    for s in starts.iter().filter(|p| ground.g.contains_key(p)) {
+        dist.insert(*s, 0.0);
+        heap.push(Node(0.0, *s));
+    }
+    while let Some(Node(d, p)) = heap.pop() {
+        if d > dist.get(&p).copied().unwrap_or(f64::INFINITY) + 1e-12 {
+            continue;
+        }
+        let state = ground.g[&p].state;
+        out.entry(state).or_insert(d);
+        let mut next: Vec<i64> = ground.g[&p].borders.iter().map(|(q, _)| *q).collect();
+        next.sort_unstable();
+        for q in next {
+            let Some(row) = ground.g.get(&q) else {
+                continue;
+            };
+            if !(ground.allowed)(row.state) {
+                continue;
+            }
+            let nd = d + ground.step(p, q, w, widest, infra);
+            if nd + 1e-12 < dist.get(&q).copied().unwrap_or(f64::INFINITY) {
+                dist.insert(q, nd);
+                heap.push(Node(nd, q));
+            }
+        }
+    }
+    out
+}
+
 /// The distinct states of a province path in order, without `skip` (the own start states). Pure.
 pub(super) fn path_states(g: &HashMap<i64, Prov>, path: &[i64], skip: &[i64]) -> Vec<i64> {
     let mut out: Vec<i64> = Vec::new();

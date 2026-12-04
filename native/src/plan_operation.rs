@@ -1792,6 +1792,7 @@ fn supply_pace(
         }
         refined(state, id, &u.name, now);
         state.done.insert(hk, now);
+        org_stall_clear(state, id, "supply", &u.name);
         let why = format!(
             "{}: supply {mean:.0}% below the floor {:.0}%: the advance waits for its supply \
              (its front and line stay; railway and trucks first), it executes again at {:.0}%",
@@ -1820,15 +1821,26 @@ fn supply_pace(
         return Ok(Paced::Held);
     };
     let waited = now.saturating_sub(since);
-    if limits.supplied(mean) || (waited >= rest_max && !limits.held(mean)) {
+    // WHAT THE AXIS CAN DELIVER: supply that stood a game day without rising is what the
+    // railways bring where the attacker stands; above the hard hold, waiting for the plan's resume
+    // level gains nothing more (w189a, 4 Dec 2026: Army Group 1 rose 35, 41, 59, 69, 71% in 3.8
+    // days and was rightly waited for; a stack whose supply stands still is not)
+    let flat = org_stall_read(state, id, "supply", &u.name, mean, now);
+    if limits.supplied(mean) || (!limits.held(mean) && (waited >= rest_max || flat)) {
         state.done.remove(&hk);
         state.done.remove(&sk);
+        org_stall_clear(state, id, "supply", &u.name);
         state.op_notes.insert(
             nk,
             format!(
-                "{}: supply {mean:.0}% after {:.1} days of waiting: the advance goes on",
+                "{}: supply {mean:.0}% after {:.1} days of waiting{}: the advance goes on",
                 u.name,
-                waited as f64 / DAY as f64
+                waited as f64 / DAY as f64,
+                if limits.supplied(mean) || waited >= rest_max {
+                    ""
+                } else {
+                    ", standing a day without rising (what its railways bring there)"
+                }
             ),
         );
         return Ok(Paced::Go);
@@ -2541,6 +2553,20 @@ fn empty_orders(
     }
     state.done.remove(&ek);
     Ok(None)
+}
+
+/// The divisions of an army or army group by name: the army row's count, else the sum of the
+/// armies whose group it is (a group's own row holds none); pure.
+fn named_divisions(roster: &Value, name: &str) -> i64 {
+    army_row(roster, name)
+        .and_then(|r| r["division_count"].as_i64())
+        .unwrap_or_else(|| {
+            list(roster, "armies")
+                .iter()
+                .filter(|r| r["army_group"].as_str() == Some(name))
+                .filter_map(|r| r["division_count"].as_i64())
+                .sum()
+        })
 }
 
 /// A unit's divisions: its army row's count, for a group the sum of its member armies'; pure.
@@ -4712,11 +4738,10 @@ fn commit_lines(
         .filter(|u| u.role == Role::Wing && !u.members.is_empty() && has_front(roster, &u.name))
     {
         for m in &u.members {
-            let k = key(id, &format!("clrwar:{m}"));
-            if !has_orders(roster, m) || state.done.contains_key(&k) {
+            if !has_orders(roster, m) || !commit_due(state, id, m, now) {
                 continue;
             }
-            state.done.insert(k, now);
+            let prev = state.done.insert(key(id, &format!("clrwar:{m}")), now);
             let line = order(
                 state,
                 tools,
@@ -4729,6 +4754,7 @@ fn commit_lines(
                 "hoi4_army_plan",
                 json!({"army": m, "clear_orders": true}),
             )?;
+            commit_sent(state, id, m, prev, &line);
             return Ok(Some(line));
         }
     }
@@ -4738,11 +4764,12 @@ fn commit_lines(
     for u in units.iter().filter(|u| u.role == Role::Line) {
         let in_group =
             army_row(roster, &u.name).is_some_and(|r| r["army_group"].as_str() == Some(g));
-        let k = key(id, &format!("clrwar:{}", u.name));
-        if !in_group || !has_orders(roster, &u.name) || state.done.contains_key(&k) {
+        if !in_group || !has_orders(roster, &u.name) || !commit_due(state, id, &u.name, now) {
             continue;
         }
-        state.done.insert(k, now);
+        let prev = state
+            .done
+            .insert(key(id, &format!("clrwar:{}", u.name)), now);
         let line = order(
             state,
             tools,
@@ -4755,9 +4782,48 @@ fn commit_lines(
             "hoi4_army_plan",
             json!({"army": u.name, "clear_orders": true}),
         )?;
+        commit_sent(state, id, &u.name, prev, &line);
         return Ok(Some(line));
     }
     Ok(None)
+}
+
+/// Whether a line army that still carries an order of its own is cleared now: never cleared, or
+/// its clear refused a day ago and its orders stand, while REDRAWS retries are left. w189a (4 Dec 2026): Armee West Süd's clear was marked at W+0.9, the war's turn by
+/// command deferred it for want of the input, it was never sent, and its bed fronts 17 and 18
+/// (24 divisions) stood unexecuted beside Army Group 2's front to W+35.
+fn commit_due(state: &State, id: &str, army: &str, now: GameHour) -> bool {
+    match state.done.get(&key(id, &format!("clrwar:{army}"))) {
+        None => true,
+        Some(t) => {
+            now.saturating_sub(*t) >= DAY
+                && state
+                    .done
+                    .get(&key(id, &format!("clrwarn:{army}")))
+                    .copied()
+                    .unwrap_or(0)
+                    < REDRAWS
+        }
+    }
+}
+
+/// After a clear of `commit_lines`: a deferred one was not sent, the mark goes back to what it
+/// was (it goes in the war's next input turn); one the game took is done for good (orders read
+/// later are new ones another rule gave: cleared once at war, never a loop); a refused one is
+/// tried again, the retries counted.
+fn commit_sent(state: &mut State, id: &str, army: &str, prev: Option<GameHour>, line: &str) {
+    let k = key(id, &format!("clrwar:{army}"));
+    let n = key(id, &format!("clrwarn:{army}"));
+    if line.contains(": false deferred") {
+        match prev {
+            Some(t) => state.done.insert(k, t),
+            None => state.done.remove(&k),
+        };
+    } else if state.last_ok == Some(true) {
+        state.done.insert(n, REDRAWS);
+    } else if prev.is_some() {
+        *state.done.entry(n).or_insert(0) += 1;
+    }
 }
 
 /// A line army at war whose own read-back shows no executing order for SOLO_AFTER game hours
@@ -6040,9 +6106,9 @@ fn assault_guarded(
                 .as_i64()
                 .or(b["neighbour_divisions_in_border_states"].as_i64())
         });
-    let ours = army_row(roster, &u.name)
-        .and_then(|r| r["division_count"].as_i64())
-        .unwrap_or(0);
+    // a group's divisions stand in its member armies: its own row has none (w189a: "Army Group 1
+    // (0 divisions) ATTACKS", and with the odds on a group would always read weak)
+    let ours = named_divisions(roster, &u.name);
     // THE ODDS (`assault_guard: "odds"` only): the divisions our country sees in the target's
     // border states against the wing's. Off by default: the count is what stands at the border,
     // not what defends the way in, and it held Armee West Süd (14 against 2 x 8 seen) five days
@@ -6110,10 +6176,8 @@ fn assault_guarded(
                 })
         })
         .map(|(army, _)| {
-            let n = army_row(roster, army)
-                .and_then(|r| r["division_count"].as_i64())
-                .unwrap_or(0);
-            (army.clone(), n)
+            // an army group beside counts its member armies' divisions
+            (army.clone(), named_divisions(roster, army))
         })
         .collect();
     let together = ours + beside.iter().map(|(_, n)| n).sum::<i64>();
@@ -7203,12 +7267,28 @@ fn stored_joined_line(state: &State, id: &str) -> Vec<i64> {
 /// THE CAPITULATION PATH (pure): from `rows` (state, worth, centre) the state with the most worth
 /// for the distance from `from` (worth / (1 + distance / DEEP_CLUSTER)), then the next best whose
 /// centre lies within 2 x DEEP_CLUSTER of it, so the line is one piece of ground.
-fn capitulation_line(rows: &[(i64, f64, (f64, f64))], from: (f64, f64)) -> Vec<i64> {
+fn capitulation_line(
+    rows: &[(i64, f64, (f64, f64))],
+    from: (f64, f64),
+    costs: &HashMap<i64, f64>,
+) -> Vec<i64> {
     let dist = |a: (f64, f64), b: (f64, f64)| ((a.0 - b.0).powi(2) + (a.1 - b.1).powi(2)).sqrt();
+    // BY THE GROUND WHEN IT IS READ: worth over the ground's cost from where the force stands
+    // (movement, terrain, rivers, forts and the enemy seen: the armour's own measure), so a
+    // fortress line near the front no longer outranks open ground; by the distance otherwise
+    let by_ground = rows
+        .iter()
+        .any(|(s, w, _)| *w > 0.0 && costs.contains_key(s));
     let mut scored: Vec<(f64, i64, (f64, f64))> = rows
         .iter()
-        .filter(|(_, w, _)| *w > 0.0)
-        .map(|(s, w, c)| (w / (1.0 + dist(*c, from) / DEEP_CLUSTER), *s, *c))
+        .filter(|(s, w, _)| *w > 0.0 && (!by_ground || costs.contains_key(s)))
+        .map(|(s, w, c)| {
+            let score = match costs.get(s) {
+                Some(cost) if by_ground => w / (1.0 + cost),
+                _ => w / (1.0 + dist(*c, from) / DEEP_CLUSTER),
+            };
+            (score, *s, *c)
+        })
         .collect();
     scored.sort_by(|a, b| b.0.total_cmp(&a.0).then(a.1.cmp(&b.1)));
     let Some(&(_, first, at)) = scored.first() else {
@@ -7224,6 +7304,69 @@ fn capitulation_line(rows: &[(i64, f64, (f64, f64))], from: (f64, f64)) -> Vec<i
     }
     line.truncate(SOLO_STATES);
     line
+}
+
+/// The ground's cost from where the joined force stands to each enemy state of `rows` (the
+/// infantry's weights over the province graph: movement, terrain, rivers, forts, the enemy
+/// seen); empty when a read fails (the line then goes by the distance). w189a (4 Dec 2026): from
+/// W+27.4 the handed-on force's line was [16, 28], Paris and Alsace-Lorraine behind the Maginot
+/// (fort 10 on all 15 ways in), and the own casualties against France went from 50 to 96
+/// thousand in the last week.
+fn joined_costs(
+    tools: &dyn Tools,
+    joined: &[String],
+    rows: &[(i64, f64, (f64, f64))],
+) -> HashMap<i64, f64> {
+    let Ok(supply) = tools.call("hoi4_supply", &json!({})) else {
+        return HashMap::new();
+    };
+    let mine: Vec<&Value> = list(&supply, "divisions")
+        .iter()
+        .filter(|d| joined.iter().any(|a| a == text(&d["army"])))
+        .collect();
+    let starts: Vec<i64> = mine
+        .iter()
+        .filter_map(|d| d["province_id"].as_i64())
+        .collect();
+    if starts.is_empty() {
+        return HashMap::new();
+    }
+    let wars = tools.call("hoi4_wars", &json!({})).unwrap_or(Value::Null);
+    let tags = war_tags(&wars);
+    // our side first (where the force stands, our border states), then the enemy's states by
+    // worth, within the graph read's limit
+    let mut ask: Vec<i64> = mine.iter().filter_map(|d| d["state_id"].as_i64()).collect();
+    for b in list(&wars, "borders")
+        .iter()
+        .filter(|b| tags.iter().any(|t| t == text(&b["neighbour_tag"])))
+    {
+        ask.extend(ints(&b["own_border_states"]));
+        ask.extend(ints(&b["neighbour_states"]));
+    }
+    let mut by_worth: Vec<&(i64, f64, (f64, f64))> = rows.iter().collect();
+    by_worth.sort_by(|a, b| b.1.total_cmp(&a.1).then(a.0.cmp(&b.0)));
+    ask.extend(by_worth.iter().map(|r| r.0));
+    let mut seen = HashSet::new();
+    ask.retain(|s| seen.insert(*s));
+    ask.truncate(128);
+    let Ok(read) = tools.call("hoi4_province_graph", &json!({"states": ask})) else {
+        return HashMap::new();
+    };
+    let g = ground::read_graph(&read);
+    let hostile = ground::hostile_by_state(&wars, &tags);
+    let allowed = |_: i64| true;
+    let infrastructure = |_: i64| None;
+    let enemy = |s: i64| hostile.get(&s).copied().unwrap_or(0.0);
+    let ground = ground::Ground {
+        g: &g,
+        allowed: &allowed,
+        infrastructure: &infrastructure,
+        enemy: &enemy,
+    };
+    let costs = ground::state_costs(&ground, &starts, &ground::INFANTRY);
+    rows.iter()
+        .filter_map(|(s, _, _)| costs.get(s).map(|c| (*s, *c)))
+        .collect()
 }
 
 /// THE FORCE TURNS ON THE CAPITULATION PATH: once a game day while armies a finished operation
@@ -7299,7 +7442,8 @@ fn joined_line(
             rows.push((sid, provinces + 10.0 * vp, (cx, cz)));
         }
     }
-    let line = capitulation_line(&rows, (x / n, z / n));
+    let costs = joined_costs(tools, &joined, &rows);
+    let line = capitulation_line(&rows, (x / n, z / n), &costs);
     if line.is_empty() {
         return;
     }
@@ -7312,8 +7456,19 @@ fn joined_line(
     state.op_notes.insert(
         format!("{id}:jline"),
         format!(
-            "operation {id}: the force handed on ({}) attacks on the capitulation path {line:?} (worth 1 a province + 10 a victory point for the distance, of {} enemy states)",
+            "operation {id}: the force handed on ({}) attacks on the capitulation path {line:?} (worth 1 a province + 10 a victory point {}, of {} enemy states)",
             joined.join(", "),
+            if costs.is_empty() {
+                "for the distance".to_string()
+            } else {
+                format!(
+                    "over the ground's cost from where it stands: {}",
+                    line.iter()
+                        .map(|s| format!("{s} cost {:.1}", costs.get(s).copied().unwrap_or(0.0)))
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                )
+            },
             rows.len()
         ),
     );
@@ -12098,8 +12253,41 @@ fn border_fronts(
         if fronts.is_empty() {
             continue;
         }
+        // a line army's own fronts are not executed by the operation (attacker(): groups, the
+        // armour, wings): standing unexecuted under its executing group they are named
+        // (w189a, 4 Dec 2026: Armee West Süd's fronts 17 and 18, 24 divisions, unexecuted in
+        // every snapshot W+0..W+35 under Army Group 2's executing front 157)
+        if u.role == Role::Line && war_tags(wars).contains(&u.enemy) {
+            let nk = format!("{id}:idlefronts:{}", u.name);
+            let group = army_row(roster, &u.name)
+                .and_then(|r| r["army_group"].as_str())
+                .map(str::to_string);
+            let idle: Vec<i64> = fronts
+                .iter()
+                .filter(|f| f["executing"] != json!(true))
+                .filter_map(|f| f["id"].as_i64())
+                .collect();
+            match group.filter(|g| executing(roster, g)) {
+                Some(g) if idle.len() == fronts.len() => {
+                    let n: i64 = fronts.iter().filter_map(|f| f["divisions"].as_i64()).sum();
+                    state.op_notes.insert(
+                        nk,
+                        format!(
+                            "{}: its own fronts {idle:?} ({n} divisions) stand unexecuted under the executing {g}",
+                            u.name
+                        ),
+                    );
+                }
+                _ => {
+                    state.op_notes.remove(&nk);
+                }
+            }
+        }
         // 0a. the border a capitulation opened is the next enemy's front, all of it
-        if let Some(line) = capitulation_redraw(state, tools, id, u, &fronts, wars, lease, now)? {
+        let op_enemies = strings(op, "enemies");
+        if let Some(line) =
+            capitulation_redraw(state, tools, id, u, &op_enemies, &fronts, wars, lease, now)?
+        {
             return Ok(Some(line));
         }
         // 0. A MISSING BORDER PIECE: an enemy of the unit's front whose border lies in its own
@@ -12382,22 +12570,27 @@ fn capitulation_gap(
 }
 
 /// THE FRONT FOLLOWS THE BORDER A CAPITULATION OPENED (by command). When an enemy of the
-/// operation is out (`op:<id>:out:<TAG>`) and its states we now hold border the unit's next
-/// enemy, a front of the unit that faces only part of that new border is given the whole of it
-/// (`hoi4_army_front against` the next enemy on those states, `replace_order`: the front keeps
-/// its id, its divisions and its arrows); REDRAWS tries per unit and out enemy, once a game day.
-/// Line armies and groups only (the armour keeps its narrow front). w169a (29 Nov 2026): Holland
-/// capitulated at W+6.5; Army Group 1's front 130, drawn against Holland, faced 2-4 of the 7
-/// Belgian provinces on the Dutch-Belgian border (6598, 6560, 11419, 9574, 11519, 6537, 3488)
-/// with 59 divisions behind 4 engaged until W+14 ('the line is narrower than the force'), and
-/// Belgium held all 86 of its victory points. The missing-piece check saw Belgium faced (it is
-/// a yes or no per country), so nothing was redrawn.
+/// operation is out (`op:<id>:out:<TAG>`) and its states we now hold border an enemy the unit
+/// fights next (its front's enemy, its other border enemies, or another enemy of the operation
+/// at war), a front of the unit that faces only part of that new border is widened to the whole
+/// of it (`hoi4_army_front against` that enemy on those states with `replace_order`: the game
+/// gives a plan root no new path, so the pieces no standing root holds get roots of their own,
+/// the divisions shared by length and place); REDRAWS tries per unit and out enemy, once a game
+/// day. A root so added does not execute by itself: the unit executes again while the rest of
+/// its plan runs. Line armies and groups only (the armour keeps its narrow front). w169a (29 Nov
+/// 2026): Holland capitulated at W+6.5; Army Group 1's front 130, drawn against Holland, faced
+/// 2-4 of the 7 Belgian provinces on the Dutch-Belgian border with 59 divisions behind 4 engaged
+/// until W+14. w187a5/w189a (4 Dec 2026): the redraw by a new path was refused by the game every
+/// time (a root is bound to its section); in w189a the Belgian redraw of Army Group 2 waited from
+/// W+15.6 to W+21.8 for Luxembourg, its front's enemy, to fall, and the wait while no Dutch state
+/// on the Belgian border was ours yet (W+7.6 to W+13.7) left no note.
 #[allow(clippy::too_many_arguments)]
 fn capitulation_redraw(
     state: &mut State,
     tools: &dyn Tools,
     id: &str,
     u: &Unit,
+    op_enemies: &[String],
     fronts: &[Value],
     wars: &Value,
     lease: &str,
@@ -12406,87 +12599,140 @@ fn capitulation_redraw(
     if !matches!(u.role, Role::Group | Role::Line) || u.enemy.is_empty() {
         return Ok(None);
     }
-    let at_war = war_tags(wars);
-    if !at_war.contains(&u.enemy) {
-        return Ok(None);
+    // the root a redraw added stands unexecuted under an executing plan: execute it
+    let ek = key(id, &format!("capexec:{}", u.name));
+    if let Some(since) = state.done.get(&ek).copied() {
+        let idle = fronts.iter().any(|f| f["executing"] != json!(true));
+        let runs = fronts.iter().any(|f| f["executing"] == json!(true));
+        if !idle || now.saturating_sub(since) > 2 * DAY {
+            state.done.remove(&ek);
+        } else if runs && !state.skipped(now, "opcapexec", &u.name) {
+            state.skip(now, "opcapexec", &u.name, DAY / 2);
+            let line = order(
+                state,
+                tools,
+                lease,
+                id,
+                &format!(
+                    "{}: the front a capitulation opened stands unexecuted beside its executing fronts: execute",
+                    u.name
+                ),
+                "hoi4_army_plan",
+                json!({"army": u.name, "execute": true}),
+            )?;
+            if state.last_ok == Some(true) {
+                state.done.remove(&ek);
+            }
+            return Ok(Some(line));
+        }
     }
+    let at_war = war_tags(wars);
     let pre = key(id, "out:");
     let outs: Vec<String> = state
         .done
         .keys()
         .filter_map(|k| k.strip_prefix(&pre).map(str::to_string))
-        .filter(|t| *t != u.enemy)
         .collect();
-    if outs.is_empty() || state.skipped(now, "opcapredraw", &u.name) {
+    // the enemies the unit fights next: its front's, its other borders', the operation's
+    let mut next: Vec<String> = Vec::new();
+    for t in std::iter::once(&u.enemy)
+        .chain(u.enemies.iter())
+        .chain(op_enemies.iter())
+    {
+        if !t.is_empty() && at_war.contains(t) && !outs.contains(t) && !next.contains(t) {
+            next.push(t.clone());
+        }
+    }
+    if outs.is_empty() || next.is_empty() || state.skipped(now, "opcapredraw", &u.name) {
         return Ok(None);
     }
     state.skip(now, "opcapredraw", &u.name, DAY);
-    let borders: Vec<&Value> = list(wars, "borders")
-        .iter()
-        .filter(|b| text(&b["neighbour_tag"]) == u.enemy)
-        .collect();
-    let ours: HashSet<i64> = borders
-        .iter()
-        .flat_map(|b| ints(&b["own_border_states"]))
-        .collect();
-    let theirs: HashSet<i64> = borders
-        .iter()
-        .flat_map(|b| ints(&b["neighbour_states"]))
-        .collect();
     for o in &outs {
         let rk = key(id, &format!("capredraw:{}:{o}", u.name));
         let n = state.done.get(&rk).copied().unwrap_or(0);
         if n >= REDRAWS {
             continue;
         }
-        // the out enemy's own states that we hold on the next enemy's border
         let Ok(read) = tools.call("hoi4_states", &json!({"query": o})) else {
             continue;
         };
-        let held: HashSet<i64> = list(&read, "states")
+        // the out enemy's own states (we hold them once they lie on our side of a border)
+        let theirs_once: HashSet<i64> = list(&read, "states")
             .iter()
             .filter(|r| r["owner"].as_str().is_none_or(|w| w == o.as_str()))
             .filter_map(|r| r["state_id"].as_i64())
-            .filter(|s| ours.contains(s))
             .collect();
-        if held.is_empty() {
-            continue;
+        let mut waits: Vec<String> = Vec::new();
+        for enemy in &next {
+            let borders: Vec<&Value> = list(wars, "borders")
+                .iter()
+                .filter(|b| text(&b["neighbour_tag"]) == enemy.as_str())
+                .collect();
+            let ours: HashSet<i64> = borders
+                .iter()
+                .flat_map(|b| ints(&b["own_border_states"]))
+                .collect();
+            let theirs: HashSet<i64> = borders
+                .iter()
+                .flat_map(|b| ints(&b["neighbour_states"]))
+                .collect();
+            let held: HashSet<i64> = theirs_once.intersection(&ours).copied().collect();
+            if held.is_empty() {
+                if !theirs.is_empty() {
+                    waits.push(enemy.clone());
+                }
+                continue;
+            }
+            let mut ask: Vec<i64> = held.iter().chain(theirs.iter()).copied().collect();
+            ask.extend(fronts.iter().flat_map(|f| ints(&f["line"]["states"])));
+            let mut seen = HashSet::new();
+            ask.retain(|s| seen.insert(*s));
+            ask.sort_unstable();
+            ask.truncate(128);
+            let Ok(gread) = tools.call("hoi4_province_graph", &json!({"states": ask})) else {
+                continue;
+            };
+            let g = ground::read_graph(&gread);
+            let Some((fid, click, faced, border)) = capitulation_gap(&g, &held, &theirs, fronts)
+            else {
+                state.op_notes.remove(&format!("{id}:capredraw:{}", u.name));
+                continue;
+            };
+            state.done.insert(rk, n + 1);
+            let mut own: Vec<i64> = held.into_iter().collect();
+            own.sort_unstable();
+            let why = format!(
+                "{}: {o} is out and its states {own:?} border {enemy}: the fronts face {faced} of the {border} {enemy} provinces there: front {fid} takes the whole new border",
+                u.name
+            );
+            state
+                .op_notes
+                .insert(format!("{id}:capredraw:{}", u.name), why.clone());
+            let line = order(
+                state,
+                tools,
+                lease,
+                id,
+                &why,
+                "hoi4_army_front",
+                json!({"army": u.name, "state_id": click, "against": enemy,
+                       "own_states": own, "replace_order": fid}),
+            )?;
+            if state.last_ok == Some(true) {
+                state.done.insert(ek.clone(), now);
+            }
+            return Ok(Some(line));
         }
-        let mut ask: Vec<i64> = held.iter().chain(theirs.iter()).copied().collect();
-        ask.extend(fronts.iter().flat_map(|f| ints(&f["line"]["states"])));
-        let mut seen = HashSet::new();
-        ask.retain(|s| seen.insert(*s));
-        ask.sort_unstable();
-        ask.truncate(128);
-        let Ok(gread) = tools.call("hoi4_province_graph", &json!({"states": ask})) else {
-            continue;
-        };
-        let g = ground::read_graph(&gread);
-        let Some((fid, click, faced, border)) = capitulation_gap(&g, &held, &theirs, fronts) else {
-            state.op_notes.remove(&format!("{id}:capredraw:{}", u.name));
-            continue;
-        };
-        state.done.insert(rk, n + 1);
-        let mut own: Vec<i64> = held.into_iter().collect();
-        own.sort_unstable();
-        let why = format!(
-            "{}: {o} is out and its states {own:?} border {}: the fronts face {faced} of the {border} {} provinces there: front {fid} takes the whole new border",
-            u.name, u.enemy, u.enemy
-        );
-        state
-            .op_notes
-            .insert(format!("{id}:capredraw:{}", u.name), why.clone());
-        let line = order(
-            state,
-            tools,
-            lease,
-            id,
-            &why,
-            "hoi4_army_front",
-            json!({"army": u.name, "state_id": click, "against": u.enemy,
-                   "own_states": own, "replace_order": fid}),
-        )?;
-        return Ok(Some(line));
+        if !waits.is_empty() {
+            state.op_notes.insert(
+                format!("{id}:capredraw:{}", u.name),
+                format!(
+                    "{}: {o} is out but none of its states on the border of {} is ours yet: the front follows once one is",
+                    u.name,
+                    waits.join(", ")
+                ),
+            );
+        }
     }
     Ok(None)
 }

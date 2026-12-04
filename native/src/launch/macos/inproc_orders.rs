@@ -778,9 +778,51 @@ pub(super) fn section_pieces(fronts: &Value, line: &[i32]) -> (Vec<Piece>, Vec<i
     (pieces, uncovered)
 }
 
+/// The pieces of a stated border that no standing root holds (pure): a piece all of whose
+/// provinces lie on the group's standing roots is already a front, and the game gives a root no
+/// new path (it is bound to its section), so only the others get roots of their own. w189a
+/// (4 Dec 2026): after Belgium's capitulation Army Group 2's front 157 was to take the whole
+/// Franco-Belgian border by a new path and the game refused it.
+pub(super) fn pieces_off_roots(pieces: Vec<Piece>, roots: &[RootRow]) -> Vec<Piece> {
+    let held: BTreeSet<i32> = roots
+        .iter()
+        .flat_map(|r| r.provinces.iter().copied())
+        .collect();
+    pieces
+        .into_iter()
+        .filter(|(_, _, provs)| provs.iter().any(|p| !held.contains(p)))
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_border_piece_a_standing_root_holds_gets_no_second_root() {
+        // w189a W+21.8: Army Group 2's front 157 on the Belgian section; Belgium out, the new
+        // Franco-Belgian border is a section of its own
+        let roots = vec![RootRow {
+            id: 157,
+            provinces: vec![9575, 11435, 3530],
+            ..RootRow::default()
+        }];
+        let pieces = vec![
+            (0x100, 4, vec![9575, 11435]),
+            (0x200, 7, vec![6560, 3516, 13081]),
+            (0x100, 5, vec![3530, 6537]),
+        ];
+        let left = pieces_off_roots(pieces, &roots);
+        assert_eq!(
+            left,
+            vec![
+                (0x200, 7, vec![6560, 3516, 13081]),
+                (0x100, 5, vec![3530, 6537])
+            ],
+            "a piece the root already holds is dropped; one it holds only in part keeps its root"
+        );
+        assert!(pieces_off_roots(vec![(0x100, 4, vec![9575])], &roots).is_empty());
+    }
 
     #[test]
     fn orders2_requests_follow_the_module_arity() {
