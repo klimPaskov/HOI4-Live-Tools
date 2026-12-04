@@ -1416,6 +1416,55 @@
    },
    "source": "--list-tools"
   },
+  "hoi4_check_trigger": {
+   "description": "Evaluate a trigger in the running game for a country and answer true or false per top-level condition, with the unmet ones named. Each condition is asked through the console as `eval_effect [scope = { ]if = { limit = { <condition> } log = \"<tag> TRUE\" else = { log = \"<tag> FALSE\" } }`, and the answer is read from game.log (the log effect writes there); nothing else in the game changes. `trigger` is the conditions as written in a script, with or without an outer `limit = { }`. A condition longer than the console takes is reported as too long (split it yourself). Only top-level conditions are asked: a false OR/AND/scope block is not yet explained by its children here (the Python server does that). Also returns the console's reply image and new error.log lines. Testing tool: open in a testing session (the default); in a campaign it is allowed on your explicit request and marks the run (hoi4_session). Campaign automation never calls it.",
+   "inputSchema": {
+    "additionalProperties": false,
+    "properties": {
+     "blind": {
+      "default": false,
+      "description": "skip reading whether the console is open (only when the window cannot be captured): toggles blind, no reply image",
+      "type": "boolean"
+     },
+     "lease_token": {
+      "type": "string"
+     },
+     "request_id": {
+      "type": "string"
+     },
+     "scope": {
+      "description": "country tag or state id; omit for the player",
+      "maxLength": 16,
+      "pattern": "^[A-Za-z0-9_]+$",
+      "type": "string"
+     },
+     "toggle_key_code": {
+      "description": "virtual key code of the console key (default 10, the ISO section key; 50 is the ANSI grave key)",
+      "maximum": 127,
+      "minimum": 0,
+      "type": "integer"
+     },
+     "trigger": {
+      "maxLength": 6000,
+      "minLength": 1,
+      "type": "string"
+     },
+     "wait_s": {
+      "default": 6,
+      "maximum": 20,
+      "minimum": 0,
+      "type": "number"
+     }
+    },
+    "required": [
+     "trigger",
+     "request_id",
+     "lease_token"
+    ],
+    "type": "object"
+   },
+   "source": "--list-tools"
+  },
   "hoi4_commanders": {
    "description": "Own army commanders: every commander who leads an own army or army group (name, rank, assigned_to) plus, while the army panel's commander list is open, every listed general with available true/false. Every army leader of the country is listed with id, skill, attack, defense, planning, logistics and traits (base values, matched against common/characters for five leaders); while the list is open, leaders it does not show (not recruited, foreign, retired) are only named in not_assignable; with the list closed they appear with listed_in_panel_or_assigned false and available null. Pure memory read: no lease, no input, no cursor. A leader whose army role the game keeps hidden until a trigger (common/characters `visible`, e.g. a focus) carries visible_when, that trigger as a plan predicate (unreadable triggers as unread_trigger atoms): such a leader is not assignable until it holds (an assignment reads back and the game removes him again). Use the names with hoi4_army_commander; it refuses unknown_commander, commander_unavailable and army_unknown before any click.",
    "inputSchema": {
@@ -1426,10 +1475,15 @@
    "source": "--list-tools"
   },
   "hoi4_console": {
-   "description": "Run console commands in the game, in order: the console is opened with its key, each command typed and sent with Return, and the console closed again. Returns what was typed, the new error.log and game.log lines, and (in a campaign) the run mark. The console's own reply text is not read back yet: check the effect with a read tool. Characters: letters, digits, space and _ . , - = + : ; ' \" / ( ) [ ] { } < > ! ? @ # % & *. Testing tool: open in a testing session (the default); in a campaign it is allowed on your explicit request and marks the run (hoi4_session). Campaign automation never calls it.",
+   "description": "Run console commands in the game, in order: the console is opened with its key, each command typed and sent with Return, and the console closed again. Whether the console is open is read from the screen before (an open console is not toggled again) and after (the close is checked). Returns what was typed, the console's reply as an image (its output area, captured after the last command and saved under the run folder), the new error.log and game.log lines, and (in a campaign) the run mark. keep_open leaves the console open. Characters: letters, digits, space and _ . , - = + : ; ' \" / ( ) [ ] { } < > ! ? @ # % & *. Testing tool: open in a testing session (the default); in a campaign it is allowed on your explicit request and marks the run (hoi4_session). Campaign automation never calls it.",
    "inputSchema": {
     "additionalProperties": false,
     "properties": {
+     "blind": {
+      "default": false,
+      "description": "skip reading whether the console is open (only when the window cannot be captured): toggles blind, no reply image",
+      "type": "boolean"
+     },
      "commands": {
       "items": {
        "maxLength": 240,
@@ -1439,6 +1493,10 @@
       "maxItems": 30,
       "minItems": 1,
       "type": "array"
+     },
+     "keep_open": {
+      "default": false,
+      "type": "boolean"
      },
      "lease_token": {
       "type": "string"
@@ -2655,10 +2713,15 @@
    "source": "--list-tools"
   },
   "hoi4_eval_effect": {
-   "description": "Execute an inline effect through the console: `eval_effect <scope> = { <effect> }`, or without a scope on the player. Returns the command, new error.log/game.log lines and the run mark in a campaign. Testing tool: open in a testing session (the default); in a campaign it is allowed on your explicit request and marks the run (hoi4_session). Campaign automation never calls it.",
+   "description": "Execute an inline effect through the console: `eval_effect <scope> = { <effect> }`, or without a scope on the player. Returns the command, the console's reply as an image, new error.log/game.log lines and the run mark in a campaign. Testing tool: open in a testing session (the default); in a campaign it is allowed on your explicit request and marks the run (hoi4_session). Campaign automation never calls it.",
    "inputSchema": {
     "additionalProperties": false,
     "properties": {
+     "blind": {
+      "default": false,
+      "description": "skip reading whether the console is open (only when the window cannot be captured): toggles blind, no reply image",
+      "type": "boolean"
+     },
      "effect": {
       "description": "effect script, e.g. add_political_power = 50",
       "maxLength": 200,
@@ -2876,6 +2939,11 @@
    "inputSchema": {
     "additionalProperties": false,
     "properties": {
+     "blind": {
+      "default": false,
+      "description": "skip reading whether the console is open (only when the window cannot be captured): toggles blind, no reply image",
+      "type": "boolean"
+     },
      "event": {
       "description": "event id, e.g. my_mod.1",
       "maxLength": 128,
@@ -3614,7 +3682,7 @@
    "source": "--list-tools"
   },
   "hoi4_logs": {
-   "description": "Read the game logs (error.log, game.log, system, setup, text, exceptions) of the running game's user folder: the lines written since a mark (session = when this server bound the game; console / eval / event = before the last test tool; or your own), folded so a repeated line shows once with its count, optionally filtered (grep: plain case-insensitive text). set_mark records a mark now; tail gives the last N raw lines. Pure file read, allowed in every session, never a mark.",
+   "description": "Read the game logs (error.log, game.log, system, system_debug (the GUI \"illegal position\" lines: file, line, element, container), setup, text, exceptions) of the running game's user folder: the lines written since a mark (session = when this server bound the game; console / eval / event = before the last test tool; or your own), folded so a repeated line shows once with its count, optionally filtered (grep: plain case-insensitive text). set_mark records a mark now; tail gives the last N raw lines. Pure file read, allowed in every session, never a mark.",
    "inputSchema": {
     "additionalProperties": false,
     "properties": {
@@ -3634,6 +3702,7 @@
        "error",
        "game",
        "system",
+       "system_debug",
        "setup",
        "text",
        "exceptions"
@@ -5065,6 +5134,42 @@
      "request_id",
      "lease_token"
     ],
+    "type": "object"
+   },
+   "source": "--list-tools"
+  },
+  "hoi4_screenshot": {
+   "description": "Screenshot of the owned game window: the whole client area, a rectangle [x, y, width, height] in game pixels (1920x1080 frame), or a named panel (\"console\": the console's output area, found by its frame). The full-size PNG is saved under the run folder (screenshots/) and its path returned; the image itself comes back in the answer, no wider than max_width (default 960, 0 = full size). Also says whether the console is open. Pure read: no lease, no input, never pauses, never a run mark. Use it to review the interface and attach the file to a finding.",
+   "inputSchema": {
+    "additionalProperties": false,
+    "properties": {
+     "max_width": {
+      "default": 960,
+      "maximum": 3840,
+      "minimum": 0,
+      "type": "integer"
+     },
+     "name": {
+      "description": "label in the saved file name",
+      "maxLength": 48,
+      "type": "string"
+     },
+     "panel": {
+      "enum": [
+       "console"
+      ],
+      "type": "string"
+     },
+     "region": {
+      "description": "[x, y, width, height] in game pixels",
+      "items": {
+       "type": "integer"
+      },
+      "maxItems": 4,
+      "minItems": 4,
+      "type": "array"
+     }
+    },
     "type": "object"
    },
    "source": "--list-tools"
