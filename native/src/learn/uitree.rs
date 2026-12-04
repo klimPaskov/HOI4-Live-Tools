@@ -129,6 +129,98 @@ pub fn find<'a>(
     }
 }
 
+/// The screen rectangle of a panel: an open window by id (the union of its shown widgets'
+/// rectangles) or one widget by id or unique name (its own rectangle, else the union of its shown
+/// sub-widgets). Clamped to the `bound` frame; refuses when nothing shown has a rectangle.
+pub fn panel_rect(
+    windows: &[Window],
+    wanted: &str,
+    bound: (i32, i32),
+) -> std::result::Result<([i32; 4], String), Value> {
+    let union = |rects: &mut dyn Iterator<Item = [i32; 4]>| {
+        rects
+            .filter(|r| r[2] > 0 && r[3] > 0)
+            .fold(None, |acc: Option<[i32; 4]>, r| {
+                Some(match acc {
+                    None => [r[0], r[1], r[0] + r[2], r[1] + r[3]],
+                    Some(a) => [
+                        a[0].min(r[0]),
+                        a[1].min(r[1]),
+                        a[2].max(r[0] + r[2]),
+                        a[3].max(r[1] + r[3]),
+                    ],
+                })
+            })
+    };
+    let (found, how) = if let Some(w) = windows.iter().find(|w| w.id == wanted) {
+        let mut rects = w.widgets.iter().filter(|x| x.shown).filter_map(|x| x.at);
+        (union(&mut rects), format!("window {}", w.id))
+    } else {
+        let (_, x) = find(windows, wanted)?;
+        let prefix = format!("{}/", x.id);
+        let own = x.at.filter(|r| r[2] > 0 && r[3] > 0);
+        let corners = match own {
+            Some(r) => Some([r[0], r[1], r[0] + r[2], r[1] + r[3]]),
+            None => {
+                let mut rects = windows
+                    .iter()
+                    .flat_map(|w| w.widgets.iter())
+                    .filter(|y| y.shown && y.id.starts_with(&prefix))
+                    .filter_map(|y| y.at);
+                union(&mut rects)
+            }
+        };
+        (corners, format!("widget {}", x.id))
+    };
+    let Some(c) = found else {
+        return Err(json!({"code": "panel_not_shown",
+            "message": format!("{wanted:?} is open but nothing of it has a rectangle on screen"),
+            "windows": windows.iter().map(|w| w.id.clone()).collect::<Vec<_>>()}));
+    };
+    let (x0, y0) = (c[0].clamp(0, bound.0), c[1].clamp(0, bound.1));
+    let (x1, y1) = (c[2].clamp(0, bound.0), c[3].clamp(0, bound.1));
+    if x1 <= x0 || y1 <= y0 {
+        return Err(json!({"code": "panel_not_shown",
+            "message": format!("{wanted:?} lies outside the game window")}));
+    }
+    Ok(([x0, y0, x1 - x0, y1 - y0], how))
+}
+
+/// What a shown text says that looks broken: `$NAME$` left unresolved, or a single token that
+/// looks like a localisation key (no space, an underscore, only key characters). The key check
+/// is a candidate until the key is looked up in the localisation files.
+pub fn text_issues(text: &str) -> Vec<(&'static str, String)> {
+    let mut out = Vec::new();
+    let mut rest = text;
+    while let Some(start) = rest.find('$') {
+        let after = &rest[start + 1..];
+        let Some(end) = after.find('$') else {
+            break;
+        };
+        let name = &after[..end];
+        if !name.is_empty()
+            && name
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '.' | '|' | '@' | '^'))
+        {
+            out.push(("unresolved_variable", format!("${name}$")));
+            rest = &after[end + 1..];
+        } else {
+            rest = after;
+        }
+    }
+    let t = text.trim();
+    if t.chars().count() >= 4
+        && t.contains('_')
+        && t.chars().any(|c| c.is_ascii_alphabetic())
+        && t.chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '.' | ':' | '-'))
+    {
+        out.push(("key_like", t.to_string()));
+    }
+    out
+}
+
 /// What changed between two readings: windows opened and closed, widgets that appeared,
 /// disappeared, were shown or hidden, changed text, or were enabled / disabled / toggled.
 pub fn diff(before: &[Window], after: &[Window], limit: usize) -> Value {
@@ -476,6 +568,67 @@ mod tests {
             .iter()
             .any(|r| r["path"] == "alerts.decisions_available.name"));
         assert_eq!(state_diff(&before, &before, 10)["count"], 0);
+    }
+
+    #[test]
+    fn text_issues_find_unresolved_variables_and_key_like_tokens() {
+        assert_eq!(
+            text_issues("Costs $COST$ and $X|Y0$ now"),
+            vec![
+                ("unresolved_variable", "$COST$".to_string()),
+                ("unresolved_variable", "$X|Y0$".to_string())
+            ]
+        );
+        assert_eq!(
+            text_issues(" GER_focus_rhineland_desc "),
+            vec![("key_like", "GER_focus_rhineland_desc".to_string())]
+        );
+        assert!(text_issues("Political power: 1.5 $ per day").is_empty());
+        assert!(text_issues("1936.01.01").is_empty());
+        assert!(text_issues("The Rhineland").is_empty());
+        assert!(text_issues("+5%").is_empty());
+    }
+
+    #[test]
+    fn panel_rect_is_the_union_of_a_window_or_the_widget_itself() {
+        let w = |id: &str, at: Option<[i32; 4]>, shown: bool| Widget {
+            id: id.into(),
+            name: id.rsplit('/').next().unwrap().into(),
+            kind: None,
+            at,
+            shown,
+            state: None,
+            text: None,
+            script: None,
+        };
+        let ws = vec![Window {
+            id: "trade".into(),
+            source: "view".into(),
+            visible: true,
+            widgets: vec![
+                w("trade/a", Some([100, 100, 50, 20]), true),
+                w("trade/b", Some([300, 400, 10, 10]), true),
+                w("trade/hidden", Some([0, 0, 1920, 1080]), false),
+                w("trade/box", None, true),
+                w("trade/box/x", Some([120, 130, 5, 5]), true),
+            ],
+        }];
+        assert_eq!(
+            panel_rect(&ws, "trade", (1920, 1080)).unwrap().0,
+            [100, 100, 210, 310]
+        );
+        assert_eq!(
+            panel_rect(&ws, "trade/a", (1920, 1080)).unwrap().0,
+            [100, 100, 50, 20]
+        );
+        assert_eq!(
+            panel_rect(&ws, "trade/box", (1920, 1080)).unwrap().0,
+            [120, 130, 5, 5]
+        );
+        assert_eq!(
+            panel_rect(&ws, "nothing", (1920, 1080)).unwrap_err()["code"],
+            "widget_not_found"
+        );
     }
 
     #[test]

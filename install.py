@@ -11,7 +11,11 @@
     python install.py play --continue       the next segment of a campaign, from the save the last run wrote
     python install.py stop                  end the running campaign (report written, the game keeps running)
     python install.py report [RUN]          the run against the bar: audit from its files, gate from the game
-    python install.py mcp                   the hoi4-live-play MCP server (what the clients start; stdio)
+    python install.py mcp                   the hoi4-live-play MCP server (what the clients start; stdio): a
+                                            campaign's tools while one runs, else a TESTING session against your
+                                            running game (no plan, every tool, no FAIR/META rules)
+    python install.py test [--launch]       testing mode: what it needs; --launch starts the game itself with
+                                            -debug (never through Steam), waits for it and puts its settings back
     python install.py game-dir FOLDER       record where the game is, when the Steam library search misses it
     python install.py status
     python install.py register [--clients ...]      (re)write the client registrations only
@@ -32,7 +36,7 @@ What is installed where a build exists for the computer:
 Layout of an install (default prefix %LOCALAPPDATA%\\hoi4-live-tools on Windows,
 ~/Library/Application Support/hoi4-live-tools on macOS, ~/.local/share/hoi4-live-tools on Linux):
 
-    hoi4-live      the command: doctor, play, stop, report, mcp, update, uninstall, status, game-dir (hoi4-live.cmd on
+    hoi4-live      the command: doctor, play, stop, report, mcp, test, update, uninstall, status, game-dir (hoi4-live.cmd on
                    Windows)
     app\\            the program (hoi4-live-tools.cmd on Windows, hoi4-live-tools elsewhere: what clients start)
     native\\         hoi4-live-native and its entitlements file
@@ -1221,6 +1225,19 @@ def cmd_report(args, out):
     return run_app_module(prefix, argv, "report")
 
 
+def cmd_test(args, out):
+    """Testing mode: the state of what it needs, or (--launch) the game started with -debug for a testing session."""
+    prefix = os.path.abspath(args.prefix or default_prefix())
+    if not os.path.isfile(os.path.join(prefix, "app", "hoi4_live", "play", "testing.py")):
+        raise InstallError(f"no install with the test command at {prefix}; run: {COMMAND} update", EXIT_USAGE)
+    argv = [sys.executable, "-m", "hoi4_live.play.testing", "--prefix", prefix]
+    argv += ["--launch"] if args.launch else []
+    argv += ["--allow-steam"] if args.allow_steam else []
+    extra = [part for part in [args.value] + list(args.more) if part]
+    argv += (["--"] + extra) if extra else []
+    return run_app_module(prefix, argv, "test", stdin=None)
+
+
 def cmd_mcp(args, out):
     """The hoi4-live-play MCP server on this process's standard streams (what the clients start)."""
     prefix = os.path.abspath(args.prefix or default_prefix())
@@ -1359,8 +1376,8 @@ def cmd_status(args, out):
     return EXIT_OK if installed else EXIT_FAILED
 
 
-COMMANDS = ("install", "update", "doctor", "play", "stop", "report", "mcp", "game-dir", "status", "register",
-            "unregister", "uninstall")
+COMMANDS = ("install", "update", "doctor", "play", "stop", "report", "mcp", "test", "game-dir", "status",
+            "register", "unregister", "uninstall")
 
 
 def build_parser():
@@ -1373,7 +1390,10 @@ def build_parser():
     parser.add_argument("more", nargs="*", help="play: the goal, in your words")
     parser.add_argument("--mode", choices=("fair", "meta"), default=None, help="play: the rule set")
     parser.add_argument("--plan", default=None, help="play: a strategist plan folder instead of a shipped plan")
-    parser.add_argument("--launch", action="store_true", help="play: ask Steam to start the game")
+    parser.add_argument("--launch", action="store_true", help="play: ask Steam to start the game; test: start the "
+                                                              "game executable itself with -debug (not through Steam)")
+    parser.add_argument("--allow-steam", dest="allow_steam", action="store_true",
+                        help="test --launch: start the game even while Steam runs")
     parser.add_argument("--wait", type=int, default=None, help="play: minutes to wait for the game (default 15)")
     parser.add_argument("--idle-pause", dest="idle_pause", type=int, default=None, metavar="MINUTES",
                         help="play: pause the game after this many minutes without a call from the agent (0: never)")
@@ -1420,7 +1440,7 @@ def main(argv=None):
         args.command = "install"
     out = Output(args.quiet)
     handlers = {"install": cmd_install, "update": cmd_update, "doctor": cmd_doctor, "play": cmd_play,
-                "stop": cmd_stop, "report": cmd_report, "mcp": cmd_mcp,
+                "stop": cmd_stop, "report": cmd_report, "mcp": cmd_mcp, "test": cmd_test,
                 "game-dir": cmd_game_dir,
                 "register": cmd_register,
                 "unregister": cmd_unregister, "uninstall": cmd_uninstall, "status": cmd_status}

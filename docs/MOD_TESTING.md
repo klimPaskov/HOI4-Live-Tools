@@ -15,7 +15,14 @@ The rules switch on only when a **campaign** is started: a standing plan in the 
 `hoi4-live play`). In a campaign the test tools stay allowed when the agent asks for one explicitly, but every use
 **marks the run** (`test_marks.jsonl` in the run folder: tool, time, game date, command; shown by `hoi4_session` on
 macOS and `hoi4_status` on Windows). A marked run is never a clean FAIR or META run. Campaign automation (the
-executor, the autopilot) never calls a test tool by itself. A plan whose mode is `"test"` runs the executor without
+executor, the autopilot) never calls a marking test tool by itself.
+
+**Screenshots and log reads are allowed in FAIR and META campaigns and never mark the run.** `hoi4_screenshot` and
+`hoi4_logs` show only what the player's own screen and the game's own log files show, no hidden information. In a
+campaign the in-game player, the campaign reviewer and the executor's own steps may call them (for example to check
+what is on screen where no structured read exists); `clean_run` stays true and `test_marks.jsonl` gets no line. Only
+the marking tools (`hoi4_console`, `hoi4_eval_effect`, `hoi4_fire_event`, `hoi4_check_trigger`) mark a campaign, and
+campaign automation is refused them (`test_tool_not_for_automation`). A plan whose mode is `"test"` runs the executor without
 rules and stays a testing session.
 
 **What decides the session kind (native runtime):** the standing plan's `_meta.mode` (also read from `_validator`, `run_spec` or
@@ -34,7 +41,7 @@ file and key), the evidence (the tool's answer, the `error.log` line, the game d
 
 | Step | Windows (Python server, `hoi4-live`) | macOS (native runtime) |
 | --- | --- | --- |
-| Load | `hoi4_launch` with your playset (and `debug: true`), `hoi4_new_game` or `hoi4_load` | you start the game with your mods and start or load the game; the runtime attaches to it, with or without a plan |
+| Load | `hoi4_launch` with your playset (and `debug: true`), `hoi4_new_game` or `hoi4_load` | you start the game with your mods (or `hoi4-live test --launch` starts it with `-debug`) and start or load the game; `hoi4-live mcp` attaches on the first call |
 | Set up a state | `hoi4_console`, `hoi4_eval_effect`, `hoi4_fire_event` | `hoi4_console`, `hoi4_eval_effect`, `hoi4_fire_event` (written, not yet proven in the game; see below) |
 | Play to a date | `hoi4_time`, `hoi4_advance` | `hoi4_time` sets the speed; `hoi4_wait_for` until a date; with a plan the executor plays |
 | Read | `hoi4_state`, `hoi4_briefing`, `hoi4_logs`, `hoi4_save_query`, `hoi4_screenshot` | the read tools (economy, research, focus, armies, wars, events, alerts, the interface tree), `hoi4_logs` and `hoi4_screenshot` |
@@ -63,9 +70,25 @@ file and key), the evidence (the tool's answer, the `error.log` line, the game d
   `system_debug.log`, where the game writes "illegal position" lines for clipped interface elements.
 - The console is not available in multiplayer or ironman games (the 1.20.1 binary's own message); the native tools
   do not read those flags yet, so the refusal shows only in the reply image.
-- **Not built on macOS yet:** named panels other than the console, a false block's explanation in `hoi4_check_trigger`,
-  `hoi4_check_focus`, `hoi4_smoke_namespace`, `hoi4_scenario`, `hoi4_sweep_loc`, the interface review report and
-  balance runs.
+- **Written for the testing session of `hoi4-live mcp`, not yet proven in the game:**
+  - `hoi4_ui_text` (native read): every text the open windows show, with candidates `unresolved_variable`
+    (`$NAME$` left in the text), `raw_key_shown` (a defined key shown as its key) and `missing_localisation`
+    (key-like text no localisation file of the game or the enabled mods defines). Text boxes only.
+  - `hoi4_screenshot` `panel`: besides `console`, any window or widget id from `hoi4_ui_inspect` (the rectangle is
+    the union of its shown widgets).
+  - `hoi4_ui_sweep`: every map mode (the list of `hoi4_map_mode` itself) and every top-bar button (from the interface
+    tree, a mod's own included) in turn, each with a screenshot, `hoi4_ui_text` and the new `error.log` lines; a game
+    that exits stops it with one blocker finding (the step, the last actions, the crash logs).
+  - `hoi4_check_focus`: the focus's `available` block, prerequisites and mutually exclusive focuses (from the merged
+    `common/national_focus` files) asked in the game; `hoi4_smoke_namespace`: every event of a namespace fired once
+    per option, the option chosen, `error.log` read after each; `hoi4_check_trigger` with `explain: true`: a false
+    OR/AND/scope block asked again by its children (two levels).
+  - `hoi4_ui_static` (files only, no game; also a tool of the Python server): undefined sprites, missing textures,
+    text keys without localisation, duplicate sprites / windows / keys, scripted GUI targets. Every finding is a
+    candidate until the game confirms it.
+- **Not built on macOS yet:** `hoi4_scenario`, the interface review report, balance runs, and the refusal of the
+  console tools in multiplayer or ironman (the runtime does not read those flags yet; the game's own refusal shows
+  in the reply image).
 
 ### Test plans: deliberate and autonomous testing
 
@@ -113,9 +136,37 @@ campaign plan: it lives in the report folder, never in the run folder's `plan.js
   launch mode in one session on macOS, top-bar windows (the interface walk), an old save on macOS, defines (balance
   runs).
 
-### macOS: attach to a running game without a plan
+### macOS: one command for a testing session
 
-Start the game yourself with your mods, then (same user, supported build):
+The `hoi4-live-play` MCP server that the installer registers (`hoi4-live mcp`) is the one command. While no campaign
+runs it serves a **testing session** against your running game: start the game with your mods, start or load a game,
+and ask your agent for anything; on its first tool call the server finds the game (one process of your user, the
+configured executable), makes a run folder `runs/<date>-testing` with no plan, attaches and starts the native
+runtime there. Every tool is open (console, effects, events, logs, screenshots; images come back in the answer), no
+FAIR or META rule applies, the input lease and request ids are added for the agent. `hoi4_run {"op":"status"}` shows
+the session (run folder, game process, the last actions); `{"op":"stop"}` lets go of the game.
+
+If the game process goes away during the session (a crash or a close), the next call answers one finding,
+`game_exited`, with the last 15 actions, the tails of `exceptions.log`, `error.log` and `system_debug.log` and the
+newest folders under `crashes/`; it is also saved as `game_exited.json` in the run folder. The call after that
+attaches to the next game you start.
+
+To have the game started for you, run in a terminal:
+
+```
+hoi4-live test --launch                 # starts the game executable with -debug
+hoi4-live test --launch -- -some_arg    # more game arguments after --
+hoi4-live test                          # what a testing session needs: runtime, executable, running game
+```
+
+`--launch` starts the game binary itself, never through Steam, and refuses while Steam runs (`--allow-steam` starts
+it anyway). The mods are the ones your launcher last enabled (`dlc_load.json`). The terminal keeps the process it
+started and waits for it to exit; then any settings file the game changed (`settings.txt`, `pdx_settings.txt`,
+`dlc_load.json`) is put back from the copy taken before the start. Ctrl+C stops waiting and leaves the game and its
+files as they are. For input the game must be windowed at 1920x1080 with UI scale 1.0 (`hoi4-live doctor`).
+
+**Proven:** nothing of this command has run against the game yet (written and unit-tested). The native runtime it
+starts is the one that ran tm193a by hand:
 
 ```
 hoi4-live-native --attach <PID> <RUN_FOLDER>
@@ -170,7 +221,7 @@ On macOS the native runtime reads the game's memory, so it sees a modded game ex
 4. **Panels no tool knows.** The agent can inspect and use the mod's own interface and keep what worked as a skill:
    [Playing a mod the tools have never seen](LEARNING.md).
 
-For mod tests on macOS without a plan, see [attach to a running game without a plan](#macos-attach-to-a-running-game-without-a-plan).
+For mod tests on macOS without a plan, see [attach to a running game without a plan](#macos-one-command-for-a-testing-session).
 
 ## With HOI4 Mod Setup and Agentic HOI4 Modding
 

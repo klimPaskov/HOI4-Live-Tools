@@ -121,7 +121,7 @@ claude,codex` (or `none`), and run `hoi4-live register` again later. Restart the
 
 | Server | System | Command | Serves |
 | --- | --- | --- | --- |
-| `hoi4-live-play` | macOS | `<install folder>/hoi4-live mcp` | the native runtime's tools for the campaign started with `hoi4-live play` |
+| `hoi4-live-play` | macOS | `<install folder>/hoi4-live mcp` | the native runtime's tools: for the campaign started with `hoi4-live play` while one runs, otherwise a testing session against your running game (no plan, every tool; [Mod testing](MOD_TESTING.md#macos-one-command-for-a-testing-session)); `hoi4-live test --launch` starts the game with `-debug` |
 | `hoi4-live` | Windows, macOS | `<install folder>/app/hoi4-live-tools` (Windows: `app\hoi4-live-tools.cmd`) | the Python server |
 
 By hand, for Claude Code:

@@ -3,8 +3,10 @@
 It lists the native runtime's tools as the player sees them (no lease token; request ids optional) plus hoi4_batch
 and hoi4_run, and forwards each call to the supervisor of the active run over its private endpoint. The list comes
 from the running supervisor, or from the runtime's offline catalogue (`hoi4-live-native --list-tools`) before any
-run exists, so the client always sees the same tools. Without an active run a call answers with the command that
-starts one. Each call runs on its own thread, so a long action never holds up a read.
+run exists, so the client always sees the same tools. Without an active campaign the proxy serves a TESTING session
+(play/testing.py): it attaches to the user's running game with no plan, every tool open, images passed through; a
+game that exits is answered as one finding (`game_exited`) with the last actions and the crash logs' tails. Each
+call runs on its own thread, so a long action never holds up a read.
 """
 
 import argparse
@@ -15,12 +17,15 @@ import sys
 import threading
 
 from . import runs, supervisor
+from .testing import from_config
 
 NAME = "hoi4-live-play"
 PROTOCOL = "2024-11-05"
-INSTRUCTIONS = ("Hearts of Iron IV through the native runtime. A campaign is started in a terminal with "
-                "`hoi4-live play <COUNTRY> \"<goal>\"`; it prints the one instruction to follow (read the run's "
-                "BRIEF.txt). hoi4_run {\"op\":\"status\"} shows the active run.")
+INSTRUCTIONS = ("Hearts of Iron IV through the native runtime. Without a campaign this server is a TESTING session "
+                "against the running game (the default mode, for mod testing): every tool, the console, effects, "
+                "events, logs and screenshots, no FAIR or META rule; it attaches on the first call. A campaign is "
+                "started in a terminal with `hoi4-live play <COUNTRY> \"<goal>\"`; it prints the one instruction "
+                "to follow (read the run's BRIEF.txt). hoi4_run {\"op\":\"status\"} shows the session or run.")
 NO_RUN = ("No campaign is running. In a terminal run: hoi4-live play <COUNTRY> \"<goal>\" (for example hoi4-live "
           "play ITA \"conquer Ethiopia before 1937\"); it attaches to your game and prints what to do next.")
 
@@ -63,11 +68,13 @@ def result(is_error, body):
 
 
 class Proxy:
-    def __init__(self, prefix, connect=connect, catalogue=offline_tools):
+    def __init__(self, prefix, connect=connect, catalogue=offline_tools, testing=None):
         self.prefix = prefix
         self.connect = connect
         self.catalogue = catalogue
         self._offline = None
+        # The testing session (no campaign): None turns it off (the old answer: no_active_run).
+        self.testing = testing
 
     def ask(self, message):
         conn = self.connect(self.prefix)
@@ -84,14 +91,22 @@ class Proxy:
         live = self.ask({"op": "tools"})
         if live and live.get("tools"):
             return live["tools"]
+        shown = self.testing.player_tools() if self.testing is not None else None
+        if shown:
+            return shown
         if self._offline is None:
             self._offline = self.catalogue(self.prefix)
+        if self.testing is not None:
+            return self._offline + [t for t in self.testing.extra_tools()
+                                    if t["name"] not in {o.get("name") for o in self._offline}]
         return self._offline
 
     def call(self, name, arguments):
         reply = self.ask({"op": "call", "name": name, "args": arguments or {}})
         if reply is not None:
             return result(reply.get("isError"), reply.get("body"))
+        if self.testing is not None:
+            return self.testing.call(name, arguments or {})
         if name == "hoi4_run":
             last = runs.read_json(os.path.join(runs.runs_dir(self.prefix), "last.json")) or {}
             return result(False, {"state": "no active run", "next": NO_RUN, "last_run": last.get("run")})
@@ -152,8 +167,16 @@ def serve(proxy, stdin=None, stdout=None):
 def main(argv=None):
     parser = argparse.ArgumentParser(prog=NAME, description=__doc__.split("\n\n")[0])
     parser.add_argument("--prefix", required=True)
+    parser.add_argument("--no-testing", action="store_true",
+                        help="answer no_active_run without a campaign instead of serving a testing session")
     args = parser.parse_args(argv)
-    serve(Proxy(os.path.abspath(args.prefix)))
+    prefix = os.path.abspath(args.prefix)
+    testing = None if args.no_testing else from_config(prefix, native_binary(prefix))
+    try:
+        serve(Proxy(prefix, testing=testing))
+    finally:
+        if testing is not None:
+            testing.close()
     return 0
 
 

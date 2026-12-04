@@ -13,8 +13,12 @@
 //! RUN MARK: one JSON line in `<run dir>/test_marks.jsonl` (tool, wall time, game date, the
 //! command), shown by `hoi4_session`, the report's reader and the scorecard. A marked run is never
 //! FAIR/META bar evidence and never a FAIR showcase. Campaign automation (the plan runner, the
-//! autopilot, learned skills run by the executor) never reaches a test tool: its calls run inside
-//! `automation(..)` and a test tool refuses there (`test_tool_not_for_automation`).
+//! autopilot, learned skills run by the executor) never reaches a MARKING test tool: its calls run
+//! inside `automation(..)` and a marking tool refuses there (`test_tool_not_for_automation`). The
+//! READING test tools (screenshot, logs) show only what the player's own screen and the game's
+//! own log files show, no hidden information: they are allowed in every session, FAIR and META
+//! campaigns included, to the agent, the campaign reviewer and the executor's steps alike, and
+//! they never mark the run.
 //!
 //! Portable: no OS-specific code; the platform adapters call `guard_test_tool` at the top of
 //! each test tool.
@@ -30,7 +34,8 @@ pub const MARKING_TOOLS: &[&str] = &[
     "hoi4_fire_event",
     "hoi4_check_trigger",
 ];
-/// Test tools that only read (logs, screenshots): allowed in every session, never a mark.
+/// Test tools that only read (logs, screenshots: what the player's own screen and the game's log
+/// files show): allowed in every session and inside campaign automation, never a mark.
 pub const READING_TOOLS: &[&str] = &["hoi4_logs", "hoi4_screenshot"];
 /// The mark file in the run directory.
 pub const MARK_FILE: &str = "test_marks.jsonl";
@@ -143,7 +148,7 @@ pub fn guard_test_tool(
     plan_path: Option<&Path>,
     game_date: Option<String>,
 ) -> Result<Option<Value>> {
-    if in_automation() {
+    if in_automation() && !READING_TOOLS.contains(&name) {
         return Err(Error::new(
             "test_tool_not_for_automation",
             format!(
@@ -267,7 +272,7 @@ pub fn probe_automation() -> Value {
 }
 
 pub fn tool() -> Value {
-    json!({"name":"hoi4_session","description":"Which kind of session this is. TESTING (the default: no standing plan, or a plan with mode \"test\"): every tool is open, the console and the other test tools included, and no FAIR/META rule is checked. CAMPAIGN (a standing plan exists: hoi4_plan or hoi4-live play): the plan's rules (FAIR unless it says meta) are checked on every action; the test tools stay allowed on your explicit request but each use marks the run (test_marks.jsonl in the run directory: tool, time, game date, command) and a marked run is never a clean FAIR/META run. Returns session, rules, plan, clean_run (null outside a campaign) and the marks. probe_automation:true instead runs the test-tool guard inside the automation scope the executor uses and returns its refusal (test_tool_not_for_automation): proof that campaign automation cannot reach a test tool; it changes nothing. Pure read.","inputSchema":{"type":"object","properties":{"probe_automation":{"type":"boolean"}},"additionalProperties":false},"annotations":{"readOnlyHint":true}})
+    json!({"name":"hoi4_session","description":"Which kind of session this is. TESTING (the default: no standing plan, or a plan with mode \"test\"): every tool is open, the console and the other test tools included, and no FAIR/META rule is checked. CAMPAIGN (a standing plan exists: hoi4_plan or hoi4-live play): the plan's rules (FAIR unless it says meta) are checked on every action; the marking test tools (hoi4_console, hoi4_eval_effect, hoi4_fire_event, hoi4_check_trigger) stay allowed on your explicit request but each use marks the run (test_marks.jsonl in the run directory: tool, time, game date, command) and a marked run is never a clean FAIR/META run; the reading test tools (hoi4_screenshot, hoi4_logs) show only the player's own screen and the game's logs, are allowed in every session and never mark. Returns session, rules, plan, clean_run (null outside a campaign) and the marks. probe_automation:true instead runs the test-tool guard inside the automation scope the executor uses and returns its refusal (test_tool_not_for_automation): proof that campaign automation cannot reach a marking test tool (reading ones it may use); it changes nothing. Pure read.","inputSchema":{"type":"object","properties":{"probe_automation":{"type":"boolean"}},"additionalProperties":false},"annotations":{"readOnlyHint":true}})
 }
 
 #[cfg(test)]
@@ -344,6 +349,32 @@ mod tests {
         assert_eq!(p["refused"], true);
         assert_eq!(p["error"]["code"], "test_tool_not_for_automation");
         assert!(!in_automation());
+    }
+
+    #[test]
+    fn a_screenshot_or_a_log_read_never_marks_a_fair_or_meta_campaign_even_from_automation() {
+        let d = dir("reads");
+        let plan = d.join("plan.json");
+        for meta in [r#"{"_meta":{"tag":"GER"}}"#, r#"{"_meta":{"mode":"META"}}"#] {
+            std::fs::write(&plan, meta).unwrap();
+            for tool in READING_TOOLS {
+                assert!(guard_test_tool(tool, &json!({}), &d, Some(&plan), None)
+                    .unwrap()
+                    .is_none());
+                assert!(
+                    automation(|| guard_test_tool(tool, &json!({}), &d, Some(&plan), None))
+                        .unwrap()
+                        .is_none()
+                );
+            }
+            assert!(marks(&d).is_empty());
+            assert_eq!(status(Some(&d), Some(&plan))["clean_run"], true);
+        }
+        // a marking tool from automation is still refused, and marks nothing
+        let refused =
+            automation(|| guard_test_tool("hoi4_console", &json!({}), &d, Some(&plan), None));
+        assert_eq!(refused.unwrap_err().code, "test_tool_not_for_automation");
+        assert!(marks(&d).is_empty());
     }
 
     #[test]

@@ -371,8 +371,26 @@ impl MacClock {
                 None,
             )?;
             const GAME: (u32, u32) = (1920, 1080);
+            // a named window or widget: its rectangle from the interface tree, then a region
+            let tree = match crate::screenshot::panel_from_tree(&request) {
+                Some(panel) => Some((panel.to_string(), learn_tools::panel_rect(process, panel)?)),
+                None => None,
+            };
+            let request = match &tree {
+                Some((_, (rect, _))) => crate::screenshot::Request {
+                    region: Some(*rect),
+                    panel: None,
+                    ..request
+                },
+                None => request,
+            };
             let image = crate::screenshot::Rgb::from_capture(&self.keys.capture(GAME)?, GAME)?;
-            return crate::screenshot::take(&image, &request, &self.directory);
+            let mut out = crate::screenshot::take(&image, &request, &self.directory)?;
+            if let Some((panel, (_, how))) = tree {
+                out["panel"] = json!(panel);
+                out["located_by"] = json!(format!("interface tree: {how}"));
+            }
+            return Ok(out);
         }
         if name == crate::test_tools::LOGS_TOOL {
             allowed(args, &["log", "since", "grep", "limit", "tail", "set_mark"])?;
