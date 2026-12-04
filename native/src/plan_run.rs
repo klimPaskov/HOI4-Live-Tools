@@ -2519,8 +2519,7 @@ impl State {
         self.last_ok = Some(matches!(&result, Ok((true, _))));
         // the speed rule's work count (plan_speed.rs): the orders the game took
         if self.last_ok == Some(true) {
-            self.round
-                .order_took(order_objects(&args), began.elapsed().as_secs_f64());
+            self.round.order_took(began.elapsed().as_secs_f64());
         }
         if self.last_ok == Some(true) {
             // the last order of this tool the game took: a lane's due rows count their idle
@@ -5925,34 +5924,17 @@ const FAIR_MAX_WAIT: GameHour = 3 * DAY;
 /// second, so a backlog clears over a few ticks without holding the war.
 const FAIR_BUDGET: std::time::Duration = std::time::Duration::from_millis(1500);
 
-/// How heavy an order is for the speed rule (plan_speed.rs), read from the order itself, never
-/// from the lane that sent it (owner, 4 Dec 2026: "4 speed is for minor one-click actions", 3
-/// for heavier peace work: army layout and orders, templates, production or construction
-/// rework, preparing an operation, air and navy setup). MINOR: one to three game objects
-/// changed (owner, 23 Nov 2026: "choosing a focus, choosing a research, spending pp"; one trade
-/// deal, one wing's mission, one line's factories). HEAVY: an action whose orders the game took
-/// changed more than three objects together (a rework of several lines, a march of several
-/// divisions, a layout) or kept the executor at a window job for ORDER_HEAVY_SECONDS (the
-/// designer, a disband, an operation started: film179 measured 8.4-18.4 s; a one-click order by
-/// mouse 0.7-5.6 s, by command under 0.2 s). Film179 by lane named 310 of 975 days heavy; by
-/// order 52 (builder 197).
-pub(super) const ORDER_HEAVY_OBJECTS: u64 = 4;
-/// See ORDER_HEAVY_OBJECTS: the real seconds of taken orders that make an action heavy.
-pub(super) const ORDER_HEAVY_SECONDS: f64 = 8.0;
-
-/// The game objects order `args` names: its longest list (armies, divisions, lines, states),
-/// else one; pure.
-pub(super) fn order_objects(args: &Value) -> u64 {
-    args.as_object()
-        .map(|o| {
-            o.values()
-                .filter_map(|v| v.as_array().map(|a| a.len() as u64))
-                .max()
-                .unwrap_or(1)
-                .max(1)
-        })
-        .unwrap_or(1)
-}
+/// How heavy an action is for the speed rule (plan_speed.rs), read from the executor's own
+/// measured cost, never from the lane that sent it nor from a count of objects (owner, 4 Dec
+/// 2026: heavy work is work that cannot be done in time at the higher speed). An action is HEAVY
+/// at a game speed when the orders of it the game took kept the executor for HEAVY_GAME_DAYS game
+/// days at that speed (the real seconds of a game day measured by plan_speed.rs `day_ms`):
+/// 3 days at speed 4 is about 8 s (film179: the designer, a disband, an operation started
+/// 8.4-18.4 s), 3 days at speed 5 about 4 s; a one-click order by mouse takes 0.7-5.6 s, by
+/// command under 0.2 s, so a rework of many lines by command is minor at any speed. The speed
+/// rule weighs the work at 4 for its 3 and at 5 for its 5 (builder 206; replaces builder 197's
+/// four objects or eight seconds).
+pub(super) const HEAVY_GAME_DAYS: f64 = 3.0;
 
 /// How long the actions' costs are kept for the management load (game hours).
 const LOAD_KEEP: GameHour = 60 * DAY;
@@ -6214,9 +6196,10 @@ struct Round {
     lanes_at: Option<GameHour>,
     /// The game hour a lane or the war last acted (the speed rule's empty stretch).
     acted_at: Option<GameHour>,
-    /// The game days (hours / 24) an action with heavy orders (ORDER_HEAVY_OBJECTS) acted, the
-    /// last few weeks (the speed rule's 3).
-    heavy_days: Vec<GameHour>,
+    /// (game day = hours / 24, real seconds): per day, the longest action that did work, by the
+    /// real seconds its taken orders kept the executor; the last 30 days (the speed rule weighs
+    /// them against a game day's length at each speed, see HEAVY_GAME_DAYS).
+    work_days: Vec<(GameHour, f64)>,
     /// (game hour, real seconds) of every action, the last LOAD_KEEP (the management load).
     costs: Vec<(GameHour, f64)>,
     /// Orders the game took, counted (see [`State::act`]), and the count at the last lane action:
@@ -6225,9 +6208,8 @@ struct Round {
     /// held speed 3).
     took: u64,
     took_seen: u64,
-    /// The objects and real seconds of the orders the game took since the last action was
-    /// reported (the per-order weight, see ORDER_HEAVY_OBJECTS).
-    took_objects: u64,
+    /// The real seconds of the orders the game took since the last action was reported (the
+    /// action's weight, see HEAVY_GAME_DAYS).
     took_secs: f64,
     /// The game hour the pass began.
     began: GameHour,
@@ -6250,11 +6232,9 @@ impl Round {
     /// counted as input ticks rationed the operation to a few turns a week).
     fn war_acted(&mut self, now: GameHour, input: bool) {
         self.war_last = true;
-        if let Some(heavy) = self.worked() {
+        if let Some(secs) = self.worked() {
             self.acted_at = Some(now);
-            if heavy {
-                self.heavy_day(now);
-            }
+            self.work_day(now, secs);
         }
         if input {
             self.war_streak += 1;
@@ -6264,34 +6244,30 @@ impl Round {
 
     /// A lane acted (the weight of the orders the game took, for the speed rule).
     fn lane_acted(&mut self, now: GameHour) {
-        let Some(heavy) = self.worked() else {
+        let Some(secs) = self.worked() else {
             return;
         };
         self.acted_at = Some(now);
-        if heavy {
-            self.heavy_day(now);
-        }
+        self.work_day(now, secs);
     }
 
-    /// The game took an order naming `objects` objects after `secs` real seconds.
-    pub(super) fn order_took(&mut self, objects: u64, secs: f64) {
+    /// The game took an order after `secs` real seconds.
+    pub(super) fn order_took(&mut self, secs: f64) {
         self.took += 1;
-        self.took_objects += objects;
         self.took_secs += secs;
     }
 
     /// Whether the action just reported did work, and whether that work was heavy: None when the
     /// game took none of its orders (a turn whose every order was refused, or that sent none: a
     /// held order's note, a given-up issue; film179 254 of 1047 lane actions changed nothing);
-    /// Some(heavy) by the taken orders' own weight (ORDER_HEAVY_OBJECTS, ORDER_HEAVY_SECONDS).
-    fn worked(&mut self) -> Option<bool> {
+    /// Some(real seconds the taken orders kept the executor), the action's weight (see
+    /// HEAVY_GAME_DAYS).
+    fn worked(&mut self) -> Option<f64> {
         let took = self.took - self.took_seen;
-        let heavy =
-            self.took_objects >= ORDER_HEAVY_OBJECTS || self.took_secs >= ORDER_HEAVY_SECONDS;
+        let secs = self.took_secs;
         self.took_seen = self.took;
-        self.took_objects = 0;
         self.took_secs = 0.0;
-        (took > 0).then_some(heavy)
+        (took > 0).then_some(secs)
     }
 
     /// Lane `name`'s step returned (`acted`: it gave an order) after it began at `started`.
@@ -6355,13 +6331,25 @@ impl Round {
         sum / (window as f64 / DAY as f64)
     }
 
-    /// A heavy action today (the last 30 days are kept).
-    fn heavy_day(&mut self, now: GameHour) {
+    /// An action that did work today and kept the executor `secs` real seconds (per day the
+    /// longest is kept, the last 30 days).
+    pub(super) fn work_day(&mut self, now: GameHour, secs: f64) {
         let day = now / DAY;
-        if self.heavy_days.last() != Some(&day) {
-            self.heavy_days.push(day);
+        match self.work_days.last_mut() {
+            Some((d, s)) if *d == day => *s = s.max(secs),
+            _ => self.work_days.push((day, secs)),
         }
-        self.heavy_days.retain(|d| day - d <= 30);
+        self.work_days.retain(|(d, _)| day - d <= 30);
+    }
+
+    /// The game days an action was heavy at a game speed whose day lasts `day_ms` real
+    /// milliseconds (HEAVY_GAME_DAYS); pure.
+    pub(super) fn heavy_days(&self, day_ms: f64) -> Vec<GameHour> {
+        self.work_days
+            .iter()
+            .filter(|(_, secs)| secs * 1000.0 >= HEAVY_GAME_DAYS * day_ms)
+            .map(|(d, _)| *d)
+            .collect()
     }
 
     /// The lanes have this tick.
@@ -16933,40 +16921,31 @@ mod tests {
     }
 
     #[test]
-    fn an_order_weighs_by_what_it_changes_not_by_its_lane() {
-        // film179's orders (game-actions.jsonl): one click on one object is minor whatever the
-        // lane, a rework or a window job is heavy
+    fn an_action_weighs_by_the_executor_time_its_taken_orders_cost() {
+        // film179's orders (game-actions.jsonl): the weight is the real seconds the game-taken
+        // orders kept the executor, judged against a game day's length at a speed
         let mut round = super::Round::default();
         assert_eq!(round.worked(), None, "nothing taken: no work");
-        // one trade deal (2.3 s by mouse), one wing's mission, one line's factories
-        for (args, secs) in [
-            (
-                json!({"resource": "tungsten", "country": "CHI", "amount": 8}),
-                2.3,
-            ),
-            (json!({"wings": [17], "mission": "air_superiority"}), 0.0),
-            (json!({"line": 3, "factories": 15}), 0.0),
-            (json!({"armies": ["A", "B", "C"], "on": true}), 0.0),
-        ] {
-            round.order_took(super::order_objects(&args), secs);
-            assert_eq!(round.worked(), Some(false), "{args}");
-        }
-        // six lines rebalanced in one turn (film179 1937.01.02), a march of eight divisions
+        // one trade deal by mouse (2.3 s), six lines rebalanced by command (0.0 s each)
+        round.order_took(2.3);
+        assert_eq!(round.worked(), Some(2.3));
         for _ in 0..6 {
-            round.order_took(
-                super::order_objects(&json!({"line": 1, "factories": 3})),
-                0.0,
-            );
+            round.order_took(0.0);
         }
-        assert_eq!(round.worked(), Some(true));
-        let march = json!({"divisions": [1, 2, 3, 4, 5, 6, 7, 8], "to": 4242});
-        round.order_took(super::order_objects(&march), 0.1);
-        assert_eq!(round.worked(), Some(true));
-        // a template edited in the designer (18.1 s): one object, a window job
-        round.order_took(1, 18.1);
-        assert_eq!(round.worked(), Some(true));
+        assert_eq!(round.worked(), Some(0.0));
+        // a template edited in the designer (18.1 s): a window job
+        round.order_took(18.1);
+        assert_eq!(round.worked(), Some(18.1));
         // a refused order adds nothing: the next action starts from zero
         assert_eq!(round.worked(), None);
+        // per day the longest action is kept; heavy at a speed by 3 game days of its length
+        round.work_day(240, 2.3);
+        round.work_day(250, 5.0);
+        round.work_day(264, 18.1);
+        assert_eq!(round.work_days, vec![(10, 5.0), (11, 18.1)]);
+        // speed 4 (a day 2741 ms): 8.2 s is heavy; speed 5 (1340 ms): 4.0 s
+        assert_eq!(round.heavy_days(2741.0), vec![11]);
+        assert_eq!(round.heavy_days(1340.0), vec![10, 11]);
     }
 
     #[test]
@@ -21488,6 +21467,9 @@ mod tests {
             )
             .unwrap();
         assert_eq!(*tools.0.borrow(), 2);
+        // builder 206: an unknown refusal is held until the game moves under the order (here an
+        // alert row changed); the ledger's window alone no longer re-sends it
+        state.inputs_changed();
         state.clock = START + 11 * DAY;
         state.wall = Some(1_000 + 121);
         state
@@ -21930,6 +21912,8 @@ mod tests {
             why.starts_with("skipped: the last try of this order failed after 47 s on the input; it waits 1 more game days"),
             "{why}"
         );
+        // builder 206: the game moved under the order (an unknown refusal is held until it does)
+        state.inputs_changed();
         send(&mut state, "hoi4_army_create", START + 60 * DAY, 100_001);
         assert_eq!(*tools.0.borrow(), 2);
         // a war order that held the input 9 s rests 9 * 16 game hours (6 days) while a war runs

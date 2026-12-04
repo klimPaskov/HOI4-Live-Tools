@@ -16,9 +16,10 @@
 //! minor actions, like choosing a focus, choosin a research, spending pp, etc"; "speed 5 is fine
 //! too for long empty stretches"):
 //!   2  a war is managed (below);
-//!   3  HEAVY peace work under way (plan_run.rs ORDER_HEAVY_OBJECTS, weighed per order taken:
-//!      more than three objects changed together or a window job; production and construction rework,
-//!      army layout, templates, training, air and navy setup, an operation preparing): heavy
+//!   3  HEAVY peace work under way (plan_run.rs HEAVY_GAME_DAYS, weighed per action by the
+//!      executor's own measured time: work that cannot be done in time at speed 4, its taken
+//!      orders kept the executor for three game days of speed 4; a window job such as the
+//!      designer, a disband, an operation started; an operation preparing): heavy
 //!      actions on HEAVY_DAYS distinct days of the last HEAVY_WINDOW, or an operation preparing.
 //!      Only work that took effect counts: a lane turn whose every order the game refused did
 //!      nothing (plan_run.rs `Round::worked`). A lone heavy order is done at 4;
@@ -77,23 +78,22 @@ const QUIET: GameHour = 7 * 24;
 /// STABILITY (owner, 23 Nov 2026: "make sure that it wouldn't be constant switching of speed, i
 /// don't want it to go from 4 then to 3 every few seconds. It still has to be somewhat stable"):
 /// a speed, once set, holds at least DWELL_GAME of game time and DWELL_REAL of real time; only a
-/// war (declared by us or on us, an operation executing) steps down at once, and speed 5 steps
-/// down at once before its next due thing (a game day passes in under a second there).
+/// war (declared by us or on us, an operation executing), an attack or heavy work arriving steps
+/// down at once (builder 206: the owner's stability, 4 Dec 2026, is a chosen speed held for a
+/// real stretch, not a count of changes; the yearly budget of six changes it replaced spent 1937
+/// by 28 April in the film179 replay and locked a quiet half-year out of speed 5, and released
+/// one-day spells at 5 on each 1 January, ended on 2 January by the year's first production
+/// rework).
 const DWELL_GAME: GameHour = 14 * 24;
 /// The real-time half of the dwell (seconds).
 const DWELL_REAL: i64 = 90;
-/// A guard for the owner's stability requirement, not a play rule: at most this many speed
-/// changes in a game year outside war starts and ends; once spent, the speed stays until the next
-/// year (speed 5's step down and the war's changes are always allowed). A breach shows in the
-/// sitrep's CLEANLINESS block.
-const YEAR_BUDGET: i64 = 6;
 /// Heavy work looked at over this window: speed 3 stays while any heavy action fell inside it
 /// (no 4-3-4 over a stretch of recurring heavy work)...
 const HEAVY_WINDOW: GameHour = 14 * 24;
 /// ...and speed 4 steps down to 3 only for heavy work on at least this many distinct days of the
 /// window (a single short heavy task is done at 4).
 const HEAVY_DAYS: usize = 3;
-/// Speed 5 needs this long without a heavy order taken (minor picks do not count).
+/// Speed 5 needs this long without work heavy at 5 taken (minor picks do not count).
 const EMPTY_QUIET: GameHour = 2 * 24;
 /// STABILITY of speed 5: it starts only when the heavy work's own rhythm lets it hold for the
 /// dwell, heavy days over the last RHYTHM no more often than one a DWELL_GAME. Otherwise the
@@ -109,7 +109,10 @@ const RHYTHM: GameHour = 2 * DWELL_GAME;
 /// enough when the work takes at most LOAD_SHARE of its day: the rest is left for the reads, the
 /// player and the unexpected. No country or date in the rule: a small country has little load
 /// and may run faster; a built-up one has a steady stream and stays at 3.
-const DAY_MS_DEFAULT: [i64; 5] = [6000, 3000, 1800, 900, 300];
+/// Speeds 3-5 as film179 measured them on this Mac (inproc.log: 5119, 2741 ms; speed 5 from
+/// s0a/p169b: 1340 ms); 1-2 are not measured. The heavy weight (HEAVY_GAME_DAYS) reads the same
+/// lengths, so before a speed has been measured its work is weighed by these.
+const DAY_MS_DEFAULT: [i64; 5] = [16000, 9000, 5119, 2741, 1340];
 /// The share of a game day the executor's work may take at a speed.
 const LOAD_SHARE: f64 = 0.5;
 /// The load is looked at over this window for 4 and over FAR_LOAD_WINDOW for 5.
@@ -309,11 +312,8 @@ pub(super) struct Calm {
     /// Speed 5 must end: heavy work took effect since it began, a new omission opened, or a
     /// human was seen. Minor picks are done at 5.
     pub far_exit: bool,
-    /// The dwell is over and the year's budget is not spent.
-    pub may_change: bool,
-    /// The dwell is over (the budget aside): enough for 3 to step up once no heavy work is under
-    /// way. A spent budget holds a faster speed against new work, never speed 3 against an end
-    /// of work (film179 replayed: a budget spent by May held 3 to the year's end).
+    /// The chosen speed has held DWELL_GAME of game time and DWELL_REAL of real time: a faster
+    /// speed may be taken (a slower one is taken at once for heavy work, a war or an attack).
     pub dwell_over: bool,
     /// The measured load leaves the executor time at speed 4.
     pub light: bool,
@@ -345,12 +345,12 @@ pub(super) fn next_phase(now_phase: Option<&str>, war: bool, c: Calm) -> &'stati
             }
         }
         Some("far") => "far",
-        Some("wait") if !c.may_change => "wait",
+        // heavy work arriving: 3 at once
         Some("wait") if c.heavy_sustained || !c.light => "peace",
-        Some("wait") if c.far_ok => "far",
+        Some("wait") if c.far_ok && c.dwell_over => "far",
         Some("wait") => "wait",
         _ if !c.dwell_over || c.heavy_sustained || !c.light => "peace",
-        _ if c.far_ok && c.may_change => "far",
+        _ if c.far_ok => "far",
         _ => "wait",
     }
 }
@@ -546,16 +546,18 @@ pub(super) fn step(
     // heavy work and as an action until seen quiet
     let open = state.sched.omissions;
     let fresh = fresh_omissions(state, open);
-    if state.round.heavy_days.is_empty() {
-        for back in 0..HEAVY_DAYS as GameHour {
-            state.round.heavy_days.push(now / 24 - back);
+    if state.round.work_days.is_empty() {
+        for back in (0..HEAVY_DAYS as GameHour).rev() {
+            state.round.work_day((now / 24 - back) * 24, f64::INFINITY);
         }
     }
     state.round.acted_at.get_or_insert(now);
     let preparing = super::plan_operation::preparing(state);
-    let window: Vec<GameHour> = state
-        .round
-        .heavy_days
+    // heavy is weighed against the speed it would be done at (plan_run.rs HEAVY_GAME_DAYS): work
+    // the executor cannot do in time at 4 holds 3; work it cannot do in time at 5 keeps 5 off
+    let heavy4 = state.round.heavy_days(day_ms(state, 4));
+    let heavy5 = state.round.heavy_days(day_ms(state, 5));
+    let window: Vec<GameHour> = heavy4
         .iter()
         .copied()
         .filter(|d| now / 24 - d < HEAVY_WINDOW / 24)
@@ -566,15 +568,11 @@ pub(super) fn step(
     // (`speed.alone`, set by an unattended harness) and no human's speed change was seen.
     let alone =
         plan["speed"]["alone"] == json!(true) && !state.done.contains_key("spdw:human_seen");
-    // no heavy order taken for EMPTY_QUIET (minor picks run through speed 5)
-    let heavy_quiet = state
-        .round
-        .heavy_days
+    // no work heavy at 5 taken for EMPTY_QUIET (minor picks run through speed 5)
+    let heavy_quiet = heavy5
         .last()
         .is_none_or(|d| (now / 24).saturating_sub(*d) >= EMPTY_QUIET / 24);
-    let rhythm = state
-        .round
-        .heavy_days
+    let rhythm = heavy5
         .iter()
         .filter(|d| (now / 24).saturating_sub(**d) < RHYTHM / 24)
         .count() as GameHour
@@ -585,12 +583,18 @@ pub(super) fn step(
         .into_iter()
         .find(|p| state.done.contains_key(&format!("spd:phase:{p}")));
     let far_at = state.done.get("spd:phase:far").copied();
-    let heavy_since_far =
-        far_at.is_some_and(|at| state.round.heavy_days.last().is_some_and(|d| *d >= at / 24));
-    let year = now / 24 / 365 - 5000;
-    let year_key = format!("spdw:year:{year}");
-    let spent = state.done.get(&year_key).copied().unwrap_or(0);
     let real = real_secs();
+    // 5 ends at once for work heavy at 4; work heavy only at 5 (a few game days lost to it at 5)
+    // ends 5 once 5 has held its dwell (no 5-spell of a day or two for one mid-weight order)
+    let far_held = far_at.is_some_and(|at| now.saturating_sub(at) >= DWELL_GAME)
+        && state
+            .done
+            .get("spdw:changed_real")
+            .is_none_or(|at| real.saturating_sub(*at) >= DWELL_REAL);
+    let since_far = |days: &[GameHour]| {
+        far_at.is_some_and(|at| days.last().is_some_and(|d| *d >= at / 24))
+    };
+    let heavy_since_far = since_far(&heavy4) || (far_held && since_far(&heavy5));
     learn_day(state, current + 1, !paused, now, real_ms());
     let light = light_at(state, 4, now, LOAD_WINDOW);
     let dwell_over = state
@@ -606,7 +610,6 @@ pub(super) fn step(
         light,
         far_ok: alone && empty && light_at(state, 5, now, FAR_LOAD_WINDOW),
         far_exit: !alone || heavy_since_far || heavy_sustained || fresh > 0,
-        may_change: dwell_over && spent < YEAR_BUDGET,
         dwell_over,
     };
     let phase = next_phase(now_phase, war, calm);
@@ -616,10 +619,6 @@ pub(super) fn step(
         if now_phase.is_some() {
             state.done.insert("spdw:changed".into(), now);
             state.done.insert("spdw:changed_real".into(), real);
-            // a change outside a war's start or end counts against the year's budget
-            if phase != "war" && now_phase != Some("war") {
-                *state.done.entry(year_key).or_insert(0) += 1;
-            }
         }
     }
     let game = wanted(plan, phase);
@@ -908,13 +907,12 @@ mod tests {
         assert_eq!(wanted(&json!({"speed": {"wait": 5}}), "wait"), 4);
     }
 
-    fn calm(heavy_sustained: bool, far_ok: bool, far_exit: bool, may_change: bool) -> Calm {
+    fn calm(heavy_sustained: bool, far_ok: bool, far_exit: bool, dwell_over: bool) -> Calm {
         Calm {
             heavy_sustained,
             far_ok,
             far_exit,
-            may_change,
-            dwell_over: may_change,
+            dwell_over,
             light: true,
         }
     }
@@ -950,13 +948,18 @@ mod tests {
             next_phase(Some("peace"), false, calm(false, false, true, true)),
             "wait"
         );
-        // heavy work under way keeps 3; sustained heavy work takes 3 from 4 after the dwell
+        // heavy work under way keeps 3; heavy work arriving takes 3 from 4 at once, dwell or not
         assert_eq!(
             next_phase(Some("peace"), false, calm(true, false, true, true)),
             "peace"
         );
         assert_eq!(
             next_phase(Some("wait"), false, calm(true, false, true, false)),
+            "peace"
+        );
+        // 4 steps up to 5 only after its dwell
+        assert_eq!(
+            next_phase(Some("wait"), false, calm(false, true, false, false)),
             "wait"
         );
         assert_eq!(
@@ -993,16 +996,16 @@ mod tests {
         tools
     }
 
-    /// Lane `lane` acted at `at` with an order the game took: a rework of five lines for the
-    /// production, construction and template lanes of these tests, one pick otherwise (the
-    /// weight is the order's, see plan_run.rs ORDER_HEAVY_OBJECTS).
+    /// Lane `lane` acted at `at` with an order the game took: a window job of 20 s for the
+    /// production, construction and template lanes of these tests (heavy at 4 and at 5), a pick
+    /// of 0.5 s otherwise (the weight is the executor's time, see plan_run.rs HEAVY_GAME_DAYS).
     fn did(st: &mut State, lane: &str, at: GameHour) {
-        let objects = if ["production", "construction", "templates"].contains(&lane) {
-            5
+        let secs = if ["production", "construction", "templates"].contains(&lane) {
+            20.0
         } else {
-            1
+            0.5
         };
-        st.round.order_took(objects, 0.5);
+        st.round.order_took(secs);
         st.round.lane_acted(at);
     }
 
@@ -1288,32 +1291,92 @@ mod tests {
     }
 
     #[test]
-    fn the_years_budget_stops_further_changes() {
+    fn a_quiet_stretch_reaches_five_after_many_changes_and_heavy_work_drops_at_once() {
+        // builder 206: no yearly count of changes; a chosen speed holds its dwell, heavy work
+        // arriving takes 3 at once, a quiet stretch after a busy spring still reaches 5
         const DAY: GameHour = 24;
-        let plan = json!({});
+        let plan = json!({"speed": {"alone": true}});
         let tools = calm_game();
         let mut st = State::default();
         let t0 = 1000 * 365 * DAY;
         set_real(0);
         step(&mut st, &tools, &plan, "l", t0).unwrap();
-        let year = t0 / 24 / 365 - 5000;
-        st.done.insert(format!("spdw:year:{year}"), YEAR_BUDGET);
-        set_real(100_000);
-        // the heavy work of the run's start is over: 3 steps up to 4 even with the budget spent
-        // (a spent budget never holds 3 after the work ended)
-        let out = step(&mut st, &tools, &plan, "l", t0 + 30 * DAY)
-            .unwrap()
-            .unwrap();
-        assert!(out.contains("speed 3 -> 4"), "{out}");
-        // sustained heavy work at 4 with the budget spent: 4 holds
-        set_real(200_000);
-        for day in 40..47 {
-            did(&mut st, "construction", t0 + day * DAY);
+        let mut changes = 0;
+        let mut real = 0;
+        // eight bursts of heavy work a month apart: 3 and 4 alternate, each held its dwell
+        for burst in 0..8 {
+            let at = 30 * DAY * burst;
+            for day in 0..30 {
+                real += 100;
+                set_real(real);
+                if day < 3 {
+                    did(&mut st, "construction", t0 + at + day * DAY);
+                }
+                if step(&mut st, &tools, &plan, "l", t0 + at + day * DAY)
+                    .unwrap()
+                    .is_some()
+                {
+                    changes += 1;
+                }
+            }
         }
-        assert!(step(&mut st, &tools, &plan, "l", t0 + 47 * DAY)
-            .unwrap()
-            .is_none());
-        assert!(st.done.contains_key("spd:phase:wait"));
+        assert!(changes >= 8, "{changes}");
+        // then a quiet half-year with minor picks only: 5 comes and holds
+        let quiet = t0 + 240 * DAY;
+        let mut five = None;
+        for day in 0..180 {
+            real += 100;
+            set_real(real);
+            if day % 10 == 0 {
+                did(&mut st, "focus", quiet + day * DAY);
+            }
+            if let Some(out) = step(&mut st, &tools, &plan, "l", quiet + day * DAY).unwrap() {
+                if out.contains("-> 5") {
+                    five.get_or_insert(day);
+                }
+            }
+        }
+        assert!(five.is_some_and(|d| d < 60), "{five:?}");
+        assert!(st.done.contains_key("spd:phase:far"));
+    }
+
+    #[test]
+    fn a_mid_weight_order_ends_five_only_after_its_dwell() {
+        // 5 s of executor time: heavy at 5 (a game day 1.34 s), minor at 4 (2.74 s)
+        const DAY: GameHour = 24;
+        let plan = json!({"speed": {"alone": true}});
+        let tools = calm_game();
+        let mut st = State::default();
+        let t0 = 1000 * 365 * DAY;
+        let mut real = 0;
+        let mut at5 = None;
+        for day in 0..120 {
+            real += 100;
+            set_real(real);
+            if step(&mut st, &tools, &plan, "l", t0 + day * DAY).unwrap().is_some()
+                && st.done.contains_key("spd:phase:far")
+            {
+                at5 = Some(day);
+                break;
+            }
+        }
+        let at5 = at5.expect("5 reached in a quiet stretch");
+        // two days into 5: a mid-weight order is done at 5
+        let d = at5 + 2;
+        st.round.order_took(5.0);
+        st.round.lane_acted(t0 + d * DAY);
+        set_real(real + 50);
+        step(&mut st, &tools, &plan, "l", t0 + d * DAY).unwrap();
+        assert!(st.done.contains_key("spd:phase:far"));
+        // after the dwell another one ends 5
+        let d = at5 + 20;
+        st.round.order_took(5.0);
+        st.round.lane_acted(t0 + d * DAY);
+        set_real(real + 500);
+        let out = step(&mut st, &tools, &plan, "l", t0 + d * DAY).unwrap();
+        assert!(out.is_some_and(|o| o.contains("5 -> 4")));
+        // a window job (20 s, heavy at 4) ends a fresh 5 at once: see
+        // speed_five_runs_through_minor_picks_and_ends_for_heavy_work_or_a_human
     }
 
     #[test]

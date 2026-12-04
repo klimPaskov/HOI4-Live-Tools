@@ -12524,6 +12524,9 @@ mod tests {
             None
         );
         assert_eq!(actions(&tools).len(), 1);
+        // builder 206: template_in_use is held until the game moves under it (divisions or
+        // training lines leave the template)
+        state.inputs_changed();
         tools.refuse.borrow_mut().clear();
         let out = step(&mut state, &tools, &plan, "l", START + 8 * DAY).unwrap();
         assert_eq!(
