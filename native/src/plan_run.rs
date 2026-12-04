@@ -375,6 +375,10 @@ mod plan_issues;
 // Game speed by the war the country manages (peace 3, a war to manage 2; a human's choice kept).
 #[path = "plan_speed.rs"]
 mod plan_speed;
+
+/// One path for every refused order: the refusal's dependency read, held until it changes.
+#[path = "plan_refusal.rs"]
+mod plan_refusal;
 pub use plan_speed::note_agent_speed;
 // One spending order per experience pool (plan key `xp_budget`).
 #[path = "plan_xp.rs"]
@@ -856,6 +860,9 @@ pub struct State {
     /// an order is not sent again until the inputs epoch moved or an order of the same tool was
     /// taken; the ledger's rests still space the tries that an input change allows.
     unchanged_fail: HashMap<String, (u32, u64)>,
+    /// LEARN-1, every order kind: refused order classes with what each depends on (see
+    /// `plan_refusal`).
+    refusals: plan_refusal::Refusals,
     /// Judgements "nothing to do" by key, with the inputs epoch they were made at: a step that
     /// judged and found nothing does not look again (open a window, list a tree) until the epoch
     /// moved ([`State::judged_unchanged`]).
@@ -1794,6 +1801,7 @@ impl Default for State {
             inputs_epoch: 0,
             sp_refused: HashMap::new(),
             unchanged_fail: HashMap::new(),
+            refusals: plan_refusal::Refusals::default(),
             judged: HashMap::new(),
             repeats_stopped: HashMap::new(),
             gave_up: Vec::new(),
@@ -2370,6 +2378,13 @@ impl State {
                 return Ok((false, why));
             }
         }
+        let war_scale = self.war_scale(name);
+        if !war_scale {
+            if let Some(why) = self.refusal_held(tools, name, &args) {
+                self.last_ok = Some(false);
+                return Ok((false, why));
+            }
+        }
         if let Some(why) = self.unchanged_refusal(name, &signature, &args) {
             let counts = self.repeats_stopped.entry(signature.clone()).or_default();
             counts.1 += 1;
@@ -2586,12 +2601,17 @@ impl State {
                         "message": format!("{name} failed {GIVE_UP_AFTER} times in a row and is given up: {cause}. The executor does not send it again for a long time; do it another way or change the plan item that asks for it"),
                         "evidence": {"tool": name, "args": shown, "failures": GIVE_UP_AFTER, "last_refusal": cause}}));
                 }
+                // LEARN-1: the refusal and what it depends on (plan_refusal), for every order kind
+                if !war_scale && !passing_failure(&cause) && !resource_wait(&cause) {
+                    self.refusal_fact(tools, name, &args, &cause);
+                }
             }
             Ok((true, _)) => {
                 // an order of this tool the game took changes what its siblings meet (a market
                 // bought from, a slot filled, a point spent): their unchanged holds end
                 let prefix = format!("{name} ");
                 self.unchanged_fail.retain(|k, _| !k.starts_with(&prefix));
+                self.refusal_taken(name, &args);
                 self.refusal_hold.remove(&signature);
                 self.failures.remove(&signature);
                 self.failed_wall.remove(&signature);
@@ -2608,6 +2628,7 @@ impl State {
     /// The ledger forgets an order whose circumstances changed (a step that knows the game
     /// moved under it: a focus completed, a war began), so it counts as a new order.
     fn ledger_forget(&mut self, name: &str, args: &Value) {
+        self.refusal_forget(name, args);
         let signature = format!("{name} {args}");
         // a change in the game cures a refusal by the game's rules (requirements, an exclusive
         // branch, no slot), never a tool's own fault: after two such refusals the ledger keeps
@@ -2700,6 +2721,11 @@ impl State {
             lesson.id
         ))
     }
+    /// A war order while a war runs or an operation prepares: left to the war's own scale (the
+    /// front moves every hour), outside the unchanged-situation holds.
+    fn war_scale(&self, name: &str) -> bool {
+        (self.war_active || self.op_acting) && (war_order(name) || name == "hoi4_event_choose")
+    }
     /// Something any rule reads may have changed (see `inputs_epoch`): every judgement and hold
     /// kept against the old count may be made again.
     pub(super) fn inputs_changed(&mut self) {
@@ -2726,7 +2752,7 @@ impl State {
     /// moves every hour).
     /// Some(reason) while held.
     fn unchanged_refusal(&self, name: &str, signature: &str, args: &Value) -> Option<String> {
-        if (self.war_active || self.op_acting) && (war_order(name) || name == "hoi4_event_choose") {
+        if self.war_scale(name) {
             return None;
         }
         let class = order_class(name, args);
@@ -21852,6 +21878,16 @@ mod tests {
             send(&mut state, "hoi4_air_wing_create", START + k * 200 * DAY);
         }
         assert_eq!(*tools.0.borrow(), 5);
+        // builder 188: a refusal no rule knows the dependency of is raised once as such
+        assert_eq!(
+            state
+                .gave_up
+                .iter()
+                .filter(|g| g["rule"] == "needs_rule")
+                .count(),
+            1
+        );
+        state.gave_up.retain(|g| g["rule"] != "needs_rule");
         assert_eq!(state.gave_up.len(), 1);
         let alarm = &state.gave_up[0];
         assert_eq!(alarm["code"], "wake_player");
@@ -27116,8 +27152,9 @@ mod tests {
             .filter(|c| c.0 == "hoi4_focus_available")
             .count();
         // The first tick asks before the look; then once on each of the following four days
-        // (and the rescue at most once a day).
-        assert!((5..=10).contains(&asked), "{asked}");
+        // (and the rescue at most once a day), and once at the refusal for its script's days
+        // bound (plan_refusal, builder 188).
+        assert!((5..=11).contains(&asked), "{asked}");
     }
 
     #[test]
