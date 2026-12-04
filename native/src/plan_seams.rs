@@ -3457,4 +3457,31 @@ mod tests {
         .unwrap()
         .is_some());
     }
+
+    /// Seat A meets seat B (integrator 219, cut4): an army that only holds its peace station by
+    /// one area defence (seat A, not executed; the reader counts it in battle_plan_orders and in
+    /// defensive_orders alike) is not in use: a garrison order in peace is not use, so it still
+    /// exercises. A front or offensive line above the defensive orders keeps it in use.
+    #[test]
+    fn an_army_holding_only_its_peace_station_still_exercises() {
+        let row = |orders: u64, defensive: u64| {
+            json!({"army": "1. Armee", "battle_plan_orders": orders, "defensive_orders": defensive,
+                "plan_executing": false, "exercising": false, "division_count": 12,
+                "divisions_below_training_max": 12, "divisions": ["1", "2"]})
+        };
+        let free = BTreeMap::new();
+        let memory = Memory::default();
+        assert_eq!(
+            army_case(&memory, &row(1, 1), &free, None, false, 0),
+            ArmyCase::Start
+        );
+        assert_eq!(
+            army_case(&memory, &row(0, 0), &free, None, false, 0),
+            ArmyCase::Start
+        );
+        assert!(matches!(
+            army_case(&memory, &row(2, 1), &free, None, false, 0),
+            ArmyCase::Leave(why) if why.contains("in use")
+        ));
+    }
 }
