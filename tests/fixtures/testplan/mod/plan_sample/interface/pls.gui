@@ -1,0 +1,13 @@
+guiTypes = {
+	containerWindowType = {
+		name = "pls_window"
+		size = { width = 400 height = 200 }
+		instantTextBoxType = {
+			name = "pls_window_title"
+			position = { x = 10 y = 10 }
+			text = "pls_window_title"
+			maxWidth = 380
+		}
+		iconType = { name = "pls_icon" spriteType = "GFX_pls_rearm_icon" position = { x = 10 y = 40 } }
+	}
+}

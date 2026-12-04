@@ -1,0 +1,8 @@
+add_namespace = van
+country_event = {
+	id = van.1
+	title = van.1.t
+	desc = van.1.d
+	picture = GFX_report_event_generic
+	option = { name = van.1.a }
+}

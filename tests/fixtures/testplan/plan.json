@@ -1,0 +1,34 @@
+{
+  "format": "hoi4-test-plan/1",
+  "id": "pls-rearm-1",
+  "title": "Rearmament debate event and focus",
+  "mod": {"name": "Plan Sample"},
+  "game": {"country": "GER", "start": "1936.01.01"},
+  "changed": {
+    "files": ["events/pls_events.txt", "common/national_focus/pls_focus.txt", "localisation/english/pls_l_english.yml"],
+    "events": ["pls.1"], "focuses": ["PLS_rearm"],
+    "loc_keys": ["pls.1.t", "pls.1.d"], "flags": ["pls_rearm_chosen", "pls_peace_vote"]
+  },
+  "claims": [
+    {"id": "C1", "says": "pls.1 fires for GER with its title and two options",
+     "act": [{"fire_event": "pls.1", "tag": "GER"}],
+     "expect": [{"event_open": "pls.1", "title_from_loc": true, "options": 2}],
+     "restore": [{"choose": {"event": "pls.1", "option": "a"}}],
+     "blocker": true},
+    {"id": "C2", "says": "Option a sets pls_rearm_chosen and gives 50 political power",
+     "setup": [{"effect": "clr_country_flag = pls_rearm_chosen", "scope": "GER"}],
+     "act": [{"fire_event": "pls.1", "tag": "GER"}, {"choose": {"event": "pls.1", "option": "a"}}],
+     "expect": [{"trigger": "has_country_flag = pls_rearm_chosen", "scope": "GER", "is": true},
+                {"read": {"tool": "hoi4_economy", "path": "political_power"}, "delta": 50, "scale": 100000, "tolerance": 1}],
+     "restore": [{"effect": "clr_country_flag = pls_rearm_chosen", "scope": "GER"}]},
+    {"id": "C3", "says": "No new error.log line from the mod's files while C1-C2 ran",
+     "expect": [{"log": "error", "since": "plan", "from_mod": "none"}]},
+    {"id": "C4", "says": "The event window shows the event picture, not a blank frame",
+     "act": [{"fire_event": "pls.1", "tag": "GER"}],
+     "expect": [{"screenshot": {"window": true}, "look_for": "pls.1's window with a picture at its top", "judge": "agent"}],
+     "restore": [{"choose": {"event": "pls.1", "option": "b"}}]}
+  ],
+  "explore": {"depth": 1, "max_items": 60, "run_seconds": 30},
+  "budget": {"game_days": 30, "real_minutes": 20, "launch_modes": ["debug", "normal"]},
+  "blockers": ["crash", "claim:C1"]
+}

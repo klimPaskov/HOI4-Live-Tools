@@ -74,6 +74,52 @@ file and key), the evidence (the tool's answer, the `error.log` line, the game d
   `hoi4_check_focus`, `hoi4_smoke_namespace`, `hoi4_scenario`, `hoi4_sweep_loc`, the interface review report and
   balance runs.
 
+### Test plans: deliberate and autonomous testing
+
+A test session usually starts from a **test plan** the modding workflow's coordinating agent sends: what changed,
+the claims to verify, how far to explore around the change, the budget. The tester runs it on purpose, step by step,
+explores systematically around what changed, and reports back; it never edits the mod. A test plan is not a
+campaign plan: it lives in the report folder, never in the run folder's `plan.json`, and never starts the executor.
+
+- **Format:** `hoi4-test-plan/1`, schema `hoi4_live/testplan/test_plan.schema.json` (one file for both servers). A
+  worked example with an invented mod: `tests/fixtures/testplan/plan.json`.
+  - `changed`: files and ids (events, focuses, decisions, ideas, GUI windows, loc keys, defines, flags).
+  - `claims`: each a `setup`, an `act`, an `expect` list and a `restore`. Steps: `effect`, `console`, `fire_event`,
+    `choose`, `days`, or `{tool, args}`. Checks: `trigger` (hoi4_check_trigger), `event_open` (title against the
+    loc file, option count), `read` (a read tool's value: equals, delta, min, max), `log` (new lines since the claim
+    or the plan, none from the mod's files, or a grep), `screenshot` (the agent looks and records a verdict).
+  - `explore`: depth of the neighbour walk and the sweeps; `budget`: real minutes, game days, launch modes;
+    `blockers`: what stops the run.
+- **Validation before anything is typed:** every id against the mod's and the game's files, every step and check
+  against the tools the server advertises, console characters the keyboard cannot type. A claim the session cannot
+  check is refused with its reason up front, never skipped silently.
+- **The run:** files first (missing localisation in every language the mod ships, undefined sprites, missing
+  textures, unknown event ids, flags read but never set), then the error.log baseline and the launch mode, then each
+  claim (a failed step fails its claim; only a blocker stops the run), then the exploration list derived from the
+  files (every option of a changed event, the events it fires, neighbouring focuses, available blocks asked as
+  facts), then the sweeps: the error.log delta attributed to the mod's files, raw keys and unresolved variables in
+  what the game shows, the shown text against the loc file, `illegal_position` lines, running unpaused for a set
+  time, every map mode, an old save. After each risky step the game's liveness is read; a game that is gone is one
+  blocker finding with the last actions and the crash log, and the report is still written.
+- **It has looked enough** when every item of the derived list has a verdict; the budget only cuts it short, and
+  whatever was cut is listed under "Not covered".
+- **The report:** `report.json` and `report.md` (verdict, claims PASS / FAIL / NOT_CHECKABLE / NOT_RUN /
+  PENDING_LOOK with evidence, findings by severity with file and line or element, evidence, steps to reproduce and
+  confidence, duplicates merged, what was not covered and why), `steps.jsonl` (every call) and `screens/`.
+- **Running it:** on Windows the Python server's `hoi4_test {op: validate | run | status | report | verdict}`; on
+  macOS (until the native server has its own `hoi4_test`) the command line drives the native server:
+
+  ```
+  python -m hoi4_live.testplan validate PLAN.json --mod MOD_FOLDER --game GAME_FOLDER [--tools TOOLS.json]
+  python -m hoi4_live.testplan run PLAN.json --mod MOD_FOLDER --game GAME_FOLDER --tools TOOLS.json \
+      --call "<command that calls one tool: CMD TOOL ARGS_JSON>" --out REPORT_FOLDER
+  ```
+
+  `validate` needs no game: a coordinator can check its plan against the mod before any launch.
+- **Proof status:** written and unit-tested against a fake server; not yet run in the game. Not built: a second
+  launch mode in one session on macOS, top-bar windows (the interface walk), an old save on macOS, defines (balance
+  runs).
+
 ### macOS: attach to a running game without a plan
 
 Start the game yourself with your mods (same user, supported build), start or load a game, then make a run folder
