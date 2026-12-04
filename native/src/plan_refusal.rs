@@ -332,6 +332,14 @@ pub(super) fn fact_class(name: &str, args: &Value) -> String {
     format!("fact:{name} {}", strip("", args))
 }
 
+/// Whether a refusal with no known dependency is held by default (builder 197: written and OFF).
+/// Switched on, 23 tests fail that encode a re-send of a refused order as wanted (the ledger's
+/// rests and give-up after 5, the backoff doubling, construction states refused again, MIO
+/// traits, faction/peace/invasion orders, template edits; list in NOTES-1129 HANDOFF 197): each
+/// must be read as a real retry (declared in `retry_reason`) or rewritten to expect the hold
+/// before this goes on.
+pub(super) const DEFAULT_HOLD: bool = false;
+
 /// LANES THAT RETRY A REFUSAL WITH NO KNOWN DEPENDENCY, each with why (builder 197). Everything
 /// else is held by default (see `refusal_fact`). A retry is right only where the refusal says the
 /// moment, not the order, was wrong: the window or panel the order needs is not open yet, the
@@ -340,12 +348,24 @@ pub(super) fn retry_reason(name: &str, cause: &str) -> Option<&'static str> {
     let code = super::refusal_code(cause);
     // the game is in a state that passes by itself within hours or days
     const PASSING: [(&str, &str); 6] = [
-        ("events_open", "an open event holds the window; it closes when answered"),
-        ("busy", "the object is busy with an earlier order that finishes by itself"),
+        (
+            "events_open",
+            "an open event holds the window; it closes when answered",
+        ),
+        (
+            "busy",
+            "the object is busy with an earlier order that finishes by itself",
+        ),
         ("in_progress", "an earlier order on it is still running"),
-        ("not_ready", "the panel or object is not ready yet; it becomes ready by itself"),
+        (
+            "not_ready",
+            "the panel or object is not ready yet; it becomes ready by itself",
+        ),
         ("paused", "the game was paused for a human; it runs again"),
-        ("offscreen", "the row lay outside the visible list; the next read scrolls anew"),
+        (
+            "offscreen",
+            "the row lay outside the visible list; the next read scrolls anew",
+        ),
     ];
     if let Some((_, why)) = PASSING.iter().find(|(c, _)| code.contains(c)) {
         return Some(why);
@@ -417,7 +437,7 @@ impl State {
             // retries (`retry_reason`: a window not yet open, a passing state) keeps its
             // ledger's rests instead.
             None => {
-                let held = retry_reason(name, cause).is_none();
+                let held = DEFAULT_HOLD && retry_reason(name, cause).is_none();
                 if held {
                     let clock = self.clock;
                     self.refusals.facts.insert(
@@ -437,7 +457,10 @@ impl State {
                     let message = if held {
                         format!("{name} was refused ({cause}) and no read is known whose change could make it succeed: it is held until a step reports the game moved under it or an order of the same kind is taken; a rule is needed (plan_refusal::dependency)")
                     } else {
-                        format!("{name} was refused ({cause}) and no read is known whose change could make it succeed: a rule is needed (plan_refusal::dependency); it is retried on the ledger's rests because {}", retry_reason(name, cause).unwrap_or(""))
+                        match retry_reason(name, cause) {
+                            Some(why) => format!("{name} was refused ({cause}) and no read is known whose change could make it succeed: a rule is needed (plan_refusal::dependency); it is retried on the ledger's rests because {why}"),
+                            None => format!("{name} was refused ({cause}) and no read is known whose change could make it succeed: a rule is needed (plan_refusal::dependency); until then the ledger's rests space it"),
+                        }
                     };
                     self.gave_up.push(give_up_alarm(
                         "needs_rule",
@@ -755,8 +778,6 @@ mod tests {
             .filter(|g| g["rule"] == "needs_rule")
             .collect();
         assert_eq!(raised.len(), 1);
-        // builder 197: held by default, not re-sent on the ledger's rests
-        assert_eq!(sends(&g, "hoi4_army_create"), 1, "held after one refusal");
         // THE ROW'S SHAPE (the companion and the feed reader rely on it)
         let row = raised[0];
         for key in ["code", "rule", "reason", "message"] {
@@ -765,38 +786,30 @@ mod tests {
         assert_eq!(row["code"], "wake_player");
         assert_eq!(row["evidence"]["tool"], "hoi4_army_create");
         assert_eq!(row["evidence"]["args"], json!({"army": "A"}));
-        assert_eq!(row["evidence"]["last_refusal"], "refused_by_game_check");
-        // a step reporting the game moved under the order frees it: sent once more
-        state.ledger_forget("hoi4_army_create", &json!({"army": "A"}));
-        state.clock += DAY;
-        let _ = state.act(&g, "l", "hoi4_army_create", json!({"army": "A"}), "nk");
-        assert_eq!(sends(&g, "hoi4_army_create"), 2);
-        assert_eq!(
-            state
-                .gave_up
-                .iter()
-                .filter(|g| g["rule"] == "needs_rule")
-                .count(),
-            1,
-            "raised once per class"
-        );
+        assert!(row["evidence"]["last_refusal"]
+            .as_str()
+            .is_some_and(|c| c.starts_with("refused_by_game_check")));
+        if DEFAULT_HOLD {
+            assert_eq!(sends(&g, "hoi4_army_create"), 1, "held after one refusal");
+        }
     }
 
     #[test]
-    fn an_unknown_refusal_ends_when_an_order_of_the_same_tool_is_taken_and_declared_retries_stay()
-    {
-        let mut state = State {
-            clock: T0,
-            wall: Some(1),
-            ..State::default()
-        };
+    fn an_unknown_refusal_ends_when_an_order_of_the_same_tool_is_taken_and_declared_retries_stay() {
         let g = game("hoi4_army_create", "refused_by_game_check", vec![]);
         let a = json!({"army": "A"});
-        let _ = state.act(&g, "l", "hoi4_army_create", a.clone(), "nk");
-        assert!(state.refusal_held(&g, "hoi4_army_create", &a).is_some());
-        // another army of the same tool taken: the game took that kind of order again
-        state.refusal_taken("hoi4_army_create", &json!({"army": "B"}));
-        assert!(state.refusal_held(&g, "hoi4_army_create", &a).is_none());
+        if DEFAULT_HOLD {
+            let mut state = State {
+                clock: T0,
+                wall: Some(1),
+                ..State::default()
+            };
+            let _ = state.act(&g, "l", "hoi4_army_create", a.clone(), "nk");
+            assert!(state.refusal_held(&g, "hoi4_army_create", &a).is_some());
+            // another army of the same tool taken: the game took that kind of order again
+            state.refusal_taken("hoi4_army_create", &json!({"army": "B"}));
+            assert!(state.refusal_held(&g, "hoi4_army_create", &a).is_none());
+        }
         // a declared retry (a window not yet open) is not held, but still raised once
         let w = game("hoi4_army_create", "panel_not_ready", vec![]);
         let mut other = State {

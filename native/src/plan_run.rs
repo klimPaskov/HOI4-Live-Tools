@@ -5957,7 +5957,6 @@ pub(super) fn order_objects(args: &Value) -> u64 {
 /// How long the actions' costs are kept for the management load (game hours).
 const LOAD_KEEP: GameHour = 60 * DAY;
 
-
 /// Whether a lane waits this pass: a WAR_DEFERRED_LANES lane waits only while an operation's
 /// attack executes, and at most DEFERRED_MAX_WAIT after its last turn (`last`); pure.
 fn lane_waits_for_attack(
@@ -16941,7 +16940,10 @@ mod tests {
         assert_eq!(round.worked(), None, "nothing taken: no work");
         // one trade deal (2.3 s by mouse), one wing's mission, one line's factories
         for (args, secs) in [
-            (json!({"resource": "tungsten", "country": "CHI", "amount": 8}), 2.3),
+            (
+                json!({"resource": "tungsten", "country": "CHI", "amount": 8}),
+                2.3,
+            ),
             (json!({"wings": [17], "mission": "air_superiority"}), 0.0),
             (json!({"line": 3, "factories": 15}), 0.0),
             (json!({"armies": ["A", "B", "C"], "on": true}), 0.0),
@@ -16951,7 +16953,10 @@ mod tests {
         }
         // six lines rebalanced in one turn (film179 1937.01.02), a march of eight divisions
         for _ in 0..6 {
-            round.order_took(super::order_objects(&json!({"line": 1, "factories": 3})), 0.0);
+            round.order_took(
+                super::order_objects(&json!({"line": 1, "factories": 3})),
+                0.0,
+            );
         }
         assert_eq!(round.worked(), Some(true));
         let march = json!({"divisions": [1, 2, 3, 4, 5, 6, 7, 8], "to": 4242});

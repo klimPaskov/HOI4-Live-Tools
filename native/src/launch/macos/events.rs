@@ -996,15 +996,32 @@ mod tests {
     fn two_choice_windows_on_one_spot_the_one_opened_later_is_answered() {
         // film179 1938.01: GER_inner_circle.01 (four options) opened, then
         // AUS_political_events.59 (two) on the same spot; each refused naming the other
-        let ger = window(0x7100, "GER_inner_circle.01", &[(1043.0, 474.0), (1043.0, 521.0), (1043.0, 568.0), (1043.0, 615.0)]);
-        let aus = window(0x7200, "AUS_political_events.59", &[(1043.0, 474.0), (1043.0, 521.0)]);
+        let ger = window(
+            0x7100,
+            "GER_inner_circle.01",
+            &[
+                (1043.0, 474.0),
+                (1043.0, 521.0),
+                (1043.0, 568.0),
+                (1043.0, 615.0),
+            ],
+        );
+        let aus = window(
+            0x7200,
+            "AUS_political_events.59",
+            &[(1043.0, 474.0), (1043.0, 521.0)],
+        );
         note_seen(std::slice::from_ref(&ger));
         let open = vec![ger.clone(), aus.clone()];
         note_seen(&open);
         // AUS, opened later, lies on top: its answer goes; GER's stays refused, naming AUS
         assert!(spot_sharers(&open, 1, (1043.0, 521.0)).unwrap().is_empty());
         let e = spot_sharers(&open, 0, (1043.0, 474.0)).unwrap_err();
-        assert!(e.message.contains("AUS_political_events.59"), "{}", e.message);
+        assert!(
+            e.message.contains("AUS_political_events.59"),
+            "{}",
+            e.message
+        );
         // a refused click that proves the other order wins over the opening order
         note_over(ger.window, aus.window);
         assert!(spot_sharers(&open, 0, (1043.0, 474.0)).unwrap().is_empty());
