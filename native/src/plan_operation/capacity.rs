@@ -81,7 +81,21 @@ pub(super) struct Feed {
     pub per_division: Option<f64>,
 }
 
+#[cfg(test)]
 pub(super) fn feed(read: &Value) -> Feed {
+    feed_for(read, None)
+}
+
+/// THE START LINE'S SUPPLY IS ONE BUDGET: with `mine` (the division ids of the unit whose rooms
+/// are read) a province's supply is what is left of it after the divisions of every other army
+/// standing there have drawn their share of its demand (`supply - demand x others / divisions`,
+/// never below zero); without, the province's whole supply. Each unit read the whole supply of
+/// the provinces it shares: w169b (29 Nov 2026, 1940.05.09) Panzergruppe Ost's front 150 read
+/// "supply 20", Armee West Süd's front 17 "supply 18" and the group front 157 stood on the same
+/// two Rhineland provinces (9575, 11435: 18.6 supply, 31 divisions of five armies, demand 50):
+/// every unit saw room for about twenty, and the start line went to war at 25-36% of its need.
+/// Pure.
+pub(super) fn feed_for(read: &Value, mine: Option<&HashSet<String>>) -> Feed {
     let mut out = Feed::default();
     let (mut demand, mut divisions) = (0.0, 0.0);
     for p in list(read, "provinces") {
@@ -89,7 +103,8 @@ pub(super) fn feed(read: &Value) -> Feed {
             continue;
         };
         if let Some(s) = p["supply"].as_f64() {
-            out.supply.insert(id, s.max(0.0));
+            let drawn = mine.map_or(0.0, |m| others_draw(p, m));
+            out.supply.insert(id, (s - drawn).max(0.0));
         }
         let n = p["divisions"].as_f64().unwrap_or(0.0);
         if let Some(d) = p["demand"].as_f64().filter(|d| *d > 0.0 && n > 0.0) {
@@ -101,6 +116,24 @@ pub(super) fn feed(read: &Value) -> Feed {
         out.per_division = Some(demand / divisions);
     }
     out
+}
+
+/// The demand a province's divisions that are not in `mine` place on it: its demand times their
+/// share of its divisions (the read's `division_ids`; none listed, none drawn). Pure.
+fn others_draw(p: &Value, mine: &HashSet<String>) -> f64 {
+    let ids: Vec<String> = list(p, "division_ids")
+        .iter()
+        .filter_map(|v| {
+            v.as_str()
+                .map(String::from)
+                .or_else(|| v.as_i64().map(|n| n.to_string()))
+        })
+        .collect();
+    if ids.is_empty() {
+        return 0.0;
+    }
+    let others = ids.iter().filter(|i| !mine.contains(*i)).count() as f64;
+    p["demand"].as_f64().unwrap_or(0.0).max(0.0) * others / ids.len() as f64
 }
 
 /// The room of every stretch (in the order given). `enemy` holds the enemy provinces, `width_at`
@@ -910,6 +943,31 @@ pub(super) fn rough_battle(b: &Value, g: &HashMap<i64, Prov>) -> bool {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn a_province_s_supply_counts_for_a_unit_only_after_the_other_armies_there_have_drawn() {
+        // w169b 1940.05.09: 9575 fed 10.9 against 25.9 for 16 divisions of four armies; the
+        // armour's 3 there may count what is left after the other 13 drew their 13/16 of the need
+        let ids: Vec<String> = (0..16).map(|i| format!("d{i}")).collect();
+        let read = json!({"provinces": [
+            {"province_id": 9575, "divisions": 16, "division_ids": ids,
+             "supply": 10.9, "demand": 25.9},
+            {"province_id": 11470, "divisions": 4, "division_ids": ["e0", "e1", "e2", "e3"],
+             "supply": 13.0, "demand": 6.8}]});
+        let whole = feed(&read);
+        assert!((whole.supply[&9575] - 10.9).abs() < 1e-9);
+        let mine: HashSet<String> = ["d0", "d1", "d2"].iter().map(|s| s.to_string()).collect();
+        let left = feed_for(&read, Some(&mine));
+        // 25.9 x 13/16 = 21.0 drawn by the others: nothing is left for the armour
+        assert_eq!(left.supply[&9575], 0.0);
+        // a province where only others stand: what the others leave (13.0 - 6.8)
+        assert!((left.supply[&11470] - 6.2).abs() < 1e-9);
+        // the mean need a division is the read's whole mean either way
+        assert_eq!(left.per_division, whole.per_division);
+        // all the unit's own: the whole supply
+        let all: HashSet<String> = (0..16).map(|i| format!("d{i}")).collect();
+        assert!((feed_for(&read, Some(&all)).supply[&9575] - 10.9).abs() < 1e-9);
+    }
 
     fn prov(state: i64, width: f64, attack: f64, borders: &[i64]) -> Prov {
         Prov {

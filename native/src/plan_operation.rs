@@ -6251,10 +6251,21 @@ fn stack_carry(divisions: i64, supply: f64, demand: f64, max: i64) -> i64 {
 /// more divisions than its battles take). In `peace` the start line's reading: only the
 /// provinces `caps` names (the front provinces) count, and every one of them is kept within its
 /// carry whatever its supply share (no attrition floor: see THE START LINE IN PEACE). Pure.
+///
+/// ONE BUDGET IN PEACE: before the war a front province is held to its supply-fed carry even in
+/// a state where the armour stands (the armour stays; the infantry beside it leave), and the
+/// divisions of the operation's holds (`holds`: armies that will not attack from there) standing
+/// on an overdrawn start-line province leave it first, then the line's most worn. w169b (29 Nov
+/// 2026, 1940.05.09, three days before the declarations): the two Rhineland provinces facing
+/// Luxembourg (9575, 11435: 18.6 supply) held 31 divisions (demand 50): the hold Armee West Nord
+/// 8, the armour 6, the other operation's line 3, the group 14; only the group's were ever taken
+/// out, the armour went to war from 25-36% of its need.
+#[allow(clippy::too_many_arguments)]
 fn stack_read_mode(
     read: &Value,
     line: &HashSet<String>,
     pick: &HashSet<String>,
+    holds: &HashSet<String>,
     max: i64,
     caps: &HashMap<i64, i64>,
     by_width: bool,
@@ -6329,23 +6340,27 @@ fn stack_read_mode(
         // armour stands is thinned (w46d1, 23 Nov 2026: the echelons took 21 divisions out of
         // the attack and Holland's line held at 11 of 91 points); by width, only what its
         // battles cannot take leaves it
+        // (in peace the armour's provinces are held to their supply as well: the armour stays,
+        // the infantry beside it leave)
         let armour_here = armour_states.contains(&p["state_id"].as_i64().unwrap_or(-1));
-        if armour_here && !(by_width && n > pmax) {
+        if armour_here && !peace && !(by_width && n > pmax) {
             continue;
         }
         // the divisions that may go back: STANDING divisions (no movement or attack under way:
         // a division that heads somewhere fights its battle and is never taken out of it) of an
         // infantry line or wing army (the armour keeps its concentration)
+        // (in peace a hold's divisions on the start line go too, before the line's)
         let mut ours: Vec<(&String, f64, &str)> = ids
             .iter()
             .filter_map(|id| {
                 let d = rows.get(id)?;
                 let army = text(&d["army"]);
-                (pick.contains(army) && d["heading_province"].is_null())
+                let movable = pick.contains(army) || (peace && holds.contains(army));
+                (movable && d["heading_province"].is_null())
                     .then(|| (id, d["organisation"].as_f64().unwrap_or(0.0), army))
             })
             .collect();
-        let carry = if armour_here {
+        let carry = if armour_here && !peace {
             pmax
         } else {
             stack_carry(
@@ -6374,7 +6389,12 @@ fn stack_read_mode(
             continue;
         }
         let over = (n - carry).min(n / 2).min(ours.len() as i64);
-        ours.sort_by(|a, b| a.1.partial_cmp(&b.1).unwrap_or(std::cmp::Ordering::Equal));
+        ours.sort_by(|a, b| {
+            let hold = |army: &str| !holds.contains(army);
+            hold(a.2)
+                .cmp(&hold(b.2))
+                .then(a.1.partial_cmp(&b.1).unwrap_or(std::cmp::Ordering::Equal))
+        });
         for (id, _, army) in ours.into_iter().take(over as usize) {
             per.entry(army.to_string()).or_default().push(id.clone());
         }
@@ -6606,7 +6626,24 @@ fn stacking(
     if !exec && caps.is_empty() {
         return Ok(None);
     }
-    let mut seen = stack_read_mode(&read, &line, &pick, max, &caps, width || !exec, !exec);
+    // the operation's hold armies (they never attack from the start line: in peace they leave
+    // an overdrawn start-line province first)
+    let holds: HashSet<String> = units
+        .iter()
+        .filter(|u| u.role == Role::Hold)
+        .flat_map(|u| std::iter::once(u.name.clone()).chain(u.members.iter().cloned()))
+        .filter(|a| !pick.contains(a))
+        .collect();
+    let mut seen = stack_read_mode(
+        &read,
+        &line,
+        &pick,
+        &holds,
+        max,
+        &caps,
+        width || !exec,
+        !exec,
+    );
     if width && exec {
         battle_reserves(state, tools, id, op, &read, &pick, &mut seen);
     }
@@ -10631,9 +10668,46 @@ fn prepare_supply(
     // railway goes only where more than that is missing (w101a, 28 Nov 2026: the France prepare
     // built railways to 3444 at 96% of its need)
     let worth = |n: i64, r: f64| n as f64 * (1.0 - r) >= 1.0;
+    // SHORT BY ITS STACK: a province on the railway holding more divisions than its supply feeds
+    // at the stacking floor (`stack_carry`, every army's divisions counted) is fed by spreading them
+    // (the start line's thinning and the capacity spread), not by a railway: w169b (29 Nov
+    // 2026) the prepare's railways went to the two Rhineland provinces facing Luxembourg (31
+    // divisions on 18.6 supply, railway 2 next to the Rhineland hub) and the last one before
+    // the declarations to a province of one division, while the stack stayed at 25-36%
+    let overstacked: HashSet<i64> = list(&read, "provinces")
+        .iter()
+        .filter_map(|row| {
+            let n = row["divisions"].as_i64()?;
+            let carry = stack_carry(
+                n,
+                row["supply"].as_f64()?,
+                row["demand"].as_f64()?,
+                i64::MAX,
+            );
+            // on the railway already (an unrailed province or node is still railed: o96a, w96d)
+            let railed = row["railway_level"].as_i64().unwrap_or(0) >= 1;
+            (railed && n > carry)
+                .then(|| row["province_id"].as_i64())
+                .flatten()
+        })
+        .collect();
+    let by_stack: Vec<String> = starved
+        .iter()
+        .filter(|(p, _, _, _, _)| overstacked.contains(p))
+        .take(4)
+        .map(|(p, _, _, _, _)| p.to_string())
+        .collect();
+    if !by_stack.is_empty() {
+        if let Some(v) = state.op_notes.get_mut(&nk) {
+            v.push_str(&format!(
+                "; short by their stack, to be spread (no railway): {}",
+                by_stack.join(", ")
+            ));
+        }
+    }
     let starved: Vec<(i64, i64, i64, f64, i64)> = starved
         .into_iter()
-        .filter(|(_, _, n, r, _)| worth(*n, *r))
+        .filter(|(p, _, n, r, _)| worth(*n, *r) && !overstacked.contains(p))
         .collect();
     let due = starved.iter().find_map(|(p, s, n, r, _)| {
         feeders(&read, *p)
@@ -10981,6 +11055,15 @@ fn armour_ground(
     }
     // 2. THE NEXT OBJECTIVE by the armour's ground cost
     let pk = key(id, &format!("armourpick:{}", u.name));
+    // the formation's own line still to take: its spearhead's arrow goes there first
+    // (`spear_line`), the pick after it
+    let own_have = held(tools, &me, &u.line);
+    let pending_line: Vec<i64> = u
+        .line
+        .iter()
+        .copied()
+        .filter(|s| !own_have.contains(s) && !skip(state, *s))
+        .collect();
     if cands.is_empty() {
         state.done.remove(&pk);
         return;
@@ -11012,7 +11095,19 @@ fn armour_ground(
         infrastructure: &|s| infra.get(&s).copied(),
         enemy: &|s| seen.get(&s).copied().unwrap_or(0.0),
     };
-    match armour_objective(&gr, &starts, &cands, &points) {
+    // THE AIM HOLDS: the objective chosen before is kept while it is still to take (not held,
+    // not left to the infantry) and the armour's ground still reaches it; only then is the next
+    // one chosen. w163b (29 Nov 2026): Panzergruppe Ost's objective went from state 16 to 977 to
+    // Luxembourg in six days as the candidates and the hostile divisions seen changed under a
+    // daily re-pick, and it attacked where no breakthrough was planned
+    let kept = state
+        .done
+        .get(&pk)
+        .copied()
+        .filter(|s| cands.contains(s))
+        .and_then(|s| armour_objective(&gr, &starts, &[s], &points));
+    let held_aim = kept.is_some();
+    match kept.or_else(|| armour_objective(&gr, &starts, &cands, &points)) {
         Some((s, path, cost, worth)) => {
             state.done.insert(pk, s);
             let way: Vec<String> = path
@@ -11024,14 +11119,26 @@ fn armour_ground(
             state.op_notes.insert(
                 k,
                 format!(
-                    "{}{}: next objective by worth over the armour's ground: state {s} (worth {worth:.0}, cost {cost:.1}; {})",
+                    "{}{}: {} by worth over the armour's ground: state {s} (worth {worth:.0}, cost {cost:.1}; {}){}",
                     if before.is_empty() {
                         String::new()
                     } else {
                         format!("{before}; ")
                     },
                     u.name,
-                    way.join(", ")
+                    if held_aim {
+                        "objective kept until taken or out of reach"
+                    } else {
+                        "next objective"
+                    },
+                    way.join(", "),
+                    if pending_line.is_empty() {
+                        String::new()
+                    } else {
+                        format!(
+                            "; its arrow takes its own line {pending_line:?} first (the plan's thrust)"
+                        )
+                    }
                 ),
             );
         }
@@ -12493,7 +12600,7 @@ fn unit_rooms(
     let read = tools.call("hoi4_supply", &json!({})).ok()?;
     let widths = template_widths(state, tools, now);
     let roster = tools.call("hoi4_armies", &json!({"threat": false})).ok()?;
-    let (_, width) = unit_divisions(&read, &roster, u, &widths);
+    let (mine, width) = unit_divisions(&read, &roster, u, &widths);
     let tags: Vec<String> = std::iter::once(u.enemy.clone())
         .chain(u.enemies.iter().cloned())
         .chain(strings(op, "enemies"))
@@ -12547,7 +12654,7 @@ fn unit_rooms(
         &stretches,
         &enemy,
         &|_| width,
-        &capacity::feed(&read),
+        &capacity::feed_for(&read, Some(&mine)),
         &ground::hostile_by_state(wars, &tags),
         cfg["supply_floor"]
             .as_f64()
