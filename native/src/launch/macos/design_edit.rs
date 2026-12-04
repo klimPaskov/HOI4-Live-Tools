@@ -1163,6 +1163,35 @@ fn designs_have(r: &crate::memory::Reader<'_>, image: u64, want: &Want) -> bool 
         .map(|all| all.iter().any(|d| matches_want(d, want) && !all.is_empty()))
         .unwrap_or(false)
 }
+/// Whether the save's cost is read and held; pure.
+fn affordable(cost: Option<i64>, have: Option<i64>) -> bool {
+    matches!((cost, have), (Some(c), Some(h)) if c <= h)
+}
+/// The refusal when the designer disables Save with its cost held: a copy of design `twin`
+/// (`already_designed`, the game's rule: a new technology or module is needed for a new design),
+/// or a design the designer does not accept (`design_not_allowed`); pure.
+fn save_disabled_held(twin: Option<&str>) -> Error {
+    match twin {
+        Some(name) => Error::new(
+            "already_designed",
+            format!("The designer disables Save: design {name:?} already has this type and these modules; nothing was saved (use that design)"),
+        ),
+        None => Error::new(
+            "design_not_allowed",
+            "The designer disables Save although its experience cost is held: it does not accept this design (a module or slot it refuses); nothing was saved",
+        ),
+    }
+}
+/// The name of an existing design of `want`'s type with exactly `want`'s modules (any name).
+fn same_modules_design(r: &crate::memory::Reader<'_>, image: u64, want: &Want) -> Option<String> {
+    let modules = want.modules.as_ref()?;
+    let (_, production) = crate::economy::own_production(r, image).ok()?;
+    designs::designs(r, image, production)
+        .ok()?
+        .into_iter()
+        .find(|d| d.variant.type_key == want.type_key && &module_map(&d.modules) == modules)
+        .map(|d| d.variant.name.clone())
+}
 fn check_affordable(
     cost: Option<i64>,
     have: Option<i64>,
@@ -1243,6 +1272,13 @@ fn apply_modules(
             "design name",
             format!("{:?} instead of {:?}", s.name, plan.want.name),
         ));
+    }
+    // Save disabled with its cost held: not the experience (builder 197, film179: Ju 87 A and
+    // He 115 A refused 4 times each as insufficient_experience, a resource wait retried every
+    // 10 days for the run). The designer disables Save for a copy of an existing design; name it.
+    if !s.save_enabled && affordable(s.save_cost, s.experience) {
+        let twin = read(process, |r, i| Ok(same_modules_design(r, i, &plan.want)))?;
+        return Err(save_disabled_held(twin.as_deref()));
     }
     check_affordable(
         s.save_cost,
@@ -1580,6 +1616,18 @@ fn unused(_: Key) {}
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn save_disabled_with_its_cost_held_is_no_experience_wait() {
+        use super::*;
+        assert!(affordable(Some(10), Some(25)));
+        assert!(!affordable(Some(30), Some(25)));
+        assert!(!affordable(None, Some(25)));
+        let e = save_disabled_held(Some("Ju 87 A"));
+        assert_eq!(e.code, "already_designed");
+        assert!(e.message.contains("Ju 87 A"));
+        assert_eq!(save_disabled_held(None).code, "design_not_allowed");
+    }
+
     use super::*;
     fn d(id: i32, key: &str, name: &str, parent: Option<i32>, modules: &[(&str, &str)]) -> Design {
         Design {

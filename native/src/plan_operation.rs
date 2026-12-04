@@ -57,6 +57,9 @@ use std::collections::{HashMap, HashSet};
 mod capacity;
 #[path = "plan_operation/ground.rs"]
 mod ground;
+/// The operational judge (L2): progress against the plan's need, `operation_failing` rows.
+#[path = "plan_judge.rs"]
+pub(super) mod judge;
 #[path = "plan_operation/pace.rs"]
 mod pace;
 #[path = "plan_operation/ready.rs"]
@@ -3188,6 +3191,7 @@ pub(super) fn step(
     }
     let roster = tools.call("hoi4_armies", &json!({"threat": false}))?;
     let wars = tools.call("hoi4_wars", &json!({}))?;
+    judge::check(state, tools, plan, &roster, &wars, now);
     lend_idle(state, plan, ops, &active, &roster, &wars, now);
     if let Some(line) = idle_holds(state, tools, plan, &active, &roster, &wars, lease, now)? {
         return Ok(Some(line));

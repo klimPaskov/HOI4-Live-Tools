@@ -16,7 +16,8 @@
 //! minor actions, like choosing a focus, choosin a research, spending pp, etc"; "speed 5 is fine
 //! too for long empty stretches"):
 //!   2  a war is managed (below);
-//!   3  HEAVY peace work under way (plan_run.rs LANE_WEIGHT: production and construction rework,
+//!   3  HEAVY peace work under way (plan_run.rs ORDER_HEAVY_OBJECTS, weighed per order taken:
+//!      more than three objects changed together or a window job; production and construction rework,
 //!      army layout, templates, training, air and navy setup, an operation preparing): heavy
 //!      actions on HEAVY_DAYS distinct days of the last HEAVY_WINDOW, or an operation preparing.
 //!      Only work that took effect counts: a lane turn whose every order the game refused did
@@ -671,7 +672,7 @@ pub(super) fn step(
         Decision::Set(speed) => {
             let (ok, why) = state.act(tools, lease, "hoi4_time", json!({"speed": speed}), "spd")?;
             // the rule's own order is not a lane's work
-            state.round.took_seen = state.round.took;
+            let _ = state.round.worked();
             state.done.retain(|k, _| !k.starts_with("spd:set:"));
             // a refused change is not re-sent on a beat: the game's speed counts as the rule's
             state
@@ -992,10 +993,17 @@ mod tests {
         tools
     }
 
-    /// Lane `lane` acted at `at` with an order the game took.
+    /// Lane `lane` acted at `at` with an order the game took: a rework of five lines for the
+    /// production, construction and template lanes of these tests, one pick otherwise (the
+    /// weight is the order's, see plan_run.rs ORDER_HEAVY_OBJECTS).
     fn did(st: &mut State, lane: &str, at: GameHour) {
-        st.round.took += 1;
-        st.round.lane_acted(lane, at);
+        let objects = if ["production", "construction", "templates"].contains(&lane) {
+            5
+        } else {
+            1
+        };
+        st.round.order_took(objects, 0.5);
+        st.round.lane_acted(at);
     }
 
     fn set_real(secs: i64) {
@@ -1085,9 +1093,9 @@ mod tests {
             let at = t0 + day * DAY;
             match day % 4 {
                 // a heavy lane's turn: its orders all refused
-                0 => st.round.lane_acted("trade", at),
+                0 => st.round.lane_acted(at),
                 // a heavy lane's turn that sent nothing ("not sent unchanged", "not started yet")
-                1 => st.round.lane_acted("designs", at),
+                1 => st.round.lane_acted(at),
                 // a minor pick the game took
                 2 => did(&mut st, "research", at),
                 _ => {}
@@ -1106,7 +1114,7 @@ mod tests {
             set_real(day * 100);
             let at = t0 + day * DAY;
             if day % 4 == 0 {
-                did(&mut busy, "trade", at);
+                did(&mut busy, "production", at);
             }
             assert!(step(&mut busy, &tools, &plan, "l", at).unwrap().is_none());
         }
@@ -1194,7 +1202,7 @@ mod tests {
         assert!(st.done.contains_key("spd:phase:wait"));
         // a refused heavy order does not end 5
         let (mut st, tools, _) = run(&alone);
-        st.round.lane_acted("trade", t0 + 31 * DAY);
+        st.round.lane_acted(t0 + 31 * DAY);
         assert!(step(&mut st, &tools, &alone, "l", t0 + 31 * DAY)
             .unwrap()
             .is_none());

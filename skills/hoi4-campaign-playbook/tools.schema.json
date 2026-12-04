@@ -1416,6 +1416,56 @@
    },
    "source": "--list-tools"
   },
+  "hoi4_check_trigger": {
+   "description": "Evaluate a trigger in the running game for a country and answer true or false per top-level condition, with the unmet ones named. Each condition is asked through the console as `eval_effect [scope = { ]if = { limit = { <condition> } log = \"<tag> TRUE\" else = { log = \"<tag> FALSE\" } }`, and the answer is read from game.log (the log effect writes there); nothing else in the game changes. `trigger` is the conditions as written in a script, with or without an outer `limit = { }`. A condition longer than the console takes is reported as too long (split it yourself). Only top-level conditions are asked: a false OR/AND/scope block is not yet explained by its children here (the Python server does that). Also returns the console's reply image and new error.log lines. Testing tool: open in a testing session (the default); in a campaign it is allowed on your explicit request and marks the run (hoi4_session). Campaign automation never calls it.",
+   "inputSchema": {
+    "additionalProperties": false,
+    "properties": {
+     "blind": {
+      "default": false,
+      "description": "skip reading whether the console is open (only when the window cannot be captured): toggles blind, no reply image",
+      "type": "boolean"
+     },
+     "lease_token": {
+      "type": "string"
+     },
+     "request_id": {
+      "type": "string"
+     },
+     "scope": {
+      "description": "country tag or state id; omit for the player",
+      "maxLength": 16,
+      "pattern": "^[A-Za-z0-9_]+$",
+      "type": "string"
+     },
+     "toggle_key_code": {
+      "description": "virtual key code of the console key (default 10, the ISO section key; 50 is the ANSI grave key)",
+      "maximum": 127,
+      "minimum": 0,
+      "type": "integer"
+     },
+     "trigger": {
+      "maxLength": 6000,
+      "minLength": 1,
+      "type": "string"
+     },
+     "wait_s": {
+      "default": 6,
+      "maximum": 20,
+      "minimum": 0,
+      "type": "number"
+     }
+    },
+    "required": [
+     "trigger",
+     "request_id",
+     "lease_token"
+    ],
+    "type": "object"
+   },
+   "source": "--list-tools",
+   "test_tool": "marking"
+  },
   "hoi4_commanders": {
    "description": "Own army commanders: every commander who leads an own army or army group (name, rank, assigned_to) plus, while the army panel's commander list is open, every listed general with available true/false. Every army leader of the country is listed with id, skill, attack, defense, planning, logistics and traits (base values, matched against common/characters for five leaders); while the list is open, leaders it does not show (not recruited, foreign, retired) are only named in not_assignable; with the list closed they appear with listed_in_panel_or_assigned false and available null. Pure memory read: no lease, no input, no cursor. A leader whose army role the game keeps hidden until a trigger (common/characters `visible`, e.g. a focus) carries visible_when, that trigger as a plan predicate (unreadable triggers as unread_trigger atoms): such a leader is not assignable until it holds (an assignment reads back and the game removes him again). Use the names with hoi4_army_commander; it refuses unknown_commander, commander_unavailable and army_unknown before any click.",
    "inputSchema": {
@@ -1426,10 +1476,15 @@
    "source": "--list-tools"
   },
   "hoi4_console": {
-   "description": "Run console commands in the game, in order: the console is opened with its key, each command typed and sent with Return, and the console closed again. Returns what was typed, the new error.log and game.log lines, and (in a campaign) the run mark. The console's own reply text is not read back yet: check the effect with a read tool. Characters: letters, digits, space and _ . , - = + : ; ' \" / ( ) [ ] { } < > ! ? @ # % & *. Testing tool: open in a testing session (the default); in a campaign it is allowed on your explicit request and marks the run (hoi4_session). Campaign automation never calls it.",
+   "description": "Run console commands in the game, in order: the console is opened with its key, each command typed and sent with Return, and the console closed again. Whether the console is open is read from the screen before (an open console is not toggled again) and after (the close is checked). Returns what was typed, the console's reply as an image (its output area, captured after the last command and saved under the run folder), the new error.log and game.log lines, and (in a campaign) the run mark. keep_open leaves the console open. Characters: letters, digits, space and _ . , - = + : ; ' \" / ( ) [ ] { } < > ! ? @ # % & *. Testing tool: open in a testing session (the default); in a campaign it is allowed on your explicit request and marks the run (hoi4_session). Campaign automation never calls it.",
    "inputSchema": {
     "additionalProperties": false,
     "properties": {
+     "blind": {
+      "default": false,
+      "description": "skip reading whether the console is open (only when the window cannot be captured): toggles blind, no reply image",
+      "type": "boolean"
+     },
      "commands": {
       "items": {
        "maxLength": 240,
@@ -1439,6 +1494,10 @@
       "maxItems": 30,
       "minItems": 1,
       "type": "array"
+     },
+     "keep_open": {
+      "default": false,
+      "type": "boolean"
      },
      "lease_token": {
       "type": "string"
@@ -1460,7 +1519,8 @@
     ],
     "type": "object"
    },
-   "source": "--list-tools"
+   "source": "--list-tools",
+   "test_tool": "marking"
   },
   "hoi4_construction_add": {
    "description": "Queue more of a building in an own state with ordinary input: construction panel, the building button, the game's Find view to centre the state (F, state_id, Return), then clicks at the screen centre. Verified from the own construction queue (the building located in that state); placement mode is switched off afterwards. Typed errors: building_select_failed (the building button click was sent, the selection never named it, no map click was sent), no_free_slot_or_not_allowed (one centre click did not raise the queue in the state: likely no free slot or building not allowed, not proven; check hoi4_state_slots; never repeat blindly), ui_blocked (names the notice pop-up classes and open events). Building keys: arms_factory, industrial_complex, dockyard, infrastructure, air_base, anti_air_building, radar_station, synthetic_refinery, fuel_silo, rocket_site, ... Province buildings (supply_node = supply hub, naval_base, bunker, coastal_bunker) are clicked on a province: pass province_id, or the tool tries the state's provinces nearest the centre in turn until the game accepts one (a supply hub needs a province the game allows, usually on a railway). Railways (rail_way) are not supported.",
@@ -2655,10 +2715,15 @@
    "source": "--list-tools"
   },
   "hoi4_eval_effect": {
-   "description": "Execute an inline effect through the console: `eval_effect <scope> = { <effect> }`, or without a scope on the player. Returns the command, new error.log/game.log lines and the run mark in a campaign. Testing tool: open in a testing session (the default); in a campaign it is allowed on your explicit request and marks the run (hoi4_session). Campaign automation never calls it.",
+   "description": "Execute an inline effect through the console: `eval_effect <scope> = { <effect> }`, or without a scope on the player. Returns the command, the console's reply as an image, new error.log/game.log lines and the run mark in a campaign. Testing tool: open in a testing session (the default); in a campaign it is allowed on your explicit request and marks the run (hoi4_session). Campaign automation never calls it.",
    "inputSchema": {
     "additionalProperties": false,
     "properties": {
+     "blind": {
+      "default": false,
+      "description": "skip reading whether the console is open (only when the window cannot be captured): toggles blind, no reply image",
+      "type": "boolean"
+     },
      "effect": {
       "description": "effect script, e.g. add_political_power = 50",
       "maxLength": 200,
@@ -2691,7 +2756,8 @@
     ],
     "type": "object"
    },
-   "source": "--list-tools"
+   "source": "--list-tools",
+   "test_tool": "marking"
   },
   "hoi4_event_choose": {
    "description": "Choose an option of an open event by clicking it: `option` is the 0-based index in listed order, or the option's script key as hoi4_events lists it in option_keys (\"germany.14.a\", or just \"a\"), or its shown text (the list order is not the stacking order: single-option windows over it are acknowledged first; a choice window over it is named in event_covered). Verified when exactly that event window closes.",
@@ -2876,6 +2942,11 @@
    "inputSchema": {
     "additionalProperties": false,
     "properties": {
+     "blind": {
+      "default": false,
+      "description": "skip reading whether the console is open (only when the window cannot be captured): toggles blind, no reply image",
+      "type": "boolean"
+     },
      "event": {
       "description": "event id, e.g. my_mod.1",
       "maxLength": 128,
@@ -2913,7 +2984,8 @@
     ],
     "type": "object"
    },
-   "source": "--list-tools"
+   "source": "--list-tools",
+   "test_tool": "marking"
   },
   "hoi4_fleet_admiral": {
    "description": "Put an admiral in command of an own fleet (or unassign with unassign:true) through the fleet panel's 'Select Commander' list: Strategic Navy map mode, the fleet card, the commander portrait, the admiral's row (scrolled into view), a confirmation when he leads another fleet. With list:true it only opens the list and returns the admirals it offers (name, skill) without assigning. Typed refusals before input: fleet_unknown, reserve_fleet, nothing_to_change; unknown_commander lists the names offered. Verified from the fleet's leader in memory. The admirals' skills, traits and rank are the list's own; an admiral who leads another fleet is moved (the game's confirmation is accepted).",
@@ -3614,7 +3686,7 @@
    "source": "--list-tools"
   },
   "hoi4_logs": {
-   "description": "Read the game logs (error.log, game.log, system, setup, text, exceptions) of the running game's user folder: the lines written since a mark (session = when this server bound the game; console / eval / event = before the last test tool; or your own), folded so a repeated line shows once with its count, optionally filtered (grep: plain case-insensitive text). set_mark records a mark now; tail gives the last N raw lines. Pure file read, allowed in every session, never a mark.",
+   "description": "Read the game logs (error.log, game.log, system, system_debug (the GUI \"illegal position\" lines: file, line, element, container), setup, text, exceptions) of the running game's user folder: the lines written since a mark (session = when this server bound the game; console / eval / event = before the last test tool; or your own), folded so a repeated line shows once with its count, optionally filtered (grep: plain case-insensitive text). set_mark records a mark now; tail gives the last N raw lines. Pure file read, allowed in every session, never a mark.",
    "inputSchema": {
     "additionalProperties": false,
     "properties": {
@@ -3634,6 +3706,7 @@
        "error",
        "game",
        "system",
+       "system_debug",
        "setup",
        "text",
        "exceptions"
@@ -3658,7 +3731,8 @@
     },
     "type": "object"
    },
-   "source": "--list-tools"
+   "source": "--list-tools",
+   "test_tool": "reading"
   },
   "hoi4_map_daynight": {
    "description": "Turn the map's day/night shading off (on:false, the default) or on: the game starts every session with it on, and at night the map is dark, so units, fronts and state colours are hard to read. One click on the toggle in the bottom-right map controls; the result is read back from the map's brightness (shading off brightens a map in night). In daylight nothing changes on screen: the result says no_visible_change, and the call is best made when the map shows night. A view change only.",
@@ -5069,11 +5143,52 @@
    },
    "source": "--list-tools"
   },
-  "hoi4_session": {
-   "description": "Which kind of session this is. TESTING (the default: no standing plan, or a plan with mode \"test\"): every tool is open, the console and the other test tools included, and no FAIR/META rule is checked. CAMPAIGN (a standing plan exists: hoi4_plan or hoi4-live play): the plan's rules (FAIR unless it says meta) are checked on every action; the test tools stay allowed on your explicit request but each use marks the run (test_marks.jsonl in the run directory: tool, time, game date, command) and a marked run is never a clean FAIR/META run. Returns session, rules, plan, clean_run and the marks. Pure read.",
+  "hoi4_screenshot": {
+   "description": "Screenshot of the owned game window: the whole client area, a rectangle [x, y, width, height] in game pixels (1920x1080 frame), or a named panel (\"console\": the console's output area, found by its frame). The full-size PNG is saved under the run folder (screenshots/) and its path returned; the image itself comes back in the answer, no wider than max_width (default 960, 0 = full size). Also says whether the console is open. Pure read: no lease, no input, never pauses, never a run mark. Use it to review the interface and attach the file to a finding.",
    "inputSchema": {
     "additionalProperties": false,
-    "properties": {},
+    "properties": {
+     "max_width": {
+      "default": 960,
+      "maximum": 3840,
+      "minimum": 0,
+      "type": "integer"
+     },
+     "name": {
+      "description": "label in the saved file name",
+      "maxLength": 48,
+      "type": "string"
+     },
+     "panel": {
+      "enum": [
+       "console"
+      ],
+      "type": "string"
+     },
+     "region": {
+      "description": "[x, y, width, height] in game pixels",
+      "items": {
+       "type": "integer"
+      },
+      "maxItems": 4,
+      "minItems": 4,
+      "type": "array"
+     }
+    },
+    "type": "object"
+   },
+   "source": "--list-tools",
+   "test_tool": "reading"
+  },
+  "hoi4_session": {
+   "description": "Which kind of session this is. TESTING (the default: no standing plan, or a plan with mode \"test\"): every tool is open, the console and the other test tools included, and no FAIR/META rule is checked. CAMPAIGN (a standing plan exists: hoi4_plan or hoi4-live play): the plan's rules (FAIR unless it says meta) are checked on every action; the test tools stay allowed on your explicit request but each use marks the run (test_marks.jsonl in the run directory: tool, time, game date, command) and a marked run is never a clean FAIR/META run. Returns session, rules, plan, clean_run (null outside a campaign) and the marks. probe_automation:true instead runs the test-tool guard inside the automation scope the executor uses and returns its refusal (test_tool_not_for_automation): proof that campaign automation cannot reach a test tool; it changes nothing. Pure read.",
+   "inputSchema": {
+    "additionalProperties": false,
+    "properties": {
+     "probe_automation": {
+      "type": "boolean"
+     }
+    },
     "type": "object"
    },
    "source": "--list-tools"

@@ -50,19 +50,16 @@ def plan(**over):
 
 
 class LaneTable(unittest.TestCase):
-    def test_lanes_and_weights_are_the_executors(self):
-        src = (ROOT / "native" / "src" / "plan_run.rs").read_text(encoding="utf-8")
-        start = src.index("const LANE_WEIGHT")
-        block = src[start:src.index("];", start)]
-        weights = dict((n, m == "true") for n, m in re.findall(r'\(\s*"([a-z_]+)",\s*(true|false),', block))
-        self.assertGreater(len(weights), 40)
-        names = {n for n, _, _ in D.LANES}
-        self.assertFalse(set(weights) - names, "a lane of the executor is missing here")
-        for name, minor, _ in D.LANES:
-            if name in weights:
-                self.assertEqual(minor, weights[name], name)
-            elif name != "events":
-                self.assertFalse(minor, f"{name} is not in LANE_WEIGHT, so it is heavy")
+    def test_lanes_are_the_executors_and_the_weight_is_per_order(self):
+        # builder 197 (#592): the executor weighs each action by its own taken orders, not by
+        # its lane, so LANE_WEIGHT is gone; the decide-only table keeps a per-lane estimate for
+        # its output, and its lane names must still be the executor's
+        files = ["plan_run.rs", "plan_manage.rs", "plan_affairs.rs", "plan_military.rs"]
+        src = "".join((ROOT / "native" / "src" / f).read_text(encoding="utf-8") for f in files)
+        self.assertNotIn("const LANE_WEIGHT", src)
+        self.assertGreater(len(D.LANES), 40)
+        missing = [n for n, _, _ in D.LANES if '"%s"' % n not in src]
+        self.assertFalse(missing, f"not a lane of the executor: {missing}")
 
 
 class Decide(unittest.TestCase):

@@ -10,7 +10,8 @@ use std::time::{Duration, Instant};
 
 /// The state recorder's reads (key, tool, arguments): the same list as
 /// hoi4_live/observe/reads.py READS, taken by `hoi4_state_snapshot` in one call.
-const STATE_READS: [(&str, &str, &str); 31] = [
+const STATE_READS: [(&str, &str, &str); 32] = [
+    ("session", "hoi4_session", "{}"),
     ("overview", "hoi4_overview", "{}"),
     ("country_status", "hoi4_country_status", "{}"),
     ("economy", "hoi4_economy", "{}"),
@@ -218,8 +219,20 @@ fn read_only_recovered(producer: impl FnMut() -> Result<Value>) -> Result<Value>
         Err(error) => Err(report.with_error(error, "")),
     }
 }
-fn content(value: Value) -> Value {
-    json!({"content":[{"type":"text","text":serde_json::to_string(&value).unwrap()}]})
+/// The tool answer as MCP content: the JSON as text, then any images a tool attached under
+/// `screenshot::IMAGES_KEY` as MCP image items (taken out of the text so the JSON stays small).
+fn content(mut value: Value) -> Value {
+    let images = value
+        .as_object_mut()
+        .and_then(|o| o.remove(crate::screenshot::IMAGES_KEY))
+        .and_then(|v| match v {
+            Value::Array(a) => Some(a),
+            _ => None,
+        })
+        .unwrap_or_default();
+    let mut items = vec![json!({"type":"text","text":serde_json::to_string(&value).unwrap()})];
+    items.extend(images.into_iter().filter(|i| i["type"] == "image"));
+    json!({ "content": items })
 }
 fn page_bounds(object: &serde_json::Map<String, Value>) -> Result<(usize, usize)> {
     let integer = |key: &str, default: u64, low: u64, high: u64| -> Result<usize> {
@@ -553,6 +566,11 @@ impl Server {
                 json!({"runtime":"rust","platform":std::env::consts::OS,"owned_session_bound":self.process.is_some(),"unavailable":self.unavailable,"observations":["own_production_controls","own_construction_controls","own_construction_queue","own_equipment_production_lines","public_research_folder_catalog","own_research_category_associations","own_research_slot_callback_diagnostics","own_division_snapshot_identifiers","own_economy_trigger_counts","own_focus","own_research","clock","bounded_wait","technology_definitions","gui_input_diagnostics","own_research_ui_diagnostics","own_current_research_nodes","own_research_node_detail_diagnostics","own_focus_catalog_ui","own_focus_selected_detail","own_focus_completion_membership","own_focus_search_selection"],"commands":commands.map(|c| c.capabilities()).unwrap_or_else(|| json!("unavailable: no verified input binding")),"unverified_observations":["own_production_controls","own_construction_controls","own_construction_queue","own_equipment_production_lines","own_research_category_associations"],"bounded_observation_validation":{"own_construction_queue":"run071: one dockyard identity and produced-work advancement; run072: state56 and stored UI label, late-lease deviation. Selection, province, railway and precise numeric UI comparison unverified","own_focus_completion_membership":"run052: actual Rhineland completion on the supported Linux build","own_focus_search_selection":"run068: exact query, six canonical matches, three ordinary Tab steps and View"},"native_transactions":"unavailable: failed posting path quarantined","default_mode":"testing","session_kinds":"testing (default: every tool, no FAIR/META guard) and campaign (a standing plan; test tools allowed on request and marked); see hoi4_session","mod_qa":"testing session: hoi4_console, hoi4_eval_effect, hoi4_fire_event, hoi4_logs (macOS command adapter)","windows_macos":"unverified native adapters"}),
             ),
             "hoi4_state_snapshot" => self.state_snapshot(object, commands),
+            "hoi4_session"
+                if object.len() == 1 && object.get("probe_automation") == Some(&json!(true)) =>
+            {
+                Ok(crate::session_mode::probe_automation())
+            }
             "hoi4_session" if object.is_empty() => {
                 let plan = commands.and_then(|c| c.plan_path());
                 let dir = plan.as_deref().and_then(std::path::Path::parent);
@@ -1857,6 +1875,20 @@ impl Server {
 mod tests {
     use super::*;
     use std::cell::Cell;
+
+    #[test]
+    fn attached_images_become_mcp_image_items_outside_the_text() {
+        let v = content(json!({"file":"x.png",
+            crate::screenshot::IMAGES_KEY: [{"type":"image","mimeType":"image/png","data":"AAAA"}]}));
+        let items = v["content"].as_array().unwrap();
+        assert_eq!(items.len(), 2);
+        assert!(!items[0]["text"].as_str().unwrap().contains("AAAA"));
+        assert_eq!(items[1]["type"], "image");
+        assert_eq!(
+            content(json!({"a":1}))["content"].as_array().unwrap().len(),
+            1
+        );
+    }
 
     #[test]
     fn state_snapshot_is_a_lease_free_read_of_lease_free_reads() {

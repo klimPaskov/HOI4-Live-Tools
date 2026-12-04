@@ -92,8 +92,27 @@ def _meta(raw):
         "speed": ov.get("speed"),
         "paused": ov.get("paused"),
         "difficulty": ov.get("difficulty"),
-        "mode": ov.get("default_mode"),
+        **_session(raw, ov),
     }
+
+
+def _session(raw, ov):
+    """The session kind from hoi4_session (testing or campaign), the campaign's rules and its run
+    marks. A server without hoi4_session (or a failed read) falls back to the overview's
+    default_mode, which cannot tell a campaign from a testing session (session_known false)."""
+    s = raw.get("session")
+    if ok(s) and s.get("session"):
+        marks = s.get("marks") if isinstance(s.get("marks"), list) else []
+        return {
+            "mode": s.get("session"),
+            "rules": s.get("rules"),
+            "session_known": True,
+            "clean_run": s.get("clean_run"),
+            "test_marks": len(marks),
+            "test_mark_tools": sorted({m.get("tool") for m in marks if isinstance(m, dict) and m.get("tool")}),
+        }
+    return {"mode": ov.get("default_mode"), "rules": None, "session_known": False,
+            "clean_run": None, "test_marks": None, "test_mark_tools": []}
 
 
 def _politics(raw):
