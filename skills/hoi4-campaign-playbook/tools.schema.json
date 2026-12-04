@@ -1382,7 +1382,7 @@
    "source": "--list-tools"
   },
   "hoi4_battles": {
-   "description": "Read-only (memory, no input, no pause): every land battle a country fights (default the player's; country:TAG for another one, all:true for every battle in the world). Per battle: province, state, terrain, hours since it began; attacker and defender with their countries, tactic, divisions in the combat line and in reserve waiting for width (template, width, strength, organisation, planning, supply, the province they attack from), width used against the attacker's maximum (terrain width + support width per extra direction), the organisation and strength damage each side has taken and its rate, and who is winning (organisation left against the rate it is lost). Lines named: terrain attack (common/terrain), river crossings (map rivers), forts of the state history, planning and supply; the game's other modifier lines (air, night, entrenchment, leader, stacking) are listed under not_read. Sorted by the number of own divisions in the battle.",
+   "description": "Read-only (memory, no input, no pause): every land battle a country fights (default the player's; country:TAG for another one, all:true for every battle in the world). Per battle: province, state, terrain, hours since it began; attacker and defender with their countries, tactic, divisions in the combat line and in reserve waiting for width (template, width, strength, organisation, planning, supply, the province they attack from, cas_planes_max: the close air support planes the game lets that side bring into the battle, NMilitary.LAND_AIR_COMBAT_MAX_PLANES_PER_ENEMY_WIDTH x the other side's engaged width), width used against the attacker's maximum (terrain width + support width per extra direction), the organisation and strength damage each side has taken and its rate, and who is winning (organisation left against the rate it is lost). Lines named: terrain attack (common/terrain), river crossings (map rivers), forts of the state history, planning and supply; the game's other modifier lines (air, night, entrenchment, leader, stacking) are listed under not_read. Sorted by the number of own divisions in the battle.",
    "inputSchema": {
     "additionalProperties": false,
     "properties": {
@@ -1421,6 +1421,43 @@
    "inputSchema": {
     "additionalProperties": false,
     "properties": {},
+    "type": "object"
+   },
+   "source": "--list-tools"
+  },
+  "hoi4_console": {
+   "description": "Run console commands in the game, in order: the console is opened with its key, each command typed and sent with Return, and the console closed again. Returns what was typed, the new error.log and game.log lines, and (in a campaign) the run mark. The console's own reply text is not read back yet: check the effect with a read tool. Characters: letters, digits, space and _ . , - = + : ; ' \" / ( ) [ ] { } < > ! ? @ # % & *. Testing tool: open in a testing session (the default); in a campaign it is allowed on your explicit request and marks the run (hoi4_session). Campaign automation never calls it.",
+   "inputSchema": {
+    "additionalProperties": false,
+    "properties": {
+     "commands": {
+      "items": {
+       "maxLength": 240,
+       "minLength": 1,
+       "type": "string"
+      },
+      "maxItems": 30,
+      "minItems": 1,
+      "type": "array"
+     },
+     "lease_token": {
+      "type": "string"
+     },
+     "request_id": {
+      "type": "string"
+     },
+     "toggle_key_code": {
+      "description": "virtual key code of the console key (default 10, the ISO section key; 50 is the ANSI grave key)",
+      "maximum": 127,
+      "minimum": 0,
+      "type": "integer"
+     }
+    },
+    "required": [
+     "commands",
+     "request_id",
+     "lease_token"
+    ],
     "type": "object"
    },
    "source": "--list-tools"
@@ -2223,7 +2260,7 @@
       "type": "array"
      },
      "country": {
-      "pattern": "^[A-Z0-9]{3}$",
+      "pattern": "^([A-Z0-9]{3}|\\?[0-9]{1,5})$",
       "type": "string"
      },
      "lease_token": {
@@ -2254,7 +2291,7 @@
    "source": "--list-tools"
   },
   "hoi4_diplomacy_act": {
-   "description": "Take ONE diplomatic action toward a country with the ordinary diplomacy view. Address it by `country` (tag, e.g. POL) or `state_id`. `action` is a canonical key (improve_relations, guarantee, revoke_guarantee, non_aggression_pact, ask_military_access, offer_military_access, revoke_military_access, ask_docking_rights, offer_docking_rights, send_attache, invite_to_faction, join_faction, kick_from_faction, call_to_arms, request_licence_production, start_lend_lease, request_lend_lease, send_volunteers, expeditionary_force, return_expeditions, boost_party_popularity, stage_coup, embargo, justify_war_goal, add_war_goal, cancel_war_goal, declare_war, ...) or an exact row name from hoi4_diplomacy. justify_war_goal / add_war_goal also need `war_goal` (type, e.g. Conquer) and 1..5 `states` by name (preview them first with hoi4_diplomacy). declare_war needs `confirm:\"declare_war\"` and a completed war goal; without one the call is refused with war_goal_required and nothing is sent. Typed refusals before any input: action_not_offered (lists the offered rows), action_disabled, war_goal_required, ai_would_refuse (the game's red cross on the row; pass try_anyway:true to send anyway), nothing_to_change, confirmation_required, dialog_unsupported (dialogs that need choices the tool cannot make yet), war_would_widen (declare_war: the target's faction, guarantors or overlord/subjects border us where the border is not held; lists them; accept_widening:true overrides). The receipt is settled from memory by the one relation, war goal, war or faction membership the action can create or remove (see hoi4_diplomacy_state); an AI refusal is a NotApplied receipt. send_volunteers / recall_volunteers carry `army` (the army whose divisions go) and optionally `division_ids` within it, and go through the in-process module's diplomacy family (the view's own action; HOI4_BACKEND=inprocess until S25-VOLUNTEERS): the game's own check decides (volunteer cap, divisions required, recall lock, war and ideology gates; refused_by_game posts nothing). Air volunteers are a rebase of wings to the receiver's air base (hoi4_air_rebase). Any other key that hoi4_diplomacy catalog:true lists with route in_process (a game action class with no view row the tool reads: air_base_access, offer_air_base_access, naval_blockade, peace_proposal, reduce_autonomy, increase_autonomy, request_access_to_license_production, cancel_licensed_production, or one a later game adds) takes `country` only and goes through the module's diplomacy2 family (HOI4_BACKEND=inprocess until S27-DIPLOMACY-ANY); a key whose shape the module cannot build is refused dialog_unsupported and nothing is sent. justify_war_goal may instead carry `war_goal_key` (the game's own key from common/wargoals, e.g. take_state, annex_everything, topple_government) and `state_ids` (the states a take-state goal names; none for a goal on the whole country): the module's diplomacy2 family then builds the justification by the action's own constructor and the game's own check decides (HOI4_BACKEND=inprocess until S27-DIPLOMACY-ANY). expeditionary_force with `army` (and optionally `division_ids`) goes the same way as send_volunteers, through the diplomacy2 family. request_licence_production with `equipment` (1..16 of the licensor's design names or equipment type keys, as the licence dialog lists the licensor's designs; a type key picks its newest design) and call_to_arms / join_allies with `enemy` (the tag whose war the ally is called into or joins) go through the diplomacy2 family too (HOI4_BACKEND=inprocess until their live step passes): the game's own check decides. action faction_goal sets a goal of our faction (we lead it): `faction_goal` is the goal's key or localised name from common/factions/goals (so mods work; list:true lists key, name, category, group and available (the game's own check for setting it now, asked through the faction family without posting; null without it), available goals first, and changes nothing); action become_spymaster makes us the faction's spymaster. Both go only through the in-process module's faction family (no mouse path; HOI4_BACKEND=inprocess until S32-FACTION): the game's own check decides (a faction, the goal available to it, a free slot of its category, the initiative; an empty spymaster slot), refused_by_game_check posts nothing and is the reply (never action_unconfirmed); faction_goal_unknown names the closest keys; goal_in_list is the module's read-back of the faction's goal list. action faction_intel_slot puts one of our political advisors into a slot of the faction's intelligence: `intel_slot` (spymaster, head_of_cryptology, head_of_counter_intelligence, head_of_operations) and `advisor` (the character's key; only a political advisor with a trait the defines list in FACTION_INTELLIGENCE_ALLOWED_ADVISOR_TRAIT, from the game files, so mods work; list:true lists them, advisor_not_allowed otherwise); action faction_program adds our special project `facility` (its id from hoi4_special_projects) to the faction's joint research; action faction_attach_scientist attaches our `scientist` (character id) to our joint research `facility`. These go only through the module's faction2 family (no mouse path; HOI4_BACKEND=inprocess until S36-FACTION2): the game's own check decides (a faction, the slot free or ours, the faction initiative), refused_by_game_check posts nothing; read_back is the module's read of the slot record or the joint research list.",
+   "description": "Take ONE diplomatic action toward a country with the ordinary diplomacy view. Address it by `country` (tag, e.g. POL) or `state_id`. `action` is a canonical key (improve_relations, guarantee, revoke_guarantee, non_aggression_pact, ask_military_access, offer_military_access, revoke_military_access, ask_docking_rights, offer_docking_rights, send_attache, invite_to_faction, join_faction, kick_from_faction, call_to_arms, request_licence_production, start_lend_lease, request_lend_lease, send_volunteers, expeditionary_force, return_expeditions, boost_party_popularity, stage_coup, embargo, justify_war_goal, add_war_goal, cancel_war_goal, declare_war, ...) or an exact row name from hoi4_diplomacy. justify_war_goal / add_war_goal also need `war_goal` (type, e.g. Conquer) and 1..5 `states` by name (preview them first with hoi4_diplomacy). declare_war needs `confirm:\"declare_war\"` and a completed war goal; without one the call is refused with war_goal_required and nothing is sent. Typed refusals before any input: action_not_offered (lists the offered rows), action_disabled, war_goal_required, ai_would_refuse (the game's red cross on the row; pass try_anyway:true to send anyway), nothing_to_change, confirmation_required, dialog_unsupported (dialogs that need choices the tool cannot make yet), war_would_widen (declare_war: the target's faction, guarantors or overlord/subjects border us where the border is not held; lists them; accept_widening:true overrides). The receipt is settled from memory by the one relation, war goal, war or faction membership the action can create or remove (see hoi4_diplomacy_state); an AI refusal is a NotApplied receipt. send_volunteers / recall_volunteers carry `army` (the army whose divisions go) and optionally `division_ids` within it, and go through the in-process module's diplomacy family (the view's own action; HOI4_BACKEND=inprocess until S25-VOLUNTEERS): the game's own check decides (volunteer cap, divisions required, recall lock, war and ideology gates; refused_by_game posts nothing). Air volunteers are a rebase of wings to the receiver's air base (hoi4_air_rebase). Any other key that hoi4_diplomacy catalog:true lists with route in_process (a game action class with no view row the tool reads: air_base_access, offer_air_base_access, naval_blockade, peace_proposal, reduce_autonomy, increase_autonomy, request_access_to_license_production, cancel_licensed_production, or one a later game adds) takes `country` only and goes through the module's diplomacy2 family (HOI4_BACKEND=inprocess until S27-DIPLOMACY-ANY); a key whose shape the module cannot build is refused dialog_unsupported and nothing is sent. justify_war_goal may instead carry `war_goal_key` (the game's own key from common/wargoals, e.g. take_state, annex_everything, topple_government) and `state_ids` (the states a take-state goal names; none for a goal on the whole country): the module's diplomacy2 family then builds the justification by the action's own constructor and the game's own check decides (HOI4_BACKEND=inprocess until S27-DIPLOMACY-ANY). expeditionary_force with `army` (and optionally `division_ids`) goes the same way as send_volunteers, through the diplomacy2 family. request_licence_production with `equipment` (1..16 of the licensor's design names or equipment type keys, as the licence dialog lists the licensor's designs; a type key picks its newest design) and call_to_arms / join_allies with `enemy` (the tag whose war the ally is called into or joins) go through the diplomacy2 family too (HOI4_BACKEND=inprocess until their live step passes): the game's own check decides. start_lend_lease with `lend_lease` (1..16 rows of {equipment: one of our design names or an equipment type key, amount, per: month (whole units each month, the default), share (a percentage of our production of it) or once (whole units once)}) fills the lend-lease dialog's rows and goes through the module's diplomacy family (HOI4_BACKEND=inprocess until its live step passes): the game's own check decides (stock, relations); fuel rows are not built. action faction_goal sets a goal of our faction (we lead it): `faction_goal` is the goal's key or localised name from common/factions/goals (so mods work; list:true lists key, name, category, group and available (the game's own check for setting it now, asked through the faction family without posting; null without it), available goals first, and changes nothing); action become_spymaster makes us the faction's spymaster. Both go only through the in-process module's faction family (no mouse path; HOI4_BACKEND=inprocess until S32-FACTION): the game's own check decides (a faction, the goal available to it, a free slot of its category, the initiative; an empty spymaster slot), refused_by_game_check posts nothing and is the reply (never action_unconfirmed); faction_goal_unknown names the closest keys; goal_in_list is the module's read-back of the faction's goal list. action faction_intel_slot puts one of our political advisors into a slot of the faction's intelligence: `intel_slot` (spymaster, head_of_cryptology, head_of_counter_intelligence, head_of_operations) and `advisor` (the character's key; only a political advisor with a trait the defines list in FACTION_INTELLIGENCE_ALLOWED_ADVISOR_TRAIT, from the game files, so mods work; list:true lists them, advisor_not_allowed otherwise); action faction_program adds our special project `facility` (its id from hoi4_special_projects) to the faction's joint research; action faction_attach_scientist attaches our `scientist` (character id) to our joint research `facility`. These go only through the module's faction2 family (no mouse path; HOI4_BACKEND=inprocess until S36-FACTION2): the game's own check decides (a faction, the slot free or ours, the faction initiative), refused_by_game_check posts nothing; read_back is the module's read of the slot record or the joint research list.",
    "inputSchema": {
     "additionalProperties": false,
     "properties": {
@@ -2319,6 +2356,38 @@
      },
      "lease_token": {
       "type": "string"
+     },
+     "lend_lease": {
+      "items": {
+       "additionalProperties": false,
+       "properties": {
+        "amount": {
+         "exclusiveMinimum": 0,
+         "type": "number"
+        },
+        "equipment": {
+         "maxLength": 128,
+         "minLength": 1,
+         "type": "string"
+        },
+        "per": {
+         "enum": [
+          "month",
+          "share",
+          "once"
+         ],
+         "type": "string"
+        }
+       },
+       "required": [
+        "equipment",
+        "amount"
+       ],
+       "type": "object"
+      },
+      "maxItems": 16,
+      "minItems": 1,
+      "type": "array"
      },
      "list": {
       "type": "boolean"
@@ -2585,6 +2654,45 @@
    },
    "source": "--list-tools"
   },
+  "hoi4_eval_effect": {
+   "description": "Execute an inline effect through the console: `eval_effect <scope> = { <effect> }`, or without a scope on the player. Returns the command, new error.log/game.log lines and the run mark in a campaign. Testing tool: open in a testing session (the default); in a campaign it is allowed on your explicit request and marks the run (hoi4_session). Campaign automation never calls it.",
+   "inputSchema": {
+    "additionalProperties": false,
+    "properties": {
+     "effect": {
+      "description": "effect script, e.g. add_political_power = 50",
+      "maxLength": 200,
+      "minLength": 1,
+      "type": "string"
+     },
+     "lease_token": {
+      "type": "string"
+     },
+     "request_id": {
+      "type": "string"
+     },
+     "scope": {
+      "description": "country tag or state id; omit for the player",
+      "maxLength": 16,
+      "pattern": "^[A-Za-z0-9_]+$",
+      "type": "string"
+     },
+     "toggle_key_code": {
+      "description": "virtual key code of the console key (default 10, the ISO section key; 50 is the ANSI grave key)",
+      "maximum": 127,
+      "minimum": 0,
+      "type": "integer"
+     }
+    },
+    "required": [
+     "effect",
+     "request_id",
+     "lease_token"
+    ],
+    "type": "object"
+   },
+   "source": "--list-tools"
+  },
   "hoi4_event_choose": {
    "description": "Choose an option of an open event by clicking it: `option` is the 0-based index in listed order, or the option's script key as hoi4_events lists it in option_keys (\"germany.14.a\", or just \"a\"), or its shown text (the list order is not the stacking order: single-option windows over it are acknowledged first; a choice window over it is named in event_covered). Verified when exactly that event window closes.",
    "inputSchema": {
@@ -2756,6 +2864,50 @@
     },
     "required": [
      "confirm",
+     "request_id",
+     "lease_token"
+    ],
+    "type": "object"
+   },
+   "source": "--list-tools"
+  },
+  "hoi4_fire_event": {
+   "description": "Fire an event through the console: `event <id> [TAG]`; then the open event windows are read (hoi4_events: title, text, options). Returns them with new error.log/game.log lines and the run mark in a campaign. Testing tool: open in a testing session (the default); in a campaign it is allowed on your explicit request and marks the run (hoi4_session). Campaign automation never calls it.",
+   "inputSchema": {
+    "additionalProperties": false,
+    "properties": {
+     "event": {
+      "description": "event id, e.g. my_mod.1",
+      "maxLength": 128,
+      "minLength": 1,
+      "pattern": "^[A-Za-z0-9_.]+$",
+      "type": "string"
+     },
+     "lease_token": {
+      "type": "string"
+     },
+     "request_id": {
+      "type": "string"
+     },
+     "tag": {
+      "pattern": "^[A-Z][A-Z0-9]{2}$",
+      "type": "string"
+     },
+     "toggle_key_code": {
+      "description": "virtual key code of the console key (default 10, the ISO section key; 50 is the ANSI grave key)",
+      "maximum": 127,
+      "minimum": 0,
+      "type": "integer"
+     },
+     "wait_s": {
+      "default": 1.5,
+      "maximum": 10,
+      "minimum": 0,
+      "type": "number"
+     }
+    },
+    "required": [
+     "event",
      "request_id",
      "lease_token"
     ],
@@ -3240,30 +3392,30 @@
    "inputSchema": {
     "additionalProperties": false,
     "properties": {
-     "focus": {
-      "maxLength": 128,
-      "type": "string"
-     },
      "continuous": {
-      "type": "object",
+      "additionalProperties": false,
       "properties": {
        "action": {
-        "type": "string",
         "enum": [
          "list",
          "set",
          "drop"
-        ]
+        ],
+        "type": "string"
        },
        "focus": {
-        "type": "string",
-        "maxLength": 128
+        "maxLength": 128,
+        "type": "string"
        }
       },
       "required": [
        "action"
       ],
-      "additionalProperties": false
+      "type": "object"
+     },
+     "focus": {
+      "maxLength": 128,
+      "type": "string"
      },
      "lease_token": {
       "type": "string"
@@ -3455,6 +3607,53 @@
     "properties": {
      "include_operations": {
       "type": "boolean"
+     }
+    },
+    "type": "object"
+   },
+   "source": "--list-tools"
+  },
+  "hoi4_logs": {
+   "description": "Read the game logs (error.log, game.log, system, setup, text, exceptions) of the running game's user folder: the lines written since a mark (session = when this server bound the game; console / eval / event = before the last test tool; or your own), folded so a repeated line shows once with its count, optionally filtered (grep: plain case-insensitive text). set_mark records a mark now; tail gives the last N raw lines. Pure file read, allowed in every session, never a mark.",
+   "inputSchema": {
+    "additionalProperties": false,
+    "properties": {
+     "grep": {
+      "maxLength": 200,
+      "type": "string"
+     },
+     "limit": {
+      "default": 100,
+      "maximum": 2000,
+      "minimum": 1,
+      "type": "integer"
+     },
+     "log": {
+      "default": "error",
+      "enum": [
+       "error",
+       "game",
+       "system",
+       "setup",
+       "text",
+       "exceptions"
+      ],
+      "type": "string"
+     },
+     "set_mark": {
+      "maxLength": 64,
+      "pattern": "^[A-Za-z0-9_-]+$",
+      "type": "string"
+     },
+     "since": {
+      "default": "session",
+      "description": "a mark name or 'all'",
+      "type": "string"
+     },
+     "tail": {
+      "maximum": 2000,
+      "minimum": 1,
+      "type": "integer"
      }
     },
     "type": "object"
@@ -4870,6 +5069,15 @@
    },
    "source": "--list-tools"
   },
+  "hoi4_session": {
+   "description": "Which kind of session this is. TESTING (the default: no standing plan, or a plan with mode \"test\"): every tool is open, the console and the other test tools included, and no FAIR/META rule is checked. CAMPAIGN (a standing plan exists: hoi4_plan or hoi4-live play): the plan's rules (FAIR unless it says meta) are checked on every action; the test tools stay allowed on your explicit request but each use marks the run (test_marks.jsonl in the run directory: tool, time, game date, command) and a marked run is never a clean FAIR/META run. Returns session, rules, plan, clean_run and the marks. Pure read.",
+   "inputSchema": {
+    "additionalProperties": false,
+    "properties": {},
+    "type": "object"
+   },
+   "source": "--list-tools"
+  },
   "hoi4_skill_list": {
    "description": "Read-only: the saved skills (name, purpose, parameters, status active/stale/retired, runs that worked and failed, whether it can run on this game version and mod set) and the current mod set. No input. Example: {}",
    "inputSchema": {
@@ -5577,7 +5785,7 @@
    "source": "--list-tools"
   },
   "hoi4_template_get": {
-   "description": "Own division templates read from game memory (no input, no lease, no pause): per template the regiment columns (column x rows, e.g. [[infantry,infantry,infantry],...]), support companies, width, hit points, base organisation (mean of the battalions and companies; `organisation_live` is the same mean times the country's organisation modifier, taken from a live division of the template), manpower, supply use, equipment need per archetype (pieces), and per equipment archetype the variant a live division holds with its per-piece stats. `equipment_stats_estimate` (soft/hard attack, defence, breakthrough, armour, piercing, air attack) is an ESTIMATE summed from each battalion's main equipment variant, validated:false. Exact fields were recomputed against common/units and live divisions (hit points and manpower matched all own divisions). Optional `template` (exact name) narrows to one.",
+   "description": "Own division templates read from game memory (no input, no lease, no pause): per template the regiment columns (column x rows, e.g. [[infantry,infantry,infantry],...]), support companies, the regimental support row (regimental_support: the company under each column, \"\" for none; its companies count in units, totals and equipment need), width, hit points, base organisation (mean of the battalions and companies; `organisation_live` is the same mean times the country's organisation modifier, taken from a live division of the template), manpower, supply use, equipment need per archetype (pieces), and per equipment archetype the variant a live division holds with its per-piece stats. `equipment_stats_estimate` (soft/hard attack, defence, breakthrough, armour, piercing, air attack) is an ESTIMATE summed from each battalion's main equipment variant, validated:false. Exact fields were recomputed against common/units and live divisions (hit points and manpower matched all own divisions). Optional `template` (exact name) narrows to one.",
    "inputSchema": {
     "additionalProperties": false,
     "properties": {
@@ -5591,7 +5799,7 @@
    "source": "--list-tools"
   },
   "hoi4_template_options": {
-   "description": "Battalion and company types the Division Designer offers now (unlocked), read from its selection window (opens the designer on an empty draft and closes it again; nothing is saved and no experience is spent): per type the key, game name, group, army experience to add, width, hit points, organisation, manpower, supply use and equipment need from the definitions. Also the extra experience for a new column per group and the army experience held.",
+   "description": "Battalion and company types the Division Designer offers now (unlocked), read from its selection window (opens the designer on an empty draft and closes it again; nothing is saved and no experience is spent): per type the key, game name, group, army experience to add, width, hit points, organisation, manpower, supply use and equipment need from the definitions. Also the extra experience for a new column per group and the army experience held, and regimental_companies: the companies the regimental support row takes (unit files: allowed battalion groups, manpower, equipment need, enabling technologies, unlocked for this country).",
    "inputSchema": {
     "additionalProperties": false,
     "properties": {
@@ -5737,7 +5945,7 @@
    "source": "--list-tools"
   },
   "hoi4_train": {
-   "description": "Queue `count` divisions of an own template in ONE training queue with ordinary input: the template's Train button creates the queue, its + sets each line to train one division (the game's default is infinite: a line that trains forever), then Add Unit adds the other lines in parallel; the queue gets the own state deploy_state_id as location (a queue without a location never deploys). Each step is verified on the queue in memory (amount, line count).",
+   "description": "Queue `count` divisions of an own template in ONE training queue with ordinary input: the template's Train button creates the queue, its + sets each line to train one division (the game's default is infinite: a line that trains forever), then Add Unit adds the other lines in parallel; the queue gets the own state deploy_state_id as location (a queue without a location never deploys). Each step is verified on the queue in memory (amount, line count). In process (family training) the template's standing queue that deploys to the same state takes the new lines instead (one queue per template; reply reused_queue, lines_before).",
    "inputSchema": {
     "additionalProperties": false,
     "properties": {
@@ -6028,7 +6236,7 @@
     "additionalProperties": false,
     "properties": {
      "country": {
-      "pattern": "^[A-Z0-9]{3}$",
+      "pattern": "^([A-Z0-9]{3}|\\?[0-9]{1,5})$",
       "type": "string"
      }
     },

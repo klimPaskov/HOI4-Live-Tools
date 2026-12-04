@@ -18,6 +18,16 @@ macOS and `hoi4_status` on Windows). A marked run is never a clean FAIR or META 
 executor, the autopilot) never calls a test tool by itself. A plan whose mode is `"test"` runs the executor without
 rules and stays a testing session.
 
+**What decides the session kind (native runtime):** the standing plan's `_meta.mode` (also read from `_validator`, `run_spec` or
+`_run_spec`, first found wins). No plan file, or `"test"` / `"testing"`: testing session. `"meta"`: campaign under
+META rules. Any other mode, no mode, or a plan file that does not parse: campaign under FAIR rules (a half-written
+plan never lifts the rules). The Python server takes the kind from `HOI4_LIVE_MODE` (see below).
+
+**The mark file is a contract:** each line of `test_marks.jsonl` is one JSON object with the stable keys `tool`,
+`game_date` (the game date when known, else null), `unix_ms`, `rules` (`"fair"` or `"meta"`) and `request` (the
+call's arguments without the lease). Readers (the scorecard, the report, other tools) may rely on `tool` and
+`game_date`; new keys may be added, these are not renamed or removed.
+
 Test results are made for another agent to act on without seeing the game: the testing agent does not fix the mod, it
 reports to the modding workflow's coordinating agent. Each finding says what is broken, where (panel and element, or
 file and key), the evidence (the tool's answer, the `error.log` line, the game date) and how to reproduce it.
