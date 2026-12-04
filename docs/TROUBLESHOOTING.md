@@ -7,8 +7,8 @@ fix for you.
 ## Install
 
 **The installer installed 1.4.2, not the pre-release.** The `releases/latest/...` address always means the last
-stable release (1.4.2 today). 1.5.0-beta.1 is not published yet; once it is, use the address with the version in it
-(see [Install](INSTALL.md)), or `hoi4-live update --version 1.5.0-beta.1`.
+stable release (1.4.2 today). Use the address with the version in it (see [Install](INSTALL.md)), or
+`hoi4-live update --version 1.5.0-beta.2`.
 
 **`hoi4-live: command not found`.** The installer links the command into `~/.local/bin` only when that folder is on
 your `PATH`. Use the full path it printed (macOS: `~/Library/Application Support/hoi4-live-tools/hoi4-live`), or add

@@ -1,19 +1,19 @@
 # Status
 
-HOI4 Live Tools is **under active development**. This page says what is in the next pre-release (1.5.0-beta.1,
-in preparation and not published yet; the latest published release is 1.4.2, see [Install](INSTALL.md)), what has been
-tested live and what has not. Nothing here is a finished, accepted product.
+HOI4 Live Tools is **under active development**. This page says what is in the current pre-release (1.5.0-beta.2,
+4 December 2026; the latest stable release is 1.4.2, see [Install](INSTALL.md)), what has been tested live and what
+has not. Nothing here is a finished, accepted product.
 
 ## Platforms
 
 | | macOS (Apple silicon) | Windows | Linux (x86_64) |
 | --- | --- | --- | --- |
 | Runtime | Native runtime (reads the game's memory) | Python server (reads the screen) | Native runtime |
-| Tools | 196 ([reference](TOOL_REFERENCE.md)) | 52 ([reference](tools.md)) | the same 196 as macOS |
+| Tools | 203 ([reference](TOOL_REFERENCE.md)) | 52 ([reference](tools.md)) | the same 203 as macOS |
 | Game build | 1.20.1.0 (checksum 724a) exactly | no build check; last live run on 1.19.4.2 | 1.20.1.0 (layout table) |
 | Registered with MCP clients | yes: `hoi4-live-play` (native) and `hoi4-live` (Python) | yes: `hoi4-live` | not yet |
 | `hoi4-live play` (a campaign from a plan) | yes | hands the campaign to the Python server | not yet: the runtime reads only a game its own launcher started |
-| Mod testing | plays and reads a modded game; a campaign starts from a plan | the full toolkit: launch with mods, console, events, `error.log`, saves | no |
+| Mod testing (testing mode, the default) | a testing session with no plan: console, effects, events, trigger checks, screenshots, logs, every read tool | the full toolkit: launch with mods, console, events, trigger and focus checks, localisation sweep, `error.log`, saves | no (the test tools have never run on Linux) |
 | In-game command module | experimental, single player ([details](IN_GAME_MODULE.md)) | no | no |
 
 macOS is the platform everything is developed and tested on. The native runtime's Windows reader passed a first live
@@ -23,6 +23,12 @@ played on Linux on the current game version.
 
 ## What has been tested live (macOS, 1.20.1.0)
 
+- **Testing mode** (4 December, a development build of 1.5.0-beta.2): a session with no plan is a testing session;
+  `hoi4_logs` (with `system_debug.log`), `hoi4_screenshot` (window and rectangle), `hoi4_console` with its reply
+  image, `hoi4_eval_effect` (the effect read back from memory), `hoi4_fire_event` (an event opened and answered),
+  `hoi4_check_trigger` (true, false, the failing condition named), and the run mark of a test tool used in a FAIR
+  campaign. The fixes for what that session found are in the release and not run in the game yet; the release build
+  itself has not been run against the game.
 - **Reads**: the clock, the economy, research, focus, production, construction, armies, fronts, battles, fleets, air
   wings, diplomacy, intelligence, supply, weather and the interface tree, without pausing the game.
 - **Actions by ordinary input**: most tool families, each verified from memory after the click.
@@ -41,7 +47,10 @@ played on Linux on the current game version.
 
 - Tools marked "not live-tested" in the [tool reference](TOOL_REFERENCE.md) have passed only offline tests.
 - Army headquarters (a DLC this project's test copy does not own) are not supported.
-- A plain "attach and read" mode for mod tests on macOS, without a campaign plan, does not exist yet.
+- A testing session on macOS is started by hand (attach, then the runtime as the MCP server; see
+  [Testing a mod](MOD_TESTING.md)); one command through the registered `hoi4-live-play` server does not exist yet.
+- On macOS, `hoi4_check_focus`, the namespace smoke test, scenarios and the localisation sweep are not built yet.
+- The Windows Python server's testing-mode default and run mark are unit-tested, not yet run in the game.
 - The Windows Python server's console-based mod checks (`hoi4_smoke_namespace`, `hoi4_check_trigger`,
   `hoi4_check_focus`, `hoi4_sweep_loc`) were run live once, on 1.19.4.2.
 - When Steam updates the game to a build the runtime has no table for, the native runtime refuses to attach until a

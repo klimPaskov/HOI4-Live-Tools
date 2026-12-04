@@ -1,7 +1,8 @@
 # Documentation
 
-HOI4 Live Tools is under active development. These pages describe 1.5.0-beta.1, in preparation and not published
-yet; the latest published release is 1.4.2 ([Install](INSTALL.md) covers both). Start with the [project README](../README.md).
+HOI4 Live Tools is under active development. These pages describe the pre-release 1.5.0-beta.2; the latest stable
+release is 1.4.2 ([Install](INSTALL.md) covers both). Start with the [project README](../README.md); to test a mod,
+start with [Testing a mod or scenario](MOD_TESTING.md).
 
 ## Using it
 
