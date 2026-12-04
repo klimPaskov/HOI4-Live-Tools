@@ -5,12 +5,12 @@
 | Release | State | What it gives you |
 | --- | --- | --- |
 | **1.4.2** (14 November 2026) | **the latest published release** | Windows: the Python server (mod testing, screen-based play). macOS and Linux: a native runtime that reads only HOI4 **1.19.4.1** |
-| **1.5.0-beta.1** | **in preparation, not published yet**; it waits for a clean campaign run | the native runtime for HOI4 **1.20.1.0** (macOS on Apple silicon, Linux x86_64), testing mode by default, the in-game command module (macOS) |
+| **1.5.0-beta.2** | **in preparation, not published yet**; in preparation | the native runtime for HOI4 **1.20.1.0** (macOS on Apple silicon, Linux x86_64), testing mode by default, the in-game command module (macOS) |
 
 The current game is HOI4 1.20.1. With 1.4.2 a Windows user gets the Python server, which has no build check (last live
 run on 1.19.4.2, not tested on 1.20.1); on macOS and Linux the 1.4.2 native runtime refuses 1.20.1
 (`unsupported_build`), so no published release plays the current game there yet. The rest of the documentation
-describes 1.5.0-beta.1; its install commands are added to this page when it is published.
+describes 1.5.0-beta.2; its install commands are added to this page when it is published.
 
 ## Install 1.4.2 (the published release)
 
@@ -35,9 +35,9 @@ Download from the [1.4.2 release](https://github.com/klimPaskov/HOI4-Live-Tools/
 Check a download against [`SHA256SUMS.txt`](https://github.com/klimPaskov/HOI4-Live-Tools/releases/download/v1.4.2/SHA256SUMS.txt):
 `shasum -a 256 -c SHA256SUMS.txt --ignore-missing` (Linux: `sha256sum -c`).
 
-## Upcoming pre-release: 1.5.0-beta.1 (not published yet)
+## Upcoming pre-release: 1.5.0-beta.2 (not published yet)
 
-Everything from here to the end of this part applies to 1.5.0-beta.1 once it is published. Until then its files do
+Everything from here to the end of this part applies to 1.5.0-beta.2 once it is published. Until then its files do
 not exist on GitHub, so the install commands are kept out of the page (see the comment in this file's source; the
 rule is in [Releasing](dev/RELEASING.md)).
 
@@ -55,20 +55,13 @@ and on Windows and macOS the Python server's packages from PyPI: numpy, Pillow, 
 
 GitHub never treats a pre-release as the "latest" release, so its install commands name the version.
 
-<!-- On the day 1.5.0-beta.1 is published, put these commands back where the "Install command" lines below stand:
-macOS and Linux:
-curl -fsSL https://github.com/klimPaskov/HOI4-Live-Tools/releases/download/v1.5.0-beta.1/install.sh | sh
-Windows (PowerShell):
-irm https://github.com/klimPaskov/HOI4-Live-Tools/releases/download/v1.5.0-beta.1/install.ps1 | iex
--->
-
 ### macOS
 
 **You need:** a Mac with Apple silicon (M1 or later), Hearts of Iron IV **1.20.1.0** from Steam, Python 3.9+
 (python.org, or Apple's command-line tools: `xcode-select --install`), about 16 GB of memory, and a display that can
 show a 1920x1080 window (an external monitor, or a "More Space" display setting on a large laptop screen).
 
-**Install command:** the one-line `install.sh` of the 1.5.0-beta.1 release, added here when it is published.
+**Install command:** the one-line `install.sh` of the 1.5.0-beta.2 release, added here when it is published.
 
 Then, once:
 
@@ -94,7 +87,7 @@ If you downloaded an archive with a browser instead of the installer, remove the
 **You need:** Windows 10 or 11, Hearts of Iron IV from Steam (windowed or borderless, UI scale 1), Python 3.9+, and
 the Windows OCR component for English (installed with an English display language). FFmpeg is optional.
 
-**Install command:** in PowerShell, the one-line `install.ps1` of the 1.5.0-beta.1 release, added here when it is published.
+**Install command:** in PowerShell, the one-line `install.ps1` of the 1.5.0-beta.2 release, added here when it is published.
 
 Then run `hoi4-live doctor`. Windows uses the Python server; its usage, configuration and the overhaul-mod profiles
 are in [Windows: the Python server](LEGACY_WINDOWS_USAGE.md).
@@ -104,17 +97,17 @@ are in [Windows: the Python server](LEGACY_WINDOWS_USAGE.md).
 **For developers.** The native runtime ships for x86_64 with a table for HOI4 1.20.1.0. It reads only a game started
 by its own launcher under its own X display, and no MCP client is registered for it yet.
 
-**Install command:** the one-line `install.sh` of the 1.5.0-beta.1 release, added here when it is published.
+**Install command:** the one-line `install.sh` of the 1.5.0-beta.2 release, added here when it is published.
 
 The launcher and its requirements: [The owned Linux launcher](OWNED_LINUX_LAUNCHER.md).
 
 ### Manual install from the release files
 
-From the 1.5.0-beta.1 release page, once it is published:
+From the 1.5.0-beta.2 release page, once it is published:
 
-- `hoi4-live-tools-1.5.0-beta.1.zip` (every system), unpack it and run `python3 install.py` (Windows: `python
+- `hoi4-live-tools-1.5.0-beta.2.zip` (every system), unpack it and run `python3 install.py` (Windows: `python
   install.py`) in that folder. On macOS and Linux it also downloads the native archive of the same release.
-- `hoi4-live-native-1.5.0-beta.1-macos-arm64.tar.gz` and `...-linux-x86_64.tar.gz`: the native runtime alone (the
+- `hoi4-live-native-1.5.0-beta.2-macos-arm64.tar.gz` and `...-linux-x86_64.tar.gz`: the native runtime alone (the
   macOS archive also holds `libhoi4live_inproc.dylib`, the in-game command module, and its `MODULE.md`).
 - `SHA256SUMS.txt`: check a download with `shasum -a 256 -c SHA256SUMS.txt --ignore-missing` (Linux: `sha256sum -c`),
   and its build provenance with `gh attestation verify <file> --repo klimPaskov/HOI4-Live-Tools`.
@@ -170,7 +163,7 @@ cd HOI4-Live-Tools
 python3 install.py                     # installs this checkout, same layout as a release
 ```
 
-Until 1.5.0-beta.1 is published, a checkout install on macOS and Linux cannot download the native runtime of its
+Until 1.5.0-beta.2 is published, a checkout install on macOS and Linux cannot download the native runtime of its
 version (it ends with exit code 5, the Python parts installed); pass `--native <archive>` with a native archive you
 built, or `--native skip`.
 
