@@ -1,0 +1,13 @@
+﻿l_english:
+ pls.1.t:0 "The Rearmament Debate"
+ pls.1.d:0 "The cabinet is split. §YRearm now"
+ pls.1.a:0 "Rearm"
+ pls.1.b:0 "Wait"
+ pls.2.d:0 "The vote is delayed."
+ pls.2.a:0 "So be it"
+ PLS_rearm:0 "Rearmament"
+ PLS_rearm_desc:0 "Build up."
+ PLS_rearm_more:0 "More Rearmament"
+ PLS_rearm_more_desc:0 "Further."
+ PLS_peace:0 "Peace Vote"
+ pls_window_title:0 "Rearmament"

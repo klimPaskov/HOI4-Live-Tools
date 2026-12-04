@@ -1,0 +1,29 @@
+{
+  "format": "hoi4-test-plan/1",
+  "id": "vanilla-ger-1",
+  "title": "Plain game: the runner's own live proof on Germany 1936 (no mod)",
+  "game": {"country": "GER", "start": "1936.01.01"},
+  "changed": {"events": ["germany.4"]},
+  "claims": [
+    {"id": "V1", "says": "germany.4 opens for GER with its title from the game's localisation and one option",
+     "act": [{"fire_event": "germany.4", "tag": "GER"}],
+     "expect": [{"event_open": "germany.4", "title_from_loc": true, "options": 1}],
+     "blocker": true},
+    {"id": "V2", "says": "The open event window is visible on screen",
+     "expect": [{"screenshot": {"window": true}, "look_for": "the germany.4 event window over the map", "judge": "agent"}],
+     "restore": [{"choose": {"event": "germany.4", "option": 0}}]},
+    {"id": "V3", "says": "add_political_power = 100 raises political power by 100",
+     "setup": [{"effect": "set_country_flag = hlt_v3"}],
+     "act": [{"effect": "add_political_power = 100"}],
+     "expect": [{"read": {"tool": "hoi4_economy", "path": "political_power"}, "delta": 100, "scale": 100000, "tolerance": 1},
+                {"trigger": "has_country_flag = hlt_v3", "is": true}],
+     "restore": [{"effect": "clr_country_flag = hlt_v3"}]},
+    {"id": "V4", "says": "A broken effect writes an error.log line (the log check sees it)",
+     "act": [{"console": ["eval_effect no_such_effect_x = 1"]}],
+     "expect": [{"log": "error", "since": "claim", "grep": "no_such_effect_x"}]}
+  ],
+  "explore": {"depth": 0, "max_items": 0, "run_seconds": 30,
+              "sweeps": ["error_log", "loc", "event_text", "illegal_position", "run_time", "map_modes"]},
+  "budget": {"real_minutes": 15, "launch_modes": ["normal"]},
+  "blockers": ["crash", "claim:V1"]
+}
