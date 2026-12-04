@@ -1885,3 +1885,7 @@ _read_. Screenshot of the owned game window: the whole client area, a rectangle 
 ### `hoi4_session`
 
 _read_. Which kind of session this is. TESTING (the default: no standing plan, or a plan with mode "test"): every tool is open, the console and the other test tools included, and no FAIR/META rule is checked.
+
+| argument | type | required |
+| --- | --- | --- |
+| `probe_automation` | boolean |  |

@@ -5181,10 +5181,14 @@
    "test_tool": "reading"
   },
   "hoi4_session": {
-   "description": "Which kind of session this is. TESTING (the default: no standing plan, or a plan with mode \"test\"): every tool is open, the console and the other test tools included, and no FAIR/META rule is checked. CAMPAIGN (a standing plan exists: hoi4_plan or hoi4-live play): the plan's rules (FAIR unless it says meta) are checked on every action; the test tools stay allowed on your explicit request but each use marks the run (test_marks.jsonl in the run directory: tool, time, game date, command) and a marked run is never a clean FAIR/META run. Returns session, rules, plan, clean_run and the marks. Pure read.",
+   "description": "Which kind of session this is. TESTING (the default: no standing plan, or a plan with mode \"test\"): every tool is open, the console and the other test tools included, and no FAIR/META rule is checked. CAMPAIGN (a standing plan exists: hoi4_plan or hoi4-live play): the plan's rules (FAIR unless it says meta) are checked on every action; the test tools stay allowed on your explicit request but each use marks the run (test_marks.jsonl in the run directory: tool, time, game date, command) and a marked run is never a clean FAIR/META run. Returns session, rules, plan, clean_run (null outside a campaign) and the marks. probe_automation:true instead runs the test-tool guard inside the automation scope the executor uses and returns its refusal (test_tool_not_for_automation): proof that campaign automation cannot reach a test tool; it changes nothing. Pure read.",
    "inputSchema": {
     "additionalProperties": false,
-    "properties": {},
+    "properties": {
+     "probe_automation": {
+      "type": "boolean"
+     }
+    },
     "type": "object"
    },
    "source": "--list-tools"

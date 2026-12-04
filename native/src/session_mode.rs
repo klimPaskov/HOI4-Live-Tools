@@ -235,15 +235,39 @@ pub fn status(directory: Option<&Path>, plan_path: Option<&Path>) -> Value {
         "plan": session.plan.as_ref().map(|p| p.display().to_string()),
         "guard": if session.kind == Kind::Campaign { "the FAIR/META guard applies to direct calls and the executor" } else { "none: testing mode, every tool open, no FAIR/META refusal" },
         "test_tools": {"marking": MARKING_TOOLS, "reading": READING_TOOLS},
-        "clean_run": session.kind == Kind::Campaign && marks.is_empty(),
+        // a clean FAIR/META run is a campaign's property: null (not applicable) in testing
+        "clean_run": (session.kind == Kind::Campaign).then_some(marks.is_empty()),
         "marked": !marks.is_empty(),
         "marks": marks,
         "how_a_campaign_starts": "a standing plan in the run directory (hoi4_plan or hoi4-live play); a plan with mode \"test\" stays a testing session",
     })
 }
 
+/// A live-checkable proof of the automation refusal: the same guard every test tool calls, run
+/// inside the automation scope the plan runner and the autopilot use. Changes nothing, types
+/// nothing and writes no mark (the guard refuses before it reads the session).
+pub fn probe_automation() -> Value {
+    let refused = automation(|| {
+        guard_test_tool(
+            "hoi4_console",
+            &json!({"commands": ["probe"]}),
+            Path::new("/nonexistent-probe"),
+            None,
+            None,
+        )
+    });
+    match refused {
+        Err(e) => {
+            json!({"probe": "hoi4_console from the automation scope", "refused": true, "error": e})
+        }
+        Ok(_) => {
+            json!({"probe": "hoi4_console from the automation scope", "refused": false, "error": null})
+        }
+    }
+}
+
 pub fn tool() -> Value {
-    json!({"name":"hoi4_session","description":"Which kind of session this is. TESTING (the default: no standing plan, or a plan with mode \"test\"): every tool is open, the console and the other test tools included, and no FAIR/META rule is checked. CAMPAIGN (a standing plan exists: hoi4_plan or hoi4-live play): the plan's rules (FAIR unless it says meta) are checked on every action; the test tools stay allowed on your explicit request but each use marks the run (test_marks.jsonl in the run directory: tool, time, game date, command) and a marked run is never a clean FAIR/META run. Returns session, rules, plan, clean_run and the marks. Pure read.","inputSchema":{"type":"object","properties":{},"additionalProperties":false},"annotations":{"readOnlyHint":true}})
+    json!({"name":"hoi4_session","description":"Which kind of session this is. TESTING (the default: no standing plan, or a plan with mode \"test\"): every tool is open, the console and the other test tools included, and no FAIR/META rule is checked. CAMPAIGN (a standing plan exists: hoi4_plan or hoi4-live play): the plan's rules (FAIR unless it says meta) are checked on every action; the test tools stay allowed on your explicit request but each use marks the run (test_marks.jsonl in the run directory: tool, time, game date, command) and a marked run is never a clean FAIR/META run. Returns session, rules, plan, clean_run (null outside a campaign) and the marks. probe_automation:true instead runs the test-tool guard inside the automation scope the executor uses and returns its refusal (test_tool_not_for_automation): proof that campaign automation cannot reach a test tool; it changes nothing. Pure read.","inputSchema":{"type":"object","properties":{"probe_automation":{"type":"boolean"}},"additionalProperties":false},"annotations":{"readOnlyHint":true}})
 }
 
 #[cfg(test)]
@@ -308,6 +332,18 @@ mod tests {
         let s = status(Some(&d), Some(&plan));
         assert_eq!(s["session"], "campaign");
         assert_eq!(s["clean_run"], false);
+        // testing: no claim about a clean run either way
+        let t = status(Some(&d), None);
+        assert_eq!(t["session"], "testing");
+        assert!(t["clean_run"].is_null());
+    }
+
+    #[test]
+    fn the_automation_probe_shows_the_refusal() {
+        let p = probe_automation();
+        assert_eq!(p["refused"], true);
+        assert_eq!(p["error"]["code"], "test_tool_not_for_automation");
+        assert!(!in_automation());
     }
 
     #[test]

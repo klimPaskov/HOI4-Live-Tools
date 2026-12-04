@@ -433,9 +433,13 @@ impl MacClock {
         let toggle = crate::test_tools::toggle_code(args)?;
         let id = string(args, "request_id")?.to_string();
         let token = string(args, "lease_token")?.to_string();
-        let date = crate::game::snapshot(process)
-            .ok()
-            .map(|v| v["date"].to_string().trim_matches('"').to_string());
+        // the plain date text (1936.01.01.12), never the date object encoded as a string
+        let date = crate::game::snapshot(process).ok().and_then(|v| {
+            v["date"]["text"]
+                .as_str()
+                .or_else(|| v["date"].as_str())
+                .map(str::to_string)
+        });
         let mark = crate::session_mode::guard_test_tool(
             name,
             &Value::Object(args.clone()),
@@ -501,6 +505,35 @@ impl MacClock {
         };
         let mut out =
             json!({"tool": name, "commands": commands, "game_date": date, "result": typed});
+        if name == "hoi4_eval_effect" && commands.iter().any(|c| c.contains("_0 TRUE\"")) {
+            // the effect's own log line in game.log: text proof that the line ran
+            let tag = crate::test_tools::check_tag(&id);
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(4);
+            let ran = loop {
+                let lines: Vec<String> = crate::game_logs::delta(
+                    &self.directory,
+                    &logs,
+                    "game",
+                    log_mark,
+                    Some(&tag),
+                    50,
+                )
+                .ok()
+                .and_then(|v| v["lines"].as_array().cloned())
+                .unwrap_or_default()
+                .iter()
+                .filter_map(|l| l["line"].as_str().map(str::to_string))
+                .collect();
+                if crate::test_tools::check_answers(&lines, &tag).contains_key(&0) {
+                    break true;
+                }
+                if std::time::Instant::now() >= deadline {
+                    break false;
+                }
+                crate::phase::sleep(std::time::Duration::from_millis(400));
+            };
+            out["reply_text"] = json!({"ran": ran, "tag": tag, "how": if ran { "the effect line ran: its log effect wrote the tag to game.log" } else { "no tag in game.log: the line did not run (see logs.error_log and the reply image)" }});
+        }
         if name == crate::test_tools::CHECK_TRIGGER {
             // the answers are the `log` effect's lines in game.log, tagged by this request id
             let tag = crate::test_tools::check_tag(&id);
@@ -2772,7 +2805,14 @@ impl MacClock {
                 "acquire" => {
                     allowed(args, &["op", "holder", "seconds"])?;
                     let token = nonce()?;
-                    authority.acquire(string(args, "holder")?, token.clone(), seconds, &epoch)?;
+                    let holder = string(args, "holder")?;
+                    // a testing session takes any client name; a campaign keeps its controller
+                    if crate::session_mode::of(self.plan_path().as_deref()).kind
+                        == crate::session_mode::Kind::Testing
+                    {
+                        authority.adopt_holder(holder, std::time::Instant::now())?;
+                    }
+                    authority.acquire(holder, token.clone(), seconds, &epoch)?;
                     // The server's own date watcher acts only under this lease.
                     self.daily.arm_date_stop(self, &token, &epoch);
                     Ok(json!({"lease_token":token,"epoch":epoch,"seconds":seconds}))

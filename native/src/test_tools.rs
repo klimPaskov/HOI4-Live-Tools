@@ -153,6 +153,19 @@ pub fn commands(name: &str, args: &Map<String, Value>) -> Result<Vec<String>> {
                 .map(|e| e.replace(['\n', '\r', '\t'], " ").trim().to_string())
                 .filter(|e| !e.is_empty())
                 .ok_or_else(|| Error::new("invalid_arguments", "effect required"))?;
+            // text read-back: a `log` effect after the effect writes `<tag>_0 TRUE` to game.log
+            // when the line ran (the reply read back without OCR); left out when it would not fit
+            let effect = match text("request_id") {
+                Some(id) => {
+                    let with = format!("{effect} log = \"{}_0 TRUE\"", check_tag(id));
+                    if with.len() + 40 <= MAX_COMMAND {
+                        with
+                    } else {
+                        effect
+                    }
+                }
+                None => effect,
+            };
             match text("scope") {
                 Some(s)
                     if !s.is_empty()
@@ -600,6 +613,19 @@ mod tests {
         assert_eq!(r["result"], false);
         assert_eq!(r["unmet"][0]["condition"], "NOT = { is_in_faction = yes }");
         assert_eq!(r["unknown"].as_array().unwrap().len(), 1);
+        let eval = commands(
+            "hoi4_eval_effect",
+            &m(json!({"effect":"add_political_power = 100","request_id":"req-1"})),
+        )
+        .unwrap();
+        assert_eq!(
+            eval[0],
+            format!("eval_effect add_political_power = 100 log = \"{tag}_0 TRUE\"")
+        );
+        assert_eq!(
+            check_answers(&[format!("[t][d][effectbase.cpp:1]: {tag}_0 TRUE")], &tag).get(&0),
+            Some(&true)
+        );
         let built = commands(
             CHECK_TRIGGER,
             &m(json!({"trigger":"has_war = yes","request_id":"req-1"})),
