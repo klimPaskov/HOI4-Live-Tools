@@ -951,6 +951,15 @@ fn open_tree(
                 pause(300);
                 return Ok(());
             }
+            // builder 235: the card's button opened nothing: when the click opened a state panel
+            // instead, it reached the map (the card bar is not drawn) and no other card is tried
+            if read(process, super::ui::state_view_open).unwrap_or(false) {
+                let _ = super::ui::close_state_view(process, keys);
+                return Err(refuse(
+                    "army_card_not_drawn",
+                    format!("The trait button on {army}'s card opened a state panel, not the trait tree: the card bar is not drawn where the game's memory places it; the panel was closed and nothing was changed"),
+                ));
+            }
         }
     }
     if p.list_armies.is_empty() {
@@ -959,11 +968,17 @@ fn open_tree(
             "The commander list opens from an own army's panel and the country has no army; nothing was changed",
         ));
     }
+    // builder 235: one click per army card; a click that selected nothing reached the map (fx193a:
+    // 2 clicks x 3 armies per call landed on Africa), so the call stops there
     let mut selected = Err(Error::new("no_own_army", "no army selected"));
     for army in &p.list_armies {
-        selected = armies::select_army_quick(process, keys, army);
-        if selected.is_ok() {
-            break;
+        selected = armies::select_army_once(process, keys, army);
+        match &selected {
+            Ok(_) => break,
+            Err(e) if e.code == "army_card_not_drawn" => {
+                return Err(refuse(e.code, e.message.clone()));
+            }
+            Err(_) => {}
         }
         clear_notices(process, keys)?;
     }
@@ -1542,7 +1557,7 @@ fn promote_call(
 
 pub(super) fn tools() -> Vec<Value> {
     vec![
-        json!({"name":"hoi4_general_trait","description":"Live-verified (pp13, 17 Nov 2026: a list and an assignment): give an own army general an assignable trait for command power (NDefines UNIT_LEADER_ASSIGN_TRAIT_COST, read from the game's defines; 15 in 1.19.4) with the game's own trait tree window: the card's trait button when the general leads an army or army group, else an own army's panel, its commander list and the general's Traits button; then the trait's entry in the tree. `general` is the name hoi4_commanders lists; `trait` is an assignable trait's script key or localised name (from common/unit_leader, so mods work); without `trait` the first trait the tree lets the general pick is taken, the earliest of `prefer` (keys or names) first. list:true opens the tree and returns every entry (name, script key, assignable, state owned/available/locked, can_pick), the free trait slots shown, command power and the cost, changing nothing. list:true without general (no window, no input) returns every assignable trait of the scripts (key, name, type, terrain), the costs and the country's army leaders by name (field marshals included) with the traits they hold. Typed refusals before input: unknown_commander (closest names), trait_unknown, trait_not_assignable (a trait the game grants), insufficient_command_power (\"costs N command power and M are held\"), catalog_unavailable; from the window before the click: no_own_army, general_not_listed, wrong_leader, trait_not_offered (lists the tree), trait_owned, trait_unavailable, no_free_trait_slot, no_enabled_trait, trait_not_visible. Verified by the entry turning to the owned state, else by command power dropping by about the cost. With the in-process module family `leader` on, the trait is learned by the trait tree's own command (the trait by its key from the game's trait database; the game's own check decides and a refusal is refused_by_game_check with nothing clicked), verified from the general's own trait list; otherwise, or when the module cannot take it, the window path runs in the same call. promote:true (alone, no trait/prefer/list) promotes the general to field marshal by the game's own promote command (module family `promote` only, no mouse path; cost NDefines PROMOTE_LEADER_CP_COST times the leader's modifier, read from the game): refusals insufficient_command_power (\"costs N command power and M are held\"), promotion_refused (already a field marshal), already_field_marshal (this campaign already saw the general promoted, before any post), unknown_commander, in_process_unavailable; verified by the command power it took (promoted).","inputSchema":{"type":"object","properties":{"general":{"type":"string","maxLength":128},"trait":{"type":"string","maxLength":128},"prefer":{"type":"array","items":{"type":"string","maxLength":128},"maxItems":24},"list":{"type":"boolean"},"promote":{"type":"boolean"},"request_id":{"type":"string"},"lease_token":{"type":"string"}},"required":["request_id","lease_token"],"additionalProperties":false}}),
+        json!({"name":"hoi4_general_trait","description":"Live-verified (pp13, 17 Nov 2026: a list and an assignment): give an own army general an assignable trait for command power (NDefines UNIT_LEADER_ASSIGN_TRAIT_COST, read from the game's defines; 15 in 1.19.4) with the game's own trait tree window: the card's trait button when the general leads an army or army group, else an own army's panel, its commander list and the general's Traits button; then the trait's entry in the tree. `general` is the name hoi4_commanders lists; `trait` is an assignable trait's script key or localised name (from common/unit_leader, so mods work); without `trait` the first trait the tree lets the general pick is taken, the earliest of `prefer` (keys or names) first. list:true opens the tree and returns every entry (name, script key, assignable, state owned/available/locked, can_pick), the free trait slots shown, command power and the cost, changing nothing. list:true without general (no window, no input) returns every assignable trait of the scripts (key, name, type, terrain), the costs and the country's army leaders by name (field marshals included) with the traits they hold. Typed refusals before input: unknown_commander (closest names), trait_unknown, trait_not_assignable (a trait the game grants), insufficient_command_power (\"costs N command power and M are held\"), catalog_unavailable; from the window before the click: no_own_army, general_not_listed, wrong_leader, trait_not_offered (lists the tree), trait_owned, trait_unavailable, no_free_trait_slot, no_enabled_trait, trait_not_visible; army_card_not_drawn (one card click selected nothing or opened a state panel: the card bar is not drawn where memory places it; that panel is closed, no other card is clicked). Verified by the entry turning to the owned state, else by command power dropping by about the cost. With the in-process module family `leader` on, the trait is learned by the trait tree's own command (the trait by its key from the game's trait database; the game's own check decides and a refusal is refused_by_game_check with nothing clicked), verified from the general's own trait list; otherwise, or when the module cannot take it, the window path runs in the same call. promote:true (alone, no trait/prefer/list) promotes the general to field marshal by the game's own promote command (module family `promote` only, no mouse path; cost NDefines PROMOTE_LEADER_CP_COST times the leader's modifier, read from the game): refusals insufficient_command_power (\"costs N command power and M are held\"), promotion_refused (already a field marshal), already_field_marshal (this campaign already saw the general promoted, before any post), unknown_commander, in_process_unavailable; verified by the command power it took (promoted).","inputSchema":{"type":"object","properties":{"general":{"type":"string","maxLength":128},"trait":{"type":"string","maxLength":128},"prefer":{"type":"array","items":{"type":"string","maxLength":128},"maxItems":24},"list":{"type":"boolean"},"promote":{"type":"boolean"},"request_id":{"type":"string"},"lease_token":{"type":"string"}},"required":["request_id","lease_token"],"additionalProperties":false}}),
     ]
 }
 

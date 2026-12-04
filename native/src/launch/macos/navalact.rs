@@ -447,10 +447,22 @@ pub(super) fn select_fleet(
                 return Ok(());
             }
             if std::time::Instant::now() >= deadline {
-                eprintln!(
-                    "select_fleet5: want {name} card {index} title now {:?}",
-                    read(process, |r, i| Ok(format!("{:?}", nui::panel_fleet(r, i))))
-                );
+                let panel = read(process, |r, i| Ok(nui::panel_fleet(r, i).ok().flatten()))
+                    .ok()
+                    .flatten();
+                eprintln!("select_fleet5: want {name} card {index} title now {panel:?}");
+                // builder 235: no fleet panel at all after a card click: the click reached the
+                // map (the card bar is not drawn where memory places it; fx193a, 4 Dec 2026:
+                // the Gulf of Guinea and Mozambique Channel panels opened). The other cards
+                // would land on the map too: the sea panel is closed and the call stops.
+                if panel.is_none() {
+                    let _ = close_region_view(process, keys);
+                    let _ = super::ui::close_state_view(process, keys);
+                    return Err(Error::new(
+                        "fleet_card_not_drawn",
+                        format!("A click on {name}'s fleet card opened no fleet panel: the card bar is not drawn where the game's memory places it; no other card was clicked and nothing was changed"),
+                    ));
+                }
                 break;
             }
             pause(60);

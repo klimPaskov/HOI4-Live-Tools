@@ -972,6 +972,10 @@ pub(super) fn open_politics(
 fn state_view_close(r: &Reader<'_>, image: u64) -> Result<Option<gui_tree::Rect>> {
     view_close(r, image, 0xc8, &STATE_VIEW)
 }
+/// Whether the state view is shown (a click meant for a card or panel that reached the map).
+pub(super) fn state_view_open(r: &Reader<'_>, image: u64) -> Result<bool> {
+    Ok(state_view_close(r, image)?.is_some())
+}
 /// The diplomacy view (manager +0x110) covers the army panel and cards.
 fn diplomacy_close(r: &Reader<'_>, image: u64) -> Result<Option<gui_tree::Rect>> {
     view_close(r, image, 0x110, &DIPLOMACY_VIEW)

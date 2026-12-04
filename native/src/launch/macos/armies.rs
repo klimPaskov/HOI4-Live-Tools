@@ -3014,6 +3014,59 @@ pub(super) fn select_army_quick(
     }
     Err(last.unwrap())
 }
+/// builder 235: one click on `army`'s card, never a second. When the selection is still empty after
+/// it, the click reached no card (the bar is not drawn where its memory rectangle says: fx193a and
+/// film179, 4 Dec 2026, every general-trait call clicked "cards" on a fully zoomed-out map with no
+/// card bar and opened the Transvaal state panel and sea-zone panels): `army_card_not_drawn`, and
+/// a state panel the click opened is closed by its own close button, so the caller stops instead
+/// of clicking the map again. A selection that changed to the wrong size is input_readback_failed.
+pub(super) fn select_army_once(
+    process: &dyn Process,
+    keys: &dyn GameInput,
+    army: &str,
+) -> Result<Rect> {
+    let size = read(process, |r, i| {
+        let group = group_named(r, i, army)?;
+        let parent = ui(r)?.army_group;
+        let mut count = 0u64;
+        for g in membership(r, i)?.values() {
+            if *g == group || (*g != 0 && r.u64(*g + parent)? == group) {
+                count += 1;
+            }
+        }
+        Ok(count)
+    })?;
+    let before = read(process, selection_size).ok().map(|s| s & 0xffff_ffff);
+    shown_card(process, keys, army)?;
+    let card = settled(process, "army card", |r, i| {
+        card_rect(r, i, army, "portrait_btn")
+    })?;
+    let (x, y) = card.center();
+    keys.click(GAME, x, y)?;
+    let held = super::ui::wait_up_to(process, "select army", super::ui::STAGE_WAIT, |r, i| {
+        Ok(selection_size(r, i)? & 0xffff_ffff == size)
+    });
+    match held {
+        Ok(()) => Ok(card),
+        Err(e) => {
+            let after = read(process, selection_size).ok().map(|s| s & 0xffff_ffff);
+            if missed_card(before, after) {
+                let _ = super::ui::close_state_view(process, keys);
+                Err(Error::new(
+                    "army_card_not_drawn",
+                    format!("A click on {army}'s card selected nothing: the card bar is not drawn where the game's memory places it (a far-out camera or a view hiding it); the click reached the map, nothing else was clicked and nothing was changed"),
+                ))
+            } else {
+                Err(e)
+            }
+        }
+    }
+}
+/// Whether a card click reached no card: nothing was selected before or after it; pure. An
+/// unread selection counts as a hit (the caller's own read-back decides).
+pub(super) fn missed_card(before: Option<u64>, after: Option<u64>) -> bool {
+    matches!((before, after), (Some(0), Some(0)))
+}
 /// Move every division of army `source` into army `target` with the game's own controls:
 /// a left click on the source card selects exactly its divisions, a right click on the
 /// target card transfers the selection. Verified by membership: all of the source's
@@ -5910,6 +5963,18 @@ pub(super) fn split(
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn a_card_click_that_selected_nothing_reached_the_map() {
+        use super::missed_card;
+        assert!(missed_card(Some(0), Some(0)));
+        // a selection that changed (another army, or part of this one) was a card hit
+        assert!(!missed_card(Some(0), Some(3)));
+        assert!(!missed_card(Some(5), Some(5)));
+        // unread: the caller's own read-back decides
+        assert!(!missed_card(None, Some(0)));
+        assert!(!missed_card(Some(0), None));
+    }
 
     #[test]
     fn an_arrow_under_an_executing_front_is_named_unexecuted_and_fallbacks_are_not() {

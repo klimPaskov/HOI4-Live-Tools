@@ -81,6 +81,55 @@ pub(super) fn wait_camera_still(process: &dyn crate::platform::Process, max_ms: 
     super::ui::trace("camera still", started);
 }
 
+/// builder 235: the camera height once a wheel burst has been eased into a movement and the
+/// movement has ended. The game eases a burst over a few hundred milliseconds, so a read right
+/// after the burst still shows the old height; restore_zoom then took the unmoved camera for a
+/// short burst and sent a second one, and the two together took the camera fully out (fx193a,
+/// 4 Dec 2026: 1936.02.10 from the Silesian border to the whole world in one second, after
+/// which every army and fleet card click landed on Africa). Waits up to `start_ms` for the
+/// camera to start moving, then until it is still (at most `max_ms` in all).
+fn height_after_burst(
+    process: &dyn crate::platform::Process,
+    before: f64,
+    start_ms: u64,
+    max_ms: u64,
+) -> Result<f64> {
+    let started = std::time::Instant::now();
+    let height = |p: &dyn crate::platform::Process| super::ui::read(p, camera_height);
+    while started.elapsed().as_millis() < u128::from(start_ms) {
+        if (height(process)? - before).abs() > 1.0 {
+            break;
+        }
+        crate::phase::sleep(std::time::Duration::from_millis(30));
+    }
+    let left = max_ms.saturating_sub(started.elapsed().as_millis() as u64);
+    wait_camera_still(process, left.max(100));
+    height(process)
+}
+/// Wheel events that take the camera from `from` to `to` height, 10% each (measured live 5
+/// November 2026), at least one and at most 40; pure.
+pub(super) fn zoom_events(from: f64, to: f64) -> u32 {
+    ((to.max(1.0) / from.max(1.0)).ln().abs() / 1.1f64.ln())
+        .ceil()
+        .clamp(1.0, 40.0) as u32
+}
+/// What restore_zoom does after its first burst (-120 per event, outward on this backend as
+/// measured), from the settled heights; pure. `None`: done. `Some((pixels, events))`: one more
+/// burst. A camera that went in means this backend scrolls the other way: +120 events take it
+/// out to the strategic height. One still well short of it gets one short correction; one far
+/// above it is brought back in (a burst never leaves the camera fully out).
+pub(super) fn zoom_correction(before: f64, now: f64) -> Option<(i32, u32)> {
+    if now < before - 1.0 {
+        return Some((120, zoom_events(now, STRATEGIC)));
+    }
+    if now < STRATEGIC * 0.8 {
+        return Some((-120, zoom_events(now, STRATEGIC)));
+    }
+    if now > STRATEGIC * 1.5 {
+        return Some((120, zoom_events(now, STRATEGIC)));
+    }
+    None
+}
 /// Camera eye height above the map (larger = zoomed out).
 pub(super) fn camera_height(r: &Reader<'_>, image: u64) -> Result<f64> {
     let idler = r.u64(image + game::layout(r).idler_global)?;
@@ -132,17 +181,10 @@ pub(super) fn restore_zoom(
             .clamp(1.0, 40.0) as u32
     };
     keys.scroll_burst(super::panelkit::GAME, (960.0, 540.0), -120, events(h))?;
-    let now = height(process)?;
-    if now < h - 1.0 {
-        // This input backend scrolls the other way: undo and swoop the right way.
-        keys.scroll_burst(
-            super::panelkit::GAME,
-            (960.0, 540.0),
-            120,
-            events(now) + events(h),
-        )?;
-    } else if now < STRATEGIC * 0.8 {
-        keys.scroll_burst(super::panelkit::GAME, (960.0, 540.0), -120, events(now))?;
+    // the correction is judged on the camera at rest, never on a read taken mid-ease
+    let now = height_after_burst(process, h, 400, 1500)?;
+    if let Some((pixels, n)) = zoom_correction(h, now) {
+        keys.scroll_burst(super::panelkit::GAME, (960.0, 540.0), pixels, n)?;
     }
     Ok(())
 }
@@ -165,7 +207,7 @@ pub(super) fn zoom_in_to_strategic(
             .clamp(1.0, 40.0) as u32
     };
     keys.scroll_burst(super::panelkit::GAME, (960.0, 540.0), 120, events(h))?;
-    let now = height(process)?;
+    let now = height_after_burst(process, h, 400, 1500)?;
     if now > h + 1.0 {
         // This input backend scrolls the other way: undo and swoop the right way.
         keys.scroll_burst(
@@ -263,6 +305,21 @@ pub(super) fn project_at(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn a_zoom_restore_is_corrected_from_the_settled_camera_and_never_ends_fully_out() {
+        // fx193a: from about 170 the first burst is 16 events; read mid-ease the camera looked
+        // unmoved and a second 16 went out: 170 * 1.1^32 is past the 3000 ceiling
+        let first = zoom_events(170.0, STRATEGIC);
+        assert_eq!(first, 16);
+        // settled where the burst meant it to be: nothing more
+        assert_eq!(zoom_correction(170.0, 740.0), None);
+        // settled short (a slow ease): one short correction out, not a second full burst
+        assert_eq!(zoom_correction(170.0, 400.0), Some((-120, 7)));
+        // the camera went in: this backend scrolls the other way, out by the other sign
+        assert_eq!(zoom_correction(400.0, 300.0), Some((120, 10)));
+        // fully out after all: brought back in to the strategic height
+        assert_eq!(zoom_correction(170.0, 3000.0), Some((120, 15)));
+    }
     #[test]
     fn the_look_at_point_projects_to_the_screen_centre() {
         let proj = [

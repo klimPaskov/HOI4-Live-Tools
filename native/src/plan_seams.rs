@@ -254,6 +254,17 @@ const CP_GENERAL_REST_DAYS: i64 = 180;
 const CP_WAR_REST_DAYS: i64 = 14;
 /// The rest key of the generals picked by division count (no plan trait), as one.
 const CP_AUTO: &str = "(any general)";
+/// builder 235: answers of the trait tool whose input lost its target (a click that reached the
+/// map, a selection or window that did not follow): a screen fault, not the general's.
+const CP_INPUT_FAULTS: &[&str] = &[
+    "input_readback_failed",
+    "army_card_not_drawn",
+    "action_uncertain",
+    "gui_target_unavailable",
+    "gui_geometry_unavailable",
+];
+/// A game month: the trait tool is asked at most this often per general after an input fault.
+const CP_INPUT_REST_DAYS: i64 = 30;
 const CP_PICK_REFUSALS: &[&str] = &[
     "unknown_commander",
     "general_not_listed",
@@ -731,6 +742,12 @@ fn cp_spend_step(
             held.push(format!("{pick}: {why}"));
             continue;
         }
+        if state.skipped(now, "cpg", &general) {
+            held.push(format!(
+                "{general}: the trait tool's input failed for him this month; not asked again until then"
+            ));
+            continue;
+        }
         if trait_name.is_none() && state.skipped(now, "cpp", CP_AUTO) {
             let why = state.seams.cp_why.get(CP_AUTO).cloned().unwrap_or_default();
             held.push(format!("{pick}: not asked ({why})"));
@@ -777,6 +794,14 @@ fn cp_spend_step(
             // not at its mapped place; before pp13, 17 Nov 2026, every run): no input is spent
             // on it again this run (a yearly retry only repeated the same refusal, g17b, g17c).
             state.skip(now, "cps", "x", CP_WINDOW_REST_DAYS * DAY);
+            state.seams.cp_why.insert(pick.clone(), why.clone());
+        } else if CP_INPUT_FAULTS.contains(&code.as_str()) {
+            // builder 235: the window path lost its target (fx193a and film179, 5 failures each,
+            // 16-19 s apiece, clicks on Africa): until that path is proven live the tool is asked
+            // at most once per general per game month, whichever trait, and the next general
+            // waits a week (the screen that failed one fails the next)
+            state.skip(now, "cpg", &general, CP_INPUT_REST_DAYS * DAY);
+            state.skip(now, "cps", "x", 7 * DAY);
             state.seams.cp_why.insert(pick.clone(), why.clone());
         } else {
             if CP_PICK_REFUSALS.contains(&code.as_str()) {
@@ -3379,6 +3404,45 @@ mod tests {
         assert!(actions(&f)
             .iter()
             .all(|(_, a)| a["general"] != json!("Kurt Student")));
+    }
+
+    #[test]
+    fn a_trait_call_whose_input_lost_its_target_is_asked_again_for_that_general_a_month_later() {
+        // fx193a and film179: input_readback_failed 5 times each, 16-19 s apiece, clicks on Africa
+        let mut f = cp_game(100.0);
+        f.replies.insert(
+            TRAIT_TOOL,
+            trait_catalog(json!([
+                {"name": "Heinz Guderian", "traits": ["panzer_leader"]}])),
+        );
+        f.refusing.insert(
+            TRAIT_TOOL,
+            (
+                "input_readback_failed",
+                "select army: expected game change not observed",
+            ),
+        );
+        let plan = json!({"commanders": [{"general": "Heinz Guderian", "traits": []}]});
+        let mut state = State::default();
+        let mut now = START;
+        for _ in 0..29 {
+            let _ = step(clocked(&mut state, now), &f, &plan, "l", now).unwrap();
+            now += DAY;
+        }
+        let asked = |f: &Fake| {
+            actions(f)
+                .iter()
+                .filter(|(n, a)| n == TRAIT_TOOL && a["general"] == json!("Heinz Guderian"))
+                .count()
+        };
+        assert_eq!(asked(&f), 1, "{:?}", actions(&f));
+        assert!(state.seams.notes["cp_spend"]
+            .contains("Heinz Guderian: the trait tool's input failed for him this month"));
+        for _ in 0..8 {
+            let _ = step(clocked(&mut state, now), &f, &plan, "l", now).unwrap();
+            now += DAY;
+        }
+        assert_eq!(asked(&f), 2, "a month later he is asked once more");
     }
 
     #[test]
