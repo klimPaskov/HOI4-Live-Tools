@@ -23,7 +23,7 @@
 //! once a game day with the alerts.
 use super::{list, text, GameHour, State, Tools, DAY};
 use serde_json::{json, Value};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 /// One row in the shape of the alert rows (plan_manage.rs `omission_rows`).
 /// A row whose owner's note says the plan leaves it (`plan_manage::LEFT_BY_PLAN`: a dated saving,
@@ -188,8 +188,11 @@ pub(super) fn cp_stuck(samples: &[(GameHour, f64)]) -> Option<f64> {
 
 /// Facilities that run no project while a project of their specialisation is open (no
 /// facility runs it), and facilities with no scientist at all; pure. A scientist with nothing
-/// open does basic research, which counts as running.
-pub(super) fn idle_facilities(read: &Value) -> Vec<String> {
+/// open does basic research, which counts as running. A project the special-projects step will
+/// not send again at this pool (`refused`: the game refused it or the facility's window does not
+/// offer it) is not open: bu193fd named the air facility idle for 103 days ('3 open air
+/// projects') while its scientist did basic research and every one of the three was refused.
+pub(super) fn idle_facilities(read: &Value, refused: &HashSet<String>) -> Vec<String> {
     let free_scientists = list(read, "scientists")
         .iter()
         .filter(|c| c["assigned_facility_id"].is_null())
@@ -207,6 +210,7 @@ pub(super) fn idle_facilities(read: &Value) -> Vec<String> {
             .iter()
             .filter(|p| text(&p["specialization"]) == spec && p["running_in_facility_id"].is_null())
             .filter(|p| project_affordable(read, p) != Some(false))
+            .filter(|p| !refused.contains(text(&p["key"])))
             .count();
         // a scientist with no project open does basic research (breakthrough points, a
         // research bonus): that is work; a facility with nobody in it does nothing
@@ -583,7 +587,7 @@ pub(super) fn derived(
     }
     // special projects: a facility running nothing while something could run there
     if let Ok(read) = tools.call("hoi4_special_projects", &json!({"rules": true})) {
-        let idle = idle_facilities(&read);
+        let idle = idle_facilities(&read, &super::sp_refused_now(state, &read));
         if !idle.is_empty() {
             open.push((
                 "special_project_facility_idle".to_string(),
@@ -819,7 +823,7 @@ fn due_count(
             }
             tools
                 .call("hoi4_special_projects", &json!({"rules": true}))
-                .map(|read| idle_facilities(&read).len())
+                .map(|read| idle_facilities(&read, &super::sp_refused_now(state, &read)).len())
                 .unwrap_or(0)
         }
         "navy" => {
@@ -1014,7 +1018,7 @@ mod tests {
                  "rules": {"breakthrough_cost": {"land": 2}}},
                 {"key": "sp_b", "specialization": "land", "running_in_facility_id": null,
                  "rules": {"breakthrough_cost": {"land": 3}}}]});
-        assert!(idle_facilities(&read).is_empty());
+        assert!(idle_facilities(&read, &HashSet::new()).is_empty());
         let waits = facilities_waiting_for_points(&read);
         assert_eq!(waits.len(), 1);
         assert!(
@@ -1025,13 +1029,13 @@ mod tests {
         // one point more: the cheaper project is work, the facility idles until it starts
         let mut more = read.clone();
         more["specializations"][0]["breakthrough_points"] = json!(2);
-        assert_eq!(idle_facilities(&more).len(), 1);
+        assert_eq!(idle_facilities(&more, &HashSet::new()).len(), 1);
         assert!(facilities_waiting_for_points(&more).is_empty());
         // without rules the read cannot judge the price: the project counts as open
         let mut bare = read.clone();
         bare["projects"][0]["rules"] = Value::Null;
         assert_eq!(project_affordable(&bare, &bare["projects"][0]), None);
-        assert_eq!(idle_facilities(&bare).len(), 1);
+        assert_eq!(idle_facilities(&bare, &HashSet::new()).len(), 1);
     }
 
     #[test]
@@ -1123,7 +1127,7 @@ mod tests {
             "projects": [{"key": "sp_air_radar", "specialization": "specialization_air",
                 "running_in_facility_id": null}],
             "scientists": [{"name": "x", "assigned_facility_id": 2}]});
-        let rows = idle_facilities(&read);
+        let rows = idle_facilities(&read, &HashSet::new());
         assert_eq!(rows.len(), 2, "{rows:?}");
         assert!(rows[0].starts_with("facility 2 (air) runs nothing: 1 open"));
         // the naval facility has no scientist: named although no naval project is open
@@ -1131,7 +1135,13 @@ mod tests {
         let busy = json!({"facilities": [{"facility_id": 2, "specialization": "specialization_air",
             "project": null, "scientist": {"name": "x"}}], "projects": [],
             "scientists": [{"name": "x", "assigned_facility_id": 2}]});
-        assert!(idle_facilities(&busy).is_empty());
+        assert!(idle_facilities(&busy, &HashSet::new()).is_empty());
+        // bu193fd 1938.10: every open air project refused at this pool: the scientist does
+        // basic research, the facility is not idle
+        let refused: HashSet<String> = ["sp_air_radar".to_string()].into();
+        let rows = idle_facilities(&read, &refused);
+        assert_eq!(rows.len(), 1, "{rows:?}");
+        assert!(rows[0].starts_with("facility 3 (naval)"));
     }
 
     #[test]

@@ -11112,7 +11112,7 @@ fn sp_completions(state: &mut State, sp: &Value, now: GameHour) {
 /// facility_id: `available_now`); None when the window could not be read.
 /// The visible project pool's keys as one number (LEARN-1: a refused project waits for it to
 /// change). Pure.
-fn sp_pool_signature(sp: &Value) -> u64 {
+pub(super) fn sp_pool_signature(sp: &Value) -> u64 {
     use std::hash::{Hash, Hasher};
     let mut keys: Vec<&str> = list(sp, "projects")
         .iter()
@@ -11124,6 +11124,18 @@ fn sp_pool_signature(sp: &Value) -> u64 {
     let mut h = std::collections::hash_map::DefaultHasher::new();
     keys.hash(&mut h);
     h.finish()
+}
+
+/// The projects the special-projects step will not send again while the visible pool reads as
+/// it does now (refused, or not in the facility's window, at this pool: LEARN-1).
+pub(super) fn sp_refused_now(state: &State, sp: &Value) -> HashSet<String> {
+    let sig = sp_pool_signature(sp);
+    state
+        .sp_refused
+        .iter()
+        .filter(|(_, s)| **s == sig)
+        .map(|(k, _)| k.clone())
+        .collect()
 }
 
 fn special_projects_offered(
@@ -11366,9 +11378,13 @@ fn special_projects_step(
                 status.push(if let Some(w) = waits.first() {
                     w.clone()
                 } else if held {
+                    // the game counts a scientist in a facility with no project as basic
+                    // research (breakthrough progress and a research bonus of the
+                    // specialisation, scientist experience: PROGRAM_BASIC_RESEARCH,
+                    // SCIENTIST_BASIC_RESEARCH_DAILY_XP_GAIN)
                     format!(
-                        "facility {id} ({spec}): its scientist waits, no {spec} project is open \
-                         (none offered or every one runs or was stopped by the plan)"
+                        "facility {id} ({spec}): its scientist does basic research, no {spec} project is open \
+                         (none offered or every one runs, was stopped by the plan or was refused)"
                     )
                 } else {
                     format!(
@@ -20600,7 +20616,9 @@ mod tests {
         let note = manage_note(&state, "special_projects");
         assert!(note.contains("facility 3: sp_land_mev running"), "{note}");
         assert!(
-            note.contains("facility 4 (land): its scientist waits, no land project is open"),
+            note.contains(
+                "facility 4 (land): its scientist does basic research, no land project is open"
+            ),
             "{note}"
         );
         assert!(
