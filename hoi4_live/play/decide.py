@@ -18,8 +18,8 @@ or `decide(plan, snap, memory)` from Python. The answer:
      "findings": [{"code", "severity", "text", "subject"}],
      "memory": {...}}           # pass back on the next call: what was already decided and when
 
-Lanes, their order and their weight are the executor's (native/src/plan_run.rs `lanes()` and LANE_WEIGHT; a
-test keeps the two in step). Each lane here is the plan-level half of the executor's lane: what to do and why,
+Lanes and their order are the executor's (native/src/plan_run.rs `lanes()`; a test keeps the names in step). The
+weight here is a per-lane estimate for this output; the executor weighs each action by its own taken orders. Each lane here is the plan-level half of the executor's lane: what to do and why,
 from the plan's keys and the snapshot's blocks. The input-level half (which button, which province, retries,
 read-backs) stays in the executor and is not modelled.
 
@@ -44,10 +44,10 @@ from ..observe.snapshot import days_between, g, num
 SCHEMA = 1
 
 #: (lane, minor, domain): the executor's lanes in its pass order (plan_run.rs `lanes()`, the fast lanes first);
-#: `minor` as in LANE_WEIGHT. Lanes with no plan-level half here (reads only, or a learned skill) are listed so
+#: `minor`: the lane's usual weight (an estimate; the executor weighs each action by its taken orders). Lanes with no plan-level half here (reads only, or a learned skill) are listed so
 #: the order and weights stay one table.
 LANES = [
-    ("events", True, "events"),          # tick step 1, ahead of every lane (not in LANE_WEIGHT: an event is minor)
+    ("events", True, "events"),          # tick step 1, ahead of every lane (an event is minor)
     ("research", True, "research"),
     ("focus", True, "focus"),
     ("factories", True, "production"),   # fast lane: free military factories every tick
