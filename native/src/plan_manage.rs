@@ -273,6 +273,9 @@ pub(super) struct Memory {
     /// `politics_by_value`: after a scan that bought nothing, the price of the cheapest option
     /// worth more than its seat's holder that the free power could not pay (None: none was).
     ppval_wait: Option<f64>,
+    /// What the seats' offers depend on at the last scan that bought nothing
+    /// (`ppval_situation`): the scan is not made again while it reads the same.
+    pub(super) ppval_seen: Option<String>,
     /// `politics_auto`: ideas the game refused at an order slot, until when they are passed over
     /// there (the slot's next choice is the next idea of its order, not the refused one again).
     pp_refused: HashMap<String, Vec<(String, GameHour)>>,
@@ -7213,6 +7216,39 @@ fn offered_in_order(
     valued.into_iter().map(|(_, o)| o).chain(unvalued).collect()
 }
 
+/// What the politics seats offer depends on, read without input: the completed focuses (laws,
+/// advisers and staff open with them), the wars, and the last taken order of the politics and
+/// decision tools. An unreadable part reads as unknown, which never equals an earlier reading
+/// (the scan is made). Not the game's alert row: it moves with every research and construction.
+fn ppval_situation(state: &State, tools: &dyn Tools) -> String {
+    let focus = tools
+        .call("hoi4_focus_completed", &json!({"limit": 100}))
+        .ok()
+        .map(|f| {
+            let mut c = super::strings(&f, "completed");
+            c.sort();
+            format!("{}:{}", f["total"], c.join(","))
+        });
+    let wars = tools
+        .call("hoi4_wars", &json!({}))
+        .ok()
+        .map(|w| w["wars"].to_string());
+    let taken: Vec<String> = ["hoi4_politics_choose", "hoi4_decision_take"]
+        .iter()
+        .map(|t| {
+            let at = state
+                .done
+                .get(&format!("{}{t}", super::plan_omissions::TOOL_OK))
+                .copied();
+            format!("{t}={at:?}")
+        })
+        .collect();
+    match (focus, wars) {
+        (Some(f), Some(w)) => format!("{f}|{w}|{}", taken.join(",")),
+        _ => format!("unknown:{}", state.clock),
+    }
+}
+
 /// What the idle-power step came to.
 enum ByValue {
     /// bought: the digest line
@@ -7270,7 +7306,15 @@ fn politics_by_value(
     }
     // every seat's window was opened and nothing was worth buying: not again until something
     // changed or the power reached the price of an option worth more than its seat holds
-    if state.judged_unchanged("ppval") && state.manage.ppval_wait.is_none_or(|p| budget < p) {
+    // D178-2 (film179: every seat of every category read again each month from 1937.12, 4-12
+    // reads a month, most buying nothing): a scan that bought nothing is made again only when
+    // what the seats offer can have changed (a focus completed, a war begun or ended, an order of
+    // politics or a decision taken: `ppval_situation`) or the power reached the price of an
+    // option worth more than its seat holds; the game's alert row moving is not enough
+    let situation = ppval_situation(state, tools);
+    if state.manage.ppval_seen.as_deref() == Some(situation.as_str())
+        && state.manage.ppval_wait.is_none_or(|p| budget < p)
+    {
         let last = note_of(state, "politics_by_value").unwrap_or("not read yet");
         return Ok(ByValue::Nothing(format!("by value: {last}")));
     }
@@ -7396,10 +7440,10 @@ fn politics_by_value(
         );
         note(state, "politics_by_value", why.clone());
         state.manage.ppval_wait = next_price;
-        state.judge_nothing("ppval");
+        state.manage.ppval_seen = Some(situation);
         return Ok(ByValue::Nothing(format!("by value: {why}")));
     };
-    state.judgement_spent("ppval");
+    state.manage.ppval_seen = None;
     let (ok, why) = state.act(
         tools,
         lease,
