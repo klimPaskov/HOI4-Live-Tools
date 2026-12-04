@@ -24,7 +24,12 @@ use std::cell::Cell;
 use std::path::{Path, PathBuf};
 
 /// Test tools whose use in a campaign marks the run (they change the game outside the rules).
-pub const MARKING_TOOLS: &[&str] = &["hoi4_console", "hoi4_eval_effect", "hoi4_fire_event"];
+pub const MARKING_TOOLS: &[&str] = &[
+    "hoi4_console",
+    "hoi4_eval_effect",
+    "hoi4_fire_event",
+    "hoi4_check_trigger",
+];
 /// Test tools that only read (logs, screenshots): allowed in every session, never a mark.
 pub const READING_TOOLS: &[&str] = &["hoi4_logs", "hoi4_screenshot"];
 /// The mark file in the run directory.

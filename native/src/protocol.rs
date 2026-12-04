@@ -10,7 +10,8 @@ use std::time::{Duration, Instant};
 
 /// The state recorder's reads (key, tool, arguments): the same list as
 /// hoi4_live/observe/reads.py READS, taken by `hoi4_state_snapshot` in one call.
-const STATE_READS: [(&str, &str, &str); 31] = [
+const STATE_READS: [(&str, &str, &str); 32] = [
+    ("session", "hoi4_session", "{}"),
     ("overview", "hoi4_overview", "{}"),
     ("country_status", "hoi4_country_status", "{}"),
     ("economy", "hoi4_economy", "{}"),
@@ -218,8 +219,20 @@ fn read_only_recovered(producer: impl FnMut() -> Result<Value>) -> Result<Value>
         Err(error) => Err(report.with_error(error, "")),
     }
 }
-fn content(value: Value) -> Value {
-    json!({"content":[{"type":"text","text":serde_json::to_string(&value).unwrap()}]})
+/// The tool answer as MCP content: the JSON as text, then any images a tool attached under
+/// `screenshot::IMAGES_KEY` as MCP image items (taken out of the text so the JSON stays small).
+fn content(mut value: Value) -> Value {
+    let images = value
+        .as_object_mut()
+        .and_then(|o| o.remove(crate::screenshot::IMAGES_KEY))
+        .and_then(|v| match v {
+            Value::Array(a) => Some(a),
+            _ => None,
+        })
+        .unwrap_or_default();
+    let mut items = vec![json!({"type":"text","text":serde_json::to_string(&value).unwrap()})];
+    items.extend(images.into_iter().filter(|i| i["type"] == "image"));
+    json!({ "content": items })
 }
 fn page_bounds(object: &serde_json::Map<String, Value>) -> Result<(usize, usize)> {
     let integer = |key: &str, default: u64, low: u64, high: u64| -> Result<usize> {
@@ -1857,6 +1870,20 @@ impl Server {
 mod tests {
     use super::*;
     use std::cell::Cell;
+
+    #[test]
+    fn attached_images_become_mcp_image_items_outside_the_text() {
+        let v = content(json!({"file":"x.png",
+            crate::screenshot::IMAGES_KEY: [{"type":"image","mimeType":"image/png","data":"AAAA"}]}));
+        let items = v["content"].as_array().unwrap();
+        assert_eq!(items.len(), 2);
+        assert!(!items[0]["text"].as_str().unwrap().contains("AAAA"));
+        assert_eq!(items[1]["type"], "image");
+        assert_eq!(
+            content(json!({"a":1}))["content"].as_array().unwrap().len(),
+            1
+        );
+    }
 
     #[test]
     fn state_snapshot_is_a_lease_free_read_of_lease_free_reads() {

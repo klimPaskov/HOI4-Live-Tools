@@ -12,6 +12,9 @@ from __future__ import annotations
 # (1 = always). Heavy and slow-changing reads are spaced out; the snapshot keeps
 # the last value with the date it was read.
 READS = (
+    # the session kind (testing or campaign), its rules and the run's test-tool marks: the
+    # overview's default_mode says "testing" for every session, so it cannot tell a campaign
+    ("session", "hoi4_session", {}, 1),
     ("overview", "hoi4_overview", {}, 1),
     ("country_status", "hoi4_country_status", {}, 1),
     ("economy", "hoi4_economy", {}, 1),

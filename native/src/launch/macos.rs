@@ -360,6 +360,20 @@ impl MacClock {
     ) -> Result<Value> {
         let logs = crate::game_logs::logs_dir(&user_folder(&self.directory));
         let plan = self.plan_path();
+        if name == crate::screenshot::TOOL {
+            // a pure read: a capture of the owned window, no lease, no input, never a mark
+            let request = crate::screenshot::request(args)?;
+            crate::session_mode::guard_test_tool(
+                name,
+                &Value::Object(args.clone()),
+                &self.directory,
+                plan.as_deref(),
+                None,
+            )?;
+            const GAME: (u32, u32) = (1920, 1080);
+            let image = crate::screenshot::Rgb::from_capture(&self.keys.capture(GAME)?, GAME)?;
+            return crate::screenshot::take(&image, &request, &self.directory);
+        }
         if name == crate::test_tools::LOGS_TOOL {
             allowed(args, &["log", "since", "grep", "limit", "tail", "set_mark"])?;
             crate::session_mode::guard_test_tool(
@@ -405,11 +419,17 @@ impl MacClock {
                 "tag",
                 "wait_s",
                 "toggle_key_code",
+                "trigger",
+                "keep_open",
+                "blind",
                 "request_id",
                 "lease_token",
             ],
         )?;
         let commands = crate::test_tools::commands(name, args)?;
+        let flag = |k: &str| args.get(k).and_then(Value::as_bool).unwrap_or(false);
+        let (keep_open, blind) = (flag("keep_open"), flag("blind"));
+        let run = self.directory.clone();
         let toggle = crate::test_tools::toggle_code(args)?;
         let id = string(args, "request_id")?.to_string();
         let token = string(args, "lease_token")?.to_string();
@@ -447,7 +467,16 @@ impl MacClock {
                 action: json!({"kind": "console", "tool": name, "commands": commands}),
                 plan: Box::new(|_| Ok(())),
                 dispatch: Box::new(|_, keys| {
-                    Ok(crate::test_tools::type_commands(keys, toggle, &commands)?)
+                    // nothing typed yet: the console state was unreadable or it did not open
+                    crate::test_tools::type_commands(
+                        keys, toggle, &commands, &run, keep_open, blind,
+                    )
+                    .map_err(|e| match e.code {
+                        "console_state_unreadable" | "console_not_open" => {
+                            ui_action::Fail::Refused(e)
+                        }
+                        _ => e.into(),
+                    })
                 }),
                 settle: Box::new(|_, seen| {
                     Ok(match seen {
@@ -458,7 +487,9 @@ impl MacClock {
             };
             ui_action::run_bounded(
                 job,
-                30 + 4 * commands.len() as u64,
+                // 4 s a command plus 0.1 s a typed character (long trigger checks)
+                30 + 4 * commands.len() as u64
+                    + commands.iter().map(|c| c.len() as u64).sum::<u64>() / 10,
                 &id,
                 &token,
                 self.process.as_ref(),
@@ -470,6 +501,49 @@ impl MacClock {
         };
         let mut out =
             json!({"tool": name, "commands": commands, "game_date": date, "result": typed});
+        if name == crate::test_tools::CHECK_TRIGGER {
+            // the answers are the `log` effect's lines in game.log, tagged by this request id
+            let tag = crate::test_tools::check_tag(&id);
+            let plan = crate::test_tools::check_plan(
+                args.get("trigger").and_then(Value::as_str).unwrap_or(""),
+                args.get("scope").and_then(Value::as_str),
+                &tag,
+            )?;
+            let asked = plan.iter().filter(|c| c.command.is_some()).count();
+            let wait = args
+                .get("wait_s")
+                .and_then(Value::as_f64)
+                .unwrap_or(6.0)
+                .clamp(0.0, 20.0);
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs_f64(wait);
+            let answers = loop {
+                let lines: Vec<String> = crate::game_logs::delta(
+                    &self.directory,
+                    &logs,
+                    "game",
+                    log_mark,
+                    Some(&tag),
+                    2000,
+                )
+                .ok()
+                .and_then(|v| v["lines"].as_array().cloned())
+                .unwrap_or_default()
+                .iter()
+                .filter_map(|l| l["line"].as_str().map(str::to_string))
+                .collect();
+                let got = crate::test_tools::check_answers(&lines, &tag);
+                if got.len() >= asked || std::time::Instant::now() >= deadline {
+                    break got;
+                }
+                crate::phase::sleep(std::time::Duration::from_millis(500));
+            };
+            out["check"] = crate::test_tools::check_result(&plan, &answers);
+            out["check"]["tag"] = json!(tag);
+            out["check"]["scope"] = json!(args
+                .get("scope")
+                .and_then(Value::as_str)
+                .unwrap_or("player"));
+        }
         if name == "hoi4_fire_event" {
             let wait = args
                 .get("wait_s")
@@ -483,6 +557,15 @@ impl MacClock {
         }
         out["logs"] = crate::game_logs::since_for_answer(&self.directory, &logs, log_mark);
         out["run_mark"] = mark.unwrap_or(Value::Null);
+        // the console's reply image (kept out of the journal: only its path was observed)
+        if let Some(file) = out
+            .pointer("/result/observed/console_reply/file")
+            .and_then(Value::as_str)
+        {
+            if let Ok(png) = std::fs::read(file) {
+                out[crate::screenshot::IMAGES_KEY] = json!([crate::screenshot::image_item(&png)]);
+            }
+        }
         Ok(out)
     }
     /// Bind to the owned process already opened from the session manifest.
