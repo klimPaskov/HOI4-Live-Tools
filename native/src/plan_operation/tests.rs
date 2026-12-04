@@ -4296,7 +4296,16 @@ fn stack_read_caps(
     caps: &HashMap<i64, i64>,
     by_width: bool,
 ) -> StackRead {
-    stack_read_mode(read, line, pick, max, caps, by_width, false)
+    stack_read_mode(
+        read,
+        line,
+        pick,
+        &HashSet::new(),
+        max,
+        caps,
+        by_width,
+        false,
+    )
 }
 
 fn stack_read(read: &Value, line: &HashSet<String>, pick: &HashSet<String>, max: i64) -> StackRead {
@@ -9025,4 +9034,164 @@ fn after_a_capitulation_the_group_front_takes_the_whole_new_border_once() {
             .unwrap()
             .is_none()
     );
+}
+
+// THE START LINE'S SUPPLY (builder 189, after w169a/w169b)
+
+#[test]
+fn in_peace_the_armour_s_provinces_are_held_to_their_supply_and_a_hold_leaves_the_start_line_first()
+{
+    // w169b 1940.05.09: 9575 (state 42, where the armour stands) fed 10.9 against 25.9 for 16:
+    // the hold West Nord 5, the armour 3, the group's Army 4 7 and West Sud 1
+    let mut divs: Vec<(&str, &str, f64)> = Vec::new();
+    let names = [
+        "h0", "h1", "h2", "h3", "h4", "p0", "p1", "p2", "a0", "a1", "a2", "a3", "a4", "a5", "a6",
+        "s0",
+    ];
+    for (i, id) in names.iter().enumerate() {
+        let army = match i {
+            0..=4 => "West Nord",
+            5..=7 => "Panzer",
+            8..=14 => "Army 4",
+            _ => "West Sud",
+        };
+        divs.push((*id, army, 40.0 + i as f64));
+    }
+    let read = supply_read(&[(9575, 42, 10.9, 25.9, divs)]);
+    let line: HashSet<String> = ["Army 4", "West Sud", "Panzer"]
+        .iter()
+        .map(|s| s.to_string())
+        .collect();
+    let pick: HashSet<String> = ["Army 4", "West Sud"]
+        .iter()
+        .map(|s| s.to_string())
+        .collect();
+    let holds: HashSet<String> = ["West Nord".to_string()].into();
+    // the width takes 10 there: the supply (13 at half the need) is not the limit by width
+    let caps: HashMap<i64, i64> = [(9575, 10)].into();
+    // at war (and before this change in peace) the armour's province is thinned by width alone
+    let war = stack_read_mode(&read, &line, &pick, &holds, STACK_MAX, &caps, true, false);
+    assert_eq!(war.total, 6);
+    assert!(war.surplus.iter().all(|(a, _)| a != "West Nord"));
+    // in peace with a supply that feeds fewer than the width takes: held to the supply
+    let poor = supply_read(&[(9575, 42, 6.0, 25.9, {
+        let mut v = Vec::new();
+        for (i, id) in names.iter().enumerate() {
+            let army = match i {
+                0..=4 => "West Nord",
+                5..=7 => "Panzer",
+                8..=14 => "Army 4",
+                _ => "West Sud",
+            };
+            v.push((*id, army, 40.0 + i as f64));
+        }
+        v
+    })]);
+    let peace = stack_read_mode(&poor, &line, &pick, &holds, STACK_MAX, &caps, true, true);
+    // carry floor(16 x 6.0 / 12.95) = 7: 9 over, at most half (8): the hold's 5 go first, then
+    // the line's three most worn; never the armour
+    assert_eq!(peace.total, 8);
+    let hold = peace
+        .surplus
+        .iter()
+        .find(|(a, _)| a == "West Nord")
+        .map(|(_, v)| v.len());
+    assert_eq!(hold, Some(5));
+    let army4 = peace
+        .surplus
+        .iter()
+        .find(|(a, _)| a == "Army 4")
+        .map(|(_, v)| v.clone());
+    assert_eq!(
+        army4,
+        Some(vec!["a0".to_string(), "a1".to_string(), "a2".to_string()])
+    );
+    assert!(peace.surplus.iter().all(|(a, _)| a != "Panzer"));
+}
+
+#[test]
+fn a_start_province_on_the_railway_short_by_its_stack_gets_no_railway_but_a_spread_note() {
+    // w169b W-1.6: 9575 and 11435 (railway 2) starved by their stack; a railway went elsewhere
+    let game = Game::new();
+    let mut divisions: Vec<Value> = Vec::new();
+    for i in 0..16 {
+        divisions.push(json!({"id": format!("a{i}"), "army": "Mitte"}));
+    }
+    let ids: Vec<Value> = (0..16).map(|i| json!(format!("a{i}"))).collect();
+    *game.supply.borrow_mut() = Some(json!({"divisions": divisions, "provinces": [
+        {"province_id": 9575, "state_id": 42, "divisions": 16, "division_ids": ids,
+         "supply": 10.9, "demand": 25.9, "railway_level": 2, "flows": []}]}));
+    let units = vec![unit("Mitte".into(), Role::Line, &Value::Null, &Value::Null)];
+    let roster = game.roster.borrow().clone();
+    let mut state = State::default();
+    let op = json!({"id": "op"});
+    let line = prepare_supply(&mut state, &game, "op", &op, &units, &roster, "l", START).unwrap();
+    assert!(line.is_none(), "{line:?}");
+    assert!(game.orders().is_empty());
+    assert!(
+        state.op_notes["op:supply_prepare"].contains("short by their stack, to be spread"),
+        "{}",
+        state.op_notes["op:supply_prepare"]
+    );
+}
+
+#[test]
+fn the_armour_s_objective_holds_until_it_is_taken_or_out_of_reach() {
+    // w163b (29 Nov 2026): Panzergruppe Ost's objective went 16 -> 977 -> LUX in six days under
+    // a daily re-pick
+    let game = Game::new();
+    let mut u = unit(
+        "Panzer".into(),
+        Role::Mobile,
+        &json!({"enemy": "POL"}),
+        &Value::Null,
+    );
+    u.spear = true;
+    *game.supply.borrow_mut() = Some(json!({"divisions": [
+        {"id": "p0", "army": "Panzer", "province_id": 710, "state_id": 71}]}));
+    *game.graph.borrow_mut() = Some(json!({"provinces": [
+        graph_row(710, 71, "plains", &[(720, 0.0), (670, 0.0)]),
+        graph_row(720, 72, "plains", &[(710, 0.0)]),
+        graph_row(670, 67, "plains", &[(710, 0.0), (675, 0.0)]),
+        graph_row(675, 67, "plains", &[(670, 0.0), (870, 0.0)]),
+        graph_row(870, 87, "plains", &[(675, 0.0), (871, 0.0)]),
+        graph_row(871, 87, "plains", &[(870, 0.0)])]}));
+    *game.pol_rows.borrow_mut() = Some(json!([
+        {"state_id": 72, "controller": "POL", "victory_points_total": 0},
+        {"state_id": 87, "controller": "POL", "victory_points_total": 10}]));
+    let wars = json!({"wars": {"enemies": ["POL"]}, "borders": [
+        {"neighbour_tag": "POL", "neighbour_states": [72, 87], "own_border_states": [71, 67]}]});
+    let op = json!({"id": "op", "enemies": ["POL"]});
+    let plan = json!({"war": {"me": "GER"}});
+    let at_war = vec!["POL".to_string()];
+    let mut state = State::default();
+    let day = |state: &mut State, n: GameHour| {
+        armour_ground(
+            state,
+            &game,
+            &plan,
+            "op",
+            &op,
+            &u,
+            &[],
+            &wars,
+            &at_war,
+            START + n * DAY,
+        );
+        state.done.get(&key("op", "armourpick:Panzer")).copied()
+    };
+    assert_eq!(day(&mut state, 0), Some(87));
+    // the reading changes (the points no longer seen): a fresh pick would be 72, the aim holds
+    *game.pol_rows.borrow_mut() = Some(json!([
+        {"state_id": 72, "controller": "POL", "victory_points_total": 0},
+        {"state_id": 87, "controller": "POL", "victory_points_total": 0}]));
+    assert_eq!(day(&mut state, 1), Some(87));
+    assert!(
+        state.op_notes["op:armour:Panzer"].contains("objective kept until taken"),
+        "{}",
+        state.op_notes["op:armour:Panzer"]
+    );
+    // taken: the next is chosen
+    *game.held.borrow_mut() = vec![87];
+    assert_eq!(day(&mut state, 2), Some(72));
 }
