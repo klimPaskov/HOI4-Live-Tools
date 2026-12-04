@@ -80,6 +80,48 @@ pub(in super::super) fn reached(now: Shown, on: bool, stop_at_max: bool) -> bool
     now.exercising && (!stop_at_max || now.stop_at_max)
 }
 
+/// How long a card that does not yet show the order is read again before the receipt closes: the
+/// order runs on the game's thread after the post (bu193fa/fb, 4 Dec 2026: the first read came
+/// 30-50 ms after the post and closed half the orders NotApplied). Inside the journal's 3 s
+/// settlement window.
+pub(in super::super) const RUN_WAIT: Duration = Duration::from_millis(1_500);
+
+/// What one settlement read of an exercise order says.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(in super::super) enum Receipt {
+    Reached,
+    Diverged,
+    Unchanged,
+    /// not there yet and RUN_WAIT not over: read again
+    ReadAgain,
+}
+
+/// The receipt of an exercise order from one read: `done` armies of `total` show the asked state
+/// (`before` did before the order). Every army there closes Verified at once; otherwise the read
+/// waits RUN_WAIT (the order may not have run yet), then a partial change is Diverged and none is
+/// NotApplied. A `retry` of a journaled order closes on the read (Diverged, as before), and so
+/// does an order the game refused for every army (`all_refused`: nothing will run).
+pub(in super::super) fn receipt(
+    done: usize,
+    total: usize,
+    before: usize,
+    retry: bool,
+    all_refused: bool,
+    since_first_read: Duration,
+) -> Receipt {
+    if done == total {
+        return Receipt::Reached;
+    }
+    if !retry && !all_refused && since_first_read < RUN_WAIT {
+        return Receipt::ReadAgain;
+    }
+    if done > before || retry {
+        Receipt::Diverged
+    } else {
+        Receipt::Unchanged
+    }
+}
+
 /// The bar's exercise button (the plain one, or the animated one while exercising).
 fn bar_button(r: &Reader<'_>, image: u64) -> Result<Option<(gui_tree::Rect, bool)>> {
     let Some(view) = kit::find_view(r, image, BATTLE_PLAN_TOOLS)? else {
@@ -267,6 +309,27 @@ mod tests {
         assert!(!reached(s(false, false), true, false));
         assert!(reached(s(false, false), false, false));
         assert!(!reached(s(true, true), false, true));
+    }
+
+    #[test]
+    fn an_order_not_yet_run_is_read_again_before_its_receipt_closes() {
+        let ms = Duration::from_millis;
+        // bu193fa 1938.12.01: 5 armies posted, the first read 40 ms later shows none exercising;
+        // it is no longer closed NotApplied on that read
+        assert_eq!(receipt(0, 5, 0, false, false, ms(40)), Receipt::ReadAgain);
+        assert_eq!(receipt(2, 5, 0, false, false, ms(400)), Receipt::ReadAgain);
+        // the order ran: Verified as soon as every card shows it
+        assert_eq!(receipt(5, 5, 0, false, false, ms(40)), Receipt::Reached);
+        assert_eq!(receipt(5, 5, 0, false, false, ms(900)), Receipt::Reached);
+        // after the wait: nothing moved is NotApplied, a part is Diverged
+        assert_eq!(receipt(0, 5, 0, false, false, RUN_WAIT), Receipt::Unchanged);
+        assert_eq!(receipt(3, 5, 0, false, false, ms(2_000)), Receipt::Diverged);
+        // the game refused every army: nothing will run, the first read decides
+        assert_eq!(receipt(0, 5, 0, false, true, ms(10)), Receipt::Unchanged);
+        // a retry of a journaled order closes on its read, as before
+        assert_eq!(receipt(0, 5, 0, true, false, ms(10)), Receipt::Diverged);
+        // the wait fits the journal's settlement window (3 s)
+        assert!(RUN_WAIT < Duration::from_millis(3_000));
     }
 
     #[test]

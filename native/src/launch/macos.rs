@@ -8375,18 +8375,38 @@ impl MacClock {
             let action =
                 json!({"kind":"army_exercise","armies":names,"on":on,"stop_at_max":at_max});
             let refused: std::cell::RefCell<Vec<Value>> = std::cell::RefCell::new(Vec::new());
+            // FILM-2 (builder 217, 4 Dec 2026): the module posts the order into the game's command
+            // queue and the game runs it on its own thread later; the first read, 30-50 ms after
+            // the post, often came before that (bu193fa/fb: 10 of 20 orders closed NotApplied on
+            // it while the module had answered 'posted' for every army). A card that has not
+            // reached the asked state is read again until armies::exercise::RUN_WAIT has passed
+            // since the first read, and only then closes the receipt.
+            let first_read: std::cell::Cell<Option<std::time::Instant>> =
+                std::cell::Cell::new(None);
             let mut settle = || {
                 let now = cards();
                 let done = reached(&now);
+                let first = first_read.get().unwrap_or_else(std::time::Instant::now);
+                first_read.set(Some(first));
                 let detail = json!({"before":before,"after":now,"refused":*refused.borrow(),
-                    "stop_at_max_unavailable":*plain.borrow()});
-                Ok(if done == names.len() {
-                    journal::Outcome::Reached(detail)
-                } else if done > reached(&before) || retry {
-                    journal::Outcome::Diverged(detail)
-                } else {
-                    journal::Outcome::Unchanged(detail)
-                })
+                    "stop_at_max_unavailable":*plain.borrow(),
+                    "read_ms":first.elapsed().as_millis() as u64});
+                let all_refused = !todo.is_empty() && refused.borrow().len() >= todo.len();
+                Ok(
+                    match armies::exercise::receipt(
+                        done,
+                        names.len(),
+                        reached(&before),
+                        retry,
+                        all_refused,
+                        first.elapsed(),
+                    ) {
+                        armies::exercise::Receipt::Reached => journal::Outcome::Reached(detail),
+                        armies::exercise::Receipt::Diverged => journal::Outcome::Diverged(detail),
+                        armies::exercise::Receipt::Unchanged => journal::Outcome::Unchanged(detail),
+                        armies::exercise::Receipt::ReadAgain => journal::Outcome::Unknown,
+                    },
+                )
             };
             let keys = &self.keys;
             // engineer 136: the battle plan bar's own command per army through the module's exercise family (off in

@@ -8535,6 +8535,8 @@ pub(super) fn politics_auto_step(
         // (builder 230, bu193fa: 11 vacant seats' windows opened, nothing chosen in any)
         let (wants_here, missing_here) =
             entry_wants(entry, &current, &offered, &never_here, &conscription);
+        // (a seat holding the entry's own top idea wants nothing here, so it chases nothing:
+        // builder 217's bu193fa case, test a_seat_holding_its_own_ranked_idea_reads_no_other_seat)
         let chase = strings(entry, "ideas").is_empty() || (!wants_here.is_empty() && missing_here);
         if choice.is_err() && !current.is_empty() && chase {
             let vacant = state
@@ -16657,6 +16659,43 @@ mod tests {
         let mut state = State::default();
         politics_auto_step(&mut state, &tools, &plan, "l", START).unwrap();
         assert_eq!(reads(&tools, "hoi4_politics_options"), 1);
+    }
+
+    /// bu193fa (1938.09-1939.03): the order's Göring entry at military_staff:2 found its seat
+    /// holding Göring and read the vacant seats 1 and 5 each time it was read (14 of its reads).
+    /// A seat holding the entry's own ranked idea moves nothing; the vacancy fill still does.
+    #[test]
+    fn a_seat_holding_its_own_ranked_idea_reads_no_other_seat() {
+        let tools = fake(vec![
+            ("hoi4_economy", pp(160.0)),
+            (
+                "hoi4_politics_options",
+                json!({"current": "GER_hermann_goring",
+                    "slots": [{"slot": 1, "current": null}, {"slot": 2, "current": "GER_hermann_goring"},
+                        {"slot": 5, "current": null}],
+                    "options": [{"idea": "GER_hermann_goring", "enabled": false, "cost": 150.0},
+                        {"idea": "X_other", "enabled": true, "cost": 100.0}]}),
+            ),
+        ]);
+        let plan = json!({"politics_auto": {"fill_vacant": false, "idle_wake_days": 400, "order": [
+            {"category": "military_staff", "slot": 2, "ideas": ["GER_hermann_goring"], "cost": 150}]}});
+        let mut state = State::default();
+        for day in 0..30 {
+            state.inputs_changed();
+            politics_auto_step(&mut state, &tools, &plan, "l", START + day * DAY).unwrap();
+        }
+        assert!(actions(&tools).is_empty(), "{:?}", actions(&tools));
+        let seats: Vec<Value> = tools
+            .calls
+            .borrow()
+            .iter()
+            .filter(|(n, _)| n == "hoi4_politics_options")
+            .map(|(_, a)| a["slot"].clone())
+            .collect();
+        assert!(
+            !seats.iter().any(|s| *s == json!(1) || *s == json!(5)),
+            "{seats:?}"
+        );
     }
 
     #[test]
