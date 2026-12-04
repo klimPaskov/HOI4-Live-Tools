@@ -896,7 +896,7 @@
       "type": "array"
      },
      "replace_order": {
-      "description": "in-process only: give this existing front order the new province path instead of adding a front (keeps its id)",
+      "description": "in-process only: give this existing front order the new province path instead of adding a front (keeps its id). A front root (a plan root bound to one front section) takes no new path in the game: the pieces of the stated border that no standing root holds get roots of their own instead, the group's divisions shared over its fronts by length and place",
       "minimum": 1,
       "type": "integer"
      },
