@@ -6,14 +6,12 @@ pub mod calendar;
 pub mod doctor;
 pub mod error;
 pub mod fair_guard;
-pub mod session_mode;
-pub mod game_logs;
-pub mod test_tools;
 pub mod focus_rules;
 #[cfg(any(target_os = "linux", test))]
 mod focus_ui_observation;
 pub mod framing;
 pub mod game;
+pub mod game_logs;
 pub mod gui;
 mod gui_registry;
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
@@ -37,9 +35,11 @@ pub mod research_folders;
 pub mod research_ui;
 pub mod resident;
 pub(crate) mod script;
+pub mod session_mode;
 mod target_node;
 pub mod tech_tree;
 pub mod technology;
+pub mod test_tools;
 pub mod watch;
 pub(crate) mod xlayout;
 
