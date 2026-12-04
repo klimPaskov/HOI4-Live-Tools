@@ -3,8 +3,8 @@
 ## 1.5.0-beta.2 (pre-release) - 2026-12-04
 
 The second pre-release of 1.5.0 and the first one published (1.5.0-beta.1 was prepared on 29 November and never
-published; everything it lists below is part of this release too). **Under active development**: this is not a final
-release. Some of what is new is proven in the game, some is only written and unit-tested; each part below says which.
+published; everything in its changelog entry is part of this release too). **Under active development**: this is not
+a final release. Some of what is new is proven in the game, some is only written and unit-tested; each part below says which.
 
 ### In plain words
 
@@ -21,7 +21,7 @@ release. Some of what is new is proven in the game, some is only written and uni
   clean), `hoi4_console` (checks whether the console is open, types the command, returns an image of the console's
   reply), `hoi4_eval_effect`, `hoi4_fire_event`, `hoi4_check_trigger` (true or false, and which top-level condition
   fails), `hoi4_screenshot` (the game window or a rectangle, returned to the agent as an image) and `hoi4_logs`
-  (`error.log`, `game.log` and `system_debug.log` since a mark). [Testing a mod](docs/MOD_TESTING.md) has the recipes.
+  (`error.log`, `game.log` and `system_debug.log` since a mark). [Testing a mod](https://github.com/klimPaskov/HOI4-Live-Tools/blob/v1.5.0-beta.2/docs/MOD_TESTING.md) has the recipes.
 - **203 native tools** (196 in 1.5.0-beta.1). The Python server keeps its 52 tools.
 - **The operational judge.** While a campaign's operation runs, it is compared with the plan's own schedule (its
   start, milestones, deadline and expected exchange of casualties). An operation behind it raises
@@ -67,7 +67,7 @@ release. Some of what is new is proven in the game, some is only written and uni
 - Test plans (a written test plan for a mod, run and reported) and the structured test report.
 - One command that starts a testing session through the registered `hoi4-live-play` server. On macOS a testing
   session without a campaign is started by hand: `hoi4-live-native --attach <PID> <RUN_FOLDER>`, then
-  `hoi4-live-native --session <RUN_FOLDER>/session.json --mac-input <RUN_FOLDER>` ([how](docs/MOD_TESTING.md)).
+  `hoi4-live-native --session <RUN_FOLDER>/session.json --mac-input <RUN_FOLDER>` ([how](https://github.com/klimPaskov/HOI4-Live-Tools/blob/v1.5.0-beta.2/docs/MOD_TESTING.md)).
 - On macOS: `hoi4_check_focus`, the namespace smoke test, scenarios and the localisation sweep (the Windows Python
   server has them).
 - The work on the West (France) and the campaign reviewer.
