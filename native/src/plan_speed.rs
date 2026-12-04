@@ -119,9 +119,8 @@ const DAY_MS_DEFAULT: [i64; 5] = [16000, 9000, 5119, 2741, 1340];
 /// every lane's reads included) was 0.3-4.3 s a game day against 3.5 s a day at 4, so at half
 /// (1.7 s) 11 of 14 fortnights read "not light" while the executor kept up.
 const LOAD_SHARE: f64 = 1.0;
-/// The load is looked at over this window for 4 and over FAR_LOAD_WINDOW for 5.
+/// The load is looked at over this window, for 4 and for 5.
 const LOAD_WINDOW: GameHour = 14 * 24;
-const FAR_LOAD_WINDOW: GameHour = 56 * 24;
 
 /// Real milliseconds a game day lasts at game speed `speed` (1-5): measured, else the default.
 fn day_ms(state: &State, speed: i64) -> f64 {
@@ -619,7 +618,10 @@ pub(super) fn step(
     let calm = Calm {
         heavy_sustained,
         light,
-        far_ok: alone && empty && light_at(state, 5, now, FAR_LOAD_WINDOW),
+        // 5 in a stretch without heavy work whose last fortnight fits in days at 5 (owner, 4 Dec
+        // 2026: "speed 5 can run through minor picks"); over 56 days one busy fortnight barred 5
+        // for two months (bu193fa: never 5). Heavy work, a war or a new omission end it at once.
+        far_ok: alone && empty && light_at(state, 5, now, LOAD_WINDOW),
         far_exit: !alone || heavy_since_far || heavy_sustained || fresh > 0,
         dwell_over,
     };
@@ -1325,6 +1327,25 @@ mod tests {
             st.round.cost(t0, per_day * 14.0);
             assert_eq!(
                 light_at(&st, 4, t0 + DAY, LOAD_WINDOW),
+                light,
+                "{per_day} s a game day"
+            );
+        }
+    }
+
+    /// bu193fa's quiet fortnights (0.34, 0.91, 1.31 s a game day) fit in days at 5 (1340 ms);
+    /// a busy one (2.24 s) does not; a busy fortnight two months ago no longer bars 5.
+    #[test]
+    fn speed_five_reads_the_last_fortnight() {
+        const DAY: GameHour = 24;
+        let t0 = 1000 * 365 * DAY;
+        for (per_day, light) in [(0.34, true), (0.91, true), (1.31, true), (2.24, false)] {
+            let mut st = State::default();
+            st.done.insert("spdw:dayms:5".into(), 1340);
+            st.round.cost(t0 - 40 * DAY, 60.0);
+            st.round.cost(t0, per_day * 14.0);
+            assert_eq!(
+                light_at(&st, 5, t0 + DAY, LOAD_WINDOW),
                 light,
                 "{per_day} s a game day"
             );
