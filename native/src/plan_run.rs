@@ -394,6 +394,9 @@ mod plan_xp;
 // Idle sinks spent by the evaluators' ranking unless the plan saves with a date (`idle_sinks`).
 #[path = "plan_sinks.rs"]
 mod plan_sinks;
+// Versioned orders: an order derived from a replaced plan version is not sent (builder 218).
+#[path = "plan_version.rs"]
+mod plan_version;
 
 /// Game time is counted in in-game hours (the `raw` value of the `date` object
 /// that `hoi4_overview` returns). Every skip, cooldown and patience below is a
@@ -895,6 +898,8 @@ pub struct State {
     /// The `result` of the last act's reply (per-item outcomes of a batched order, e.g. the
     /// wings of one air mission call and the ones that did not take); Null otherwise.
     last_result: Value,
+    /// The plan version this tick acts on (`plan_version.rs`): stamped on every order, checked in `act`.
+    plan_version: plan_version::PlanVersion,
 
     boot: u64,
     bad: HashMap<String, GameHour>,
@@ -1837,6 +1842,7 @@ impl Default for State {
             act_seconds: None,
             last_ok: None,
             last_result: Value::Null,
+            plan_version: Default::default(),
             boot: std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
                 .map_or(0, |d| d.as_secs()),
@@ -2614,6 +2620,13 @@ impl State {
                 return Ok((false, why));
             }
         }
+        // Versioned orders: a plan file replaced since this tick's read (the campaign reviewer's
+        // patch, a player's set) defers the order; the next tick derives it from the plan in force.
+        if let Some(why) = self.plan_version.superseded() {
+            self.sched.deferred = true;
+            self.last_ok = Some(false);
+            return Ok((false, why));
+        }
         // One lane per object in a tick: an object another lane ordered in this tick waits for
         // the next tick (it reads that order's effect then), so two lanes never act on the same
         // army, wing, line or slot in one tick. Not a failure: the ledger does not count it.
@@ -2685,7 +2698,12 @@ impl State {
         if let Some(object) = args.as_object_mut() {
             object.insert(
                 "request_id".into(),
-                json!(format!("plan-{tag}-{}-{}", self.boot, self.seq)),
+                json!(format!(
+                    "plan-{tag}-{}-{}-{}",
+                    self.boot,
+                    self.seq,
+                    self.plan_version.stamp()
+                )),
             );
             object.insert("lease_token".into(), json!(lease));
         }
@@ -17104,6 +17122,7 @@ pub fn run(
     }
     let reason = loop {
         let plan = read_plan(plan_path)?;
+        state.plan_version.read(plan_path, &plan);
         let now = game_hour(state, tools);
         if !state.persist.restored && now > 0 {
             restore_memory(state, tools, &plan, plan_path, now);
