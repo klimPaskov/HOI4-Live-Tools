@@ -3977,7 +3977,11 @@ mod tests {
         let sent = actions(&f);
         assert_eq!(sent.len(), 1, "{sent:?}");
         assert_eq!(sent[0].1["on"], json!(false), "{sent:?}");
-        assert_eq!(names(&sent[0].1), vec!["Legion Sued".to_string()], "{sent:?}");
+        assert_eq!(
+            names(&sent[0].1),
+            vec!["Legion Sued".to_string()],
+            "{sent:?}"
+        );
         // the game reads it stopped: the next pass starts the free army only
         f.replies.insert(
             "hoi4_armies",
@@ -3994,6 +3998,10 @@ mod tests {
         let sent = actions(&f);
         assert_eq!(sent.len(), 2, "{sent:?}");
         assert_eq!(sent[1].1["stop_at_max"], json!(true), "{sent:?}");
-        assert_eq!(names(&sent[1].1), vec!["Armee Nord".to_string()], "{sent:?}");
+        assert_eq!(
+            names(&sent[1].1),
+            vec!["Armee Nord".to_string()],
+            "{sent:?}"
+        );
     }
 }
