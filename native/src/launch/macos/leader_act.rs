@@ -74,6 +74,66 @@ pub(super) struct TraitDef {
     pub kind: String,
     /// assignable_terrain_trait (drawn in the terrain tree).
     pub terrain: bool,
+    /// The trait's parent groups (`any_parent`, `all_parents`, `parent = { traits num_parents_needed }`): each
+    /// group is (trait keys, how many of them the leader must hold). Every group must hold (builder 235).
+    pub parents: Vec<(Vec<String>, usize)>,
+    /// `mutually_exclusive` keys: a leader holding one of them cannot take this trait.
+    pub exclusive: Vec<String>,
+    /// The trait carries an `allowed` or `prerequisites` trigger the scripts alone cannot judge.
+    pub conditional: bool,
+}
+
+/// A trait's parent groups, its exclusions and whether a trigger gates it.
+type TraitGates = (Vec<(Vec<String>, usize)>, Vec<String>, bool);
+
+/// The parent groups, exclusions and trigger flag of one trait body; pure.
+fn trait_gates(body: &[script::Entry]) -> TraitGates {
+    let mut parents: Vec<(Vec<String>, usize)> = Vec::new();
+    for e in body {
+        let words = |entries: &[script::Entry]| -> Vec<String> {
+            entries
+                .iter()
+                .filter(|w| w.op.is_empty() && !w.key.is_empty())
+                .map(|w| w.key.clone())
+                .collect()
+        };
+        match e.key.as_str() {
+            "any_parent" => {
+                let w = words(e.val.block());
+                if !w.is_empty() {
+                    parents.push((w, 1));
+                }
+            }
+            "all_parents" => {
+                let w = words(e.val.block());
+                if !w.is_empty() {
+                    let n = w.len();
+                    parents.push((w, n));
+                }
+            }
+            "parent" => {
+                let b = e.val.block();
+                let w = b.words("traits");
+                let n = b
+                    .number("num_parents_needed")
+                    .map_or(1, |n| n.max(1.0) as usize)
+                    .min(w.len().max(1));
+                if !w.is_empty() {
+                    parents.push((w, n));
+                }
+            }
+            _ => {}
+        }
+    }
+    let exclusive: Vec<String> = body
+        .iter()
+        .filter(|e| e.key == "mutually_exclusive")
+        .filter_map(|e| e.val.scalar().map(str::to_string))
+        .collect();
+    let conditional = body
+        .iter()
+        .any(|e| e.key == "allowed" || e.key == "prerequisites");
+    (parents, exclusive, conditional)
 }
 
 /// Assignable traits, the other trait keys, English names and the defines.
@@ -121,10 +181,14 @@ pub(super) fn traits_from(entries: &[script::Entry]) -> (Vec<TraitDef>, Vec<(Str
                 "assignable_trait" | "assignable_terrain_trait" => {
                     let terrain = body.text("trait_type") == Some("assignable_terrain_trait");
                     if !assignable.iter().any(|d: &TraitDef| d.key == t.key) {
+                        let (parents, exclusive, conditional) = trait_gates(body);
                         assignable.push(TraitDef {
                             key: t.key.clone(),
                             kind,
                             terrain,
+                            parents,
+                            exclusive,
+                            conditional,
                         });
                     }
                 }
@@ -1245,7 +1309,11 @@ pub(super) fn catalog_listing(
     let traits: Vec<Value> = catalog
         .assignable
         .iter()
-        .map(|t| json!({"key":t.key,"name":catalog.display(&t.key),"type":t.kind,"terrain":t.terrain}))
+        .map(|t| {
+            json!({"key":t.key,"name":catalog.display(&t.key),"type":t.kind,"terrain":t.terrain,
+                "parents":t.parents.iter().map(|(keys, needed)| json!({"traits":keys,"needed":needed})).collect::<Vec<_>>(),
+                "mutually_exclusive":t.exclusive,"conditional":t.conditional})
+        })
         .collect();
     let generals = leaders.map(|ls| {
         ls.iter()
@@ -1254,7 +1322,7 @@ pub(super) fn catalog_listing(
     });
     json!({"assignable_traits":traits,"assign_cost":catalog.assign_cost,"promote_cost":catalog.promote_cost,
         "generals":generals,
-        "basis":"common/unit_leader and the defines (so mods work); generals = the country's army leaders in memory (null: unread). Which traits one general may pick now: list:true with general opens its trait tree"})
+        "basis":"common/unit_leader and the defines (so mods work); generals = the country's army leaders in memory (null: unread); parents = the trait groups a leader must hold (each group: at least `needed` of `traits`), conditional = an allowed/prerequisites trigger the scripts alone cannot judge. Which traits one general may pick now: list:true with general opens its trait tree"})
 }
 
 /// The trait keys an own general holds (the country's leader list in memory); None unread.
@@ -1610,6 +1678,44 @@ mod tests {
             c.other,
             [("organizer".to_string(), "basic_trait".to_string())]
         );
+        // builder 235: the parent a leader must hold, the exclusions and the triggers come with each trait
+        assert_eq!(
+            c.assignable[0].parents,
+            vec![(vec!["organizer".to_string()], 1)]
+        );
+        assert_eq!(c.assignable[1].exclusive, ["defensive_doctrine"]);
+        assert!(c.assignable[1].parents.is_empty() && !c.assignable[1].conditional);
+    }
+
+    #[test]
+    fn parent_groups_read_any_all_and_counted_forms_and_triggers_mark_a_trait_conditional() {
+        let entries = script::parse(
+            r#"
+            leader_traits = {
+                a = { type = navy trait_type = assignable_trait all_parents = { x y } mutually_exclusive = b mutually_exclusive = c }
+                b = { type = navy trait_type = assignable_trait parent = { traits = { x y z } num_parents_needed = 2 } any_parent = { w } }
+                c = { type = navy trait_type = assignable_trait prerequisites = { always = yes } }
+            }
+            "#,
+        );
+        let (traits, _) = traits_from(&entries);
+        assert_eq!(
+            traits[0].parents,
+            vec![(vec!["x".to_string(), "y".to_string()], 2)]
+        );
+        assert_eq!(traits[0].exclusive, ["b", "c"]);
+        assert_eq!(traits[1].parents.len(), 2);
+        assert_eq!(traits[1].parents[0].1, 2);
+        assert!(traits[2].conditional && !traits[1].conditional);
+        let listed = catalog_listing(
+            &Catalog {
+                assignable: traits,
+                ..Catalog::default()
+            },
+            None,
+        );
+        assert_eq!(listed["assignable_traits"][0]["parents"][0]["needed"], 2);
+        assert_eq!(listed["assignable_traits"][2]["conditional"], true);
     }
 
     #[test]
@@ -1772,6 +1878,7 @@ mod tests {
                 key: "logistics_wizard".into(),
                 kind: "all".into(),
                 terrain: false,
+                ..TraitDef::default()
             }],
             assign_cost: 15.0,
             promote_cost: Some(40.0),

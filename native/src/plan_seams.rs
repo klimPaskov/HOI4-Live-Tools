@@ -351,6 +351,138 @@ pub(super) fn promotion_answer(ok: bool, code: &str) -> PromotionAnswer {
     }
 }
 
+/// builder 235 (A8): whether command power sits at its cap: the last two weekly readings, a day or
+/// more apart, are the same (the game stops the gain at the cap; record_cp keeps them), or the
+/// plan's own `manage.command_power_max` is reached. The cap itself is not read by any tool.
+fn cp_at_cap(state: &State, plan: &Value, cp: f64) -> bool {
+    super::plan_omissions::cp_stuck(&state.manage.cp_samples).is_some()
+        || plan["manage"]["command_power_max"]
+            .as_f64()
+            .is_some_and(|m| m > 0.0 && cp + 0.5 >= m)
+}
+
+/// builder 235 (A8): the assignable traits a leader can be seen to take from the game's own trait
+/// scripts (hoi4_general_trait list:true without a general: `parents`, `mutually_exclusive`,
+/// `conditional`), before any window opens: every parent group held, none of its exclusions held,
+/// not held already, no trigger the scripts cannot judge, of an army leader's type (a field
+/// marshal's traits only for a field marshal; admirals' never: the tool serves army leaders).
+/// A trait with no parent is not predicted (the trees show them locked in peace: film179, every
+/// general's 'Offensive Doctrine (locked)'). Ordered by `prefer` (keys or shown names), then the
+/// scripts' order; pure.
+pub(super) fn ready_traits(
+    catalog: &Value,
+    held: &[String],
+    field_marshal: bool,
+    prefer: &[String],
+) -> Vec<String> {
+    let rows = list(catalog, "assignable_traits");
+    let excluded_by_held = |key: &str| {
+        rows.iter().any(|r| {
+            held.iter().any(|h| h == text(&r["key"]))
+                && strings(r, "mutually_exclusive").iter().any(|x| x == key)
+        })
+    };
+    let mut out: Vec<(usize, usize, String)> = Vec::new();
+    for (i, r) in rows.iter().enumerate() {
+        let key = text(&r["key"]);
+        let kind = text(&r["type"]);
+        let parents = list(r, "parents");
+        if key.is_empty()
+            || kind == "navy"
+            || (kind == "field_marshal" && !field_marshal)
+            || r["conditional"] == json!(true)
+            || parents.is_empty()
+            || held.iter().any(|h| h == key)
+            || strings(r, "mutually_exclusive")
+                .iter()
+                .any(|x| held.contains(x))
+            || excluded_by_held(key)
+        {
+            continue;
+        }
+        let ok = parents.iter().all(|g| {
+            let needed = g["needed"].as_u64().unwrap_or(1) as usize;
+            strings(g, "traits")
+                .iter()
+                .filter(|t| held.contains(t))
+                .count()
+                >= needed.max(1)
+        });
+        if !ok {
+            continue;
+        }
+        let rank = prefer
+            .iter()
+            .position(|p| p.eq_ignore_ascii_case(key) || p.eq_ignore_ascii_case(text(&r["name"])))
+            .unwrap_or(usize::MAX);
+        out.push((rank, i, key.to_string()));
+    }
+    out.sort();
+    out.into_iter().map(|(_, _, k)| k).collect()
+}
+
+/// builder 235 (A8): the generals the plan's army groups will need as field marshals and who are
+/// not yet: per `army_group` row in order, the first of its `marshal` names no earlier row took;
+/// one already a field marshal (hoi4_commanders rank) needs nothing; a name the read does not
+/// list is left out (unknown). Bought ahead only with power that would otherwise be lost at the
+/// cap: the promotion is paid on the day the group forms anyway (hoi4_army_commander promotes);
+/// pure.
+pub(super) fn marshals_to_promote(plan: &Value, commanders: &Value) -> Vec<String> {
+    let rows = list(commanders, "commanders");
+    let mut claimed: Vec<String> = Vec::new();
+    let mut out = Vec::new();
+    for g in list(plan, "army_group") {
+        let names: Vec<String> = match &g["marshal"] {
+            Value::String(s) => vec![s.trim().to_string()],
+            Value::Array(a) => a
+                .iter()
+                .filter_map(Value::as_str)
+                .map(|s| s.trim().to_string())
+                .collect(),
+            _ => Vec::new(),
+        };
+        let Some(name) = names
+            .into_iter()
+            .find(|n| !n.is_empty() && !claimed.contains(n))
+        else {
+            continue;
+        };
+        claimed.push(name.clone());
+        match rows.iter().find(|c| text(&c["name"]).trim() == name) {
+            Some(c) if text(&c["rank"]) != "field_marshal" => out.push(name),
+            _ => {}
+        }
+    }
+    out
+}
+
+/// One promotion (hoi4_general_trait promote:true) and what its answer changes; the line.
+fn cp_promote(
+    state: &mut State,
+    tools: &dyn Tools,
+    lease: &str,
+    general: &str,
+    now: GameHour,
+) -> Result<(bool, String)> {
+    let args = json!({"general": general, "promote": true});
+    let (ok, why) = state.act(tools, lease, TRAIT_TOOL, args, "cp")?;
+    let code = super::plan_military::code(&why).to_string();
+    match promotion_answer(ok, &code) {
+        PromotionAnswer::Done => {
+            state.done.insert(format!("cpm:{general}"), now);
+            // his traits (or the next promotion) next tick, not next week
+            state.skip(now, "cps", "x", DAY);
+        }
+        PromotionAnswer::WaitPower => {
+            let days = super::plan_military::cp_wait_days(&why);
+            state.skip(now, "cps", "x", days * DAY);
+        }
+        PromotionAnswer::NoRoute => state.skip(now, "cpm", "x", CP_WINDOW_REST_DAYS * DAY),
+        PromotionAnswer::RestGeneral => state.skip(now, "cpm", general, 30 * DAY),
+    }
+    Ok((ok, why))
+}
+
 /// Rule (manage.off "cp_spend"): command power is not left at its cap. Once a week command
 /// power is read (hoi4_country_status fields.command_power.value; the cap from
 /// manage.command_power_max, else the 1.19.4 BASE_MAX_COMMAND_POWER 80, never below the power
@@ -427,22 +559,7 @@ fn cp_spend_step(
             {
                 continue;
             }
-            let args = json!({"general": general, "promote": true});
-            let (ok, why) = state.act(tools, lease, TRAIT_TOOL, args, "cp")?;
-            let code = super::plan_military::code(&why).to_string();
-            match promotion_answer(ok, &code) {
-                PromotionAnswer::Done => {
-                    state.done.insert(format!("cpm:{general}"), now);
-                    // his traits (or the next promotion) next tick, not next week
-                    state.skip(now, "cps", "x", DAY);
-                }
-                PromotionAnswer::WaitPower => {
-                    let days = super::plan_military::cp_wait_days(&why);
-                    state.skip(now, "cps", "x", days * DAY);
-                }
-                PromotionAnswer::NoRoute => state.skip(now, "cpm", "x", CP_WINDOW_REST_DAYS * DAY),
-                PromotionAnswer::RestGeneral => state.skip(now, "cpm", general, 30 * DAY),
-            }
+            let (ok, why) = cp_promote(state, tools, lease, general, now)?;
             let line = format!("command power {cp:.0} of {max:.0}: promote {general}: {ok} {why}");
             note(state, key, line.clone());
             return Ok(Some(line));
@@ -452,12 +569,10 @@ fn cp_spend_step(
     // hoi4_general_trait list:true, no window) drops a trait no player can assign (the game grants
     // it) and one the general holds already, before any input (g141b, 29 Nov 2026: the plan's
     // `organizer` sent for two generals, trait_not_assignable each). Unread: every pick is sent.
-    let wants_traits = list(plan, "commanders")
-        .iter()
-        .any(|c| !strings(c, "traits").is_empty());
-    let catalog = wants_traits
-        .then(|| tools.call(TRAIT_TOOL, &json!({"list": true})).ok())
-        .flatten();
+    // the game's own trait list (no window): the plan's picks are checked against it, and (builder
+    // 235) every general's traits whose parents he holds are seen before any window opens
+    let catalog = tools.call(TRAIT_TOOL, &json!({"list": true})).ok();
+    let at_cap = cp_at_cap(state, plan, cp);
     let mut picks: Vec<(String, Option<String>)> = Vec::new();
     for c in list(plan, "commanders") {
         let general = text(&c["general"]);
@@ -486,18 +601,106 @@ fn cp_spend_step(
             }
         }
     }
-    // then the first enabled trait of the generals leading the most divisions
+    let prefer = strings(&plan["manage"], "cp_trait_prefer");
+    // the generals' levels and ranks, read once when needed (hoi4_commanders, memory)
+    let mut levels: Option<Option<Value>> = None;
+    // builder 235 (A8): a general whose traits the catalog read has the traits his parents open
+    // (ready_traits); None: unread, asked blind as before. film179: every peace ask went to army
+    // commanders whose trees were all locked (no parent trait), while Guderian (panzer_leader),
+    // Rommel (trickster), Student (commando), Nehring and others held parents and led no army.
+    let generals_read: Vec<(String, Vec<String>)> = catalog
+        .as_ref()
+        .map(|c| {
+            list(c, "generals")
+                .iter()
+                .filter_map(|g| {
+                    let traits = g["traits"].as_array()?;
+                    Some((
+                        text(&g["name"]).trim().to_string(),
+                        traits
+                            .iter()
+                            .filter_map(Value::as_str)
+                            .map(str::to_string)
+                            .collect(),
+                    ))
+                })
+                .filter(|(n, _)| !n.is_empty())
+                .collect()
+        })
+        .unwrap_or_default();
+    let mut ready_of = |state: &State, general: &str| -> Option<Option<String>> {
+        let (_, held_traits) = generals_read.iter().find(|(n, _)| n == general.trim())?;
+        let read = levels
+            .get_or_insert_with(|| tools.call("hoi4_commanders", &json!({})).ok())
+            .as_ref();
+        let marshal = read.is_some_and(|r| {
+            list(r, "commanders").iter().any(|c| {
+                text(&c["name"]).trim() == general.trim() && text(&c["rank"]) == "field_marshal"
+            })
+        });
+        let catalog = catalog.as_ref()?;
+        // a trait bought this run counts as held before memory shows it (its exclusions too)
+        let prefix = format!("cps:{general}:");
+        let mut held: Vec<String> = held_traits.clone();
+        held.extend(
+            state
+                .done
+                .keys()
+                .filter_map(|k| k.strip_prefix(&prefix))
+                .map(str::to_string),
+        );
+        Some(
+            ready_traits(catalog, &held, marshal, &prefer)
+                .into_iter()
+                .next(),
+        )
+    };
+    let mut held: Vec<String> = Vec::new();
+    let mut asked: Vec<String> = picks.iter().map(|(g, _)| g.clone()).collect();
+    // the plan's commanders (who are given commands) with an empty trait list: their ready trait
+    for c in list(plan, "commanders") {
+        let general = text(&c["general"]).trim().to_string();
+        if general.is_empty() || !strings(c, "traits").is_empty() || asked.contains(&general) {
+            continue;
+        }
+        if let Some(Some(t)) = ready_of(state, &general) {
+            asked.push(general.clone());
+            picks.push((general, Some(t)));
+        }
+    }
+    // then the generals leading the most divisions: in peace only a ready trait (an all-locked
+    // tree is not opened); at war, or unread, the first enabled trait as before
     let armies = tools.call("hoi4_armies", &json!({"threat": false}));
     let armies_read = armies.is_ok();
     if let Ok(read) = &armies {
         for general in generals_by_divisions(list(read, "armies")) {
-            picks.push((general, None));
+            if asked.contains(&general) {
+                continue;
+            }
+            asked.push(general.clone());
+            match ready_of(state, &general) {
+                Some(Some(t)) => picks.push((general, Some(t))),
+                Some(None) if !war => held.push(format!(
+                    "{general}: no assignable trait his traits open (the trait scripts' parents); his tree is not opened"
+                )),
+                _ => picks.push((general, None)),
+            }
         }
     }
-    let prefer = strings(&plan["manage"], "cp_trait_prefer");
-    let mut held: Vec<String> = Vec::new();
-    // the generals' levels, read once when a level fact stands (hoi4_commanders, memory)
-    let mut levels: Option<Option<Value>> = None;
+    // at the cap, power not spent is lost: every other general with a ready trait (the game's
+    // traits keep: a general given a command later has it then)
+    if at_cap {
+        let others: Vec<String> = generals_read
+            .iter()
+            .map(|(n, _)| n.clone())
+            .filter(|n| !asked.contains(n))
+            .collect();
+        for general in others {
+            if let Some(Some(t)) = ready_of(state, &general) {
+                picks.push((general, Some(t)));
+            }
+        }
+    }
     for (general, trait_name) in picks {
         let pick = match &trait_name {
             Some(t) => format!("{general}:{t}"),
@@ -647,6 +850,28 @@ fn cp_spend_step(
         note(state, key, line.clone());
         return Ok(Some(line));
     }
+    // builder 235 (A8): power at the cap with no trait to buy pays the promotions the plan's army
+    // groups will need (paid at the group's forming otherwise): bought now, none of it is lost
+    if at_cap && built(TRAIT_TOOL) && !state.skipped(now, "cpm", "x") {
+        let read = levels
+            .get_or_insert_with(|| tools.call("hoi4_commanders", &json!({})).ok())
+            .clone();
+        if let Some(read) = read {
+            for general in marshals_to_promote(plan, &read) {
+                if state.done.contains_key(&format!("cpm:{general}"))
+                    || state.skipped(now, "cpm", &general)
+                {
+                    continue;
+                }
+                let (ok, why) = cp_promote(state, tools, lease, &general, now)?;
+                let line = format!(
+                    "command power {cp:.0} of {max:.0} at the cap: promote {general} ahead (the plan's army group marshal): {ok} {why}"
+                );
+                note(state, key, line.clone());
+                return Ok(Some(line));
+            }
+        }
+    }
     let why = if !armies_read && held.is_empty() {
         "no general to give a trait: no plan commanders and hoi4_armies unreadable".to_string()
     } else if held.is_empty() {
@@ -662,7 +887,7 @@ fn cp_spend_step(
         note(
             state,
             key,
-            format!("command power {cp:.0} of {max:.0} unspent: no general has an enabled trait in peace ({why}); promotions go with the army groups, preferred tactics have no tool yet, army HQ need the Thunder at Our Gates DLC (hoi4_army_hq)"),
+            format!("command power {cp:.0} of {max:.0} unspent{}: no general has an enabled trait in peace ({why}); nothing else it buys has a tool: recruiting a general (NPolitics ARMY_LEADER_COST per leader held), a preferred tactic (skill 5), raids (not built), commander abilities (hoi4_army_abilities trigger, the module's ability family not live-passed), an attaché (the volunteers rule)", if at_cap { " at the cap" } else { "" }),
         );
         return Ok(None);
     }
@@ -3012,6 +3237,150 @@ mod tests {
         f
     }
 
+    /// The trait scripts as hoi4_general_trait list:true gives them (1.20.1 common/unit_leader).
+    fn trait_catalog(generals: Value) -> Value {
+        json!({"assignable_traits": [
+            {"key": "logistics_wizard", "name": "Logistics Wizard", "type": "field_marshal",
+             "parents": [{"traits": ["organizer"], "needed": 1}]},
+            {"key": "offensive_doctrine", "name": "Offensive Doctrine", "type": "field_marshal", "parents": []},
+            {"key": "panzer_expert", "name": "Panzer Expert", "type": "corps_commander",
+             "parents": [{"traits": ["panzer_leader"], "needed": 1}],
+             "mutually_exclusive": ["combined_arms_expert", "cavalry_expert"]},
+            {"key": "combined_arms_expert", "name": "Combined Arms Expert", "type": "corps_commander",
+             "parents": [{"traits": ["cavalry_leader", "panzer_leader"], "needed": 1}],
+             "mutually_exclusive": ["panzer_expert", "cavalry_expert"]},
+            {"key": "silent_hunter", "name": "Silent Hunter", "type": "navy",
+             "parents": [{"traits": ["seawolf"], "needed": 1}]}],
+            "generals": generals})
+    }
+
+    #[test]
+    fn a_ready_trait_needs_its_parent_and_no_exclusion_and_matches_the_rank() {
+        let c = trait_catalog(json!([]));
+        let held = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        // Guderian (panzer_leader): both armour traits, preferred first
+        assert_eq!(
+            ready_traits(&c, &held(&["panzer_leader", "trickster"]), false, &[]),
+            ["panzer_expert", "combined_arms_expert"]
+        );
+        assert_eq!(
+            ready_traits(
+                &c,
+                &held(&["panzer_leader"]),
+                false,
+                &["Combined Arms Expert".into()]
+            ),
+            ["combined_arms_expert", "panzer_expert"]
+        );
+        // one held excludes the other
+        assert!(
+            ready_traits(&c, &held(&["panzer_leader", "panzer_expert"]), false, &[]).is_empty()
+        );
+        // no parent: nothing (Kluge in peace); a field marshal trait only for a field marshal
+        assert!(ready_traits(&c, &held(&["career_officer"]), false, &[]).is_empty());
+        assert!(ready_traits(&c, &held(&["organizer"]), false, &[]).is_empty());
+        assert_eq!(
+            ready_traits(&c, &held(&["organizer"]), true, &[]),
+            ["logistics_wizard"]
+        );
+        // an admiral's trait is never an army leader's
+        assert!(ready_traits(&c, &held(&["seawolf"]), true, &[]).is_empty());
+    }
+
+    #[test]
+    fn the_marshals_the_army_groups_need_are_promoted_once_each_never_one_already_a_field_marshal()
+    {
+        let plan = json!({"army_group": [
+            {"id": "ag_ost", "marshal": ["Fedor von Bock", "Gerd von Rundstedt"]},
+            {"id": "ag_west", "marshal": ["Fedor von Bock", "Gerd von Rundstedt"]},
+            {"id": "ag_nord", "marshal": "Ghost General"}]});
+        let read = json!({"commanders": [
+            {"name": "Fedor von Bock", "rank": "field_marshal"},
+            {"name": "Gerd von Rundstedt", "rank": null}]});
+        assert_eq!(marshals_to_promote(&plan, &read), ["Gerd von Rundstedt"]);
+    }
+
+    #[test]
+    fn in_peace_a_general_with_a_parent_trait_is_asked_for_it_and_a_locked_tree_is_never_opened() {
+        // film179: 1936.09-1937.10 at 100 of 100, every ask an army commander with every entry
+        // locked (Kluge, List, Witzleben) while Guderian (panzer_leader) led no army
+        let mut f = cp_game(100.0);
+        f.replies.insert(
+            "hoi4_wars",
+            json!({"wars": {"at_war": false, "enemies": []}}),
+        );
+        f.replies.insert(
+            TRAIT_TOOL,
+            trait_catalog(json!([
+                {"name": "Erwin Rommel", "traits": ["career_officer"]},
+                {"name": "Gerd von Rundstedt", "traits": ["brilliant_strategist"]},
+                {"name": "Heinz Guderian", "traits": ["panzer_leader", "armor_officer"]},
+                {"name": "Kurt Student", "traits": ["commando"]}])),
+        );
+        f.replies.insert(
+            "hoi4_commanders",
+            json!({"commanders": [
+                {"name": "Gerd von Rundstedt", "rank": null, "skill": 4, "traits": ["brilliant_strategist"]},
+                {"name": "Fedor von Bock", "rank": "field_marshal", "skill": 4, "traits": []}]}),
+        );
+        let plan = json!({"commanders": [{"general": "Heinz Guderian", "traits": []}],
+            "army_group": [{"id": "ag", "marshal": ["Fedor von Bock"]},
+                           {"id": "ag2", "marshal": ["Gerd von Rundstedt"]}]});
+        let mut state = State::default();
+        let out = step(clocked(&mut state, START), &f, &plan, "l", START)
+            .unwrap()
+            .unwrap();
+        assert!(
+            out.contains("trait for Heinz Guderian:panzer_expert: true"),
+            "{out}"
+        );
+        let sent = actions(&f);
+        assert_eq!(sent.len(), 1);
+        assert_eq!(sent[0].1["trait"], json!("panzer_expert"));
+        // the army commanders' locked trees are not opened; below the cap (the power moved since
+        // the last reading) nothing else is bought
+        f.replies.insert(
+            "hoi4_country_status",
+            json!({"fields": {"command_power": {"value": 99.0}}}),
+        );
+        let mut now = START + DAY;
+        for _ in 0..8 {
+            let _ = step(clocked(&mut state, now), &f, &plan, "l", now).unwrap();
+            now += DAY;
+        }
+        assert_eq!(actions(&f).len(), 1, "{:?}", actions(&f));
+        assert!(!state.seams.notes["cp_spend"].contains("at the cap"));
+        assert!(
+            state.seams.notes["cp_spend"]
+                .contains("Erwin Rommel: no assignable trait his traits open"),
+            "{}",
+            state.seams.notes["cp_spend"]
+        );
+        assert!(
+            take_alarms(&mut state).is_empty(),
+            "peace: the power is held, no wake"
+        );
+        // at the cap (two weekly readings the same): the army group's marshal is promoted ahead,
+        // once, and Bock (already a field marshal) never
+        now += 7 * DAY;
+        let out = step(clocked(&mut state, now), &f, &plan, "l", now)
+            .unwrap()
+            .unwrap();
+        assert!(out.contains("promote Gerd von Rundstedt ahead"), "{out}");
+        let promotions: Vec<_> = actions(&f)
+            .into_iter()
+            .filter(|(_, a)| a["promote"] == json!(true))
+            .collect();
+        assert_eq!(promotions.len(), 1);
+        assert_eq!(promotions[0].1["general"], json!("Gerd von Rundstedt"));
+        assert!(state.done.contains_key("cpm:Gerd von Rundstedt"));
+        // Student (commando) leads nothing: his trait waits for the cap, then nothing ready is
+        // left (the catalog's other traits need parents nobody holds)
+        assert!(actions(&f)
+            .iter()
+            .all(|(_, a)| a["general"] != json!("Kurt Student")));
+    }
+
     #[test]
     fn a_plan_trait_the_game_grants_or_the_general_holds_is_never_sent() {
         let catalog = json!({"assignable_traits": [
@@ -3380,8 +3749,9 @@ mod tests {
             None
         );
         assert!(
-            state.seams.notes["cp_spend"]
-                .contains("75 of 80 unspent: no general has an enabled trait in peace"),
+            state.seams.notes["cp_spend"].contains("75 of 80 unspent")
+                && state.seams.notes["cp_spend"]
+                    .contains("no general has an enabled trait in peace"),
             "{}",
             state.seams.notes["cp_spend"]
         );
