@@ -206,14 +206,26 @@ fn states_text(states: &BTreeSet<i64>) -> String {
 /// army raised for low supply keeps the level while its divisions stand in the same states; it
 /// is lowered once it stands elsewhere (moved, or its place grew railways and hubs is a later
 /// read) or an operation sets its level.
+///
+/// "The same states" is most of them, not the exact set: fx193b (4 Dec 2026, cut3) lowered Armee
+/// Mitte 2 -> 1 on 1939.01.19, eight days after its raise for 49% supply, and raised it again on
+/// 01.27 at 47%: a division stepping into or out of one state made a new set, so the keep and the
+/// reversal guard's basis (the same exact set) both let the order through. The raise is kept while
+/// at least half of the states the army stands in now are states it was raised in.
 fn keeps_supply_raise(state: &State, want: &Want) -> bool {
-    want.wanted < want.level
-        && want.why == "standing level"
-        && state.done.contains_key(&format!(
-            "{SUPPLY_RAISE}{}:{}",
-            want.army,
-            states_text(&want.states)
-        ))
+    if want.wanted >= want.level || want.why != "standing level" {
+        return false;
+    }
+    let prefix = format!("{SUPPLY_RAISE}{}:", want.army);
+    state.done.keys().any(|k| {
+        let Some(list) = k.strip_prefix(&prefix) else {
+            return false;
+        };
+        let raised: BTreeSet<i64> = list.split(',').filter_map(|s| s.parse().ok()).collect();
+        let here = want.states.len();
+        let kept = want.states.iter().filter(|s| raised.contains(s)).count();
+        here > 0 && 2 * kept >= here
+    })
 }
 
 /// The truck stock (`hoi4_stockpile` motorized_equipment).
@@ -587,6 +599,18 @@ mod tests {
         }
         assert_eq!(f.sent.borrow().len(), 1);
         assert!(super::super::plan_manage::notes(&state)["logistics"].contains("stays at 2"));
+        // fx193b: one division steps into a new state: most of the army stands where it was
+        // raised, it stays (the exact set used to lower it here)
+        f.replies.insert(
+            "hoi4_supply",
+            json!({"divisions": [
+                    {"army": "Armee Süd", "supply_percent": 80.0, "state_id": 64},
+                    {"army": "Armee Süd", "supply_percent": 80.0, "state_id": 65}],
+                "defines": {"SUPPLY_HUB_FULL_MOTORIZATION_TRUCK_COST": 60.0}}),
+        );
+        t += 7 * DAY;
+        assert_eq!(logistics_step(&mut state, &f, &plan, "l", t).unwrap(), None);
+        assert_eq!(f.sent.borrow().len(), 1);
         // the army stands elsewhere now: the standing level applies
         f.replies.insert("hoi4_supply", sup(80.0, 66));
         t += 7 * DAY;

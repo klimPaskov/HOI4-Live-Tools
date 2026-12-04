@@ -74,12 +74,16 @@ pub(super) fn held(
 ) -> Option<String> {
     let (key, value) = setting(name, args)?;
     let last = memory.last.get(&key)?;
-    if last.from.as_deref() != Some(value.as_str()) || now >= last.at + REVERSAL_DAYS * DAY {
+    if now >= last.at + REVERSAL_DAYS * DAY {
         return None;
     }
-    let prev = memory.prev.get(&key)?;
-    if prev.to != value || prev.from.as_deref() != Some(last.to.as_str()) {
-        return None;
+    let round_trip = last.from.as_deref() == Some(value.as_str())
+        && memory
+            .prev
+            .get(&key)
+            .is_some_and(|prev| prev.to == value && prev.from.as_deref() == Some(last.to.as_str()));
+    if !round_trip {
+        return turned_back(&key, last, &value, basis, now);
     }
     if basis.is_some() && basis != last.basis.as_deref() {
         return None;
@@ -90,6 +94,43 @@ pub(super) fn held(
         last.to,
         value,
         last.to,
+        (now - last.at) / DAY,
+        last.tag,
+        last.basis.as_deref().unwrap_or("no basis named")
+    ))
+}
+
+/// A factory count turned back toward a value it left: the line's last change went one way (more
+/// or fewer factories) more than a day ago, within REVERSAL_DAYS, and this order goes the other way
+/// on the same basis (or none). fx193b (4 Dec 2026, cut3): the rifle line went 16 -> 21 by the
+/// balance's +1 steps over two months and back to 18 by its dated-row step 23 days after the
+/// last +1; the tank line 24 -> 26 -> 23 -> 26. Every step was a new value, so the exact-return
+/// check above never matched and '[reversal_held]' never fired. The balance's own correction
+/// within a day stays free (plan sim).
+fn turned_back(
+    key: &str,
+    last: &Change,
+    value: &str,
+    basis: Option<&str>,
+    now: GameHour,
+) -> Option<String> {
+    if !key.starts_with("factories:") || now <= last.at + DAY {
+        return None;
+    }
+    let (from, to, next) = (
+        last.from.as_deref()?.parse::<i64>().ok()?,
+        last.to.parse::<i64>().ok()?,
+        value.parse::<i64>().ok()?,
+    );
+    if next == to || (to - from).signum() == (next - to).signum() {
+        return None;
+    }
+    if basis.is_some() && basis != last.basis.as_deref() {
+        return None;
+    }
+    Some(format!(
+        "reversal_held: {key} {to} -> {next} turns back the change {from} -> {to} made {} days ago by '{}' ({}); \
+         held until {REVERSAL_DAYS} days have passed or the state behind it changes",
         (now - last.at) / DAY,
         last.tag,
         last.basis.as_deref().unwrap_or("no basis named")
@@ -153,7 +194,7 @@ mod tests {
             "{why}"
         );
         assert!(why.contains("by 'bl'"), "{why}");
-        // a change another way is no reversal
+        // a change on in the same direction is no reversal
         assert!(held(&m, "hoi4_production_set", &set(5), None, T0 + 3 * DAY).is_none());
         // after the window the setting may be turned back
         assert!(held(
@@ -164,6 +205,55 @@ mod tests {
             T0 + DAY + REVERSAL_DAYS * DAY
         )
         .is_none());
+    }
+
+    #[test]
+    fn fx193b_a_factory_count_turned_back_toward_a_value_it_left_is_held() {
+        // fx193b: rifles +1 steps 16 -> 21 (last on 1938.12.26), then 21 -> 20 on 1939.01.18 for
+        // another row: 23 days after the last raise, a turn back
+        let mut m = Memory::default();
+        let set = |f: i64| json!({"line": 0, "equipment": "infantry_equipment_1", "factories": f});
+        for (i, f) in [16, 17, 18, 19, 20, 21].into_iter().enumerate() {
+            record(
+                &mut m,
+                "hoi4_production_set",
+                &set(f),
+                None,
+                "bl",
+                T0 + i as i64 * 10 * DAY,
+            );
+        }
+        let last = T0 + 50 * DAY;
+        let why = held(&m, "hoi4_production_set", &set(20), None, last + 23 * DAY).unwrap();
+        assert!(
+            why.contains("factories:infantry_equipment_1 21 -> 20 turns back the change 20 -> 21"),
+            "{why}"
+        );
+        assert!(held(&m, "hoi4_production_set", &set(18), None, last + 23 * DAY).is_some());
+        // on: free; within a day: the balance's own correction, free; after the window: free
+        assert!(held(&m, "hoi4_production_set", &set(22), None, last + 23 * DAY).is_none());
+        assert!(held(&m, "hoi4_production_set", &set(20), None, last + DAY).is_none());
+        assert!(held(
+            &m,
+            "hoi4_production_set",
+            &set(20),
+            None,
+            last + REVERSAL_DAYS * DAY
+        )
+        .is_none());
+        // motorisation levels are judged by the exact return only
+        let mut m = Memory::default();
+        let lvl = |l: u64| json!({"army": "A", "level": l});
+        record(&mut m, "hoi4_army_motorization", &lvl(1), None, "lg", T0);
+        record(
+            &mut m,
+            "hoi4_army_motorization",
+            &lvl(3),
+            None,
+            "lg",
+            T0 + DAY,
+        );
+        assert!(held(&m, "hoi4_army_motorization", &lvl(2), None, T0 + 5 * DAY).is_none());
     }
 
     #[test]

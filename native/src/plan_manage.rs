@@ -339,6 +339,9 @@ pub(super) struct Memory {
     /// Production balance: each template's equipment need per division (hoi4_template_get),
     /// read at most every 30 game days.
     tpl_need: HashMap<String, TemplateNeed>,
+    /// Production balance: each template's training time in game days (its longest unit's
+    /// `training_days`, hoi4_template_get), read with `tpl_need`.
+    tpl_days: HashMap<String, f64>,
     /// Production balance: when a line last gave factories away (PR09: once per 30 days).
     pulled: HashMap<String, GameHour>,
     /// Divisions sent out of overdrawn provinces and where they go.
@@ -10853,6 +10856,10 @@ struct BalanceIn {
     /// factories go to the next line (bu150b, 29 Nov 2026: the medium-tank floor came first on
     /// every pass, its add was refused 'No producible design' and 199.9 factory-days stood idle).
     unbuildable: HashSet<String>,
+    /// Game days the need is dated over (`need` is what is needed by then: the fielded
+    /// shortfall, the plan's stock reserve, the training queue's draw and the measured use over
+    /// these days). 0: the need is undated (the whole of it counts now, the old reading).
+    horizon: f64,
 }
 
 /// The state key that remembers a 'No producible design' refusal of `equipment`.
@@ -10898,6 +10905,10 @@ fn unbuildable_now(state: &State, now: GameHour) -> HashSet<String> {
 
 /// Days of production the archetype's shortfall stands for (0 when its stock covers the need,
 /// infinite when nothing makes it).
+/// With a dated need (`horizon` > 0) an archetype whose stock and output reach its need by the
+/// horizon is not short (bu193fd 1938.11: the idle factories went to rifles 'short by 1463 days
+/// of production' with 47,364 in stock, because the need counted every division of the
+/// training cap at once, while the tanks the fielded divisions lacked, 434, waited).
 fn fill_days(b: &BalanceIn, arche: &str) -> f64 {
     let short =
         b.need.get(arche).copied().unwrap_or(0.0) - b.stock.get(arche).copied().unwrap_or(0.0);
@@ -10905,11 +10916,59 @@ fn fill_days(b: &BalanceIn, arche: &str) -> f64 {
         return 0.0;
     }
     let rate = b.per_day.get(arche).copied().unwrap_or(0.0);
+    if b.horizon > 0.0 && rate * b.horizon >= short {
+        return 0.0;
+    }
     if rate <= 0.0 {
         f64::INFINITY
     } else {
         short / rate
     }
+}
+
+/// The factories an archetype needs to meet its dated need by the horizon: the rate that brings
+/// stock up to the need by then, over what one of its active factories makes a day now. None
+/// when the need is undated, the archetype has no dated need, or no active factory of it
+/// produces (nothing to measure a factory's output by).
+fn needed_factories(b: &BalanceIn, arche: &str) -> Option<i64> {
+    if b.horizon <= 0.0 {
+        return None;
+    }
+    let need = *b.need.get(arche)?;
+    let rate = b.per_day.get(arche).copied().unwrap_or(0.0);
+    let active: i64 = b
+        .lines
+        .iter()
+        .filter(|l| l.archetype == arche)
+        .map(|l| l.active)
+        .sum();
+    if rate <= 0.0 || active <= 0 {
+        return None;
+    }
+    let want = (need - b.stock.get(arche).copied().unwrap_or(0.0)).max(0.0) / b.horizon;
+    Some((want / (rate / active as f64)).ceil() as i64)
+}
+
+/// The plan's dated lines as the balance applies them now. While an equipment the plan needs is
+/// short by the horizon, a line whose stock and output already cover its own dated need holds
+/// only the factories that need takes: the rest of its row is free for the short one (bu193fd
+/// 1939.02.24: 70,798 rifles in stock on a row of 18 factories while the fielded tank divisions
+/// lacked 286 tanks). With nothing short every row stands as the plan wrote it.
+fn floors_now(b: &BalanceIn) -> HashMap<String, i64> {
+    let any_short = b
+        .need
+        .keys()
+        .any(|a| !b.removed.contains(a) && fill_days(b, a) > 0.0);
+    b.floors
+        .iter()
+        .map(|(a, f)| {
+            let held = match needed_factories(b, a) {
+                Some(n) if any_short && fill_days(b, a) <= 0.0 => n.min(*f),
+                _ => *f,
+            };
+            (a.clone(), held)
+        })
+        .collect()
 }
 
 fn priority_rank(b: &BalanceIn, arche: &str) -> usize {
@@ -10985,7 +11044,8 @@ fn balance_decide(b: &BalanceIn) -> Option<BalanceAct> {
                     .then(y.index.cmp(&x.index))
             })
     };
-    if let Some(act) = floor_decide(b, idle, &line_of) {
+    let floors = floors_now(b);
+    if let Some(act) = floor_decide(b, &floors, idle, &line_of) {
         return Some(act);
     }
     // the archetypes short of what the divisions need, longest shortfall first
@@ -11076,6 +11136,16 @@ fn balance_decide(b: &BalanceIn) -> Option<BalanceAct> {
     if *days < b.pull_days {
         return None;
     }
+    // a line's own dated need: what it must keep (0 with an undated need, or none of it)
+    let keeps = |l: &ProdLine| -> Option<i64> {
+        if b.horizon > 0.0 && b.need.contains_key(&l.archetype) {
+            if fill_days(b, &l.archetype) > 0.0 {
+                return None;
+            }
+            return needed_factories(b, &l.archetype);
+        }
+        Some(0)
+    };
     let donor = b
         .lines
         .iter()
@@ -11084,8 +11154,15 @@ fn balance_decide(b: &BalanceIn) -> Option<BalanceAct> {
             let stock = b.stock.get(&l.archetype).copied().unwrap_or(0.0);
             let need = b.need.get(&l.archetype).copied().unwrap_or(0.0);
             let planned = b.targets.get(&l.archetype).copied().unwrap_or(0);
-            let floor = b.floors.get(&l.archetype).copied().unwrap_or(0);
-            stock > 0.0 && stock >= 2.0 * need && l.requested > planned.max(floor)
+            let floor = floors.get(&l.archetype).copied().unwrap_or(0);
+            // dated: the stock and output cover the line's need by the horizon with factories to
+            // spare; undated: the stock covers twice the need
+            let covered = if b.horizon > 0.0 {
+                stock > 0.0 && keeps(l).is_some_and(|k| l.requested > k)
+            } else {
+                stock > 0.0 && stock >= 2.0 * need
+            };
+            covered && l.requested > planned.max(floor)
         })
         .max_by_key(|l| (l.requested, -l.index))?;
     // a pull by need never takes a line under the plan's row or target (only what it leaves free)
@@ -11094,7 +11171,8 @@ fn balance_decide(b: &BalanceIn) -> Option<BalanceAct> {
         .get(&donor.archetype)
         .copied()
         .unwrap_or(0)
-        .max(b.floors.get(&donor.archetype).copied().unwrap_or(0));
+        .max(floors.get(&donor.archetype).copied().unwrap_or(0))
+        .max(keeps(donor).unwrap_or(0));
     let take = (donor.requested / 5).max(1).min(donor.requested - kept);
     let shown = if days.is_finite() {
         format!("{days:.0} days")
@@ -11106,11 +11184,23 @@ fn balance_decide(b: &BalanceIn) -> Option<BalanceAct> {
         equipment: donor.equipment.clone(),
         factories: donor.requested - take,
         why: format!(
-            "{needy} short by {shown}, no idle factory: {take} of {} factories leave {} (stock {:.0} covers twice its need {:.0})",
+            "{needy} short by {shown}, no idle factory: {take} of {} factories leave {} ({})",
             donor.requested,
             donor.equipment,
-            b.stock.get(&donor.archetype).copied().unwrap_or(0.0),
-            b.need.get(&donor.archetype).copied().unwrap_or(0.0)
+            {
+                let (stock, need) = (
+                    b.stock.get(&donor.archetype).copied().unwrap_or(0.0),
+                    b.need.get(&donor.archetype).copied().unwrap_or(0.0),
+                );
+                if b.horizon > 0.0 {
+                    format!(
+                        "stock {stock:.0} and its output cover its need {need:.0} by {:.0} days on {kept} factories",
+                        b.horizon
+                    )
+                } else {
+                    format!("stock {stock:.0} covers twice its need {need:.0}")
+                }
+            }
         ),
     })
 }
@@ -11130,11 +11220,11 @@ fn asked_for(b: &BalanceIn, arche: &str) -> i64 {
 /// a factory idle or on the wrong line loses more than the efficiency a move costs.
 fn floor_decide<'a>(
     b: &'a BalanceIn,
+    floors: &HashMap<String, i64>,
     idle: i64,
     line_of: &dyn Fn(&str) -> Option<&'a ProdLine>,
 ) -> Option<BalanceAct> {
-    let mut gaps: Vec<(&String, i64)> = b
-        .floors
+    let mut gaps: Vec<(&String, i64)> = floors
         .iter()
         .map(|(a, f)| (a, f - asked_for(b, a)))
         .filter(|(_, g)| *g > 0)
@@ -11146,7 +11236,7 @@ fn floor_decide<'a>(
             .then(x.0.cmp(y.0))
     });
     for (arche, gap) in gaps {
-        let floor = b.floors[arche];
+        let floor = floors[arche];
         if idle > 0 {
             let give = idle.min(gap);
             return match line_of(arche) {
@@ -11184,11 +11274,12 @@ fn floor_decide<'a>(
         // the motorised row of 6 stood at 1 factory, support at 6 of 8, artillery at 8 of 10,
         // CAS at 1 of 4 all year). A row that starves its own line is the plan's to correct (its
         // shortfall is named in the order's reason).
-        let surplus = |l: &ProdLine| match b.floors.get(&l.archetype) {
+        let surplus = |l: &ProdLine| match floors.get(&l.archetype) {
             Some(f) => l.requested - f,
             None if b.removed.contains(&l.archetype) => l.requested,
             None if fill_days(b, &l.archetype) <= 0.0 && !b.targets.contains_key(&l.archetype) => {
-                l.requested
+                // a dated need keeps the factories it takes
+                (l.requested - needed_factories(b, &l.archetype).unwrap_or(0)).max(0)
             }
             None => 0,
         };
@@ -11196,13 +11287,24 @@ fn floor_decide<'a>(
             .lines
             .iter()
             .filter(|l| l.archetype != *arche && surplus(l) > 0)
-            .max_by_key(|l| (surplus(l), -l.index))
+            // a line short by date gives to another row only when no covered line can: fx193b
+            // 1939.01.09 took 2 of the short tank line's 26 for the fighter row (24-26-23-26)
+            .max_by_key(|l| (fill_days(b, &l.archetype) <= 0.0, surplus(l), -l.index))
         else {
             continue;
         };
         let take = gap.min(surplus(donor));
         let donor_short = fill_days(b, &donor.archetype);
-        let short_note = if donor_short > 0.0 && b.floors.contains_key(&donor.archetype) {
+        let row = b.floors.get(&donor.archetype).copied();
+        let held = floors.get(&donor.archetype).copied();
+        let short_note = if let (Some(row), Some(held)) =
+            (row, held.filter(|h| row.is_some_and(|r| *h < r)))
+        {
+            format!(
+                "; {} stock and output cover its need by {:.0} days on {held} factories, so its row of {row} gives way while an equipment is short",
+                donor.archetype, b.horizon
+            )
+        } else if donor_short > 0.0 && b.floors.contains_key(&donor.archetype) {
             format!(
                 "; {} is still short by {} for the divisions: its own row decides",
                 donor.archetype,
@@ -11396,28 +11498,35 @@ fn production_floors_removed(
     )
 }
 
-/// The training entries whose `when` holds now (the planned force the equipment is for).
+/// The training entries whose `when` holds now (the planned force the equipment is for): each
+/// template with its cap and the lines its rows keep queued now.
 fn active_training(
     state: &mut State,
     tools: &dyn Tools,
     plan: &Value,
     now: GameHour,
-) -> Vec<(String, Option<u64>)> {
+) -> Vec<(String, Option<u64>, u64)> {
     let entries: Vec<Value> = match &plan["training"] {
         entry @ Value::Object(_) => vec![entry.clone()],
         Value::Array(items) => items.iter().filter(|v| v.is_object()).cloned().collect(),
         _ => Vec::new(),
     };
-    let mut out: Vec<(String, Option<u64>)> = Vec::new();
+    let mut out: Vec<(String, Option<u64>, u64)> = Vec::new();
     for e in entries {
         let template = text(&e["template"]).to_string();
         if template.is_empty() || when_holds(state, tools, &e["when"], now) != Truth::True {
             continue;
         }
         let cap = e["cap"].as_u64();
-        match out.iter_mut().find(|(t, _)| *t == template) {
-            Some(slot) => slot.1 = slot.1.max(cap),
-            None => out.push((template, cap)),
+        // the lines the row keeps queued now (`queue_from` by date): rows of one template train
+        // side by side, so their queues add up
+        let queue = row_queue(&e, now);
+        match out.iter_mut().find(|(t, _, _)| *t == template) {
+            Some(slot) => {
+                slot.1 = slot.1.max(cap);
+                slot.2 += queue;
+            }
+            None => out.push((template, cap, queue)),
         }
     }
     out
@@ -11519,25 +11628,64 @@ fn balance_once(
             start: line["output"]["efficiency_start"].as_f64().unwrap_or(10.0),
         });
     }
-    let reserve_share = plan["manage"]["balance_reserve"]
+    // The need is DATED (manage.balance_dated, default on): what each equipment must hold by
+    // DONOR_HORIZON_DAYS from now, the time a moved factory needs to regain most of its
+    // efficiency, so a need further out is met by a later move. Undated, the whole of the
+    // training cap and a reserve of 0.8 of the fielded equipment counted as needed now: film179
+    // and bu193fd held 43,850 and 70,798 rifles 'short by 1,343-1,463 days of production'
+    // (Infanterie-Division cap 300, about 200 divisions still to come at about 1,000 rifles,
+    // plus 75,000 of reserve), and their idle factories went to rifles while the fielded tank
+    // divisions lacked 286-434 tanks.
+    let dated = plan["manage"]["balance_dated"] != json!(false);
+    b.horizon = if dated { DONOR_HORIZON_DAYS } else { 0.0 };
+    let explicit_reserve = plan["manage"]["balance_reserve"]
         .as_f64()
-        .filter(|r| *r >= 0.0)
-        .unwrap_or(0.8);
+        .filter(|r| *r >= 0.0);
+    let reserve_share = explicit_reserve.unwrap_or(0.8);
+    // the plan's stock reserve in days of use (`stockpile_targets`, the stockpile rule's own
+    // targets; else `stockpile_days_warning`), against the measured or queued use
+    let warning = plan["manage"]["stockpile_days_warning"]
+        .as_f64()
+        .filter(|d| *d >= 0.0)
+        .unwrap_or(30.0);
+    let mut reserve_days: HashMap<String, f64> = HashMap::new();
+    for (k, v) in plan["stockpile_targets"].as_object().into_iter().flatten() {
+        if let Some(d) = v.as_f64() {
+            let a = archetype_row(&stock, k).unwrap_or_else(|| family(k).to_string());
+            reserve_days.insert(a, d);
+        }
+    }
+    // divisional equipment (the fielded divisions use it, or a training row asks for it): its
+    // measured use a day
+    let mut used: HashMap<String, f64> = HashMap::new();
     for row in list(&stock, "equipment") {
         let a = text(&row["archetype"]).to_string();
         if a.is_empty() {
             continue;
         }
+        let made = row["produced_per_day"].as_f64().unwrap_or(0.0);
         b.stock
             .insert(a.clone(), row["stockpile"].as_f64().unwrap_or(0.0));
-        b.per_day
-            .insert(a.clone(), row["produced_per_day"].as_f64().unwrap_or(0.0));
+        b.per_day.insert(a.clone(), made);
         let short = row["fielded_short"].as_f64().unwrap_or(0.0);
+        let fielded = row["fielded_need"].as_f64().unwrap_or(0.0);
+        if dated && explicit_reserve.is_none() {
+            if fielded > 0.0 || short > 0.0 {
+                let use_a_day = row["consumption_per_day"]
+                    .as_f64()
+                    .or_else(|| row["net_per_day"].as_f64().map(|n| made - n))
+                    .unwrap_or(0.0)
+                    .max(0.0);
+                used.insert(a.clone(), use_a_day);
+                *b.need.entry(a).or_insert(0.0) += short;
+            }
+            continue;
+        }
         // a reserve in stock against attrition and new divisions: the game's own AI keeps 0.8 of
         // the equipment in use (PRODUCTION_EQUIPMENT_SURPLUS_FACTOR); without it a line whose
         // planned force was complete counted as surplus and gave its factories away (pr1,
         // 17 Nov 2026: rifles 14 -> 11 and the worst-covered equipment by 1938)
-        let reserve = reserve_share * row["fielded_need"].as_f64().unwrap_or(0.0);
+        let reserve = reserve_share * fielded;
         if short + reserve > 0.0 {
             *b.need.entry(a).or_insert(0.0) += short + reserve;
         }
@@ -11546,7 +11694,11 @@ fn balance_once(
     for (a, n) in edit_need(state, now) {
         *b.need.entry(a).or_insert(0.0) += n;
     }
-    // the planned force: divisions the active training entries still add, times each template's need
+    // the planned force: divisions the active training entries still add, times each template's
+    // need; dated, only the divisions its queue trains by the horizon (the queue's lines at the
+    // template's own training time), and their draw a day
+    let mut train_by: HashMap<String, f64> = HashMap::new();
+    let mut train_rate: HashMap<String, f64> = HashMap::new();
     let training = active_training(state, tools, plan, now);
     if !training.is_empty() {
         let fielded: HashMap<String, u64> = supply(state, tools, now)
@@ -11571,7 +11723,7 @@ fn balance_once(
                     .map(|t| text(&t["template"]).to_string())
                     .collect()
             });
-        for (template, cap) in training {
+        for (template, cap, queue) in training {
             let fresh = state
                 .manage
                 .tpl_need
@@ -11616,6 +11768,15 @@ fn balance_once(
                             (!a.is_empty() && !k.is_empty()).then(|| (a.to_string(), k.to_string()))
                         })
                         .collect();
+                    match list(t, "units")
+                        .iter()
+                        .filter_map(|u| u["training_days"].as_f64())
+                        .filter(|d| *d > 0.0)
+                        .reduce(f64::max)
+                    {
+                        Some(days) => state.manage.tpl_days.insert(template.clone(), days),
+                        None => state.manage.tpl_days.remove(&template),
+                    };
                     state
                         .manage
                         .tpl_need
@@ -11631,12 +11792,36 @@ fn balance_once(
                 Some(cap) => cap.saturating_sub(have),
                 None => 8,
             } as f64;
+            let days = state.manage.tpl_days.get(&template).copied();
+            // dated: the divisions the queue trains by the horizon; without a read training time
+            // (or undated) the whole of what the row still adds
+            let (by, per_day) = match days.filter(|_| dated && more > 0.0) {
+                Some(t) => (more.min(queue as f64 * b.horizon / t), queue as f64 / t),
+                None => (more, 0.0),
+            };
             for (a, n) in per_div {
-                *b.need.entry(a.clone()).or_insert(0.0) += more * n;
+                if dated && explicit_reserve.is_none() {
+                    *train_by.entry(a.clone()).or_insert(0.0) += by * n;
+                    *train_rate.entry(a.clone()).or_insert(0.0) += per_day * n;
+                    used.entry(a.clone()).or_insert(0.0);
+                } else {
+                    *b.need.entry(a.clone()).or_insert(0.0) += by * n;
+                }
             }
             for (a, v) in variants {
                 b.variant.entry(a.clone()).or_insert_with(|| v.clone());
             }
+        }
+    }
+    // dated need by the horizon: the fielded shortfall (above), the plan's reserve of days of
+    // use, and the larger of the queue's draw and the measured use over the horizon
+    for (a, use_a_day) in &used {
+        let queued = train_by.get(a).copied().unwrap_or(0.0);
+        let draw = use_a_day.max(train_rate.get(a).copied().unwrap_or(0.0));
+        let days = reserve_days.get(a).copied().unwrap_or(warning);
+        let need = days * draw + queued.max(use_a_day * b.horizon);
+        if need > 0.0 || b.need.contains_key(a) {
+            *b.need.entry(a.clone()).or_insert(0.0) += need;
         }
     }
     // A production entry built in dockyards (convoys, hulls) is no military target: its line is a
@@ -17322,6 +17507,125 @@ mod tests {
                      "factory_counters": {"requested_factories_raw_signed": 8}, "output": {"efficiency": 40.0}}]}),
             ),
         ]
+    }
+
+    /// bu193fd's hoi4_stockpile read of January 1939 (calls.jsonl: stock, produced, consumption and
+    /// fielded need measured), its line sizes and the film plan's rows and rifle training row.
+    fn bu193fd_balance(dated: bool) -> (Fake, Value) {
+        let row = |a: &str, stock: f64, made: f64, used: f64, need: f64, short: f64| {
+            json!({"archetype": a, "stockpile": stock, "produced_per_day": made,
+                "consumption_per_day": used, "net_per_day": made - used, "fielded_need": need,
+                "fielded_short": short, "variants": [{"type": format!("{a}_1")}]})
+        };
+        let line = |i: i64, eq: &str, n: i64| {
+            json!({"entry_index": i, "line_kind": "military", "equipment_id": eq,
+                "factory_counters": {"requested_factories_raw_signed": n,
+                    "active_factories_raw_signed": n},
+                "output": {"efficiency": 70.0, "efficiency_start": 10.0}})
+        };
+        let tools = fake(vec![
+            (
+                "hoi4_economy",
+                json!({"factory_trigger_count": {"military": 59}}),
+            ),
+            (
+                "hoi4_production_lines",
+                json!({"lines": [line(0, "infantry_equipment_1", 18),
+                    line(1, "medium_tank_chassis_1", 24), line(2, "artillery_equipment_1", 9),
+                    line(3, "support_equipment_1", 8)]}),
+            ),
+            (
+                "hoi4_stockpile",
+                json!({"equipment": [
+                    row("infantry_equipment", 41361.0, 186.81, 129.5, 108400.0, 0.0),
+                    row("medium_tank_chassis", 0.0, 11.98, 11.98, 1650.0, 382.0),
+                    row("artillery_equipment", 5846.0, 13.39, 1.51, 1452.0, 0.0),
+                    row("support_equipment", 3164.0, 11.14, 5.24, 3670.0, 0.0)]}),
+            ),
+            (
+                "hoi4_division_templates",
+                json!({"templates": [{"template": "Infanterie-Division"}]}),
+            ),
+            (
+                "hoi4_template_get",
+                json!({"templates": [{"template": "Infanterie-Division",
+                    "totals": {"equipment_need": {"infantry_equipment": 1000.0,
+                        "support_equipment": 40.0, "artillery_equipment": 12.0}},
+                    "equipment_variants": [
+                        {"archetype": "infantry_equipment", "variant": "infantry_equipment_1"}],
+                    "units": [{"unit": "infantry", "training_days": 90.0}]}]}),
+            ),
+        ]);
+        let plan = json!({
+            "manage": {"balance_dated": dated, "stockpile_days_warning": 30},
+            "production_floors": true,
+            "production": [
+                {"equipment": "infantry_equipment_1", "factories": 18},
+                {"equipment": "medium_tank_chassis_1", "factories": 24},
+                {"equipment": "artillery_equipment_1", "factories": 9},
+                {"equipment": "support_equipment_1", "factories": 8}],
+            "production_priority": ["medium_tank_chassis_1", "infantry_equipment_1"],
+            "stockpile_targets": {"infantry_equipment": 30, "medium_tank_chassis": 20,
+                "artillery_equipment": 20, "support_equipment": 20},
+            "training": [{"template": "Infanterie-Division", "queue": 9, "cap": 300}]});
+        (tools, plan)
+    }
+
+    #[test]
+    fn bu193fd_rifles_whose_stock_covers_their_dated_need_give_factories_to_the_short_tanks() {
+        // dated: rifles need 30 days x 129.5 + 180 days x 129.5 = 27,195 by the horizon against
+        // 41,361 held; the tanks need 382 + 20 x 11.98 + 180 x 11.98 = 2,778 against 2,156 made
+        // by then: short, so the rifle row of 18 gives way (a fifth, once in 30 days)
+        let (tools, plan) = bu193fd_balance(true);
+        let mut state = State::default();
+        let out = balance_rule(&mut state, &tools, &plan, "l", START)
+            .unwrap()
+            .expect("a move");
+        let acts = actions(&tools);
+        assert_eq!(acts[0].0, "hoi4_production_set", "{out}");
+        assert_eq!(acts[0].1["equipment"], "infantry_equipment_1", "{out}");
+        assert_eq!(acts[0].1["factories"], 15, "{out}");
+        assert!(out.contains("medium_tank_chassis short"), "{out}");
+        assert!(out.contains("cover its need 27195 by 180 days"), "{out}");
+        // undated (the old reading): the whole cap of 300 divisions and 0.8 of the fielded
+        // rifles count now, rifles read 'short by 1,849 days' and nothing moves to the tanks
+        let (tools, plan) = bu193fd_balance(false);
+        let mut state = State::default();
+        let _ = balance_rule(&mut state, &tools, &plan, "l", START).unwrap();
+        assert!(actions(&tools).is_empty());
+        let note = state.manage.notes["production_balance"].clone();
+        assert!(note.contains("infantry_equipment 1849d"), "{note}");
+    }
+
+    #[test]
+    fn a_dated_row_stands_as_written_while_nothing_is_short() {
+        // the same rifles, the tanks no longer short: the rifle row of 18 is not cut
+        let mut b = BalanceIn {
+            total: 42,
+            horizon: DONOR_HORIZON_DAYS,
+            ..Default::default()
+        };
+        b.lines = vec![
+            pl(0, "infantry_equipment_1", 18, 18, 70.0),
+            pl(1, "medium_tank_chassis_1", 24, 24, 70.0),
+        ];
+        for (a, stock, made, need) in [
+            ("infantry_equipment", 41361.0, 186.81, 27195.0),
+            ("medium_tank_chassis", 2000.0, 11.98, 2778.0),
+        ] {
+            b.stock.insert(a.into(), stock);
+            b.per_day.insert(a.into(), made);
+            b.need.insert(a.into(), need);
+        }
+        b.floors.insert("infantry_equipment".into(), 18);
+        b.floors.insert("medium_tank_chassis".into(), 24);
+        assert_eq!(floors_now(&b)["infantry_equipment"], 18);
+        assert_eq!(balance_decide(&b), None);
+        // tanks short again: the rifle row holds only what its own dated need takes
+        b.stock.insert("medium_tank_chassis".into(), 0.0);
+        assert_eq!(floors_now(&b)["infantry_equipment"], 0);
+        assert_eq!(floors_now(&b)["medium_tank_chassis"], 24);
+        assert_eq!(needed_factories(&b, "infantry_equipment"), Some(0));
     }
 
     #[test]
