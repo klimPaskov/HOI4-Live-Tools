@@ -447,6 +447,24 @@ _lock: acting, test mode only_
 - `hoi4_sweep_loc {"panels": ["politics", "decisions"], "extra_patterns": ["^TODO", "lorem ipsum"]}`
 - `hoi4_sweep_loc {"panels": [], "since": "all"}`
 
+### `hoi4_test`
+
+Run a test plan a coordinating agent sent (format hoi4-test-plan/1: what changed, claims with setup / act / expect / restore, exploration, budget). op validate: checks the plan against the mod's files and this server's tools and lists the exploration items derived from the files; nothing is typed. op run: runs it deliberately (files, error.log baseline, claims, every option and neighbour of what changed, sweeps), a failed step fails its claim and the rest goes on unless it is a blocker; writes report.json/.md, steps.jsonl and screens/ and returns the verdict. op status / report: the last run. op verdict: your look at a screenshot check (judge agent). The tester reports; it never edits the mod.
+
+_lock: acting, test mode only_
+
+| argument | type | required | default | description |
+|---|---|---|---|---|
+| `op` | validate \| run \| status \| report \| verdict | yes |  |  |
+| `plan` | object |  |  | the test plan (schema: hoi4_live/testplan/test_plan.schema.json) |
+| `claim` | string |  |  |  |
+| `check` | integer |  |  |  |
+| `ok` | boolean |  |  |  |
+| `note` | string |  |  |  |
+
+- `hoi4_test {"op": "validate", "plan": {"format": "hoi4-test-plan/1", "id": "t1", "claims": [{"id": "C1", "says": "my_mod.1 fires", "act": [{"fire_event": "my_mod.1", "tag": "GER"}], "expect": [{"event_open": "my_mod.1"}]}]}}`
+- `hoi4_test {"op": "verdict", "claim": "C4", "check": 0, "ok": true, "note": "picture shown"}`
+
 ## Time
 
 ### `hoi4_time`

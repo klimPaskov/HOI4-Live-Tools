@@ -1,0 +1,33 @@
+add_namespace = pls
+
+# The rearmament debate (the change under test)
+country_event = {
+	id = pls.1
+	title = pls.1.t
+	desc = pls.1.d
+	picture = GFX_report_event_generic
+	is_triggered_only = yes
+
+	option = {
+		name = pls.1.a
+		add_political_power = 50
+		set_country_flag = pls_rearm_chosen
+	}
+	option = {
+		name = pls.1.b
+		country_event = { id = pls.2 days = 1 }
+	}
+}
+
+country_event = {
+	id = pls.2
+	title = pls.2.t
+	desc = pls.2.d
+	picture = GFX_pls_missing_picture
+	is_triggered_only = yes
+
+	option = {
+		name = pls.2.a
+		country_event = pls.9
+	}
+}

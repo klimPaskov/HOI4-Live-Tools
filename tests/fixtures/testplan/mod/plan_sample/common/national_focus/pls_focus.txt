@@ -1,0 +1,24 @@
+focus_tree = {
+	id = pls_tree
+	country = { factor = 0 }
+	focus = {
+		id = PLS_rearm
+		icon = GFX_pls_rearm_icon
+		available = { has_country_flag = pls_rearm_chosen }
+		x = 1 y = 0 cost = 10
+		completion_reward = { add_political_power = 25 }
+	}
+	focus = {
+		id = PLS_rearm_more
+		icon = GFX_goal_generic
+		prerequisite = { focus = PLS_rearm }
+		x = 1 y = 1 cost = 10
+	}
+	focus = {
+		id = PLS_peace
+		icon = GFX_goal_generic
+		mutually_exclusive = { focus = PLS_rearm }
+		available = { has_country_flag = pls_peace_vote }
+		x = 3 y = 0 cost = 10
+	}
+}
