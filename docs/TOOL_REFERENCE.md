@@ -8,6 +8,7 @@ The native runtime serves **203 tools** (87 reads, 116 actions). This page is ge
 - **Action** tools act through ordinary player input (or the experimental in-game command module, see [IN_GAME_MODULE.md](IN_GAME_MODULE.md)), verify the effect from the game's memory and return a receipt. In a campaign started with `hoi4-live play` the server fills `request_id` and `lease_token` for you; they are left out of the argument lists below.
 - **Not live-tested** marks the 8 tools whose own description says no live test has passed yet.
 - Through `hoi4-live-play` two more tools are offered: `hoi4_batch` (several calls in one) and `hoi4_run` (the state of the running campaign).
+- **Profiles.** A client's tool list is a profile, so it does not load all of this page into its context: `testing` (the default in a testing session: the test tools, the reads a tester needs, screenshots, the interface inspection and `hoi4_session`), `campaign` (the default once a campaign plan exists: every tool but the test tools and the low-level interface probes) or `full`. Every tool works when called by name in every profile. `hoi4_session {"tools": true}` lists the rest by domain, `{"describe": ["hoi4_x"]}` returns a definition and `{"profile": "full"}` widens the list; `HOI4_LIVE_TOOLS=testing|campaign|full` in the server's environment sets it from the start.
 
 The Python server for Windows (mod testing and screen-based play) has its own reference: [tools.md](tools.md).
 
@@ -51,7 +52,7 @@ _read_. Owned Mac background plan preview. Research queues refill the same slot 
 
 ### `hoi4_event_choose`
 
-_action_. Choose an option of an open event by clicking it: `option` is the 0-based index in listed order, or the option's script key as hoi4_events lists it in option_keys ("germany.14.a", or just "a"), or its shown text (the list order is not the stacking order: single-option windows over it are acknowledged first; a choice ...
+_action_. Choose an option of an open event by clicking it. option is the 0-based index in listed order, the script key from option_keys ("germany.14.a" or "a"), or the shown text.
 
 | argument | type | required |
 | --- | --- | --- |
@@ -60,7 +61,7 @@ _action_. Choose an option of an open event by clicking it: `option` is the 0-ba
 
 ### `hoi4_events`
 
-_read_. Open event windows in order (the last is on top) with their title and option texts. Pure read; no lease needed.
+_read_. Open event windows in order (last on top), read from memory: title, description, leader for leader layouts, every option text, and option_keys (the script name of each shown option, e.g. my_event.1.b; null when unknown).
 
 ### `hoi4_fact_list`
 
@@ -185,7 +186,7 @@ _read_. Read-only: one saved skill in full (steps, requires, verify, cost, where
 
 ### `hoi4_time`
 
-_action_. Set desired pause or internal speed 0..4 (the game's speeds 1 to 5: 2 is the game's speed 3) with ordinary keys (Space, keypad +/-) sent only while the owned game window is front-most, each verified by fresh memory readback.
+_action_. Pause, unpause or set speed 0..4 (the game's speeds 1 to 5: 2 is the game's speed 3) with ordinary keys while the game window is front-most, each verified by memory readback.
 
 | argument | type | required |
 | --- | --- | --- |
@@ -207,7 +208,7 @@ _action_. One ordinary input on a widget by its id from hoi4_ui_inspect, then wh
 
 ### `hoi4_ui_inspect`
 
-_read_. Read-only: every open window and its widgets from the game's interface memory, for panels no other tool knows (a mod's own mechanics, a new DLC).
+_read_. Every open window and its widgets from interface memory, for panels no other tool knows (a mod's mechanics, a new DLC).
 
 | argument | type | required |
 | --- | --- | --- |
@@ -230,7 +231,7 @@ _read_. Block until a change after `since` arrives (optionally only given kinds 
 
 ### `hoi4_wait_for`
 
-_read_. Bounded server wait for own focus/research change, game date, research UI, or all explicit until_assignments targets. Assignment targets check the first sample too and mean active focus/current slot assignment, not completion over game time or a durable plan receipt.
+_read_. Wait on the server (up to timeout_seconds) for one target family: until_date, a focus/research change, until_research_ui, or until_assignments (active focus or slot assignment, checked on the first sample too; not completion).
 
 | argument | type | required |
 | --- | --- | --- |
@@ -810,7 +811,7 @@ _action_. Start an agency upgrade: Shift+W agency view, the branch button, the u
 
 ### `hoi4_country_status`
 
-_read_. Own country status read from the top bar's text boxes in GUI memory: political power, stability, war support, manpower (free), fuel, supply, convoys and world tension.
+_read_. Own top-bar values read from interface memory: political power, stability, war support, free manpower, fuel, supply, convoys, world tension.
 
 ### `hoi4_decision_take`
 
@@ -1693,7 +1694,7 @@ _read_. Land provinces of the given states and the provinces each one touches, f
 
 ### `hoi4_state_snapshot`
 
-_read_. Everything the pure reads can see, in one call: the bodies of every read tool that takes no lease (overview, country status, economy and its detail, resources, production lines and shortages, stockpile, construction queue, research bonuses, doctrines, commanders, armies with their orders, supply per division, province ...
+_read_. Every lease-free read in one call (overview, country status, economy, resources, production, stockpile, construction, research, doctrines, commanders, armies, supply, wars, diplomacy, air, fleets, intelligence, MIOs, templates, alerts, open events, completed focuses, the watcher brief), each under reads.<key> with ...
 
 | argument | type | required |
 | --- | --- | --- |
@@ -1814,7 +1815,7 @@ _read_. Own equipment stockpile from game memory (no input, no lease, never paus
 
 ### `hoi4_check_trigger`
 
-_action_. Evaluate a trigger in the running game for a country and answer true or false per top-level condition, with the unmet ones named.
+_action_. Evaluate a trigger for a country: true or false per top-level condition, the unmet ones named. Each condition is asked through the console with an if/limit eval_effect that logs TRUE or FALSE to game.log; nothing in the game changes. trigger is script text, with or without an outer limit = { }.
 
 | argument | type | required |
 | --- | --- | --- |
@@ -1826,7 +1827,7 @@ _action_. Evaluate a trigger in the running game for a country and answer true o
 
 ### `hoi4_console`
 
-_action_. Run console commands in the game, in order: the console is opened with its key, each command typed and sent with Return, and the console closed again. Whether the console is open is read from the screen before (an open console is not toggled again) and after (the close is checked).
+_action_. Run console commands in order (console opened, each command typed with Return, closed again; its open state is read before and after). Returns what was typed, the reply as an image, new error.log/game.log lines and, in a campaign, the run mark. keep_open leaves it open.
 
 | argument | type | required |
 | --- | --- | --- |
@@ -1837,7 +1838,7 @@ _action_. Run console commands in the game, in order: the console is opened with
 
 ### `hoi4_eval_effect`
 
-_action_. Execute an inline effect through the console: `eval_effect <scope> = { <effect> }`, or without a scope on the player. Returns the command, the console's reply as an image, new error.log/game.log lines and the run mark in a campaign.
+_action_. Run an inline effect through the console: eval_effect <scope> = { <effect> } (no scope: the player). Returns the command, the reply image, new error.log/game.log lines and the run mark in a campaign.
 
 | argument | type | required |
 | --- | --- | --- |
@@ -1848,7 +1849,7 @@ _action_. Execute an inline effect through the console: `eval_effect <scope> = {
 
 ### `hoi4_fire_event`
 
-_action_. Fire an event through the console: `event <id> [TAG]`; then the open event windows are read (hoi4_events: title, text, options). Returns them with new error.log/game.log lines and the run mark in a campaign.
+_action_. Fire an event through the console (event <id> [TAG]), then read the open event windows as hoi4_events does. Returns them, new error.log/game.log lines and the run mark in a campaign.
 
 | argument | type | required |
 | --- | --- | --- |
@@ -1860,7 +1861,7 @@ _action_. Fire an event through the console: `event <id> [TAG]`; then the open e
 
 ### `hoi4_logs`
 
-_read_. Read the game logs (error.log, game.log, system, system_debug (the GUI "illegal position" lines: file, line, element, container), setup, text, exceptions) of the running game's user folder: the lines written since a mark (session = when this server bound the game; console / eval / event = before the last test tool; or ...
+_read_. Read a game log (error, game, system, system_debug for GUI illegal-position lines, setup, text, exceptions) since a mark (session = when the server bound the game; console / eval / event = before the last test tool; or your own set_mark), repeated lines folded with counts, grep a case-insensitive filter; tail gives ...
 
 | argument | type | required |
 | --- | --- | --- |
@@ -1873,7 +1874,7 @@ _read_. Read the game logs (error.log, game.log, system, system_debug (the GUI "
 
 ### `hoi4_screenshot`
 
-_read_. Screenshot of the owned game window: the whole client area, a rectangle [x, y, width, height] in game pixels (1920x1080 frame), or a named panel ("console": the console's output area, found by its frame).
+_read_. Screenshot of the owned game window: the client area, region [x, y, width, height] in game pixels (1920x1080 frame), or panel "console". The PNG is saved under the run folder (screenshots/) with its path returned, and the image is in the answer no wider than max_width (default 960, 0 = full).
 
 | argument | type | required |
 | --- | --- | --- |
@@ -1884,8 +1885,11 @@ _read_. Screenshot of the owned game window: the whole client area, a rectangle 
 
 ### `hoi4_session`
 
-_read_. Which kind of session this is. TESTING (the default: no standing plan, or a plan with mode "test"): every tool is open, the console and the other test tools included, and no FAIR/META rule is checked.
+_read_. The session kind and the tool directory. {} returns session (testing: the default, every tool open, no FAIR/META check; campaign: a standing plan exists, its rules are checked and each test-tool use marks the run), rules, plan, clean_run and marks. tools:true lists the tools not shown now, by domain (a domain name ...
 
 | argument | type | required |
 | --- | --- | --- |
+| `describe` | string or array |  |
 | `probe_automation` | boolean |  |
+| `profile` | testing \| campaign \| full |  |
+| `tools` | boolean or string |  |

@@ -304,6 +304,16 @@ class Supervisor:
         except OSError:
             return ""
 
+    def listed_tools(self):
+        """What the player's client lists: the runtime's active profile (hoi4_session switches it), else every tool."""
+        listed = getattr(self.native, "listed", None)
+        if listed is not None:
+            try:
+                return listed() or self.tools
+            except Exception:  # noqa: BLE001 - a busy or gone runtime: the full list still works
+                pass
+        return self.tools
+
     def start(self):
         """True when the runtime is bound, the lease held and the executor on; False with status "failed"."""
         deadline = self.clock() + self.campaign_wait
@@ -1094,7 +1104,7 @@ def serve(supervisor, address, family, authkey):
                     message = conn.recv()
                     op = message.get("op")
                     if op == "tools":
-                        conn.send({"tools": player_tools(supervisor.tools), "state": supervisor.state})
+                        conn.send({"tools": player_tools(supervisor.listed_tools()), "state": supervisor.state})
                     elif op == "call":
                         conn.send(supervisor.handle(message.get("name"), message.get("args")))
                     elif op == "stop":

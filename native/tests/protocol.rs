@@ -27,7 +27,7 @@ fn geometry_source_option_is_strict_and_defaults_off_before_process_access() {
         assert_eq!(body["error"]["code"], "invalid_arguments");
     }
     let list = server
-        .handle(json!({"jsonrpc":"2.0","id":2,"method":"tools/list"}))
+        .handle(json!({"jsonrpc":"2.0","id":2,"method":"tools/list","params":{"profile":"full"}}))
         .unwrap();
     let tool = list["result"]["tools"]
         .as_array()
@@ -89,7 +89,7 @@ fn production_controls_requires_exact_read_only_target_before_process_access() {
         assert_eq!(body["error"]["code"], "invalid_arguments", "{body}");
     }
     let reply = server
-        .handle(json!({"jsonrpc":"2.0","id":2,"method":"tools/list"}))
+        .handle(json!({"jsonrpc":"2.0","id":2,"method":"tools/list","params":{"profile":"full"}}))
         .unwrap();
     let tool = reply["result"]["tools"]
         .as_array()
@@ -130,7 +130,7 @@ fn completed_focus_query_is_read_only_and_reports_bounded_linux_evidence() {
         assert_eq!(body["error"]["code"], "invalid_arguments", "{body}");
     }
     let list = server
-        .handle(json!({"jsonrpc":"2.0","id":2,"method":"tools/list"}))
+        .handle(json!({"jsonrpc":"2.0","id":2,"method":"tools/list","params":{"profile":"full"}}))
         .unwrap();
     let tool = list["result"]["tools"]
         .as_array()
@@ -167,7 +167,7 @@ fn stdio_is_json_and_notifications_have_no_reply() {
         .unwrap();
     {
         let mut input = child.stdin.take().unwrap();
-        for line in ["{bad".to_owned(),json!({"jsonrpc":"2.0","id":1,"method":"initialize"}).to_string(),json!({"jsonrpc":"2.0","method":"notifications/initialized"}).to_string(),json!({"jsonrpc":"2.0","id":2,"method":"tools/list"}).to_string(),json!({"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"hoi4_send_command","arguments":{"force":1}}}).to_string(),json!({"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"hoi4_overview","arguments":{}}}).to_string()] {writeln!(input,"{line}").unwrap();}
+        for line in ["{bad".to_owned(),json!({"jsonrpc":"2.0","id":1,"method":"initialize"}).to_string(),json!({"jsonrpc":"2.0","method":"notifications/initialized"}).to_string(),json!({"jsonrpc":"2.0","id":2,"method":"tools/list","params":{"profile":"full"}}).to_string(),json!({"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"hoi4_send_command","arguments":{"force":1}}}).to_string(),json!({"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"hoi4_overview","arguments":{}}}).to_string()] {writeln!(input,"{line}").unwrap();}
     }
     let mut stdout = String::new();
     child
@@ -299,7 +299,7 @@ fn focus_search_query_is_read_only_and_reports_bounded_manual_evidence() {
         assert_eq!(body["error"]["code"], "invalid_arguments", "{body}");
     }
     let list = server
-        .handle(json!({"jsonrpc":"2.0","id":2,"method":"tools/list"}))
+        .handle(json!({"jsonrpc":"2.0","id":2,"method":"tools/list","params":{"profile":"full"}}))
         .unwrap();
     let tool = list["result"]["tools"]
         .as_array()
@@ -604,7 +604,7 @@ fn research_folders_tool_is_read_only_empty_arguments_and_capability_is_listed()
         unavailable: None,
     };
     let reply = server
-        .handle(json!({"jsonrpc":"2.0","id":1,"method":"tools/list"}))
+        .handle(json!({"jsonrpc":"2.0","id":1,"method":"tools/list","params":{"profile":"full"}}))
         .unwrap();
     let tool = reply["result"]["tools"]
         .as_array()
@@ -658,7 +658,7 @@ fn selected_focus_detail_query_is_strict_read_only_before_process_access() {
         );
     }
     let list = server
-        .handle(json!({"jsonrpc":"2.0","id":2,"method":"tools/list"}))
+        .handle(json!({"jsonrpc":"2.0","id":2,"method":"tools/list","params":{"profile":"full"}}))
         .unwrap();
     let tool = list["result"]["tools"]
         .as_array()
@@ -684,4 +684,65 @@ fn selected_focus_detail_query_is_strict_read_only_before_process_access() {
         .as_array()
         .unwrap()
         .contains(&json!("own_focus_selected_detail")));
+}
+
+/// Profiles shape tools/list only (tool_profiles.rs): the testing default stays small, every tool
+/// is still callable by name, and hoi4_session reaches the rest.
+#[test]
+fn tool_profiles_list_testing_by_default_and_keep_every_tool_callable() {
+    let server = hoi4_live_native::protocol::Server {
+        process: None,
+        unavailable: None,
+    };
+    let list = |params: Value| {
+        server
+            .handle(json!({"jsonrpc":"2.0","id":2,"method":"tools/list","params":params}))
+            .unwrap()["result"]["tools"]
+            .as_array()
+            .unwrap()
+            .clone()
+    };
+    let size = |tools: &Vec<Value>| serde_json::to_string(tools).unwrap().len();
+    let testing = list(json!({"profile":"testing"}));
+    let campaign = list(json!({"profile":"campaign"}));
+    let full = list(json!({"profile":"full"}));
+    let names: Vec<&str> = testing.iter().filter_map(|t| t["name"].as_str()).collect();
+    assert!(names.contains(&"hoi4_session") && names.contains(&"hoi4_overview"));
+    assert!(!names.contains(&"hoi4_input_geometry"));
+    assert!(size(&testing) < size(&campaign) && size(&campaign) < size(&full));
+    // the offline catalogue: the testing profile's size budget (the owner's context target)
+    let offline = hoi4_live_native::protocol::list_tools_offline();
+    let budget = hoi4_live_native::tool_profiles::filter(
+        offline.clone(),
+        hoi4_live_native::tool_profiles::Profile::Testing,
+    );
+    let chars = serde_json::to_string(&budget["tools"]).unwrap().len();
+    assert!(chars < 15_000, "testing profile grew to {chars} characters");
+    for name in [
+        "hoi4_console",
+        "hoi4_logs",
+        "hoi4_screenshot",
+        "hoi4_check_trigger",
+    ] {
+        assert!(
+            budget["tools"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|t| t["name"] == name),
+            "{name}"
+        );
+    }
+    // not listed, still callable by name: the tool's own argument check answers
+    let reply = server.handle(json!({"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"hoi4_input_geometry","arguments":{"include_source_point":1}}})).unwrap();
+    assert!(reply.to_string().contains("invalid_arguments"), "{reply}");
+    // the directory and one definition on demand
+    let reply = server.handle(json!({"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"hoi4_session","arguments":{"tools":true,"describe":["hoi4_army_move"]}}})).unwrap();
+    let body: Value =
+        serde_json::from_str(reply["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+    assert_eq!(
+        body["described"]["tools"][0]["name"], "hoi4_army_move",
+        "{body}"
+    );
+    assert!(body["directory"]["by_domain"].is_object(), "{body}");
 }

@@ -729,7 +729,7 @@ fn production_lines_protocol_is_read_only_no_foreign_or_action_arguments() {
         assert!(v.to_string().contains("invalid_arguments"));
     }
     let list = s
-        .handle(serde_json::json!({"jsonrpc":"2.0","id":2,"method":"tools/list"}))
+        .handle(serde_json::json!({"jsonrpc":"2.0","id":2,"method":"tools/list","params":{"profile":"full"}}))
         .unwrap();
     let t = list["result"]["tools"]
         .as_array()

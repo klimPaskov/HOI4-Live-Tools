@@ -1236,7 +1236,7 @@ fn service_client(stream: UnixStream, shared: Arc<Shared>) {
                     Arc::new(input),
                 )?;
                 let listed = shared.server.handle_with_commands(
-                    json!({"jsonrpc":"2.0","id":0,"method":"tools/list"}),
+                    json!({"jsonrpc":"2.0","id":0,"method":"tools/list","params":{"profile":"full"}}),
                     Some(&service),
                 );
                 let _ = shared.read_tools.set(framing::read_tools(listed.as_ref()));

@@ -179,7 +179,7 @@ fn construction_target_map_candidate_schema_defaults_to_false_without_new_tool()
         unavailable: None,
     };
     let reply = server
-        .handle(json!({"jsonrpc":"2.0","id":1,"method":"tools/list","params":{}}))
+        .handle(json!({"jsonrpc":"2.0","id":1,"method":"tools/list","params":{"profile":"full"}}))
         .unwrap();
     let tools = reply["result"]["tools"].as_array().unwrap();
     let tool = tools

@@ -56,7 +56,18 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             return Ok(());
         }
         Some("--list-tools") => {
-            println!("{}", hoi4_live_native::protocol::list_tools_offline());
+            // the full catalogue (tools.schema.json is built from it); an optional profile name
+            // prints that profile's listing instead
+            let listing = hoi4_live_native::protocol::list_tools_offline();
+            let listing = match args.next() {
+                None => listing,
+                Some(p) => hoi4_live_native::tool_profiles::filter(
+                    listing,
+                    hoi4_live_native::tool_profiles::Profile::parse(&p)
+                        .ok_or("--list-tools takes testing, campaign or full")?,
+                ),
+            };
+            println!("{listing}");
             return Ok(());
         }
         None => None,
@@ -194,7 +205,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         // HOI4_SERIAL=1 restores the one-lane server for comparison.
         if std::env::var_os("HOI4_SERIAL").is_none() {
             let listed = server.handle_with_commands(
-                serde_json::json!({"jsonrpc":"2.0","id":0,"method":"tools/list"}),
+                serde_json::json!({"jsonrpc":"2.0","id":0,"method":"tools/list","params":{"profile":"full"}}),
                 Some(commands),
             );
             let reads = hoi4_live_native::framing::read_tools(listed.as_ref());

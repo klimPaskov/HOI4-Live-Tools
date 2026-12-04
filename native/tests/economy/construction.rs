@@ -441,7 +441,7 @@ fn construction_protocol_is_read_only_and_rejects_foreign_or_action_arguments() 
         assert!(v.to_string().contains("invalid_arguments"));
     }
     let v = s
-        .handle(json!({"jsonrpc":"2.0","id":1,"method":"tools/list"}))
+        .handle(json!({"jsonrpc":"2.0","id":1,"method":"tools/list","params":{"profile":"full"}}))
         .unwrap();
     let tool = v["result"]["tools"]
         .as_array()

@@ -59,7 +59,7 @@ class ProtocolTests(unittest.TestCase):
         self.assertEqual(out[0]["result"]["protocolVersion"], "2025-06-18")
 
     def test_tools_list_has_schemas(self):
-        out, _ = run_server([INIT, {"jsonrpc": "2.0", "id": 2, "method": "tools/list"}])
+        out, _ = run_server([INIT, {"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {"profile": "full"}}])
         tools_ = by_id(out)[2]["result"]["tools"]
         names = {t["name"] for t in tools_}
         for n in ("hoi4_status", "hoi4_screenshot", "hoi4_console", "hoi4_time", "hoi4_popups", "hoi4_save_query",

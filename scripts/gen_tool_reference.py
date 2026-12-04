@@ -112,6 +112,13 @@ def render(schema):
         f"- **Not live-tested** marks the {untested} tools whose own description says no live test has passed yet.",
         "- Through `hoi4-live-play` two more tools are offered: `hoi4_batch` (several calls in one) and `hoi4_run` "
         "(the state of the running campaign).",
+        "- **Profiles.** A client's tool list is a profile, so it does not load all of this page into its context: "
+        "`testing` (the default in a testing session: the test tools, the reads a tester needs, screenshots, the "
+        "interface inspection and `hoi4_session`), `campaign` (the default once a campaign plan exists: every tool "
+        "but the test tools and the low-level interface probes) or `full`. Every tool works when called by name in "
+        "every profile. `hoi4_session {\"tools\": true}` lists the rest by domain, `{\"describe\": [\"hoi4_x\"]}` "
+        "returns a definition and `{\"profile\": \"full\"}` widens the list; `HOI4_LIVE_TOOLS=testing|campaign|full` "
+        "in the server's environment sets it from the start.",
         "",
         "The Python server for Windows (mod testing and screen-based play) has its own reference: "
         "[tools.md](tools.md).",

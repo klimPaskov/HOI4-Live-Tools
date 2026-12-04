@@ -35,7 +35,8 @@ def offline_tools(prefix, run=subprocess.run):
     listed = []
     if os.path.isfile(binary):
         try:
-            done = run([binary, "--list-tools"], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+            profile = os.environ.get("HOI4_LIVE_TOOLS") or "campaign"
+            done = run([binary, "--list-tools", profile], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                        stderr=subprocess.DEVNULL, timeout=60)
             listed = json.loads(done.stdout.decode("utf-8", errors="replace")).get("tools") or []
         except (OSError, ValueError, subprocess.TimeoutExpired, AttributeError):

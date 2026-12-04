@@ -40,6 +40,24 @@ file and key), the evidence (the tool's answer, the `error.log` line, the game d
 | Read | `hoi4_state`, `hoi4_briefing`, `hoi4_logs`, `hoi4_save_query`, `hoi4_screenshot` | the read tools (economy, research, focus, armies, wars, events, alerts, the interface tree), `hoi4_logs` and `hoi4_screenshot` |
 | Report | `hoi4_scenario`, `hoi4_smoke_namespace` | `hoi4-live report` for a run with a plan |
 
+### Which tools your client lists (profiles)
+
+A coding client loads every listed tool definition into the model's context before the first call, so the server
+lists a **profile**, not the whole catalogue:
+
+| Profile | Listed | When |
+| --- | --- | --- |
+| `testing` | the test tools (console, effects, events, trigger checks), logs, screenshots, the reads a tester needs, the interface inspection, time and the session tool | the default in a testing session |
+| `campaign` | every tool except the test tools (and, on macOS, the low-level interface probes) | the default once a campaign plan exists (`HOI4_LIVE_MODE=campaign` on Windows) |
+| `full` | everything | on request |
+
+A tool that is not listed **still works when called by name**; the profile changes only the list, never what is
+allowed or the campaign rules. To see or widen the rest: `hoi4_session` on macOS (`hoi4_status` on Windows) with
+`{"tools": true}` lists the unlisted tools by domain (`{"tools": "army"}` adds each one's purpose),
+`{"describe": ["hoi4_army_move"]}` returns full definitions and `{"profile": "full"}` lists everything from the
+client's next tool list. To start with another profile, set `HOI4_LIVE_TOOLS=testing|campaign|full` in the server's
+environment (Windows also reads `tool_profile` in `config.json`). Sizes on 4 Dec 2026: see the tool reference.
+
 ### What is proven and what is only written
 
 - **Windows (Python server):** the test tools ran live in earlier releases. The default is now testing mode
