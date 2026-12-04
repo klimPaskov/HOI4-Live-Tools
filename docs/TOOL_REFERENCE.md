@@ -1449,6 +1449,8 @@ _read_. Own air wings and air bases read from game memory (no panel, no input, n
 
 | argument | type | required |
 | --- | --- | --- |
+| `abroad` | boolean |  |
+| `host` | string |  |
 | `wing` | string |  |
 
 ### `hoi4_air_attach`
@@ -1491,6 +1493,7 @@ _action_. Rebase one own air wing to the air base of a state with ordinary input
 | argument | type | required |
 | --- | --- | --- |
 | `bulk` | boolean |  |
+| `host` | string |  |
 | `no_mouse` | boolean |  |
 | `state_id` | integer | yes |
 | `wing` | string |  |

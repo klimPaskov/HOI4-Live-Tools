@@ -311,6 +311,9 @@ mod plan_air;
 #[allow(dead_code)]
 #[path = "plan_air_rules.rs"]
 mod plan_air_rules;
+/// Air volunteers: our best wings rebased to the helped country's air base, flown there, brought home (builder 234).
+#[path = "plan_air_volunteers.rs"]
+mod plan_air_volunteers;
 /// Airborne drops as a standing opportunity rule (`airborne`): reach, the air over the target, FAIR link-up.
 #[path = "plan_airborne.rs"]
 mod plan_airborne;

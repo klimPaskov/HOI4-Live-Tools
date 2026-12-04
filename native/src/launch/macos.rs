@@ -1156,7 +1156,7 @@ pub fn mac_tool_list() -> Vec<Value> {
         json!({"name":"hoi4_army_commander","description":"Assign a general (by the full name hoi4_commanders lists, a part of it that names one commander only such as the surname, or the character id) to an own army, or a field marshal to an own army group (use the army group's name), from the panel's commander list. Verified when the army's commander is that general. Refused before any click with army_unknown (lists valid armies/groups), unknown_commander (5 closest names) or commander_unavailable (already leads another army/group; pass reassign: true to move them).","inputSchema":{"type":"object","properties":{"army":{"type":"string"},"general":{"type":"string"},"reassign":{"type":"boolean"},"request_id":{"type":"string"},"lease_token":{"type":"string"}},"required":["army","general","request_id","lease_token"],"additionalProperties":false}}),
         json!({"name":"hoi4_air_wings","description":"Own air wings with air base, assigned region and missions, from the Air Forces Overview (opens it). Changes nothing in the game.","inputSchema":{"type":"object","properties":{"lease_token":{"type":"string"}},"required":["lease_token"],"additionalProperties":false}}),
         json!({"name":"hoi4_air_mission","description":"Give an own air wing (exact name) a mission over a strategic air region with the game's ordinary controls: wing row of the Air Forces Overview (L), the mission button, the Find view centres `state_id` (any state inside the wanted region) and a right click assigns. Pass `region` (region id or display name, e.g. 'Eastern Germany') instead of or with `state_id`: the state is then chosen from the game's files and the result is verified to be that region; a sea region (no state in it, e.g. 'English Channel') is reached by centring the nearest state and clicking the region's own sea provinces on screen. Missions: air_superiority, cas, interception, strategic_bombing, naval_strike, kamikaze, port_strike, logistics_strike, air_supply, training, naval_mines, naval_minesweeping, recon, naval_patrol. Typed refusals before input: wing_unknown, wing_ambiguous, invalid_arguments (unknown mission), region_unknown, region_state_mismatch; the game's own disabling (mission not offered / needs more planes) surfaces as invalid_target. Verified from the wing's mission mask and region id in memory (hoi4_air). No percent or intensity control exists in the game's air UI; aggressiveness and day/night are per-wing cycle buttons not driven by this tool. Training needs neither state_id nor region (the first wing's own base state stands in).","inputSchema":{"type":"object","properties":{"wing":{"type":"string","maxLength":128},"wings":{"type":"array","items":{"type":"string","maxLength":128},"minItems":1,"maxItems":24,"description":"Several wings (instead of wing) given the same mission over the same region in one input sequence: selected together in the overview (a click, then Shift+clicks), one mission click, one region click; a wing the selection does not take is ordered alone. The receipt is Verified when all fly it, Diverged when some do (detail.wings names each, result.failed says why)"},"mission":{"type":"string"},"state_id":{"type":"integer","minimum":1,"maximum":4095},"region":{"anyOf":[{"type":"string","maxLength":96},{"type":"integer","minimum":1,"maximum":4095}]},"bulk":{"type":"boolean","description":"With wings: the bases whose every wing is listed are ordered by one click on the base circle (it selects all its wings), one mission or rebase order for all, read back at the end; the other wings and any the base order missed take the single path in the same call. Off until its live probe passes."},"no_mouse":{"type":"boolean","description":"When the in-process module takes the order and hands it back (its own refusal or no answer), end with mouse_declined instead of driving the mouse (the executor sets it in war turns); without the module the mouse path runs as usual"},"request_id":{"type":"string"},"lease_token":{"type":"string"}},"required":["mission","request_id","lease_token"],"additionalProperties":false}}),
-        json!({"name":"hoi4_air_rebase","description":"Rebase one own air wing to the air base of a state with ordinary input: strategic air map (F3), the wing's row of the Air Forces Overview, the Find view centres `state_id`, the base's circle is located from the game's own map icon objects and right clicked. The wing flies a transfer (status 'To <base>'); verified from the wing's transfer destination in memory (hoi4_air `transfer_to_base_id`), the base id changes on arrival. Typed refusals before any input: wing_unknown, wing_ambiguous, air_base_unknown (state without an own air base; lists own base states), nothing_to_change (already based or already flying there), air_base_full (capacity minus wings stationed or incoming). The game set no range limit on a transfer in the test (a 570 km fighter wing was accepted 207 map units away); if it refuses anyway the tool reports rebase_refused. Map mode is restored afterwards.","inputSchema":{"type":"object","properties":{"wings":{"type":"array","items":{"type":"string","maxLength":128},"minItems":1,"maxItems":24,"description":"Several wings (instead of wing) to the same base in one call: one air mode, each selected and right-clicked onto the base in turn (the camera stays on the base). Verified when all transfer, Diverged when some do (detail.wings, result.failed)"},"wing":{"type":"string","maxLength":128},"state_id":{"type":"integer","minimum":1,"maximum":4095},"bulk":{"type":"boolean","description":"With wings: the bases whose every wing is listed are ordered by one click on the base circle (it selects all its wings), one mission or rebase order for all, read back at the end; the other wings and any the base order missed take the single path in the same call. Off until its live probe passes."},"no_mouse":{"type":"boolean","description":"When the in-process module takes the order and hands it back (its own refusal or no answer), end with mouse_declined instead of driving the mouse (the executor sets it in war turns); without the module the mouse path runs as usual"},"request_id":{"type":"string"},"lease_token":{"type":"string"}},"required":["state_id","request_id","lease_token"],"additionalProperties":false}}),
+        json!({"name":"hoi4_air_rebase","description":"Rebase one own air wing to the air base of a state with ordinary input: strategic air map (F3), the wing's row of the Air Forces Overview, the Find view centres `state_id`, the base's circle is located from the game's own map icon objects and right clicked. The wing flies a transfer (status 'To <base>'); verified from the wing's transfer destination in memory (hoi4_air `transfer_to_base_id`), the base id changes on arrival. Typed refusals before any input: wing_unknown, wing_ambiguous, air_base_unknown (state without an own air base; lists own base states), nothing_to_change (already based or already flying there), air_base_full (capacity minus wings stationed or incoming). The game set no range limit on a transfer in the test (a 570 km fighter wing was accepted 207 map units away); if it refuses anyway the tool reports rebase_refused. Map mode is restored afterwards.","inputSchema":{"type":"object","properties":{"wings":{"type":"array","items":{"type":"string","maxLength":128},"minItems":1,"maxItems":24,"description":"Several wings (instead of wing) to the same base in one call: one air mode, each selected and right-clicked onto the base in turn (the camera stays on the base). Verified when all transfer, Diverged when some do (detail.wings, result.failed)"},"wing":{"type":"string","maxLength":128},"state_id":{"type":"integer","minimum":1,"maximum":4095},"host":{"type":"string","maxLength":8,"description":"Air volunteers: the country tag (or ?<index>) whose air base in state_id the wings go to; the game's own check decides (its air-volunteer permission, asked by the send-volunteers dialog's 'Send Air Volunteers' box, and its wing cap). Without host only own bases are destinations"},"bulk":{"type":"boolean","description":"With wings: the bases whose every wing is listed are ordered by one click on the base circle (it selects all its wings), one mission or rebase order for all, read back at the end; the other wings and any the base order missed take the single path in the same call. Off until its live probe passes."},"no_mouse":{"type":"boolean","description":"When the in-process module takes the order and hands it back (its own refusal or no answer), end with mouse_declined instead of driving the mouse (the executor sets it in war turns); without the module the mouse path runs as usual"},"request_id":{"type":"string"},"lease_token":{"type":"string"}},"required":["state_id","request_id","lease_token"],"additionalProperties":false}}),
         json!({"name":"hoi4_air_wing_create","description":"Found a new air wing from reserve aircraft at an own air base: strategic air map, Find view centres `state_id`, left click on the base circle, the N shortcut ('Add new Air Wing'), the reserve row of `aircraft` (variant name such as 'Ju 86' or class name such as 'Inter-War Fighter', case-insensitive) moves up to 100 planes of that variant into the wing (the game's own limit per click), Ok. Reserve aircraft come from production or from disbanding a wing. Typed refusals: air_base_unknown, air_base_full (before input); no_reserve_aircraft (the game refuses the window when the reserve is empty), aircraft_not_in_reserve (lists what is in reserve), aircraft_ambiguous, create_unavailable (Ok disabled, e.g. no manpower) while driving; nothing is created in those cases. Verified from the new wing's name appearing at that base in memory (hoi4_air). The wing gets the game's default name and 'Deploying from Reserves' status.","inputSchema":{"type":"object","properties":{"state_id":{"type":"integer","minimum":1,"maximum":4095},"aircraft":{"type":"string","maxLength":96},"request_id":{"type":"string"},"lease_token":{"type":"string"}},"required":["state_id","aircraft","request_id","lease_token"],"additionalProperties":false}}),
         json!({"name":"hoi4_air_wing_disband","description":"Disband one own air wing (row of the Air Forces Overview, toolbar Disband, OK of the confirmation); all its equipment returns to the reserve. Typed refusals before input: wing_unknown, wing_ambiguous; disband_unavailable if the game disables the button. Verified from the wing's absence in memory (hoi4_air).","inputSchema":{"type":"object","properties":{"wing":{"type":"string","maxLength":128},"request_id":{"type":"string"},"lease_token":{"type":"string"}},"required":["wing","request_id","lease_token"],"additionalProperties":false}}),
         json!({"name":"hoi4_air_wing_split","description":"Split one own air wing in two halves with the toolbar's Split button (shortcut D) after selecting it in the Air Forces Overview: the original keeps half of its aircraft, a new wing of the same type, base and orders takes the rest and gets the game's default name. Typed refusals before input: wing_unknown, wing_ambiguous, wing_in_transfer, nothing_to_change (fewer than 2 aircraft); split_unavailable if the game disables the button. Verified from memory: one more wing at the base and fewer aircraft in the original. This and hoi4_air_wing_create (up to 100 aircraft per click) are the ways to size wings; hoi4_air_wing_merge joins them again.","inputSchema":{"type":"object","properties":{"wing":{"type":"string","maxLength":128},"request_id":{"type":"string"},"lease_token":{"type":"string"}},"required":["wing","request_id","lease_token"],"additionalProperties":false}}),
@@ -6969,7 +6969,7 @@ impl MacClock {
                         && args.get("state_id").is_none()
                         && args.get("region").is_none()
                     {
-                        let (_, own_wings) = airact::own(process)?;
+                        let (_, own_wings) = airact::own_ext(process, true, None)?;
                         let base = own_wings
                             .iter()
                             .find(|w| w.name == wings[0])
@@ -7009,6 +7009,7 @@ impl MacClock {
                             "wing",
                             "wings",
                             "state_id",
+                            "host",
                             "bulk",
                             "no_mouse",
                             "request_id",
@@ -7111,7 +7112,42 @@ impl MacClock {
             let process: &dyn Process = &fence;
             let keys = &bounded_keys;
             let retry = actions.receipt_exists(id);
+            // builder 234: a rebase to the country we volunteer for (`host`), and a wing stationed
+            // abroad (a volunteer) named in an order, read the other countries' air bases too
+            let host: Option<String> = match args.get("host") {
+                None => None,
+                Some(v) => Some(
+                    v.as_str()
+                        .filter(|t| volunteers::valid_tag(t))
+                        .ok_or_else(|| {
+                            Error::new(
+                                "invalid_arguments",
+                                "host must be a country tag or ?<index>",
+                            )
+                        })?
+                        .to_string(),
+                ),
+            };
+            let named: Vec<String> = match &op {
+                Air::Mission { wings, .. } | Air::Rebase { wings, .. } => wings.clone(),
+                Air::Disband { wing } | Air::Hold { wing } | Air::Split { wing } => {
+                    vec![wing.clone()]
+                }
+                Air::Merge { wing, .. } => vec![wing.clone()],
+                Air::Create { .. } => Vec::new(),
+            };
             let (bases, wings) = airact::own(process)?;
+            let abroad = named.iter().any(|n| {
+                !wings
+                    .iter()
+                    .any(|w| w.name.trim().eq_ignore_ascii_case(n.trim()))
+            });
+            let (bases, wings) = if abroad || host.is_some() {
+                airact::own_ext(process, abroad, host.as_deref())?
+            } else {
+                (bases, wings)
+            };
+            let own_now = || airact::own_ext(process, abroad, host.as_deref());
             // Pure refusals first; the plan of an already journaled request is never rebuilt.
             let mut rebase_plan = None;
             let mut create_plan = None;
@@ -7203,7 +7239,7 @@ impl MacClock {
             };
             let info = std::cell::RefCell::new(Value::Null);
             let mut settle = || {
-                let (bases_now, wings_now) = airact::own(process)?;
+                let (bases_now, wings_now) = own_now()?;
                 let snap_of = |n: &str| wings_now.iter().find(|w| w.name == n).map(airact::snap);
                 Ok(match &op {
                     Air::Mission { wings, mask, region, .. } if wings.len() > 1 => {
@@ -7322,7 +7358,7 @@ impl MacClock {
                     ));
                 }
                 if let Some(ch) = air_route.as_mut() {
-                    let mut reread = || airact::own(process).ok().map(|(_, w)| w);
+                    let mut reread = || own_now().ok().map(|(_, w)| w);
                     let done = match &op {
                         Air::Mission {
                             wings: names,
@@ -7473,7 +7509,7 @@ impl MacClock {
             };
             let receipt =
                 actions.execute_with(id, &epoch, action, &mut settle, &mut dispatch, true)?;
-            let (_, after) = airact::own(process)?;
+            let (_, after) = own_now()?;
             let after_rows: Vec<Value> = match &op {
                 Air::Mission { wings: names, .. } | Air::Rebase { wings: names, .. } => after
                     .iter()

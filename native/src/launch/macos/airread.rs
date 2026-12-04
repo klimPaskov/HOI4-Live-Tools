@@ -239,6 +239,36 @@ pub(super) fn bases_and_wings_owned(
     Ok((bases, wings))
 }
 
+/// builder 234: own wings at other countries' air bases (air volunteers: the game keeps a wing
+/// sent abroad in the host's air base, in a container owned by us). Every other strategic slot
+/// is walked; a slot whose read fails is skipped (another country's table is not ours to judge).
+pub(super) fn wings_abroad(r: &Reader<'_>, image: u64, own: u64, owner: i32) -> Vec<Wing> {
+    let Ok(slots) = fleetmem::strategic_slots(r, image, GS_AIR_MANAGER, AIR_BY_COUNTRY) else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for slot in slots.into_iter().filter(|s| *s != own) {
+        if let Ok((_, wings)) = bases_and_wings_owned(r, image, slot, Some(owner)) {
+            out.extend(wings);
+        }
+    }
+    out
+}
+/// builder 234: the air bases of the country `tag` (a three-letter tag or `?<index>`) and our own
+/// wings stationed there.
+pub(super) fn host_bases(r: &Reader<'_>, image: u64, tag: &str) -> Result<(Vec<Base>, Vec<Wing>)> {
+    let index = super::diplomacy_state::tag_index_of(r, image, tag)?;
+    let owner = fleetmem::own_tag(r, image)?;
+    if index == owner {
+        return Err(Error::new(
+            "invalid_arguments",
+            "host names our own country",
+        ));
+    }
+    let slot = fleetmem::strategic_of_tag(r, image, GS_AIR_MANAGER, AIR_BY_COUNTRY, index)
+        .map_err(|_| Error::new("air_base_unknown", format!("{tag} has no air bases")))?;
+    bases_and_wings_owned(r, image, slot, Some(owner))
+}
 /// Mission names set in `mask` (bit n = toolbar frame n + 1).
 /// Training runs with no region (region 0, the bit set): the game shows "Pilot Exercises".
 /// The training mission's bit in a wing's mission mask (from the mission list; 0 when it has none).
@@ -367,19 +397,65 @@ pub(super) fn tool(process: &dyn Process, args: &Map<String, Value>) -> Result<V
     if filter.is_some_and(|f| f.len() > 64 || f.chars().any(char::is_control)) {
         return Err(Error::new("invalid_arguments", "Invalid wing filter"));
     }
-    let (bases, wings) = super::ui::read(process, |r, image| {
+    let host = args.get("host").and_then(Value::as_str);
+    if host.is_some_and(|t| !super::volunteers::valid_tag(t)) {
+        return Err(Error::new(
+            "invalid_arguments",
+            "host must be a country tag or ?<index>",
+        ));
+    }
+    let abroad = host.is_some() || args.get("abroad").and_then(Value::as_bool) == Some(true);
+    let (bases, mut wings, hosted) = super::ui::read(process, |r, image| {
         let own = fleetmem::own_strategic(r, image, GS_AIR_MANAGER, AIR_BY_COUNTRY)?;
-        bases_and_wings(r, image, own)
+        let (bases, mut wings) = bases_and_wings(r, image, own)?;
+        if abroad {
+            let owner = fleetmem::own_tag(r, image)?;
+            wings.extend(wings_abroad(r, image, own, owner));
+        }
+        let hosted = match host {
+            Some(t) => Some(host_bases(r, image, t)?.0),
+            None => None,
+        };
+        Ok((bases, wings, hosted))
     })?;
     let dir = process
         .identity()
         .and_then(|i| super::mapdata::game_dir(&i.exe).ok());
     let names = dir.as_ref().map(|d| region_names(d)).unwrap_or_default();
     let geo = dir.as_ref().and_then(|d| super::aircover::geometry(d));
-    Ok(view(&bases, &wings, &names, filter, geo.as_deref()))
+    let home: std::collections::HashSet<i32> = bases.iter().map(|b| b.id).collect();
+    let mut out = view(&bases, &wings, &names, filter, geo.as_deref());
+    if abroad {
+        // a wing at a base that is not ours is abroad (a volunteer)
+        if let Some(rows) = out["wings"].as_array_mut() {
+            for row in rows {
+                let at = row["air_base"]["base_id"].as_i64().unwrap_or(-1) as i32;
+                row["abroad"] = json!(!home.contains(&at));
+            }
+        }
+        wings.retain(|w| !home.contains(&w.base_id));
+    }
+    if let (Some(tag), Some(hb)) = (host, hosted) {
+        let rows: Vec<Value> = hb
+            .iter()
+            .map(|b| {
+                let used: i32 = wings
+                    .iter()
+                    .filter(|w| w.base_id == b.id || w.transfer_base_id == b.id)
+                    .map(|w| w.planes)
+                    .sum();
+                json!({"base_id":b.id,"state_id":b.state,"province":b.province,
+                    "region":b.region_id.map(|id| json!({"id":id,"name":names.get(&id)})),
+                    "capacity":b.capacity,"own_planes":used})
+            })
+            .collect();
+        out["host"] = json!({"tag": tag, "air_bases": rows,
+            "note": "the host's air bases (capacity is the base's whole capacity; own_planes our planes there or flying there)"});
+    }
+    Ok(out)
 }
 pub(super) fn schema() -> Value {
-    json!({"name":"hoi4_air","description":"Own air wings and air bases read from game memory (no panel, no input, never pauses). Per wing: name, unit type (light/medium/heavy plane), aircraft type and variant, aircraft count, manpower, air base (id and state), missions set (bitmask decoded with the toolbar order) and assigned strategic region. Per air base: state, level (capacity/200), capacity, aircraft stationed, free capacity and the wings there. Mission mask bits (air superiority 1, CAS 2, interception 4, strategic bombing 8) and the region (pointer at wing +0xb8, null while the wing stands by after Hold) were validated against the Air Forces Overview after own orders on 26 October 2026; the mask keeps the last mission after Hold, so judge by `region`; `transfer_to_base_id` is the destination base id while a wing flies a transfer (arrival moves the base). Orders: hoi4_air_mission, hoi4_air_rebase, hoi4_air_wing_create/disband/split/merge, hoi4_air_hold; hoi4_air_regions groups the same data by region.","inputSchema":{"type":"object","properties":{"wing":{"type":"string","maxLength":64,"description":"Only wings whose name contains this text"}},"additionalProperties":false}})
+    json!({"name":"hoi4_air","description":"Own air wings and air bases read from game memory (no panel, no input, never pauses). Per wing: name, unit type (light/medium/heavy plane), aircraft type and variant, aircraft count, manpower, air base (id and state), missions set (bitmask decoded with the toolbar order) and assigned strategic region. Per air base: state, level (capacity/200), capacity, aircraft stationed, free capacity and the wings there. Mission mask bits (air superiority 1, CAS 2, interception 4, strategic bombing 8) and the region (pointer at wing +0xb8, null while the wing stands by after Hold) were validated against the Air Forces Overview after own orders on 26 October 2026; the mask keeps the last mission after Hold, so judge by `region`; `transfer_to_base_id` is the destination base id while a wing flies a transfer (arrival moves the base). Orders: hoi4_air_mission, hoi4_air_rebase, hoi4_air_wing_create/disband/split/merge, hoi4_air_hold; hoi4_air_regions groups the same data by region.","inputSchema":{"type":"object","properties":{"wing":{"type":"string","maxLength":64,"description":"Only wings whose name contains this text"},"abroad":{"type":"boolean","description":"Also own wings stationed at other countries' air bases (air volunteers), each marked abroad"},"host":{"type":"string","maxLength":8,"description":"A country tag (or ?<index>): its air bases under host.air_bases (state, region, capacity, our planes there); implies abroad"}},"additionalProperties":false}})
 }
 
 #[cfg(test)]

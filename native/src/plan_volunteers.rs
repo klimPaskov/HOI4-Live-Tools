@@ -129,9 +129,13 @@ fn rows_step(
         let ended = !row["until"].is_null() && holds(state, &row["until"]);
         let sent = state.skipped(now, SENT, &id);
         if kind == "air" {
-            notes.push(format!(
-                "{id}: air volunteers are a rebase of wings to {base}'s air base (hoi4_air_rebase)"
-            ));
+            // builder 234: a rebase of our best wings to the helped country's air base, their
+            // missions there, the move forward and home (plan_air_volunteers.rs)
+            if let Some(step) = super::plan_air_volunteers::air_row(
+                state, tools, plan, row, &id, &base, ended, lease, now, &mut notes,
+            )? {
+                return Ok(Some(step));
+            }
             continue;
         }
         // a force row checks its own weekly retry at the send (raising and leading go on meanwhile)

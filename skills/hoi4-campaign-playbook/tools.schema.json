@@ -76,6 +76,15 @@
    "inputSchema": {
     "additionalProperties": false,
     "properties": {
+     "abroad": {
+      "description": "Also own wings stationed at other countries' air bases (air volunteers), each marked abroad",
+      "type": "boolean"
+     },
+     "host": {
+      "description": "A country tag (or ?<index>): its air bases under host.air_bases (state, region, capacity, our planes there); implies abroad",
+      "maxLength": 8,
+      "type": "string"
+     },
      "wing": {
       "description": "Only wings whose name contains this text",
       "maxLength": 64,
@@ -226,6 +235,11 @@
      "bulk": {
       "description": "With wings: the bases whose every wing is listed are ordered by one click on the base circle (it selects all its wings), one mission or rebase order for all, read back at the end; the other wings and any the base order missed take the single path in the same call. Off until its live probe passes.",
       "type": "boolean"
+     },
+     "host": {
+      "description": "Air volunteers: the country tag (or ?<index>) whose air base in state_id the wings go to; the game's own check decides (its air-volunteer permission, asked by the send-volunteers dialog's 'Send Air Volunteers' box, and its wing cap). Without host only own bases are destinations",
+      "maxLength": 8,
+      "type": "string"
      },
      "lease_token": {
       "type": "string"

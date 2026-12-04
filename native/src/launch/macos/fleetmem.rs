@@ -310,9 +310,46 @@ pub(super) fn own_strategic(
     manager_field: u64,
     table_field: u64,
 ) -> Result<u64> {
+    let tag = own_tag(r, image)?;
+    strategic_of_tag(r, image, manager_field, table_field, tag)
+}
+/// builder 234: every non-empty entry of a strategic manager's per-country table (another
+/// country's air bases hold the containers of wings sent there as volunteers). Bounded.
+pub(super) fn strategic_slots(
+    r: &Reader<'_>,
+    image: u64,
+    manager_field: u64,
+    table_field: u64,
+) -> Result<Vec<u64>> {
     let g = game::layout(r);
     let gs = r.u64(image + g.gs_global)?;
-    let tag = r.i32(gs + g.player_tag)?;
+    let abi = r.string_abi();
+    let manager = r.u64(gs + fld(abi, &GAME_STATE, manager_field)?)?;
+    let (_, table, count) =
+        r.array_header(manager + fld(abi, &manager_class(manager_field), table_field)?)?;
+    if count > 4096 {
+        return Err(Error::new("invalid_array", "Strategic table exceeds bound"));
+    }
+    let mut out = Vec::new();
+    for i in 0..count as u64 {
+        let p = r.u64(table + 8 * i)?;
+        if p != 0 {
+            out.push(p);
+        }
+    }
+    Ok(out)
+}
+/// The entry of a strategic manager's per-country table for the country with tag index `tag`
+/// (tag -> country index -> pointer).
+pub(super) fn strategic_of_tag(
+    r: &Reader<'_>,
+    image: u64,
+    manager_field: u64,
+    table_field: u64,
+    tag: i32,
+) -> Result<u64> {
+    let g = game::layout(r);
+    let gs = r.u64(image + g.gs_global)?;
     let (_, index_data, index_count) = r.array_header(gs + g.tag_country_index)?;
     if tag < 1 || tag as usize >= index_count {
         return Err(Error::new(

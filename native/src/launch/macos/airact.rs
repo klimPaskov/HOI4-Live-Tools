@@ -43,6 +43,38 @@ pub(super) fn own(process: &dyn Process) -> Result<(Vec<Base>, Vec<Wing>)> {
         airread::bases_and_wings(r, image, own)
     })
 }
+/// builder 234: own bases and wings, and with `abroad` our wings at other countries' air bases
+/// (air volunteers) too, with `host` that country's air bases as destinations (a rebase to the
+/// country we volunteer for). Without either the same as [`own`].
+pub(super) fn own_ext(
+    process: &dyn Process,
+    abroad: bool,
+    host: Option<&str>,
+) -> Result<(Vec<Base>, Vec<Wing>)> {
+    if !abroad && host.is_none() {
+        return own(process);
+    }
+    read(process, |r, image| {
+        let own =
+            fleetmem::own_strategic(r, image, fleetmem::GS_AIR_MANAGER, fleetmem::AIR_BY_COUNTRY)?;
+        let (mut bases, mut wings) = airread::bases_and_wings(r, image, own)?;
+        let owner = fleetmem::own_tag(r, image)?;
+        for w in airread::wings_abroad(r, image, own, owner) {
+            if !wings.iter().any(|x| x.address == w.address) {
+                wings.push(w);
+            }
+        }
+        if let Some(tag) = host {
+            let (hb, _) = airread::host_bases(r, image, tag)?;
+            for b in hb {
+                if !bases.iter().any(|x| x.id == b.id) {
+                    bases.push(b);
+                }
+            }
+        }
+        Ok((bases, wings))
+    })
+}
 /// One own wing by exact name, straight from memory.
 pub(super) fn own_wing(
     r: &crate::memory::Reader<'_>,
