@@ -3704,21 +3704,23 @@ pub(super) fn idle_holds(
 /// The most states one area defence takes (the tool's own bound, `hoi4_army_area_defense`).
 const STATION_STATES: usize = 8;
 
-/// The states an army garrisons as its station: its layout role's `guard_states_in_order`, else
-/// the role's `covers`, else the role's `state`; an army with no role holds the states its
-/// divisions stand in (its home area), else its main state. At most STATION_STATES, in that
-/// order, each once; pure.
+/// The states an army garrisons as its station: its layout role's posts (`guard_states_in_order`)
+/// first, then the rest of the sector the role covers (`covers`), else the role's `state`; an army
+/// with no role holds the states its divisions stand in (its home area), else its main state. At
+/// most STATION_STATES, in that order, each once; pure. (fx193b, 1939.02.18: Armee West Süd's
+/// posts are 978, 50 and 53; the French border state 42 is only in its `covers` and stood empty.)
 pub(super) fn station_states(plan: &Value, hint: &str, row: &Value) -> Vec<i64> {
     let entry = list(plan, "army_layout")
         .iter()
         .find(|e| !hint.is_empty() && text(&e["name_hint"]) == hint);
     let from_role = entry
         .map(|e| {
-            ["guard_states_in_order", "covers"]
-                .iter()
-                .map(|k| ints(&e[*k]))
-                .find(|v| !v.is_empty())
-                .unwrap_or_else(|| e["state"].as_i64().into_iter().collect())
+            let mut v = ints(&e["guard_states_in_order"]);
+            v.extend(ints(&e["covers"]));
+            if v.is_empty() {
+                v.extend(e["state"].as_i64());
+            }
+            v
         })
         .unwrap_or_default();
     let all = if from_role.is_empty() {
@@ -3745,7 +3747,11 @@ pub(super) fn station_states(plan: &Value, hint: &str, row: &Value) -> Vec<i64> 
 /// all 7 armies without an order and 20, 20 and 19 divisions in single provinces (6257, 6488,
 /// 11505), the deploy province 3545 at headroom -4.3 with 13. A front would face a neighbour in
 /// peace and add lines beside the operations' own; a fallback line needs its execution; the area
-/// defence is neither. One order per call; a refused order is tried again a day later, at most
+/// defence is neither. The plan's `war.reserve` is no exception: it keeps the war step from
+/// driving an army into an attack or a move, and a station is the hold of the army's own role
+/// (fx193b: Armee West Süd, the French border's guard, is the film plan's reserve). Only the
+/// armies the player ordered directly (`reserve`: the autopilot's claims) are left alone. One order
+/// per call; a refused order is tried again a day later, at most
 /// IDLE_HOLD_TRIES times; a deferred one goes in the next input turn. `war.stations: false` turns
 /// it off.
 #[allow(clippy::too_many_arguments)]

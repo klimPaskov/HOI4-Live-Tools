@@ -7699,7 +7699,7 @@
           "type": "boolean",
           "default": true,
           "x-owner": "executor",
-          "description": "true: every army with a general and no order (and no group front over it) that no operation, strike, layout march or war step has taken and that stands in contact with no enemy holds its station by one area defence: its army_layout role's guard_states_in_order, else covers, else state; an army without a role holds the states it stands in (at most 8). New divisions put into the army take its order. false: no station orders"
+          "description": "true: every army with a general and no order (and no group front over it) that no operation, strike, layout march or war step has taken and that stands in contact with no enemy holds its station by one area defence, in peace only (a validated war list with no enemy, no prepare_against): its army_layout role's guard_states_in_order, then the rest of its covers, else its state; an army without a role holds the states it stands in (at most 8). war.reserve does not exempt an army (a station is no attack and no move of the war step); armies the player ordered directly do. New divisions put into the army take its order. false: no station orders"
         },
         "land_orders": {
           "type": "boolean",

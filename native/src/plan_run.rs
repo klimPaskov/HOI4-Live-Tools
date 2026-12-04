@@ -7160,9 +7160,10 @@ fn stations_step(
     }
     let roster = tools.call("hoi4_armies", &json!({"threat": false}))?;
     let wars = tools.call("hoi4_wars", &json!({})).unwrap_or(Value::Null);
-    let mut reserve = strings(&plan["war"], "reserve");
+    // the armies the player ordered directly stay the player's (the plan's `war.reserve` is the
+    // war step's list, not a station's)
     let claim = plan["war"]["player_claim_seconds"].as_u64().unwrap_or(300);
-    reserve.extend(crate::autopilot::autopilot().claimed(Duration::from_secs(claim)));
+    let reserve = crate::autopilot::autopilot().claimed(Duration::from_secs(claim));
     let out = plan_operation::stations(state, tools, plan, &roster, &wars, &reserve, lease, now)?;
     if out.is_none() {
         state.skip(now, "stations", "x", DAY);
@@ -23968,7 +23969,11 @@ mod tests {
             {"name_hint": "C", "state": 5, "covers": [5, 6, 7, 8, 9, 10, 11, 12, 13, 14]},
             {"name_hint": "S", "state": 5}]});
         let row = json!({"main_state": 55, "states": {"55": 18, "54": 2}});
-        assert_eq!(plan_operation::station_states(&plan, "G", &row), vec![9, 8]);
+        // the posts first, then the rest of the sector
+        assert_eq!(
+            plan_operation::station_states(&plan, "G", &row),
+            vec![9, 8, 5, 6]
+        );
         assert_eq!(
             plan_operation::station_states(&plan, "C", &row),
             vec![5, 6, 7, 8, 9, 10, 11, 12],
@@ -24005,8 +24010,9 @@ mod tests {
             ("Panzergruppe", 66, divs(53, 4, 66)),
             ("Army 9", 70, divs(57, 2, 70)),
         ]);
-        // land orders on (the film plan's default), the operation prepares only from July 1939
-        let plan = json!({"war": {},
+        // land orders on (the film plan's default), the operation prepares only from July 1939;
+        // the plan's `war.reserve` (the war step's: no attack, no move) still gets its station
+        let plan = json!({"war": {"reserve": ["Armee Mitte"]},
             "army_layout": [
                 {"name_hint": "L_mitte", "state": 66, "covers": [66, 68, 64]},
                 {"name_hint": "L_pz", "state": 64, "role": "strike"}],
