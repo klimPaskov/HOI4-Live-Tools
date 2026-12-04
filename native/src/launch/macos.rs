@@ -11367,7 +11367,10 @@ fn front_in_process(
                 format!("order {order} is not in {army}'s plan"),
             ));
         }
-        let req = inproc_orders::request("orders.set_path", group, order, &chains[0], None, None)?;
+        // one path per order: the longest stretch of the stated border (an against border may
+        // come in several stretches; the first one read was not always the main one)
+        let path = chains.iter().max_by_key(|c| c.len()).unwrap_or(&chains[0]);
+        let req = inproc_orders::request("orders.set_path", group, order, path, None, None)?;
         replies.push(ch.orders_post(req)?);
     } else {
         // engineer 89 (s89a/s89b, 27 Nov): COrderNewFrontCommand is the OFFENSIVE (an arrow and its target line in

@@ -7131,7 +7131,12 @@ fn before_the_war_a_small_enemy_s_army_is_filled_by_what_its_allies_can_bring_in
         lend.contains("Army 1 (24): lent to op_lowlands (room 16)"),
         "{lend}"
     );
-    // 3. the next reading fills Army 7, the army made for Luxembourg, to its limit before the war
+    // 2b. w169b: once the stacking thinned ANY army of the operation on the start line before
+    // the war, no echelon is filled into another army there (it would stand on the same
+    // overfull provinces again); the echelon waits for the feed at war
+    state
+        .done
+        .insert(key("op_lowlands", "thinned:Armee West Süd"), now);
     let out = opening_prewar(
         &mut state,
         &game,
@@ -7143,6 +7148,38 @@ fn before_the_war_a_small_enemy_s_army_is_filled_by_what_its_allies_can_bring_in
         &at_war,
         "l",
         now + DAY / 4,
+    )
+    .unwrap();
+    assert!(out.is_none(), "{out:?}");
+    assert!(
+        !game
+            .calls
+            .borrow()
+            .iter()
+            .any(|(n, _)| n == "hoi4_army_detach"),
+        "{:?}",
+        game.calls.borrow()
+    );
+    assert!(
+        state.op_notes["op_lowlands:opening:LUX"].contains("full for width"),
+        "{:?}",
+        state.op_notes
+    );
+    state
+        .done
+        .remove(&key("op_lowlands", "thinned:Armee West Süd"));
+    // 3. the next reading fills Army 7, the army made for Luxembourg, to its limit before the war
+    let out = opening_prewar(
+        &mut state,
+        &game,
+        "op_lowlands",
+        op,
+        &units,
+        &roster,
+        &wars,
+        &at_war,
+        "l",
+        now + DAY / 2,
     )
     .unwrap()
     .unwrap_or_default();
@@ -8762,4 +8799,230 @@ fn the_force_handed_on_turns_on_the_capitulation_path_not_the_nearest_states_of_
         None,
     );
     assert_eq!(units[0].line, vec![29, 785]);
+}
+
+// ---- builder 183 (w169a/w169b): the new border after a capitulation, waits that gain nothing ----
+
+#[test]
+fn a_wait_for_organisation_that_stands_still_a_day_gains_nothing() {
+    // w169b: Panzergruppe Ost read 19, 18, 18, 19 of the 20 it waited for, W+1.9 to W+10.3
+    let (h, stalled) = org_stalled(None, 1900, START);
+    assert_eq!(h, (1900, START));
+    assert!(!stalled);
+    let (h, stalled) = org_stalled(Some(h), 1800, START + DAY / 2);
+    assert_eq!(h, (1900, START));
+    assert!(!stalled, "half a day is not a day");
+    let (h, stalled) = org_stalled(Some(h), 1900, START + DAY);
+    assert_eq!(h, (1900, START));
+    assert!(stalled, "a day without a new high");
+    // a rising organisation is waited for
+    let (h, stalled) = org_stalled(Some(h), 1950, START + 2 * DAY);
+    assert_eq!(h, (1950, START + 2 * DAY));
+    assert!(!stalled);
+    // the done-memory form: cleared at the start of each wait
+    let mut state = State::default();
+    assert!(!org_stall_read(
+        &mut state, "op", "cmorg", "PG", 19.0, START
+    ));
+    assert!(!org_stall_read(
+        &mut state,
+        "op",
+        "cmorg",
+        "PG",
+        18.0,
+        START + DAY / 2
+    ));
+    assert!(org_stall_read(
+        &mut state,
+        "op",
+        "cmorg",
+        "PG",
+        18.4,
+        START + DAY
+    ));
+    org_stall_clear(&mut state, "op", "cmorg", "PG");
+    assert!(!org_stall_read(
+        &mut state,
+        "op",
+        "cmorg",
+        "PG",
+        18.4,
+        START + DAY
+    ));
+}
+
+/// The Dutch-Belgian border after Holland's capitulation, w169a-like: Dutch Brabant 35 (own
+/// provinces 1, 2, 3) and Dutch Limburg 36 (4) now held; Belgian Antwerp 977 (11, 12, 13) and
+/// Limburg 34 (14); the German Rhineland 51 (5) borders the Belgian Ardennes 980 (15).
+fn lowlands_graph() -> Value {
+    json!({"provinces": [
+        graph_row(1, 35, "plains", &[(2, 0.0), (11, 0.0)]),
+        graph_row(2, 35, "plains", &[(1, 0.0), (3, 0.0), (12, 0.0)]),
+        graph_row(3, 35, "plains", &[(2, 0.0), (4, 0.0), (13, 0.0)]),
+        graph_row(4, 36, "plains", &[(3, 0.0), (5, 0.0), (14, 0.0)]),
+        graph_row(5, 51, "forest", &[(4, 0.0), (15, 0.0)]),
+        graph_row(11, 977, "plains", &[(1, 0.0), (12, 0.0)]),
+        graph_row(12, 977, "plains", &[(2, 0.0), (11, 0.0), (13, 0.0)]),
+        graph_row(13, 977, "plains", &[(3, 0.0), (12, 0.0), (14, 0.0)]),
+        graph_row(14, 34, "plains", &[(4, 0.0), (13, 0.0), (15, 0.0)]),
+        graph_row(15, 980, "forest", &[(5, 0.0), (14, 0.0)])]})
+}
+
+#[test]
+fn the_new_border_a_capitulation_opened_is_found_and_its_front_chosen() {
+    let g = ground::read_graph(&lowlands_graph());
+    let held: HashSet<i64> = [35, 36].into();
+    let theirs: HashSet<i64> = [977, 34, 980].into();
+    // front 130 (the group's, drawn against Holland) shrank to provinces 3 and 4; front 131
+    // stands on the Rhineland 5 against the Ardennes
+    let f130 = json!({"kind": "front", "id": 130, "divisions": 59,
+                      "line": {"states": [35, 36], "ids": [3, 4]}});
+    let f131 = json!({"kind": "front", "id": 131, "divisions": 16,
+                      "line": {"states": [51], "ids": [5]}});
+    let gap = capitulation_gap(&g, &held, &theirs, &[f130.clone(), f131.clone()]);
+    // the new border: 11, 12, 13, 14; faced 13, 14; front 130 faces most of it; the click is
+    // Antwerp 977, which holds the unfaced 11 and 12
+    assert_eq!(gap, Some((130, 977, 2, 4)));
+    // a front along the whole new border: nothing to redraw
+    let whole = json!({"kind": "front", "id": 130, "divisions": 59,
+                       "line": {"states": [35, 36], "ids": [1, 2, 3, 4]}});
+    assert_eq!(capitulation_gap(&g, &held, &theirs, &[whole, f131]), None);
+    // no held state on that border: nothing
+    assert_eq!(
+        capitulation_gap(&g, &HashSet::new(), &theirs, &[f130]),
+        None
+    );
+}
+
+struct Capitulated {
+    calls: RefCell<Vec<(String, Value)>>,
+}
+impl Tools for Capitulated {
+    fn call(&self, name: &str, args: &Value) -> Result<Value> {
+        self.calls
+            .borrow_mut()
+            .push((name.to_string(), args.clone()));
+        Ok(match name {
+            "hoi4_states" if args["query"] == json!("HOL") => json!({"states": [
+                {"state_id": 35, "owner": "HOL", "controller": "GER"},
+                {"state_id": 36, "owner": "HOL", "controller": "GER"},
+                {"state_id": 7, "owner": "HOL", "controller": "GER"}]}),
+            "hoi4_province_graph" => lowlands_graph(),
+            _ => json!({"receipt": {"status": "Verified"}}),
+        })
+    }
+}
+
+#[test]
+fn after_a_capitulation_the_group_front_takes_the_whole_new_border_once() {
+    // w169a: Holland out at W+6.5; Army Group 1's front 130 faced 2-4 of the 7 Belgian provinces
+    // on the Dutch-Belgian border with 59 divisions behind 4 engaged until W+14
+    let roster = json!({"armies": [], "army_groups": [{"army_group": "Army Group 1", "plan": [
+        {"kind": "front", "id": 130, "divisions": 59, "executing": true, "offensives": [],
+         "line": {"states": [35, 36], "ids": [3, 4]}},
+        {"kind": "front", "id": 131, "divisions": 16, "executing": true, "offensives": [],
+         "line": {"states": [51], "ids": [5]}}]}]});
+    let wars = json!({"wars": {"enemies": ["HOL", "BEL"]}, "borders": [
+        {"neighbour_tag": "BEL", "own_border_states": [35, 36, 51],
+         "neighbour_states": [977, 34, 980]}]});
+    let mut g = unit(
+        "Army Group 1".into(),
+        Role::Group,
+        &Value::Null,
+        &Value::Null,
+    );
+    g.enemy = "BEL".into();
+    let fronts: Vec<Value> = orders(&roster, "Army Group 1").to_vec();
+    assert_eq!(fronts.len(), 2, "{roster}");
+    let game = Capitulated {
+        calls: RefCell::new(vec![]),
+    };
+    let mut state = State::default();
+    // nothing out yet: nothing redrawn
+    let none =
+        capitulation_redraw(&mut state, &game, "op", &g, &fronts, &wars, "l", START).unwrap();
+    assert!(none.is_none());
+    state.done.insert(key("op", "out:HOL"), START);
+    let line = capitulation_redraw(
+        &mut state,
+        &game,
+        "op",
+        &g,
+        &fronts,
+        &wars,
+        "l",
+        START + DAY,
+    )
+    .unwrap()
+    .expect("the front follows the new border");
+    assert!(line.contains("HOL is out"), "{line}");
+    let front = game
+        .calls
+        .borrow()
+        .iter()
+        .find(|(n, _)| n == "hoi4_army_front")
+        .map(|(_, a)| a.clone())
+        .unwrap();
+    assert_eq!(front["replace_order"], json!(130));
+    assert_eq!(front["against"], json!("BEL"));
+    assert_eq!(front["state_id"], json!(977));
+    // the out enemy's held states on the new border, not its states away from it (7)
+    assert_eq!(front["own_states"], json!([35, 36]));
+    // once a game day, REDRAWS tries
+    assert!(capitulation_redraw(
+        &mut state,
+        &game,
+        "op",
+        &g,
+        &fronts,
+        &wars,
+        "l",
+        START + DAY + 1
+    )
+    .unwrap()
+    .is_none());
+    let _ = capitulation_redraw(
+        &mut state,
+        &game,
+        "op",
+        &g,
+        &fronts,
+        &wars,
+        "l",
+        START + 2 * DAY,
+    );
+    let n = game
+        .calls
+        .borrow()
+        .iter()
+        .filter(|(n, _)| n == "hoi4_army_front")
+        .count();
+    assert_eq!(n, 2);
+    let _ = capitulation_redraw(
+        &mut state,
+        &game,
+        "op",
+        &g,
+        &fronts,
+        &wars,
+        "l",
+        START + 3 * DAY,
+    );
+    let n = game
+        .calls
+        .borrow()
+        .iter()
+        .filter(|(n, _)| n == "hoi4_army_front")
+        .count();
+    assert_eq!(n, REDRAWS as usize);
+    // the armour keeps its narrow front
+    let mut a = g.clone();
+    a.role = Role::Mobile;
+    let mut fresh = State::default();
+    fresh.done.insert(key("op", "out:HOL"), START);
+    assert!(
+        capitulation_redraw(&mut fresh, &game, "op", &a, &fronts, &wars, "l", START)
+            .unwrap()
+            .is_none()
+    );
 }
