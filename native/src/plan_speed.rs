@@ -113,8 +113,12 @@ const RHYTHM: GameHour = 2 * DWELL_GAME;
 /// s0a/p169b: 1340 ms); 1-2 are not measured. The heavy weight (HEAVY_GAME_DAYS) reads the same
 /// lengths, so before a speed has been measured its work is weighed by these.
 const DAY_MS_DEFAULT: [i64; 5] = [16000, 9000, 5119, 2741, 1340];
-/// The share of a game day the executor's work may take at a speed.
-const LOAD_SHARE: f64 = 0.5;
+/// The share of a game day the executor's work may take at a speed: all of it, the bound at
+/// which it keeps up (its work of a game day done within that day). bu193fa (film binary, 4 Dec
+/// 2026): half a day held speed 3 for 81% of the build-up; the measured work (whole acted ticks,
+/// every lane's reads included) was 0.3-4.3 s a game day against 3.5 s a day at 4, so at half
+/// (1.7 s) 11 of 14 fortnights read "not light" while the executor kept up.
+const LOAD_SHARE: f64 = 1.0;
 /// The load is looked at over this window for 4 and over FAR_LOAD_WINDOW for 5.
 const LOAD_WINDOW: GameHour = 14 * 24;
 const FAR_LOAD_WINDOW: GameHour = 56 * 24;
@@ -1307,6 +1311,24 @@ mod tests {
             .unwrap()
             .is_none());
         assert!(busy.done.contains_key("spd:phase:peace"));
+    }
+
+    /// bu193fa's measured fortnights (acted-tick seconds a game day) against its measured day
+    /// at 4 (3464 ms): 1.98-3.18 s keep up at 4, the first fortnight's 4.26 s does not.
+    #[test]
+    fn speed_four_is_light_while_the_work_of_a_day_fits_in_a_day_at_four() {
+        const DAY: GameHour = 24;
+        let t0 = 1000 * 365 * DAY;
+        for (per_day, light) in [(1.98, true), (2.96, true), (3.18, true), (4.26, false)] {
+            let mut st = State::default();
+            st.done.insert("spdw:dayms:4".into(), 3464);
+            st.round.cost(t0, per_day * 14.0);
+            assert_eq!(
+                light_at(&st, 4, t0 + DAY, LOAD_WINDOW),
+                light,
+                "{per_day} s a game day"
+            );
+        }
     }
 
     #[test]

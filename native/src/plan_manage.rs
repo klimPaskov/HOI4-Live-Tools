@@ -8276,7 +8276,16 @@ pub(super) fn politics_auto_step(
         // rank (or holds anything, for a vacancy fill) takes its idea at another vacant seat of
         // the category that offers it (gr3 16 Nov 2026: Ribbentrop held seat 4, the order's
         // Göring entry stopped there while seat 5 stood vacant all year).
-        if choice.is_err() && !current.is_empty() {
+        // Only when the seat holds what the order does not rank: a seat holding one of the
+        // entry's own ideas (or a vacancy fill's seat now taken, whose vacant seats have fills of
+        // their own) has nothing to move (bu193fa: 'military_staff:2 holds GER_hermann_goring'
+        // read seats 1 and 5 each time the entry was read, 14 of its reads).
+        let ranked = strings(entry, "ideas");
+        if choice.is_err()
+            && !current.is_empty()
+            && !ranked.is_empty()
+            && !ranked.iter().any(|i| *i == current)
+        {
             let vacant = state
                 .manage
                 .pp_vacant
