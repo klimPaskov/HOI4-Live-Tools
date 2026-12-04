@@ -40,6 +40,24 @@ impl InputAuthority {
             issued: BTreeSet::new(),
         })
     }
+    /// Testing sessions (no campaign): whoever asks may become the controller while no lease is
+    /// live, so a client is not bound to the name a campaign launcher wrote into input.json. A
+    /// live lease of another holder still refuses (one input owner at a time).
+    pub fn adopt_holder(&mut self, holder: &str, now: Instant) -> Result<()> {
+        if holder == self.holder {
+            return Ok(());
+        }
+        if self.lease.as_ref().is_some_and(|l| l.expires > now) {
+            return Err(Error::new(
+                "input_owned",
+                "Another controller holds a live input lease",
+            ));
+        }
+        let adopted = Self::new(holder.to_string(), self.epoch.clone())?;
+        self.holder = adopted.holder;
+        self.lease = None;
+        Ok(())
+    }
     fn duration(seconds: u64) -> Result<Duration> {
         if !(30..=900).contains(&seconds) {
             return Err(Error::new(
@@ -157,6 +175,26 @@ mod tests {
             campaign: "fixture-generation".into(),
             player: "GER".into(),
         }
+    }
+    #[test]
+    fn a_testing_session_adopts_any_controller_name_while_no_lease_is_live() {
+        let epoch = epoch();
+        let mut authority = InputAuthority::new("haiku-mac-player".into(), epoch.clone()).unwrap();
+        let now = Instant::now();
+        authority.adopt_holder("my-client", now).unwrap();
+        authority
+            .acquire("my-client", "a".repeat(32), 300, &epoch)
+            .unwrap();
+        assert_eq!(
+            authority
+                .adopt_holder("other", Instant::now())
+                .unwrap_err()
+                .code,
+            "input_owned"
+        );
+        assert!(authority
+            .adopt_holder("bad name!", now + Duration::from_secs(400))
+            .is_err());
     }
     #[test]
     fn competing_acquisition_and_stale_epoch_cannot_replace_authority() {

@@ -37,7 +37,7 @@ file and key), the evidence (the tool's answer, the `error.log` line, the game d
 | Load | `hoi4_launch` with your playset (and `debug: true`), `hoi4_new_game` or `hoi4_load` | you start the game with your mods and start or load the game; the runtime attaches to it, with or without a plan |
 | Set up a state | `hoi4_console`, `hoi4_eval_effect`, `hoi4_fire_event` | `hoi4_console`, `hoi4_eval_effect`, `hoi4_fire_event` (written, not yet proven in the game; see below) |
 | Play to a date | `hoi4_time`, `hoi4_advance` | `hoi4_time` sets the speed; `hoi4_wait_for` until a date; with a plan the executor plays |
-| Read | `hoi4_state`, `hoi4_briefing`, `hoi4_logs`, `hoi4_save_query` | the read tools (economy, research, focus, armies, wars, events, alerts, the interface tree) and `hoi4_logs` |
+| Read | `hoi4_state`, `hoi4_briefing`, `hoi4_logs`, `hoi4_save_query`, `hoi4_screenshot` | the read tools (economy, research, focus, armies, wars, events, alerts, the interface tree), `hoi4_logs` and `hoi4_screenshot` |
 | Report | `hoi4_scenario`, `hoi4_smoke_namespace` | `hoi4-live report` for a run with a plan |
 
 ### What is proven and what is only written
@@ -48,9 +48,22 @@ file and key), the evidence (the tool's answer, the `error.log` line, the game d
 - **macOS (native runtime):** written and unit-tested, **not yet proven in the game**: the session kinds
   (`hoi4_session`), the guard consulted only in a campaign, the run mark, `hoi4_console`, `hoi4_eval_effect`,
   `hoi4_fire_event` and `hoi4_logs`. The console key is the ISO section key (key code 10; `toggle_key_code` picks
-  another), which opened the console by hand on the 1.20.1 macOS game. The console's own reply text is not read back
-  yet: the answer carries the new `error.log` and `game.log` lines, and the agent checks the effect with a read tool.
-- **Not built on macOS yet:** a screenshot tool that returns an image to the agent, `hoi4_check_trigger`,
+  another), which opened the console by hand on the 1.20.1 macOS game. Whether the console is open is read from a
+  capture of the game window before and after (its frame colour, or the change in its zone when a dark panel hides
+  the frame): an open console is not toggled again, a toggle with no visible effect stops the call before anything is
+  typed, and the close is checked. The console's reply comes back as an image of its output area (also saved under
+  `screenshots/` in the run folder); the game writes console replies to no log, so there is no text copy. The answer
+  also carries the new `error.log` and `game.log` lines.
+- `hoi4_screenshot` (macOS, written, not yet proven): the whole window, a rectangle `[x, y, width, height]` in game
+  pixels, or the `console` panel. The full-size PNG is saved under `screenshots/` in the run folder and the image comes
+  back in the answer (MCP image content, no wider than `max_width`, default 960). A pure read: no lease, never a mark.
+- `hoi4_check_trigger` (macOS, written, not yet proven): each top-level condition is asked through the console as an
+  `if` whose `log` effect writes `<tag>_<n> TRUE|FALSE` to `game.log`, and the answer is read back from there. A false
+  block is not yet explained by its children (the Python server does that). `hoi4_logs` also reads
+  `system_debug.log`, where the game writes "illegal position" lines for clipped interface elements.
+- The console is not available in multiplayer or ironman games (the 1.20.1 binary's own message); the native tools
+  do not read those flags yet, so the refusal shows only in the reply image.
+- **Not built on macOS yet:** named panels other than the console, a false block's explanation in `hoi4_check_trigger`,
   `hoi4_check_focus`, `hoi4_smoke_namespace`, `hoi4_scenario`, `hoi4_sweep_loc`, the interface review report and
   balance runs.
 

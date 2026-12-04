@@ -344,6 +344,22 @@ class RecordedBodies(unittest.TestCase):
         self.assertIn("WHAT IS WRONG", text)
         self.assertIn("NOT READABLE", text)
 
+    def test_the_session_kind_and_run_marks_come_from_hoi4_session(self):
+        raw = dict(self.raw)
+        raw.pop("states_LUX", None)
+        raw["overview"] = dict(raw.get("overview") or {}, default_mode="testing")
+        s = build(raw, trigger="start")
+        self.assertEqual(s["mode"], "testing")
+        self.assertFalse(s["session_known"])
+        raw["session"] = {"session": "campaign", "rules": "fair", "clean_run": False,
+                          "marks": [{"tool": "hoi4_console", "game_date": "1936.2.3.15"},
+                                    {"tool": "hoi4_eval_effect"}]}
+        s = build(raw, trigger="start")
+        self.assertEqual((s["mode"], s["rules"], s["clean_run"]), ("campaign", "fair", False))
+        self.assertEqual(s["test_marks"], 2)
+        self.assertEqual(s["test_mark_tools"], ["hoi4_console", "hoi4_eval_effect"])
+        self.assertTrue(s["session_known"])
+
 
 class PoliticsIdeas(unittest.TestCase):
     def test_the_snapshot_lists_the_active_ideas_and_advisers(self):

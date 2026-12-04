@@ -6,7 +6,15 @@ use crate::error::{Error, Result};
 use serde_json::{json, Map, Value};
 use std::path::{Path, PathBuf};
 
-pub const LOGS: &[&str] = &["error", "game", "system", "setup", "text", "exceptions"];
+pub const LOGS: &[&str] = &[
+    "error",
+    "game",
+    "system",
+    "system_debug",
+    "setup",
+    "text",
+    "exceptions",
+];
 const MARK_FILE: &str = "log_marks.json";
 /// At most this many bytes are read from one log per call (the newest part).
 const READ_CAP: u64 = 8 << 20;
