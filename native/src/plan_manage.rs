@@ -7075,7 +7075,14 @@ fn officer_corps_step(
         if waiting.is_empty() {
             "every planned spirit is taken or dropped".to_string()
         } else {
-            format!("waiting: {}", waiting.join("; "))
+            // builder 235 (A14): the experience is kept for the plan's picks in its order, so an
+            // officer corps pick the game shows open meanwhile is the plan's choice (film179:
+            // modify_officer_corps open 289 days with this list as its only reason)
+            format!(
+                "waiting: {}; anything else the officer corps offers is {} (its experience is kept for these picks in order)",
+                waiting.join("; "),
+                LEFT_BY_PLAN
+            )
         },
     );
     Ok(None)

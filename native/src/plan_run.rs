@@ -15413,13 +15413,14 @@ fn decisions_step(
                         == Some(&(seen_key(o), situation.clone())))
         })
         .map(|(_, o)| o.clone());
-    if reuse.is_some() {
-        plan_manage::note(
-            state,
-            "decisions",
-            "nothing pending is offered or affordable and nothing changed since the last read \
-             of the panel: not reopened",
+    if let Some(seen) = &reuse {
+        // builder 235 (A14): the last read's verdicts stay the alert's reason (film179: this
+        // line alone stood as decisions_available's reason for 973 days, read as a contradiction)
+        let line = format!(
+            "{}; the panel's last read stands (nothing changed since): not reopened",
+            decisions_left_note(plan, seen, &pending)
         );
+        plan_manage::note(state, "decisions", line);
         return take_by_value(state, tools, plan, lease, &pending, now);
     }
     let mut offered = tools.call("hoi4_decisions_list", &json!({"lease_token": lease}))?;
@@ -15888,7 +15889,7 @@ fn decisions_left_note(plan: &Value, offered: &Value, pending: &[String]) -> Str
     }
     if !by_value.is_empty() {
         parts.push(format!(
-            "left by value (worth nothing or less in factory-years for this country): {}",
+            "left by value (worth zero or less in factory-years for this country): {}",
             by_value.join("; ")
         ));
     }
@@ -15902,6 +15903,14 @@ fn decisions_left_note(plan: &Value, offered: &Value, pending: &[String]) -> Str
     }
     if parts.is_empty() {
         "no enabled decision is open".to_string()
+    } else if left.is_empty() && worth.is_empty() {
+        // builder 235 (A14): every enabled decision has the plan's verdict (wanted and waiting,
+        // a never rule, or worth zero or less): the alert stands by the plan's choice
+        format!(
+            "every enabled decision is {}: {}",
+            plan_manage::LEFT_BY_PLAN,
+            parts.join("; ")
+        )
     } else {
         parts.join("; ")
     }

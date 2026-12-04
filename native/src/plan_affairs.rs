@@ -4140,8 +4140,33 @@ fn mio_auto_traits(state: &mut State, run: &Run<'_>) -> Result<Option<String>> {
         .filter(|o| !listed.contains(*o))
         .map(String::from)
         .collect();
+    // builder 235 (A14): every organisation the game shows with an unspent trait point (hoi4_mios
+    // mio_system.unspent_trait_points, the in-process organisations read) keeps one trait queued
+    // too: film179's mio_traits stood 169 days while the rule listed only the plan's and the lines'
+    // organisations, each with nothing to queue. Read while the alert is open, every 3 game days;
+    // an organisation seen once stays in the round (done-memory `miopts:<org>`).
+    if state.manage.alert_since.contains_key("mio_traits") && !state.skipped(now, "miopts", "x") {
+        state.skip(now, "miopts", "x", 3 * DAY);
+        if let Ok(read) = tools.call("hoi4_mios", &json!({})) {
+            for o in list(&read["mio_system"], "unspent_trait_points") {
+                let org = text(&o["organization"]).trim().to_string();
+                if !org.is_empty() {
+                    state.done.entry(format!("miopts:{org}")).or_insert(now);
+                }
+            }
+        }
+    }
+    let mut pointed: Vec<String> = state
+        .done
+        .keys()
+        .filter_map(|k| k.strip_prefix("miopts:"))
+        .filter(|o| !listed.contains(*o) && !attached.iter().any(|a| a == o))
+        .map(String::from)
+        .collect();
+    pointed.sort();
     attached.sort();
     entries.extend(attached.into_iter().map(|o| json!({"organisation": o})));
+    entries.extend(pointed.into_iter().map(|o| json!({"organisation": o})));
     for entry in &entries {
         let org = entry["organisation"]
             .as_str()
@@ -4323,12 +4348,115 @@ fn cipher_target(entry: &Value) -> String {
 /// `intelligence.decrypt` and `intelligence.activate` (engineer 133): the agency's cipher work through
 /// hoi4_agency_upgrade's `decryption` (the module's decrypt family; the game's own check decides).
 /// Activations come first (an operation's first day), then one decryption start while none runs.
+/// builder 235 (A14): the countries the plan goes to war with, in its own order: the tag of every
+/// `at_war_with:TAG` in each operation's `prepare_on` / `execute_on` / `when` (the operations list
+/// in order), then `war.enemies`; each once; pure.
+pub(super) fn plan_enemies(plan: &Value) -> Vec<(String, Option<String>)> {
+    fn tags(v: &Value, out: &mut Vec<String>) {
+        match v {
+            Value::String(s) => {
+                for part in s.split(|c: char| c.is_whitespace() || c == ',') {
+                    if let Some(tag) = part.strip_prefix("at_war_with:") {
+                        let tag = tag.trim().to_string();
+                        if tag.len() == 3 && tag.chars().all(|c| c.is_ascii_alphanumeric()) {
+                            out.push(tag);
+                        }
+                    }
+                }
+            }
+            Value::Array(a) => a.iter().for_each(|x| tags(x, out)),
+            Value::Object(m) => m.values().for_each(|x| tags(x, out)),
+            _ => {}
+        }
+    }
+    let mut out: Vec<(String, Option<String>)> = Vec::new();
+    for op in list(plan, "operations") {
+        let mut found = Vec::new();
+        for k in ["prepare_on", "execute_on", "when"] {
+            tags(&op[k], &mut found);
+        }
+        let id = item_id(op);
+        for tag in found {
+            if !out.iter().any(|(t, _)| *t == tag) {
+                out.push((tag, id.clone()));
+            }
+        }
+    }
+    for tag in strings(&plan["war"], "enemies") {
+        if !out.iter().any(|(t, _)| *t == tag) {
+            out.push((tag, None));
+        }
+    }
+    out
+}
+
+/// builder 235 (A14): `decrypt` and `activate` as the step runs them: the plan's own lists, or, when
+/// the plan names no `decrypt` key at all, its enemies in its order (plan_enemies) and each
+/// enemy's cipher activated on the first day of the first operation against it. An explicit
+/// `decrypt: []` keeps the agency's decryption off (the plan's choice). film179: the crypto
+/// department and two decryption boosts bought in 1936, then nothing decrypted to 1940 because
+/// the plan named no target (no_crypto_is_being_decrypted open 841 days); pure.
+pub(super) fn cipher_lists(plan: &Value, cfg: &Value) -> (Vec<Value>, Vec<Value>, bool) {
+    if !cfg["decrypt"].is_null() {
+        return (
+            list(cfg, "decrypt").to_vec(),
+            list(cfg, "activate").to_vec(),
+            false,
+        );
+    }
+    let enemies = plan_enemies(plan);
+    let decrypt: Vec<Value> = enemies.iter().map(|(t, _)| json!(t)).collect();
+    let activate: Vec<Value> = if cfg["activate"].is_null() {
+        enemies
+            .iter()
+            .filter_map(|(t, op)| op.as_ref().map(|o| json!({"target": t, "operation": o})))
+            .collect()
+    } else {
+        list(cfg, "activate").to_vec()
+    };
+    (decrypt, activate, true)
+}
+
 fn decryption_step(state: &mut State, run: &Run<'_>, cfg: &Value) -> Result<Option<String>> {
     let (tools, plan, now) = (run.tools, run.plan, run.now);
-    let decrypt = list(cfg, "decrypt");
-    let activate = list(cfg, "activate");
-    if (decrypt.is_empty() && activate.is_empty()) || state.skipped(now, "mdecrypt", "x") {
+    let (decrypt, activate, derived) = cipher_lists(plan, cfg);
+    if decrypt.is_empty() && activate.is_empty() {
+        // the no_crypto_is_being_decrypted alert's reason
+        note(
+            state,
+            "no_crypto_is_being_decrypted",
+            if cfg["decrypt"].is_null() {
+                "no cipher to decrypt: the plan names no war enemy (operations' at_war_with, war.enemies) and no intelligence.decrypt".to_string()
+            } else {
+                format!(
+                    "decryption {}: intelligence.decrypt is empty{}",
+                    super::plan_manage::LEFT_BY_PLAN,
+                    match text(&cfg["decrypt_why"]) {
+                        "" => String::new(),
+                        why => format!(" ({why})"),
+                    }
+                )
+            },
+        );
         return Ok(None);
+    }
+    let (decrypt, activate) = (&decrypt[..], &activate[..]);
+    if state.skipped(now, "mdecrypt", "x") {
+        return Ok(None);
+    }
+    if derived {
+        note(
+            state,
+            "no_crypto_is_being_decrypted",
+            format!(
+                "targets from the plan's enemies in its order: {}",
+                decrypt
+                    .iter()
+                    .map(cipher_target)
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            ),
+        );
     }
     let Some(read) = intel_read(state, tools, now) else {
         state.skip(now, "mdecrypt", "x", DAY);
@@ -7741,6 +7869,36 @@ mod tests {
     }
 
     #[test]
+    fn an_organisation_the_game_shows_with_a_free_trait_point_gets_a_trait_queued_too() {
+        // film179: mio_traits open 169 days, the rule's only organisation had nothing to queue
+        let tools = fake(vec![
+            (
+                "hoi4_mio_trait",
+                json!({"observed": {"listed": [{"index": 2, "enabled": true, "queue": "", "visible": true}]}}),
+            ),
+            (
+                "hoi4_mios",
+                json!({"mio_system": {"state_read": true, "unspent_trait_points": [
+                    {"organization": "GER_krupp_organization", "points": 1}]}}),
+            ),
+        ]);
+        let plan = json!({"mio": [{"organisation": "GER_mauser_organization", "traits": [3]}]});
+        let mut state = State::default();
+        state.manage.alert_since.insert("mio_traits".into(), START);
+        let out = mio_auto_traits(&mut state, &Run::new(&tools, &plan, "l", START))
+            .unwrap()
+            .unwrap();
+        assert!(out.contains("GER_krupp_organization"), "{out}");
+        let sent: Vec<_> = actions(&tools)
+            .into_iter()
+            .filter(|(n, a)| n == "hoi4_mio_trait" && a.get("trait_index").is_some())
+            .collect();
+        assert_eq!(sent.len(), 1);
+        assert_eq!(sent[0].1["organization"], json!("GER_krupp_organization"));
+        assert_eq!(sent[0].1["trait_index"], json!(2));
+    }
+
+    #[test]
     fn an_organisation_no_list_offers_waits_30_days_with_the_reason() {
         let tools = fake(vec![(
             "hoi4_mio_trait",
@@ -7962,6 +8120,50 @@ mod tests {
             .collect();
         assert_eq!(sent.len(), 3, "{sent:?}");
         assert_eq!(sent[2]["action"], "activate");
+    }
+
+    #[test]
+    fn without_a_decrypt_key_the_plans_enemies_are_decrypted_in_its_order_and_an_empty_list_is_its_choice(
+    ) {
+        // film179: no intelligence.decrypt, no_crypto_is_being_decrypted open 841 days
+        let plan = json!({"intelligence": {"agency": true},
+            "operations": [{"id": "op_poland", "execute_on": "at_war_with:POL"},
+                           {"id": "op_west", "execute_on": {"any": ["at_war_with:HOL", "at_war_with:POL"]}}],
+            "war": {"enemies": ["POL", "FRA"]}});
+        assert_eq!(
+            plan_enemies(&plan),
+            vec![
+                ("POL".to_string(), Some("op_poland".to_string())),
+                ("HOL".to_string(), Some("op_west".to_string())),
+                ("FRA".to_string(), None)
+            ]
+        );
+        let (decrypt, activate, derived) = cipher_lists(&plan, &plan["intelligence"]);
+        assert!(derived);
+        assert_eq!(decrypt, vec![json!("POL"), json!("HOL"), json!("FRA")]);
+        assert_eq!(
+            activate[0],
+            json!({"target": "POL", "operation": "op_poland"})
+        );
+        let idle = json!({"decryption": {"state_read": true, "target": null, "ciphers": []}});
+        let tools = fake(vec![("hoi4_intelligence", idle)]);
+        let mut state = State::default();
+        let out = step(&mut state, &tools, &plan, "l", START)
+            .unwrap()
+            .unwrap();
+        assert_eq!(out, "decryption start POL: true Verified");
+        assert!(state.affairs.notes["no_crypto_is_being_decrypted"].contains("POL, HOL, FRA"));
+        // the plan's explicit empty list: nothing is sent, the alert is the plan's choice
+        let off = json!({"intelligence": {"decrypt": [], "decrypt_why": "no agency budget"},
+            "war": {"enemies": ["POL"]}});
+        let tools = fake(vec![]);
+        let mut state = State::default();
+        let _ = step(&mut state, &tools, &off, "l", START).unwrap();
+        assert!(actions(&tools)
+            .iter()
+            .all(|(n, _)| n != "hoi4_agency_upgrade"));
+        assert!(state.affairs.notes["no_crypto_is_being_decrypted"]
+            .contains("left by the plan: intelligence.decrypt is empty (no agency budget)"));
     }
 
     #[test]
