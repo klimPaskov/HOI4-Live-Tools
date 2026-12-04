@@ -117,6 +117,13 @@ pub(super) struct Plan {
     /// Assign: the task force leaves the reserve fleet (by command only).
     #[serde(default)]
     pub from_reserve: bool,
+    /// Merge (builder 235): only these task forces of the fleet (two or more, by command only);
+    /// empty = every task force of the fleet.
+    #[serde(default)]
+    pub members: Vec<String>,
+    /// The members' ship ids at plan time.
+    #[serde(default)]
+    pub member_ships: BTreeSet<i32>,
 }
 fn ids(f: &Fleet) -> BTreeSet<i32> {
     f.task_forces
@@ -172,8 +179,51 @@ fn base_plan(fleets: &[Fleet], op: Op, index: usize, task_force: Option<&TaskFor
         ship_ids: ids(f),
         partition: partition(f),
         from_reserve: false,
+        members: Vec::new(),
+        member_ships: BTreeSet::new(),
     }
 }
+
+/// builder 235 (A5): a merge of only some task forces of one fleet: each named once, all in the fleet,
+/// at least two; the plan carries their names as the fleet lists them. Only the in-process `navy`
+/// family posts it (the toolbar merges the whole selection and the mouse path selects one entry).
+pub(super) fn plan_members(fleets: &[Fleet], fleet: &str, names: &[String]) -> Result<Plan> {
+    let mut planned = plan(fleets, Op::Merge, fleet, None, true)?;
+    let index = fleet_index(fleets, fleet)?;
+    let mut members: Vec<String> = Vec::new();
+    for n in names {
+        let tf = fleets[index]
+            .task_forces
+            .iter()
+            .find(|t| same_name(&t.name, n))
+            .ok_or_else(|| {
+                Error::new(
+                    "task_force_unknown",
+                    format!(
+                        "{n:?} is no task force of fleet {:?}",
+                        fleets[index].name.trim()
+                    ),
+                )
+            })?;
+        if members.iter().any(|m| m == &tf.name) {
+            return Err(Error::new(
+                "invalid_arguments",
+                format!("{n:?} is named twice"),
+            ));
+        }
+        members.push(tf.name.clone());
+        planned.member_ships.extend(tf.ships.iter().map(|s| s.id));
+    }
+    if members.len() < 2 {
+        return Err(Error::new(
+            "nothing_to_change",
+            "a merge of named task forces needs at least two",
+        ));
+    }
+    planned.members = members;
+    Ok(planned)
+}
+
 /// Refusals decided from reads alone. `subject` is a fleet name (merge, balance) or a task force
 /// name (split, reserve, delete, assign); `to` is the receiving fleet of an assignment.
 /// `by_command`: the in-process `navy` family is usable, so a task force of the reserve fleet can be
@@ -273,6 +323,21 @@ pub(super) fn settle(plan: &Plan, now: &[Fleet]) -> Verdict {
                 return Verdict::Diverged;
             }
             let count = f.task_forces.len();
+            if plan.op == Op::Merge && !plan.members.is_empty() {
+                // builder 235: the named task forces' ships now sail in one task force
+                let holding = f
+                    .task_forces
+                    .iter()
+                    .filter(|t| t.ships.iter().any(|s| plan.member_ships.contains(&s.id)))
+                    .count();
+                return if holding == 1 {
+                    Verdict::Reached
+                } else if partition(f) == plan.partition {
+                    Verdict::Unchanged
+                } else {
+                    Verdict::Diverged
+                };
+            }
             match plan.op {
                 Op::Merge if count == 1 => Verdict::Reached,
                 Op::Split if count == plan.task_forces_before + 1 => Verdict::Reached,
@@ -526,9 +591,32 @@ pub(super) fn call(name: &str, args: &Map<String, Value>, env: Env<'_>) -> Resul
     match op {
         Op::Delete => keys.push("confirm"),
         Op::Assign => keys.extend(["to_fleet", "route"]),
+        Op::Merge => keys.push("task_forces"),
         _ => {}
     }
     super::allowed(args, &keys)?;
+    // builder 235 (A5): a merge of named task forces of the fleet (2..32 names)
+    let members: Vec<String> = match args.get("task_forces") {
+        None | Some(Value::Null) => Vec::new(),
+        Some(Value::Array(a))
+            if (2..=32).contains(&a.len())
+                && a.iter().all(|v| {
+                    v.as_str()
+                        .is_some_and(|t| !t.trim().is_empty() && t.len() <= 128)
+                }) =>
+        {
+            a.iter()
+                .filter_map(Value::as_str)
+                .map(|t| t.trim().to_string())
+                .collect()
+        }
+        _ => {
+            return Err(Error::new(
+                "invalid_arguments",
+                "task_forces: 2..32 task force names of the fleet",
+            ))
+        }
+    };
     let subject = kit::text_arg(args, subject_key, 128)?;
     let to = if op == Op::Assign {
         Some(kit::text_arg(args, "to_fleet", 128)?)
@@ -553,7 +641,10 @@ pub(super) fn call(name: &str, args: &Map<String, Value>, env: Env<'_>) -> Resul
     }
     let id = super::string(args, "request_id")?.to_string();
     let token = super::string(args, "lease_token")?.to_string();
-    let action = json!({"kind":format!("fleet_{}", op.label()),"subject":subject,"to_fleet":to,"route":if drag {"drag"} else {"right_click"}});
+    let mut action = json!({"kind":format!("fleet_{}", op.label()),"subject":subject,"to_fleet":to,"route":if drag {"drag"} else {"right_click"}});
+    if !members.is_empty() {
+        action["task_forces"] = json!(members);
+    }
     let navy_posted: std::cell::Cell<Option<std::time::Instant>> = std::cell::Cell::new(None);
     kit::run(
         env,
@@ -566,7 +657,17 @@ pub(super) fn call(name: &str, args: &Map<String, Value>, env: Env<'_>) -> Resul
         &|p| {
             let fleets = navalact::own_fleets(p)?;
             let by_command = super::inproc::route("navy").is_some();
-            let planned = plan(&fleets, op, &subject, to.as_deref(), by_command)?;
+            let planned = if members.is_empty() {
+                plan(&fleets, op, &subject, to.as_deref(), by_command)?
+            } else if !by_command {
+                return Err(Error::new(
+                    "in_process_unavailable",
+                    "a merge of named task forces goes only through the in-process module's navy family (the toolbar \
+                     merges the whole fleet); nothing was sent",
+                ));
+            } else {
+                plan_members(&fleets, &subject, &members)?
+            };
             kit::remember(&id, &planned);
             Ok(planned)
         },
@@ -574,6 +675,7 @@ pub(super) fn call(name: &str, args: &Map<String, Value>, env: Env<'_>) -> Resul
             let now = navalact::own_fleets(p)?;
             let verdict = match planned.cloned().or_else(|| kit::recall::<Plan>(&id)) {
                 Some(pl) => settle(&pl, &now),
+                None if !members.is_empty() => Verdict::Unknown,
                 None => settle_without_baseline(op, &subject, to.as_deref(), &now),
             };
             // engineer 85: an in-process order runs on the game's next frame: unchanged within the settle window is
@@ -590,6 +692,14 @@ pub(super) fn call(name: &str, args: &Map<String, Value>, env: Env<'_>) -> Resul
             if let Some(v) = in_process(p, planned)? {
                 navy_posted.set(Some(std::time::Instant::now()));
                 return Ok(v);
+            }
+            // a merge of named task forces only by command: the toolbar would merge them all
+            if !planned.members.is_empty() {
+                return Err(Error::new(
+                    "in_process_unavailable",
+                    "the module did not post the merge of the named task forces; the toolbar would merge the whole \
+                     fleet, so nothing was sent",
+                ));
             }
             // out of the reserve fleet only by command: the mouse never drives its entries
             if planned.from_reserve {
@@ -628,6 +738,7 @@ fn in_process(process: &dyn Process, plan: &Plan) -> Result<Option<Value>> {
             let tfs: Option<Vec<u64>> = home
                 .task_forces
                 .iter()
+                .filter(|t| plan.members.is_empty() || plan.members.iter().any(|m| m == &t.name))
                 .map(|t| super::inproc_navy::task_force_object(&fleets, &objs, t))
                 .collect();
             let Some(tfs) = tfs else { return Ok(None) };
@@ -690,7 +801,7 @@ pub(super) fn tools() -> Vec<Value> {
     let tf = json!({"type":"string","maxLength":128});
     let refusals = "Typed refusals before input: fleet_unknown / task_force_unknown / task_force_ambiguous, nothing_to_change, reserve_fleet; while driving button_disabled (the game greys the button), input_readback_failed (the fleet list did not change; nothing is repeated). Result has validated:false.";
     vec![
-        schema("hoi4_fleet_merge", &format!("Merge all task forces of one own fleet into a single task force: Strategic Navy map mode (F2), the fleet's card, no task force selected, the fleet panel toolbar's Merge button (btn_merge, 'Merge the selected task forces'). Verified by the fleet holding exactly one task force with the same ships. {refusals}"), json!({"fleet":tf}), &["fleet"]),
+        schema("hoi4_fleet_merge", &format!("Merge all task forces of one own fleet into a single task force: Strategic Navy map mode (F2), the fleet's card, no task force selected, the fleet panel toolbar's Merge button (btn_merge, 'Merge the selected task forces'). Verified by the fleet holding exactly one task force with the same ships. With task_forces (2..32 names of that fleet's task forces, in the same port) only those are merged, by the game's own merge command through the in-process module's navy family (no mouse path: without it in_process_unavailable, nothing sent), verified by their ships sailing in one task force. {refusals}"), json!({"fleet":tf,"task_forces":{"type":"array","items":tf,"minItems":2,"maxItems":32}}), &["fleet"]),
         schema("hoi4_fleet_split", &format!("Split one own task force in half: fleet card, the entry's Select, toolbar 'Split the selected task force in half' (btn_split_in_half). Verified by the fleet gaining one task force with the same ships. Adds refusal task_force_too_small (fewer than two ships). {refusals}"), json!({"task_force":tf}), &["task_force"]),
         schema("hoi4_fleet_balance", &format!("Rebalance the ships of one own fleet's task forces with the toolbar's Task-force-o-matic button (btn_taskforce_o_matic; the button's meaning is inferred from its name, hover it first). Verified by the same ships grouped differently. {refusals}"), json!({"fleet":tf}), &["fleet"]),
         schema("hoi4_fleet_reserve", &format!("Send one own task force to the reserve fleet with the toolbar's set-as-reserve button (btn_exclude); a confirmation dialog is accepted. Verified by the task force being in the reserve fleet. {refusals}"), json!({"task_force":tf}), &["task_force"]),
@@ -748,6 +859,54 @@ mod tests {
             fleet("U-Flotte ", vec![tf("I. U-Boots", 0, &[7])]),
             fleet("Reserve", vec![tf("Reserve fleet 1", 8, &[8, 9])]),
         ]
+    }
+
+    #[test]
+    fn a_merge_of_named_task_forces_names_them_and_settles_when_their_ships_sail_together() {
+        let f = vec![fleet(
+            "Kriegsmarine",
+            vec![
+                tf("Hochseeflotte", 0, &[1, 2, 3]),
+                tf("Reserve fleet 6", 0, &[4]),
+                tf("Ostseeflotte", 0, &[5, 6]),
+            ],
+        )];
+        let names = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        let p = plan_members(
+            &f,
+            "Kriegsmarine",
+            &names(&["hochseeflotte", "Reserve fleet 6"]),
+        )
+        .unwrap();
+        assert_eq!(p.members, ["Hochseeflotte", "Reserve fleet 6"]);
+        assert_eq!(p.member_ships, [1, 2, 3, 4].into_iter().collect());
+        assert_eq!(
+            plan_members(&f, "Kriegsmarine", &names(&["Hochseeflotte"]))
+                .unwrap_err()
+                .code,
+            "nothing_to_change"
+        );
+        assert_eq!(
+            plan_members(&f, "Kriegsmarine", &names(&["Hochseeflotte", "Nope"]))
+                .unwrap_err()
+                .code,
+            "task_force_unknown"
+        );
+        assert_eq!(settle(&p, &f), Verdict::Unchanged);
+        let merged = vec![fleet(
+            "Kriegsmarine",
+            vec![
+                tf("Hochseeflotte", 0, &[1, 2, 3, 4]),
+                tf("Ostseeflotte", 0, &[5, 6]),
+            ],
+        )];
+        assert_eq!(settle(&p, &merged), Verdict::Reached);
+        // the game folded the Ostseeflotte in too: the named ships sail together, which is what was asked
+        let all = vec![fleet(
+            "Kriegsmarine",
+            vec![tf("Hochseeflotte", 0, &[1, 2, 3, 4, 5, 6])],
+        )];
+        assert_eq!(settle(&p, &all), Verdict::Reached);
     }
 
     #[test]

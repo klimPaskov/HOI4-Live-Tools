@@ -2725,6 +2725,27 @@ fn fleet_plans(cfg: &Value) -> Vec<FleetPlan> {
             })
         })
         .collect();
+    // builder 235 (A5): a task force with no planned mission in force trains (owner, 4 Dec 2026:
+    // units not in use train, in peace and at war, where supply allows): one entry after the
+    // fleet's own, in the first sea region the plan names for that fleet; the training fuel
+    // floor, the fuel reserve and the crews' training maximum still hold it in port (step 3).
+    // film179: every task force on hold 1936-1939, navy experience 0 until 1938.05.
+    // `navy.idle_training: false` keeps idle task forces in port.
+    if cfg["idle_training"] != json!(false) {
+        for p in out.iter_mut() {
+            let region = p
+                .missions
+                .iter()
+                .flat_map(|(_, m)| list(m, "regions").iter().cloned())
+                .find(|r| region_spec(r).is_some());
+            if let Some(region) = region {
+                p.missions.push((
+                    IDLE_TRAINING.to_string(),
+                    json!({"mission": "training", "regions": [region]}),
+                ));
+            }
+        }
+    }
     let escort = &cfg["convoy_escort"];
     if let Some(fleet) = escort["fleet"].as_str().filter(|f| !f.trim().is_empty()) {
         if escort["on"] != json!(false) {
@@ -2746,6 +2767,9 @@ fn fleet_plans(cfg: &Value) -> Vec<FleetPlan> {
     }
     out
 }
+
+/// The key of the training entry put after a fleet's own mission entries (builder 235).
+const IDLE_TRAINING: &str = "idle_training";
 
 /// How many task forces of the plan's listed fleets (hoi4_fleets `fleets`) do not run the mission
 /// the navy rule would give them now: the first mission entry whose `when` holds and whose
@@ -2793,6 +2817,10 @@ pub(super) fn missions_due(
             let Some((key, mission)) = chosen else {
                 continue;
             };
+            if key == IDLE_TRAINING {
+                // training is not a planned mission due: its fuel and crews gates decide
+                continue;
+            }
             let given =
                 current != "hold" && state.done.contains_key(&format!("nmis:{tname}:{key}"));
             if !mission.is_empty() && mission != current && !given {
@@ -2973,6 +3001,28 @@ fn fleet_shape(
     if order.is_none() && cfg["reserve_stays"] != json!(true) && !reserve_route_shut {
         order = reserve_out(state, cfg, fleets, invasion, now);
     }
+    if order.is_none() {
+        if let Some((fleet, members, what)) = fragment_merge(state, cfg, fleets, invasion, now) {
+            let (ok, why) = state.act(
+                tools,
+                lease,
+                "hoi4_fleet_merge",
+                json!({"fleet": fleet, "task_forces": members}),
+                "ns",
+            )?;
+            // one tidy a week per fleet; a backend that cannot post it rests the fleet a month
+            let days = if !ok && code(&why) == "in_process_unavailable" {
+                30
+            } else {
+                7
+            };
+            state.skip(now, "ntidy", &fleet, days * DAY);
+            if !ok {
+                note(state, "navy_shape", format!("{what}: {why}"));
+            }
+            return Ok(Some(format!("navy shape: {what}: {ok} {why}")));
+        }
+    }
     let Some((tool, args, key, what)) = order else {
         return Ok(None);
     };
@@ -2999,6 +3049,116 @@ fn fleet_shape(
         );
     }
     Ok(Some(format!("navy shape: {what}: {ok} {why}")))
+}
+
+/// builder 235 (A5): one tidying merge, or None: in one fleet, task forces on hold in the same port
+/// and of the same role (submarines or surface ships, by `ships_by_type`) are put together when
+/// the smaller ones are fragments: one ship (it cannot screen or be screened), or under half the
+/// largest. The largest with room is the receiver; fragments join smallest first while the result
+/// stays within the fleet's `task_force_max` (so the split rule never undoes it). A task force the
+/// plan names (fleets[].task_forces, a mission's task_force, `reserve`, the escort's) is never a
+/// fragment; the reserve fleet, the running invasion's fleet and repairing task forces are left
+/// alone. `navy.tidy: false` keeps fragments. film179: 13 one-ship task forces ("German Reich
+/// Reserve fleet 1..13") sat in port from 1936 to 1940 next to their fleets' main task forces;
+/// pure but for the skip check.
+fn fragment_merge(
+    state: &State,
+    cfg: &Value,
+    fleets: &[Value],
+    invasion: Option<&str>,
+    now: GameHour,
+) -> Option<(String, Vec<String>, String)> {
+    if cfg["tidy"] == json!(false) {
+        return None;
+    }
+    let reserve = reserve_fleet(fleets);
+    let mut named: Vec<String> = strings(cfg, "reserve");
+    for f in list(cfg, "fleets") {
+        named.extend(strings(f, "task_forces"));
+        for m in list(f, "missions") {
+            if let Some(t) = m["task_force"].as_str() {
+                named.push(t.to_string());
+            }
+        }
+    }
+    if let Some(t) = cfg["convoy_escort"]["task_force"].as_str() {
+        named.push(t.to_string());
+    }
+    let is_named = |n: &str| named.iter().any(|x| same_name(x, n));
+    for row in fleets {
+        let fleet = text(&row["fleet"]).trim().to_string();
+        if fleet.is_empty()
+            || reserve.is_some_and(|r| same_name(r, &fleet))
+            || invasion.is_some_and(|i| same_name(i, &fleet))
+            || state.skipped(now, "ntidy", &fleet)
+        {
+            continue;
+        }
+        let cap = list(cfg, "fleets")
+            .iter()
+            .find(|f| same_name(text(&f["fleet"]), &fleet))
+            .and_then(|f| f["task_force_max"].as_u64())
+            .filter(|m| *m >= 1)
+            .unwrap_or(u64::MAX);
+        // (province, submarines?) -> [(name, ships)]
+        let mut groups: BTreeMap<(i64, bool), Vec<(String, u64)>> = BTreeMap::new();
+        for tf in list(row, "task_forces") {
+            let name = text(&tf["task_force"]).to_string();
+            let Some(province) = tf["location"]["province"].as_i64() else {
+                continue;
+            };
+            let (subs, all) = subs_of(tf);
+            if name.is_empty()
+                || all == 0
+                || tf["mission"]["name"].as_str() != Some("hold")
+                || tf["location"]["kind"] == json!("sea")
+                || state.done.contains_key(&format!("nrep:{name}"))
+            {
+                continue;
+            }
+            groups
+                .entry((province, subs * 2 >= all))
+                .or_default()
+                .push((name, all));
+        }
+        for ((_, subs), mut group) in groups {
+            if group.len() < 2 {
+                continue;
+            }
+            group.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
+            let Some(ri) = group.iter().position(|(_, n)| *n < cap) else {
+                continue;
+            };
+            let (receiver, mut total) = group[ri].clone();
+            let mut fragments: Vec<(String, u64)> = group
+                .iter()
+                .enumerate()
+                .filter(|(i, (n, ships))| {
+                    *i != ri && !is_named(n) && (*ships == 1 || ships * 2 < total)
+                })
+                .map(|(_, g)| g.clone())
+                .collect();
+            fragments.sort_by(|a, b| a.1.cmp(&b.1).then(a.0.cmp(&b.0)));
+            let mut members = vec![receiver.clone()];
+            for (n, ships) in fragments {
+                if total + ships > cap {
+                    break;
+                }
+                total += ships;
+                members.push(n);
+            }
+            if members.len() < 2 {
+                continue;
+            }
+            let what = format!(
+                "{fleet}: {} fragment task force(s) into {receiver} ({total} {} in port)",
+                members.len() - 1,
+                if subs { "submarines" } else { "ships" }
+            );
+            return Some((fleet, members, what));
+        }
+    }
+    None
 }
 
 /// Skip key: the fleet tool refused a move out of the reserve fleet for its route (reserve_fleet).
@@ -5125,6 +5285,120 @@ mod tests {
         );
         let out = navy_step(&mut state, &tools, &plan, "l", START).unwrap();
         assert_eq!(out, None);
+    }
+
+    #[test]
+    fn one_ship_task_forces_join_their_fleets_main_task_force_and_idle_ones_train_where_fuel_allows(
+    ) {
+        // film179 1938.09: "German Reich Reserve fleet 1..13", one ship each on hold in port 241
+        // beside Hochseeflotte; every task force on hold 1936-1939
+        let tf = |name: &str, kind: &str, n: u64, province: i64, mission: &str| {
+            json!({"task_force": name, "ship_count": n, "ships_by_type": {kind: n},
+                   "location": {"province": province, "kind": "land_or_port"},
+                   "strength_percent": 100.0, "mission": {"name": mission}})
+        };
+        let read = |tfs: Vec<Value>, regions: &[&str]| {
+            json!({"fleets": [{"fleet": "Kriegsmarine", "admiral": "Erich Raeder",
+                "home_port": {"state_id": 56},
+                "assigned_regions": regions.iter().map(|r| json!({"key": r, "name": r})).collect::<Vec<_>>(),
+                "task_forces": tfs}]})
+        };
+        let tools = fake(vec![
+            (
+                "hoi4_fleets",
+                read(
+                    vec![
+                        tf("Hochseeflotte", "destroyer", 12, 241, "hold"),
+                        tf("Ostseeflotte", "light_cruiser", 10, 6332, "hold"),
+                        tf("German Reich Reserve fleet 6", "destroyer", 1, 241, "hold"),
+                        tf(
+                            "German Reich Reserve fleet 7",
+                            "light_cruiser",
+                            1,
+                            241,
+                            "hold",
+                        ),
+                        tf("U 1", "submarine", 1, 241, "hold"),
+                    ],
+                    &[],
+                ),
+            ),
+            ("hoi4_resources", json!({"fuel": {"ratio": 0.9}})),
+            ("hoi4_wars", json!({"wars": {"at_war": false}})),
+        ]);
+        let plan = json!({"manage": {"air_training_fuel": 0.8},
+            "navy": {"posture": "coastal", "fleets": [{"fleet": "Kriegsmarine",
+            "missions": [{"mission": "strike_force", "regions": [{"region": "Eastern North Sea", "state_id": 56}],
+                          "when": "date:2100.1.1"}]}]}});
+        let mut state = State::default();
+        let out = navy_step(&mut state, &tools, &plan, "l", START)
+            .unwrap()
+            .unwrap();
+        assert!(
+            out.contains(
+                "Kriegsmarine: 2 fragment task force(s) into Hochseeflotte (14 ships in port)"
+            ),
+            "{out}"
+        );
+        let merge = actions(&tools).pop().unwrap();
+        assert_eq!(merge.0, "hoi4_fleet_merge");
+        assert_eq!(
+            merge.1["task_forces"],
+            json!([
+                "Hochseeflotte",
+                "German Reich Reserve fleet 6",
+                "German Reich Reserve fleet 7"
+            ])
+        );
+        // merged; the lone submarine has no submarine task force in port to join: it stays
+        tools.reply(
+            "hoi4_fleets",
+            read(
+                vec![
+                    tf("Hochseeflotte", "destroyer", 14, 241, "hold"),
+                    tf("Ostseeflotte", "light_cruiser", 10, 6332, "hold"),
+                    tf("U 1", "submarine", 1, 241, "hold"),
+                ],
+                &[],
+            ),
+        );
+        // no planned mission holds in peace: the fleet's planned sea region, then training
+        let out = navy_step(&mut state, &tools, &plan, "l", START + DAY)
+            .unwrap()
+            .unwrap();
+        assert!(
+            out.contains("region Eastern North Sea (from state 56): true"),
+            "{out}"
+        );
+        tools.reply(
+            "hoi4_fleets",
+            read(
+                vec![
+                    tf("Hochseeflotte", "destroyer", 14, 241, "hold"),
+                    tf("Ostseeflotte", "light_cruiser", 10, 6332, "hold"),
+                ],
+                &["Eastern North Sea"],
+            ),
+        );
+        let out = navy_step(&mut state, &tools, &plan, "l", START + DAY)
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            out,
+            "navy: Hochseeflotte (Kriegsmarine) hold -> training: true Verified"
+        );
+        // below the plan's training floor nothing more trains
+        tools.reply("hoi4_resources", json!({"fuel": {"ratio": 0.5}}));
+        let before = actions(&tools).len();
+        let _ = navy_step(&mut state, &tools, &plan, "l", START + 5 * DAY).unwrap();
+        assert!(actions(&tools)[before..]
+            .iter()
+            .all(|(_, a)| a["mission"] != json!("training")));
+        // the plan keeps them in port: no training entry
+        let kept = json!({"navy": {"posture": "coastal", "idle_training": false, "tidy": false,
+            "fleets": [{"fleet": "Kriegsmarine", "missions": [{"mission": "strike_force",
+            "regions": ["Eastern North Sea"], "when": "date:2100.1.1"}]}]}});
+        assert!(fleet_plans(&kept["navy"])[0].missions.len() == 1);
     }
 
     #[test]
