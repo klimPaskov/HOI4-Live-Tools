@@ -20,7 +20,7 @@ whole campaign from a written plan, or load a mod, play it to a date and report 
 > campaign has been accepted as finished. Please try it, and tell us what breaks.
 
 > **Releases.** The latest published release is [1.4.2](https://github.com/klimPaskov/HOI4-Live-Tools/releases/tag/v1.4.2). This page describes
-> **1.5.0-beta.1** (the native runtime for HOI4 1.20.1, testing mode by default, the in-game command module), which is
+> **1.5.0-beta.2**, the next pre-release (the native runtime for HOI4 1.20.1, testing mode by default, the in-game command module), which is
 > in preparation and not published yet. With 1.4.2 you get the Python server on Windows (mod testing; last live run on
 > HOI4 1.19.4.2, not tested on 1.20.1) and a native runtime for macOS and Linux that reads only HOI4 1.19.4.1, so it
 > refuses the current game, 1.20.1. [Install](docs/INSTALL.md) shows how to install 1.4.2 on each system.
@@ -40,19 +40,16 @@ Part of the HOI4 modding toolkit: [HOI4 Mod Setup](https://github.com/klimPaskov
 The [status page](docs/STATUS.md) keeps the details, and [Game versions](docs/GAME_VERSIONS.md) says what happens when
 Steam updates the game.
 
-## Quick start (macOS, 1.5.0-beta.1)
+## Quick start (macOS)
 
 You need a Mac with Apple silicon, Hearts of Iron IV 1.20.1.0 from Steam, Python 3.9 or newer, a display that can
 show a 1920x1080 window, and an MCP client with a model that uses tools.
 
-**1. Install** 1.5.0-beta.1 with its one-line installer. It is not published yet; the command is added here and in
-[Install](docs/INSTALL.md) on the day it is.
+**1. Install** the next pre-release, 1.5.0-beta.2: the macOS route below needs it, because the published 1.4.2 does
+not read HOI4 1.20.1. It is in preparation and not published yet; its one-line install command is added here and in
+[Install](docs/INSTALL.md) on the day it is. Until then, [Install](docs/INSTALL.md) shows what the published 1.4.2
+gives on each system.
 
-<!-- On publication, restore:
-```sh
-curl -fsSL https://github.com/klimPaskov/HOI4-Live-Tools/releases/download/v1.5.0-beta.1/install.sh | sh
-```
--->
 
 The installer checks every file against the release's `SHA256SUMS.txt`, installs into
 `~/Library/Application Support/hoi4-live-tools`, links the `hoi4-live` command into `~/.local/bin` when that folder
