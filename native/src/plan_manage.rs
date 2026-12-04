@@ -3880,6 +3880,13 @@ fn unrefused_sellers(
     (out, said, changed)
 }
 
+/// The amount a refused import cut is sent at once more, from the lower block the window
+/// offers: only when it still covers the need (`keep`); None when no cut is possible without a
+/// deficit. Pure.
+fn cut_block(keep: i64, low: i64) -> Option<i64> {
+    (low > keep).then_some(low)
+}
+
 /// The two amounts an amount_not_offered refusal names ("it offers 21 and 28 units, not 24").
 /// Pure.
 fn offered_blocks(why: &str) -> Option<(i64, i64)> {
@@ -4094,19 +4101,41 @@ fn trade_cut_step(
         note(state, "trade", line);
         return Ok(None);
     }
-    let (ok, why) = state.act(
+    let (mut ok, mut why) = state.act(
         tools,
         lease,
         "hoi4_trade_set",
         json!({"resource": resource, "country": country, "amount": keep}),
         "tj",
     )?;
+    let mut keep = keep;
+    // bu193a (4 Dec 2026, live): keep 20 of 24 tungsten from Sweden refused "it offers 16 and 24
+    // units, not 20" on 1939.01.05 and the same cut was judged and sent again: the window sells
+    // whole blocks. The lower block is sent once when it still covers the need; otherwise no cut
+    // is possible without a deficit and the cut is a refused fact until a deal is set again.
+    let blocks = (!ok && super::plan_military::code(&why) == "amount_not_offered")
+        .then(|| offered_blocks(&why))
+        .flatten();
+    if let Some((low, high)) = blocks {
+        if high > low {
+            state.manage.trade_block = Some(high - low);
+        }
+        if let Some(at) = cut_block(keep, low) {
+            let first = why.clone();
+            keep = at;
+            (ok, why) = state.act(
+                tools,
+                lease,
+                "hoi4_trade_set",
+                json!({"resource": resource, "country": country, "amount": keep}),
+                "tj",
+            )?;
+            why = format!("{why} (at the block the window offers after: {first})");
+        }
+    }
     if ok {
         remember_contract(state, &resource, &country, keep, now);
         forget_block_if_off(state, keep);
-    } else if let Some((low, high)) = offered_blocks(&why).filter(|(l, h)| h > l) {
-        // the window's block, learned: the next cut is judged in it (the next day)
-        state.manage.trade_block = Some(high - low);
     } else {
         state
             .manage
@@ -17074,6 +17103,19 @@ mod tests {
     /// five sellers in turn, each re-asked when its rest ran out. LEARN-1: the window's block is
     /// learned from its first refusal, the same seller is asked once at the block that covers the
     /// need, and every later judgement asks whole blocks of 7.
+    #[test]
+    fn a_cut_the_window_cannot_sell_is_sent_at_the_lower_block_or_not_again() {
+        // bu193a (4 Dec 2026, live 1939.01.05): keep 20 of 24 tungsten from Sweden refused
+        let why = "amount_not_offered: The window sells in blocks: it offers 16 and 24 units, \
+                   not 20; nothing was sent";
+        assert_eq!(offered_blocks(why), Some((16, 24)));
+        let (low, _) = offered_blocks(why).unwrap();
+        // 16 would leave the need of 20 short: no cut, and the fact holds it
+        assert_eq!(cut_block(20, low), None);
+        // a need of 12: the lower block 16 still covers it
+        assert_eq!(cut_block(12, low), Some(16));
+    }
+
     #[test]
     fn the_trade_judge_learns_the_windows_block_and_never_resends_an_amount_it_does_not_sell() {
         let tools = market(7, vec![]);
