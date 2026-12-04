@@ -121,10 +121,14 @@ covers. [Plans and the executor](docs/PLAYING.md) explains both.
 
 The agentic modding workflow: load the mod, play it to a date, read the state, report.
 
+Every session starts in **testing mode**, the default: every tool is open, console commands included, and no FAIR
+or META rule is checked. The rules apply only once a campaign is started from a plan.
+
 - **Windows** has the mod-testing toolkit in the Python server: launch with your playset (and `-debug`), new game or
   load, fire events and effects through the console, answer pop-ups, run time, read `error.log` and plain-text saves.
-- **macOS** plays and reads a modded game through the native runtime; the agent reads what the mod adds from its files
-  and can learn a mod's own panels. A campaign there starts from a plan.
+- **macOS** plays and reads a modded game through the native runtime, with or without a plan; the agent reads what
+  the mod adds from its files and can learn a mod's own panels. The console, effect, event and log tools are written
+  for the native runtime but not yet proven in the game.
 
 [Testing a mod or scenario](docs/MOD_TESTING.md) has the recipes.
 
@@ -141,7 +145,8 @@ game's files or saves, and posts only commands a player could give. It is off un
 - **Single player.** The tools are made for your own single-player games. Do not use them in multiplayer.
 - **No cheats in a campaign.** Campaigns run without console commands, save editing, reload-to-undo or hidden enemy
   information. FAIR (the default) follows multiplayer-style house rules; META allows single-player tricks a human
-  could use. Console tools exist only in the Windows test mode for mod testing and cannot be reached by a campaign.
+  could use. The executor never uses console tools by itself; if the agent asks for one during a campaign, the run is
+  marked and no longer counts as a clean FAIR or META run.
 - **Your files.** The tools never change your game's files, settings or mods. A campaign writes its own run folder and
   the game's own saves.
 - **Your system.** Nothing changes a system security setting or asks for a password; the doctor prints the commands
@@ -162,7 +167,7 @@ Bugs, questions and ideas: [GitHub Issues](https://github.com/klimPaskov/HOI4-Li
 - Bring the remaining tool families through their live tests (events, training, special projects and others marked
   "not live-tested" in the reference) and the in-game module through a multiplayer-safety review.
 - The native runtime on Windows, and campaigns and client registration on Linux.
-- A plain "attach and read" mode for mod tests on macOS without a campaign plan.
+- Prove the macOS testing tools in the game, then a screenshot tool, an interface review report and balance runs.
 - Support for each new game patch soon after it ships.
 
 ## Documentation

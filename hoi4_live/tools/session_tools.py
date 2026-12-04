@@ -30,6 +30,9 @@ def hoi4_status(session, args):
     data = {
         "server_version": __version__,
         "mode": session.mode,
+        "session_kind": "campaign" if session.mode == "campaign" else "testing",
+        "test_marks": list(getattr(session, "test_marks", [])),
+        "clean_run": session.mode == "campaign" and not getattr(session, "test_marks", []),
         "play_policy": session.play_policy.summary() if hasattr(session, "play_policy") else None,
         "game": {"running": bool(hwnd), "pids": process.running_pids(cfg["window"]["process_name"]),
                  "version": version, "game_dir": cfg.game_dir, "user_dir": cfg.user_dir},

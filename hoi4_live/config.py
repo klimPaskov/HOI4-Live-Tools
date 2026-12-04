@@ -22,7 +22,7 @@ DEFAULTS = {
     "user_dir": "auto",
     "dlc_source_dir": "auto",
     "artifacts_dir": "artifacts",
-    "mode": "campaign",
+    "mode": "test",
     "play_mode": "fair",
     "save_prefix": "hoi4live_",
     "lock": {"path": "%TEMP%/hoi4_live_desktop.lock", "stale_seconds": 600, "wait_seconds": 20},

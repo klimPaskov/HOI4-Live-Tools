@@ -223,6 +223,7 @@ fn stdio_is_json_and_notifications_have_no_reply() {
             "hoi4_autopilot",
             "hoi4_wait_change",
             "hoi4_focus_input_probe",
+            "hoi4_session",
             "hoi4_construction_controls",
             "hoi4_construction_find_view",
             "hoi4_construction_target",

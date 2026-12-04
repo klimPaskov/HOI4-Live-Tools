@@ -4,21 +4,72 @@ The agentic modding workflow: your agent **loads** the mod, **plays** it to a da
 **reports** what happened, with nobody at the keyboard. Live testing is something you ask for; an agent should never
 start the game on its own initiative.
 
-Which tools do this depends on the system:
+## Testing mode: the default on every platform
 
-| Step | Windows (Python server, `hoi4-live`) | macOS (native runtime, `hoi4-live-play`) |
+Every session starts in **testing mode**. It is the main mode of HOI4 Live Tools: the full agentic modding workflow
+(load the mod, set up a state, play, look, report). In testing mode every tool is open, the console and the other test
+tools included, and no FAIR or META rule is checked: the agent uses console commands, effects and events freely, and
+needs no campaign plan.
+
+The rules switch on only when a **campaign** is started: a standing plan in the run folder (`hoi4_plan` or
+`hoi4-live play`). In a campaign the test tools stay allowed when the agent asks for one explicitly, but every use
+**marks the run** (`test_marks.jsonl` in the run folder: tool, time, game date, command; shown by `hoi4_session` on
+macOS and `hoi4_status` on Windows). A marked run is never a clean FAIR or META run. Campaign automation (the
+executor, the autopilot) never calls a test tool by itself. A plan whose mode is `"test"` runs the executor without
+rules and stays a testing session.
+
+**What decides the session kind (native runtime):** the standing plan's `_meta.mode` (also read from `_validator`, `run_spec` or
+`_run_spec`, first found wins). No plan file, or `"test"` / `"testing"`: testing session. `"meta"`: campaign under
+META rules. Any other mode, no mode, or a plan file that does not parse: campaign under FAIR rules (a half-written
+plan never lifts the rules). The Python server takes the kind from `HOI4_LIVE_MODE` (see below).
+
+**The mark file is a contract:** each line of `test_marks.jsonl` is one JSON object with the stable keys `tool`,
+`game_date` (the game date when known, else null), `unix_ms`, `rules` (`"fair"` or `"meta"`) and `request` (the
+call's arguments without the lease). Readers (the scorecard, the report, other tools) may rely on `tool` and
+`game_date`; new keys may be added, these are not renamed or removed.
+
+Test results are made for another agent to act on without seeing the game: the testing agent does not fix the mod, it
+reports to the modding workflow's coordinating agent. Each finding says what is broken, where (panel and element, or
+file and key), the evidence (the tool's answer, the `error.log` line, the game date) and how to reproduce it.
+
+| Step | Windows (Python server, `hoi4-live`) | macOS (native runtime) |
 | --- | --- | --- |
-| Load | `hoi4_launch` with your playset (and `debug: true`), `hoi4_new_game` or `hoi4_load` | you start the game with your mods from the launcher and start or load the game; `hoi4-live play` attaches |
-| Set up a state | console in test mode: `hoi4_eval_effect`, `hoi4_fire_event`, `hoi4_console` | no console (campaign rules): the plan and the typed tools set things up the way a player would |
-| Play to a date | `hoi4_time` (runs time and answers pop-ups by policy), `hoi4_advance` | the executor runs the plan; `hoi4_wait_for` until a date or an event; `hoi4_time` sets the speed |
-| Read | `hoi4_state`, `hoi4_briefing`, `hoi4_logs` (`error.log`, `game.log`), `hoi4_save_query` (plain-text saves) | the 196 read tools (economy, research, focus, armies, wars, events, alerts, the interface tree) |
-| Report | `hoi4_scenario` (one report from a scripted scenario), `hoi4_smoke_namespace` | `hoi4-live report` and the run folder's `report.md` |
+| Load | `hoi4_launch` with your playset (and `debug: true`), `hoi4_new_game` or `hoi4_load` | you start the game with your mods and start or load the game; the runtime attaches to it, with or without a plan |
+| Set up a state | `hoi4_console`, `hoi4_eval_effect`, `hoi4_fire_event` | `hoi4_console`, `hoi4_eval_effect`, `hoi4_fire_event` (written, not yet proven in the game; see below) |
+| Play to a date | `hoi4_time`, `hoi4_advance` | `hoi4_time` sets the speed; `hoi4_wait_for` until a date; with a plan the executor plays |
+| Read | `hoi4_state`, `hoi4_briefing`, `hoi4_logs`, `hoi4_save_query` | the read tools (economy, research, focus, armies, wars, events, alerts, the interface tree) and `hoi4_logs` |
+| Report | `hoi4_scenario`, `hoi4_smoke_namespace` | `hoi4-live report` for a run with a plan |
+
+### What is proven and what is only written
+
+- **Windows (Python server):** the test tools ran live in earlier releases. The default is now testing mode
+  (it used to be campaign mode), and in a campaign a test tool is allowed and marks the run instead of being refused:
+  this change is written and unit-tested, not yet run live.
+- **macOS (native runtime):** written and unit-tested, **not yet proven in the game**: the session kinds
+  (`hoi4_session`), the guard consulted only in a campaign, the run mark, `hoi4_console`, `hoi4_eval_effect`,
+  `hoi4_fire_event` and `hoi4_logs`. The console key is the ISO section key (key code 10; `toggle_key_code` picks
+  another), which opened the console by hand on the 1.20.1 macOS game. The console's own reply text is not read back
+  yet: the answer carries the new `error.log` and `game.log` lines, and the agent checks the effect with a read tool.
+- **Not built on macOS yet:** a screenshot tool that returns an image to the agent, `hoi4_check_trigger`,
+  `hoi4_check_focus`, `hoi4_smoke_namespace`, `hoi4_scenario`, `hoi4_sweep_loc`, the interface review report and
+  balance runs.
+
+### macOS: attach to a running game without a plan
+
+Start the game yourself with your mods, then (same user, supported build):
+
+```
+hoi4-live-native --attach <PID> <RUN_FOLDER>
+hoi4-live-native --session <RUN_FOLDER>/session.json --mac-input <RUN_FOLDER>
+```
+
+With no `plan.json` in the run folder the session is a testing session: read, act, and use the test tools.
 
 ## Windows: the mod-testing toolkit
 
-1. **Test mode.** The server starts in campaign mode, which refuses the console. For mod tests set
-   `HOI4_LIVE_MODE=test` (or `"mode": "test"` in `config.json` in the install folder) before the client starts the
-   server.
+1. **Test mode.** The server starts in test mode (the default). `HOI4_LIVE_MODE=campaign` (or `"mode": "campaign"`
+   in `config.json`) starts a campaign session instead; a campaign session cannot go back to test mode, and a test
+   tool used in it marks the run.
 2. **DLC in a scratch user folder.** If you test in a separate user folder (`HOI4_LIVE_USER_DIR`), call
    `hoi4_prepare` first (or `hoi4_launch {"prepare_dlc": true}`): it copies the two files the Paradox launcher keeps
    for DLC (`launcher-v2.sqlite`, `dlc_signature`) and backs up whatever it replaces. `hoi4_shutdown` puts the folder
@@ -29,7 +80,7 @@ Which tools do this depends on the system:
    > `my_mod.1`, run 60 days answering every pop-up with the first option, then report every new line in `error.log`
    > and the state of Germany.
 
-4. **Ready-made checks** (in test mode):
+4. **Ready-made checks** (testing mode):
 
    | Tool | What it answers |
    | --- | --- |
@@ -60,8 +111,7 @@ On macOS the native runtime reads the game's memory, so it sees a modded game ex
 4. **Panels no tool knows.** The agent can inspect and use the mod's own interface and keep what worked as a skill:
    [Playing a mod the tools have never seen](LEARNING.md).
 
-Not on macOS yet: the console, event firing and `error.log` tools (they belong to the Windows test mode), and a plain
-"attach and read" session without a campaign plan.
+For mod tests on macOS without a plan, see [attach to a running game without a plan](#macos-attach-to-a-running-game-without-a-plan).
 
 ## With HOI4 Mod Setup and Agentic HOI4 Modding
 
