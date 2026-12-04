@@ -38,10 +38,13 @@ use std::{
 
 pub(super) const INSPECT: &str = "hoi4_ui_inspect";
 pub(super) const ACT: &str = "hoi4_ui_act";
+/// The text the open windows show, with what looks broken (raw keys, `$VARIABLES$`).
+pub(super) const UI_TEXT: &str = "hoi4_ui_text";
 pub(super) const RUN: &str = "hoi4_skill_run";
 /// Tools that only read the game or the store: no lease, no input.
-pub(super) const READS: [&str; 7] = [
+pub(super) const READS: [&str; 8] = [
     INSPECT,
+    UI_TEXT,
     "hoi4_skill_list",
     "hoi4_skill_show",
     "hoi4_skill_save",
@@ -367,6 +370,100 @@ pub(super) fn inspect(process: &dyn Process, args: &Map<String, Value>) -> Resul
     let mut out = uitree::view(&ws, all, under, max);
     out["note"] = json!("Widget ids are stable while the panel's layout stays: pass one to hoi4_ui_act. `at` is the screen rectangle (only for icons, buttons and check boxes); `enabled:false` marks a disabled button; `script` is what the interface files say (tooltip text, the scripted effect of a mod's button, what it spends, what cannot be undone). The game's live tooltip is not read; windows a mod opens outside the game's window lists may be missing.");
     Ok(out)
+}
+
+/// The screen rectangle of a panel named by a window id or a widget id from the interface tree
+/// (hoi4_screenshot's named panels other than the console).
+pub(super) fn panel_rect(process: &dyn Process, panel: &str) -> Result<([i64; 4], String)> {
+    let ws = windows(process, false)?;
+    uitree::panel_rect(&ws, panel, (1920, 1080))
+        .map(|(r, how)| ([r[0] as i64, r[1] as i64, r[2] as i64, r[3] as i64], how))
+        .map_err(|e| {
+            Error::new(
+                match e["code"].as_str() {
+                    Some("widget_ambiguous") => "widget_ambiguous",
+                    Some("panel_not_shown") => "panel_not_shown",
+                    _ => "panel_not_open",
+                },
+                format!(
+                    "{}; open windows: {}",
+                    e["message"].as_str().unwrap_or(""),
+                    ws.iter()
+                        .map(|w| w.id.as_str())
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                ),
+            )
+        })
+}
+
+/// Every text the open windows show, and the candidates for a review: `$NAME$` left unresolved,
+/// a localisation key shown raw (defined in the localisation files, yet shown as its key) and
+/// key-like text with no definition (a missing key). Keys are looked up in the game's and the
+/// enabled mods' merged `localisation/english`. Read-only.
+pub(super) fn ui_text(process: &dyn Process, args: &Map<String, Value>) -> Result<Value> {
+    super::allowed(args, &["window", "max"])?;
+    let under = opt_str(args, "window")?;
+    let max = opt_int(args, "max", 20, 5000, 1500)? as usize;
+    let ws = windows(process, false)?;
+    let mut texts = Vec::new();
+    let mut issues = Vec::new();
+    let mut keys: Vec<String> = Vec::new();
+    for w in ws.iter().filter(|w| w.visible) {
+        for x in w.widgets.iter().filter(|x| x.shown) {
+            if let Some(u) = under {
+                if w.id != u && x.id != u && !x.id.starts_with(&format!("{u}/")) {
+                    continue;
+                }
+            }
+            let Some(t) = x.text.as_deref() else {
+                continue;
+            };
+            if texts.len() < max {
+                texts.push(json!({"widget": x.id, "text": t, "at": x.at}));
+            }
+            for (kind, what) in uitree::text_issues(t) {
+                if kind == "key_like" && !keys.contains(&what) {
+                    keys.push(what.clone());
+                }
+                issues.push((kind, what, x.id.clone(), x.at, t.to_string()));
+            }
+        }
+    }
+    let refs: Vec<&str> = keys.iter().map(String::as_str).collect();
+    let defined = if refs.is_empty() {
+        HashMap::new()
+    } else {
+        loc::lookup(&content(process)?, &refs)
+    };
+    let findings: Vec<Value> = issues
+        .into_iter()
+        .map(|(kind, what, widget, at, text)| {
+            let (kind, why) = match kind {
+                "key_like" if defined.contains_key(&what) => (
+                    "raw_key_shown",
+                    "the key is defined in the localisation files, yet the widget shows the key",
+                ),
+                "key_like" => (
+                    "missing_localisation",
+                    "key-like text with no definition in localisation/english (game and mods)",
+                ),
+                _ => (
+                    "unresolved_variable",
+                    "a $VARIABLE$ the game did not fill in",
+                ),
+            };
+            json!({"kind": kind, "found": what, "widget": widget, "at": at, "text": text,
+                   "why": why, "status": "candidate"})
+        })
+        .collect();
+    Ok(json!({
+        "windows": ws.iter().filter(|w| w.visible).map(|w| w.id.clone()).collect::<Vec<_>>(),
+        "texts": texts,
+        "findings": findings,
+        "counts": {"texts": texts.len(), "findings": findings.len()},
+        "note": "Text widgets only (the interface files' text boxes); a button's own label is not read. Findings are candidates: confirm with hoi4_screenshot {\"panel\": <widget>} before reporting.",
+    }))
 }
 
 /// A light reading of the country for an action's read-back: political power, stability, war
@@ -778,6 +875,7 @@ pub(super) fn store_call(
             Ok(json!({"facts": facts, "mod_set_now": now.mod_set}))
         }
         "hoi4_ui_inspect" => inspect(process, args),
+        UI_TEXT => ui_text(process, args),
         _ => Err(Error::new(
             "capability_unavailable",
             "Unknown learning tool",
@@ -996,6 +1094,7 @@ pub(super) fn skill_run(
 pub(super) fn tools() -> Vec<Value> {
     vec![
         json!({"name": "hoi4_ui_inspect", "description": "Read-only: every open window and its widgets from the game's interface memory, for panels no other tool knows (a mod's own mechanics, a new DLC). Each widget has a stable `id` (the path of .gui element names, e.g. \"topbar/decisionview_button\"; `#n` numbers repeated names, `#n` below a grid numbers its entries), `kind` (button, icon, text, container, grid, ...), `at` [x,y,w,h] on screen when known, `enabled:false` when the game greys it out, `text` for text boxes, and `script`: what the game's and the mod's interface files say (tooltip text, the scripted effect a mod's button runs, what it spends, what cannot be undone). Pass `window` (a window id or a widget id) to read one panel; `all:true` adds hidden widgets. No input, no lease, never pauses. Example: {\"window\": \"topbar\"}", "inputSchema": {"type": "object", "properties": {"window": {"type": "string", "maxLength": 400, "description": "a window id from an earlier reading, or a widget id to read only that subtree"}, "all": {"type": "boolean", "description": "also list hidden widgets (default false)"}, "hidden_windows": {"type": "boolean", "description": "also list windows the game keeps hidden (default false)"}, "max": {"type": "integer", "minimum": 20, "maximum": 3000, "default": 400}}, "additionalProperties": false}, "annotations": {"readOnlyHint": true}}),
+        json!({"name": UI_TEXT, "description": "Read-only, for an interface review: every text the open windows show (from the game's interface memory, text boxes only), and the findings to check: `unresolved_variable` ($NAME$ the game did not fill in), `raw_key_shown` (a defined localisation key shown as its key), `missing_localisation` (key-like text that no localisation file defines; game and enabled mods). Each finding names the widget id and its rectangle: confirm it with hoi4_screenshot {\"panel\": <widget id>}. `window` keeps one window or widget subtree. No input, no lease, never pauses. Example: {\"window\": \"topbar\"}", "inputSchema": {"type": "object", "properties": {"window": {"type": "string", "maxLength": 400}, "max": {"type": "integer", "minimum": 20, "maximum": 5000, "default": 1500}}, "additionalProperties": false}, "annotations": {"readOnlyHint": true}}),
         json!({"name": "hoi4_ui_act", "description": "One ordinary input on a widget by its id from hoi4_ui_inspect, then what changed: `changed` (windows opened or closed, widgets shown, hidden, enabled, disabled, new text) and `state_changed` (political power, stability, war support, manpower, factories, resources, alerts with their deltas). Refused before any input: widget_not_found / widget_ambiguous (with candidates), widget_forbidden (console and debug controls), widget_hidden, widget_disabled, widget_without_rectangle; irreversible_needs_confirmation when the files say the click spends something or cannot be undone (pass confirm_irreversible:true only when you mean it); dialog_needs_answer_flag for a pop-up's buttons (answer_dialog:true). action: click (default), right_click, shift_click, ctrl_click, hover (rest the cursor on it), scroll_up, scroll_down; times repeats a click (1-10). When it worked, keep it with hoi4_skill_save. Example: {\"widget\": \"topbar/decisionview_button\", \"action\": \"click\", \"request_id\": \"r1\", \"lease_token\": \"...\"}", "inputSchema": {"type": "object", "properties": {"widget": {"type": "string", "maxLength": 400, "description": "widget id from hoi4_ui_inspect (or a name only one shown widget has)"}, "action": {"type": "string", "enum": ["click", "right_click", "shift_click", "ctrl_click", "hover", "scroll_up", "scroll_down"], "default": "click"}, "times": {"type": "integer", "minimum": 1, "maximum": 10, "default": 1}, "confirm_irreversible": {"type": "boolean"}, "answer_dialog": {"type": "boolean"}, "wait_ms": {"type": "integer", "minimum": 200, "maximum": 5000, "default": 700, "description": "how long to wait before reading what changed"}, "request_id": {"type": "string"}, "lease_token": {"type": "string"}}, "required": ["widget", "request_id", "lease_token"], "additionalProperties": false}}),
         json!({"name": "hoi4_skill_save", "description": "Keep something that worked as a named skill (a plain JSON file in the learned/skills folder, one per skill, readable and editable): name, purpose, parameters, the windows/widgets that must be on screen before it starts (requires), its steps (tool calls; \"{param}\" in a string is replaced by the run's argument; leave out request_id and lease_token), the proofs that it worked (verify), cost and whether one click can undo it (reversible). The game version and mod set are stamped on it. Refused with what to fix: invalid_skill; skill_exists (replace:true overwrites). Example: {\"skill\": {\"name\": \"open_caps_trade\", \"purpose\": \"Open the mod's caps trade panel\", \"steps\": [{\"tool\": \"hoi4_ui_act\", \"args\": {\"widget\": \"topbar/caps_button\"}}], \"verify\": [{\"check\": \"window_opens\", \"id\": \"caps_window\"}], \"cost\": \"nothing\", \"reversible\": true}}", "inputSchema": {"type": "object", "properties": {"skill": {"type": "object", "properties": {"name": {"type": "string", "pattern": "^[a-z0-9_]{3,64}$"}, "purpose": {"type": "string", "maxLength": 400}, "parameters": {"type": "object", "description": "parameter name -> what to pass"}, "requires": {"type": "object", "properties": {"windows": {"type": "array", "items": {"type": "string"}}, "widgets": {"type": "array", "items": {"type": "string"}}}, "additionalProperties": false}, "steps": {"type": "array", "minItems": 1, "maxItems": 12, "items": {"type": "object", "properties": {"tool": {"type": "string"}, "args": {"type": "object"}, "note": {"type": "string"}}, "required": ["tool"], "additionalProperties": false}}, "verify": {"type": "array", "items": {"type": "object", "properties": {"check": {"type": "string", "enum": ["window_opens", "window_closes", "widget_changes", "read_changes"]}, "id": {"type": "string"}, "tool": {"type": "string"}, "path": {"type": "string"}, "direction": {"type": "string", "enum": ["up", "down", "any"]}}, "required": ["check"], "additionalProperties": false}}, "cost": {"type": "string"}, "reversible": {"type": "boolean"}, "evidence": {"type": "string"}}, "required": ["name", "purpose", "steps"]}, "replace": {"type": "boolean"}}, "required": ["skill"], "additionalProperties": false}}),
         json!({"name": "hoi4_skill_list", "description": "Read-only: the saved skills (name, purpose, parameters, status active/stale/retired, runs that worked and failed, whether it can run on this game version and mod set) and the current mod set. No input. Example: {}", "inputSchema": {"type": "object", "properties": {}, "additionalProperties": false}, "annotations": {"readOnlyHint": true}}),

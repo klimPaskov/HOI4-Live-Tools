@@ -48,3 +48,29 @@ def hoi4_sweep_loc(session, args):
                   totals=report["totals"], screens=report["screens"], log_warnings=report["log_warnings"],
                   log_info=report["log_info"], returned_to_map=report["returned_to_map"],
                   **({"before_sweep": report["before_sweep"]} if "before_sweep" in report else {}))
+
+
+@tool("hoi4_ui_static",
+      "A mod's interface checked from its files alone, before the game starts (no game needed, read-only): sprites a "
+      ".gui names that no .gfx defines, mod sprites whose texture is in no layer (game, DLC, mod), .gui text and "
+      "tooltip keys with no localisation, duplicate sprite / window / localisation definitions, scripted GUI "
+      "window names no .gui element has. The game's and the DLC's files are the reference; the mod's replace_path "
+      "is honoured. Every finding is a CANDIDATE until confirmed live (error.log, a screenshot): name the file and "
+      "key, never call it a defect from this alone. Counts are complete, lists cut to 20 each.",
+      {"properties": {
+          "mod": {"type": "string", "minLength": 1, "maxLength": 1000, "description": "the mod's folder"},
+          "game": {"type": "string", "maxLength": 1000, "description": "the game folder (default: the configured one)"},
+          "language": {"type": "string", "pattern": "^[a-z_]+$", "default": "english"}},
+       "required": ["mod"]},
+      family="testmode", lock="none",
+      examples=[{"args": {"mod": "/path/to/mod"}}])
+def hoi4_ui_static(session, args):
+    from .. import ui_static
+    game = args.get("game") or session.cfg.game_dir
+    try:
+        report = ui_static.check(args["mod"], game, args.get("language") or "english")
+    except ValueError as exc:
+        return result(str(exc), error={"code": "invalid_arguments", "message": str(exc)})
+    total = sum(report["counts"].values())
+    return result("%d candidate findings in %s (%s)" % (total, args["mod"], ", ".join(
+        "%s %d" % kv for kv in report["counts"].items()) or "none"), **report)

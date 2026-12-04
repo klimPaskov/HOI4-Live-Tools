@@ -18,7 +18,8 @@ use std::path::{Path, PathBuf};
 pub const TOOL: &str = "hoi4_screenshot";
 /// The answer key that `protocol::content` lifts into MCP image items (never journaled).
 pub const IMAGES_KEY: &str = "_images";
-/// Panels this build can locate without new research. Others answer `panel_unknown`.
+/// Panels located from the capture itself. Any other panel name is a window or widget id of the
+/// interface tree (hoi4_ui_inspect), located by the platform layer (`panel_from_tree`).
 pub const PANELS: &[&str] = &["console"];
 
 /// An RGB image in game-logical pixels.
@@ -586,12 +587,10 @@ pub fn request(args: &serde_json::Map<String, Value>) -> Result<Request> {
         ));
     }
     if let Some(p) = &panel {
-        if !PANELS.contains(&p.as_str()) {
+        if p.trim().is_empty() || p.len() > 400 {
             return Err(Error::new(
-                "panel_unknown",
-                format!(
-                    "panel '{p}' cannot be located yet; known: {PANELS:?}; give a region instead"
-                ),
+                "invalid_arguments",
+                "panel: \"console\" or a window or widget id from hoi4_ui_inspect",
             ));
         }
     }
@@ -614,6 +613,12 @@ pub fn request(args: &serde_json::Map<String, Value>) -> Result<Request> {
         max_width,
         name,
     })
+}
+
+/// A panel that is not located from the capture (not "console"): the platform layer reads the
+/// interface tree for it and calls `take` with its rectangle as the region.
+pub fn panel_from_tree(req: &Request) -> Option<&str> {
+    req.panel.as_deref().filter(|p| !PANELS.contains(p))
 }
 
 /// Crop, save the full-size PNG, and answer with the (fitted) image attached.
@@ -653,7 +658,7 @@ pub fn take(img: &Rgb, req: &Request, run: &Path) -> Result<Value> {
 }
 
 pub fn tool() -> Value {
-    json!({"name": TOOL, "description": "Screenshot of the owned game window: the whole client area, a rectangle [x, y, width, height] in game pixels (1920x1080 frame), or a named panel (\"console\": the console's output area, found by its frame). The full-size PNG is saved under the run folder (screenshots/) and its path returned; the image itself comes back in the answer, no wider than max_width (default 960, 0 = full size). Also says whether the console is open. Pure read: no lease, no input, never pauses, never a run mark. Use it to review the interface and attach the file to a finding.", "inputSchema": {"type": "object", "properties": {"region": {"type": "array", "items": {"type": "integer"}, "minItems": 4, "maxItems": 4, "description": "[x, y, width, height] in game pixels"}, "panel": {"type": "string", "enum": PANELS}, "max_width": {"type": "integer", "minimum": 0, "maximum": 3840, "default": 960}, "name": {"type": "string", "maxLength": 48, "description": "label in the saved file name"}}, "additionalProperties": false}, "annotations": {"readOnlyHint": true}})
+    json!({"name": TOOL, "description": "Screenshot of the owned game window: the whole client area, a rectangle [x, y, width, height] in game pixels (1920x1080 frame), or a named panel (\"console\": the console's output area, found by its frame; any window or widget id from hoi4_ui_inspect: its rectangle from the interface tree). The full-size PNG is saved under the run folder (screenshots/) and its path returned; the image itself comes back in the answer, no wider than max_width (default 960, 0 = full size). Also says whether the console is open. Pure read: no lease, no input, never pauses, never a run mark; it shows only the player's own screen, so it is allowed in FAIR and META campaigns too (also to the executor's steps). Use it to review the interface and attach the file to a finding.", "inputSchema": {"type": "object", "properties": {"region": {"type": "array", "items": {"type": "integer"}, "minItems": 4, "maxItems": 4, "description": "[x, y, width, height] in game pixels"}, "panel": {"type": "string", "maxLength": 400, "description": "\"console\" (found by its frame), or a window or widget id from hoi4_ui_inspect (its rectangle from the interface tree)"}, "max_width": {"type": "integer", "minimum": 0, "maximum": 3840, "default": 960}, "name": {"type": "string", "maxLength": 48, "description": "label in the saved file name"}}, "additionalProperties": false}, "annotations": {"readOnlyHint": true}})
 }
 
 #[cfg(test)]
@@ -835,9 +840,15 @@ mod tests {
         assert_eq!(request(&m(json!({}))).unwrap().max_width, 960);
         assert!(request(&m(json!({"region":[0,0,0,5]}))).is_err());
         assert!(request(&m(json!({"region":[0,0,5,5],"panel":"console"}))).is_err());
+        let tree = request(&m(json!({"panel":"production"}))).unwrap();
+        assert_eq!(panel_from_tree(&tree), Some("production"));
         assert_eq!(
-            request(&m(json!({"panel":"production"}))).unwrap_err().code,
-            "panel_unknown"
+            panel_from_tree(&request(&m(json!({"panel":"console"}))).unwrap()),
+            None
+        );
+        assert_eq!(
+            request(&m(json!({"panel":""}))).unwrap_err().code,
+            "invalid_arguments"
         );
         assert!(request(&m(json!({"focus":true}))).is_err());
     }
