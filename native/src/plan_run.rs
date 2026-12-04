@@ -7145,6 +7145,31 @@ fn owner_roles_missing(state: &mut State, tools: &dyn Tools, plan: &Value, now: 
     missing
 }
 
+/// In peace every standing army no operation, strike, march or war step has taken holds its
+/// station by one area defence (see `plan_operation::stations`). Read once a game day while
+/// there is nothing to order.
+fn stations_step(
+    state: &mut State,
+    tools: &dyn Tools,
+    plan: &Value,
+    lease: &str,
+    now: GameHour,
+) -> Result<Option<String>> {
+    if plan["war"]["stations"] == json!(false) || state.skipped(now, "stations", "x") {
+        return Ok(None);
+    }
+    let roster = tools.call("hoi4_armies", &json!({"threat": false}))?;
+    let wars = tools.call("hoi4_wars", &json!({})).unwrap_or(Value::Null);
+    let mut reserve = strings(&plan["war"], "reserve");
+    let claim = plan["war"]["player_claim_seconds"].as_u64().unwrap_or(300);
+    reserve.extend(crate::autopilot::autopilot().claimed(Duration::from_secs(claim)));
+    let out = plan_operation::stations(state, tools, plan, &roster, &wars, &reserve, lease, now)?;
+    if out.is_none() {
+        state.skip(now, "stations", "x", DAY);
+    }
+    Ok(out)
+}
+
 /// The war-first block: layout, war executive, triggered build order, armies, early disbands.
 fn war_first_steps(
     state: &mut State,
@@ -7156,7 +7181,7 @@ fn war_first_steps(
     if let Some(line) = declare_first(state, tools, plan, lease, now)? {
         return Ok(Some(line));
     }
-    let steps: [Step; 13] = [
+    let steps: [Step; 14] = [
         // the roles an operation names form before anything else while they are missing: they
         // are the operation's armies (t1939e, 24 Nov 2026: behind the operations step and its air
         // burst the layout formed Armee Mitte on 7 September, a week into the war)
@@ -7252,6 +7277,10 @@ fn war_first_steps(
         // then the weak fielded templates (`formations.act`): converted in place, else disbanded
         formations_lane,
         |state, tools, plan, lease, now| war_burst(state, tools, plan, lease, now, war_step),
+        // every standing army no one else orders holds its station (plan_operation::stations):
+        // after the war step (its fronts come first) and before the air, whose peace burst is
+        // uncapped and would leave a step behind it without the turn's budget
+        stations_step,
         |state, tools, plan, lease, now| {
             if air_waits_for_war(state, tools, plan, now) {
                 Ok(None)
@@ -22453,7 +22482,8 @@ mod tests {
         }
         let names: Vec<String> = army_orders(&w).into_iter().map(|(n, _)| n).collect();
         assert_eq!(names, ["hoi4_army_front", "hoi4_army_offensive"]);
-        // without `prepare_against` peace is peace: no line at all
+        // without `prepare_against` peace is peace: no line at all (the army holds only its own
+        // station: seat A, `plan_operation::stations`)
         let mut quiet = plan.clone();
         quiet["war"]
             .as_object_mut()
@@ -22469,7 +22499,13 @@ mod tests {
         for day in 0..5 {
             tick(&mut state, &peace, &quiet, "l", START + day * DAY).unwrap();
         }
-        assert!(army_orders(&w).is_empty(), "{:?}", w.calls.borrow());
+        assert!(
+            army_orders(&w)
+                .iter()
+                .all(|(n, _)| n == "hoi4_army_area_defense"),
+            "{:?}",
+            w.calls.borrow()
+        );
     }
 
     /// A two-front war opening: `n` armies, each in its own border state facing a Polish state,
@@ -23926,6 +23962,145 @@ mod tests {
     }
 
     #[test]
+    fn a_station_is_the_roles_guard_states_else_its_covers_else_its_state_else_where_it_stands() {
+        let plan = json!({"army_layout": [
+            {"name_hint": "G", "state": 5, "covers": [5, 6], "guard_states_in_order": [9, 8, 9]},
+            {"name_hint": "C", "state": 5, "covers": [5, 6, 7, 8, 9, 10, 11, 12, 13, 14]},
+            {"name_hint": "S", "state": 5}]});
+        let row = json!({"main_state": 55, "states": {"55": 18, "54": 2}});
+        assert_eq!(plan_operation::station_states(&plan, "G", &row), vec![9, 8]);
+        assert_eq!(
+            plan_operation::station_states(&plan, "C", &row),
+            vec![5, 6, 7, 8, 9, 10, 11, 12],
+            "at most the eight states one area defence takes"
+        );
+        assert_eq!(plan_operation::station_states(&plan, "S", &row), vec![5]);
+        assert_eq!(
+            plan_operation::station_states(&plan, "", &row),
+            vec![55, 54]
+        );
+        assert_eq!(
+            plan_operation::station_states(&plan, "", &json!({"main_state": 3})),
+            vec![3]
+        );
+    }
+
+    /// bu193fd (1938.12.29, peace, no operation prepared yet): all 7 armies stood without an
+    /// order, Armee Mitte's 20 divisions in one province of state 55, Armee Nord's 15 in state 58.
+    #[test]
+    fn seat_a_every_idle_army_in_peace_holds_its_station_by_one_area_defence() {
+        let ids: Vec<&'static str> = (0..59)
+            .map(|i| &*Box::leak(format!("d{i}").into_boxed_str()))
+            .collect();
+        let divs = |from: usize, n: usize, st: i64| {
+            ids[from..from + n]
+                .iter()
+                .map(|d| (*d, "Inf", st))
+                .collect::<Vec<_>>()
+        };
+        let board = Board::new(vec![
+            ("Armee Mitte", 55, divs(0, 20, 55)),
+            ("Armee Nord", 58, divs(20, 15, 58)),
+            ("Armee Süd", 64, divs(35, 18, 64)),
+            ("Panzergruppe", 66, divs(53, 4, 66)),
+            ("Army 9", 70, divs(57, 2, 70)),
+        ]);
+        // land orders on (the film plan's default), the operation prepares only from July 1939
+        let plan = json!({"war": {},
+            "army_layout": [
+                {"name_hint": "L_mitte", "state": 66, "covers": [66, 68, 64]},
+                {"name_hint": "L_pz", "state": 64, "role": "strike"}],
+            "operations": [{"id": "op", "prepare_from": "date >= 1939.7.15", "formations": [
+                {"army": "L_mitte", "role": "line"}]}]});
+        let mut state = State::default();
+        state.layout.insert("L_mitte".into(), "Armee Mitte".into());
+        state.layout.insert("L_pz".into(), "Panzergruppe".into());
+        // the strike role is on its layout march; Armee Süd is an operation's
+        state.done.insert("layoutformed:L_pz".into(), 1);
+        state.op_owned.insert("Armee Süd".into(), "op".into());
+        let now = hour("1938.12.29");
+        let roster = |board: &Board| {
+            let mut r = board.call("hoi4_armies", &json!({})).unwrap();
+            for a in r["armies"].as_array_mut().unwrap() {
+                // Army 9 has no general: no battle-plan order takes (the command step first)
+                if a["army"] != json!("Army 9") {
+                    a["commander"] = json!("General");
+                }
+            }
+            r
+        };
+        let call = |state: &mut State, t: GameHour| {
+            plan_operation::stations(
+                state,
+                &board,
+                &plan,
+                &roster(&board),
+                &json!({"wars": {"validated": true, "enemies": []}}),
+                &[],
+                "l",
+                t,
+            )
+            .unwrap()
+        };
+        // at war (the operations and the war step own the armies), before a declaration the
+        // war step prepares, and with an unread war list: no station
+        let at_war = json!({"wars": {"validated": true, "enemies": ["POL"]}});
+        let prepare = json!({"war": {"prepare_against": ["POL"]}});
+        let none = json!({});
+        let peace = json!({"wars": {"validated": true, "enemies": []}});
+        for (p, w) in [(&plan, &at_war), (&prepare, &peace), (&plan, &none)] {
+            let mut s = State::default();
+            let out =
+                plan_operation::stations(&mut s, &board, p, &roster(&board), w, &[], "l", now);
+            assert_eq!(out.unwrap(), None);
+        }
+        let first = call(&mut state, now).unwrap();
+        assert!(
+            first.contains(
+                "Armee Mitte has no order: it holds its station [66, 68, 64] (its role L_mitte"
+            ),
+            "{first}"
+        );
+        let second = call(&mut state, now).unwrap();
+        assert!(
+            second.contains("Armee Nord has no order: it holds its station [58] (where it stands"),
+            "{second}"
+        );
+        assert_eq!(
+            call(&mut state, now),
+            None,
+            "one order an army, owned and marching ones left"
+        );
+        let sent: Vec<Value> = board
+            .calls
+            .borrow()
+            .iter()
+            .filter(|(n, _)| n == "hoi4_army_area_defense")
+            .map(|(_, a)| a["army"].clone())
+            .collect();
+        assert_eq!(sent, vec![json!("Armee Mitte"), json!("Armee Nord")]);
+        // a day later nothing is sent again: both now carry their order
+        assert_eq!(call(&mut state, now + 2 * DAY), None);
+        // `war.stations: false` turns it off
+        let off = json!({"war": {"stations": false}});
+        let mut fresh = State::default();
+        assert_eq!(
+            plan_operation::stations(
+                &mut fresh,
+                &board,
+                &off,
+                &roster(&board),
+                &json!({"wars": {"validated": true, "enemies": []}}),
+                &[],
+                "l",
+                now
+            )
+            .unwrap(),
+            None
+        );
+    }
+
+    #[test]
     fn every_army_without_an_order_gets_a_hold_while_operations_carry_the_war() {
         let board = Board::new(vec![
             ("Army 1", 42, vec![("a", "Inf", 42)]),
@@ -24310,13 +24485,20 @@ mod tests {
         });
         let mut state = State::default();
         tick(&mut state, &w, &war_plan(), "l", START).unwrap();
-        assert!(
-            !w.0.calls
+        // no front, line, move or attack toward the plan's enemy: in peace the army only holds its
+        // own station (seat A: `plan_operation::stations`, the states it stands in)
+        let orders: Vec<(String, Value)> =
+            w.0.calls
                 .borrow()
                 .iter()
-                .any(|(n, _)| n.starts_with("hoi4_army_")),
-            "{:?}",
-            w.0.calls.borrow()
+                .filter(|(n, _)| n.starts_with("hoi4_army_"))
+                .cloned()
+                .collect();
+        assert!(
+            orders
+                .iter()
+                .all(|(n, a)| n == "hoi4_army_area_defense" && a["states"] == json!([42])),
+            "{orders:?}"
         );
     }
 

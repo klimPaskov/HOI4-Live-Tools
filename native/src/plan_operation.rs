@@ -3701,6 +3701,141 @@ pub(super) fn idle_holds(
     Ok(None)
 }
 
+/// The most states one area defence takes (the tool's own bound, `hoi4_army_area_defense`).
+const STATION_STATES: usize = 8;
+
+/// The states an army garrisons as its station: its layout role's `guard_states_in_order`, else
+/// the role's `covers`, else the role's `state`; an army with no role holds the states its
+/// divisions stand in (its home area), else its main state. At most STATION_STATES, in that
+/// order, each once; pure.
+pub(super) fn station_states(plan: &Value, hint: &str, row: &Value) -> Vec<i64> {
+    let entry = list(plan, "army_layout")
+        .iter()
+        .find(|e| !hint.is_empty() && text(&e["name_hint"]) == hint);
+    let from_role = entry
+        .map(|e| {
+            ["guard_states_in_order", "covers"]
+                .iter()
+                .map(|k| ints(&e[*k]))
+                .find(|v| !v.is_empty())
+                .unwrap_or_else(|| e["state"].as_i64().into_iter().collect())
+        })
+        .unwrap_or_default();
+    let all = if from_role.is_empty() {
+        standing_states(row)
+    } else {
+        from_role
+    };
+    let mut out: Vec<i64> = Vec::new();
+    for s in all {
+        if !out.contains(&s) && out.len() < STATION_STATES {
+            out.push(s);
+        }
+    }
+    out
+}
+
+/// EVERY STANDING ARMY ON ITS STATION IN PEACE (seat A, 4 Dec 2026): at war with no one, an army
+/// with divisions, a general and no order (and no group front over it) that no operation owns, no
+/// strike drives, no layout march takes to its role, the war step has not taken (a move, a rest, a guard, an encirclement) and
+/// that stands in contact with no enemy holds its station (`station_states`) by ONE area defence,
+/// the player's garrison order: the game spreads its divisions over the states' provinces, and a
+/// division later put into the army (a trainee) takes the army's order and walks there. Without
+/// it, in peace before an operation prepares, nothing ordered any army: bu193fd (1938.12.29) had
+/// all 7 armies without an order and 20, 20 and 19 divisions in single provinces (6257, 6488,
+/// 11505), the deploy province 3545 at headroom -4.3 with 13. A front would face a neighbour in
+/// peace and add lines beside the operations' own; a fallback line needs its execution; the area
+/// defence is neither. One order per call; a refused order is tried again a day later, at most
+/// IDLE_HOLD_TRIES times; a deferred one goes in the next input turn. `war.stations: false` turns
+/// it off.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn stations(
+    state: &mut State,
+    tools: &dyn Tools,
+    plan: &Value,
+    roster: &Value,
+    wars: &Value,
+    reserve: &[String],
+    lease: &str,
+    now: GameHour,
+) -> Result<Option<String>> {
+    if plan["war"]["stations"] == json!(false) || super::plan_strike::owns_armies(state, plan) {
+        return Ok(None);
+    }
+    // PEACE ONLY: at war the operations (their holds and `idle_holds`) and the war step own the
+    // armies and give their fronts over several ticks; a station taken first would stand in their
+    // way. The station drawn in peace stays in force at war for an army none of them takes.
+    // Before a declaration the war step's `prepare_against` draws the theatre's lines in peace.
+    // Only a validated war list proves peace (as for the war step: without one the plan's enemies
+    // stand).
+    if wars["wars"]["validated"] != json!(true)
+        || !war_tags(wars).is_empty()
+        || !strings(&plan["war"], "prepare_against").is_empty()
+    {
+        return Ok(None);
+    }
+    let role_of: HashMap<String, String> = state
+        .layout
+        .iter()
+        .filter(|(_, a)| !a.is_empty())
+        .map(|(h, a)| (a.clone(), h.clone()))
+        .collect();
+    for name in unordered_armies(roster) {
+        let Some(row) = army_row(roster, &name) else {
+            continue;
+        };
+        if state.op_owned.contains_key(&name)
+            || reserve.contains(&name)
+            || row["commander"].is_null()
+            || state.skipped(now, "station", &name)
+            || state.war_move.contains(&name)
+            || state.war_rest.contains_key(&name)
+            || state.war_stage.contains_key(&format!("guard:{name}"))
+            || super::plan_encircle::committed(state, &name)
+            || in_contact(roster, wars, &name)
+        {
+            continue;
+        }
+        let hint = role_of.get(&name).cloned().unwrap_or_default();
+        if !hint.is_empty() && state.done.contains_key(&format!("layoutformed:{hint}")) {
+            continue;
+        }
+        let tk = format!("station:{name}");
+        let refused = state.done.get(&tk).copied().unwrap_or(0);
+        if refused >= IDLE_HOLD_TRIES {
+            continue;
+        }
+        let states = station_states(plan, &hint, row);
+        if states.is_empty() {
+            continue;
+        }
+        let whence = if hint.is_empty() {
+            "where it stands".to_string()
+        } else {
+            format!("its role {hint}")
+        };
+        let what = format!(
+            "{name} has no order: it holds its station {states:?} ({whence}, area defence over {} division(s))",
+            row["division_count"].as_i64().unwrap_or(0)
+        );
+        state.skip(now, "station", &name, DAY);
+        let line = order(
+            state,
+            tools,
+            lease,
+            "station",
+            &what,
+            "hoi4_army_area_defense",
+            json!({"army": name, "states": states}),
+        )?;
+        if state.last_ok == Some(false) && !line.contains(": false deferred") {
+            state.done.insert(tk, refused + 1);
+        }
+        return Ok(Some(line));
+    }
+    Ok(None)
+}
+
 /// The armies with divisions that carry no order of their own and stand in no army group whose
 /// front is theirs (the monitor's `army_without_order`); pure.
 pub(super) fn unordered_armies(roster: &Value) -> Vec<String> {
