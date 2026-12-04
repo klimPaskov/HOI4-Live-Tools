@@ -1,6 +1,94 @@
 # Changelog
 
-## 1.5.0-beta.1 (pre-release) - 2026-11-29
+## 1.5.0-beta.2 (pre-release) - 2026-12-04
+
+The second pre-release of 1.5.0 and the first one published (1.5.0-beta.1 was prepared on 29 November and never
+published; everything in its changelog entry is part of this release too). **Under active development**: this is not
+a final release. Some of what is new is proven in the game, some is only written and unit-tested; each part below says which.
+
+### In plain words
+
+- **Testing mode is the default.** Every session starts in testing mode, the main mode of HOI4 Live Tools: your agent
+  loads a mod, sets up a state, plays, looks and reports. Every tool is open, the console and the other test tools
+  included, and no FAIR or META rule is checked. A client passes nothing to get it.
+- **Campaign rules only in a campaign.** The FAIR or META rules switch on only when a campaign is started from a plan
+  (`hoi4_plan`, `hoi4-live play`). A test tool used in a campaign is no longer refused: it marks the run
+  (`test_marks.jsonl` in the run folder), and a marked run is never counted as a clean run. The executor never calls a
+  test tool by itself. On the Windows Python server, `HOI4_LIVE_MODE=campaign` starts a campaign session; with 1.4.2
+  you had to set `HOI4_LIVE_MODE=test` for mod testing, which is no longer needed (the settings file the release ships
+  now says testing too; it said campaign until this release).
+- **Test tools in the native runtime (macOS):** `hoi4_session` (testing or campaign, the rules, whether the run is
+  clean), `hoi4_console` (checks whether the console is open, types the command, returns an image of the console's
+  reply), `hoi4_eval_effect`, `hoi4_fire_event`, `hoi4_check_trigger` (true or false, and which top-level condition
+  fails), `hoi4_screenshot` (the game window or a rectangle, returned to the agent as an image) and `hoi4_logs`
+  (`error.log`, `game.log` and `system_debug.log` since a mark). [Testing a mod](https://github.com/klimPaskov/HOI4-Live-Tools/blob/v1.5.0-beta.2/docs/MOD_TESTING.md) has the recipes.
+- **203 native tools** (196 in 1.5.0-beta.1). The Python server keeps its 52 tools.
+- **The operational judge.** While a campaign's operation runs, it is compared with the plan's own schedule (its
+  start, milestones, deadline and expected exchange of casualties). An operation behind it raises
+  `operation_failing`, and formations that stand without an executable order raise `operation_stalled_orders`. It
+  only reports; it changes no order.
+- **Fixes of 4 December** (the campaign executor):
+  - No wake and no order repeated for a situation that has not changed; windows are not reopened for a read already
+    judged.
+  - War: a capitulated enemy's new border becomes the front against the next enemy; a thinned start line is not
+    refilled before the war; no wait for organisation that does not rise.
+  - A refused order teaches for the run: trade blocks are read from the game, and refused sellers, generals and
+    special projects are held until their situation changes.
+  - France: one supply budget per province on the start line; the armour keeps its aim.
+  - Game speed follows the work that took effect, and weighs each order by what it changes.
+  - Refused orders of every kind wait for what they depend on; politics is scanned only after a change.
+  - Two event windows stacked on the same spot no longer block each other; a design that already exists is named
+    instead of being retried as a wait for experience.
+
+### Proven live, and where
+
+- **macOS, HOI4 1.20.1.0, 4 December**, in one testing session with a development build of this code (before the
+  release build): a session with no plan is a testing session; `hoi4_logs` (with `system_debug.log`),
+  `hoi4_screenshot` (window and rectangle; a request for the console panel while it is closed is refused),
+  `hoi4_console` with its reply image, `hoi4_eval_effect` (an effect read back from the game), `hoi4_fire_event` (an
+  event opened and answered), `hoi4_check_trigger` (true, false, and the failing condition named), and the campaign
+  run mark (a console call in a FAIR campaign is written to `test_marks.jsonl`, and the run's report says it is not
+  clean). The faults that session found are fixed in this release; the fixes have not been run in the game yet.
+- **macOS, campaign legs on 4 December** (Germany, 1938 to 1939, from a save): the executor sent 148 orders, 134 were
+  verified by the game, and no order class was repeated three times or more. Germany's war in the West is still not
+  won in any recorded run.
+
+### Written and unit-tested, not proven in the game yet
+
+- The release build itself: the archives below are built by the release workflow from the sources and have not been
+  played with yet.
+- The operational judge (checked only by replaying the snapshots of earlier recorded runs).
+- The redraw of the front after a capitulation, the refusal lessons and the speed changes of 4 December, beyond
+  what the legs above exercised. In those legs the game never ran at speed 5.
+- The testing-mode default and the run mark on the Windows Python server.
+
+### Not in this pre-release
+
+- Test plans (a written test plan for a mod, run and reported) and the structured test report.
+- One command that starts a testing session through the registered `hoi4-live-play` server. On macOS a testing
+  session without a campaign is started by hand: `hoi4-live-native --attach <PID> <RUN_FOLDER>`, then
+  `hoi4-live-native --session <RUN_FOLDER>/session.json --mac-input <RUN_FOLDER>` ([how](https://github.com/klimPaskov/HOI4-Live-Tools/blob/v1.5.0-beta.2/docs/MOD_TESTING.md)).
+- On macOS: `hoi4_check_focus`, the namespace smoke test, scenarios and the localisation sweep (the Windows Python
+  server has them).
+- The work on the West (France) and the campaign reviewer.
+- The next executor changes, in progress: a faster speed held for its dwell, refusals of unknown cause held until the
+  game moves, and a trade cut sent once at a block the seller offers.
+
+### Known limits
+
+- **macOS:** Apple silicon. The native runtime reads exactly HOI4 **1.20.1.0** from Steam. Memory reads need Developer
+  mode and your user in the `_developer` group; input needs Accessibility and screenshots need Screen Recording for the
+  app that starts the tools (`hoi4-live doctor` prints the steps). The in-game command module is experimental, single
+  player only, off unless you start the game with it, and not affiliated with or endorsed by the game's publisher.
+- **Windows:** the Python server only (screen-based, mod testing); there is no native runtime for Windows in this
+  release. Last live run on 1.19.4.2; not tested on 1.20.1.
+- **Linux:** for developers. The native runtime has a table for 1.20.1.0, but its reads were last checked live on
+  1.20.0.0, the test tools have never run on Linux, and no MCP client is registered.
+- **Game updates:** a new game build is refused (`unsupported_build`) until it is migrated. A 1.20.2 patch is
+  expected; it will need a new release.
+- No full 1936 campaign has been finished.
+
+## 1.5.0-beta.1 (pre-release, not published) - 2026-11-29
 
 The first public pre-release since 1.4.2. **Under active development**: not a final release, and no campaign has been
 accepted as finished. The release is published on GitHub only.

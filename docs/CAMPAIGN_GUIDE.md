@@ -16,11 +16,10 @@ something stops. Everything here is what the `hoi4-live` command does today.
 
 ## 1. Install and check
 
-This guide needs 1.5.0-beta.2, which is in preparation and not published yet (the published 1.4.2 does not read
-HOI4 1.20.1 on macOS). Install it with the one-line command in [Install](INSTALL.md) once it is published, then:
-
+This guide needs 1.5.0-beta.2 or later (1.4.2 does not read HOI4 1.20.1 on macOS):
 
 ```sh
+curl -fsSL https://github.com/klimPaskov/HOI4-Live-Tools/releases/download/v1.5.0-beta.2/install.sh | sh
 hoi4-live doctor
 ```
 

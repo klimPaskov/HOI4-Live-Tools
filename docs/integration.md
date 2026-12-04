@@ -18,8 +18,8 @@ python install.py [install] [--prefix DIR] [--register auto|all|none|claude,code
 python install.py update | doctor | status | register | unregister | uninstall [--purge]
 ```
 
-Since 1.5.0-beta.1 (in preparation, not published yet; the published 1.4.2 has none of this, and its `install.py`
-takes only `install`, `status`, `register`, `unregister` and `uninstall`) an install also writes, by default: `native\` (the native runtime for macOS on Apple
+Since 1.5.0 (first published as 1.5.0-beta.2; 1.4.2 has none of this, and its `install.py` takes only `install`,
+`status`, `register`, `unregister` and `uninstall`) an install also writes, by default: `native\` (the native runtime for macOS on Apple
 silicon and Linux x86_64, downloaded from the same release and checked against `SHA256SUMS.txt`; exit code 5 when
 that fails), the `hoi4-live` command in the prefix, and a link to it in `~/.local/bin` or
 `%LOCALAPPDATA%\Microsoft\WindowsApps` when that folder is on the PATH. A caller that declares its writes passes
@@ -68,6 +68,13 @@ program under `%LOCALAPPDATA%` and the client registrations are external tool st
 (`python install.py uninstall` removes them).
 
 ## Agentic HOI4 Modding and the playtest workflow
+
+**Testing mode is the default** (since 1.5.0-beta.2): every session starts as a testing session, with the console,
+effect, event and other test tools open and no FAIR or META rule checked. A client or the bootstrap passes nothing
+for it. Do not set `HOI4_LIVE_MODE=test` any more (1.4.2 needed it); `HOI4_LIVE_MODE=campaign` (Python server) or a
+standing plan in the run folder (native runtime) starts a campaign, in which a test tool marks the run instead of
+being refused. A client can tell the test tools apart by `_meta["hoi4_live/test_tool"]` (`"marking"` or
+`"reading"`) in the native runtime's `tools/list`.
 
 The `hoi4-live-playtest` skill is the generic operating guide for the tools: the checks before the first call, the
 efficiency rules, a feature-test recipe (setup, trigger, advance, inspect, diff saves) and the failure rules.

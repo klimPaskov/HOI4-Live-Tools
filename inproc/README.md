@@ -23,6 +23,8 @@ Only the route changes, and the mouse path stays the fallback inside the same ca
 - **Shipped, off by default.** The macOS release archive carries the built module (`libhoi4live_inproc.dylib`)
   and this file (`MODULE.md`); the installer puts both in `native/`. Nothing loads it unless you start the game with
   it: [docs/IN_GAME_MODULE.md](../docs/IN_GAME_MODULE.md) is the user guide. Experimental.
+- **Not affiliated.** An independent fan project, not affiliated with or endorsed by Paradox Interactive. Loading a
+  module into the game is your choice.
 
 ## How it loads, and what stays off
 
