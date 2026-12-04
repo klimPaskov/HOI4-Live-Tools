@@ -1363,6 +1363,14 @@ impl Commands for MacClock {
     fn plan_path(&self) -> Option<std::path::PathBuf> {
         Some(self.directory.join("plan.json"))
     }
+    fn test_content(
+        &self,
+        process: &dyn Process,
+    ) -> Option<(std::path::PathBuf, Vec<(String, std::path::PathBuf)>)> {
+        let exe = process.identity()?.exe.clone();
+        let install = mapdata::install_dir(&exe).ok()?;
+        Some((install, modlayer::enabled_mods(&exe)))
+    }
     fn fair_facts(
         &self,
         process: &dyn Process,

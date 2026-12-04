@@ -99,19 +99,27 @@ campaign plan: it lives in the report folder, never in the run folder's `plan.js
 - **The report:** `report.json` and `report.md` (verdict, claims PASS / FAIL / NOT_CHECKABLE / NOT_RUN /
   PENDING_LOOK with evidence, findings by severity with file and line or element, evidence, steps to reproduce and
   confidence, duplicates merged, what was not covered and why), `steps.jsonl` (every call) and `screens/`.
-- **Running it:** on Windows the Python server's `hoi4_test {op: validate | run | status | report | verdict}`; on
-  macOS (until the native server has its own `hoi4_test`) the command line drives the native server:
-
-  ```
-  python -m hoi4_live.testplan validate PLAN.json --mod MOD_FOLDER --game GAME_FOLDER [--tools TOOLS.json]
-  python -m hoi4_live.testplan run PLAN.json --mod MOD_FOLDER --game GAME_FOLDER --tools TOOLS.json \
-      --call "<command that calls one tool: CMD TOOL ARGS_JSON>" --out REPORT_FOLDER
-  ```
-
-  `validate` needs no game: a coordinator can check its plan against the mod before any launch.
-- **Proof status:** written and unit-tested against a fake server; not yet run in the game. Not built: a second
-  launch mode in one session on macOS, top-bar windows (the interface walk), an old save on macOS, defines (balance
-  runs).
+- **No plan sent ("test my change"):** `hoi4_test {op: derive | run, git_range: "HEAD~1..HEAD"}` (or
+  `changed_files: [...]`) derives the plan from what changed in the mod: the definitions whose lines the change
+  touches (events, focuses, decisions, ideas, GUI windows, loc keys, defines, scripted effects and triggers), a claim
+  for each from what its file says (an event fires and shows its title and options, a focus completes without a mod
+  error, a decision's visible block holds, a window is on screen) and a final "no error.log line from the mod"
+  claim. The report marks the plan as derived and lists every assumption under "Plan derived from the change".
+- **Default exploration:** one step of neighbours around what changed and all the standard sweeps, capped at 60 live
+  checks (`explore.max_items`); anything cut is listed under "Not covered".
+- **Screenshots:** detectors first (the interface text read, when the server has it, for raw keys and unresolved
+  text); what they cannot decide comes back as `pending_looks` (the image and a precise question). The calling agent
+  looks and records `hoi4_test {op: verdict, claim, check, ok, note}`; the note (what it saw) is kept as the reason.
+- **Running it:** one tool, `hoi4_test {op: validate | derive | run | status | report | verdict}`, in both servers:
+  the native server on macOS and Linux (nothing else to install: `hoi4_test` is part of `hoi4-live-native`) and the
+  Python server on Windows. Both read the same schema and write the same report for the same plan (a test compares
+  them). `validate` and `derive` need no game: give `mod_dir` and `game_dir`, and a coordinator can check its plan
+  against the mod before any launch. In a running session the mod folder is the plan's `mod.path` or `mod.name`, else
+  the last enabled mod, and the game folder the running game's. A run takes the input lease for its steps (or uses
+  `lease_token`) and releases it after.
+- **Proof status:** written and unit-tested against a fake game; not yet run in the game. Not built: a second launch
+  mode in one session on macOS, top-bar windows (the interface walk), an old save on macOS, defines (balance runs),
+  bounded day steps on the native server.
 
 ### macOS: attach to a running game without a plan
 

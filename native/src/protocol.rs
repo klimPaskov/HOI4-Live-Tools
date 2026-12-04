@@ -87,6 +87,13 @@ pub trait Commands: Send + Sync {
         _process: &dyn Process,
     ) -> Option<std::sync::Arc<crate::fair_guard::Facts>> {
         None
+    }    /// The running game's install folder and its enabled mods (descriptor name, folder), for
+    /// hoi4_test; None when this adapter cannot tell.
+    fn test_content(
+        &self,
+        _process: &dyn Process,
+    ) -> Option<(std::path::PathBuf, Vec<(String, std::path::PathBuf)>)> {
+        None
     }
 }
 
@@ -197,6 +204,10 @@ fn tools(commands: Option<&dyn Commands>) -> Value {
         .as_array_mut()
         .unwrap()
         .push(production_lines::control_snapshot::tool());
+    value["tools"]
+        .as_array_mut()
+        .unwrap()
+        .push(crate::testplan::tool());
     if let Some(commands) = commands {
         value["tools"]
             .as_array_mut()
@@ -204,6 +215,33 @@ fn tools(commands: Option<&dyn Commands>) -> Value {
             .extend(commands.tools());
     }
     value
+}
+/// The server as hoi4_test's host: its own tool list and dispatcher, the game's folders.
+struct TestHost<'a> {
+    server: &'a Server,
+    commands: Option<&'a dyn Commands>,
+}
+impl crate::testplan::Host for TestHost<'_> {
+    fn tools(&self) -> Vec<Value> {
+        tools(self.commands)["tools"]
+            .as_array()
+            .cloned()
+            .unwrap_or_default()
+    }
+    fn call(&self, name: &str, args: &Value) -> Result<Value> {
+        if name == crate::testplan::TOOL {
+            return Err(Error::new("invalid_arguments", "a test plan cannot call hoi4_test"));
+        }
+        self.server.call(name, args, self.commands)
+    }
+    fn content(&self) -> Option<(std::path::PathBuf, Vec<(String, std::path::PathBuf)>)> {
+        let process = self.server.process.as_ref()?;
+        self.commands?.test_content(process.as_ref())
+    }
+    fn run_dir(&self) -> Option<std::path::PathBuf> {
+        let plan = self.commands?.plan_path()?;
+        plan.parent().map(std::path::Path::to_path_buf)
+    }
 }
 /// Bounded whole-snapshot replacement for read-only construction tools, the same
 /// policy as action pre-input reads: only torn_read, at most four reads.
@@ -1706,6 +1744,13 @@ impl Server {
                 let state = guard.get_or_insert_with(Default::default);
                 crate::plan_run::end_save(state, &tools, &path, &lease, &id)
             }
+            crate::testplan::TOOL => crate::testplan::call(
+                &TestHost {
+                    server: self,
+                    commands,
+                },
+                object,
+            ),
             _ if commands.is_some_and(|c| c.supports(name)) => {
                 let process = self.process.as_ref().ok_or_else(|| {
                     Error::new("capability_unavailable", "Owned process required for input")

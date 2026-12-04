@@ -31,7 +31,7 @@ def clean_loc(value):
 
 
 def _short(v, n=300):
-    s = v if isinstance(v, str) else json.dumps(v, default=str)
+    s = v if isinstance(v, str) else json.dumps(v, default=str, sort_keys=True)
     return s if len(s) <= n else s[:n] + "..."
 
 
@@ -478,6 +478,9 @@ class Runner:
                        evidence={"screenshot": files[0] if files else None})
             if not files:
                 out["note"] = "no screenshot file came back: " + _short(r.get("text"), 160)
+            elif out["ok"] is None:                       # the testing agent looks: the image and a precise question
+                out["question"] = (f"Look at {files[0]}: {ch.get('look_for')}? Answer with hoi4_test op=verdict "
+                                   f"claim={c['id']} check={i} ok=true or false and a note saying what you saw.")
         return out
 
     def explore_item(self, it, sweeps):

@@ -1,8 +1,6 @@
 """Test plans (hoi4_live/testplan): the mod index, validation, the derived exploration list, the runner against a
 fake server, crash handling, the report and the CLI. Fixtures: tests/fixtures/testplan (an invented mod)."""
 
-import contextlib
-import io
 import json
 import os
 import shutil
@@ -11,7 +9,6 @@ import unittest
 
 from hoi4_live.testplan import clausewitz as cw
 from hoi4_live.testplan import modindex
-from hoi4_live.testplan.__main__ import main as cli_main, normalise
 from hoi4_live.testplan.report import set_verdict
 from hoi4_live.testplan.runner import Runner, clean_loc
 from hoi4_live.testplan.validate import derive, validate_plan
@@ -259,6 +256,30 @@ class TestRunner(unittest.TestCase):
         self.assertEqual(modes, ["political", "air", "supply", "political"])
         self.assertEqual(sum(1 for t, a in fake.calls if t == "hoi4_time"), 2)
 
+    def test_same_report_as_the_native_runner(self):
+        """The native runner (native/src/testplan, test same_report_as_the_python_runner) must write this same
+        report for this plan and fake game. HOI4_TESTPLAN_WRITE_GOLDEN=1 rewrites the file from Python."""
+        fake = FakeNative(self.idx, self.shot)
+        rep, _ = self.run_plan(load_plan(), fake)
+
+        def norm(v):
+            if isinstance(v, dict):
+                return {k: norm(x) for k, x in v.items() if k not in ("written", "seconds", "paths")}
+            if isinstance(v, list):
+                return [norm(x) for x in v]
+            if isinstance(v, (int, float)) and not isinstance(v, bool):
+                return float(v)
+            return v
+        got = norm(json.loads(json.dumps({"report": rep, "calls": [[t, a] for t, a in fake.calls]}, default=str)))
+        path = os.path.join(HERE, "expected_report.json")
+        if os.environ.get("HOI4_TESTPLAN_WRITE_GOLDEN"):
+            with open(path, "w", encoding="utf-8") as f:
+                json.dump(got, f, indent=1, sort_keys=True)
+                f.write("\n")
+        with open(path, encoding="utf-8") as f:
+            want = norm(json.load(f))
+        self.assertEqual(got, want)
+
     def test_agent_verdict_settles_the_screenshot_claim(self):
         rep, out = self.run_plan(load_plan(), FakeNative(self.idx, self.shot))
         rep2 = set_verdict(out, "C4", 0, True, "picture shown")
@@ -297,24 +318,6 @@ class TestRunner(unittest.TestCase):
     def test_clean_loc(self):
         self.assertEqual(clean_loc("§YRearm§! now"), "Rearm now")
         self.assertIsNone(clean_loc("[ROOT.GetName]"))
-
-
-class TestCli(unittest.TestCase):
-    def test_validate_and_normalise(self):
-        tmp = tempfile.mkdtemp()
-        try:
-            tools = os.path.join(tmp, "tools.json")
-            with open(tools, "w") as f:
-                json.dump([{"name": n} for n in NATIVE_TOOLS], f)
-            with contextlib.redirect_stdout(io.StringIO()):
-                code = cli_main(["validate", os.path.join(HERE, "plan.json"), "--mod", MOD, "--game", GAME,
-                                 "--tools", tools])
-            self.assertEqual(code, 0)
-        finally:
-            shutil.rmtree(tmp)
-        self.assertEqual(normalise('{"isError": false, "body": {"a": 1}}')["body"], {"a": 1})
-        self.assertFalse(normalise('{"isError": true, "body": "boom"}')["ok"])
-        self.assertEqual(normalise('{"result": {"structuredContent": {"b": 2}, "content": []}}')["body"], {"b": 2})
 
 
 class TestServerTool(unittest.TestCase):
