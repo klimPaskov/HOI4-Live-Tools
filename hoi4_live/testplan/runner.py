@@ -163,7 +163,7 @@ class Runner:
         dest = os.path.join(self.out, "screens", name)
         try:
             shutil.copyfile(path, dest)
-            return os.path.join("screens", name)
+            return "screens/" + name    # the report's own relative path: the same on every OS
         except OSError:
             return path
 
