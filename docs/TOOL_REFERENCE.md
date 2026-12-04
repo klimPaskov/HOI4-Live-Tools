@@ -1607,6 +1607,7 @@ _action_. Merge all task forces of one own fleet into a single task force: Strat
 | argument | type | required |
 | --- | --- | --- |
 | `fleet` | string | yes |
+| `task_forces` | array of string |  |
 
 ### `hoi4_fleet_mission`
 
