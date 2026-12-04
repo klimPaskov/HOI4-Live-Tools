@@ -3534,7 +3534,12 @@ mod tests {
         let names = |a: &Value| -> Vec<String> {
             a["armies"]
                 .as_array()
-                .map(|l| l.iter().filter_map(|v| v.as_str()).map(str::to_string).collect())
+                .map(|l| {
+                    l.iter()
+                        .filter_map(|v| v.as_str())
+                        .map(str::to_string)
+                        .collect()
+                })
                 .unwrap_or_default()
         };
         let started: Vec<String> = sent
