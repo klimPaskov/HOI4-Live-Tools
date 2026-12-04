@@ -35,7 +35,7 @@ file and key), the evidence (the tool's answer, the `error.log` line, the game d
 | Step | Windows (Python server, `hoi4-live`) | macOS (native runtime) |
 | --- | --- | --- |
 | Load | `hoi4_launch` with your playset (and `debug: true`), `hoi4_new_game` or `hoi4_load` | you start the game with your mods and start or load the game; the runtime attaches to it, with or without a plan |
-| Set up a state | `hoi4_console`, `hoi4_eval_effect`, `hoi4_fire_event` | `hoi4_console`, `hoi4_eval_effect`, `hoi4_fire_event` (written, not yet proven in the game; see below) |
+| Set up a state | `hoi4_console`, `hoi4_eval_effect`, `hoi4_fire_event` | `hoi4_console`, `hoi4_eval_effect`, `hoi4_fire_event` (proven in the game; see below) |
 | Play to a date | `hoi4_time`, `hoi4_advance` | `hoi4_time` sets the speed; `hoi4_wait_for` until a date; with a plan the executor plays |
 | Read | `hoi4_state`, `hoi4_briefing`, `hoi4_logs`, `hoi4_save_query`, `hoi4_screenshot` | the read tools (economy, research, focus, armies, wars, events, alerts, the interface tree), `hoi4_logs` and `hoi4_screenshot` |
 | Report | `hoi4_scenario`, `hoi4_smoke_namespace` | `hoi4-live report` for a run with a plan |
@@ -45,19 +45,26 @@ file and key), the evidence (the tool's answer, the `error.log` line, the game d
 - **Windows (Python server):** the test tools ran live in earlier releases. The default is now testing mode
   (it used to be campaign mode), and in a campaign a test tool is allowed and marks the run instead of being refused:
   this change is written and unit-tested, not yet run live.
-- **macOS (native runtime):** written and unit-tested, **not yet proven in the game**: the session kinds
-  (`hoi4_session`), the guard consulted only in a campaign, the run mark, `hoi4_console`, `hoi4_eval_effect`,
-  `hoi4_fire_event` and `hoi4_logs`. The console key is the ISO section key (key code 10; `toggle_key_code` picks
+- **macOS (native runtime): proven in the game** on 4 December 2026, HOI4 1.20.1.0, in one testing session with a
+  development build of 1.5.0-beta.2: a session with no plan is a testing session (`hoi4_session`), `hoi4_logs` (with
+  `system_debug.log`), `hoi4_screenshot` (window and rectangle; the console panel refused while closed),
+  `hoi4_console` with its reply image, `hoi4_eval_effect` (+100 political power read back from memory),
+  `hoi4_fire_event` (an event opened and answered), `hoi4_check_trigger` (true, false, the failing condition named),
+  and the run mark (after a FAIR plan was written, a console call was allowed, written to `test_marks.jsonl`, and the
+  run was no longer clean). The fixes for the faults that session found (any client name takes the input lease in a
+  testing session, `clean_run` is null outside a campaign, the game date in a mark is plain text, the effect's text
+  read-back) are written and unit-tested, not yet run in the game, and the released build itself has not been run
+  against the game yet. The console key is the ISO section key (key code 10; `toggle_key_code` picks
   another), which opened the console by hand on the 1.20.1 macOS game. Whether the console is open is read from a
   capture of the game window before and after (its frame colour, or the change in its zone when a dark panel hides
   the frame): an open console is not toggled again, a toggle with no visible effect stops the call before anything is
   typed, and the close is checked. The console's reply comes back as an image of its output area (also saved under
   `screenshots/` in the run folder); the game writes console replies to no log, so there is no text copy. The answer
   also carries the new `error.log` and `game.log` lines.
-- `hoi4_screenshot` (macOS, written, not yet proven): the whole window, a rectangle `[x, y, width, height]` in game
+- `hoi4_screenshot` (macOS): the whole window, a rectangle `[x, y, width, height]` in game
   pixels, or the `console` panel. The full-size PNG is saved under `screenshots/` in the run folder and the image comes
   back in the answer (MCP image content, no wider than `max_width`, default 960). A pure read: no lease, never a mark.
-- `hoi4_check_trigger` (macOS, written, not yet proven): each top-level condition is asked through the console as an
+- `hoi4_check_trigger` (macOS): each top-level condition is asked through the console as an
   `if` whose `log` effect writes `<tag>_<n> TRUE|FALSE` to `game.log`, and the answer is read back from there. A false
   block is not yet explained by its children (the Python server does that). `hoi4_logs` also reads
   `system_debug.log`, where the game writes "illegal position" lines for clipped interface elements.
@@ -69,14 +76,24 @@ file and key), the evidence (the tool's answer, the `error.log` line, the game d
 
 ### macOS: attach to a running game without a plan
 
-Start the game yourself with your mods, then (same user, supported build):
+Start the game yourself with your mods (same user, supported build), start or load a game, then make a run folder
+of your own (owned by you, not writable by others) and attach. `input.json` names the controller and the country you
+play; the last command is the stdio MCP server your client starts (here registered with Claude Code):
 
-```
-hoi4-live-native --attach <PID> <RUN_FOLDER>
-hoi4-live-native --session <RUN_FOLDER>/session.json --mac-input <RUN_FOLDER>
+```sh
+NATIVE="$HOME/Library/Application Support/hoi4-live-tools/native/hoi4-live-native"
+RUN="$HOME/hoi4-tests/run1"
+mkdir -p -m 700 "$RUN"
+"$NATIVE" --attach "$(pgrep -x hoi4)" "$RUN"
+printf '{"controller": "hoi4-live-play", "player": "GER"}\n' > "$RUN/input.json"
+claude mcp add hoi4-live-test -- "$NATIVE" --session "$RUN/session.json" --mac-input "$RUN"
 ```
 
-With no `plan.json` in the run folder the session is a testing session: read, act, and use the test tools.
+With no `plan.json` in the run folder the session is a testing session: read, act, and use the test tools. Acting
+tools take the input lease first (`hoi4_input_lease {"op": "acquire", "holder": "<your client's name>"}`), then pass
+its `lease_token` and a fresh `request_id` with each call. This manual route ran in the game through the developer
+test setup; started from an installed release it is not proven yet. One command that does all of this through the
+registered `hoi4-live-play` server is not in 1.5.0-beta.2.
 
 ## Windows: the mod-testing toolkit
 
