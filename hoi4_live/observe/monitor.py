@@ -126,6 +126,21 @@ class Monitor:
             elif kind == "snapshot":
                 self._snapshot(rec)
 
+    def judge_rows(self, rows):
+        """The operational judge's rows (mcp.stderr `[judge] {row}`) go to the watcher's output, one
+        line each: `HH:MM:SS judge {row}` (the row whole, so readers parse from the first `{`), and
+        to RUN/judge.jsonl. w215a: the raise reached mcp.stderr and the feed but not watch.out."""
+        if not rows:
+            return
+        try:
+            with open(os.path.join(self.out, "judge.jsonl"), "a", encoding="utf-8") as f:
+                for r in rows:
+                    f.write(json.dumps(r, sort_keys=True) + "\n")
+        except OSError:
+            pass
+        for r in rows:
+            print(time.strftime("%H:%M:%S"), "judge", json.dumps(r, sort_keys=True), flush=True)
+
     def _snapshot(self, snap):
         self.full_seen = True
         self.country = self.country or snap.get("player")
@@ -164,6 +179,7 @@ class Monitor:
         for r in polled["rss"]:
             self.det.rss(r)
         self.feed(self._stream(polled))
+        self.judge_rows(polled.get("judge") or [])
         self.det.flush()
         self.poll_ms.append(round((time.perf_counter() - t0) * 1000, 2))
         del self.poll_ms[:-500]
@@ -179,6 +195,7 @@ class Monitor:
         t0 = time.perf_counter()
         polled = self.logs.poll()
         rows = self._stream(polled)
+        self.judge_rows(polled.get("judge") or [])
         for i in range(0, len(rows), 200):
             self.feed(rows[i:i + 200])
             self.det.flush()

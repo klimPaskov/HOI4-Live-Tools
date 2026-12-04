@@ -59,6 +59,13 @@ pub(crate) const ROW_SCHEMA: i64 = 1;
 
 const MILLI: f64 = 1_000_000.0;
 
+/// The failing reasons, in the bit order of `Memory::reasons_raised`.
+const REASONS: [&str; 3] = [
+    "behind the plan's schedule by more than the time left to its deadline",
+    "a milestone of the plan is overdue by more than the lead the plan gave it",
+    "losing more men than the enemy at two checks running, below the exchange the plan counts on",
+];
+
 /// One enemy of the operation as read at a check.
 #[derive(Clone, Debug, Default)]
 pub(crate) struct Enemy {
@@ -70,6 +77,8 @@ pub(crate) struct Enemy {
     pub states_owned: Option<i64>,
     pub cas_own: Option<f64>,
     pub cas_enemy: Option<f64>,
+    /// the hour our war with it began (`hoi4_war_stats` relation `since`), when read
+    pub since: Option<GameHour>,
 }
 
 /// One formation army of the operation as read at a check.
@@ -89,7 +98,14 @@ pub(crate) struct Army {
 #[derive(Clone, Debug, Default)]
 pub(crate) struct Spec {
     pub id: String,
+    /// the plan's clock: the declaration its `execute_on` waited for, else its first executing hour
     pub start: GameHour,
+    /// what `start` is (`declaration of <TAG>` or `execution`), shown in the evidence
+    pub clock: String,
+    /// the operation's own (primary) enemies as the plan lists them; fixed at the first check,
+    /// read or not (w215a: op_lowlands executed 30 hours before its declarations, read no enemy
+    /// at its first check and counted none for the rest of the leg)
+    pub enemies: Vec<String>,
     pub deadline: Option<GameHour>,
     /// (enemy, due hour)
     pub milestones: Vec<(String, GameHour)>,
@@ -110,9 +126,14 @@ pub(crate) struct Spec {
 pub(crate) struct Memory {
     pub checks: i64,
     pub last_check: GameHour,
+    /// the casualty baselines summed (own, enemy) over the enemies read so far
     pub base_own: f64,
     pub base_enemy: f64,
-    /// enemy share weights fixed at the first check (tag -> states owned then)
+    /// per enemy (own, enemy) casualties at the plan's clock start: 0 for a war that began at or
+    /// after it, else the first reading
+    pub base: BTreeMap<String, (f64, f64)>,
+    /// the operation's enemies fixed at the first check (tag -> states owned at its first
+    /// reading; 0 = listed, not read at war yet)
     pub weights: BTreeMap<String, i64>,
     pub progress: f64,
     pub enemy_states: i64,
@@ -122,8 +143,14 @@ pub(crate) struct Memory {
     pub raised: Option<GameHour>,
     pub severity: i64,
     pub progress_at_raise: f64,
+    /// the reasons (bits in `REASONS` order) and overdue milestones last raised or updated
+    pub reasons_raised: i64,
+    pub overdue_raised: i64,
     pub stalled_seen: BTreeMap<String, GameHour>,
     pub stalled_raised: bool,
+    /// the plan's clock start once a declaration was read (kept: a relation may vanish after a
+    /// capitulation)
+    pub clock: Option<GameHour>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -229,24 +256,47 @@ pub(crate) fn judge(
     mem: &mut Memory,
 ) -> Judgement {
     let first = mem.checks == 0;
-    // the operation's enemies are fixed at its first check: an enemy another operation finishes
-    // later is not this one's gain (w189a: Belgium fell to op_lowlands at W+15.6)
+    // the operation's enemies are fixed at its first check, from the plan's list (an enemy another
+    // operation finishes later is not this one's gain: w189a, Belgium fell to op_lowlands at
+    // W+15.6); one not at war yet is listed with weight 0 and weighed at its first reading
+    if first {
+        let listed: Vec<String> = if spec.enemies.is_empty() {
+            enemies.iter().map(|e| e.tag.clone()).collect()
+        } else {
+            spec.enemies.clone()
+        };
+        for t in listed {
+            mem.weights.insert(t, 0);
+        }
+    }
     let enemies: Vec<Enemy> = enemies
         .iter()
-        .filter(|e| first || mem.weights.contains_key(&e.tag))
+        .filter(|e| mem.weights.contains_key(&e.tag))
         .cloned()
         .collect();
     let enemies = &enemies[..];
+    for e in enemies {
+        if let Some(w) = mem.weights.get_mut(&e.tag) {
+            if *w == 0 {
+                *w = e.states_owned.unwrap_or(1).max(1);
+            }
+        }
+        // the exchange counts from the plan's clock: a war that began at or after it counts whole
+        mem.base.entry(e.tag.clone()).or_insert_with(|| {
+            if e.since.is_some_and(|s| s >= spec.start) {
+                (0.0, 0.0)
+            } else {
+                (e.cas_own.unwrap_or(0.0), e.cas_enemy.unwrap_or(0.0))
+            }
+        });
+    }
+    mem.base_own = mem.base.values().map(|b| b.0).sum();
+    mem.base_enemy = mem.base.values().map(|b| b.1).sum();
+    let base = mem.base.clone();
+    let base_of = |e: &Enemy| base.get(&e.tag).copied().unwrap_or_default();
     let own: f64 = enemies.iter().filter_map(|e| e.cas_own).sum();
     let foe: f64 = enemies.iter().filter_map(|e| e.cas_enemy).sum();
-    if first {
-        mem.base_own = own;
-        mem.base_enemy = foe;
-        for e in enemies {
-            mem.weights
-                .insert(e.tag.clone(), e.states_owned.unwrap_or(1).max(1));
-        }
-    }
+    let read = mem.weights.values().filter(|w| **w > 0).count() as i64;
     let total: i64 = mem.weights.values().sum::<i64>().max(1);
     let share = |e: &Enemy| -> f64 {
         if e.capitulated {
@@ -259,7 +309,8 @@ pub(crate) fn judge(
         .iter()
         .map(|e| share(e) * mem.weights.get(&e.tag).copied().unwrap_or(1) as f64)
         .sum::<f64>()
-        / total as f64;
+        / total as f64
+        + 0.0; // never -0.0 (an empty sum)
     let enemy_states: i64 = enemies.iter().filter_map(|e| e.states_controlled).sum();
     let capitulated = enemies.iter().filter(|e| e.capitulated).count() as i64;
     let gain = !first
@@ -298,11 +349,12 @@ pub(crate) fn judge(
         Some(l) => l > 0,
         None => now - last_gain >= spec.stall_days * DAY,
     };
-    let slipping = started_due && behind && !kept_pace && progress < 1.0;
+    // nothing is judged before one of its enemies is read at war (progress unknown, not 0)
+    let slipping = read > 0 && started_due && behind && !kept_pace && progress < 1.0;
 
     // the exchange since S
-    let d_own = own - mem.base_own;
-    let d_foe = foe - mem.base_enemy;
+    let d_own = own - enemies.iter().map(|e| base_of(e).0).sum::<f64>();
+    let d_foe = foe - enemies.iter().map(|e| base_of(e).1).sum::<f64>();
     let ratio = (d_own > 0.0).then_some(d_foe / d_own);
     let parity = spec.casualty_need.map_or(1.0, |n| n.min(1.0));
     let costly_now = ratio.is_some_and(|r| r < parity);
@@ -330,16 +382,19 @@ pub(crate) fn judge(
     };
     let rule_can_help = rule_due > now && no_return.is_none_or(|n| rule_due <= n);
     let cannot_absorb = matches!((lag, left), (Some(l), Some(r)) if l > r);
-    let mut reasons = Vec::new();
-    if cannot_absorb {
-        reasons.push("behind the plan's schedule by more than the time left to its deadline");
-    }
-    if !overdue.is_empty() {
-        reasons.push("a milestone of the plan is overdue by more than the lead the plan gave it");
-    }
-    if costly {
-        reasons.push("losing more men than the enemy at two checks running, below the exchange the plan counts on");
-    }
+    let holds = [cannot_absorb, !overdue.is_empty(), costly];
+    let reasons: Vec<&str> = REASONS
+        .iter()
+        .zip(holds)
+        .filter(|(_, h)| *h)
+        .map(|(r, _)| *r)
+        .collect();
+    let mask: i64 = holds
+        .iter()
+        .enumerate()
+        .filter(|(_, h)| **h)
+        .map(|(i, _)| 1 << i)
+        .sum();
     let held = spec.held.is_some();
     let failing = !held && slipping && !rule_can_help && !reasons.is_empty();
     let verdict = if held || !slipping {
@@ -391,6 +446,8 @@ pub(crate) fn judge(
 
     let evidence = json!({
         "day": round2(days(now - spec.start)),
+        "clock": {"start_hour": spec.start, "from": spec.clock},
+        "enemies_read": read,
         "progress": round2(progress),
         "need": need.map(round2),
         "lag_days": lag.map(|l| round2(days(l))),
@@ -399,7 +456,9 @@ pub(crate) fn judge(
         "kept_pace": kept_pace,
         "enemies": enemies.iter().map(|e| json!({"tag": e.tag, "share": round2(share(e)),
             "surrender": e.surrender.map(round2), "limit": e.limit, "capitulated": e.capitulated,
-            "states_controlled": e.states_controlled})).collect::<Vec<_>>(),
+            "states_controlled": e.states_controlled, "war_since_hour": e.since,
+            "casualties_since_start": {"own": (e.cas_own.unwrap_or(0.0) - base_of(e).0).round(),
+                "enemy": (e.cas_enemy.unwrap_or(0.0) - base_of(e).1).round()}})).collect::<Vec<_>>(),
         "casualties_since_start": {"own": d_own.round(), "enemy": d_foe.round(),
             "ratio": ratio.map(round2), "plan_needs": spec.casualty_need},
         "casualty_trend": if costly { "below parity at two checks" } else if costly_now { "below parity at this check" } else { "not below parity" },
@@ -424,6 +483,8 @@ pub(crate) fn judge(
             mem.raised = Some(now);
             mem.progress_at_raise = progress;
             mem.severity = severity;
+            mem.reasons_raised = mask;
+            mem.overdue_raised = overdue.len() as i64;
             rows.push((
                 OPERATION_FAILING,
                 true,
@@ -438,8 +499,14 @@ pub(crate) fn judge(
                     &evidence,
                 ),
             ));
-        } else if severity != mem.severity {
+        } else if severity != mem.severity
+            || mask & !mem.reasons_raised != 0
+            || overdue.len() as i64 > mem.overdue_raised
+        {
+            // worse: the severity changed, a reason joined, or another milestone fell overdue
             mem.severity = severity;
+            mem.reasons_raised |= mask;
+            mem.overdue_raised = mem.overdue_raised.max(overdue.len() as i64);
             rows.push((
                 OPERATION_FAILING,
                 true,
@@ -475,6 +542,8 @@ pub(crate) fn judge(
         ));
         mem.raised = None;
         mem.severity = 0;
+        mem.reasons_raised = 0;
+        mem.overdue_raised = 0;
     }
     if !stuck.is_empty() && !mem.stalled_raised {
         mem.stalled_raised = true;
@@ -600,15 +669,36 @@ fn load(state: &State, id: &str) -> Memory {
         severity: g("severity").unwrap_or(0),
         progress_at_raise: g("raise_progress").unwrap_or(0) as f64 / MILLI,
         stalled_raised: g("stalled").unwrap_or(0) == 1,
+        reasons_raised: g("rmask").unwrap_or(0),
+        overdue_raised: g("odue").unwrap_or(0),
+        clock: g("clock"),
         ..Memory::default()
     };
     let wp = k(id, "w:");
     let sp = k(id, "s:");
+    let bp = k(id, "b:");
+    let cp = k(id, "c:");
     for (key, v) in state.done.iter() {
         if let Some(t) = key.strip_prefix(&wp) {
             m.weights.insert(t.to_string(), *v);
         } else if let Some(a) = key.strip_prefix(&sp) {
             m.stalled_seen.insert(a.to_string(), *v);
+        } else if let Some(t) = key.strip_prefix(&bp) {
+            m.base.entry(t.to_string()).or_default().0 = *v as f64;
+        } else if let Some(t) = key.strip_prefix(&cp) {
+            m.base.entry(t.to_string()).or_default().1 = *v as f64;
+        }
+    }
+    // a memory from before the per-enemy baselines: the totals stand for the enemies read then
+    if m.base.is_empty() && m.checks > 0 {
+        if let Some(t) = m.weights.keys().next().cloned() {
+            m.base.insert(
+                t,
+                (
+                    g("base_own").unwrap_or(0) as f64,
+                    g("base_enemy").unwrap_or(0) as f64,
+                ),
+            );
         }
     }
     m
@@ -634,17 +724,30 @@ fn save(state: &mut State, id: &str, m: &Memory) {
         (m.progress_at_raise * MILLI).round() as i64,
     );
     put("stalled", m.stalled_raised as i64);
+    put("rmask", m.reasons_raised);
+    put("odue", m.overdue_raised);
     if let Some(g) = m.last_gain {
         put("gain", g);
     }
     if let Some(r) = m.raised {
         put("raised", r);
     }
+    if let Some(c) = m.clock {
+        put("clock", c);
+    }
     for (t, w) in &m.weights {
         state.done.insert(k(id, &format!("w:{t}")), *w);
     }
     for (a, h) in &m.stalled_seen {
         state.done.insert(k(id, &format!("s:{a}")), *h);
+    }
+    for (t, (o, e)) in &m.base {
+        state
+            .done
+            .insert(k(id, &format!("b:{t}")), o.round() as i64);
+        state
+            .done
+            .insert(k(id, &format!("c:{t}")), e.round() as i64);
     }
 }
 
@@ -727,6 +830,8 @@ pub(crate) fn spec_of(
         lines: None,
         checkpoint,
         held,
+        clock: String::new(),
+        enemies: enemies.to_vec(),
     }
 }
 
@@ -745,21 +850,10 @@ pub(crate) fn enemies_of(
                 w["enemy"]["tag"].as_str().or_else(|| w["enemy"].as_str()) == Some(tag.as_str())
             })?;
             let pct = |v: &Value| v.as_f64().map(|x| if x > 1.0 { x / 100.0 } else { x });
+            // a pair relation's casualties are what each side LOST in it (w215a: POL 185,197
+            // against our 10,441 after the 1939 campaign; HOL 32,599 against our 3,332)
             let losses = |who: &str| -> Option<f64> {
-                let v: Vec<f64> = stats["wars"]
-                    .as_array()
-                    .into_iter()
-                    .flatten()
-                    .flat_map(|w| w["relations"].as_array().into_iter().flatten())
-                    .filter(|r| {
-                        let ts: Vec<&str> = r["countries"]
-                            .as_array()
-                            .into_iter()
-                            .flatten()
-                            .filter_map(|c| c["tag"].as_str())
-                            .collect();
-                        ts.contains(&me) && ts.contains(&tag.as_str())
-                    })
+                let v: Vec<f64> = relations(stats, me, tag)
                     .flat_map(|r| r["countries"].as_array().into_iter().flatten())
                     .filter(|c| c["tag"].as_str() == Some(who))
                     .filter_map(|c| c["casualties"].as_f64())
@@ -777,9 +871,74 @@ pub(crate) fn enemies_of(
                 states_owned: row["enemy_land"]["states_owned"].as_i64(),
                 cas_own: losses(me),
                 cas_enemy: losses(tag),
+                since: war_since(stats, me, tag),
             })
         })
         .collect()
+}
+
+/// The pair relations (me, tag) of `hoi4_war_stats`.
+fn relations<'a>(stats: &'a Value, me: &'a str, tag: &'a str) -> impl Iterator<Item = &'a Value> {
+    stats["wars"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .flat_map(|w| w["relations"].as_array().into_iter().flatten())
+        .filter(move |r| {
+            let ts: Vec<&str> = r["countries"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|c| c["tag"].as_str())
+                .collect();
+            ts.contains(&me) && ts.contains(&tag)
+        })
+}
+
+/// The hour our war with `tag` began (the relation's `since`), when `hoi4_war_stats` reads it.
+pub(crate) fn war_since(stats: &Value, me: &str, tag: &str) -> Option<GameHour> {
+    relations(stats, me, tag)
+        .filter_map(|r| r["since"]["raw"].as_i64().or_else(|| r["since"].as_i64()))
+        .min()
+}
+
+/// THE PLAN'S CLOCK for an operation (pure): the hour the plan meant it to attack. Its own
+/// `opening.deadline_days` count from the day each war began, and its `execute_on` names the
+/// war it waits for (`at_war_with:<TAG>`), so the clock is the declaration of that war when it
+/// was read and began after the operation was primed (a war already running before is not its
+/// trigger), else the first declaration of one of its own enemies after it was primed, else its
+/// first executing hour (`exec`). w215a: op_france executed 3.6 days after the declaration its
+/// `execute_on` waited for; judged from that hour its LUX milestone (4 days) came due 3.6 days
+/// late and the raise came at W+12.2 where the replay, on the declaration, said W+9.8.
+pub(crate) fn clock_start(
+    op: &Value,
+    tags: &[String],
+    exec: GameHour,
+    primed: Option<GameHour>,
+    since: &dyn Fn(&str) -> Option<GameHour>,
+) -> (GameHour, String) {
+    let after = |h: GameHour| primed.is_none_or(|p| h >= p);
+    let text = op["execute_on"].to_string();
+    let trigger = text
+        .split("at_war_with:")
+        .skip(1)
+        .filter_map(|rest| {
+            let tag: String = rest
+                .chars()
+                .take_while(|c| c.is_ascii_alphanumeric() || *c == '_')
+                .collect();
+            since(&tag).filter(|h| after(*h)).map(|h| (h, tag))
+        })
+        .min();
+    let own = || {
+        tags.iter()
+            .filter_map(|t| since(t).filter(|h| after(*h)).map(|h| (h, t.clone())))
+            .min()
+    };
+    match trigger.or_else(own) {
+        Some((h, tag)) => (h, format!("declaration of {tag}")),
+        None => (exec, "execution".to_string()),
+    }
 }
 
 /// The formation armies from `hoi4_armies` (game names through the layout binding).
@@ -816,6 +975,26 @@ fn armies_of(state: &State, op: &Value, roster: &Value) -> Vec<Army> {
         .collect()
 }
 
+/// The verdict line in `op_notes` (`judge:<op>`).
+pub(crate) fn note(id: &str, j: &Judgement) -> String {
+    let ev = &j.evidence;
+    if ev["enemies_read"] == json!(0) {
+        return format!(
+            "judge {id}: not judged: none of its enemies is read at war yet (day {})",
+            ev["day"]
+        );
+    }
+    format!(
+        "judge {id}: {} (progress {} of {} needed, {} days behind, day {} from the {})",
+        j.verdict.word(),
+        ev["progress"],
+        ev["need"],
+        ev["lag_days"],
+        ev["day"],
+        ev["clock"]["from"].as_str().unwrap_or("?")
+    )
+}
+
 /// The judge's turn inside the operation step: every executing operation whose check is due.
 /// Changes no order; notes rows to the feed and the operation's verdict to `op_notes`.
 pub(super) fn check(
@@ -850,25 +1029,32 @@ pub(super) fn check(
     for n in due {
         let (i, op, id, exec) = &running[n];
         state.skip(now, "opjudge", id, super::CHECK_HOURS);
-        let tags = primary_enemies(op, *i, &pairs);
-        let mut spec = spec_of(plan, op, id, *exec, &tags);
+        let mut mem = load(state, id);
+        // the enemy set is the one fixed at the first check (an enemy handed over later by an
+        // operation that ended is not this one's)
+        let tags: Vec<String> = if mem.checks > 0 && !mem.weights.is_empty() {
+            mem.weights.keys().cloned().collect()
+        } else {
+            primary_enemies(op, *i, &pairs)
+        };
+        let primed = state.done.get(&super::key(id, "primed")).copied();
+        let (start, from) = match mem.clock {
+            Some(c) => (c, "declaration".to_string()),
+            None => clock_start(op, &tags, *exec, primed, &|t| war_since(&stats, &me, t)),
+        };
+        if from != "execution" {
+            mem.clock = Some(start);
+        }
+        let mut spec = spec_of(plan, op, id, start, &tags);
+        spec.clock = from;
+        spec.enemies = tags.clone();
         spec.moved = state.done.get(&super::key(id, "moved")).copied();
         spec.lines = state.done.get(&super::key(id, "line")).copied();
         let enemies = enemies_of(op, &tags, wars, &stats, &me);
         let armies = armies_of(state, op, roster);
-        let mut mem = load(state, id);
         let j = judge(&spec, &enemies, &armies, now, &mut mem);
         save(state, id, &mem);
-        state.op_notes.insert(
-            format!("judge:{id}"),
-            format!(
-                "judge {id}: {} (progress {} of {} needed, day {})",
-                j.verdict.word(),
-                j.evidence["progress"],
-                j.evidence["need"],
-                j.evidence["day"]
-            ),
-        );
+        state.op_notes.insert(format!("judge:{id}"), note(id, &j));
         for (kind, urgent, row) in j.rows {
             eprintln!("[judge] {row}");
             crate::watch::feed().note(kind, urgent, row);
