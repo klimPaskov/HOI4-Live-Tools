@@ -11549,7 +11549,9 @@ fn doctrine_fill(
 ///                    next entry is adopted once that folder's experience reaches "xp" (old shape
 ///                    {"doctrine","track"} still read); see the module docs;
 ///   air {"war_missions":true}  in war, standing-by fighters fly air superiority and CAS wings
-///                    close air support over our first border state with an enemy.
+///                    close air support over our first border state with an enemy;
+///                    "operations": the same only while an operation executes or its
+///                    declaration is being prepared (not in the quiet months of a war).
 fn extras_step(
     state: &mut State,
     tools: &dyn Tools,
@@ -11856,7 +11858,7 @@ fn air_war_missions(
     lease: &str,
     now: GameHour,
 ) -> Result<Option<String>> {
-    if plan["air"]["war_missions"] == json!(true) && !state.skipped(now, "aircheck", "x") {
+    if default_war_missions_on(state, plan, now) && !state.skipped(now, "aircheck", "x") {
         let wars = tools.call("hoi4_wars", &json!({}))?;
         let operation = operation_targets(tools);
         let at_war = state.war_active
@@ -12173,6 +12175,22 @@ fn air_war_missions(
         );
     }
     Ok(None)
+}
+
+/// Whether `air.war_missions` sends the wings no `air_plan` entry flies now: `true` at every
+/// war hour (and over a prepared operation in peace); `"operations"` only while an operation
+/// executes or its declaration is being prepared (`plan_operation::executing_any`,
+/// `pre_executing`), so the wings serve the attack without flying over a quiet border all
+/// winter (w155a burned about 1,150 fuel a day that way, the reason e160 set it false, after
+/// which w189a and w215a kept 7 medium-bomber wings on the ground for the whole West war).
+fn default_war_missions_on(state: &State, plan: &Value, now: GameHour) -> bool {
+    match &plan["air"]["war_missions"] {
+        Value::Bool(on) => *on,
+        Value::String(s) if s == "operations" => {
+            plan_operation::executing_any(state) || plan_operation::pre_executing(state, now)
+        }
+        _ => false,
+    }
 }
 
 /// The own front air base with room for `planes` (`air_bases[].free`): one across the border from
@@ -20445,6 +20463,82 @@ mod tests {
             "{first}"
         );
         assert!(!state.done.contains_key("airfar:JG 136"));
+    }
+
+    /// builder 234, from w189a and w215a (1940.05.11-06.14): the plan set `air.war_missions`
+    /// false (w155a's quiet-winter fuel burn) and its `air_plan` named only fighters and close
+    /// air support, so the 7 medium-bomber wings (Kampfgeschwader 152-155, 253, KG 1, KG 2) had
+    /// no mission in any snapshot of the West war. `"operations"` sends the wings no entry flies
+    /// while an operation executes, and keeps them home in the quiet months.
+    #[test]
+    fn operations_war_missions_fly_the_unclaimed_bombers_only_while_an_operation_executes() {
+        struct West(std::cell::RefCell<Vec<(String, Value)>>);
+        impl Tools for West {
+            fn call(&self, name: &str, args: &Value) -> Result<Value> {
+                self.0.borrow_mut().push((name.to_string(), args.clone()));
+                match name {
+                    "hoi4_wars" => Ok(json!({"borders": [{"neighbour_tag": "HOL", "hostile": true,
+                        "own_border_states": [56, 42], "neighbour_states": [35]}]})),
+                    "hoi4_armies" => Ok(json!({"armies": [{"plan": [{"offensives": [
+                        {"executing": true, "target": {"states": [35]}}]}]}]})),
+                    "hoi4_air" => Ok(json!({"air_bases": [{"state_id": 56, "free": 400}],
+                        "wings": [
+                        {"wing": "Kampfgeschwader 154", "aircraft_type": "medium_plane_airframe_0",
+                         "aircraft": 82, "standing_by": true, "missions": [],
+                         "air_base": {"base_id": 5, "state_id": 56}},
+                        {"wing": "KG 1 'Hindenburg'", "aircraft_type": "medium_plane_airframe_0",
+                         "aircraft": 79, "standing_by": true, "missions": [],
+                         "air_base": {"base_id": 5, "state_id": 56}}]})),
+                    _ => Ok(json!({"receipt": {"status": "Verified"}})),
+                }
+            }
+        }
+        let missions = |t: &West| -> Vec<Value> {
+            t.0.borrow()
+                .iter()
+                .filter(|(n, _)| n == "hoi4_air_mission")
+                .map(|(_, a)| a.clone())
+                .collect()
+        };
+        let plan = json!({"air": {"war_missions": "operations"}});
+        // at war, no operation executing (the quiet months after Poland): nobody flies
+        let tools = West(Default::default());
+        let mut state = State {
+            war_active: true,
+            ..State::default()
+        };
+        assert_eq!(
+            air_war_missions(&mut state, &tools, &plan, "l", START).unwrap(),
+            None
+        );
+        assert!(missions(&tools).is_empty());
+        // the West operation executes: both bomber wings fly in one order over the target
+        let tools = West(Default::default());
+        state
+            .done
+            .insert("op:op_lowlands:prep".into(), START - 200 * DAY);
+        state.done.insert("op:op_lowlands:exec".into(), START);
+        let out = air_war_missions(&mut state, &tools, &plan, "l", START)
+            .unwrap()
+            .unwrap();
+        let sent = missions(&tools);
+        assert_eq!(sent.len(), 1, "{sent:?}");
+        assert_eq!(sent[0]["mission"], json!("cas"));
+        assert_eq!(sent[0]["state_id"], json!(35));
+        assert_eq!(sent[0]["wings"].as_array().map(Vec::len), Some(2), "{out}");
+        // the operation ends: the mode is off again; `false` never flies, `true` always does
+        state.done.insert("op:op_lowlands:end".into(), START + DAY);
+        assert!(!default_war_missions_on(&state, &plan, START + DAY));
+        assert!(!default_war_missions_on(
+            &state,
+            &json!({"air": {"war_missions": false}}),
+            START
+        ));
+        assert!(default_war_missions_on(
+            &state,
+            &json!({"air": {"war_missions": true}}),
+            START + DAY
+        ));
     }
 
     #[test]

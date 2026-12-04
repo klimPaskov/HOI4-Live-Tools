@@ -6419,6 +6419,97 @@ fn train_sample(state: &mut State, now: GameHour, stock: f64, planes: i64) -> Op
     Some(r)
 }
 
+/// builder 234: the idle wings (in their order) whose planes, added up, the fuel budget still
+/// carries over the training horizon: (name, base state, planes). Pure.
+pub(super) fn train_batch<'a>(
+    b: &TrainBudget,
+    idle: impl Iterator<Item = &'a Value>,
+) -> Vec<(String, i64, i64)> {
+    let mut out = Vec::new();
+    let mut planes = 0;
+    for w in idle {
+        let (Some(base), n) = (
+            w["air_base"]["state_id"].as_i64(),
+            w["aircraft"].as_i64().unwrap_or(0),
+        ) else {
+            continue;
+        };
+        if !matches!(training_verdict(b, planes + n), TrainVerdict::Add(_)) {
+            break;
+        }
+        planes += n;
+        out.push((text(&w["wing"]).to_string(), base, n));
+    }
+    out
+}
+
+/// builder 234: the training orders of one pass, one per base (the wings of a base go in one
+/// `wings` order over their own base); each wing is judged by what it flies afterwards.
+fn train_batch_orders(
+    state: &mut State,
+    tools: &dyn Tools,
+    lease: &str,
+    now: GameHour,
+    batch: &[(String, i64, i64)],
+    war: bool,
+) -> Result<String> {
+    let mut bases: Vec<i64> = Vec::new();
+    for (_, base, _) in batch {
+        if !bases.contains(base) {
+            bases.push(*base);
+        }
+    }
+    let mut lines = Vec::new();
+    for base in bases {
+        let names: Vec<String> = batch
+            .iter()
+            .filter(|(_, b, _)| *b == base)
+            .map(|(n, _, _)| n.clone())
+            .collect();
+        for chunk in names.chunks(24) {
+            let args = if chunk.len() == 1 {
+                json!({"wing": chunk[0], "mission": "training", "state_id": base})
+            } else {
+                json!({"wings": chunk, "mission": "training", "state_id": base})
+            };
+            let (ok, why) = state.act(tools, lease, "hoi4_air_mission", args, "at")?;
+            let flying: HashSet<String> = if ok {
+                chunk.iter().cloned().collect()
+            } else {
+                let air = tools.call("hoi4_air", &json!({})).unwrap_or_default();
+                list(&air, "wings")
+                    .iter()
+                    .filter(|w| flies(w, "training"))
+                    .map(|w| text(&w["wing"]).to_string())
+                    .collect()
+            };
+            for name in chunk {
+                // a wing the order did not take waits a month, as a single refusal does
+                state.skip(now, "airidle", name, 30 * DAY);
+                if flying.contains(name) {
+                    state.manage.training_since.insert(name.clone(), now);
+                }
+            }
+            lines.push(format!(
+                "{} over state {base} ({}): {ok} {why}",
+                chunk.len(),
+                chunk.join(", ")
+            ));
+        }
+    }
+    let planes: i64 = batch.iter().map(|(_, _, n)| n).sum();
+    Ok(format!(
+        "air {} wings ({planes} planes) train over their bases{} within the fuel budget: {}",
+        batch.len(),
+        if war {
+            " away from the fronts"
+        } else {
+            " in peace"
+        },
+        lines.join("; ")
+    ))
+}
+
 /// W: air.training_xp, air.idle_wings, air.fuel_mission_cutback. Every 3 game days, at most one
 /// action (needs a `manage` object; `manage.off` "air_idle" turns it off):
 /// - fuel below `manage.air_training_fuel` (0.5 of capacity): a training wing is held;
@@ -6601,6 +6692,7 @@ fn air_idle_step(
     // engineer 134: the training load sized by fuel income against the floor (needs the capacity and the plan's
     // horizon; without them the ratio floor above is the only fuel rule)
     let mut budget_gate: Option<TrainVerdict> = None;
+    let mut budget: Option<TrainBudget> = None;
     if let (Some(stock), Some(capacity), Some(horizon)) = (stock, capacity, horizon) {
         let b = TrainBudget {
             stock,
@@ -6618,6 +6710,7 @@ fn air_idle_step(
             .max()
             .unwrap_or(0);
         let verdict = training_verdict(&b, next);
+        budget = Some(b);
         if let TrainVerdict::Hold(why) = &verdict {
             // the wing trained longest goes first (its pilots are nearest the cap)
             let longest = trained
@@ -6662,7 +6755,7 @@ fn air_idle_step(
                 // an aircraft type the game refused training for (by its own rules) is not
                 // tried on its other wings either (g115a, 28 Nov 2026: the transport wing LG
                 // 'Greifswald' refused_by_game_check twice, a month apart)
-                let pick = idle.iter().copied().filter(usable).find(|w| {
+                let trainable = |w: &&Value| {
                     !strings(w, "missions").iter().any(|m| m == "training")
                         && w["air_base"]["state_id"].as_i64().is_some()
                         && w["transfer_to_base_id"].as_i64().is_none()
@@ -6671,7 +6764,21 @@ fn air_idle_step(
                             .get(text(&w["wing"]))
                             .is_none_or(|p| w["aircraft"].as_i64().unwrap_or(0) > *p)
                         && !state.skipped(now, "airtype", text(&w["aircraft_type"]))
-                });
+                };
+                // builder 234 (film179, 1936-38: one wing started every 3 game days at most, so 15
+                // wings took a season to start and a fuel dip stopped them before the rest began):
+                // once the burn per training plane is measured, every idle wing the fuel budget
+                // still carries starts in this one pass, one order per base
+                let batch = match (&budget, &budget_gate) {
+                    (Some(b), Some(TrainVerdict::Add(_))) if b.burn.is_some() => {
+                        train_batch(b, idle.iter().copied().filter(usable).filter(trainable))
+                    }
+                    _ => Vec::new(),
+                };
+                let pick = idle.iter().copied().filter(usable).find(trainable);
+                if batch.len() > 1 {
+                    return train_batch_orders(state, tools, lease, now, &batch, war).map(Some);
+                }
                 if let Some(w) = pick {
                     let name = text(&w["wing"]).to_string();
                     let base = w["air_base"]["state_id"].as_i64().unwrap_or(0);
@@ -6724,6 +6831,20 @@ fn air_idle_step(
     };
     state.skip(now, "mairidle", "x", 3 * DAY);
     let training = wings.iter().filter(|w| flies(w, "training")).count();
+    // builder 234: a wing trained to the game's training maximum stands by with a purpose
+    // (training pays it nothing more until new planes join); the note counts them apart, so a
+    // reader of the air block does not count them as forgotten (review 232 counted them idle)
+    let capped = idle
+        .iter()
+        .filter(|w| !flies(w, "training"))
+        .filter(|w| {
+            state
+                .manage
+                .training_done
+                .get(text(&w["wing"]))
+                .is_some_and(|p| w["aircraft"].as_i64().unwrap_or(0) <= *p)
+        })
+        .count();
     note(
         state,
         "air_idle",
@@ -6731,7 +6852,7 @@ fn air_idle_step(
             format!("every wing has a mission ({training} training)")
         } else {
             format!(
-                "{} wing(s) stand by: {why}; {training} training",
+                "{} wing(s) stand by: {why}; {training} training; {capped} at the training maximum",
                 idle.len()
             )
         },
@@ -14941,6 +15062,84 @@ mod tests {
             ..b
         };
         assert!(matches!(training_verdict(&full, 100), TrainVerdict::Add(_)));
+    }
+
+    /// builder 234, from film179 (1936.01.01): 15 wings of 40-100 planes, the stock 297,200 of
+    /// 371,500 (0.80), income about +100 a day with no wing training (1936.06-09) and a burn of
+    /// about 0.8 a training plane a day (1936.04-05: -197 a day with 3-5 wings). Under the plan's
+    /// training floor 0.80 (the stock itself) the budget carries one wing; under the first war's
+    /// need 0.546 (e143's own figure) it carries every wing to the 42.9-day cap in one pass.
+    #[test]
+    fn the_fuel_budget_starts_every_wing_it_carries_in_one_pass() {
+        let wings: Vec<Value> = [
+            ("Jagdgeschwader 136", 52, 40),
+            ("Kampfgeschwader 154", 52, 82),
+            ("Jagdgeschwader 134", 57, 60),
+            ("JG 1 'Oesau'", 57, 57),
+            ("Kampfgeschwader 152", 57, 80),
+            ("Kampfgeschwader 155", 57, 78),
+            ("Kustenfliegergruppe 106", 58, 70),
+            ("Jagdgeschwader 132", 64, 79),
+            ("KG 1 'Hindenburg'", 64, 80),
+            ("Kampfgeschwader 153", 64, 50),
+            ("Kampfgeschwader 253", 66, 60),
+            ("KG 2 'Holzhammer'", 66, 66),
+            ("Sturzkampfgeschwader 162", 66, 100),
+            ("Jagdgeschwader 232", 763, 80),
+        ]
+        .iter()
+        .map(|(n, s, p)| {
+            json!({"wing": n, "aircraft_type": "small_plane_airframe_0", "aircraft": p,
+                   "air_base": {"state_id": s}, "missions": [], "region": null})
+        })
+        .collect();
+        let total: i64 = wings.iter().map(|w| w["aircraft"].as_i64().unwrap()).sum();
+        let b = TrainBudget {
+            stock: 297_200.0,
+            capacity: 371_500.0,
+            floor: 0.546,
+            rate: Some(100.0),
+            horizon_days: 42.9,
+            planes_training: 0,
+            burn: Some(0.8),
+        };
+        let all = train_batch(&b, wings.iter());
+        assert_eq!(all.len(), wings.len());
+        assert_eq!(all.iter().map(|x| x.2).sum::<i64>(), total);
+        // the plan's 0.80: the stock is the floor; only the income (+100 a day) is spent, which
+        // carries 125 planes: the first two wings (40 + 82) of fifteen
+        let tight = TrainBudget { floor: 0.8, ..b };
+        assert_eq!(train_batch(&tight, wings.iter()).len(), 2);
+        // in air_idle_step: one order per base, every wing of the base in it
+        let tools = fake(vec![
+            ("hoi4_air", json!({"wings": wings})),
+            (
+                "hoi4_resources",
+                json!({"fuel": {"ratio": 0.8, "stock": 297_200.0, "capacity": 371_500.0}}),
+            ),
+        ]);
+        let plan = json!({"manage": {"fuel_floor": 0.3, "air_training_fuel": 0.546,
+            "air_training_days": 42.9}});
+        let mut state = State::default();
+        // a measured window with no wing training (+100 a day over 3 days) and the burn known
+        state.manage.train_window = vec![(START - 3 * DAY, 296_900.0)];
+        state.manage.train_window_planes = 0;
+        state.manage.train_burn = Some(0.8);
+        let out = air_idle_step(&mut state, &tools, &plan, "l", START)
+            .unwrap()
+            .unwrap();
+        assert!(
+            out.starts_with(&format!("air 14 wings ({total} planes) train")),
+            "{out}"
+        );
+        let sent = actions(&tools);
+        assert_eq!(sent.len(), 6, "{sent:?}");
+        assert!(sent
+            .iter()
+            .all(|(n, a)| n == "hoi4_air_mission" && a["mission"] == "training"));
+        assert_eq!(sent[1].1["state_id"], json!(57));
+        assert_eq!(sent[1].1["wings"].as_array().map(Vec::len), Some(4));
+        assert_eq!(state.manage.training_since.len(), 14);
     }
 
     #[test]

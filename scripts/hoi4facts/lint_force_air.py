@@ -68,7 +68,8 @@ def check(ctx):
         return
     plans = [(i, a) for i, a in enumerate(lint.list_of("air_plan"))]
     off = (lint.plan.get("manage") or {}).get("off") if isinstance(lint.plan.get("manage"), dict) else None
-    war_missions = (lint.plan.get("air") or {}).get("war_missions") is True \
+    # "operations" (builder 234): the same default missions, only while an operation executes
+    war_missions = (lint.plan.get("air") or {}).get("war_missions") in (True, "operations") \
         if isinstance(lint.plan.get("air"), dict) else False
     for w, f in fought:
         day = w["start"]
