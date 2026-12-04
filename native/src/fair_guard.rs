@@ -5,8 +5,10 @@
 //! what a plan can break; these guards check the live action.
 //!
 //! Mode: the first of `_validator.mode`, `_meta.mode`, `run_spec.mode`, `_run_spec.mode` in the
-//! standing plan (`Commands::plan_path`), as the lint reads it; anything but "meta" is FAIR, and
-//! no plan or no mode is FAIR. META skips every guard. A host-approved exception
+//! standing plan (`Commands::plan_path`), as the lint reads it; anything but "meta" (or "test") is
+//! FAIR, and a plan without a mode is FAIR. META skips every guard. The guard is consulted only in
+//! a CAMPAIGN session (session_mode.rs): with no standing plan, or a plan whose mode is "test",
+//! the session is TESTING and no FAIR/META rule is checked. A host-approved exception
 //! `_fair.exceptions` {"fair.<rule>": "<reason>"} lets that rule's actions through. Nation and
 //! side rules use the plan's own tag (`_validator.tag`, else `_meta.tag`); without one they are
 //! not checked.
@@ -202,7 +204,10 @@ impl Run {
                     .map(str::trim)
                     .filter(|m| !m.is_empty())
             });
-        let fair = !mode.is_some_and(|m| m.eq_ignore_ascii_case("meta"));
+        // META and a testing plan (session_mode.rs: `mode: "test"`) check no FAIR rule.
+        let fair = !mode.is_some_and(|m| {
+            m.eq_ignore_ascii_case("meta") || crate::session_mode::is_test_mode(m)
+        });
         let tag = ["_validator", "_meta"]
             .iter()
             .find_map(|k| plan[*k]["tag"].as_str())

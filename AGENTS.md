@@ -19,9 +19,14 @@ HOI4 Live Tools is an MCP server that lets an AI agent play and test Hearts of I
 
 ## Rules
 
-- **Fair play.** Campaigns use no console or debug commands, no save editing, no reload-to-undo and no hidden enemy
-  information. Test-mode features (console, effects, events) are for mod testing and must stay unreachable from
-  campaign automation. The in-game module posts only commands a player could give, through the game's own checks,
+- **Two session kinds.** Every session starts in TESTING mode, the default and main mode (the agentic modding
+  workflow): every tool is open, console, effects, events and logs included, and no FAIR/META rule is checked. A
+  CAMPAIGN starts only with a standing plan (`hoi4_plan`, `hoi4-live play`); its rules (FAIR unless the plan says
+  META) apply to every action.
+- **Fair play in a campaign.** Campaigns use no console or debug commands, no save editing, no reload-to-undo and no
+  hidden enemy information. Campaign automation (the executor, the autopilot) never calls a test tool by itself. The
+  agent may still call one explicitly during a campaign; that use is allowed and marks the run (`test_marks.jsonl`,
+  `hoi4_session`, `hoi4_status`), and a marked run is never bar evidence and never a FAIR showcase. The in-game module posts only commands a player could give, through the game's own checks,
   in single player only.
 - **Nothing hardcoded.** Costs, caps and thresholds come from the game's files or live state, so other versions and
   mods work. No bare-number play rules.

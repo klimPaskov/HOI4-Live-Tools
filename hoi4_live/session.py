@@ -58,6 +58,7 @@ class Session:
         self.run_id = datetime.datetime.now().strftime("%Y%m%d_%H%M%S")
         self.artifacts_dir = os.path.join(c.artifacts_dir, self.run_id)
         self.last_popups = []
+        self.test_marks = []                    # test tools used in a campaign (mark_test_tool)
         self.launched_pid = None
         self.launched_identity = None
         self.dlc_restore_grace_s = 15
@@ -94,9 +95,38 @@ class Session:
         return mode
 
     def authorize_tool(self, name, arguments, test_only=False):
+        """TESTING (the default) checks no FAIR/META rule. In a CAMPAIGN a test tool stays allowed on the agent's
+        explicit request and marks the run (mark_test_tool); every other tool goes through the play policy."""
         if self.mode == "campaign" or self._campaign_latched or arguments.get("mode") == "campaign":
             self.set_mode("campaign")
-            return self.play_policy.authorize(name, arguments, test_only=test_only)
+            if test_only:
+                return self.mark_test_tool(name, arguments)
+            return self.play_policy.authorize(name, arguments, test_only=False)
+
+    def mark_test_tool(self, name, arguments):
+        """Record that a test tool ran in this campaign: the run is no longer a clean FAIR/META run (never bar
+        evidence, never a FAIR showcase). One JSON line in <artifacts>/test_marks.jsonl, kept in test_marks for
+        hoi4_status and the report. Written before the tool runs, since a failed call may still have typed."""
+        import json
+        try:
+            from .tools.campaign_loop_tools import current_date
+            date = current_date(self)
+        except Exception:
+            date = None
+        mark = {"tool": name, "unix_ms": int(time.time() * 1000), "game_date": date,
+                "rules": getattr(self.play_policy, "mode", None),
+                "request": {k: v for k, v in (arguments or {}).items() if k != "lease_token"}}
+        self.test_marks.append(mark)
+        try:
+            os.makedirs(self.artifacts_dir, exist_ok=True)
+            with open(os.path.join(self.artifacts_dir, "test_marks.jsonl"), "a", encoding="utf-8") as f:
+                f.write(json.dumps(mark, default=str) + "\n")
+        except OSError as exc:
+            from .errors import ToolError
+            raise ToolError(f"the run mark could not be written, nothing was sent: {exc}",
+                            {"error": "run_mark_unwritable"})
+        log.warning("run mark: %s", mark)
+        return mark
 
     def prepare_config_session(self):
         """Take byte-exact backups before campaign launch or playset mutation."""

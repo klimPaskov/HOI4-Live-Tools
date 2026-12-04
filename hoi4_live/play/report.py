@@ -211,6 +211,18 @@ def machine_line(events):
     return ", ".join(parts) or "unknown"
 
 
+def clean_run_line(run):
+    """Whether a test tool (console, effect, event) was used in this campaign: test_marks.jsonl in the run folder,
+    written by the server before the tool ran (native session_mode.rs, Python session.mark_test_tool). A marked run
+    is never FAIR/META bar evidence and never a FAIR showcase."""
+    marks = _jsonl(os.path.join(run, "test_marks.jsonl"))
+    if not marks:
+        return "yes (no test tool was used)"
+    shown = ", ".join("%s at %s" % (m.get("tool", "?"), m.get("game_date") or "?") for m in marks[:5])
+    return "NO: %d test tool use(s) marked the run (%s%s); not bar evidence, not a FAIR showcase" % (
+        len(marks), shown, ", ..." if len(marks) > 5 else "")
+
+
 def build(run, reason, counts, final, started, ended):
     request = runs.read_json(os.path.join(run, "request.json")) or {}
     calls = _jsonl(os.path.join(run, "calls.jsonl"))
@@ -235,6 +247,7 @@ def build(run, reason, counts, final, started, ended):
         "- Wall time: %.1f minutes" % ((ended - started) / 60.0),
         "- Machine at the start: %s" % machine_line(events),
         "- Game dates: %s to %s" % (start_date or "?", final.get("date") or "?"),
+        "- Clean run: %s" % clean_run_line(run),
         "- Pace: %s" % ("%.1f game days per wall minute (paused time included; a machine short of memory "
                         "plays at half its usual pace or less, so judge the result against it)" % rate
                         if rate is not None else "unknown"),

@@ -6,6 +6,9 @@ pub mod calendar;
 pub mod doctor;
 pub mod error;
 pub mod fair_guard;
+pub mod session_mode;
+pub mod game_logs;
+pub mod test_tools;
 pub mod focus_rules;
 #[cfg(any(target_os = "linux", test))]
 mod focus_ui_observation;

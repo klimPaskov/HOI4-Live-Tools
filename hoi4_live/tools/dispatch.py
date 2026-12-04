@@ -98,8 +98,6 @@ def call(session, name, arguments, progress=None, cancel=None):
         if (getattr(session, "owned_process_only", False) and t.lock != "none"
                 and name not in ("hoi4_launch", "hoi4_telemetry")):
             session.require_owned_game()
-        if t.test_only and session.mode == "campaign":
-            raise ModeRefused(f"{name} is a test-mode tool and the session is in campaign mode; use a separate QA session")
         if t.test_only or name == "hoi4_save":
             from ..game import gamemode
             gamemode.check(session, name)
@@ -153,6 +151,9 @@ def call(session, name, arguments, progress=None, cancel=None):
         if session.mode == "campaign" and hasattr(session, "play_policy"):
             result.data["play_mode"] = session.play_policy.mode
             result.data["policy_sha256"] = session.play_policy.sha256
+            if t.test_only and getattr(session, "test_marks", None):
+                result.data["run_mark"] = {"marked": True, "mark": session.test_marks[-1],
+                                           "meaning": "this campaign is no longer a clean FAIR/META run"}
     log.info("tool %s -> %s in %.2fs", name, "error" if result.is_error else "ok", elapsed)
     mcp = result.to_mcp()
     path = getattr(session, "call_log_path", "")

@@ -102,7 +102,7 @@ impl crate::plan_run::Tools for Internal<'_> {
                 Error::new("capability_unavailable", "No server-side date watcher")
             });
         }
-        self.server.call(name, args, Some(self.commands))
+        crate::session_mode::automation(|| self.server.call(name, args, Some(self.commands)))
     }
 }
 /// The server's read tools for a rule that only reads (with or without a command adapter).
@@ -112,7 +112,7 @@ struct Reads<'a> {
 }
 impl crate::plan_run::Tools for Reads<'_> {
     fn call(&self, name: &str, args: &Value) -> Result<Value> {
-        self.server.call(name, args, self.commands)
+        crate::session_mode::automation(|| self.server.call(name, args, self.commands))
     }
 }
 /// The content folder holding the running game's focus files and the DLCs it has.
@@ -130,6 +130,7 @@ pub fn list_tools_offline() -> Value {
     let mut value = tools(None);
     if let Some(list) = value["tools"].as_array_mut() {
         list.extend(crate::launch::macos::mac_tool_list());
+        list.extend(crate::test_tools::tools());
     }
     value
 }
@@ -167,6 +168,10 @@ fn tools(commands: Option<&dyn Commands>) -> Value {
         list.push(json!({"name":"hoi4_wait_change","description":"Block until a change after `since` arrives (optionally only given kinds or urgent ones), or until timeout_seconds (1-30) pass; then reply like hoi4_observe with woke_because change|timeout. `now.omissions` lists what the game marks actionable and is still open (item, days_open, the game's todo, the executor rule that owns it, that rule's dated note, note_contradicts_read), longest open first, so a wake needs no alert read. Use it instead of polling: the reply comes within a few hundred milliseconds of the change. Pure read; never pauses.","inputSchema":{"type":"object","properties":{"since":{"type":"integer","minimum":0},"kinds":{"type":"array","items":{"type":"string"},"maxItems":32},"urgent_only":{"type":"boolean"},"timeout_seconds":{"type":"integer","minimum":1,"maximum":30},"limit":{"type":"integer","minimum":1,"maximum":200}},"required":["since"],"additionalProperties":false}}));
     }
     value["tools"].as_array_mut().unwrap().push(json!({"name":"hoi4_focus_input_probe","description":"Read-only Mac preview: witness the exact unfinished own Focus node in an already-open idle tree using the input binding. Optional include_pan also verifies complete obstacle geometry. Reports bounded logical payload-read counts and whole-observation time, with no controller, navigation, cursor movement, pause, eligibility or input authority. Other platforms explicitly refuse.","inputSchema":{"type":"object","properties":{"focus_id":{"type":"string","minLength":1,"maxLength":128,"pattern":"^[A-Za-z0-9_-]+$"},"include_pan":{"type":"boolean","default":false}},"required":["focus_id"],"additionalProperties":false},"annotations":{"readOnlyHint":true}}));
+    value["tools"]
+        .as_array_mut()
+        .unwrap()
+        .push(crate::session_mode::tool());
     value["tools"]
         .as_array_mut()
         .unwrap()
@@ -545,9 +550,14 @@ impl Server {
             .ok_or_else(|| Error::new("invalid_arguments", "Tool arguments must be an object"))?;
         match name {
             "hoi4_capabilities" if object.is_empty() => Ok(
-                json!({"runtime":"rust","platform":std::env::consts::OS,"owned_session_bound":self.process.is_some(),"unavailable":self.unavailable,"observations":["own_production_controls","own_construction_controls","own_construction_queue","own_equipment_production_lines","public_research_folder_catalog","own_research_category_associations","own_research_slot_callback_diagnostics","own_division_snapshot_identifiers","own_economy_trigger_counts","own_focus","own_research","clock","bounded_wait","technology_definitions","gui_input_diagnostics","own_research_ui_diagnostics","own_current_research_nodes","own_research_node_detail_diagnostics","own_focus_catalog_ui","own_focus_selected_detail","own_focus_completion_membership","own_focus_search_selection"],"commands":commands.map(|c| c.capabilities()).unwrap_or_else(|| json!("unavailable: no verified input binding")),"unverified_observations":["own_production_controls","own_construction_controls","own_construction_queue","own_equipment_production_lines","own_research_category_associations"],"bounded_observation_validation":{"own_construction_queue":"run071: one dockyard identity and produced-work advancement; run072: state56 and stored UI label, late-lease deviation. Selection, province, railway and precise numeric UI comparison unverified","own_focus_completion_membership":"run052: actual Rhineland completion on the supported Linux build","own_focus_search_selection":"run068: exact query, six canonical matches, three ordinary Tab steps and View"},"native_transactions":"unavailable: failed posting path quarantined","default_mode":"FAIR","mod_qa":"separate; unavailable in this runtime","windows_macos":"unverified native adapters"}),
+                json!({"runtime":"rust","platform":std::env::consts::OS,"owned_session_bound":self.process.is_some(),"unavailable":self.unavailable,"observations":["own_production_controls","own_construction_controls","own_construction_queue","own_equipment_production_lines","public_research_folder_catalog","own_research_category_associations","own_research_slot_callback_diagnostics","own_division_snapshot_identifiers","own_economy_trigger_counts","own_focus","own_research","clock","bounded_wait","technology_definitions","gui_input_diagnostics","own_research_ui_diagnostics","own_current_research_nodes","own_research_node_detail_diagnostics","own_focus_catalog_ui","own_focus_selected_detail","own_focus_completion_membership","own_focus_search_selection"],"commands":commands.map(|c| c.capabilities()).unwrap_or_else(|| json!("unavailable: no verified input binding")),"unverified_observations":["own_production_controls","own_construction_controls","own_construction_queue","own_equipment_production_lines","own_research_category_associations"],"bounded_observation_validation":{"own_construction_queue":"run071: one dockyard identity and produced-work advancement; run072: state56 and stored UI label, late-lease deviation. Selection, province, railway and precise numeric UI comparison unverified","own_focus_completion_membership":"run052: actual Rhineland completion on the supported Linux build","own_focus_search_selection":"run068: exact query, six canonical matches, three ordinary Tab steps and View"},"native_transactions":"unavailable: failed posting path quarantined","default_mode":"testing","session_kinds":"testing (default: every tool, no FAIR/META guard) and campaign (a standing plan; test tools allowed on request and marked); see hoi4_session","mod_qa":"testing session: hoi4_console, hoi4_eval_effect, hoi4_fire_event, hoi4_logs (macOS command adapter)","windows_macos":"unverified native adapters"}),
             ),
             "hoi4_state_snapshot" => self.state_snapshot(object, commands),
+            "hoi4_session" if object.is_empty() => {
+                let plan = commands.and_then(|c| c.plan_path());
+                let dir = plan.as_deref().and_then(std::path::Path::parent);
+                Ok(crate::session_mode::status(dir, plan.as_deref()))
+            }
             "hoi4_overview" if object.is_empty() => self.overview(),
             "hoi4_autopilot" => {
                 let known = [
@@ -1683,8 +1693,12 @@ impl Server {
                     Error::new("capability_unavailable", "Owned process required for input")
                 })?;
                 let commands = commands.unwrap();
-                // FAIR guards (fair_guard.rs): the plan runner and direct calls alike.
-                if crate::fair_guard::GUARDED_TOOLS.contains(&name) {
+                // FAIR guards (fair_guard.rs): the plan runner and direct calls alike, and only in
+                // a campaign (session_mode.rs): a testing session checks no FAIR/META rule.
+                if crate::fair_guard::GUARDED_TOOLS.contains(&name)
+                    && crate::session_mode::of(commands.plan_path().as_deref()).kind
+                        == crate::session_mode::Kind::Campaign
+                {
                     let run = crate::fair_guard::run_of(commands.plan_path().as_deref());
                     if run.fair {
                         let facts = commands.fair_facts(process.as_ref());

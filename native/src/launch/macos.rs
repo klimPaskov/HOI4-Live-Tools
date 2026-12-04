@@ -343,7 +343,148 @@ fn save_folder(directory: &Path) -> std::path::PathBuf {
         .filter(|d| d.is_dir())
         .unwrap_or(own)
 }
+/// The game's user folder (logs, saves): the parent of the save folder.
+fn user_folder(directory: &Path) -> std::path::PathBuf {
+    let saves = save_folder(directory);
+    saves.parent().map_or(saves.clone(), Path::to_path_buf)
+}
 impl MacClock {
+    /// The testing tools (session_mode.rs, test_tools.rs). hoi4_logs is a pure file read; the
+    /// console tools are leased input through the ordinary journal, refused inside automation and
+    /// marked in a campaign before any key.
+    fn test_tool(
+        &self,
+        process: &dyn Process,
+        name: &str,
+        args: &serde_json::Map<String, Value>,
+    ) -> Result<Value> {
+        let logs = crate::game_logs::logs_dir(&user_folder(&self.directory));
+        let plan = self.plan_path();
+        if name == crate::test_tools::LOGS_TOOL {
+            allowed(args, &["log", "since", "grep", "limit", "tail", "set_mark"])?;
+            crate::session_mode::guard_test_tool(
+                name,
+                &Value::Object(args.clone()),
+                &self.directory,
+                plan.as_deref(),
+                None,
+            )?;
+            if let Some(m) = args.get("set_mark").and_then(Value::as_str) {
+                let offsets = crate::game_logs::mark(&self.directory, &logs, m)?;
+                return Ok(json!({"mark": m, "offsets": offsets}));
+            }
+            let log = args.get("log").and_then(Value::as_str).unwrap_or("error");
+            if let Some(n) = args.get("tail").and_then(Value::as_u64) {
+                return crate::game_logs::tail(&logs, log, n.clamp(1, 2000) as usize);
+            }
+            let since = args
+                .get("since")
+                .and_then(Value::as_str)
+                .unwrap_or("session");
+            let limit = args
+                .get("limit")
+                .and_then(Value::as_u64)
+                .unwrap_or(100)
+                .clamp(1, 2000) as usize;
+            return crate::game_logs::delta(
+                &self.directory,
+                &logs,
+                log,
+                since,
+                args.get("grep").and_then(Value::as_str),
+                limit,
+            );
+        }
+        allowed(
+            args,
+            &[
+                "commands",
+                "effect",
+                "scope",
+                "event",
+                "tag",
+                "wait_s",
+                "toggle_key_code",
+                "request_id",
+                "lease_token",
+            ],
+        )?;
+        let commands = crate::test_tools::commands(name, args)?;
+        let toggle = crate::test_tools::toggle_code(args)?;
+        let id = string(args, "request_id")?.to_string();
+        let token = string(args, "lease_token")?.to_string();
+        let date = crate::game::snapshot(process)
+            .ok()
+            .map(|v| v["date"].to_string().trim_matches('"').to_string());
+        let mark = crate::session_mode::guard_test_tool(
+            name,
+            &Value::Object(args.clone()),
+            &self.directory,
+            plan.as_deref(),
+            date.clone(),
+        )?;
+        let log_mark = crate::test_tools::mark_name(name);
+        crate::game_logs::mark(&self.directory, &logs, log_mark)?;
+        let typed = {
+            let mut state =
+                crate::daily_worker::input_state(&self.state, || self.daily.input_check())?;
+            input_gate::check_in(
+                &state.journal,
+                &state.actions,
+                &state.guard.epoch.game,
+                false,
+                Some(&id),
+                journal::domain_of(name),
+            )?;
+            let Control {
+                guard,
+                authority,
+                actions,
+                ..
+            } = &mut *state;
+            let job = ui_action::Job {
+                kind: "console",
+                action: json!({"kind": "console", "tool": name, "commands": commands}),
+                plan: Box::new(|_| Ok(())),
+                dispatch: Box::new(|_, keys| {
+                    Ok(crate::test_tools::type_commands(keys, toggle, &commands)?)
+                }),
+                settle: Box::new(|_, seen| {
+                    Ok(match seen {
+                        Some(v) => journal::Outcome::Reached(v.clone()),
+                        None => journal::Outcome::Unobservable,
+                    })
+                }),
+            };
+            ui_action::run_bounded(
+                job,
+                30 + 4 * commands.len() as u64,
+                &id,
+                &token,
+                self.process.as_ref(),
+                &*self.keys,
+                guard,
+                authority,
+                actions,
+            )?
+        };
+        let mut out =
+            json!({"tool": name, "commands": commands, "game_date": date, "result": typed});
+        if name == "hoi4_fire_event" {
+            let wait = args
+                .get("wait_s")
+                .and_then(Value::as_f64)
+                .unwrap_or(1.5)
+                .clamp(0.0, 10.0);
+            crate::phase::sleep(std::time::Duration::from_millis((wait * 1000.0) as u64));
+            out["events_open"] = self
+                .call_inner(process, "hoi4_events", &json!({}))
+                .unwrap_or_else(|e| json!({"error": e}));
+        }
+        out["logs"] = crate::game_logs::since_for_answer(&self.directory, &logs, log_mark);
+        out["run_mark"] = mark.unwrap_or(Value::Null);
+        Ok(out)
+    }
     /// Bind to the owned process already opened from the session manifest.
     #[cfg(target_os = "macos")]
     pub fn bind(process: Arc<dyn Process + Send + Sync>, directory: &Path) -> Result<Self> {
@@ -424,6 +565,12 @@ impl MacClock {
             own_status: own.own[1],
         };
         let daily = daily::Controller::bind(directory, &config, scope, own.campaign.date_raw)?;
+        // hoi4_logs' default mark: the logs as they stood when this server bound the game
+        let _ = crate::game_logs::mark(
+            directory,
+            &crate::game_logs::logs_dir(&user_folder(directory)),
+            "session",
+        );
         Ok(Self {
             construction_panel: config.construction_panel,
             construction_selection: config.construction_selection,
@@ -935,13 +1082,16 @@ pub fn mac_tool_list() -> Vec<Value> {
 
 impl Commands for MacClock {
     fn tools(&self) -> Vec<Value> {
-        mac_tool_list()
+        let mut list = mac_tool_list();
+        list.extend(crate::test_tools::tools());
+        list
     }
     // Broker allowlist note: `hoi4_country_status` is a pure read (no lease,
     // no input, no cursor); an external broker allowlist that names the other
     // read-only tools (hoi4_armies, hoi4_states, hoi4_events) should list it too.
     fn supports(&self, name: &str) -> bool {
         fleetops::handles(name)
+            || crate::test_tools::handles(name)
             || leader_act::TOOLS.contains(&name)
             || learn_tools::READS.contains(&name)
             || name == learn_tools::ACT
@@ -2214,6 +2364,9 @@ impl MacClock {
                 .collect::<Result<Vec<_>>>()?;
             process.check()?;
             return Ok(json!({"templates":rows}));
+        }
+        if crate::test_tools::handles(name) {
+            return self.test_tool(process, name, args);
         }
         let mut state = crate::daily_worker::input_state(&self.state, || self.daily.input_check())?;
         if input_gate::applies(name, args) {

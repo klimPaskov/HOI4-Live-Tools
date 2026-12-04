@@ -2,6 +2,7 @@
 
 import io
 import json
+import os
 import threading
 import time
 import unittest
@@ -108,16 +109,33 @@ class ProtocolTests(unittest.TestCase):
                                          {"jsonrpc": "2.0", "id": 2, "method": "ping"}])])
         self.assertEqual(sorted(r["id"] for r in out), [1, 2])
 
-    def test_mode_refusal(self):
+    def test_campaign_test_tool_is_allowed_and_marks_the_run(self):
+        # the owner, 4 Dec 2026: in a campaign the console stays allowed on the agent's explicit request and the run
+        # is marked (never refused by the play policy)
         session = make_session()
         session.mode = "campaign"
         out, _ = run_server([INIT, {"jsonrpc": "2.0", "id": 2, "method": "tools/call",
                                     "params": {"name": "hoi4_console", "arguments": {"commands": ["time"]}}}],
                             session=session)
         res = by_id(out)[2]["result"]
-        self.assertTrue(res["isError"])
-        self.assertEqual(res["structuredContent"]["error"], "play_policy_refused")
-        self.assertEqual(res["structuredContent"]["reason"], "test_only_tool")
+        self.assertNotEqual(res["structuredContent"].get("reason"), "test_only_tool")
+        self.assertNotEqual(res["structuredContent"].get("error"), "play_policy_refused")
+        self.assertEqual([m["tool"] for m in session.test_marks], ["hoi4_console"])
+        self.assertEqual(session.test_marks[0]["request"], {"commands": ["time"], "keep_open": False,
+                                                            "read_output": True})
+        path = os.path.join(session.artifacts_dir, "test_marks.jsonl")
+        with open(path, encoding="utf-8") as f:
+            self.assertEqual(json.loads(f.readline())["tool"], "hoi4_console")
+
+    def test_testing_is_the_default_and_never_marks(self):
+        from hoi4_live import config
+        self.assertEqual(config.DEFAULTS["mode"], "test")
+        session = make_session()
+        self.assertEqual(session.mode, "test")
+        run_server([INIT, {"jsonrpc": "2.0", "id": 2, "method": "tools/call",
+                           "params": {"name": "hoi4_console", "arguments": {"commands": ["time"]}}}],
+                   session=session)
+        self.assertEqual(session.test_marks, [])
 
     def test_cancellation_flag_reaches_tool(self):
         seen = {}
