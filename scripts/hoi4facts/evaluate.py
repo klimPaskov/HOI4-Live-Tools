@@ -893,6 +893,7 @@ def parser():
     p.add_argument("--horizon-years", type=float, default=4.0)
     p = add("production")
     p.add_argument("--need-date", required=True, help="the date the equipment must be in the stockpile")
+    p.add_argument("--add", action="append", default=[], help="ROLE=N divisions to add (templates from evaluator 2)")
     p = add("training", "role")
     p.add_argument("--count", type=int, default=None, help="divisions of it still wanted by --need-date")
     p.add_argument("--need-date", default=None)

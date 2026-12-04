@@ -249,7 +249,7 @@ fn note(state: &mut State, section: &str, line: impl Into<String>) {
     state.affairs.notes.insert(section.to_string(), line.into());
 }
 
-/// Raise a `wake_player` alarm once per `reason` per `manage.wake_repeat_days` (7).
+/// Raise a `wake_player` alarm for `reason` when its situation is new (plan_manage `wake_due`).
 fn wake(
     state: &mut State,
     plan: &Value,
@@ -259,14 +259,9 @@ fn wake(
     message: String,
     evidence: Value,
 ) {
-    if state.skipped(now, "wake", reason) {
+    if !super::plan_manage::wake_due(state, plan, now, reason, &message, &evidence) {
         return;
     }
-    let days = plan["manage"]["wake_repeat_days"]
-        .as_i64()
-        .filter(|d| *d > 0)
-        .unwrap_or(7);
-    state.skip(now, "wake", reason, days * DAY);
     state
         .affairs
         .alarms
@@ -4163,6 +4158,13 @@ fn mio_auto_traits(state: &mut State, run: &Run<'_>) -> Result<Option<String>> {
         if org.is_empty() || !auto || state.skipped(now, "mioauto", &org) {
             continue;
         }
+        // listed and judged "nothing to queue" (one queued, or none open): the tree is not
+        // listed again until something changed (film169: 128 listings of the same three trees,
+        // each a lane turn spent, while the mio_traits alert stood 663 days)
+        let judged = format!("miotraits:{org}");
+        if state.judged_unchanged(&judged) {
+            continue;
+        }
         if gate(state, tools, &entry["when"], now).is_some() {
             continue;
         }
@@ -4223,10 +4225,10 @@ fn mio_auto_traits(state: &mut State, run: &Run<'_>) -> Result<Option<String>> {
                      held and not tried in vain this year)"
                 ),
             );
-            return Ok(Some(format!(
-                "mio {org} traits: one queued already or none open"
-            )));
+            state.judge_nothing(&judged);
+            continue;
         };
+        state.judgement_spent(&judged);
         let (ok, why) = state.act(
             tools,
             run.lease,
@@ -5739,6 +5741,7 @@ mod tests {
         state.done.insert("design:id:t1".into(), START);
         let mut at = START;
         for rest in [3, 6, 12] {
+            state.inputs_changed(); // the game moves between tries: the unchanged hold is not under test here
             step(&mut state, &tools, &plan, "l", at).unwrap();
             let note = &state.affairs.notes["production_designs"];
             assert!(note.contains("the switch did not hold"), "{note}");
@@ -7647,6 +7650,7 @@ mod tests {
         };
         let mut hour = START;
         while hour < START + 60 * DAY {
+            state.inputs_changed(); // the game moves between tries: the unchanged hold is not under test here
             step(&mut state, &tools, &plan, "l", hour).unwrap();
             hour += 6;
         }
@@ -7694,6 +7698,35 @@ mod tests {
         assert!(out
             .unwrap()
             .contains("policy mio_policy_assembly_line_optimizers: true"));
+    }
+
+    #[test]
+    fn a_trait_tree_judged_nothing_to_queue_is_not_listed_again_until_something_changes() {
+        // film169 (29 Nov 2026): "one queued already or none open" 128 times for the same
+        // three organisations while the mio_traits alert stood
+        let tools = fake(vec![(
+            "hoi4_mio_trait",
+            json!({"observed": {"listed": [{"index": 0, "enabled": true, "queue": "1", "visible": true}]}}),
+        )]);
+        let plan = json!({"mio": [{"organisation": "GER_mauser_organization", "traits": []}]});
+        let mut state = State::default();
+        state.manage.alert_since.insert("mio_traits".into(), START);
+        let listed = |t: &Fake| {
+            t.calls
+                .borrow()
+                .iter()
+                .filter(|(n, a)| n == "hoi4_mio_trait" && a["list"] == json!(true))
+                .count()
+        };
+        for day in 0..90 {
+            let now = START + day * DAY;
+            let out = mio_auto_traits(&mut state, &Run::new(&tools, &plan, "l", now)).unwrap();
+            assert_eq!(out, None, "a judged tree is no lane action");
+        }
+        assert_eq!(listed(&tools), 1);
+        state.inputs_changed();
+        mio_auto_traits(&mut state, &Run::new(&tools, &plan, "l", START + 91 * DAY)).unwrap();
+        assert_eq!(listed(&tools), 2);
     }
 
     #[test]

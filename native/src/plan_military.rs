@@ -353,7 +353,7 @@ pub(super) fn code(why: &str) -> &str {
     why.split(':').next().unwrap_or("").trim()
 }
 
-/// Raise a `wake_player` alarm once per `reason` per `manage.wake_repeat_days` (7).
+/// Raise a `wake_player` alarm for `reason` when its situation is new (plan_manage `wake_due`).
 fn wake(
     state: &mut State,
     plan: &Value,
@@ -363,11 +363,9 @@ fn wake(
     message: String,
     evidence: Value,
 ) {
-    if state.skipped(now, "wake", reason) {
+    if !super::plan_manage::wake_due(state, plan, now, reason, &message, &evidence) {
         return;
     }
-    let days = days(&plan["manage"]["wake_repeat_days"], 7);
-    state.skip(now, "wake", reason, days * DAY);
     state
         .military
         .alarms
