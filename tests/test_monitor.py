@@ -70,6 +70,30 @@ class MonitorTest(unittest.TestCase):
 
     # --- the calendar ----------------------------------------------------------------------------------
 
+    def test_judge_rows_reach_the_watcher_output(self):
+        # w215a: the judge's raise was in mcp.stderr and the feed, but watch.out held only its stop line
+        import contextlib
+        import io
+        row = {"schema": 1, "kind": "operation_failing", "state": "raised", "operation": "op_france",
+               "verdict": "failing", "severity": "high", "game_hour": 60797823, "since_hour": 60797823,
+               "day": 8.67, "checkpoint": None, "summary": "operation op_france day 8.67: progress 0.0",
+               "evidence": {"progress": 0.0}, "source": "operational_judge"}
+        run = write_run(self.tmp, server=[{"unix_ms": 1, "kind": "x"}])
+        with open(os.path.join(run, "mcp.stderr"), "a") as f:
+            f.write("[judge] " + json.dumps(row) + "\n")
+            f.write("[ops] {\"notes\": {}}\n")
+        mon = Monitor(run, history={})
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            mon.poll()
+            mon.poll()  # read once: a second poll prints nothing new
+        lines = [l for l in out.getvalue().splitlines() if " judge " in l]
+        self.assertEqual(len(lines), 1, out.getvalue())
+        got = json.loads(lines[0][lines[0].index("{"):])
+        self.assertEqual(got, row)
+        with open(os.path.join(run, "judge.jsonl")) as f:
+            self.assertEqual([json.loads(l) for l in f], [row])
+
     def test_game_days_round_trip_and_order(self):
         d = game_days("1940.05.10.21")
         assert date_of_days(d) == "1940.05.10"

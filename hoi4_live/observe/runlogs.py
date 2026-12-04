@@ -138,7 +138,7 @@ class RunLogs:
         self.snap_seen = set()
 
     def poll(self):
-        out = {"calls": [], "actions": [], "server": [], "rss": [], "snapshots": []}
+        out = {"calls": [], "actions": [], "server": [], "rss": [], "snapshots": [], "judge": []}
         for line in self.calls.lines():
             c = _json(line)
             if c is None:
@@ -154,6 +154,12 @@ class RunLogs:
                 a = _json(line[9:])
                 if a is not None:
                     out["server"].append(a)
+            elif line.startswith("[judge] "):
+                # the operational judge's rows (native/src/plan_judge.rs `row`: operation_failing,
+                # operation_stalled_orders), the same row the change feed carries
+                j = _json(line[8:])
+                if isinstance(j, dict) and j.get("kind"):
+                    out["judge"].append(j)
         for line in self.health.lines():
             m = self.RSS_RE.search(line)
             if m:

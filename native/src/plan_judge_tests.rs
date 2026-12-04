@@ -30,6 +30,7 @@ fn enemy(tag: &str, owned: i64, ctl: i64, sur: f64, cap: bool, own: f64, foe: f6
         states_owned: Some(owned),
         cas_own: Some(own),
         cas_enemy: Some(foe),
+        since: None,
     }
 }
 
@@ -300,6 +301,13 @@ fn replay_from_env() {
             stall_days: sp["stall_days"].as_i64().unwrap_or(7),
             checkpoint: (!sp["checkpoint"].is_null()).then(|| sp["checkpoint"].clone()),
             held: sp["held"].as_str().map(str::to_string),
+            clock: sp["clock"].as_str().unwrap_or("").to_string(),
+            enemies: sp["enemies"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|t| t.as_str().map(str::to_string))
+                .collect(),
             ..Spec::default()
         };
         let mut mem = Memory::default();
@@ -317,6 +325,7 @@ fn replay_from_env() {
                     states_owned: e["states_owned"].as_i64(),
                     cas_own: e["cas_own"].as_f64(),
                     cas_enemy: e["cas_enemy"].as_f64(),
+                    since: e["since"].as_i64(),
                 })
                 .collect();
             let ar: Vec<Army> = c["armies"]
@@ -353,4 +362,264 @@ fn replay_from_env() {
             }
         }
     }
+}
+
+// ---------------------------------------------------------------------------------------------
+// w215a (bins/v1201-e215a, bed west1940apr, 4 Dec 2026): the judge's first live leg. Hours are
+// the game's own (`hoi4_war_stats` since.raw 60797530 = 1940-05-11 11:00, the declarations);
+// readings are the leg's recorded `wars.per_enemy` values at those dates.
+
+const W215A_DECLARED: GameHour = 60797530;
+
+fn w215a_enemy(tag: &str, owned: i64, ctl: i64, sur: f64, cap: bool, cas: (f64, f64)) -> Enemy {
+    Enemy {
+        limit: 0.5,
+        since: Some(W215A_DECLARED),
+        ..enemy(tag, owned, ctl, sur, cap, cas.0, cas.1)
+    }
+}
+
+fn w215a_op(id: &str, execute_on: &str, deadline: &str, milestones: Value) -> Value {
+    json!({"id": id, "execute_on": execute_on, "stall_days": if id == "op_france" { 28 } else { 21 },
+        "success": {"capitulated_by": deadline, "casualty_ratio": 3.0},
+        "opening": {"deadline_days": milestones}})
+}
+
+#[test]
+fn w215a_the_clock_is_the_declaration_the_plan_waited_for() {
+    let since = |t: &str| match t {
+        "FRA" => Some(60791482), // the 1939 war: running before the operation was primed
+        "HOL" | "BEL" | "LUX" => Some(W215A_DECLARED),
+        _ => None,
+    };
+    // op_france executed at 60797615 (W+3.5); its execute_on waited for the war with Holland
+    let fra = w215a_op(
+        "op_france",
+        "at_war_with:HOL",
+        "1940.6.30",
+        json!({"LUX": 4}),
+    );
+    let tags = vec!["FRA".to_string(), "LUX".to_string()];
+    let (start, from) = clock_start(&fra, &tags, 60797615, Some(60792009), &since);
+    assert_eq!(
+        (start, from.as_str()),
+        (W215A_DECLARED, "declaration of HOL")
+    );
+    // op_lowlands executed 30 hours BEFORE its declarations (execute, then declare): until a war
+    // of its own is read its clock is its execution
+    let low = w215a_op(
+        "op_lowlands",
+        "at_war_with:HOL",
+        "1940.6.9",
+        json!({"BEL": 16, "HOL": 12}),
+    );
+    let tags = vec!["BEL".to_string(), "HOL".to_string()];
+    let none = |_: &str| None;
+    assert_eq!(
+        clock_start(&low, &tags, 60797500, Some(60791957), &none),
+        (60797500, "execution".to_string())
+    );
+    assert_eq!(
+        clock_start(&low, &tags, 60797500, Some(60791957), &since).0,
+        W215A_DECLARED
+    );
+    // a trigger war that was already running when the operation was primed is not its clock
+    let old = w215a_op("op_x", "at_war_with:FRA", "1940.6.30", json!({}));
+    let only_fra = vec!["FRA".to_string()];
+    assert_eq!(
+        clock_start(&old, &only_fra, 60797615, Some(60792009), &since),
+        (60797615, "execution".to_string())
+    );
+}
+
+#[test]
+fn w215a_lowlands_counts_its_capitulations() {
+    // live: progress -0.0 of 0.08 .. 0.67 needed, on_track at every check, while Holland (W+7.9)
+    // and Belgium (W+17.7) capitulated
+    let plan = json!({"checkpoints": []});
+    let op = w215a_op(
+        "op_lowlands",
+        "at_war_with:HOL",
+        "1940.6.9",
+        json!({"BEL": 16, "HOL": 12}),
+    );
+    let tags = vec!["BEL".to_string(), "HOL".to_string()];
+    let mut exec_spec = spec_of(&plan, &op, "op_lowlands", 60797500, &tags);
+    exec_spec.enemies = tags.clone();
+    exec_spec.clock = "execution".into();
+    let mut spec = spec_of(&plan, &op, "op_lowlands", W215A_DECLARED, &tags);
+    spec.enemies = tags.clone();
+    spec.clock = "declaration of HOL".into();
+    let mut mem = Memory::default();
+    // the first check, 8 hours after the execute and before the declarations: no war row
+    let j = judge(&exec_spec, &[], &[], 60797508, &mut mem);
+    assert_eq!(j.verdict, Verdict::OnTrack);
+    assert_eq!(j.evidence["enemies_read"], json!(0));
+    assert!(j.evidence["progress"].as_f64().unwrap().is_sign_positive());
+    assert!(note("op_lowlands", &j).contains("not judged"));
+    // (hour, HOL, BEL) as recorded
+    let read = |h: GameHour, hol: (i64, f64, bool), bel: (i64, f64, bool)| {
+        vec![
+            w215a_enemy("BEL", 4, bel.0, bel.1, bel.2, (0.0, 0.0)),
+            w215a_enemy("HOL", 5, hol.0, hol.1, hol.2, (0.0, 0.0)),
+        ]
+        .into_iter()
+        .map(|e| (h, e))
+        .collect::<Vec<_>>()
+    };
+    let checks = [
+        read(60797572, (5, 0.0878, false), (4, 0.0, false)),
+        read(60797625, (5, 0.1158, false), (4, 0.0013, false)),
+        read(60797719, (3, 1.0, true), (4, 0.0013, false)),
+        read(60797890, (2, 1.0, true), (4, 0.019, false)),
+        read(60797954, (2, 1.0, true), (2, 1.0, true)),
+    ];
+    let mut seen = Vec::new();
+    for c in &checks {
+        let now = c[0].0;
+        let en: Vec<Enemy> = c.iter().map(|(_, e)| e.clone()).collect();
+        let j = judge(&spec, &en, &[], now, &mut mem);
+        assert!(
+            j.rows.iter().all(|r| r.0 != OPERATION_FAILING),
+            "{:?}",
+            j.rows
+        );
+        seen.push((
+            j.evidence["day"].as_f64().unwrap(),
+            j.evidence["progress"].as_f64().unwrap(),
+            j.verdict,
+        ));
+    }
+    // Holland out: its share (5 of 9 states) counts
+    assert!((seen[2].1 - 0.56).abs() < 0.01, "{seen:?}");
+    // W+15: Belgium's day-16 milestone is near, Holland's share stands and Belgium barely moved:
+    // behind the plan's pace, so slipping (the live judge said on_track at 0 of 0.59)
+    assert_eq!(seen[3].2, Verdict::Slipping, "{seen:?}");
+    // Belgium out (1.7 days after its milestone): done, nothing raised
+    assert_eq!((seen[4].1, seen[4].2), (1.0, Verdict::OnTrack), "{seen:?}");
+}
+
+#[test]
+fn w215a_france_is_raised_on_the_plans_clock() {
+    // live: raised at op day 8.67 from its execution (60797823 = W+12.2); the replay on the
+    // declaration said W+9.8. On the declaration's clock the LUX milestone (day 4) is overdue by
+    // more than its lead from W+8, and the first slipping check after that raises.
+    let plan = json!({"checkpoints": []});
+    let op = w215a_op(
+        "op_france",
+        "at_war_with:HOL",
+        "1940.6.30",
+        json!({"LUX": 4}),
+    );
+    let tags = vec!["FRA".to_string(), "LUX".to_string()];
+    let mut spec = spec_of(&plan, &op, "op_france", W215A_DECLARED, &tags);
+    spec.enemies = tags.clone();
+    spec.moved = Some(60797615);
+    let fra = |cas: (f64, f64)| Enemy {
+        limit: 0.3,
+        since: Some(60791482),
+        ..enemy("FRA", 75, 75, 0.0, false, cas.0, cas.1)
+    };
+    let lux = |sur: f64, cas: (f64, f64)| Enemy {
+        limit: 0.8,
+        ..w215a_enemy("LUX", 1, 1, sur, false, cas)
+    };
+    // the judge's live check hours with the recorded readings (casualties: FRA since 1939, LUX
+    // since the declaration)
+    let checks = [
+        (60797633, 0.0, (6.0, 150.0), (0.0, 0.0)),
+        (60797701, 0.0, (100.0, 2000.0), (60.0, 300.0)),
+        (60797761, 0.024, (233.0, 4431.0), (129.0, 677.0)),
+        (60797771, 0.024, (400.0, 6000.0), (600.0, 700.0)),
+        (60797823, 0.024, (1500.0, 12000.0), (2600.0, 780.0)),
+    ];
+    let mut mem = Memory::default();
+    let mut raised = None;
+    let mut last = Value::Null;
+    for (h, sur, f, l) in checks {
+        let j = judge(&spec, &[fra(f), lux(sur, l)], &[], h, &mut mem);
+        if j.rows.iter().any(|r| r.2["state"] == "raised") {
+            raised.get_or_insert(h);
+        }
+        last = j.evidence;
+    }
+    let raised = raised.expect("raised");
+    let w = days(raised - W215A_DECLARED);
+    assert!((8.0..=10.0).contains(&w), "raised at W+{w}");
+    // the exchange counts FRA from its first reading and LUX whole; each pair is shown, so the
+    // reviewer sees LUX costing more than it kills while the sum is favourable
+    let lux_ev = last["enemies"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|e| e["tag"] == "LUX")
+        .unwrap()
+        .clone();
+    assert_eq!(lux_ev["casualties_since_start"]["own"], json!(2600.0));
+    assert_eq!(lux_ev["casualties_since_start"]["enemy"], json!(780.0));
+    assert_eq!(
+        last["casualties_since_start"]["own"],
+        json!(1494.0 + 2600.0)
+    );
+    assert_eq!(last["clock"]["start_hour"], json!(W215A_DECLARED));
+}
+
+#[test]
+fn a_raise_is_updated_when_a_new_reason_joins() {
+    // w215a ended still failing at 0.0 of 0.31 with no update: the severity never changed. A
+    // reason joining (here the exchange turning below the plan's at two checks) updates it.
+    let s = spec(51, &[("LUX", 4)], 28);
+    let mut mem = Memory::default();
+    let mut states = Vec::new();
+    for d in [0, 2, 4, 6, 9, 11, 13, 15] {
+        // favourable until day 11, then losing two for one
+        let (own, foe) = if d <= 9 {
+            (100.0 * d as f64, 500.0 * d as f64)
+        } else {
+            (
+                900.0 + 3000.0 * (d - 9) as f64,
+                4500.0 + 1000.0 * (d - 9) as f64,
+            )
+        };
+        let en = vec![
+            enemy("FRA", 75, 75, 0.0, false, own, foe),
+            enemy("LUX", 1, 1, 0.0, false, 0.0, 0.0),
+        ];
+        let j = judge(&s, &en, &[], s.start + d * H, &mut mem);
+        for (_, _, r) in j.rows {
+            states.push((
+                d,
+                r["state"].as_str().unwrap().to_string(),
+                r["evidence"]["reasons"].clone(),
+            ));
+        }
+    }
+    assert_eq!(
+        states.iter().filter(|s| s.1 == "raised").count(),
+        1,
+        "{states:?}"
+    );
+    let up = states.iter().find(|s| s.1 == "updated").expect("updated");
+    assert!(up.2.to_string().contains("losing more men"), "{states:?}");
+}
+
+#[test]
+fn war_stats_since_and_losses_read_from_the_pair_relation() {
+    // the shape of w215a's hoi4_war_stats at 1940-05-14 19:00 (player call)
+    let stats = json!({"wars": [{"relations": [
+        {"countries": [{"tag": "GER", "casualties": 765}, {"tag": "HOL", "casualties": 14603}],
+         "since": {"iso": "1940-05-11 11:00", "raw": 60797530}},
+        {"countries": [{"tag": "GER", "casualties": 10447}, {"tag": "POL", "casualties": 185201}],
+         "since": {"iso": "1939-09-01 10:00", "raw": 60791481}}]}]});
+    let wars = json!({"wars": {"wars": [{"enemy": {"tag": "HOL"}, "enemy_capitulated": false,
+        "enemy_surrender_progress": 0.11, "enemy_land": {"states_controlled": 5, "states_owned": 5}}]}});
+    let op = json!({"surrender_limit": {"HOL": 0.5}});
+    let en = enemies_of(&op, &["HOL".to_string()], &wars, &stats, "GER");
+    assert_eq!(en[0].since, Some(60797530));
+    assert_eq!(
+        (en[0].cas_own, en[0].cas_enemy),
+        (Some(765.0), Some(14603.0))
+    );
+    assert_eq!(war_since(&stats, "GER", "POL"), Some(60791481));
+    assert_eq!(war_since(&stats, "GER", "BEL"), None);
 }
