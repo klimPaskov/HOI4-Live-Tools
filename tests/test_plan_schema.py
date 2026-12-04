@@ -138,6 +138,14 @@ class PlanSchemaCoverage(unittest.TestCase):
         observed = _deref(self.schema["properties"]["force_design"], self.schema)["properties"]["observed"]
         self.assertEqual(set(observed["properties"]) >= {"date", "divisions", "economy", "army_xp"}, True)
 
+    def test_air_war_missions_takes_a_boolean_or_operations(self):
+        # builder 234: air.war_missions "operations" (plan_run.rs default_war_missions_on)
+        node = {"type": "object", "properties": {"air": _lookup(self.schema, "air")}}
+        for ok in (True, False, "operations"):
+            self.assertEqual(schema_check.validate({"air": {"war_missions": ok}}, node, self.schema), [], ok)
+        for bad in ("always", 1, None):
+            self.assertNotEqual(schema_check.validate({"air": {"war_missions": bad}}, node, self.schema), [], bad)
+
     def test_done_memory_lists_have_a_required_id(self):
         for k in ("construction_plan", "politics", "doctrines", "decision_rules"):
             items = _deref(_deref(self.schema["properties"][k], self.schema)["items"], self.schema)

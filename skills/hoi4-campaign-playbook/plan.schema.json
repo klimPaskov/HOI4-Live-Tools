@@ -2214,8 +2214,18 @@
       "type": "object",
       "properties": {
         "war_missions": {
-          "type": "boolean",
-          "default": false
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "enum": [
+                "operations"
+              ]
+            }
+          ],
+          "default": false,
+          "description": "true: the wings no air_plan entry flies take their type's default war mission at every war hour (and over a prepared operation in peace); \"operations\": the same only while an operation executes or its declaration is being prepared (plan_run.rs default_war_missions_on); false: never"
         },
         "why": {
           "type": "string",
