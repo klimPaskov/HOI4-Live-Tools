@@ -193,7 +193,7 @@ assert 'Vision' not in sys.modules
                 self.addCleanup(session.shutdown)
                 messages = [
                     {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}},
-                    {"jsonrpc": "2.0", "id": 2, "method": "tools/list"},
+                    {"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {"profile": "full"}},
                     {"jsonrpc": "2.0", "id": 3, "method": "tools/call",
                      "params": {"name": "hoi4_status", "arguments": {"look": False}}},
                 ]
