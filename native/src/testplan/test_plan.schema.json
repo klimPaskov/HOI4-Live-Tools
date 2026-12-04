@@ -1,0 +1,638 @@
+{
+ "title": "hoi4-test-plan/1",
+ "description": "A test plan a coordinating agent sends to the HOI4 Live Tools tester (modding-research TEST-PLAN-SPEC). Not a campaign plan: it never starts the executor.",
+ "type": "object",
+ "additionalProperties": false,
+ "required": [
+  "format",
+  "id",
+  "claims"
+ ],
+ "properties": {
+  "format": {
+   "const": "hoi4-test-plan/1"
+  },
+  "id": {
+   "type": "string",
+   "pattern": "^[A-Za-z0-9_.-]+$",
+   "maxLength": 64
+  },
+  "title": {
+   "type": "string",
+   "maxLength": 200
+  },
+  "mod": {
+   "type": "object",
+   "additionalProperties": false,
+   "properties": {
+    "name": {
+     "type": "string"
+    },
+    "path": {
+     "type": "string"
+    }
+   }
+  },
+  "game": {
+   "type": "object",
+   "additionalProperties": false,
+   "properties": {
+    "country": {
+     "type": "string",
+     "pattern": "^[A-Z][A-Z0-9]{2}$"
+    },
+    "start": {
+     "type": "string"
+    },
+    "version": {
+     "type": "string"
+    }
+   }
+  },
+  "changed": {
+   "type": "object",
+   "additionalProperties": false,
+   "properties": {
+    "files": {
+     "type": "array",
+     "items": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 200
+     },
+     "maxItems": 500
+    },
+    "events": {
+     "type": "array",
+     "items": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 200
+     },
+     "maxItems": 500
+    },
+    "focuses": {
+     "type": "array",
+     "items": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 200
+     },
+     "maxItems": 500
+    },
+    "decisions": {
+     "type": "array",
+     "items": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 200
+     },
+     "maxItems": 500
+    },
+    "ideas": {
+     "type": "array",
+     "items": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 200
+     },
+     "maxItems": 500
+    },
+    "gui_windows": {
+     "type": "array",
+     "items": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 200
+     },
+     "maxItems": 500
+    },
+    "loc_keys": {
+     "type": "array",
+     "items": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 200
+     },
+     "maxItems": 500
+    },
+    "defines": {
+     "type": "array",
+     "items": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 200
+     },
+     "maxItems": 500
+    },
+    "flags": {
+     "type": "array",
+     "items": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 200
+     },
+     "maxItems": 500
+    },
+    "scripted_effects": {
+     "type": "array",
+     "items": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 200
+     },
+     "maxItems": 500
+    },
+    "scripted_triggers": {
+     "type": "array",
+     "items": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 200
+     },
+     "maxItems": 500
+    }
+   }
+  },
+  "claims": {
+   "type": "array",
+   "maxItems": 100,
+   "items": {
+    "type": "object",
+    "additionalProperties": false,
+    "required": [
+     "id",
+     "says",
+     "expect"
+    ],
+    "properties": {
+     "id": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9_.-]+$",
+      "maxLength": 32
+     },
+     "says": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 400
+     },
+     "setup": {
+      "type": "array",
+      "items": {
+       "type": "object",
+       "additionalProperties": false,
+       "properties": {
+        "effect": {
+         "type": "string",
+         "minLength": 1,
+         "maxLength": 200
+        },
+        "scope": {
+         "type": "string",
+         "pattern": "^[A-Za-z0-9_]+$",
+         "maxLength": 16
+        },
+        "console": {
+         "type": "array",
+         "items": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 240
+         },
+         "minItems": 1,
+         "maxItems": 30
+        },
+        "fire_event": {
+         "type": "string",
+         "pattern": "^[A-Za-z0-9_.]+$",
+         "maxLength": 128
+        },
+        "tag": {
+         "type": "string",
+         "pattern": "^[A-Z][A-Z0-9]{2}$"
+        },
+        "choose": {
+         "type": "object",
+         "additionalProperties": false,
+         "required": [
+          "event",
+          "option"
+         ],
+         "properties": {
+          "event": {
+           "type": "string",
+           "pattern": "^[A-Za-z0-9_.]+$"
+          },
+          "option": {
+           "type": [
+            "integer",
+            "string"
+           ]
+          }
+         }
+        },
+        "days": {
+         "type": "integer",
+         "minimum": 1,
+         "maximum": 365
+        },
+        "tool": {
+         "type": "string",
+         "pattern": "^hoi4_[a-z0-9_]+$"
+        },
+        "args": {
+         "type": "object"
+        },
+        "note": {
+         "type": "string"
+        }
+       }
+      },
+      "maxItems": 30
+     },
+     "act": {
+      "type": "array",
+      "items": {
+       "type": "object",
+       "additionalProperties": false,
+       "properties": {
+        "effect": {
+         "type": "string",
+         "minLength": 1,
+         "maxLength": 200
+        },
+        "scope": {
+         "type": "string",
+         "pattern": "^[A-Za-z0-9_]+$",
+         "maxLength": 16
+        },
+        "console": {
+         "type": "array",
+         "items": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 240
+         },
+         "minItems": 1,
+         "maxItems": 30
+        },
+        "fire_event": {
+         "type": "string",
+         "pattern": "^[A-Za-z0-9_.]+$",
+         "maxLength": 128
+        },
+        "tag": {
+         "type": "string",
+         "pattern": "^[A-Z][A-Z0-9]{2}$"
+        },
+        "choose": {
+         "type": "object",
+         "additionalProperties": false,
+         "required": [
+          "event",
+          "option"
+         ],
+         "properties": {
+          "event": {
+           "type": "string",
+           "pattern": "^[A-Za-z0-9_.]+$"
+          },
+          "option": {
+           "type": [
+            "integer",
+            "string"
+           ]
+          }
+         }
+        },
+        "days": {
+         "type": "integer",
+         "minimum": 1,
+         "maximum": 365
+        },
+        "tool": {
+         "type": "string",
+         "pattern": "^hoi4_[a-z0-9_]+$"
+        },
+        "args": {
+         "type": "object"
+        },
+        "note": {
+         "type": "string"
+        }
+       }
+      },
+      "maxItems": 30
+     },
+     "expect": {
+      "type": "array",
+      "items": {
+       "type": "object",
+       "additionalProperties": false,
+       "properties": {
+        "trigger": {
+         "type": "string",
+         "minLength": 1,
+         "maxLength": 6000
+        },
+        "scope": {
+         "type": "string",
+         "pattern": "^[A-Za-z0-9_]+$",
+         "maxLength": 16
+        },
+        "is": {
+         "type": "boolean",
+         "default": true
+        },
+        "event_open": {
+         "type": "string",
+         "pattern": "^[A-Za-z0-9_.]+$"
+        },
+        "title_from_loc": {
+         "type": "boolean"
+        },
+        "options": {
+         "type": "integer",
+         "minimum": 0,
+         "maximum": 20
+        },
+        "read": {
+         "type": "object",
+         "additionalProperties": false,
+         "required": [
+          "tool",
+          "path"
+         ],
+         "properties": {
+          "tool": {
+           "type": "string",
+           "pattern": "^hoi4_[a-z0-9_]+$"
+          },
+          "args": {
+           "type": "object"
+          },
+          "path": {
+           "type": "string",
+           "minLength": 1
+          }
+         }
+        },
+        "equals": {},
+        "delta": {
+         "type": "number"
+        },
+        "scale": {
+         "type": "number",
+         "exclusiveMinimum": 0
+        },
+        "tolerance": {
+         "type": "number",
+         "minimum": 0
+        },
+        "min": {
+         "type": "number"
+        },
+        "max": {
+         "type": "number"
+        },
+        "log": {
+         "type": "string",
+         "enum": [
+          "error",
+          "game",
+          "system",
+          "system_debug",
+          "setup",
+          "text",
+          "exceptions"
+         ]
+        },
+        "since": {
+         "type": "string",
+         "enum": [
+          "claim",
+          "plan",
+          "session"
+         ]
+        },
+        "from_mod": {
+         "type": "string",
+         "enum": [
+          "none",
+          "any"
+         ]
+        },
+        "grep": {
+         "type": "string",
+         "maxLength": 200
+        },
+        "count": {
+         "type": "integer",
+         "minimum": 0
+        },
+        "screenshot": {
+         "type": "object",
+         "additionalProperties": false,
+         "properties": {
+          "window": {
+           "type": "boolean"
+          },
+          "panel": {
+           "type": "string"
+          },
+          "region": {
+           "type": "array",
+           "items": {
+            "type": "integer"
+           },
+           "minItems": 4,
+           "maxItems": 4
+          }
+         }
+        },
+        "look_for": {
+         "type": "string",
+         "maxLength": 300
+        },
+        "judge": {
+         "type": "string",
+         "enum": [
+          "agent"
+         ]
+        },
+        "note": {
+         "type": "string"
+        }
+       }
+      },
+      "minItems": 1,
+      "maxItems": 30
+     },
+     "restore": {
+      "type": "array",
+      "items": {
+       "type": "object",
+       "additionalProperties": false,
+       "properties": {
+        "effect": {
+         "type": "string",
+         "minLength": 1,
+         "maxLength": 200
+        },
+        "scope": {
+         "type": "string",
+         "pattern": "^[A-Za-z0-9_]+$",
+         "maxLength": 16
+        },
+        "console": {
+         "type": "array",
+         "items": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 240
+         },
+         "minItems": 1,
+         "maxItems": 30
+        },
+        "fire_event": {
+         "type": "string",
+         "pattern": "^[A-Za-z0-9_.]+$",
+         "maxLength": 128
+        },
+        "tag": {
+         "type": "string",
+         "pattern": "^[A-Z][A-Z0-9]{2}$"
+        },
+        "choose": {
+         "type": "object",
+         "additionalProperties": false,
+         "required": [
+          "event",
+          "option"
+         ],
+         "properties": {
+          "event": {
+           "type": "string",
+           "pattern": "^[A-Za-z0-9_.]+$"
+          },
+          "option": {
+           "type": [
+            "integer",
+            "string"
+           ]
+          }
+         }
+        },
+        "days": {
+         "type": "integer",
+         "minimum": 1,
+         "maximum": 365
+        },
+        "tool": {
+         "type": "string",
+         "pattern": "^hoi4_[a-z0-9_]+$"
+        },
+        "args": {
+         "type": "object"
+        },
+        "note": {
+         "type": "string"
+        }
+       }
+      },
+      "maxItems": 30
+     },
+     "blocker": {
+      "type": "boolean",
+      "default": false
+     }
+    }
+   }
+  },
+  "explore": {
+   "type": "object",
+   "additionalProperties": false,
+   "properties": {
+    "depth": {
+     "type": "integer",
+     "minimum": 0,
+     "maximum": 2,
+     "default": 1
+    },
+    "sweeps": {
+     "type": "array",
+     "items": {
+      "type": "string",
+      "enum": [
+       "error_log",
+       "loc",
+       "sprites",
+       "illegal_position",
+       "event_text",
+       "run_time",
+       "map_modes",
+       "topbar_windows",
+       "old_save"
+      ]
+     }
+    },
+    "max_items": {
+     "type": "integer",
+     "minimum": 0,
+     "maximum": 500,
+     "default": 60
+    },
+    "live": {
+     "type": "boolean",
+     "default": true
+    },
+    "run_seconds": {
+     "type": "integer",
+     "minimum": 5,
+     "maximum": 1800,
+     "default": 60,
+     "description": "real seconds the run_time sweep runs the game unpaused (native); the Python server steps budget.game_days"
+    },
+    "old_save": {
+     "type": "string",
+     "maxLength": 200,
+     "description": "a save made on the previous mod or game version, loaded and unpaused by the old_save sweep"
+    }
+   }
+  },
+  "budget": {
+   "type": "object",
+   "additionalProperties": false,
+   "properties": {
+    "game_days": {
+     "type": "integer",
+     "minimum": 0,
+     "maximum": 3650
+    },
+    "real_minutes": {
+     "type": "number",
+     "minimum": 0,
+     "maximum": 600
+    },
+    "launch_modes": {
+     "type": "array",
+     "items": {
+      "type": "string",
+      "enum": [
+       "debug",
+       "normal"
+      ]
+     },
+     "maxItems": 2
+    }
+   }
+  },
+  "blockers": {
+   "type": "array",
+   "items": {
+    "type": "string",
+    "pattern": "^(crash|claim:[A-Za-z0-9_.-]+)$"
+   }
+  }
+ }
+}

@@ -74,7 +74,7 @@ the claims to verify, how far to explore around the change, the budget. The test
 explores systematically around what changed, and reports back; it never edits the mod. A test plan is not a
 campaign plan: it lives in the report folder, never in the run folder's `plan.json`, and never starts the executor.
 
-- **Format:** `hoi4-test-plan/1`, schema `hoi4_live/testplan/test_plan.schema.json` (one file for both servers). A
+- **Format:** `hoi4-test-plan/1`, schema `hoi4_live/testplan/test_plan.schema.json` (the native crate keeps a byte-identical copy in `native/src/testplan/`; tests in both keep them equal). A
   worked example with an invented mod: `tests/fixtures/testplan/plan.json`.
   - `changed`: files and ids (events, focuses, decisions, ideas, GUI windows, loc keys, defines, flags).
   - `claims`: each a `setup`, an `act`, an `expect` list and a `restore`. Steps: `effect`, `console`, `fire_event`,

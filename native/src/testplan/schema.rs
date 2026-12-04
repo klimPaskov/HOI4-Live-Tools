@@ -5,8 +5,10 @@
 //! backtracking matcher (anchors, literals, classes, groups with `|`, `* + ? {n} {n,m}`).
 use serde_json::{Map, Value};
 
-/// The one schema file both servers read.
-pub const PLAN_SCHEMA: &str = include_str!("../../../hoi4_live/testplan/test_plan.schema.json");
+/// The plan schema. The crate keeps its own copy (it is built from native/ alone, e.g. the macOS
+/// 1.20 variant copies only native/); a test here and one in tests/test_testplan.py require it to
+/// be byte-identical to hoi4_live/testplan/test_plan.schema.json, the Python server's copy.
+pub const PLAN_SCHEMA: &str = include_str!("test_plan.schema.json");
 
 pub fn plan_schema() -> Value {
     serde_json::from_str(PLAN_SCHEMA).unwrap_or(Value::Null)
@@ -471,6 +473,20 @@ pub fn pattern_search(pattern: &str, text: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn the_schema_is_the_python_servers_schema() {
+        let python = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../hoi4_live/testplan/test_plan.schema.json");
+        // Only a build from native/ alone has no Python copy beside it.
+        if let Ok(text) = std::fs::read_to_string(&python) {
+            assert_eq!(
+                text,
+                PLAN_SCHEMA,
+                "native/src/testplan/test_plan.schema.json differs from {}",
+                python.display()
+            );
+        }
+    }
     #[test]
     fn patterns() {
         assert!(pattern_search("^[A-Z][A-Z0-9]{2}$", "GER"));

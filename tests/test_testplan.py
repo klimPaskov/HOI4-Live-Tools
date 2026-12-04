@@ -107,6 +107,18 @@ class FakeNative:
         return {"ok": False, "body": {}, "text": f"unknown tool {tool}"}
 
 
+class TestSchemaCopies(unittest.TestCase):
+    def test_the_native_crate_keeps_the_same_schema(self):
+        """native/ is built on its own (the macOS 1.20 variant copies only native/), so it keeps a copy of the
+        schema; both servers must read the same one."""
+        root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        with open(os.path.join(root, "hoi4_live", "testplan", "test_plan.schema.json"), "rb") as f:
+            py = f.read()
+        with open(os.path.join(root, "native", "src", "testplan", "test_plan.schema.json"), "rb") as f:
+            native = f.read()
+        self.assertEqual(py, native)
+
+
 class TestReader(unittest.TestCase):
     def test_lines_and_blocks(self):
         nodes = cw.parse('a = 1\n# c\nb = { c = "x y" d > 2 }\ne = { f g }\n')
