@@ -1048,6 +1048,7 @@ _read_. Own armies (name, division ids, division_limit: the divisions its comman
 
 | argument | type | required |
 | --- | --- | --- |
+| `abroad` | array of string |  |
 | `threat` | boolean |  |
 
 ### `hoi4_army`
@@ -1162,6 +1163,7 @@ _action_. Give an own army a front-line order along the border nearest a state: 
 | `army` | string | yes |
 | `from_state` | integer |  |
 | `from_states` | array of integer |  |
+| `host` | string |  |
 | `own_states` | array of integer |  |
 | `parent_order` | integer |  |
 | `provinces` | array of integer |  |
