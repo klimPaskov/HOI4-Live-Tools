@@ -57,6 +57,19 @@ pub(super) fn tool_fault(code: &str) -> bool {
     matches!(code, "invalid_arguments" | "invalid_request")
 }
 
+/// builder 271: a refusal that posted nothing (the module's or the server's own refusal before any
+/// post, or the game's check): the request can be changed and sent again at once without a
+/// second post. pr6a: `action_unconfirmed ... cause=in_process_refused: the module did not post`.
+pub(super) fn nothing_posted(e: &crate::error::Error) -> bool {
+    tool_fault(e.code)
+        || matches!(
+            e.code,
+            "in_process_refused" | "refused_by_game" | "in_process_unavailable"
+        )
+        || e.message.contains("cause=in_process_refused")
+        || e.message.contains("the module did not post")
+}
+
 const SENT: &str = "volunteers_sent";
 const DONE: &str = "volunteers_done";
 const FOREVER: GameHour = 1_000_000 * DAY;
@@ -760,10 +773,46 @@ fn force_step(
                 "request_id": rid(&["vol-send", id, n, &now.to_string()]), "lease_token": lease});
             // builder 241: an air row that follows this land row (`after`) is asked for with the send: the
             // dialog's "Send Air Volunteers" box (the permission the wings' rebase needs; e234/AIR-STATE.md)
-            if air_follows(plan, id) && !state.done.contains_key(&format!("volairasked:{id}")) {
+            // builder 271: an air ask that failed once is never asked again (`volairoff`): the land send goes plain
+            if air_follows(plan, id)
+                && !state.done.contains_key(&format!("volairasked:{id}"))
+                && !state.done.contains_key(&format!("volairoff:{id}"))
+            {
                 args["air"] = json!(true);
             }
-            return Ok(Some(match tools.call("hoi4_diplomacy_act", &args) {
+            let mut res = tools.call("hoi4_diplomacy_act", &args);
+            // builder 271 (pr6a 16, pr6b 7 air sends refused, no legion sent): the air box is an addition to
+            // the land send and never blocks it. A failed air send turns the ask off for this force (one
+            // logged reason); when nothing was posted the plain send goes at once, else on the next try
+            if args["air"] == json!(true) {
+                let failed = match &res {
+                    Ok(body) => strs(&body["receipt"]["detail"]["sent"]).is_empty(),
+                    Err(_) => true,
+                };
+                if failed {
+                    let why = match &res {
+                        Ok(_) => "no division left with the air ask".to_string(),
+                        Err(e) => format!("{} ({})", e.code, e.message),
+                    };
+                    state.done.insert(format!("volairoff:{id}"), now);
+                    let line = format!(
+                        "volunteers {id}: send_volunteers {n} with air volunteers failed, the land send goes without the air ask: {why}"
+                    );
+                    super::plan_manage::note(state, "volunteers_air_off", line.clone());
+                    notes.push(line);
+                    // posted or not known: the plain send waits for the step's own next try (a send the
+                    // game took is read as sent then, never sent twice)
+                    if matches!(&res, Err(e) if nothing_posted(e)) {
+                        if let Some(o) = args.as_object_mut() {
+                            o.remove("air");
+                        }
+                        args["request_id"] =
+                            json!(rid(&["vol-send", id, n, "plain", &now.to_string()]));
+                        res = tools.call("hoi4_diplomacy_act", &args);
+                    }
+                }
+            }
+            return Ok(Some(match res {
                 Ok(body) => {
                     let gone = strs(&body["receipt"]["detail"]["sent"]);
                     if args["air"] == json!(true) && !gone.is_empty() {
@@ -2054,6 +2103,131 @@ mod tests {
             .done
             .keys()
             .any(|k| k.starts_with("volfault:vol_spain:send:")));
+    }
+
+    /// builder 271: the tool answer of every air send in pr6a (16) and pr6b (7): the module refused
+    /// flag 4 before posting (pr6a/decisions.jsonl 1936.07.22, game-actions in_process_refused).
+    fn pr6a_air_refusal() -> crate::error::Error {
+        crate::error::Error::new(
+            "action_unconfirmed",
+            "Input may have been sent but its effect was not observed; the request is closed, is never replayed and blocks nothing. Read the state again and send a fresh request only if the effect is absent; cause=in_process_refused: the module did not post: diplomacy ops take flag 0 (post), 2 (check only) or 3 (check and the acceptance) and no obj2 or provs; readback=state neither reached the target nor stayed unchanged",
+        )
+    }
+
+    /// A Force whose air sends fail with `err` (built per call); plain sends go through.
+    struct AirRefused(Force, fn() -> crate::error::Error);
+    impl Tools for AirRefused {
+        fn call(&self, name: &str, args: &Value) -> Result<Value> {
+            if name == "hoi4_diplomacy_act" && args["air"] == json!(true) {
+                self.0
+                    .calls
+                    .borrow_mut()
+                    .push((name.to_string(), args.clone()));
+                return Err((self.1)());
+            }
+            self.0.call(name, args)
+        }
+    }
+
+    fn air_plan() -> Value {
+        let mut plan = force_plan();
+        plan["volunteers"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"id": "vol_spain_air", "target": "SPR",
+            "kind": "air", "after": "vol_spain", "air": {"missions": ["air_superiority", "cas"]}}));
+        plan
+    }
+
+    fn sends(tools: &Force) -> Vec<Value> {
+        tools
+            .calls
+            .borrow()
+            .iter()
+            .filter(|(n, a)| n == "hoi4_diplomacy_act" && a["action"] == "send_volunteers")
+            .map(|(_, a)| a.clone())
+            .collect()
+    }
+
+    #[test]
+    fn a_refused_air_send_is_followed_at_once_by_the_plain_send_and_never_asked_again() {
+        // pr6a/pr6b: every send carried air:true and the module refused it; nothing left for Spain
+        let tools = AirRefused(Force::new(true), pr6a_air_refusal);
+        let mut state = State::default();
+        let t0 = crate::plan_predicate::date_hour("1936.6.1").unwrap();
+        run_days(&mut state, &tools, &air_plan(), t0, 150);
+        let sends = sends(&tools.0);
+        // one air ask, refused; the plain send of the same army right after; the second legion plain
+        assert_eq!(sends.len(), 3, "{sends:?}");
+        assert_eq!(sends[0]["air"], json!(true));
+        assert_eq!(sends[1]["army"], sends[0]["army"]);
+        assert!(sends[1].get("air").is_none(), "{sends:?}");
+        assert_ne!(sends[1]["request_id"], sends[0]["request_id"]);
+        assert!(sends[2].get("air").is_none(), "{sends:?}");
+        assert_eq!(sends.iter().filter(|a| a["air"] == json!(true)).count(), 1);
+        assert!(state.done.contains_key("volairoff:vol_spain"));
+        // both legions left
+        assert_eq!(
+            state
+                .done
+                .keys()
+                .filter(|k| k.starts_with("volsent:vol_spain:"))
+                .count(),
+            2,
+            "{:?}",
+            state.done.keys().collect::<Vec<_>>()
+        );
+    }
+
+    #[test]
+    fn an_air_send_of_unknown_outcome_turns_air_off_and_the_next_try_is_plain() {
+        // a send the game may have taken is not sent again at once; the step's next try goes plain
+        fn unknown() -> crate::error::Error {
+            crate::error::Error::new(
+                "action_unconfirmed",
+                "readback=state neither reached the target nor stayed unchanged",
+            )
+        }
+        let tools = AirRefused(Force::new(true), unknown);
+        let mut state = State::default();
+        let t0 = crate::plan_predicate::date_hour("1936.6.1").unwrap();
+        run_days(&mut state, &tools, &air_plan(), t0, 150);
+        let sends = sends(&tools.0);
+        assert_eq!(
+            sends.iter().filter(|a| a["air"] == json!(true)).count(),
+            1,
+            "{sends:?}"
+        );
+        assert_eq!(sends.len(), 3, "{sends:?}");
+        assert_eq!(
+            state
+                .done
+                .keys()
+                .filter(|k| k.starts_with("volsent:vol_spain:"))
+                .count(),
+            2
+        );
+    }
+
+    #[test]
+    fn an_air_send_the_server_calls_invalid_does_not_stop_the_land_send() {
+        // a tool fault on the air ask (e.g. an older server without `air`) once stopped the army for good
+        fn invalid() -> crate::error::Error {
+            crate::error::Error::new("invalid_arguments", "unknown argument air")
+        }
+        let tools = AirRefused(Force::new(true), invalid);
+        let mut state = State::default();
+        let t0 = crate::plan_predicate::date_hour("1936.6.1").unwrap();
+        run_days(&mut state, &tools, &air_plan(), t0, 150);
+        assert!(!state.done.keys().any(|k| k.starts_with("volfault:")));
+        assert_eq!(
+            state
+                .done
+                .keys()
+                .filter(|k| k.starts_with("volsent:vol_spain:"))
+                .count(),
+            2
+        );
     }
 
     #[test]
