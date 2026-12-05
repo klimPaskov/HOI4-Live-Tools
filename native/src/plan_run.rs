@@ -4818,6 +4818,7 @@ fn research_lane(
                 _ => break,
             }
         }
+        plan_manage::research_read(state, done.len(), now);
         let busy: HashSet<String> = slots.iter().flatten().cloned().collect();
         let year = game_year(now);
         // Techs startable now (prerequisites done, from the game files); None when the server
