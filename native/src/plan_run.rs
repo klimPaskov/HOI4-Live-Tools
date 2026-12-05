@@ -7501,6 +7501,35 @@ fn production_step(
             state.done.insert(format!("prod:{equipment}"), now);
             continue;
         }
+        // A row whose design is still to be made (the plan's designs item, not made yet) is held
+        // without a post when the country has no own design of the equipment either: the add can
+        // only be refused, and a refusal wakes the player (p10a, 1939: d_flakpz's base is not
+        // made, d_flammpanzer's flamethrower needs a special project; light_tank_aa_chassis_1 and
+        // medium_tank_flame_chassis_1 were posted, refused invalid_target and woke the player on
+        // 09.13, 09.22 and 10.16). The factories stay with the other lines (the balance sizes
+        // them); the hold ends at once when the design is made (plan_affairs.rs design_made).
+        if let Some(wait) = plan_affairs::design_wait(state, plan, line) {
+            match own_design_of(tools, &equipment) {
+                Some(true) => {}
+                found => {
+                    let unread = found.is_none();
+                    state.skip(now, "prod", &equipment, if unread { DAY } else { 14 * DAY });
+                    let key = format!("production_wait {equipment}");
+                    let why = if unread {
+                        format!("{equipment} line held: waits for {wait} (own designs not read)")
+                    } else {
+                        format!(
+                            "{equipment} line held, nothing posted: waits for {wait}; no own design \
+                             of it yet, its factories stay with the other lines"
+                        )
+                    };
+                    if plan_manage::notes(state).get(&key) != Some(&why) {
+                        plan_manage::note(state, &key, why);
+                    }
+                    continue;
+                }
+            }
+        }
         // A new line asks only for the factories that are free now (at least one): a request
         // above that takes every factory built later before any other line gets one.
         let free = tools
@@ -7577,6 +7606,18 @@ fn production_step(
         return Ok(Some(format!("production {equipment}: {ok} {why}{held}")));
     }
     Ok(None)
+}
+
+/// Whether the country has an own design of `equipment` that is not decommissioned (hoi4_designs
+/// `hull_or_chassis`): Some(true) the game can make a line of it, Some(false) not, None unread.
+fn own_design_of(tools: &dyn Tools, equipment: &str) -> Option<bool> {
+    let read = tools.call("hoi4_designs", &json!({})).ok()?;
+    let designs = read.get("designs")?.as_array()?;
+    Some(
+        designs
+            .iter()
+            .any(|d| text(&d["hull_or_chassis"]) == equipment && d["obsolete"] != json!(true)),
+    )
 }
 
 /// The next newer model of `equipment`'s kind (its name without the trailing `_<n>`) that a
@@ -19420,6 +19461,101 @@ mod tests {
             .map(|(_, a)| a["divisions"].clone())
             .collect();
         assert_eq!(sent[..2], [json!(["a"]), json!(["b"])]);
+    }
+
+    /// p10a (Poland leg on cut10, 1939): the plan's rows for d_flakpz (light_tank_aa_chassis_1,
+    /// its base not made: base_unknown) and d_flammpanzer (medium_tank_flame_chassis_1, its
+    /// flamethrower needs a special project) were posted, refused invalid_target and woke the
+    /// player on 09.13, 09.22 and 10.16. A row whose design waits and of which no own design
+    /// exists is held without a post and without a wake, said once in the digest; it is posted
+    /// at once when the design is made, or when an own design of the equipment is found.
+    #[test]
+    fn p10a_a_row_whose_design_is_not_made_is_held_without_a_post_or_a_wake() {
+        let designs = json!({"designs": [
+            {"design_id": 1336, "name": "light_tank_chassis_1", "hull_or_chassis": "light_tank_chassis_1"},
+            {"design_id": 1351, "name": "Panzer I Ausf. A", "hull_or_chassis": "light_tank_chassis_1"},
+            {"design_id": 4631, "name": "medium_tank_chassis_1", "hull_or_chassis": "medium_tank_chassis_1"},
+            {"design_id": 4680, "name": "Panzer III Ausf. A", "hull_or_chassis": "medium_tank_chassis_1"},
+            {"design_id": 4632, "name": "StuG III", "hull_or_chassis": "medium_tank_destroyer_chassis_1"}]});
+        let f = fake(vec![
+            ("hoi4_production_lines", json!({"lines": []})),
+            ("hoi4_designs", designs),
+        ]);
+        let plan = json!({
+            "production": [
+                {"design": "d_flakpz", "equipment": "light_tank_aa_chassis_1", "factories": 2},
+                {"design": "d_flammpanzer", "equipment": "medium_tank_flame_chassis_1", "factories": 2}],
+            "designs": [
+                {"id": "d_flakpz", "kind": "tank", "base": "light_tank_aa_chassis_1",
+                 "name": "FlakPz I", "when": "tech_researched:basic_light_tank_chassis"},
+                {"id": "d_flammpanzer", "kind": "tank", "base": "medium_tank_flame_chassis_1",
+                 "name": "Flammpanzer III", "when": "tech_researched:basic_medium_tank_chassis"}]});
+        let adds = |f: &Fake| -> Vec<Value> {
+            f.calls
+                .borrow()
+                .iter()
+                .filter(|(n, a)| n == "hoi4_production_add" && a.get("request_id").is_some())
+                .map(|(_, a)| a.clone())
+                .collect()
+        };
+        let mut state = State::default();
+        assert_eq!(
+            production_step(&mut state, &f, &plan, "l", START).unwrap(),
+            None
+        );
+        assert!(adds(&f).is_empty());
+        let notes = plan_manage::notes(&state);
+        for eq in ["light_tank_aa_chassis_1", "medium_tank_flame_chassis_1"] {
+            let n = &notes[&format!("production_wait {eq}")];
+            assert!(
+                n.contains("nothing posted") && n.contains("waits for design d_"),
+                "{n}"
+            );
+        }
+        // held: the next passes read nothing and post nothing
+        let reads = f.calls.borrow().len();
+        for h in 1..(13 * 24) {
+            assert_eq!(
+                production_step(&mut state, &f, &plan, "l", START + h).unwrap(),
+                None
+            );
+        }
+        assert!(adds(&f).is_empty());
+        assert!(
+            f.calls.borrow().len() - reads <= 2,
+            "{:?}",
+            f.calls.borrow()
+        );
+        // the AA design is made: its line is posted at once (design_made unskips the row)
+        state.done.insert("design:id:d_flakpz".into(), START + DAY);
+        state.unskip("prod", "light_tank_aa_chassis_1");
+        let out = production_step(&mut state, &f, &plan, "l", START + DAY + 1)
+            .unwrap()
+            .unwrap();
+        assert!(
+            out.starts_with("production light_tank_aa_chassis_1: true"),
+            "{out}"
+        );
+        // an own design of the flame chassis found (made by hand, or a state from elsewhere):
+        // the row is posted although the plan's item is not recorded as made
+        assert_eq!(adds(&f).len(), 1);
+        let f = fake(vec![
+            ("hoi4_production_lines", json!({"lines": []})),
+            (
+                "hoi4_designs",
+                json!({"designs": [{"design_id": 6000, "name": "Flammpanzer III",
+                    "hull_or_chassis": "medium_tank_flame_chassis_1"}]}),
+            ),
+        ]);
+        state.unskip("prod", "medium_tank_flame_chassis_1");
+        let out = production_step(&mut state, &f, &plan, "l", START + DAY + 2)
+            .unwrap()
+            .unwrap();
+        assert!(
+            out.starts_with("production medium_tank_flame_chassis_1: true"),
+            "{out}"
+        );
+        assert_eq!(adds(&f).len(), 1);
     }
 
     #[test]
