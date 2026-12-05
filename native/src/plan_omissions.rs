@@ -558,6 +558,7 @@ pub(super) fn derived(
     }
     // formations: fielded templates worse than the plan's own (plan_divisions)
     if let Ok(read) = tools.call("hoi4_template_get", &json!({})) {
+        let (read, _) = super::plan_divisions::with_exact_stats(tools, &read);
         let verdicts = super::plan_divisions::weak_templates(&read, plan);
         if !verdicts.is_empty() {
             let acting = plan["formations"]["act"] == json!(true);
