@@ -4628,6 +4628,32 @@ pub(super) fn order_before_declaration(
     lease: &str,
     now: GameHour,
 ) -> Result<(Option<String>, Vec<String>)> {
+    orders_for_declaration(state, tools, plan, lease, now, false)
+}
+
+/// The same orders AHEAD of a dated declaration (builder 283c): sent in the days before its date
+/// (plan_run declare_first, within `plan_speed::DECLARE_LEAD`), outside the PRE_HOLD bound and
+/// holding nothing, so the date's own tick only bursts and declares. p10a (5 Dec 2026, cut10): the
+/// tick of 08.31.19 read 'declaring: nothing', the next came on 09.02.10 and spent its turn on
+/// 'Armee West Nord has no order before the declaration'; Poland was declared on 09.02.14.
+pub(super) fn order_ahead_of_declaration(
+    state: &mut State,
+    tools: &dyn Tools,
+    plan: &Value,
+    lease: &str,
+    now: GameHour,
+) -> Result<Option<String>> {
+    Ok(orders_for_declaration(state, tools, plan, lease, now, true)?.0)
+}
+
+fn orders_for_declaration(
+    state: &mut State,
+    tools: &dyn Tools,
+    plan: &Value,
+    lease: &str,
+    now: GameHour,
+    ahead: bool,
+) -> Result<(Option<String>, Vec<String>)> {
     let roster = tools.call("hoi4_armies", &json!({"threat": false}))?;
     let idle = unordered_armies(&roster);
     // BOUNDED (builder 283b): the armies' orders hold a due declaration PRE_HOLD game hours from
@@ -4636,9 +4662,11 @@ pub(super) fn order_before_declaration(
     // over a state Germany does not control ('state 71 is not controlled by the player'), was
     // refused, and still ended the tick as 'the declaration waits for its armies' orders'; the
     // war on Poland was never declared.
-    let first = *state.done.entry(PREDECL_FIRST.to_string()).or_insert(now);
-    if now.saturating_sub(first) > PRE_HOLD {
-        return Ok((None, idle));
+    if !ahead {
+        let first = *state.done.entry(PREDECL_FIRST.to_string()).or_insert(now);
+        if now.saturating_sub(first) > PRE_HOLD {
+            return Ok((None, idle));
+        }
     }
     // the states the player controls (an area defence covers own states only: pr8b 'state 71 is
     // not controlled by the player'); an unreadable list leaves the states as they stand

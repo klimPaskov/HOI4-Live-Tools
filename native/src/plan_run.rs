@@ -7354,9 +7354,22 @@ fn declare_first(
         state.last_ok = None;
     }
     // builder 283b: no declaration due now: the earlier declaration's hold is cleared
+    // (builder 283c: nor while one is near, whose armies get their orders ahead of its date)
     if !plan_operation::awaiting_war(state) || !within_hold(state) {
         let due = plan_affairs::declaration_near(state, tools, plan, now, 0);
-        plan_operation::predecl_settle(state, due);
+        let near = !due
+            && plan_operation::awaiting_war(state)
+            && plan_affairs::declaration_near(state, tools, plan, now, plan_speed::DECLARE_LEAD);
+        plan_operation::predecl_settle(state, due || near);
+        // THE ORDERS AHEAD OF THE DATE: an army with no order gets it in the days before a dated
+        // declaration, so the date's own tick only bursts and declares
+        if near {
+            if let Some(line) =
+                plan_operation::order_ahead_of_declaration(state, tools, plan, lease, now)?
+            {
+                return Ok(Some(format!("ahead of the declaration: {line}")));
+            }
+        }
     }
     // NO ARMY WITHOUT AN ORDER AT THE DECLARATION: within the same PRE_HOLD every army with no
     // order gets one first (a general, then an area defence where it stands), one per call; after

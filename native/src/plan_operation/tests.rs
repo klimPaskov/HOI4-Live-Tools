@@ -10525,3 +10525,31 @@ fn s2aw_a_declarations_burst_executes_only_the_operations_of_that_war() {
     // the burst over, nothing
     assert!(!pre_executing_op(&state, &denmark, now + PRE_EXECUTE + 1));
 }
+
+// builder 283c, p10a (cut10): the date's tick (09.02.10) spent its turn on 'Armee West Nord has no
+// order before the declaration'; Poland went on 09.02.14. The orders go out ahead of the date,
+// outside the PRE_HOLD bound, and leave the date's own hold fresh.
+#[test]
+fn p10a_the_armies_get_their_orders_ahead_of_the_declarations_date() {
+    let tools = Unordered {
+        calls: RefCell::new(Vec::new()),
+    };
+    let plan = json!({});
+    let mut state = State::default();
+    // days ahead of the date, long past any PRE_HOLD of an earlier pass
+    state.done.insert(PREDECL_FIRST.into(), START - 3 * DAY);
+    let line = order_ahead_of_declaration(&mut state, &tools, &plan, "l", START)
+        .unwrap()
+        .expect("an order ahead of the date");
+    assert!(line.contains("Armee West Süd has no order"), "{line}");
+    assert!(tools
+        .calls
+        .borrow()
+        .iter()
+        .any(|(n, a)| n == "hoi4_army_area_defense" && a["army"] == "Armee West Süd"));
+    // the date's own bound is not started by the orders ahead
+    assert_eq!(state.done.get(PREDECL_FIRST), Some(&(START - 3 * DAY)));
+    // a declaration near keeps the tries (no retry of a refused order every tick)
+    predecl_settle(&mut state, true);
+    assert_eq!(state.done.get("predecl:Armee West Süd"), Some(&1));
+}
