@@ -1111,6 +1111,9 @@ struct Sched {
     hold_sweep: bool,
     /// builder 286b: a pass ended in this tick (the sweep's cursor move does not end a second)
     pass_ended: bool,
+    /// builder 286c: the sweep of a declaring tick sends orders by command only (an order whose
+    /// tool last needed the input is deferred, as in the war's turn by command alone)
+    sweep_by_command: bool,
     /// builder 286b: the lanes the sweep found held in this tick (offered, as the pass's `held`)
     tick_held: HashSet<&'static str>,
     /// Ticks and lane turns since the first tick at `first_hour` (the gate's rates per game day).
@@ -1124,6 +1127,9 @@ struct Sched {
     /// The war's turn runs while the lanes are owed the input: its orders by command go, an order
     /// whose tool last needed the input is deferred (see `State::act`).
     input_yield: bool,
+    /// builder 286c: a never-turned lane's first turn in the sweep (`sweep`'s probe): with
+    /// `input_yield`, an order whose tool is not known to go by command is deferred too.
+    input_probe: bool,
     /// Orders deferred by `input_yield` so far, and orders the executor dispatched so far.
     yielded: u64,
     acts_sent: u64,
@@ -1438,6 +1444,7 @@ impl Sched {
         self.cur_lane = "";
         self.deferred = false;
         self.hold_sweep = false;
+        self.sweep_by_command = false;
         self.pass_ended = false;
         self.tick_held.clear();
         self.ticks += 1;
@@ -1450,6 +1457,7 @@ impl Sched {
 struct Opened {
     inputs: u64,
     orders: u64,
+    yielded: u64,
 }
 
 /// A lane's turn opens: it counts as turned in this tick, its orders claim their objects in its
@@ -1464,6 +1472,7 @@ fn open_turn(state: &mut State, name: &'static str, now: GameHour) -> Opened {
     Opened {
         inputs: input_calls(),
         orders: in_process_orders(),
+        yielded: state.sched.yielded,
     }
 }
 
@@ -1479,7 +1488,12 @@ fn close_turn(
     result: Option<String>,
 ) -> (Option<String>, bool) {
     let input = input_calls() != opened.inputs;
-    state.sched.lane_input.insert(name, input);
+    // builder 286c: an order deferred for want of the input means the lane's work needs it (a
+    // turn by command alone that found mouse work is no quiet lane for the sweep)
+    state
+        .sched
+        .lane_input
+        .insert(name, input || state.sched.yielded != opened.yielded);
     state.sched.cur_lane = "";
     let result = if state.sched.deferred && state.last_ok == Some(false) {
         None
@@ -2690,7 +2704,11 @@ impl State {
         // input, the war is still offered in the tick; its orders by the game's own command go now
         // (milliseconds), an order whose tool needed the input last time waits for the war's next
         // input tick. Not a failure: the ledger does not count it.
-        if self.sched.input_yield && tool_last_input(name) == Some(true) {
+        let needs_input = match tool_last_input(name) {
+            Some(input) => input,
+            None => self.sched.input_probe,
+        };
+        if self.sched.input_yield && needs_input {
             self.sched.deferred = true;
             self.sched.yielded += 1;
             self.last_ok = Some(false);
@@ -3896,6 +3914,16 @@ fn tick_inner(
     }
 }
 
+/// The work after which a run hands the input worker back to a waiting caller (the player's
+/// calls wait behind a run: w17, plan runs held the broker 63% of the wall time); a tick takes
+/// further input orders only within it (see [`lanes_turns`]).
+const RUN_YIELD: Duration = Duration::from_secs(3);
+
+/// `scheduler.input_rounds: false` keeps one input order a tick (the cut9 behaviour); pure.
+fn input_rounds_off(plan: &Value) -> bool {
+    plan["scheduler"]["input_rounds"] == json!(false)
+}
+
 /// The wall time one tick may spend on turns that need no input (decisions over the snapshot and
 /// orders by command, milliseconds each) before it hands the input lane back.
 const TICK_BUDGET: Duration = Duration::from_secs(2);
@@ -3906,7 +3934,9 @@ const TICK_BUDGET: Duration = Duration::from_secs(2);
 /// went by the game's own command, or nothing was sent) the next round follows in the same tick,
 /// each lane at most one turn a tick (one more while it keeps sending orders by command). The
 /// first round whose turn needed the input (a mouse order, a read through a panel: seconds, the
-/// window) ends the rounds: one input sequence a tick, the most urgent first. Then the sweep
+/// window) ends the rounds: one input sequence a tick, the most urgent first. Then the input
+/// sweep (builder 286c, [`input_sweep`]) gives the pass's input lanes that wait longest further
+/// input turns while the tick has time under RUN_YIELD. Then the sweep
 /// offers every lane whose last turn needed no input and that has had no turn in this tick, so a
 /// cheap lane never waits behind the mouse lanes' rotation (w92b, t1939o, 27 Nov 2026: one lane
 /// per tick, about two ticks a game day at war; a lane's turn came round every few weeks).
@@ -3929,12 +3959,17 @@ fn lanes_turns(
     // a bound on the rounds whatever the lanes do (each round turns at least one lane)
     let most = lanes(plan, true).len() + lanes(plan, false).len() + FAST_LANES.len() * 2;
     let mut lines: Vec<String> = Vec::new();
+    let mut longest_input = Duration::ZERO;
     for _ in 0..most.max(1) {
         let before = input_calls();
+        let round = std::time::Instant::now();
         match lanes_tick(state, tools, plan, lease, now)? {
             Tick::Acted(line) => {
                 lines.push(line);
                 let input = input_calls() != before;
+                if input {
+                    longest_input = longest_input.max(round.elapsed());
+                }
                 if input || !many || started.elapsed() >= TICK_BUDGET {
                     break;
                 }
@@ -3942,8 +3977,24 @@ fn lanes_turns(
             _ => break,
         }
     }
+    if many && !state.sched.hold_sweep && !input_rounds_off(plan) {
+        input_sweep(
+            state,
+            tools,
+            plan,
+            lease,
+            now,
+            started,
+            longest_input,
+            &mut lines,
+        )?;
+    }
     if many && !state.sched.hold_sweep && in_process_orders() > 0 {
-        sweep(state, tools, plan, lease, now, &mut lines)?;
+        let outer = state.sched.input_yield;
+        state.sched.input_yield = outer || state.sched.sweep_by_command;
+        let swept = sweep(state, tools, plan, lease, now, &mut lines);
+        state.sched.input_yield = outer;
+        swept?;
         pass_over_turned(state, plan, now);
     }
     trace_lanes(
@@ -4001,7 +4052,17 @@ fn sweep(
         if started.elapsed() >= TICK_BUDGET {
             break;
         }
-        if state.sched.tick_turned.contains(key) || state.sched.lane_input.get(key) != Some(&false)
+        // builder 286c: THE PROBE. A pass lane that never turned has its first turn here by
+        // command only (an order whose tool is not known to go by command is deferred, and the
+        // lane then counts as an input lane): a quiet lane by memory joins the sweep at once, one
+        // with mouse work is served by the input sweep, the fairness and the pass. s1pol (5 Dec
+        // 2026, 28 war days): 17 of 31 starved lanes had never turned (occupation, volunteers,
+        // diplomacy...), the fairness offering one every other tick at best.
+        let probe = key == name
+            && !state.sched.lane_input.contains_key(key)
+            && plan["scheduler"]["sweep_probe"] != json!(false);
+        if state.sched.tick_turned.contains(key)
+            || !(probe || state.sched.lane_input.get(key) == Some(&false))
         {
             continue;
         }
@@ -4013,16 +4074,40 @@ fn sweep(
             continue;
         }
         // a pass lane's turn counts when it opens, a fast lane's when it acts (as in their own
-        // turns)
+        // turns); a turn whose orders were all deferred for the input keeps the lane's wait
+        let last = state.sched.turns.get(name).copied();
         if key == name {
             state.sched.turns.insert(name, now);
         }
         state.last_ok = None;
         let before = all_notes(state);
         let at = std::time::Instant::now();
+        let yielded = state.sched.yielded;
+        let outer = (state.sched.input_yield, state.sched.input_probe);
+        if probe {
+            state.sched.input_yield = true;
+            state.sched.input_probe = true;
+        }
+        // a deferred order keeps its turn: the skip timers the probe's step set go back (as the
+        // war's, see [`SkipJournal`]), so the order is decided again in the lane's input turn
+        let journal = probe.then(|| journal_open(state));
         let opened = open_turn(state, key, now);
-        let result = step(state, tools, plan, lease, now)?;
+        let stepped = step(state, tools, plan, lease, now);
+        (state.sched.input_yield, state.sched.input_probe) = outer;
+        if let Some(journal) = journal {
+            let mut pending = Vec::new();
+            journal_close(state, journal, &mut pending);
+            undo_deferred_skips(state, pending);
+        }
+        let result = stepped?;
         let (result, input) = close_turn(state, key, opened, result);
+        if result.is_none() && state.sched.yielded != yielded && key == name {
+            match last {
+                Some(at) => state.sched.turns.insert(name, at),
+                None => state.sched.turns.remove(name),
+            };
+            trace_lanes(now, &format!("sweep {name} needs the input"));
+        }
         // one turn in the sweep, whatever the turn sent
         state.sched.tick_turned.insert(key);
         state.round.timed(name, result.is_some(), at);
@@ -4042,6 +4127,110 @@ fn sweep(
     }
     Ok(())
 }
+
+/// The pass lanes whose last turn needed the input (or that never turned) wait at least this long
+/// before the input sweep offers them (half the fairness's promise: they are served before they
+/// starve, and a lane turned in the last game day keeps the pass's order).
+const INPUT_SWEEP_WAIT: GameHour = FAIR_MAX_WAIT / 2;
+
+/// THE INPUT SWEEP (builder 286c): after the tick's rounds, further INPUT turns for the pass
+/// lanes whose last turn needed the input (or that have had none) and that have waited over
+/// [`INPUT_SWEEP_WAIT`], longest wait first, while what is left of [`RUN_YIELD`] from the tick's
+/// start holds the tick's longest input round again (at least INPUT_ROUND_FLOOR): a 2.1 s order
+/// leaves 0.9 s and the tick ends; quick panel orders of 0.5-1.2 s go two to five a tick. Not
+/// while the war's mouse orders wait for their input turn or the war is overdue (the war keeps
+/// the input), nor for a lane the war, the opening or the air's declaration wait holds.
+/// One input order a tick served 235 orders in 233 ticks while 106 of them (pr9b) and 183 (pr9a)
+/// ended under 3 s with 153-302 s unused, and all 16 lanes starved at pr9b's end were input lanes:
+/// only the pass and the fairness served them, one a tick behind the war, the fast lanes and the
+/// fairness's alternation. Replay (e286/replay286c.py): room for 408 more input orders in pr9b,
+/// 854 in pr9a, in ticks that stay under 3 s.
+#[allow(clippy::too_many_arguments)]
+fn input_sweep(
+    state: &mut State,
+    tools: &dyn Tools,
+    plan: &Value,
+    lease: &str,
+    now: GameHour,
+    started: std::time::Instant,
+    longest_input: Duration,
+    lines: &mut Vec<String>,
+) -> Result<()> {
+    if state.round.war_waits || state.sched.war_watch.overdue(now) {
+        return Ok(());
+    }
+    let mut longest = longest_input.max(INPUT_ROUND_FLOOR);
+    let war_first = plan["war"].is_object()
+        && plan["war"]["enabled"] != json!(false)
+        && plan["war"]["first"] != json!(false);
+    let pass = sweep_order(&lanes(plan, war_first), &state.sched.turns);
+    // THE WAR FLOOR: at war the war's turn alone takes most of a tick (s1pol: 3.6 s of the 8.3 s
+    // of executor time a war game day, ticks of 4.8 s), so the yield never leaves room; a lane
+    // past the fairness's promise then still has one input turn in a tick the fairness did not
+    // serve (s1pol: lanes silent 15-24 war days, the fairness one every other tick)
+    let mut floor = state.war_active
+        && plan["scheduler"]["war_floor"] != json!(false)
+        && state.sched.fair_tick.map(|(t, _)| t) != Some(state.sched.tick_no);
+    for (name, step) in pass {
+        let waited = match state.sched.turns.get(name) {
+            Some(at) => now.saturating_sub(*at),
+            None => now.saturating_sub(*state.sched.fair_seen.entry(name).or_insert(now)),
+        };
+        if RUN_YIELD.saturating_sub(started.elapsed()) < longest
+            && !(floor && waited > FAIR_MAX_WAIT)
+        {
+            if floor {
+                continue;
+            }
+            break;
+        }
+        if waited <= INPUT_SWEEP_WAIT
+            || state.sched.tick_turned.contains(name)
+            || state.sched.lane_input.get(name) == Some(&false)
+        {
+            continue;
+        }
+        if war_holds_lane(state, name, now)
+            || opening_holds(state, tools, plan, name, now)
+            || (name.starts_with("air") && air_waits_for_war(state, tools, plan, now))
+        {
+            state.sched.tick_held.insert(name);
+            continue;
+        }
+        if RUN_YIELD.saturating_sub(started.elapsed()) < longest {
+            trace_lanes(now, &format!("input sweep {name}: war floor"));
+        }
+        state.sched.turns.insert(name, now);
+        state.last_ok = None;
+        let before = all_notes(state);
+        let at = std::time::Instant::now();
+        let opened = open_turn(state, name, now);
+        let result = step(state, tools, plan, lease, now)?;
+        let (result, input) = close_turn(state, name, opened, result);
+        if input {
+            floor = false;
+        }
+        state.sched.tick_turned.insert(name);
+        state.round.timed(name, result.is_some(), at);
+        record_turn(state, name, result.as_ref(), &before, now);
+        if input {
+            longest = longest.max(at.elapsed());
+        }
+        if let Some(line) = result {
+            state.round.lane_acted(now);
+            state.round.acted.push(name);
+            trace_lanes(now, &format!("input sweep {name} acted"));
+            lines.push(line);
+        } else {
+            trace_lanes(now, &format!("input sweep {name} quiet"));
+        }
+    }
+    Ok(())
+}
+
+/// The least an input round is taken to cost when the input sweep weighs the time left (the
+/// quickest mouse orders in pr9b: 0.3-0.5 s).
+const INPUT_ROUND_FLOOR: Duration = Duration::from_millis(500);
 
 /// The pass's lanes in the sweep's order: longest since their last turn first (never: first of
 /// all), the pass's value order among equals; pure.
@@ -4326,6 +4515,17 @@ fn lanes_tick_inner(
             ));
         }
         trace_lanes(now, "declaring: nothing");
+        // builder 286c: the war had its turn in this tick and sent nothing, so the sweep's orders
+        // by command (lanes whose last turn needed no input; an order that needs the input is
+        // deferred, see `Sched::sweep_by_command`) cannot delay the declaration's orders: they
+        // run after this tick's war turn, in milliseconds, within the sweep's own budget. Holding
+        // them held every lane while the declaration waited for a general (pr9b, 1939.09.02-05:
+        // 35 "declaring: nothing" ticks, no lane turned for four days at war). qq2's late
+        // declaration came from a 23-second focus order by mouse, which stays held.
+        if plan["scheduler"]["sweep_while_declaring"] != json!(false) {
+            state.sched.hold_sweep = false;
+            state.sched.sweep_by_command = true;
+        }
         // the run looks again soon, not after the idle sleep: twelve real seconds are a game day
         // at speed 2, and the declaration due at midnight went out at 21:00 the next day
         // (t1939o, 27 Nov 2026: "declaring: nothing" at 31 Aug 21:00, the next tick 1 Sep 21:00)
@@ -17658,7 +17858,7 @@ pub fn run(
                 // Never sleep while holding the game: the player's calls wait behind a run
                 // (w17: plan runs held the broker 63% of the wall time, 4 s sleeps included).
                 // After 3 s of work the run returns so the next caller gets the input.
-                if start.elapsed() >= Duration::from_secs(3) {
+                if start.elapsed() >= RUN_YIELD {
                     spectator_step(tools, &plan, lease, now);
                     break json!("yield");
                 }
