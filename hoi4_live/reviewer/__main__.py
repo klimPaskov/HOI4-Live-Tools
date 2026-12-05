@@ -8,6 +8,8 @@
     python -m hoi4_live.reviewer serve --run RUN [--feed RUN/decisions.jsonl] [--fake-answer A.json] [--model M]
         The live host beside a leg: reads the feed log and the newest RUN/state/*.json, reviews in the background,
         applies gated patches to RUN/plan.json as new versions (RUN/plans/ keeps each), RUN/reviewer/ journals.
+        validate_plan --strict and lint_plan must run (scripts/, the game folder): without them a patch is refused.
+        The executor reads the new version at its next tick and writes plan_revised / revision_outcome to the feed.
     python -m hoi4_live.reviewer review --folder FOLDER [--model M] [--effort E] [--timeout S]
         ONE real review of a prepared folder on the subscription: runs scripts/strategist/run.py --role reviewer
         with ANTHROPIC_API_KEY and ANTHROPIC_BASE_URL removed. For the live engineer or the coordinator by hand;
@@ -54,6 +56,9 @@ def main(argv=None):
     sv.add_argument("--timeout", type=int, default=md.TIMEOUT)
     sv.add_argument("--poll", type=float, default=2.0)
     sv.add_argument("--once", action="store_true")
+    sv.add_argument("--game", help="the game folder for validate/lint (default HOI4_DIR or the Steam folders)")
+    sv.add_argument("--calls-per-year", type=int, help="override the plan's (or the computed) budget")
+    sv.add_argument("--no-tools", action="store_true", help="tests only: no validator, so every patch is refused")
     v = sub.add_parser("review")
     v.add_argument("--folder", required=True)
     v.add_argument("--model")
@@ -129,7 +134,17 @@ def serve(a):
         who = md.FakeReviewer(lambda pkt, ref: dict(canned, base_version=pkt.get("plan_version")))
     else:
         who = md.ModelReviewer(os.path.join(ROOT, "scripts"), None, a.model, a.effort, a.timeout)
-    rv = core.Reviewer(a.run, who, background=True)
+    tools = None
+    if not a.no_tools:
+        from ..planner import facts as fx
+        from ..planner import gates as pg
+        tdir = fx.tools_dir()
+        tools = pg.ToolGates(tdir, fx.game_dir(a.game)) if tdir else None
+    # validate + lint are required live: without the tools every patch is refused and logged, never applied
+    rv = core.Reviewer(a.run, who, background=True, tools=tools, require_tools=True,
+                       budget=tg.YearBudget(a.calls_per_year))
+    print(json.dumps({"serving": a.run, "validator": bool(tools), "game": getattr(tools, "game", None),
+                      "calls_per_year": a.calls_per_year or "plan or computed"}), file=sys.stderr)
     feed = a.feed or os.path.join(a.run, "decisions.jsonl")
     offset, hour = 0, 0
     while True:

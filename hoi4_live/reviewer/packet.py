@@ -14,6 +14,9 @@ lessons, related rows, long texts) and the packet says what was cut. Tokens are 
 import copy
 import json
 
+from . import rows as rw
+from . import triggers as tg
+
 MAX_CHARS = 32000
 TEXT_CAP = 240
 SCHEMA = "hoi4-live/review-packet/1"
@@ -118,8 +121,58 @@ def state_part(snap, op):
                                                            "resting", "lent", "fought")}}
 
 
-def build(trigger, plan, snap=None, history=(), lessons=(), max_chars=MAX_CHARS, version=None):
-    """The packet (dict) and its size {chars, tokens_estimate, cut}."""
+def _mentions(value, tokens):
+    return tg.mentions(json.dumps(value, ensure_ascii=False), tokens)
+
+
+def subject_rows(plan, tokens, per_list=6):
+    """The declared rows and section keys (rows.py) whose text names a subject token: what the review may change
+    about this subject, as the plan has it now (texts shortened)."""
+    tokens = [t for t in tokens or () if t]
+    out = {}
+    if not tokens:
+        return out
+    for lst in rw.ROW_LISTS:
+        hit = [_short(r, 160) for r in plan.get(lst) or [] if isinstance(r, dict) and _mentions(r, tokens)]
+        if hit:
+            out[lst] = hit[:per_list]
+    for sec in rw.SECTIONS:
+        v = plan.get(sec)
+        if isinstance(v, dict):
+            hit = {k: _short(x, 160) for k, x in v.items() if not str(k).startswith("_")
+                   and (_mentions({k: x}, tokens))}
+            if hit:
+                out[sec] = hit
+    return out
+
+
+def economy_part(snap, tokens):
+    """The state a non-operation review needs, as our country sees it: factories, lines, stockpile cover and
+    shortages, idle research, overdrawn provinces, the executor's failing orders and the findings on the subject."""
+    if not isinstance(snap, dict):
+        return {"note": "no snapshot"}
+    eco, prod = snap.get("economy") or {}, snap.get("production") or {}
+    ex = snap.get("executor") or {}
+    tokens = [t for t in tokens or () if t]
+    return {"date": snap.get("date"),
+            "factories": eco.get("factories"), "civilian_idle": eco.get("civilian_idle"),
+            "fuel": eco.get("fuel"),
+            "resources_short": sorted(k for k, v in (eco.get("resources") or {}).items()
+                                      if isinstance(v, dict) and v.get("short")),
+            "lines": prod.get("line_total"), "military_assigned": prod.get("military_assigned"),
+            "stockpile": prod.get("stockpile"), "resource_shortages": (prod.get("resource_shortages") or [])[:8],
+            "research_idle_slots": (snap.get("research") or {}).get("idle_slots"),
+            "overdrawn_provinces": ((snap.get("stacking") or {}).get("overdrawn_provinces") or [])[:6],
+            "executor_failures": [f for f in ex.get("failures") or [] if not tokens or _mentions(f, tokens)][:6],
+            "executor_blocked": (ex.get("blocked") or [])[:6] if isinstance(ex.get("blocked"), list) else ex.get("blocked"),
+            "checkpoints_passed": ex.get("checkpoints_passed"), "checkpoints": ex.get("checkpoints"),
+            "findings": [_short(f, 200) for f in snap.get("findings") or [] if tokens and _mentions(f, tokens)][:4]}
+
+
+def build(trigger, plan, snap=None, history=(), lessons=(), max_chars=MAX_CHARS, version=None, issues=(),
+          judged=()):
+    """The packet (dict) and its size {chars, tokens_estimate, cut}. `issues` are the run's open issues on the
+    trigger's subject, `judged` the operational judge's open rows (operation_failing raised/updated)."""
     op = _row(plan, "operations", trigger.get("operation")) if trigger.get("operation") else None
     row = trigger.get("row") or {}
     ev = row.get("evidence") if isinstance(row.get("evidence"), dict) else {}
@@ -139,18 +192,28 @@ def build(trigger, plan, snap=None, history=(), lessons=(), max_chars=MAX_CHARS,
                               and (v.get("value") if isinstance(v, dict) else v) not in (None, False)),
         "operation": _short(op) if op else None,
         "related": related_rows(plan, op) if op else {},
-        "state": state_part(snap, op) if op else ({"date": (snap or {}).get("date")} if snap else {}),
+        "state": state_part(snap, op) if op else economy_part(snap, trigger.get("subject")),
+        "subject": sorted(trigger.get("subject") or ()),
+        "requests": [r for r in trigger.get("reasons") or [] if r][-6:],
+        "plan_rows": {} if op else subject_rows(plan, trigger.get("subject")),
+        "issues": [_short(i, 200) for i in issues][:6],
+        "judged": [_short(j, 200) for j in judged][:4],
         "tried": {"judge": ev.get("tried"), "expected_rule": ev.get("expected_rule"),
                   "earlier_patches": [h for h in history][-4:]},
         "lessons": list(lessons)[:6],
         "answer": {
-            "write": "plan rows by id only (lists: operations, checkpoints, contingencies, phases, horizons, "
-                     "invasions, hold_targets, objectives): change {list,id,set:{dotted key: value}}, add "
-                     "{list,row:{id,...}}, remove {list,id}; ids stay stable",
-            "with": "reasoning: two lines; expect: {by_days, operation, one of progress_at_least | "
-                    "lag_days_at_most | verdict_not}",
+            "write": "rows of the declared lists (%s) named by id, or by key for production "
+                     "{equipment, from}, training {template}, mio {organisation, line}: change {list,id|key,"
+                     "set:{dotted key: value}}, add {list,row}, remove {list,id|key}; keys of the declared sections "
+                     "(%s): {section, op:set, set:{dotted key: value}}; ids and keys stay stable"
+                     % (", ".join(rw.ROW_LISTS), ", ".join(rw.SECTIONS)),
+            "with": "reasoning: two lines; expect: {by_days, one of progress_at_least | lag_days_at_most | "
+                    "verdict_not (an operation's judge readings) | quiet: true (no repeat of this subject)}",
+            "executor_fault": "when the plan already asks for what the request wants and the executor does not do "
+                              "it, answer {no_change: true, executor_fault: {lane, why}, reasoning: [2 lines]}",
             "base_version": version,
-            "never": "orders, the play mode's rules, console or test tools, keys outside those lists",
+            "never": "orders, the goal, the play mode's rules, war enemies, diplomacy, console or test tools, "
+                     "keys outside the declared set",
         },
     }
     cut = []
@@ -164,6 +227,9 @@ def build(trigger, plan, snap=None, history=(), lessons=(), max_chars=MAX_CHARS,
         ("related contingencies", lambda: packet["related"].__setitem__("contingencies", [
             {"id": c.get("id")} for c in packet["related"].get("contingencies") or []])),
         ("operation texts", lambda: packet.__setitem__("operation", _short(op, 60) if op else None)),
+        ("plan rows", lambda: packet.__setitem__("plan_rows", {k: (v[:2] if isinstance(v, list) else v)
+                                                               for k, v in packet["plan_rows"].items()})),
+        ("findings", lambda: packet["state"].__setitem__("findings", [])),
         ("battles", lambda: packet["state"].__setitem__("battles", [])),
         ("army states", lambda: [a.pop("states", None) for a in packet["state"].get("armies") or []]),
     ]

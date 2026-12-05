@@ -22,16 +22,25 @@ think; the plan in force and the executor keep acting. Read FOLDER/packet.json (
 event that woke you: an operation failing, a missed checkpoint that says revise, a goal at risk, a war begun or
 ended, or a revision request).
 
-Write ONE file, FOLDER/patch.json, and nothing else. It changes plan rows by id only:
+Write ONE file, FOLDER/patch.json, and nothing else. It changes rows of the declared plan lists (by id, or by
+key where packet.answer.write says so) and keys of the declared sections, nothing else:
 {"base_version": <packet.plan_version>, "operation": <the operation id or null>,
  "reasoning": ["<line 1: what is wrong, from the evidence>", "<line 2: what the change does about it>"],
- "expect": {"by_days": <game days after it lands>, "operation": <id>,
-            "progress_at_least": <0..1> | "lag_days_at_most": <days> | "verdict_not": "failing"},
+ "expect": {"by_days": <game days after it lands>, "operation": <id or null>,
+            "progress_at_least": <0..1> | "lag_days_at_most": <days> | "verdict_not": "failing" | "quiet": true},
  "rows": [{"list": "operations", "op": "change", "id": "<id>", "set": {"<dotted key in the row>": <value>}},
+          {"list": "production", "op": "change", "key": {"equipment": "<e>", "from": "<date>"}, "set": {...}},
           {"list": "contingencies", "op": "add", "row": {"id": "<new id>", ...}},
-          {"list": "checkpoints", "op": "remove", "id": "<id>"}]}
-Lists you may change: packet.answer.write names them. Ids stay stable. Never orders, never the play mode's rules,
-never console or test tools. Keep the plan's own vocabulary: use the keys the operation row already uses.
+          {"list": "checkpoints", "op": "remove", "id": "<id>"},
+          {"section": "stockpile_targets", "op": "set", "set": {"<dotted key>": <value>}}]}
+Lists and sections you may change: packet.answer.write names them; packet.plan_rows shows the ones on this subject
+as the plan has them now. Ids and keys stay stable. Never orders, the goal, the play mode's rules, war enemies or
+diplomacy, never console or test tools. Keep the plan's own vocabulary: use the keys its rows already use.
+Use "quiet": true when the request is not about an operation (the patch is kept when the same subject is not raised
+again before by_days).
+If the plan already asks for what the request wants and the executor simply does not do it, that is a fault of the
+executor, not of the plan: write {"no_change": true, "executor_fault": {"lane": "<lane>", "why": "<one line>"},
+"reasoning": ["...", "..."]}.
 If FOLDER/refusal.json exists, your earlier patch was refused for the reasons in it: answer once more.
 If nothing should change, write {"no_change": true, "reasoning": ["...", "..."]}.
 """

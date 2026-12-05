@@ -27,7 +27,7 @@ SEVERITY = {"info": 0, "high": 1, "critical": 2}
 
 class Reviewer:
     def __init__(self, run_dir, reviewer, tools=None, preflight=None, budget=None, latency_days=None,
-                 background=False, lessons=(), max_chars=pk.MAX_CHARS, clock=tg.now_utc):
+                 background=False, lessons=(), max_chars=pk.MAX_CHARS, clock=tg.now_utc, require_tools=False):
         self.run = run_dir
         self.store = st.PlanStore(run_dir)
         self.dir = os.path.join(run_dir, "reviewer")
@@ -39,6 +39,8 @@ class Reviewer:
         self.extra_lessons = list(lessons)
         self.max_chars = max_chars
         self.clock = clock
+        self.require_tools = require_tools
+        self.answered = []         # (subject, plan version, event): answers that changed nothing, per plan version
         self.waiting = []          # triggers not yet reviewed (budget spent or one in flight)
         self.inflight = None       # the review running now
         self.watches = []          # applied patches under watch
@@ -92,18 +94,57 @@ class Reviewer:
         if not trig:
             return None
         trig["hour"] = hour
-        if self.inflight and self.inflight["trigger"]["key"] == trig["key"]:
+        subj = trig["subject"] = tg.trigger_subject(trig)
+        if self.inflight and (self.inflight["trigger"]["key"] == trig["key"]
+                              or tg.same_subject(self.inflight["trigger"].get("subject"), subj)):
             self.inflight["newer"] = trig
-            self.log("folded", hour, trigger=trig["key"], why="a review of the same case is running")
+            self.log("folded", hour, trigger=trig["key"], why="a review of the same subject is running",
+                     into=self.inflight["trigger"]["key"])
             return trig
         if any(w["operation"] == trig["operation"] and trig["operation"] for w in self.watches) \
                 and trig["kind"] == "operation_failing" and d.get("state") == "updated":
             # the watch decides about a patch already applied for this operation
             self.log("folded", hour, trigger=trig["key"], why="a patch for this operation is under watch")
             return trig
-        self.waiting = [w for w in self.waiting if w["key"] != trig["key"]] + [trig]
-        self.log("trigger", hour, trigger=trig["key"], kind=trig["kind"], summary=d.get("summary") or d.get("reason"))
+        for w in self.watches:
+            if tg.same_subject(w.get("subject"), subj):
+                # a repeat while the patch for this subject is under watch is the watch's evidence
+                w["repeats"] = w.get("repeats", 0) + 1
+                self.log("folded", hour, trigger=trig["key"], version=w["version"],
+                         why="a patch for this subject is under watch (repeat %d counts against it)" % w["repeats"])
+                return trig
+        version = st.version_of(plan)
+        for subj0, v0, event in self.answered:
+            if v0 == version and tg.same_subject(subj0, subj):
+                self.log("folded", hour, trigger=trig["key"], version=version,
+                         why="answered %s on plan v%d; asked again only after the plan changes" % (event, version))
+                return trig
+        same = [w for w in self.waiting if w["key"] == trig["key"] or tg.same_subject(w.get("subject"), subj)]
+        if same:
+            # merged: the earliest wait keeps its place, the newest wording and every reason ride along
+            first = min(same, key=lambda w: w["hour"])
+            trig["hour"] = first["hour"]
+            trig["merged"] = sum(w.get("merged", 1) for w in same) + 1
+            trig["reasons"] = ([r for w in same for r in w.get("reasons") or [
+                tg.detail_of(w["row"]).get("reason") or tg.detail_of(w["row"]).get("summary")]]
+                + [d.get("reason") or d.get("summary")])[-6:]
+            trig["subject"] = frozenset().union(subj, *[w.get("subject") or () for w in same])
+            self.log("merged", hour, trigger=trig["key"], into=[w["key"] for w in same], merged=trig["merged"])
+        self.waiting = [w for w in self.waiting if w not in same] + [trig]
+        self.log("trigger", hour, trigger=trig["key"], kind=trig["kind"], summary=d.get("summary") or d.get("reason"),
+                 subject=sorted(trig["subject"]))
         return trig
+
+    def _issues(self, subject):
+        """The run's open issues (RUN/issues_open.json, the executor's issue ledger) on the subject."""
+        path = os.path.join(self.run, "issues_open.json")
+        try:
+            with open(path, encoding="utf-8") as f:
+                rows = (json.load(f) or {}).get("issues") or []
+        except (OSError, ValueError, AttributeError):
+            return []
+        return [i for i in rows if isinstance(i, dict) and subject
+                and tg.mentions(json.dumps(i, ensure_ascii=False), subject)]
 
     def reading(self, op, verdict, evidence, hour):
         self.readings[op] = (hour, verdict, evidence)
@@ -143,8 +184,9 @@ class Reviewer:
         if not self.budget.spend(hour, plan):
             if not trig.get("budget_logged"):
                 trig["budget_logged"] = True
+                cap, source = self.budget.cap(hour, plan)
                 self.log("budget_spent", hour, trigger=trig["key"], left=self.budget.left(hour, plan),
-                         note="kept waiting, not dropped")
+                         cap=cap, cap_source=source, note="kept waiting, not dropped")
             return False
         if trig in self.waiting:
             self.waiting.remove(trig)
@@ -154,7 +196,8 @@ class Reviewer:
                     "outcome": e.get("why") or e.get("summary")}
                    for e in self.journal() if e.get("operation") == trig.get("operation")
                    and e["event"] in ("applied", "rolled_back", "kept", "dropped", "refused")]
-        packet = pk.build(trig, base, snap, history, self.lessons(trig), self.max_chars, version)
+        packet = pk.build(trig, base, snap, history, self.lessons(trig), self.max_chars, version,
+                          issues=self._issues(trig.get("subject")), judged=list(self.open.values()))
         self.n += 1
         folder = os.path.join(self.dir, "reviews", "%03d-%s" % (self.n, trig["key"].replace(":", "_").replace("/", "_")[:40]))
         self.last_review_hour = hour
@@ -192,7 +235,12 @@ class Reviewer:
             self.log("no_answer", hour, trigger=trig["key"], exit=res.get("exit"), game_days=took)
             return
         if patch.get("no_change"):
-            self.log("no_change", hour, trigger=trig["key"], reasoning=patch.get("reasoning"), game_days=took)
+            fault = patch.get("executor_fault") if isinstance(patch.get("executor_fault"), dict) else None
+            event = "executor_fault" if fault else "no_change"
+            # the plan already asks for it and the executor does not do it: a fault for engineers, not a revision
+            self.log(event, hour, trigger=trig["key"], reasoning=patch.get("reasoning"), fault=fault,
+                     game_days=took, version=f["version"])
+            self.answered = (self.answered + [(trig.get("subject"), f["version"], event)])[-32:]
             return
         patch.setdefault("operation", trig.get("operation"))
         current, sha = self.store.read()
@@ -203,11 +251,15 @@ class Reviewer:
             self.log("dropped", hour, trigger=trig["key"], operation=op, why="; ".join(late), game_days=took,
                      rows=patch.get("rows"))
             return
-        candidate, refusals, notes = gt.static(current, patch, self.tools, self.preflight, snap_path)
+        candidate, refusals, notes = gt.static(current, patch, self.tools, self.preflight, snap_path,
+                                               require_tools=self.require_tools)
         if refusals:
-            self.log("refused", hour, trigger=trig["key"], operation=op, why="; ".join(refusals), retry=not f["refusal"])
+            self.log("refused", hour, trigger=trig["key"], operation=op, why="; ".join(refusals), retry=not f["refusal"],
+                     rows=patch.get("rows"), version=st.version_of(current))
             if not f["refusal"]:
                 self._start(hour, current, snap, refusal=refusals, trig=trig)
+            else:
+                self.answered = (self.answered + [(trig.get("subject"), st.version_of(current), "refused")])[-32:]
             return
         try:
             version = self.store.apply(candidate, sha, "reviewer: %s" % " / ".join(patch["reasoning"]),
@@ -219,6 +271,7 @@ class Reviewer:
         row = self.open.get(op) or {}
         ev = row.get("evidence") or {}
         self.watches.append({"version": version, "operation": op, "expect": exp, "trigger": trig["key"],
+                             "subject": trig.get("subject"), "repeats": 0,
                              "due": hour + int(round(float(exp["by_days"]) * DAY)),
                              "inverse": rw.inverse(current, patch), "rows": patch["rows"],
                              "severity": SEVERITY.get(row.get("severity"), 0), "applied": hour,
@@ -228,7 +281,9 @@ class Reviewer:
                                            "reasons": ev.get("reasons")}})
         self.log("applied", hour, trigger=trig["key"], operation=op, version=version, base_version=f["version"],
                  reasoning=patch["reasoning"], expect=exp, rows=patch["rows"], notes=notes, game_days=took,
-                 model=res.get("model"))
+                 model=res.get("model"), evidence={"trigger": trig["kind"], "reasons": trig.get("reasons") or [
+                     trig["row"].get("reason") or trig["row"].get("summary")], "merged": trig.get("merged", 1),
+                     "packet_chars": f["packet"]["size"]["chars"]})
 
     # ------------------------------------------------------------------ the watch and the rollback
     def _worse(self, op, before, now, hour):
@@ -238,6 +293,11 @@ class Reviewer:
 
     def _met(self, w):
         op, exp = w["operation"], w["expect"]
+        if not op:
+            ok = []
+            if exp.get("quiet"):
+                ok.append(w.get("repeats", 0) == 0)
+            return all(ok) and bool(ok), "%d repeat(s) of the subject since the patch" % w.get("repeats", 0)
         if op and op not in self.open and self.readings.get(op, (0,))[0] < w["applied"]:
             return True, "the judge cleared the operation"
         hour, verdict, ev = self.readings.get(op) or (None, None, None)

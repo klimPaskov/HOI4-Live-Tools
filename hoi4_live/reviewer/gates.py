@@ -1,7 +1,8 @@
 """The gates a reviewer's patch passes before it applies, and again at the moment it lands.
 
-    shape      rows.shape_errors: rows by id of the allowed lists, two reasoning lines, an observable expectation
-    ids        rows.apply: a change keeps its id, an add brings a new one, a removed row exists
+    shape      rows.shape_errors: rows of the declared lists and sections (rows.py), two reasoning lines, an
+               observable expectation
+    ids        rows.apply: a change keeps its id or key, an add brings a new one, a removed row exists
     validate   validate_plan.py --strict: no more errors than the plan in force (planner ToolGates, reused)
     lint       lint_plan.py, every rule (the FAIR rules among them: `fair.*`): no more errors than the plan in force
     preflight  score/preflight.py (outside the repo; a setting): no more ERROR lines than the plan in force
@@ -66,8 +67,9 @@ class Preflight:
         return len(re.findall(r"\bERROR\b", text))
 
 
-def static(incumbent, patch, tools=None, preflight=None, snapshot_path=None):
-    """(candidate or None, refusals, notes) for a patch against the plan in force."""
+def static(incumbent, patch, tools=None, preflight=None, snapshot_path=None, require_tools=False):
+    """(candidate or None, refusals, notes) for a patch against the plan in force. With `require_tools` (the live
+    host) a patch is refused when the validator and lint cannot run: no revision applies unchecked."""
     refusals = rw.shape_errors(patch)
     notes = []
     if refusals:
@@ -78,6 +80,9 @@ def static(incumbent, patch, tools=None, preflight=None, snapshot_path=None):
         return None, [str(e)], notes
     if tools is not None:
         refusals += tool_ratchet(tools.counts, incumbent, candidate)
+    elif require_tools:
+        refusals.append("validate/lint unavailable (no planning tools: scripts/validate_plan.py and "
+                        "scripts/hoi4facts/lint_plan.py): no revision applies unchecked")
     else:
         notes.append("validate/lint skipped: no planning tools configured (partial)")
     if preflight is not None:
@@ -93,8 +98,9 @@ def landing(base_plan, current_plan, patch, snap, still_open=True):
     """Reasons the patch no longer fits at the moment it lands ([] when it fits)."""
     out = []
     keys = rw.touched(patch)
-    if rw.rows_of(base_plan, keys) != rw.rows_of(current_plan, keys):
-        moved = [k for k, v in rw.rows_of(current_plan, keys).items() if rw.rows_of(base_plan, [k])[k] != v]
+    was, now = rw.rows_of(base_plan, keys), rw.rows_of(current_plan, keys)
+    if was != now:
+        moved = [k for k, v in now.items() if was.get(k) != v]
         out.append("the plan changed under rows %s since the review began" % ", ".join("%s/%s" % k for k in moved))
     if not still_open:
         out.append("the situation it answers has cleared since the review began")
