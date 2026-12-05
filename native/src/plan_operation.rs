@@ -2219,18 +2219,27 @@ fn org_stall_clear(state: &mut State, id: &str, what: &str, unit: &str) {
     state.done.remove(&key(id, &format!("{what}highat:{unit}")));
 }
 
-/// The operation's opening blow against `enemy`: it was prepared (ready or primed) by the hour it
-/// first met that war (`war0:`) and has not executed yet. Its attackers execute at once.
-fn opening_blow(state: &State, id: &str, enemy: &str) -> bool {
+/// The operation's opening blow: it was prepared (ready or primed) by the hour it first met the
+/// war of one of its enemies (`war0:`) and has not executed yet. Its attackers execute at once,
+/// whichever enemy each faces: an operation whose other enemy has been at war for long (op_france
+/// against France since 1939) still opens on the declaration of the new one (Belgium,
+/// Luxembourg) with every attacker (builder 283c; cut9w8 asks op_france on HOL's hour).
+fn opening_blow(state: &State, id: &str, _enemy: &str) -> bool {
     if state.done.contains_key(&key(id, "exec")) {
         return false;
     }
-    let Some(w0) = state.done.get(&key(id, &format!("war0:{enemy}"))).copied() else {
+    let prepared = ["ready", "primed"]
+        .iter()
+        .filter_map(|k| state.done.get(&key(id, k)).copied())
+        .min();
+    let Some(prepared) = prepared else {
         return false;
     };
-    ["ready", "primed"]
+    let war0 = key(id, "war0:");
+    state
+        .done
         .iter()
-        .any(|k| state.done.get(&key(id, k)).is_some_and(|t| *t <= w0))
+        .any(|(k, t)| k.starts_with(&war0) && prepared <= *t)
 }
 
 /// THE OPENING, DAY BY DAY (builder 283c): once a game day per enemy the operation fights, from
