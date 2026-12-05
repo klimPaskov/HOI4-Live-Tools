@@ -189,6 +189,42 @@ pub(super) fn restore_zoom(
     Ok(())
 }
 
+/// builder 287: bring the camera to `target` height in one swoop of wheel events at the screen
+/// centre (the spectator camera's unit zoom), then at most one correction when this backend
+/// scrolled the other way. Returns the settled height.
+pub(super) fn zoom_to(
+    process: &dyn crate::platform::Process,
+    keys: &dyn crate::platform::game_input::GameInput,
+    target: f64,
+) -> Result<f64> {
+    let _phase = crate::phase::enter("camera");
+    let h = super::ui::read(process, camera_height)?;
+    if (h - target).abs() <= target * 0.15 {
+        return Ok(h);
+    }
+    // -120 per event takes the camera out on this backend (measured, see restore_zoom)
+    let out = target > h;
+    let pixels = if out { -120 } else { 120 };
+    keys.scroll_burst(
+        super::panelkit::GAME,
+        (960.0, 540.0),
+        pixels,
+        zoom_events(h, target),
+    )?;
+    let now = height_after_burst(process, h, 400, 1500)?;
+    let wrong_way = if out { now < h - 1.0 } else { now > h + 1.0 };
+    if wrong_way {
+        keys.scroll_burst(
+            super::panelkit::GAME,
+            (960.0, 540.0),
+            -pixels,
+            zoom_events(now, target),
+        )?;
+        return height_after_burst(process, now, 400, 1500);
+    }
+    Ok(now)
+}
+
 /// Bring a far-out camera in to the strategic height in one swoop (map icons such as air
 /// bases are not drawn when the camera is far out). No-op when already at or below it.
 pub(super) fn zoom_in_to_strategic(

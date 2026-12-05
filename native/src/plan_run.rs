@@ -17392,6 +17392,27 @@ fn save_memory(state: &mut State, path: &Path, now: GameHour) {
 /// Run the plan for up to `seconds`, returning early when an event needs the
 /// model's choice or the runner must stop (peace conference). The plan file is
 /// read before every tick, so changes apply at once.
+/// builder 287: the spectator camera's step after every tick (launch/macos/camera.rs owns the
+/// view: back to the subject at unit zoom after the tick's actions, calm otherwise). One call;
+/// a calm tick costs the tool a clock check, a reselection (at most every 40 s) a battles and an
+/// armies memory read. Off with the plan's "camera": false or HOI4_SPECTATOR_CAMERA=off; a
+/// backend without the tool is not asked again.
+fn spectator_step(tools: &dyn Tools, plan: &Value, lease: &str, now: GameHour) {
+    static MISSING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    if plan["camera"] == json!(false) || MISSING.load(std::sync::atomic::Ordering::Relaxed) {
+        return;
+    }
+    let args = json!({"auto": true, "hour": now, "lease_token": lease});
+    if let Err(e) = tools.call("hoi4_camera", &args) {
+        if matches!(
+            e.code,
+            "unknown_tool" | "unsupported_tool" | "capability_unavailable"
+        ) {
+            MISSING.store(true, std::sync::atomic::Ordering::Relaxed);
+        }
+    }
+}
+
 pub fn run(
     state: &mut State,
     tools: &dyn Tools,
@@ -17428,6 +17449,11 @@ pub fn run(
             seen: Default::default(),
         };
         let step = tick(state, &shared, &plan, lease, now);
+        // the camera returns once a burst of acting ticks is over (or the run yields), never
+        // between two orders of the burst
+        if !matches!(step, Ok(Tick::Acted(_))) {
+            spectator_step(tools, &plan, lease, now);
+        }
         if state.persist.restored {
             save_memory(state, plan_path, now);
         }
@@ -17478,6 +17504,7 @@ pub fn run(
                 // (w17: plan runs held the broker 63% of the wall time, 4 s sleeps included).
                 // After 3 s of work the run returns so the next caller gets the input.
                 if start.elapsed() >= Duration::from_secs(3) {
+                    spectator_step(tools, &plan, lease, now);
                     break json!("yield");
                 }
                 Duration::ZERO
