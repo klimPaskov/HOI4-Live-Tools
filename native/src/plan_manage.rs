@@ -1367,6 +1367,10 @@ fn alerts(state: &mut State, tools: &dyn Tools, plan: &Value, now: GameHour) {
                     Route::Step(step, _, _) => step,
                     _ => "",
                 };
+                // the plan owns this alert (it chose to leave it): a standing note, never a wake
+                // of the player (builder 218, exceptions only; resident.rs reads plan_ignores)
+                let mut evidence = evidence;
+                evidence["plan_ignores"] = json!(true);
                 wake(
                     state,
                     plan,
