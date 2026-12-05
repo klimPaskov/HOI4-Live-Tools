@@ -19803,7 +19803,10 @@ mod tests {
                      "factory_counters": {"requested_factories_raw_signed": 4}}]}),
             ),
         ]);
-        let plan = json!({"production_priority": ["infantry_equipment", "cas_equipment"],
+        // builder 282: the day-0 split is the undated path's; on the dated path the allocation's
+        // first solve gives the free factories (plan_manage.rs allocation_on)
+        let plan = json!({"manage": {"balance_dated": false},
+            "production_priority": ["infantry_equipment", "cas_equipment"],
             "production": [{"equipment": "infantry_equipment_1", "factories": 12},
                            {"equipment": "cas_equipment_1", "remove": true}]});
         let mut state = State::default();
