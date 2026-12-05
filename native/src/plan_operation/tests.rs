@@ -9881,13 +9881,11 @@ fn station_armies(read: &Value, roster: &Value) -> Vec<StationArmy> {
 }
 
 fn read_rooms(read: &Value) -> HashMap<i64, StateRoom> {
-    let mut rooms: HashMap<i64, StateRoom> = HashMap::new();
-    for p in list(read, "provinces") {
-        let r = rooms.entry(p["state_id"].as_i64().unwrap()).or_default();
-        r.supply += p["supply"].as_f64().unwrap();
-        r.provinces += 1;
-    }
-    rooms
+    let all: Vec<String> = list(read, "divisions")
+        .iter()
+        .map(|d| text(&d["army"]).to_string())
+        .collect();
+    station_rooms(read, &all)
 }
 
 fn pr6b_centres() -> HashMap<i32, (f64, f64)> {
@@ -9924,7 +9922,10 @@ fn pr6b_two_armies_holding_one_state_are_solved_apart() {
     let rooms = read_rooms(&read);
     for (s, r) in &rooms {
         let holders = solved.values().filter(|(v, _)| v.contains(s)).count();
-        assert!(holders <= 1 || r.supply >= need * 14.0, "state {s} shared");
+        assert!(
+            holders <= 1 || r.low * r.provinces as f64 >= need * 14.0,
+            "state {s} shared"
+        );
     }
 }
 
@@ -10006,25 +10007,26 @@ fn pr8b_four_armies_meeting_in_11467_are_stationed_apart_by_whole_moves() {
         .iter()
         .map(|s| s.to_string())
         .collect();
-    // 11467 is short 3.0 (two divisions' draw) and holds four armies; 9252's -0.8 is one
-    // army's, under one division's draw: noise
-    assert_eq!(station_trouble(&read, &provinces, &stationed), vec![11467]);
+    // 11467 is short 3.0 (two divisions' draw) and holds four armies; 9511 holds 6, over the
+    // stack limit; 9252's -0.8 is one army's, under one division's draw: noise
+    assert_eq!(
+        station_trouble(&read, &provinces, &stationed),
+        vec![9511, 11467]
+    );
     let solved = solve_stations(
         &station_armies(&read, &pr8b_roster()),
         &read_rooms(&read),
         &pr6b_centres(),
         5,
     );
-    // one assignment: no two armies share a state, each army's first state is its own
-    let mut seen: HashMap<i64, &str> = HashMap::new();
-    for (army, (states, _)) in &solved {
-        for s in states {
-            assert!(
-                seen.insert(*s, army).is_none(),
-                "state {s} shared: {solved:?}"
-            );
-        }
-    }
+    // one assignment: the troubled state 67 is one army's; a state is shared only where the
+    // supply left carried the whole rest of the second army
+    let holders_67: Vec<&String> = solved
+        .iter()
+        .filter(|(_, (v, _))| v.contains(&67))
+        .map(|(a, _)| a)
+        .collect();
+    assert_eq!(holders_67, vec![&SUED.to_string()], "{solved:?}");
     assert_eq!(solved[POMM].0[0], 63);
     assert_eq!(solved[SUED].0[0], 67);
     assert!(!solved[PZO].0.contains(&67));
@@ -10055,7 +10057,7 @@ fn pr8b_four_armies_meeting_in_11467_are_stationed_apart_by_whole_moves() {
     }
     let m = moves(&tools);
     assert!(
-        lines[0].contains("Panzergruppe Ost's station [67] has 5 division(s)"),
+        lines[0].contains("Panzergruppe Ost's station [67] has 8 division(s)"),
         "{lines:?}"
     );
     assert_eq!(m[0].0, "hoi4_army_plan");
@@ -10106,21 +10108,24 @@ fn stationing_by_supply_leaves_war_operations_and_unread_supply_alone() {
         calls: RefCell::new(Vec::new()),
         supply: RefCell::new(pr6b_0310()),
     };
-    // at war the operations and the war step station their armies
+    // at war the stations no operation owns (and in contact with no enemy) are still cured
+    // (round 6); the unordered armies' first stations stay a peace step
     let war = json!({"wars": {"validated": true, "enemies": ["POL"]}});
-    assert_eq!(feed_call(&mut State::default(), &tools, &war, START), None);
-    // an army an operation owns is its operation's (Armee Süd: its draw is taken off 67's
-    // room, not moved); Mitte and Pommern fill 64, 66, 63 and 68, so Panzergruppe Ost keeps 67
-    // and the divisions no read state carries are named, not marched into a shared state
+    assert!(feed_call(&mut State::default(), &tools, &war, START).is_some());
+    tools.calls.borrow_mut().clear();
+    // an army an operation owns is its operation's (Armee Süd: not moved, its draw is taken off
+    // each of 67's provinces, which leaves none a division's room): Panzergruppe Ost leaves 67
     let mut state = State::default();
     state.op_owned.insert(SUED.into(), "op".into());
-    assert_eq!(feed_call(&mut state, &tools, &peace(), START), None);
-    assert!(moves(&tools).is_empty());
-    let note = &super::super::plan_manage::notes(&state)["stations"];
+    let line = feed_call(&mut state, &tools, &peace(), START).unwrap();
     assert!(
-        note.contains("railway or hub needed") && note.contains("Panzergruppe Ost 6"),
-        "{note}"
+        line.starts_with("operation station: Panzergruppe Ost's station [67]"),
+        "{line}"
     );
+    let m = moves(&tools);
+    assert!(m.iter().all(|(_, a, _)| a == PZO), "{m:?}");
+    assert!(!m.last().unwrap().2.as_array().unwrap().contains(&json!(67)));
+    tools.calls.borrow_mut().clear();
     // a read the game was rebuilding (pr6b 1939.03.03: every province at 0.0) moves nothing
     *tools.supply.borrow_mut() = pr6b_supply(&[
         (479, 67, 0.0, -11.4, &[(SUED, 5), (PZO, 2)]),
@@ -10131,6 +10136,137 @@ fn stationing_by_supply_leaves_war_operations_and_unread_supply_alone() {
         None
     );
     assert!(widened(&tools).is_empty());
+}
+
+/// pr9b 1938.10.02 (state/1938.10.02.11.json): 479, state 67's hub, at -1.4 with Armee Süd's 4
+/// and the two returned Legion divisions (no station of theirs); state 67 as a whole had room,
+/// so the per-state solve of round 5 left Süd's station [67] "solved" from 1938.09 to 1939.01.
+fn pr9b_1002() -> Value {
+    const LC: &str = "Legion Condor";
+    const LC2: &str = "Legion Condor II";
+    let rows: &[ProvinceRow] = &[
+        (479, 67, 5.115, -1.426, &[(LC, 1), (LC2, 1), (SUED, 4)]),
+        (6512, 67, 6.364, 1.879, &[(SUED, 4)]),
+        (9511, 67, 6.673, 2.188, &[(SUED, 4)]),
+        (11467, 67, 5.505, 1.019, &[(SUED, 4)]),
+        (9457, 67, 6.364, 3.0, &[(SUED, 3)]),
+        (552, 66, 7.235, 5.264, &[(MITTE, 2)]),
+        (3283, 66, 5.035, 3.065, &[(MITTE, 2)]),
+        (3438, 66, 6.002, 4.031, &[(MITTE, 2)]),
+        (3485, 66, 5.115, 3.144, &[(MITTE, 2)]),
+        (3510, 66, 3.742, 1.77, &[(MITTE, 2)]),
+        (3545, 66, 4.081, 2.109, &[(MITTE, 2)]),
+        (6462, 66, 6.673, 4.702, &[(MITTE, 2)]),
+        (6534, 66, 6.251, 4.281, &[(MITTE, 2)]),
+        (6595, 66, 9.488, 7.517, &[(MITTE, 2)]),
+        (9470, 66, 5.759, 3.001, &[(MITTE, 2)]),
+        (3473, 68, 11.718, 6.382, &[(PZO, 2)]),
+        (444, 68, 6.725, 6.402, &[(PZO, 1)]),
+        (6282, 63, 10.765, 8.724, &[(POMM, 2)]),
+        (6309, 63, 5.404, 3.363, &[(POMM, 2)]),
+        (6334, 63, 6.887, 4.846, &[(POMM, 2)]),
+        (11372, 63, 4.13, 2.089, &[(POMM, 2)]),
+    ];
+    let mut v = pr6b_supply(rows);
+    // the read's own draw: 479's six divisions demand 6.541 (1.09 each)
+    for d in v["divisions"].as_array_mut().unwrap() {
+        d["supply_need"] = json!(1.09);
+    }
+    v
+}
+
+fn pr9b_roster() -> Value {
+    let area = |s: &[i64]| json!([{"kind": "area_defense", "id": 1, "states": s}]);
+    json!({"armies": [
+        {"army": SUED, "division_count": 19, "commander": "List", "states": {"67": 19},
+         "plan": area(&[67]), "battle_plan_orders": 1},
+        {"army": MITTE, "division_count": 20, "commander": "Kluge", "states": {"66": 20},
+         "plan": area(&[66]), "battle_plan_orders": 1},
+        {"army": PZO, "division_count": 3, "commander": "Guderian", "states": {"68": 3},
+         "plan": area(&[68]), "battle_plan_orders": 1},
+        {"army": POMM, "division_count": 8, "commander": "Manstein", "states": {"63": 8},
+         "plan": area(&[63]), "battle_plan_orders": 1},
+        {"army": "Legion Condor", "division_count": 1, "commander": null, "states": {"67": 1},
+         "plan": [], "battle_plan_orders": 0},
+        {"army": "Legion Condor II", "division_count": 1, "commander": null, "states": {"67": 1},
+         "plan": [], "battle_plan_orders": 0}]})
+}
+
+#[test]
+fn pr9b_a_stack_the_station_did_not_make_is_cured_by_the_same_solve() {
+    let read = pr9b_1002();
+    let provinces = province_supply(&read).unwrap();
+    let stationed: Vec<String> = [SUED, MITTE, PZO, POMM]
+        .iter()
+        .map(|s| s.to_string())
+        .collect();
+    assert_eq!(station_trouble(&read, &provinces, &stationed), vec![479]);
+    // 479's supply left after the Legions (5.115 - 2.18) bounds state 67: 13 of Süd's 19
+    let rooms = station_rooms(&read, &stationed);
+    assert!((rooms[&67].low - 2.935).abs() < 1e-9, "{:?}", rooms[&67]);
+    let tools = Stations {
+        calls: RefCell::new(Vec::new()),
+        supply: RefCell::new(read),
+    };
+    let mut state = State::default();
+    let plan = json!({"war": {"me": "GER"}});
+    let line = stations(
+        &mut state,
+        &tools,
+        &plan,
+        &pr9b_roster(),
+        &peace(),
+        &[],
+        "l",
+        START,
+    )
+    .unwrap()
+    .expect("Süd's station spreads");
+    assert!(
+        line.contains("Armee Süd's station [67] has 4 division(s)"),
+        "{line}"
+    );
+    // one area order that adds states (no clear): Süd keeps 67 and spreads into a second state
+    let m = moves(&tools);
+    assert_eq!(m.len(), 1, "{m:?}");
+    assert_eq!(m[0].0, "hoi4_army_area_defense");
+    let to = m[0].2.as_array().unwrap();
+    assert!(to.contains(&json!(67)) && to.len() >= 2, "{to:?}");
+    // at war (or in the build-up) the cure still runs for the stations no operation owns; an
+    // army an operation owns is left to it
+    let tools = Stations {
+        calls: RefCell::new(Vec::new()),
+        supply: RefCell::new(pr9b_1002()),
+    };
+    let war = json!({"wars": {"validated": true, "enemies": ["POL"]}});
+    let mut state = State::default();
+    assert!(stations(
+        &mut state,
+        &tools,
+        &plan,
+        &pr9b_roster(),
+        &war,
+        &[],
+        "l",
+        START
+    )
+    .unwrap()
+    .is_some());
+    let mut state = State::default();
+    state.op_owned.insert(SUED.into(), "op_poland".into());
+    tools.calls.borrow_mut().clear();
+    let _ = stations(
+        &mut state,
+        &tools,
+        &plan,
+        &pr9b_roster(),
+        &war,
+        &[],
+        "l",
+        START,
+    )
+    .unwrap();
+    assert!(moves(&tools).iter().all(|(_, a, _)| a != SUED));
 }
 
 /// pr7b 1939.03.26: after the March annexation 14 provinces read supply 0.0 for one read (9511 at
