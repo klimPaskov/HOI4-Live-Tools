@@ -7226,7 +7226,9 @@ mod tests {
     /// divisions (op_acting for that one order), and the landing army is the invasion's after.
     #[test]
     fn fixa10b_an_operation_owned_source_gives_its_landing_divisions() {
-        let ids: Vec<String> = (0..20).map(|i| format!("00001269:{:08x}", 0x4600 + i)).collect();
+        let ids: Vec<String> = (0..20)
+            .map(|i| format!("00001269:{:08x}", 0x4600 + i))
+            .collect();
         let roster = json!({"armies": [
             {"army": "Armee West Nord", "army_group": "Army Group 1", "battle_plan_orders": 1,
              "plan_executing": false, "division_count": 20, "main_state": 58, "divisions": ids}]});
@@ -7261,13 +7263,17 @@ mod tests {
             "manage": {"invasion_base_divisions": 6},
             "operations": [{"id": "op_france", "formations": [{"army": "Armee West Nord"}]}]});
         let mut state = State::default();
-        state.op_owned.insert("Armee West Nord".into(), "op_france".into());
+        state
+            .op_owned
+            .insert("Armee West Nord".into(), "op_france".into());
         let now = START;
         let out = invasion_step(clocked(&mut state, now), &tools, &plan, "l", now)
             .unwrap()
             .unwrap();
         assert!(
-            out.starts_with("invasion inv_weser_oslo: 6 divisions of Armee West Nord into their own army"),
+            out.starts_with(
+                "invasion inv_weser_oslo: 6 divisions of Armee West Nord into their own army"
+            ),
             "{out}"
         );
         assert!(out.ends_with("true Verified"), "{out}");
