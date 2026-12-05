@@ -3853,7 +3853,7 @@ pub(super) fn stations(
 const STATION_WALK: GameHour = 7 * DAY;
 
 /// One province's supply as hoi4_supply reads it: (state, headroom).
-type ProvinceSupply = HashMap<i64, (i64, f64)>;
+pub(super) type ProvinceSupply = HashMap<i64, (i64, f64)>;
 
 /// The provinces of a hoi4_supply read (only where own divisions stand), or None when the read
 /// carries no supply figures (`supply_available` false, or every province at zero: the game was
@@ -3880,6 +3880,39 @@ pub(super) fn province_supply(read: &Value) -> Option<ProvinceSupply> {
             })
             .collect(),
     )
+}
+
+/// The provinces of a hoi4_supply read as `province_supply` gives them, unless the read catches
+/// the game rebuilding part of its supply map: a province reading supply 0.0 that was fed at the
+/// last read with figures (builder 281, pr7b 1939.03.26: after the March annexation 14 provinces
+/// read 0.0 for one read and were fed before and after it; `province_supply` skipped only an
+/// all-zero read). A province still at 0.0 at the next read is real (its 0.0 is no longer
+/// against a fed reading). Every read updates the fed provinces.
+pub(super) fn settled_supply(state: &mut State, read: &Value) -> Option<ProvinceSupply> {
+    let provinces = province_supply(read)?;
+    let mut rebuilding = Vec::new();
+    for p in list(read, "provinces") {
+        let Some(pid) = p["province_id"].as_i64() else {
+            continue;
+        };
+        if p["supply"].as_f64().unwrap_or(0.0) > 0.0 {
+            state.fed_provinces.insert(pid);
+        } else if state.fed_provinces.remove(&pid) {
+            rebuilding.push(pid);
+        }
+    }
+    if rebuilding.is_empty() {
+        Some(provinces)
+    } else {
+        rebuilding.sort_unstable();
+        plan_manage_note(
+            state,
+            format!(
+                "supply read skipped: provinces {rebuilding:?} read 0.0 after a fed read (the game rebuilds its supply map)"
+            ),
+        );
+        None
+    }
 }
 
 /// What a station is short of: over the provinces where the army's divisions stand with
@@ -3925,6 +3958,7 @@ pub(super) fn widen_to(
     have: &[i64],
     provinces: &ProvinceSupply,
     need: f64,
+    read_only: bool,
 ) -> Option<i64> {
     let at: Vec<(f64, f64)> = have
         .iter()
@@ -3949,6 +3983,7 @@ pub(super) fn widen_to(
             match room.get(s) {
                 Some(r) if *r >= need => Some((0u8, d, *s)),
                 Some(_) => None,
+                None if read_only => None,
                 None => Some((1u8, d, *s)),
             }
         })
@@ -4003,17 +4038,17 @@ fn feed_stations(
     }
     stationed.sort();
     let read = tools.call("hoi4_supply", &json!({}))?;
-    let Some(provinces) = province_supply(&read) else {
+    let Some(provinces) = settled_supply(state, &read) else {
         return Ok(None);
     };
     // a province a widened station is leaving is judged again only after the walk (the army
     // sharing it waits for the first one's divisions to go)
     let settling = |p: i64| state.skipped(now, "feedprov", &p.to_string());
-    let mut short: Vec<(String, f64, usize, Vec<i64>)> = stationed
+    let mut short: Vec<(String, f64, usize, Vec<i64>, f64)> = stationed
         .iter()
         .filter_map(|n| {
             let (s, k, least, ps) = station_short(&read, &provinces, n, &settling);
-            (k > 0 && least.is_finite() && s >= least).then(|| (n.clone(), s, k, ps))
+            (k > 0 && least.is_finite() && s > 0.0).then(|| (n.clone(), s, k, ps, least))
         })
         .collect();
     if short.is_empty() {
@@ -4033,7 +4068,7 @@ fn feed_stations(
                 .collect()
         })
         .unwrap_or_default();
-    for (name, need, k, overdrawn) in short {
+    for (name, need, k, overdrawn, least) in short {
         let Some(row) = army_row(roster, &name) else {
             continue;
         };
@@ -4051,7 +4086,14 @@ fn feed_stations(
             state.skip(now, "feedst", &name, STATION_WALK);
             continue;
         }
-        let Some(to) = widen_to(&state.centers, &own, &have, &provinces, need) else {
+        // builder 281: a shortfall under one division's draw is relieved too, judged by the
+        // province: only into a state read fed that keeps its headroom after it takes the
+        // shortfall and one division more (the gain is clear: the source's deficit goes, the
+        // target stays fed); never into an unread state on so small a need (pr7b: 479 ended at
+        // -0.5 and 9252 at -1.8 under the margin of one division's need)
+        let small = need < least;
+        let room_for = if small { need + least } else { need };
+        let Some(to) = widen_to(&state.centers, &own, &have, &provinces, room_for, small) else {
             state.skip(now, "feedst", &name, STATION_WALK);
             plan_manage_note(
                 state,

@@ -9760,12 +9760,26 @@ fn pr6b_an_overdrawn_station_widens_to_the_nearest_own_state_whose_headroom_take
         "479's station ends fed: {}",
         room66 - short
     );
-    // the same read again (the divisions walk): Panzergruppe Ost shares the provinces Armee Süd
-    // is leaving, so it waits; Süd is not judged again during its walk: no second order, no churn
+    // the same read again: Armee Pommern's 9252 (-0.8, under one division's draw) is relieved
+    // too (builder 281, pr7b's 9252 at -1.8 stood all leg): only into a state read fed that keeps
+    // its headroom after the shortfall and one division more: 68 (+11.5), the nearest to 63
+    let line = feed_call(&mut state, &tools, &peace(), now).expect("the small shortfall");
+    assert!(
+        line.contains("Armee Pommern's station [63] is short 0.8") && line.contains("state 68"),
+        "{line}"
+    );
+    // then (the divisions walk): Panzergruppe Ost shares the provinces Armee Süd is leaving, so
+    // it waits; neither widened army is judged again during its walk: no further order
     for d in [0, DAY, 3 * DAY, 6 * DAY] {
         assert_eq!(feed_call(&mut state, &tools, &peace(), now + d), None);
     }
-    assert_eq!(widened(&tools).len(), 1);
+    assert_eq!(
+        widened(&tools),
+        vec![
+            (SUED.to_string(), json!([66])),
+            (POMM.to_string(), json!([68]))
+        ]
+    );
     // after the walk the station reads fed (pr6b 479's 10 divisions split between 67 and 66):
     // nothing moves again
     *tools.supply.borrow_mut() = pr6b_supply(&[
@@ -9779,7 +9793,7 @@ fn pr6b_an_overdrawn_station_widens_to_the_nearest_own_state_whose_headroom_take
     }
     assert_eq!(
         widened(&tools).len(),
-        1,
+        2,
         "no ping-pong: a fed station stays"
     );
 }
@@ -9833,4 +9847,40 @@ fn stationing_by_supply_leaves_war_operations_and_unread_supply_alone() {
         None
     );
     assert!(widened(&tools).len() == 1);
+}
+
+/// pr7b 1939.03.26: after the March annexation 14 provinces read supply 0.0 for one read (9511 at
+/// -4.3), fed in the reads before and after: a partial rebuild of the supply map. The read is
+/// skipped; a province still at 0.0 at the next read is real.
+#[test]
+fn a_read_with_a_fed_province_at_zero_is_a_supply_rebuild_and_moves_nothing() {
+    let fed = pr6b_supply(&[
+        (9511, 67, 8.9, 1.0, &[(SUED, 5)]),
+        (479, 67, 7.3, 0.5, &[(SUED, 5)]),
+    ]);
+    let rebuild = pr6b_supply(&[
+        (9511, 67, 0.0, -4.3, &[(SUED, 5)]),
+        (479, 67, 7.3, -0.5, &[(SUED, 5)]),
+    ]);
+    let mut state = State::default();
+    assert!(settled_supply(&mut state, &fed).is_some());
+    assert!(
+        settled_supply(&mut state, &rebuild).is_none(),
+        "partial rebuild"
+    );
+    // the same 0.0 again: real now
+    assert!(settled_supply(&mut state, &rebuild).is_some());
+    // the station step on the rebuild read: no order
+    let tools = Stations {
+        calls: RefCell::new(Vec::new()),
+        supply: RefCell::new(fed),
+    };
+    let mut state = State::default();
+    assert_eq!(feed_call(&mut state, &tools, &peace(), START), None);
+    *tools.supply.borrow_mut() = rebuild;
+    assert_eq!(
+        feed_call(&mut state, &tools, &peace(), START + 2 * DAY),
+        None
+    );
+    assert!(widened(&tools).is_empty());
 }
