@@ -249,6 +249,22 @@ pub(crate) fn of_named(
     rows(r, image, group_named(r, image, army)?, standing)
 }
 
+/// (lines, defensive) of a group's orders: the fronts, offensives and other plan orders, and the
+/// fallback lines and area defences. An area defence counts as defensive in whichever list it
+/// sits: 1.19.4.1 kept it in a defensive list (fb2, 16 Nov 2026), the 1.20.1 build keeps it in
+/// the top list (+0x98, kind 5): pr193a/pr193b (4 Dec 2026) read every stationed army as
+/// `battle_plan_orders` 1, `defensive_orders` 0 with its one plan row `area_defense`, so the
+/// exercise lane took the garrison for a front and no stationed army exercised. Pure.
+pub(crate) fn counts(nodes: &[(List, OrderNode)]) -> (usize, usize) {
+    nodes.iter().fold((0, 0), |(lines, defensive), (list, o)| {
+        if *list == List::Defensive || o.kind == 5 {
+            (lines, defensive + 1)
+        } else {
+            (lines + 1, defensive)
+        }
+    })
+}
+
 /// A short description of what is left on a group: "front x1, offensive x1" (for refusals).
 pub(crate) fn summary(nodes: &[(List, OrderNode)]) -> String {
     let mut n: BTreeMap<String, usize> = BTreeMap::new();
@@ -313,6 +329,27 @@ mod tests {
         assert_eq!(off["path_ids"], json!([671, 861]));
         assert_eq!(off["target"]["provinces"], 4);
         assert_eq!(off["target"]["states"], json!([85, 86, 87, 88]));
+    }
+
+    #[test]
+    fn an_area_defence_in_the_top_list_counts_as_defensive_not_as_a_line() {
+        // pr193b (1.20.1): the station's area defence sat at +0x98 (top) with kind 5
+        let area = OrderNode {
+            kind: 5,
+            states: vec![66, 68, 64],
+            ..OrderNode::default()
+        };
+        let front = OrderNode {
+            kind: 2,
+            ..OrderNode::default()
+        };
+        assert_eq!(counts(&[(List::Top, area.clone())]), (0, 1));
+        assert_eq!(counts(&[(List::Defensive, area.clone())]), (0, 1));
+        assert_eq!(
+            counts(&[(List::Top, front.clone()), (List::Defensive, front)]),
+            (1, 1)
+        );
+        assert_eq!(counts(&[]), (0, 0));
     }
 
     #[test]

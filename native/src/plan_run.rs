@@ -4179,9 +4179,11 @@ fn lanes_tick_inner(
     // other tick (w101b/w101c/p101b, 28 Nov 2026: 0.27-0.43 acting war ticks a war day, gaps of
     // 187-353 game hours).
     let owed = state.round.lanes_owed(now);
+    let peace_turn = war_first && !op_war && !declaring && peace_turn_due(&state.round, now);
     let war_turn = war_first
         && (declaring
             || op_war
+            || peace_turn
             || (!owed
                 && (!state.round.war_last || plan["scheduler"]["war_every_tick"] == json!(true))));
     if war_turn {
@@ -4350,6 +4352,23 @@ fn lanes_first_turns(
     Ok(out)
 }
 
+/// THE PEACE HOUSEKEEPING KEEPS ITS TURN (builder 240): in peace, with no operation preparing or
+/// executing, the war-first block (the layout, the stations, the command step, the armies step
+/// that puts every trained division into its army) is offered a turn whenever it did not act in
+/// the last tick and was last offered a game day ago or more, whatever the lanes are owed. The
+/// lanes' day-late rule (`Round::lanes_owed`) is about the war's share of the input at war; in
+/// peace, with ticks a day or more apart, it held every tick for the lanes and the block ran only
+/// when a whole pass was quiet: pr193b (1938.09-1939.03) offered it twice in the 158 days after
+/// day 27, and 26 new divisions stood outside any army in the deploy province 3545 (headroom
+/// -27.9). A turn that finds nothing hands the tick back to the lanes at once; one that acts
+/// sets `war_last`, so the lanes have the next tick. Pure.
+fn peace_turn_due(round: &Round, now: GameHour) -> bool {
+    !round.war_last
+        && round
+            .war_offered
+            .is_none_or(|at| now.saturating_sub(at) >= LANE_MAX_WAIT)
+}
+
 /// One offer of the war's turn (the scheduler's `war_lane` with its bookkeeping): the watchdog
 /// counts the offer (and what ran since the last one), `by_command_only` defers the turn's
 /// orders that need the input (see `Sched::input_yield`). A turn whose every order was deferred
@@ -4367,6 +4386,7 @@ fn war_lane_turn(
         return Ok(None);
     }
     state.sched.war_tick = Some(state.sched.tick_no);
+    state.round.war_offered = Some(now);
     let executing = plan_operation::executing_any(state);
     let limit = plan["scheduler"]["war_idle_hours"]
         .as_i64()
@@ -6488,6 +6508,8 @@ struct Round {
     war_waits: bool,
     /// The game hour the lanes last had a tick (None: not yet in this run).
     lanes_at: Option<GameHour>,
+    /// The game hour the war-first block was last offered a turn (see [`peace_turn_due`]).
+    war_offered: Option<GameHour>,
     /// The game hour a lane or the war last acted (the speed rule's empty stretch).
     acted_at: Option<GameHour>,
     /// (game day = hours / 24, real seconds): per day, the longest action that did work, by the
@@ -7975,12 +7997,20 @@ fn command_cap(limit: &Value, plan_max: u64, cfg: &Value) -> u64 {
 }
 
 /// Training rows with `armies` (destination armies: army names or army_layout name hints): their
-/// divisions outside any army (fresh from training) join the listed army with the fewest divisions
-/// that still has room under `max`, by one command per army (hoi4_army_detach without `army`, the
-/// in-process units family), at most 18 a call, one call a tick. The deploy state then decides
-/// nothing about the army, so one row per template serves every army (the owner, 28 Nov 2026:
-/// one training row per deploy state made ~29 lines of one template). Templates from hoi4_supply.
-/// A refusal waits 7 days (`trainroute`) and the gather takes them meanwhile.
+/// divisions outside any army (fresh from training) join an army by command (hoi4_army_detach
+/// without `army`, the in-process units family; at most 18 a call), every row in the same call,
+/// so one template's trainees never wait behind another's (pr193b: one row a call, and the armour
+/// row took each of the two calls the step had). The army: one the row names that has room under
+/// its commander's limit (`command_cap`: the game's base plus his traits, never above the plan's
+/// `armies.max`), the nearest to where the trainees stand (the fewest divisions on a tie), else
+/// the nearest standing army of the same layout role with room (builder 240: an army the row
+/// names may be full or not formed yet). A division put into an army takes that army's order (its
+/// station's area defence, plan_operation::stations) and walks there, so the deploy province does
+/// not fill (pr193b: 27 divisions in 3545 at headroom -27.9). The deploy state then decides
+/// nothing about the army, so one row per template serves every army (the owner, 28 Nov 2026: one
+/// training row per deploy state made ~29 lines of one template). Templates from hoi4_supply. A
+/// refusal waits 7 days (`trainroute`) and the gather takes them meanwhile; an order deferred for
+/// want of the input is no refusal.
 fn route_trainees(
     state: &mut State,
     tools: &dyn Tools,
@@ -8021,67 +8051,153 @@ fn route_trainees(
         return Ok(None);
     }
     let supply = tools.call("hoi4_supply", &json!({}))?;
-    let template_of: HashMap<String, String> = list(&supply, "divisions")
+    let mut template_of: HashMap<String, String> = HashMap::new();
+    let mut state_of: HashMap<String, i64> = HashMap::new();
+    for d in list(&supply, "divisions") {
+        let Some(id) = d["id"].as_str() else { continue };
+        template_of.insert(id.to_string(), text(&d["template"]).to_string());
+        if let Some(s) = d["state_id"].as_i64() {
+            state_of.insert(id.to_string(), s);
+        }
+    }
+    let cfg = &plan["armies"];
+    // room under each standing army's commander limit; lowered as trainees are sent this call
+    let mut room: HashMap<String, (u64, Option<i64>)> = list(roster, "armies")
         .iter()
-        .filter_map(|d| {
-            Some((
-                d["id"].as_str()?.to_string(),
-                text(&d["template"]).to_string(),
-            ))
+        .filter(|a| !state.op_owned.contains_key(text(&a["army"])))
+        .filter_map(|a| {
+            let name = text(&a["army"]);
+            let n = a["division_count"].as_u64().unwrap_or(0);
+            let cap = command_cap(&a["division_limit"], max, cfg);
+            (!name.is_empty()).then(|| {
+                (
+                    name.to_string(),
+                    (cap.saturating_sub(n), a["main_state"].as_i64()),
+                )
+            })
         })
         .collect();
     let size = |army: &str| {
         list(roster, "armies")
             .iter()
             .find(|a| text(&a["army"]) == army)
-            .map(|a| a["division_count"].as_u64().unwrap_or(0))
+            .and_then(|a| a["division_count"].as_u64())
+            .unwrap_or(0)
     };
+    // the layout role of each standing army and named army (army_layout `role` of the hint that
+    // names it)
+    let role: HashMap<String, String> = list(plan, "army_layout")
+        .iter()
+        .filter_map(|e| {
+            let hint = text(&e["name_hint"]);
+            let r = text(&e["role"]);
+            if hint.is_empty() || r.is_empty() {
+                return None;
+            }
+            let army = state
+                .layout
+                .get(hint)
+                .filter(|a| !a.is_empty())
+                .cloned()
+                .unwrap_or_else(|| hint.to_string());
+            Some((army, r.to_string()))
+        })
+        .collect();
+    let mut lines: Vec<String> = Vec::new();
+    let mut refused = false;
+    let mut taken: HashSet<String> = HashSet::new();
     for (template, armies) in &dest {
-        let ids: Vec<String> = loose
-            .iter()
-            .filter(|d| template_of.get(*d).is_some_and(|t| t == template))
-            .take(18)
-            .cloned()
-            .collect();
-        if ids.is_empty() {
-            continue;
+        loop {
+            let ids: Vec<String> = loose
+                .iter()
+                .filter(|d| !taken.contains(*d))
+                .filter(|d| template_of.get(*d).is_some_and(|t| t == template))
+                .cloned()
+                .collect();
+            let Some(first) = ids.first() else { break };
+            let here = state_of.get(first).copied();
+            let nearest = |names: &mut dyn Iterator<Item = &String>| -> Option<(String, u64)> {
+                names
+                    .filter_map(|a| room.get(a).map(|(r, s)| (a, *r, *s)))
+                    .filter(|(_, r, _)| *r > 0)
+                    .min_by(|x, y| {
+                        let dx = plan_military::state_distance(state, here, x.2);
+                        let dy = plan_military::state_distance(state, here, y.2);
+                        dx.total_cmp(&dy)
+                            .then(size(x.0).cmp(&size(y.0)))
+                            .then(x.0.cmp(y.0))
+                    })
+                    .map(|(a, r, _)| (a.clone(), r))
+            };
+            let named = nearest(&mut armies.iter());
+            let target = named.clone().or_else(|| {
+                let roles: HashSet<&String> = armies.iter().filter_map(|a| role.get(a)).collect();
+                let kin: Vec<String> = room
+                    .keys()
+                    .filter(|a| role.get(*a).is_some_and(|r| roles.contains(r)))
+                    .cloned()
+                    .collect();
+                nearest(&mut kin.iter())
+            });
+            let Some((army, free)) = target else {
+                plan_manage::note(
+                    state,
+                    "armies",
+                    format!(
+                        "{} new {template} division(s): no listed army and no army of its role stands with room ({}); the gather takes them",
+                        ids.len(),
+                        armies.join(", ")
+                    ),
+                );
+                break;
+            };
+            let ids: Vec<String> = ids.into_iter().take((free as usize).min(18)).collect();
+            taken.extend(ids.iter().cloned());
+            let (ok, why) = state.act(
+                tools,
+                lease,
+                "hoi4_army_detach",
+                json!({"divisions": ids, "into": army}),
+                "tr",
+            )?;
+            let how = if named.is_some() {
+                String::new()
+            } else {
+                " (no army the row names has room: the nearest of its role)".to_string()
+            };
+            lines.push(format!(
+                "trainees {} {template} -> {army}{how}: {ok} {why}",
+                ids.len()
+            ));
+            if ok {
+                if let Some(e) = room.get_mut(&army) {
+                    e.0 = e.0.saturating_sub(ids.len() as u64);
+                }
+                continue;
+            }
+            if !why.starts_with("deferred: ") {
+                refused = true;
+                plan_manage::note(
+                    state,
+                    "armies",
+                    format!(
+                        "new {template} divisions to {army} refused, the gather takes them: {why}"
+                    ),
+                );
+            }
+            break;
         }
-        let target = armies
-            .iter()
-            .filter_map(|a| size(a).map(|n| (a, n)))
-            .filter(|(_, n)| *n < max)
-            .min_by_key(|(_, n)| *n);
-        let Some((army, n)) = target else {
-            plan_manage::note(
-                state,
-                "armies",
-                format!("{} new {template} division(s): no listed army stands with room ({}); the gather takes them", ids.len(), armies.join(", ")),
-            );
-            continue;
-        };
-        let room = (max - n) as usize;
-        let ids: Vec<String> = ids.into_iter().take(room.max(1)).collect();
-        let (ok, why) = state.act(
-            tools,
-            lease,
-            "hoi4_army_detach",
-            json!({"divisions": ids, "into": army}),
-            "tr",
-        )?;
-        if !ok {
-            state.skip(now, "trainroute", "all", 7 * DAY);
-            plan_manage::note(
-                state,
-                "armies",
-                format!("new {template} divisions to {army} refused, the gather takes them: {why}"),
-            );
+        if refused {
+            break;
         }
-        return Ok(Some(format!(
-            "trainees {} {template} -> {army}: {ok} {why}",
-            ids.len()
-        )));
     }
-    Ok(None)
+    if refused {
+        state.skip(now, "trainroute", "all", 7 * DAY);
+    }
+    if lines.is_empty() {
+        return Ok(None);
+    }
+    Ok(Some(lines.join("; ")))
 }
 
 /// 9. every division in an army of sensible size, generals only for real armies. At war it runs
@@ -19727,6 +19843,167 @@ mod tests {
         )
         .unwrap()
         .is_none());
+    }
+
+    /// pr193b (1939.02.17, hoi4_armies + hoi4_supply): 19 new Infanterie-Division and one
+    /// Panzer-Division (M) stood outside any army in province 3545 (state 66), the armour row
+    /// first in the plan; the step's two calls routed the armour only (one row a call). Every
+    /// row goes in the same call now, each to the nearest army it names with room under its
+    /// commander's limit, never over it.
+    #[test]
+    fn pr193b_every_training_row_routes_its_trainees_in_one_call_nearest_with_room() {
+        struct Game(RefCell<Vec<Value>>);
+        impl Tools for Game {
+            fn call(&self, name: &str, args: &Value) -> Result<Value> {
+                match name {
+                    "hoi4_supply" => {
+                        let mut rows: Vec<Value> = (0..19)
+                            .map(|i| json!({"id": format!("i{i}"), "template": "Infanterie-Division", "state_id": 66}))
+                            .collect();
+                        rows.push(
+                            json!({"id": "p0", "template": "Panzer-Division (M)", "state_id": 66}),
+                        );
+                        Ok(json!({"divisions": rows}))
+                    }
+                    "hoi4_army_detach" => {
+                        self.0.borrow_mut().push(args.clone());
+                        Ok(json!({"receipt": {"status": "Verified"}}))
+                    }
+                    _ => Ok(json!({})),
+                }
+            }
+        }
+        let mut loose: Vec<String> = (0..19).map(|i| format!("i{i}")).collect();
+        loose.push("p0".into());
+        let army = |name: &str, n: u64, main: i64| json!({"army": name, "division_count": n, "division_limit": 24, "main_state": main});
+        let roster = json!({"unassigned": loose, "armies": [
+            army("Panzergruppe Ost", 7, 67), army("Armee Pommern", 18, 63),
+            army("Armee Mitte", 23, 66), army("Armee West Süd", 20, 42),
+            army("Armee Süd", 19, 67), army("Armee Nord", 18, 5)]});
+        let plan = json!({"training": [
+            {"template": "Panzer-Division (M)", "deploy_state": 64,
+             "armies": ["Panzergruppe Nord", "Panzergruppe Ost", "Panzergruppe Süd"]},
+            {"template": "Infanterie-Division", "deploy_state": 66,
+             "armies": ["Armee Mitte", "Armee Süd", "Armee Weißrussland", "Armee Rhein",
+                        "Armee West Süd", "Armee Nord", "Armee Pommern"]}]});
+        let mut state = State::default();
+        // state centres (x, z): Mitte's 66 at the deploy province, Süd's 67 next, then 63, 5, 42
+        for (s, x) in [(66, 0.0), (67, 10.0), (63, 20.0), (5, 30.0), (42, 90.0)] {
+            state.centers.insert(s, (x, 0.0));
+        }
+        let tools = Game(RefCell::new(vec![]));
+        let line = route_trainees(&mut state, &tools, &plan, &roster, 24, "l", START)
+            .unwrap()
+            .unwrap();
+        let sent = tools.0.borrow();
+        let into: Vec<(String, usize)> = sent
+            .iter()
+            .map(|a| {
+                (
+                    text(&a["into"]).to_string(),
+                    a["divisions"].as_array().unwrap().len(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            into,
+            vec![
+                ("Panzergruppe Ost".to_string(), 1),
+                ("Armee Mitte".to_string(), 1),
+                ("Armee Süd".to_string(), 5),
+                ("Armee Pommern".to_string(), 6),
+                ("Armee Nord".to_string(), 6),
+                ("Armee West Süd".to_string(), 1),
+            ],
+            "{line}"
+        );
+        // nothing over the commander's limit, every trainee once
+        let mut all: Vec<String> = sent
+            .iter()
+            .flat_map(|a| a["divisions"].as_array().unwrap().clone())
+            .map(|v| v.as_str().unwrap().to_string())
+            .collect();
+        all.sort();
+        all.dedup();
+        assert_eq!(all.len(), 20);
+    }
+
+    /// Every army a row names is full (or not formed yet): the trainees go to the nearest standing
+    /// army of the same layout role with room, under its own commander's limit (a lower limit
+    /// than the plan's max is kept).
+    #[test]
+    fn trainees_go_to_the_nearest_army_of_their_role_when_the_named_ones_are_full() {
+        struct Game(RefCell<Vec<Value>>);
+        impl Tools for Game {
+            fn call(&self, name: &str, args: &Value) -> Result<Value> {
+                match name {
+                    "hoi4_supply" => Ok(json!({"divisions": [
+                        {"id": "a", "template": "Inf", "state_id": 66},
+                        {"id": "b", "template": "Inf", "state_id": 66},
+                        {"id": "c", "template": "Inf", "state_id": 66}]})),
+                    "hoi4_army_detach" => {
+                        self.0.borrow_mut().push(args.clone());
+                        Ok(json!({"receipt": {"status": "Verified"}}))
+                    }
+                    _ => Ok(json!({})),
+                }
+            }
+        }
+        let roster = json!({"unassigned": ["a", "b", "c"], "armies": [
+            {"army": "Armee Mitte", "division_count": 24, "division_limit": 24, "main_state": 66},
+            {"army": "Armee Nord", "division_count": 10, "division_limit": 12, "main_state": 5},
+            {"army": "Armee West", "division_count": 2, "division_limit": 24, "main_state": 42},
+            {"army": "Panzergruppe", "division_count": 2, "division_limit": 24, "main_state": 66}]});
+        let plan = json!({
+            "army_layout": [
+                {"name_hint": "Armee Mitte", "role": "strike"},
+                {"name_hint": "Armee Nord", "role": "strike"},
+                {"name_hint": "Armee West", "role": "strike"},
+                {"name_hint": "Panzergruppe", "role": "armour"}],
+            "training": [{"template": "Inf", "armies": ["Armee Mitte"]}]});
+        let mut state = State::default();
+        for (s, x) in [(66, 0.0), (5, 10.0), (42, 50.0)] {
+            state.centers.insert(s, (x, 0.0));
+        }
+        let tools = Game(RefCell::new(vec![]));
+        let line = route_trainees(&mut state, &tools, &plan, &roster, 24, "l", START)
+            .unwrap()
+            .unwrap();
+        assert!(line.contains("the nearest of its role"), "{line}");
+        let sent = tools.0.borrow();
+        assert_eq!(sent[0]["into"], json!("Armee Nord"));
+        assert_eq!(
+            sent[0]["divisions"],
+            json!(["a", "b"]),
+            "Nord's limit 12 leaves 2"
+        );
+        assert_eq!(sent[1]["into"], json!("Armee West"));
+        assert_eq!(sent[1]["divisions"], json!(["c"]));
+        assert_eq!(sent.len(), 2, "never into the armour of another role");
+    }
+
+    /// pr193b: in peace, with ticks a day or more apart, the lanes were owed every tick and the
+    /// war-first block (stations, armies) ran twice in 158 days. It is offered whenever it did not
+    /// act in the last tick and was last offered a game day ago or more.
+    #[test]
+    fn the_peace_housekeeping_is_offered_when_ticks_stand_a_day_apart() {
+        let mut round = super::Round::default();
+        round.lanes_turn(START);
+        assert!(
+            round.lanes_owed(START + 2 * DAY),
+            "the lanes are a day late"
+        );
+        assert!(peace_turn_due(&round, START + 2 * DAY), "never offered yet");
+        round.war_offered = Some(START + 2 * DAY);
+        assert!(!peace_turn_due(&round, START + 2 * DAY + 6));
+        assert!(peace_turn_due(&round, START + 3 * DAY));
+        round.war_acted(START + 3 * DAY, true);
+        assert!(
+            !peace_turn_due(&round, START + 5 * DAY),
+            "it acted last tick: the lanes have this one"
+        );
+        round.war_last = false;
+        assert!(peace_turn_due(&round, START + 5 * DAY));
     }
 
     #[test]
