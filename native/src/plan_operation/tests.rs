@@ -2116,18 +2116,42 @@ fn a_line_army_outside_the_group_before_the_war_forms_the_group_again_with_it() 
         Some(&json!({"armies": ["Mitte", "Sued"]})),
         "{groups:?}"
     );
-    // at war it is never regrouped
+    // at war, once the operation executes, it is never regrouped
     let game = Game::new();
     game.unit("Sued", |r| r["army_group"] = json!(null));
     let mut state = State {
         war_active: true,
         ..State::default()
     };
+    state.done.insert(key("op_pol", "exec"), START);
     burst(&mut state, &game, &plan, START);
     assert!(game
         .orders()
         .iter()
         .all(|(n, _)| n != "hoi4_army_group_create"));
+}
+
+#[test]
+fn p10a_a_line_army_formed_after_the_group_joins_it_at_war_before_the_operation_executes() {
+    // p10a (5 Dec 2026): op_france formed Army Group 1 on 1939.09.27 of the two armies present;
+    // Armee Weißrussland (09.28) and Armee Rhein (09.29) formed later, Germany stayed at war
+    // with France and Britain, and both stood outside the group to the end (10.24)
+    let mut plan = plan();
+    plan["operations"][1]["execute_on"] = json!("at_war_with:SOV");
+    let game = Game::new();
+    game.unit("Sued", |r| r["army_group"] = json!(null));
+    *game.enemies.borrow_mut() = vec!["ENG"];
+    let mut state = State {
+        war_active: true,
+        ..State::default()
+    };
+    burst(&mut state, &game, &plan, START);
+    assert_eq!(
+        group_creates(&game).first(),
+        Some(&json!({"armies": ["Mitte", "Sued"]})),
+        "{:?}",
+        game.orders()
+    );
 }
 
 #[test]
