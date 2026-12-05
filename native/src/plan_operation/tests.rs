@@ -10299,3 +10299,27 @@ fn pr9b_the_opening_writes_one_line_a_day_with_executed_armour_and_states_taken(
     )
     .is_some());
 }
+
+// builder 283c, s2aw (1940.04.09): the pre-declaration burst of Denmark's and Norway's declaration
+// executed op_france (execute_on at_war_with:HOL, HOL never at war) and op_lowlands; 9915 German
+// losses against 95 French in 14 days. The burst is for the declarations due now only.
+#[test]
+fn s2aw_a_declarations_burst_executes_only_the_operations_of_that_war() {
+    let france = json!({"id": "op_france", "enemies": ["FRA", "LUX", "BEL"], "execute_on": "at_war_with:HOL"});
+    let lowlands =
+        json!({"id": "op_lowlands", "enemies": ["BEL", "HOL"], "execute_on": "at_war_with:HOL"});
+    let denmark =
+        json!({"id": "op_weser_den", "enemies": ["DEN"], "execute_on": "at_war_with:DEN"});
+    let now = 60_796_756;
+    let mut state = State::default();
+    state.done.insert("preexec".into(), now);
+    // no target recorded: every operation, as before
+    assert!(pre_executing_op(&state, &france, now));
+    state.done.insert(format!("{PRE_FOR}DEN"), now);
+    state.done.insert(format!("{PRE_FOR}NOR"), now);
+    assert!(pre_executing_op(&state, &denmark, now));
+    assert!(!pre_executing_op(&state, &france, now));
+    assert!(!pre_executing_op(&state, &lowlands, now));
+    // the burst over, nothing
+    assert!(!pre_executing_op(&state, &denmark, now + PRE_EXECUTE + 1));
+}

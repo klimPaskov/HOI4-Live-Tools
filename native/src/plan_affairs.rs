@@ -1707,6 +1707,36 @@ pub fn declaration_near(
     near
 }
 
+/// The targets whose declaration of war is due now (as `declaration_near` with no look-ahead,
+/// not remembered): the pre-declaration burst executes only the operations against them
+/// (builder 283c, s2aw: Denmark's and Norway's declaration burst executed op_france).
+pub fn declarations_due(
+    state: &mut State,
+    tools: &dyn Tools,
+    plan: &Value,
+    now: GameHour,
+) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for item in list(plan, "diplomacy") {
+        if dip_action(text(&item["action"])).as_deref() != Some("declare_war") {
+            continue;
+        }
+        let target = dip_target(item);
+        if out.contains(&target)
+            || state
+                .done
+                .contains_key(&dip_key(item, "declare_war", &target))
+            || !super::plan_operation::awaiting_war_on(state, plan, &target)
+        {
+            continue;
+        }
+        if when_holds(state, tools, &item["when"], now) == Truth::True {
+            out.push(target);
+        }
+    }
+    out
+}
+
 /// Forgets every remembered `declaration_near` answer: the next call judges again.
 pub fn declaration_near_forget(state: &mut State) {
     state.done.retain(|k, _| !k.starts_with("declnear:"));
