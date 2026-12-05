@@ -100,10 +100,12 @@
 //!                `route_regions` [sea regions the transports cross, as navy missions write them]
 //!                go into `fleet`'s area before its invasion support (hoi4_fleet_region, one a tick;
 //!                `inv:<id>:reg:<region>`, `inv:<id>:route` when all are in); `execute_when` (a
-//!                predicate, e.g. at_war_with:NOR) holds the execute until it is true; before it
-//!                the order is tried as a pre-war order (hoi4_naval_invasion before_war) that
-//!                prepares in peace; a game that takes none (before_war_not_taken) makes the
-//!                staged army wait for the declaration and order then (`inv:<id>:prewar_refused`);
+//!                predicate, e.g. at_war_with:NOR) holds the order until it is true (1.20.1
+//!                keeps no landing order drawn in peace, 297P3): the staged army waits, re-read
+//!                every quarter day, and is ordered in the declaration's tick or the next;
+//!                `prewar_order: true` first tries a pre-war order (hoi4_naval_invasion
+//!                before_war); a game that takes none (before_war_not_taken) makes the staged
+//!                army wait the same way (`inv:<id>:prewar_refused`);
 //!                the clocks run from the declaration; `gates` {"convoys_per_division" (6, the game's
 //!                ESTIMATED_CONVOYS_PER_DIVISION), "patrol_days" (50: dominance grows 2% of its
 //!                target a day), "when" (e.g. naval_dominance:<region> >= 0.6 per route region,
@@ -1662,16 +1664,28 @@ fn invasion_step(
                         .entry(format!("inv:{id}:declared"))
                         .or_insert(now);
                 }
-                t if state.done.contains_key(&format!("inv:{id}:prewar_refused")) => {
+                // 297P3 (5 Dec 2026): the game keeps no landing order drawn in peace; the
+                // pre-war try is the entry's opt-in (`prewar_order: true`) for a build that
+                // does. Without it the staged army waits, and the wait re-reads every quarter
+                // day so the order is drawn in the declaration's tick or the next (297PW: the
+                // same tool path keeps the order at war)
+                t if state.done.contains_key(&format!("inv:{id}:prewar_refused"))
+                    || entry["prewar_order"] != json!(true) =>
+                {
                     note(
                         state,
                         &label,
                         format!(
-                            "{army} staged in state {from}; the game took no pre-war order: the order waits for execute_when ({})",
+                            "{army} staged in state {from}; {}: the order waits for execute_when ({})",
+                            if state.done.contains_key(&format!("inv:{id}:prewar_refused")) {
+                                "the game took no pre-war order"
+                            } else {
+                                "no landing order is kept in peace"
+                            },
                             t.label()
                         ),
                     );
-                    state.skip(now, "inv", &id, DAY);
+                    state.skip(now, "inv", &id, DAY / 4);
                     return Ok(None);
                 }
                 _ => before_war = true,
@@ -6684,7 +6698,7 @@ mod tests {
              "armies": ["Seelöwe"], "fleet": "Hochseeflotte", "prepare_days": 10,
              "route_regions": ["Skagerrak"],
              "gates": {"convoys_per_division": 6, "patrol_days": 50},
-             "execute_when": "date >= 1950.1.1",
+             "execute_when": "date >= 1950.1.1", "prewar_order": true,
              "follow_up": {"reinforce": ["Armee Nord"], "on_cut_off": "withdraw"}}]});
         let mut state = State::default();
         let at = |state: &mut State, d: i64| {
@@ -7085,7 +7099,7 @@ mod tests {
                 "target_province": 6115, "armies": ["Armee Garnison Ost"], "fleet": "Kriegsmarine",
                 "prepare_days": 50, "gates": {"convoys_per_division": 6, "patrol_days": 50},
                 "route_regions": ["Danish Belts", "Eastern North Sea"],
-                "execute_when": "date >= 1950.1.1", "stage_days": 30, "land_days": 30}],
+                "execute_when": "date >= 1950.1.1", "prewar_order": true, "stage_days": 30, "land_days": 30}],
             "operations": [{"id": "op_weser_den", "formations": [
                 {"army": "Armee Dänemark", "from": "Armee Garnison Ost"}]}]});
         let mut state = State::default();
@@ -7295,7 +7309,8 @@ mod tests {
             ("hoi4_states", landing("NOR")),
         ]);
         let plan = json!({"invasions": [{"id": "p", "from_state": 59, "target_state": 110,
-            "armies": ["Seelöwe"], "prepare_days": 50, "execute_when": "date >= 1950.1.1"}]});
+            "armies": ["Seelöwe"], "prepare_days": 50, "execute_when": "date >= 1950.1.1",
+            "prewar_order": true}]});
         let mut state = State::default();
         let at = |state: &mut State, d: i64, plan: &Value| {
             let now = START + d * DAY;
@@ -7324,6 +7339,38 @@ mod tests {
         assert!(out.contains("from 59 to state 110: true"));
         assert!(actions(&tools)[1].1.get("before_war").is_none());
         assert!(!state.done.contains_key("inv:p:aborted"));
+    }
+
+    /// 297P3/297PW (5 Dec 2026): the game keeps no landing order drawn in peace and keeps it at
+    /// war. By default the staged army waits without a pre-war try, and the order is drawn in
+    /// the declaration's tick or the next (the wait re-reads every quarter day).
+    #[test]
+    fn the_order_is_drawn_at_the_declaration_not_in_peace() {
+        let tools = fake(vec![
+            ("hoi4_overview", json!({"player": "GER"})),
+            ("hoi4_armies", invader(59, false)),
+            ("hoi4_states", landing("NOR")),
+        ]);
+        let plan = json!({"invasions": [{"id": "p", "from_state": 59, "target_state": 110,
+            "armies": ["Seelöwe"], "prepare_days": 50, "execute_when": "date >= 1950.1.1"}]});
+        let mut state = State::default();
+        let at = |state: &mut State, h: i64, plan: &Value| {
+            let now = START + h;
+            invasion_step(clocked(state, now), &tools, plan, "l", now).unwrap()
+        };
+        assert_eq!(at(&mut state, 0, &plan), None);
+        assert!(actions(&tools).is_empty(), "no order in peace");
+        assert!(state.military.notes["invasion:p"].contains("no landing order is kept in peace"));
+        assert_eq!(at(&mut state, 30 * DAY, &plan), None);
+        assert!(!state.done.contains_key("inv:p:aborted"));
+        // the declaration lands between two reads: the order follows within a quarter day
+        let mut declared = plan.clone();
+        declared["invasions"][0]["execute_when"] = json!("");
+        assert_eq!(at(&mut state, 30 * DAY + 1, &declared), None);
+        let out = at(&mut state, 30 * DAY + DAY / 4, &declared).unwrap();
+        assert!(out.contains("from 59 to state 110: true"), "{out}");
+        assert!(actions(&tools)[0].1.get("before_war").is_none());
+        assert!(state.done.contains_key("inv:p:declared"));
     }
 
     #[test]
