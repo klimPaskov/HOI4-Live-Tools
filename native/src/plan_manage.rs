@@ -249,6 +249,13 @@ pub(super) struct Memory {
     /// 230: bu193fa reopened it 19 times in six months, after any alert anywhere, and took
     /// nothing in 17).
     pub(super) decisions_held: Option<(String, String)>,
+    /// builder 243: the pending decisions as the last read showed them (present, enabled, timed)
+    /// and how many reads in a row found them so (each doubles the wait before an unforced read).
+    pub(super) decisions_sig: String,
+    pub(super) decisions_backoff: u32,
+    /// builder 243: the war and alert situation of the last read made while the plan wanted no
+    /// decision (that read is made again only when it moved).
+    pub(super) decisions_idle_situation: Option<String>,
     /// Whether hoi4_resources' pool slots 2 and 6 read as the Trade view's imported and exported
     /// columns in this run (compared whenever the view is read anyway): Some(true) lets the
     /// import-cut check judge from memory and open the view only for a cut; Some(false) or None
@@ -258,6 +265,9 @@ pub(super) struct Memory {
     /// (deficit, enemies, refusals, block). Its Trade view is not reopened while it reads the
     /// same (builder 230); the third field is what that read found.
     pub(super) trade_nothing: HashMap<String, (GameHour, String, String)>,
+    /// builder 243: a surplus resource whose sellers' read found no contract to cut a whole
+    /// civilian factory from: its imports and surplus then ("imported|surplus").
+    pub(super) trade_cut_nothing: HashMap<String, String>,
     /// The next priority line in turn for idle factories when no shortage is known.
     feed_turn: usize,
     /// Air wings seen training (pilot exercises) -> since when, and the wings whose training
@@ -270,6 +280,8 @@ pub(super) struct Memory {
     /// a day learned from two windows with different loads (the game stores no burn).
     train_window: Vec<(GameHour, f64)>,
     train_window_planes: i64,
+    /// The training wings of the current window (sorted names): the window ends when they change.
+    train_window_wings: String,
     train_rates: Vec<(i64, f64)>,
     train_burn: Option<f64>,
     /// `xp_budget` entries the pool could already pay, by id -> since when (plan_xp.rs: a hold
@@ -3832,6 +3844,30 @@ fn trade_judge_rule(
                 }
             }
         }
+        // builder 243 (pr193a: 'tungsten 1.0 short: left as a temporary deficit ... buying
+        // costs 0.80 civilian factories', judged after opening the Trade view for its sellers):
+        // when even the best price any seller can give does not pay for the lost output and no
+        // contract of it runs (nothing to cancel), the sellers cannot change the verdict, so the
+        // view is not opened
+        let importing = state.manage.trade_table.as_ref().map(|(_, t)| {
+            list(t, "resources")
+                .iter()
+                .find(|r| text(&r["resource"]) == resource.as_str())
+                .and_then(|r| r["imported"].as_f64())
+                .unwrap_or(0.0)
+                > 0.0
+        });
+        if short_factories > 0.0 && importing == Some(false) {
+            let cheapest = world.price.values().copied().fold(1.0, f64::min);
+            let (buy, said) =
+                worth_buying(deficit, short_factories, cheapest, civ_worth, world.block());
+            if !buy {
+                left.push(format!(
+                    "{resource} {deficit:.1} left as a temporary deficit: {said} at the best price any seller gives ({cheapest:.2}); its sellers are not read"
+                ));
+                continue;
+            }
+        }
         // a resource whose sellers were read and could be given no order is not read again
         // while nothing that decides it moved (builder 230: the Trade view opened with nothing
         // ordered in it)
@@ -4288,6 +4324,15 @@ fn trade_cut_step(
             kept.push(format!("{held}: kept, all needed"));
             continue;
         }
+        // builder 243: a surplus whose sellers were read and no contract could give back a whole
+        // civilian factory is not read again while its imports and surplus read the same
+        let memo = format!("{:.0}|{:.0}", row.imported, surplus.floor());
+        if state.manage.trade_cut_nothing.get(&row.resource) == Some(&memo) {
+            kept.push(format!(
+                "{held}: {surplus:.0} over the need, less than a whole civilian factory of any contract (its sellers' last read; imports and surplus unchanged, the Trade view is not reopened)"
+            ));
+            continue;
+        }
         let Ok(v) = tools.call(
             "hoi4_trade",
             &json!({"resource": row.resource, "lease_token": lease, "limit": 60}),
@@ -4302,11 +4347,19 @@ fn trade_cut_step(
                 row.resource.clone(),
                 country,
                 keep,
-                format!("{held}: cut {cut} ({why}), {freed} civilian factories back to construction"),
+                format!(
+                    "{held}: cut {cut} ({why}), {freed} civilian factories back to construction"
+                ),
             )),
-            None => kept.push(format!(
-                "{held}: {surplus:.0} over the need, less than a whole civilian factory of any contract"
-            )),
+            None => {
+                state
+                    .manage
+                    .trade_cut_nothing
+                    .insert(row.resource.clone(), memo);
+                kept.push(format!(
+                    "{held}: {surplus:.0} over the need, less than a whole civilian factory of any contract"
+                ))
+            }
         }
     }
     if !due_said.is_empty() {
@@ -6381,6 +6434,27 @@ pub(super) fn training_verdict(b: &TrainBudget, next_planes: i64) -> TrainVerdic
     let floor = b.floor * b.capacity;
     let full = b.capacity > 0.0 && b.stock >= b.capacity;
     let Some(rate) = b.rate else {
+        // builder 243 (pr193a: 'measuring the net fuel of 40 planes' for two months while 14
+        // wings stood): with a burn per plane known (learned, or the plan's
+        // `manage.air_training_burn`) the load is judged before any rate is measured, on the
+        // stock alone (no income counted): every plane training now and the next wing's
+        if let Some(burn) = b.burn {
+            let after = b.stock - burn * (b.planes_training + next_planes) as f64 * b.horizon_days;
+            return if after >= floor {
+                TrainVerdict::Add(format!(
+                    "fuel {:.0}; {} planes training at {burn:.2}/plane/day end the {:.1} days at {after:.0} (floor {floor:.0}, income not yet measured)",
+                    b.stock,
+                    b.planes_training + next_planes,
+                    b.horizon_days
+                ))
+            } else {
+                TrainVerdict::Keep(format!(
+                    "fuel budget: {} planes training at {burn:.2}/plane/day would end the {:.1} days at {after:.0}, under the floor {floor:.0}",
+                    b.planes_training + next_planes,
+                    b.horizon_days
+                ))
+            };
+        }
         // nothing measured yet: the first wing starts the measurement, more wait for it
         return if b.planes_training == 0 && b.stock >= floor {
             TrainVerdict::Add(format!(
@@ -6431,17 +6505,30 @@ pub(super) fn training_verdict(b: &TrainBudget, next_planes: i64) -> TrainVerdic
     }
 }
 
-/// The training budget's sample: a new window when the planes on training changed (the old window's rate is kept
+/// The training budget's sample: a new window when the wings on training changed (the old window's rate is kept
 /// with its load, and two loads give the burn per plane), else one more sample. Returns the current window's net
-/// fuel per day once it spans two game days.
-fn train_sample(state: &mut State, now: GameHour, stock: f64, planes: i64) -> Option<f64> {
+/// fuel per day once it spans two game days. The window follows the set of training wings, not their plane count:
+/// a wing refilled or losing a plane to an accident is the same load (builder 243, pr193b: the one training wing
+/// read 56, 61, 66, 72, 79, 84, 91, 98 planes in eight weekly snapshots, every change reset the window, so no rate
+/// and no burn was ever measured and no second wing started in six months).
+fn train_sample(
+    state: &mut State,
+    now: GameHour,
+    stock: f64,
+    planes: i64,
+    wings: &str,
+) -> Option<f64> {
     let m = &mut state.manage;
     let rate_of = |w: &[(GameHour, f64)]| {
         let (&(a, first), &(b, last)) = (w.first()?, w.last()?);
         let days = (b - a) as f64 / DAY as f64;
         (days >= 2.0).then(|| (last - first) / days)
     };
-    if planes != m.train_window_planes || m.train_window.is_empty() {
+    let same_wings = m.train_window_wings == wings;
+    if same_wings && !m.train_window.is_empty() {
+        m.train_window_planes = planes;
+    }
+    if !same_wings || m.train_window.is_empty() {
         if let Some(r) = rate_of(&m.train_window) {
             m.train_rates.retain(|(p, _)| *p != m.train_window_planes);
             m.train_rates.push((m.train_window_planes, r));
@@ -6451,6 +6538,7 @@ fn train_sample(state: &mut State, now: GameHour, stock: f64, planes: i64) -> Op
         }
         m.train_window = vec![(now, stock)];
         m.train_window_planes = planes;
+        m.train_window_wings = wings.to_string();
         return None;
     }
     if m.train_window.last().is_some_and(|(at, _)| *at < now) {
@@ -6626,8 +6714,13 @@ fn air_idle_step(
         .filter(|w| flies(w, "training"))
         .map(|w| w["aircraft"].as_i64().unwrap_or(0))
         .sum();
+    let training_set = {
+        let mut names = trained.clone();
+        names.sort();
+        names.join("|")
+    };
     let rate = match (stock, capacity, horizon) {
-        (Some(stock), Some(_), Some(_)) => train_sample(state, now, stock, planes),
+        (Some(stock), Some(_), Some(_)) => train_sample(state, now, stock, planes, &training_set),
         _ => None,
     };
     let usable = |w: &&Value| {
@@ -6752,7 +6845,12 @@ fn air_idle_step(
             rate,
             horizon_days: horizon,
             planes_training: planes,
-            burn: state.manage.train_burn,
+            // the burn learned in this run, else the plan's figure (measured or computed from
+            // the game's defines: training's share of a mission's fuel x FUEL_COST_MULT x the
+            // airframe's fuel use)
+            burn: state.manage.train_burn.or(m["air_training_burn"]
+                .as_f64()
+                .filter(|b| *b > 0.0 && b.is_finite())),
         };
         let next = wings
             .iter()
@@ -15664,19 +15762,105 @@ mod tests {
     fn two_training_loads_give_the_burn_per_plane() {
         let mut state = State::default();
         // 0 planes: +200/day over 3 days
-        assert_eq!(train_sample(&mut state, START, 30_000.0, 0), None);
-        train_sample(&mut state, START + DAY, 30_200.0, 0);
-        train_sample(&mut state, START + 3 * DAY, 30_600.0, 0);
+        assert_eq!(train_sample(&mut state, START, 30_000.0, 0, ""), None);
+        train_sample(&mut state, START + DAY, 30_200.0, 0, "");
+        train_sample(&mut state, START + 3 * DAY, 30_600.0, 0, "");
         // 500 planes on training: -100/day, so 300/day for 500 planes = 0.6 per plane
         assert_eq!(
-            train_sample(&mut state, START + 3 * DAY + 1, 30_600.0, 500),
+            train_sample(&mut state, START + 3 * DAY + 1, 30_600.0, 500, "JG"),
             None
         );
-        train_sample(&mut state, START + 4 * DAY + 1, 30_500.0, 500);
-        let r = train_sample(&mut state, START + 6 * DAY + 1, 30_300.0, 500).unwrap();
+        train_sample(&mut state, START + 4 * DAY + 1, 30_500.0, 500, "JG");
+        let r = train_sample(&mut state, START + 6 * DAY + 1, 30_300.0, 500, "JG").unwrap();
         assert!((r + 100.0).abs() < 1.0, "{r}");
         let burn = state.manage.train_burn.unwrap();
         assert!((burn - 0.6).abs() < 0.01, "{burn}");
+    }
+
+    /// builder 243, pr193b (1938.09-10): the one training wing (JG 136) read 56, 61, 66, 72, 79
+    /// planes a week apart while the stock fell 243-641 a day; each refill reset the window, so
+    /// no rate was ever measured. The same wings are the same load: the rate is measured.
+    #[test]
+    fn a_refilled_training_wing_keeps_its_fuel_window() {
+        let mut state = State::default();
+        assert_eq!(
+            train_sample(&mut state, START, 406_475.0, 66, "JG 136"),
+            None
+        );
+        train_sample(&mut state, START + 8 * DAY, 402_334.0, 72, "JG 136");
+        let r = train_sample(&mut state, START + 16 * DAY, 397_207.0, 79, "JG 136").unwrap();
+        assert!((r + 579.0).abs() < 2.0, "{r}");
+        // another wing joins: a new window
+        assert_eq!(
+            train_sample(
+                &mut state,
+                START + 17 * DAY,
+                396_600.0,
+                160,
+                "JG 136|KG 154"
+            ),
+            None
+        );
+    }
+
+    /// builder 243, pr193a 1936.01.01: 15 wings, the stock 297,201 of 371,500, the floor 0.546,
+    /// no window measured yet. With the plan's burn per training plane (film179 measured 0.75-0.9)
+    /// every wing the stock carries starts in the first pass, not one wing while 'measuring'.
+    #[test]
+    fn the_plans_burn_starts_the_wings_before_any_rate_is_measured() {
+        let wings: Vec<Value> = [
+            ("Jagdgeschwader 136", 52, 40),
+            ("Kampfgeschwader 154", 52, 82),
+            ("Jagdgeschwader 134", 57, 60),
+            ("Kampfgeschwader 152", 57, 80),
+            ("Jagdgeschwader 132", 64, 79),
+            ("KG 1 'Hindenburg'", 64, 80),
+        ]
+        .iter()
+        .map(|(n, s, p)| {
+            json!({"wing": n, "aircraft_type": "small_plane_airframe_0", "aircraft": p,
+                   "air_base": {"state_id": s}, "missions": [], "region": null})
+        })
+        .collect();
+        let read = || {
+            fake(vec![
+                ("hoi4_air", json!({"wings": wings.clone()})),
+                (
+                    "hoi4_resources",
+                    json!({"fuel": {"ratio": 0.8, "stock": 297_201.0, "capacity": 371_500.0}}),
+                ),
+            ])
+        };
+        let mut plan = json!({"manage": {"fuel_floor": 0.3, "air_training_fuel": 0.546,
+            "air_training_days": 42.9}});
+        // without a burn: one wing, to measure
+        let tools = read();
+        let mut state = State::default();
+        let out = air_idle_step(&mut state, &tools, &plan, "l", START)
+            .unwrap()
+            .unwrap();
+        assert!(out.contains("Jagdgeschwader 136 trains"), "{out}");
+        // with the plan's burn: all six in one pass, one order per base
+        plan["manage"]["air_training_burn"] = json!(0.9);
+        let tools = read();
+        let mut state = State::default();
+        let out = air_idle_step(&mut state, &tools, &plan, "l", START)
+            .unwrap()
+            .unwrap();
+        assert!(out.starts_with("air 6 wings (421 planes) train"), "{out}");
+        assert_eq!(actions(&tools).len(), 3);
+        // a stock the six would take under the floor: only as many as it carries
+        let b = TrainBudget {
+            stock: 210_000.0,
+            capacity: 371_500.0,
+            floor: 0.546,
+            rate: None,
+            horizon_days: 42.9,
+            planes_training: 0,
+            burn: Some(0.9),
+        };
+        assert!(matches!(training_verdict(&b, 100), TrainVerdict::Add(_)));
+        assert!(matches!(training_verdict(&b, 421), TrainVerdict::Keep(_)));
     }
 
     #[test]
@@ -19057,6 +19241,60 @@ mod tests {
             trade_decide(&w, &fresh, 0.0, (true, String::new())),
             Some(TradeAct::Cancel(..))
         ));
+    }
+
+    /// builder 243, pr193a: "tungsten 1.0 short: left as a temporary deficit: deficit 1.0 costs
+    /// about 0.1 factories of output on 2 short; buying costs 0.80 civilian factories", judged
+    /// after opening its sellers; and steel 3 over its need on a 16-unit contract (no whole factory
+    /// to give back) read again every judgement. Neither opens the seller view now.
+    #[test]
+    fn sellers_that_cannot_change_the_verdict_are_not_read() {
+        let tools = fake(vec![
+            (
+                "hoi4_auto_import",
+                json!({"auto_import": {"enabled": false}}),
+            ),
+            (
+                "hoi4_resources",
+                json!({"resources": {"tungsten": {"shortage": {"short": true, "deficit": 1.0}}},
+                       "fuel": {"ratio": 0.9}}),
+            ),
+            (
+                "hoi4_production_shortages",
+                json!({"lines": [{"equipment": "artillery_equipment_1", "factories": 2,
+                                  "short_of": ["tungsten"]}]}),
+            ),
+            (
+                "hoi4_trade",
+                json!({"resources": [
+                        {"resource": "steel", "balance": 3, "produced": 300, "imported": 16},
+                        {"resource": "tungsten", "balance": -1, "produced": 6, "imported": 0}],
+                       "partners": [
+                        {"country": "Sweden", "delivered_over_contracted": "16/16",
+                         "available": "16/60", "convoys": "0"}]}),
+            ),
+        ]);
+        let plan = json!({"trade": {"judge": {"on": true, "names": {"SWE": "Sweden"},
+            "discounts": {"SWE": -0.2}}}});
+        let sellers_read = |r: &str| {
+            tools
+                .calls
+                .borrow()
+                .iter()
+                .filter(|(n, a)| n == "hoi4_trade" && a["resource"] == r)
+                .count()
+        };
+        let mut state = State::default();
+        state.done.insert("tradej:auto_off".into(), START);
+        trade_judge_rule(&mut state, &tools, &plan, "l", START).unwrap();
+        assert_eq!(sellers_read("tungsten"), 0);
+        assert_eq!(sellers_read("steel"), 1);
+        let n = note_of(&state, "trade").unwrap_or_default();
+        assert!(n.contains("its sellers are not read"), "{n}");
+        // the next judgement: steel's imports and surplus read the same: not reopened
+        trade_judge_rule(&mut state, &tools, &plan, "l", START + 7 * DAY).unwrap();
+        assert_eq!(sellers_read("steel"), 1);
+        assert!(actions(&tools).is_empty(), "{:?}", actions(&tools));
     }
 
     #[test]
