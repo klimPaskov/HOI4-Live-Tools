@@ -9779,10 +9779,29 @@ impl MacClock {
                 }
             };
             let retry = actions.receipt_exists(id);
-            if !retry {
+            // builder 241: an army abroad (volunteers) has no card in the bar: its execute or stop
+            // goes by command (family orders: COrderExecuteCommand on the whole plan), never by
+            // clicks on other cards looking for it (pr193a: 'Legion Condor executes its front'
+            // answered "Army card not shown" six times from 1936.08 to 1937.01)
+            let abroad = ui::read(process, |r, i| armies::abroad(r, i, army)).unwrap_or(false);
+            let mut exec_route = if abroad {
+                Some(inproc::route("orders").ok_or_else(|| {
+                    Error::new(
+                        "army_abroad_no_card",
+                        format!(
+                            "{army} stands abroad (its divisions are in another country's list) and has no card in the bar; its plan is executed by command (in-process family orders), which is not usable here{}",
+                            inproc::os_unavailable().map(|r| format!(": {r}")).unwrap_or_default()
+                        ),
+                    )
+                })?)
+            } else {
+                None
+            };
+            if !retry && exec_route.is_none() {
                 self.keys.preflight()?;
             }
             let action = json!({"kind":"army_plan","army":army,"execute":run});
+            let module_reply: std::cell::RefCell<Value> = std::cell::RefCell::new(Value::Null);
             let mut settle = || {
                 let now = state()?;
                 let unexecuted = if now == run { idle()? } else { Vec::new() };
@@ -9798,13 +9817,23 @@ impl MacClock {
             };
             let mut dispatch = || {
                 authority.authorize(token, &epoch)?;
+                if let Some(ch) = exec_route.as_mut() {
+                    let reply = execute_in_process(process, ch, army, run)?;
+                    *module_reply.borrow_mut() = reply;
+                    return Ok(());
+                }
                 armies::execute(process, keys, army, run)
             };
             let receipt = actions.execute(id, &epoch, action, &mut settle, &mut dispatch)?;
-            return Ok(match mode_receipt {
+            let mut out = match mode_receipt {
                 Some(mode) => json!({"receipt":receipt,"mode_receipt":mode}),
                 None => json!({"receipt":receipt}),
-            });
+            };
+            let reply = module_reply.borrow().clone();
+            if !reply.is_null() {
+                out["in_process"] = reply;
+            }
+            return Ok(out);
         }
         if name == "hoi4_army_front" {
             allowed(
@@ -11698,6 +11727,51 @@ fn assign_order_in_process(
 /// (orders2.new_root, bound to the theatre front section holding the chain) per chain (or one orders.set_path on
 /// `replace_order`, the first chain).
 /// The journal's settle (one more battle-plan order on the army, from the external read) stays the authority.
+/// builder 241: execute (`run`) or stop the whole battle plan of `army` by command (family orders,
+/// `orders.execute` with order id 0), for an army with no card in the bar (volunteers abroad). The
+/// game's own check decides; the caller reads the plan back (armies::executing reads the plan's
+/// orders when the card is not shown).
+fn execute_in_process(
+    process: &dyn Process,
+    ch: &mut inproc::Channel,
+    army: &str,
+    run: bool,
+) -> Result<Value> {
+    if ui::read(process, |r, i| armies::orders(r, i, army))? == 0 {
+        return Err(Error::new(
+            "invalid_target",
+            "This army has no battle plan; draw a front line first",
+        ));
+    }
+    let group = ui::read(process, |r, i| armies::group_address(r, i, army))?;
+    let req = inproc_orders::request("orders.execute", group, 0, &[], None, Some(i64::from(run)))?;
+    let reply = ch.orders_post(req)?;
+    if inproc::game_refused(&reply) {
+        return Err(Error::new(
+            "execute_refused",
+            format!(
+                "the game's own check refused the {}: {}",
+                if run { "execute" } else { "stop" },
+                reply["reason"].as_str().unwrap_or("?")
+            ),
+        ));
+    }
+    if !inproc::all_posted(&reply) {
+        return Err(Error::new(
+            "inproc_refused",
+            format!(
+                "the module did not post the {}: {}",
+                if run { "execute" } else { "stop" },
+                reply["reason"]
+                    .as_str()
+                    .or(reply["error"].as_str())
+                    .unwrap_or("?")
+            ),
+        ));
+    }
+    Ok(reply)
+}
+
 fn front_in_process(
     process: &dyn Process,
     ch: &mut inproc::Channel,
