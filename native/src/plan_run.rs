@@ -17122,7 +17122,15 @@ pub fn run(
     }
     let reason = loop {
         let plan = read_plan(plan_path)?;
-        state.plan_version.read(plan_path, &plan);
+        // the trace of a revision (builder 264): a new version in force, and the reviewer's outcomes
+        if let Some(change) = state.plan_version.read(plan_path, &plan) {
+            crate::watch::feed().note("plan_revised", false, change);
+        }
+        if let Some(dir) = plan_path.parent() {
+            for row in state.plan_version.relay(dir) {
+                crate::watch::feed().note("revision_outcome", false, row);
+            }
+        }
         let now = game_hour(state, tools);
         if !state.persist.restored && now > 0 {
             restore_memory(state, tools, &plan, plan_path, now);
