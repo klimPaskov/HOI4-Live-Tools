@@ -367,9 +367,14 @@ pub(super) fn dismiss_notices(process: &dyn Process, keys: &dyn GameInput) -> Re
         let (x, y) = target.center();
         keys.click((1920, 1080), x, y)?;
         let before = shown.len();
-        match wait(process, "dismiss notice", |r, i| {
-            Ok(notices(r, i)?.len() < before)
-        }) {
+        // builder 286c: a notice that took the click closed within 106 ms in every case seen
+        // (19 over five legs); a miss waited the full 3 s stage (16 times) before the next try
+        match wait_up_to(
+            process,
+            "dismiss notice",
+            Duration::from_millis(800),
+            |r, i| Ok(notices(r, i)?.len() < before),
+        ) {
             Ok(()) => {
                 cleared += 1;
                 misses = 0;
@@ -818,6 +823,12 @@ fn close_menu_drawn(process: &dyn Process, keys: &dyn GameInput) -> Result<()> {
     }
     Ok(())
 }
+/// builder 286c: per strategic mode (navy, air), whether the first slot (F1) took it off after its
+/// own key did not; then the first slot goes first (see [`leave_strategic_modes`]).
+static FIRST_SLOT_LEAVES: [std::sync::atomic::AtomicBool; 2] = [
+    std::sync::atomic::AtomicBool::new(false),
+    std::sync::atomic::AtomicBool::new(false),
+];
 /// A map-mode read (true while the mode is on).
 type ModeRead = dyn Fn(&Reader<'_>, u64) -> Result<bool>;
 /// Leave the Strategic Navy (F2) and Strategic Air (F3) map modes, each read first and pressed
@@ -832,9 +843,30 @@ pub(super) fn leave_strategic_modes(process: &dyn Process, keys: &dyn GameInput)
     };
     let modes: [(u16, &ModeRead); 2] = [(vk::F2, &super::navalui::navy_mode), (vk::F3, &air)];
     let mut free = true;
-    for (key, on) in modes {
+    for (slot, (key, on)) in modes.into_iter().enumerate() {
         if !read(process, on).unwrap_or(false) {
             continue;
+        }
+        // builder 286c: once this mode's own key left it on and the first slot then took it off,
+        // the first slot goes first (still only for a mode read on): pr9b, p10a, s2aw, s1pol and
+        // pr9a (5 Dec 2026): all 28 orders that left a strategic mode waited the 1.5 s for the own
+        // key and then took F1 (hoi4_air_wing_create, hoi4_fleet_mission, hoi4_fleet_split)
+        if FIRST_SLOT_LEAVES[slot].load(std::sync::atomic::Ordering::Relaxed) {
+            super::mapmode::press_slot(process, keys, vk::F1)?;
+            if wait_up_to(
+                process,
+                "map mode off by the first slot",
+                Duration::from_millis(1500),
+                |r, i| Ok(!on(r, i)?),
+            )
+            .is_ok()
+            {
+                continue;
+            }
+            FIRST_SLOT_LEAVES[slot].store(false, std::sync::atomic::Ordering::Relaxed);
+            if !read(process, on).unwrap_or(false) {
+                continue;
+            }
         }
         super::mapmode::press_slot(process, keys, key)?;
         if wait_up_to(
@@ -847,13 +879,15 @@ pub(super) fn leave_strategic_modes(process: &dyn Process, keys: &dyn GameInput)
         {
             // the slot key did not toggle it: the first slot (the default map mode) once
             super::mapmode::press_slot(process, keys, vk::F1)?;
-            free &= wait_up_to(
+            let off = wait_up_to(
                 process,
                 "map mode off",
                 Duration::from_millis(1500),
                 |r, i| Ok(!on(r, i)?),
             )
             .is_ok();
+            FIRST_SLOT_LEAVES[slot].store(off, std::sync::atomic::Ordering::Relaxed);
+            free &= off;
         }
     }
     Ok(free)

@@ -4,7 +4,7 @@
 //! the options grid (the engine lays the grid out from the window's .gui).
 //! Only the newest window (drawn on top) is answered; verified when exactly
 //! that event window closes.
-use super::ui::{close_menu, read, settled, wait};
+use super::ui::{close_menu, read, settled, wait_up_to};
 use crate::{
     error::{Error, Result},
     game,
@@ -715,6 +715,12 @@ pub(super) fn choose(
     }
 }
 
+/// How long an answered event's window may take to close (builder 286c): the answers that closed
+/// took 69 ms at the median and 861 ms at most over pr9a, pr9b, s1pol, s2aw and p10a (38
+/// answers); the 3 s stage wait cost 3 s on each of the 17 that did not (14 of them refused
+/// anyway, 9 news windows clicked again).
+const ANSWERED_WAIT: std::time::Duration = std::time::Duration::from_millis(1500);
+
 /// Click option `option` of `open[at]` and wait until exactly that window closes.
 fn click_option(
     process: &dyn Process,
@@ -730,18 +736,20 @@ fn click_option(
             // The window fades in; capture again until its bars are drawn.
             let mut bands = Vec::new();
             let mut centre = centre;
-            for attempt in 0..9 {
+            // builder 286c: captured every 125 ms (was 250 ms, 9 times) for the same 2.25 s: the
+            // window's fade-in sets the wait, the poll only its rounding (pr9b: 5 polls, 1.25 s)
+            for attempt in 0..18 {
                 // A hovered or lit button is brighter and a window drawn beside
                 // other panels may sit a little off the expected centre.
-                let threshold = if attempt < 3 { 270 } else { 360 };
-                let shift = [0.0, 25.0, -25.0][attempt % 3];
+                let threshold = if attempt < 6 { 270 } else { 360 };
+                let shift = [0.0, 25.0, -25.0][(attempt / 2) % 3];
                 bands =
                     dark_bands_with(&keys.capture(GAME)?, centre + shift, half, from, threshold);
                 if bands.len() >= top.options.len() {
                     centre += shift;
                     break;
                 }
-                crate::phase::sleep(std::time::Duration::from_millis(250));
+                crate::phase::sleep(std::time::Duration::from_millis(125));
             }
             if bands.len() < top.options.len() {
                 return Err(Error::new(
@@ -780,7 +788,7 @@ fn click_option(
     };
     for _ in 0..solo.len() {
         keys.click(GAME, x, y)?;
-        match wait(process, "event answered", answered) {
+        match wait_up_to(process, "event answered", ANSWERED_WAIT, answered) {
             Ok(()) => return Ok(()),
             Err(e) if e.code == "input_readback_failed" => {
                 let now = read(process, open_events)?;
@@ -797,7 +805,7 @@ fn click_option(
         }
     }
     keys.click(GAME, x, y)?;
-    match wait(process, "event answered", answered) {
+    match wait_up_to(process, "event answered", ANSWERED_WAIT, answered) {
         Ok(()) => Ok(()),
         // A news window still fading in can drop the first click (the plan loop's retry always
         // worked, live 6 Nov 2026): click the same option once more while it is still open.
@@ -808,7 +816,7 @@ fn click_option(
                 return Ok(());
             }
             keys.click(GAME, x, y)?;
-            wait(process, "event answered", answered)
+            wait_up_to(process, "event answered", ANSWERED_WAIT, answered)
         }
         Err(e) => Err(e),
     }

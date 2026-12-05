@@ -289,6 +289,31 @@ fn the_snapshot_is_shared_and_an_order_forgets_only_what_its_family_moves() {
     assert!(read_survives("hoi4_research_start", "hoi4_armies"));
     assert!(!read_survives("hoi4_research_start", "hoi4_research"));
     assert!(read_survives("hoi4_army_move", "hoi4_province_graph"));
+    // builder 286c, p10a: an army's order keeps the economy, research and air reads (13 supply
+    // reads in one tick of 10-19 army orders), never the armies, wars, battles or events
+    for read in [
+        "hoi4_supply",
+        "hoi4_states",
+        "hoi4_stockpile",
+        "hoi4_trade",
+        "hoi4_research",
+    ] {
+        assert!(read_survives("hoi4_army_plan", read), "{read}");
+    }
+    for read in [
+        "hoi4_armies",
+        "hoi4_wars",
+        "hoi4_battles",
+        "hoi4_events",
+        "hoi4_alerts",
+    ] {
+        assert!(!read_survives("hoi4_army_offensive", read), "{read}");
+    }
+    // the economy and research reads are shared longer in a tick than the armies' and events'
+    assert_eq!(tick_read_fresh("hoi4_supply"), TICK_SLOW_FRESH);
+    assert_eq!(tick_read_fresh("hoi4_research"), TICK_SLOW_FRESH);
+    assert_eq!(tick_read_fresh("hoi4_armies"), TICK_READ_FRESH);
+    assert_eq!(tick_read_fresh("hoi4_events"), TICK_READ_FRESH);
 }
 
 #[test]
