@@ -10146,3 +10146,179 @@ fn a_declaration_no_longer_due_clears_its_hold_for_the_next_war() {
     assert!(!state.done.contains_key(PREDECL_FIRST));
     assert!(!state.done.contains_key("predecl:Armee Pommern"));
 }
+
+// THE DECISIVE OBJECTIVE (seat 293, after pr193c, c287a and w189a)
+
+/// pr193c's France on 1940.06.09 as a small graph: we stand in Champagne 18 (3560); Picardy
+/// 785 and Paris 16 lie open beyond it, Centre 24 behind Paris; Alsace 28 has a fort on every
+/// way in (549, 11502: bunker 10 in the 1.20.1 history) and Brittany 14 is not in the read.
+fn decisive_france_graph() -> HashMap<i64, ground::Prov> {
+    let fort = |p: i64, borders: &[(i64, f64)]| {
+        let mut r = graph_row(p, 28, "hills", borders);
+        r["forts_in_history"] = json!([{"building": "bunker", "level": 10.0}]);
+        r
+    };
+    ground::read_graph(&json!({"provinces": [
+        graph_row(3560, 18, "plains", &[(549, -0.6), (11606, 0.0), (3447, 0.0)]),
+        graph_row(3447, 785, "plains", &[(3560, 0.0), (11606, 0.0)]),
+        graph_row(11606, 16, "plains", &[(3560, 0.0), (3447, 0.0), (512, 0.0)]),
+        graph_row(512, 24, "plains", &[(11606, 0.0)]),
+        fort(549, &[(3560, -0.6), (11502, 0.0)]),
+        fort(11502, &[(549, 0.0), (9575, 0.0)]),
+        graph_row(9575, 42, "plains", &[(11502, 0.0)])]}))
+}
+
+fn france_land() -> HashSet<i64> {
+    [16, 28, 785, 24, 14, 17].into_iter().collect()
+}
+
+#[test]
+fn alsace_is_behind_forts_while_lorraine_is_french_and_open_from_behind_once_it_is_ours() {
+    // 1.20.1 map (scripts/hoi4facts/mapgraph.py): Alsace 28's provinces and their borders out of
+    // the state; bunker 10 on all but 1346 (mountain), which borders only Lorraine 17
+    let fort = |p: i64, borders: &[(i64, f64)]| {
+        let mut r = graph_row(p, 28, "hills", borders);
+        r["forts_in_history"] = json!([{"building": "bunker", "level": 10.0}]);
+        r
+    };
+    let g = ground::read_graph(&json!({"provinces": [
+        fort(549, &[(563, 0.0), (3530, 0.0), (1346, 0.0)]),
+        fort(3629, &[(11516, 0.0), (11531, 0.0)]),
+        fort(9559, &[(5291, 0.0), (9575, 0.0), (11516, 0.0)]),
+        graph_row(1346, 28, "mountain", &[(521, 0.0), (11516, 0.0), (549, 0.0)]),
+        graph_row(563, 42, "plains", &[(549, 0.0)]),
+        graph_row(11531, 42, "plains", &[(3629, 0.0)]),
+        graph_row(9575, 42, "plains", &[(9559, 0.0)]),
+        graph_row(3530, 978, "plains", &[(549, 0.0)]),
+        graph_row(5291, 18, "hills", &[(9559, 0.0)]),
+        graph_row(521, 17, "plains", &[(1346, 0.0)]),
+        graph_row(11516, 17, "forest", &[(1346, 0.0), (3629, 0.0), (9559, 0.0)])]}));
+    assert!(fortified_states(&g, &france_land()).contains(&28));
+    let lorraine_ours: HashSet<i64> = [16, 28, 785, 24, 14].into_iter().collect();
+    assert!(!fortified_states(&g, &lorraine_ours).contains(&28));
+}
+
+#[test]
+fn pr193c_france_at_half_its_surrender_paris_is_decisive_and_the_maginot_is_left_alone() {
+    let g = decisive_france_graph();
+    let fortified = fortified_states(&g, &france_land());
+    assert!(fortified.contains(&28), "{fortified:?}");
+    assert!(!fortified.contains(&18) && !fortified.contains(&16) && !fortified.contains(&42));
+    let allowed = |_: i64| true;
+    let infrastructure = |_: i64| None;
+    let enemy = |_: i64| 0.0;
+    let gr = ground::Ground {
+        g: &g,
+        allowed: &allowed,
+        infrastructure: &infrastructure,
+        enemy: &enemy,
+    };
+    let costs = ground::state_costs(&gr, &[3560], &ground::INFANTRY);
+    // pr193c 06.09: progress 0.497 with Pas de Calais 29 (308) and Champagne 18 (122) held
+    let need = decisive_need(430.0, 4578.0, Some(0.497), 0.3);
+    assert!((need - 435.2).abs() < 1.0, "{need}");
+    // worth from the 1.20.1 state files: 1 a province + 10 a victory point
+    let rows = vec![
+        (16, 509.0),
+        (28, 208.0),
+        (785, 55.0),
+        (24, 259.0),
+        (14, 270.0),
+    ];
+    let (set, off) = decisive_pick(&rows, &costs, &fortified, need);
+    assert_eq!(set.first(), Some(&16), "Paris first: {set:?} {costs:?}");
+    assert!(!set.contains(&28), "{set:?}");
+    assert!(off.contains(&28), "the Maginot is left alone: {off:?}");
+    assert!(off.contains(&14), "no way read to Brittany: {off:?}");
+    assert!(
+        !off.contains(&785),
+        "Picardy, on the way, stays open: {off:?}"
+    );
+    assert!(!off.contains(&16));
+}
+
+#[test]
+fn at_the_declaration_the_decisive_set_covers_the_limit_share_and_still_leaves_the_forts() {
+    let g = decisive_france_graph();
+    let fortified = fortified_states(&g, &france_land());
+    let allowed = |_: i64| true;
+    let infrastructure = |_: i64| None;
+    let enemy = |_: i64| 0.0;
+    let gr = ground::Ground {
+        g: &g,
+        allowed: &allowed,
+        infrastructure: &infrastructure,
+        enemy: &enemy,
+    };
+    let costs = ground::state_costs(&gr, &[3560], &ground::INFANTRY);
+    // nothing held, no progress read: the plan's limit share of all the worth
+    let need = decisive_need(0.0, 2000.0, None, 0.3);
+    assert!((need - 600.0).abs() < 1e-9);
+    let rows = vec![(16, 509.0), (28, 208.0), (785, 55.0), (24, 259.0)];
+    let (set, off) = decisive_pick(&rows, &costs, &fortified, need);
+    assert!(set.contains(&16) && set.contains(&24), "{set:?}");
+    assert!(off.contains(&28) && !set.contains(&28), "{set:?} {off:?}");
+}
+
+#[test]
+fn a_country_behind_forts_everywhere_is_still_attacked_where_it_must_be() {
+    // only fortified states: the open ones cannot cover the need, so the forts enter the set
+    let g = decisive_france_graph();
+    let fortified = fortified_states(&g, &france_land());
+    let mut costs = HashMap::new();
+    costs.insert(28, 5.0);
+    let (set, off) = decisive_pick(&[(28, 208.0)], &costs, &fortified, 100.0);
+    assert_eq!(set, vec![28]);
+    assert!(off.is_empty());
+}
+
+#[test]
+fn with_no_ground_read_the_decisive_objective_restricts_nothing() {
+    let (set, off) = decisive_pick(
+        &[(16, 509.0), (28, 208.0)],
+        &HashMap::new(),
+        &HashSet::new(),
+        100.0,
+    );
+    assert!(set.is_empty() && off.is_empty());
+}
+
+#[test]
+fn a_line_aimed_only_at_left_alone_states_turns_to_the_decisive_state() {
+    // pr193c 06.02: Panzergruppe Ost's arrow [28, 18] (plan_state spearfor 28) and the stuck
+    // point at 549; with 28 left alone its line keeps 18, and a line of [28] alone turns to Paris
+    let mut state = State::default();
+    state.done.insert("op:op_france:decisive:0".into(), 16);
+    state.done.insert("op:op_france:decisiveoff:28".into(), 1);
+    let u = Unit {
+        name: "Panzergruppe Ost".into(),
+        role: Role::Mobile,
+        members: vec![],
+        enemy: "FRA".into(),
+        own_states: vec![],
+        click: None,
+        line: vec![28, 18],
+        anchor: None,
+        spear: true,
+        side: None,
+        own_enemy: false,
+        ring: false,
+        path: vec![],
+        enemies: vec![],
+    };
+    let roster = json!({"armies": []});
+    assert_eq!(
+        decisive_trim(&mut state, &roster, "op_france", &u, vec![28, 18]),
+        vec![18]
+    );
+    assert_eq!(
+        decisive_trim(&mut state, &roster, "op_france", &u, vec![28]),
+        vec![16]
+    );
+    assert_eq!(
+        decisive_trim(&mut state, &roster, "op_france", &u, vec![16, 785]),
+        vec![16, 785]
+    );
+    assert!(decisive_off(&state, "op_france", 28));
+    assert!(!decisive_off(&state, "op_france", 785));
+}

@@ -4902,6 +4902,10 @@ fn one(
         }
         // the force a finished operation handed on gets its line on the capitulation path
         joined_line(state, tools, plan, id, op, roster, &at_war, now);
+        // THE DECISIVE OBJECTIVE: the states that end each enemy's war; every attack aims there
+        decisive_line(
+            state, tools, plan, id, op, &units, roster, wars, &at_war, now,
+        );
         if let Some(line) = reserves(
             state,
             tools,
@@ -8160,6 +8164,329 @@ fn joined_line(
     );
 }
 
+/// THE DECISIVE OBJECTIVE (pure): which of an enemy's unheld states end its war and which the
+/// operation leaves alone. `rows` are (state, worth) of the enemy's own land still held by its
+/// side (worth 1 a province + 10 a victory point: the surrender formula's measure), `costs` the
+/// ground's cost from where our force stands (`ground::state_costs`: movement, terrain, rivers,
+/// forts, the enemy seen), `fortified` the states whose every way in crosses a fort, `need` the
+/// worth still to take for the capitulation. The set: the unfortified states by worth over cost
+/// until `need` is covered, then the next one as the margin; fortified states only when the open
+/// ones cannot cover it. Off: every row the set does not need: a fortified state outside the
+/// set, a state no way reaches, and a state that costs more to reach than the dearest of the
+/// set (a state on the way to the set costs less, so the way stays open). Empty set and off
+/// when no cost was read (nothing is restricted then). pr193c (4 Dec 2026): from 06.09 France
+/// stood at 0.497 of its surrender with Paris (worth 509, enough alone) attacked by 2 divisions
+/// while 4 of 13 battles were fought in Alsace behind the Maginot (fort 10 on every way in) and
+/// the group's deep offensive aimed at 23 French states; +0.007 in the last week for 40,700 own
+/// casualties.
+fn decisive_pick(
+    rows: &[(i64, f64)],
+    costs: &HashMap<i64, f64>,
+    fortified: &HashSet<i64>,
+    need: f64,
+) -> (Vec<i64>, Vec<i64>) {
+    if costs.is_empty() {
+        return (Vec::new(), Vec::new());
+    }
+    let mut scored: Vec<(f64, i64, f64, bool)> = rows
+        .iter()
+        .filter(|(_, w)| *w > 0.0)
+        .filter_map(|(s, w)| {
+            let c = *costs.get(s)?;
+            Some((w / (1.0 + c), *s, *w, fortified.contains(s)))
+        })
+        .collect();
+    // open ground first, then by worth over cost
+    scored.sort_by(|a, b| a.3.cmp(&b.3).then(b.0.total_cmp(&a.0)).then(a.1.cmp(&b.1)));
+    let mut set: Vec<i64> = Vec::new();
+    let mut got = 0.0;
+    let mut covered = false;
+    for (_, s, w, fort) in &scored {
+        if covered {
+            // the margin: the next state on open ground (never a fortress for the margin)
+            if !fort {
+                set.push(*s);
+            }
+            break;
+        }
+        set.push(*s);
+        got += w;
+        covered = got >= need;
+    }
+    let dearest = set
+        .iter()
+        .filter_map(|s| costs.get(s).copied())
+        .fold(0.0, f64::max);
+    let mut off: Vec<i64> = rows
+        .iter()
+        .map(|(s, _)| *s)
+        .filter(|s| !set.contains(s))
+        .filter(|s| match costs.get(s) {
+            None => true,
+            Some(c) => fortified.contains(s) || *c > dearest + 1e-9,
+        })
+        .collect();
+    off.sort_unstable();
+    off.dedup();
+    (set, off)
+}
+
+/// The states of a province graph whose every way in from outside the enemy's unheld land
+/// (`enemy_land`: our states, others') crosses a fort (the province entered holds a bunker in
+/// its history). A way in from another enemy state does not count: it opens once that state is
+/// ours (Alsace 28, 1.20.1: seven of its eight provinces hold bunker 10, the eighth, 1346,
+/// borders only Lorraine 17). A state with no such border in the read is not counted. Pure.
+fn fortified_states(g: &HashMap<i64, ground::Prov>, enemy_land: &HashSet<i64>) -> HashSet<i64> {
+    let mut entries: HashMap<i64, (usize, usize)> = HashMap::new();
+    for row in g.values() {
+        let outside = row.borders.iter().any(|(q, _)| {
+            g.get(q)
+                .is_some_and(|r| r.state != row.state && !enemy_land.contains(&r.state))
+        });
+        if !outside {
+            continue;
+        }
+        let e = entries.entry(row.state).or_insert((0, 0));
+        e.0 += 1;
+        if row.forts > 0 {
+            e.1 += 1;
+        }
+    }
+    entries
+        .into_iter()
+        .filter(|(_, (n, f))| *n > 0 && n == f)
+        .map(|(s, _)| s)
+        .collect()
+}
+
+/// The worth the enemy's surrender still needs (pure): from the game's progress when it reads
+/// above zero (the worth held over the progress, the rest of it), else the operation's limit
+/// share of all its worth.
+fn decisive_need(held_worth: f64, total_worth: f64, progress: Option<f64>, limit: f64) -> f64 {
+    match progress.filter(|p| *p > 0.0 && *p < 1.0 && held_worth > 0.0) {
+        Some(p) => (held_worth / p - held_worth).max(0.0),
+        None => (limit * total_worth - held_worth).max(0.0),
+    }
+}
+
+/// Whether the decisive objective leaves state `s` alone (`decisive_line`).
+fn decisive_off(state: &State, id: &str, s: i64) -> bool {
+    state
+        .done
+        .contains_key(&key(id, &format!("decisiveoff:{s}")))
+}
+
+/// A unit's wanted line without the states the decisive objective leaves alone; when none is
+/// left, the decisive states nearest its divisions (`nearest_line`), so the attack turns there
+/// instead of standing.
+fn decisive_trim(
+    state: &mut State,
+    roster: &Value,
+    id: &str,
+    u: &Unit,
+    wanted: Vec<i64>,
+) -> Vec<i64> {
+    if !wanted.iter().any(|s| decisive_off(state, id, *s)) {
+        return wanted;
+    }
+    let dropped: Vec<i64> = wanted
+        .iter()
+        .copied()
+        .filter(|s| decisive_off(state, id, *s))
+        .collect();
+    let mut kept: Vec<i64> = wanted
+        .into_iter()
+        .filter(|s| !decisive_off(state, id, *s))
+        .collect();
+    if kept.is_empty() {
+        let set: Vec<i64> = (0..64)
+            .map_while(|i| state.done.get(&key(id, &format!("decisive:{i}"))).copied())
+            .collect();
+        let mut armies = vec![u.name.clone()];
+        armies.extend(u.members.iter().cloned());
+        kept = nearest_line(state, roster, &armies, &set);
+    }
+    state.op_notes.insert(
+        format!("{id}:decisive:{}", u.name),
+        format!(
+            "{}: line without {dropped:?} (left alone by the decisive objective): {kept:?}",
+            u.name
+        ),
+    );
+    kept
+}
+
+/// THE DECISIVE OBJECTIVE, once a game day at war (`decisive: false` switches it off): for each
+/// enemy this operation is fought for (`aims_at`) at war, the states that end its war
+/// (`decisive_pick`) from where the operation's armies stand; every other state of that enemy
+/// is off (`op:<id>:decisiveoff:<state>`): no line, spearhead, armour objective, handed-on
+/// objective, deep target or stuck-point push of the operation aims there. The set is kept as
+/// `op:<id>:decisive:<i>` for the note.
+#[allow(clippy::too_many_arguments)]
+fn decisive_line(
+    state: &mut State,
+    tools: &dyn Tools,
+    plan: &Value,
+    id: &str,
+    op: &Value,
+    units: &[Unit],
+    roster: &Value,
+    wars: &Value,
+    at_war: &[String],
+    now: GameHour,
+) {
+    if op["decisive"] == json!(false) || state.skipped(now, "opdecisive", id) {
+        return;
+    }
+    state.skip(now, "opdecisive", id, DAY);
+    let me = player(tools, plan);
+    let armies: Vec<String> = attacking_armies(units, roster).into_iter().collect();
+    let mut all_set: Vec<i64> = Vec::new();
+    let mut all_off: Vec<i64> = Vec::new();
+    let mut notes: Vec<String> = Vec::new();
+    for t in strings(op, "enemies")
+        .into_iter()
+        .filter(|t| at_war.contains(t) && aims_at(op, t))
+    {
+        let Ok(read) = tools.call("hoi4_states", &json!({"query": t})) else {
+            continue;
+        };
+        let (mut rows, mut centres) = (Vec::new(), Vec::new());
+        let (mut held_worth, mut total) = (0.0, 0.0);
+        for r in list(&read, "states") {
+            let Some(sid) = r["state_id"].as_i64() else {
+                continue;
+            };
+            if r["owner"].as_str().is_some_and(|o| o != t) {
+                continue;
+            }
+            let provinces = list(r, "provinces").len().max(1) as f64;
+            let worth = provinces + 10.0 * r["victory_points_total"].as_f64().unwrap_or(0.0);
+            total += worth;
+            if text(&r["controller"]) == me {
+                held_worth += worth;
+                continue;
+            }
+            if let (Some(cx), Some(cz)) = (r["x"].as_f64(), r["z"].as_f64()) {
+                centres.push((sid, worth, (cx, cz)));
+                state.centers.insert(sid as i32, (cx, cz));
+            }
+            rows.push((sid, worth));
+        }
+        if rows.is_empty() {
+            continue;
+        }
+        let progress = list(&wars["wars"], "wars")
+            .iter()
+            .find(|w| {
+                w["enemy"]["tag"].as_str().or_else(|| w["enemy"].as_str()) == Some(t.as_str())
+            })
+            .and_then(|w| w["enemy_surrender_progress"].as_f64())
+            .map(|v| if v > 1.0 { v / 100.0 } else { v });
+        let need = decisive_need(held_worth, total, progress, surrender_limit(op, &t));
+        let land: HashSet<i64> = rows.iter().map(|(s, _)| *s).collect();
+        let (costs, fortified) = decisive_ground(tools, &armies, &centres, &land);
+        let (set, off) = decisive_pick(&rows, &costs, &fortified, need);
+        if set.is_empty() {
+            notes.push(format!("{t}: no ground cost read, nothing restricted"));
+            continue;
+        }
+        notes.push(format!(
+            "{t}: the states that end the war {set:?} (need {need:.0} of worth {total:.0}, held {held_worth:.0}, progress {}); left alone {} state(s){}",
+            progress.map_or("unread".to_string(), |p| format!("{p:.2}")),
+            off.len(),
+            {
+                let forts: Vec<i64> = off.iter().copied().filter(|s| fortified.contains(s)).collect();
+                if forts.is_empty() {
+                    String::new()
+                } else {
+                    format!(", behind forts on every way in: {forts:?}")
+                }
+            }
+        ));
+        all_set.extend(set);
+        all_off.extend(off);
+    }
+    let pre = key(id, "decisive");
+    state.done.retain(|k, _| !k.starts_with(pre.as_str()));
+    if notes.is_empty() {
+        return;
+    }
+    for (i, s) in all_set.iter().enumerate() {
+        state.done.insert(key(id, &format!("decisive:{i}")), *s);
+    }
+    for s in &all_off {
+        state.done.insert(key(id, &format!("decisiveoff:{s}")), now);
+    }
+    state.op_notes.insert(
+        format!("{id}:decisive"),
+        format!("operation {id}: decisive objective: {}", notes.join("; ")),
+    );
+}
+
+/// The ground's cost from the divisions of `armies` to each state of `rows` and the states whose
+/// every way in crosses a fort (`fortified_states`), from one province-graph read; empty when a
+/// read fails.
+fn decisive_ground(
+    tools: &dyn Tools,
+    armies: &[String],
+    rows: &[(i64, f64, (f64, f64))],
+    enemy_land: &HashSet<i64>,
+) -> (HashMap<i64, f64>, HashSet<i64>) {
+    let Ok(supply) = tools.call("hoi4_supply", &json!({})) else {
+        return (HashMap::new(), HashSet::new());
+    };
+    let mine: Vec<&Value> = list(&supply, "divisions")
+        .iter()
+        .filter(|d| armies.iter().any(|a| a == text(&d["army"])))
+        .collect();
+    let starts: Vec<i64> = mine
+        .iter()
+        .filter_map(|d| d["province_id"].as_i64())
+        .collect();
+    if starts.is_empty() {
+        return (HashMap::new(), HashSet::new());
+    }
+    let wars = tools.call("hoi4_wars", &json!({})).unwrap_or(Value::Null);
+    let tags = war_tags(&wars);
+    let mut ask: Vec<i64> = mine.iter().filter_map(|d| d["state_id"].as_i64()).collect();
+    for b in list(&wars, "borders")
+        .iter()
+        .filter(|b| tags.iter().any(|t| t == text(&b["neighbour_tag"])))
+    {
+        ask.extend(ints(&b["own_border_states"]));
+        ask.extend(ints(&b["neighbour_states"]));
+    }
+    let mut by_worth: Vec<&(i64, f64, (f64, f64))> = rows.iter().collect();
+    by_worth.sort_by(|a, b| b.1.total_cmp(&a.1).then(a.0.cmp(&b.0)));
+    ask.extend(by_worth.iter().map(|r| r.0));
+    let mut seen = HashSet::new();
+    ask.retain(|s| seen.insert(*s));
+    ask.truncate(128);
+    let Ok(read) = tools.call("hoi4_province_graph", &json!({"states": ask})) else {
+        return (HashMap::new(), HashSet::new());
+    };
+    let g = ground::read_graph(&read);
+    let hostile = ground::hostile_by_state(&wars, &tags);
+    let allowed = |_: i64| true;
+    let infrastructure = |_: i64| None;
+    let enemy = |s: i64| hostile.get(&s).copied().unwrap_or(0.0);
+    let gr = ground::Ground {
+        g: &g,
+        allowed: &allowed,
+        infrastructure: &infrastructure,
+        enemy: &enemy,
+    };
+    let costs = ground::state_costs(&gr, &starts, &ground::INFANTRY);
+    let fortified = fortified_states(&g, enemy_land);
+    (
+        rows.iter()
+            .filter_map(|(s, _, _)| costs.get(s).map(|c| (*s, *c)))
+            .collect(),
+        fortified,
+    )
+}
+
 /// Whether a unit is a game group a finished operation handed on (`joined_units`): a wing whose
 /// divisions stand in its member armies.
 fn joined_group(u: &Unit) -> bool {
@@ -10662,6 +10989,8 @@ fn advance(
         } else {
             still(&u.line)
         };
+        // THE DECISIVE OBJECTIVE: a state the operation leaves alone is no target (`decisive_line`)
+        wanted = decisive_trim(state, roster, id, u, wanted);
         // A SPEARHEAD'S STALLED OBJECTIVE IS HANDED ON (`handoff:<state>`), never dropped: the
         // attacker `handoff_taker` names ends its line on it while it stands untaken, unless an
         // offensive of its own already aims there (no redraw then). p129a/p129b (28 Nov 2026):
@@ -10669,7 +10998,10 @@ fn advance(
         // no order took it up by name.
         if !u.spear {
             for t in &handed {
-                if wanted.contains(t) || !held(tools, &me, &[*t]).is_empty() {
+                if wanted.contains(t)
+                    || decisive_off(state, id, *t)
+                    || !held(tools, &me, &[*t]).is_empty()
+                {
                     continue;
                 }
                 if let Some((taker, aiming)) = handoff_taker(&attackers, roster, *t) {
@@ -10967,6 +11299,7 @@ fn spear_line(
         state
             .done
             .contains_key(&key(id, &format!("spearskip:{}:{s}", u.name)))
+            || decisive_off(state, id, s)
     };
     let have = held(tools, me, &u.line);
     let mut next: Vec<i64> = u
@@ -11171,9 +11504,18 @@ fn stuck_push_step(
         return Ok(None);
     }
     state.skip(now, "oppush", id, DAY);
-    let Ok(battles) = tools.call("hoi4_battles", &json!({"divisions": true})) else {
+    let Ok(mut battles) = tools.call("hoi4_battles", &json!({"divisions": true})) else {
         return Ok(None);
     };
+    // a battle in a state the decisive objective leaves alone gets no push (pr193c: pushes and
+    // sideways moves fed 549 and 9559 behind the Maginot)
+    if let Some(rows) = battles["list"].as_array_mut() {
+        rows.retain(|b| {
+            !b["state"]
+                .as_i64()
+                .is_some_and(|s| decisive_off(state, id, s))
+        });
+    }
     // the enemies at war this operation fights, their border states and ours facing them
     let at_war = war_tags(wars);
     let tags: Vec<String> = strings(op, "enemies")
@@ -11778,7 +12120,7 @@ fn armour_ground(
             .done
             .contains_key(&key(id, &format!("spearskip:{}:{s}", u.name)))
     };
-    cands.retain(|s| !have.contains(s) && !skip(state, *s));
+    cands.retain(|s| !have.contains(s) && !skip(state, *s) && !decisive_off(state, id, *s));
     // our side: where the armour stands and our border states facing the enemies at war (the
     // way round a forest may run through our own land)
     let mut ask: Vec<i64> = mine.iter().filter_map(|d| d["state_id"].as_i64()).collect();
@@ -12143,7 +12485,10 @@ fn deep_target(
     let Ok(read) = tools.call("hoi4_province_graph", &json!({"states": ask})) else {
         return Vec::new();
     };
-    let mut far = ground::far_edge(&ground::read_graph(&read), line, &ours);
+    let g = ground::read_graph(&read);
+    let mut far = ground::far_edge(&g, line, &ours);
+    // never beyond into a state the decisive objective leaves alone
+    far.retain(|p| !g.get(p).is_some_and(|r| decisive_off(state, id, r.state)));
     far.truncate(1024);
     far
 }
