@@ -4902,6 +4902,10 @@ fn one(
         }
         // the force a finished operation handed on gets its line on the capitulation path
         joined_line(state, tools, plan, id, op, roster, &at_war, now);
+        // THE DECISIVE OBJECTIVE: the states that end each enemy's war; every attack aims there
+        decisive_line(
+            state, tools, plan, id, op, &units, roster, wars, &at_war, now,
+        );
         if let Some(line) = reserves(
             state,
             tools,
@@ -4948,6 +4952,10 @@ fn one(
         // at W+3 and Holland, out at W+3.1 in w101b, held every state on W+15)
         if opening_orders_first(state, id, op, &units, roster, &at_war, now) {
             return Ok(None);
+        }
+        // ROTATION: a worn attacker swaps its worn divisions for fresh ones of an idle army
+        if let Some(line) = rotate(state, tools, plan, id, op, &units, roster, wars, lease, now)? {
+            return Ok(Some(line));
         }
         return stuck_push_step(state, tools, id, op, &units, roster, wars, lease, now);
     }
@@ -6168,15 +6176,36 @@ fn assemble(
         }
         let done = key(id, &format!("asm:{name}"));
         let tries = key(id, &format!("asmtry:{name}"));
+        // THE ARMOUR GATHERS UNTIL THE WAR: an attacking mobile formation assembled before its
+        // operation executes reads its template again once `refine_days` (divisions trained or
+        // freed since then join it). pr193c (4 Dec 2026): Panzergruppe Ost's assembly was done on
+        // 1940.04.01 with 8 Panzer divisions; 3 more stood in Army 6 at the declaration on 05.10
+        // and fought as Army 4's echelon
+        if strike_names.contains(name) && !state.done.contains_key(&key(id, "exec")) {
+            let days = op["refine_days"]
+                .as_i64()
+                .filter(|d| *d >= 0)
+                .unwrap_or(REFINE_DAYS);
+            if state
+                .done
+                .get(&done)
+                .is_some_and(|t| now.saturating_sub(*t) >= days * DAY)
+            {
+                state.done.remove(&done);
+                state.done.remove(&tries);
+            }
+        }
         let n = state.done.get(&tries).copied().unwrap_or(0);
         if !state.done.contains_key(&done) && n >= 1 && due(state, id) {
             state.done.insert(done, now);
-            state.op_notes.insert(
-                format!("{id}:{name}"),
+            let note = if army_row(roster, name).is_none() {
+                format!("{name}: assembly left at the declaration, not on the map after {n} tries")
+            } else {
                 format!(
                     "{name}: assembly left after {n} move(s) at the declaration; the rest fights in its own army"
-                ),
-            );
+                )
+            };
+            state.op_notes.insert(format!("{id}:{name}"), note);
             continue;
         }
         if state.done.contains_key(&done) || state.skipped(now, "opasm", name) {
@@ -6252,6 +6281,48 @@ fn assemble(
                 }
             }
         }
+        // THE SOURCE MUST BE ON THE MAP: a `from` army that holds no division (renamed, merged or
+        // never formed in this save line) gives way to a computed source: the divisions of
+        // armies no other started operation owns, nearest the formation's front first
+        // (s2aw, 5 Dec 2026: op_weser_den's 'Armee Garnison Ost' did not exist on 1940.03.04,
+        // Armee Dänemark's assembly read done with nothing moved, and the army was 'not on the
+        // map' on every [ops] line to the leg's end)
+        let from_on_map: Option<&String> = from.as_ref().filter(|src| size(src) > 0);
+        let fallback = from.is_some() && from_on_map.is_none();
+        let free = |army: &str| {
+            state
+                .op_owned
+                .get(army)
+                .is_none_or(|o| o == id || !started(state, o))
+        };
+        let goal: Option<(f64, f64)> = fallback
+            .then(|| {
+                let f = list(op, "formations")
+                    .iter()
+                    .chain(
+                        list(op, "holds")
+                            .iter()
+                            .flat_map(|h| list(h, "armies").iter()),
+                    )
+                    .find(|f| text(&f["army"]) == hint.as_str())?;
+                let at: Vec<i64> = list(&f["front"], "own_states")
+                    .iter()
+                    .filter_map(Value::as_i64)
+                    .chain(near.iter().copied())
+                    .collect();
+                at.iter()
+                    .find_map(|s| state.centers.get(&(*s as i32)).copied())
+            })
+            .flatten();
+        let far = |d: &Value| -> f64 {
+            let at = d["state_id"]
+                .as_i64()
+                .and_then(|s| state.centers.get(&(s as i32)).copied());
+            match (goal, at) {
+                (Some((gx, gz)), Some((x, z))) => (gx - x).hypot(gz - z),
+                _ => f64::MAX,
+            }
+        };
         // per template: what the army still lacks, and where it stands elsewhere
         let mut moves: Vec<(String, Vec<String>)> = Vec::new();
         // spare per (army, template) of a line formation that names its own divisions
@@ -6276,12 +6347,19 @@ fn assemble(
                     text(&d["template"]) == template
                         && !army.is_empty()
                         && army != name
-                        && match from {
+                        && match from_on_map {
                             Some(src) => army == src,
-                            None => !wings.contains(army) && !mobile_names.contains(army),
+                            None => {
+                                !wings.contains(army)
+                                    && !mobile_names.contains(army)
+                                    && (!fallback || free(army))
+                            }
                         }
                 })
                 .collect();
+            if fallback {
+                offered.sort_by(|a, b| far(a).total_cmp(&far(b)));
+            }
             // a hold's own states first (a division across the enemy cannot reach it)
             offered.sort_by_key(|d| !d["state_id"].as_i64().is_some_and(|s| near.contains(&s)));
             for d in offered {
@@ -6291,7 +6369,7 @@ fn assemble(
                 let army = text(&d["army"]).to_string();
                 // never what a line formation keeps of its own `divisions` (a mobile neither:
                 // Italy's North Strike would empty the Gondar Group's Fanteria)
-                if from.is_none() {
+                if from_on_map.is_none() {
                     if let Some(left) = spare.get_mut(&(army.clone(), template.clone())) {
                         if *left <= 0 {
                             continue;
@@ -6309,6 +6387,14 @@ fn assemble(
                 lack -= 1;
             }
         }
+        if let Some(src) = from.as_ref().filter(|_| fallback) {
+            state.op_notes.insert(
+                format!("{id}:{name}:source"),
+                format!(
+                    "{name}: its source {src} is not on the map; gathers from the armies no other started operation owns, nearest its front first"
+                ),
+            );
+        }
         // a source army keeps one division; one detach moves at most 18
         for m in moves.iter_mut() {
             let keep = size(&m.0).saturating_sub(1);
@@ -6317,7 +6403,25 @@ fn assemble(
         moves.retain(|m| !m.1.is_empty());
         moves.sort_by_key(|m| std::cmp::Reverse(m.1.len()));
         let Some((source, ids)) = moves.into_iter().next() else {
-            state.done.insert(done, now);
+            // done only when the formation's army reads back on the map with divisions; an
+            // army with nothing to gather rests a day and is left at the declaration
+            if size(name) > 0 {
+                state.done.insert(done, now);
+            } else {
+                state.done.insert(tries, n + 1);
+                state.skip(now, "opasm", name, DAY);
+                let wanted: Vec<&str> = want.iter().map(|(t, _)| t.as_str()).collect();
+                state.op_notes.insert(
+                    format!("{id}:{name}:assembly"),
+                    format!(
+                        "{name}: not assembled, not on the map: no division of {wanted:?} to gather{}",
+                        from.as_ref()
+                            .map(|s| format!(" (its source {s} is not on the map)"))
+                            .filter(|_| fallback)
+                            .unwrap_or_default()
+                    ),
+                );
+            }
             continue;
         };
         state.done.insert(tries, n + 1);
@@ -8158,6 +8262,329 @@ fn joined_line(
             rows.len()
         ),
     );
+}
+
+/// THE DECISIVE OBJECTIVE (pure): which of an enemy's unheld states end its war and which the
+/// operation leaves alone. `rows` are (state, worth) of the enemy's own land still held by its
+/// side (worth 1 a province + 10 a victory point: the surrender formula's measure), `costs` the
+/// ground's cost from where our force stands (`ground::state_costs`: movement, terrain, rivers,
+/// forts, the enemy seen), `fortified` the states whose every way in crosses a fort, `need` the
+/// worth still to take for the capitulation. The set: the unfortified states by worth over cost
+/// until `need` is covered, then the next one as the margin; fortified states only when the open
+/// ones cannot cover it. Off: every row the set does not need: a fortified state outside the
+/// set, a state no way reaches, and a state that costs more to reach than the dearest of the
+/// set (a state on the way to the set costs less, so the way stays open). Empty set and off
+/// when no cost was read (nothing is restricted then). pr193c (4 Dec 2026): from 06.09 France
+/// stood at 0.497 of its surrender with Paris (worth 509, enough alone) attacked by 2 divisions
+/// while 4 of 13 battles were fought in Alsace behind the Maginot (fort 10 on every way in) and
+/// the group's deep offensive aimed at 23 French states; +0.007 in the last week for 40,700 own
+/// casualties.
+fn decisive_pick(
+    rows: &[(i64, f64)],
+    costs: &HashMap<i64, f64>,
+    fortified: &HashSet<i64>,
+    need: f64,
+) -> (Vec<i64>, Vec<i64>) {
+    if costs.is_empty() {
+        return (Vec::new(), Vec::new());
+    }
+    let mut scored: Vec<(f64, i64, f64, bool)> = rows
+        .iter()
+        .filter(|(_, w)| *w > 0.0)
+        .filter_map(|(s, w)| {
+            let c = *costs.get(s)?;
+            Some((w / (1.0 + c), *s, *w, fortified.contains(s)))
+        })
+        .collect();
+    // open ground first, then by worth over cost
+    scored.sort_by(|a, b| a.3.cmp(&b.3).then(b.0.total_cmp(&a.0)).then(a.1.cmp(&b.1)));
+    let mut set: Vec<i64> = Vec::new();
+    let mut got = 0.0;
+    let mut covered = false;
+    for (_, s, w, fort) in &scored {
+        if covered {
+            // the margin: the next state on open ground (never a fortress for the margin)
+            if !fort {
+                set.push(*s);
+            }
+            break;
+        }
+        set.push(*s);
+        got += w;
+        covered = got >= need;
+    }
+    let dearest = set
+        .iter()
+        .filter_map(|s| costs.get(s).copied())
+        .fold(0.0, f64::max);
+    let mut off: Vec<i64> = rows
+        .iter()
+        .map(|(s, _)| *s)
+        .filter(|s| !set.contains(s))
+        .filter(|s| match costs.get(s) {
+            None => true,
+            Some(c) => fortified.contains(s) || *c > dearest + 1e-9,
+        })
+        .collect();
+    off.sort_unstable();
+    off.dedup();
+    (set, off)
+}
+
+/// The states of a province graph whose every way in from outside the enemy's unheld land
+/// (`enemy_land`: our states, others') crosses a fort (the province entered holds a bunker in
+/// its history). A way in from another enemy state does not count: it opens once that state is
+/// ours (Alsace 28, 1.20.1: seven of its eight provinces hold bunker 10, the eighth, 1346,
+/// borders only Lorraine 17). A state with no such border in the read is not counted. Pure.
+fn fortified_states(g: &HashMap<i64, ground::Prov>, enemy_land: &HashSet<i64>) -> HashSet<i64> {
+    let mut entries: HashMap<i64, (usize, usize)> = HashMap::new();
+    for row in g.values() {
+        let outside = row.borders.iter().any(|(q, _)| {
+            g.get(q)
+                .is_some_and(|r| r.state != row.state && !enemy_land.contains(&r.state))
+        });
+        if !outside {
+            continue;
+        }
+        let e = entries.entry(row.state).or_insert((0, 0));
+        e.0 += 1;
+        if row.forts > 0 {
+            e.1 += 1;
+        }
+    }
+    entries
+        .into_iter()
+        .filter(|(_, (n, f))| *n > 0 && n == f)
+        .map(|(s, _)| s)
+        .collect()
+}
+
+/// The worth the enemy's surrender still needs (pure): from the game's progress when it reads
+/// above zero (the worth held over the progress, the rest of it), else the operation's limit
+/// share of all its worth.
+fn decisive_need(held_worth: f64, total_worth: f64, progress: Option<f64>, limit: f64) -> f64 {
+    match progress.filter(|p| *p > 0.0 && *p < 1.0 && held_worth > 0.0) {
+        Some(p) => (held_worth / p - held_worth).max(0.0),
+        None => (limit * total_worth - held_worth).max(0.0),
+    }
+}
+
+/// Whether the decisive objective leaves state `s` alone (`decisive_line`).
+fn decisive_off(state: &State, id: &str, s: i64) -> bool {
+    state
+        .done
+        .contains_key(&key(id, &format!("decisiveoff:{s}")))
+}
+
+/// A unit's wanted line without the states the decisive objective leaves alone; when none is
+/// left, the decisive states nearest its divisions (`nearest_line`), so the attack turns there
+/// instead of standing.
+fn decisive_trim(
+    state: &mut State,
+    roster: &Value,
+    id: &str,
+    u: &Unit,
+    wanted: Vec<i64>,
+) -> Vec<i64> {
+    if !wanted.iter().any(|s| decisive_off(state, id, *s)) {
+        return wanted;
+    }
+    let dropped: Vec<i64> = wanted
+        .iter()
+        .copied()
+        .filter(|s| decisive_off(state, id, *s))
+        .collect();
+    let mut kept: Vec<i64> = wanted
+        .into_iter()
+        .filter(|s| !decisive_off(state, id, *s))
+        .collect();
+    if kept.is_empty() {
+        let set: Vec<i64> = (0..64)
+            .map_while(|i| state.done.get(&key(id, &format!("decisive:{i}"))).copied())
+            .collect();
+        let mut armies = vec![u.name.clone()];
+        armies.extend(u.members.iter().cloned());
+        kept = nearest_line(state, roster, &armies, &set);
+    }
+    state.op_notes.insert(
+        format!("{id}:decisive:{}", u.name),
+        format!(
+            "{}: line without {dropped:?} (left alone by the decisive objective): {kept:?}",
+            u.name
+        ),
+    );
+    kept
+}
+
+/// THE DECISIVE OBJECTIVE, once a game day at war (`decisive: false` switches it off): for each
+/// enemy this operation is fought for (`aims_at`) at war, the states that end its war
+/// (`decisive_pick`) from where the operation's armies stand; every other state of that enemy
+/// is off (`op:<id>:decisiveoff:<state>`): no line, spearhead, armour objective, handed-on
+/// objective, deep target or stuck-point push of the operation aims there. The set is kept as
+/// `op:<id>:decisive:<i>` for the note.
+#[allow(clippy::too_many_arguments)]
+fn decisive_line(
+    state: &mut State,
+    tools: &dyn Tools,
+    plan: &Value,
+    id: &str,
+    op: &Value,
+    units: &[Unit],
+    roster: &Value,
+    wars: &Value,
+    at_war: &[String],
+    now: GameHour,
+) {
+    if op["decisive"] == json!(false) || state.skipped(now, "opdecisive", id) {
+        return;
+    }
+    state.skip(now, "opdecisive", id, DAY);
+    let me = player(tools, plan);
+    let armies: Vec<String> = attacking_armies(units, roster).into_iter().collect();
+    let mut all_set: Vec<i64> = Vec::new();
+    let mut all_off: Vec<i64> = Vec::new();
+    let mut notes: Vec<String> = Vec::new();
+    for t in strings(op, "enemies")
+        .into_iter()
+        .filter(|t| at_war.contains(t) && aims_at(op, t))
+    {
+        let Ok(read) = tools.call("hoi4_states", &json!({"query": t})) else {
+            continue;
+        };
+        let (mut rows, mut centres) = (Vec::new(), Vec::new());
+        let (mut held_worth, mut total) = (0.0, 0.0);
+        for r in list(&read, "states") {
+            let Some(sid) = r["state_id"].as_i64() else {
+                continue;
+            };
+            if r["owner"].as_str().is_some_and(|o| o != t) {
+                continue;
+            }
+            let provinces = list(r, "provinces").len().max(1) as f64;
+            let worth = provinces + 10.0 * r["victory_points_total"].as_f64().unwrap_or(0.0);
+            total += worth;
+            if text(&r["controller"]) == me {
+                held_worth += worth;
+                continue;
+            }
+            if let (Some(cx), Some(cz)) = (r["x"].as_f64(), r["z"].as_f64()) {
+                centres.push((sid, worth, (cx, cz)));
+                state.centers.insert(sid as i32, (cx, cz));
+            }
+            rows.push((sid, worth));
+        }
+        if rows.is_empty() {
+            continue;
+        }
+        let progress = list(&wars["wars"], "wars")
+            .iter()
+            .find(|w| {
+                w["enemy"]["tag"].as_str().or_else(|| w["enemy"].as_str()) == Some(t.as_str())
+            })
+            .and_then(|w| w["enemy_surrender_progress"].as_f64())
+            .map(|v| if v > 1.0 { v / 100.0 } else { v });
+        let need = decisive_need(held_worth, total, progress, surrender_limit(op, &t));
+        let land: HashSet<i64> = rows.iter().map(|(s, _)| *s).collect();
+        let (costs, fortified) = decisive_ground(tools, &armies, &centres, &land);
+        let (set, off) = decisive_pick(&rows, &costs, &fortified, need);
+        if set.is_empty() {
+            notes.push(format!("{t}: no ground cost read, nothing restricted"));
+            continue;
+        }
+        notes.push(format!(
+            "{t}: the states that end the war {set:?} (need {need:.0} of worth {total:.0}, held {held_worth:.0}, progress {}); left alone {} state(s){}",
+            progress.map_or("unread".to_string(), |p| format!("{p:.2}")),
+            off.len(),
+            {
+                let forts: Vec<i64> = off.iter().copied().filter(|s| fortified.contains(s)).collect();
+                if forts.is_empty() {
+                    String::new()
+                } else {
+                    format!(", behind forts on every way in: {forts:?}")
+                }
+            }
+        ));
+        all_set.extend(set);
+        all_off.extend(off);
+    }
+    let pre = key(id, "decisive");
+    state.done.retain(|k, _| !k.starts_with(pre.as_str()));
+    if notes.is_empty() {
+        return;
+    }
+    for (i, s) in all_set.iter().enumerate() {
+        state.done.insert(key(id, &format!("decisive:{i}")), *s);
+    }
+    for s in &all_off {
+        state.done.insert(key(id, &format!("decisiveoff:{s}")), now);
+    }
+    state.op_notes.insert(
+        format!("{id}:decisive"),
+        format!("operation {id}: decisive objective: {}", notes.join("; ")),
+    );
+}
+
+/// The ground's cost from the divisions of `armies` to each state of `rows` and the states whose
+/// every way in crosses a fort (`fortified_states`), from one province-graph read; empty when a
+/// read fails.
+fn decisive_ground(
+    tools: &dyn Tools,
+    armies: &[String],
+    rows: &[(i64, f64, (f64, f64))],
+    enemy_land: &HashSet<i64>,
+) -> (HashMap<i64, f64>, HashSet<i64>) {
+    let Ok(supply) = tools.call("hoi4_supply", &json!({})) else {
+        return (HashMap::new(), HashSet::new());
+    };
+    let mine: Vec<&Value> = list(&supply, "divisions")
+        .iter()
+        .filter(|d| armies.iter().any(|a| a == text(&d["army"])))
+        .collect();
+    let starts: Vec<i64> = mine
+        .iter()
+        .filter_map(|d| d["province_id"].as_i64())
+        .collect();
+    if starts.is_empty() {
+        return (HashMap::new(), HashSet::new());
+    }
+    let wars = tools.call("hoi4_wars", &json!({})).unwrap_or(Value::Null);
+    let tags = war_tags(&wars);
+    let mut ask: Vec<i64> = mine.iter().filter_map(|d| d["state_id"].as_i64()).collect();
+    for b in list(&wars, "borders")
+        .iter()
+        .filter(|b| tags.iter().any(|t| t == text(&b["neighbour_tag"])))
+    {
+        ask.extend(ints(&b["own_border_states"]));
+        ask.extend(ints(&b["neighbour_states"]));
+    }
+    let mut by_worth: Vec<&(i64, f64, (f64, f64))> = rows.iter().collect();
+    by_worth.sort_by(|a, b| b.1.total_cmp(&a.1).then(a.0.cmp(&b.0)));
+    ask.extend(by_worth.iter().map(|r| r.0));
+    let mut seen = HashSet::new();
+    ask.retain(|s| seen.insert(*s));
+    ask.truncate(128);
+    let Ok(read) = tools.call("hoi4_province_graph", &json!({"states": ask})) else {
+        return (HashMap::new(), HashSet::new());
+    };
+    let g = ground::read_graph(&read);
+    let hostile = ground::hostile_by_state(&wars, &tags);
+    let allowed = |_: i64| true;
+    let infrastructure = |_: i64| None;
+    let enemy = |s: i64| hostile.get(&s).copied().unwrap_or(0.0);
+    let gr = ground::Ground {
+        g: &g,
+        allowed: &allowed,
+        infrastructure: &infrastructure,
+        enemy: &enemy,
+    };
+    let costs = ground::state_costs(&gr, &starts, &ground::INFANTRY);
+    let fortified = fortified_states(&g, enemy_land);
+    (
+        rows.iter()
+            .filter_map(|(s, _, _)| costs.get(s).map(|c| (*s, *c)))
+            .collect(),
+        fortified,
+    )
 }
 
 /// Whether a unit is a game group a finished operation handed on (`joined_units`): a wing whose
@@ -10662,6 +11089,8 @@ fn advance(
         } else {
             still(&u.line)
         };
+        // THE DECISIVE OBJECTIVE: a state the operation leaves alone is no target (`decisive_line`)
+        wanted = decisive_trim(state, roster, id, u, wanted);
         // A SPEARHEAD'S STALLED OBJECTIVE IS HANDED ON (`handoff:<state>`), never dropped: the
         // attacker `handoff_taker` names ends its line on it while it stands untaken, unless an
         // offensive of its own already aims there (no redraw then). p129a/p129b (28 Nov 2026):
@@ -10669,7 +11098,10 @@ fn advance(
         // no order took it up by name.
         if !u.spear {
             for t in &handed {
-                if wanted.contains(t) || !held(tools, &me, &[*t]).is_empty() {
+                if wanted.contains(t)
+                    || decisive_off(state, id, *t)
+                    || !held(tools, &me, &[*t]).is_empty()
+                {
                     continue;
                 }
                 if let Some((taker, aiming)) = handoff_taker(&attackers, roster, *t) {
@@ -10967,6 +11399,7 @@ fn spear_line(
         state
             .done
             .contains_key(&key(id, &format!("spearskip:{}:{s}", u.name)))
+            || decisive_off(state, id, s)
     };
     let have = held(tools, me, &u.line);
     let mut next: Vec<i64> = u
@@ -11171,9 +11604,18 @@ fn stuck_push_step(
         return Ok(None);
     }
     state.skip(now, "oppush", id, DAY);
-    let Ok(battles) = tools.call("hoi4_battles", &json!({"divisions": true})) else {
+    let Ok(mut battles) = tools.call("hoi4_battles", &json!({"divisions": true})) else {
         return Ok(None);
     };
+    // a battle in a state the decisive objective leaves alone gets no push (pr193c: pushes and
+    // sideways moves fed 549 and 9559 behind the Maginot)
+    if let Some(rows) = battles["list"].as_array_mut() {
+        rows.retain(|b| {
+            !b["state"]
+                .as_i64()
+                .is_some_and(|s| decisive_off(state, id, s))
+        });
+    }
     // the enemies at war this operation fights, their border states and ours facing them
     let at_war = war_tags(wars);
     let tags: Vec<String> = strings(op, "enemies")
@@ -11778,7 +12220,7 @@ fn armour_ground(
             .done
             .contains_key(&key(id, &format!("spearskip:{}:{s}", u.name)))
     };
-    cands.retain(|s| !have.contains(s) && !skip(state, *s));
+    cands.retain(|s| !have.contains(s) && !skip(state, *s) && !decisive_off(state, id, *s));
     // our side: where the armour stands and our border states facing the enemies at war (the
     // way round a forest may run through our own land)
     let mut ask: Vec<i64> = mine.iter().filter_map(|d| d["state_id"].as_i64()).collect();
@@ -12143,7 +12585,10 @@ fn deep_target(
     let Ok(read) = tools.call("hoi4_province_graph", &json!({"states": ask})) else {
         return Vec::new();
     };
-    let mut far = ground::far_edge(&ground::read_graph(&read), line, &ours);
+    let g = ground::read_graph(&read);
+    let mut far = ground::far_edge(&g, line, &ours);
+    // never beyond into a state the decisive objective leaves alone
+    far.retain(|p| !g.get(p).is_some_and(|r| decisive_off(state, id, r.state)));
     far.truncate(1024);
     far
 }
@@ -13644,6 +14089,335 @@ fn capacity_slack(op: &Value, rooms: &[capacity::Room]) -> i64 {
         .unwrap_or_else(|| (rooms.iter().map(|r| r.divisions).sum::<i64>() / 5).max(3))
 }
 
+/// The rotation's pick (pure): among `members`, the army with most worn divisions (fighting
+/// organisation below `worn_below`), most worn first; among `idle`, the army with most fresh
+/// divisions (organisation at or above `fresh_from`), freshest first; K = the smaller count.
+/// None when either side has none.
+fn rotation_pick(
+    read: &Value,
+    members: &[String],
+    idle: &[String],
+    worn_below: f64,
+    fresh_from: f64,
+) -> Option<(String, Vec<String>, String, Vec<String>)> {
+    let org = |d: &Value| d["organisation"].as_f64().unwrap_or(0.0);
+    let id_of = |d: &Value| {
+        d["id"]
+            .as_str()
+            .map(String::from)
+            .or_else(|| d["id"].as_i64().map(|n| n.to_string()))
+    };
+    let of = |army: &str, keep: &dyn Fn(f64) -> bool, worn_first: bool| -> Vec<(f64, String)> {
+        let mut v: Vec<(f64, String)> = list(read, "divisions")
+            .iter()
+            .filter(|d| text(&d["army"]) == army && keep(org(d)))
+            .filter_map(|d| Some((org(d), id_of(d)?)))
+            .collect();
+        v.sort_by(|a, b| {
+            let o = a.0.total_cmp(&b.0);
+            (if worn_first { o } else { o.reverse() }).then(a.1.cmp(&b.1))
+        });
+        v
+    };
+    let (mname, worn) = members
+        .iter()
+        .map(|m| (m.clone(), of(m, &|o| o < worn_below, true)))
+        .filter(|(_, w)| !w.is_empty())
+        .max_by(|a, b| a.1.len().cmp(&b.1.len()).then(b.0.cmp(&a.0)))?;
+    let (rname, fresh) = idle
+        .iter()
+        .map(|a| (a.clone(), of(a, &|o| o >= fresh_from, false)))
+        .filter(|(_, f)| !f.is_empty())
+        .max_by(|a, b| a.1.len().cmp(&b.1.len()).then(b.0.cmp(&a.0)))?;
+    let k = worn.len().min(fresh.len());
+    Some((
+        mname,
+        worn.into_iter().take(k).map(|x| x.1).collect(),
+        rname,
+        fresh.into_iter().take(k).map(|x| x.1).collect(),
+    ))
+}
+
+/// The armies a worn attacker of operation `id` may rotate with: the armies of the roster with
+/// divisions that no other running operation owns, with no executing order, in contact with no
+/// enemy, not kept by the plan (`lend.keep`) and not this operation's own attackers or holds.
+fn idle_for_rotation(
+    state: &State,
+    plan: &Value,
+    id: &str,
+    op: &Value,
+    roster: &Value,
+    wars: &Value,
+    own: &HashSet<String>,
+) -> Vec<String> {
+    let kept: HashSet<String> = list(&plan["lend"], "keep")
+        .iter()
+        .map(|k| text(&k["army"]).to_string())
+        .collect();
+    let holds: HashSet<String> = list(op, "holds")
+        .iter()
+        .flat_map(|h| list(h, "armies").iter())
+        .map(|a| text(&a["army"]).to_string())
+        .collect();
+    let mut out: Vec<String> = list(roster, "armies")
+        .iter()
+        .filter(|r| r["division_count"].as_i64().unwrap_or(0) > 0)
+        .map(|r| text(&r["army"]).to_string())
+        .filter(|n| !n.is_empty() && !own.contains(n) && !kept.contains(n) && !holds.contains(n))
+        .filter(|n| state.op_owned.get(n).is_none_or(|o| o == id))
+        .filter(|n| !executing(roster, n) && !in_contact(roster, wars, n))
+        .collect();
+    out.sort();
+    out
+}
+
+/// ROTATION (`rotation: false` switches it off; seat 293 after builder 203's draft): an attacker
+/// of a running operation that rests or attacks exhausted (`ready_pace`) gives its worn divisions
+/// (fighting organisation below the balanced mode's share of its rested peak) for as many fresh
+/// ones (at or above the careful mode's share) of an idle army of the war, in three orders, one a
+/// call: (1) the worn leave their army as one new army; (2) the fresh join that army; (3) the
+/// worn army goes to the idle army's place to rest. The count on the line stays the same, so a
+/// front over its supply gets no deeper. pr193c (4 Dec 2026): Army Group 1 rested at organisation
+/// 19 of 41 from 06.09 while Army 2 (16-18 divisions at 46) stood on a hold at home all war ('no
+/// executing operation has room on its front'). Every share is the game's own define.
+#[allow(clippy::too_many_arguments)]
+fn rotate(
+    state: &mut State,
+    tools: &dyn Tools,
+    plan: &Value,
+    id: &str,
+    op: &Value,
+    units: &[Unit],
+    roster: &Value,
+    wars: &Value,
+    lease: &str,
+    now: GameHour,
+) -> Result<Option<String>> {
+    if op["rotation"] == json!(false) {
+        return Ok(None);
+    }
+    let own = attacking_armies(units, roster);
+    for u in units.iter().filter(|u| attacker(u)) {
+        let sk = key(id, &format!("rot:{}", u.name));
+        let step = state.done.get(&sk).copied();
+        if step.is_none()
+            && (!worn(state, id, &u.name)
+                || !refine_due(state, id, op, &u.name, now)
+                || state.skipped(now, "oprot", &u.name))
+        {
+            continue;
+        }
+        state.skip(now, "oprot", &u.name, DAY / 4);
+        let Some(defs) = attack_defines(state, tools, now) else {
+            return Ok(None);
+        };
+        let Ok(read) = tools.call("hoi4_supply", &json!({})) else {
+            continue;
+        };
+        let mut members: Vec<String> = unit_members(roster, u).into_iter().collect();
+        members.sort();
+        let peak = state
+            .done
+            .get(&key(id, &format!("orgpeak:{}", u.name)))
+            .map(|p| *p as f64 / 100.0)
+            .unwrap_or(0.0);
+        let idp = key(id, &format!("rotid:{}:", u.name));
+        let worn_ids: Vec<String> = state
+            .done
+            .keys()
+            .filter_map(|k| k.strip_prefix(idp.as_str()).map(str::to_string))
+            .collect();
+        let end = |state: &mut State| {
+            state.done.remove(&sk);
+            state.done.retain(|k, _| !k.starts_with(idp.as_str()));
+        };
+        let (what, tool, args, next) = match step {
+            None => {
+                if peak <= 0.0 {
+                    continue;
+                }
+                let idle = idle_for_rotation(state, plan, id, op, roster, wars, &own);
+                let Some((mname, worn, rname, _fresh)) = rotation_pick(
+                    &read,
+                    &members,
+                    &idle,
+                    defs.org_balanced * peak,
+                    defs.org_careful * peak,
+                ) else {
+                    state.op_notes.insert(
+                        format!("{id}:rotation:{}", u.name),
+                        format!(
+                            "{}: worn, and no idle army of the war ({}) holds a fresh division",
+                            u.name,
+                            if idle.is_empty() {
+                                "none".to_string()
+                            } else {
+                                idle.join(", ")
+                            }
+                        ),
+                    );
+                    continue;
+                };
+                state.done.retain(|k, _| !k.starts_with(idp.as_str()));
+                for w in &worn {
+                    state.done.insert(format!("{idp}{w}"), now);
+                }
+                state.op_notes.insert(
+                    format!("{id}:rotpair:{}", u.name),
+                    format!("{mname}|{rname}"),
+                );
+                (
+                    format!(
+                        "rotation: {} worn division(s) of {mname} (organisation under {:.0}, the balanced share of {peak:.0}) leave the line for as many fresh of {rname}",
+                        worn.len(),
+                        defs.org_balanced * peak
+                    ),
+                    "hoi4_army_detach",
+                    json!({"army": mname, "divisions": worn}),
+                    1,
+                )
+            }
+            Some(1) => {
+                let pair = state
+                    .op_notes
+                    .get(&format!("{id}:rotpair:{}", u.name))
+                    .cloned()
+                    .unwrap_or_default();
+                let (mname, rname) = pair.split_once('|').unwrap_or(("", ""));
+                let fresh: Vec<String> = rotation_pick(
+                    &read,
+                    &[mname.to_string()],
+                    &[rname.to_string()],
+                    f64::INFINITY,
+                    defs.org_careful * peak,
+                )
+                .map(|p| p.3)
+                .unwrap_or_default()
+                .into_iter()
+                .take(worn_ids.len())
+                .collect();
+                if fresh.is_empty() || mname.is_empty() {
+                    end(state);
+                    continue;
+                }
+                (
+                    format!(
+                        "rotation: {} fresh division(s) of {rname} into {mname}",
+                        fresh.len()
+                    ),
+                    "hoi4_army_detach",
+                    json!({"army": rname, "divisions": fresh, "into": mname}),
+                    2,
+                )
+            }
+            Some(2) => {
+                let pair = state
+                    .op_notes
+                    .get(&format!("{id}:rotpair:{}", u.name))
+                    .cloned()
+                    .unwrap_or_default();
+                let (mname, rname) = pair.split_once('|').unwrap_or(("", ""));
+                let worn_army = list(&read, "divisions")
+                    .iter()
+                    .find(|d| {
+                        let did = d["id"]
+                            .as_str()
+                            .map(String::from)
+                            .or_else(|| d["id"].as_i64().map(|n| n.to_string()))
+                            .unwrap_or_default();
+                        worn_ids.contains(&did) && text(&d["army"]) != mname
+                    })
+                    .map(|d| text(&d["army"]).to_string());
+                let station = list(op, "reserve")
+                    .iter()
+                    .find(|r| text(&r["army"]) == rname)
+                    .and_then(|r| r["station"].as_i64())
+                    .or_else(|| army_row(roster, rname).and_then(main_state));
+                let (Some(w), Some(station)) = (worn_army, station) else {
+                    end(state);
+                    continue;
+                };
+                (
+                    format!("rotation: the worn {w} back to state {station} to rest"),
+                    "hoi4_army_move",
+                    json!({"army": w, "state_id": station}),
+                    3,
+                )
+            }
+            _ => {
+                end(state);
+                refined(state, id, &u.name, now);
+                continue;
+            }
+        };
+        let line = order(state, tools, lease, id, &what, tool, args)?;
+        if line.contains(": false deferred") {
+            // the step goes again in the war's next input turn
+        } else if state.last_ok == Some(true) {
+            state.done.insert(sk, next);
+        } else {
+            end(state);
+            refined(state, id, &u.name, now);
+        }
+        state
+            .op_notes
+            .insert(format!("{id}:rotation:{}", u.name), line.clone());
+        return Ok(Some(line));
+    }
+    Ok(None)
+}
+
+/// The spearhead's one axis (pure): when some of its `fronts` carry an offensive and some do
+/// not, its divisions standing (not marching) on a front with none, for the arrowed front that
+/// holds most of its divisions; None otherwise.
+fn spear_one_axis(
+    fronts: &[Value],
+    read: &Value,
+    root_of: &HashMap<i64, i64>,
+    ours: &HashSet<String>,
+) -> Option<(i64, Vec<String>)> {
+    let arrowed: Vec<&Value> = fronts
+        .iter()
+        .filter(|f| !list(f, "offensives").is_empty())
+        .collect();
+    if arrowed.is_empty() || arrowed.len() == fronts.len() {
+        return None;
+    }
+    let bare: HashSet<i64> = fronts
+        .iter()
+        .filter(|f| list(f, "offensives").is_empty())
+        .filter_map(|f| f["id"].as_i64())
+        .collect();
+    let to = arrowed
+        .iter()
+        .max_by_key(|f| {
+            (
+                f["divisions"].as_i64().unwrap_or(0),
+                std::cmp::Reverse(f["id"].as_i64().unwrap_or(0)),
+            )
+        })
+        .and_then(|f| f["id"].as_i64())?;
+    let mut ids: Vec<String> = list(read, "divisions")
+        .iter()
+        .filter(|d| d["heading_province"].is_null())
+        .filter(|d| {
+            d["province_id"]
+                .as_i64()
+                .and_then(|p| root_of.get(&p))
+                .is_some_and(|r| bare.contains(r))
+        })
+        .filter_map(|d| {
+            d["id"]
+                .as_str()
+                .map(String::from)
+                .or_else(|| d["id"].as_i64().map(|n| n.to_string()))
+        })
+        .filter(|i| ours.contains(i))
+        .collect();
+    ids.sort();
+    (!ids.is_empty()).then_some((to, ids))
+}
+
 /// CAPACITY AT ITS TURN (once a game day per unit with two or more fronts, by command): the rooms
 /// in the note; in the prepare a spread that stands far from them (`capacity::unbalanced`) is
 /// spread again by them (at most once in `refine_days`); at war the surplus of a battle whose
@@ -13714,6 +14488,29 @@ fn capacity_turn(
         .call("hoi4_armies", &json!({"threat": false}))
         .unwrap_or(Value::Null);
     let (ours, _) = unit_divisions(&read_cap.read, &roster, u, &HashMap::new());
+    // THE ARMOUR ON ONE AXIS: a spearhead's divisions on a front of its own that carries no
+    // offensive go to its front that does (pr193c 06.02-06.16: Panzergruppe Ost's 8 Panzer
+    // divisions stood 3 on front 150 with its arrow and 5 on front 151 with none)
+    if u.spear && refine_due(state, id, op, &u.name, now) {
+        if let Some((to, divisions)) = spear_one_axis(fronts, &read_cap.read, root_of, &ours) {
+            refined(state, id, &u.name, now);
+            let what = format!(
+                "{}: the armour on one axis: {} division(s) from its fronts with no offensive onto front {to}",
+                u.name,
+                divisions.len()
+            );
+            state.op_notes.insert(nk, format!("{note}; {what}"));
+            return Ok(Some(order(
+                state,
+                tools,
+                lease,
+                id,
+                &what,
+                "hoi4_army_plan",
+                json!({"army": u.name, "assign": {"order": to, "divisions": divisions}}),
+            )?));
+        }
+    }
     // a front facing no enemy province first: its divisions fight nowhere (p101a: 22 divisions
     // on four such fronts all through the war on Poland); then the battles' reserves beyond
     // their engaged, then the front provinces standing over what their battles take (w96a W+1:
