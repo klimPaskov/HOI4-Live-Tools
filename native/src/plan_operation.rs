@@ -2207,6 +2207,104 @@ fn org_stall_clear(state: &mut State, id: &str, what: &str, unit: &str) {
     state.done.remove(&key(id, &format!("{what}highat:{unit}")));
 }
 
+/// The operation's opening blow against `enemy`: it was prepared (ready or primed) by the hour it
+/// first met that war (`war0:`) and has not executed yet. Its attackers execute at once.
+fn opening_blow(state: &State, id: &str, enemy: &str) -> bool {
+    if state.done.contains_key(&key(id, "exec")) {
+        return false;
+    }
+    let Some(w0) = state.done.get(&key(id, &format!("war0:{enemy}"))).copied() else {
+        return false;
+    };
+    ["ready", "primed"]
+        .iter()
+        .any(|k| state.done.get(&key(id, k)).is_some_and(|t| *t <= w0))
+}
+
+/// THE OPENING, DAY BY DAY (builder 283c): once a game day per enemy the operation fights, from
+/// the hour it met the war until the enemy is out: `opening <TAG>: day N, executed k of n,
+/// armour objective ..., states taken t of o`. The line goes to the log (`[ops]`) and the notes.
+fn opening_day(
+    state: &mut State,
+    id: &str,
+    units: &[Unit],
+    roster: &Value,
+    wars: &Value,
+    enemy: &str,
+    now: GameHour,
+) -> Option<String> {
+    let w0 = state
+        .done
+        .get(&key(id, &format!("war0:{enemy}")))
+        .copied()?;
+    let day = now.saturating_sub(w0) / DAY + 1;
+    let dk = key(id, &format!("openday:{enemy}"));
+    if state.done.get(&dk).is_some_and(|d| *d >= day) {
+        return None;
+    }
+    state.done.insert(dk, day);
+    let line = opening_day_line(units, roster, wars, enemy, day);
+    state
+        .op_notes
+        .insert(format!("{id}:opening_day:{enemy}"), line.clone());
+    Some(line)
+}
+
+/// The text of `opening_day` (pure: the roster and the wars read).
+fn opening_day_line(units: &[Unit], roster: &Value, wars: &Value, enemy: &str, day: i64) -> String {
+    let attackers: Vec<&Unit> = units
+        .iter()
+        .filter(|u| (attacker(u) || u.role == Role::Strike) && u.enemy == enemy)
+        .collect();
+    let executed = attackers
+        .iter()
+        .filter(|u| executing(roster, &u.name))
+        .count();
+    let armour: Vec<String> = units
+        .iter()
+        .filter(|u| {
+            u.enemy == enemy && (u.role == Role::Strike || u.role == Role::Mobile || u.spear)
+        })
+        .map(|u| {
+            let offs = offensives(roster, &u.name);
+            let mut target: Vec<i64> = offs
+                .iter()
+                .flat_map(|o| ints(&o["target"]["states"]))
+                .collect();
+            target.sort_unstable();
+            target.dedup();
+            let going = offs.iter().any(|o| o["executing"] == json!(true));
+            if target.is_empty() {
+                format!("{} no arrow", u.name)
+            } else {
+                format!(
+                    "{} {target:?} {}",
+                    u.name,
+                    if going { "executing" } else { "NOT executing" }
+                )
+            }
+        })
+        .collect();
+    let taken = list(&wars["wars"], "wars")
+        .iter()
+        .find(|w| text(&w["enemy"]["tag"]) == enemy)
+        .and_then(|w| {
+            let owned = w["enemy_land"]["states_owned"].as_i64()?;
+            let held = w["enemy_land"]["states_controlled"].as_i64()?;
+            Some(format!("{} of {owned}", (owned - held).max(0)))
+        })
+        .unwrap_or_else(|| "unread".to_string());
+    format!(
+        "opening {enemy}: day {day}, executed {executed} of {}, armour objective {}, states taken {taken}",
+        attackers.len(),
+        if armour.is_empty() {
+            "none".to_string()
+        } else {
+            armour.join("; ")
+        }
+    )
+}
+
 /// THE PHASE COMMENCES READY (war engineer 146): at war an attacker of the operation that has
 /// not executed yet waits until its divisions hold the organisation and the planning the game
 /// says they can reach (`ready::ready`), at most `rest_max_days` from the first wait; never
@@ -2227,8 +2325,17 @@ fn commence_wait(
     if op["ready"]["pace"] == json!(false) {
         return None;
     }
-    let wk = key(id, &format!("commence:{}", u.name));
     let nk = format!("{id}:commence:{}", u.name);
+    // THE OPENING BLOW GOES AT ONCE (builder 283c): an attacker of an operation prepared before
+    // its war (ready or primed by the declaration) executes from the declaration's hour, and an
+    // execute refused there is retried at once, not after a rest (pr9b, 5 Dec 2026: Poland
+    // declared 09.06.16, Panzergruppe Ost's attack was refused in the declaration's burst, then
+    // "waits to commence (organisation 20 of 27)" until 09.17 and executed on 09.20)
+    if opening_blow(state, id, &u.enemy) {
+        state.op_notes.remove(&nk);
+        return None;
+    }
+    let wk = key(id, &format!("commence:{}", u.name));
     // one wait per attacker within rest_max_days: an execute that fails or is put off after the
     // wait ended is retried at once, not preceded by a second wait of the same length
     let ck = key(id, &format!("commenced:{}", u.name));
@@ -4523,6 +4630,30 @@ pub(super) fn pre_pending(state: &State, now: GameHour) -> Vec<String> {
     out
 }
 
+/// The done-key prefix of a target whose declaration the pre-declaration burst is for.
+pub(super) const PRE_FOR: &str = "preexecfor:";
+
+/// The pre-declaration burst is on AND it is for a declaration against one of the operation's
+/// enemies: an operation of another war is not executed by it, its own `execute_on` decides
+/// (builder 283c, s2aw: op_france executed in Denmark's burst). A burst with no target recorded
+/// (none read) counts for every operation, as before.
+fn pre_executing_op(state: &State, op: &Value, now: GameHour) -> bool {
+    if !pre_executing(state, now) {
+        return false;
+    }
+    let mut any = false;
+    for (k, t) in &state.done {
+        let Some(tag) = k.strip_prefix(PRE_FOR) else {
+            continue;
+        };
+        any = true;
+        if now >= *t && now - *t <= PRE_EXECUTE && strings(op, "enemies").iter().any(|e| e == tag) {
+            return true;
+        }
+    }
+    !any
+}
+
 pub(super) fn pre_executing(state: &State, now: GameHour) -> bool {
     state
         .done
@@ -4783,6 +4914,11 @@ fn one(
         .cloned()
         .collect();
     at_war.retain(|t| !out.contains(t));
+    for e in enemies.iter().filter(|e| at_war.contains(e)) {
+        if let Some(line) = opening_day(state, id, &units, roster, wars, e, now) {
+            eprintln!("[ops] {line} ({id})");
+        }
+    }
     // the next enemy: the first one at war, else the first one not yet fought (its war is
     // declared next: the units' fronts and arrows are drawn against it before the declaration)
     let next = enemies
@@ -4989,7 +5125,7 @@ fn one(
     // before the attack anyway, and its mouse work takes the pass's few seconds (p101b, 28 Nov
     // 2026: the pass sent one railway that failed after 5 s and no execute; three attackers
     // executed after the declaration, behind the events it opened)
-    let pre_pass = pre_executing(state, now)
+    let pre_pass = pre_executing_op(state, op, now)
         && !strings(op, "enemies").is_empty()
         && !before_war_of(op, &at_war);
     // THE ARROWS OVER OPEN GROUND: an arrow the game routed through one rough-ground choke is
@@ -5069,7 +5205,7 @@ fn one(
     // 24 Nov 2026: declared on 1 September, the events the declaration opened held the execute
     // and the attack began on the 4th). Planning decays 0.01 a day while executing: the few
     // game hours before the war cost nothing.
-    let pre = pre_executing(state, now) && !strings(op, "enemies").is_empty();
+    let pre = pre_executing_op(state, op, now) && !strings(op, "enemies").is_empty();
     // a free start executes once its war is on (its plan trigger is what did not hold)
     let free = state.done.contains_key(&key(id, "freestart"))
         && strings(op, "enemies").iter().any(|e| at_war.contains(e));
@@ -15285,7 +15421,10 @@ fn planning_held(
     }
     let share = cfg["share"].as_f64().unwrap_or(0.9);
     let cap = cfg["cap"].as_f64().unwrap_or(PLANNING_CAP);
-    let wait = cfg["max_wait_days"].as_i64().unwrap_or(7);
+    // builder 283c: the bonus is built BEFORE the date; with no `max_wait_days` named it never
+    // holds the declaration past it (pr9b, 5 Dec 2026: "planning 0.26 against 0.27 wanted: the
+    // declaration waits (1 of at most 7 days past its date)" held Poland from 09.03 to 09.06)
+    let wait = cfg["max_wait_days"].as_i64();
     let (mut sum, mut n) = (0.0, 0.0);
     for u in units
         .iter()
@@ -15314,10 +15453,14 @@ fn planning_held(
     let since = state.done.get(&rk).copied().unwrap_or(now);
     let flat = mean > 0.0 && now - since >= 2 * DAY;
     let due_at = state.done.get(&key(id, "due")).copied();
-    let forced = due_at.is_some_and(|d| now - d >= wait * DAY);
+    let forced = match wait {
+        Some(w) => due_at.is_some_and(|d| now - d >= w * DAY),
+        None => due_at.is_some() || pre_executing_op(state, op, now),
+    };
     if mean + 1e-9 >= share * cap || flat || forced {
         return None;
     }
+    let wait = wait.unwrap_or(0);
     Some(format!(
         "operation {id}: planning {mean:.2} against {:.2} wanted: the declaration waits{}",
         share * cap,
@@ -15343,10 +15486,12 @@ fn weather_held(
     if *cfg == json!(false) {
         return None;
     }
+    // builder 283c: bad ground holds the declaration past its date only as long as the plan names
+    // (`max_wait_days`); with none named the date counts more than the ground
     let wait = cfg["max_wait_days"]
         .as_i64()
         .or_else(|| op["planning_gate"]["max_wait_days"].as_i64())
-        .unwrap_or(7);
+        .unwrap_or(0);
     let nk = format!("{id}:ground");
     let rk = key(id, "ground_read");
     let hk = key(id, "ground_hold");

@@ -10523,3 +10523,180 @@ fn pr193c_the_armour_s_bare_front_gives_its_divisions_to_the_arrowed_one() {
     ];
     assert_eq!(spear_one_axis(&both, &read, &root_of, &ours), None);
 }
+
+// builder 283c, pr9b (5 Dec 2026): op_poland primed 09.01.14, its declaration due 09.03.07, held
+// by "planning 0.26 against 0.27 wanted" to 09.06.16 for a bonus no plan named a wait for
+#[test]
+fn pr9b_a_planning_bonus_short_by_a_hundredth_never_holds_the_declaration_past_its_date() {
+    let units = vec![unit(
+        "Armee Nord".into(),
+        Role::Line,
+        &Value::Null,
+        &Value::Null,
+    )];
+    let roster = json!({"armies": [{"army": "Armee Nord", "division_count": 24, "planning": {"mean": 0.26}}]});
+    let op = json!({"planning_gate": true});
+    // before the date the bonus is still built
+    let mut state = State::default();
+    assert!(planning_held(&mut state, "op_poland", &op, &units, &roster, START).is_some());
+    // in the declaration's own pass (the pre-declaration burst) it holds nothing
+    state.done.insert("preexec".into(), START + DAY);
+    assert!(planning_held(&mut state, "op_poland", &op, &units, &roster, START + DAY).is_none());
+    // the declaration due and waiting: nothing held either
+    let mut state = State::default();
+    planning_held(&mut state, "op_poland", &op, &units, &roster, START);
+    mark_due(&mut state, "op_poland", START + DAY);
+    assert!(planning_held(&mut state, "op_poland", &op, &units, &roster, START + DAY).is_none());
+}
+
+// pr9b: Panzergruppe Ost's attack was refused in the declaration's burst (09.06.16), then waited
+// "to commence its attack for organisation 20 of 27" until 09.17 and executed on 09.20
+#[test]
+fn pr9b_the_opening_blows_armour_commences_at_once_not_after_a_rest() {
+    let game = Game::new();
+    game.unit("Mitte", |r| r["planning"] = json!({"mean": 0.05}));
+    *game.supply.borrow_mut() = Some(mitte_orgs([20.0, 20.0, 20.0, 20.0]));
+    let tools = WithDefines(&game);
+    let plan = json!({"war": {"rest_max_days": 20}});
+    let op = json!({"id": "op_poland"});
+    let mut pz = unit(
+        "Panzergruppe Ost".into(),
+        Role::Strike,
+        &Value::Null,
+        &Value::Null,
+    );
+    pz.enemy = "POL".into();
+    let roster = game.roster.borrow().clone();
+    let declared = START + 5 * DAY;
+    let mut state = State::default();
+    state.done.insert("op:op_poland:primed".into(), START);
+    state.done.insert("op:op_poland:war0:POL".into(), declared);
+    assert!(commence_wait(
+        &mut state,
+        &tools,
+        &plan,
+        "op_poland",
+        &op,
+        &pz,
+        &roster,
+        declared + 3
+    )
+    .is_none());
+    // a phase after the opening (the operation executed once) waits as before
+    state.done.insert("op:op_poland:exec".into(), declared + 6);
+    state.done.remove("op:op_poland:commenced:Mitte");
+    let _ = commence_wait(
+        &mut state,
+        &tools,
+        &plan,
+        "op_poland",
+        &op,
+        &pz,
+        &roster,
+        declared + DAY,
+    );
+    // an operation first prepared at war (primed after it met the war) is no opening blow
+    let mut late = State::default();
+    late.done.insert("op:op_poland:war0:POL".into(), declared);
+    late.done
+        .insert("op:op_poland:primed".into(), declared + DAY);
+    assert!(!opening_blow(&late, "op_poland", "POL"));
+    assert!(opening_blow(
+        &{
+            let mut s = State::default();
+            s.done.insert("op:op_poland:primed".into(), START);
+            s.done.insert("op:op_poland:war0:POL".into(), declared);
+            s
+        },
+        "op_poland",
+        "POL"
+    ));
+}
+
+// pr9b: states 36 -> 40 by 09.13, then flat; the per-day line names it
+#[test]
+fn pr9b_the_opening_writes_one_line_a_day_with_executed_armour_and_states_taken() {
+    let mut pz = unit(
+        "Panzergruppe Ost".into(),
+        Role::Strike,
+        &Value::Null,
+        &Value::Null,
+    );
+    pz.enemy = "POL".into();
+    let mut nord = unit("Armee Nord".into(), Role::Wing, &Value::Null, &Value::Null);
+    nord.enemy = "POL".into();
+    let roster = json!({"armies": [
+        {"army": "Panzergruppe Ost", "plan_executing": false,
+         "plan": [{"offensives": [{"target": {"states": [87, 10]}, "executing": false}]}]},
+        {"army": "Armee Nord", "plan_executing": true,
+         "plan": [{"offensives": [{"target": {"states": [97]}, "executing": true}]}]}
+    ]});
+    let wars = json!({"wars": {"wars": [{"enemy": {"tag": "POL"}, "enemy_land": {"states_owned": 22, "states_controlled": 18}}]}});
+    let units = vec![pz, nord];
+    let mut state = State::default();
+    state.done.insert("op:op_poland:war0:POL".into(), START);
+    let line = opening_day(
+        &mut state,
+        "op_poland",
+        &units,
+        &roster,
+        &wars,
+        "POL",
+        START + 7 * DAY + 3,
+    )
+    .expect("the day's line");
+    assert!(
+        line.starts_with("opening POL: day 8, executed 1 of 2,"),
+        "{line}"
+    );
+    assert!(
+        line.contains("Panzergruppe Ost [10, 87] NOT executing"),
+        "{line}"
+    );
+    assert!(line.contains("states taken 4 of 22"), "{line}");
+    // once a day
+    assert!(opening_day(
+        &mut state,
+        "op_poland",
+        &units,
+        &roster,
+        &wars,
+        "POL",
+        START + 7 * DAY + 9
+    )
+    .is_none());
+    assert!(opening_day(
+        &mut state,
+        "op_poland",
+        &units,
+        &roster,
+        &wars,
+        "POL",
+        START + 8 * DAY
+    )
+    .is_some());
+}
+
+// builder 283c, s2aw (1940.04.09): the pre-declaration burst of Denmark's and Norway's declaration
+// executed op_france (execute_on at_war_with:HOL, HOL never at war) and op_lowlands; 9915 German
+// losses against 95 French in 14 days. The burst is for the declarations due now only.
+#[test]
+fn s2aw_a_declarations_burst_executes_only_the_operations_of_that_war() {
+    let france = json!({"id": "op_france", "enemies": ["FRA", "LUX", "BEL"], "execute_on": "at_war_with:HOL"});
+    let lowlands =
+        json!({"id": "op_lowlands", "enemies": ["BEL", "HOL"], "execute_on": "at_war_with:HOL"});
+    let denmark =
+        json!({"id": "op_weser_den", "enemies": ["DEN"], "execute_on": "at_war_with:DEN"});
+    let now = 60_796_756;
+    let mut state = State::default();
+    state.done.insert("preexec".into(), now);
+    // no target recorded: every operation, as before
+    assert!(pre_executing_op(&state, &france, now));
+    state.done.insert(format!("{PRE_FOR}DEN"), now);
+    state.done.insert(format!("{PRE_FOR}NOR"), now);
+    assert!(pre_executing_op(&state, &denmark, now));
+    assert!(!pre_executing_op(&state, &france, now));
+    assert!(!pre_executing_op(&state, &lowlands, now));
+    // the burst over, nothing
+    assert!(!pre_executing_op(&state, &denmark, now + PRE_EXECUTE + 1));
+}
