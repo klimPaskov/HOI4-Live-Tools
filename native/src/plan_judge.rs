@@ -16,7 +16,7 @@
 //! piecewise linear through (S, 0), each milestone (its enemy's share), and (D, 1).
 //!
 //! PROGRESS: each primary enemy's share (the game's own size of it: its states at the first check)
-//! times min(1, surrender progress / its surrender limit), 1 once capitulated. A primary enemy is
+//! times its surrender progress (the game's share of its own limit, 0..1), 1 once capitulated. A primary enemy is
 //! one this operation lists before any other running operation does (op_lowlands lists Belgium
 //! first, so Belgium is op_lowlands' and not op_france's). A GAIN is progress up, an enemy state
 //! fewer under enemy control, or a capitulation.
@@ -302,8 +302,11 @@ pub(crate) fn judge(
         if e.capitulated {
             return 1.0;
         }
-        let lim = if e.limit > 0.0 { e.limit } else { 1.0 };
-        (e.surrender.unwrap_or(0.0) / lim).clamp(0.0, 1.0)
+        // hoi4_wars' enemy_surrender_progress is already the share of the enemy's own limit (1
+        // is the capitulation: surrender.rs). Divided by the limit again it read 1.0 for France
+        // at 0.50 in pr193c (limit 0.3): 'on_track, progress 1.0 of 0.72' through the stall week
+        // from 06.09, while the last week took +0.007 for 40,700 own casualties.
+        e.surrender.unwrap_or(0.0).clamp(0.0, 1.0)
     };
     let progress: f64 = enemies
         .iter()

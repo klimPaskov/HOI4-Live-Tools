@@ -623,3 +623,56 @@ fn war_stats_since_and_losses_read_from_the_pair_relation() {
     assert_eq!(war_since(&stats, "GER", "POL"), Some(60791481));
     assert_eq!(war_since(&stats, "GER", "BEL"), None);
 }
+
+#[test]
+fn pr193c_frances_stall_week_is_failing_on_the_games_own_progress() {
+    // pr193c (4 Dec 2026), W0 = 1940.05.10, deadline 1940.6.30 (day 51), LUX by day 4. France's
+    // enemy_surrender_progress (already the share of its 0.3 limit) and the casualties against
+    // it from the snapshots: 0.273 on 06.02, 0.497 on 06.09, 0.504 on 06.16. The judge read 'on
+    // track, progress 1.0' all that week: it divided the progress by the limit once more.
+    let spec = spec(51, &[("LUX", 4)], 28);
+    let fra = |sur: f64, own: f64, foe: f64| Enemy {
+        limit: 0.3,
+        ..enemy("FRA", 75, 75, sur, false, own, foe)
+    };
+    let lux = |cap: bool| {
+        enemy(
+            "LUX",
+            1,
+            if cap { 0 } else { 1 },
+            if cap { 1.0 } else { 0.0 },
+            cap,
+            0.0,
+            2207.0,
+        )
+    };
+    let days_ = vec![
+        (2, vec![fra(0.0, 1907.0, 90.0), lux(false)]),
+        (16, vec![fra(0.0, 15926.0, 20639.0), lux(true)]),
+        (23, vec![fra(0.273, 39605.0, 34799.0), lux(true)]),
+        (30, vec![fra(0.497, 65986.0, 56783.0), lux(true)]),
+        (37, vec![fra(0.504, 106689.0, 83461.0), lux(true)]),
+    ];
+    let mut mem = Memory::default();
+    let mut verdicts = Vec::new();
+    for (d, en) in &days_ {
+        let j = judge(&spec, en, &[], spec.start + d * H, &mut mem);
+        verdicts.push((
+            *d,
+            j.evidence["progress"].as_f64().unwrap(),
+            j.evidence["state"].clone(),
+        ));
+    }
+    let (_, p37, _) = verdicts[4].clone();
+    assert!((0.50..0.52).contains(&p37), "{verdicts:?}");
+    let rows = run(&spec, &days_, &[]);
+    assert!(
+        rows.iter()
+            .any(|(d, st, k)| *d == 37 && st == "raised" && k == OPERATION_FAILING),
+        "the stall week raises: {rows:?} {verdicts:?}"
+    );
+    assert!(
+        !rows.iter().any(|(d, st, _)| *d == 30 && st == "raised"),
+        "the week that took Champagne kept pace: {rows:?}"
+    );
+}
