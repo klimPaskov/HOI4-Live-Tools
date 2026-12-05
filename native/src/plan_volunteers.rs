@@ -765,6 +765,11 @@ fn force_step(
             .iter()
             .find(|c| text(&c["tag"]) == tag)
             .is_some_and(|c| c["at_war_with"].as_array().is_some_and(|w| !w.is_empty()));
+        if host_at_war {
+            state.done.entry(format!("volwar:{id}")).or_insert(now);
+        } else if let Some(line) = war_over(state, id, tag, &world, &unsent, now) {
+            return Ok(Some(line));
+        }
         if !host_at_war {
             state.skip(now, "volunteers_try", id, 7 * DAY);
             notes.push(if tag.is_empty() {
@@ -904,11 +909,16 @@ fn force_step(
         }
         return Ok(None);
     }
+    let world = countries(tools);
+    let enemies = enemies_of(tag, &world);
+    if enemies.is_empty() {
+        if let Some(line) = war_over(state, id, tag, &world, &[], now) {
+            return Ok(Some(line));
+        }
+    }
     if let Some(line) = regroup_abroad(state, tools, row, id, &rows, &roster, lease, now)? {
         return Ok(Some(line));
     }
-    let world = countries(tools);
-    let enemies = enemies_of(tag, &world);
     if enemies.is_empty() {
         notes.push(format!(
             "{id}: {tag} is at war with nobody: nothing to fight"
@@ -926,6 +936,45 @@ fn force_step(
         super::plan_manage::note(state, "volunteers_war", line.clone());
         line
     }))
+}
+
+/// builder 285 (pr7b): the host's war ended (the game brought Legion Condor home 1938.12.20-1939.01.03)
+/// while Legion Condor II was never sent; it then stood idle at home with no order for the rest
+/// of the leg. A force whose host was seen at war (`volwar`, or an army already sent) and is now at
+/// war with nobody is done: nothing more is sent, no recall is asked of a war that is over, and
+/// the armies merge back into the armies they were raised from (the recall's release path).
+fn war_over(
+    state: &mut State,
+    id: &str,
+    tag: &str,
+    world: &Value,
+    unsent: &[String],
+    now: GameHour,
+) -> Option<String> {
+    // a failed read of the countries is no peace: only a read that lists countries decides
+    if list(world, "countries").is_empty() {
+        return None;
+    }
+    let seen = state.done.contains_key(&format!("volwar:{id}"))
+        || state
+            .done
+            .keys()
+            .any(|k| k.starts_with(&format!("volsent:{id}:")));
+    if !seen || state.done.contains_key(&format!("volrecalled:{id}")) {
+        return None;
+    }
+    state.done.insert(format!("volrecalled:{id}"), now);
+    state.skip(now, DONE, id, FOREVER);
+    let never = if unsent.is_empty() {
+        String::new()
+    } else {
+        format!(" ({unsent:?} never sent)")
+    };
+    let line = format!(
+        "volunteers {id}: {tag}'s war is over (at war with nobody): the force is done and merges back into the armies it came from{never}"
+    );
+    super::plan_manage::note(state, "volunteers_force", line.clone());
+    Some(line)
 }
 
 /// builder 241: the game takes an arriving force out of our army group (pr193a: Condor read no army
@@ -2249,6 +2298,93 @@ mod tests {
                 .count(),
             2
         );
+    }
+
+    /// builder 285, pr7b: the host's war ends after the first legion went (Legion Condor sent
+    /// 1938.11.18, the game brought it home 1938.12.20-1939.01.03); `peace` turns the war off after
+    /// the first send; `blind` makes the countries read fail (an empty list).
+    struct WarEnds {
+        f: Force,
+        peace: std::cell::Cell<bool>,
+        blind: bool,
+    }
+    impl Tools for WarEnds {
+        fn call(&self, name: &str, args: &Value) -> Result<Value> {
+            if name == "hoi4_diplomacy_countries" && self.blind && self.peace.get() {
+                return Err(crate::error::Error::new("read_failed", "no read"));
+            }
+            if name == "hoi4_diplomacy_countries" && self.peace.get() {
+                return Ok(
+                    json!({"countries": [{"tag": "SPR", "ideology": "fascism", "states": 30, "at_war_with": []}]}),
+                );
+            }
+            let out = self.f.call(name, args);
+            if name == "hoi4_diplomacy_act" && args["action"] == "send_volunteers" && out.is_ok() {
+                self.peace.set(true);
+                // the game brings the volunteers home when the war ends
+                for a in self.f.armies.borrow_mut().iter_mut() {
+                    a["abroad"] = json!(false);
+                }
+            }
+            out
+        }
+    }
+
+    #[test]
+    fn a_host_war_that_ends_before_the_second_legion_went_gives_the_force_back() {
+        let tools = WarEnds {
+            f: Force::new(true),
+            peace: Default::default(),
+            blind: false,
+        };
+        let plan = force_plan();
+        let mut state = State::default();
+        let t0 = crate::plan_predicate::date_hour("1936.6.1").unwrap();
+        let out = run_days(&mut state, &tools, &plan, t0, 120);
+        let names = tools.f.names();
+        // one legion went; the second is never sent into a war that is over, and no recall is asked
+        assert_eq!(
+            names
+                .iter()
+                .filter(|n| n.contains("send_volunteers"))
+                .count(),
+            1,
+            "{names:?}"
+        );
+        assert!(!names.iter().any(|n| n.contains("recall_volunteers")));
+        assert!(
+            out.iter()
+                .any(|l| l.contains("war is over") && l.contains("Legion Condor II")),
+            "{out:#?}"
+        );
+        // both armies merge back into the army they were raised from (pr7b: Legion Condor II idle
+        // in state 67 with no order for the rest of the leg)
+        let merges: Vec<Value> = tools
+            .f
+            .calls
+            .borrow()
+            .iter()
+            .filter(|(n, _)| n == "hoi4_army_merge")
+            .map(|(_, a)| a.clone())
+            .collect();
+        assert_eq!(merges.len(), 2, "{out:#?}");
+        assert!(merges.iter().all(|m| m["target"] == "Panzergruppe Ost"));
+        assert!(state.done.contains_key("volreleased:vol_spain"), "{out:#?}");
+    }
+
+    #[test]
+    fn a_failed_countries_read_is_no_peace() {
+        let tools = WarEnds {
+            f: Force::new(true),
+            peace: Default::default(),
+            blind: true,
+        };
+        let plan = force_plan();
+        let mut state = State::default();
+        let t0 = crate::plan_predicate::date_hour("1936.6.1").unwrap();
+        run_days(&mut state, &tools, &plan, t0, 120);
+        assert!(!state.done.contains_key("volrecalled:vol_spain"));
+        assert!(!tools.f.names().iter().any(|n| n == "hoi4_army_merge"));
     }
 
     #[test]
