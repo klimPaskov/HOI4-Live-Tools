@@ -461,6 +461,27 @@ fn choose_leader(
     let rows = list(&read, "commanders");
     let mut passed = Vec::new();
     for want in prefer {
+        // builder 285b (pr9b 12.29): a general who leads another army of a force abroad reads as
+        // unassigned (Paulus led Legion Condor in Spain); he is the force's, not free. A general
+        // whose assignment to this army did not apply is not asked again (choose once)
+        if let Some(other) = state
+            .done
+            .keys()
+            .find_map(|k| k.strip_prefix(&format!("volled:{want}:")))
+            .filter(|a| *a != for_army)
+        {
+            passed.push(format!("{want}: leads {other} (the force's)"));
+            continue;
+        }
+        if state
+            .done
+            .contains_key(&format!("volnot:{for_army}:{want}"))
+        {
+            passed.push(format!(
+                "{want}: his assignment to {for_army} did not apply"
+            ));
+            continue;
+        }
         let Some(c) = rows.iter().find(|c| text(&c["name"]) == want.as_str()) else {
             passed.push(format!("{want}: not in the roster"));
             continue;
@@ -551,7 +572,13 @@ fn force_step(
         }
         return raise(state, tools, row, n, k, &roster, lease, now).map(Some);
     }
-    // 2. each army's general, once
+    // 2. each army's general, once. builder 285b: the force's led armies first, so a general
+    // already leading one of them is never chosen for another
+    for n in &names {
+        if let Some(h) = row_of(n).and_then(|a| a["commander"].as_str().map(str::to_string)) {
+            state.done.entry(format!("volled:{h}:{n}")).or_insert(now);
+        }
+    }
     for (k, n) in names.iter().enumerate() {
         let key = format!("volgen:{n}");
         if state.done.contains_key(&key) || state.skipped(now, "volgen", n) {
@@ -560,10 +587,18 @@ fn force_step(
         let prefer = strings(&list(form, "armies")[k], "general");
         let have = row_of(n).and_then(|a| a["commander"].as_str().map(str::to_string));
         if let Some(h) = &have {
-            if prefer.is_empty() || prefer.contains(h) {
-                state.done.insert(key, now);
-                continue;
+            // builder 285b (pr9b): an army that has a general keeps him (chosen once, no churn):
+            // the plan's list chooses for an army without one. pr9b replaced Kleist (put there
+            // by the player) with Paulus, which took Paulus off Legion Condor
+            state.done.insert(key, now);
+            state.done.insert(format!("volled:{h}:{n}"), now);
+            if !prefer.is_empty() && !prefer.contains(h) {
+                let line = format!(
+                    "volunteers {id}: {n} keeps its general {h} (not in the plan's list {prefer:?}; a led army is not re-led)"
+                );
+                super::plan_manage::note(state, "volunteers_force", line);
             }
+            continue;
         }
         if prefer.is_empty() || sent_army(state, n) {
             continue;
@@ -584,7 +619,12 @@ fn force_step(
         )?;
         if ok {
             state.done.insert(key, now);
+            state.done.insert(format!("volled:{general}:{n}"), now);
         } else {
+            // the cause is read from the refusal: this general is not asked for this army again
+            // (the next eligible one of the list is), and the send no longer waits for a general
+            state.done.insert(format!("volnot:{n}:{general}"), now);
+            state.done.insert(format!("volgenfail:{n}"), now);
             state.skip(now, "volgen", n, 7 * DAY);
         }
         let skipped = if passed.is_empty() {
@@ -767,7 +807,7 @@ fn force_step(
             .is_some_and(|c| c["at_war_with"].as_array().is_some_and(|w| !w.is_empty()));
         if host_at_war {
             state.done.entry(format!("volwar:{id}")).or_insert(now);
-        } else if let Some(line) = war_over(state, id, tag, &world, &unsent, now) {
+        } else if let Some(line) = war_over(state, tools, lease, id, tag, &world, &unsent, now)? {
             return Ok(Some(line));
         }
         if !host_at_war {
@@ -781,7 +821,10 @@ fn force_step(
         }
         for n in &unsent {
             // the general goes with his army: an army whose general is not settled waits (a week at most)
+            // builder 285b: a led army, or one whose assignment failed once, goes now (send, then lead)
             let settled = state.done.contains_key(&format!("volgen:{n}"))
+                || state.done.contains_key(&format!("volgenfail:{n}"))
+                || row_of(n).is_some_and(|a| a["commander"].as_str().is_some())
                 || strings(
                     &list(form, "armies")[names.iter().position(|x| x == n).unwrap_or(0)],
                     "general",
@@ -873,6 +916,21 @@ fn force_step(
                     super::plan_manage::note(state, "volunteers_fault", line.clone());
                     line
                 }
+                // builder 285b: the game refuses a further legion while another of the force is
+                // abroad: the cap is used (the war's own check); this legion can no longer go and
+                // goes back into its home army at once
+                Err(e)
+                    if e.code == "refused_by_game" && names.iter().any(|m| sent_army(state, m)) =>
+                {
+                    state.done.insert(format!("volfault:{id}:send:{n}"), now);
+                    let (ok, why) = dissolve(state, tools, lease, n, now)?;
+                    let line = format!(
+                        "volunteers {id}: {n} cannot be sent ({}: the cap is used by the force abroad); dissolved into its home army: {ok} {why}",
+                        e.code
+                    );
+                    super::plan_manage::note(state, "volunteers_force", line.clone());
+                    line
+                }
                 Err(e) => {
                     state.skip(now, "volunteers_try", id, retry_after(e.code));
                     format!(
@@ -912,7 +970,7 @@ fn force_step(
     let world = countries(tools);
     let enemies = enemies_of(tag, &world);
     if enemies.is_empty() {
-        if let Some(line) = war_over(state, id, tag, &world, &[], now) {
+        if let Some(line) = war_over(state, tools, lease, id, tag, &world, &[], now)? {
             return Ok(Some(line));
         }
     }
@@ -943,17 +1001,20 @@ fn force_step(
 /// of the leg. A force whose host was seen at war (`volwar`, or an army already sent) and is now at
 /// war with nobody is done: nothing more is sent, no recall is asked of a war that is over, and
 /// the armies merge back into the armies they were raised from (the recall's release path).
+#[allow(clippy::too_many_arguments)]
 fn war_over(
     state: &mut State,
+    tools: &dyn Tools,
+    lease: &str,
     id: &str,
     tag: &str,
     world: &Value,
     unsent: &[String],
     now: GameHour,
-) -> Option<String> {
+) -> Result<Option<String>> {
     // a failed read of the countries is no peace: only a read that lists countries decides
     if list(world, "countries").is_empty() {
-        return None;
+        return Ok(None);
     }
     let seen = state.done.contains_key(&format!("volwar:{id}"))
         || state
@@ -961,20 +1022,55 @@ fn war_over(
             .keys()
             .any(|k| k.starts_with(&format!("volsent:{id}:")));
     if !seen || state.done.contains_key(&format!("volrecalled:{id}")) {
-        return None;
+        return Ok(None);
     }
     state.done.insert(format!("volrecalled:{id}"), now);
     state.skip(now, DONE, id, FOREVER);
-    let never = if unsent.is_empty() {
-        String::new()
-    } else {
-        format!(" ({unsent:?} never sent)")
-    };
+    // builder 285b (pr9b: Legion Condor II never sent, 'not merged back in 90 days', idle in 67 to
+    // the end): a legion that never left is home already and goes back into its army at once
+    let mut never = String::new();
+    for n in unsent {
+        let (ok, why) = dissolve(state, tools, lease, n, now)?;
+        never.push_str(&format!(
+            "; {n} never sent, dissolved into its home army: {ok} {why}"
+        ));
+    }
     let line = format!(
         "volunteers {id}: {tag}'s war is over (at war with nobody): the force is done and merges back into the armies it came from{never}"
     );
     super::plan_manage::note(state, "volunteers_force", line.clone());
-    Some(line)
+    Ok(Some(line))
+}
+
+/// builder 285b: a legion of the force that will not be sent (its war ended, or the cap is used
+/// by the force abroad) merges into the army it was raised from (`voldonor`), at once; an army
+/// with no recorded donor stays as it is (the plan's own steps own it).
+fn dissolve(
+    state: &mut State,
+    tools: &dyn Tools,
+    lease: &str,
+    n: &str,
+    now: GameHour,
+) -> Result<(bool, String)> {
+    let prefix = format!("voldonor:{n}:");
+    let Some(donor) = state
+        .done
+        .keys()
+        .find_map(|k| k.strip_prefix(&prefix).map(str::to_string))
+    else {
+        return Ok((false, "no army it was raised from is recorded".into()));
+    };
+    let (ok, why) = own_act(
+        state,
+        tools,
+        lease,
+        "hoi4_army_merge",
+        json!({"source": n, "target": donor}),
+    )?;
+    if ok {
+        state.done.insert(format!("voldissolved:{n}"), now);
+    }
+    Ok((ok, format!("-> {donor} {why}")))
 }
 
 /// builder 241: the game takes an arriving force out of our army group (pr193a: Condor read no army
@@ -1104,7 +1200,10 @@ fn release(
             .any(|a| text(&a["army"]) == n)
     };
     let left: Vec<String> = names.iter().filter(|n| present(n)).cloned().collect();
-    if left.is_empty() || now >= since + RELEASE_GIVE_UP {
+    // builder 285b: the give-up counts a merge the game refused, not days the lane had no turn
+    // (pr9b: the first release turn after 90 starved days gave up without one merge asked)
+    let failed = state.done.contains_key(&format!("volrelfail:{id}"));
+    if left.is_empty() || (failed && now >= since + RELEASE_GIVE_UP) {
         state.done.insert(format!("volreleased:{id}"), now);
         let line = if left.is_empty() {
             format!("volunteers {id}: the force is home and merged back; its armies are the plan's again")
@@ -1134,6 +1233,7 @@ fn release(
                 json!({"source": n, "target": other}),
             )?;
             if !ok {
+                state.done.insert(format!("volrelfail:{id}"), now);
                 state.skip(now, "volrelease", id, 7 * DAY);
             }
             return Ok(Some(format!(
@@ -1154,6 +1254,7 @@ fn release(
         json!({"source": n, "target": donor}),
     )?;
     if !ok {
+        state.done.insert(format!("volrelfail:{id}"), now);
         state.skip(now, "volrelease", id, 7 * DAY);
     }
     let line = format!("volunteers {id}: home: {n} merges back into {donor}: {ok} {why}");
@@ -2353,8 +2454,8 @@ mod tests {
         );
         assert!(!names.iter().any(|n| n.contains("recall_volunteers")));
         assert!(
-            out.iter()
-                .any(|l| l.contains("war is over") && l.contains("Legion Condor II")),
+            out.iter().any(|l| l.contains("war is over")
+                && l.contains("Legion Condor II never sent, dissolved into its home army: true")),
             "{out:#?}"
         );
         // both armies merge back into the army they were raised from (pr7b: Legion Condor II idle
@@ -2385,6 +2486,189 @@ mod tests {
         run_days(&mut state, &tools, &plan, t0, 120);
         assert!(!state.done.contains_key("volrecalled:vol_spain"));
         assert!(!tools.f.names().iter().any(|n| n == "hoi4_army_merge"));
+    }
+
+    /// builder 285b: pr9b's turns around Legion Condor II, one fault each.
+    struct Pr9b {
+        f: Force,
+        /// the general the player put on an army once it has the plan's name (pr9b: Kleist on Condor II)
+        player: Option<(&'static str, &'static str)>,
+        /// hoi4_army_commander for this army does not apply (pr9b 12.29: NotApplied)
+        not_applied: Option<&'static str>,
+        /// the game refuses a send while a legion is abroad (the cap)
+        cap: bool,
+    }
+    impl Tools for Pr9b {
+        fn call(&self, name: &str, args: &Value) -> Result<Value> {
+            if name == "hoi4_army_commander" && Some(text(&args["army"])) == self.not_applied {
+                self.f
+                    .calls
+                    .borrow_mut()
+                    .push((name.to_string(), args.clone()));
+                return Err(crate::error::Error::new(
+                    "action_not_applied",
+                    "The action did not reach its target (NotApplied); game state now: {\"army\":\"Legion Condor II\",\"commander\":null}",
+                ));
+            }
+            if self.cap
+                && name == "hoi4_diplomacy_act"
+                && args["action"] == "send_volunteers"
+                && !self.f.abroad.borrow().is_empty()
+            {
+                self.f
+                    .calls
+                    .borrow_mut()
+                    .push((name.to_string(), args.clone()));
+                return Err(crate::error::Error::new(
+                    "refused_by_game",
+                    "the game's own check refused this volunteer action now (cap)",
+                ));
+            }
+            let out = self.f.call(name, args);
+            if let Some((army, general)) = self.player {
+                self.f.army_mut(army, |a| {
+                    if a["commander"].is_null() {
+                        a["commander"] = json!(general);
+                    }
+                });
+            }
+            out
+        }
+    }
+
+    fn pr9b(
+        player: Option<(&'static str, &'static str)>,
+        not_applied: Option<&'static str>,
+        cap: bool,
+    ) -> Pr9b {
+        Pr9b {
+            f: Force::new(true),
+            player,
+            not_applied,
+            cap,
+        }
+    }
+
+    fn commander_calls(f: &Force) -> Vec<(String, String)> {
+        f.calls
+            .borrow()
+            .iter()
+            .filter(|(n, _)| n == "hoi4_army_commander")
+            .map(|(_, a)| {
+                (
+                    text(&a["army"]).to_string(),
+                    text(&a["general"]).to_string(),
+                )
+            })
+            .collect()
+    }
+
+    fn sent_armies(f: &Force) -> Vec<String> {
+        f.calls
+            .borrow()
+            .iter()
+            .filter(|(n, a)| n == "hoi4_diplomacy_act" && a["action"] == "send_volunteers")
+            .map(|(_, a)| text(&a["army"]).to_string())
+            .collect()
+    }
+
+    #[test]
+    fn a_legion_the_player_already_led_keeps_its_general_and_goes() {
+        // pr9b: Kleist (the player's choice) on Legion Condor II was replaced by Paulus, which
+        // took Paulus off Legion Condor and failed; the send waited for it until the war ended
+        let tools = pr9b(Some(("Legion Condor II", "Ewald von Kleist")), None, false);
+        let mut state = State::default();
+        let t0 = crate::plan_predicate::date_hour("1936.6.1").unwrap();
+        let out = run_days(&mut state, &tools, &force_plan(), t0, 60);
+        let calls = commander_calls(&tools.f);
+        assert!(
+            !calls.iter().any(|(a, _)| a == "Legion Condor II"),
+            "{calls:?}"
+        );
+        assert_eq!(
+            sent_armies(&tools.f),
+            ["Legion Condor II", "Legion Condor"],
+            "{out:#?}"
+        );
+    }
+
+    #[test]
+    fn a_general_of_the_force_is_never_taken_for_its_other_legion() {
+        // pr9b 12.29: Paulus led Legion Condor abroad and read as unassigned; he was given to
+        // Legion Condor II. Here both lists name Kleist: the second legion takes the next one
+        let tools = pr9b(None, None, false);
+        let mut plan = force_plan();
+        plan["volunteers"][0]["form"]["armies"][1]["general"] =
+            json!(["Ewald von Kleist", "Erich von Manstein"]);
+        let mut state = State::default();
+        let t0 = crate::plan_predicate::date_hour("1936.6.1").unwrap();
+        run_days(&mut state, &tools, &plan, t0, 60);
+        let calls = commander_calls(&tools.f);
+        assert!(
+            calls.contains(&("Legion Condor".into(), "Ewald von Kleist".into())),
+            "{calls:?}"
+        );
+        assert!(
+            calls.contains(&("Legion Condor II".into(), "Erich von Manstein".into())),
+            "{calls:?}"
+        );
+        assert!(
+            !calls.contains(&("Legion Condor II".into(), "Ewald von Kleist".into())),
+            "{calls:?}"
+        );
+    }
+
+    #[test]
+    fn a_general_that_does_not_apply_is_not_asked_again_and_the_legion_goes_at_once() {
+        let tools = pr9b(None, Some("Legion Condor II"), false);
+        let mut state = State::default();
+        let t0 = crate::plan_predicate::date_hour("1936.6.1").unwrap();
+        let out = run_days(&mut state, &tools, &force_plan(), t0, 60);
+        let calls = commander_calls(&tools.f);
+        // asked once (Manstein is the list's only name): no retry, no churn
+        assert_eq!(
+            calls
+                .iter()
+                .filter(|(a, _)| a == "Legion Condor II")
+                .count(),
+            1,
+            "{calls:?}"
+        );
+        assert_eq!(
+            sent_armies(&tools.f),
+            ["Legion Condor", "Legion Condor II"],
+            "{out:#?}"
+        );
+        // the send never waited for a general (no week's wait started)
+        assert!(!state.done.contains_key("volfirst:vol_spain"), "{out:#?}");
+    }
+
+    #[test]
+    fn a_legion_the_cap_refuses_is_dissolved_into_its_home_army_at_once() {
+        let tools = pr9b(None, None, true);
+        let mut state = State::default();
+        let t0 = crate::plan_predicate::date_hour("1936.6.1").unwrap();
+        let out = run_days(&mut state, &tools, &force_plan(), t0, 60);
+        let line = out
+            .iter()
+            .find(|l| l.contains("cannot be sent"))
+            .unwrap_or_else(|| panic!("{out:#?}"));
+        assert!(
+            line.contains("Legion Condor II") && line.contains("Panzergruppe Ost"),
+            "{line}"
+        );
+        let merges: Vec<(String, Value)> = tools
+            .f
+            .calls
+            .borrow()
+            .iter()
+            .filter(|(n, _)| n == "hoi4_army_merge")
+            .cloned()
+            .collect();
+        assert_eq!(merges.len(), 1, "{merges:?}");
+        assert_eq!(merges[0].1["source"], "Legion Condor II");
+        // asked once, never again
+        assert_eq!(sent_armies(&tools.f).len(), 2);
     }
 
     #[test]
