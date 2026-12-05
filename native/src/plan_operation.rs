@@ -235,6 +235,18 @@ pub(super) fn sizes_army(state: &State, army: &str) -> bool {
         .is_some_and(|id| started(state, id))
 }
 
+/// The operation that forms the plan's army group `group` (its `group`), once its prepare has
+/// begun and while it runs: that operation forms the group and adds the armies formed later
+/// (see `prepare`), so the plan's army-group step leaves the forming to it. Pure.
+pub(super) fn group_formed_by(state: &State, plan: &Value, group: &str) -> Option<String> {
+    list(plan, "operations")
+        .iter()
+        .enumerate()
+        .filter(|(_, op)| op["group"].as_str() == Some(group))
+        .map(|(i, op)| op_id(op, i))
+        .find(|id| started(state, id))
+}
+
 fn started(state: &State, id: &str) -> bool {
     state.done.contains_key(&key(id, "prep")) && !state.done.contains_key(&key(id, "end"))
 }
@@ -9313,8 +9325,18 @@ fn prepare(
             }
         }
     }
+    // (whether the operation's war has begun: see LATE ARMIES JOIN AT WAR below)
+    let before_execution = !state.done.contains_key(&key(id, "exec"))
+        && !op["execute_on"].is_null()
+        && !holds(state, tools, &op["execute_on"], now);
+    // at war, never an army another operation owns (a late army joins only its own group)
+    let war_now = state.war_active;
     let movable = |name: &str| -> bool {
-        !at_war_regroup || (!owned_elsewhere(state, id, name) && !in_contact(roster, wars, name))
+        if at_war_regroup {
+            !owned_elsewhere(state, id, name) && !in_contact(roster, wars, name)
+        } else {
+            !war_now || !owned_elsewhere(state, id, name)
+        }
     };
     let outside_of = |r: &Value| -> bool {
         if at_war_regroup {
@@ -9349,11 +9371,16 @@ fn prepare(
     let outside = outside || reserve_inside;
     let regroup_key = key(id, "group_again");
     let regroups = state.done.get(&regroup_key).copied().unwrap_or(0);
+    // LATE ARMIES JOIN AT WAR: until the operation executes (its `execute_on` not yet holding),
+    // its group takes the line armies the layout formed after it, at war too (p10a, 5 Dec 2026: op_france formed Army Group 1 on
+    // 1939.09.27 from West Süd and Army 1; the layout formed Armee Weißrussland on 09.28 and
+    // Armee Rhein on 09.29, Germany stayed at war with France and Britain, and both stood
+    // outside the group to the end, without a field marshal or the group's front)
     let calm = if at_war_regroup {
         let fighting = war_tags(wars);
         !strings(op, "enemies").iter().any(|e| fighting.contains(e))
     } else {
-        !state.war_active
+        !state.war_active || before_execution
     };
     let regroup = group.is_some() && outside && calm && regroups < 3;
     // TWO GROUPS (`group_cap`): each half of the line armies is formed into its own group, one

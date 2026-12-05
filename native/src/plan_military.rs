@@ -2325,6 +2325,47 @@ pub(super) fn army_group_step(
                 lines.push(format!("{label}: a group needs two armies or more"));
                 continue;
             }
+            // THE OPERATION'S GROUP IS THIS GROUP: an operation whose `group` is this id forms it
+            // in its prepare and adds the armies the layout forms later; its group is never
+            // "another group" (p10a, 5 Dec 2026: ag_west saw West Süd in the Army Group 1 that
+            // op_france made for it, woke the player and skipped 7 days, every week)
+            if let Some(op) = super::plan_operation::group_formed_by(state, plan, &id) {
+                let shared: HashSet<&str> = rows
+                    .iter()
+                    .filter_map(|r| r["army_group"].as_str())
+                    .collect();
+                if rows.len() == wanted.len() && groups.len() == 1 && shared.len() == 1 {
+                    // whole: the field marshal step below leads it
+                    state.done.insert(created.clone(), now);
+                } else {
+                    let missing: Vec<&str> = rows
+                        .iter()
+                        .filter(|r| r["army_group"].as_str().is_none())
+                        .map(|r| text(&r["army"]))
+                        .chain(
+                            wanted
+                                .iter()
+                                .filter(|n| army_row(&roster, n).is_none())
+                                .map(String::as_str),
+                        )
+                        .collect();
+                    lines.push(format!(
+                        "{label}: formed by operation {op}{}; it adds {}",
+                        shared
+                            .iter()
+                            .next()
+                            .map(|g| format!(" as {g}"))
+                            .unwrap_or_default(),
+                        if missing.is_empty() {
+                            "nothing more".to_string()
+                        } else {
+                            missing.join(", ")
+                        }
+                    ));
+                    state.skip(now, "agrp", &id, DAY);
+                    continue;
+                }
+            }
             if rows.len() < wanted.len() {
                 let missing: Vec<&str> = wanted
                     .iter()
@@ -5015,6 +5056,73 @@ mod tests {
             None
         );
         assert_eq!(actions(&tools).len(), 3);
+    }
+
+    #[test]
+    fn p10a_the_group_an_operation_formed_for_this_entry_is_its_own_and_never_woken_about() {
+        // p10a (5 Dec 2026): op_france formed Army Group 1 for ag_west from the two armies
+        // present; ag_west read it as another group, woke the player and skipped 7 days, weekly
+        let tools = fake(vec![(
+            "hoi4_armies",
+            roster(
+                &[
+                    ("Armee West Süd", Some("Army Group 1"), false),
+                    ("Army 1", Some("Army Group 1"), false),
+                    ("Army 2", None, false),
+                ],
+                &[("Army Group 1", None)],
+            ),
+        )]);
+        let plan = json!({"army_group": [{"id": "ag_west", "name": "Heeresgruppe A",
+            "armies": ["Armee West Süd", "Armee Garnison West", "Armee Weißrussland", "Armee Rhein"],
+            "marshal": ["Rundstedt"], "when": "date:1936.1.1"}],
+            "operations": [{"id": "op_france", "group": "ag_west"}]});
+        let t0 = date_hour("1939.9.28").unwrap();
+        let mut state = State::default();
+        state
+            .layout
+            .insert("Armee Garnison West".into(), "Army 1".into());
+        state
+            .layout
+            .insert("Armee Weißrussland".into(), "Army 2".into());
+        state.done.insert("op:op_france:prep".into(), t0 - DAY);
+        assert_eq!(
+            army_group_step(clocked(&mut state, t0), &tools, &plan, "l", t0).unwrap(),
+            None
+        );
+        let note = state.military.notes["army_group"].clone();
+        assert!(
+            note.contains(
+                "formed by operation op_france as Army Group 1; it adds Army 2, Armee Rhein"
+            ),
+            "{note}"
+        );
+        assert!(actions(&tools).is_empty());
+        assert!(!state.done.contains_key("agrp:ag_west"));
+        // the operation added the late armies: the group is whole and gets its field marshal
+        tools.reply(
+            "hoi4_armies",
+            roster(
+                &[
+                    ("Armee West Süd", Some("Army Group 1"), false),
+                    ("Army 1", Some("Army Group 1"), false),
+                    ("Army 2", Some("Army Group 1"), false),
+                    ("Army 3", Some("Army Group 1"), false),
+                ],
+                &[("Army Group 1", None)],
+            ),
+        );
+        state.layout.insert("Armee Rhein".into(), "Army 3".into());
+        let later = t0 + 2 * DAY;
+        let out = army_group_step(clocked(&mut state, later), &tools, &plan, "l", later).unwrap();
+        assert!(state.done.contains_key("agrp:ag_west"));
+        assert_eq!(
+            out.as_deref(),
+            Some("army group Heeresgruppe A (Army Group 1) field marshal Rundstedt: true Verified")
+        );
+        assert!(!actions(&tools)
+            .iter()
+            .any(|(n, _)| n == "hoi4_army_group_create"));
     }
 
     #[test]
