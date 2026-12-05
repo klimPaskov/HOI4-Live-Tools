@@ -1775,6 +1775,10 @@ pub(super) fn training_step(
         // the plan's date, the divisions still missing are queued at once, as many as the
         // equipment forecast fills; before that day the gates below decide
         if let Some((count, why)) = by_date(state, tools, plan, tr, &template, have, now) {
+            if count == 0 {
+                note(state, "training", format!("{template}: {why}"));
+                return Ok(Some(format!("{template}: {why}")));
+            }
             let (ok, refused) = state.act(
                 tools,
                 lease,
@@ -2135,6 +2139,18 @@ fn by_date(
         missing = missing.min(cap.saturating_sub(fielded + queued));
     }
     if missing == 0 {
+        // the date is met by what stands and trains: said once per goal, so the log shows the
+        // check ran (pr8b: covered on 1939.03.17 by 5 fielded + 6 queued, and no line said so)
+        let seen = format!("tbd:{template}:{ready}");
+        if let std::collections::hash_map::Entry::Vacant(e) = state.done.entry(seen) {
+            e.insert(now);
+            return Some((
+                0,
+                format!(
+                    "train_by_date: {goal} by the date are covered ({fielded} fielded, {queued} queued) on the latest day to queue ({days:.0} training days)"
+                ),
+            ));
+        }
         return None;
     }
     let needs: Vec<(String, f64)> = list(
@@ -15170,9 +15186,18 @@ mod tests {
         let (name, args) = actions(&tools).last().cloned().unwrap();
         assert_eq!(name, "hoi4_train");
         assert_eq!(args["count"], json!(3));
-        // nothing missing: the gates decide again (no second queue)
+        // nothing missing (pr8b 1939.03.17: 5 fielded + 6 queued): said once in the log, then
+        // the gates decide again (no second queue)
         let tools = pr7b_tanks(4);
         let mut state = State::default();
+        let said = training_step(&mut state, &tools, &pr7b_plan(), "l", day("1939.03.04"))
+            .unwrap()
+            .unwrap();
+        assert!(
+            said.contains("train_by_date: 10 by the date are covered (6 fielded, 4 queued)"),
+            "{said}"
+        );
+        assert!(actions(&tools).is_empty());
         assert_eq!(
             training_step(&mut state, &tools, &pr7b_plan(), "l", day("1939.03.04")).unwrap(),
             None
