@@ -92,6 +92,10 @@ pub struct Compact {
     pub own_provinces_lost: Option<BTreeSet<i64>>,
     /// Armies whose surroundings are mostly held by others (hoi4_armies threat).
     pub at_risk: Option<BTreeSet<String>>,
+    /// builder 241: armies that went out of the read and are not back yet (volunteers in transit:
+    /// pr193a read Legion Condor "created" on 1936.06.02 and again on 08.03, the day it stood in
+    /// Spain after 13 days in no list); one that comes back is `army_back`, not `army_created`.
+    pub left: BTreeSet<String>,
 }
 
 fn state_ids(v: &Value) -> BTreeSet<i64> {
@@ -252,8 +256,13 @@ impl Compact {
     }
     /// Fields this sample could not read keep the previous sample's value.
     pub fn merge(self, prev: &Compact) -> Compact {
+        let mut left = prev.left.clone();
+        if let (Some(a), Some(b)) = (&prev.armies, &self.armies) {
+            left.extend(a.keys().filter(|n| !b.contains_key(*n)).cloned());
+            left.retain(|n| !b.contains_key(n));
+        }
         macro_rules! keep {
-            ($($f:ident),*) => { Compact { $($f: self.$f.or_else(|| prev.$f.clone()),)* } };
+            ($($f:ident),*) => { Compact { $($f: self.$f.or_else(|| prev.$f.clone()),)* left } };
         }
         keep!(
             hour,
@@ -394,10 +403,15 @@ pub fn diff(prev: &Compact, cur: &Compact, limits: Limits) -> Vec<Change> {
     if let (Some(a), Some(b)) = (&prev.armies, &cur.armies) {
         for (name, now) in b {
             let Some(was) = a.get(name) else {
+                let kind = if prev.left.contains(name) {
+                    "army_back"
+                } else {
+                    "army_created"
+                };
                 out.push(change(
-                    "army_created",
+                    kind,
                     false,
-                    json!({"army": name, "divisions": now.divisions}),
+                    json!({"army": name, "divisions": now.divisions, "state": now.state}),
                 ));
                 continue;
             };
@@ -714,7 +728,46 @@ mod tests {
             civ_idle: Some(0),
             own_provinces_lost: Some(BTreeSet::new()),
             at_risk: Some(BTreeSet::new()),
+            left: BTreeSet::new(),
         }
+    }
+    #[test]
+    fn an_army_back_in_the_read_after_days_in_none_is_not_created_again() {
+        // pr193a: Legion Condor left our list on its send (1936.07.20) and stood in Spain's from
+        // 08.03; the watcher reported it created twice ("raised twice" in the proof table)
+        let home = sample(&[], &[], 23.0, 67);
+        let mut transit = sample(&[], &[], 23.0, 67);
+        transit.armies = Some(BTreeMap::new());
+        let transit = transit.merge(&home);
+        let gone: Vec<&str> = diff(&home, &transit, Limits::default())
+            .iter()
+            .map(|c| c.kind)
+            .collect();
+        assert_eq!(gone, vec!["army_gone"]);
+        let spain = sample(&[], &[], 23.0, 171).merge(&transit);
+        let kinds: Vec<&str> = diff(&transit, &spain, Limits::default())
+            .iter()
+            .map(|c| c.kind)
+            .collect();
+        assert_eq!(kinds, vec!["army_back"]);
+        assert!(spain.left.is_empty());
+        // a new army is still created
+        let mut more = sample(&[], &[], 23.0, 171);
+        more.armies.as_mut().unwrap().insert(
+            "Army 2".into(),
+            Army {
+                divisions: 1,
+                state: Some(64),
+                executing: false,
+                organisation: None,
+                supply: None,
+            },
+        );
+        let kinds: Vec<&str> = diff(&spain, &more.merge(&spain), Limits::default())
+            .iter()
+            .map(|c| c.kind)
+            .collect();
+        assert_eq!(kinds, vec!["army_created"]);
     }
     #[test]
     fn a_lost_province_and_a_forming_pocket_are_urgent_changes() {
