@@ -512,3 +512,4 @@ FAIR unless marked; [rules-and-modes.md](rules-and-modes.md) defines the modes.
 - MX42 State-transfer shelter (BAN)
 - MX43 Paradrop retreat trick (BAN)
 - MX44 Parked-mission efficiency (META)
+- MX45 Amtrac MIO data bug (BAN)

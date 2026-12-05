@@ -271,17 +271,22 @@ the tanks move to Skoda); **Skoda** after Czechoslovakia, used once Henschel rea
 Opel when the truck line grows. A new variant of a mature line switches WITHOUT the MIO first (production-cost clicks),
 then the MIO is applied: switching with the MIO loses the line's efficiency.
 
-**Templates** (columns of 3 so each gets a regimental slot; the designer opens 4 rows until a doctrine milestone):
-- attack line **Infanterie-Division (A)**: 7 infantry + 2 line artillery, engineer, recon, artillery support, width 20
-  (fills plains 0.98 and forest 1.00). A NEW template: the start Infanterie-Division (9 infantry, engineer, artillery)
-  is never edited and holds the West, the coast and East Prussia, so no fielded division drops strength or waits for
-  guns. Size the artillery line before the template trains: about 60 guns a division, 1.4 a day per mature factory.
-- **Panzer-Division** from the medium design: 9 medium + 8 motorised, width 34 (plains 0.97); engineer, recon,
-  artillery, logistics. Mechanised replaces motorised from 1940; 12 tank + 8 mechanised (38-40 wide) only for the
-  open plains of the USSR (40 wide fills forest at 0.67). The three start divisions are edited when medium stock
-  covers them (3 x 450). Medium design: medium chassis, 2-man turret, close-support howitzer, riveted armour, gasoline
-  engine, radio, no armour clicks (against the AI about 87% of the soft attack for about 40% of the cost).
-- motorised exploitation 9 motorised; garrison Sicherungs-Division; mountaineers only for the Alps and Norway later.
+**Templates** (columns of 3 so each gets a regimental slot; the designer opens 4 rows until a doctrine milestone).
+The widths and battalion counts are not fixed here: they are the template search's result for the plan's
+enemies, terrain and equipment (the plan's `templates` rows; its prose quotes them through `[rows template:...]`
+blocks, and the validator's plan.prose_numbers check fails any prose number that differs from a row). What the
+search weighs:
+- the line infantry carries line artillery (its breakthrough and soft attack win the infantry fights that make
+  up most of the war) and fills the common terrains without over-width; editing the start Infanterie-Division in
+  place keeps every fielded division's experience, a new template keeps fielded divisions unchanged while the
+  artillery stock grows (the stock must cover every edited division first);
+- the Panzer division comes from the medium design, tank battalions plus motorised (mechanised from its
+  technology), sized against the enemy's real armour and piercing on the war's day and the open-ground width it
+  fights in; the start motorised template edited in place keeps its experience; medium design: medium chassis,
+  2-man turret, close-support howitzer, riveted armour, gasoline engine, radio, no armour clicks (against the AI
+  most of the soft attack for well under half the cost);
+- motorised exploitation; garrisons by hardness (obsolete light tanks take few losses to resistance);
+  mountaineers only for mountain fronts.
 Separate tank plus motorised/mechanised assault divisions from foot infantry (FAIR).
 
 **Army sizing**: ~30 divisions in 1936 -> 45 (end 1936) -> 75+ (end 1937; the Anschluss ratio wants about 90-96
@@ -309,15 +314,19 @@ Joint Research; medium goals 2 x 50% industry, then 2 x 50% excavation.
 
 **Air and navy**: train the air wings and most of the fleet on day 1 (the four capital ships hold coastal dominance);
 no plane line until 1937; the Poland air plan puts at least 400 fighters and 400 CAS over the Polish front from day
-one; CAS to about 60 factories in early 1940 on the improved CAS airframe.
+one; the CAS line is sized by the air evaluator from the game's per-battle plane limit
+(LAND_AIR_COMBAT_MAX_PLANES_PER_ENEMY_WIDTH times the enemy's width per battle, times the axes the operations
+strike), not by a factory count: the plan's production rows carry the result and its prose quotes them.
 
 ## 7. Poland and the defended-border rule
 
-Prerequisites at declaration: Danzig or War done and the war goal visible; July 1939 or later; 950k manpower; Westwall finished; **fronts for every border**: France
+Prerequisites at declaration: Danzig or War done and the war goal visible; July 1939 or later; 950k manpower; the western border held by divisions (a 1936 start has no Westwall forts: they exist only in
+the 1939 bookmark's state history; France's AI does not order attacks on the Westwall states while Germany is at
+war with neither Belgium nor the Netherlands, so a thin screen holds there during the Polish war); **fronts for every border**: France
 (Saar, Alsace-Lorraine, Upper Rhine), Belgium, Netherlands, Luxembourg, Denmark, Switzerland, Austria/Italy, Lithuania/East Prussia, and every coastal region (North Sea, Baltic ports Kiel,
 Hamburg, Bremerhaven, Stettin, Konigsberg). Minimum: West 30+ divisions in two armies behind bunkers plus a mobile reserve of 4 divisions; 2 Denmark, 3 Switzerland/Alps,
 1 per major port, fighters and AA over the Ruhr. East: 3 armies (East Prussia/Pomerania, Silesia, Slovakia axis) with 6-8 tank/motorized divisions as the exploitation arm; air superiority over
-Warsaw/Lodz first; the armour is the Panzer divisions of 9 medium tanks and the line attack is the 7+2 artillery template; three Polish collaboration governments before the declaration lower the surrender limit. Planning needs about 15 days (2% a day to the 30% cap). After capitulation reassign east armies at once, check for UK/France attacks, and check unit positions
+Warsaw/Lodz first; the armour is the plan's Panzer template and the line attack its artillery-carrying line template; three Polish collaboration governments before the declaration lower the surrender limit. Planning needs about 15 days (2% a day to the 30% cap). After capitulation reassign east armies at once, check for UK/France attacks, and check unit positions
 rather than orders (move orders can leave stacks in place).
 
 The Allies join through the guarantee chain; expect France to attack within days. Every border has its front and reserve before the declaration, so the first week runs at speed 3 like the rest of the war.
@@ -326,7 +335,16 @@ The Allies join through the guarantee chain; expect France to attack within days
 
 Order: Around the Maginot (war goals vs Belgium/Netherlands; France is already at war through the Polish guarantee, three French and two Belgian and Dutch collaboration governments come before the offensive), optional Weserubung (needs the war with ENG and Warsaw and Danzig controlled; Norwegian ore; spend its transport research bonus on landing craft), War with France. Plan: pin the Maginot sector; main effort through the
 Netherlands/Belgium and the Ardennes toward Sedan and the Channel; air bases forward before the offensive; infantry follows tanks, pockets closed on the Somme and Channel. Lorraine frontal assaults
-grind. After each capitulation redraw fronts and check supply (target above 70% before the next bound). France capitulation and Paris control unlock `form_greater_german_reich`
+grind (Alsace-Lorraine carries level-10 forts on nearly every province, Metz included; careful battle plans never
+attack a province at the PLAN_EXECUTE_CAREFUL_MAX_FORT level or above, and no other French, Belgian, Dutch or
+Luxembourg province has a fort in history). Belgium capitulates by event, not by victory points: with its
+historical AI it surrenders about six hours after Germany controls any one of Wallonie (Liege), Vlaanderen
+(Brussels) or Antwerpen (common/on_actions/12_wuw_on_actions.txt, the BEL war events; the Ardennes state does not
+count), so the first of the three is the Belgian objective. The Allied AI does not defend the Low Countries'
+borders before August 1940 (FRA and ENG ai_strategy), so the Low-Country operation is sized against the Belgian and
+Dutch armies; France's scripted passivity on the Westwall ends on the Low-Country declaration day, so the Westwall
+hold starts then. Read the targets' guarantors before each declaration: France and Britain guarantee Belgium from
+1936; the USA guarantees the Netherlands only after its West Indies protectorate focus. After each capitulation redraw fronts and check supply (target above 70% before the next bound). France capitulation and Paris control unlock `form_greater_german_reich`
 visibility but not availability.
 
 ## 9. Britain plan
