@@ -6114,16 +6114,19 @@ fn fast_key(name: &'static str) -> &'static str {
         "focus" => "fast:focus",
         "politics" => "fast:politics",
         "construction" => "fast:construction",
+        "trade" => "fast:trade",
         _ => name,
     }
 }
 
-const FAST_LANES: [Lane; 5] = [
+const FAST_LANES: [Lane; 6] = [
     ("factories", factories_lane),
     ("research", research_lane),
     ("focus", focus_lane),
     ("politics", politics_fast_lane),
     ("construction", construction_fast_lane),
+    // builder 284: a shortage the trade judgement has not answered (plan_manage::trade_short_step)
+    ("trade", plan_manage::trade_short_step),
 ];
 
 /// Civilian factories with nothing to build are checked every tick like a free military factory

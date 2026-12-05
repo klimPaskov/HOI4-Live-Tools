@@ -369,6 +369,9 @@ pub(super) struct Memory {
     trade_foresee: HashMap<String, (f64, f64)>,
     /// Builder 276: the standing decision behind each resource's imports.
     pub(super) import_owner: HashMap<String, ImportDecision>,
+    /// builder 284: the shortages (resource, deficit, lines short of it, imported) the trade
+    /// judgement last judged; a different set is judged at the next executor tick (fast lane).
+    trade_short_judged: Option<String>,
     /// Divisions sent out of overdrawn provinces and where they go.
     spread: Vec<Spread>,
     /// engineer 145 (plan_volunteers.rs): per `volunteers` row id, the country its `side` resolved to when it was
@@ -3826,6 +3829,12 @@ fn trade_judge_rule(
     if let Some(out) = trade_cut_step(state, tools, plan, lease, now, &world, shortages.as_ref())? {
         return Ok(Some(out));
     }
+    // the shortages this judgement answers (trade_short_step judges again when they change)
+    state.manage.trade_short_judged = Some(trade_short_key(
+        &resources,
+        shortages.as_ref(),
+        state.manage.trade_table.as_ref().map(|(_, t)| t),
+    ));
     let mut left: Vec<String> = Vec::new();
     for (resource, deficit) in deficits {
         let short_factories: f64 = shortages
@@ -4119,6 +4128,91 @@ fn trade_judge_rule(
         note(state, "trade", format!("no deficit{kept}"));
     }
     Ok(None)
+}
+
+/// The shortages as the trade judgement weighs them, in whole units: each short resource's
+/// deficit, the military factories on lines short of it and the units it imports. Pure.
+fn trade_short_key(resources: &Value, shortages: Option<&Value>, table: Option<&Value>) -> String {
+    let mut rows: Vec<String> = resources["resources"]
+        .as_object()
+        .map(|m| {
+            m.iter()
+                .filter(|(_, r)| r["shortage"]["short"] == json!(true))
+                .map(|(k, r)| {
+                    let deficit = r["shortage"]["deficit"].as_f64().unwrap_or(0.0);
+                    let factories: f64 = shortages
+                        .map(|sh| {
+                            list(sh, "lines")
+                                .iter()
+                                .filter(|l| strings(l, "short_of").contains(k))
+                                .filter_map(|l| l["factories"].as_f64())
+                                .sum()
+                        })
+                        .unwrap_or(0.0);
+                    let imported = table
+                        .map(|t| {
+                            list(t, "resources")
+                                .iter()
+                                .find(|r| text(&r["resource"]) == k.as_str())
+                                .and_then(|r| r["imported"].as_f64())
+                                .unwrap_or(0.0)
+                        })
+                        .unwrap_or(0.0);
+                    format!("{k}:{:.0}:{:.0}:{:.0}", deficit.ceil(), factories, imported)
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    rows.sort();
+    rows.join(",")
+}
+
+/// SHORT RESOURCES ARE JUDGED AT THE NEXT TICK (builder 284): the trade judgement is a lane of the
+/// routine pass with a period of `trade.judge.days`; pr7a (with a player sharing the input) ran a
+/// handful of executor ticks a game month from July 1936 and no pass reached the trade lane after
+/// June, so tungsten, short 3 on 4 factories in October ("left as a temporary deficit": 0.6
+/// factories of output against 0.80 civilian factories), was never judged again when it became
+/// short 4 on 5 factories on 1936.11.06 (1.0 against 0.80: a buy; pr6a bought 8 from Sweden on
+/// 12.03) and stayed short to 1937.01.09. Checked on every executor tick (two memory reads):
+/// when the short resources, their deficits, the lines short of them or their imports differ
+/// from what the judgement last answered, the judgement runs now, whatever its period; it buys,
+/// or writes why not (left by value, no seller, held by the import owner).
+pub(super) fn trade_short_step(
+    state: &mut State,
+    tools: &dyn Tools,
+    plan: &Value,
+    lease: &str,
+    now: GameHour,
+) -> Result<Option<String>> {
+    let judge = &plan["trade"]["judge"];
+    if !judge.is_object() || judge["on"] == json!(false) || off(plan, "trade") {
+        return Ok(None);
+    }
+    let Ok(resources) = tools.call("hoi4_resources", &json!({})) else {
+        return Ok(None);
+    };
+    let shortages = tools.call("hoi4_production_shortages", &json!({})).ok();
+    let key = trade_short_key(
+        &resources,
+        shortages.as_ref(),
+        state.manage.trade_table.as_ref().map(|(_, t)| t),
+    );
+    if key.is_empty() || state.manage.trade_short_judged.as_deref() == Some(key.as_str()) {
+        return Ok(None);
+    }
+    note(
+        state,
+        "trade_short",
+        format!("shortages changed since the last trade judgement ({key}): judged now"),
+    );
+    state.unskip("mtradej", "x");
+    let out = trade_judge_rule(state, tools, plan, lease, now)?;
+    if state.manage.trade_short_judged.as_deref() != Some(key.as_str()) {
+        // the judgement acted before the shortages (a cut, automatic importing off) or could not
+        // read them: they are judged at the next tick
+        state.manage.trade_short_judged = None;
+    }
+    Ok(out)
 }
 
 /// How long a short resource's sellers read that gave no order stands while its situation reads
@@ -19901,6 +19995,74 @@ mod tests {
         trade_judge_rule(&mut state, &tools, &plan, "l", START + 42 * DAY).unwrap();
         assert_eq!(sellers_read(), 2);
         assert_eq!(actions(&tools)[0].1["amount"], 0, "{:?}", actions(&tools));
+    }
+
+    /// builder 284, pr7a (with the Haiku player): tungsten short 3 on 4 artillery factories in
+    /// October 1936 was left by value (0.6 factories of output against 0.80 civilian factories);
+    /// from 1936.11.06 it was short 4 on 5 factories (1.0 against 0.80: worth buying) and no
+    /// judgement ran again before 1937.01.09 (the trade lane's 30-day period, and no pass reached
+    /// the lane). Replayed: the changed shortage is judged at the next tick and bought from
+    /// Sweden; an unchanged one is not judged again.
+    #[test]
+    fn pr7a_replayed_a_changed_shortage_is_judged_at_the_next_tick() {
+        let state_of = |deficit: f64, factories: i64| {
+            (
+                json!({"resources": {"tungsten": {"shortage": {"short": true, "deficit": deficit}}},
+                       "fuel": {"ratio": 0.9}}),
+                json!({"lines": [{"equipment": "artillery_equipment_1", "factories": factories,
+                                  "short_of": ["tungsten"]}]}),
+            )
+        };
+        let (res, sh) = state_of(3.0, 4);
+        let tools = fake(vec![
+            (
+                "hoi4_auto_import",
+                json!({"auto_import": {"enabled": false}}),
+            ),
+            ("hoi4_resources", res),
+            ("hoi4_production_shortages", sh),
+            (
+                "hoi4_trade",
+                json!({"resources": [
+                        {"resource": "tungsten", "balance": -3, "produced": 6, "imported": 0}],
+                       "partners": [
+                        {"country": "Sweden", "delivered_over_contracted": "0/0",
+                         "available": "0/24", "convoys": "0"}]}),
+            ),
+        ]);
+        let plan = json!({"trade": {"judge": {"on": true, "days": 30,
+            "names": {"SWE": "Sweden"}, "discounts": {"SWE": -0.2}, "prefer": ["SWE"]}}});
+        let mut state = State::default();
+        state.done.insert("tradej:auto_off".into(), START);
+        // 1936.10: the pass's judgement leaves it by value
+        trade_judge_rule(&mut state, &tools, &plan, "l", START).unwrap();
+        let n = note_of(&state, "trade").unwrap_or_default();
+        assert!(
+            n.contains("tungsten") && n.contains("left as a temporary deficit"),
+            "{n}"
+        );
+        assert!(actions(&tools).is_empty());
+        // the same shortage at the next ticks: nothing judged again
+        assert_eq!(
+            trade_short_step(&mut state, &tools, &plan, "l", START + DAY).unwrap(),
+            None
+        );
+        assert!(actions(&tools).is_empty());
+        // 1936.11.06: short 4 on 5 factories, inside the judgement's 30-day period
+        let (res, sh) = state_of(4.0, 5);
+        set_reply(&tools, "hoi4_resources", res);
+        set_reply(&tools, "hoi4_production_shortages", sh);
+        let out = trade_short_step(&mut state, &tools, &plan, "l", START + 17 * DAY)
+            .unwrap()
+            .unwrap_or_default();
+        assert!(
+            out.contains("tungsten") && out.contains("from Sweden"),
+            "{out}"
+        );
+        let acts = actions(&tools);
+        assert_eq!(acts.len(), 1, "{acts:?}");
+        assert_eq!(acts[0].1["resource"], "tungsten");
+        assert_eq!(acts[0].1["country"], "Sweden");
     }
 
     #[test]
