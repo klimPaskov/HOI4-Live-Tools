@@ -49,6 +49,9 @@ Checks (errors unless marked warning):
   * doctrines: {id, folder, grand_doctrine and/or track + subdoctrine, xp} against
     common/doctrines (folder, track of the grand doctrine, subdoctrine track, XP type and cost).
   * event_rules: the event id exists in events/ and option names are options of it.
+  * prose numbers (plan.prose_numbers, hoi4facts/prose_numbers.py): a template width or battalion count, a
+    line's factories on a date or a wing size quoted in a why/intent/note that the rows contradict, and
+    [rows KEY: ...] blocks that differ from their rendering (scripts/plan_prose.py --write).
   * wave-2 executor keys (native/src/plan_military.rs, plan_affairs.rs): army_group, hold_targets and
     invasions armies are army_layout name_hints (else a warning: an in-game army name), an army in one
     group only, hold corridors whose consecutive provinces touch on the map graph; navy, convoy escort

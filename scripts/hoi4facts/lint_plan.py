@@ -152,6 +152,9 @@ Rules (error unless marked; rule ids match skills/hoi4-campaign-playbook/referen
   conquest.skipped_near    (warning) an enemy VP province next to own land or a planned target is never
                            taken while the plan takes targets farther away
   plan.horizons            horizons out of order, overlapping or not starting at the start (lint_horizons.py)
+  plan.prose_numbers       a number the prose quotes from a row (template width and battalions, a line's
+                           factories on a date, a wing size) that the row contradicts; stale [rows ...] blocks
+                           (prose_numbers.py; scripts/plan_prose.py --write renders the blocks from the rows)
   win.goal                 no goal.predicates
   win.deadline             goal.deadline differs from a scenario mission timer (info when the goal
                            has no deadline and timers exist)
@@ -6324,6 +6327,7 @@ class Lint:
             step()
         __import__((__package__ or "hoi4facts") + ".lint_fair", fromlist=["check"]).check(self)  # fair.* (FAIR mode)
         __import__((__package__ or "hoi4facts") + ".lint_horizons", fromlist=["check"]).check(self)  # plan.horizons
+        __import__((__package__ or "hoi4facts") + ".prose_numbers", fromlist=["check"]).check(self)  # plan.prose_numbers
         __import__((__package__ or "hoi4facts") + ".lint_gaps", fromlist=["check"]).check(self)  # gap.blocked
         __import__((__package__ or "hoi4facts") + ".lint_refs", fromlist=["check"]).check(self)  # playbook.refs
         # focus/decision/politics conditions, declaration borders, stop date

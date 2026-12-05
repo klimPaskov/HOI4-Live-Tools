@@ -2067,6 +2067,16 @@ def resolve_meta(plan, game, rep):
     return meta
 
 
+def check_prose_numbers(game, plan, rep):
+    """plan.prose_numbers (prose_numbers.py): a number the prose quotes from a row (a template's width and
+    battalions, a line's factories on a date, a wing size) that the row contradicts; returns the claims checked."""
+    from . import prose_numbers
+    widths = prose_numbers.unit_widths_of(game)
+    for where, msg in prose_numbers.findings(plan, widths):
+        rep.error(f"{prose_numbers.RULE} {where}: {msg}")
+    return len(prose_numbers._prose_fields(plan))
+
+
 def validate(plan, game, schema=None):
     """(Report, counts). schema: the plan schema dict (default: plan.schema.json in the repo)."""
     rep = Report()
@@ -2099,8 +2109,9 @@ def validate(plan, game, schema=None):
     check_coverage_keys(game, plan, meta, rep)
     counts["military"] = check_military_keys(game, plan, meta, rep)
     counts["affairs"] = check_affairs_keys(game, plan, meta, rep)
+    counts["prose"] = check_prose_numbers(game, plan, rep)
     for k in ("research_path", "construction_plan", "vp_targets", "army_layout", "doctrines", "event_rules",
-              "predicates", "templates", "military", "affairs"):
+              "predicates", "templates", "military", "affairs", "prose"):
         if not counts[k] and k not in plan:
             del counts[k]
     return rep, counts
