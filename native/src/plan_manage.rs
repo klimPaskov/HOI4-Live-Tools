@@ -361,6 +361,9 @@ pub(super) struct Memory {
     /// and output cover the highest of these, so a need that swings with the training queue does
     /// not take factories one week and ask them back the next.
     need_seen: HashMap<String, Vec<(GameHour, f64)>>,
+    /// Builder 273: the standing decision behind each military line family's factory count (see
+    /// [`line_write`], the one door every write of a line's factories goes through).
+    pub(super) line_owner: HashMap<String, LineDecision>,
     /// Divisions sent out of overdrawn provinces and where they go.
     spread: Vec<Spread>,
     /// engineer 145 (plan_volunteers.rs): per `volunteers` row id, the country its `side` resolved to when it was
@@ -888,12 +891,21 @@ pub(super) fn missing_line_step(
             );
             return Ok(None);
         };
-        let (ok, why) = state.act(
+        let (ok, why) = line_write(
+            state,
             tools,
             lease,
-            "hoi4_production_set",
-            json!({"line": index, "equipment": donor, "factories": have - 1}),
-            "ml",
+            now,
+            LineWrite {
+                equipment: &donor,
+                line: Some(index),
+                from: have,
+                to: have - 1,
+                why: "missing equipment: one factory for a missing line",
+                tag: "ml",
+                basis: LineBasis::default(),
+                duplicate: false,
+            },
         )?;
         if !ok {
             state.skip(now, "mlinee", family(&equipment), refusal_rest(&why));
@@ -908,12 +920,21 @@ pub(super) fn missing_line_step(
         // in the next, it stood idle in between and the balance rule gave it straight back
         // (film179 1937: motorized_equipment_1 4 -> 3 by this rule, 3 -> 4 by the balance a
         // second later, twenty-one orders, the missing line never opened).
-        let (added, answer) = state.act(
+        let (added, answer) = line_write(
+            state,
             tools,
             lease,
-            "hoi4_production_add",
-            json!({"equipment": equipment, "factories": 1}),
-            "ml",
+            now,
+            LineWrite {
+                equipment: &equipment,
+                line: None,
+                from: 0,
+                to: 1,
+                why: "missing equipment: a line for it",
+                tag: "ml",
+                basis: LineBasis::default(),
+                duplicate: false,
+            },
         )?;
         if !added {
             state.skip(now, "mlinee", family(&equipment), refusal_rest(&answer));
@@ -925,12 +946,21 @@ pub(super) fn missing_line_step(
         note(state, key, line.clone());
         return Ok(Some(line));
     }
-    let (ok, why) = state.act(
+    let (ok, why) = line_write(
+        state,
         tools,
         lease,
-        "hoi4_production_add",
-        json!({"equipment": equipment, "factories": 1}),
-        "ml",
+        now,
+        LineWrite {
+            equipment: &equipment,
+            line: None,
+            from: 0,
+            to: 1,
+            why: "missing equipment: a line for it",
+            tag: "ml",
+            basis: LineBasis::default(),
+            duplicate: false,
+        },
     )?;
     if !ok {
         state.skip(now, "mlinee", family(&equipment), refusal_rest(&why));
@@ -9667,12 +9697,21 @@ fn feed(
         .unwrap_or(3);
     // half the free factories at least (the rest go to the line chosen next, in the same turn)
     let give = idle.min(step.max((idle + 1) / 2));
-    let (ok, result) = state.act(
+    let (ok, result) = line_write(
+        state,
         tools,
         lease,
-        "hoi4_production_set",
-        json!({"line": index, "equipment": equipment, "factories": factories + give}),
-        "ps",
+        now,
+        LineWrite {
+            equipment: &equipment,
+            line: Some(index),
+            from: factories,
+            to: factories + give,
+            why: &why,
+            tag: "ps",
+            basis: LineBasis::default(),
+            duplicate: false,
+        },
     )?;
     if !ok {
         state.skip(now, "prodset", "x", 2 * DAY);
@@ -9835,12 +9874,21 @@ pub(super) fn day0_step(
             continue;
         }
         let give = (target - current).min(idle);
-        let (ok, why) = state.act(
+        let (ok, why) = line_write(
+            state,
             tools,
             lease,
-            "hoi4_production_set",
-            json!({"line": index, "equipment": have, "factories": current + give}),
-            "p0",
+            now,
+            LineWrite {
+                equipment: &have,
+                line: Some(index),
+                from: current,
+                to: current + give,
+                why: "the plan's day-0 line",
+                tag: "p0",
+                basis: LineBasis::default(),
+                duplicate: false,
+            },
         )?;
         if !ok {
             state.done.insert(KEY.into(), now);
@@ -10107,12 +10155,26 @@ fn stockpile_rule(
             // fifth of itself and once in 30 days
             let take = take.min((factories / 5).max(1));
             state.manage.pulled.insert(have.clone(), now);
-            let (ok, result) = state.act(
+            let (ok, result) = line_write(
+                state,
                 tools,
                 lease,
-                "hoi4_production_set",
-                json!({"line": index, "equipment": have, "factories": factories - take}),
-                "pk",
+                now,
+                LineWrite {
+                    equipment: &have,
+                    line: Some(index),
+                    from: factories,
+                    to: factories - take,
+                    why: &why,
+                    tag: "pk",
+                    basis: LineBasis {
+                        short: Some(false),
+                        holds: Some(true),
+                        any_short: Some(true),
+                        row: None,
+                    },
+                    duplicate: false,
+                },
             )?;
             let mut line = format!("{have} {factories}-{take}: {ok} {result}");
             if ok {
@@ -10122,19 +10184,47 @@ fn stockpile_rule(
                     .max_by_key(|l| l.2)
                     .cloned();
                 let (ok2, result2) = match &target {
-                    Some((i, eq, f, _)) => state.act(
+                    Some((i, eq, f, _)) => line_write(
+                        state,
                         tools,
                         lease,
-                        "hoi4_production_set",
-                        json!({"line": i, "equipment": eq, "factories": f + take}),
-                        "pk",
+                        now,
+                        LineWrite {
+                            equipment: eq,
+                            line: Some(*i),
+                            from: *f,
+                            to: f + take,
+                            why: &why,
+                            tag: "pk",
+                            basis: LineBasis {
+                                short: Some(true),
+                                holds: Some(false),
+                                any_short: Some(true),
+                                row: None,
+                            },
+                            duplicate: false,
+                        },
                     )?,
-                    None => state.act(
+                    None => line_write(
+                        state,
                         tools,
                         lease,
-                        "hoi4_production_add",
-                        json!({"equipment": archetype, "factories": take}),
-                        "pk",
+                        now,
+                        LineWrite {
+                            equipment: &archetype,
+                            line: None,
+                            from: 0,
+                            to: take,
+                            why: &why,
+                            tag: "pk",
+                            basis: LineBasis {
+                                short: Some(true),
+                                holds: Some(false),
+                                any_short: Some(true),
+                                row: None,
+                            },
+                            duplicate: false,
+                        },
                     )?,
                 };
                 line.push_str(&format!("; {archetype} +{take}: {ok2} {result2}"));
@@ -10175,19 +10265,47 @@ fn stockpile_rule(
         .max_by_key(|l| l.2)
         .cloned();
     let (ok, result) = match &line {
-        Some((index, have, factories, _)) => state.act(
+        Some((index, have, factories, _)) => line_write(
+            state,
             tools,
             lease,
-            "hoi4_production_set",
-            json!({"line": index, "equipment": have, "factories": factories + give}),
-            "pk",
+            now,
+            LineWrite {
+                equipment: have,
+                line: Some(*index),
+                from: *factories,
+                to: factories + give,
+                why: &why,
+                tag: "pk",
+                basis: LineBasis {
+                    short: Some(true),
+                    holds: Some(false),
+                    any_short: Some(true),
+                    row: None,
+                },
+                duplicate: false,
+            },
         )?,
-        None => state.act(
+        None => line_write(
+            state,
             tools,
             lease,
-            "hoi4_production_add",
-            json!({"equipment": archetype, "factories": give}),
-            "pk",
+            now,
+            LineWrite {
+                equipment: &archetype,
+                line: None,
+                from: 0,
+                to: give,
+                why: &why,
+                tag: "pk",
+                basis: LineBasis {
+                    short: Some(true),
+                    holds: Some(false),
+                    any_short: Some(true),
+                    row: None,
+                },
+                duplicate: false,
+            },
         )?,
     };
     state.skip(
@@ -11106,6 +11224,9 @@ struct BalanceIn {
     /// The highest dated need of each archetype measured over the last NEED_MEMORY_DAYS (the
     /// need a line is judged by when it would give factories away; see [`keep_need`]).
     need_peak: HashMap<String, f64>,
+    /// Builder 273: each line family's standing decision ([`owner_holds`]) and the hour now.
+    owner: HashMap<String, LineDecision>,
+    now: GameHour,
 }
 
 /// Game days a measured need is remembered for the give-away test (builder 242): as long as the
@@ -11270,6 +11391,17 @@ fn floors_now(b: &BalanceIn) -> HashMap<String, i64> {
                 Some(n) if any_short && holds(b, a) => n.min(*f),
                 _ => *f,
             };
+            // builder 273: a line the owner keeps lowered is not raised back to its row
+            let asked = asked_for(b, a);
+            let held = if held > asked
+                && b.lines
+                    .iter()
+                    .any(|l| l.archetype == *a && owner_held(b, l, l.requested + 1))
+            {
+                asked
+            } else {
+                held
+            };
             (a.clone(), held)
         })
         .collect()
@@ -11321,6 +11453,181 @@ fn priority_rank(b: &BalanceIn, arche: &str) -> usize {
         .iter()
         .position(|p| p == arche || family(p) == arche || p.starts_with(arche))
         .unwrap_or(b.priority.len())
+}
+
+/// Builder 273: what a line family's factory count was decided on (each part None when the
+/// writer cannot judge it: only the balance reads need, stock and rows together).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(super) struct LineBasis {
+    /// The family's equipment is short of its dated need now ([`fill_days`] > 0).
+    pub(super) short: Option<bool>,
+    /// Its stock and output cover the need it gives by ([`holds`]).
+    pub(super) holds: Option<bool>,
+    /// Some equipment the balance can make is short ([`any_short`]).
+    pub(super) any_short: Option<bool>,
+    /// The plan's dated row for it (its factories by now).
+    pub(super) row: Option<i64>,
+}
+
+/// Builder 273: the standing decision behind a line family's factory count: its target, which
+/// way it moved, when, why, and the basis it was decided on.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(super) struct LineDecision {
+    pub(super) target: i64,
+    pub(super) down: bool,
+    pub(super) at: GameHour,
+    pub(super) why: String,
+    pub(super) basis: LineBasis,
+}
+
+/// Builder 273: ONE owner per line. Whether a change `from -> to` of a line family's factories
+/// would undo its standing decision without a new reason (Some(why) = held). A lowered line is
+/// raised again only when its own equipment has become short, the plan's row for it changed, or
+/// the shortage elsewhere that took its factories is gone; a raised line is lowered only when its
+/// stock and output have come to cover its need, a shortage elsewhere has newly arisen, or the row
+/// changed. A second change of the same family on the same game day waits for the game's daily
+/// tick (the output read before it still shows the old factories: pr6b 1938.09.03 the give-way
+/// read 'covers on 4', 'on 3', 'on 2' from one stale output and took 3 factories in one turn).
+/// pr6b: motorized_equipment_1 5-2 by the give-way, 2-5 by the row refill, three times in
+/// 1938.09-1939.01 with nothing changed but the refill's own reading.
+pub(super) fn owner_holds(
+    rec: Option<&LineDecision>,
+    from: i64,
+    to: i64,
+    basis: &LineBasis,
+    now: GameHour,
+) -> Option<String> {
+    let rec = rec?;
+    if to == from {
+        return None;
+    }
+    // only a judgement by output (a basis that reads `holds`) waits; a feed of free factories
+    // and a raise read nothing from the output and go on the same day
+    if rec.at / DAY == now / DAY
+        && rec.target == from
+        && rec.down
+        && to < from
+        && basis.holds.is_some()
+    {
+        return Some(format!(
+            "line_owner_held: set to {} today ({}); the game shows its output only at the next daily tick",
+            rec.target, rec.why
+        ));
+    }
+    let row_changed = basis.row.is_some() && basis.row != rec.basis.row;
+    let newly = |now: Option<bool>, then: Option<bool>| now == Some(true) && then != Some(true);
+    let gone = |now: Option<bool>, then: Option<bool>| now == Some(false) && then == Some(true);
+    let new_reason = if rec.down && to > from {
+        row_changed
+            || newly(basis.short, rec.basis.short)
+            || gone(basis.any_short, rec.basis.any_short)
+    } else if !rec.down && to < from {
+        row_changed
+            || newly(basis.holds, rec.basis.holds)
+            || newly(basis.any_short, rec.basis.any_short)
+    } else {
+        return None;
+    };
+    (!new_reason).then(|| {
+        format!(
+            "line_owner_held: {from} -> {to} undoes the decision of day {} ({} to {}: {}) and nothing it was decided on has changed (its need and stock, a shortage elsewhere, the plan's row)",
+            rec.at / DAY,
+            if rec.down { "lowered" } else { "raised" },
+            rec.target,
+            rec.why
+        )
+    })
+}
+
+/// The balance's basis for an archetype (see [`LineBasis`]).
+fn basis_of(b: &BalanceIn, arche: &str) -> LineBasis {
+    let dated = b.horizon > 0.0 && b.need.contains_key(arche);
+    LineBasis {
+        short: Some(fill_days(b, arche) > 0.0),
+        holds: dated.then(|| holds(b, arche)),
+        any_short: Some(any_short(b)),
+        row: b.floors.get(arche).copied(),
+    }
+}
+
+/// Whether the owner holds a change of `line` to `to` factories (the balance asks before it
+/// proposes a move, so a held move is never its choice and the factories go to the next one).
+fn owner_held(b: &BalanceIn, line: &ProdLine, to: i64) -> bool {
+    owner_holds(
+        b.owner.get(family(&line.equipment)),
+        line.requested,
+        to,
+        &basis_of(b, &line.archetype),
+        b.now,
+    )
+    .is_some()
+}
+
+/// Builder 273: one write of a military line's factories. Every order that changes a military
+/// line's factory count in this file goes through here (the test
+/// `every_writer_of_line_factories_goes_through_the_owner` reads the source): the owner
+/// ([`owner_holds`]) is asked first and the decision is remembered with its basis.
+pub(super) struct LineWrite<'a> {
+    pub(super) equipment: &'a str,
+    /// The line's index; None adds a new line.
+    pub(super) line: Option<i64>,
+    pub(super) from: i64,
+    pub(super) to: i64,
+    pub(super) why: &'a str,
+    pub(super) tag: &'a str,
+    pub(super) basis: LineBasis,
+    /// A duplicate line closed (no decision about the family's count).
+    pub(super) duplicate: bool,
+}
+
+pub(super) fn line_write(
+    state: &mut State,
+    tools: &dyn Tools,
+    lease: &str,
+    now: GameHour,
+    w: LineWrite<'_>,
+) -> Result<(bool, String)> {
+    let key = family(w.equipment).to_string();
+    if !w.duplicate {
+        if let Some(held) = owner_holds(
+            state.manage.line_owner.get(&key),
+            w.from,
+            w.to,
+            &w.basis,
+            now,
+        ) {
+            return Ok((false, held));
+        }
+    }
+    let (ok, why) = match w.line {
+        Some(index) => state.act(
+            tools,
+            lease,
+            "hoi4_production_set",
+            json!({"line": index, "equipment": w.equipment, "factories": w.to}),
+            w.tag,
+        )?,
+        None => state.act(
+            tools,
+            lease,
+            "hoi4_production_add",
+            json!({"equipment": w.equipment, "factories": w.to}),
+            w.tag,
+        )?,
+    };
+    if ok && !w.duplicate && w.to != w.from {
+        state.manage.line_owner.insert(
+            key,
+            LineDecision {
+                target: w.to,
+                down: w.to < w.from,
+                at: now,
+                why: w.why.chars().take(160).collect(),
+                basis: w.basis,
+            },
+        );
+    }
+    Ok((ok, why))
 }
 
 fn balance_decide(b: &BalanceIn) -> Option<BalanceAct> {
@@ -11417,6 +11724,7 @@ fn balance_decide(b: &BalanceIn) -> Option<BalanceAct> {
             // the free factories shared out over the short equipment in one turn, by need
             let share = (idle + short.len() as i64 - 1) / short.len().max(1) as i64;
             match line_of(arche) {
+                Some(line) if owner_held(b, line, line.requested + 1) => continue,
                 Some(line) => {
                     let give = idle.min((line.requested / 5).max(2).max(share));
                     return Some(BalanceAct::Set {
@@ -11455,7 +11763,9 @@ fn balance_decide(b: &BalanceIn) -> Option<BalanceAct> {
                     .filter(|l| &l.archetype == a)
                     .map(|l| l.requested)
                     .sum();
-                line_of(a).filter(|_| have < *t).map(|l| (l, *t - have))
+                line_of(a)
+                    .filter(|l| have < *t && !owner_held(b, l, l.requested + 1))
+                    .map(|l| (l, *t - have))
             })
             .collect();
         planned.sort_by_key(|(l, gap)| (priority_rank(b, &l.archetype), -gap, l.index));
@@ -11499,6 +11809,7 @@ fn balance_decide(b: &BalanceIn) -> Option<BalanceAct> {
         .lines
         .iter()
         .filter(|l| l.requested >= 5 && l.archetype != *needy && !b.pulled.contains(&l.equipment))
+        .filter(|l| !owner_held(b, l, l.requested - 1))
         .filter(|l| {
             let stock = b.stock.get(&l.archetype).copied().unwrap_or(0.0);
             let need = b.need.get(&l.archetype).copied().unwrap_or(0.0);
@@ -11652,6 +11963,10 @@ fn floor_decide<'a>(
         let surplus = |l: &ProdLine| -> i64 {
             if b.removed.contains(&l.archetype) {
                 return l.requested;
+            }
+            // builder 273: a line the owner keeps raised gives nothing
+            if owner_held(b, l, l.requested - 1) {
+                return 0;
             }
             let Some(keep) = keep(l) else {
                 return 0;
@@ -11938,7 +12253,12 @@ fn balance_rule(
             break;
         }
         // only the free factories are given on: a pull or a closed duplicate ends the turn
-        let more = !line.contains(": false") && line.contains(" idle");
+        // builder 273: 'no idle factory: ... leave' is a move between lines, not a feed of free
+        // factories ('no idle' also contains ' idle': pr6b 1938.09.03 three give-way moves in one
+        // turn on one stale output reading)
+        let more = !line.contains(": false")
+            && line.contains(" idle")
+            && !line.contains("no idle factory");
         lines.push(line);
         if !more {
             break;
@@ -11985,6 +12305,8 @@ fn balance_once(
             .as_f64()
             .unwrap_or(120.0),
         unbuildable: unbuildable_now(state, now),
+        owner: state.manage.line_owner.clone(),
+        now,
         ..Default::default()
     };
     for line in rows.iter().filter(|l| l["line_kind"] == json!("military")) {
@@ -12330,12 +12652,26 @@ fn balance_once(
             equipment,
             why,
         } => {
-            let (ok, r) = state.act(
+            let from = b
+                .lines
+                .iter()
+                .find(|l| l.index == *index)
+                .map_or(0, |l| l.requested);
+            let (ok, r) = line_write(
+                state,
                 tools,
                 lease,
-                "hoi4_production_set",
-                json!({"line": index, "equipment": equipment, "factories": 0}),
-                "bl",
+                now,
+                LineWrite {
+                    equipment,
+                    line: Some(*index),
+                    from,
+                    to: 0,
+                    why,
+                    tag: "bl",
+                    basis: LineBasis::default(),
+                    duplicate: true,
+                },
             )?;
             (ok, r, why.clone())
         }
@@ -12345,17 +12681,24 @@ fn balance_once(
             factories,
             why,
         } => {
-            let before = b
-                .lines
-                .iter()
-                .find(|l| l.index == *index)
-                .map_or(0, |l| l.requested);
-            let (ok, r) = state.act(
+            let line = b.lines.iter().find(|l| l.index == *index);
+            let before = line.map_or(0, |l| l.requested);
+            let basis = line.map(|l| basis_of(&b, &l.archetype)).unwrap_or_default();
+            let (ok, r) = line_write(
+                state,
                 tools,
                 lease,
-                "hoi4_production_set",
-                json!({"line": index, "equipment": equipment, "factories": factories}),
-                "bl",
+                now,
+                LineWrite {
+                    equipment,
+                    line: Some(*index),
+                    from: before,
+                    to: *factories,
+                    why,
+                    tag: "bl",
+                    basis,
+                    duplicate: false,
+                },
             )?;
             if ok && *factories < before && why.contains("leave") {
                 state.manage.pulled.insert(equipment.clone(), now);
@@ -12367,12 +12710,23 @@ fn balance_once(
             factories,
             why,
         } => {
-            let (ok, r) = state.act(
+            let arche =
+                archetype_row(&stock, equipment).unwrap_or_else(|| family(equipment).to_string());
+            let (ok, r) = line_write(
+                state,
                 tools,
                 lease,
-                "hoi4_production_add",
-                json!({"equipment": equipment, "factories": factories}),
-                "bl",
+                now,
+                LineWrite {
+                    equipment,
+                    line: None,
+                    from: 0,
+                    to: *factories,
+                    why,
+                    tag: "bl",
+                    basis: basis_of(&b, &arche),
+                    duplicate: false,
+                },
             )?;
             if ok {
                 state.done.insert(format!("prod:{equipment}"), now);
@@ -20112,6 +20466,192 @@ mod tests {
         assert_eq!(
             refusal_rest("invalid_arguments: line must be 0..63"),
             7 * DAY
+        );
+    }
+
+    /// builder 273: pr6b 1939.01.06: motorized_equipment_1 on 3 factories after the give-way of
+    /// 1938.12.17 (5 -> 3: 'stock and output cover its need by 180 days ... its row of 5 gives
+    /// way while an equipment is short'), no idle factory, the artillery short, and the row
+    /// step's donor move '1 of 2 factories leave infantry_equipment_1 (above its plan line) for
+    /// motorized_equipment_1 (the plan's line is 5, it asks 3)'. The trucks cover their need now
+    /// (stock 1,470, made 5 a day); only their 30-day peak need reads uncovered, so the row stood
+    /// at 5 again.
+    fn pr6b_motorized_after_the_give_way(owner: bool) -> BalanceIn {
+        let mut b = dated(
+            14,
+            vec![
+                pl(0, "infantry_equipment_1", 2, 2, 70.0),
+                pl(1, "artillery_equipment_1", 9, 9, 60.0),
+                pl(2, "motorized_equipment_1", 3, 3, 50.0),
+            ],
+            &[
+                ("infantry_equipment", 34383.0, 4.0, 20000.0),
+                ("artillery_equipment", 266.0, 3.0, 2000.0),
+                ("motorized_equipment", 1470.0, 5.0, 1500.0),
+            ],
+        );
+        for (a, f) in [
+            ("infantry_equipment", 12),
+            ("artillery_equipment", 9),
+            ("motorized_equipment", 5),
+        ] {
+            b.floors.insert(a.into(), f);
+        }
+        b.need_peak.insert("motorized_equipment".into(), 3000.0);
+        b.now = 128 * DAY;
+        if owner {
+            b.owner.insert(
+                "motorized_equipment".into(),
+                LineDecision {
+                    target: 3,
+                    down: true,
+                    at: 108 * DAY,
+                    why: "1 of 4 factories leave motorized_equipment_1 (above its plan line)"
+                        .into(),
+                    basis: LineBasis {
+                        short: Some(false),
+                        holds: Some(true),
+                        any_short: Some(true),
+                        row: Some(5),
+                    },
+                },
+            );
+        }
+        b
+    }
+
+    fn feeds_motorized(act: &Option<BalanceAct>) -> bool {
+        match act {
+            Some(BalanceAct::Set { equipment, why, .. }) => {
+                equipment.starts_with("motorized") || why.contains("for motorized")
+            }
+            Some(BalanceAct::Add { equipment, .. }) => equipment.starts_with("motorized"),
+            _ => false,
+        }
+    }
+
+    #[test]
+    fn pr6b_a_line_the_give_way_lowered_is_not_raised_back_by_its_row_without_a_new_reason() {
+        // without the owner the row step takes rifles for the trucks' row (the live 3 -> 4)
+        let before = balance_decide(&pr6b_motorized_after_the_give_way(false));
+        assert!(feeds_motorized(&before), "{before:?}");
+        // with it the decision of 12.17 stands: nothing it was decided on has changed
+        let after = balance_decide(&pr6b_motorized_after_the_give_way(true));
+        assert!(!feeds_motorized(&after), "{after:?}");
+    }
+
+    #[test]
+    fn pr6b_a_lowered_line_is_raised_again_once_its_own_equipment_is_short() {
+        // the new reason: the trucks themselves fall short (stock gone, need up)
+        let mut b = pr6b_motorized_after_the_give_way(true);
+        b.stock.insert("motorized_equipment".into(), 0.0);
+        b.need.insert("motorized_equipment".into(), 5000.0);
+        b.stock.insert("artillery_equipment".into(), 5000.0);
+        let line = b.lines[2].clone();
+        assert!(!owner_held(&b, &line, 5));
+        // and a changed plan row is a new reason too
+        let mut b = pr6b_motorized_after_the_give_way(true);
+        b.floors.insert("motorized_equipment".into(), 6);
+        let line = b.lines[2].clone();
+        assert!(!owner_held(&b, &line, 6));
+    }
+
+    #[test]
+    fn pr6b_one_line_is_moved_once_a_game_day() {
+        // 1938.09.03: 5 -> 4 -> 3 -> 2 in one turn, each 'covers on N' read from the output of
+        // the five factories before the first move
+        let rec = LineDecision {
+            target: 4,
+            down: true,
+            at: 9 * DAY + 14,
+            why: "give-way".into(),
+            basis: LineBasis::default(),
+        };
+        let basis = LineBasis {
+            holds: Some(true),
+            ..LineBasis::default()
+        };
+        assert!(owner_holds(Some(&rec), 4, 3, &basis, 9 * DAY + 20).is_some());
+        // a raise without a new reason is held by the decision, not by the day
+        assert!(owner_holds(Some(&rec), 4, 5, &LineBasis::default(), 9 * DAY + 20).is_some());
+        assert!(owner_holds(Some(&rec), 4, 3, &basis, 10 * DAY + 2).is_none());
+        // the balance turn ends after a move between lines
+        let line = "production balance: no idle factory: 1 of 5 factories leave motorized_equipment_1 (above its plan line) for small_plane_airframe_1: true Verified";
+        assert!(line.contains("no idle factory"));
+    }
+
+    #[test]
+    fn a_raised_line_is_lowered_only_for_a_new_reason() {
+        let rec = LineDecision {
+            target: 5,
+            down: false,
+            at: 0,
+            why: "the plan's line is 5".into(),
+            basis: LineBasis {
+                short: Some(false),
+                holds: Some(true),
+                any_short: Some(false),
+                row: Some(5),
+            },
+        };
+        let same = rec.basis;
+        assert!(owner_holds(Some(&rec), 5, 3, &same, 40 * DAY).is_some());
+        let shortage = LineBasis {
+            any_short: Some(true),
+            ..same
+        };
+        assert!(owner_holds(Some(&rec), 5, 3, &shortage, 40 * DAY).is_none());
+        // a writer that cannot judge (no basis) never undoes a decision
+        assert!(owner_holds(Some(&rec), 5, 3, &LineBasis::default(), 40 * DAY).is_some());
+        // a move the same way as the decision is free
+        assert!(owner_holds(Some(&rec), 5, 7, &LineBasis::default(), 40 * DAY).is_none());
+    }
+
+    /// builder 273: every order in this file that changes a military line's factories goes
+    /// through `line_write` (the owner). Dockyard lines (convoys, hulls) are a separate pool of
+    /// factories and are listed by name.
+    #[test]
+    fn every_writer_of_line_factories_goes_through_the_owner() {
+        let src = include_str!("plan_manage.rs");
+        let body = &src[..src.find("#[cfg(test)]\nmod tests").expect("tests module")];
+        const DOCKYARD: [&str; 3] = ["convoy_rule", "naval_queue_rule", "dockyard_rule"];
+        let mut current = "";
+        let mut writers: Vec<(String, usize)> = Vec::new();
+        for (n, l) in body.lines().enumerate() {
+            let t = l.trim_start();
+            for head in ["pub(super) fn ", "pub fn ", "fn "] {
+                if let Some(rest) = t.strip_prefix(head) {
+                    if l.len() == t.len() {
+                        current = rest.split(['(', '<']).next().unwrap_or("");
+                    }
+                }
+            }
+            if l.contains("\"hoi4_production_set\"") || l.contains("\"hoi4_production_add\"") {
+                writers.push((current.to_string(), n + 1));
+            }
+        }
+        assert!(
+            writers.iter().any(|(f, _)| f == "line_write"),
+            "{writers:?}"
+        );
+        let bypass: Vec<&(String, usize)> = writers
+            .iter()
+            .filter(|(f, _)| f != "line_write" && !DOCKYARD.contains(&f.as_str()))
+            .collect();
+        assert!(
+            bypass.is_empty(),
+            "factory writes that bypass the owner: {bypass:?}"
+        );
+        // the balance's moves are made only by balance_once, through line_write
+        let once = &body[body.find("\nfn balance_once(").expect("balance_once")..];
+        let once = &once[..once[1..].find("\nfn ").map_or(once.len(), |i| i + 1)];
+        assert!(
+            once.contains("line_write("),
+            "balance_once writes through the owner"
+        );
+        assert!(
+            !once.contains("state.act("),
+            "balance_once posts no order itself"
         );
     }
 }
