@@ -362,6 +362,13 @@ pub(super) struct Memory {
     /// Builder 273: the standing decision behind each military line family's factory count (see
     /// [`line_write`], the one door every write of a line's factories goes through).
     pub(super) line_owner: HashMap<String, LineDecision>,
+    /// Builder 282: the dated balance's one allocation of the military factories (targets per
+    /// archetype) and what it was solved on; solved again only when an input changes.
+    pub(super) alloc: Option<AllocMemo>,
+    /// Builder 282: what one factory of an archetype makes a day at full efficiency, read while
+    /// its lines stood unmoved (the game's output a day lags a move, so a reading right after
+    /// one counts the new factories with the old output).
+    pub(super) alloc_unit: HashMap<String, f64>,
     /// Builder 276: each resource's lines' need per game day over the last NEED_MEMORY_DAYS.
     trade_need_seen: HashMap<String, Vec<(GameHour, f64)>>,
     /// Builder 276: per resource, (the foreseen need, what of it lies beyond today's balance)
@@ -772,6 +779,10 @@ pub(super) fn missing_line_step(
     now: GameHour,
 ) -> Result<Option<String>> {
     let key = "missing_equipment_production";
+    // builder 282: with the dated allocation on, a wanted equipment gets its line from the solve
+    if allocation_on(plan) {
+        return Ok(None);
+    }
     if !state.manage.alert_since.contains_key(key) || state.skipped(now, "mline", "x") {
         return Ok(None);
     }
@@ -910,6 +921,7 @@ pub(super) fn missing_line_step(
                 tag: "ml",
                 basis: LineBasis::default(),
                 duplicate: false,
+                solved: false,
             },
         )?;
         if !ok {
@@ -939,6 +951,7 @@ pub(super) fn missing_line_step(
                 tag: "ml",
                 basis: LineBasis::default(),
                 duplicate: false,
+                solved: false,
             },
         )?;
         if !added {
@@ -965,6 +978,7 @@ pub(super) fn missing_line_step(
             tag: "ml",
             basis: LineBasis::default(),
             duplicate: false,
+            solved: false,
         },
     )?;
     if !ok {
@@ -9846,6 +9860,10 @@ fn feed(
     military: &[MilLine],
     idle: i64,
 ) -> Result<Option<String>> {
+    // builder 282: the dated allocation moves every military factory itself
+    if allocation_on(plan) {
+        return Ok(None);
+    }
     let Some(((index, equipment, factories, efficiency), why)) =
         feed_choice(state, tools, plan, now, military)
     else {
@@ -9875,6 +9893,7 @@ fn feed(
             tag: "ps",
             basis: LineBasis::default(),
             duplicate: false,
+            solved: false,
         },
     )?;
     if !ok {
@@ -9986,6 +10005,10 @@ pub(super) fn day0_step(
     lease: &str,
     now: GameHour,
 ) -> Result<Option<String>> {
+    // builder 282: with the dated allocation on, the day-0 split is the allocation's first solve
+    if allocation_on(plan) {
+        return Ok(None);
+    }
     const KEY: &str = "day0prod";
     if state.done.contains_key(KEY)
         || !(plan["production"].is_array() || plan["production_priority"].is_array())
@@ -10052,6 +10075,7 @@ pub(super) fn day0_step(
                 tag: "p0",
                 basis: LineBasis::default(),
                 duplicate: false,
+                solved: false,
             },
         )?;
         if !ok {
@@ -10295,6 +10319,16 @@ fn stockpile_rule(
             .is_some_and(|(stock, need)| need + hub_trucks > 0.0 && stock < need + hub_trucks)
         && at_war(state, tools, plan, now);
     let felt = short_of(&read, &archetype) > 0.0 || days < critical || trucks_short;
+    // builder 282: with the dated allocation on, a low stock is one of its inputs (the dated
+    // need), not a move of its own
+    if allocation_on(plan) {
+        note(
+            state,
+            "stockpile",
+            format!("{equipment}: {why}; the dated allocation owns the factories"),
+        );
+        return Ok(None);
+    }
     if give <= 0 && felt && m["shift_factories"] != json!(false) {
         let recent: HashSet<String> = state
             .manage
@@ -10338,6 +10372,7 @@ fn stockpile_rule(
                         row: None,
                     },
                     duplicate: false,
+                    solved: false,
                 },
             )?;
             let mut line = format!("{have} {factories}-{take}: {ok} {result}");
@@ -10367,6 +10402,7 @@ fn stockpile_rule(
                                 row: None,
                             },
                             duplicate: false,
+                            solved: false,
                         },
                     )?,
                     None => line_write(
@@ -10388,6 +10424,7 @@ fn stockpile_rule(
                                 row: None,
                             },
                             duplicate: false,
+                            solved: false,
                         },
                     )?,
                 };
@@ -10448,6 +10485,7 @@ fn stockpile_rule(
                     row: None,
                 },
                 duplicate: false,
+                solved: false,
             },
         )?,
         None => line_write(
@@ -10469,6 +10507,7 @@ fn stockpile_rule(
                     row: None,
                 },
                 duplicate: false,
+                solved: false,
             },
         )?,
     };
@@ -11321,6 +11360,8 @@ struct ProdLine {
     active: i64,
     efficiency: f64,
     start: f64,
+    /// Builder 282: the line's efficiency cap (0: unread; the efficiency counts as the cap).
+    cap: f64,
 }
 
 /// What the balance rule asks for (one action per tick).
@@ -11391,6 +11432,15 @@ struct BalanceIn {
     /// Builder 273: each line family's standing decision ([`owner_holds`]) and the hour now.
     owner: HashMap<String, LineDecision>,
     now: GameHour,
+    /// Builder 282: the planned army's equipment by its ready dates (force_design.land rows not
+    /// yet due): per archetype, (amount the divisions still need by then, game days left).
+    force: HashMap<String, Vec<(f64, f64)>>,
+    /// Builder 282: per archetype, what one factory makes a day at full efficiency (read while
+    /// its lines stood unmoved; see Memory::alloc_unit).
+    unit: HashMap<String, f64>,
+    /// Builder 282: what the allocation is solved on besides need and output (rows, factories,
+    /// lines, designs, closed archetypes, force and training rows, deadlines passed).
+    sig: u64,
 }
 
 /// Game days a measured need is remembered for the give-away test (builder 242): as long as the
@@ -11742,6 +11792,9 @@ pub(super) struct LineWrite<'a> {
     pub(super) basis: LineBasis,
     /// A duplicate line closed (no decision about the family's count).
     pub(super) duplicate: bool,
+    /// Builder 282: a move of the dated balance's allocation: the solve is the decision (the
+    /// owner records it and does not judge it again).
+    pub(super) solved: bool,
 }
 
 pub(super) fn line_write(
@@ -11752,7 +11805,7 @@ pub(super) fn line_write(
     w: LineWrite<'_>,
 ) -> Result<(bool, String)> {
     let key = family(w.equipment).to_string();
-    if !w.duplicate {
+    if !w.duplicate && !w.solved {
         if let Some(held) = owner_holds(
             state.manage.line_owner.get(&key),
             w.from,
@@ -11794,7 +11847,626 @@ pub(super) fn line_write(
     Ok((ok, why))
 }
 
-fn balance_decide(b: &BalanceIn) -> Option<BalanceAct> {
+/// Builder 282: the dated balance's standing allocation: target factories per archetype and
+/// what it was solved on. The incremental steps (row refill, row donor, give-way, need step,
+/// pulls, the idle feed) each moved factories toward their own reading and the last to read
+/// won (pr7b: medium_tank_chassis_1 57 -> 43 by the row donor in 1939.03 while the planned
+/// Panzer divisions of 1939.9.1 still lacked them, back by the need step from 1939.07;
+/// artillery 9 -> 0 by the give-way and back by the row; pr7a artillery 4-3-2-1-3-4-5). On the
+/// dated path ONE solve sets every line's target and the moves only carry it out.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(super) struct AllocMemo {
+    /// The inputs besides need and output it was solved on ([`BalanceIn::sig`]).
+    pub(super) sig: u64,
+    pub(super) at: GameHour,
+    /// Target factories per archetype.
+    pub(super) targets: HashMap<String, i64>,
+    /// Why each archetype has its target.
+    pub(super) why: HashMap<String, String>,
+    /// Each deadline's factories as read at the solve (before any share): the spread a later
+    /// reading must leave to solve again.
+    pub(super) deadlines: HashMap<String, i64>,
+}
+
+/// Factories that bring `stock` up to `amount` within `days` at `each` units a factory a day
+/// (0 when the stock covers it; None when nothing measures a factory's output). Pure.
+fn factories_for(amount: f64, stock: f64, each: f64, days: f64) -> Option<i64> {
+    let gap = amount - stock;
+    if gap <= 0.0 {
+        return Some(0);
+    }
+    if each <= 0.0 || days <= 0.0 {
+        return None;
+    }
+    Some((gap / (each * days)).ceil() as i64)
+}
+
+/// Builder 282: the measured daily approach of a line's efficiency to its cap (pr7b 1938.09-1939.08:
+/// medium_tank_chassis_1 26 -> 72 of 75-80 in about 300 days, 0.006-0.008 of the gap a day).
+const EFFICIENCY_APPROACH: f64 = 0.007;
+
+/// Builder 282: a line the allocation lowered is not raised again for this long unless its own
+/// deadline asks (osc242's window: a refill to the old count within it reads as A->B->A).
+const REFILL_WAIT_DAYS: GameHour = 120;
+
+/// The mean efficiency over `days` of a line at `eff` approaching `cap`. Pure.
+fn ramped_efficiency(eff: f64, cap: f64, days: f64) -> f64 {
+    if days <= 0.0 || cap <= eff {
+        return eff;
+    }
+    let kt = EFFICIENCY_APPROACH * days;
+    cap - (cap - eff) * (1.0 - (-kt).exp()) / kt
+}
+
+/// What one active factory of an archetype makes a day on average over the next `days`: its lines'
+/// measured output over their active factories, ramped from their efficiency toward their cap
+/// (None with no producing line).
+fn output_per_factory(b: &BalanceIn, arche: &str, days: f64) -> Option<f64> {
+    let rate = b.per_day.get(arche).copied().unwrap_or(0.0);
+    let lines: Vec<&ProdLine> = b
+        .lines
+        .iter()
+        .filter(|l| l.archetype == arche && l.active > 0)
+        .collect();
+    let active: i64 = lines.iter().map(|l| l.active).sum();
+    if active <= 0 || (rate <= 0.0 && !b.unit.contains_key(arche)) {
+        return None;
+    }
+    let weigh = |f: &dyn Fn(&ProdLine) -> f64| {
+        lines.iter().map(|l| f(l) * l.active as f64).sum::<f64>() / active as f64
+    };
+    let eff = weigh(&|l| l.efficiency);
+    let cap = weigh(&|l| if l.cap > 0.0 { l.cap } else { l.efficiency });
+    if let Some(u) = b.unit.get(arche).filter(|u| **u > 0.0) {
+        return Some(u * ramped_efficiency(eff, cap, days) / 100.0);
+    }
+    let now = rate / active as f64;
+    Some(if eff > 0.0 {
+        now * ramped_efficiency(eff, cap, days) / eff
+    } else {
+        now
+    })
+}
+
+/// The factories an archetype's deadlines ask for: the most of (its dated need by the horizon,
+/// judged by the need's highest of the last NEED_MEMORY_DAYS, so a swing inside its own
+/// measured range moves nothing) and (the planned divisions' equipment by each ready date of
+/// the force design). A deadline nearer than the horizon is counted over the horizon: a moved
+/// factory needs that long to regain its efficiency, so draining other lines for it in its last
+/// weeks makes little and is undone after (the replay of pr7b: rows taken to 0 in 1939.07 for
+/// the tanks of 1939.9.1 and refilled in 1939.08). None: it is wanted but no line measures its
+/// output yet. Pure.
+fn deadline_factories(b: &BalanceIn, arche: &str) -> (Option<i64>, String) {
+    let stock = b.stock.get(arche).copied().unwrap_or(0.0);
+    let mut best: Option<(i64, String)> = None;
+    let mut unmeasured = false;
+    let mut demands: Vec<(f64, f64, String)> = Vec::new();
+    if b.horizon > 0.0 && b.need.contains_key(arche) {
+        let need = keep_need(b, arche);
+        demands.push((
+            need,
+            b.horizon,
+            format!("{need:.0} needed within {:.0} days", b.horizon),
+        ));
+    }
+    for (amount, days) in b.force.get(arche).into_iter().flatten() {
+        demands.push((
+            *amount,
+            days.max(b.horizon),
+            format!("{amount:.0} for the planned divisions within {days:.0} days"),
+        ));
+    }
+    for (amount, days, said) in demands {
+        match output_per_factory(b, arche, days).and_then(|e| factories_for(amount, stock, e, days))
+        {
+            Some(f) => {
+                if best.as_ref().is_none_or(|(g, _)| f > *g) {
+                    best = Some((f, format!("{said}, stock {stock:.0}")));
+                }
+            }
+            None if amount > stock => unmeasured = true,
+            None => {}
+        }
+    }
+    match best {
+        Some((f, why)) if !(unmeasured && f == 0) => (Some(f), why),
+        _ if unmeasured => (
+            None,
+            format!("wanted, stock {stock:.0}, no line measures its output yet"),
+        ),
+        _ => (Some(0), "no deadline asks for it".into()),
+    }
+}
+
+/// The demand of an archetype that asks the most factories: (amount, stock, what one factory
+/// makes by its deadline). None when no line measures its output. Pure.
+fn binding_demand(b: &BalanceIn, arche: &str) -> Option<(f64, f64, f64)> {
+    let stock = b.stock.get(arche).copied().unwrap_or(0.0);
+    let mut demands: Vec<(f64, f64)> = Vec::new();
+    if b.horizon > 0.0 && b.need.contains_key(arche) {
+        demands.push((keep_need(b, arche), b.horizon));
+    }
+    for (amount, days) in b.force.get(arche).into_iter().flatten() {
+        demands.push((*amount, days.max(b.horizon)));
+    }
+    demands
+        .into_iter()
+        .filter_map(|(amount, days)| {
+            let per = output_per_factory(b, arche, days)? * days;
+            (per > 0.0).then_some((amount, stock, per))
+        })
+        .max_by(|x, y| {
+            ((x.0 - x.1) / x.2)
+                .partial_cmp(&((y.0 - y.1) / y.2))
+                .unwrap_or(std::cmp::Ordering::Equal)
+        })
+}
+
+/// Whether the allocation lowered a line of the archetype within REFILL_WAIT_DAYS.
+fn lowered_lately(b: &BalanceIn, arche: &str) -> bool {
+    b.lines.iter().filter(|l| l.archetype == arche).any(|l| {
+        b.owner.get(family(&l.equipment)).is_some_and(|r| {
+            r.down && r.why.starts_with("allocation: ") && b.now - r.at < REFILL_WAIT_DAYS * DAY
+        })
+    })
+}
+
+/// Builder 282: the one allocation of the military factories (pure), solved from where the lines
+/// stand. Each archetype's requirement: an archetype the divisions need, the most of its
+/// deadlines ([`deadline_factories`]) and the plan's row; one they do not need, the plan's row
+/// or undated target; a closed one, 0. When the deadlines together ask more than the factories
+/// the other rows leave, each deadline is met in the same share. In production_priority order each line under its
+/// requirement is filled from the free factories, then from lines above their own requirement
+/// (lowest priority first); a line short against its own deadline may also take from a
+/// lower-priority line held only by its row (down to that line's own deadline). Nothing else
+/// moves: a line above its requirement that nobody needs keeps its factories, a line within its
+/// requirement is never lowered for a row, a line whose planned divisions are still ahead gives
+/// nothing, a line the allocation lowered is not refilled by a row within REFILL_WAIT_DAYS, and a deadline line's count inside its measured spread (a tenth,
+/// at least 1) stands. What is left goes to the highest-priority line the divisions need.
+fn allocate(b: &BalanceIn, prev: Option<&AllocMemo>) -> AllocMemo {
+    let mut arches: BTreeSet<String> = b.lines.iter().map(|l| l.archetype.clone()).collect();
+    arches.extend(b.floors.keys().cloned());
+    arches.extend(b.need.keys().cloned());
+    arches.extend(b.force.keys().cloned());
+    arches.extend(b.targets.keys().cloned());
+    let mut order: Vec<String> = arches.into_iter().collect();
+    order.sort_by(|x, y| priority_rank(b, x).cmp(&priority_rank(b, y)).then(x.cmp(y)));
+    let divisional = |a: &str| b.need.contains_key(a) || b.force.contains_key(a);
+    let open: Vec<&String> = order.iter().filter(|a| makeable(b, a)).collect();
+    // the undated targets (each production entry's factories, the last entry of an equipment
+    // winning) only stand when the plan has no dated rows: with rows they are the rows of later
+    // dates (pr7b: small_plane_airframe 28 of 1942.1.1 in 1938)
+    let row_of = |a: &str| -> Option<i64> {
+        b.floors.get(a).copied().or_else(|| {
+            b.floors
+                .is_empty()
+                .then(|| b.targets.get(a).copied())
+                .flatten()
+        })
+    };
+    // each deadline as read, and how it was read
+    let mut raw: HashMap<String, (i64, String)> = HashMap::new();
+    for a in open.iter().filter(|a| divisional(a)) {
+        let (f, how) = deadline_factories(b, a);
+        let f = f.unwrap_or_else(|| row_of(a).unwrap_or(1).max(1));
+        raw.insert((*a).clone(), (f, how));
+    }
+    // the deadlines together may ask more than the factories the other rows leave: then they
+    // are met to the same level of cover (stock plus what the line makes by its deadline, over
+    // what the deadline asks), so the equipment with the least in stock gets the most (the
+    // divisions need all of them: by priority the production sim's support bound 266 days with
+    // rifles for 11 divisions in stock; by the same share of each gap, 113 days with artillery
+    // for 16)
+    let fixed: i64 = open
+        .iter()
+        .filter(|a| !divisional(a))
+        .map(|a| row_of(a).unwrap_or(0))
+        .sum();
+    let room = (b.total - fixed).max(0);
+    let asked_by_deadlines: i64 = raw.values().map(|(f, _)| *f).sum();
+    let read: HashMap<String, i64> = raw.iter().map(|(a, (f, _))| (a.clone(), *f)).collect();
+    if asked_by_deadlines > room {
+        let demands: HashMap<String, (f64, f64, f64)> = raw
+            .keys()
+            .filter_map(|a| binding_demand(b, a).map(|d| (a.clone(), d)))
+            .collect();
+        let at = |l: f64| -> i64 {
+            raw.iter()
+                .map(|(a, (f, _))| match demands.get(a) {
+                    Some((amount, stock, per)) => {
+                        (((l * amount - stock) / per).ceil() as i64).clamp(0, *f)
+                    }
+                    None => *f,
+                })
+                .sum()
+        };
+        let (mut lo, mut hi) = (0.0, 1.0);
+        for _ in 0..40 {
+            let mid = (lo + hi) / 2.0;
+            if at(mid) <= room {
+                lo = mid;
+            } else {
+                hi = mid;
+            }
+        }
+        let level = lo;
+        for (a, (f, how)) in raw.iter_mut() {
+            if let Some((amount, stock, per)) = demands.get(a) {
+                let g = (((level * amount - stock) / per).ceil() as i64).clamp(0, *f);
+                if g < *f {
+                    *how = format!(
+                        "{how}; met to {:.0}% with the factories there are",
+                        level * 100.0
+                    );
+                }
+                *f = g;
+            }
+        }
+    }
+    let mut hold: HashMap<String, i64> = HashMap::new();
+    let mut deadline: HashMap<String, i64> = HashMap::new();
+    let mut req: HashMap<String, i64> = HashMap::new();
+    let mut why: HashMap<String, String> = HashMap::new();
+    for a in &order {
+        let c = asked_for(b, a);
+        if !makeable(b, a) {
+            hold.insert(a.clone(), 0);
+            req.insert(a.clone(), 0);
+            why.insert(a.clone(), "closed or no producible design".into());
+            continue;
+        }
+        hold.insert(a.clone(), c);
+        let row = row_of(a);
+        let mut r = row.unwrap_or(0);
+        let mut said = match row {
+            Some(n) => format!("the plan's line of {n}"),
+            None => "kept where it stands".into(),
+        };
+        if let Some((f, how)) = raw.get(a) {
+            let mut f = *f;
+            // inside its measured spread a deadline line at its solved count stands
+            if prev.and_then(|m| m.targets.get(a)) == Some(&c) && f < c && c <= f + (c / 10).max(1)
+            {
+                f = c;
+            }
+            deadline.insert(a.clone(), f);
+            if f >= r {
+                r = f;
+                said = how.clone();
+            }
+        }
+        req.insert(a.clone(), r);
+        why.insert(a.clone(), said);
+    }
+    let asked: i64 = hold.values().sum();
+    let mut free = (b.total - asked).max(0);
+    for (i, a) in order.iter().enumerate() {
+        let gap = req[a] - hold[a];
+        if gap <= 0 {
+            continue;
+        }
+        let own_deadline = deadline.get(a).is_some_and(|f| *f > hold[a]);
+        if !own_deadline && lowered_lately(b, a) {
+            continue;
+        }
+        let mut gap = gap;
+        let n = gap.min(free);
+        free -= n;
+        gap -= n;
+        *hold.get_mut(a).expect("held") += n;
+        // donors: above their own requirement first, then (for a deadline) lower-priority lines
+        // held by their row only, lowest priority first
+        for pass in 0..2 {
+            for d in order.iter().rev() {
+                // a line whose planned divisions are still ahead keeps what it has until they
+                // are due (pr7b replay: tanks lowered for the rows of 1939.1.1 and 1939.6.1 and
+                // raised again by their own deadline weeks later)
+                if gap <= 0 || d == a || b.force.contains_key(d) {
+                    continue;
+                }
+                let floor = if pass == 0 {
+                    req[d]
+                } else if own_deadline && order.iter().position(|x| x == d) > Some(i) {
+                    deadline.get(d).copied().unwrap_or(0)
+                } else {
+                    continue;
+                };
+                let n = (hold[d] - floor).min(gap);
+                if n > 0 {
+                    *hold.get_mut(d).expect("held") -= n;
+                    *hold.get_mut(a).expect("held") += n;
+                    gap -= n;
+                    why.entry(d.clone()).and_modify(|w| {
+                        w.push_str(&format!("; gives {n} to {a}"));
+                    });
+                }
+            }
+        }
+    }
+    if free > 0 {
+        if let Some(a) = order
+            .iter()
+            .find(|a| makeable(b, a) && divisional(a) && b.lines.iter().any(|l| &l.archetype == *a))
+            .or_else(|| {
+                order
+                    .iter()
+                    .find(|a| makeable(b, a) && b.lines.iter().any(|l| &l.archetype == *a))
+            })
+        {
+            *hold.get_mut(a).expect("held") += free;
+            why.entry(a.clone())
+                .and_modify(|w| w.push_str("; the free factories, by priority"));
+        }
+    }
+    AllocMemo {
+        sig: b.sig,
+        at: b.now,
+        targets: hold,
+        why,
+        deadlines: read,
+    }
+}
+
+/// Whether the standing allocation must be solved again: none yet, an input it was solved on
+/// changed ([`BalanceIn::sig`]), or the solve on today's readings (need, stock, output) would
+/// move an archetype by more than its spread (a tenth of its factories, at least 1 and more
+/// than 1): a reading moving inside its measured range moves nothing.
+fn alloc_due(b: &BalanceIn, memo: Option<&AllocMemo>) -> Option<String> {
+    let Some(m) = memo else {
+        return Some("first solve".into());
+    };
+    if m.sig != b.sig {
+        return Some(
+            "an input changed (rows, factories, lines, designs, force or training rows, a deadline)"
+                .into(),
+        );
+    }
+    let fresh = allocate(b, Some(m));
+    let mut moved: Vec<(&String, i64, i64)> = fresh
+        .targets
+        .iter()
+        .map(|(a, t)| (a, m.targets.get(a).copied().unwrap_or(0), *t))
+        .filter(|(_, old, new)| (new - old).abs() > (old / 10).max(1))
+        .collect();
+    moved.sort();
+    moved.first().map(|(a, old, new)| {
+        format!(
+            "{a} {old} -> {new} on today's readings ({})",
+            fresh.why.get(*a).cloned().unwrap_or_default()
+        )
+    })
+}
+
+/// Builder 282: the next move of the standing allocation (lowerings first, then the free
+/// factories to the lines under their target). Pure.
+fn alloc_act(b: &BalanceIn, m: &AllocMemo) -> Option<BalanceAct> {
+    let said = |a: &str| m.why.get(a).cloned().unwrap_or_default();
+    let mut over: Vec<(&String, i64)> = m
+        .targets
+        .iter()
+        .map(|(a, t)| (a, asked_for(b, a) - t))
+        .filter(|(_, e)| *e > 0)
+        .collect();
+    // closed archetypes and lines of no target go to 0 too
+    let unknown: Vec<&ProdLine> = b
+        .lines
+        .iter()
+        .filter(|l| l.requested > 0 && !m.targets.contains_key(&l.archetype))
+        .collect();
+    if let Some(l) = unknown.first() {
+        return Some(BalanceAct::Set {
+            index: l.index,
+            equipment: l.equipment.clone(),
+            factories: 0,
+            why: format!(
+                "allocation: {} has no target in the allocation",
+                l.equipment
+            ),
+        });
+    }
+    over.sort_by(|x, y| y.1.cmp(&x.1).then(x.0.cmp(y.0)));
+    if let Some((a, excess)) = over.first() {
+        // the least efficient line of it gives first
+        let line = b
+            .lines
+            .iter()
+            .filter(|l| &l.archetype == *a && l.requested > 0)
+            .min_by(|x, y| {
+                x.efficiency
+                    .partial_cmp(&y.efficiency)
+                    .unwrap_or(std::cmp::Ordering::Equal)
+                    .then(y.index.cmp(&x.index))
+            })?;
+        let take = (*excess).min(line.requested);
+        return Some(BalanceAct::Set {
+            index: line.index,
+            equipment: line.equipment.clone(),
+            factories: line.requested - take,
+            why: format!(
+                "allocation: {a} {} -> {} ({})",
+                asked_for(b, a),
+                m.targets[*a],
+                said(a)
+            ),
+        });
+    }
+    let requested: i64 = b.lines.iter().map(|l| l.requested).sum();
+    let idle = b.total - requested;
+    if idle <= 0 {
+        return None;
+    }
+    let mut under: Vec<(&String, i64)> = m
+        .targets
+        .iter()
+        .map(|(a, t)| (a, t - asked_for(b, a)))
+        .filter(|(_, g)| *g > 0)
+        .collect();
+    under.sort_by(|x, y| {
+        priority_rank(b, x.0)
+            .cmp(&priority_rank(b, y.0))
+            .then(x.0.cmp(y.0))
+    });
+    for (a, gap) in under {
+        let give = gap.min(idle);
+        let line = b.lines.iter().filter(|l| &l.archetype == a).max_by(|x, y| {
+            x.efficiency
+                .partial_cmp(&y.efficiency)
+                .unwrap_or(std::cmp::Ordering::Equal)
+                .then(y.index.cmp(&x.index))
+        });
+        match line {
+            Some(l) => {
+                return Some(BalanceAct::Set {
+                    index: l.index,
+                    equipment: l.equipment.clone(),
+                    factories: l.requested + give,
+                    why: format!(
+                        "allocation: {idle} idle: +{give} to {} ({a} {} -> {}: {})",
+                        l.equipment,
+                        asked_for(b, a),
+                        m.targets[a],
+                        said(a)
+                    ),
+                });
+            }
+            None => {
+                let Some(v) = b
+                    .floor_equipment
+                    .get(a)
+                    .or_else(|| b.variant.get(a))
+                    .filter(|v| !b.unbuildable.contains(*v))
+                else {
+                    continue;
+                };
+                return Some(BalanceAct::Add {
+                    equipment: v.clone(),
+                    factories: give,
+                    why: format!(
+                        "allocation: {idle} idle: a {v} line ({a} 0 -> {}: {})",
+                        m.targets[a],
+                        said(a)
+                    ),
+                });
+            }
+        }
+    }
+    None
+}
+
+/// Builder 282: the force design's land rows still ahead: (template, divisions, ready hour).
+fn force_rows_ahead(plan: &Value, now: GameHour) -> Vec<(String, u64, GameHour)> {
+    list(&plan["force_design"], "land")
+        .iter()
+        .filter_map(|r| {
+            let template = text(&r["template"]).to_string();
+            let count = r["count"].as_u64()?;
+            let (ready, _) = crate::alarms::stop_on_date(&json!({"stop_on_date": r["ready"]}))
+                .ok()
+                .flatten()?;
+            (!template.is_empty() && ready > now).then_some((template, count, ready))
+        })
+        .collect()
+}
+
+/// A template's equipment need per division (hoi4_template_get, kept 30 days like the training
+/// reading; None when the game has no such template yet).
+fn template_need_read(
+    state: &mut State,
+    tools: &dyn Tools,
+    template: &str,
+    now: GameHour,
+) -> Option<HashMap<String, f64>> {
+    let fresh = state
+        .manage
+        .tpl_need
+        .get(template)
+        .is_some_and(|(at, _, _)| now - *at < 30 * DAY);
+    if !fresh {
+        // the same reading the training step keeps (need, variants, training days)
+        let t = tools
+            .call("hoi4_template_get", &json!({"template": template}))
+            .ok()
+            .and_then(|read| list(&read, "templates").first().cloned())
+            .unwrap_or(Value::Null);
+        let need: HashMap<String, f64> = t["totals"]["equipment_need"]
+            .as_object()
+            .map(|m| {
+                m.iter()
+                    .filter_map(|(k, v)| v.as_f64().map(|n| (k.clone(), n)))
+                    .collect()
+            })
+            .unwrap_or_default();
+        let variants: HashMap<String, String> = list(&t, "equipment_variants")
+            .iter()
+            .filter_map(|v| {
+                let (a, k) = (text(&v["archetype"]), text(&v["variant"]));
+                (!a.is_empty() && !k.is_empty()).then(|| (a.to_string(), k.to_string()))
+            })
+            .collect();
+        if let Some(days) = list(&t, "units")
+            .iter()
+            .filter_map(|u| u["training_days"].as_f64())
+            .filter(|d| *d > 0.0)
+            .reduce(f64::max)
+        {
+            state.manage.tpl_days.insert(template.to_string(), days);
+        }
+        state
+            .manage
+            .tpl_need
+            .insert(template.to_string(), (now, need, variants));
+    }
+    state
+        .manage
+        .tpl_need
+        .get(template)
+        .map(|(_, n, _)| n.clone())
+        .filter(|n| !n.is_empty())
+}
+
+/// What the allocation is solved on besides need and output: the factories, the plan's rows by
+/// now, the closed archetypes, the running lines, the designs held back, the undated targets,
+/// the force rows still ahead and the training rows. Pure.
+fn alloc_sig(
+    b: &BalanceIn,
+    force: &[(String, u64, GameHour)],
+    training: &[(String, Option<u64>, u64)],
+) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    b.total.hash(&mut h);
+    let mut floors: Vec<(&String, &i64)> = b.floors.iter().collect();
+    floors.sort();
+    floors.hash(&mut h);
+    let mut removed: Vec<&String> = b.removed.iter().collect();
+    removed.sort();
+    removed.hash(&mut h);
+    let mut lines: Vec<&String> = b.lines.iter().map(|l| &l.equipment).collect();
+    lines.sort();
+    lines.dedup();
+    lines.hash(&mut h);
+    let mut held: Vec<&String> = b.unbuildable.iter().collect();
+    held.sort();
+    held.hash(&mut h);
+    let mut targets: Vec<(&String, &i64)> = b.targets.iter().collect();
+    targets.sort();
+    targets.hash(&mut h);
+    force.hash(&mut h);
+    training.hash(&mut h);
+    h.finish()
+}
+
+/// Builder 282: whether the dated balance's allocation owns the military factories: then no
+/// other step moves one (the idle feed, day-0 lines, the missing-line step, the stockpile rule).
+pub(super) fn allocation_on(plan: &Value) -> bool {
+    !off(plan, "balance")
+        && !off(plan, "stockpile")
+        && plan["manage"]["balance_dated"] != json!(false)
+}
+
+/// Steps 1-2 of the balance (both paths): one line per equipment, and no request for factories
+/// that do not exist. They move no factory between lines.
+fn housekeeping(b: &BalanceIn) -> Option<BalanceAct> {
     // 1. one line per equipment: a later duplicate that holds nothing worth keeping is closed
     //    (its factories are free again and go by need); a mature duplicate is kept (PR02).
     let mut seen: HashMap<&str, &ProdLine> = HashMap::new();
@@ -11846,6 +12518,13 @@ fn balance_decide(b: &BalanceIn) -> Option<BalanceAct> {
                 line.equipment, line.requested, line.active
             ),
         });
+    }
+    None
+}
+
+fn balance_decide(b: &BalanceIn) -> Option<BalanceAct> {
+    if let Some(act) = housekeeping(b) {
+        return Some(act);
     }
     let requested: i64 = b.lines.iter().map(|l| l.requested).sum();
     let idle = b.total - requested;
@@ -12421,8 +13100,8 @@ fn balance_rule(
         // factories ('no idle' also contains ' idle': pr6b 1938.09.03 three give-way moves in one
         // turn on one stale output reading)
         let more = !line.contains(": false")
-            && line.contains(" idle")
-            && !line.contains("no idle factory");
+            && ((line.contains(" idle") && !line.contains("no idle factory"))
+                || line.contains("allocation: "));
         lines.push(line);
         if !more {
             break;
@@ -12497,6 +13176,7 @@ fn balance_once(
                 }),
             efficiency: line["output"]["efficiency"].as_f64().unwrap_or(0.0),
             start: line["output"]["efficiency_start"].as_f64().unwrap_or(10.0),
+            cap: line["output"]["efficiency_cap"].as_f64().unwrap_or(0.0),
         });
     }
     // The need is DATED (manage.balance_dated, default on): what each equipment must hold by
@@ -12571,6 +13251,7 @@ fn balance_once(
     let mut train_by: HashMap<String, f64> = HashMap::new();
     let mut train_rate: HashMap<String, f64> = HashMap::new();
     let training = active_training(state, tools, plan, now);
+    let training_sig = training.clone();
     if !training.is_empty() {
         let fielded: HashMap<String, u64> = supply(state, tools, now)
             .map(|s| {
@@ -12699,6 +13380,64 @@ fn balance_once(
     // (builder 242; one entry per game day, the day's highest)
     if dated {
         b.need_peak = remember_need(&mut state.manage.need_seen, &b.need, now);
+        // builder 282: a factory's output at full efficiency, read only while the archetype's
+        // lines stood unmoved for two days (the day's output lags a move)
+        let mut rates: Vec<(String, f64)> = Vec::new();
+        for (a, rate) in &b.per_day {
+            let lines: Vec<&ProdLine> = b.lines.iter().filter(|l| &l.archetype == a).collect();
+            let moved = lines.iter().any(|l| {
+                state
+                    .manage
+                    .line_owner
+                    .get(family(&l.equipment))
+                    .is_some_and(|r| now - r.at < 2 * DAY)
+            });
+            let full: f64 = lines
+                .iter()
+                .map(|l| l.active as f64 * l.efficiency / 100.0)
+                .sum();
+            if !moved && *rate > 0.0 && full > 0.0 {
+                rates.push((a.clone(), rate / full));
+            }
+        }
+        state.manage.alloc_unit.extend(rates);
+        b.unit = state.manage.alloc_unit.clone();
+    }
+    // builder 282: the planned army by its ready dates (force_design.land rows not yet due): the
+    // divisions still to field times the template's need, plus what the fielded lack, by then
+    let force_rows = force_rows_ahead(plan, now);
+    if dated && !force_rows.is_empty() {
+        let fielded: HashMap<String, u64> = supply(state, tools, now)
+            .map(|s| {
+                let mut m = HashMap::new();
+                for d in list(&s, "divisions") {
+                    *m.entry(text(&d["template"]).to_string()).or_insert(0) += 1;
+                }
+                m
+            })
+            .unwrap_or_default();
+        let lacking: HashMap<String, f64> = list(&stock, "equipment")
+            .iter()
+            .map(|r| {
+                (
+                    text(&r["archetype"]).to_string(),
+                    r["fielded_short"].as_f64().unwrap_or(0.0),
+                )
+            })
+            .collect();
+        for (template, count, ready) in &force_rows {
+            let Some(per_div) = template_need_read(state, tools, template, now) else {
+                continue;
+            };
+            let new = count.saturating_sub(fielded.get(template).copied().unwrap_or(0)) as f64;
+            let days = (ready - now) as f64 / DAY as f64;
+            for (a, n) in per_div {
+                let amount = new * n + lacking.get(&a).copied().unwrap_or(0.0);
+                if amount > 0.0 {
+                    b.force.entry(a).or_default().push((amount, days));
+                }
+            }
+        }
     }
     // A production entry built in dockyards (convoys, hulls) is no military target: its line is a
     // naval line the military list never shows, so the balance saw "a target with no line" and
@@ -12774,7 +13513,36 @@ fn balance_once(
         })
         .collect();
     needs.sort();
-    let Some(act) = balance_decide(&b) else {
+    // builder 282: the dated path is ONE allocation solved on its inputs and carried out by
+    // moves; it is solved again only when an input changes or a line falls short of its deadline
+    let act = if dated {
+        b.sig = alloc_sig(&b, &force_rows, &training_sig);
+        if let Some(reason) = alloc_due(&b, state.manage.alloc.as_ref()) {
+            let memo = allocate(&b, state.manage.alloc.as_ref());
+            let changed = state.manage.alloc.as_ref().map(|m| &m.targets) != Some(&memo.targets);
+            if changed {
+                note(
+                    state,
+                    "production_allocation",
+                    format!("solved ({reason}): {}", {
+                        let mut t: Vec<String> = memo
+                            .targets
+                            .iter()
+                            .filter(|(_, n)| **n > 0)
+                            .map(|(a, n)| format!("{a} {n}"))
+                            .collect();
+                        t.sort();
+                        t.join(", ")
+                    }),
+                );
+            }
+            state.manage.alloc = Some(memo);
+        }
+        housekeeping(&b).or_else(|| state.manage.alloc.as_ref().and_then(|m| alloc_act(&b, m)))
+    } else {
+        balance_decide(&b)
+    };
+    let Some(act) = act else {
         // military factories on no line never wait for a shortfall: the balance found nothing to
         // move, so the idle ones go to the priority lines (g17i, 18 Nov 2026: 38 factories, 30
         // requested, 8 idle for 361 days under a stale "no free military factory")
@@ -12784,7 +13552,7 @@ fn balance_once(
             // a free factory loses its output the day it is free: fed the first day it is seen
             // (the rules above had their turn in this pass: the balance found nothing to move)
             let _ = since;
-            if !state.skipped(now, "prodset", "x") {
+            if !dated && !state.skipped(now, "prodset", "x") {
                 let (military, idle) = military_lines(tools, &economy)?;
                 if idle > 0 {
                     if let Some(line) = feed(state, tools, plan, lease, now, &military, idle)? {
@@ -12835,6 +13603,7 @@ fn balance_once(
                     tag: "bl",
                     basis: LineBasis::default(),
                     duplicate: true,
+                    solved: false,
                 },
             )?;
             (ok, r, why.clone())
@@ -12862,6 +13631,7 @@ fn balance_once(
                     tag: "bl",
                     basis,
                     duplicate: false,
+                    solved: dated,
                 },
             )?;
             if ok && *factories < before && why.contains("leave") {
@@ -12890,6 +13660,7 @@ fn balance_once(
                     tag: "bl",
                     basis: basis_of(&b, &arche),
                     duplicate: false,
+                    solved: dated,
                 },
             )?;
             if ok {
@@ -14941,7 +15712,7 @@ mod tests {
                 json!({"factory_trigger_count": {"military": 25}}),
             ),
         ]);
-        let plan = json!({"production": [{"equipment": "infantry_equipment_1", "factories": 12}]});
+        let plan = json!({"manage": {"balance_dated": false}, "production": [{"equipment": "infantry_equipment_1", "factories": 12}]});
         let mut state = State::default();
         // no alert: nothing asked
         assert!(missing_line_step(&mut state, &tools, &plan, "l", START)
@@ -14990,7 +15761,7 @@ mod tests {
             && a["equipment"] == "transport_plane_equipment_1"
             && a["factories"] == 1));
         // the plan's alerts_ignore: nothing sent, its reason said
-        let plan = json!({"manage": {"alerts_ignore": ["missing_equipment_production"],
+        let plan = json!({"manage": {"balance_dated": false, "alerts_ignore": ["missing_equipment_production"],
             "alerts_ignore_why": {"missing_equipment_production": "no paratroopers planned"}}});
         let mut state = State::default();
         state
@@ -15052,7 +15823,7 @@ mod tests {
                 json!({"factory_trigger_count": {"military": 20}}),
             ),
         ]);
-        let plan = json!({"production": [
+        let plan = json!({"manage": {"balance_dated": false}, "production": [
             {"equipment": "small_plane_airframe_1", "from": "1936.1.1", "remove": true,
              "why": "the 1936 design is outclassed by the 1937-39 designs"},
             {"equipment": "small_plane_airframe_1", "from": "1937.1.1", "factories": 7}]});
@@ -15134,7 +15905,7 @@ mod tests {
             json!({"equipment": "small_plane_naval_bomber_airframe_1", "factories": 1,
             "from": "1939.1.1", "why": "naval bombers for the Channel; not in 1936"}),
         );
-        let plan = json!({"production": rows});
+        let plan = json!({"manage": {"balance_dated": false}, "production": rows});
         assert_eq!(
             plan_scheduled_later(&plan, day0),
             vec![(
@@ -15159,7 +15930,7 @@ mod tests {
         assert!(actions(&tools).is_empty());
         // the plan names no naval bomber line: it is wanted now; every line is on its floor, so
         // the least needed one (artillery, 1.2 of its need in store) gives a factory
-        let plan = json!({"production": floors});
+        let plan = json!({"manage": {"balance_dated": false}, "production": floors});
         let mut state = State::default();
         state
             .manage
@@ -18632,9 +19403,10 @@ mod tests {
 
     #[test]
     fn bu193fd_rifles_whose_stock_covers_their_dated_need_give_factories_to_the_short_tanks() {
-        // dated: rifles need 30 days x 129.5 + 180 days x 129.5 = 27,195 by the horizon against
-        // 41,361 held; the tanks need 382 + 20 x 11.98 + 180 x 11.98 = 2,778 against 2,156 made
-        // by then: short, so the rifle row of 18 gives way (a fifth, once in 30 days)
+        // dated (builder 282: the allocation): the tanks need 382 + 20 x 11.98 + 180 x 11.98 =
+        // 2,778 by the horizon against 2,156 made by then: short against their deadline, so a
+        // lower-priority line held only by its row (support: 3,164 in stock, its own need takes
+        // one factory) gives them its factories; the tank line is never lowered
         let (tools, plan) = bu193fd_balance(true);
         let mut state = State::default();
         let out = balance_rule(&mut state, &tools, &plan, "l", START)
@@ -18642,10 +19414,23 @@ mod tests {
             .expect("a move");
         let acts = actions(&tools);
         assert_eq!(acts[0].0, "hoi4_production_set", "{out}");
-        assert_eq!(acts[0].1["equipment"], "infantry_equipment_1", "{out}");
-        assert_eq!(acts[0].1["factories"], 15, "{out}");
-        assert!(out.contains("medium_tank_chassis short"), "{out}");
-        assert!(out.contains("cover its need 27195 by 180 days"), "{out}");
+        assert_eq!(acts[0].1["equipment"], "support_equipment_1", "{out}");
+        assert!(acts[0].1["factories"].as_i64().unwrap() < 8, "{out}");
+        assert!(
+            out.contains("gives") && out.contains("to medium_tank_chassis"),
+            "{out}"
+        );
+        assert!(
+            !acts
+                .iter()
+                .any(|(_, a)| a["equipment"] == "medium_tank_chassis_1"
+                    && a["factories"].as_i64().unwrap() < 24),
+            "{out}"
+        );
+        assert!(
+            out.contains("allocation: ") && !out.contains("no idle factory"),
+            "{out}"
+        );
         // undated (the old reading): the whole cap of 300 divisions and 0.8 of the fielded
         // rifles count now, rifles read 'short by 1,849 days' and nothing moves to the tanks
         let (tools, plan) = bu193fd_balance(false);
@@ -19097,7 +19882,7 @@ mod tests {
         let mut replies = lines_with(5);
         replies.push(("hoi4_stockpile", stock_rows(json!(12.0), 500.0, 100.0)));
         let tools = fake(replies);
-        let plan = json!({"manage": {}});
+        let plan = json!({"manage": {"balance_dated": false}});
         let mut state = State::default();
         let out = step(&mut state, &tools, &plan, "l", START)
             .unwrap()
@@ -19127,8 +19912,7 @@ mod tests {
         replies.push(("hoi4_stockpile", stock_rows(json!(40.0), 500.0, 100.0)));
         let tools = fake(replies);
         let mut state = State::default();
-        let targets =
-            json!({"manage": {}, "stockpile_targets": {"infantry_equipment_1": 35, "why": "x"}});
+        let targets = json!({"manage": {"balance_dated": false}, "stockpile_targets": {"infantry_equipment_1": 35, "why": "x"}});
         // (the 5 free factories go to a line at once: the idle feed, no stockpile raise)
         let fed = step(&mut state, &tools, &targets, "l", START).unwrap();
         assert!(
@@ -19141,7 +19925,7 @@ mod tests {
         replies.push(("hoi4_stockpile", stock_rows(json!(null), 500.0, 100.0)));
         let tools = fake(replies);
         let mut state = State::default();
-        let mut quiet = json!({"manage": {}});
+        let mut quiet = json!({"manage": {"balance_dated": false}});
         quiet["stockpile_targets"] = json!({"infantry_equipment": 30});
         let fed = step(&mut state, &tools, &quiet, "l", START).unwrap();
         assert!(
@@ -19168,7 +19952,7 @@ mod tests {
                 trucks.clone()], "trucks": trucks}),
         ));
         let tools = fake(replies);
-        let plan = json!({"manage": {}});
+        let plan = json!({"manage": {"balance_dated": false}});
         let mut state = State::default();
         let out = step(&mut state, &tools, &plan, "l", START)
             .unwrap()
@@ -19190,7 +19974,7 @@ mod tests {
         replies.push(("hoi4_stockpile", stock_rows(json!(5.0), 500.0, 100.0)));
         let tools = fake(replies);
         let mut state = State::default();
-        let off = json!({"manage": {"shift_factories": false}});
+        let off = json!({"manage": {"shift_factories": false, "balance_dated": false}});
         assert_eq!(step(&mut state, &tools, &off, "l", START).unwrap(), None);
         assert!(actions(&tools).is_empty());
     }
@@ -19200,7 +19984,7 @@ mod tests {
         let mut replies = lines_with(4);
         replies.push(("hoi4_stockpile", stock_rows(json!(null), 120.0, 100.0)));
         let tools = fake(replies);
-        let plan = json!({"manage": {}});
+        let plan = json!({"manage": {"balance_dated": false}});
         let mut state = State::default();
         let out = step(&mut state, &tools, &plan, "l", START)
             .unwrap()
@@ -19229,7 +20013,7 @@ mod tests {
             "days_of_cover": null, "depleting": false, "variants": []}));
         replies.push(("hoi4_stockpile", rows));
         let tools = fake(replies);
-        let plan = json!({"manage": {}});
+        let plan = json!({"manage": {"balance_dated": false}});
         let mut state = State::default();
         // anti-air (no cover at all) has failed and rests: infantry is worked meanwhile
         state.skip(START, "mstockline", "anti_air_equipment", 7 * DAY);
@@ -19303,6 +20087,7 @@ mod tests {
             active,
             efficiency: eff,
             start: 10.0,
+            cap: 0.0,
         }
     }
 
@@ -21018,6 +21803,369 @@ mod tests {
             !once.contains("state.act("),
             "balance_once posts no order itself"
         );
+    }
+
+    /// Builder 282: on the dated path the allocation is the one owner of the military factories:
+    /// every other function that moves a line's factories (each caller of `line_write` besides
+    /// balance_once) stands down behind `allocation_on(plan)`, balance_once solves with
+    /// `allocate(` and moves with `alloc_act(`, and the allocation calls none of the old steps.
+    #[test]
+    fn every_factory_step_defers_to_the_allocation_on_the_dated_path() {
+        let src = include_str!("plan_manage.rs");
+        let body = &src[..src.find("#[cfg(test)]\nmod tests").expect("tests module")];
+        let fn_body = |name: &str| -> &str {
+            let at = body
+                .find(&format!("\nfn {name}("))
+                .or_else(|| body.find(&format!("\npub(super) fn {name}(")))
+                .unwrap_or_else(|| panic!("{name}"));
+            let rest = &body[at..];
+            &rest[..rest[1..].find("\n}\n").map_or(rest.len(), |i| i + 3)]
+        };
+        let mut current = "";
+        let mut callers: BTreeSet<String> = BTreeSet::new();
+        for l in body.lines() {
+            let t = l.trim_start();
+            for head in ["pub(super) fn ", "pub fn ", "fn "] {
+                if let Some(rest) = t.strip_prefix(head) {
+                    if l.len() == t.len() {
+                        current = rest.split(['(', '<']).next().unwrap_or("");
+                    }
+                }
+            }
+            if l.contains("line_write(") && current != "line_write" {
+                callers.insert(current.to_string());
+            }
+        }
+        assert!(callers.contains("balance_once"), "{callers:?}");
+        for f in callers.iter().filter(|f| *f != "balance_once") {
+            assert!(
+                fn_body(f).contains("allocation_on(plan)"),
+                "{f} moves factories without standing down for the allocation"
+            );
+        }
+        for f in ["feed", "day0_step", "missing_line_step", "stockpile_rule"] {
+            assert!(
+                callers.contains(f),
+                "{f} is no longer a writer: {callers:?}"
+            );
+        }
+        let once = fn_body("balance_once");
+        assert!(once.contains("allocate(") && once.contains("alloc_act("));
+        for f in ["allocate", "alloc_act", "alloc_due", "deadline_factories"] {
+            let b = fn_body(f);
+            for old in [
+                "floor_decide(",
+                "balance_decide(",
+                "feed(",
+                "needed_factories(",
+            ] {
+                assert!(!b.contains(old), "{f} calls {old}");
+            }
+        }
+    }
+
+    /// Builder 282: the dated allocation replayed day by day on the state snapshots of cut7's
+    /// two proof legs (src/testdata/production_replay_pr7.json, made by e282/fixture282.py from
+    /// pr7a 1936.01-1937.01 and pr7b 1938.09-1939.08: military factories, lines with output and
+    /// efficiency, stock and fielded shortfall, fielded divisions of the force design, the plan's
+    /// rows, priority and force design). Moves apply at once, a moved factory starts at 10% and
+    /// every line's efficiency approaches its cap; the stock is the snapshot's plus what the
+    /// simulated lines made beyond the real ones. Asserts osc242's measure (no line set back to a
+    /// value it held within 120 game days with another between), the medium tanks never lowered
+    /// while short of their deadline, the planned Panzer divisions' tanks made by their date, and
+    /// no idle military factory at the end.
+    #[test]
+    fn cut7_replays_move_no_line_back_and_forth_and_never_lower_the_short_tanks() {
+        let all: Value = serde_json::from_str(include_str!("testdata/production_replay_pr7.json"))
+            .expect("json");
+        let hour = |d: &str| {
+            crate::alarms::stop_on_date(&json!({ "stop_on_date": d }))
+                .ok()
+                .flatten()
+                .map(|(h, _)| h)
+                .expect("date")
+        };
+        // 1.20.1 common/units: medium_armor needs 110 medium_tank_chassis; the template has 5
+        let per_div: HashMap<&str, (&str, f64)> =
+            HashMap::from([("Panzer-Division (M)", ("medium_tank_chassis", 550.0))]);
+        for run in ["pr7a", "pr7b"] {
+            let r = &all[run];
+            let plan = json!({"production_floors": r["production_floors"], "production": r["rows"],
+                              "production_priority": r["priority"]});
+            let snaps = list(r, "snaps");
+            struct Sim {
+                equipment: String,
+                requested: i64,
+                eff: f64,
+                cap: f64,
+                u100: Option<f64>,
+            }
+            let mut lines: Vec<Sim> = list(&snaps[0], "lines")
+                .iter()
+                .map(|l| Sim {
+                    equipment: text(&l[0]).to_string(),
+                    requested: l[1].as_i64().unwrap_or(0),
+                    eff: l[3].as_f64().unwrap_or(10.0).max(10.0),
+                    cap: l[4].as_f64().unwrap_or(75.0),
+                    u100: None,
+                })
+                .collect();
+            let mut memo: Option<AllocMemo> = None;
+            let mut owner: HashMap<String, LineDecision> = HashMap::new();
+            let mut seen: HashMap<String, Vec<(GameHour, f64)>> = HashMap::new();
+            let mut extra: HashMap<String, f64> = HashMap::new();
+            let mut sets: BTreeMap<String, Vec<(GameHour, i64)>> = BTreeMap::new();
+            let mut tank_low: Vec<String> = Vec::new();
+            let mut first_force: Option<(f64, GameHour)> = None;
+            let mut tanks_made = 0.0;
+            let (start, end) = (
+                hour(text(&snaps[0]["date"])),
+                hour(text(&snaps[snaps.len() - 1]["date"])),
+            );
+            let mut si = 0;
+            let mut now = start;
+            let mut idle_end = 0;
+            while now <= end {
+                while si + 1 < snaps.len() && hour(text(&snaps[si + 1]["date"])) <= now {
+                    si += 1;
+                }
+                let snap = &snaps[si];
+                let total = snap["total"].as_i64().expect("total");
+                let measured = list(snap, "lines");
+                for l in &mut lines {
+                    if let Some(m) = measured.iter().find(|m| text(&m[0]) == l.equipment) {
+                        let (f, u, e, c) = (
+                            m[1].as_f64().unwrap_or(0.0),
+                            m[2].as_f64().unwrap_or(0.0),
+                            m[3].as_f64().unwrap_or(0.0),
+                            m[4].as_f64().unwrap_or(0.0),
+                        );
+                        if c > 0.0 {
+                            l.cap = c;
+                        }
+                        if l.u100.is_none() && f > 0.0 && u > 0.0 && e > 0.0 {
+                            l.u100 = Some(u / f / (e / 100.0));
+                        }
+                    }
+                    l.eff += EFFICIENCY_APPROACH * (l.cap - l.eff);
+                }
+                let stock_rows: Vec<Value> = snap["stock"]
+                    .as_object()
+                    .expect("stock")
+                    .keys()
+                    .map(|a| json!({ "archetype": a }))
+                    .collect();
+                let stockv = json!({ "equipment": stock_rows });
+                let mut b = BalanceIn {
+                    total,
+                    horizon: DONOR_HORIZON_DAYS,
+                    now,
+                    ..Default::default()
+                };
+                ((b.floors, b.floor_equipment), b.removed) =
+                    production_floors_removed(&plan, &stockv, now);
+                b.priority = strings(&plan, "production_priority")
+                    .iter()
+                    .map(|k| archetype_row(&stockv, k).unwrap_or_else(|| family(k).to_string()))
+                    .collect();
+                for (i, l) in lines.iter().enumerate() {
+                    b.lines.push(ProdLine {
+                        index: i as i64,
+                        equipment: l.equipment.clone(),
+                        archetype: family(&l.equipment).to_string(),
+                        requested: l.requested,
+                        active: l.requested,
+                        efficiency: l.eff,
+                        start: 10.0,
+                        cap: l.cap,
+                    });
+                    if let Some(u) = l.u100 {
+                        *b.per_day
+                            .entry(family(&l.equipment).to_string())
+                            .or_insert(0.0) += u * l.eff / 100.0 * l.requested as f64;
+                        b.unit.insert(family(&l.equipment).to_string(), u);
+                    }
+                }
+                for (a, v) in snap["stock"].as_object().expect("stock") {
+                    let (stock, short) =
+                        (v[0].as_f64().unwrap_or(0.0), v[1].as_f64().unwrap_or(0.0));
+                    let e = extra.get(a).copied().unwrap_or(0.0);
+                    b.stock.insert(a.clone(), (stock + e).max(0.0));
+                    if short > 0.0 {
+                        b.need.insert(a.clone(), short);
+                    }
+                }
+                b.need_peak = remember_need(&mut seen, &b.need, now);
+                let mut force_rows: Vec<(String, u64, GameHour)> = Vec::new();
+                for f in list(r, "force") {
+                    let (template, count, ready) = (
+                        text(&f["template"]),
+                        f["count"].as_u64().unwrap_or(0),
+                        hour(text(&f["ready"])),
+                    );
+                    if ready <= now || !list(snap, "templates").iter().any(|t| text(t) == template)
+                    {
+                        continue;
+                    }
+                    force_rows.push((template.to_string(), count, ready));
+                    let Some((a, n)) = per_div.get(template) else {
+                        continue;
+                    };
+                    let fielded = snap["fielded"][template].as_u64().unwrap_or(0);
+                    let short = snap["stock"][*a][1].as_f64().unwrap_or(0.0);
+                    let amount = count.saturating_sub(fielded) as f64 * n + short;
+                    b.force
+                        .entry(a.to_string())
+                        .or_default()
+                        .push((amount, (ready - now) as f64 / DAY as f64));
+                    if first_force.is_none() {
+                        first_force = Some((amount, ready));
+                    }
+                }
+                b.owner = owner.clone();
+                b.sig = alloc_sig(&b, &force_rows, &[]);
+                // the stock follows what the simulated lines make beyond the real ones
+                for (a, made) in &b.per_day {
+                    let real: f64 = measured
+                        .iter()
+                        .filter(|m| family(text(&m[0])) == a)
+                        .map(|m| m[2].as_f64().unwrap_or(0.0))
+                        .sum();
+                    *extra.entry(a.clone()).or_insert(0.0) += made - real;
+                    if a == "medium_tank_chassis"
+                        && first_force.is_some_and(|(_, ready)| now < ready)
+                    {
+                        tanks_made += made;
+                    }
+                }
+                if alloc_due(&b, memo.as_ref()).is_some() {
+                    memo = Some(allocate(&b, memo.as_ref()));
+                }
+                for _ in 0..40 {
+                    let Some(act) = alloc_act(&b, memo.as_ref().expect("solved")) else {
+                        break;
+                    };
+                    let (equipment, n, why) = match act {
+                        BalanceAct::Set {
+                            equipment,
+                            factories,
+                            why,
+                            ..
+                        }
+                        | BalanceAct::Add {
+                            equipment,
+                            factories,
+                            why,
+                        } => (equipment, factories, why),
+                        other => panic!("{run}: the allocation asked for {other:?}"),
+                    };
+                    let at = match lines.iter().position(|l| l.equipment == equipment) {
+                        Some(i) => i,
+                        None => {
+                            lines.push(Sim {
+                                equipment: equipment.clone(),
+                                requested: 0,
+                                eff: 10.0,
+                                cap: 75.0,
+                                u100: None,
+                            });
+                            lines.len() - 1
+                        }
+                    };
+                    let before = lines[at].requested;
+                    let a = family(&equipment).to_string();
+                    if a == "medium_tank_chassis" && n < before {
+                        if let (Some(f), _) = deadline_factories(&b, &a) {
+                            if f > n {
+                                tank_low.push(format!("{now}: {before} -> {n}, deadline {f}"));
+                            }
+                        }
+                    }
+                    if n > before {
+                        let l = &mut lines[at];
+                        l.eff = (l.eff * before as f64 + 10.0 * (n - before) as f64) / n as f64;
+                    }
+                    lines[at].requested = n;
+                    owner.insert(
+                        a.clone(),
+                        LineDecision {
+                            target: n,
+                            down: n < before,
+                            at: now,
+                            why,
+                            basis: LineBasis::default(),
+                        },
+                    );
+                    sets.entry(equipment).or_default().push((now, n));
+                    // the next act reads the moved lines
+                    b.lines
+                        .iter_mut()
+                        .filter(|l| l.archetype == a)
+                        .for_each(|l| {
+                            if l.equipment == lines[at].equipment {
+                                l.requested = n;
+                                l.active = n;
+                            }
+                        });
+                    if !b.lines.iter().any(|l| l.equipment == lines[at].equipment) {
+                        b.lines.push(ProdLine {
+                            index: at as i64,
+                            equipment: lines[at].equipment.clone(),
+                            archetype: a.clone(),
+                            requested: n,
+                            active: n,
+                            efficiency: 10.0,
+                            start: 10.0,
+                            cap: 75.0,
+                        });
+                    }
+                    b.owner = owner.clone();
+                }
+                idle_end = total - lines.iter().map(|l| l.requested).sum::<i64>();
+                now += DAY;
+            }
+            // osc242: a value equal to one held within 120 game days with another between
+            let mut flips: Vec<String> = Vec::new();
+            for (e, s) in &sets {
+                for (i, &(di, vi)) in s.iter().enumerate().skip(2) {
+                    for j in (0..i - 1).rev() {
+                        let (dj, vj) = s[j];
+                        if di - dj > 120 * DAY {
+                            break;
+                        }
+                        if vj == vi && s[j + 1..i].iter().any(|(_, v)| *v != vi) {
+                            let seq: Vec<i64> = s.iter().map(|(_, v)| *v).collect();
+                            flips.push(format!("{e} {seq:?}"));
+                            break;
+                        }
+                    }
+                }
+            }
+            eprintln!(
+                "{run}: {} sets, tanks made {tanks_made:.0} by the ready date of {first_force:?}, idle at the end {idle_end}",
+                sets.values().map(Vec::len).sum::<usize>()
+            );
+            for (e, s) in &sets {
+                let seq: Vec<i64> = s.iter().map(|(_, v)| *v).collect();
+                eprintln!("  {e}: {seq:?}");
+            }
+            assert!(flips.is_empty(), "{run}: A->B->A {flips:?}");
+            assert!(
+                tank_low.is_empty(),
+                "{run}: tanks lowered while short {tank_low:?}"
+            );
+            assert!(
+                idle_end <= 0,
+                "{run}: {idle_end} idle military factories at the end"
+            );
+            if let Some((amount, _)) = first_force {
+                assert!(
+                    tanks_made >= amount,
+                    "{run}: {tanks_made:.0} medium tanks made by the ready date, {amount:.0} planned"
+                );
+            }
+            assert!(!sets.is_empty(), "{run}: the replay moved nothing");
+        }
     }
 }
 
