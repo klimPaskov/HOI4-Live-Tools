@@ -39,6 +39,10 @@ pub const DOCTRINE: Group = Group {
     name: "doctrine",
     folders: &[("common/doctrines", true, ".txt")],
 };
+pub const TERRAIN: Group = Group {
+    name: "terrain",
+    folders: &[("common/terrain", false, ".txt")],
+};
 pub const HISTORY: Group = Group {
     name: "history",
     folders: &[

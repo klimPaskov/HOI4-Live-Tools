@@ -8,6 +8,9 @@
 //! guard applies, and only for our own country: the sim never reads another country from memory.
 //! Constants come from the files at run time; a define the files lack is named
 //! (`unknown_define`), never replaced by a typed number.
+pub mod battle;
+pub mod check;
+pub mod combat;
 pub mod content;
 pub mod defines;
 pub mod division;
@@ -32,9 +35,21 @@ pub const TOOL: &str = "hoi4_sim";
 pub const MODEL: &str = "division-1";
 
 pub fn tool() -> Value {
-    json!({"name": TOOL, "description": "Mathematical answers from the loaded game's and mods' files (no input, no lease, never pauses; constants read from the files at run time, never typed in). op division: exact division statistics of a template: width, HP, organisation, soft/hard/air attack, defence, breakthrough, armour, piercing, hardness, speed, supply, fuel, manpower, training days, IC and equipment need. template: an own template's name (read live with our held equipment, technologies and doctrines), a template of `country`'s history files by name, or {regiments: [[unit,..],..] or {unit: n}, support: [..]}. Battalion = per-piece stats of its needed equipment x (1 + own factor) x (1 + technology/doctrine factors); the division sums, organisation is the mean of every sub-unit, armour and piercing weight the best battalion by the defines NMilitary.ARMOR_VS_AVERAGE / PEN_VS_AVERAGE. versus: \"seen\" (the enemy templates our own battles showed, from their files), {armor, piercing} or {template, country}: the piercing tiers both ways (NMilitary.PIERCING_THRESHOLDS) and, when ours is below full damage, the cheapest fixes the files offer (a support company or battalion our technologies unlock, or the technology of a better gun). The answer is six lines: result, cost, versus, uncertainty (what is not modelled or needs an experiment), provenance (file-group hashes) and a record id; detail:true adds the numbers.",
+    json!({"name": TOOL, "description": "Mathematical answers from the loaded game's and mods' files (no input, no lease, never pauses; constants read from the files at run time, never typed in). op division: exact division statistics of a template: width, HP, organisation, soft/hard/air attack, defence, breakthrough, armour, piercing, hardness, speed, supply, fuel, manpower, training days, IC and equipment need. template: an own template's name (read live with our held equipment, technologies and doctrines), a template of `country`'s history files by name, or {regiments: [[unit,..],..] or {unit: n}, support: [..]}. Battalion = per-piece stats of its needed equipment x (1 + own factor) x (1 + technology/doctrine factors); the division sums, organisation is the mean of every sub-unit, armour and piercing weight the best battalion by the defines NMilitary.ARMOR_VS_AVERAGE / PEN_VS_AVERAGE. versus: \"seen\" (the enemy templates our own battles showed, from their files), {armor, piercing} or {template, country}: the piercing tiers both ways (NMilitary.PIERCING_THRESHOLDS) and, when ours is below full damage, the cheapest fixes the files offer (a support company or battalion our technologies unlock, or the technology of a better gun). op battle: two sides on a terrain hour by hour in expected values (the hit, dice and piercing rules of the 1.20.1 reconstruction, every constant from the defines): the winner and hour, HP, organisation and IC lost, the first hour's damage with its spread, what is not modelled. op check: our own battles (hoi4_battles) predicted at first sight and scored after 6 hours against the damage the game counts, with the model health per mechanic (SUSPECT when 3 of the last 10 miss the band). op records: the run's records (status, kind, mechanic, limit). The division answer is six lines: result, cost, versus, uncertainty (what is not modelled or needs an experiment), provenance (file-group hashes) and a record id; detail:true adds the numbers.",
         "inputSchema": {"type": "object", "properties": {
-            "op": {"type": "string", "enum": ["division"]},
+            "op": {"type": "string", "enum": ["division", "battle", "check", "records"]},
+            "attacker": {"type": "object", "description": "battle: {template (own name or layout; with country: that country's history template), country, n, strength and org (shares, default 1), planning, attack, defence (extra factors, named in the answer)}"},
+            "defender": {"type": "object", "description": "battle: as attacker"},
+            "terrain": {"type": "string", "description": "battle: a land terrain key of the loaded common/terrain (width, support width, the attacker's attack modifier)"},
+            "width": {"type": "number", "description": "battle: the battle width when no terrain is given"},
+            "directions": {"type": "integer", "minimum": 1, "maximum": 4},
+            "river": {"type": "string", "enum": ["none", "small", "large"]},
+            "fort": {"type": "number", "minimum": 0, "maximum": 10},
+            "hours": {"type": "integer", "minimum": 1, "maximum": 1440},
+            "status": {"type": "string", "description": "records: filter by status"},
+            "kind": {"type": "string", "description": "records: prediction, observation, finding"},
+            "mechanic": {"type": "string", "description": "records: a mechanic tag prefix, e.g. land.org_damage"},
+            "limit": {"type": "integer", "minimum": 1, "maximum": 500},
             "template": {"description": "own template name, a history template name with country, or {regiments, support}", "anyOf": [
                 {"type": "string", "maxLength": 128},
                 {"type": "object"}]},
@@ -63,6 +78,8 @@ pub struct Game {
     pub defines: Defines,
     pub data: Data,
     pub history: Vec<File>,
+    /// terrain key -> (combat_width, combat_support_width, the attacker's units.attack)
+    pub terrain: BTreeMap<String, (f64, f64, f64)>,
     pub hashes: BTreeMap<&'static str, String>,
     pub label: String,
 }
@@ -79,6 +96,8 @@ impl Game {
             g(&content::DOCTRINE),
             g(&content::HISTORY),
         );
+        let ter = g(&content::TERRAIN);
+        let terrain = terrain_of(&ter.files);
         let defines = Defines::read(def.files.iter().map(|f| (f.rel.as_str(), f.text.as_str())));
         let data = Data::load(&un.files, &eq.files, &te.files, &doc.files);
         let mut hashes = BTreeMap::new();
@@ -89,6 +108,7 @@ impl Game {
             ("tech", &te),
             ("doctrine", &doc),
             ("history", &hist),
+            ("terrain", &ter),
         ] {
             hashes.insert(n, l.hash.clone());
         }
@@ -110,10 +130,42 @@ impl Game {
             defines,
             data,
             history: hist.files,
+            terrain,
             hashes,
             label,
         }
     }
+}
+
+/// The land terrain categories of `common/terrain` (`categories = { key = { combat_width ..
+/// combat_support_width .. units = { attack .. } } }`), later files replacing a key; keys without
+/// a combat width (sea, lakes) are left out.
+pub fn terrain_of(files: &[File]) -> BTreeMap<String, (f64, f64, f64)> {
+    let mut out = BTreeMap::new();
+    for f in files {
+        for top in f.nodes() {
+            if top.key != "categories" || !top.is_block() {
+                continue;
+            }
+            for n in top.block() {
+                if n.op.is_none() || n.key.is_empty() || !n.is_block() {
+                    continue;
+                }
+                let b = n.block();
+                let num = |k: &str| units::first(b, k).and_then(units::num);
+                let Some(w) = num("combat_width").filter(|w| *w > 0.0) else {
+                    continue;
+                };
+                let attack = units::first(b, "units")
+                    .filter(|u| u.is_block())
+                    .and_then(|u| units::first(u.block(), "attack"))
+                    .and_then(units::num)
+                    .unwrap_or(0.0);
+                out.insert(n.key.clone(), (w, num("combat_support_width").unwrap_or(0.0), attack));
+            }
+        }
+    }
+    out
 }
 
 static CACHE: Mutex<Option<(String, Arc<Game>)>> = Mutex::new(None);
@@ -130,6 +182,7 @@ pub fn game_for(game: &Path, mods: &[PathBuf]) -> Arc<Game> {
             &content::TECH,
             &content::DOCTRINE,
             &content::HISTORY,
+            &content::TERRAIN,
         ],
     );
     let mut c = CACHE.lock().unwrap_or_else(|p| p.into_inner());
@@ -631,19 +684,7 @@ pub fn answer(g: &Game, q: &Question, versus: Option<&Versus>, detail: bool) -> 
         vdetail = det;
     }
     out.insert("uncertainty".into(), json!(unc.join("; ")));
-    let hashes: Vec<String> = g
-        .hashes
-        .iter()
-        .map(|(k, h)| format!("{k} {}", &h[..8]))
-        .collect();
-    out.insert(
-        "provenance".into(),
-        json!(format!(
-            "model {MODEL} | files {} | {}",
-            g.label,
-            hashes.join(" ")
-        )),
-    );
+    out.insert("provenance".into(), json!(provenance(g, MODEL)));
     // the record id: the canonical question, the file groups and the model
     let mut h = Sha256::new();
     h.update(MODEL.as_bytes());
@@ -678,6 +719,16 @@ pub fn answer(g: &Game, q: &Question, versus: Option<&Versus>, detail: bool) -> 
         out.insert("stats".into(), st);
     }
     Ok(Value::Object(out))
+}
+
+/// The provenance line: the model, the files and the group hashes.
+pub fn provenance(g: &Game, model: &str) -> String {
+    let hashes: Vec<String> = g
+        .hashes
+        .iter()
+        .map(|(k, h)| format!("{k} {}", &h[..8]))
+        .collect();
+    format!("model {model} | files {} | {}", g.label, hashes.join(" "))
 }
 
 fn canonical(q: &Question) -> Value {
@@ -731,18 +782,55 @@ pub fn call(host: &dyn Host, args: &Map<String, Value>) -> Result<Value> {
         "mods",
         "detail",
         "record",
+        "attacker",
+        "defender",
+        "terrain",
+        "width",
+        "directions",
+        "river",
+        "fort",
+        "hours",
+        "status",
+        "kind",
+        "mechanic",
+        "limit",
     ];
     if let Some(k) = args.keys().find(|k| !known.contains(&k.as_str())) {
         return Err(bad(format!("hoi4_sim does not take {k}")));
     }
-    match args.get("op").and_then(Value::as_str) {
-        Some("division") => {}
+    let op = args.get("op").and_then(Value::as_str);
+    match op {
+        Some("division" | "battle" | "check" | "records") => {}
         Some(o) => {
             return Err(bad(format!(
-                "hoi4_sim op {o} is not built yet; ops: division"
+                "hoi4_sim op {o} is not built yet; ops: division, battle, check, records"
             )))
         }
         None => return Err(bad("op required")),
+    }
+    if op == Some("records") {
+        return check::records(host, args);
+    }
+    if op == Some("battle") || op == Some("check") {
+        let (game, mods) = folders(host, args)?;
+        let g = game_for(&game, &mods);
+        let live = host.content().is_some() && !args.contains_key("game_dir");
+        let out = if op == Some("check") {
+            check::call(host, &g)?
+        } else {
+            battle::call(host, &g, args, live)?
+        };
+        if op == Some("battle") && args.get("record").and_then(Value::as_bool).unwrap_or(true) {
+            if let Some(dir) = host.run_dir() {
+                check::append_record(&dir, &json!({"id": out["record"], "kind": "prediction",
+                    "mechanic": ["land.org_damage", "land.str_damage"], "status": "predicted",
+                    "label": "reconstructed_re", "statement": out["result"], "prediction": out["rates"],
+                    "provenance": {"model": battle::MODEL, "groups": g.hashes, "files": g.label,
+                        "mode": if host.campaign() { "campaign" } else { "testing" }},
+                    "evidence": [out["losses"], out["uncertainty"]]}));
+            }
+        }
+        return Ok(out);
     }
     let tpl = args
         .get("template")

@@ -447,6 +447,8 @@ struct Fake {
     battles: Value,
     campaign: bool,
     calls: std::cell::RefCell<Vec<Value>>,
+    /// tool name -> answer for the other reads
+    answers: Value,
 }
 impl Host for Fake {
     fn tools(&self) -> Vec<Value> {
@@ -458,6 +460,7 @@ impl Host for Fake {
             .push(json!({"tool": name, "args": args}));
         match name {
             "hoi4_battles" => Ok(self.battles.clone()),
+            _ if !self.answers[name].is_null() => Ok(self.answers[name].clone()),
             _ => Err(Error::new("not_running", name)),
         }
     }
@@ -533,6 +536,7 @@ fn fake(t: &Tree, campaign: bool) -> Fake {
         battles: battle_read(),
         campaign,
         calls: Default::default(),
+        answers: json!({}),
     }
 }
 
@@ -656,4 +660,254 @@ fn nothing_seen_is_said_not_guessed() {
     )
     .unwrap_err();
     assert_eq!(e.code, "nothing_seen");
+}
+
+// ---------------------------------------------------------------- build step 3: battle, check
+
+/// The combat defines with their 1.20.1 values (common/defines/00_defines.lua lines 774-1262).
+const COMBAT_DEFINES: &str = "NDefines = {\nNMilitary = {\n\tLAND_COMBAT_ORG_DICE_SIZE = 4,\n\
+    \tLAND_COMBAT_STR_DICE_SIZE = 2,\n\tLAND_COMBAT_ORG_ARMOR_ON_SOFT_DICE_SIZE = 6,\n\
+    \tLAND_COMBAT_STR_ARMOR_ON_SOFT_DICE_SIZE = 2,\n\tLAND_COMBAT_ORG_DAMAGE_MODIFIER = 0.053,\n\
+    \tLAND_COMBAT_STR_DAMAGE_MODIFIER = 0.060,\n\tBASE_CHANCE_TO_AVOID_HIT = 90,\n\
+    \tCHANCE_TO_AVOID_HIT_AT_NO_DEF = 60,\n\tDAMAGE_SPLIT_ON_FIRST_TARGET = 0.35,\n\
+    \tSOFT_ATTACK_TARGETING_FACTOR = 1.0,\n\tHARD_ATTACK_TARGETING_FACTOR = 1.2,\n\
+    \tCOMBAT_MINIMUM_TIME = 4,\n\tCOMBAT_OVER_WIDTH_PENALTY = -1,\n\tCOMBAT_OVER_WIDTH_PENALTY_MAX = -0.33,\n\
+    \tCOMBAT_STACKING_START = 5,\n\tCOMBAT_STACKING_EXTRA = 3,\n\tCOMBAT_STACKING_PENALTY = -0.02,\n\
+    \tEQUIPMENT_COMBAT_LOSS_FACTOR = 0.70,\n\tRIVER_CROSSING_PENALTY = -0.3,\n\
+    \tRIVER_CROSSING_PENALTY_LARGE = -0.6,\n\tBASE_FORT_PENALTY = -0.15,\n},\n}\n";
+
+fn combat_rules() -> combat::Rules {
+    let d = Defines::read([
+        ("common/defines/00_defines.lua", DEFINES),
+        ("common/defines/01_combat.lua", COMBAT_DEFINES),
+    ]);
+    combat::Rules::from_defines(&d).unwrap()
+}
+
+#[allow(clippy::too_many_arguments)]
+fn cunit(soft: f64, hard: f64, def: f64, bt: f64, armor: f64, prc: f64, hard_: f64, w: f64, hp: f64, org: f64) -> combat::Unit {
+    combat::Unit {
+        name: "u".into(),
+        soft,
+        hard,
+        defense: def,
+        breakthrough: bt,
+        armor,
+        piercing: prc,
+        hardness: hard_,
+        width: w,
+        hp,
+        org_max: org,
+        strength: hp,
+        org,
+    }
+}
+
+fn side(units: Vec<combat::Unit>, a: f64, d: f64) -> combat::Side {
+    combat::Side {
+        units,
+        attack_mult: a,
+        defence_mult: d,
+    }
+}
+
+fn setup(width: f64, hours: usize) -> combat::Setup {
+    combat::Setup {
+        width,
+        directions: 1,
+        hours,
+    }
+}
+
+#[test]
+fn a_missing_combat_define_is_named() {
+    let d = Defines::read([("common/defines/00_defines.lua", DEFINES)]);
+    let e = combat::Rules::from_defines(&d).unwrap_err();
+    assert!(e.contains(&"NMilitary.LAND_COMBAT_ORG_DICE_SIZE"));
+    assert!(!e.contains(&"NMilitary.PIERCING_THRESHOLDS"));
+}
+
+/// SPEC-LAND-COMBAT A5: the spreadsheet's own inputs with errors S1, S2 and S4 corrected end in
+/// hour 9, the attacker winning with 98.5% of its HP, the defender at 91.9%. The sheet lumps a
+/// stack into one combatant at width 38 in a 35 battle (over-width -8.6% on attack and defence)
+/// with misc factors 3.0 and 1.5; every hit is pierced both ways.
+#[test]
+fn the_corrected_spreadsheet_case_ends_in_hour_nine() {
+    let r = combat_rules();
+    let you = cunit(643.6, 1175.9, 765.5, 1157.6, 73.2, 236.0, 0.76, 38.0, 344.4, 47.7);
+    let foe = cunit(442.1, 532.9, 1204.1, 618.0, 57.7, 177.8, 0.65, 38.0, 537.8, 60.6);
+    let out = combat::run(&r, &setup(35.0, 504), &side(vec![you], 3.0, 3.0), &side(vec![foe], 1.5, 1.5));
+    assert_eq!(out.winner, Some(0));
+    assert_eq!(out.end_hour, Some(9));
+    let left = |s: usize| out.units[s][0].strength / out.units[s][0].hp;
+    assert!((left(0) - 0.985).abs() < 0.001, "{}", left(0));
+    assert!((left(1) - 0.919).abs() < 0.001, "{}", left(1));
+    // hour 1 by hand: 0.1 x 1651.3 defence + 0.4 x the 1063 attacks past it (/10): 59.03 hits
+    let h = &out.hours[0];
+    assert!((h.org_taken[1] - 59.03 * 2.5 * 0.053).abs() < 0.01, "{h:?}");
+}
+
+#[test]
+fn one_hour_of_an_infantry_duel_by_hand() {
+    let r = combat_rules();
+    let a = cunit(20.0, 2.0, 200.0, 10.0, 0.0, 5.0, 0.0, 20.0, 100.0, 60.0);
+    let out = combat::run(&r, &setup(70.0, 1), &side(vec![a.clone()], 1.0, 1.0), &side(vec![a], 1.0, 1.0));
+    let h = &out.hours[0];
+    // the attacker side: 2 attacks into a pool of 20 defence: 0.2 hits
+    assert!((h.org_taken[1] - 0.2 * 2.5 * 0.053).abs() < 1e-12);
+    assert!((h.str_taken[1] - 0.2 * 1.5 * 0.06).abs() < 1e-12);
+    // the defender side: 2 attacks into the attacker's breakthrough pool of 1: 0.1 + 0.4 hits
+    assert!((h.org_taken[0] - 0.5 * 2.5 * 0.053).abs() < 1e-12);
+}
+
+#[test]
+fn armour_the_enemy_cannot_pierce_rolls_the_larger_dice_and_their_damage_is_cut() {
+    let r = combat_rules();
+    let tank = cunit(20.0, 2.0, 200.0, 200.0, 20.0, 5.0, 0.0, 20.0, 100.0, 60.0);
+    let inf = cunit(20.0, 2.0, 200.0, 200.0, 0.0, 5.0, 0.0, 20.0, 100.0, 60.0);
+    let out = combat::run(&r, &setup(70.0, 1), &side(vec![tank], 1.0, 1.0), &side(vec![inf.clone()], 1.0, 1.0));
+    let h = &out.hours[0];
+    // the tank's hits on the infantry: d6 organisation (mean 3.5)
+    assert!((h.org_taken[1] - 0.2 * 3.5 * 0.053).abs() < 1e-12);
+    // the infantry's hits on the tank: piercing 5 / armour 20 = 0.25: the last tier, 0.5
+    assert!((h.org_taken[0] - 0.2 * 2.5 * 0.053 * 0.5).abs() < 1e-12);
+}
+
+#[test]
+fn the_round_is_monotone_and_symmetric() {
+    let r = combat_rules();
+    let base = cunit(60.0, 10.0, 150.0, 150.0, 5.0, 8.0, 0.1, 20.0, 200.0, 50.0);
+    let run1 = |a: combat::Unit, d: combat::Unit| {
+        combat::run(&r, &setup(70.0, 1), &side(vec![a], 1.0, 1.0), &side(vec![d], 1.0, 1.0)).hours[0].clone()
+    };
+    let h0 = run1(base.clone(), base.clone());
+    // symmetric sides with equal defence and breakthrough take equal damage
+    assert!((h0.org_taken[0] - h0.org_taken[1]).abs() < 1e-12);
+    for def in [0.0, 50.0, 150.0, 400.0, 1000.0] {
+        let mut d = base.clone();
+        d.defense = def;
+        let mut d2 = d.clone();
+        d2.defense = def + 25.0;
+        assert!(run1(base.clone(), d2).org_taken[1] <= run1(base.clone(), d).org_taken[1] + 1e-12);
+    }
+    let mut armoured = base.clone();
+    armoured.armor = 40.0;
+    for p in [0.0, 10.0, 20.0, 30.0, 40.0, 60.0] {
+        let (mut a, mut a2) = (base.clone(), base.clone());
+        a.piercing = p;
+        a2.piercing = p + 10.0;
+        assert!(run1(a2, armoured.clone()).org_taken[1] + 1e-12 >= run1(a, armoured.clone()).org_taken[1]);
+    }
+    let mut zero = base.clone();
+    zero.soft = 0.0;
+    zero.hard = 0.0;
+    assert_eq!(run1(zero, base.clone()).org_taken[1], 0.0);
+}
+
+#[test]
+fn the_line_fills_the_width_and_stops_at_the_over_width_cap() {
+    let r = combat_rules();
+    let u = cunit(20.0, 2.0, 200.0, 10.0, 0.0, 5.0, 0.0, 20.0, 100.0, 60.0);
+    // 70 wide: three of 20 (60), a fourth would be 80: 14% over, above -33%: it joins; a fifth no
+    let out = combat::run(&r, &setup(70.0, 1), &side(vec![u.clone(); 6], 1.0, 1.0), &side(vec![u.clone()], 1.0, 1.0));
+    assert_eq!(out.hours[0].line[0], 4);
+    assert_eq!(out.hours[0].line_width[0], 80.0);
+}
+
+fn battle_game() -> Tree {
+    let t = armour_game();
+    t.put("game/common/defines/01_combat.lua", COMBAT_DEFINES).put(
+        "game/common/terrain/00_terrain.txt",
+        "categories = {\n plains = { combat_width = 70 combat_support_width = 35 }\n\
+         forest = { combat_width = 60 combat_support_width = 30 units = { attack = -0.15 } }\n ocean = { }\n}\n",
+    );
+    t
+}
+
+#[test]
+fn op_battle_answers_from_the_files_and_keeps_fair() {
+    let t = battle_game();
+    let h = fake(&t, true);
+    let q = json!({"op": "battle", "game_dir": h.game, "terrain": "forest", "hours": 72,
+        "attacker": {"template": "Line", "country": "AAA", "n": 3},
+        "defender": {"template": "Tanks", "country": "BBB", "n": 2}});
+    let out = call(&h, q.as_object().unwrap()).unwrap();
+    for k in ["result", "losses", "rates", "uncertainty", "provenance", "record"] {
+        assert!(out[k].is_string(), "{k}: {out}");
+    }
+    assert!(out["result"].as_str().unwrap().contains("width 60"));
+    assert!(out["uncertainty"].as_str().unwrap().contains("terrain forest attack -0.15"));
+    // a prediction record is kept
+    let recs = call(&h, json!({"op": "records", "kind": "prediction"}).as_object().unwrap()).unwrap();
+    assert_eq!(recs["total"], json!(1));
+    // an unknown terrain is named with the keys the files have
+    let mut bad = q.clone();
+    bad["terrain"] = json!("swamp");
+    let e = call(&h, bad.as_object().unwrap()).unwrap_err();
+    assert_eq!(e.code, "terrain_unknown");
+    assert!(e.message.contains("forest, plains"));
+    // FAIR: an enemy template outside the files is refused in a campaign
+    let mut ghost = q.clone();
+    ghost["defender"] = json!({"template": "Ghost", "country": "BBB"});
+    assert_eq!(call(&h, ghost.as_object().unwrap()).unwrap_err().code, "fair_rule_refused");
+}
+
+/// A battle read of one own Line against two BBB Tanks on plains, `hours` in, with the side
+/// counters given.
+fn check_read(hours: i64, taken: [f64; 4]) -> Value {
+    let div = |tag: &str, t: &str, s: f64, o: f64| json!({"id": 1, "tag": tag, "template": t, "width": 6.0,
+        "strength": s, "org": o, "planning": 0.0, "supply": 1.0, "province": 11});
+    json!({"date": {"iso": "1940-05-14"}, "list": [
+        {"id": 77, "terrain": "plains", "hours": hours, "our_side": "attacker",
+         "width": {"terrain": 70.0, "attacker_max": 70.0, "directions": 1},
+         "lines": [],
+         "attacker": {"engaged_divisions": [div("AAA", "Line", 53.1, 37.5)],
+                      "org_damage_taken": taken[0], "strength_damage_taken": taken[2]},
+         "defender": {"engaged_divisions": [div("BBB", "Tanks", 4.0, 10.0), div("BBB", "Tanks", 4.0, 10.0)],
+                      "org_damage_taken": taken[1], "strength_damage_taken": taken[3]}}]})
+}
+
+#[test]
+fn check_predicts_a_new_battle_then_scores_it_after_six_hours() {
+    let t = battle_game();
+    let mut h = fake(&t, true);
+    h.answers = json!({
+        "hoi4_template_get": {"templates": [{"template": "Line",
+            "regiments": [["infantry", "infantry"], ["light_armor"]], "support": ["engineer"]}]},
+        "hoi4_research": {"researched": [{"id": "infantry_weapons1"}, {"id": "at1"}], "researched_count": 2},
+        "hoi4_doctrines": {"folders": []}});
+    h.battles = check_read(3, [1.0, 2.0, 0.5, 0.5]);
+    let first = call(&h, json!({"op": "check"}).as_object().unwrap()).unwrap();
+    assert!(first["result"].as_str().unwrap().starts_with("1 predicted, 0 scored"), "{first}");
+    let preds: Value = serde_json::from_str(
+        &std::fs::read_to_string(h.run.join("sim/predictions.json")).unwrap(),
+    )
+    .unwrap();
+    let p = &preds["77"];
+    assert_eq!(p["hours0"], json!(3));
+    // the game counts exactly the predicted damage over 8 hours: within the band
+    let curve = p["curve"].as_array().unwrap();
+    let sum = |m: usize| curve.iter().take(8).map(|x| x[m].as_f64().unwrap()).sum::<f64>();
+    let t0 = [1.0, 2.0, 0.5, 0.5];
+    h.battles = check_read(11, [t0[0] + sum(0), t0[1] + sum(1), t0[2] + sum(2), t0[3] + sum(3)]);
+    let second = call(&h, json!({"op": "check"}).as_object().unwrap()).unwrap();
+    assert!(second["result"].as_str().unwrap().contains("battle 77: within the band"), "{second}");
+    assert!(second["health"].as_str().unwrap().contains("land.org_damage ok 2/2"), "{second}");
+    let obs = call(&h, json!({"op": "records", "kind": "observation"}).as_object().unwrap()).unwrap();
+    assert_eq!(obs["total"], json!(4));
+    // a third read scores nothing again
+    let third = call(&h, json!({"op": "check"}).as_object().unwrap()).unwrap();
+    assert!(third["result"].as_str().unwrap().starts_with("0 predicted, 0 scored"));
+}
+
+#[test]
+fn a_mechanic_goes_suspect_on_three_misses_or_a_bias() {
+    let e = |err: f64, within: bool| json!({"error": err, "half_band": 1.0, "within": within});
+    let mut w: Vec<Value> = (0..7).map(|_| e(0.1, true)).collect();
+    assert!(!check::health_of(&w).0);
+    w.extend([e(5.0, false), e(5.0, false), e(5.0, false)]);
+    assert_eq!(check::health_of(&w), (true, 3, 10));
+    // a steady bias inside each band but above the half-width on average over 8
+    let b: Vec<Value> = (0..8).map(|_| e(1.2, true)).collect();
+    assert!(check::health_of(&b).0);
 }
