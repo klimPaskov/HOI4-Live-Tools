@@ -9943,3 +9943,60 @@ fn pr8b_a_refused_order_never_holds_the_declaration_and_the_hold_is_bounded() {
         .iter()
         .all(|(n, _)| n != "hoi4_army_area_defense"));
 }
+
+/// The same armies, with the player's controlled states readable (hoi4_states owned_only).
+struct Controlled {
+    calls: RefCell<Vec<(String, Value)>>,
+}
+impl Tools for Controlled {
+    fn call(&self, name: &str, args: &Value) -> Result<Value> {
+        self.calls
+            .borrow_mut()
+            .push((name.to_string(), args.clone()));
+        match name {
+            "hoi4_states" => Ok(json!({"states": [
+                {"state_id": 63, "owner": "GER", "controller": "GER"},
+                {"state_id": 66, "owner": "GER", "controller": "GER"},
+                {"state_id": 68, "owner": "GER", "controller": "GER"}]})),
+            _ => NotControlled {
+                calls: RefCell::new(Vec::new()),
+            }
+            .call(name, args)
+            .or_else(|_| Ok(json!({"receipt": {"status": "Verified"}}))),
+        }
+    }
+}
+
+#[test]
+fn pr8b_the_area_defence_covers_only_states_the_player_controls() {
+    let tools = Controlled {
+        calls: RefCell::new(Vec::new()),
+    };
+    let plan = json!({"war": {"me": "GER"}});
+    let mut state = State::default();
+    let (sent, _) = order_before_declaration(&mut state, &tools, &plan, "l", START).unwrap();
+    assert!(sent.is_some());
+    let calls = tools.calls.borrow();
+    let (_, args) = calls
+        .iter()
+        .find(|(n, _)| n == "hoi4_army_area_defense")
+        .unwrap();
+    assert_eq!(args["army"], "Armee Pommern");
+    assert_eq!(args["states"], json!([63, 66]), "state 71 is not ours");
+}
+
+#[test]
+fn a_declaration_no_longer_due_clears_its_hold_for_the_next_war() {
+    let mut state = State::default();
+    state.done.insert(PREDECL_FIRST.into(), START);
+    state
+        .done
+        .insert("predecl:Armee Pommern".into(), IDLE_HOLD_TRIES);
+    // still due: the bounded hold stays
+    predecl_settle(&mut state, true);
+    assert!(state.done.contains_key(PREDECL_FIRST));
+    // no declaration due any more (sent, or never sent): a later war starts a fresh hold
+    predecl_settle(&mut state, false);
+    assert!(!state.done.contains_key(PREDECL_FIRST));
+    assert!(!state.done.contains_key("predecl:Armee Pommern"));
+}

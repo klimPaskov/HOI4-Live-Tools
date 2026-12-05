@@ -4208,6 +4208,9 @@ pub(super) fn order_before_declaration(
     if now.saturating_sub(first) > PRE_HOLD {
         return Ok((None, idle));
     }
+    // the states the player controls (an area defence covers own states only: pr8b 'state 71 is
+    // not controlled by the player'); an unreadable list leaves the states as they stand
+    let mut controlled: Option<Vec<i64>> = None;
     for name in &idle {
         let tk = format!("predecl:{name}");
         let tries = state.done.get(&tk).copied().unwrap_or(0);
@@ -4235,8 +4238,28 @@ pub(super) fn order_before_declaration(
             }
             continue;
         }
-        let states = standing_states(row);
+        let mut states = standing_states(row);
+        let own = controlled.get_or_insert_with(|| {
+            let me = player(tools, plan);
+            tools
+                .call("hoi4_states", &json!({"query": me, "owned_only": true}))
+                .map(|r| {
+                    list(&r, "states")
+                        .iter()
+                        .filter(|s| text(&s["controller"]) == me)
+                        .filter_map(|s| s["state_id"].as_i64())
+                        .collect()
+                })
+                .unwrap_or_default()
+        });
+        if !own.is_empty() {
+            states.retain(|s| own.contains(s));
+        }
         if states.is_empty() {
+            state.op_notes.insert(
+                format!("predecl:{name}"),
+                format!("before the declaration_bounded: {name} stands in no state the player controls; no area defence"),
+            );
             continue;
         }
         let was = state.op_acting;
@@ -4257,6 +4280,10 @@ pub(super) fn order_before_declaration(
         // a refused order (`operation declare: ...: false ...`) holds nothing: the next army, or
         // the declaration, in the same tick
         if sent.contains(": false ") {
+            // logged once with its reason: the army is not tried again before this declaration
+            state
+                .done
+                .insert(format!("predecl:{name}"), IDLE_HOLD_TRIES);
             state.op_notes.insert(
                 format!("predecl:{name}"),
                 format!("before the declaration_bounded: {sent}"),
@@ -4269,8 +4296,18 @@ pub(super) fn order_before_declaration(
 }
 
 /// `done` key: the hour of the first pre-declaration orders pass of the war now due (removed
-/// when the declaration goes out).
+/// when the declaration goes out, and when no declaration is due any more: every declaration
+/// gets its own bounded hold).
 pub(super) const PREDECL_FIRST: &str = "predecl0";
+
+/// A pass of declare_first: with no declaration due now, the hold of an earlier one (sent or
+/// never sent) is cleared with its armies' tries, so a later war gets its own bounded hold.
+pub(super) fn predecl_settle(state: &mut State, due: bool) {
+    if !due {
+        state.done.remove(PREDECL_FIRST);
+        state.done.retain(|k, _| !k.starts_with("predecl:"));
+    }
+}
 
 /// Game hours an execute-then-declare mark (plan_run declare_first) lets a prepared operation
 /// execute before its war.
