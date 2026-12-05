@@ -10553,3 +10553,24 @@ fn p10a_the_armies_get_their_orders_ahead_of_the_declarations_date() {
     predecl_settle(&mut state, true);
     assert_eq!(state.done.get("predecl:Armee West Süd"), Some(&1));
 }
+
+// builder 283c, cut9w8 (op_france executes on HOL's hour; France at war since 1939): the opening
+// blow counts from the newest war of any of the operation's enemies, so an attacker facing France
+// commences at once too
+#[test]
+fn w10f_an_operation_whose_old_enemy_is_long_at_war_still_opens_at_once_on_the_new_war() {
+    let mut state = State::default();
+    state.done.insert("op:op_france:war0:FRA".into(), START);
+    state
+        .done
+        .insert("op:op_france:primed".into(), START + 100 * DAY);
+    assert!(!opening_blow(&state, "op_france", "FRA"));
+    state
+        .done
+        .insert("op:op_france:war0:BEL".into(), START + 200 * DAY);
+    assert!(opening_blow(&state, "op_france", "FRA"));
+    state
+        .done
+        .insert("op:op_france:exec".into(), START + 200 * DAY);
+    assert!(!opening_blow(&state, "op_france", "FRA"));
+}
