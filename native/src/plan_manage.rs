@@ -266,6 +266,11 @@ pub(super) struct Memory {
     /// on the surplus too, which moves every few days: pr6a reopened the view for steel at +4,
     /// +7 and +16 with nothing to cut).
     trade_cut_nothing: HashMap<String, (f64, Vec<Seller>)>,
+    /// NO TRADE ORDER UNDOES THE PREVIOUS ONE WITHOUT A CHANGED INPUT (builder 284E, s2aw: Iran
+    /// oil 0 <-> 8 62 times): each resource's last verified cut (-1) or purchase (+1), with the
+    /// facts it was judged on ([`trade_inputs`]), the game hour and what it was. The opposite
+    /// order on the same facts is held, before the Trade view opens.
+    pub(super) trade_last: HashMap<String, (i8, String, GameHour, String)>,
     /// The next priority line in turn for idle factories when no shortage is known.
     feed_turn: usize,
     /// Air wings seen training (pilot exercises) -> since when, and the wings whose training
@@ -3383,6 +3388,8 @@ struct TradeWorld {
     /// Units the offer window sells per block, as the game's own window last showed it
     /// (`State::manage.trade_block`); 0: not seen yet, the files' 8 (cic 0.125) stands.
     block: f64,
+    /// The fuel stock and the plan's floor when the stock is below it (manage.fuel_floor).
+    fuel_low: Option<(f64, f64)>,
 }
 
 fn member(set: &HashSet<String>, country: &str) -> bool {
@@ -3947,12 +3954,13 @@ fn trade_judge_rule(
         })
         .unwrap_or_default();
     let floor = fraction(&plan["manage"]["fuel_floor"], 0.25);
-    if resources["fuel"]["ratio"]
+    let fuel_low = resources["fuel"]["ratio"]
         .as_f64()
-        .is_some_and(|r| r < floor)
-        && !deficits.iter().any(|(k, _)| k == "oil")
-    {
-        deficits.push(("oil".into(), 8.0));
+        .filter(|r| *r < floor)
+        .map(|r| (r, floor));
+    let floor_added = fuel_low.is_some() && !deficits.iter().any(|(k, _)| k == "oil");
+    if floor_added {
+        deficits.push(("oil".into(), UNITS_PER_CIV));
     }
     deficits.sort_by(|a, b| b.1.total_cmp(&a.1));
     let shortages = tools.call("hoi4_production_shortages", &json!({})).ok();
@@ -4012,6 +4020,7 @@ fn trade_judge_rule(
         sea_unsafe,
         min_delivery: fraction(&judge["min_delivery"], 0.8),
         block: state.manage.trade_block.map_or(0.0, |b| b as f64),
+        fuel_low,
     };
     let civ_worth = judge["civ_worth"]
         .as_f64()
@@ -4031,6 +4040,28 @@ fn trade_judge_rule(
         &due,
     ));
     let mut left: Vec<String> = Vec::new();
+    // the fuel floor's deficit is one factory of oil bought once: while an import of that much
+    // runs, the stock refills and the floor buys nothing more (with the cut holding the import,
+    // the floor would otherwise add a factory each judgement for as long as the stock is low)
+    let oil_imported = state
+        .manage
+        .trade_table
+        .as_ref()
+        .and_then(|(_, t)| {
+            list(t, "resources")
+                .iter()
+                .find(|r| text(&r["resource"]) == "oil")
+                .and_then(|r| r["imported"].as_f64())
+        })
+        .unwrap_or(0.0);
+    if floor_added && oil_imported >= UNITS_PER_CIV {
+        deficits.retain(|(k, _)| k != "oil");
+        if let Some((ratio, floor)) = fuel_low {
+            left.push(format!(
+                "oil: the fuel stock is {ratio:.2} of capacity, below the floor {floor:.2}; {oil_imported:.0} oil imported refills it"
+            ));
+        }
+    }
     for (resource, deficit) in deficits {
         let short_factories: f64 = shortages
             .as_ref()
@@ -4141,6 +4172,11 @@ fn trade_judge_rule(
             }
         }
         let sized = deficit + beyond.max(0.0);
+        let inputs = trade_inputs(state, &resource, fuel_low.is_some());
+        if let Some(h) = trade_undo_held(state.manage.trade_last.get(&resource), 1, &inputs) {
+            left.push(format!("{resource} {deficit:.1} short: {h}"));
+            continue;
+        }
         // a resource whose sellers were read and could be given no order is not read again
         // while nothing that decides it moved (builder 230: the Trade view opened with nothing
         // ordered in it)
@@ -4297,6 +4333,17 @@ fn trade_judge_rule(
         if ok {
             remember_contract(state, &resource, &country, amount, now);
             forget_block_if_off(state, amount);
+            if amount > 0 {
+                state.manage.trade_last.insert(
+                    resource.clone(),
+                    (
+                        1,
+                        inputs.clone(),
+                        now,
+                        format!("the purchase of {amount} from {country}"),
+                    ),
+                );
+            }
             if amount > 0 && foreseen > 0.0 {
                 let before = sellers
                     .iter()
@@ -4676,6 +4723,7 @@ fn trade_cut_step(
     shortages: Option<&Value>,
 ) -> Result<Option<String>> {
     state.manage.trade_kept.clear();
+    let fuel_low = world.fuel_low;
     // the table from memory once this run has shown that the pool slots read as the view's
     // columns (builder 230: the Trade view was opened every judgement only to see the imports,
     // 10 of 19 openings in bu193fa with nothing ordered); the view otherwise, compared
@@ -4764,6 +4812,21 @@ fn trade_cut_step(
         );
         if surplus < 1.0 {
             kept.push(format!("{held}: kept, all needed"));
+            continue;
+        }
+        // the oil bought for a fuel stock below the floor is not a surplus while the stock is
+        // still below it: the purchase's own reason holds (s2aw 1939.10-1940.05: fuel 0.11-0.14
+        // of capacity against a floor of 0.30; 'oil 8.0 short: buy 8 from Iran', then 'oil 8
+        // imported, balance +21: cut 8', 27 times)
+        if let Some((ratio, floor)) = fuel_low.filter(|_| row.resource == "oil") {
+            kept.push(format!(
+                "{held}: kept, the fuel stock is {ratio:.2} of capacity, below the floor {floor:.2} (manage.fuel_floor): this import refills it"
+            ));
+            continue;
+        }
+        let inputs = trade_inputs(state, &row.resource, fuel_low.is_some());
+        if let Some(h) = trade_undo_held(state.manage.trade_last.get(&row.resource), -1, &inputs) {
+            kept.push(format!("{held}: kept, {h}"));
             continue;
         }
         let foreseen = state
@@ -4874,6 +4937,11 @@ fn trade_cut_step(
     if ok {
         remember_contract(state, &resource, &country, keep, now);
         forget_block_if_off(state, keep);
+        let inputs = trade_inputs(state, &resource, fuel_low.is_some());
+        state.manage.trade_last.insert(
+            resource.clone(),
+            (-1, inputs, now, format!("the cut to {keep} from {country}")),
+        );
         if let Some((f, _)) = state.manage.trade_foresee.get(&resource).copied() {
             state.manage.import_owner.insert(
                 resource.clone(),
@@ -4952,6 +5020,42 @@ fn import_buy_held(rec: Option<&ImportDecision>, foreseen: f64, importing: bool)
             rec.foreseen,
             rec.why,
             foreseen
+        )
+    })
+}
+
+/// The facts a trade order on `resource` is judged on, as one key (builder 284E): the balance
+/// without our imports and the foreseen need, each in whole civilian factories of trade
+/// (UNITS_PER_CIV), and whether the fuel stock is below the plan's floor. Read from the
+/// judgement's own reads (the table and the foreseen needs), never from a window.
+fn trade_inputs(state: &State, resource: &str, fuel_low: bool) -> String {
+    let civ = |v: f64| (v / UNITS_PER_CIV).round() as i64;
+    let base = state.manage.trade_table.as_ref().and_then(|(_, t)| {
+        list(t, "resources")
+            .iter()
+            .find(|r| text(&r["resource"]) == resource)
+            .map(|r| r["balance"].as_f64().unwrap_or(0.0) - r["imported"].as_f64().unwrap_or(0.0))
+    });
+    let foreseen = state.manage.trade_foresee.get(resource).map(|(f, _)| *f);
+    format!(
+        "balance without imports {}, foreseen need {}, fuel below its floor {fuel_low}",
+        base.map_or("unread".to_string(), |b| format!("{} civ", civ(b))),
+        foreseen.map_or("unread".to_string(), |f| format!("{} civ", civ(f)))
+    )
+}
+
+/// Whether an order in direction `dir` (+1 buy, -1 cut) would undo the resource's last order on
+/// the same facts (Some(why) = held). Pure.
+fn trade_undo_held(
+    last: Option<&(i8, String, GameHour, String)>,
+    dir: i8,
+    inputs: &str,
+) -> Option<String> {
+    let (was, on, at, what) = last?;
+    (*was == -dir && on == inputs).then(|| {
+        format!(
+            "held: it would undo {what} of day {} with nothing it was judged on changed ({inputs})",
+            at / DAY
         )
     })
 }
@@ -19747,6 +19851,7 @@ mod tests {
             min_delivery: 0.8,
             young: HashSet::new(),
             block: 0.0,
+            fuel_low: None,
         };
         let mut state = State::default();
         assert!(
@@ -21218,6 +21323,82 @@ mod tests {
         assert!((need["steel"] - (2.0 * 2.0 + 3.0)).abs() < 1e-9, "{need:?}");
         assert!((need["chromium"] - 2.0).abs() < 1e-9, "{need:?}");
         assert_eq!(said.len(), 2, "{said:?}");
+    }
+
+    /// s2aw (cut9, 1939.10.18-1940.05.02): Iran oil set 0 <-> 8 62 times, 132 Trade views. The
+    /// fuel stock stood at 0.11-0.14 of capacity against manage.fuel_floor 0.30, so the floor
+    /// counted an oil deficit of one factory and bought 8 from Iran; the next judgement read
+    /// 'oil 8 imported, balance +21' as a surplus and cut it to 0. Now the import the floor
+    /// bought is kept while the stock is below the floor, the floor buys nothing more while it
+    /// runs, and no order undoes the previous one on the same facts.
+    #[test]
+    fn s2aw_replayed_no_trade_order_undoes_the_previous_one_without_a_changed_input() {
+        let iran = |contracted: i64| {
+            json!({"country": "Iran", "delivered_over_contracted": format!("{contracted}/{contracted}"),
+                   "available": "8/40", "convoys": "0"})
+        };
+        let table = |balance: f64, imported: f64, contracted: i64| {
+            json!({"resources": [{"resource": "oil", "balance": balance, "produced": 40,
+                                  "imported": imported}],
+                   "partners": [iran(contracted)]})
+        };
+        let resources = |ratio: f64, short: Option<f64>| {
+            let mut r = json!({"resources": {"oil": {"shortage": {"short": false}}},
+                               "fuel": {"ratio": ratio}});
+            if let Some(d) = short {
+                r["resources"]["oil"]["shortage"] = json!({"short": true, "deficit": d});
+            }
+            r
+        };
+        let tools = fake(vec![
+            (
+                "hoi4_auto_import",
+                json!({"auto_import": {"enabled": false}}),
+            ),
+            ("hoi4_resources", resources(0.14, None)),
+            ("hoi4_production_shortages", json!({"lines": []})),
+            ("hoi4_wars", json!({"wars": {"enemies": [], "wars": []}})),
+            ("hoi4_trade", table(21.0, 8.0, 8)),
+        ]);
+        let plan = json!({"trade": {"judge": {"on": true}}, "manage": {"fuel_floor": 0.3}});
+        let mut state = State::default();
+        // the stock below the floor: the import the floor bought is kept, nothing more bought
+        let out = trade_judge_rule(&mut state, &tools, &plan, "l", START).unwrap();
+        assert!(out.is_none(), "{out:?}");
+        assert!(actions(&tools).is_empty());
+        let note = note_of(&state, "trade").unwrap_or_default().to_string();
+        assert!(note.contains("below the floor 0.30"), "{note}");
+        // the stock above the floor: the surplus is cut
+        set_reply(&tools, "hoi4_resources", resources(0.9, None));
+        let out = trade_judge_rule(&mut state, &tools, &plan, "l", START + 7 * DAY)
+            .unwrap()
+            .unwrap();
+        assert!(out.contains("0 kept from Iran: true"), "{out}");
+        assert_eq!(actions(&tools).len(), 1);
+        // a deficit read on the same facts (balance without imports 13, the fuel above its
+        // floor): buying back would undo the cut; held, and the sellers' view is not opened
+        set_reply(&tools, "hoi4_resources", resources(0.9, Some(8.0)));
+        set_reply(&tools, "hoi4_trade", table(13.0, 0.0, 0));
+        let views = |t: &Fake| {
+            t.calls
+                .borrow()
+                .iter()
+                .filter(|(n, a)| n == "hoi4_trade" && a["resource"].is_string())
+                .count()
+        };
+        let before = views(&tools);
+        let out = trade_judge_rule(&mut state, &tools, &plan, "l", START + 14 * DAY).unwrap();
+        assert!(out.is_none(), "{out:?}");
+        assert_eq!(actions(&tools).len(), 1);
+        assert_eq!(views(&tools), before);
+        let note = note_of(&state, "trade").unwrap_or_default().to_string();
+        assert!(note.contains("would undo the cut to 0 from Iran"), "{note}");
+        // a changed input (the stock fell below the floor) lets the purchase go
+        set_reply(&tools, "hoi4_resources", resources(0.14, Some(8.0)));
+        let out = trade_judge_rule(&mut state, &tools, &plan, "l", START + 21 * DAY)
+            .unwrap()
+            .unwrap();
+        assert!(out.contains("from Iran: true"), "{out}");
     }
 
     #[test]
