@@ -362,6 +362,13 @@ pub(super) struct Memory {
     /// Builder 273: the standing decision behind each military line family's factory count (see
     /// [`line_write`], the one door every write of a line's factories goes through).
     pub(super) line_owner: HashMap<String, LineDecision>,
+    /// Builder 276: each resource's lines' need per game day over the last NEED_MEMORY_DAYS.
+    trade_need_seen: HashMap<String, Vec<(GameHour, f64)>>,
+    /// Builder 276: per resource, (the foreseen need, what of it lies beyond today's balance)
+    /// as the last trade judgement computed it ([`foreseen_need`]).
+    trade_foresee: HashMap<String, (f64, f64)>,
+    /// Builder 276: the standing decision behind each resource's imports.
+    pub(super) import_owner: HashMap<String, ImportDecision>,
     /// Divisions sent out of overdrawn provinces and where they go.
     spread: Vec<Spread>,
     /// engineer 145 (plan_volunteers.rs): per `volunteers` row id, the country its `side` resolved to when it was
@@ -3896,6 +3903,25 @@ fn trade_judge_rule(
                 continue;
             }
         }
+        // builder 276: one standing decision per resource's imports: bought again only for a
+        // need it did not judge; and a purchase is sized to the foreseen need, not the day's gap
+        let (foreseen, beyond) = state
+            .manage
+            .trade_foresee
+            .get(&resource)
+            .copied()
+            .unwrap_or((0.0, 0.0));
+        if foreseen > 0.0 {
+            if let Some(h) = import_buy_held(
+                state.manage.import_owner.get(&resource),
+                foreseen,
+                importing == Some(true),
+            ) {
+                left.push(format!("{resource} {deficit:.1} short: {h}"));
+                continue;
+            }
+        }
+        let sized = deficit + beyond.max(0.0);
         // a resource whose sellers were read and could be given no order is not read again
         // while nothing that decides it moved (builder 230: the Trade view opened with nothing
         // ordered in it)
@@ -3960,7 +3986,7 @@ fn trade_judge_rule(
                 format!("deficit {deficit:.1} outside the lines (energy or fuel)"),
             )
         };
-        let act = trade_decide(&world, &sellers, deficit, buy);
+        let act = trade_decide(&world, &sellers, sized, buy);
         let nothing = match &act {
             None => Some(if excluded.is_empty() {
                 "no seller offers it".to_string()
@@ -4051,6 +4077,22 @@ fn trade_judge_rule(
         if ok {
             remember_contract(state, &resource, &country, amount, now);
             forget_block_if_off(state, amount);
+            if amount > 0 && foreseen > 0.0 {
+                let before = sellers
+                    .iter()
+                    .find(|s| s.country == country)
+                    .map_or(0, |s| s.contracted);
+                state.manage.import_owner.insert(
+                    resource.clone(),
+                    ImportDecision {
+                        at: now,
+                        foreseen,
+                        units: amount,
+                        covered: (amount - before) as f64 >= sized - 1e-9,
+                        why: format!("short {deficit:.1}, sized to {sized:.1}"),
+                    },
+                );
+            }
         } else {
             // the refusal is a fact about this seller; the next seller is judged the next day
             let available = sellers
@@ -4309,21 +4351,46 @@ fn trade_cut_step(
             "reserve": trade_reserve(plan, &r.resource).0})).collect::<Vec<_>>(),
             "civilian_factories": factories, "from_memory": from_memory}),
     ));
-    // the due rows' need, priced from the running lines
+    // the due rows' need, priced from the running lines; builder 276: the rows the plan raises
+    // by the dated horizon count too (the use of the lines already planned, not the day's)
     let (due, due_said) = match (shortages, stockpile(state, tools, now)) {
         (Some(sh), Some(stock)) => {
-            let (floors, _) = production_floors(plan, &stock, now);
+            let (mut floors, _) = production_floors(plan, &stock, now);
+            let ahead = now + DONOR_HORIZON_DAYS as GameHour * DAY;
+            for (a, f) in production_floors(plan, &stock, ahead).0 {
+                let e = floors.entry(a).or_insert(0);
+                *e = (*e).max(f);
+            }
             let of = |e: &str| archetype_row(&stock, e).unwrap_or_else(|| family(e).to_string());
             due_row_need(&floors, list(sh, "lines"), &of)
         }
         _ => (HashMap::new(), vec![]),
     };
+    // builder 276: the lines' need is judged by its highest of the last NEED_MEMORY_DAYS
+    let needed: HashMap<String, f64> = rows
+        .iter()
+        .filter_map(|r| r.needed.map(|n| (r.resource.clone(), n)))
+        .collect();
+    let peak = remember_need(&mut state.manage.trade_need_seen, &needed, now);
+    state.manage.trade_foresee = needed
+        .iter()
+        .map(|(r, n)| {
+            let p = peak.get(r).copied().unwrap_or(*n);
+            let d = due.get(r).copied().unwrap_or(0.0);
+            let f = foreseen_need(*n, p, d);
+            (r.clone(), (f, f - n))
+        })
+        .collect();
     let mut candidates: Vec<(TradeRow, f64, f64, String)> = rows
         .into_iter()
         .filter(|r| r.imported > 0.0)
         .map(|r| {
             let (reserve, why) = trade_reserve(plan, &r.resource);
-            let need = due.get(&r.resource).copied().unwrap_or(0.0);
+            // the foreseen need beyond the day's (due rows and the recent peak), builder 276
+            let need = state.manage.trade_foresee.get(&r.resource).map_or_else(
+                || due.get(&r.resource).copied().unwrap_or(0.0),
+                |(_, beyond)| *beyond,
+            );
             (r, reserve, need, why)
         })
         .collect();
@@ -4350,6 +4417,17 @@ fn trade_cut_step(
         );
         if surplus < 1.0 {
             kept.push(format!("{held}: kept, all needed"));
+            continue;
+        }
+        let foreseen = state
+            .manage
+            .trade_foresee
+            .get(&row.resource)
+            .map(|(f, _)| *f);
+        if let Some(h) =
+            foreseen.and_then(|f| import_cut_held(state.manage.import_owner.get(&row.resource), f))
+        {
+            kept.push(format!("{held}: kept, {h}"));
             continue;
         }
         // builder 272: a surplus whose sellers were read is judged on the contracts that read
@@ -4449,6 +4527,18 @@ fn trade_cut_step(
     if ok {
         remember_contract(state, &resource, &country, keep, now);
         forget_block_if_off(state, keep);
+        if let Some((f, _)) = state.manage.trade_foresee.get(&resource).copied() {
+            state.manage.import_owner.insert(
+                resource.clone(),
+                ImportDecision {
+                    at: now,
+                    foreseen: f,
+                    units: keep,
+                    covered: true,
+                    why: "cut to the foreseen need".into(),
+                },
+            );
+        }
     } else {
         state
             .manage
@@ -4462,6 +4552,61 @@ fn trade_cut_step(
     let line = format!("{what}: {keep} kept from {country}: {ok}");
     note(state, "trade", line.clone());
     Ok(Some(format!("trade: {line} {why}")))
+}
+
+/// Builder 276: the standing decision behind a resource's imports: when, the foreseen need it
+/// was judged on, the units contracted, whether the purchase covered what it was bought for.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(super) struct ImportDecision {
+    pub(super) at: GameHour,
+    pub(super) foreseen: f64,
+    pub(super) units: i64,
+    pub(super) covered: bool,
+    pub(super) why: String,
+}
+
+/// Builder 276: the need of a resource the plan can foresee: the higher of the lines' need now
+/// and its highest of the last NEED_MEMORY_DAYS, plus the plan's rows due by the dated horizon
+/// that no line runs yet (priced from the running lines, [`due_row_need`]). Pure.
+fn foreseen_need(needed_now: f64, peak: f64, due: f64) -> f64 {
+    needed_now.max(peak) + due
+}
+
+/// Builder 276: whether a cut of a resource's imports would undo its standing decision without
+/// a new reason (Some(why) = held): an import is cut only once the need it was bought for has
+/// fallen (the foreseen need below the one it was judged on; a changed plan row moves the
+/// foreseen need too). pr6a: steel bought 8 on 1936.03.26 for a need of 66, cut 05.29 on a read
+/// of 59 and 06.16 on 59-66 again, bought again a week later each time (8-0-8-0-16).
+fn import_cut_held(rec: Option<&ImportDecision>, foreseen: f64) -> Option<String> {
+    let rec = rec?;
+    (foreseen >= rec.foreseen - 0.5).then(|| {
+        format!(
+            "import_owner_held: bought {} on day {} for a foreseen need of {:.0} ({}); it is {:.0} now, nothing it was bought for has fallen",
+            rec.units,
+            rec.at / DAY,
+            rec.foreseen,
+            rec.why,
+            foreseen
+        )
+    })
+}
+
+/// Builder 276: whether a purchase would only repeat the standing decision (Some(why) = held):
+/// a resource is bought again only for a need the decision did not judge (the foreseen need
+/// above it), or when the decision's purchase did not cover what it was bought for, or when no
+/// import runs any more.
+fn import_buy_held(rec: Option<&ImportDecision>, foreseen: f64, importing: bool) -> Option<String> {
+    let rec = rec?;
+    (importing && rec.covered && foreseen <= rec.foreseen + 0.5).then(|| {
+        format!(
+            "import_owner_held: {} bought on day {} for a foreseen need of {:.0} ({}); the need is {:.0}, already judged (its deliveries are still coming)",
+            rec.units,
+            rec.at / DAY,
+            rec.foreseen,
+            rec.why,
+            foreseen
+        )
+    })
 }
 
 /// Whether the trade judgement runs (the auto-import rules stand aside then).
@@ -20712,6 +20857,119 @@ mod tests {
         assert!(owner_holds(Some(&rec), 5, 3, &LineBasis::default(), 40 * DAY).is_some());
         // a move the same way as the decision is free
         assert!(owner_holds(Some(&rec), 5, 7, &LineBasis::default(), 40 * DAY).is_none());
+    }
+
+    /// builder 276: pr6a's steel (state snapshots 1936.03.07-09.10: produced 301, exported
+    /// 240.8, the lines' need by date) replayed through the import decision, contracts in
+    /// blocks of 8 as the window sold them. Returns the orders (kind, contract after).
+    fn pr6a_steel_replay(owner: bool) -> Vec<(&'static str, i64)> {
+        let reads: [(GameHour, f64); 17] = [
+            (66, 63.0),
+            (77, 66.0),
+            (84, 66.0),
+            (92, 64.0),
+            (99, 66.0),
+            (106, 66.0),
+            (117, 66.0),
+            (126, 63.0),
+            (135, 66.0),
+            (143, 66.0),
+            (150, 59.0),
+            (157, 66.0),
+            (168, 70.0),
+            (176, 70.0),
+            (184, 70.0),
+            (237, 66.0),
+            (253, 61.0),
+        ];
+        let block = 8.0;
+        let mut seen = HashMap::new();
+        let mut rec: Option<ImportDecision> = None;
+        let mut contract: i64 = 0;
+        let mut orders = Vec::new();
+        for (day, needed) in reads {
+            let now = day * DAY;
+            let peak = remember_need(
+                &mut seen,
+                &HashMap::from([("steel".to_string(), needed)]),
+                now,
+            )["steel"];
+            let foreseen = if owner {
+                foreseen_need(needed, peak, 0.0)
+            } else {
+                needed
+            };
+            let balance = 301.0 + contract as f64 - 240.8 - needed;
+            if balance < 0.0 {
+                if owner && import_buy_held(rec.as_ref(), foreseen, contract > 0).is_some() {
+                    continue;
+                }
+                let sized = -balance + (foreseen - needed);
+                contract += ((sized / block).ceil() * block) as i64;
+                rec = Some(ImportDecision {
+                    at: now,
+                    foreseen,
+                    units: contract,
+                    covered: true,
+                    why: "short".into(),
+                });
+                orders.push(("buy", contract));
+            } else if contract > 0 && balance - (foreseen - needed) >= block {
+                if owner && import_cut_held(rec.as_ref(), foreseen).is_some() {
+                    continue;
+                }
+                contract -= block as i64;
+                rec = Some(ImportDecision {
+                    at: now,
+                    foreseen,
+                    units: contract,
+                    covered: true,
+                    why: "cut".into(),
+                });
+                orders.push(("cut", contract));
+            }
+        }
+        orders
+    }
+
+    #[test]
+    fn pr6a_steel_is_bought_once_per_change_of_need_and_never_bought_cut_and_bought_again() {
+        // the day's balance alone: the live 8-0-8 (05.30 read 59 against a need of 66)
+        let before = pr6a_steel_replay(false);
+        assert!(
+            before
+                .windows(3)
+                .any(|w| w[0].0 == "buy" && w[1].0 == "cut" && w[2].0 == "buy"),
+            "{before:?}"
+        );
+        // the standing decision: one buy for the first shortage, one for the June rise to 70,
+        // one cut once the need has stayed below 70 for a month (09.10: 61, its peak 66), and
+        // never a buy after a cut
+        let after = pr6a_steel_replay(true);
+        assert_eq!(after, vec![("buy", 8), ("buy", 16), ("cut", 8)]);
+        assert!(!after.windows(2).any(|w| w[0].0 == "cut" && w[1].0 == "buy"));
+    }
+
+    #[test]
+    fn an_import_is_cut_only_once_the_need_it_was_bought_for_has_fallen() {
+        let rec = ImportDecision {
+            at: 0,
+            foreseen: 66.0,
+            units: 8,
+            covered: true,
+            why: "short 6".into(),
+        };
+        assert!(import_cut_held(Some(&rec), 66.0).is_some());
+        assert!(import_cut_held(Some(&rec), 58.0).is_none());
+        // bought again only for a need it did not judge, or when it did not cover
+        assert!(import_buy_held(Some(&rec), 66.0, true).is_some());
+        assert!(import_buy_held(Some(&rec), 70.0, true).is_none());
+        assert!(import_buy_held(Some(&rec), 66.0, false).is_none());
+        let short = ImportDecision {
+            covered: false,
+            ..rec
+        };
+        assert!(import_buy_held(Some(&short), 66.0, true).is_none());
     }
 
     /// builder 273: every order in this file that changes a military line's factories goes
