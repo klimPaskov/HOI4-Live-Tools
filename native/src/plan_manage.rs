@@ -9251,6 +9251,19 @@ fn overdrawn_rule(
             }
         }
     }
+    // builder 275: an army whose every order is an area defence (its station) stands where the
+    // game spreads it: a division marched out of one of its provinces is walked back by the order
+    // (pr6b: 14 Verified marches from 9252 to 6282 for Armee Pommern and Nord, 1938.11-1939.02,
+    // and 9252 held 2-3 divisions all leg). Its station is widened by supply instead
+    // (plan_operation::feed_stations); its divisions are not picked here.
+    let area_held: HashSet<String> = if list(&read, "overdrawn_provinces").is_empty() {
+        HashSet::new()
+    } else {
+        tools
+            .call("hoi4_armies", &json!({"threat": false}))
+            .map(|r| super::plan_operation::area_held(&r))
+            .unwrap_or_default()
+    };
     let mut lines: Vec<String> = Vec::new();
     for o in list(&read, "overdrawn_provinces") {
         let Some(pid) = o["province_id"].as_i64() else {
@@ -9301,7 +9314,8 @@ fn overdrawn_rule(
             share,
             |a| sizes.get(a).copied().unwrap_or(0),
             |a| {
-                super::plan_military::holding(state, a)
+                area_held.contains(a)
+                    || super::plan_military::holding(state, a)
                     || super::plan_military::invading(state, plan, a)
             },
         ) else {
@@ -16703,6 +16717,37 @@ mod tests {
         // nothing more until the next game day
         assert_eq!(step(&mut state, &tools, &plan, "l", START).unwrap(), None);
         assert_eq!(actions(&tools).len(), 1);
+    }
+
+    /// pr6b (1938.11.03-1939.02): 14 Verified marches took one division of Armee Pommern or Nord
+    /// from 9252 to 6282 and the armies' area defence (their station over state 63) walked it
+    /// back: 9252 held 2-3 divisions all leg. An army whose every order is an area defence is
+    /// not split here (its station is widened by supply instead).
+    #[test]
+    fn an_army_on_its_area_defence_station_is_not_marched_out_of_an_overdrawn_province() {
+        let station = json!({"armies": [{"army": "A", "division_count": 8,
+            "plan": [{"kind": "area_defense", "id": 2}]}]});
+        let tools = fake(vec![
+            ("hoi4_supply", overdrawn_read(20.0, 2.0)),
+            ("hoi4_armies", station),
+        ]);
+        let plan = json!({"manage": {}});
+        let mut state = State::default();
+        let out = step(&mut state, &tools, &plan, "l", START).unwrap();
+        assert!(
+            out.as_ref().is_none_or(|s| !s.contains("of A's divisions")),
+            "{out:?}"
+        );
+        assert!(actions(&tools).is_empty());
+        // the same army under a front (its own line, not a station) still splits
+        let front = json!({"armies": [{"army": "A", "division_count": 8,
+            "plan": [{"kind": "front", "id": 2}]}]});
+        let tools = fake(vec![
+            ("hoi4_supply", overdrawn_read(20.0, 2.0)),
+            ("hoi4_armies", front),
+        ]);
+        let out = step(&mut State::default(), &tools, &plan, "l", START).unwrap();
+        assert!(out.is_some_and(|s| s.contains("3 of A's divisions")));
     }
 
     #[test]
