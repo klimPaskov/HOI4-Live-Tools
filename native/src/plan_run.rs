@@ -8065,13 +8065,20 @@ fn route_trainees(
     let supply = tools.call("hoi4_supply", &json!({}))?;
     let mut template_of: HashMap<String, String> = HashMap::new();
     let mut state_of: HashMap<String, i64> = HashMap::new();
+    let mut need_of: HashMap<String, f64> = HashMap::new();
     for d in list(&supply, "divisions") {
         let Some(id) = d["id"].as_str() else { continue };
         template_of.insert(id.to_string(), text(&d["template"]).to_string());
         if let Some(s) = d["state_id"].as_i64() {
             state_of.insert(id.to_string(), s);
         }
+        if let Some(n) = d["supply_need"].as_f64() {
+            need_of.insert(id.to_string(), n);
+        }
     }
+    // builder 275: the supply headroom of each army's station (`station_feed`), lowered as
+    // trainees are sent this call; an army whose station cannot feed them is chosen last
+    let mut feed = station_feed(&supply);
     let cfg = &plan["armies"];
     // room under each standing army's commander limit; lowered as trainees are sent this call
     let mut room: HashMap<String, (u64, Option<i64>)> = list(roster, "armies")
@@ -8128,10 +8135,15 @@ fn route_trainees(
                 .collect();
             let Some(first) = ids.first() else { break };
             let here = state_of.get(first).copied();
-            let nearest = |names: &mut dyn Iterator<Item = &String>| -> Option<(String, u64)> {
+            // the supply the next batch draws (its first division's need for one)
+            let draw = need_of.get(first).copied().unwrap_or(0.0);
+            let fed = |a: &str| feed.get(a).is_none_or(|h| *h >= draw);
+            let nearest = |names: &mut dyn Iterator<Item = &String>,
+                           only_fed: bool|
+             -> Option<(String, u64)> {
                 names
                     .filter_map(|a| room.get(a).map(|(r, s)| (a, *r, *s)))
-                    .filter(|(_, r, _)| *r > 0)
+                    .filter(|(a, r, _)| *r > 0 && (!only_fed || fed(a)))
                     .min_by(|x, y| {
                         let dx = plan_military::state_distance(state, here, x.2);
                         let dy = plan_military::state_distance(state, here, y.2);
@@ -8141,16 +8153,29 @@ fn route_trainees(
                     })
                     .map(|(a, r, _)| (a.clone(), r))
             };
-            let named = nearest(&mut armies.iter());
-            let target = named.clone().or_else(|| {
-                let roles: HashSet<&String> = armies.iter().filter_map(|a| role.get(a)).collect();
-                let kin: Vec<String> = room
-                    .keys()
-                    .filter(|a| role.get(*a).is_some_and(|r| roles.contains(r)))
-                    .cloned()
-                    .collect();
-                nearest(&mut kin.iter())
+            let roles: HashSet<&String> = armies.iter().filter_map(|a| role.get(a)).collect();
+            let kin: Vec<String> = room
+                .keys()
+                .filter(|a| role.get(*a).is_some_and(|r| roles.contains(r)))
+                .cloned()
+                .collect();
+            // where they can be fed first (a named army, else one of the role), then by role and
+            // distance alone (the station step widens a short station)
+            let named_fed = nearest(&mut armies.iter(), true);
+            let kin_fed = named_fed
+                .is_none()
+                .then(|| nearest(&mut kin.iter(), true))
+                .flatten();
+            let named = named_fed.clone().or_else(|| {
+                kin_fed
+                    .is_none()
+                    .then(|| nearest(&mut armies.iter(), false))
+                    .flatten()
             });
+            let target = named
+                .clone()
+                .or(kin_fed.clone())
+                .or_else(|| nearest(&mut kin.iter(), false));
             let Some((army, free)) = target else {
                 plan_manage::note(
                     state,
@@ -8172,8 +8197,12 @@ fn route_trainees(
                 json!({"divisions": ids, "into": army}),
                 "tr",
             )?;
-            let how = if named.is_some() {
+            let how = if named_fed.is_some() {
                 String::new()
+            } else if kin_fed.is_some() {
+                " (no army the row names can feed them: the nearest of its role whose station has supply headroom)".to_string()
+            } else if named.is_some() {
+                " (no station of the row or its role has supply headroom: the nearest the row names)".to_string()
             } else {
                 " (no army the row names has room: the nearest of its role)".to_string()
             };
@@ -8184,6 +8213,12 @@ fn route_trainees(
             if ok {
                 if let Some(e) = room.get_mut(&army) {
                     e.0 = e.0.saturating_sub(ids.len() as u64);
+                }
+                let drawn: f64 = ids.iter().filter_map(|d| need_of.get(d)).sum();
+                if let Some(h) = feed.get_mut(&army) {
+                    *h -= drawn;
+                } else {
+                    feed.insert(army.clone(), -drawn);
                 }
                 continue;
             }
@@ -8210,6 +8245,28 @@ fn route_trainees(
         return Ok(None);
     }
     Ok(Some(lines.join("; ")))
+}
+
+/// The supply headroom of each army's station from a hoi4_supply read (builder 275): the summed
+/// headroom of the provinces its divisions stand in (each province once), so a station whose
+/// provinces are overdrawn reads negative; an army with no division read is absent (nothing of it
+/// draws yet). A read without supply figures gives nothing. Pure.
+fn station_feed(supply: &Value) -> HashMap<String, f64> {
+    let Some(provinces) = plan_operation::province_supply(supply) else {
+        return HashMap::new();
+    };
+    let mut seen: HashMap<String, HashSet<i64>> = HashMap::new();
+    for d in list(supply, "divisions") {
+        let (army, Some(p)) = (text(&d["army"]), d["province_id"].as_i64()) else {
+            continue;
+        };
+        if !army.is_empty() && provinces.contains_key(&p) {
+            seen.entry(army.to_string()).or_default().insert(p);
+        }
+    }
+    seen.into_iter()
+        .map(|(a, ps)| (a, ps.iter().map(|p| provinces[p].1).sum()))
+        .collect()
 }
 
 /// 9. every division in an army of sensible size, generals only for real armies. At war it runs
@@ -20278,6 +20335,125 @@ mod tests {
         assert_eq!(sent[1]["into"], json!("Armee West"));
         assert_eq!(sent[1]["divisions"], json!(["c"]));
         assert_eq!(sent.len(), 2, "never into the armour of another role");
+    }
+
+    /// pr6b 1939.03.04 (decisions seq 433; roster 1939.03.03, supply 1939.02.23/03.10 reads): 8
+    /// new Infanterie-Division in province 3545 (state 66); Armee West Süd had room for 2, every
+    /// other army the row names was full; the 6 went to Panzergruppe Ost, the nearest army of the
+    /// role, whose station (state 67, provinces 479/11467/9511) was overdrawn by 8 supply, and 479
+    /// reached 10 divisions at -5.3. Routed by headroom after arrival they go to Armee West Nord
+    /// (same role, 1 division in province 241 at +12.8), and Panzergruppe Ost gets none.
+    #[test]
+    fn pr6b_the_overflow_goes_where_its_station_can_feed_it_not_to_the_nearest_of_its_role() {
+        struct Game(RefCell<Vec<Value>>);
+        impl Tools for Game {
+            fn call(&self, name: &str, args: &Value) -> Result<Value> {
+                match name {
+                    "hoi4_supply" => {
+                        let mut rows: Vec<Value> = (0..8)
+                            .map(|i| json!({"id": format!("t{i}"), "army": null, "template": "Infanterie-Division",
+                                "state_id": 66, "province_id": 3545, "supply_need": 1.27}))
+                            .collect();
+                        let at = |id: &str, army: &str, p: i64, st: i64| {
+                            json!({"id": id, "army": army,
+                            "template": "Infanterie-Division", "state_id": st, "province_id": p, "supply_need": 1.27})
+                        };
+                        rows.extend([
+                            at("o1", "Panzergruppe Ost", 479, 67),
+                            at("o2", "Panzergruppe Ost", 11467, 67),
+                            at("o3", "Panzergruppe Ost", 9511, 67),
+                            at("s1", "Armee Süd", 479, 67),
+                            at("w1", "Armee West Süd", 563, 42),
+                            at("w2", "Armee West Süd", 571, 53),
+                            at("n1", "Armee West Nord", 241, 56),
+                        ]);
+                        let p = |id: i64, st: i64, sup: f64, h: f64| {
+                            json!({"province_id": id, "state_id": st,
+                            "supply": sup, "demand": sup - h, "headroom": h})
+                        };
+                        Ok(
+                            json!({"supply_available": true, "divisions": rows, "provinces": [
+                            p(3545, 66, 6.6, -1.5), p(479, 67, 6.8, -3.3), p(11467, 67, 6.2, -3.8),
+                            p(9511, 67, 8.3, -0.9), p(563, 42, 4.9, 4.1), p(571, 53, 4.5, 3.7),
+                            p(241, 56, 12.8, 12.8)]}),
+                        )
+                    }
+                    "hoi4_army_detach" => {
+                        self.0.borrow_mut().push(args.clone());
+                        Ok(json!({"receipt": {"status": "Verified"}}))
+                    }
+                    _ => Ok(json!({})),
+                }
+            }
+        }
+        let loose: Vec<String> = (0..8).map(|i| format!("t{i}")).collect();
+        let army = |name: &str, n: u64, main: i64| json!({"army": name, "division_count": n, "division_limit": 24, "main_state": main});
+        let roster = json!({"unassigned": loose, "armies": [
+            army("Panzergruppe Ost", 8, 67), army("Armee Pommern", 24, 63),
+            army("Armee Mitte", 24, 64), army("Armee West Süd", 22, 42),
+            army("Armee Süd", 24, 67), army("Armee Nord", 24, 5),
+            army("Armee West Nord", 1, 56)]});
+        let plan = json!({
+            "army_layout": [
+                {"name_hint": "Armee Nord", "role": "strike"},
+                {"name_hint": "Armee Pommern", "role": "strike"},
+                {"name_hint": "Armee Mitte", "role": "strike"},
+                {"name_hint": "Armee Süd", "role": "strike"},
+                {"name_hint": "Armee West Nord", "role": "strike"},
+                {"name_hint": "Panzergruppe Ost", "role": "strike"},
+                {"name_hint": "Armee West Süd", "role": "guard"}],
+            "training": [
+                {"template": "Infanterie-Division",
+                 "armies": ["Armee Mitte", "Armee Süd", "Armee Weißrussland", "Armee Rhein",
+                            "Armee West Süd", "Armee Nord", "Armee Pommern",
+                            "Armee Garnison Ost", "Armee Garnison West"]}]});
+        let mut state = State::default();
+        // the game's state centres (hoi4_states GER, b38g)
+        for (s, x, z) in [
+            (66, 3060.0, 1544.0),
+            (67, 3088.0, 1531.0),
+            (64, 3005.0, 1567.0),
+            (63, 3056.0, 1595.0),
+            (5, 3130.0, 1598.0),
+            (42, 2919.0, 1511.0),
+            (56, 2930.0, 1575.0),
+        ] {
+            state.centers.insert(s, (x, z));
+        }
+        let tools = Game(RefCell::new(vec![]));
+        let line = route_trainees(&mut state, &tools, &plan, &roster, 24, "l", START)
+            .unwrap()
+            .unwrap();
+        let sent = tools.0.borrow();
+        let into: Vec<(String, usize)> = sent
+            .iter()
+            .map(|a| {
+                (
+                    text(&a["into"]).to_string(),
+                    a["divisions"].as_array().unwrap().len(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            into,
+            vec![
+                ("Armee West Süd".to_string(), 2),
+                ("Armee West Nord".to_string(), 6)
+            ],
+            "{line}"
+        );
+        assert!(line.contains("whose station has supply headroom"), "{line}");
+        // the station feed: Panzergruppe Ost's three provinces sum -8.0, West Nord's +12.8
+        let feed = station_feed(&tools.call("hoi4_supply", &json!({})).unwrap());
+        assert!((feed["Panzergruppe Ost"] + 8.0).abs() < 1e-9);
+        assert!((feed["Armee West Nord"] - 12.8).abs() < 1e-9);
+        // a read without supply figures (pr6b 1939.03.03: every province at 0.0) feeds nothing:
+        // routing falls back to role and distance
+        assert!(
+            station_feed(&json!({"provinces": [{"province_id": 1, "state_id": 2,
+            "supply": 0.0, "headroom": -3.0}]}))
+            .is_empty()
+        );
     }
 
     /// pr193b: in peace, with ticks a day or more apart, the lanes were owed every tick and the

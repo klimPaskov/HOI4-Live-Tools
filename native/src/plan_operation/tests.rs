@@ -9608,3 +9608,229 @@ fn w189a_the_supply_hold_waits_while_supply_rises_and_ends_when_it_stands_still(
     assert_eq!(pace(&mut low, 30.0, START + DAY), Paced::Held);
     assert_eq!(pace(&mut low, 30.0, START + 2 * DAY), Paced::Held);
 }
+
+/// pr6b 1939.03.10 (state/1939.03.10.22.json, peace): Armee Süd (24) and Panzergruppe Ost (14)
+/// both held state 67 by one area defence each; its five provinces 479 10/-5.3, 11467 8/-3.6,
+/// 6512 8/-2.5, 9511 8/-1.6, 9457 6/-0.1. Armee Mitte stood in 64/66/68 with room, Armee Pommern
+/// in 63 (9252 at -0.8 with two of its divisions: under one division's draw).
+struct Stations {
+    calls: RefCell<Vec<(String, Value)>>,
+    /// the hoi4_supply reply
+    supply: RefCell<Value>,
+}
+impl Tools for Stations {
+    fn call(&self, name: &str, args: &Value) -> Result<Value> {
+        self.calls
+            .borrow_mut()
+            .push((name.to_string(), args.clone()));
+        Ok(match name {
+            "hoi4_supply" => self.supply.borrow().clone(),
+            "hoi4_states" => {
+                // the game's centres (hoi4_states GER, b38g); 74 is own (Sudeten Silesia)
+                let rows: Vec<Value> = [
+                    (67, 3088.0, 1531.0),
+                    (74, 3077.0, 1518.0),
+                    (66, 3060.0, 1544.0),
+                    (68, 3042.0, 1570.0),
+                    (64, 3005.0, 1567.0),
+                    (63, 3056.0, 1595.0),
+                    (65, 3014.0, 1544.0),
+                ]
+                .iter()
+                .map(|(id, x, z)| json!({"state_id": id, "x": x, "z": z, "owner": "GER", "controller": "GER"}))
+                .collect();
+                json!({"states": rows})
+            }
+            _ => json!({"receipt": {"status": "Verified"}}),
+        })
+    }
+}
+
+fn pr6b_roster() -> Value {
+    let area = json!([{"kind": "area_defense", "id": 1, "states": []}]);
+    json!({"armies": [
+        {"army": "Armee Süd", "division_count": 24, "commander": "List", "states": {"67": 24},
+         "main_state": 67, "plan": area, "battle_plan_orders": 1},
+        {"army": "Panzergruppe Ost", "division_count": 14, "commander": "Guderian",
+         "states": {"67": 14}, "main_state": 67, "plan": area, "battle_plan_orders": 1},
+        {"army": "Armee Mitte", "division_count": 24, "commander": "Kluge",
+         "states": {"64": 16, "66": 6, "68": 2}, "main_state": 64, "plan": area, "battle_plan_orders": 1},
+        {"army": "Armee Pommern", "division_count": 24, "commander": "Manstein",
+         "states": {"63": 24}, "main_state": 63, "plan": area, "battle_plan_orders": 1}]})
+}
+
+/// The pr6b 1939.03.10 supply read: (province, state, supply, headroom, [(army, divisions)]).
+/// (province, state, supply, headroom, [(army, divisions)])
+type ProvinceRow<'a> = (i64, i64, f64, f64, &'a [(&'a str, usize)]);
+
+fn pr6b_supply(heads: &[ProvinceRow]) -> Value {
+    let mut divs = Vec::new();
+    let mut provs = Vec::new();
+    for (p, st, sup, h, who) in heads {
+        provs.push(json!({"province_id": p, "state_id": st, "supply": sup, "demand": sup - h, "headroom": h}));
+        for (army, n) in who.iter() {
+            for i in 0..*n {
+                divs.push(
+                    json!({"id": format!("{army}-{p}-{i}"), "army": army, "province_id": p,
+                    "state_id": st, "supply_need": 1.27}),
+                );
+            }
+        }
+    }
+    json!({"supply_available": true, "divisions": divs, "provinces": provs})
+}
+
+const SUED: &str = "Armee Süd";
+const PZO: &str = "Panzergruppe Ost";
+const MITTE: &str = "Armee Mitte";
+const POMM: &str = "Armee Pommern";
+
+fn pr6b_0310() -> Value {
+    pr6b_supply(&[
+        (479, 67, 7.311, -5.347, &[(SUED, 5), (PZO, 3)]),
+        (6512, 67, 8.869, -2.479, &[(SUED, 5), (PZO, 3)]),
+        (9511, 67, 8.869, -1.581, &[(SUED, 5), (PZO, 3)]),
+        (11467, 67, 7.701, -3.551, &[(SUED, 5), (PZO, 3)]),
+        (9457, 67, 8.869, -0.123, &[(SUED, 4), (PZO, 2)]),
+        (375, 64, 21.994, 21.146, &[(MITTE, 1)]),
+        (478, 64, 20.39, 19.542, &[(MITTE, 1)]),
+        (3367, 64, 17.292, 16.445, &[(MITTE, 1)]),
+        (552, 66, 10.876, 10.311, &[(MITTE, 1)]),
+        (3283, 66, 7.231, 6.666, &[(MITTE, 1)]),
+        (444, 68, 11.935, 11.456, &[(MITTE, 1)]),
+        (9252, 63, 2.52, -0.815, &[(POMM, 2)]),
+        (6282, 63, 14.819, 11.483, &[(POMM, 3)]),
+    ])
+}
+
+fn feed_call(state: &mut State, tools: &Stations, wars: &Value, now: GameHour) -> Option<String> {
+    let plan = json!({"war": {"me": "GER"}});
+    stations(state, tools, &plan, &pr6b_roster(), wars, &[], "l", now).unwrap()
+}
+
+fn peace() -> Value {
+    json!({"wars": {"validated": true, "enemies": []}})
+}
+
+fn widened(tools: &Stations) -> Vec<(String, Value)> {
+    tools
+        .calls
+        .borrow()
+        .iter()
+        .filter(|(n, _)| n == "hoi4_army_area_defense")
+        .map(|(_, a)| (text(&a["army"]).to_string(), a["states"].clone()))
+        .collect()
+}
+
+#[test]
+fn pr6b_an_overdrawn_station_widens_to_the_nearest_own_state_whose_headroom_takes_it() {
+    let read = pr6b_0310();
+    let provinces = province_supply(&read).unwrap();
+    // the shortfall of state 67's five provinces, Armee Süd's 24 divisions in them; Pommern's
+    // -0.8 is under one division's draw (1.27): noise, no march
+    let (short, n, least, ps) = station_short(&read, &provinces, SUED, &|_| false);
+    assert!((short - 13.081).abs() < 1e-9, "{short}");
+    assert_eq!((n, ps), (24, vec![479, 6512, 9457, 9511, 11467]));
+    assert!((least - 1.27).abs() < 1e-9);
+    let (pshort, ..) = station_short(&read, &provinces, POMM, &|_| false);
+    assert!(pshort < least);
+    let tools = Stations {
+        calls: RefCell::new(Vec::new()),
+        supply: RefCell::new(read.clone()),
+    };
+    let mut state = State::default();
+    let now = START;
+    let line = feed_call(&mut state, &tools, &peace(), now).expect("a widened station");
+    assert!(
+        line.contains("Armee Süd's station [67] is short 13.1 supply (24 division(s)")
+            && line.contains("widens to state 66"),
+        "{line}"
+    );
+    // the nearest own state whose read headroom takes the shortfall: 66 (+17.0; 74 is nearer but
+    // unread, 68's +11.5 is too little); the army with most divisions in the overdrawn provinces
+    assert_eq!(widened(&tools), vec![(SUED.to_string(), json!([66]))]);
+    // the model end: state 67's shortfall and 66's room together stand at or above zero
+    let room66: f64 = provinces
+        .values()
+        .filter(|(s, _)| *s == 66)
+        .map(|(_, h)| h)
+        .sum();
+    assert!(
+        room66 - short >= 0.0,
+        "479's station ends fed: {}",
+        room66 - short
+    );
+    // the same read again (the divisions walk): Panzergruppe Ost shares the provinces Armee Süd
+    // is leaving, so it waits; Süd is not judged again during its walk: no second order, no churn
+    for d in [0, DAY, 3 * DAY, 6 * DAY] {
+        assert_eq!(feed_call(&mut state, &tools, &peace(), now + d), None);
+    }
+    assert_eq!(widened(&tools).len(), 1);
+    // after the walk the station reads fed (pr6b 479's 10 divisions split between 67 and 66):
+    // nothing moves again
+    *tools.supply.borrow_mut() = pr6b_supply(&[
+        (479, 67, 7.311, 0.9, &[(SUED, 3), (PZO, 3)]),
+        (11467, 67, 7.701, 0.2, &[(SUED, 3), (PZO, 3)]),
+        (552, 66, 10.876, 4.1, &[(MITTE, 1), (SUED, 5)]),
+        (3283, 66, 7.231, 2.6, &[(MITTE, 1), (SUED, 4)]),
+    ]);
+    for d in [8 * DAY, 9 * DAY, 30 * DAY] {
+        assert_eq!(feed_call(&mut state, &tools, &peace(), now + d), None);
+    }
+    assert_eq!(
+        widened(&tools).len(),
+        1,
+        "no ping-pong: a fed station stays"
+    );
+}
+
+#[test]
+fn a_station_still_short_after_its_walk_widens_further_never_back() {
+    let tools = Stations {
+        calls: RefCell::new(Vec::new()),
+        supply: RefCell::new(pr6b_0310()),
+    };
+    let mut state = State::default();
+    assert!(feed_call(&mut state, &tools, &peace(), START).is_some());
+    // a week on, 67 is still short and 66 now reads overdrawn too: the next state is new (64 or
+    // the unread 74), never 66 or 67 again
+    *tools.supply.borrow_mut() = pr6b_supply(&[
+        (479, 67, 7.311, -3.0, &[(SUED, 4), (PZO, 3)]),
+        (552, 66, 10.876, -1.5, &[(MITTE, 1), (SUED, 6)]),
+        (375, 64, 21.994, 21.146, &[(MITTE, 1)]),
+    ]);
+    let line = feed_call(&mut state, &tools, &peace(), START + 8 * DAY).unwrap();
+    assert!(line.contains("Armee Süd's station [66, 67]"), "{line}");
+    let w = widened(&tools);
+    assert_eq!(w.len(), 2);
+    assert!(w[1].1 != json!([66]) && w[1].1 != json!([67]), "{w:?}");
+}
+
+#[test]
+fn stationing_by_supply_leaves_war_operations_and_unread_supply_alone() {
+    let tools = Stations {
+        calls: RefCell::new(Vec::new()),
+        supply: RefCell::new(pr6b_0310()),
+    };
+    // at war the operations and the war step station their armies
+    let war = json!({"wars": {"validated": true, "enemies": ["POL"]}});
+    assert_eq!(feed_call(&mut State::default(), &tools, &war, START), None);
+    // an army an operation owns is its operation's (Armee Süd); the next short one goes
+    let mut state = State::default();
+    state.op_owned.insert(SUED.into(), "op".into());
+    let line = feed_call(&mut state, &tools, &peace(), START).unwrap();
+    assert!(
+        line.starts_with("operation station: Panzergruppe Ost's station"),
+        "{line}"
+    );
+    // a read the game was rebuilding (pr6b 1939.03.03: every province at 0.0) moves nothing
+    *tools.supply.borrow_mut() = pr6b_supply(&[
+        (479, 67, 0.0, -11.4, &[(SUED, 5), (PZO, 2)]),
+        (6282, 63, 0.0, -3.3, &[(POMM, 2)]),
+    ]);
+    assert_eq!(
+        feed_call(&mut State::default(), &tools, &peace(), START),
+        None
+    );
+    assert!(widened(&tools).len() == 1);
+}
