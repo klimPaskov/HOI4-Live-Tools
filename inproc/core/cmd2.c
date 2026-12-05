@@ -1337,6 +1337,21 @@ static void diplo_action_facts(const scan_image *im, const cmd_spec *s, cmd_type
         long z = pfind_at(im, clone, 0x20, "bf D e8 D", c, 6, &m);
         if (z >= 0 && c[0] >= 0x6c && c[0] < 0x400) o->act_size = c[0];
     }
+    /* builder 241: the send's "Send Air Volunteers" byte, read where the action's own serializer writes it (a vtable slot:
+     * movzx edx, byte [r14+OFF]; mov rdi, rbx; mov esi, 0x3866): every slot that writes key 0x3866 must name the same
+     * byte, which lies past the division list and inside the object; else no air request is offered on this build */
+    o->act_air_off = 0;
+    if (found == 1 && s->ctor == CTOR_VOLUNTEER && !strcmp(s->op, "diplomacy.send_volunteers") && o->act_size) {
+        uint32_t air = 0; int bad = 0;
+        for (uint32_t sl = 0; sl < 0x40 * 8 && !bad; sl += 8) {
+            uint64_t fn = 0; uint32_t v[2]; unsigned mv = 0;
+            if (!scan_q(im, o->vt_obj + sl, &fn) || !in_text(im, fn)) continue;
+            if (pfind_at(im, fn, 0x200, "41 0f b6 96 D 48 89 df be 66 38 00 00", v, 2, &mv) < 0 || !mv) continue;
+            if (mv != 1 || (air && air != v[0])) bad = 1;
+            air = v[0];
+        }
+        if (!bad && air > o->act_units_off && air < o->act_size) o->act_air_off = air;
+    }
     if (found == 1 && o->act_size && o->act_type) { o->conf |= C_RESOLVER | C_CTOR; o->ctor = o->act_ctor; }
 }
 
@@ -2338,7 +2353,7 @@ static void scan_diplo_catalog(const scan_image *im, const post_layout *pl, stag
                  * action class's facts are this class's */
                 *row = *ref;
                 row->spec = sp; row->vt_obj = vts[k];
-                row->act_ctor = row->act_base = 0; row->act_size = row->act_type = row->act_goal_off = row->act_flag_off = 0;
+                row->act_ctor = row->act_base = 0; row->act_size = row->act_type = row->act_goal_off = row->act_flag_off = 0; row->act_air_off = 0;
                 row->act_units_off = row->act_units_inline = row->act_units_cap = 0; row->ctor = 0; row->ti_dst = 0;
                 row->conf &= ~(unsigned)(C_RESOLVER | C_CTOR);
                 diplo_action_facts(im, sp, row);
@@ -2413,6 +2428,9 @@ const char *stage2_json(const stage2_table *t, char *buf, size_t n) {
                                (unsigned long long)x->factory, (unsigned long long)x->vtable, (unsigned long long)x->valid_fn,
                                (unsigned long long)x->resolve_fn, (unsigned long long)x->owner_fn, x->target_hint,
                                (unsigned long long)x->ctor);
+        /* builder 241: the air volunteers byte of the send (0 = not found on this build) */
+        if (x->act_air_off && at > 0 && at < n && buf[at - 1] == '}')
+            at += (size_t)snprintf(buf + at - 1, n - at + 1, ",\"air_off\":%u}", x->act_air_off) - 1;
     }
     if (at < n) at += (size_t)snprintf(buf + at, n - at, "],\"orders\":");
     if (at < n) { orders_facts_json(&t->orders, buf + at, n - at); at += strlen(buf + at); }

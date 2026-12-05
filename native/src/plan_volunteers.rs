@@ -343,6 +343,24 @@ fn rows_step(
     Ok(None)
 }
 
+/// builder 241: whether an air row of the plan follows land row `id` (its `after`): the land send then asks for air.
+fn air_follows(plan: &Value, id: &str) -> bool {
+    list(plan, "volunteers")
+        .iter()
+        .any(|r| text(&r["kind"]) == "air" && text(&r["after"]) == id && r["air"].is_object())
+}
+
+/// builder 241: the state the force of land row `id` attacks now (the war step's target of its first army that has
+/// one): where its air volunteers fly their missions (air support of the force).
+pub(super) fn force_target(state: &State, plan: &Value, id: &str) -> Option<i64> {
+    let row = list(plan, "volunteers")
+        .iter()
+        .find(|r| text(&r["id"]) == id)?;
+    form_armies(row)
+        .iter()
+        .find_map(|a| state.war_assign.get(a).map(|t| i64::from(*t)))
+}
+
 /// engineer 231: the names of the armies a land row's `form` raises, in order.
 fn form_armies(row: &Value) -> Vec<String> {
     list(&row["form"], "armies")
@@ -738,11 +756,20 @@ fn force_step(
                 state.done.entry(format!("volfirst:{id}")).or_insert(now);
                 continue;
             }
-            let args = json!({"action": "send_volunteers", "army": n, "country": tag,
+            let mut args = json!({"action": "send_volunteers", "army": n, "country": tag,
                 "request_id": rid(&["vol-send", id, n, &now.to_string()]), "lease_token": lease});
+            // builder 241: an air row that follows this land row (`after`) is asked for with the send: the
+            // dialog's "Send Air Volunteers" box (the permission the wings' rebase needs; e234/AIR-STATE.md)
+            if air_follows(plan, id) && !state.done.contains_key(&format!("volairasked:{id}")) {
+                args["air"] = json!(true);
+            }
             return Ok(Some(match tools.call("hoi4_diplomacy_act", &args) {
                 Ok(body) => {
                     let gone = strs(&body["receipt"]["detail"]["sent"]);
+                    if args["air"] == json!(true) && !gone.is_empty() {
+                        // asked once: the permission stands for the war (REQUEST_AIR_VOLUNTEERS_SENT)
+                        state.done.insert(format!("volairasked:{id}"), now);
+                    }
                     for d in &gone {
                         state.done.insert(format!("volid:{id}:{d}"), now);
                     }
@@ -1874,6 +1901,42 @@ mod tests {
         state.op_owned.clear();
         own(&mut state, &plan);
         assert!(state.op_owned.is_empty());
+    }
+
+    #[test]
+    fn the_land_send_asks_for_air_volunteers_when_an_air_row_follows_it() {
+        // builder 234 (e234/AIR-STATE.md): the permission to rebase our wings to the host's bases is the send dialog's
+        // "Send Air Volunteers" box; pr193a sent both legions without it
+        let tools = Force::new(true);
+        let mut plan = force_plan();
+        plan["volunteers"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"id": "vol_spain_air", "target": "SPR",
+            "kind": "air", "after": "vol_spain", "air": {"missions": ["air_superiority", "cas"]}}));
+        let mut state = State::default();
+        let t0 = crate::plan_predicate::date_hour("1936.6.1").unwrap();
+        run_days(&mut state, &tools, &plan, t0, 40);
+        let sends: Vec<Value> = tools
+            .calls
+            .borrow()
+            .iter()
+            .filter(|(n, a)| n == "hoi4_diplomacy_act" && a["action"] == "send_volunteers")
+            .map(|(_, a)| a.clone())
+            .collect();
+        assert_eq!(sends.len(), 2, "{sends:?}");
+        // asked once, with the first send: the permission stands for the war
+        assert_eq!(sends[0]["air"], json!(true));
+        assert!(sends[1].get("air").is_none(), "{sends:?}");
+        // without an air row nothing is asked
+        let tools = Force::new(true);
+        let mut state = State::default();
+        run_days(&mut state, &tools, &force_plan(), t0, 40);
+        assert!(tools
+            .calls
+            .borrow()
+            .iter()
+            .all(|(_, a)| a.get("air").is_none()));
     }
 
     #[test]

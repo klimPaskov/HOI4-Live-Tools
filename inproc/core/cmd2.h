@@ -212,6 +212,9 @@ typedef struct {
      * after construction, and the inline capacity (the list's count is at +0xc of the list), each from the constructor */
     uint32_t act_units_off, act_units_inline, act_units_cap;
     uint64_t act_fill_fn; /* engineer 145, CTOR_DIPLO_LENDLEASE: the equipment pool's add (from the dialog's fill) */
+    /* builder 241, diplomacy.send_volunteers: the byte of the dialog's "Send Air Volunteers" check box (the action's own
+     * serializer writes it as key 0x3866; 1.20.1: +0xa8), found in the class's vtable; 0 = not found (no air request) */
+    uint32_t act_air_off;
     unsigned conf, need;
     char evidence[300];
 } cmd_type;

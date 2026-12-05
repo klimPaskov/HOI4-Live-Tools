@@ -398,14 +398,19 @@ pub(super) fn air_row(
                 Some((text(&w["wing"]).to_string(), at))
             })
             .collect();
-        let Some(&(_, over)) = idle.first() else {
+        let Some(&(_, base_state)) = idle.first() else {
             continue;
         };
         let names: Vec<String> = idle
             .iter()
-            .filter(|(_, s)| *s == over)
+            .filter(|(_, s)| *s == base_state)
             .map(|(n, _)| n.clone())
             .collect();
+        // builder 241: air support of the land force: over the state its armies attack (the war step's target),
+        // else over the base's own state; refused there (out of range), the base's state next time
+        let target = super::plan_volunteers::force_target(state, plan, after)
+            .filter(|_| !state.skipped(now, "volair_over", id));
+        let over = target.unwrap_or(base_state);
         let (ok, why) = act(
             state,
             tools,
@@ -416,6 +421,9 @@ pub(super) fn air_row(
         );
         for n in &names {
             state.skip(now, "volair_wing", n, if ok { 3 * DAY } else { DAY });
+        }
+        if !ok && target.is_some() {
+            state.skip(now, "volair_over", id, 14 * DAY);
         }
         return Ok(Some(format!(
             "air volunteers {id}: {} wing(s) {mission} over state {over} in {tag}: {ok} {why}",
@@ -524,6 +532,47 @@ mod tests {
         assert_eq!(host_base(&host, &[171, 175]), Some(175));
         assert_eq!(host_base(&host, &[171]), Some(168));
         assert_eq!(host_base(&json!({}), &[171]), None);
+    }
+
+    #[test]
+    fn the_air_volunteers_fly_over_the_state_the_land_force_attacks() {
+        // builder 241: air support of the force: its missions go where the war step sends the legions
+        let plan = json!({"volunteers": [{"id": "vol_spain_land", "kind": "land", "target": "SPR",
+            "form": {"armies": [{"army": "Legion Condor"}, {"army": "Legion Condor II"}]}}]});
+        let row = json!({"id": "vol_spain_air", "target": "SPR", "kind": "air", "after": "vol_spain_land",
+            "air": {"missions": ["air_superiority", "cas"], "base_states": [175]}});
+        let tools = Fake {
+            read: RefCell::new(read(&["Jagdgeschwader 232"], &[(175, 1000)])),
+            calls: RefCell::new(Vec::new()),
+        };
+        tools.read.borrow_mut()["wings"][6]["air_base"]["state_id"] = json!(175);
+        let mut state = State::default();
+        let t0 = crate::plan_predicate::date_hour("1936.8.20").unwrap();
+        state.skip(t0, "volunteers_sent", "vol_spain_land", 1_000_000 * DAY);
+        state.done.insert("volair:vol_spain_air:sent".into(), t0);
+        state
+            .done
+            .insert("volair:vol_spain_air:w:Jagdgeschwader 232".into(), t0);
+        state.war_assign.insert("Legion Condor II".into(), 793);
+        let mut notes = Vec::new();
+        let out = air_row(
+            &mut state,
+            &tools,
+            &plan,
+            &row,
+            "vol_spain_air",
+            "SPR",
+            false,
+            "l",
+            t0 + 1,
+            &mut notes,
+        )
+        .unwrap()
+        .unwrap();
+        assert!(
+            out.contains("air_superiority over state 793"),
+            "{out} {notes:?}"
+        );
     }
 
     #[test]

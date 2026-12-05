@@ -1064,7 +1064,11 @@ static const char *diplo_build(job2_t *j, const cmd_type *ct, uint64_t gs, uint6
      * volunteer count rises only once the receiver has taken a group, so a send posts its FIRST group only; the rest are
      * skipped and the tool sends them after this group left the army, each checked against the new count. A recall
      * posts every group (no cap) */
-    int send_once = vol && !strcmp(ct->spec->op, "diplomacy.send_volunteers") && j->flag == 0;
+    /* builder 241: flag 4 = post with the dialog's "Send Air Volunteers" box ticked (the permission to rebase air wings to
+     * the receiver's bases asked with the land send; 1.20.1 interface/countrydiplomacyview.gui checkbox_ask_for_air) */
+    int air = vol && !strcmp(ct->spec->op, "diplomacy.send_volunteers") && j->flag == 4;
+    if (air && !ct->act_air_off) { j->res[0] = R_BAD_OBJ; return "the air volunteers box was not found on this build"; }
+    int send_once = vol && !strcmp(ct->spec->op, "diplomacy.send_volunteers") && (j->flag == 0 || air);
     for (int k = 0; k < nact; k++) {
     if (send_once && j->posted > 0) { j->res[k] = R_SKIPPED; continue; }
     char *act = (char *)nw(ct->act_size);
@@ -1099,6 +1103,11 @@ static const char *diplo_build(job2_t *j, const cmd_type *ct, uint64_t gs, uint6
             int first = k * per, m = j->ndivh - first < per ? j->ndivh - first : per;
             memcpy(act + ct->act_units_inline, &j->divh[first], (size_t)m * 8);
             *(int32_t *)(act + ct->act_units_off + 0xc) = m;
+        }
+        if (ok && air) { /* builder 241: the box as the constructor left it (0), then ticked */
+            uint8_t box = 9;
+            ok = ct->act_air_off < ct->act_size && sread(a0 + ct->act_air_off, &box, 1) && box == 0;
+            if (ok) act[ct->act_air_off] = 1;
         }
     }
     if (ok && ct->spec->ctor == CTOR_DIPLO_JUSTIFY) { /* the type as given, then the states (take-state goals) */
