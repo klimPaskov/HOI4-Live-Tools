@@ -19806,14 +19806,24 @@ mod tests {
     }
 
     #[test]
-    fn an_open_peace_conference_stops_the_runner() {
+    fn an_open_peace_conference_holds_the_tick_without_stopping_the_runner() {
+        // seat 294: the conference takes the tick (nothing else acts under its window), and a
+        // window the runner cannot read yet is waited on, never a stop
         let tools = fake(vec![(
             "hoi4_events",
             json!({"peace_conference_open": true}),
         )]);
         let mut state = State::default();
         let step = tick(&mut state, &tools, &json!({}), "l", START).unwrap();
-        assert!(matches!(step, Tick::Stop(_)));
+        assert_eq!(step, Tick::Nothing);
+        assert!(
+            names(&tools).iter().all(|n| n.starts_with("hoi4_events")
+                || n.starts_with("hoi4_peace")
+                || n.starts_with("hoi4_wars")
+                || n.starts_with("hoi4_states")),
+            "{:?}",
+            names(&tools)
+        );
     }
 
     #[test]

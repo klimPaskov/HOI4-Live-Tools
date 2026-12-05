@@ -453,13 +453,13 @@ fn war_results(result: &mut Value, states: &[StateRow]) {
         war["result"] = json!(if flag == Some(true) {
             won.push(tag.clone());
             capitulated.push(tag.clone());
-            format!("CAPITULATED: {tag} has capitulated (the game's own flag); it owns {owned} and controls {controlled} state(s), a peace conference or annexation follows")
+            format!("CAPITULATED: {tag} has capitulated (the game's own flag); it owns {owned} and controls {controlled} state(s); a peace conference opens only when its whole war ends: while others on its side fight on, its land stays occupied with its owner unchanged")
         } else if owned == 0 && controlled == 0 {
             won.push(tag.clone());
             format!("WON: {tag} owns and controls no state any more (annexed, or a government in exile with no land); nothing is left to fight. The game keeps the war relation, which does not change the result")
         } else if controlled == 0 {
             won.push(tag.clone());
-            format!("WON: {tag} controls none of its {owned} state(s) (it has capitulated); a peace conference or annexation follows")
+            format!("WON: {tag} controls none of its {owned} state(s) (it has capitulated); a peace conference opens only when its whole war ends: while others on its side fight on, its land stays occupied with its owner unchanged")
         } else {
             fighting.push(tag.clone());
             format!("ongoing: {tag} owns {owned} and controls {controlled} state(s)")
