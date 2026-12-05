@@ -260,9 +260,12 @@ pub(super) struct Memory {
     /// (deficit, enemies, refusals, block). Its Trade view is not reopened while it reads the
     /// same (builder 230); the third field is what that read found.
     pub(super) trade_nothing: HashMap<String, (GameHour, String, String)>,
-    /// builder 243: a surplus resource whose sellers' read found no contract to cut a whole
-    /// civilian factory from: its imports and surplus then ("imported|surplus").
-    pub(super) trade_cut_nothing: HashMap<String, String>,
+    /// A surplus resource whose sellers' read found no contract to cut a whole civilian factory
+    /// from: its imports then and the sellers as read (builder 272: the cut is judged again on
+    /// those contracts, without the view, while the imports read the same; builder 243 keyed it
+    /// on the surplus too, which moves every few days: pr6a reopened the view for steel at +4,
+    /// +7 and +16 with nothing to cut).
+    trade_cut_nothing: HashMap<String, (f64, Vec<Seller>)>,
     /// The next priority line in turn for idle factories when no shortage is known.
     feed_turn: usize,
     /// Air wings seen training (pilot exercises) -> since when, and the wings whose training
@@ -4319,14 +4322,21 @@ fn trade_cut_step(
             kept.push(format!("{held}: kept, all needed"));
             continue;
         }
-        // builder 243: a surplus whose sellers were read and no contract could give back a whole
-        // civilian factory is not read again while its imports and surplus read the same
-        let memo = format!("{:.0}|{:.0}", row.imported, surplus.floor());
-        if state.manage.trade_cut_nothing.get(&row.resource) == Some(&memo) {
-            kept.push(format!(
-                "{held}: {surplus:.0} over the need, less than a whole civilian factory of any contract (its sellers' last read; imports and surplus unchanged, the Trade view is not reopened)"
-            ));
-            continue;
+        // builder 272: a surplus whose sellers were read is judged on the contracts that read
+        // showed while the imports read the same (no contract was set, cut or ended since): the
+        // view opens only when a cut of them would give back a whole civilian factory
+        if let Some((_, read)) = state
+            .manage
+            .trade_cut_nothing
+            .get(&row.resource)
+            .filter(|(imported, _)| (imported - row.imported).abs() < 0.5)
+        {
+            if import_cut(world, read, surplus).is_none() {
+                kept.push(format!(
+                    "{held}: {surplus:.0} over the need, less than a whole civilian factory of any contract (judged on the contracts its sellers' last read showed; imports unchanged since, the Trade view is not reopened)"
+                ));
+                continue;
+            }
         }
         let Ok(v) = tools.call(
             "hoi4_trade",
@@ -4350,7 +4360,7 @@ fn trade_cut_step(
                 state
                     .manage
                     .trade_cut_nothing
-                    .insert(row.resource.clone(), memo);
+                    .insert(row.resource.clone(), (row.imported, sellers.clone()));
                 kept.push(format!(
                     "{held}: {surplus:.0} over the need, less than a whole civilian factory of any contract"
                 ))
@@ -19290,6 +19300,63 @@ mod tests {
         trade_judge_rule(&mut state, &tools, &plan, "l", START + 7 * DAY).unwrap();
         assert_eq!(sellers_read("steel"), 1);
         assert!(actions(&tools).is_empty(), "{:?}", actions(&tools));
+    }
+
+    /// builder 272, pr6a (1936): steel from Sweden on an 8-unit contract read +4 over its need
+    /// on 06.17 and the view reopened as the surplus moved (+1, +7 on 16 units in 07; 13 opens,
+    /// 6 with nothing done); 243's memo keyed on the surplus. Now the cut is judged on the
+    /// contracts the last read showed while the imports read the same: the surplus moving opens
+    /// nothing; a surplus that lets a cut give back a whole factory opens the view and cuts.
+    #[test]
+    fn pr6a_replayed_a_moving_surplus_on_unchanged_contracts_opens_no_view() {
+        let table = |balance: i64| {
+            json!({"resources": [
+                    {"resource": "steel", "balance": balance, "produced": 300, "imported": 8}],
+                   "partners": [
+                    {"country": "Sweden", "delivered_over_contracted": "8/8",
+                     "available": "8/60", "convoys": "0"}]})
+        };
+        let tools = fake(vec![
+            (
+                "hoi4_auto_import",
+                json!({"auto_import": {"enabled": false}}),
+            ),
+            (
+                "hoi4_resources",
+                json!({"resources": {}, "fuel": {"ratio": 0.9}}),
+            ),
+            ("hoi4_production_shortages", json!({"lines": []})),
+            ("hoi4_trade", table(4)),
+        ]);
+        let plan = json!({"trade": {"judge": {"on": true, "names": {"SWE": "Sweden"},
+            "discounts": {"SWE": -0.2}}}});
+        let sellers_read = || {
+            tools
+                .calls
+                .borrow()
+                .iter()
+                .filter(|(n, a)| n == "hoi4_trade" && a["resource"] == "steel")
+                .count()
+        };
+        let mut state = State::default();
+        state.done.insert("tradej:auto_off".into(), START);
+        trade_judge_rule(&mut state, &tools, &plan, "l", START).unwrap();
+        assert_eq!(sellers_read(), 1, "the first judgement reads its sellers");
+        for (day, balance) in [(7, 2), (14, 5), (21, 7), (28, 3), (35, 6)] {
+            set_reply(&tools, "hoi4_trade", table(balance));
+            trade_judge_rule(&mut state, &tools, &plan, "l", START + day * DAY).unwrap();
+        }
+        assert_eq!(
+            sellers_read(),
+            1,
+            "the surplus moved, the contracts did not"
+        );
+        assert!(actions(&tools).is_empty(), "{:?}", actions(&tools));
+        // the whole contract over the need: a cut gives back a factory, so the view opens
+        set_reply(&tools, "hoi4_trade", table(9));
+        trade_judge_rule(&mut state, &tools, &plan, "l", START + 42 * DAY).unwrap();
+        assert_eq!(sellers_read(), 2);
+        assert_eq!(actions(&tools)[0].1["amount"], 0, "{:?}", actions(&tools));
     }
 
     #[test]
