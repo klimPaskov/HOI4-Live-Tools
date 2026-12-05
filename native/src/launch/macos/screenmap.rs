@@ -143,6 +143,21 @@ pub(super) fn camera_height(r: &Reader<'_>, image: u64) -> Result<f64> {
 /// fronts were drawn at 750 and none showed at 932 (live 8 Nov 2026). Above it, aiming orders
 /// go through the Find view, which brings the camera in.
 pub(super) const AIM_MAX: f64 = 760.0;
+/// builder 297: highest camera at which the army card bar is taken as drawn: the strategic
+/// height with the 10% that zoom_in_to_strategic leaves as is.
+pub(super) const CARD_MAX: f64 = STRATEGIC * 1.1;
+/// Whether the camera is low enough for the army card bar (see `CARD_MAX`); an unread camera
+/// is not judged (true: the card click's own read-back still decides).
+pub(super) fn card_height_ok(process: &dyn crate::platform::Process) -> bool {
+    match super::ui::read(process, camera_height) {
+        Ok(h) => card_height(h),
+        Err(_) => true,
+    }
+}
+/// The pure test of [`card_height_ok`].
+pub(super) fn card_height(h: f64) -> bool {
+    h <= CARD_MAX
+}
 /// Whether the camera is low enough to aim front and offensive orders where it is.
 pub(super) fn aim_height_ok(process: &dyn crate::platform::Process) -> bool {
     super::ui::read(process, camera_height).is_ok_and(|h| h <= AIM_MAX)
@@ -423,6 +438,16 @@ pub(super) fn project_at(
 
 #[cfg(test)]
 mod tests {
+    /// builder 297: t297p2's far-out naval view (before-order.jpg) had no card bar; the
+    /// strategic height and the 10% zoom_in_to_strategic leaves count as card height.
+    #[test]
+    fn the_card_bar_needs_the_strategic_height() {
+        assert!(super::card_height(750.0));
+        assert!(super::card_height(800.0));
+        assert!(super::card_height(825.0));
+        assert!(!super::card_height(900.0));
+        assert!(!super::card_height(3000.0));
+    }
     use super::*;
     #[test]
     fn the_closed_loop_zoom_reaches_the_band_from_every_cut9_height_whatever_one_event_does() {

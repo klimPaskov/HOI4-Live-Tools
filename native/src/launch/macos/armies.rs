@@ -3106,11 +3106,44 @@ pub(super) fn select_army(process: &dyn Process, keys: &dyn GameInput, army: &st
     Ok(card)
 }
 /// `select_army` without the wait for the army panel, for orders that go to the map next.
+/// builder 297: the army card bar is drawn only in the land view: the Strategic Navy and Air map
+/// modes put the admirals' (or air) bar in its place, and a far-out camera draws no bar; a card
+/// click there selects nothing (t297p-b and t297p2, 5 Dec 2026: after hoi4_fleet_region /
+/// hoi4_fleet_mission the game sat in the naval map mode, zoomed out, admirals' bar open, and
+/// hoi4_naval_invasion failed "select army: expected game change not observed"). Leaves both
+/// modes (navalact::release for the naval panels, ui::leave_strategic_modes, each read first) and
+/// brings a far camera in to the strategic height, then checks both by a read. No input when the
+/// map is already in the land view at a card height.
+pub(super) fn land_view_for_cards(process: &dyn Process, keys: &dyn GameInput) -> Result<()> {
+    if read(process, super::navalui::navy_mode).unwrap_or(false) {
+        super::navalact::release(process, keys);
+    }
+    if !super::ui::leave_strategic_modes(process, keys)?
+        || read(process, super::navalui::navy_mode).unwrap_or(false)
+    {
+        return Err(Error::new(
+            "gui_target_unavailable",
+            "A strategic map mode (navy or air) stays on: the army card bar is not drawn; nothing was clicked",
+        ));
+    }
+    if !super::screenmap::card_height_ok(process) {
+        super::screenmap::zoom_in_to_strategic(process, keys)?;
+        super::screenmap::wait_camera_still(process, 700);
+        if !super::screenmap::card_height_ok(process) {
+            return Err(Error::new(
+                "gui_target_unavailable",
+                "The camera stays too far out for the army card bar; nothing was clicked",
+            ));
+        }
+    }
+    Ok(())
+}
 pub(super) fn select_army_quick(
     process: &dyn Process,
     keys: &dyn GameInput,
     army: &str,
 ) -> Result<Rect> {
+    land_view_for_cards(process, keys)?;
     // An army group's card selects the divisions of all its armies (a division belongs to an
     // army, and the army to the group).
     let size = read(process, |r, i| {
@@ -3163,6 +3196,7 @@ pub(super) fn select_army_once(
     keys: &dyn GameInput,
     army: &str,
 ) -> Result<Rect> {
+    land_view_for_cards(process, keys)?;
     let size = read(process, |r, i| {
         let group = group_named(r, i, army)?;
         let parent = ui(r)?.army_group;
