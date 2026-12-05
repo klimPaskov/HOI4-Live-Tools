@@ -194,8 +194,27 @@ fn notices_with_kind(r: &Reader<'_>, image: u64) -> Result<Vec<(gui_tree::Rect, 
             }
         }
     }
+    // The game's plain information box (`default_info_popup_window`: a title, a text and one OK,
+    // no choice) found by its .gui name, whatever its class: the battle-plan tools raise it
+    // (AREA_DEFENSE_REPLACE_OTHER, "any other standing orders the group has will be removed"),
+    // and it stood unanswered on screen from 1939.07.15 to September in pr8b (builder 281,
+    // 5 Dec 2026): no class above matched it, so no notice clearing ever closed it. Its OK
+    // only acknowledges what the order already did.
+    for root in super::panelkit::popup_roots_named(r, image, &[INFO_POPUP]).unwrap_or_default() {
+        if let Some(ok) = gui_tree::child(r, image, root, "ok_button")? {
+            if gui_tree::shown(r, ok)? {
+                if let Ok(rect) = gui_tree::rect(r, image, ok, (1920, 1080)) {
+                    out.push((rect, INFO_POPUP_KIND));
+                }
+            }
+        }
+    }
     Ok(out)
 }
+/// The .gui name of the game's one-button information box (interface/popupwindow.gui).
+const INFO_POPUP: &str = "default_info_popup_window";
+/// The kind `notices_with_kind` gives an information box (no class offset: found by name).
+const INFO_POPUP_KIND: u64 = 0;
 /// What a notice window class is, as far as the build notes say. Window text is
 /// not read, so most classes are only named by their offset.
 fn notice_kind_name(vtable: u64) -> String {
@@ -205,6 +224,7 @@ fn notice_kind_name(vtable: u64) -> String {
         0x36803a0 => "special project completed pop-up (CSpecialProjectFinishedPopUpWindow)".into(),
         0x3680288 => "agency created pop-up (CIntelAgencyFinishedPopUpWindow)".into(),
         0x36804b8 => "special project captured pop-up (CSpecialProjectCapturedPopUpWindow)".into(),
+        INFO_POPUP_KIND => "information box (default_info_popup_window, e.g. the area order's warning that it removes the group's other orders)".into(),
         other => format!("notice window class +{other:#x} (research/focus finished, peace summary or world tension)"),
     }
 }
@@ -1318,6 +1338,13 @@ pub(super) fn settled<T: PartialEq>(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn pr8b_the_area_orders_information_box_is_a_notice_closed_by_its_ok() {
+        // pr8b 1939.07.15-09: the warning box stood open; it is named in a ui_blocked refusal
+        // and its kind is no class offset
+        assert!(notice_kind_name(INFO_POPUP_KIND).contains("default_info_popup_window"));
+        assert_eq!(INFO_POPUP, "default_info_popup_window");
+    }
     #[test]
     fn a_save_target_must_be_drawn_inside_its_window() {
         let window = gui_tree::Rect {
