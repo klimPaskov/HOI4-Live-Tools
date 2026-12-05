@@ -7329,6 +7329,17 @@ fn declare_first(
     {
         if !rerun {
             state.done.insert("preexec0".to_string(), now);
+            // the burst is for the declarations due now: only their operations execute in it
+            // (builder 283c, s2aw: op_france, execute_on at_war_with:HOL, went 'executing' in
+            // the burst of Denmark's and Norway's declaration, 1940.04.09)
+            state
+                .done
+                .retain(|k, _| !k.starts_with(plan_operation::PRE_FOR));
+            for t in plan_affairs::declarations_due(state, tools, plan, now) {
+                state
+                    .done
+                    .insert(format!("{}{t}", plan_operation::PRE_FOR), now);
+            }
         }
         state.done.insert("preexec".to_string(), now);
         pre = war_burst_for(

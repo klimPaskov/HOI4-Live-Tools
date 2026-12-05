@@ -4777,6 +4777,30 @@ pub(super) fn pre_pending(state: &State, now: GameHour) -> Vec<String> {
     out
 }
 
+/// The done-key prefix of a target whose declaration the pre-declaration burst is for.
+pub(super) const PRE_FOR: &str = "preexecfor:";
+
+/// The pre-declaration burst is on AND it is for a declaration against one of the operation's
+/// enemies: an operation of another war is not executed by it, its own `execute_on` decides
+/// (builder 283c, s2aw: op_france executed in Denmark's burst). A burst with no target recorded
+/// (none read) counts for every operation, as before.
+fn pre_executing_op(state: &State, op: &Value, now: GameHour) -> bool {
+    if !pre_executing(state, now) {
+        return false;
+    }
+    let mut any = false;
+    for (k, t) in &state.done {
+        let Some(tag) = k.strip_prefix(PRE_FOR) else {
+            continue;
+        };
+        any = true;
+        if now >= *t && now - *t <= PRE_EXECUTE && strings(op, "enemies").iter().any(|e| e == tag) {
+            return true;
+        }
+    }
+    !any
+}
+
 pub(super) fn pre_executing(state: &State, now: GameHour) -> bool {
     state
         .done
@@ -5250,7 +5274,7 @@ fn one(
     // before the attack anyway, and its mouse work takes the pass's few seconds (p101b, 28 Nov
     // 2026: the pass sent one railway that failed after 5 s and no execute; three attackers
     // executed after the declaration, behind the events it opened)
-    let pre_pass = pre_executing(state, now)
+    let pre_pass = pre_executing_op(state, op, now)
         && !strings(op, "enemies").is_empty()
         && !before_war_of(op, &at_war);
     // THE ARROWS OVER OPEN GROUND: an arrow the game routed through one rough-ground choke is
@@ -5330,7 +5354,7 @@ fn one(
     // 24 Nov 2026: declared on 1 September, the events the declaration opened held the execute
     // and the attack began on the 4th). Planning decays 0.01 a day while executing: the few
     // game hours before the war cost nothing.
-    let pre = pre_executing(state, now) && !strings(op, "enemies").is_empty();
+    let pre = pre_executing_op(state, op, now) && !strings(op, "enemies").is_empty();
     // a free start executes once its war is on (its plan trigger is what did not hold)
     let free = state.done.contains_key(&key(id, "freestart"))
         && strings(op, "enemies").iter().any(|e| at_war.contains(e));
@@ -14853,7 +14877,7 @@ fn planning_held(
     let due_at = state.done.get(&key(id, "due")).copied();
     let forced = match wait {
         Some(w) => due_at.is_some_and(|d| now - d >= w * DAY),
-        None => due_at.is_some() || pre_executing(state, now),
+        None => due_at.is_some() || pre_executing_op(state, op, now),
     };
     if mean + 1e-9 >= share * cap || flat || forced {
         return None;
