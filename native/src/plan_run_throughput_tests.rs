@@ -105,16 +105,7 @@ fn the_sweep_offers_the_lanes_whose_last_turn_needed_no_input() {
     state.sched.begin_tick(START);
     state.sched.lane_input.insert("fast:politics", false);
     let mut lines = Vec::new();
-    sweep(
-        &mut state,
-        &game,
-        &plan,
-        "l",
-        START,
-        &mut lines,
-        std::time::Instant::now(),
-    )
-    .unwrap();
+    sweep(&mut state, &game, &plan, "l", START, &mut lines).unwrap();
     assert_eq!(
         game.count("hoi4_politics_choose"),
         1,
@@ -125,16 +116,7 @@ fn the_sweep_offers_the_lanes_whose_last_turn_needed_no_input() {
     state.sched.begin_tick(START + 1);
     state.sched.lane_input.insert("fast:politics", true);
     let mut lines = Vec::new();
-    sweep(
-        &mut state,
-        &game,
-        &plan,
-        "l",
-        START + 1,
-        &mut lines,
-        std::time::Instant::now(),
-    )
-    .unwrap();
+    sweep(&mut state, &game, &plan, "l", START + 1, &mut lines).unwrap();
     assert_eq!(game.count("hoi4_politics_choose"), 1);
     assert!(lines.is_empty());
 }
@@ -1035,4 +1017,122 @@ fn a_burst_rations_only_the_orders_that_need_the_input() {
     let mut state = State::default();
     war_burst_for(&mut state, &metered, &plan, "l", START, three_wings, 30).unwrap();
     assert_eq!(game.count("hoi4_air_mission"), 1, "one mouse order");
+}
+
+/// builder 286b: every order is by mouse and takes 2.1 s (more than TICK_BUDGET), like the cut8
+/// ticks' fleet, occupation and war orders.
+struct SlowMouse(Game);
+impl Tools for SlowMouse {
+    fn call(&self, name: &str, args: &Value) -> Result<Value> {
+        if args.get("request_id").is_some() {
+            std::thread::sleep(Duration::from_millis(2100));
+        }
+        self.0.call(name, args)
+    }
+}
+
+#[test]
+fn pr8b_replayed_after_a_slow_mouse_order_the_sweep_still_turns_the_quiet_lanes_and_the_pass_ends()
+{
+    // pr8b (5 Dec 2026): 193 of 250 ticks lasted over 2 s and turned a median 8 lanes; the sweep's
+    // budget ran from the tick's start, so after the mouse order it offered nothing, the pass
+    // never came round (no pass offer 1939.04-07) and 49-51 lanes starved
+    let game = SlowMouse(Game::new(false));
+    let mut state = State::default();
+    // the module is up: orders by command have gone before (the sweep runs only then)
+    IN_PROCESS_ORDERS.with(|c| c.set(c.get() + 1));
+    let plan = two_picks();
+    let pass = lanes(&plan, false);
+    // every other pass lane's last turn needed no input (they were quiet by memory before); the
+    // politics lane holds the plan's mouse picks
+    for (name, _) in pass.iter().filter(|(n, _)| *n != "politics") {
+        state.sched.lane_input.insert(name, false);
+    }
+    let out = tick(&mut state, &game, &plan, "l", START).unwrap();
+    assert!(matches!(out, Tick::Acted(_)), "{out:?}");
+    assert_eq!(game.0.orders(), 1, "one mouse order a tick");
+    let turned = pass
+        .iter()
+        .filter(|(n, _)| state.sched.tick_turned.contains(n))
+        .count();
+    assert!(
+        turned + 2 >= pass.len(),
+        "the quiet lanes had their turn after the slow order: {turned} of {}",
+        pass.len()
+    );
+    // the pass's cursor moved over every lane served since the pass began: the pass ends in this
+    // tick or the next (which serves what the input order of this one left)
+    let ended_first = state.sched.pass_ended;
+    // the next tick serves it and the pass ends
+    let out = tick(&mut state, &game, &plan, "l", START + 1).unwrap();
+    assert!(matches!(out, Tick::Acted(_)), "{out:?}");
+    assert!(
+        ended_first || state.sched.pass_ended,
+        "every lane served: the pass ends (cursor {})",
+        state.round.cursor
+    );
+}
+
+#[test]
+fn the_sweep_serves_the_longest_waiting_lane_first() {
+    let pass = lanes(&json!({}), false);
+    let mut turns: HashMap<&'static str, GameHour> = HashMap::new();
+    for (i, (name, _)) in pass.iter().enumerate() {
+        turns.insert(name, START + i as GameHour);
+    }
+    // the last lane of the pass waited longest; one lane never had a turn
+    let last = pass[pass.len() - 1].0;
+    turns.insert(last, START - 500);
+    let never = pass[3].0;
+    turns.remove(never);
+    let order: Vec<&str> = sweep_order(&pass, &turns).iter().map(|l| l.0).collect();
+    assert_eq!(order[0], never);
+    assert_eq!(order[1], last);
+    assert_eq!(order[2], pass[0].0, "the pass's order among the rest");
+}
+
+#[test]
+fn pr8a_replayed_a_costly_failure_rests_longer_each_time_and_a_given_up_one_keeps_its_cost() {
+    // pr8a: the fleet's 60 s mouse order failed on its deadline 9 times in a game year (540 s of
+    // 1242 s wall): its rest was the same 60 game days each time
+    let first = ledger_rest(false, 1, 60, false);
+    let second = ledger_rest(false, 2, 60, false);
+    let third = ledger_rest(false, 3, 60, false);
+    assert_eq!(first.1, Rest::Costly);
+    assert!(second.0 >= 2 * first.0, "{first:?} {second:?}");
+    assert!(third.0 >= 2 * second.0, "{second:?} {third:?}");
+    let given_up = ledger_rest(false, GIVE_UP_AFTER, 60, false);
+    assert!(given_up.0 >= third.0, "{given_up:?} {third:?}");
+    // a cheap failure keeps its old rests
+    assert_eq!(
+        ledger_rest(false, GIVE_UP_AFTER, 0, false).0,
+        ledger_rest(false, GIVE_UP_AFTER, 1, false).0
+    );
+}
+
+#[test]
+fn a_starved_lane_that_needs_the_input_says_why_it_was_not_served() {
+    let mut state = State::default();
+    state.sched.pass_names = ["politics", "trade"].into_iter().collect();
+    state.sched.turns.insert("politics", START);
+    state.sched.turns.insert("trade", START);
+    state.sched.lane_input.insert("politics", true);
+    state.sched.lane_input.insert("trade", false);
+    state.sched.ticks = 10;
+    state.sched.first_hour = Some(START);
+    let rows = lane_turns(&state, START + 10 * DAY);
+    let row = |n: &str| {
+        rows.as_array()
+            .unwrap()
+            .iter()
+            .find(|r| r["lane"] == n)
+            .unwrap()
+            .clone()
+    };
+    assert_eq!(row("politics")["starved"], true);
+    assert!(row("politics")["unserved"]
+        .as_str()
+        .unwrap()
+        .starts_with("needs the input"));
+    assert!(row("trade")["unserved"].is_null());
 }
