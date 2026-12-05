@@ -1109,6 +1109,10 @@ struct Sched {
     more: Vec<String>,
     /// A dated declaration is due or near in this tick: no sweep (the war's orders go first).
     hold_sweep: bool,
+    /// builder 286b: a pass ended in this tick (the sweep's cursor move does not end a second)
+    pass_ended: bool,
+    /// builder 286b: the lanes the sweep found held in this tick (offered, as the pass's `held`)
+    tick_held: HashSet<&'static str>,
     /// Ticks and lane turns since the first tick at `first_hour` (the gate's rates per game day).
     ticks: u64,
     lane_turn_count: u64,
@@ -1434,6 +1438,8 @@ impl Sched {
         self.cur_lane = "";
         self.deferred = false;
         self.hold_sweep = false;
+        self.pass_ended = false;
+        self.tick_held.clear();
         self.ticks += 1;
         self.first_hour.get_or_insert(now);
     }
@@ -1607,7 +1613,18 @@ pub(super) fn lane_turns(state: &State, now: GameHour) -> Value {
                 .map(|at| now.saturating_sub(at));
             let starved = state.sched.pass_names.contains(n.as_str())
                 && waited.is_some_and(|w| w > FAIR_MAX_WAIT.max(DEFERRED_MAX_WAIT));
+            // builder 286b: a starved lane says why it was not served: its turns need the input,
+            // which one order a tick serves (the sweep turns only the lanes that need none)
+            let needs_input = state.sched.lane_input.get(n.as_str()) == Some(&true);
+            let unserved = (starved && needs_input).then(|| {
+                format!(
+                    "needs the input: one input order a tick, {} ticks a game day; served by the fairness (longest wait first) and the pass",
+                    per_day(state.sched.ticks, state.sched.first_hour)
+                        .map_or("unknown".to_string(), |t| t.to_string())
+                )
+            });
             json!({"lane": n,
+                "unserved": unserved,
                 "turns": turns,
                 "per_day": per_day(u64::from(turns), first),
                 "input": state.sched.lane_input.get(n.as_str()),
@@ -2130,11 +2147,23 @@ fn ledger_rest(war: bool, in_row: u32, cost: u64, passing: bool) -> (GameHour, R
     // again in the same pass or the next, and five refusals in a row (about a day and a half of
     // game time) give it up with the player told
     let base: GameHour = 1;
+    // builder 286b: a costly failure's rest doubles with each failure in a row, up to eight
+    // times its cap: a 60-second order that kept failing went out again every 60 game days,
+    // half the wall time at speed 3 (pr8a: hoi4_fleet_mission 'hold -> training' hit the 60 s
+    // action deadline 9 times, 540 of 1242 s, and the input served nothing else meanwhile)
+    let costly = if cost >= COSTLY_FAILURE {
+        ((cost as GameHour) * per_second).min(cost_cap) << in_row.saturating_sub(1).min(3)
+    } else {
+        0
+    };
     if in_row >= GIVE_UP_AFTER {
         // each further failure of a given-up order doubles its rest (g17i, 18 Nov 2026: one
         // layout march the game refused was sent 69 times in 20 months, every 6 game days)
         let more = (in_row - GIVE_UP_AFTER).min(4);
-        return ((given_up << more).min(given_up * 8), Rest::GivenUp);
+        return (
+            (given_up << more).min(given_up * 8).max(costly),
+            Rest::GivenUp,
+        );
     }
     // 1, 3, 9, 27 game hours at least; from the second refusal at war (the third in peace) the
     // longer rests: 12 game hours at war, 10 game days in peace, doubling. A first failure the
@@ -2148,11 +2177,6 @@ fn ledger_rest(war: bool, in_row: u32, cost: u64, passing: bool) -> (GameHour, R
             0
         };
         short.max(long).min(cap)
-    } else {
-        0
-    };
-    let costly = if cost >= COSTLY_FAILURE {
-        ((cost as GameHour) * per_second).min(cost_cap)
     } else {
         0
     };
@@ -3919,7 +3943,8 @@ fn lanes_turns(
         }
     }
     if many && !state.sched.hold_sweep && in_process_orders() > 0 {
-        sweep(state, tools, plan, lease, now, &mut lines, started)?;
+        sweep(state, tools, plan, lease, now, &mut lines)?;
+        pass_over_turned(state, plan, now);
     }
     trace_lanes(
         now,
@@ -3943,10 +3968,17 @@ fn lanes_turns(
     Ok(Tick::Acted(first))
 }
 
-/// The tick's sweep (see [`lanes_turns`]): the fast lanes and the pass's lanes whose last turn
-/// needed no input and that had no turn in this tick, in value order, until the tick's budget is
-/// spent. A swept lane whose turn needed the input after all (its work changed) ends the sweep;
-/// its next turns come through the scheduler's order. The pass's cursor stays where it is.
+/// The tick's sweep (see [`lanes_turns`]): the fast lanes, then the pass's lanes longest
+/// waiting first (the pass's value order among equals), whose last turn needed no input (a lane
+/// with no turn yet has its first through the pass or the fairness: its turn may need the input,
+/// and a tick serves one input order) and that had no turn in this tick, until the SWEEP's own budget is spent. A
+/// swept lane whose turn needed the input after all (its work changed) ends the sweep; its next
+/// turns come through the scheduler's order. builder 286b: the budget was the tick's
+/// (TICK_BUDGET from the tick's start), so after any input order over 2 s (pr8b: 193 of 250
+/// ticks, a median 8 lane turns in them against 26 in the others) the sweep offered nothing and
+/// the cheap lanes waited for a pass that the steps ahead of it never let through (pr8b
+/// 1939.04-07: no pass offer at all; 49-51 lanes starved at the end of both cut8 legs). A quiet
+/// pass of every lane by memory takes under 2 s (pr6a: ticks under 2 s turned a median 57).
 fn sweep(
     state: &mut State,
     tools: &dyn Tools,
@@ -3954,12 +3986,12 @@ fn sweep(
     lease: &str,
     now: GameHour,
     lines: &mut Vec<String>,
-    started: std::time::Instant,
 ) -> Result<()> {
+    let started = std::time::Instant::now();
     let war_first = plan["war"].is_object()
         && plan["war"]["enabled"] != json!(false)
         && plan["war"]["first"] != json!(false);
-    let pass = lanes(plan, war_first);
+    let pass = sweep_order(&lanes(plan, war_first), &state.sched.turns);
     let fast_lanes = FAST_LANES;
     let fast = fast_lanes
         .iter()
@@ -3977,6 +4009,7 @@ fn sweep(
             || opening_holds(state, tools, plan, name, now)
             || (name.starts_with("air") && air_waits_for_war(state, tools, plan, now))
         {
+            state.sched.tick_held.insert(key);
             continue;
         }
         // a pass lane's turn counts when it opens, a fast lane's when it acts (as in their own
@@ -3997,6 +4030,9 @@ fn sweep(
         if let Some(line) = result {
             state.sched.turns.insert(name, now);
             state.round.lane_acted(now);
+            if key == name {
+                state.round.acted.push(name);
+            }
             trace_lanes(now, &format!("sweep {name} acted"));
             lines.push(line);
         }
@@ -4005,6 +4041,47 @@ fn sweep(
         }
     }
     Ok(())
+}
+
+/// The pass's lanes in the sweep's order: longest since their last turn first (never: first of
+/// all), the pass's value order among equals; pure.
+fn sweep_order(pass: &[Lane], turns: &HashMap<&'static str, GameHour>) -> Vec<Lane> {
+    let mut out: Vec<(usize, Lane)> = pass.iter().copied().enumerate().collect();
+    out.sort_by_key(|(i, (name, _))| (turns.get(name).copied().unwrap_or(GameHour::MIN), *i));
+    out.into_iter().map(|(_, lane)| lane).collect()
+}
+
+/// builder 286b: the pass's cursor moves over the lanes already served since the pass began (the
+/// rounds', the sweep's, the fairness's turns), and a pass whose every lane has had its turn ends: a lane the sweep served
+/// is not offered again by the pass in the same pass. The pass then completes at the rate the
+/// lanes are served, not only when the steps ahead of it leave it a whole tick (pr8a 140 and
+/// pr8b 42 passes in a game year, 0 in most months after the volunteers' send).
+fn pass_over_turned(state: &mut State, plan: &Value, now: GameHour) {
+    let war_first = plan["war"].is_object()
+        && plan["war"]["enabled"] != json!(false)
+        && plan["war"]["first"] != json!(false);
+    let pass = lanes(plan, war_first);
+    if pass.is_empty() || state.sched.pass_ended {
+        return;
+    }
+    if state.round.cursor == 0 {
+        state.round.began = now;
+    }
+    let began = state.round.began;
+    // served in this pass: a turn since the pass began (by the rounds, the sweep or the
+    // fairness), or held by the war or the opening in this tick
+    let served = |state: &State, name: &'static str| {
+        state.sched.turns.get(name).is_some_and(|at| *at >= began)
+            || state.sched.tick_held.contains(name)
+    };
+    while state.round.cursor < pass.len() && served(state, pass[state.round.cursor].0) {
+        state.round.cursor += 1;
+    }
+    if state.round.cursor >= pass.len() {
+        let acted = state.round.end_pass(now);
+        state.sched.pass_ended = true;
+        trace_lanes(now, &format!("pass end (acted {acted})"));
+    }
 }
 
 /// The pass scheduler (EVERY-TICK DESIGN). A pass offers every lane once, in value order; a lane
@@ -4301,6 +4378,7 @@ fn lanes_tick_inner(
     loop {
         if state.round.cursor >= lanes.len() {
             let acted = state.round.end_pass(now);
+            state.sched.pass_ended = true;
             trace_lanes(now, &format!("pass end (acted {acted})"));
             if !acted || restarted {
                 break;
