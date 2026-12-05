@@ -2299,6 +2299,8 @@ impl MacClock {
             let registered = armies::abroad_ids();
             if !registered.is_empty() {
                 view["abroad_registered"] = json!(registered);
+                let own = ui::read(process, armies::own_country_ptr).ok();
+                view["abroad_walk"] = armies::abroad_walk(own);
             }
             if args.get("threat") == Some(&json!(false)) {
                 return Ok(view);
