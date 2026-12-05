@@ -100,7 +100,6 @@ const FACTION_CLASS: xlayout::Class = xlayout::Class::new("NFactions::CFaction",
 const THREAT: xlayout::Class = xlayout::Class::new("CWorldThreat", THREAT_VTABLE);
 const WARGOAL: xlayout::Class = xlayout::Class::new("CWarGoal", WARGOAL_VTABLE);
 const WG_TYPE_CLASS: xlayout::Class = xlayout::Class::new("CWarGoalType", WG_TYPE_VTABLE);
-const START_DATE_RAW: i32 = 60_759_371;
 const TAG_BUDGET: usize = 1024;
 const RELATION_BUDGET: usize = 512;
 
@@ -157,43 +156,26 @@ fn classify_in(abi: StringAbi, vtable: u64) -> Result<Option<Kind>> {
 // ---------------------------------------------------------------------------
 // Pure helpers.
 
-const MONTHS: [(&str, i32); 12] = [
-    ("01", 31),
-    ("02", 28),
-    ("03", 31),
-    ("04", 30),
-    ("05", 31),
-    ("06", 30),
-    ("07", 31),
-    ("08", 31),
-    ("09", 30),
-    ("10", 31),
-    ("11", 30),
-    ("12", 31),
-];
-
-/// Game hours (no leap years) as `YYYY-MM-DD HH:00`, relative to the
-/// 1936-01-01 start date. `None` for the "no date" sentinel or a date before
-/// the anchor.
+/// Game hours (no leap years) as `YYYY-MM-DD HH:00`. `None` for the "no date" sentinel or a
+/// date outside the active calendar window (calendar.rs: the loaded game's own calendar in a
+/// testing session, so a mod starting in 1748 shows its dates).
 fn iso(raw: i32) -> Option<String> {
-    if raw == NO_DATE || raw < START_DATE_RAW {
+    if raw == NO_DATE {
         return None;
     }
-    // the campaign starts at 12:00 on 1 January
-    let hours = i64::from(raw - START_DATE_RAW) + 12;
-    let (mut day, hour) = (hours / 24, hours % 24);
-    let mut year = 1936 + day / 365;
-    day %= 365;
-    if year > 9999 {
-        year = 9999;
+    let d = crate::calendar::decode(raw).ok()?;
+    // the display hour 1..24 is hour 0..23 of the next hour: 24 is 00:00 of the next day
+    if d.display_hour < 24 {
+        return Some(format!(
+            "{:04}-{:02}-{:02} {:02}:00",
+            d.year, d.month, d.day, d.display_hour
+        ));
     }
-    for (month, len) in MONTHS {
-        if day < i64::from(len) {
-            return Some(format!("{year}-{month}-{:02} {hour:02}:00", day + 1));
-        }
-        day -= i64::from(len);
-    }
-    None
+    let next = crate::calendar::decode(raw.checked_add(1)?).ok()?;
+    Some(format!(
+        "{:04}-{:02}-{:02} 00:00",
+        next.year, next.month, next.day
+    ))
 }
 
 pub(super) fn date_json(raw: i32) -> Value {
@@ -1360,6 +1342,21 @@ mod tests {
         assert_eq!(iso(NO_DATE), None);
         assert_eq!(iso(0), None);
         assert_eq!(date_json(NO_DATE)["none"], json!(true));
+        // seat 244: a testing session on a game starting in 1748 shows its dates (was null:
+        // every date before 1936 counted as before the anchor)
+        let mod_1748 = crate::calendar::Window {
+            first_year: 1748,
+            last_year: 1900,
+            from_game: true,
+        };
+        let raw = crate::calendar::encode_in(1748, 1, 1, mod_1748).unwrap() + 11;
+        assert_eq!(iso(raw), None);
+        crate::calendar::set_testing(true);
+        crate::calendar::set_game_window(Some(mod_1748));
+        assert_eq!(iso(raw).as_deref(), Some("1748-01-01 12:00"));
+        assert_eq!(iso(60_759_371), None);
+        crate::calendar::set_testing(false);
+        crate::calendar::set_game_window(None);
     }
 
     #[test]

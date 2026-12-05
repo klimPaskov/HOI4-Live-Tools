@@ -8536,10 +8536,11 @@ fn armies_step(
 }
 
 /// Calendar year of a raw game hour (1936.01.01 is about 6936 * 8760: the engine counts from
-/// year -5000); None for test clocks and other implausible values.
+/// year -5000); None for test clocks and other values outside the active calendar window
+/// (calendar.rs: the loaded game's own calendar in a testing session).
 fn game_year(now: GameHour) -> Option<i64> {
-    let y = now / 8760 - 5000;
-    (1900..2100).contains(&y).then_some(y)
+    let raw = i32::try_from(now).ok()?;
+    crate::calendar::decode(raw).ok().map(|d| d.year)
 }
 /// The game hour at the start of date `text` ("1936.03.05" or "1936-03-05"); the game's calendar
 /// has 365 days and the raw hour counts from year -5000.

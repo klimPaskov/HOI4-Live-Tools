@@ -107,12 +107,15 @@ static int dyn_type(uint64_t obj, char *out, size_t cap) {
     return 1;
 }
 
-/* the external runtime's calendar (native/src/calendar.rs) */
+/* the external runtime's calendar (native/src/calendar.rs). Only the engine's own date range (4-digit years) is
+   checked here: the module serves testing sessions of mods with their own calendar (a 1748 start, seat 244, 5 Dec
+   2026) as well as campaigns, and the external runtime's date gate judges every date it reads by the session
+   (campaign: the verified 1936..2000; testing: the loaded game's calendar). */
 static int date_text(int32_t raw, char *out, size_t n) {
     static const int months[12] = {31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31};
     long long hours = (long long)raw - 43800000LL;
     long long year = hours >= 0 ? hours / 8760 : -((-hours + 8759) / 8760);
-    if (year < 1936 || year > 2000) return 0;
+    if (year < 0 || year > 9999) return 0;
     long long rem = hours - year * 8760, day = rem / 24, hour = rem % 24 + 1;
     int month = 1;
     for (int i = 0; i < 12 && day >= months[i]; i++) { day -= months[i]; month++; }
