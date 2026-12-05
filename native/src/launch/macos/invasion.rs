@@ -541,9 +541,33 @@ pub(super) fn drive(process: &dyn Process, keys: &dyn GameInput, plan: &Plan) ->
             ),
         ));
     }
+    // The order must STAY: leave the drawing (Escape, the menu closed if it opened) and read the
+    // plan again. An order the game did not commit is deleted by that Escape ("ESCAPE to delete
+    // order and cancel"), so it is not counted as placed (297P, t297p 5 Dec 2026: nodes 0 -> 1 at
+    // the Return, the target highlight still on the map, and hoi4_armies 0 orders two seconds
+    // later, after the next tool's Escape).
+    cancel_drawing(process, keys);
+    pause(300);
     let (nodes, heading) = progress(process, plan)?;
+    if settle(plan, nodes, heading) != Verdict::Reached {
+        return Err(Error::new(
+            if plan.before_war {
+                "before_war_not_taken"
+            } else {
+                "order_not_kept"
+            },
+            format!(
+                "The invasion order for state {} appeared while it was drawn but was gone after the drawing was left (plan nodes {} before, {:?} after): \
+                 the game did not keep it{}. Nothing was repeated",
+                plan.target_state,
+                plan.nodes_before,
+                nodes,
+                if plan.before_war { " while the target is not at war with us" } else { "" }
+            ),
+        ));
+    }
     Ok(
-        json!({"selector":plan.selector,"source_state":plan.source_state,"target_state":plan.target_state,"harbor":plan.harbor,
+        json!({"selector":plan.selector,"kept_after_leaving_the_drawing":true,"source_state":plan.source_state,"target_state":plan.target_state,"harbor":plan.harbor,
         "battle_plan_nodes_before":plan.nodes_before,"battle_plan_nodes_now":nodes,"divisions_heading_for_target":heading,
         "before_war":plan.before_war,
         "note":"An invasion needs convoys, preparation time and naval dominance on the route; read the army card and hoi4_armies for the preparation progress"}),
@@ -673,7 +697,7 @@ pub(super) fn call(args: &Map<String, Value>, env: kit::Env<'_>) -> Result<Value
 }
 
 pub(super) fn tool() -> Value {
-    json!({"name":TOOL,"description":format!("{}Order ONE naval invasion of an enemy coastal state for land units: the army's card selects it (or a box selection takes exactly the named `divisions` standing in one state), the battle plan toolbar's naval invasion button (with_harbor:true picks the harbour variant), a left click on the source state's centre, a right click on the destination state's centre, Return. One deliberate order per call, nothing is repeated. Aim: the Find view centres each state and the click goes to the centre plus an optional pixel offset ([dx,dy], within 350); a centre that is not a valid port or coast needs an offset. The game needs convoys, preparation days and naval dominance (read the army card). Typed refusals before input: own_state, enemy_required (the state's owner or controller is not at war with us; before_war:true attempts the order anyway, a probe: the game's read-back decides and before_war_not_taken says it did not take it), not_coastal, source_not_coastal, no_transports (no convoys), no_such_army, no_such_division, divisions_not_together, divisions_not_isolated, army_location_unknown, invalid_target; while driving selection_mismatch, button_disabled, input_readback_failed (the drawing is cancelled with Escape). Verified by more battle plan orders on the army or divisions heading for a province of the state. Result has validated:false.", kit::UNVALIDATED),
+    json!({"name":TOOL,"description":format!("{}Order ONE naval invasion of an enemy coastal state for land units: the army's card selects it (or a box selection takes exactly the named `divisions` standing in one state), the battle plan toolbar's naval invasion button (with_harbor:true picks the harbour variant), a left click on the source state's centre, a right click on the destination state's centre, Return. One deliberate order per call, nothing is repeated. Aim: the Find view centres each state and the click goes to the centre plus an optional pixel offset ([dx,dy], within 350); a centre that is not a valid port or coast needs an offset. The game needs convoys, preparation days and naval dominance (read the army card). Typed refusals before input: own_state, enemy_required (the state's owner or controller is not at war with us; before_war:true attempts the order anyway, a probe: the game's read-back decides and before_war_not_taken says it did not take it), not_coastal, source_not_coastal, no_transports (no convoys), no_such_army, no_such_division, divisions_not_together, divisions_not_isolated, army_location_unknown, invalid_target; while driving selection_mismatch, button_disabled, input_readback_failed (the drawing is cancelled with Escape). Verified by more battle plan orders on the army or divisions heading for a province of the state, read again after the drawing is left with Escape (an order the game did not keep is order_not_kept, or before_war_not_taken for a pre-war order). The preparation is not read from memory: the army card's plan button shows it. Result has validated:false.", kit::UNVALIDATED),
         "inputSchema":{"type":"object","properties":{"state_id":{"type":"integer","minimum":1,"maximum":4095},
             "army":{"type":"string","maxLength":128},
             "divisions":{"type":"array","items":{"type":"string"},"minItems":1,"maxItems":40},

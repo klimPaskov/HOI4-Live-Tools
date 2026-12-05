@@ -1380,6 +1380,32 @@ fn invasion_step(
                 );
                 return Ok(None);
             };
+            // The order must still be in the army's plan: hoi4_armies reads the same order
+            // lists the tool counted (battle_plan_orders 0 = gone). A lapsed pre-war order
+            // means the game does not keep one: wait for the declaration; a lapsed order at war
+            // is drawn again. Not judged when the field is unread.
+            if row["battle_plan_orders"].as_i64() == Some(0) && row["plan_executing"] != json!(true)
+            {
+                state.done.remove(&format!("inv:{id}:ordered:{army}"));
+                let pre_war = !entry["execute_when"].is_null()
+                    && !state.done.contains_key(&format!("inv:{id}:declared"));
+                if pre_war {
+                    state.done.insert(format!("inv:{id}:prewar_refused"), now);
+                }
+                note(
+                    state,
+                    &label,
+                    format!(
+                        "{army}'s invasion order is gone from its plan (hoi4_armies battle_plan_orders 0); {}",
+                        if pre_war {
+                            "no pre-war order kept: the order waits for the declaration"
+                        } else {
+                            "it is drawn again"
+                        }
+                    ),
+                );
+                return Ok(None);
+            }
             if row["plan_executing"] == json!(true) {
                 state.done.insert(format!("inv:{id}:exec:{army}"), now);
                 note(state, &label, format!("{army} executing"));
@@ -5033,6 +5059,17 @@ mod tests {
                 if let Some(code) = self.refuse.borrow().get(name) {
                     return Err(Error::new(code, "refused by the fake"));
                 }
+                // a placed invasion order is in the army's plan (hoi4_armies counts it)
+                if name == "hoi4_naval_invasion" {
+                    if let Some(roster) = self.replies.borrow_mut().get_mut("hoi4_armies") {
+                        if let Some(rows) = roster["armies"].as_array_mut() {
+                            for row in rows.iter_mut().filter(|r| r["army"] == args["army"]) {
+                                let n = row["battle_plan_orders"].as_i64().unwrap_or(0);
+                                row["battle_plan_orders"] = json!(n + 1);
+                            }
+                        }
+                    }
+                }
                 return Ok(json!({"receipt": {"status": "Verified"}}));
             }
             Ok(self
@@ -7167,6 +7204,48 @@ mod tests {
     #[test]
     fn s2aw_weser_prewar_order_refused_waits_for_the_declaration() {
         s2aw_weser_replay(false);
+    }
+
+    /// 297P (t297p, 5 Dec 2026): the pre-war order was Verified, and hoi4_armies read 0 orders
+    /// two seconds later. A lapsed pre-war order means the game keeps none: wait for the
+    /// declaration (no abort, no re-order before it); at war the order is drawn again.
+    #[test]
+    fn a_lapsed_invasion_order_is_seen_and_handled() {
+        let tools = fake(vec![
+            ("hoi4_overview", json!({"player": "GER"})),
+            ("hoi4_armies", invader(59, false)),
+            ("hoi4_states", landing("NOR")),
+        ]);
+        let plan = json!({"invasions": [{"id": "p", "from_state": 59, "target_state": 110,
+            "armies": ["Seelöwe"], "prepare_days": 50, "execute_when": "date >= 1950.1.1"}]});
+        let mut state = State::default();
+        let at = |state: &mut State, d: i64, plan: &Value| {
+            let now = START + d * DAY;
+            invasion_step(clocked(state, now), &tools, plan, "l", now).unwrap()
+        };
+        assert!(at(&mut state, 0, &plan)
+            .unwrap()
+            .contains("from 59 to state 110: true"));
+        assert_eq!(actions(&tools)[0].1["before_war"], true);
+        // the order is gone from the army's plan
+        tools.reply("hoi4_armies", invader(59, false));
+        assert_eq!(at(&mut state, 1, &plan), None);
+        assert!(state.done.contains_key("inv:p:prewar_refused"));
+        assert!(!state.done.contains_key("inv:p:ordered:Seelöwe"));
+        assert!(state.military.notes["invasion:p"].contains("is gone from its plan"));
+        assert_eq!(at(&mut state, 30, &plan), None);
+        assert_eq!(
+            actions(&tools).len(),
+            1,
+            "no re-order before the declaration"
+        );
+        // declared: the ordinary order
+        let mut declared = plan.clone();
+        declared["invasions"][0]["execute_when"] = json!("");
+        let out = at(&mut state, 31, &declared).unwrap();
+        assert!(out.contains("from 59 to state 110: true"));
+        assert!(actions(&tools)[1].1.get("before_war").is_none());
+        assert!(!state.done.contains_key("inv:p:aborted"));
     }
 
     #[test]
