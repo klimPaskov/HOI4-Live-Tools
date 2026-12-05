@@ -3845,7 +3845,261 @@ pub(super) fn stations(
         }
         return Ok(Some(line));
     }
+    feed_stations(state, tools, plan, roster, wars, reserve, lease, now)
+}
+
+/// Game hours an army whose station was widened is left to walk before its station is judged
+/// again (seat 240's one sample, pr193b: a division routed on 02.17 stood at its station by 02.25).
+const STATION_WALK: GameHour = 7 * DAY;
+
+/// One province's supply as hoi4_supply reads it: (state, headroom).
+type ProvinceSupply = HashMap<i64, (i64, f64)>;
+
+/// The provinces of a hoi4_supply read (only where own divisions stand), or None when the read
+/// carries no supply figures (`supply_available` false, or every province at zero: the game was
+/// rebuilding its supply map, pr6b 1939.03.03 read 0.0 in all 40 provinces); pure.
+pub(super) fn province_supply(read: &Value) -> Option<ProvinceSupply> {
+    if read["supply_available"] == json!(false) {
+        return None;
+    }
+    let rows = list(read, "provinces");
+    if rows.is_empty()
+        || rows
+            .iter()
+            .all(|p| p["supply"].as_f64().unwrap_or(0.0) <= 0.0)
+    {
+        return None;
+    }
+    Some(
+        rows.iter()
+            .filter_map(|p| {
+                Some((
+                    p["province_id"].as_i64()?,
+                    (p["state_id"].as_i64()?, p["headroom"].as_f64()?),
+                ))
+            })
+            .collect(),
+    )
+}
+
+/// What a station is short of: over the provinces where the army's divisions stand with
+/// negative headroom, the summed shortfall, the divisions of the army there, and the least supply
+/// need of one of them (the computed margin: a shortfall under one division's draw is noise of
+/// the day's supply, and no march clears less than one division). Pure.
+pub(super) fn station_short(
+    read: &Value,
+    provinces: &ProvinceSupply,
+    army: &str,
+    settling: &dyn Fn(i64) -> bool,
+) -> (f64, usize, f64, Vec<i64>) {
+    let mut short: HashMap<i64, f64> = HashMap::new();
+    let (mut n, mut least) = (0usize, f64::INFINITY);
+    for d in list(read, "divisions")
+        .iter()
+        .filter(|d| text(&d["army"]) == army)
+    {
+        let Some(pid) = d["province_id"].as_i64().filter(|p| !settling(*p)) else {
+            continue;
+        };
+        if let Some((_, h)) = provinces.get(&pid).filter(|(_, h)| *h < 0.0) {
+            short.insert(pid, -h);
+            n += 1;
+            if let Some(need) = d["supply_need"].as_f64().filter(|x| *x > 0.0) {
+                least = least.min(need);
+            }
+        }
+    }
+    let mut ids: Vec<i64> = short.keys().copied().collect();
+    ids.sort_unstable();
+    (short.values().sum(), n, least, ids)
+}
+
+/// The own state that widens a station short of `need` supply: the nearest state (to the
+/// station's centre) whose read provinces hold at least `need` of headroom, else the nearest own
+/// state where no own division stands (no read: nothing there draws on it); never a state in
+/// `have`, never one whose read headroom cannot take the need. Distances from the state centres;
+/// a state without a centre is never chosen. Pure.
+pub(super) fn widen_to(
+    centres: &HashMap<i32, (f64, f64)>,
+    own: &[i64],
+    have: &[i64],
+    provinces: &ProvinceSupply,
+    need: f64,
+) -> Option<i64> {
+    let at: Vec<(f64, f64)> = have
+        .iter()
+        .filter_map(|s| centres.get(&(*s as i32)).copied())
+        .collect();
+    if at.is_empty() {
+        return None;
+    }
+    let (cx, cz) = (
+        at.iter().map(|p| p.0).sum::<f64>() / at.len() as f64,
+        at.iter().map(|p| p.1).sum::<f64>() / at.len() as f64,
+    );
+    let mut room: HashMap<i64, f64> = HashMap::new();
+    for (s, h) in provinces.values() {
+        *room.entry(*s).or_default() += h;
+    }
+    own.iter()
+        .filter(|s| !have.contains(s))
+        .filter_map(|s| {
+            let (x, z) = centres.get(&(*s as i32))?;
+            let d = (x - cx).powi(2) + (z - cz).powi(2);
+            match room.get(s) {
+                Some(r) if *r >= need => Some((0u8, d, *s)),
+                Some(_) => None,
+                None => Some((1u8, d, *s)),
+            }
+        })
+        .min_by(|a, b| a.0.cmp(&b.0).then(a.1.total_cmp(&b.1)).then(a.2.cmp(&b.2)))
+        .map(|(_, _, s)| s)
+}
+
+/// STATIONING BY SUPPLY (builder 275, 5 Dec 2026): in peace a standing army's station is its own
+/// decision, judged by the game's supply, not a side effect of its membership. The game spreads
+/// an area defence over its states' key provinces; when the provinces where a stationed army's
+/// divisions stand are overdrawn by more than one of its divisions draws (`station_short`), the
+/// army takes a second area defence over the nearest own state whose read headroom takes the
+/// shortfall, else the nearest own state no own division stands in (`widen_to`): the game then
+/// splits the army's divisions between its two orders, and the station is fed. Of several short
+/// stations the army with most divisions in the overdrawn provinces goes first; one order per
+/// call. No churn: a state is only ever added (never taken back), at most STATION_STATES states
+/// an army, and a widened army is judged again only after STATION_WALK (its divisions walk).
+/// The same peace gates as `stations` (an army under an operation's, the war step's or the
+/// player's orders is stationed by them), and only an army whose every order is an area defence
+/// (its station). pr6b (1938.09.16-1939.03.10): Armee Süd's 24 and Panzergruppe Ost's 14
+/// divisions both held state 67 alone, province 479 went 6/-1.5 -> 8/-1.0..-3.5 -> 10/-5.3 and
+/// nothing thinned it. `war.stations: false` turns it off with the stations.
+#[allow(clippy::too_many_arguments)]
+fn feed_stations(
+    state: &mut State,
+    tools: &dyn Tools,
+    plan: &Value,
+    roster: &Value,
+    wars: &Value,
+    reserve: &[String],
+    lease: &str,
+    now: GameHour,
+) -> Result<Option<String>> {
+    if state.skipped(now, "feedst", "x") {
+        return Ok(None);
+    }
+    let mut stationed: Vec<String> = area_held(roster)
+        .into_iter()
+        .filter(|n| {
+            !state.op_owned.contains_key(n)
+                && !reserve.contains(n)
+                && !state.skipped(now, "feedst", n)
+                && !state.war_move.contains(n)
+                && !state.war_rest.contains_key(n)
+                && !state.war_stage.contains_key(&format!("guard:{n}"))
+                && !super::plan_encircle::committed(state, n)
+                && !in_contact(roster, wars, n)
+        })
+        .collect();
+    if stationed.is_empty() {
+        return Ok(None);
+    }
+    stationed.sort();
+    let read = tools.call("hoi4_supply", &json!({}))?;
+    let Some(provinces) = province_supply(&read) else {
+        return Ok(None);
+    };
+    // a province a widened station is leaving is judged again only after the walk (the army
+    // sharing it waits for the first one's divisions to go)
+    let settling = |p: i64| state.skipped(now, "feedprov", &p.to_string());
+    let mut short: Vec<(String, f64, usize, Vec<i64>)> = stationed
+        .iter()
+        .filter_map(|n| {
+            let (s, k, least, ps) = station_short(&read, &provinces, n, &settling);
+            (k > 0 && least.is_finite() && s >= least).then(|| (n.clone(), s, k, ps))
+        })
+        .collect();
+    if short.is_empty() {
+        state.skip(now, "feedst", "x", DAY);
+        return Ok(None);
+    }
+    short.sort_by(|a, b| b.2.cmp(&a.2).then(a.0.cmp(&b.0)));
+    let me = player(tools, plan);
+    learn_centres(state, tools, std::slice::from_ref(&me));
+    let own: Vec<i64> = tools
+        .call("hoi4_states", &json!({"query": me, "owned_only": true}))
+        .map(|r| {
+            list(&r, "states")
+                .iter()
+                .filter(|s| text(&s["owner"]) == me && text(&s["controller"]) == me)
+                .filter_map(|s| s["state_id"].as_i64())
+                .collect()
+        })
+        .unwrap_or_default();
+    for (name, need, k, overdrawn) in short {
+        let Some(row) = army_row(roster, &name) else {
+            continue;
+        };
+        let mut have = standing_states(row);
+        let pre = format!("stationx:{name}:");
+        have.extend(
+            state
+                .done
+                .keys()
+                .filter_map(|key| key.strip_prefix(&pre)?.parse::<i64>().ok()),
+        );
+        have.sort_unstable();
+        have.dedup();
+        if have.len() >= STATION_STATES {
+            state.skip(now, "feedst", &name, STATION_WALK);
+            continue;
+        }
+        let Some(to) = widen_to(&state.centers, &own, &have, &provinces, need) else {
+            state.skip(now, "feedst", &name, STATION_WALK);
+            plan_manage_note(
+                state,
+                format!(
+                    "{name}'s station {have:?} is short {need:.1} supply ({k} division(s) overdrawn): no own state near it with room; railway or hub needed"
+                ),
+            );
+            continue;
+        };
+        state.done.insert(format!("{pre}{to}"), now);
+        state.skip(now, "feedst", &name, STATION_WALK);
+        for p in &overdrawn {
+            state.skip(now, "feedprov", &p.to_string(), STATION_WALK);
+        }
+        let what = format!(
+            "{name}'s station {have:?} is short {need:.1} supply ({k} division(s) where headroom is negative): it widens to state {to} (area defence; the game splits the army between its stations)"
+        );
+        return Ok(Some(order(
+            state,
+            tools,
+            lease,
+            "station",
+            &what,
+            "hoi4_army_area_defense",
+            json!({"army": name, "states": [to]}),
+        )?));
+    }
     Ok(None)
+}
+
+/// The armies with divisions whose every order is an area defence (a station: the game places
+/// their divisions); pure.
+pub(super) fn area_held(roster: &Value) -> HashSet<String> {
+    list(roster, "armies")
+        .iter()
+        .filter(|r| r["division_count"].as_i64().unwrap_or(0) > 0)
+        .filter(|r| {
+            let rows = list(r, "plan");
+            !rows.is_empty() && rows.iter().all(|o| text(&o["kind"]) == "area_defense")
+        })
+        .map(|r| text(&r["army"]).to_string())
+        .filter(|n| !n.is_empty())
+        .collect()
+}
+
+/// A digest note of the stations (plan_manage's notes, key "stations").
+fn plan_manage_note(state: &mut State, line: String) {
+    super::plan_manage::note(state, "stations", line);
 }
 
 /// The armies with divisions that carry no order of their own and stand in no army group whose
