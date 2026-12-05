@@ -11,6 +11,8 @@
 //! technology) reads as that reason. Rows: army_group_without_field_marshal,
 //! army_without_general, command_power_at_cap, political_power_unspent, doctrine_affordable,
 //! research_slot_idle, weak_formation_fielded (plan_divisions' judgement on the own templates),
+//! armour_gap (our main template's piercing against the largest armour our battles showed, or an
+//! armoured template pierced by the largest piercing seen; hoi4_sim versus "seen" with its fixes),
 //! special_project_facility_idle (a facility running nothing while a project of its kind is
 //! open or a scientist is free), trains_falling (the train stock falls and no line makes
 //! trains: logistics strikes or captures eat it; with fewer trains than the network needs
@@ -559,6 +561,16 @@ pub(super) fn derived(
     // formations: fielded templates worse than the plan's own (plan_divisions)
     if let Ok(read) = tools.call("hoi4_template_get", &json!({})) {
         let (read, _) = super::plan_divisions::with_exact_stats(tools, &read);
+        // armour against the enemy our battles showed (hoi4_sim versus "seen", FAIR)
+        let gaps = super::plan_divisions::armour_gap(tools, &read);
+        if !gaps.is_empty() {
+            open.push((
+                "armour_gap".to_string(),
+                gaps.join("; "),
+                "formations",
+                super::plan_manage::note_of(state, "formations").map(String::from),
+            ));
+        }
         let verdicts = super::plan_divisions::weak_templates(&read, plan);
         if !verdicts.is_empty() {
             let acting = plan["formations"]["act"] == json!(true);

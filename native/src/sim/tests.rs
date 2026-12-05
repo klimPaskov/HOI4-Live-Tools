@@ -80,6 +80,9 @@ impl Host for NoGame {
     fn run_dir(&self) -> Option<PathBuf> {
         None
     }
+    fn campaign(&self) -> bool {
+        false
+    }
 }
 
 fn ask(args: Value) -> Result<Value> {
@@ -432,4 +435,225 @@ fn recorded_template_get_rows_match_exactly() {
         }
     }
     assert!(n > 0);
+}
+
+// ---------------------------------------------------------------- build step 2: versus, SEEN
+
+/// A host with a game running: our battles from a fixed hoi4_battles read, a run folder, and
+/// the session kind.
+struct Fake {
+    game: PathBuf,
+    run: PathBuf,
+    battles: Value,
+    campaign: bool,
+    calls: std::cell::RefCell<Vec<Value>>,
+}
+impl Host for Fake {
+    fn tools(&self) -> Vec<Value> {
+        Vec::new()
+    }
+    fn call(&self, name: &str, args: &Value) -> Result<Value> {
+        self.calls
+            .borrow_mut()
+            .push(json!({"tool": name, "args": args}));
+        match name {
+            "hoi4_battles" => Ok(self.battles.clone()),
+            _ => Err(Error::new("not_running", name)),
+        }
+    }
+    fn content(&self) -> Option<(PathBuf, Vec<(String, PathBuf)>)> {
+        Some((self.game.clone(), Vec::new()))
+    }
+    fn run_dir(&self) -> Option<PathBuf> {
+        Some(self.run.clone())
+    }
+    fn campaign(&self) -> bool {
+        self.campaign
+    }
+}
+
+/// The game of the step 1 tests plus an anti-tank company our technologies unlock (`active = no`,
+/// enabled by `at1`), one they do not (`heavy_at`), and BBB with a tank division in its files.
+fn armour_game() -> Tree {
+    let t = game();
+    t.put(
+        "game/common/units/anti_tank.txt",
+        "sub_units = {\n anti_tank = {\n  active = no\n  group = support\n  max_strength = 0.6\n\
+         max_organisation = 20\n  manpower = 120\n  training_time = 120\n  need = { at_equipment = 12 }\n }\n\
+         heavy_at = {\n  active = no\n  group = support\n  max_strength = 0.6\n  max_organisation = 20\n\
+         manpower = 120\n  training_time = 120\n  need = { at_equipment = 24 }\n }\n}\n",
+    )
+    .put(
+        "game/common/units/equipment/anti_tank.txt",
+        "equipments = {\n at_equipment = {\n  is_archetype = yes\n  year = 1934\n }\n\
+         at_equipment_1 = {\n  archetype = at_equipment\n  year = 1936\n  ap_attack = 40\n  hard_attack = 10\n\
+         build_cost_ic = 4\n }\n at_equipment_2 = {\n  archetype = at_equipment\n  year = 1940\n\
+         ap_attack = 70\n  hard_attack = 20\n  build_cost_ic = 6\n }\n}\n",
+    )
+    .put(
+        "game/common/technologies/anti_tank.txt",
+        "technologies = {\n at1 = {\n  enable_equipments = { at_equipment_1 }\n  enable_subunits = { anti_tank }\n }\n\
+         at2 = {\n  enable_equipments = { at_equipment_2 }\n }\n heavy = {\n  enable_subunits = { heavy_at }\n }\n}\n",
+    )
+    .put(
+        "game/history/countries/AAA - Aland.txt",
+        "set_technology = { infantry_weapons1 = 1 at1 = 1 }\n",
+    )
+    .put("game/history/countries/BBB - Bland.txt", "\n")
+    .put(
+        "game/history/units/BBB_1936.txt",
+        "division_template = {\n name = \"Tanks\"\n regiments = {\n  light_armor = { x = 0 y = 0 }\n\
+         light_armor = { x = 0 y = 1 }\n }\n}\n",
+    );
+    t
+}
+
+/// A hoi4_battles read in the shape battle_json writes: we attack BBB's tank division and a
+/// template its files do not have; a battle of two other countries (an `all` read) beside it.
+fn battle_read() -> Value {
+    let div = |tag: &str, t: &str| {
+        json!({"id": 1, "tag": tag, "template": t, "width": 4.0,
+        "strength": 90.0, "org": 30.0, "planning": 0.0, "supply": 1.0, "province": 11})
+    };
+    json!({"country": "AAA", "player": "AAA", "date": {"raw": 1, "iso": "1940-05-14"},
+        "list": [
+            {"id": 4411, "terrain": "plains", "hours": 12, "our_side": "attacker",
+             "attacker": {"engaged_divisions": [div("AAA", "Line")]},
+             "defender": {"engaged_divisions": [div("BBB", "Tanks"), div("BBB", "Tanks")],
+                          "reserve_divisions": [div("BBB", "Ghost")]}},
+            {"id": 4412, "terrain": "forest", "hours": 3, "our_side": null,
+             "attacker": {"engaged_divisions": [div("CCC", "Other")]},
+             "defender": {"engaged_divisions": [div("DDD", "Else")]}}]})
+}
+
+fn fake(t: &Tree, campaign: bool) -> Fake {
+    Fake {
+        game: t.0.join("game"),
+        run: t.0.join("run"),
+        battles: battle_read(),
+        campaign,
+        calls: Default::default(),
+    }
+}
+
+fn line_question(g: &Path, versus: Value) -> Value {
+    json!({"op": "division", "country": "AAA", "game_dir": g, "detail": true, "versus": versus,
+        "template": {"name": "Line", "regiments": {"infantry": 2, "light_armor": 1}, "support": ["engineer"]}})
+}
+
+#[test]
+fn the_seen_store_takes_only_the_enemies_of_our_own_battles() {
+    let mut store = seen::Store::new();
+    assert_eq!(seen::observe(&mut store, &battle_read()), 2);
+    let keys: Vec<_> = store.keys().cloned().collect();
+    assert_eq!(
+        keys,
+        vec![
+            ("BBB".to_string(), "Ghost".to_string()),
+            ("BBB".to_string(), "Tanks".to_string())
+        ]
+    );
+    let tanks = &store[&("BBB".to_string(), "Tanks".to_string())];
+    assert_eq!((tanks.divisions, tanks.last_battle), (2, 4411));
+    assert_eq!(tanks.last_seen, "1940-05-14");
+    // a second read of the same battle adds nothing new and counts no second battle
+    assert_eq!(seen::observe(&mut store, &battle_read()), 0);
+    assert_eq!(store[&("BBB".to_string(), "Tanks".to_string())].battles, 1);
+}
+
+#[test]
+fn a_tank_division_seen_in_our_battle_gives_the_gap_and_the_cheapest_fix() {
+    let t = armour_game();
+    let h = fake(&t, true);
+    let out = call(
+        &h,
+        line_question(&h.game, json!("seen")).as_object().unwrap(),
+    )
+    .unwrap();
+    // FAIR: only our own battles were read
+    assert_eq!(
+        h.calls.borrow()[0],
+        json!({"tool": "hoi4_battles", "args": {"divisions": true}})
+    );
+    let v = &out["stats"]["versus"];
+    // our piercing 0.4 x 12 + 0.6 x (4+4+12+4)/4 = 8.4 against BBB's armour 10: ratio 0.84
+    assert_eq!(v["our_piercing"], json!(8.4));
+    assert_eq!(v["enemy_armor"], json!(10.0));
+    assert_eq!(v["our_tier"], json!(0.8));
+    assert_eq!(v["their_tier"], json!(1.0));
+    assert_eq!(v["unresolved"], json!(["BBB/Ghost"]));
+    // the unlocked anti-tank company reaches full damage; heavy_at (no technology) and a fourth
+    // battalion (no tier gained) are not offered; the better gun's technology comes second
+    let fixes = v["fixes"].as_array().unwrap();
+    assert_eq!(fixes[0]["change"], json!("add support company anti_tank"));
+    assert_eq!(fixes[0]["tier"], json!(1.0));
+    assert!(fixes
+        .iter()
+        .all(|f| !f["change"].as_str().unwrap().contains("heavy_at")));
+    assert!(out["versus"]
+        .as_str()
+        .unwrap()
+        .contains("armour 10 of BBB/Tanks (battle 4411, 1940-05-14)"));
+    // the store is kept in the run folder
+    assert!(seen::load(&h.run).contains_key(&("BBB".to_string(), "Tanks".to_string())));
+}
+
+#[test]
+fn the_better_gun_is_named_by_the_technology_that_enables_it() {
+    let t = armour_game();
+    let h = fake(&t, false);
+    let q = json!({"op": "division", "country": "AAA", "game_dir": h.game, "detail": true,
+        "versus": {"armor": 60, "piercing": 0},
+        "template": {"name": "AT", "regiments": {"infantry": 2}, "support": ["anti_tank"]}});
+    let out = call(&h, q.as_object().unwrap()).unwrap();
+    let fixes = out["stats"]["versus"]["fixes"].as_array().unwrap().clone();
+    assert!(
+        fixes
+            .iter()
+            .any(|f| f["change"] == json!("research at2 (at_equipment -> at_equipment_2)")),
+        "{fixes:?}"
+    );
+}
+
+#[test]
+fn fair_refuses_an_enemy_template_outside_the_files_and_the_seen_store() {
+    let t = armour_game();
+    let q = |h: &Fake| {
+        call(
+            h,
+            line_question(&h.game, json!({"country": "BBB", "template": "Ghost"}))
+                .as_object()
+                .unwrap(),
+        )
+    };
+    let e = q(&fake(&t, true)).unwrap_err();
+    assert_eq!(e.code, "fair_rule_refused");
+    assert!(e.message.contains("fair.hidden_intel"));
+    // testing: the same question is only unknown
+    assert_eq!(q(&fake(&t, false)).unwrap_err().code, "template_unknown");
+    // the files' template answers in a campaign
+    let ok = call(
+        &fake(&t, true),
+        line_question(
+            &t.0.join("game"),
+            json!({"country": "BBB", "template": "Tanks"}),
+        )
+        .as_object()
+        .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(ok["stats"]["versus"]["enemy_armor"], json!(10.0));
+}
+
+#[test]
+fn nothing_seen_is_said_not_guessed() {
+    let t = armour_game();
+    let mut h = fake(&t, true);
+    h.battles = json!({"date": {"iso": "1936-01-01"}, "list": []});
+    let e = call(
+        &h,
+        line_question(&h.game, json!("seen")).as_object().unwrap(),
+    )
+    .unwrap_err();
+    assert_eq!(e.code, "nothing_seen");
 }

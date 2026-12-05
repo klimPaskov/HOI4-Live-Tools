@@ -116,6 +116,10 @@ pub struct Unit {
     pub logistic: Stats,
     pub transport: Option<String>,
     pub affects_speed: bool,
+    /// The sub-unit's `group` (infantry, mobile, armor, support, ...).
+    pub group: String,
+    /// `active = no`: only a technology's `enable_subunits` makes it available.
+    pub inactive: bool,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -171,6 +175,8 @@ pub struct Data {
     pub upgrades: BTreeMap<String, Module>,
     pub techs: BTreeMap<String, Blocks>,
     pub enables: BTreeMap<String, Vec<String>>,
+    /// technology -> the sub-units its `enable_subunits` makes available
+    pub enables_units: BTreeMap<String, Vec<String>>,
     pub doctrines: BTreeMap<String, Doctrine>,
 }
 
@@ -212,6 +218,8 @@ impl Data {
                             logistic: stats_of(body, &LOGISTIC),
                             transport: first_str(body, "transport").map(str::to_string),
                             affects_speed: first_str(body, "affects_speed") != Some("no"),
+                            group: first_str(body, "group").unwrap_or("").to_string(),
+                            inactive: first_str(body, "active") == Some("no"),
                         },
                     );
                 }
@@ -289,6 +297,9 @@ impl Data {
                     d.techs.insert(name.to_string(), blocks);
                     if let Some(en) = first(body, "enable_equipments").filter(|n| n.is_block()) {
                         d.enables.insert(name.to_string(), bare(en.block()));
+                    }
+                    if let Some(en) = first(body, "enable_subunits").filter(|n| n.is_block()) {
+                        d.enables_units.insert(name.to_string(), bare(en.block()));
                     }
                 }
             }
@@ -374,6 +385,28 @@ impl Data {
     }
     pub fn cost(&self, key: &str) -> Option<f64> {
         self.chain(key).iter().find_map(|k| self.equipment[*k].cost)
+    }
+
+    /// A sub-unit the Division Designer offers with these technologies: active in its file, or
+    /// enabled by a held technology's `enable_subunits`.
+    pub fn unit_unlocked(&self, unit: &str, techs: &BTreeSet<String>) -> bool {
+        self.units.get(unit).is_some_and(|u| {
+            !u.inactive
+                || techs.iter().any(|t| {
+                    self.enables_units
+                        .get(t)
+                        .is_some_and(|v| v.iter().any(|x| x == unit))
+                })
+        })
+    }
+
+    /// The technologies whose `enable_equipments` name this equipment key.
+    pub fn enabling_techs(&self, key: &str) -> Vec<&str> {
+        self.enables
+            .iter()
+            .filter(|(_, v)| v.iter().any(|x| x == key))
+            .map(|(t, _)| t.as_str())
+            .collect()
     }
 
     /// The newest variant (by year, then name) of an archetype the technologies enable.

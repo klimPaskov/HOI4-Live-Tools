@@ -11,7 +11,9 @@
 pub mod content;
 pub mod defines;
 pub mod division;
+pub mod seen;
 pub mod units;
+pub mod versus;
 
 use crate::error::{Error, Result};
 use crate::testplan::Host;
@@ -30,7 +32,7 @@ pub const TOOL: &str = "hoi4_sim";
 pub const MODEL: &str = "division-1";
 
 pub fn tool() -> Value {
-    json!({"name": TOOL, "description": "Mathematical answers from the loaded game's and mods' files (no input, no lease, never pauses; constants read from the files at run time, never typed in). op division: exact division statistics of a template: width, HP, organisation, soft/hard/air attack, defence, breakthrough, armour, piercing, hardness, speed, supply, fuel, manpower, training days, IC and equipment need. template: an own template's name (read live with our held equipment, technologies and doctrines), a template of `country`'s history files by name, or {regiments: [[unit,..],..] or {unit: n}, support: [..]}. Battalion = per-piece stats of its needed equipment x (1 + own factor) x (1 + technology/doctrine factors); the division sums, organisation is the mean of every sub-unit, armour and piercing weight the best battalion by the defines NMilitary.ARMOR_VS_AVERAGE / PEN_VS_AVERAGE. versus: {armor, piercing} or {template, country}: the piercing tiers both ways (NMilitary.PIERCING_THRESHOLDS). The answer is six lines: result, cost, versus, uncertainty (what is not modelled or needs an experiment), provenance (file-group hashes) and a record id; detail:true adds the numbers.",
+    json!({"name": TOOL, "description": "Mathematical answers from the loaded game's and mods' files (no input, no lease, never pauses; constants read from the files at run time, never typed in). op division: exact division statistics of a template: width, HP, organisation, soft/hard/air attack, defence, breakthrough, armour, piercing, hardness, speed, supply, fuel, manpower, training days, IC and equipment need. template: an own template's name (read live with our held equipment, technologies and doctrines), a template of `country`'s history files by name, or {regiments: [[unit,..],..] or {unit: n}, support: [..]}. Battalion = per-piece stats of its needed equipment x (1 + own factor) x (1 + technology/doctrine factors); the division sums, organisation is the mean of every sub-unit, armour and piercing weight the best battalion by the defines NMilitary.ARMOR_VS_AVERAGE / PEN_VS_AVERAGE. versus: \"seen\" (the enemy templates our own battles showed, from their files), {armor, piercing} or {template, country}: the piercing tiers both ways (NMilitary.PIERCING_THRESHOLDS) and, when ours is below full damage, the cheapest fixes the files offer (a support company or battalion our technologies unlock, or the technology of a better gun). The answer is six lines: result, cost, versus, uncertainty (what is not modelled or needs an experiment), provenance (file-group hashes) and a record id; detail:true adds the numbers.",
         "inputSchema": {"type": "object", "properties": {
             "op": {"type": "string", "enum": ["division"]},
             "template": {"description": "own template name, a history template name with country, or {regiments, support}", "anyOf": [
@@ -43,7 +45,8 @@ pub fn tool() -> Value {
             "doctrines": {"type": "array", "items": {"type": "string"}, "maxItems": 100, "description": "grand and sub doctrines (replaces the state's)"},
             "rewards": {"description": "doctrine mastery rewards: names, or \"all\"", "anyOf": [
                 {"type": "array", "items": {"type": "string"}}, {"type": "string", "enum": ["all"]}]},
-            "versus": {"type": "object", "description": "{armor, piercing} numbers, or {template, country} from the files"},
+            "versus": {"description": "\"seen\": the largest armour and piercing of the enemy templates our own battles showed (hoi4_battles, resolved from their history files; FAIR), {armor, piercing} numbers, or {template, country} from the files (in a campaign only these: fair.hidden_intel)", "anyOf": [
+                {"type": "string", "enum": ["seen"]}, {"type": "object"}]},
             "game_dir": {"type": "string", "description": "the game folder (default: the running game's)"},
             "mods": {"type": "array", "items": {"type": "string"}, "description": "mod folders in load order (default: the running game's enabled mods)"},
             "detail": {"type": "boolean", "description": "add the full numbers"},
@@ -168,6 +171,40 @@ pub enum Versus {
         label: String,
     },
     Template(Box<Question>),
+    /// the SEEN store resolved from the files
+    Seen(versus::Enemy),
+}
+
+impl Versus {
+    fn enemy(&self, g: &Game) -> Result<versus::Enemy> {
+        Ok(match self {
+            Versus::Numbers {
+                armor,
+                piercing,
+                label,
+            } => versus::Enemy {
+                armor: *armor,
+                armor_from: label.clone(),
+                piercing: *piercing,
+                piercing_from: label.clone(),
+                unresolved: Vec::new(),
+                seen: 0,
+            },
+            Versus::Template(q) => {
+                let (d, _, _) = compute(g, q)?;
+                let label = format!("{} ({})", q.name, q.country.as_deref().unwrap_or("files"));
+                versus::Enemy {
+                    armor: d.armor,
+                    armor_from: label.clone(),
+                    piercing: d.piercing,
+                    piercing_from: label,
+                    unresolved: Vec::new(),
+                    seen: 0,
+                }
+            }
+            Versus::Seen(e) => e.clone(),
+        })
+    }
 }
 
 fn strs(v: &Value) -> Vec<String> {
@@ -587,8 +624,11 @@ pub fn answer(g: &Game, q: &Question, versus: Option<&Versus>, detail: bool) -> 
     out.insert("template".into(), json!(q.name));
     out.insert("result".into(), json!(result));
     out.insert("cost".into(), json!(cost));
+    let mut vdetail = Value::Null;
     if let Some(v) = versus {
-        out.insert("versus".into(), json!(versus_line(g, &d, v)?));
+        let (line, det) = versus::check(g, q, &d, &v.enemy(g)?)?;
+        out.insert("versus".into(), json!(line));
+        vdetail = det;
     }
     out.insert("uncertainty".into(), json!(unc.join("; ")));
     let hashes: Vec<String> = g
@@ -632,6 +672,9 @@ pub fn answer(g: &Game, q: &Question, versus: Option<&Versus>, detail: bool) -> 
             .collect::<Vec<_>>());
         st["techs"] = json!(q.techs.len());
         st["doctrines"] = json!(q.doctrines);
+        if !vdetail.is_null() {
+            st["versus"] = vdetail;
+        }
         out.insert("stats".into(), st);
     }
     Ok(Value::Object(out))
@@ -642,35 +685,6 @@ fn canonical(q: &Question) -> Value {
         "held_designs": q.held_designs.iter().map(|(k, v)| (k.clone(), format!("{v:?}"))).collect::<BTreeMap<_, _>>(),
         "techs": q.techs, "doctrines": q.doctrines, "rewards": q.rewards, "all_rewards": q.all_rewards,
         "country": q.country})
-}
-
-fn versus_line(g: &Game, ours: &division::Division, v: &Versus) -> Result<String> {
-    let (armor, piercing, label) = match v {
-        Versus::Numbers {
-            armor,
-            piercing,
-            label,
-        } => (*armor, *piercing, label.clone()),
-        Versus::Template(q) => {
-            let (d, _, _) = compute(g, q)?;
-            (
-                d.armor,
-                d.piercing,
-                format!("{} ({})", q.name, q.country.as_deref().unwrap_or("files")),
-            )
-        }
-    };
-    let (Some(t), Some(dv)) = (g.defines.nums(THRESHOLDS), g.defines.nums(DAMAGE)) else {
-        return Ok(format!(
-            "unknown_define {THRESHOLDS} / {DAMAGE}: no piercing tiers"
-        ));
-    };
-    let ours_t = division::pierce_tier(ours.piercing, armor, &t, &dv);
-    let theirs_t = division::pierce_tier(piercing, ours.armor, &t, &dv);
-    Ok(format!(
-        "our pierce {} vs {label} armour {}: {} of our damage; their pierce {} vs our armour {}: {} of theirs",
-        fmt(ours.piercing), fmt(armor), fmt(ours_t), fmt(piercing), fmt(ours.armor), fmt(theirs_t)
-    ))
 }
 
 fn folders(host: &dyn Host, args: &Map<String, Value>) -> Result<(PathBuf, Vec<PathBuf>)> {
@@ -739,6 +753,31 @@ pub fn call(host: &dyn Host, args: &Map<String, Value>) -> Result<Value> {
     let q = resolve(live.then_some(host), &g, tpl, args, true)?;
     let versus = match args.get("versus") {
         None => None,
+        Some(Value::String(s)) if s == "seen" => {
+            let store = observe_seen(host)?;
+            let e = versus::from_seen(&g, &store).ok_or_else(|| {
+                Error::new(
+                    "nothing_seen",
+                    format!(
+                        "versus seen: no enemy template of our battles resolves from the files ({} seen{})",
+                        store.len(),
+                        if store.is_empty() {
+                            String::new()
+                        } else {
+                            format!(
+                                ": {}",
+                                store
+                                    .keys()
+                                    .map(|(t, n)| format!("{t}/{n}"))
+                                    .collect::<Vec<_>>()
+                                    .join(", ")
+                            )
+                        }
+                    ),
+                )
+            })?;
+            Some(Versus::Seen(e))
+        }
         Some(v) if v["armor"].is_number() || v["piercing"].is_number() => Some(Versus::Numbers {
             armor: v["armor"].as_f64().unwrap_or(0.0),
             piercing: v["piercing"].as_f64().unwrap_or(0.0),
@@ -750,15 +789,27 @@ pub fn call(host: &dyn Host, args: &Map<String, Value>) -> Result<Value> {
                 a.insert("country".into(), c.clone());
             }
             a.insert("state".into(), json!("start"));
-            Some(Versus::Template(Box::new(resolve(
-                None,
-                &g,
-                &v["template"],
-                &a,
-                false,
-            )?)))
+            match resolve(None, &g, &v["template"], &a, false) {
+                Ok(q) => Some(Versus::Template(Box::new(q))),
+                // DESIGN 7: in a campaign an enemy template comes only from the public files or
+                // the SEEN store; a name in neither is hidden intelligence
+                Err(e) if e.code == "template_unknown" && host.campaign() => {
+                    return Err(Error::new(
+                        "fair_rule_refused",
+                        format!(
+                            "fair.hidden_intel: in a campaign an enemy template comes only from its history files or from our battles (versus \"seen\"); {} (no template is read from another country's memory)",
+                            e.message
+                        ),
+                    ))
+                }
+                Err(e) => return Err(e),
+            }
         }
-        Some(_) => return Err(bad("versus takes {armor, piercing} or {template, country}")),
+        Some(_) => {
+            return Err(bad(
+                "versus takes \"seen\", {armor, piercing} or {template, country}",
+            ))
+        }
     };
     let detail = args.get("detail").and_then(Value::as_bool).unwrap_or(false);
     let out = answer(&g, &q, versus.as_ref(), detail)?;
@@ -768,6 +819,22 @@ pub fn call(host: &dyn Host, args: &Map<String, Value>) -> Result<Value> {
         }
     }
     Ok(out)
+}
+
+/// The SEEN store of this run, updated from a `hoi4_battles` read of OUR battles (never `all`
+/// or `country`: FAIR) when the game runs; kept in RUN/sim/seen.json.
+fn observe_seen(host: &dyn Host) -> Result<seen::Store> {
+    let run = host.run_dir();
+    let mut store = run.as_deref().map(seen::load).unwrap_or_default();
+    if host.content().is_some() {
+        if let Ok(read) = host.call("hoi4_battles", &json!({"divisions": true})) {
+            seen::observe(&mut store, &read);
+            if let Some(r) = run.as_deref() {
+                seen::save(r, &store);
+            }
+        }
+    }
+    Ok(store)
 }
 
 /// The record envelope shared with learned/lessons (id, statement, evidence), appended to

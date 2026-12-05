@@ -64,6 +64,23 @@ class Arithmetic(unittest.TestCase):
         self.assertEqual(ds.parse_counts("inf:3,gun"), ["inf", "inf", "inf", "gun"])
 
 
+class Piercing(unittest.TestCase):
+    def test_the_tier_steps_and_zero_armour(self):
+        t, v = [1.0, 0.75, 0.5, 0.0], [1.0, 0.8, 0.65, 0.5]
+        self.assertEqual(ds.pierce_tier(8.4, 10, t, v), 0.8)
+        self.assertEqual(ds.pierce_tier(10, 10, t, v), 1.0)
+        self.assertEqual(ds.pierce_tier(4, 10, t, v), 0.5)
+        self.assertEqual(ds.pierce_tier(1, 0, t, v), 1.0)
+
+    def test_weights_change_armour_and_piercing_only(self):
+        d = synthetic()
+        old = ds.division(d, ["tank", "inf"], [], {}, {})
+        new = ds.division(d, ["tank", "inf"], [], {}, {}, (0.4, 0.4))
+        self.assertEqual(old["armor"], round(0.3 * 20 + 0.7 * 10, 1))
+        self.assertEqual(new["armor"], round(0.4 * 20 + 0.6 * 10, 1))
+        self.assertEqual(old["soft_attack"], new["soft_attack"])
+
+
 class Helpers(unittest.TestCase):
     def test_date_gate_and_baseline_interpolation(self):
         self.assertEqual(lf._date_gate({"all": ["date >= 1938.3.1", "xp:army >= 20"]}), derive.day("1938.3.1"))
@@ -113,6 +130,25 @@ class InGame(unittest.TestCase):
         self.assertEqual(got["width"], 12)
         self.assertLess(abs(got["hp"] - 67) / 67, 0.02)
         self.assertLess(abs(got["soft_attack"] - 92) / 92, 0.03)
+
+    def test_the_defines_tables_and_weights_come_from_the_files(self):
+        self.assertEqual(derive.define_table(self.game, "PIERCING_THRESHOLDS"), [1.0, 0.75, 0.5, 0.0])
+        self.assertEqual(derive.define_table(self.game, "PIERCING_THRESHOLD_DAMAGE_VALUES"), [1.0, 0.8, 0.65, 0.5])
+        self.assertEqual(ds.weights_of(self.game), (0.4, 0.4))
+
+    def test_a_war_plan_gets_piercing_facts_both_ways(self):
+        out = lint_plan.lint(germany_at_war(), self.game)
+        rows = (out["facts"].get("force") or {}).get("piercing")
+        self.assertTrue(rows, "facts.force.piercing missing")
+        r = rows[0]
+        self.assertIn("enemy_armour", r)
+        self.assertIn("enemy_main", r)
+        for kind in ("line", "armour"):
+            if kind in r:
+                self.assertIn(r[kind]["our_tier"], (1.0, 0.8, 0.65, 0.5))
+        for f in out["findings"]:
+            if f["rule"] == "force.piercing":
+                self.assertIn("hoi4_sim", f["message"] if "message" in f else str(f))
 
     def test_a_war_plan_gets_firepower_facts_and_no_ai_yardstick(self):
         out = lint_plan.lint(germany_at_war(), self.game)

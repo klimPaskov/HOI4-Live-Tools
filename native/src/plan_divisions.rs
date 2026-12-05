@@ -235,6 +235,98 @@ pub(super) fn with_exact_stats(tools: &dyn Tools, read: &Value) -> (Value, Vec<S
     (out, faults)
 }
 
+/// The armour check of the fielded templates against the enemy our own battles have shown
+/// (`hoi4_sim` versus "seen": the enemy templates of our battles resolved from their history
+/// files, FAIR): one call per template that matters (the main template, by divisions, and every
+/// armoured one), then [`gap_rows`]. Empty while nothing seen resolves.
+pub(super) fn armour_gap(tools: &dyn Tools, read: &Value) -> Vec<String> {
+    let fielded: Vec<&Value> = list(read, "templates")
+        .iter()
+        .filter(|r| used(r) > 0 && width(r) > 0.0)
+        .collect();
+    let main = fielded
+        .iter()
+        .max_by_key(|r| used(r))
+        .map(|r| text(&r["template"]).to_string());
+    let mut answers = Vec::new();
+    for r in fielded {
+        let name = text(&r["template"]).to_string();
+        let armoured = r["division_stats"]["armor"]
+            .as_f64()
+            .is_some_and(|a| a > 0.0);
+        if Some(&name) != main.as_ref() && !armoured {
+            continue;
+        }
+        let Ok(a) = tools.call(
+            "hoi4_sim",
+            &json!({"op": "division", "template": r.clone(), "versus": "seen", "detail": true, "record": false}),
+        ) else {
+            // nothing seen yet (or no files): no row
+            return Vec::new();
+        };
+        answers.push((
+            name,
+            used(r),
+            a["stats"]["versus"].clone(),
+            a["record"].clone(),
+        ));
+    }
+    gap_rows(main.as_deref(), &answers)
+}
+
+/// The rows of the armour check; pure. The main template loses damage when its piercing tier
+/// against the largest armour seen is below full; an armoured template loses its armour when the
+/// largest piercing seen reaches full damage against it. Each row names the cheapest fixes hoi4_sim
+/// found in the files.
+pub(super) fn gap_rows(main: Option<&str>, answers: &[(String, u64, Value, Value)]) -> Vec<String> {
+    let mut out = Vec::new();
+    for (name, n, v, rec) in answers {
+        let (Some(ot), Some(tt), Some(full)) = (
+            v["our_tier"].as_f64(),
+            v["their_tier"].as_f64(),
+            v["full"].as_f64(),
+        ) else {
+            continue;
+        };
+        if Some(name.as_str()) == main && ot < full {
+            let fixes: Vec<String> = list(v, "fixes")
+                .iter()
+                .map(|f| {
+                    format!(
+                        "{} (piercing {}, tier {}, IC {:+.1} per division)",
+                        text(&f["change"]),
+                        f["piercing"],
+                        f["tier"],
+                        f["ic_added"].as_f64().unwrap_or(0.0)
+                    )
+                })
+                .collect();
+            out.push(format!(
+                "{name} ({n} divisions): piercing {} against armour {} of {}: {ot} of our damage{} (hoi4_sim {})",
+                v["our_piercing"],
+                v["enemy_armor"],
+                text(&v["enemy_armor_from"]),
+                if fixes.is_empty() {
+                    "; no fix in the unlocked units or the next guns: research or design a gun".to_string()
+                } else {
+                    format!("; cheapest fixes: {}", fixes.join("; "))
+                },
+                text(rec)
+            ));
+        }
+        if v["our_armor"].as_f64().is_some_and(|a| a > 0.0) && tt >= full {
+            out.push(format!(
+                "{name} ({n} divisions): armour {} is pierced by {} of {}: its armour bonus is lost; a heavier hull or armour upgrade (hoi4_sim {})",
+                v["our_armor"],
+                v["enemy_piercing"],
+                text(&v["enemy_piercing_from"]),
+                text(rec)
+            ));
+        }
+    }
+    out
+}
+
 /// One line per verdict for notes and the omissions row.
 pub(super) fn describe(v: &Verdict) -> String {
     match v.action {
@@ -676,5 +768,44 @@ mod tests {
         assert!(v.iter().all(
             |x| x.template != "Infanterie-Division (mot.)" && x.template != "Leichte Division"
         ));
+    }
+
+    /// The versus detail hoi4_sim gives (sim::tests::a_tank_division_seen_in_our_battle_...):
+    /// the main template under full damage names its fixes; a tank template pierced loses its
+    /// armour; a template at full both ways gives no row.
+    #[test]
+    fn the_armour_gap_names_the_main_template_and_pierced_tanks() {
+        let v = |ot: f64, tt: f64, armor: f64| {
+            json!({"our_tier": ot, "their_tier": tt, "full": 1.0, "our_piercing": 8.4,
+            "our_armor": armor, "enemy_armor": 42.0, "enemy_armor_from": "FRA/Division Cuirassee (battle 4411, 1940-05-14)",
+            "enemy_piercing": 30.0, "enemy_piercing_from": "FRA/Division Cuirassee (battle 4411, 1940-05-14)",
+            "fixes": [{"change": "add support company anti_tank", "piercing": 43.6, "tier": 1.0, "ic_added": 30.0}]})
+        };
+        let rows = gap_rows(
+            Some("Infanterie-Division"),
+            &[
+                (
+                    "Infanterie-Division".into(),
+                    84,
+                    v(0.5, 1.0, 0.0),
+                    json!("d-1"),
+                ),
+                ("Panzer-Division".into(), 6, v(1.0, 1.0, 16.0), json!("d-2")),
+                (
+                    "Leichte Division".into(),
+                    3,
+                    v(0.5, 0.5, 40.0),
+                    json!("d-3"),
+                ),
+            ],
+        );
+        assert_eq!(rows.len(), 2, "{rows:?}");
+        assert!(rows[0].starts_with("Infanterie-Division (84 divisions): piercing 8.4 against armour 42.0 of FRA/Division Cuirassee"));
+        assert!(rows[0].contains("cheapest fixes: add support company anti_tank (piercing 43.6, tier 1.0, IC +30.0 per division)"));
+        assert!(
+            rows[1].starts_with("Panzer-Division (6 divisions): armour 16.0 is pierced by 30.0")
+        );
+        // nothing below full: no row
+        assert!(gap_rows(Some("A"), &[("A".into(), 9, v(1.0, 0.5, 0.0), json!("d"))]).is_empty());
     }
 }

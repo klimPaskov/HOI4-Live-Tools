@@ -250,6 +250,12 @@ impl crate::testplan::Host for TestHost<'_> {
         let plan = self.commands?.plan_path()?;
         plan.parent().map(std::path::Path::to_path_buf)
     }
+    fn campaign(&self) -> bool {
+        self.commands.is_some_and(|c| {
+            crate::session_mode::of(c.plan_path().as_deref()).kind
+                == crate::session_mode::Kind::Campaign
+        })
+    }
 }
 /// Bounded whole-snapshot replacement for read-only construction tools, the same
 /// policy as action pre-input reads: only torn_read, at most four reads.

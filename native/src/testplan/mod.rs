@@ -52,6 +52,8 @@ pub trait Host {
     fn content(&self) -> Option<(PathBuf, Vec<(String, PathBuf)>)>;
     /// The run folder, if the server has one.
     fn run_dir(&self) -> Option<PathBuf>;
+    /// Whether the session is a campaign (session_mode.rs): FAIR input rules apply.
+    fn campaign(&self) -> bool;
 }
 
 static LAST: Mutex<Option<(String, PathBuf)>> = Mutex::new(None);
