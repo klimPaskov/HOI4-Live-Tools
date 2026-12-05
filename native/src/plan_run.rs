@@ -317,6 +317,10 @@ mod plan_air_volunteers;
 /// Airborne drops as a standing opportunity rule (`airborne`): reach, the air over the target, FAIR link-up.
 #[path = "plan_airborne.rs"]
 mod plan_airborne;
+/// One commander decision for the army groups: side force or main force, largest first, an
+/// incumbent kept unless the gain is a whole skill level (builder 274).
+#[path = "plan_command.rs"]
+mod plan_command;
 /// Concentrated command: formations and their tasks, a general for every army, the army group.
 #[path = "plan_formations.rs"]
 mod plan_formations;

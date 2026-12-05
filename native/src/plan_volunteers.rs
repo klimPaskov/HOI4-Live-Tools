@@ -672,6 +672,27 @@ fn force_step(
                         ));
                         return Ok(None);
                     };
+                    // one decision (plan_command, builder 274): a group someone already leads
+                    // keeps him unless the plan's choice is better by the computed margin; never
+                    // a promotion bought to replace a leader (pr6b 09.25/09.26: Leeb promoted
+                    // and put over Rundstedt, who then led nothing)
+                    if let Some(h) = have.as_deref() {
+                        let read = tools.call("hoi4_commanders", &json!({})).ok();
+                        let rows = read.as_ref().map_or(&[][..], |r| list(r, "commanders"));
+                        let row = |n: &str| rows.iter().find(|c| text(&c["name"]) == n);
+                        let promotes =
+                            row(&fm).is_some_and(|c| !super::plan_formations::is_field_marshal(c));
+                        let (replace, why) =
+                            super::plan_command::keep_or_replace(row(h), row(&fm), promotes);
+                        if !replace {
+                            state.done.insert(fkey, now);
+                            let line = format!(
+                                "volunteers {id}: field marshal {h} kept on {group} ({why})"
+                            );
+                            super::plan_manage::note(state, "volunteers_force", line.clone());
+                            return Ok(Some(line));
+                        }
+                    }
                     let pkey = format!("volprom:{fm}");
                     if spec["promote"].as_bool() == Some(true) && !state.done.contains_key(&pkey) {
                         let (ok, why) = state.act(
