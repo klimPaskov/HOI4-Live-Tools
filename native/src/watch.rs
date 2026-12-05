@@ -196,14 +196,11 @@ impl Compact {
             });
             c.occupied_own = Some(state_ids(&w["occupied_own_states"]));
             c.enemy_adjacent = Some(state_ids(&w["enemy_held_adjacent_states"]));
-            let tags = |v: &Value| -> Option<BTreeSet<String>> {
-                v.as_array().map(|a| {
-                    a.iter()
-                        .filter_map(|x| x.as_str().map(str::to_string))
-                        .collect()
-                })
-            };
-            c.capitulated = tags(&w["wars"]["capitulated"]);
+            c.capitulated = w["wars"]["capitulated"].as_array().map(|a| {
+                a.iter()
+                    .filter_map(|x| x.as_str().map(str::to_string))
+                    .collect()
+            });
             c.fighting = w["wars"]["fighting"].as_array().map(|a| {
                 a.iter()
                     .filter_map(|x| x.as_str().map(str::to_string))

@@ -3346,7 +3346,8 @@ pub(super) fn peace(
         } else if let Some(owner) = row["owner"].as_str() {
             // a state of a country outside this conference (the plan's one list serves every
             // enemy): never clicked, it would only cost a map click and a refusal on screen
-            if !losers.is_empty() && !losers.contains(owner) {
+            // ("?N" is a country made during the game, whose tag is not read: kept)
+            if !losers.is_empty() && !owner.starts_with('?') && !losers.contains(owner) {
                 conf.dropped.insert(id);
                 outside.push(id);
             }
