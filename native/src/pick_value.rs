@@ -511,8 +511,13 @@ pub(crate) fn value(
         .collect();
     let mut any = false;
     for part in effects["parts"].as_array().into_iter().flatten() {
+        // no span, or the game's -1 ('days_remove = -1': not removed by a timer), is held for
+        // the horizon; a negative span would turn a malus into a gain (p10a 1939.09.24:
+        // women_in_the_workforce, stability_factor -0.05 'for -1 days', valued +0.0 and bought
+        // for 100 political power)
         let days = part["days"]
             .as_f64()
+            .filter(|d| *d > 0.0)
             .unwrap_or(ctx.horizon_days)
             .min(ctx.horizon_days);
         for (k, v) in part["modifiers"].as_object().into_iter().flatten() {
@@ -689,5 +694,20 @@ mod tests {
         )
         .unwrap();
         assert!(v > 0.0, "{v}");
+    }
+
+    #[test]
+    fn p10a_replayed_a_malus_with_the_games_minus_one_days_is_no_gain() {
+        // p10a 1939.09.24: women_in_the_workforce read as stability_factor -0.05 'for -1 days'
+        // was valued +0.0 (a malus times a negative span) and bought for 100 political power
+        let effects = json!({"parts": [{"days": -1.0, "modifiers": {"stability_factor": -0.05}}],
+                             "once": {}, "unread": []});
+        let (v, terms, _) = value(&effects, &ctx(), &json!({})).unwrap();
+        assert!(v < 0.0, "{v} {terms:?}");
+        assert!(terms[0].contains("for 365 days"), "{terms:?}");
+        // the same malus with no span is held for the horizon too
+        let open = json!({"parts": [{"days": null, "modifiers": {"stability_factor": -0.05}}],
+                          "once": {}, "unread": []});
+        assert_eq!(value(&open, &ctx(), &json!({})).unwrap().0, v);
     }
 }

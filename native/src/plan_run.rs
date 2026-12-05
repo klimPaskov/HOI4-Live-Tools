@@ -16878,10 +16878,12 @@ fn judge_decisions(
         }
         let verdict = match crate::pick_value::value(&d["effects"], &ctx, plan) {
             Some((v, terms, unvalued)) => {
-                d["value"] = json!((v * 10.0).round() / 10.0);
+                let shown = (v * 10.0).round() / 10.0;
+                d["value"] = json!(shown);
                 d["value_terms"] = json!(terms);
                 d["unvalued"] = json!(unvalued);
-                if v > 0.0 {
+                // judged on the value as shown: one that reads +0.0 is worth nothing
+                if shown > 0.0 {
                     "take"
                 } else {
                     "left_by_value"
