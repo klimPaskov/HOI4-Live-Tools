@@ -848,6 +848,7 @@ _action_. Take ONE diplomatic action toward a country with the ordinary diplomac
 | `accept_widening` | boolean |  |
 | `action` | string | yes |
 | `advisor` | string |  |
+| `air` | boolean |  |
 | `army` | string |  |
 | `confirm` | string |  |
 | `country` | string |  |
@@ -1311,6 +1312,7 @@ _read_. Pockets of enemy-controlled states that taking at most max_gap neck stat
 | argument | type | required |
 | --- | --- | --- |
 | `enemy` | string or array | yes |
+| `host` | string |  |
 | `limit` | integer |  |
 | `max_gap` | integer |  |
 
