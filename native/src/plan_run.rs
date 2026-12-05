@@ -7313,6 +7313,7 @@ fn declare_first(
     }
     if let Some(declared) = declared {
         state.done.remove("declnext");
+        state.done.remove(plan_operation::PREDECL_FIRST);
         if state.last_ok == Some(false) {
             state.last_ok = None;
         } else {

@@ -9884,3 +9884,62 @@ fn a_read_with_a_fed_province_at_zero_is_a_supply_rebuild_and_moves_nothing() {
     );
     assert!(widened(&tools).is_empty());
 }
+
+/// pr8b 1939.09.01-09.16: Armee Pommern, Mitte and Süd stand partly in states Germany does not
+/// control; every area defence over them is refused 'invalid_arguments: state 71 is not controlled
+/// by the player'.
+struct NotControlled {
+    calls: RefCell<Vec<(String, Value)>>,
+}
+impl Tools for NotControlled {
+    fn call(&self, name: &str, args: &Value) -> Result<Value> {
+        self.calls
+            .borrow_mut()
+            .push((name.to_string(), args.clone()));
+        match name {
+            "hoi4_armies" => Ok(json!({"armies": [
+                {"army": "Armee Pommern", "division_count": 18, "commander": "Kesselring",
+                 "states": {"63": 6, "71": 3, "66": 2}, "main_state": 63},
+                {"army": "Armee Mitte", "division_count": 20, "commander": "Kluge",
+                 "states": {"66": 8, "70": 4}, "main_state": 66},
+                {"army": "Armee Süd", "division_count": 19, "commander": "List",
+                 "states": {"71": 5, "68": 5}, "main_state": 68}]})),
+            "hoi4_army_area_defense" => Err(crate::error::Error::new(
+                "invalid_arguments",
+                "state 71 is not controlled by the player: an area order covers own states",
+            )),
+            _ => Ok(json!({"receipt": {"status": "Verified"}})),
+        }
+    }
+}
+
+#[test]
+fn pr8b_a_refused_order_never_holds_the_declaration_and_the_hold_is_bounded() {
+    let tools = NotControlled {
+        calls: RefCell::new(Vec::new()),
+    };
+    let plan = json!({});
+    let mut state = State::default();
+    // the declaration's tick: the three refused orders hold nothing (pr8b: each tick ended
+    // 'the declaration waits for its armies' orders' and the war never started)
+    let (sent, idle) = order_before_declaration(&mut state, &tools, &plan, "l", START).unwrap();
+    assert!(sent.is_none(), "{sent:?}");
+    assert_eq!(idle.len(), 3);
+    assert_eq!(
+        tools
+            .calls
+            .borrow()
+            .iter()
+            .filter(|(n, _)| n == "hoi4_army_area_defense")
+            .count(),
+        3
+    );
+    // past PRE_HOLD from the first pass no order is tried before this declaration
+    let before = tools.calls.borrow().len();
+    let (sent, _) =
+        order_before_declaration(&mut state, &tools, &plan, "l", START + PRE_HOLD + 1).unwrap();
+    assert!(sent.is_none());
+    assert!(tools.calls.borrow()[before..]
+        .iter()
+        .all(|(n, _)| n != "hoi4_army_area_defense"));
+}

@@ -4198,6 +4198,16 @@ pub(super) fn order_before_declaration(
 ) -> Result<(Option<String>, Vec<String>)> {
     let roster = tools.call("hoi4_armies", &json!({"threat": false}))?;
     let idle = unordered_armies(&roster);
+    // BOUNDED (builder 283b): the armies' orders hold a due declaration PRE_HOLD game hours from
+    // the first such pass, then never again for this war, and a refused order holds nothing.
+    // pr8b 1939.09.01-09.16: every executor tick (one each 2-3 game days) sent one area defence
+    // over a state Germany does not control ('state 71 is not controlled by the player'), was
+    // refused, and still ended the tick as 'the declaration waits for its armies' orders'; the
+    // war on Poland was never declared.
+    let first = *state.done.entry(PREDECL_FIRST.to_string()).or_insert(now);
+    if now.saturating_sub(first) > PRE_HOLD {
+        return Ok((None, idle));
+    }
     for name in &idle {
         let tk = format!("predecl:{name}");
         let tries = state.done.get(&tk).copied().unwrap_or(0);
@@ -4243,10 +4253,24 @@ pub(super) fn order_before_declaration(
             json!({"army": name, "states": states}),
         );
         state.op_acting = was;
-        return Ok((Some(sent?), idle));
+        let sent = sent?;
+        // a refused order (`operation declare: ...: false ...`) holds nothing: the next army, or
+        // the declaration, in the same tick
+        if sent.contains(": false ") {
+            state.op_notes.insert(
+                format!("predecl:{name}"),
+                format!("before the declaration_bounded: {sent}"),
+            );
+            continue;
+        }
+        return Ok((Some(sent), idle));
     }
     Ok((None, idle))
 }
+
+/// `done` key: the hour of the first pre-declaration orders pass of the war now due (removed
+/// when the declaration goes out).
+pub(super) const PREDECL_FIRST: &str = "predecl0";
 
 /// Game hours an execute-then-declare mark (plan_run declare_first) lets a prepared operation
 /// execute before its war.
