@@ -1527,6 +1527,30 @@ impl MacClock {
             army_screen_forget();
             let _ = armies::clear_selection(self.process.as_ref(), &*self.keys);
         }
+        // NO PANEL OF OURS IS LEFT OVER THE MAP (builder 284D, pr9b and the cut9 stream clip: a
+        // research window and event boxes stood over the map during the Polish war): an input
+        // action that found no top-bar panel open closes any its own steps left open, with a log
+        // line naming it; a panel open before it (a human's) is left alone
+        let sweep = !journaled
+            && !camera_tool
+            && name != "hoi4_time"
+            && arguments.get("lease_token").is_some()
+            && process.identity() == self.process.identity();
+        let mut panels_before = sweep
+            .then(|| ui::read(self.process.as_ref(), panelkit::open_panels).ok())
+            .flatten();
+        // the watchdog: panels an earlier sweep of ours could not close are closed first
+        if panels_before
+            .as_ref()
+            .is_some_and(|open| !open.is_empty() && left_by_us(open))
+        {
+            close_left_panels(
+                self.process.as_ref(),
+                &*self.keys,
+                &format!("watchdog before {name}"),
+            );
+            panels_before = ui::read(self.process.as_ref(), panelkit::open_panels).ok();
+        }
         let result = (if journaled {
             Ok(())
         } else {
@@ -1539,6 +1563,11 @@ impl MacClock {
         if army_tool && result.is_err() {
             // a failed army order may have left a window or a selection behind
             army_screen_forget();
+        }
+        if panels_before.as_ref().is_some_and(Vec::is_empty)
+            && crate::pause_guard::sent_on_this_thread() != sent_before
+        {
+            close_left_panels(self.process.as_ref(), &*self.keys, name);
         }
         // Map actions zoom in to aim (Find, border clicks); give the player and the viewer the
         // strategic view back afterwards. Best effort: never changes the tool's result.
@@ -1690,6 +1719,35 @@ impl MacClock {
         army_screen_prepared();
         Ok(())
     }
+}
+
+/// Panels a sweep of ours left open (its close did not take): the next action closes them first.
+static LEFT_PANELS: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+fn left_by_us(open: &[String]) -> bool {
+    LEFT_PANELS
+        .lock()
+        .is_ok_and(|l| !l.is_empty() && open.iter().all(|p| l.contains(p)))
+}
+
+/// Close the top-bar panels an action left open (it found none open), logging what it closed:
+/// `[closed] {"after": tool, "panels": [...], "ok": bool}` on stderr.
+fn close_left_panels(process: &dyn Process, keys: &dyn GameInput, after: &str) {
+    let Ok(left) = ui::read(process, panelkit::open_panels) else {
+        return;
+    };
+    if left.is_empty() {
+        return;
+    }
+    let closed = panelkit::close_panels(process, keys);
+    let still = ui::read(process, panelkit::open_panels).unwrap_or_default();
+    if let Ok(mut l) = LEFT_PANELS.lock() {
+        l.clone_from(&still);
+    }
+    eprintln!(
+        "[closed] {}",
+        json!({"after": after, "panels": left, "ok": closed.is_ok() && still.is_empty(),
+            "still_open": still})
+    );
 }
 
 /// When the last army order prepared the screen (panels closed, political map): an army order

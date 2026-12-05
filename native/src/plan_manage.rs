@@ -266,6 +266,11 @@ pub(super) struct Memory {
     /// on the surplus too, which moves every few days: pr6a reopened the view for steel at +4,
     /// +7 and +16 with nothing to cut).
     trade_cut_nothing: HashMap<String, (f64, Vec<Seller>)>,
+    /// NO TRADE ORDER UNDOES THE PREVIOUS ONE WITHOUT A CHANGED INPUT (builder 284E, s2aw: Iran
+    /// oil 0 <-> 8 62 times): each resource's last verified cut (-1) or purchase (+1), with the
+    /// facts it was judged on ([`trade_inputs`]), the game hour and what it was. The opposite
+    /// order on the same facts is held, before the Trade view opens.
+    pub(super) trade_last: HashMap<String, (i8, String, GameHour, String)>,
     /// The next priority line in turn for idle factories when no shortage is known.
     feed_turn: usize,
     /// Air wings seen training (pilot exercises) -> since when, and the wings whose training
@@ -299,6 +304,10 @@ pub(super) struct Memory {
     /// `ppval:` the by-value step), with what can change its choice ([`SeatMemo`]): a seat is
     /// read again only when one of those moved ([`seat_due`]), never because any order was taken.
     pp_memo: HashMap<String, SeatMemo>,
+    /// The by-value step's free power at its last look into a seat whose offers no window-free
+    /// fact predicted, that found nothing (builder 284D): the next such look waits for the power
+    /// to grow by `recheck_pp` above it.
+    pp_explore: Option<f64>,
     /// Politics orders the game took, per category ([`politics_taken`]): a seat taken changes
     /// what every seat of its category holds and offers, nothing in the other categories.
     pp_cat_orders: HashMap<String, u64>,
@@ -3379,6 +3388,8 @@ struct TradeWorld {
     /// Units the offer window sells per block, as the game's own window last showed it
     /// (`State::manage.trade_block`); 0: not seen yet, the files' 8 (cic 0.125) stands.
     block: f64,
+    /// The fuel stock and the plan's floor when the stock is below it (manage.fuel_floor).
+    fuel_low: Option<(f64, f64)>,
 }
 
 fn member(set: &HashSet<String>, country: &str) -> bool {
@@ -3943,12 +3954,13 @@ fn trade_judge_rule(
         })
         .unwrap_or_default();
     let floor = fraction(&plan["manage"]["fuel_floor"], 0.25);
-    if resources["fuel"]["ratio"]
+    let fuel_low = resources["fuel"]["ratio"]
         .as_f64()
-        .is_some_and(|r| r < floor)
-        && !deficits.iter().any(|(k, _)| k == "oil")
-    {
-        deficits.push(("oil".into(), 8.0));
+        .filter(|r| *r < floor)
+        .map(|r| (r, floor));
+    let floor_added = fuel_low.is_some() && !deficits.iter().any(|(k, _)| k == "oil");
+    if floor_added {
+        deficits.push(("oil".into(), UNITS_PER_CIV));
     }
     deficits.sort_by(|a, b| b.1.total_cmp(&a.1));
     let shortages = tools.call("hoi4_production_shortages", &json!({})).ok();
@@ -4008,6 +4020,7 @@ fn trade_judge_rule(
         sea_unsafe,
         min_delivery: fraction(&judge["min_delivery"], 0.8),
         block: state.manage.trade_block.map_or(0.0, |b| b as f64),
+        fuel_low,
     };
     let civ_worth = judge["civ_worth"]
         .as_f64()
@@ -4027,6 +4040,28 @@ fn trade_judge_rule(
         &due,
     ));
     let mut left: Vec<String> = Vec::new();
+    // the fuel floor's deficit is one factory of oil bought once: while an import of that much
+    // runs, the stock refills and the floor buys nothing more (with the cut holding the import,
+    // the floor would otherwise add a factory each judgement for as long as the stock is low)
+    let oil_imported = state
+        .manage
+        .trade_table
+        .as_ref()
+        .and_then(|(_, t)| {
+            list(t, "resources")
+                .iter()
+                .find(|r| text(&r["resource"]) == "oil")
+                .and_then(|r| r["imported"].as_f64())
+        })
+        .unwrap_or(0.0);
+    if floor_added && oil_imported >= UNITS_PER_CIV {
+        deficits.retain(|(k, _)| k != "oil");
+        if let Some((ratio, floor)) = fuel_low {
+            left.push(format!(
+                "oil: the fuel stock is {ratio:.2} of capacity, below the floor {floor:.2}; {oil_imported:.0} oil imported refills it"
+            ));
+        }
+    }
     for (resource, deficit) in deficits {
         let short_factories: f64 = shortages
             .as_ref()
@@ -4137,6 +4172,11 @@ fn trade_judge_rule(
             }
         }
         let sized = deficit + beyond.max(0.0);
+        let inputs = trade_inputs(state, &resource, fuel_low.is_some());
+        if let Some(h) = trade_undo_held(state.manage.trade_last.get(&resource), 1, &inputs) {
+            left.push(format!("{resource} {deficit:.1} short: {h}"));
+            continue;
+        }
         // a resource whose sellers were read and could be given no order is not read again
         // while nothing that decides it moved (builder 230: the Trade view opened with nothing
         // ordered in it)
@@ -4293,6 +4333,17 @@ fn trade_judge_rule(
         if ok {
             remember_contract(state, &resource, &country, amount, now);
             forget_block_if_off(state, amount);
+            if amount > 0 {
+                state.manage.trade_last.insert(
+                    resource.clone(),
+                    (
+                        1,
+                        inputs.clone(),
+                        now,
+                        format!("the purchase of {amount} from {country}"),
+                    ),
+                );
+            }
             if amount > 0 && foreseen > 0.0 {
                 let before = sellers
                     .iter()
@@ -4672,6 +4723,7 @@ fn trade_cut_step(
     shortages: Option<&Value>,
 ) -> Result<Option<String>> {
     state.manage.trade_kept.clear();
+    let fuel_low = world.fuel_low;
     // the table from memory once this run has shown that the pool slots read as the view's
     // columns (builder 230: the Trade view was opened every judgement only to see the imports,
     // 10 of 19 openings in bu193fa with nothing ordered); the view otherwise, compared
@@ -4760,6 +4812,21 @@ fn trade_cut_step(
         );
         if surplus < 1.0 {
             kept.push(format!("{held}: kept, all needed"));
+            continue;
+        }
+        // the oil bought for a fuel stock below the floor is not a surplus while the stock is
+        // still below it: the purchase's own reason holds (s2aw 1939.10-1940.05: fuel 0.11-0.14
+        // of capacity against a floor of 0.30; 'oil 8.0 short: buy 8 from Iran', then 'oil 8
+        // imported, balance +21: cut 8', 27 times)
+        if let Some((ratio, floor)) = fuel_low.filter(|_| row.resource == "oil") {
+            kept.push(format!(
+                "{held}: kept, the fuel stock is {ratio:.2} of capacity, below the floor {floor:.2} (manage.fuel_floor): this import refills it"
+            ));
+            continue;
+        }
+        let inputs = trade_inputs(state, &row.resource, fuel_low.is_some());
+        if let Some(h) = trade_undo_held(state.manage.trade_last.get(&row.resource), -1, &inputs) {
+            kept.push(format!("{held}: kept, {h}"));
             continue;
         }
         let foreseen = state
@@ -4870,6 +4937,11 @@ fn trade_cut_step(
     if ok {
         remember_contract(state, &resource, &country, keep, now);
         forget_block_if_off(state, keep);
+        let inputs = trade_inputs(state, &resource, fuel_low.is_some());
+        state.manage.trade_last.insert(
+            resource.clone(),
+            (-1, inputs, now, format!("the cut to {keep} from {country}")),
+        );
         if let Some((f, _)) = state.manage.trade_foresee.get(&resource).copied() {
             state.manage.import_owner.insert(
                 resource.clone(),
@@ -4948,6 +5020,42 @@ fn import_buy_held(rec: Option<&ImportDecision>, foreseen: f64, importing: bool)
             rec.foreseen,
             rec.why,
             foreseen
+        )
+    })
+}
+
+/// The facts a trade order on `resource` is judged on, as one key (builder 284E): the balance
+/// without our imports and the foreseen need, each in whole civilian factories of trade
+/// (UNITS_PER_CIV), and whether the fuel stock is below the plan's floor. Read from the
+/// judgement's own reads (the table and the foreseen needs), never from a window.
+fn trade_inputs(state: &State, resource: &str, fuel_low: bool) -> String {
+    let civ = |v: f64| (v / UNITS_PER_CIV).round() as i64;
+    let base = state.manage.trade_table.as_ref().and_then(|(_, t)| {
+        list(t, "resources")
+            .iter()
+            .find(|r| text(&r["resource"]) == resource)
+            .map(|r| r["balance"].as_f64().unwrap_or(0.0) - r["imported"].as_f64().unwrap_or(0.0))
+    });
+    let foreseen = state.manage.trade_foresee.get(resource).map(|(f, _)| *f);
+    format!(
+        "balance without imports {}, foreseen need {}, fuel below its floor {fuel_low}",
+        base.map_or("unread".to_string(), |b| format!("{} civ", civ(b))),
+        foreseen.map_or("unread".to_string(), |f| format!("{} civ", civ(f)))
+    )
+}
+
+/// Whether an order in direction `dir` (+1 buy, -1 cut) would undo the resource's last order on
+/// the same facts (Some(why) = held). Pure.
+fn trade_undo_held(
+    last: Option<&(i8, String, GameHour, String)>,
+    dir: i8,
+    inputs: &str,
+) -> Option<String> {
+    let (was, on, at, what) = last?;
+    (*was == -dir && on == inputs).then(|| {
+        format!(
+            "held: it would undo {what} of day {} with nothing it was judged on changed ({inputs})",
+            at / DAY
         )
     })
 }
@@ -8644,6 +8752,88 @@ fn politics_by_value(
     let mut kept = 0usize;
     let mut read_now = 0usize;
     let mut carried = 0usize;
+    // A SEAT WINDOW IS OPENED ONLY FOR A PICK THE STEP CAN FORESEE (builder 284D, pr9b 1939.08-09:
+    // 19 seat windows opened with no pick, one turn with 4): from facts read without a window (the
+    // holders from memory, each seat's memo of its last read: the lowest price of an option it
+    // valued above the holder), a seat whose better option the free power now pays is read, at
+    // most one window a step. What a never-read seat, a seat whose holder changed or a seat of a
+    // category we took a seat in offers cannot be known without its window: one such seat is
+    // looked at only each time the free power has grown by `recheck_pp` since the last look that
+    // found nothing (vacant seats first).
+    if let Some(p) = state.manage.pp_explore.filter(|p| budget < *p) {
+        state.manage.pp_explore = Some(budget.min(p));
+    }
+    let explore_ok = state.manage.pp_explore.is_none_or(|p| budget >= p + grow);
+    let mut chosen: Option<(u8, String, i64, String)> = None;
+    let mut unknown = 0usize;
+    for (category, seed) in VALUE_SEATS {
+        if !state.manage.pp_listed.contains_key(category) {
+            if let Ok(r) = tools.call(
+                "hoi4_politics_options",
+                &json!({"category": category, "slot": seed, "slots_only": true, "lease_token": lease}),
+            ) {
+                if r["slots"].is_array() {
+                    politics_holders_log(category, "by_value", "its category not listed yet");
+                    politics_listed(state, category, &r, now);
+                }
+            }
+        }
+        let cat_orders = state
+            .manage
+            .pp_cat_orders
+            .get(category)
+            .copied()
+            .unwrap_or(0);
+        let seats: Vec<i64> = state
+            .manage
+            .pp_listed
+            .get(category)
+            .map(|l| l.iter().map(|(n, _)| *n).collect())
+            .unwrap_or_default();
+        for seat in seats {
+            // the government's seat 0 takes only the plan's conscription laws: with none named,
+            // it is known without a window that nothing there is bought
+            if category == "government" && seat == 0 && conscription.is_empty() {
+                continue;
+            }
+            let listed = listed_holder(state, category, seat);
+            let memo = state
+                .manage
+                .pp_memo
+                .get(&format!("ppval:{category}:{seat}"));
+            let rank = match memo {
+                Some(m)
+                    if m.price.is_some_and(|p| p <= budget)
+                        && listed.is_none_or(|h| h == m.holder) =>
+                {
+                    Some((
+                        1,
+                        format!(
+                            "the free power {budget:.0} pays {:.0}, an option its last read valued above its holder",
+                            m.price.unwrap_or(0.0)
+                        ),
+                    ))
+                }
+                Some(m) => seat_due(m, listed, cat_orders, budget, &mut || unlocks_now.clone())
+                    .map(|w| (if listed == Some("") { 2 } else { 3 }, w)),
+                None if listed == Some("") => Some((2, "its first read (vacant)".to_string())),
+                None => Some((4, "its first read".to_string())),
+            };
+            let Some((rank, why)) = rank else {
+                continue;
+            };
+            if rank >= 2 {
+                unknown += 1;
+                if !explore_ok {
+                    continue;
+                }
+            }
+            if chosen.as_ref().is_none_or(|c| rank < c.0) {
+                chosen = Some((rank, category.to_string(), seat, why));
+            }
+        }
+    }
+    let mut window_used = false;
     for (category, seed) in VALUE_SEATS {
         let cat_orders = state
             .manage
@@ -8692,6 +8882,7 @@ fn politics_by_value(
                 continue;
             };
             read_now += 1;
+            window_used = true;
             politics_listed(state, category, &r, now);
             seats = state
                 .manage
@@ -8711,6 +8902,7 @@ fn politics_by_value(
             let listed = listed_holder(state, category, seat);
             let rank_why = match state.manage.pp_memo.get(&key) {
                 _ if first.is_some() && seat == seed => Some((0, String::new())),
+                _ if category == "government" && seat == 0 && conscription.is_empty() => None,
                 Some(m) => seat_due(m, listed, cat_orders, budget, &mut || unlocks_now.clone())
                     .map(|w| (if listed == Some("") { 1 } else { 2 }, w)),
                 None if listed == Some("") => Some((1, "its first read (vacant)".to_string())),
@@ -8729,11 +8921,16 @@ fn politics_by_value(
             let read = match first.take_if(|_| seat == seed) {
                 Some(r) => r,
                 None => {
-                    if windows >= 1 {
+                    let is_chosen = chosen
+                        .as_ref()
+                        .is_some_and(|c| c.1 == category && c.2 == seat);
+                    if windows >= 1 || window_used || !is_chosen {
                         carried += 1;
                         continue;
                     }
                     windows += 1;
+                    window_used = true;
+                    let why = chosen.as_ref().map_or(why, |c| c.3.clone());
                     politics_read_log(category, &json!(seat), "by_value", &why);
                     match tools.call(
                         "hoi4_politics_options",
@@ -8830,12 +9027,31 @@ fn politics_by_value(
             state.manage.pp_memo.insert(key, memo);
         }
     }
+    let explored = chosen.as_ref().is_some_and(|c| c.0 >= 2) && read_now > 0;
+    // a pick spends the power: the next look waits for the power to grow past what is left
+    if let Some(b) = &best {
+        state.manage.pp_explore = Some((budget - b.7).max(0.0));
+    } else if explored {
+        state.manage.pp_explore = Some(budget);
+    }
+    let unknowable =
+        if unknown > 0 && best.is_none() {
+            let next = state.manage.pp_explore.map(|p| p + grow);
+            format!(
+            "; {unknown} seats' offers cannot be known without their windows (never read, their \
+             holder changed or an order of ours took a seat of their category): one is looked at \
+             only each time the free power grows by {grow:.0} since the last look found nothing{}",
+            next.map_or(String::new(), |n| format!(" (next at {n:.0} free power, {budget:.0} now)"))
+        )
+        } else {
+            String::new()
+        };
     let Some((per, category, slot, holder, idea, v, held_value, cost)) = best else {
         let why = format!(
             "nothing the {budget:.0} free power pays is worth more than what the seats hold (each \
              option valued against its seat's holder{}); {read_now} seats read, {kept} kept: a \
              seat is read again when its holder, an order of ours in its category, the power \
-             reaching a better option's price or a focus, decision or war for a shut option moves{}",
+             reaching a better option's price or a focus, decision or war for a shut option moves{}{unknowable}",
             if unpriced > 0 {
                 format!("; {unpriced} options without a price in the read")
             } else {
@@ -8843,8 +9059,8 @@ fn politics_by_value(
             },
             if carried > 0 {
                 format!(
-                    "; {carried} seats not read yet, carried to the next turns (one seat window a \
-                     category a turn, vacant and moved seats first)"
+                    "; {carried} seats due but not read this step (one seat window a step, only \
+                     for a pick the window-free facts foresee or a gated look)"
                 )
             } else {
                 String::new()
@@ -19257,7 +19473,7 @@ mod tests {
     /// the next turns and the note says so; once every seat is read, nothing is read again while
     /// nothing moved.
     #[test]
-    fn pr8b_replayed_the_value_step_opens_one_seat_window_a_category_a_turn() {
+    fn pr9b_replayed_a_seat_window_opens_only_for_a_foreseen_pick_or_a_rare_look() {
         let effects = |k: &str, v: f64| json!({"parts": [{"days": null, "modifiers": {k: v}}], "once": {}, "unread": []});
         let seats = |vacant: Option<i64>| {
             json!((0..6)
@@ -19309,21 +19525,37 @@ mod tests {
                 })
                 .collect::<Vec<_>>()
         };
+        // builder 284D, pr9b 1939.08-09 (power 225-263, nothing worth buying in any seat): one
+        // look at a seat no window-free fact predicts, then none while the power stays
         politics_auto_step(&mut state, &tools, &plan, "l", START).unwrap();
         let first = windows(&tools);
-        assert!(first.len() <= 3, "{first:?}");
-        let n = state.manage.notes["politics_by_value"].clone();
-        assert!(n.contains("carried to the next turns"), "{n}");
+        assert_eq!(first.len(), 1, "{first:?}");
+        // the vacant seat is looked at first
+        assert_eq!(first[0], ("military_staff".to_string(), 4));
         assert!(actions(&tools).is_empty());
         for day in 1..12 {
             politics_auto_step(&mut state, &tools, &plan, "l", START + day * DAY).unwrap();
         }
+        assert_eq!(windows(&tools).len(), 1, "{:?}", windows(&tools));
+        let n = state.manage.notes["politics_by_value"].clone();
+        assert!(
+            n.contains("cannot be known without their windows") && n.contains("next at 145"),
+            "{n}"
+        );
+        // the free power grows by recheck_pp (25): one more look, then none again
+        let mut economy = pp(146.0);
+        economy["factory_trigger_count"] = json!({"military": 28, "civilian": 35, "naval": 10});
+        tools
+            .replies
+            .borrow_mut()
+            .insert("hoi4_economy".into(), economy);
+        for day in 12..20 {
+            politics_auto_step(&mut state, &tools, &plan, "l", START + day * DAY).unwrap();
+        }
         let all = windows(&tools);
+        assert_eq!(all.len(), 2, "{all:?}");
         let distinct: HashSet<_> = all.iter().cloned().collect();
-        assert_eq!(all.len(), distinct.len(), "a seat read twice: {all:?}");
-        assert_eq!(distinct.len(), 18, "{all:?}");
-        let n = &state.manage.notes["politics_by_value"];
-        assert!(!n.contains("carried"), "{n}");
+        assert_eq!(distinct.len(), 2, "a seat read twice: {all:?}");
     }
 
     /// B217, the live sequence of bu193a (master m9fed36a3, film179 autosave 1938.09.01 ->
@@ -19362,15 +19594,25 @@ mod tests {
             json!({"politics_auto": {"fill_vacant": false, "order": [], "idle_wake_days": 0}});
         let mut state = State::default();
         let opened = |t: &Fake| reads(t, "hoi4_politics_options");
-        // one seat window a category a turn: the first two days read every seat once
-        for day in 0..2 {
+        // builder 284D: a seat no window-free fact predicts is looked at once each time the free
+        // power grows by recheck_pp (25): power rising 30 a day reads the five seats that can be bought in six days
+        for day in 0..6 {
+            let mut e = economy.clone();
+            e["political_power"] = pp(200.0 + 30.0 * day as f64)["political_power"].clone();
+            tools.replies.borrow_mut().insert("hoi4_economy".into(), e);
             assert_eq!(
                 politics_auto_step(&mut state, &tools, &plan, "l", START + day * DAY).unwrap(),
                 None
             );
         }
+        tools
+            .replies
+            .borrow_mut()
+            .insert("hoi4_economy".into(), economy.clone());
         let first = opened(&tools);
-        assert!(first >= 6, "every seat read once: {first}");
+        // every seat read once, but the government's seat 0: with no conscription law in the
+        // plan nothing there can be bought, known without a window
+        assert!(first >= 5, "every seat read once: {first}");
         // a decision taken by value and the game's alert row moving: no seat's choice changed
         state.done.insert(
             format!(
@@ -19380,7 +19622,7 @@ mod tests {
             START + DAY,
         );
         state.inputs_changed();
-        for day in 2..40 {
+        for day in 6..40 {
             politics_auto_step(&mut state, &tools, &plan, "l", START + day * DAY).unwrap();
         }
         assert_eq!(opened(&tools), first, "{:?}", state.manage.notes);
@@ -19402,7 +19644,9 @@ mod tests {
         let out = politics_auto_step(&mut state, &tools, &plan, "l", START + 41 * DAY).unwrap();
         assert!(out.is_some_and(|o| o.contains("-> the_better")));
         assert_eq!(opened(&tools), first + 1);
-        // after the buy only the seats of its category are read again
+        // after the buy, with 10 power that buys nothing, no seat is read (builder 284D: what the
+        // category's seats offer after our order cannot be known without a window, and the
+        // power has not grown to make a look worth it)
         economy["political_power"] = pp(10.0)["political_power"].clone();
         tools
             .replies
@@ -19415,7 +19659,7 @@ mod tests {
         for day in 43..80 {
             politics_auto_step(&mut state, &tools, &plan, "l", START + day * DAY).unwrap();
         }
-        assert_eq!(opened(&tools), first + 3, "{:?}", state.manage.notes);
+        assert_eq!(opened(&tools), first + 1, "{:?}", state.manage.notes);
     }
 
     /// bu193c (1938.09.01, 09.10): the order's seat read vacant while its advisor sat in another
@@ -19607,6 +19851,7 @@ mod tests {
             min_delivery: 0.8,
             young: HashSet::new(),
             block: 0.0,
+            fuel_low: None,
         };
         let mut state = State::default();
         assert!(
@@ -21078,6 +21323,82 @@ mod tests {
         assert!((need["steel"] - (2.0 * 2.0 + 3.0)).abs() < 1e-9, "{need:?}");
         assert!((need["chromium"] - 2.0).abs() < 1e-9, "{need:?}");
         assert_eq!(said.len(), 2, "{said:?}");
+    }
+
+    /// s2aw (cut9, 1939.10.18-1940.05.02): Iran oil set 0 <-> 8 62 times, 132 Trade views. The
+    /// fuel stock stood at 0.11-0.14 of capacity against manage.fuel_floor 0.30, so the floor
+    /// counted an oil deficit of one factory and bought 8 from Iran; the next judgement read
+    /// 'oil 8 imported, balance +21' as a surplus and cut it to 0. Now the import the floor
+    /// bought is kept while the stock is below the floor, the floor buys nothing more while it
+    /// runs, and no order undoes the previous one on the same facts.
+    #[test]
+    fn s2aw_replayed_no_trade_order_undoes_the_previous_one_without_a_changed_input() {
+        let iran = |contracted: i64| {
+            json!({"country": "Iran", "delivered_over_contracted": format!("{contracted}/{contracted}"),
+                   "available": "8/40", "convoys": "0"})
+        };
+        let table = |balance: f64, imported: f64, contracted: i64| {
+            json!({"resources": [{"resource": "oil", "balance": balance, "produced": 40,
+                                  "imported": imported}],
+                   "partners": [iran(contracted)]})
+        };
+        let resources = |ratio: f64, short: Option<f64>| {
+            let mut r = json!({"resources": {"oil": {"shortage": {"short": false}}},
+                               "fuel": {"ratio": ratio}});
+            if let Some(d) = short {
+                r["resources"]["oil"]["shortage"] = json!({"short": true, "deficit": d});
+            }
+            r
+        };
+        let tools = fake(vec![
+            (
+                "hoi4_auto_import",
+                json!({"auto_import": {"enabled": false}}),
+            ),
+            ("hoi4_resources", resources(0.14, None)),
+            ("hoi4_production_shortages", json!({"lines": []})),
+            ("hoi4_wars", json!({"wars": {"enemies": [], "wars": []}})),
+            ("hoi4_trade", table(21.0, 8.0, 8)),
+        ]);
+        let plan = json!({"trade": {"judge": {"on": true}}, "manage": {"fuel_floor": 0.3}});
+        let mut state = State::default();
+        // the stock below the floor: the import the floor bought is kept, nothing more bought
+        let out = trade_judge_rule(&mut state, &tools, &plan, "l", START).unwrap();
+        assert!(out.is_none(), "{out:?}");
+        assert!(actions(&tools).is_empty());
+        let note = note_of(&state, "trade").unwrap_or_default().to_string();
+        assert!(note.contains("below the floor 0.30"), "{note}");
+        // the stock above the floor: the surplus is cut
+        set_reply(&tools, "hoi4_resources", resources(0.9, None));
+        let out = trade_judge_rule(&mut state, &tools, &plan, "l", START + 7 * DAY)
+            .unwrap()
+            .unwrap();
+        assert!(out.contains("0 kept from Iran: true"), "{out}");
+        assert_eq!(actions(&tools).len(), 1);
+        // a deficit read on the same facts (balance without imports 13, the fuel above its
+        // floor): buying back would undo the cut; held, and the sellers' view is not opened
+        set_reply(&tools, "hoi4_resources", resources(0.9, Some(8.0)));
+        set_reply(&tools, "hoi4_trade", table(13.0, 0.0, 0));
+        let views = |t: &Fake| {
+            t.calls
+                .borrow()
+                .iter()
+                .filter(|(n, a)| n == "hoi4_trade" && a["resource"].is_string())
+                .count()
+        };
+        let before = views(&tools);
+        let out = trade_judge_rule(&mut state, &tools, &plan, "l", START + 14 * DAY).unwrap();
+        assert!(out.is_none(), "{out:?}");
+        assert_eq!(actions(&tools).len(), 1);
+        assert_eq!(views(&tools), before);
+        let note = note_of(&state, "trade").unwrap_or_default().to_string();
+        assert!(note.contains("would undo the cut to 0 from Iran"), "{note}");
+        // a changed input (the stock fell below the floor) lets the purchase go
+        set_reply(&tools, "hoi4_resources", resources(0.14, Some(8.0)));
+        let out = trade_judge_rule(&mut state, &tools, &plan, "l", START + 21 * DAY)
+            .unwrap()
+            .unwrap();
+        assert!(out.contains("from Iran: true"), "{out}");
     }
 
     #[test]
