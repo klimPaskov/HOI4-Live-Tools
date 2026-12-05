@@ -15304,6 +15304,37 @@ pub fn apply_overrides(plan: &mut Value, overrides: &Map<String, Value>) {
 /// situation reads the same (a decision a date or an event offers is seen within this).
 const DECISIONS_REREAD: GameHour = 14 * DAY;
 
+/// Doublings of [`DECISIONS_REREAD`] after reads that found the pending decisions unchanged.
+const DECISIONS_BACKOFF_MAX: u32 = 4;
+
+/// The wait before an unforced decisions read: [`DECISIONS_REREAD`], doubled for each read in a
+/// row that found the pending decisions as the one before (14, 28, 56, 112, 224 game days); any
+/// change in the situation, the power's reach or a take reads at once.
+fn decisions_reread(backoff: u32) -> GameHour {
+    DECISIONS_REREAD << backoff.min(DECISIONS_BACKOFF_MAX)
+}
+
+/// The pending decisions as a read shows them: each one's row present, enabled and timed. Pure.
+fn pending_rows(offered: &Value, pending: &[String]) -> String {
+    pending
+        .iter()
+        .map(|p| {
+            let row = list(offered, "decisions")
+                .iter()
+                .find(|d| text(&d["decision"]) == p.as_str());
+            match row {
+                None => format!("{p}:absent"),
+                Some(d) => format!(
+                    "{p}:{}:{}",
+                    d["enabled"] == json!(true),
+                    d["active_timer"].as_bool().unwrap_or(false)
+                ),
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(",")
+}
+
 /// What offers a decision, read without the panel: a war begun or ended, the game's own
 /// decisions alert lit or gone, the national focus in progress (a focus done starts the next).
 fn decisions_situation(state: &State, tools: &dyn Tools) -> String {
@@ -15371,13 +15402,59 @@ fn decisions_step(
         rules.push((id, key, target, taken, skip));
     }
     if wanted.is_empty() && rules.is_empty() {
-        // Nothing wanted now: once a month the offered decisions are read only to name what is
-        // deliberately left (the decisions_available alert's written reason; pr2 kept it open
-        // 753 days with none).
-        if state.manage.alert_since.contains_key("decisions_available")
-            && !state.skipped(now, "decnote", "x")
-        {
-            state.skip(now, "decnote", "x", 30 * DAY);
+        // Nothing wanted now: the offered decisions are read only to name what is deliberately
+        // left (the decisions_available alert's written reason; pr2 kept it open 753 days with
+        // none) and to take one by value. builder 243 (pr193a: the panel opened 12 times in 1936,
+        // once a month, with nothing taken in any of those passes): the panel is opened only when
+        // the power above the plan's reserve could buy something and what offers a decision moved
+        // since the last such read (a war, the game's own alert); otherwise the alert's reason is
+        // written from the plan and the last read, with no window.
+        let alert = state.manage.alert_since.contains_key("decisions_available");
+        let idle_situation = format!("war:{}|alert:{alert}", state.war_active);
+        let budget = plan_manage::political_power(tools).map(|pp| {
+            let (reserve, _) = plan_manage::politics_reserve(state, tools, plan, now);
+            pp - reserve
+        });
+        let moved = state.manage.decisions_idle_situation.as_deref() != Some(&idle_situation);
+        let read_now = alert
+            && moved
+            && budget.is_some_and(|b| b > 0.0)
+            && !state.skipped(now, "decnote", "x");
+        if alert && !read_now {
+            let waiting = list(plan, "decision_rules")
+                .iter()
+                .filter(|r| r["never"] != json!(true))
+                .count();
+            let why = if budget.is_some_and(|b| b > 0.0) {
+                "no war began or ended and the game's decisions alert did not change since its last read".to_string()
+            } else {
+                format!(
+                    "political power {} above the plan's reserve buys nothing by value",
+                    budget.map_or("unread".to_string(), |b| format!("{b:.0}"))
+                )
+            };
+            // the last read's verdicts (and the offers to the player) stand as the reason
+            match state.manage.decisions_seen.clone() {
+                Some((_, seen)) => {
+                    let line = format!(
+                        "{}; the panel is not reopened: {why}",
+                        decisions_left_note(plan, &seen, &[])
+                    );
+                    plan_manage::note(state, "decisions", line);
+                    offer_unwanted_decisions(state, plan, &seen, &[], now);
+                }
+                None => plan_manage::note(
+                    state,
+                    "decisions",
+                    format!(
+                        "the plan takes no decision now ({waiting} rule(s) wait for their own when); the panel is not opened: {why}"
+                    ),
+                ),
+            }
+        }
+        if read_now {
+            state.skip(now, "decnote", "x", DAY);
+            state.manage.decisions_idle_situation = Some(idle_situation);
             if let Ok(mut offered) =
                 tools.call("hoi4_decisions_list", &json!({"lease_token": lease}))
             {
@@ -15424,7 +15501,7 @@ fn decisions_step(
         .as_ref()
         .filter(|(at, o)| {
             state.judged_unchanged(&seen_key(o))
-                || (now.saturating_sub(*at) < DECISIONS_REREAD
+                || (now.saturating_sub(*at) < decisions_reread(state.manage.decisions_backoff)
                     && state.manage.decisions_held.as_ref()
                         == Some(&(seen_key(o), situation.clone())))
         })
@@ -15439,6 +15516,12 @@ fn decisions_step(
         plan_manage::note(state, "decisions", line);
         return take_by_value(state, tools, plan, lease, &pending, now);
     }
+    // a read the wait alone brought (nothing that offers a decision moved since the last)
+    let timed_out = state
+        .manage
+        .decisions_held
+        .as_ref()
+        .is_some_and(|(_, seen)| *seen == situation);
     let mut offered = tools.call("hoi4_decisions_list", &json!({"lease_token": lease}))?;
     judge_decisions(state, tools, plan, &mut offered, &pending, now);
     state.manage.decisions_seen = Some((now, offered.clone()));
@@ -15520,7 +15603,16 @@ fn decisions_step(
             return Ok(Some(format!("decision {key}: {ok} {why}")));
         }
     }
-    // read and nothing pending taken: judged until something changes
+    // read and nothing pending taken: judged until something changes; a read the wait alone
+    // brought that found the pending decisions as the last one did doubles the next wait
+    // (builder 243, pr193b: 10 panel reads in six months, 1 take)
+    let sig = pending_rows(&offered, &pending);
+    state.manage.decisions_backoff = match (state.manage.decisions_sig == sig, timed_out) {
+        (true, true) => (state.manage.decisions_backoff + 1).min(DECISIONS_BACKOFF_MAX),
+        (true, false) => state.manage.decisions_backoff,
+        (false, _) => 0,
+    };
+    state.manage.decisions_sig = sig;
     let judged = seen_key(&offered);
     state.judge_nothing(&judged);
     state.manage.decisions_held = Some((judged, situation));
@@ -15667,6 +15759,7 @@ fn take_by_value(
     }
     // the next turn reads the panel again: the take changed what is enabled
     state.skip(now, "decnote", "x", 0);
+    state.manage.decisions_idle_situation = None;
     let line = format!(
         "decision {key} by value: {value:+.1} factory-years for {cost:.0} political power ({terms}): {ok} {why}"
     );
@@ -29571,16 +29664,117 @@ mod tests {
         assert_eq!(opened(&next), 2, "14 days: read again");
     }
 
+    /// builder 243, pr193a (1936): every plan rule waited for a `when` of 1937 or later, and the
+    /// panel was read once a month to write the alert's reason: 12 reads, nothing taken. Now it
+    /// is read once (the alert newly seen, power above the reserve), not again while war and the
+    /// alert read the same, and never while the power above the plan's reserve buys nothing.
+    #[test]
+    fn with_no_decision_wanted_the_panel_opens_only_when_what_offers_one_moved() {
+        let plan = json!({"decision_rules": [
+            {"decision": "GER_import_tariffs", "max": 1, "when": "date >= 1937.4.1"}]});
+        let game = |pp: i64| {
+            fake(vec![
+                (
+                    "hoi4_decisions_list",
+                    json!({"decisions": [
+                        {"decision": "improved_worker_conditions", "enabled": true,
+                         "active_timer": false, "cost": 100.0}]}),
+                ),
+                (
+                    "hoi4_economy",
+                    json!({"political_power": {"raw_signed": pp}}),
+                ),
+            ])
+        };
+        let opened = |t: &Fake| {
+            t.calls
+                .borrow()
+                .iter()
+                .filter(|(n, _)| n == "hoi4_decisions_list")
+                .count()
+        };
+        let mut state = State::default();
+        state
+            .manage
+            .alert_since
+            .insert("decisions_available".into(), START);
+        // no power above the reserve: no read at all, the reason written
+        let poor = game(0);
+        decisions_step(&mut state, &poor, &plan, "l", START).unwrap();
+        assert_eq!(opened(&poor), 0);
+        let n = plan_manage::note_of(&state, "decisions").unwrap();
+        assert!(n.contains("the panel is not opened"), "{n}");
+        // power to spend: one read, then none for a year while nothing moves
+        let rich = game(5_000_000);
+        for day in 1..366 {
+            state.bad.clear();
+            decisions_step(&mut state, &rich, &plan, "l", START + day * DAY).unwrap();
+        }
+        assert_eq!(opened(&rich), 1);
+        // a war begins: read again once
+        state.war_active = true;
+        state.bad.clear();
+        decisions_step(&mut state, &rich, &plan, "l", START + 400 * DAY).unwrap();
+        assert_eq!(opened(&rich), 2);
+    }
+
+    /// builder 243, pr193b: pending rules whose rows read the same at every 14-day read (10 reads,
+    /// 1 take): each unchanged read doubles the wait before the next unforced one.
+    #[test]
+    fn unchanged_pending_rows_double_the_wait_before_the_next_read() {
+        assert_eq!(decisions_reread(0), 14 * DAY);
+        assert_eq!(decisions_reread(2), 56 * DAY);
+        assert_eq!(decisions_reread(9), 224 * DAY);
+        let plan = json!({"decision_rules": [{"decision": "GER_wanted"}]});
+        let tools = fake(vec![
+            (
+                "hoi4_decisions_list",
+                json!({"decisions": [{"decision": "GER_other", "enabled": false, "active_timer": false}]}),
+            ),
+            ("hoi4_overview", json!({"focus": {"key": "GER_a"}})),
+        ]);
+        let mut state = State::default();
+        let mut reads = Vec::new();
+        for day in 0..120 {
+            state.inputs_changed();
+            state.bad.clear();
+            let before = tools
+                .calls
+                .borrow()
+                .iter()
+                .filter(|(n, _)| n == "hoi4_decisions_list")
+                .count();
+            decisions_step(&mut state, &tools, &plan, "l", START + day * DAY).unwrap();
+            let after = tools
+                .calls
+                .borrow()
+                .iter()
+                .filter(|(n, _)| n == "hoi4_decisions_list")
+                .count();
+            if after > before {
+                reads.push(day);
+            }
+        }
+        // 0, then 14 (backoff 1 after it), 14 + 28, 42 + 56: four reads in 120 days, not nine
+        assert_eq!(reads, vec![0, 14, 42, 98]);
+    }
+
     #[test]
     fn decisions_no_entry_wants_go_to_the_player_then_stand_as_left_past_the_grace() {
         let plan = json!({"decision_rules": [{"decision": "GER_cancel_mefos", "never": true}]});
-        let tools = fake(vec![(
-            "hoi4_decisions_list",
-            json!({"decisions": [
-                {"decision": "GER_cancel_mefos", "enabled": true, "active_timer": false},
-                {"decision": "HOL_demand", "title": "Demand", "enabled": true,
-                 "active_timer": false, "cost": 25.0}]}),
-        )]);
+        let tools = fake(vec![
+            (
+                "hoi4_decisions_list",
+                json!({"decisions": [
+                    {"decision": "GER_cancel_mefos", "enabled": true, "active_timer": false},
+                    {"decision": "HOL_demand", "title": "Demand", "enabled": true,
+                     "active_timer": false, "cost": 25.0}]}),
+            ),
+            (
+                "hoi4_economy",
+                json!({"political_power": {"raw_signed": 3_000_000}}),
+            ),
+        ]);
         let mut state = State::default();
         state
             .manage
@@ -29599,9 +29793,19 @@ mod tests {
         assert_eq!(offer["evidence"]["options"].as_array().unwrap().len(), 1);
         let n = plan_manage::note_of(&state, "decisions").unwrap();
         assert!(n.contains("offered to the player, 7 more day(s)"), "{n}");
-        // past the grace (the monthly read): left, with the reason
+        // past the grace (judged on the last read: nothing moved, the panel is not reopened):
+        // left, with the reason
         let later = START + 31 * DAY;
         decisions_step(&mut state, &tools, &plan, "l", later).unwrap();
+        assert_eq!(
+            tools
+                .calls
+                .borrow()
+                .iter()
+                .filter(|(n, _)| n == "hoi4_decisions_list")
+                .count(),
+            1
+        );
         let n = plan_manage::note_of(&state, "decisions").unwrap();
         assert!(
             n.contains("left: offered to the player 31 day(s) ago"),

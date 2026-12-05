@@ -249,6 +249,13 @@ pub(super) struct Memory {
     /// 230: bu193fa reopened it 19 times in six months, after any alert anywhere, and took
     /// nothing in 17).
     pub(super) decisions_held: Option<(String, String)>,
+    /// builder 243: the pending decisions as the last read showed them (present, enabled, timed)
+    /// and how many reads in a row found them so (each doubles the wait before an unforced read).
+    pub(super) decisions_sig: String,
+    pub(super) decisions_backoff: u32,
+    /// builder 243: the war and alert situation of the last read made while the plan wanted no
+    /// decision (that read is made again only when it moved).
+    pub(super) decisions_idle_situation: Option<String>,
     /// Whether hoi4_resources' pool slots 2 and 6 read as the Trade view's imported and exported
     /// columns in this run (compared whenever the view is read anyway): Some(true) lets the
     /// import-cut check judge from memory and open the view only for a cut; Some(false) or None
@@ -258,6 +265,9 @@ pub(super) struct Memory {
     /// (deficit, enemies, refusals, block). Its Trade view is not reopened while it reads the
     /// same (builder 230); the third field is what that read found.
     pub(super) trade_nothing: HashMap<String, (GameHour, String, String)>,
+    /// builder 243: a surplus resource whose sellers' read found no contract to cut a whole
+    /// civilian factory from: its imports and surplus then ("imported|surplus").
+    pub(super) trade_cut_nothing: HashMap<String, String>,
     /// The next priority line in turn for idle factories when no shortage is known.
     feed_turn: usize,
     /// Air wings seen training (pilot exercises) -> since when, and the wings whose training
@@ -3827,6 +3837,30 @@ fn trade_judge_rule(
                 }
             }
         }
+        // builder 243 (pr193a: 'tungsten 1.0 short: left as a temporary deficit ... buying
+        // costs 0.80 civilian factories', judged after opening the Trade view for its sellers):
+        // when even the best price any seller can give does not pay for the lost output and no
+        // contract of it runs (nothing to cancel), the sellers cannot change the verdict, so the
+        // view is not opened
+        let importing = state.manage.trade_table.as_ref().map(|(_, t)| {
+            list(t, "resources")
+                .iter()
+                .find(|r| text(&r["resource"]) == resource.as_str())
+                .and_then(|r| r["imported"].as_f64())
+                .unwrap_or(0.0)
+                > 0.0
+        });
+        if short_factories > 0.0 && importing == Some(false) {
+            let cheapest = world.price.values().copied().fold(1.0, f64::min);
+            let (buy, said) =
+                worth_buying(deficit, short_factories, cheapest, civ_worth, world.block());
+            if !buy {
+                left.push(format!(
+                    "{resource} {deficit:.1} left as a temporary deficit: {said} at the best price any seller gives ({cheapest:.2}); its sellers are not read"
+                ));
+                continue;
+            }
+        }
         // a resource whose sellers were read and could be given no order is not read again
         // while nothing that decides it moved (builder 230: the Trade view opened with nothing
         // ordered in it)
@@ -4283,6 +4317,15 @@ fn trade_cut_step(
             kept.push(format!("{held}: kept, all needed"));
             continue;
         }
+        // builder 243: a surplus whose sellers were read and no contract could give back a whole
+        // civilian factory is not read again while its imports and surplus read the same
+        let memo = format!("{:.0}|{:.0}", row.imported, surplus.floor());
+        if state.manage.trade_cut_nothing.get(&row.resource) == Some(&memo) {
+            kept.push(format!(
+                "{held}: {surplus:.0} over the need, less than a whole civilian factory of any contract (its sellers' last read; imports and surplus unchanged, the Trade view is not reopened)"
+            ));
+            continue;
+        }
         let Ok(v) = tools.call(
             "hoi4_trade",
             &json!({"resource": row.resource, "lease_token": lease, "limit": 60}),
@@ -4297,11 +4340,19 @@ fn trade_cut_step(
                 row.resource.clone(),
                 country,
                 keep,
-                format!("{held}: cut {cut} ({why}), {freed} civilian factories back to construction"),
+                format!(
+                    "{held}: cut {cut} ({why}), {freed} civilian factories back to construction"
+                ),
             )),
-            None => kept.push(format!(
-                "{held}: {surplus:.0} over the need, less than a whole civilian factory of any contract"
-            )),
+            None => {
+                state
+                    .manage
+                    .trade_cut_nothing
+                    .insert(row.resource.clone(), memo);
+                kept.push(format!(
+                    "{held}: {surplus:.0} over the need, less than a whole civilian factory of any contract"
+                ))
+            }
         }
     }
     if !due_said.is_empty() {
