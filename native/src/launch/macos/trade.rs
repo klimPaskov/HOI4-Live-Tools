@@ -527,18 +527,27 @@ fn close_offer(process: &dyn Process, keys: &dyn GameInput) {
     }
 }
 
-/// The partner list's visible band in game pixels: from under the sort buttons (the list's
-/// header in the view's own layout) to the bottom of the screen. Without a readable header the
-/// band starts at the top of the screen.
+/// The partner list's visible band in game pixels: the list's own scrolling window (`trade`,
+/// the holder of `trade_grid`) cut to the screen; without it, from under the sort buttons (the
+/// list's header) to the bottom of the screen, and without those from the top of the screen.
 fn list_band(r: &Reader<'_>, image: u64) -> Result<(i32, i32)> {
     let root = view_root(r, image)?;
-    let top = match find(r, image, root, "sort_country", 0)? {
-        Some(w) => gui_tree::rect_unclipped(r, image, w, GAME)
-            .map(|b| b.y + b.h)
-            .unwrap_or(0),
-        None => 0,
-    };
-    Ok((top.max(0), GAME.1 as i32))
+    let list = find(r, image, root, "trade", 0)?
+        .and_then(|w| gui_tree::rect_unclipped(r, image, w, GAME).ok());
+    let header = find(r, image, root, "sort_country", 0)?
+        .and_then(|w| gui_tree::rect_unclipped(r, image, w, GAME).ok())
+        .map(|b| b.y + b.h);
+    Ok(band_of(list, header, GAME.1 as i32))
+}
+/// The visible band from the list window's rectangle, else the header's bottom, cut to a screen
+/// `height` tall; pure. s2aw (cut9): no header was read, the band was the whole screen (0..1080)
+/// and every wheel step went to y 540, above the list (its window starts at y 580: the view at
+/// y 78, the list 502 below it, interface/countrytradeview.gui): the list never moved.
+fn band_of(list: Option<Rect>, header: Option<i32>, height: i32) -> (i32, i32) {
+    if let Some(b) = list.filter(|b| b.h > 0 && b.y < height) {
+        return (b.y.max(0), (b.y + b.h).min(height));
+    }
+    (header.unwrap_or(0).max(0), height)
 }
 /// Where a row stands against the visible band: 0 inside, 1 below it, -1 above it.
 fn row_side(row: &Rect, band: (i32, i32)) -> i32 {
@@ -588,7 +597,21 @@ fn partner_row_in_view(process: &dyn Process, keys: &dyn GameInput, country: &st
             f64::from(band.0 + (band.1 - band.0) / 2),
         );
         keys.scroll(GAME, at, if side > 0 { -120 } else { 120 })?;
-        crate::phase::sleep(std::time::Duration::from_millis(120));
+        // the list scrolls smoothly (smooth_scrolling = yes): its rows move over a few frames, so
+        // the row is read again once it moved or the move's time is up
+        let before = row.y;
+        let _ = super::ui::wait_up_to(
+            process,
+            "partner row moved",
+            std::time::Duration::from_millis(600),
+            |r, i| {
+                Ok(partners(r, i)?
+                    .into_iter()
+                    .find(|p| p.country == country)
+                    .and_then(|p| p.flag)
+                    .is_some_and(|f| f.y != before))
+            },
+        );
     }
     Err(Error::new(
         "partner_row_offscreen",
@@ -789,6 +812,35 @@ mod tests {
         assert_eq!(row_side(&row(1060), band), 1);
         assert_eq!(row_side(&row(1100), band), 1);
         assert_eq!(row_side(&row(540), band), -1);
+    }
+    #[test]
+    fn s2aw_replayed_the_wheel_goes_to_the_list_window_not_the_screen() {
+        // s2aw: 'Tibet's row stays outside the partner list's visible part (y 2117 against
+        // 0..1080) after a wheel step' (19 such refusals): no header read, the band was the screen
+        let list = Rect {
+            x: 9,
+            y: 580,
+            w: 674,
+            h: 500,
+        };
+        assert_eq!(band_of(None, None, 1080), (0, 1080));
+        let band = band_of(Some(list), None, 1080);
+        assert_eq!(band, (580, 1080));
+        // the wheel point (the band's middle) lies inside the list window, below its top
+        let mid = band.0 + (band.1 - band.0) / 2;
+        assert!(mid > 580 && mid < 1080, "{mid}");
+        // a list window taller than the screen is cut to it; a header alone still serves
+        let tall = Rect { h: 2000, ..list };
+        assert_eq!(band_of(Some(tall), None, 1080), (580, 1080));
+        assert_eq!(band_of(None, Some(560), 1080), (560, 1080));
+        // the row 1127 lies below the band, toward which the list is scrolled
+        let row = Rect {
+            x: 40,
+            y: 1127,
+            w: 30,
+            h: 30,
+        };
+        assert_eq!(row_side(&row, band), 1);
     }
     #[test]
     fn the_delivered_column_gives_the_contracted_units() {

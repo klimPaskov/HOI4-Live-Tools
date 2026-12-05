@@ -4543,9 +4543,26 @@ fn trade_judge_rule(
                 refused_key(&resource, &country),
                 (super::plan_military::code(&why).to_string(), available),
             );
-            state.skip(now, "mtradej", "x", DAY);
-            // the fast lane judges it again the next day, whatever the routine pass reaches
-            state.manage.trade_short_retry_at = Some(now + DAY);
+            if super::plan_military::code(&why) == "partner_row_offscreen" {
+                // A ROW THE VIEW COULD NOT BRING ON SCREEN IS A FACT ABOUT THE VIEW, NOT THE
+                // SELLER (builder 284F, s2aw: 19 slow steps, each the next seller of the same
+                // resource, each 'partner_row_offscreen'): no next-day retry with another
+                // seller; the resource waits, Trade view shut, until something that decides it
+                // moves (the same hold as a read that found nothing to order)
+                let situation = trade_situation(state, &world, &resource, deficit, short_factories);
+                state.manage.trade_nothing.insert(
+                    resource.clone(),
+                    (
+                        now,
+                        situation,
+                        format!("{country}'s row could not be brought into the Trade view's list"),
+                    ),
+                );
+            } else {
+                state.skip(now, "mtradej", "x", DAY);
+                // the fast lane judges it again the next day, whatever the routine pass reaches
+                state.manage.trade_short_retry_at = Some(now + DAY);
+            }
         }
         let line = format!(
             "{resource} {deficit:.1} short: {what} {amount} from {country}: {ok}{}",
@@ -21802,6 +21819,80 @@ mod tests {
             .unwrap()
             .unwrap();
         assert!(out.contains("from Iran: true"), "{out}");
+    }
+
+    /// s2aw (cut9): 19 trade steps refused 'partner_row_offscreen', each the next seller of the
+    /// same resource (Manchuria, China, Iran, Paraguay, ... Tibet for tungsten), one a day by the
+    /// fast lane's retry. The refusal is a fact about the view: the resource now waits with its
+    /// Trade view shut until something that decides it moves.
+    #[test]
+    fn s2aw_replayed_an_offscreen_partner_row_is_not_retried_with_the_next_seller() {
+        let partner = |c: &str, avail: i64| {
+            json!({"country": c, "delivered_over_contracted": "0/0",
+                   "available": format!("0/{avail}"), "convoys": "0"})
+        };
+        let tools = fake(vec![
+            (
+                "hoi4_auto_import",
+                json!({"auto_import": {"enabled": false}}),
+            ),
+            (
+                "hoi4_resources",
+                json!({"resources": {"tungsten": {"shortage": {"short": true, "deficit": 40.0}}},
+                       "fuel": {"ratio": 0.9}}),
+            ),
+            ("hoi4_production_shortages", json!({"lines": []})),
+            ("hoi4_wars", json!({"wars": {"enemies": [], "wars": []}})),
+            (
+                "hoi4_trade",
+                json!({"resources": [{"resource": "tungsten", "balance": -40, "produced": 10,
+                                      "imported": 0}],
+                       "partners": [partner("China", 3), partner("Iran", 3),
+                                    partner("Paraguay", 3), partner("Tibet", 1)]}),
+            ),
+        ]);
+        tools
+            .refuse
+            .borrow_mut()
+            .insert("hoi4_trade_set".into(), "partner_row_offscreen");
+        *tools.message.borrow_mut() = Some(
+            "Iran's row stays outside the partner list's visible part (y 1757 against 0..1080) after a wheel step; nothing was sent",
+        );
+        let plan = json!({"trade": {"judge": {"on": true}}});
+        let mut state = State::default();
+        let sets = |t: &Fake| {
+            t.calls
+                .borrow()
+                .iter()
+                .filter(|(n, _)| n == "hoi4_trade_set")
+                .count()
+        };
+        let views = |t: &Fake| {
+            t.calls
+                .borrow()
+                .iter()
+                .filter(|(n, a)| n == "hoi4_trade" && a["resource"].is_string())
+                .count()
+        };
+        let out = trade_judge_rule(&mut state, &tools, &plan, "l", START)
+            .unwrap()
+            .unwrap();
+        assert!(out.contains("partner_row_offscreen"), "{out}");
+        assert_eq!(sets(&tools), 1);
+        let views_then = views(&tools);
+        // no next-day retry with the next seller
+        assert_eq!(state.manage.trade_short_retry_at, None);
+        // the next judgements, nothing that decides tungsten moved: no seller asked, no view
+        for day in [1, 7, 8] {
+            trade_judge_rule(&mut state, &tools, &plan, "l", START + day * DAY).unwrap();
+        }
+        assert_eq!(sets(&tools), 1);
+        assert_eq!(views(&tools), views_then);
+        let note = note_of(&state, "trade").unwrap_or_default().to_string();
+        assert!(
+            note.contains("could not be brought into the Trade view's list"),
+            "{note}"
+        );
     }
 
     #[test]
