@@ -1560,13 +1560,23 @@ fn invasion_step(
                 .iter()
                 .map(|a| text(&a["army"]).to_string())
                 .collect();
-            let (ok, why) = state.act(
+            // the plan names this army as the invasion's source: its landing divisions leave an
+            // operation's formation the way the operation's own assemble and the layout's carve
+            // move them (op_acting for this one order); a computed donor is never an operation's
+            // (fixa10b: Armee West Nord, op_france's, refused owned_by_operation four times)
+            let carve = state.op_owned.contains_key(army.as_str())
+                && resolve(state, &planned[index]) == *army;
+            let was = state.op_acting;
+            state.op_acting = was || carve;
+            let sent = state.act(
                 tools,
                 lease,
                 "hoi4_army_detach",
                 json!({"army": army, "divisions": pick}),
                 "id",
-            )?;
+            );
+            state.op_acting = was;
+            let (ok, why) = sent?;
             let new = if ok {
                 tools
                     .call("hoi4_armies", &json!({"threat": false}))
@@ -7194,6 +7204,74 @@ mod tests {
             assert_eq!(sent.len(), 7);
         }
         assert!(!state.done.contains_key("inv:inv_weser_oslo:aborted"));
+    }
+
+    /// fixa10b (5 Dec 2026): the plan names Armee West Nord, op_france's formation, as the
+    /// Oslo source; the detach of its landing divisions was refused owned_by_operation four
+    /// times. The plan-named source gives them up the way the operation's own assemble moves
+    /// divisions (op_acting for that one order), and the landing army is the invasion's after.
+    #[test]
+    fn fixa10b_an_operation_owned_source_gives_its_landing_divisions() {
+        let ids: Vec<String> = (0..20).map(|i| format!("00001269:{:08x}", 0x4600 + i)).collect();
+        let roster = json!({"armies": [
+            {"army": "Armee West Nord", "army_group": "Army Group 1", "battle_plan_orders": 1,
+             "plan_executing": false, "division_count": 20, "main_state": 58, "divisions": ids}]});
+        struct Detach(Fake, Value);
+        impl Tools for Detach {
+            fn call(&self, name: &str, args: &Value) -> Result<Value> {
+                if name == "hoi4_army_detach" && args.get("request_id").is_some() {
+                    let mut after = self.1.clone();
+                    after["armies"][0]["division_count"] = json!(14);
+                    after["armies"].as_array_mut().unwrap().push(
+                        json!({"army": "Army 9", "army_group": "Army Group 1", "battle_plan_orders": 0,
+                            "plan_executing": false, "division_count": 6, "main_state": 58}),
+                    );
+                    self.0.reply("hoi4_armies", after);
+                }
+                self.0.call(name, args)
+            }
+        }
+        let tools = Detach(
+            fake(vec![
+                ("hoi4_overview", json!({"player": "GER"})),
+                ("hoi4_armies", roster.clone()),
+                ("hoi4_states", landing("NOR")),
+                ("hoi4_convoys", json!({"convoys": {"free": 60.0}})),
+            ]),
+            roster,
+        );
+        let plan = json!({
+            "invasions": [{"id": "inv_weser_oslo", "from_state": 58, "target_state": 110,
+                "target_province": 6115, "armies": ["Armee West Nord"],
+                "prepare_days": 50, "stage_days": 30, "land_days": 30}],
+            "manage": {"invasion_base_divisions": 6},
+            "operations": [{"id": "op_france", "formations": [{"army": "Armee West Nord"}]}]});
+        let mut state = State::default();
+        state.op_owned.insert("Armee West Nord".into(), "op_france".into());
+        let now = START;
+        let out = invasion_step(clocked(&mut state, now), &tools, &plan, "l", now)
+            .unwrap()
+            .unwrap();
+        assert!(
+            out.starts_with("invasion inv_weser_oslo: 6 divisions of Armee West Nord into their own army"),
+            "{out}"
+        );
+        assert!(out.ends_with("true Verified"), "{out}");
+        assert!(!state.op_acting, "op_acting is only lent for the one order");
+        assert_eq!(state.layout["Armee West Nord (inv_weser_oslo)"], "Army 9");
+        // the landing army is the invasion's: no other step takes it back
+        assert!(invading(&state, &plan, "Army 9"));
+        // a computed donor or any other step's detach on the owned army is still refused
+        let (ok, why) = state
+            .act(
+                &tools,
+                "l",
+                "hoi4_army_detach",
+                json!({"army": "Armee West Nord", "divisions": ["x"]}),
+                "t",
+            )
+            .unwrap();
+        assert!(!ok && why.contains("owned_by_operation"), "{why}");
     }
 
     #[test]
