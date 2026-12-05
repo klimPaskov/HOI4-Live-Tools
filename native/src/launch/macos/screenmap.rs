@@ -189,54 +189,123 @@ pub(super) fn restore_zoom(
     Ok(())
 }
 
-/// builder 287: bring the camera to `target` height in one swoop of wheel events at the screen
-/// centre (the spectator camera's unit zoom), then at most one correction when this backend
-/// scrolled the other way. Returns the settled height.
+/// builder 287C: the zoom of the spectator camera as a CLOSED LOOP. cut9 (pr9b/pr9a) showed one
+/// wheel event moving the camera anywhere from ~5% to ~36% (527 -> 57 for five events; 568 -> 498
+/// for six), so no count of events fixed in advance holds: 21 moves ended fully in (height 50-60)
+/// after the c287a fix that had ended them too far out. Each step sends the events the LEARNED
+/// gain (log height change per event, measured on the last step) says, rounded to the nearest
+/// result, halved and at most 4; reads the settled height back; learns again. It stops inside the
+/// band, when no whole event gets closer, or after 12 steps; a step that moves nothing means the wheel went
+/// to something over the map (a window): it stops with view_blocked.
 pub(super) fn zoom_to(
     process: &dyn crate::platform::Process,
     keys: &dyn crate::platform::game_input::GameInput,
     target: f64,
 ) -> Result<f64> {
+    use std::sync::atomic::Ordering::Relaxed;
     let _phase = crate::phase::enter("camera");
-    // judged on a settled camera only: c287a read a camera still gliding after a Find view,
-    // took the glide for this backend scrolling the other way and swooped out to 1015-1201
-    wait_camera_still(process, 1500);
-    let mut h = super::ui::read(process, camera_height)?;
-    for _ in 0..2 {
-        let Some((pixels, events)) = zoom_plan(h, target) else {
+    let mut h = settled_height(process)?;
+    for _ in 0..12 {
+        let gain = f64::from_bits(ZOOM_GAIN.load(Relaxed));
+        let Some((out, k)) = zoom_next(h, target, gain) else {
             return Ok(h);
         };
-        keys.scroll_burst(super::panelkit::GAME, (960.0, 540.0), pixels, events)?;
-        let now = height_after_burst(process, h, 400, 1500)?;
-        if zoom_wrong_way(h, now, pixels) {
-            // this backend scrolls the other way: the same plan from here, reversed
-            if let Some((p, n)) = zoom_plan(now, target) {
-                keys.scroll_burst(super::panelkit::GAME, (960.0, 540.0), -p, n)?;
+        let outward = ZOOM_OUT_PIXELS.load(Relaxed);
+        let pixels = if out { outward } else { -outward };
+        keys.scroll_burst(super::panelkit::GAME, (960.0, 540.0), pixels, k)?;
+        let now = height_after_burst(process, h, 500, 1500)?;
+        let now = if (now - h).abs() < 1.0 {
+            settled_height(process)?
+        } else {
+            now
+        };
+        match zoom_learn(h, now, out, k) {
+            ZoomSeen::Nothing => {
+                return Err(Error::new(
+                    "view_blocked",
+                    "The wheel did not move the camera (a window over the map?)",
+                ))
             }
-            return height_after_burst(process, now, 400, 1500);
+            ZoomSeen::WrongWay => {
+                ZOOM_OUT_PIXELS.store(-outward, Relaxed);
+            }
+            ZoomSeen::Gain(g) => {
+                // smoothed, so one odd step does not swing the next
+                ZOOM_GAIN.store(((gain + g) / 2.0).to_bits(), Relaxed);
+            }
         }
         h = now;
     }
     Ok(h)
 }
 
-/// The wheel burst that takes a settled camera from `h` to `target` (-120 per event outward on
-/// this backend, as measured), None within spectator::ZOOM_TOLERANCE; pure.
-pub(super) fn zoom_plan(h: f64, target: f64) -> Option<(i32, u32)> {
-    if (h - target).abs() <= target * crate::spectator::ZOOM_TOLERANCE {
-        return None;
+/// Wheel pixels per event that take the camera OUT on this backend (-120 measured; flipped once
+/// when a step moves the other way).
+static ZOOM_OUT_PIXELS: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(-120);
+/// The learned |ln(height ratio)| of one wheel event (starts at 10%, measured live 5 Nov 2026).
+static ZOOM_GAIN: std::sync::atomic::AtomicU64 =
+    std::sync::atomic::AtomicU64::new(0x3FB8_6699_6BF4_6B0D); // ln(1.1) = 0.09531
+
+/// The camera height once it has been still for three reads 80 ms apart (at most 1.5 s).
+fn settled_height(process: &dyn crate::platform::Process) -> Result<f64> {
+    let started = std::time::Instant::now();
+    let read = |p: &dyn crate::platform::Process| super::ui::read(p, camera_height);
+    let mut last = read(process)?;
+    let mut same = 0;
+    while same < 2 && started.elapsed().as_millis() < 1500 {
+        crate::phase::sleep(std::time::Duration::from_millis(80));
+        let now = read(process)?;
+        if (now - last).abs() < 0.5 {
+            same += 1;
+        } else {
+            same = 0;
+        }
+        last = now;
     }
-    Some((if target > h { -120 } else { 120 }, zoom_events(h, target)))
+    Ok(last)
 }
 
-/// Whether a burst of `pixels` moved a settled camera clearly the wrong way (more than 3%:
-/// a read's jitter or the end of a glide is no proof); pure.
-pub(super) fn zoom_wrong_way(before: f64, now: f64, pixels: i32) -> bool {
-    if pixels < 0 {
-        now < before * 0.97
-    } else {
-        now > before * 1.03
+/// The band a zoom aims into around `target`: 0.88-1.27 of it (290-420 around the unit zoom 330).
+pub(super) fn zoom_band(target: f64) -> (f64, f64) {
+    (target * 0.88, target * 1.27)
+}
+
+/// The next closed-loop step from a settled height `h`: (out, events), or None when `h` is in the
+/// band or no whole number of events (of `gain` each) gets closer to `target`. Pure.
+pub(super) fn zoom_next(h: f64, target: f64, gain: f64) -> Option<(bool, u32)> {
+    let (lo, hi) = zoom_band(target);
+    if (lo..=hi).contains(&h) {
+        return None;
     }
+    let need = (target / h.max(1.0)).ln();
+    let n = (need.abs() / gain.clamp(0.02, 1.0)).round() as u32;
+    // half the events the gain says (at least one, at most 4): an unlearned gain can be off by
+    // a factor of four (cut9), and half a step too short costs one more step, not a far overshoot
+    let k = n.div_ceil(2).min(4);
+    (k > 0).then_some((need > 0.0, k))
+}
+
+/// What one step showed.
+#[derive(Debug, PartialEq)]
+pub(super) enum ZoomSeen {
+    /// the camera did not move
+    Nothing,
+    /// it moved clearly (over 3%) the other way: this backend's wheel is reversed
+    WrongWay,
+    /// the |ln ratio| per event measured
+    Gain(f64),
+}
+
+/// Judge a step of `k` events meant `out` (or in) from `before` to `now`; pure.
+pub(super) fn zoom_learn(before: f64, now: f64, out: bool, k: u32) -> ZoomSeen {
+    let r = (now.max(1.0) / before.max(1.0)).ln();
+    if r.abs() < 0.01 {
+        return ZoomSeen::Nothing;
+    }
+    if (out && r < -0.03) || (!out && r > 0.03) {
+        return ZoomSeen::WrongWay;
+    }
+    ZoomSeen::Gain((r.abs() / f64::from(k.max(1))).clamp(0.02, 1.0))
 }
 
 /// Bring a far-out camera in to the strategic height in one swoop (map icons such as air
@@ -356,17 +425,64 @@ pub(super) fn project_at(
 mod tests {
     use super::*;
     #[test]
-    fn the_spectator_zoom_goes_in_from_a_find_view_and_only_reverses_on_a_clear_move() {
-        // c287a: from the Find view's 1015 to the unit zoom 330: in (+120), about 12 events
-        let (p, n) = zoom_plan(1015.0, 330.0).unwrap();
-        assert_eq!(p, 120);
-        assert!((11..=13).contains(&n), "{n}");
-        assert_eq!(zoom_plan(345.0, 330.0), None);
-        assert_eq!(zoom_plan(641.0, 330.0).map(|x| x.0), Some(120));
-        // a glide still rising by 1% is no reversal; 20% the wrong way is
-        assert!(!zoom_wrong_way(674.0, 680.0, 120));
-        assert!(zoom_wrong_way(674.0, 1015.0, 120));
-        assert!(!zoom_wrong_way(1015.0, 400.0, 120));
+    fn the_closed_loop_zoom_reaches_the_band_from_every_cut9_height_whatever_one_event_does() {
+        // every camera height logged in pr9b and pr9a (cut9, 5 Dec 2026)
+        const SEEN: [f64; 30] = [
+            50.0, 57.0, 86.0, 106.0, 139.0, 168.0, 212.0, 236.0, 266.0, 287.0, 300.0, 336.0, 373.0,
+            415.0, 450.0, 498.0, 527.0, 568.0, 642.0, 685.0, 764.0, 828.0, 923.0, 988.0, 1055.0,
+            1085.0, 1214.0, 1254.0, 1262.0, 1500.0,
+        ];
+        let (lo, hi) = zoom_band(330.0);
+        // the game's true gain per event: 5% to 45% (pr9b: 527 -> 57 for five events is ~36%)
+        for true_gain in [0.05, 0.0953, 0.2, 0.36, 0.45] {
+            for start in SEEN {
+                let (mut h, mut gain) = (start, 0.0953);
+                let mut lowest = h;
+                for _ in 0..12 {
+                    let Some((out, k)) = zoom_next(h, 330.0, gain) else {
+                        break;
+                    };
+                    let now = h * (if out { 1.0 } else { -1.0 } * true_gain * f64::from(k)).exp();
+                    let now = now.clamp(50.0, 3000.0);
+                    match zoom_learn(h, now, out, k) {
+                        ZoomSeen::Gain(g) => gain = (gain + g) / 2.0,
+                        other => panic!("{other:?} from {h} to {now}"),
+                    }
+                    h = now;
+                    lowest = lowest.min(h);
+                }
+                if true_gain <= 0.2 {
+                    // a band wider than one event is always reached
+                    assert!(
+                        (lo..=hi).contains(&h),
+                        "gain {true_gain} from {start}: ended {h}"
+                    );
+                } else {
+                    // one event wider than the band: the nearest a whole event gets
+                    assert!(
+                        (330.0 / h).ln().abs() <= true_gain * 0.75 + 0.05,
+                        "gain {true_gain} from {start}: ended {h}"
+                    );
+                }
+                // never down to the fully-in view (50-60) the cut9 moves ended in, even with a
+                // first step on a gain four times too small
+                assert!(
+                    lowest > 100.0 || lowest >= start - 1.0,
+                    "gain {true_gain} from {start}: down to {lowest}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_step_that_moves_nothing_or_the_wrong_way_is_named() {
+        assert_eq!(zoom_learn(400.0, 401.0, false, 2), ZoomSeen::Nothing);
+        assert_eq!(zoom_learn(400.0, 480.0, false, 2), ZoomSeen::WrongWay);
+        // a small move the wrong way (under 3%) is a gain, not proof of a reversed wheel
+        assert!(matches!(
+            zoom_learn(1000.0, 1020.0, false, 1),
+            ZoomSeen::Gain(_)
+        ));
     }
 
     #[test]

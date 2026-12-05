@@ -184,15 +184,42 @@ fn a_battle_far_from_the_push_wins_by_its_divisions() {
 }
 
 #[test]
-fn peace_shows_the_recent_order_then_where_the_divisions_stand() {
-    let at = |s: i32| Some((s as f64, 7.0));
-    let armies = json!({"armies": [{"states": {"10": 3, "64": 20}}, {"main_state": 10, "division_count": 2}]});
-    let standing = standing_spots(&armies, &at);
-    let recent = peace_subject(Some(((5.0, 5.0), Some(9), 10.0)), &standing).unwrap();
-    assert_eq!((recent.centre, recent.kind), ((5.0, 5.0), "acting"));
-    let old = peace_subject(Some(((5.0, 5.0), Some(9), 600.0)), &standing).unwrap();
-    assert_eq!(old.state, Some(64));
-    assert_eq!(peace_subject(None, &[]), None);
+fn peace_rests_on_the_drawn_front_then_on_the_capital_never_on_where_orders_act() {
+    // t5a April 1940: the plans along the western border are drawn but not executing
+    let f = fixture();
+    let (_, state) = lookups(&f);
+    let april = &f["snapshots"][0]["armies"];
+    let drawn = drawn_spots(april, &state);
+    let s = peace_subject(&drawn, None).expect("a drawn front");
+    assert_eq!(s.kind, "border");
+    assert!(!war_kind(s.kind));
+    // the West: within two frames of Belgium/Gelderland, never North Africa
+    let low = [state_point(&f, 6), state_point(&f, 35)];
+    let to_low = low
+        .iter()
+        .map(|p| dist(*p, s.centre))
+        .fold(f64::MAX, f64::min);
+    assert!(to_low < 2.0 * FRAME_RADIUS, "{s:?}");
+    // nothing drawn: the capital at unit zoom
+    let home = peace_subject(&[], Some(((3075.0, 1610.0), 64))).unwrap();
+    assert_eq!(
+        (home.kind, home.state, home.height),
+        ("home", Some(64), UNIT)
+    );
+    assert_eq!(peace_subject(&[], None), None);
+    // a war subject replaces the home or the border at once
+    let war = Subject {
+        kind: "battle",
+        ..s.clone()
+    };
+    let far_war = Subject {
+        centre: (s.centre.0 + 500.0, s.centre.1),
+        ..war
+    };
+    assert_eq!(
+        decide(Some((&home, 1.0)), 0.0, Some(far_war.clone())),
+        Choice::Take(far_war)
+    );
 }
 
 #[test]

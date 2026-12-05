@@ -46,8 +46,6 @@ struct Cam {
     last_eval: Option<Instant>,
     /// an action ran since the last step (its input may have moved the view or the cursor)
     touched: bool,
-    /// the place of the agent's last order: (when, point, state)
-    acted: Option<(Instant, Point, Option<i32>)>,
     /// the director holds the view until then
     hold_until: Option<Instant>,
     moves: u64,
@@ -58,7 +56,6 @@ static CAM: Mutex<Cam> = Mutex::new(Cam {
     held: None,
     last_eval: None,
     touched: false,
-    acted: None,
     hold_until: None,
     moves: 0,
 });
@@ -118,31 +115,49 @@ fn province_point(dir: &std::path::Path, province: i32) -> Option<Point> {
     mapdata::positions(dir).ok()?.get(&province).copied()
 }
 
-/// After an action: the view may have moved (the next step looks), and the place its arguments
-/// name is where the agent acts now (the peace subject).
-pub(super) fn note_action(process: &dyn Process, name: &str, args: &Value) {
-    let int = |k: &str| args.get(k).and_then(Value::as_i64).map(|v| v as i32);
-    let state = int("state_id").or_else(|| int("to_state")).or_else(|| {
-        args.get("states")
-            .and_then(Value::as_array)
-            .and_then(|a| a.first())
-            .and_then(Value::as_i64)
-            .map(|v| v as i32)
-    });
-    let province = int("province_id").or_else(|| int("to_province"));
-    let place = (state.is_some() || province.is_some())
-        .then(|| game_dir(process))
-        .flatten()
-        .and_then(|dir| {
-            province
-                .and_then(|p| province_point(&dir, p))
-                .or_else(|| state.and_then(|s| state_point(&dir, s)))
-        });
-    let mut c = cam();
-    c.touched = true;
-    if let Some(at) = place.filter(|_| name != TOOL) {
-        c.acted = Some((Instant::now(), at, state));
-    }
+/// After an action: the view or the cursor may have moved (the next step looks). 287C: the
+/// action's place is no longer a subject ('where orders act' sent the cut9 view to Lazio and the
+/// Sahara).
+pub(super) fn note_action(_process: &dyn Process, _name: &str, _args: &Value) {
+    cam().touched = true;
+}
+
+/// What stands over the map now, if anything: an open top-bar panel, an event window, the Find
+/// box, Recruit & Deploy, the air wing window. The camera never moves or zooms through one (cut9:
+/// the wheel went to the panel and the zoom ran to 50; the view sat under research and event
+/// windows); it waits until the executor has closed it.
+fn blocked(process: &dyn Process) -> Option<String> {
+    read(process, |r, i| {
+        let panels = super::panelkit::open_panels(r, i)?;
+        if let Some(p) = panels.first() {
+            return Ok(Some(format!("panel {p}")));
+        }
+        if let Some(e) = super::events::open_ids(r, i)?.first() {
+            return Ok(Some(format!("event {e}")));
+        }
+        if super::ui::find_open(r, i)? {
+            return Ok(Some("find box".into()));
+        }
+        if super::deployment::is_open(r, i)? {
+            return Ok(Some("recruit and deploy".into()));
+        }
+        if super::airui::reorg_open(r, i).unwrap_or(false) {
+            return Ok(Some("air wing window".into()));
+        }
+        Ok(None)
+    })
+    .unwrap_or_else(|e| Some(format!("unreadable: {}", e.code)))
+}
+
+/// The capital state of the player (history/countries, mods included): the peace home.
+fn capital(process: &dyn Process, dir: &std::path::Path) -> Option<i32> {
+    let tag = read(process, |r, i| {
+        let g = crate::game::layout(r);
+        let index = r.i32(r.u64(i + g.gs_global)? + g.player_tag)?;
+        super::states::tag_name(r, i, index)
+    })
+    .ok()?;
+    super::front_plan::read_capitals(dir).get(&tag).copied()
 }
 
 fn inside(p: (f64, f64), b: (f64, f64, f64, f64)) -> bool {
@@ -205,9 +220,13 @@ fn frame(
     let _phase = crate::phase::enter("camera");
     let (p, h) = look(process, at)?;
     let framed = p.is_some_and(|p| inside(p, FRAMED));
-    let zoomed = (h - height).abs() <= height * spectator::ZOOM_TOLERANCE;
+    let (lo, hi) = screenmap::zoom_band(height);
+    let zoomed = (lo..=hi).contains(&h);
     if framed && zoomed {
         return Ok("none");
+    }
+    if blocked(process).is_some() {
+        return Ok("blocked");
     }
     let mut how = "zoom";
     if !framed {
@@ -217,19 +236,21 @@ fn frame(
             if let Some(s) = state {
                 // far: the game's Find view glides there (Ctrl+F, the state id, Return)
                 super::ui::find_state(process, keys, s)?;
-                // the Find glide can outlast find_state's own wait: a swoop judged on a camera
-                // still gliding was reversed and left it at 1015-1201 (c287a)
-                screenmap::wait_camera_still(process, 2500);
+                // the zoom below reads only a settled camera (closed loop)
                 how = "find";
             }
         }
         pan(process, keys, at, 24, Duration::from_millis(180))?;
     }
     if !zoomed || how == "find" {
-        screenmap::zoom_to(process, keys, height)?;
-        // the swoop is centred: a short correction for a subject that sat off-centre
+        // closed loop: read back after every burst, stop in the band (screenmap::zoom_to)
+        let zoomed = screenmap::zoom_to(process, keys, height);
+        park(keys)?;
+        zoomed?;
+        // the zoom is about the screen centre: a short correction for a subject off-centre
         pan(process, keys, at, 6, Duration::from_millis(180))?;
     }
+    park(keys)?;
     Ok(how)
 }
 
@@ -298,11 +319,13 @@ fn candidate(
     if let Some(s) = spectator::subject(&spots) {
         return (Some(s), spots);
     }
-    let acted = cam()
-        .acted
-        .map(|(when, at, st)| (at, st, when.elapsed().as_secs_f64()));
-    let standing = spectator::standing_spots(&armies, &state);
-    (spectator::peace_subject(acted, &standing), spots)
+    let drawn = spectator::drawn_spots(&armies, &state);
+    let home = if drawn.is_empty() {
+        capital(process, dir).and_then(|c| state_point(dir, c).map(|p| (p, c)))
+    } else {
+        None
+    };
+    (spectator::peace_subject(&drawn, home), spots)
 }
 
 /// The executor's step: return the view to the held subject, reselecting when the hold allows.
@@ -360,7 +383,7 @@ fn auto_step(process: &dyn Process, keys: &dyn GameInput, hour: Option<i64>) -> 
     let before = look(process, subject.centre).ok();
     let started = Instant::now();
     let how = frame(process, keys, subject.centre, subject.state, subject.height)?;
-    let moved = how != "none";
+    let moved = !matches!(how, "none" | "blocked");
     if moved || touched {
         park(keys)?;
     }
@@ -521,7 +544,15 @@ pub(super) fn run(process: &dyn Process, keys: &dyn GameInput, args: &Value) -> 
         keys.preflight()?;
         // the automatic camera keeps off during the pan and the hold after it
         cam().hold_until = Some(Instant::now() + Duration::from_secs_f64(seconds * 2.0 + 30.0));
-        frame(process, keys, from, state, height)?;
+        if frame(process, keys, from, state, height)? == "blocked" {
+            return Err(Error::new(
+                "view_blocked",
+                format!(
+                    "A window stands over the map ({}): close it before the pan",
+                    blocked(process).unwrap_or_default()
+                ),
+            ));
+        }
         park(keys)?;
         let started = Instant::now();
         let reached = slow_pan(process, keys, to, seconds)?;

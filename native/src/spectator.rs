@@ -6,9 +6,11 @@
 //! them) with the current main push (executing offensives, then executing fronts) as a smaller
 //! weight, so a war with no battle yet shows its front; the subject is the weighted centre of
 //! everything within one frame of the heaviest place, and its span sets the zoom so the front
-//! line and the plan arrows stay in view. In peace: where the agent acted last (the state or
-//! province its order named), else where most of the own divisions stand. General for any
-//! country and mod: only battles, plan orders and map positions are used.
+//! line and the plan arrows stay in view. In peace (287C, after cut9): the drawn fronts and
+//! arrows of the coming war when there are any, else the home: the capital's region at unit
+//! zoom. 'Where orders act' is gone: in pr9b it was 70 of 89 looks and sent the view to Lazio,
+//! the Sahara and back. General for any country and mod: only battles, plan orders, the
+//! capital and map positions are used.
 //!
 //! Hold: a subject is kept for at least `HOLD_MIN_S`; afterwards it changes only when the new
 //! one lies clearly elsewhere (more than `SAME_PLACE` map units away) and is clearly busier
@@ -26,8 +28,6 @@ pub const SAME_PLACE: f64 = 35.0;
 pub const HOLD_MIN_S: f64 = 40.0;
 /// How much busier a new place must be to replace the held one.
 pub const BUSIER: f64 = 1.5;
-/// Seconds an order's place counts as where the agent acts (peace).
-pub const ACT_RECENT_S: f64 = 90.0;
 /// Camera heights (eye above the map; the game starts at 800, 50 is fully in, 3000 fully out)
 /// of the unit-visible zoom. Live c287a (5 Dec 2026, 1920x1080): 327 showed the Belgian front at
 /// unit level with clear division counters; 511-653 showed all of western and central Europe
@@ -292,24 +292,70 @@ pub fn decide(
     Choice::Keep
 }
 
-/// The peace subject: the place of the agent's last order when it is recent, else where the
-/// own divisions stand. Pure.
-pub fn peace_subject(
-    acted: Option<(Point, Option<i32>, f64)>,
-    standing: &[Spot],
-) -> Option<Subject> {
-    if let Some((at, state, age_s)) = acted {
-        if age_s <= ACT_RECENT_S {
-            return Some(Subject {
-                centre: at,
-                state,
-                height: UNIT,
-                weight: 1.0,
-                kind: "acting",
+/// The fronts and arrows drawn now, executing or not (peace: the coming war's front): a front
+/// weighs 0.1 per division over its states, an arrow 0.3 per division over its target states.
+/// Kind "border" (not a war kind: a war subject replaces it at once). Pure.
+pub fn drawn_spots(armies: &Value, state_at: &dyn Fn(i32) -> Option<Point>) -> Vec<Spot> {
+    let mut spots = Vec::new();
+    let formations = armies["armies"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .chain(armies["army_groups"].as_array().into_iter().flatten())
+        .chain(armies["groups"].as_array().into_iter().flatten());
+    let mut spread = |mut states: Vec<i32>, weight: f64| {
+        states.sort_unstable();
+        states.dedup();
+        let at: Vec<(i32, Point)> = states
+            .into_iter()
+            .filter_map(|s| state_at(s).map(|p| (s, p)))
+            .collect();
+        let n = at.len() as f64;
+        for (s, p) in at {
+            spots.push(Spot {
+                at: p,
+                weight: weight / n,
+                state: Some(s),
+                why: "border",
             });
         }
+    };
+    for army in formations {
+        let orders = if army["plan"].is_array() {
+            &army["plan"]
+        } else {
+            &army["orders"]
+        };
+        for order in orders.as_array().into_iter().flatten() {
+            if order["kind"] != "front" {
+                continue;
+            }
+            let mut states = ints(&order["line"]["states"]);
+            states.extend(ints(&order["states"]));
+            spread(states, 0.1 * num(&order["divisions"]).max(1.0));
+            for off in order["offensives"].as_array().into_iter().flatten() {
+                let mut states = ints(&off["target"]["states"]);
+                states.extend(ints(&off["target_states"]));
+                spread(states, 0.3 * num(&off["divisions"]).max(1.0));
+            }
+        }
     }
-    subject(standing)
+    spots
+}
+
+/// The peace subject: the drawn fronts and arrows, else the home (the capital state's centre)
+/// at unit zoom. Pure.
+pub fn peace_subject(drawn: &[Spot], home: Option<(Point, i32)>) -> Option<Subject> {
+    if let Some(s) = subject(drawn) {
+        return Some(s);
+    }
+    home.map(|(at, state)| Subject {
+        centre: at,
+        state: Some(state),
+        height: UNIT,
+        weight: 0.0,
+        kind: "home",
+    })
 }
 
 #[cfg(test)]
