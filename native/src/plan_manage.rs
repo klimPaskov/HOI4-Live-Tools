@@ -1754,6 +1754,25 @@ pub(super) fn training_step(
         let prior = queued_before.entry(template.clone()).or_insert(0);
         let target = *prior + queue;
         *prior = target;
+        // TRAIN BY DATE (builder 283): on and after the latest day a division can still be ready by
+        // the plan's date, the divisions still missing are queued at once, as many as the
+        // equipment forecast fills; before that day the gates below decide
+        if let Some((count, why)) = by_date(state, tools, plan, tr, &template, have, now) {
+            let (ok, refused) = state.act(
+                tools,
+                lease,
+                "hoi4_train",
+                json!({"template": template, "count": count, "deploy_state_id": tr["deploy_state"]}),
+                "tr",
+            )?;
+            if !ok {
+                state.skip(now, "train", &template, 2 * DAY);
+            }
+            note(state, "training", format!("{template}: {why}"));
+            return Ok(Some(format!(
+                "train {count} {template} by date ({why}): {ok} {refused}"
+            )));
+        }
         if have >= target {
             tell(
                 &mut quiet,
@@ -2039,6 +2058,119 @@ fn batch_short(
         let need = per * count as f64;
         (held + made * cover_days < need).then_some((archetype, held.max(0.0), need))
     })
+}
+
+/// Game days the training step needs to retry a refused train (its rest after a refusal):
+/// the latest day keeps this much room so one refusal on that day still meets the date.
+const TRAIN_RETRY_DAYS: GameHour = 2;
+
+/// The plan's next ready-by goal for `template` (`force_design.land` rows: `template`, `count`,
+/// `ready`): the earliest row whose date is still ahead: (count, ready hour); pure.
+fn ready_goal(plan: &Value, template: &str, now: GameHour) -> Option<(u64, GameHour)> {
+    list(&plan["force_design"], "land")
+        .iter()
+        .filter(|r| text(&r["template"]) == template)
+        .filter_map(|r| {
+            let at = r["ready"]
+                .as_str()
+                .and_then(crate::plan_predicate::date_hour)?;
+            Some((r["count"].as_u64()?, at))
+        })
+        .filter(|(_, at)| *at > now)
+        .min_by_key(|(_, at)| *at)
+}
+
+/// TRAIN BY DATE (builder 283; pr7b 1939: 7 of 10 Panzer-Division (M) on 09.01, 'train 4'
+/// only on 04.18 although 180 days of training had to start by 03.05: the artillery stock gate
+/// `only_if_stockpile artillery_equipment 12` read 0 while the fielded divisions' shortfall of
+/// 489 drew all of +5.3 a day, so no line was queued for 99 days before or after the date).
+/// For a training row whose template has a ready-by goal, the latest day to queue is the date
+/// minus the template's training time (read from the game) minus [`TRAIN_RETRY_DAYS`]. From
+/// that day on: the divisions still missing (goal - fielded - queued) are queued now, as many as
+/// the equipment forecast fills: for every equipment a fielded division of the template needs,
+/// (stock after the fielded divisions' shortfall + the line's output over the training days -
+/// what the queued lines still lack) / one division's need. None before the latest day, with
+/// nothing missing, or when the training time, the divisions or the stock are not read (the
+/// gates decide then): (count, why).
+fn by_date(
+    state: &mut State,
+    tools: &dyn Tools,
+    plan: &Value,
+    tr: &Value,
+    template: &str,
+    queued: u64,
+    now: GameHour,
+) -> Option<(u64, String)> {
+    let (goal, ready) = ready_goal(plan, template, now)?;
+    let days = template_training_days(tools, template)?;
+    let latest = ready.saturating_sub(((days.ceil() as GameHour) + TRAIN_RETRY_DAYS) * DAY);
+    if now < latest {
+        return None;
+    }
+    let read = supply(state, tools, now)?;
+    let mine: Vec<&Value> = list(&read, "divisions")
+        .iter()
+        .filter(|d| text(&d["template"]) == template)
+        .collect();
+    let fielded = mine.len() as u64;
+    let mut missing = goal.saturating_sub(fielded + queued);
+    if let Some(cap) = tr["cap"].as_u64() {
+        missing = missing.min(cap.saturating_sub(fielded + queued));
+    }
+    if missing == 0 {
+        return None;
+    }
+    let needs: Vec<(String, f64)> = list(
+        mine.iter().find(|d| !list(d, "equipment").is_empty())?,
+        "equipment",
+    )
+    .iter()
+    .filter_map(|e| {
+        let need = e["need"].as_f64().filter(|n| *n > 0.0)?;
+        Some((text(&e["archetype"]).to_string(), need))
+    })
+    .collect();
+    if needs.is_empty() {
+        return None;
+    }
+    let stock = stockpile(state, tools, now)?;
+    let mut fills = missing;
+    let mut binding = String::new();
+    for (archetype, per) in &needs {
+        let row = list(&stock, "equipment")
+            .iter()
+            .find(|r| text(&r["archetype"]) == archetype.as_str())?;
+        let held = row["cover_after_shortfall"]
+            .as_f64()
+            .or_else(|| row["stockpile"].as_f64())?;
+        let made = row["produced_per_day"]["units"]
+            .as_f64()
+            .or_else(|| row["produced_per_day"].as_f64())
+            .unwrap_or(0.0)
+            .max(0.0);
+        let forecast = held + made * days - per * queued as f64;
+        let n = (forecast / per).floor().max(0.0) as u64;
+        if n < fills {
+            fills = n;
+            binding = format!(", {archetype} forecast {forecast:.0} fills {n}");
+        }
+    }
+    let count = fills.min(TRAIN_MAX_LINES);
+    if count == 0 {
+        note(
+            state,
+            "training",
+            format!("{template}: train_by_date: {missing} missing for {goal} by the date, but the forecast fills none{binding}"),
+        );
+        return None;
+    }
+    Some((
+        count,
+        format!(
+            "train_by_date: {missing} of {goal} missing ({fielded} fielded, {queued} queued), \
+             latest day to queue passed ({days:.0} training days){binding}"
+        ),
+    ))
 }
 
 /// The most lines one hoi4_train call takes (its schema's `count` maximum).
@@ -14100,6 +14232,124 @@ mod tests {
                 .unwrap()
                 .as_deref(),
             Some("train 2 Inf: true Verified")
+        );
+    }
+
+    /// pr7b 1939.03: six Panzer-Division (M) fielded at fill 1.0, one line queued; artillery stock
+    /// 0 with the fielded divisions 489 short at +5.3 a day; mediums 1,683 at +24 a day.
+    fn pr7b_tanks(queued: u64) -> Fake {
+        let pzm = || {
+            json!({"template": "Panzer-Division (M)", "army": "Panzergruppe Ost", "equipment": [
+                {"archetype": "medium_tank_chassis", "have": 550, "need": 550},
+                {"archetype": "artillery_equipment", "have": 12, "need": 12}]})
+        };
+        fake(vec![
+            (
+                "hoi4_division_templates",
+                templates_read(&[("Panzer-Division (M)", queued)]),
+            ),
+            (
+                "hoi4_supply",
+                json!({"divisions": (0..6).map(|_| pzm()).collect::<Vec<_>>()}),
+            ),
+            (
+                "hoi4_stockpile",
+                json!({"equipment": [
+                {"archetype": "artillery_equipment", "stockpile": 0.0, "cover_after_shortfall": -489.0,
+                 "produced_per_day": 5.3, "fielded_short": 489.0, "variants": []},
+                {"archetype": "medium_tank_chassis", "stockpile": 1683.0, "cover_after_shortfall": 1683.0,
+                 "produced_per_day": 24.0, "variants": []}]}),
+            ),
+            (
+                "hoi4_template_get",
+                json!({"templates": [{"template": "Panzer-Division (M)", "units": [
+                {"unit": "medium_armor", "training_days": 180.0},
+                {"unit": "motorized", "training_days": 90.0}]}]}),
+            ),
+        ])
+    }
+    fn pr7b_plan() -> Value {
+        json!({"force_design": {"land": [
+                {"template": "Panzer-Division (M)", "count": 10, "ready": "1939.9.1"},
+                {"template": "Panzer-Division (M)", "count": 8, "ready": "1941.6.22"}]},
+            "training": [{"template": "Panzer-Division (M)", "queue": 9, "deploy_state": 64, "cap": 26,
+                "queue_from": [{"from": "1938.12.29", "queue": 9}, {"from": "1939.03.30", "queue": 5}],
+                "only_if_stockpile": {"medium_tank_chassis": 0, "artillery_equipment": 12}}]})
+    }
+
+    #[test]
+    fn pr7b_the_missing_panzer_divisions_are_queued_together_by_the_latest_day() {
+        let day = |d: &str| crate::plan_predicate::date_hour(d).unwrap();
+        // before the latest day (1939.09.01 - 180 - 2 days = 1939.03.03) the gate decides: the
+        // artillery stock 0 below 12 holds the row, as it did in pr7b
+        let tools = pr7b_tanks(1);
+        let mut state = State::default();
+        assert_eq!(
+            training_step(&mut state, &tools, &pr7b_plan(), "l", day("1939.02.20")).unwrap(),
+            None
+        );
+        assert!(actions(&tools).is_empty());
+        // on the latest day the date decides: 10 - 6 fielded - 1 queued = 3 at once, so all 10
+        // are fielded or queued by 1939.03.05; the forecast (artillery -489 + 5.3 x 180 - 12 =
+        // 453 = 37 divisions, mediums 1,683 + 24 x 180 - 550) fills more than the missing
+        let tools = pr7b_tanks(1);
+        let mut state = State::default();
+        let out = training_step(&mut state, &tools, &pr7b_plan(), "l", day("1939.03.03"))
+            .unwrap()
+            .unwrap();
+        assert!(
+            out.starts_with("train 3 Panzer-Division (M) by date"),
+            "{out}"
+        );
+        assert!(out.contains("train_by_date: 3 of 10 missing"), "{out}");
+        let (name, args) = actions(&tools).last().cloned().unwrap();
+        assert_eq!(name, "hoi4_train");
+        assert_eq!(args["count"], json!(3));
+        // nothing missing: the gates decide again (no second queue)
+        let tools = pr7b_tanks(4);
+        let mut state = State::default();
+        assert_eq!(
+            training_step(&mut state, &tools, &pr7b_plan(), "l", day("1939.03.04")).unwrap(),
+            None
+        );
+    }
+
+    #[test]
+    fn the_date_queues_only_what_the_equipment_forecast_fills() {
+        let day = |d: &str| crate::plan_predicate::date_hour(d).unwrap();
+        // mediums: 0 after the shortfall, +2 a day: 360 over 180 days, 1 queued line lacks 550:
+        // the forecast fills none, so the date queues nothing and the gates decide
+        let tools = pr7b_tanks(1);
+        tools.replies.borrow_mut().insert(
+            "hoi4_stockpile".into(),
+            json!({"equipment": [
+                {"archetype": "artillery_equipment", "stockpile": 100.0, "cover_after_shortfall": 100.0,
+                 "produced_per_day": 5.3, "variants": []},
+                {"archetype": "medium_tank_chassis", "stockpile": 0.0, "cover_after_shortfall": 0.0,
+                 "produced_per_day": 2.0, "variants": []}]}),
+        );
+        let mut state = State::default();
+        let out = training_step(&mut state, &tools, &pr7b_plan(), "l", day("1939.03.03")).unwrap();
+        assert!(
+            out.as_deref().is_none_or(|o| !o.contains("by date")),
+            "{out:?}"
+        );
+        // +10 a day: 1,800 - 550 = 1,250 fills 2 of the 3 missing
+        tools.replies.borrow_mut().insert(
+            "hoi4_stockpile".into(),
+            json!({"equipment": [
+                {"archetype": "artillery_equipment", "stockpile": 100.0, "cover_after_shortfall": 100.0,
+                 "produced_per_day": 5.3, "variants": []},
+                {"archetype": "medium_tank_chassis", "stockpile": 0.0, "cover_after_shortfall": 0.0,
+                 "produced_per_day": 10.0, "variants": []}]}),
+        );
+        let mut state = State::default();
+        let out = training_step(&mut state, &tools, &pr7b_plan(), "l", day("1939.03.03"))
+            .unwrap()
+            .unwrap();
+        assert!(
+            out.starts_with("train 2 Panzer-Division (M) by date"),
+            "{out}"
         );
     }
 
