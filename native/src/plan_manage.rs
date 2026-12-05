@@ -11789,8 +11789,15 @@ fn naval_queue_decide(
 /// step's adds, each asking 1 dockyard of 10 and holding none; new lines could no longer be read
 /// back, so the 1937 fighter line was refused as action_uncertain). The highest index first; when
 /// every line of the equipment is empty the lowest one stays.
-fn empty_naval_duplicate(read: &[Value]) -> Option<(i64, String)> {
-    let naval: Vec<(i64, &str, i64)> = read
+///
+/// Never closed: a line whose family is in `keep` (the hulls the plan or the dockyard rule wants:
+/// a starved line of a wanted hull is the game's queue, its ship waits for a dockyard, and the
+/// dockyard rule would only feed the dockyards it frees to another line of the same hull), and a
+/// line holding progress (its ship's work is lost with it). pr9a 1936.01.01: three
+/// ship_hull_light_2 lines at 25% each (296 IC) were closed and their dockyards given to the other
+/// destroyer lines the same day, 0-0-0-3-0-4 on one hull by 02.23.
+fn empty_naval_duplicate(read: &[Value], keep: &HashSet<String>) -> Option<(i64, String)> {
+    let naval: Vec<(i64, &str, i64, f64)> = read
         .iter()
         .filter(|l| l["line_kind"] == json!("naval"))
         .map(|l| {
@@ -11800,13 +11807,14 @@ fn empty_naval_duplicate(read: &[Value]) -> Option<(i64, String)> {
                 l["factory_counters"]["active_factories_raw_signed"]
                     .as_i64()
                     .unwrap_or(0),
+                l["output"]["progress"].as_f64().unwrap_or(0.0),
             )
         })
         .filter(|l| l.0 >= 0 && !l.1.is_empty())
         .collect();
     naval
         .iter()
-        .filter(|l| l.2 == 0)
+        .filter(|l| l.2 == 0 && l.3 <= 0.0 && !keep.contains(family(l.1)))
         .filter(|l| {
             naval
                 .iter()
@@ -11834,7 +11842,33 @@ fn naval_queue_rule(
     let Ok(read) = all_lines(tools) else {
         return Ok(None);
     };
-    if let Some((index, equipment)) = empty_naval_duplicate(&read) {
+    // the hulls production[] names: a family whose latest due row is a remove is unplanned from
+    // that date (its ship in progress past half finishes first); one whose remove is still to
+    // come, or whose rows are not due yet, stays planned. The dockyard rule's wants (production[]
+    // and navy.programme) are planned too: a line this rule closed there would be refilled by the
+    // dockyard rule in the same pass (one decision per line: the keeping side wins).
+    let wanted: HashSet<String> = dock_wants(state, tools, plan, now)
+        .into_iter()
+        .map(|w| w.family)
+        .collect();
+    let closed: HashSet<String> = list(plan, "production")
+        .iter()
+        .filter(|e| super::reached(e, now))
+        .map(|e| family(text(&e["equipment"])).to_string())
+        .filter(|f| f.starts_with("ship_hull") && !wanted.contains(f))
+        .collect();
+    // a remove row counts from its own date: until then the hull finishes (pr9a: the Hipper and
+    // Scharnhorst hulls, remove rows 1937.12.15 and 1939.1.31 "finishes about ...", were removed
+    // on 1936.01.01 at 25-35% and their dockyards fed to the destroyers)
+    let planned: Vec<String> = list(plan, "production")
+        .iter()
+        .filter(|e| e["remove"] != json!(true) || !super::reached(e, now))
+        .map(|e| text(&e["equipment"]).to_string())
+        .chain(wanted.iter().cloned())
+        .filter(|e| e.starts_with("ship_hull") && !closed.contains(family(e)))
+        .collect();
+    let keep: HashSet<String> = planned.iter().map(|e| family(e).to_string()).collect();
+    if let Some((index, equipment)) = empty_naval_duplicate(&read, &keep) {
         let (ok, why) = state.act(
             tools,
             lease,
@@ -11845,7 +11879,7 @@ fn naval_queue_rule(
         // the next empty duplicate on the next tick; a refusal rests a day
         state.skip(now, "mnq", "x", if ok { 0 } else { DAY });
         let line = format!(
-            "closed empty {equipment} line {index} (no active dockyard, beside another {equipment} line): {ok}"
+            "closed empty {equipment} line {index} (no active dockyard, no progress, beside another {equipment} line): {ok}"
         );
         note(state, "naval_queue", line.clone());
         return Ok(Some(format!("naval queue: {line} {why}")));
@@ -11860,25 +11894,6 @@ fn naval_queue_rule(
                 l["output"]["progress"].as_f64(),
             )
         })
-        .collect();
-    // the hulls production[] names: a family whose latest due row is a remove is unplanned from
-    // that date (its ship in progress past half finishes first); one whose remove is still to
-    // come, or whose rows are not due yet, stays planned
-    let wanted: HashSet<String> = production_hull_wants(plan, now)
-        .into_iter()
-        .map(|w| w.family)
-        .collect();
-    let closed: HashSet<String> = list(plan, "production")
-        .iter()
-        .filter(|e| super::reached(e, now))
-        .map(|e| family(text(&e["equipment"])).to_string())
-        .filter(|f| f.starts_with("ship_hull") && !wanted.contains(f))
-        .collect();
-    let planned: Vec<String> = list(plan, "production")
-        .iter()
-        .filter(|e| e["remove"] != json!(true))
-        .map(|e| text(&e["equipment"]).to_string())
-        .filter(|e| e.starts_with("ship_hull") && !closed.contains(family(e)))
         .collect();
     let kept: Vec<String> = naval
         .iter()
@@ -20831,12 +20846,152 @@ mod tests {
             row(3, "ship_hull_light_2", 0),
             row(4, "convoy_1", 0),
         ];
-        assert_eq!(empty_naval_duplicate(&read), Some((4, "convoy_1".into())));
+        let none = HashSet::new();
+        assert_eq!(
+            empty_naval_duplicate(&read, &none),
+            Some((4, "convoy_1".into()))
+        );
         // all empty: the lowest stays, the rest go
         let read = vec![row(5, "convoy_1", 0), row(6, "convoy_1", 0)];
-        assert_eq!(empty_naval_duplicate(&read), Some((6, "convoy_1".into())));
+        assert_eq!(
+            empty_naval_duplicate(&read, &none),
+            Some((6, "convoy_1".into()))
+        );
         let read = vec![row(5, "convoy_1", 0), row(3, "ship_hull_light_2", 0), mil];
-        assert_eq!(empty_naval_duplicate(&read), None);
+        assert_eq!(empty_naval_duplicate(&read, &none), None);
+        // pr9a: a starved line of a wanted hull is the game's queue, and a line with progress
+        // keeps its ship's work: neither is closed
+        let read = vec![
+            row(12, "ship_hull_light_2", 1),
+            row(18, "ship_hull_light_2", 0),
+        ];
+        let keep = HashSet::from(["ship_hull_light".to_string()]);
+        assert_eq!(empty_naval_duplicate(&read, &keep), None);
+        assert_eq!(
+            empty_naval_duplicate(&read, &none),
+            Some((18, "ship_hull_light_2".into()))
+        );
+        let mut started = row(18, "ship_hull_light_2", 0);
+        started["output"] = json!({"progress": 0.25});
+        let read = vec![row(12, "ship_hull_light_2", 1), started];
+        assert_eq!(empty_naval_duplicate(&read, &none), None);
+    }
+
+    /// pr9a (cut9 re-test, 1936): the naval queue closed three starved destroyer lines at 25%
+    /// (lines 18-20, 296 IC each) and removed the Hipper and Scharnhorst hulls (25-35%) on day 1
+    /// although their remove rows were dated 1937.12.15 and 1939.1.31; the dockyard rule fed the
+    /// freed dockyards to the other destroyer lines (osc242 ship_hull_light_2 0-0-0-3-0-4). Replayed
+    /// from pr9a's day-1 naval lines and plan rows against a small dockyard model (a line set to 0
+    /// leaves the list, the total's dockyards go to the lines in list order), 1936.01.01 to
+    /// 1939.03.01: no line is closed before its plan says so, no line holding progress or of a
+    /// wanted hull is closed as an empty duplicate, and no equipment's set goes A -> B -> A within
+    /// 120 days.
+    #[test]
+    fn pr9a_naval_lines_are_closed_only_by_their_plan_row_and_never_refilled() {
+        let all: Value =
+            serde_json::from_str(include_str!("testdata/naval_replay_pr9a.json")).unwrap();
+        let plan = all["plan"].clone();
+        let mut lines: Vec<Value> = list(&all, "lines").to_vec();
+        const TOTAL: i64 = 10;
+        let allot = |lines: &mut Vec<Value>| {
+            let mut left = TOTAL;
+            for l in lines.iter_mut() {
+                let want = l["factory_counters"]["requested_factories_raw_signed"]
+                    .as_i64()
+                    .unwrap_or(0);
+                let got = want.min(left);
+                left -= got;
+                l["factory_counters"]["active_factories_raw_signed"] = json!(got);
+            }
+        };
+        allot(&mut lines);
+        let options = json!({"designs": [
+            {"design_id": 14, "equipment": "ship_hull_light_2", "name": "Z1936A", "convoy": false},
+            {"design_id": 21, "equipment": "ship_hull_submarine_1", "name": "Typ VII B", "convoy": false}],
+            "naval_lines": []});
+        let tools = fake(vec![
+            (
+                "hoi4_economy",
+                json!({"factory_trigger_count": {"naval": TOTAL}}),
+            ),
+            ("hoi4_production_lines", json!({"lines": lines.clone()})),
+            ("hoi4_naval_production_options", options),
+        ]);
+        let d = |s: &str| crate::plan_predicate::date_hour(s).unwrap();
+        let mut state = State::default();
+        let mut seen = 0usize;
+        // (hour, equipment, factories, progress of the line closed)
+        let mut sets: Vec<(GameHour, String, i64, f64)> = Vec::new();
+        let mut now = d("1936.1.1");
+        let mut next_index = 21i64;
+        while now <= d("1939.3.1") {
+            naval_queue_rule(&mut state, &tools, &plan, "l", now).unwrap();
+            dockyard_rule(&mut state, &tools, &plan, "l", now).unwrap();
+            let acts = actions(&tools);
+            for (name, args) in &acts[seen..] {
+                let eq = text(&args["equipment"]).to_string();
+                let n = args["factories"].as_i64().unwrap_or(0);
+                if name == "hoi4_production_set" {
+                    let at = lines
+                        .iter()
+                        .position(|l| l["entry_index"] == args["line"])
+                        .expect("a set names a line of the list");
+                    let progress = lines[at]["output"]["progress"].as_f64().unwrap_or(0.0);
+                    sets.push((now, eq, n, progress));
+                    if n == 0 {
+                        lines.remove(at);
+                    } else {
+                        lines[at]["factory_counters"]["requested_factories_raw_signed"] = json!(n);
+                    }
+                } else if name == "hoi4_production_add" {
+                    sets.push((now, eq.clone(), n, 0.0));
+                    lines.push(json!({"entry_index": next_index, "line_kind": "naval",
+                        "equipment_id": eq, "output": {"progress": 0.0},
+                        "factory_counters": {"requested_factories_raw_signed": n}}));
+                    next_index += 1;
+                }
+            }
+            seen = acts.len();
+            allot(&mut lines);
+            set_reply(
+                &tools,
+                "hoi4_production_lines",
+                json!({"lines": lines.clone()}),
+            );
+            now += DAY;
+        }
+        let closes: Vec<&(GameHour, String, i64, f64)> = sets.iter().filter(|s| s.2 == 0).collect();
+        for (at, eq, _, progress) in &closes {
+            let due = match family(eq) {
+                "ship_hull_light" => d("1937.03.22"),
+                "ship_hull_cruiser" => d("1937.12.15"),
+                "ship_hull_heavy" => d("1939.1.31"),
+                other => panic!("{other} closed: {sets:?}"),
+            };
+            assert!(*at >= due, "{eq} closed before its row: {sets:?}");
+            assert!(*progress < 0.5, "{eq} closed past half built: {sets:?}");
+        }
+        // the destroyers past half finish; the three at 25% go once their row is reached; the
+        // Hipper and both Scharnhorst hulls on their dates
+        assert_eq!(closes.len(), 6, "{sets:?}");
+        // no A -> B -> A on one equipment within 120 days (osc242)
+        let mut by_eq: HashMap<&str, Vec<(GameHour, i64)>> = HashMap::new();
+        for (at, eq, n, _) in &sets {
+            by_eq.entry(eq.as_str()).or_default().push((*at, *n));
+        }
+        for (eq, v) in &by_eq {
+            for w in v.windows(3) {
+                let flip = w[0].1 == w[2].1 && w[0].1 != w[1].1 && w[2].0 - w[0].0 <= 120 * DAY;
+                assert!(!flip, "{eq} flips {w:?}: {sets:?}");
+            }
+        }
+        // the freed dockyards go to the U-boats (the plan's 10 from 1937.03.22), never back to a
+        // closed hull
+        assert!(
+            sets.iter()
+                .any(|s| s.1 == "ship_hull_submarine_1" && s.2 > 1),
+            "{sets:?}"
+        );
     }
 
     #[test]

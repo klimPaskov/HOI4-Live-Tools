@@ -1,0 +1,245 @@
+{
+ "source": "pr9a (cut9, run on cut9a) 1936.01.01: the naval lines of the first production read and the plan's ship rows and navy.programme",
+ "lines": [
+  {
+   "entry_index": 8,
+   "line_kind": "naval",
+   "equipment_id": "ship_hull_submarine_1",
+   "factory_counters": {
+    "requested_factories_raw_signed": 1,
+    "active_factories_raw_signed": 1
+   },
+   "output": {
+    "progress": 0.757
+   }
+  },
+  {
+   "entry_index": 9,
+   "line_kind": "naval",
+   "equipment_id": "ship_hull_submarine_1",
+   "factory_counters": {
+    "requested_factories_raw_signed": 1,
+    "active_factories_raw_signed": 1
+   },
+   "output": {
+    "progress": 0.657
+   }
+  },
+  {
+   "entry_index": 10,
+   "line_kind": "naval",
+   "equipment_id": "ship_hull_submarine_1",
+   "factory_counters": {
+    "requested_factories_raw_signed": 1,
+    "active_factories_raw_signed": 1
+   },
+   "output": {
+    "progress": 0.557
+   }
+  },
+  {
+   "entry_index": 11,
+   "line_kind": "naval",
+   "equipment_id": "ship_hull_submarine_1",
+   "factory_counters": {
+    "requested_factories_raw_signed": 1,
+    "active_factories_raw_signed": 1
+   },
+   "output": {
+    "progress": 0.457
+   }
+  },
+  {
+   "entry_index": 12,
+   "line_kind": "naval",
+   "equipment_id": "ship_hull_light_2",
+   "factory_counters": {
+    "requested_factories_raw_signed": 1,
+    "active_factories_raw_signed": 1
+   },
+   "output": {
+    "progress": 0.752
+   }
+  },
+  {
+   "entry_index": 13,
+   "line_kind": "naval",
+   "equipment_id": "ship_hull_light_2",
+   "factory_counters": {
+    "requested_factories_raw_signed": 1,
+    "active_factories_raw_signed": 1
+   },
+   "output": {
+    "progress": 0.652
+   }
+  },
+  {
+   "entry_index": 14,
+   "line_kind": "naval",
+   "equipment_id": "ship_hull_cruiser_panzerschiff",
+   "factory_counters": {
+    "requested_factories_raw_signed": 1,
+    "active_factories_raw_signed": 1
+   },
+   "output": {
+    "progress": 0.95
+   }
+  },
+  {
+   "entry_index": 15,
+   "line_kind": "naval",
+   "equipment_id": "ship_hull_cruiser_2",
+   "factory_counters": {
+    "requested_factories_raw_signed": 1,
+    "active_factories_raw_signed": 1
+   },
+   "output": {
+    "progress": 0.251
+   }
+  },
+  {
+   "entry_index": 16,
+   "line_kind": "naval",
+   "equipment_id": "ship_hull_heavy_2",
+   "factory_counters": {
+    "requested_factories_raw_signed": 1,
+    "active_factories_raw_signed": 1
+   },
+   "output": {
+    "progress": 0.35
+   }
+  },
+  {
+   "entry_index": 17,
+   "line_kind": "naval",
+   "equipment_id": "ship_hull_heavy_2",
+   "factory_counters": {
+    "requested_factories_raw_signed": 1,
+    "active_factories_raw_signed": 1
+   },
+   "output": {
+    "progress": 0.25
+   }
+  },
+  {
+   "entry_index": 18,
+   "line_kind": "naval",
+   "equipment_id": "ship_hull_light_2",
+   "factory_counters": {
+    "requested_factories_raw_signed": 1,
+    "active_factories_raw_signed": 0
+   },
+   "output": {
+    "progress": 0.25
+   }
+  },
+  {
+   "entry_index": 19,
+   "line_kind": "naval",
+   "equipment_id": "ship_hull_light_2",
+   "factory_counters": {
+    "requested_factories_raw_signed": 1,
+    "active_factories_raw_signed": 0
+   },
+   "output": {
+    "progress": 0.25
+   }
+  },
+  {
+   "entry_index": 20,
+   "line_kind": "naval",
+   "equipment_id": "ship_hull_light_2",
+   "factory_counters": {
+    "requested_factories_raw_signed": 1,
+    "active_factories_raw_signed": 0
+   },
+   "output": {
+    "progress": 0.25
+   }
+  }
+ ],
+ "plan": {
+  "production": [
+   {
+    "equipment": "convoy_1",
+    "from": "1936.1.1",
+    "remove": true
+   },
+   {
+    "equipment": "ship_hull_cruiser_panzerschiff",
+    "factories": 1,
+    "from": "1936.1.1"
+   },
+   {
+    "equipment": "ship_hull_light_2",
+    "factories": 4,
+    "from": "1936.1.1"
+   },
+   {
+    "equipment": "ship_hull_submarine_1",
+    "factories": 5,
+    "from": "1936.1.1"
+   },
+   {
+    "equipment": "ship_hull_submarine_1",
+    "design": "Typ VII B",
+    "from": "1936.2.15"
+   },
+   {
+    "equipment": "ship_hull_cruiser_panzerschiff",
+    "remove": true,
+    "from": "1936.06.07"
+   },
+   {
+    "equipment": "ship_hull_submarine_1",
+    "from": "1936.06.07",
+    "design": "Typ VII B",
+    "factories": 6
+   },
+   {
+    "equipment": "ship_hull_light_2",
+    "remove": true,
+    "from": "1937.03.22"
+   },
+   {
+    "equipment": "ship_hull_submarine_1",
+    "from": "1937.03.22",
+    "design": "Typ VII B",
+    "factories": 10
+   },
+   {
+    "equipment": "ship_hull_cruiser_2",
+    "from": "1937.12.15",
+    "remove": true
+   },
+   {
+    "equipment": "ship_hull_heavy_2",
+    "from": "1939.1.31",
+    "remove": true
+   }
+  ],
+  "navy": {
+   "programme": [
+    {
+     "role": "raid",
+     "design": "Typ VII C",
+     "dockyards": 10,
+     "when": "tech_researched:advanced_ship_torpedo_launcher"
+    },
+    {
+     "role": "raid",
+     "design": "Typ VII B",
+     "dockyards": 10,
+     "when": "date >= 1936.1.1"
+    },
+    {
+     "role": "convoy",
+     "when": "false"
+    }
+   ]
+  },
+  "manage": {
+   "idle_dockyards": "keep"
+  }
+ }
+}
