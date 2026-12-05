@@ -1121,6 +1121,12 @@ struct Sched {
     /// builder 286c: the sweep of a declaring tick sends orders by command only (an order whose
     /// tool last needed the input is deferred, as in the war's turn by command alone)
     sweep_by_command: bool,
+    /// builder 286c: the plan rows due per row-driven lane (`due_eval`): when judged, how many of
+    /// the lane's rows have a `when` that holds; kept across ticks
+    due: HashMap<&'static str, (GameHour, usize)>,
+    /// builder 286c: lanes whose rows have just fallen due (none due at the last judgement, some
+    /// now), with the hour; served first (`due_turns`), cleared by the lane's next turn
+    due_fresh: HashMap<&'static str, GameHour>,
     /// builder 286b: the lanes the sweep found held in this tick (offered, as the pass's `held`)
     tick_held: HashSet<&'static str>,
     /// Ticks and lane turns since the first tick at `first_hour` (the gate's rates per game day).
@@ -1471,6 +1477,7 @@ struct Opened {
 /// name.
 fn open_turn(state: &mut State, name: &'static str, now: GameHour) -> Opened {
     state.sched.tick_turned.insert(name);
+    state.sched.due_fresh.remove(name);
     state.sched.cur_lane = name;
     state.sched.turn_seq += 1;
     state.sched.deferred = false;
@@ -4008,6 +4015,17 @@ fn lanes_turns(
     let most = lanes(plan, true).len() + lanes(plan, false).len() + FAST_LANES.len() * 2;
     let mut lines: Vec<String> = Vec::new();
     let mut longest_input = Duration::ZERO;
+    if many && plan["scheduler"]["due_first"] != json!(false) {
+        due_eval(state, tools, plan, now);
+        let round = std::time::Instant::now();
+        let before = input_calls();
+        if let Some(line) = due_turn(state, tools, plan, lease, now)? {
+            lines.push(line);
+        }
+        if input_calls() != before {
+            longest_input = round.elapsed();
+        }
+    }
     for _ in 0..most.max(1) {
         let before = input_calls();
         let round = std::time::Instant::now();
@@ -4176,6 +4194,153 @@ fn sweep(
     Ok(())
 }
 
+/// How often a row-driven lane's rows are judged for `due_eval` (game hours).
+const DUE_EVAL_EVERY: GameHour = 6;
+/// Wall time one tick may spend judging rows for `due_eval`.
+const DUE_BUDGET: Duration = Duration::from_millis(300);
+
+/// The `when` of every row of the plan sections a lane works from: a top-level section named as
+/// the lane (`invasion` -> `invasions`, `construction` -> `construction_plan`, `decisions` ->
+/// `decision_rules`, `navy` -> `navy.fleets[].missions[]`), keys starting with `_` left out; pure.
+fn lane_whens<'a>(plan: &'a Value, lane: &str) -> Vec<&'a Value> {
+    fn walk<'a>(v: &'a Value, out: &mut Vec<&'a Value>) {
+        match v {
+            Value::Object(o) => {
+                if let Some(w) = o.get("when") {
+                    out.push(w);
+                    return;
+                }
+                for (k, x) in o {
+                    if !k.starts_with('_') {
+                        walk(x, out);
+                    }
+                }
+            }
+            Value::Array(a) => a.iter().for_each(|x| walk(x, out)),
+            _ => {}
+        }
+    }
+    let stem = lane.trim_end_matches('s');
+    let mut out = Vec::new();
+    let Some(sections) = plan.as_object() else {
+        return out;
+    };
+    for (key, v) in sections {
+        let rest = key.strip_prefix(stem);
+        if key.starts_with('_') || !rest.is_some_and(|r| r.is_empty() || r.starts_with(['s', '_']))
+        {
+            continue;
+        }
+        walk(v, &mut out);
+    }
+    out
+}
+
+/// DUE ROWS (builder 286c): every DUE_EVAL_EVERY game hours each row-driven pass lane whose last
+/// turn was not quiet by memory (an input lane, or one that never turned: the lanes that compete
+/// for the input) has its rows' `when` judged, within DUE_BUDGET a tick, least recently judged
+/// first. A lane whose rows were none due and now some are has just fallen due (`due_fresh`):
+/// it is served first (`due_turn`). A lane with none due costs no input turn in the input sweep;
+/// one with rows due goes first there. s2aw (5 Dec 2026): the invasion lane had no turn from
+/// 1939.10.17 to 1940.04.04 though its row's `when` held from 01.25, and the navy lane one turn in
+/// the leg: a landing orders about 50 game days before its date.
+fn due_eval(state: &mut State, tools: &dyn Tools, plan: &Value, now: GameHour) {
+    let started = std::time::Instant::now();
+    let mut names: Vec<&'static str> = lanes(plan, true)
+        .iter()
+        .chain(lanes(plan, false).iter())
+        .map(|&(n, _)| n)
+        .filter(|n| state.sched.lane_input.get(n) != Some(&false))
+        .collect();
+    names.sort();
+    names.dedup();
+    names.sort_by_key(|n| state.sched.due.get(n).map_or(0, |&(at, _)| at + 1));
+    for name in names {
+        if started.elapsed() >= DUE_BUDGET {
+            break;
+        }
+        let last = state.sched.due.get(name).copied();
+        if last.is_some_and(|(at, _)| now < at + DUE_EVAL_EVERY && now >= at) {
+            continue;
+        }
+        let whens = lane_whens(plan, name);
+        if whens.is_empty() {
+            continue;
+        }
+        let due = whens
+            .into_iter()
+            .filter(|w| judge(state, tools, w, now) == Truth::True)
+            .count();
+        if due > 0 && last.is_some_and(|(_, n)| n == 0) {
+            state.sched.due_fresh.insert(name, now);
+            trace_lanes(now, &format!("due {name}: {due} row(s) fell due"));
+        }
+        state.sched.due.insert(name, (now, due));
+    }
+}
+
+/// The lane whose rows fell due longest ago has its turn now, input allowed, ahead of the rounds
+/// (see [`due_eval`]); not while the war's mouse orders wait or the war is overdue, nor for a
+/// lane the war, the opening or the air's declaration wait holds.
+fn due_turn(
+    state: &mut State,
+    tools: &dyn Tools,
+    plan: &Value,
+    lease: &str,
+    now: GameHour,
+) -> Result<Option<String>> {
+    if state.sched.due_fresh.is_empty()
+        || state.round.war_waits
+        || state.sched.war_watch.overdue(now)
+    {
+        return Ok(None);
+    }
+    let war_first = plan["war"].is_object()
+        && plan["war"]["enabled"] != json!(false)
+        && plan["war"]["first"] != json!(false);
+    let mut fresh: Vec<(GameHour, &'static str)> = state
+        .sched
+        .due_fresh
+        .iter()
+        .map(|(&n, &at)| (at, n))
+        .collect();
+    fresh.sort();
+    let all = lanes(plan, war_first);
+    for (_, name) in fresh {
+        let Some(&(_, step)) = all.iter().find(|(n, _)| *n == name) else {
+            state.sched.due_fresh.remove(name);
+            continue;
+        };
+        if state.sched.tick_turned.contains(name)
+            || war_holds_lane(state, name, now)
+            || opening_holds(state, tools, plan, name, now)
+            || (name.starts_with("air") && air_waits_for_war(state, tools, plan, now))
+        {
+            continue;
+        }
+        state.sched.turns.insert(name, now);
+        state.last_ok = None;
+        let before = all_notes(state);
+        let at = std::time::Instant::now();
+        let opened = open_turn(state, name, now);
+        let result = step(state, tools, plan, lease, now)?;
+        let (result, _) = close_turn(state, name, opened, result);
+        state.sched.tick_turned.insert(name);
+        state.round.timed(name, result.is_some(), at);
+        record_turn(state, name, result.as_ref(), &before, now);
+        match &result {
+            Some(_) => {
+                state.round.lane_acted(now);
+                state.round.acted.push(name);
+                trace_lanes(now, &format!("due {name} acted"));
+            }
+            None => trace_lanes(now, &format!("due {name} quiet")),
+        }
+        return Ok(result);
+    }
+    Ok(None)
+}
+
 /// The pass lanes whose last turn needed the input (or that never turned) wait at least this long
 /// before the input sweep offers them (half the fairness's promise: they are served before they
 /// starve, and a lane turned in the last game day keeps the pass's order).
@@ -4211,7 +4376,9 @@ fn input_sweep(
     let war_first = plan["war"].is_object()
         && plan["war"]["enabled"] != json!(false)
         && plan["war"]["first"] != json!(false);
-    let pass = sweep_order(&lanes(plan, war_first), &state.sched.turns);
+    let mut pass = sweep_order(&lanes(plan, war_first), &state.sched.turns);
+    // lanes with plan rows due first (the sort is stable: longest wait first among each)
+    pass.sort_by_key(|(name, _)| !state.sched.due.get(name).is_some_and(|&(_, n)| n > 0));
     // THE WAR FLOOR: at war the war's turn alone takes most of a tick (s1pol: 3.6 s of the 8.3 s
     // of executor time a war game day, ticks of 4.8 s), so the yield never leaves room; a lane
     // past the fairness's promise then still has one input turn in a tick the fairness did not
@@ -4224,15 +4391,23 @@ fn input_sweep(
             Some(at) => now.saturating_sub(*at),
             None => now.saturating_sub(*state.sched.fair_seen.entry(name).or_insert(now)),
         };
-        if RUN_YIELD.saturating_sub(started.elapsed()) < longest
-            && !(floor && waited > FAIR_MAX_WAIT)
+        // a row-driven lane with nothing due costs no input turn; one with rows due waits a day
+        let due = state.sched.due.get(name).map(|&(_, n)| n);
+        if due == Some(0) {
+            continue;
+        }
+        let (wait, floor_wait) = match due {
+            Some(_) => (DAY, DAY),
+            None => (INPUT_SWEEP_WAIT, FAIR_MAX_WAIT),
+        };
+        if RUN_YIELD.saturating_sub(started.elapsed()) < longest && !(floor && waited > floor_wait)
         {
             if floor {
                 continue;
             }
             break;
         }
-        if waited <= INPUT_SWEEP_WAIT
+        if waited <= wait
             || state.sched.tick_turned.contains(name)
             || state.sched.lane_input.get(name) == Some(&false)
         {
