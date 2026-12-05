@@ -44,6 +44,7 @@ mod inproc_projects;
 mod inproc_research;
 mod inproc_training;
 mod inproc_units;
+mod legibility_tool;
 mod operation_act;
 mod paradrop;
 mod railway;
@@ -1138,6 +1139,7 @@ pub fn mac_tool_list() -> Vec<Value> {
         commanders::tool(),
         supply::tool(),
         template_get::tool(),
+        legibility_tool::tool(),
         template_edit::create_tool(),
         template_edit::edit_tool(),
         template_edit::rename_tool(),
@@ -1309,6 +1311,7 @@ impl Commands for MacClock {
                     | "hoi4_commanders"
                     | "hoi4_supply"
                     | "hoi4_template_get"
+                    | "hoi4_legibility"
                     | "hoi4_template_create"
                     | "hoi4_template_edit"
                     | "hoi4_template_rename"
@@ -2335,6 +2338,39 @@ impl MacClock {
                 }
             }
             return Ok(full);
+        }
+        if name == legibility_tool::TOOL {
+            allowed(
+                args,
+                &["op", "query", "template", "symbol", "styles", "region"],
+            )?;
+            if args.get("op").and_then(Value::as_str) != Some("show") {
+                return legibility_tool::run(process, args);
+            }
+            // show: the mapping and a screenshot of the window (the same capture as
+            // hoi4_screenshot), so the agent sees what the rule chose
+            let mut out = legibility_tool::map(process, args)?;
+            let mut shot = serde_json::Map::new();
+            if let Some(r) = args.get("region") {
+                shot.insert("region".into(), r.clone());
+            }
+            shot.insert("name".into(), json!("legibility"));
+            let request = crate::screenshot::request(&shot)?;
+            // the screenshot follows hoi4_screenshot's session rule
+            let plan = self.plan_path();
+            crate::session_mode::guard_test_tool(
+                crate::screenshot::TOOL,
+                &Value::Object(shot.clone()),
+                &self.directory,
+                plan.as_deref(),
+                None,
+            )?;
+            const GAME: (u32, u32) = (1920, 1080);
+            let image = crate::screenshot::Rgb::from_capture(&self.keys.capture(GAME)?, GAME)?;
+            let taken = crate::screenshot::take(&image, &request, &self.directory)?;
+            out["screenshot"] = taken["file"].clone();
+            out[crate::screenshot::IMAGES_KEY] = taken[crate::screenshot::IMAGES_KEY].clone();
+            return Ok(out);
         }
         if name == "hoi4_template_get" {
             allowed(args, &["template"])?;
