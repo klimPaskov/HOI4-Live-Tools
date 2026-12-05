@@ -422,6 +422,10 @@ struct Conference {
     exited: bool,
     /// Ticks in a row the window offered nothing to do (the other victors' turn).
     waits: u32,
+    /// The conference's losers (tags, names) from the wars read; empty when unreadable.
+    losers: Option<(BTreeSet<String>, BTreeMap<String, String>)>,
+    /// The demands computed when the plan has no `peace`.
+    computed: Option<Value>,
 }
 
 /// Ticks of waiting with states still wanted before the runner exits the conference; four
@@ -464,7 +468,9 @@ fn peace_wait(state: &mut State, plan: &Value, now: GameHour, why: &str) -> Tick
         format!("the peace conference offered nothing to do for {waits} ticks ({why}); the player finishes it"),
         json!({"waits": waits}),
     );
-    Tick::Stop("peace conference open: nothing to do".into())
+    // the runner keeps its tick (a stopped runner leaves the window over the map for good); the
+    // player is woken once and each tick looks again
+    Tick::Nothing
 }
 
 pub(super) use crate::plan_predicate::Truth;
@@ -3129,6 +3135,83 @@ fn occupation_step(
 // ---------------------------------------------------------------------------------------------
 // Rule 25 / W1-8: the peace conference.
 
+/// The losers of the open conference as the wars read shows them (enemies, capitulated and won
+/// tags, with the game's names), None when unreadable. Read once per conference.
+fn conference_losers(tools: &dyn Tools) -> Option<(BTreeSet<String>, BTreeMap<String, String>)> {
+    let read = tools.call("hoi4_wars", &json!({})).ok()?;
+    let w = &read["wars"];
+    let mut tags = BTreeSet::new();
+    for key in ["enemies", "capitulated", "wars_won"] {
+        for t in list(w, key) {
+            if let Some(t) = t.as_str() {
+                tags.insert(t.to_string());
+            }
+        }
+    }
+    let mut names = BTreeMap::new();
+    for row in list(w, "wars") {
+        if let Some(tag) = row["enemy"]["tag"].as_str() {
+            tags.insert(tag.to_string());
+            let name = row["enemy"]["name"].as_str().unwrap_or(tag);
+            names.insert(tag.to_string(), name.to_string());
+        }
+    }
+    (!tags.is_empty()).then_some((tags, names))
+}
+
+/// The plan's demands when it has no `peace` (seat 294): computed from the conference, never a
+/// stop. Every state a capitulated (or beaten) enemy owns and no longer controls is taken, in the
+/// read's order; with nothing readable the list is empty and the runner leaves the conference.
+fn computed_peace(tools: &dyn Tools, losers: &BTreeSet<String>) -> Value {
+    let mut take = Vec::new();
+    for tag in losers {
+        let Ok(read) = tools.call("hoi4_states", &json!({"query": tag})) else {
+            continue;
+        };
+        for r in list(&read, "states") {
+            if r["owner"].as_str() == Some(tag.as_str())
+                && r["controller"].as_str().is_some_and(|c| c != tag)
+            {
+                if let Some(id) = r["state_id"].as_i64() {
+                    take.push(json!(id));
+                }
+            }
+        }
+    }
+    json!({"take": take, "why": "computed: the plan has no `peace`; the states the beaten enemies own and no longer control"})
+}
+
+/// The conference's result in plain words for the panel and the narrator (seat 294), e.g.
+/// "In the peace conference the agent takes Posen, Danzig and 10 more states".
+pub(super) fn peace_result_text(taken: &[(String, String)], wanted: usize) -> String {
+    if taken.is_empty() {
+        return format!(
+            "The peace conference ends; none of the {wanted} demanded states could be taken"
+        );
+    }
+    let mut parts = Vec::new();
+    for (kind, verb) in [
+        ("take", "takes"),
+        ("puppet", "demands as puppets"),
+        ("liberate", "liberates"),
+        ("force_government", "forces a new government on"),
+    ] {
+        let names: Vec<&str> = taken
+            .iter()
+            .filter(|(k, _)| k == kind)
+            .map(|(_, n)| n.as_str())
+            .collect();
+        let what = match names.len() {
+            0 => continue,
+            1 => names[0].to_string(),
+            2 => format!("{} and {}", names[0], names[1]),
+            n => format!("{}, {} and {} more states", names[0], names[1], n - 2),
+        };
+        parts.push(format!("{verb} {what}"));
+    }
+    format!("In the peace conference the agent {}", parts.join("; "))
+}
+
 /// The tick's events step when a peace conference is open.
 pub(super) fn peace(
     state: &mut State,
@@ -3137,20 +3220,47 @@ pub(super) fn peace(
     lease: &str,
     now: GameHour,
 ) -> Result<Tick> {
-    let p = &plan["peace"];
-    if !p.is_object() {
-        wake(
-            state,
-            plan,
-            now,
-            25,
-            "peace_conference_open",
-            "a peace conference is open and the plan has no `peace`: the player makes the demands"
-                .into(),
-            json!({}),
-        );
-        return Ok(Tick::Stop("peace conference open".into()));
+    if state
+        .manage
+        .peace
+        .as_ref()
+        .is_none_or(|c| c.losers.is_none())
+    {
+        let read = conference_losers(tools);
+        let conf = state.manage.peace.get_or_insert_with(Conference::default);
+        conf.losers = Some(read.unwrap_or_default());
     }
+    let (losers, loser_names) = state
+        .manage
+        .peace
+        .as_ref()
+        .and_then(|c| c.losers.clone())
+        .unwrap_or_default();
+    // No `peace` in the plan: the demands are computed from the conference (no stop: an open
+    // conference window with a stopped runner is the worst a viewer can see).
+    let computed;
+    let p = if plan["peace"].is_object() {
+        &plan["peace"]
+    } else {
+        if state
+            .manage
+            .peace
+            .as_ref()
+            .is_some_and(|c| c.computed.is_none())
+        {
+            let c = computed_peace(tools, &losers);
+            if let Some(conf) = state.manage.peace.as_mut() {
+                conf.computed = Some(c);
+            }
+        }
+        computed = state
+            .manage
+            .peace
+            .as_ref()
+            .and_then(|c| c.computed.clone())
+            .unwrap_or_else(|| json!({}));
+        &computed
+    };
     let mut wanted: Vec<(i64, &str)> = Vec::new();
     let mut tags: Vec<String> = Vec::new();
     for (key, kind) in [
@@ -3214,24 +3324,41 @@ pub(super) fn peace(
         .iter()
         .map(|w| w.0)
         .filter(|id| open(conf, *id))
-        .take(16)
         .collect();
-    let Ok(read) = tools.call("hoi4_peace_options", &json!({"states": ids})) else {
-        return Ok(peace_wait(
-            state,
-            plan,
-            now,
-            "hoi4_peace_options unreadable",
-        ));
-    };
-    if read["peace_conference_open"] != json!(true) {
-        return Ok(peace_wait(state, plan, now, "window not open yet"));
+    // every open demand is checked (16 states per read): a state is only demanded once the read
+    // showed it is not ours and belongs to a country of this conference
+    let mut read = Value::Null;
+    let mut rows: Vec<Value> = Vec::new();
+    for chunk in ids.chunks(16).chain((ids.is_empty()).then_some(&[][..])) {
+        let Ok(r) = tools.call("hoi4_peace_options", &json!({"states": chunk})) else {
+            return Ok(peace_wait(
+                state,
+                plan,
+                now,
+                "hoi4_peace_options unreadable",
+            ));
+        };
+        if r["peace_conference_open"] != json!(true) {
+            return Ok(peace_wait(state, plan, now, "window not open yet"));
+        }
+        rows.extend(list(&r, "states").iter().cloned());
+        read = r;
     }
     let conf = state.manage.peace.get_or_insert_with(Conference::default);
-    for row in list(&read, "states") {
+    let mut outside = Vec::new();
+    for row in &rows {
+        let Some(id) = row["state_id"].as_i64() else {
+            continue;
+        };
         if row["own"] == json!(true) {
-            if let Some(id) = row["state_id"].as_i64() {
+            conf.dropped.insert(id);
+        } else if let Some(owner) = row["owner"].as_str() {
+            // a state of a country outside this conference (the plan's one list serves every
+            // enemy): never clicked, it would only cost a map click and a refusal on screen
+            // ("?N" is a country made during the game, whose tag is not read: kept)
+            if !losers.is_empty() && !owner.starts_with('?') && !losers.contains(owner) {
                 conf.dropped.insert(id);
+                outside.push(id);
             }
         }
     }
@@ -3248,6 +3375,12 @@ pub(super) fn peace(
     let rounds_left = conf.rounds < p["max_rounds"].as_u64().unwrap_or(10);
     let (spent, taken, total) = (conf.spent, conf.taken.len(), wanted.len());
     let patience_over = conf.waits >= PEACE_PATIENCE;
+    if !outside.is_empty() {
+        tags.push(format!(
+            "{} state(s) of countries outside this conference",
+            outside.len()
+        ));
+    }
     let (tool, args, what) =
         if end_turn && rounds_left && !spent && points_left && !pending.is_empty() {
             let (id, kind) = pending[0];
@@ -3277,6 +3410,7 @@ pub(super) fn peace(
     let (ok, why) = state.act(tools, lease, tool, args.clone(), "pc")?;
     let conf = state.manage.peace.get_or_insert_with(Conference::default);
     conf.waits = 0;
+    let skipped = why.starts_with("skipped:");
     match tool {
         "hoi4_peace_take" => {
             let id = args["states"][0].as_i64().unwrap_or(0);
@@ -3285,6 +3419,8 @@ pub(super) fn peace(
             } else if why.starts_with("cost_exceeds_points") {
                 conf.spent = true;
             } else if !why.starts_with("round_not_ready") {
+                // refused, not added, or held back by the ledger: this state is given up and the
+                // conference goes on with the next one
                 conf.dropped.insert(id);
             }
         }
@@ -3308,12 +3444,22 @@ pub(super) fn peace(
         "hoi4_peace_exit" if ok => conf.exited = true,
         _ => {}
     }
+    let conf = state.manage.peace.get_or_insert_with(Conference::default);
     let line = format!(
         "taken {:?}, dropped {:?}, rounds {}",
         conf.taken,
         conf.dropped.iter().collect::<BTreeSet<_>>(),
         conf.rounds
     );
+    let exited = tool == "hoi4_peace_exit" && ok;
+    let taken_now: Vec<(i64, String)> = conf
+        .taken
+        .iter()
+        .map(|id| {
+            let kind = wanted.iter().find(|w| w.0 == *id).map_or("take", |w| w.1);
+            (*id, kind.to_string())
+        })
+        .collect();
     // what the plan names but cannot be demanded stays in the digest after an action too
     let line = if tags.is_empty() {
         line
@@ -3321,7 +3467,34 @@ pub(super) fn peace(
         format!("{line}; not demanded: {}", tags.join(", "))
     };
     note(state, "peace", line);
-    if why.starts_with("skipped:") {
+    if exited {
+        // the result in words, once, for the panel and the narrator (decisions.jsonl)
+        let mut named = Vec::new();
+        for (id, kind) in &taken_now {
+            let name = tools
+                .call("hoi4_states", &json!({"query": id.to_string()}))
+                .ok()
+                .and_then(|r| {
+                    list(&r, "states")
+                        .iter()
+                        .find(|row| row["state_id"].as_i64() == Some(*id))
+                        .and_then(|row| row["name"].as_str().map(str::to_string))
+                })
+                .unwrap_or_else(|| format!("state {id}"));
+            named.push((kind.clone(), name));
+        }
+        let text = peace_result_text(&named, wanted.len());
+        let from: Vec<&String> = loser_names.values().collect();
+        note(state, "peace_result", text.clone());
+        crate::watch::feed().note(
+            "peace_result",
+            true,
+            json!({"text": text, "taken": taken_now.iter().map(|t| t.0).collect::<Vec<_>>(),
+                "wanted": wanted.len(), "rounds": state.manage.peace.as_ref().map(|c| c.rounds),
+                "losers": from}),
+        );
+    }
+    if skipped && tool != "hoi4_peace_take" {
         wake(
             state,
             plan,
@@ -16132,19 +16305,92 @@ mod tests {
         assert!(state.manage.peace.is_none());
     }
 
+    /// seat 294: no `peace` in the plan computes the demands from the conference (the states the
+    /// beaten enemies own and no longer control) instead of stopping the runner with the window
+    /// open over the map.
     #[test]
-    fn without_a_peace_plan_the_runner_stops_and_wakes_the_player() {
-        let tools = fake(vec![(
-            "hoi4_events",
-            json!({"peace_conference_open": true}),
-        )]);
+    fn without_a_peace_plan_the_demands_are_computed_and_the_runner_goes_on() {
+        let tools = fake(vec![
+            ("hoi4_events", json!({"peace_conference_open": true})),
+            ("hoi4_peace_options", peace_read(true, true, 50.0)),
+            (
+                "hoi4_wars",
+                json!({"wars": {"enemies": ["LUX"], "capitulated": ["LUX"],
+                    "wars": [{"enemy": {"tag": "LUX", "name": "Luxembourg"}}]}}),
+            ),
+            (
+                "hoi4_states",
+                json!({"states": [{"state_id": 8, "owner": "LUX", "controller": "GER", "name": "Luxembourg"},
+                                  {"state_id": 9, "owner": "LUX", "controller": "LUX"}]}),
+            ),
+        ]);
         let mut state = State::default();
         let out = tick(&mut state, &tools, &json!({}), "l", START).unwrap();
-        assert_eq!(out, Tick::Stop("peace conference open".into()));
-        let alarms = wakes(&mut state);
-        assert_eq!(alarms[0]["reason"], "peace_conference_open");
-        assert_eq!(alarms[0]["rule"], 25);
-        assert!(actions(&tools).is_empty());
+        assert_eq!(out, Tick::Acted("peace take state 8: true Verified".into()));
+        assert!(wakes(&mut state).is_empty());
+        // taken: nothing is pending, the runner exits and says what it took in words
+        let out = tick(&mut state, &tools, &json!({}), "l", START).unwrap();
+        assert_eq!(
+            out,
+            Tick::Acted("peace exit (took 1 of 1): true Verified".into())
+        );
+        assert_eq!(
+            state.manage.notes["peace_result"],
+            "In the peace conference the agent takes Luxembourg"
+        );
+        let sent: Vec<String> = actions(&tools).into_iter().map(|a| a.0).collect();
+        assert_eq!(sent, ["hoi4_peace_take", "hoi4_peace_exit"]);
+    }
+
+    /// The plan's one list serves every enemy; a state of a country outside this conference (a
+    /// French state in Luxembourg's peace) is never clicked.
+    #[test]
+    fn states_of_countries_outside_the_conference_are_not_demanded() {
+        let tools = fake(vec![
+            ("hoi4_events", json!({"peace_conference_open": true})),
+            (
+                "hoi4_peace_options",
+                json!({"peace_conference_open": true, "own_remaining_points": 50.0,
+                    "controls": {"end_turn_button": {"enabled": true}, "done_button": {"enabled": true}},
+                    "states": [{"state_id": 16, "owner": "FRA", "own": false},
+                               {"state_id": 8, "owner": "LUX", "own": false}]}),
+            ),
+            (
+                "hoi4_wars",
+                json!({"wars": {"enemies": ["LUX"], "capitulated": ["LUX"]}}),
+            ),
+        ]);
+        let plan = json!({"peace": {"take": [16, 8]}});
+        let mut state = State::default();
+        let out = tick(&mut state, &tools, &plan, "l", START).unwrap();
+        assert_eq!(out, Tick::Acted("peace take state 8: true Verified".into()));
+        assert!(state.manage.notes["peace"].contains("outside this conference"));
+        assert!(!actions(&tools).iter().any(|a| a.1["states"] == json!([16])));
+    }
+
+    #[test]
+    fn the_result_words_name_the_states_and_count_the_rest() {
+        let t = |k: &str, n: &str| (k.to_string(), n.to_string());
+        assert_eq!(
+            peace_result_text(
+                &[
+                    t("take", "Posen"),
+                    t("take", "Danzig"),
+                    t("take", "Lodz"),
+                    t("take", "Krakow")
+                ],
+                6
+            ),
+            "In the peace conference the agent takes Posen, Danzig and 2 more states"
+        );
+        assert_eq!(
+            peace_result_text(&[t("take", "Posen"), t("puppet", "Slovakia")], 2),
+            "In the peace conference the agent takes Posen; demands as puppets Slovakia"
+        );
+        assert_eq!(
+            peace_result_text(&[], 4),
+            "The peace conference ends; none of the 4 demanded states could be taken"
+        );
     }
 
     #[test]
@@ -16198,7 +16444,9 @@ mod tests {
                 }
             }
         }
-        assert!(matches!(stopped, Some((n, Tick::Stop(_))) if n == 4 * PEACE_PATIENCE - 1));
+        // seat 294: the runner is never stopped by a conference it cannot finish; it wakes the
+        // player once and keeps looking every tick
+        assert!(stopped.is_none(), "{stopped:?}");
         assert_eq!(wakes(&mut state)[0]["reason"], "peace_stuck");
         assert!(actions(&tools).is_empty());
     }
