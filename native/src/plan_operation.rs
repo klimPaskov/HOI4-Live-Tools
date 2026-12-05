@@ -607,7 +607,13 @@ fn owned_names(state: &State, plan: &Value, op: &Value, roster: &Value) -> Vec<S
     // the second echelons the operation made out of its line armies (STACKING)
     armies.extend(echelons(state, text(&op["id"])).into_iter().map(|(_, e)| e));
     // the other armies of the operation's group (THE GROUP COMMITS WHOLE)
-    armies.extend(group_extras(state, text(&op["id"]), op, roster));
+    // a landing army an invasion detached into the group lands on its own order (the group's
+    // clearing would erase its invasion plan)
+    armies.extend(
+        group_extras(state, text(&op["id"]), op, roster)
+            .into_iter()
+            .filter(|a| !super::plan_military::invading(state, plan, a)),
+    );
     // SURPLUS TO THE NEXT OPERATION: an army released early is the next operation's from its
     // start (`joined`), kept by the releasing one until then (no other step takes it back)
     armies.extend(joined_armies(state, text(&op["id"])));
@@ -3544,7 +3550,11 @@ pub(super) fn lend_idle(
         .filter(|r| r["division_count"].as_i64().unwrap_or(0) > 0)
         .filter(|r| {
             let n = text(&r["army"]);
-            !n.is_empty() && !state.op_owned.contains_key(n)
+            // a landing army an invasion detached from an operation's formation stays its own
+            // (cut9w6: the hold that gave the divisions up would have taken them back)
+            !n.is_empty()
+                && !state.op_owned.contains_key(n)
+                && !super::plan_military::invading(state, plan, n)
         })
         .collect();
     idle.sort_by_key(|r| -r["division_count"].as_i64().unwrap_or(0));
@@ -3795,6 +3805,7 @@ pub(super) fn idle_holds(
         if name.is_empty()
             || row["division_count"].as_i64().unwrap_or(1) == 0
             || state.op_owned.contains_key(&name)
+            || super::plan_military::invading(state, plan, &name)
             || has_orders(roster, &name)
             || state.skipped(now, "idlehold", &name)
             // no battle-plan order takes without a general (the command step gives one first)
@@ -3971,6 +3982,7 @@ pub(super) fn stations(
             continue;
         };
         if state.op_owned.contains_key(&name)
+            || super::plan_military::invading(state, plan, &name)
             || reserve.contains(&name)
             || row["commander"].is_null()
             || state.skipped(now, "station", &name)
