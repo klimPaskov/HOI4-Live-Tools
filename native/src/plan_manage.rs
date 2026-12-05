@@ -11060,12 +11060,33 @@ pub(super) fn mark_no_design(state: &mut State, equipment: &str, why: &str, now:
 
 /// Whether `equipment` had no producible design at its last add and nothing has changed since:
 /// held for NO_DESIGN_HOLD, ended at once by any design the executor makes after the refusal.
+/// Builder 242: a technology finished after the refusal ends it too (film179: the medium tank
+/// row's add on its date, 1937.08.20, was refused 'No producible design' four days before
+/// basic_medium_tank_chassis finished; the hold kept the line off until 1937.09.24 while the
+/// re-templated Panzer divisions stood 550 tanks short).
 pub(super) fn no_design(state: &State, equipment: &str, now: GameHour) -> bool {
     let Some(at) = state.done.get(&no_design_key(equipment)).copied() else {
         return false;
     };
     let made = state.done.get(DESIGN_MADE).copied();
-    now - at < NO_DESIGN_HOLD && made.is_none_or(|m| m < at)
+    let learned = state.done.get(RESEARCH_DONE).copied();
+    now - at < NO_DESIGN_HOLD && made.is_none_or(|m| m < at) && learned.is_none_or(|r| r <= at)
+}
+
+/// The state key holding the game hour a technology was last seen finished (the research rule's
+/// read of the researched list grew).
+pub(super) const RESEARCH_DONE: &str = "research:done";
+
+/// The state key holding the number of researched technologies at the research rule's last read.
+pub(super) const RESEARCH_COUNT: &str = "research:count";
+
+/// Remembers the researched count; a larger count than the last read marks RESEARCH_DONE now.
+pub(super) fn research_read(state: &mut State, count: usize, now: GameHour) {
+    let count = count as GameHour;
+    let before = state.done.insert(RESEARCH_COUNT.to_string(), count);
+    if before.is_some_and(|b| count > b) {
+        state.done.insert(RESEARCH_DONE.to_string(), now);
+    }
 }
 
 /// Every equipment [`no_design`] holds now.
@@ -18135,6 +18156,30 @@ mod tests {
             }
             other => panic!("{other:?}"),
         }
+    }
+
+    #[test]
+    fn film179_a_finished_technology_ends_the_no_design_hold() {
+        // film179: the medium row's add refused 1937.08.21 'No producible design', the chassis
+        // finished days later, the line came 1937.09.24
+        let mut state = State::default();
+        let e = "medium_tank_chassis_1";
+        research_read(&mut state, 40, START);
+        mark_no_design(
+            &mut state,
+            e,
+            "No producible design of this equipment",
+            START + DAY,
+        );
+        assert!(no_design(&state, e, START + 2 * DAY));
+        // the same count read again: no technology finished
+        research_read(&mut state, 40, START + 3 * DAY);
+        assert!(no_design(&state, e, START + 4 * DAY));
+        research_read(&mut state, 41, START + 5 * DAY);
+        assert!(!no_design(&state, e, START + 5 * DAY));
+        // a refusal after that finish holds again
+        mark_no_design(&mut state, e, "No producible design", START + 6 * DAY);
+        assert!(no_design(&state, e, START + 7 * DAY));
     }
 
     #[test]
