@@ -1686,8 +1686,7 @@ fn invasion_step(
                     | "gui_target_unavailable"
                     | "gui_geometry_unavailable"
             );
-            if before_war && (code(&why) == "before_war_not_taken" || now - turn > stage_days)
-            {
+            if before_war && (code(&why) == "before_war_not_taken" || now - turn > stage_days) {
                 // no abort before the war: the order waits for the declaration
                 state.done.insert(format!("inv:{id}:prewar_refused"), now);
                 state.skip(now, "inv", &id, DAY);
@@ -7095,7 +7094,9 @@ mod tests {
         rows.last_mut().unwrap()["main_state"] = json!(58);
         tools.0.reply("hoi4_armies", kiel);
         if !prewar_taken {
-            tools.0.refusing("hoi4_naval_invasion", "before_war_not_taken");
+            tools
+                .0
+                .refusing("hoi4_naval_invasion", "before_war_not_taken");
         }
         let out = at(&mut state, 3).unwrap();
         let sent = actions(&tools.0);

@@ -754,7 +754,10 @@ mod tests {
         assert!(plan(&r, &f).unwrap().before_war);
         let mut r = request();
         r.before_war = true;
-        assert!(!plan(&r, &facts()).unwrap().before_war, "at war: an ordinary order");
+        assert!(
+            !plan(&r, &facts()).unwrap().before_war,
+            "at war: an ordinary order"
+        );
         let mut f = facts();
         f.target_coastal = Some(false);
         assert_eq!(code(request(), f), "not_coastal");
