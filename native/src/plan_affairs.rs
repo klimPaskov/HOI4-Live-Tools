@@ -4460,9 +4460,17 @@ pub(super) fn cipher_lists(plan: &Value, cfg: &Value) -> (Vec<Value>, Vec<Value>
             false,
         );
     }
+    // A KEY THE PLAN PARKS IS NEVER DERIVED (builder 284H, p10a: intelligence.decrypt and
+    // .activate stood in _waiting_family until their live session passes; the step derived POL
+    // from the plan's enemies, started it and asked to activate it three times)
+    if parked(plan, "intelligence.decrypt").is_some() {
+        return (Vec::new(), Vec::new(), false);
+    }
     let enemies = plan_enemies(plan);
     let decrypt: Vec<Value> = enemies.iter().map(|(t, _)| json!(t)).collect();
-    let activate: Vec<Value> = if cfg["activate"].is_null() {
+    let activate: Vec<Value> = if parked(plan, "intelligence.activate").is_some() {
+        Vec::new()
+    } else if cfg["activate"].is_null() {
         enemies
             .iter()
             .filter_map(|(t, op)| op.as_ref().map(|o| json!({"target": t, "operation": o})))
@@ -4473,9 +4481,31 @@ pub(super) fn cipher_lists(plan: &Value, cfg: &Value) -> (Vec<Value>, Vec<Value>
     (decrypt, activate, true)
 }
 
+/// The plan's parked row for `key` (`_waiting_family.rows[]` with that key): its resume
+/// condition, or its why; pure.
+pub(super) fn parked(plan: &Value, key: &str) -> Option<String> {
+    list(&plan["_waiting_family"], "rows")
+        .iter()
+        .find(|r| text(&r["key"]) == key)
+        .map(|r| match text(&r["resume_when"]) {
+            "" => text(&r["why"]).to_string(),
+            when => when.to_string(),
+        })
+}
+
 fn decryption_step(state: &mut State, run: &Run<'_>, cfg: &Value) -> Result<Option<String>> {
     let (tools, plan, now) = (run.tools, run.plan, run.now);
     let (decrypt, activate, derived) = cipher_lists(plan, cfg);
+    if cfg["decrypt"].is_null() {
+        if let Some(when) = parked(plan, "intelligence.decrypt") {
+            note(
+                state,
+                "no_crypto_is_being_decrypted",
+                format!("decryption parked by the plan (_waiting_family intelligence.decrypt; resumes when {when})"),
+            );
+            return Ok(None);
+        }
+    }
     if decrypt.is_empty() && activate.is_empty() {
         // the no_crypto_is_being_decrypted alert's reason
         note(
@@ -4554,6 +4584,20 @@ fn decryption_step(state: &mut State, run: &Run<'_>, cfg: &Value) -> Result<Opti
             state.done.insert(key, now);
             continue;
         }
+        // a cipher's bonus is for a war: a target no longer at war with us is not activated
+        // (p10a 1939.10.05: POL asked again after Poland fell)
+        if when_holds(state, tools, &json!(format!("at_war_with:{target}")), now) != Truth::True {
+            continue;
+        }
+        // a refused activation is not sent again while the cipher's row reads the same (p10a:
+        // POL refused_by_game_check 09.09, 09.18 and 10.05 on an unchanged cipher)
+        let held = format!(
+            "decrypt:refused:{key}:{}",
+            row(&target).map_or_else(String::new, |c| c.to_string())
+        );
+        if state.done.contains_key(&held) {
+            continue;
+        }
         let args = json!({"decryption": {"target": target, "action": "activate"}});
         let (ok, why) = state.act(tools, run.lease, "hoi4_agency_upgrade", args, "da")?;
         match cipher_answer(ok, code(&why)) {
@@ -4568,7 +4612,12 @@ fn decryption_step(state: &mut State, run: &Run<'_>, cfg: &Value) -> Result<Opti
                 note(state, "decryption", format!("activate {target}: {why}"));
                 state.skip(now, "mdecrypt", "x", 30 * DAY);
             }
-            CipherAnswer::Wait => state.skip(now, "dact", &key, DAY),
+            CipherAnswer::Wait => {
+                state.skip(now, "dact", &key, DAY);
+                if code(&why) == "refused_by_game_check" {
+                    state.done.insert(held, now);
+                }
+            }
         }
         state.affairs.intel = None;
         return Ok(Some(format!("decryption activate {target}: {ok} {why}")));
@@ -8159,7 +8208,11 @@ mod tests {
         assert!(step(&mut state, &tools, &later, "l", START + 2 * DAY)
             .unwrap()
             .is_none_or(|o| !o.starts_with("decryption")));
-        // the operation's first day: FRA's bonuses are activated once
+        // the operation's first day, at war with FRA: FRA's bonuses are activated once
+        tools.reply(
+            "hoi4_wars",
+            json!({"wars": {"enemies": ["FRA"], "wars": []}}),
+        );
         let now = json!({"intelligence": later["intelligence"].clone(),
             "operations": [{"id": "gelb"}]});
         let out = step(&mut state, &tools, &now, "l", START + 3 * DAY)
@@ -8176,6 +8229,83 @@ mod tests {
             .collect();
         assert_eq!(sent.len(), 3, "{sent:?}");
         assert_eq!(sent[2]["action"], "activate");
+    }
+
+    /// p10a (cut10): the plan parked intelligence.decrypt and .activate in _waiting_family; the
+    /// step derived POL from the plan's enemies, started it, and asked to activate it on
+    /// 1939.09.09, 09.18 and 10.05 (refused_by_game_check each time, the last after Poland fell).
+    #[test]
+    fn p10a_replayed_a_parked_family_keeps_decryption_off_and_a_refused_activation_waits_for_a_change(
+    ) {
+        let idle = json!({"decryption": {"state_read": true, "target": null, "ciphers": [
+            {"target": "POL", "decrypting": false, "bonus_active": false, "progress_raw": 40}]}});
+        let tools = fake(vec![
+            ("hoi4_intelligence", idle),
+            (
+                "hoi4_wars",
+                json!({"wars": {"enemies": ["POL"], "wars": []}}),
+            ),
+        ]);
+        let parked = json!({"intelligence": {"agency": true},
+            "operations": [{"id": "op_poland", "execute_on": "at_war_with:POL"}],
+            "_waiting_family": {"rows": [
+                {"key": "intelligence.decrypt", "family": "decrypt",
+                 "resume_when": "S33-DECRYPT T0-T8 passes"},
+                {"key": "intelligence.activate", "family": "decrypt",
+                 "resume_when": "S33-DECRYPT T0-T8 passes"}]}});
+        let mut state = State::default();
+        for day in 0..30 {
+            let _ = step(&mut state, &tools, &parked, "l", START + day * DAY).unwrap();
+        }
+        assert!(actions(&tools)
+            .iter()
+            .all(|(n, _)| n != "hoi4_agency_upgrade"));
+        assert!(state.affairs.notes["no_crypto_is_being_decrypted"].contains("parked by the plan"));
+        // a plan that asks for the activation: refused once, not again on the same cipher row,
+        // even when other inputs of the game move (the order ledger alone re-sends then)
+        let asked = json!({"intelligence": {"decrypt": [],
+            "activate": [{"target": "POL", "operation": "op_poland"}]},
+            "operations": [{"id": "op_poland", "execute_on": "at_war_with:POL"}]});
+        tools.refuse("hoi4_agency_upgrade", "refused_by_game_check");
+        let activations = |t: &Fake| {
+            actions(t)
+                .iter()
+                .filter(|(n, a)| {
+                    n == "hoi4_agency_upgrade" && a["decryption"]["action"] == "activate"
+                })
+                .count()
+        };
+        let mut state = State::default();
+        for day in 0..30 {
+            if day % 7 == 3 {
+                state.inputs_changed();
+            }
+            let _ = step(&mut state, &tools, &asked, "l", START + day * DAY).unwrap();
+        }
+        assert_eq!(activations(&tools), 1);
+        // the cipher's row moved: asked once more
+        tools.reply(
+            "hoi4_intelligence",
+            json!({"decryption": {"state_read": true, "target": null, "ciphers": [
+                {"target": "POL", "decrypting": false, "bonus_active": false, "progress_raw": 100}]}}),
+        );
+        state.inputs_changed();
+        for day in 30..40 {
+            let _ = step(&mut state, &tools, &asked, "l", START + day * DAY).unwrap();
+        }
+        assert_eq!(activations(&tools), 2);
+        // Poland out of the war: never again
+        tools.reply("hoi4_wars", json!({"wars": {"enemies": [], "wars": []}}));
+        tools.reply(
+            "hoi4_intelligence",
+            json!({"decryption": {"state_read": true, "target": null, "ciphers": [
+                {"target": "POL", "decrypting": false, "bonus_active": false, "progress_raw": 120}]}}),
+        );
+        state.inputs_changed();
+        for day in 40..60 {
+            let _ = step(&mut state, &tools, &asked, "l", START + day * DAY).unwrap();
+        }
+        assert_eq!(activations(&tools), 2);
     }
 
     #[test]
