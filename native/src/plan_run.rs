@@ -21339,6 +21339,60 @@ mod tests {
     }
 
     #[test]
+    fn the_operation_refresh_keeps_the_volunteer_force_owned() {
+        // pr193a (bins/v1201-film193e, 1936.11.19): the operation step's own refresh replaced the
+        // ownership map without the volunteer force (no operation had started yet), and in the same
+        // tick the armies step merged Legion Condor II into Legion Condor and the idle-hold step
+        // gave Legion Condor II an area defence in Galicia ("state 171 is not controlled by the
+        // player"). The refresh now always carries the volunteer forces.
+        struct Roster(RefCell<Vec<Value>>);
+        impl Tools for Roster {
+            fn call(&self, name: &str, args: &Value) -> Result<Value> {
+                match name {
+                    "hoi4_wars" => Ok(json!({"wars": {"validated": true, "enemies": []}})),
+                    "hoi4_armies" => Ok(json!({"unassigned_by_state": [], "armies": [
+                        {"army": "Legion Condor", "division_count": 1, "commander": "Ewald von Kleist"},
+                        {"army": "Legion Condor II", "division_count": 1, "commander": "Friedrich Paulus"},
+                        {"army": "Armee Mitte", "division_count": 20, "commander": "Günther von Kluge"}]})),
+                    "hoi4_army_merge" | "hoi4_army_split" => {
+                        self.0.borrow_mut().push(json!([name, args]));
+                        Ok(json!({"receipt": {"status": "Verified"}}))
+                    }
+                    _ => Ok(json!({})),
+                }
+            }
+        }
+        let plan = json!({"armies": {"max": 24, "min_divisions": 3, "min_for_general": 3},
+            "operations": [{"id": "op_poland", "prepare_from": "date >= 1939.7.15",
+                "formations": [{"army": "Armee Mitte", "role": "line"}]}],
+            "volunteers": [{"id": "vol_spain_land", "target": "SPR", "kind": "land", "why": "t",
+                "when": "date >= 1936.7.1", "form": {"templates": ["Panzer-Division"], "divisions": 1,
+                "armies": [{"army": "Legion Condor"}, {"army": "Legion Condor II"}],
+                "group": {"name": "Condor"}}}]});
+        let tools = Roster(RefCell::new(vec![]));
+        let mut state = State::default();
+        // the tick's own map first (run), then the operation step's refresh one game day on
+        plan_operation::refresh(&mut state, &tools, &plan, START);
+        plan_volunteers::own(&mut state, &plan);
+        plan_operation::refresh(&mut state, &tools, &plan, START + DAY);
+        for army in ["Legion Condor", "Legion Condor II", "Condor"] {
+            assert_eq!(
+                state.op_owned.get(army).map(String::as_str),
+                Some("volunteers:vol_spain_land"),
+                "{army}: {:?}",
+                state.op_owned
+            );
+        }
+        let _ = armies_step(&mut state, &tools, &plan, "l", START + DAY).unwrap();
+        let sent = tools.0.borrow();
+        assert!(
+            sent.iter()
+                .all(|c| !c.to_string().contains("Legion Condor")),
+            "{sent:?}"
+        );
+    }
+
+    #[test]
     fn armies_with_a_planned_role_are_never_consolidated() {
         struct Roster(RefCell<Vec<Value>>);
         impl Tools for Roster {
