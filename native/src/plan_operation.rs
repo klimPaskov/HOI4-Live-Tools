@@ -6198,12 +6198,14 @@ fn assemble(
         let n = state.done.get(&tries).copied().unwrap_or(0);
         if !state.done.contains_key(&done) && n >= 1 && due(state, id) {
             state.done.insert(done, now);
-            state.op_notes.insert(
-                format!("{id}:{name}"),
+            let note = if army_row(roster, name).is_none() {
+                format!("{name}: assembly left at the declaration, not on the map after {n} tries")
+            } else {
                 format!(
                     "{name}: assembly left after {n} move(s) at the declaration; the rest fights in its own army"
-                ),
-            );
+                )
+            };
+            state.op_notes.insert(format!("{id}:{name}"), note);
             continue;
         }
         if state.done.contains_key(&done) || state.skipped(now, "opasm", name) {
@@ -6279,6 +6281,48 @@ fn assemble(
                 }
             }
         }
+        // THE SOURCE MUST BE ON THE MAP: a `from` army that holds no division (renamed, merged or
+        // never formed in this save line) gives way to a computed source: the divisions of
+        // armies no other started operation owns, nearest the formation's front first
+        // (s2aw, 5 Dec 2026: op_weser_den's 'Armee Garnison Ost' did not exist on 1940.03.04,
+        // Armee Dänemark's assembly read done with nothing moved, and the army was 'not on the
+        // map' on every [ops] line to the leg's end)
+        let from_on_map: Option<&String> = from.as_ref().filter(|src| size(src) > 0);
+        let fallback = from.is_some() && from_on_map.is_none();
+        let free = |army: &str| {
+            state
+                .op_owned
+                .get(army)
+                .is_none_or(|o| o == id || !started(state, o))
+        };
+        let goal: Option<(f64, f64)> = fallback
+            .then(|| {
+                let f = list(op, "formations")
+                    .iter()
+                    .chain(
+                        list(op, "holds")
+                            .iter()
+                            .flat_map(|h| list(h, "armies").iter()),
+                    )
+                    .find(|f| text(&f["army"]) == hint.as_str())?;
+                let at: Vec<i64> = list(&f["front"], "own_states")
+                    .iter()
+                    .filter_map(Value::as_i64)
+                    .chain(near.iter().copied())
+                    .collect();
+                at.iter()
+                    .find_map(|s| state.centers.get(&(*s as i32)).copied())
+            })
+            .flatten();
+        let far = |d: &Value| -> f64 {
+            let at = d["state_id"]
+                .as_i64()
+                .and_then(|s| state.centers.get(&(s as i32)).copied());
+            match (goal, at) {
+                (Some((gx, gz)), Some((x, z))) => (gx - x).hypot(gz - z),
+                _ => f64::MAX,
+            }
+        };
         // per template: what the army still lacks, and where it stands elsewhere
         let mut moves: Vec<(String, Vec<String>)> = Vec::new();
         // spare per (army, template) of a line formation that names its own divisions
@@ -6303,12 +6347,19 @@ fn assemble(
                     text(&d["template"]) == template
                         && !army.is_empty()
                         && army != name
-                        && match from {
+                        && match from_on_map {
                             Some(src) => army == src,
-                            None => !wings.contains(army) && !mobile_names.contains(army),
+                            None => {
+                                !wings.contains(army)
+                                    && !mobile_names.contains(army)
+                                    && (!fallback || free(army))
+                            }
                         }
                 })
                 .collect();
+            if fallback {
+                offered.sort_by(|a, b| far(a).total_cmp(&far(b)));
+            }
             // a hold's own states first (a division across the enemy cannot reach it)
             offered.sort_by_key(|d| !d["state_id"].as_i64().is_some_and(|s| near.contains(&s)));
             for d in offered {
@@ -6318,7 +6369,7 @@ fn assemble(
                 let army = text(&d["army"]).to_string();
                 // never what a line formation keeps of its own `divisions` (a mobile neither:
                 // Italy's North Strike would empty the Gondar Group's Fanteria)
-                if from.is_none() {
+                if from_on_map.is_none() {
                     if let Some(left) = spare.get_mut(&(army.clone(), template.clone())) {
                         if *left <= 0 {
                             continue;
@@ -6336,6 +6387,14 @@ fn assemble(
                 lack -= 1;
             }
         }
+        if let Some(src) = from.as_ref().filter(|_| fallback) {
+            state.op_notes.insert(
+                format!("{id}:{name}:source"),
+                format!(
+                    "{name}: its source {src} is not on the map; gathers from the armies no other started operation owns, nearest its front first"
+                ),
+            );
+        }
         // a source army keeps one division; one detach moves at most 18
         for m in moves.iter_mut() {
             let keep = size(&m.0).saturating_sub(1);
@@ -6344,7 +6403,25 @@ fn assemble(
         moves.retain(|m| !m.1.is_empty());
         moves.sort_by_key(|m| std::cmp::Reverse(m.1.len()));
         let Some((source, ids)) = moves.into_iter().next() else {
-            state.done.insert(done, now);
+            // done only when the formation's army reads back on the map with divisions; an
+            // army with nothing to gather rests a day and is left at the declaration
+            if size(name) > 0 {
+                state.done.insert(done, now);
+            } else {
+                state.done.insert(tries, n + 1);
+                state.skip(now, "opasm", name, DAY);
+                let wanted: Vec<&str> = want.iter().map(|(t, _)| t.as_str()).collect();
+                state.op_notes.insert(
+                    format!("{id}:{name}:assembly"),
+                    format!(
+                        "{name}: not assembled, not on the map: no division of {wanted:?} to gather{}",
+                        from.as_ref()
+                            .map(|s| format!(" (its source {s} is not on the map)"))
+                            .filter(|_| fallback)
+                            .unwrap_or_default()
+                    ),
+                );
+            }
             continue;
         };
         state.done.insert(tries, n + 1);

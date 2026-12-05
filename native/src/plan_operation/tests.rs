@@ -1032,6 +1032,94 @@ fn pr193c_armour_trained_after_the_assembly_joins_it_before_the_war() {
 }
 
 #[test]
+fn s2aw_a_source_army_not_on_the_map_gives_way_to_the_nearest_free_divisions() {
+    // s2aw (5 Dec 2026): op_weser_den's Armee Dänemark was to be assembled `from` 'Armee
+    // Garnison Ost', which did not exist in that save line; the assembly read done with nothing
+    // moved and the army was 'not on the map' on every [ops] line to the leg's end
+    let game = Game::new();
+    let d = |id: &str, army: &str| (id.to_string(), army.to_string(), "Inf".to_string());
+    *game.divs.borrow_mut() = vec![
+        d("d1", "Mitte"),
+        d("d2", "Mitte"),
+        d("d3", "Mitte"),
+        d("d4", "Near"),
+        d("d5", "Near"),
+        d("d6", "Near"),
+        d("d7", "Other"),
+        d("d8", "Other"),
+    ];
+    for (div, st) in [
+        ("d1", 90),
+        ("d2", 90),
+        ("d3", 90),
+        ("d4", 66),
+        ("d5", 66),
+        ("d6", 66),
+        ("d7", 67),
+        ("d8", 67),
+    ] {
+        game.div_states.borrow_mut().insert(div.to_string(), st);
+    }
+    let mut plan = plan();
+    plan["operations"][0]["formations"][2] = json!({"army": "Daenemark", "role": "mobile",
+        "from": "Garnison Ost", "divisions": {"Inf": 2},
+        "front": {"enemy": "POL", "own_states": [67]},
+        "offensive": {"axis": [67, 10], "target_line": [10]}});
+    let mut state = State::default();
+    for (st, at) in [(67, (0.0, 0.0)), (66, (1.0, 0.0)), (90, (50.0, 0.0))] {
+        state.centers.insert(st, at);
+    }
+    // op_west (owning 'Other', the nearest) has started its own prepare
+    state.done.insert(key("op_west", "prep"), START);
+    burst(&mut state, &game, &plan, START);
+    let moves: Vec<Value> = game
+        .orders()
+        .into_iter()
+        .filter(|(n, _)| n == "hoi4_army_detach")
+        .map(|(_, a)| a)
+        .collect();
+    assert_eq!(
+        moves.first(),
+        Some(&json!({"army": "Near", "divisions": ["d4", "d5"]})),
+        "{moves:?}"
+    );
+    assert!(
+        !moves.iter().any(|a| a["army"] == json!("Other")),
+        "{moves:?}"
+    );
+    let note = state.op_notes["op_pol:Daenemark:source"].clone();
+    assert!(
+        note.contains("its source Garnison Ost is not on the map"),
+        "{note}"
+    );
+}
+
+#[test]
+fn s2aw_an_assembly_with_nothing_on_the_map_is_never_read_done() {
+    let game = Game::new();
+    *game.divs.borrow_mut() = vec![("d1".into(), "Mitte".into(), "Pz".into())];
+    let mut plan = plan();
+    plan["operations"][0]["formations"][2] = json!({"army": "Daenemark", "role": "mobile",
+        "from": "Garnison Ost", "divisions": {"Inf": 2},
+        "front": {"enemy": "POL", "own_states": [67]},
+        "offensive": {"axis": [67, 10], "target_line": [10]}});
+    let mut state = State::default();
+    burst(&mut state, &game, &plan, START);
+    assert!(!state.done.contains_key("op:op_pol:asm:Daenemark"));
+    let note = state.op_notes["op_pol:Daenemark:assembly"].clone();
+    assert!(note.contains("not assembled, not on the map"), "{note}");
+    assert!(
+        note.contains("its source Garnison Ost is not on the map"),
+        "{note}"
+    );
+    // at the declaration it no longer holds the war, and says why
+    mark_due(&mut state, "op_pol", START + 1);
+    wake(&mut state);
+    burst(&mut state, &game, &plan, START + 2 * DAY);
+    assert!(state.done.contains_key("op:op_pol:asm:Daenemark"));
+}
+
+#[test]
 fn a_declaration_waits_for_an_operation_still_preparing() {
     let plan = json!({"operations": [{"id": "op_poland", "enemies": ["POL"]}]});
     let mut state = State::default();
