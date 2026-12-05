@@ -180,6 +180,25 @@ fn wake(state: &mut State, plan: &Value, now: GameHour, rule: &str, reason: &str
     );
 }
 
+/// THE EXERCISES IN ANY TICK (builder 281): the exercise lanes (`exercise_step`, then
+/// `exercise_default_step`) offered from the tick itself, not only when the seams lane gets its
+/// pass: their own timers (a read a game day, each army looked at once a week) keep it cheap.
+/// pr7a: no seams pass from 1936.10 to 1937.01 and pr7b none from 1939.03 to 09 ([lanes]), so
+/// no army was asked again after the game's stop at the maximum (Armee Pommern stopped 1936.08.15,
+/// due again 11.13; Armee Süd 1939.01.19, due 04.19) and new armies never started.
+pub(super) fn exercise_tick(
+    state: &mut State,
+    tools: &dyn Tools,
+    plan: &Value,
+    lease: &str,
+    now: GameHour,
+) -> Result<Option<String>> {
+    if let Some(done) = exercise_step(state, tools, plan, lease, now)? {
+        return Ok(Some(done));
+    }
+    exercise_default_step(state, tools, plan, lease, now)
+}
+
 /// The seam steps in order, at most one action.
 pub(super) fn step(
     state: &mut State,
@@ -2947,6 +2966,51 @@ mod tests {
         assert!(state.seams.notes["xp_budget.army:later"].starts_with("waits, when"));
         assert!(!state.seams.notes.contains_key("xp_budget.army:t"));
         assert_eq!(actions(&f).len(), 1);
+    }
+
+    /// pr7b (ex217.jsonl, decisions.jsonl, mcp.stderr [lanes]): Armee Süd exercised with
+    /// stop_at_max from 1938.09.06, the game stopped it on 1939.01.19 (no division came), and it
+    /// was due again 90 days later; no seams pass ran from 1939.03 to 09, so it never was asked.
+    /// The tick offers the exercise lane itself: it waits out the 90 days, then asks once.
+    #[test]
+    fn pr7b_a_capped_army_is_asked_again_after_its_recheck_from_the_tick() {
+        let mut f = game();
+        f.replies.insert(
+            "hoi4_wars",
+            json!({"wars": {"at_war": false, "enemies": []}}),
+        );
+        let army = |exercising: bool| {
+            json!({"armies": [{"army": "Armee Süd", "exercising": exercising,
+                "division_count": 2, "divisions": ["s1", "s2"],
+                "plan": [{"kind": "area_defense"}, {"kind": "area_defense"}]}]})
+        };
+        f.replies.insert("hoi4_armies", army(false));
+        let plan = json!({"xp_budget": {"army": [
+            {"id": "x", "cost": 0, "purpose": "exercise", "armies": ["Armee Süd"]}]}});
+        let mut state = State::default();
+        // a widened station (two area defences) is no use: it starts
+        let out = exercise_tick(clocked(&mut state, START), &f, &plan, "l", START)
+            .unwrap()
+            .unwrap();
+        assert!(out.contains("start 1 armies"), "{out}");
+        // the game stops it at the maximum; for 90 days nothing more
+        let mut t = START;
+        for _ in 0..12 {
+            t += 7 * DAY;
+            exercise_tick(clocked(&mut state, t), &f, &plan, "l", t).unwrap();
+        }
+        assert_eq!(actions(&f).len(), 1);
+        // after the recheck (90 days from the stop) the tick asks once
+        let mut asked = None;
+        for _ in 0..4 {
+            t += 7 * DAY;
+            if let Some(line) = exercise_tick(clocked(&mut state, t), &f, &plan, "l", t).unwrap() {
+                asked = Some(line);
+                break;
+            }
+        }
+        assert!(asked.is_some_and(|l| l.contains("start 1 armies")));
+        assert_eq!(actions(&f).len(), 2);
     }
 
     /// bu193fa / bu193fb (4 Dec 2026): the standing order restarted every army that read not
