@@ -222,7 +222,7 @@ pub struct Root {
     pub is_mod: bool,
 }
 
-fn descriptor_replace_paths(mod_dir: &Path) -> Vec<String> {
+pub(crate) fn descriptor_replace_paths(mod_dir: &Path) -> Vec<String> {
     cw::read(&mod_dir.join("descriptor.mod"))
         .iter()
         .filter(|n| n.key == "replace_path")

@@ -209,6 +209,10 @@ fn tools(commands: Option<&dyn Commands>) -> Value {
         .as_array_mut()
         .unwrap()
         .push(crate::testplan::tool());
+    value["tools"]
+        .as_array_mut()
+        .unwrap()
+        .push(crate::sim::tool());
     if let Some(commands) = commands {
         value["tools"]
             .as_array_mut()
@@ -1748,6 +1752,13 @@ impl Server {
                 let state = guard.get_or_insert_with(Default::default);
                 crate::plan_run::end_save(state, &tools, &path, &lease, &id)
             }
+            crate::sim::TOOL => crate::sim::call(
+                &TestHost {
+                    server: self,
+                    commands,
+                },
+                object,
+            ),
             crate::testplan::TOOL => crate::testplan::call(
                 &TestHost {
                     server: self,

@@ -230,7 +230,8 @@ fn stdio_is_json_and_notifications_have_no_reply() {
             "hoi4_construction_ui_probe",
             "hoi4_construction_panel_probe",
             "hoi4_production_controls",
-            "hoi4_test"
+            "hoi4_test",
+            "hoi4_sim"
         ]
     );
     assert_eq!(replies[3]["result"]["isError"], true);
