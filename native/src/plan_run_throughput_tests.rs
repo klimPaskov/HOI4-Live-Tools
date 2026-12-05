@@ -1313,3 +1313,100 @@ fn pr9b_replayed_while_a_declaration_waits_the_lanes_by_command_still_turn() {
     tick(&mut state3, &game, &plan, "l", START).unwrap();
     assert_eq!(game.count("hoi4_politics_choose"), 0);
 }
+
+#[test]
+fn s1pol_replayed_a_never_turned_lane_has_its_first_turn_in_the_sweep_by_command_only() {
+    // s1pol (5 Dec 2026, 28 war days): 17 of 31 starved lanes had never turned (occupation,
+    // volunteers, diplomacy...), the fairness offering one every other tick at best
+    IN_PROCESS_ORDERS.with(|c| c.set(c.get() + 1));
+    let plan = two_picks();
+    let quiet_but = |state: &mut State| {
+        for (name, _) in lanes(&plan, false) {
+            if name != "politics" {
+                state.sched.lane_input.insert(name, false);
+            }
+        }
+        state.sched.lane_input.insert("fast:politics", true);
+        state.sched.begin_tick(START);
+    };
+    // the politics pick's tool is not known to go by command: deferred, the lane is an input lane
+    // and keeps its wait for the fairness
+    note_tool_input("hoi4_politics_choose", true);
+    let game = Game::new(false);
+    let mut state = State::default();
+    quiet_but(&mut state);
+    let mut lines = Vec::new();
+    sweep(&mut state, &game, &plan, "l", START, &mut lines).unwrap();
+    assert_eq!(game.orders(), 0, "no mouse order in the probe");
+    assert_eq!(state.sched.lane_input.get("politics"), Some(&true));
+    assert!(
+        !state.sched.turns.contains_key("politics"),
+        "its wait stands"
+    );
+    // known to go by command: the first turn sends it
+    note_tool_input("hoi4_politics_choose", false);
+    let game = Game::new(true);
+    let mut state = State::default();
+    quiet_but(&mut state);
+    let mut lines = Vec::new();
+    sweep(&mut state, &game, &plan, "l", START, &mut lines).unwrap();
+    assert_eq!(game.count("hoi4_politics_choose"), 1, "{lines:?}");
+    assert_eq!(state.sched.lane_input.get("politics"), Some(&false));
+    // the plan can turn the probe off
+    let game = Game::new(true);
+    let mut state = State::default();
+    quiet_but(&mut state);
+    let mut plan = plan.clone();
+    plan["scheduler"] = json!({"sweep_probe": false});
+    let mut lines = Vec::new();
+    sweep(&mut state, &game, &plan, "l", START, &mut lines).unwrap();
+    assert_eq!(game.count("hoi4_politics_choose"), 0);
+}
+
+#[test]
+fn s1pol_replayed_at_war_a_lane_past_the_fairness_promise_has_an_input_turn_in_a_long_tick() {
+    // s1pol (5 Dec 2026): war ticks of 4.8 s left no room under the 3 s yield; lanes stayed
+    // silent 15-24 war days while the fairness served one every other tick
+    let plan = two_picks();
+    let ready = |state: &mut State, waited: GameHour, war: bool| {
+        state.sched.begin_tick(START);
+        for (name, _) in lanes(&plan, false) {
+            state.sched.turns.insert(name, START - waited);
+            state.sched.lane_input.insert(name, true);
+        }
+        state.war_active = war;
+    };
+    let long_tick = || std::time::Instant::now() - Duration::from_millis(4800);
+    let run = |state: &mut State| {
+        let game = Game::new(false);
+        let mut lines = Vec::new();
+        input_sweep(
+            state,
+            &game,
+            &plan,
+            "l",
+            START,
+            long_tick(),
+            Duration::from_millis(2400),
+            &mut lines,
+        )
+        .unwrap();
+        game.orders()
+    };
+    let mut state = State::default();
+    ready(&mut state, 4 * DAY, true);
+    assert_eq!(run(&mut state), 1, "one input turn past the yield at war");
+    // in peace the yield holds
+    let mut state = State::default();
+    ready(&mut state, 4 * DAY, false);
+    assert_eq!(run(&mut state), 0);
+    // a lane within the fairness's promise waits
+    let mut state = State::default();
+    ready(&mut state, 2 * DAY, true);
+    assert_eq!(run(&mut state), 0);
+    // the fairness served a lane in this tick: no floor
+    let mut state = State::default();
+    ready(&mut state, 4 * DAY, true);
+    state.sched.fair_tick = Some((state.sched.tick_no, START));
+    assert_eq!(run(&mut state), 0);
+}

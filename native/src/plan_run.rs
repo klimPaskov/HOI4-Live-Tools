@@ -1127,6 +1127,9 @@ struct Sched {
     /// The war's turn runs while the lanes are owed the input: its orders by command go, an order
     /// whose tool last needed the input is deferred (see `State::act`).
     input_yield: bool,
+    /// builder 286c: a never-turned lane's first turn in the sweep (`sweep`'s probe): with
+    /// `input_yield`, an order whose tool is not known to go by command is deferred too.
+    input_probe: bool,
     /// Orders deferred by `input_yield` so far, and orders the executor dispatched so far.
     yielded: u64,
     acts_sent: u64,
@@ -1454,6 +1457,7 @@ impl Sched {
 struct Opened {
     inputs: u64,
     orders: u64,
+    yielded: u64,
 }
 
 /// A lane's turn opens: it counts as turned in this tick, its orders claim their objects in its
@@ -1468,6 +1472,7 @@ fn open_turn(state: &mut State, name: &'static str, now: GameHour) -> Opened {
     Opened {
         inputs: input_calls(),
         orders: in_process_orders(),
+        yielded: state.sched.yielded,
     }
 }
 
@@ -1483,7 +1488,12 @@ fn close_turn(
     result: Option<String>,
 ) -> (Option<String>, bool) {
     let input = input_calls() != opened.inputs;
-    state.sched.lane_input.insert(name, input);
+    // builder 286c: an order deferred for want of the input means the lane's work needs it (a
+    // turn by command alone that found mouse work is no quiet lane for the sweep)
+    state
+        .sched
+        .lane_input
+        .insert(name, input || state.sched.yielded != opened.yielded);
     state.sched.cur_lane = "";
     let result = if state.sched.deferred && state.last_ok == Some(false) {
         None
@@ -2694,7 +2704,11 @@ impl State {
         // input, the war is still offered in the tick; its orders by the game's own command go now
         // (milliseconds), an order whose tool needed the input last time waits for the war's next
         // input tick. Not a failure: the ledger does not count it.
-        if self.sched.input_yield && tool_last_input(name) == Some(true) {
+        let needs_input = match tool_last_input(name) {
+            Some(input) => input,
+            None => self.sched.input_probe,
+        };
+        if self.sched.input_yield && needs_input {
             self.sched.deferred = true;
             self.sched.yielded += 1;
             self.last_ok = Some(false);
@@ -4038,7 +4052,17 @@ fn sweep(
         if started.elapsed() >= TICK_BUDGET {
             break;
         }
-        if state.sched.tick_turned.contains(key) || state.sched.lane_input.get(key) != Some(&false)
+        // builder 286c: THE PROBE. A pass lane that never turned has its first turn here by
+        // command only (an order whose tool is not known to go by command is deferred, and the
+        // lane then counts as an input lane): a quiet lane by memory joins the sweep at once, one
+        // with mouse work is served by the input sweep, the fairness and the pass. s1pol (5 Dec
+        // 2026, 28 war days): 17 of 31 starved lanes had never turned (occupation, volunteers,
+        // diplomacy...), the fairness offering one every other tick at best.
+        let probe = key == name
+            && !state.sched.lane_input.contains_key(key)
+            && plan["scheduler"]["sweep_probe"] != json!(false);
+        if state.sched.tick_turned.contains(key)
+            || !(probe || state.sched.lane_input.get(key) == Some(&false))
         {
             continue;
         }
@@ -4050,16 +4074,40 @@ fn sweep(
             continue;
         }
         // a pass lane's turn counts when it opens, a fast lane's when it acts (as in their own
-        // turns)
+        // turns); a turn whose orders were all deferred for the input keeps the lane's wait
+        let last = state.sched.turns.get(name).copied();
         if key == name {
             state.sched.turns.insert(name, now);
         }
         state.last_ok = None;
         let before = all_notes(state);
         let at = std::time::Instant::now();
+        let yielded = state.sched.yielded;
+        let outer = (state.sched.input_yield, state.sched.input_probe);
+        if probe {
+            state.sched.input_yield = true;
+            state.sched.input_probe = true;
+        }
+        // a deferred order keeps its turn: the skip timers the probe's step set go back (as the
+        // war's, see [`SkipJournal`]), so the order is decided again in the lane's input turn
+        let journal = probe.then(|| journal_open(state));
         let opened = open_turn(state, key, now);
-        let result = step(state, tools, plan, lease, now)?;
+        let stepped = step(state, tools, plan, lease, now);
+        (state.sched.input_yield, state.sched.input_probe) = outer;
+        if let Some(journal) = journal {
+            let mut pending = Vec::new();
+            journal_close(state, journal, &mut pending);
+            undo_deferred_skips(state, pending);
+        }
+        let result = stepped?;
         let (result, input) = close_turn(state, key, opened, result);
+        if result.is_none() && state.sched.yielded != yielded && key == name {
+            match last {
+                Some(at) => state.sched.turns.insert(name, at),
+                None => state.sched.turns.remove(name),
+            };
+            trace_lanes(now, &format!("sweep {name} needs the input"));
+        }
         // one turn in the sweep, whatever the turn sent
         state.sched.tick_turned.insert(key);
         state.round.timed(name, result.is_some(), at);
@@ -4116,14 +4164,26 @@ fn input_sweep(
         && plan["war"]["enabled"] != json!(false)
         && plan["war"]["first"] != json!(false);
     let pass = sweep_order(&lanes(plan, war_first), &state.sched.turns);
+    // THE WAR FLOOR: at war the war's turn alone takes most of a tick (s1pol: 3.6 s of the 8.3 s
+    // of executor time a war game day, ticks of 4.8 s), so the yield never leaves room; a lane
+    // past the fairness's promise then still has one input turn in a tick the fairness did not
+    // serve (s1pol: lanes silent 15-24 war days, the fairness one every other tick)
+    let mut floor = state.war_active
+        && plan["scheduler"]["war_floor"] != json!(false)
+        && state.sched.fair_tick.map(|(t, _)| t) != Some(state.sched.tick_no);
     for (name, step) in pass {
-        if RUN_YIELD.saturating_sub(started.elapsed()) < longest {
-            break;
-        }
         let waited = match state.sched.turns.get(name) {
             Some(at) => now.saturating_sub(*at),
             None => now.saturating_sub(*state.sched.fair_seen.entry(name).or_insert(now)),
         };
+        if RUN_YIELD.saturating_sub(started.elapsed()) < longest
+            && !(floor && waited > FAIR_MAX_WAIT)
+        {
+            if floor {
+                continue;
+            }
+            break;
+        }
         if waited <= INPUT_SWEEP_WAIT
             || state.sched.tick_turned.contains(name)
             || state.sched.lane_input.get(name) == Some(&false)
@@ -4137,6 +4197,9 @@ fn input_sweep(
             state.sched.tick_held.insert(name);
             continue;
         }
+        if RUN_YIELD.saturating_sub(started.elapsed()) < longest {
+            trace_lanes(now, &format!("input sweep {name}: war floor"));
+        }
         state.sched.turns.insert(name, now);
         state.last_ok = None;
         let before = all_notes(state);
@@ -4144,6 +4207,9 @@ fn input_sweep(
         let opened = open_turn(state, name, now);
         let result = step(state, tools, plan, lease, now)?;
         let (result, input) = close_turn(state, name, opened, result);
+        if input {
+            floor = false;
+        }
         state.sched.tick_turned.insert(name);
         state.round.timed(name, result.is_some(), at);
         record_turn(state, name, result.as_ref(), &before, now);
