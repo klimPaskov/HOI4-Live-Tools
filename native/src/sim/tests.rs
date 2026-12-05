@@ -911,3 +911,118 @@ fn a_mechanic_goes_suspect_on_three_misses_or_a_bias() {
     let b: Vec<Value> = (0..8).map(|_| e(1.2, true)).collect();
     assert!(check::health_of(&b).0);
 }
+
+// ---------------------------------------------------------------- template search
+
+fn cand(ic: f64, r: f64, name: &str) -> search::Candidate {
+    search::Candidate {
+        battalions: vec![(name.into(), 1)],
+        support: Vec::new(),
+        width: 2.0,
+        ic_div: ic,
+        r,
+        frontage_ic: ic,
+        line: Vec::new(),
+        manpower: 0.0,
+        supply: 0.0,
+    }
+}
+
+#[test]
+fn the_frontier_keeps_only_undominated_layouts() {
+    let f = search::frontier(&[
+        cand(100.0, 1.0, "a"),
+        cand(120.0, 0.9, "b"), // dominated by a
+        cand(150.0, 1.4, "c"),
+        cand(150.0, 1.2, "d"), // dominated by c
+        cand(90.0, 0.5, "e"),
+    ]);
+    let names: Vec<_> = f.iter().map(|c| c.battalions[0].0.clone()).collect();
+    assert_eq!(names, vec!["e", "a", "c"]);
+}
+
+#[test]
+fn search_chooses_within_the_constraints_and_beats_or_equals_the_incumbent() {
+    let t = battle_game();
+    let h = fake(&t, false);
+    let q = json!({"op": "search", "game_dir": h.game, "country": "AAA", "detail": true, "top": 5,
+        "versus": {"template": "Tanks", "country": "BBB"}, "terrain": {"plains": 0.5, "forest": 0.5},
+        "constraints": {"width": [4, 10]}, "hours": 24,
+        "incumbent": {"name": "Line", "regiments": {"infantry": 2, "light_armor": 1}}});
+    let out = call(&h, q.as_object().unwrap()).unwrap();
+    for k in ["result", "frontier", "cost", "operation", "uncertainty", "provenance", "record", "cite"] {
+        assert!(out[k].is_string(), "{k}: {out}");
+    }
+    assert!(out["operation"].as_str().unwrap().contains("plains 50% (width 70), forest 50% (width 60)"));
+    let cands = out["candidates"].as_array().unwrap();
+    assert!(!cands.is_empty());
+    let rs: Vec<f64> = cands.iter().map(|c| c["r"].as_f64().unwrap()).collect();
+    for c in cands {
+        let w = c["width"].as_f64().unwrap();
+        assert!((4.0..=10.0).contains(&w), "{c}");
+        // heavy_at is not unlocked, so never chosen
+        assert!(!c["layout"].to_string().contains("heavy_at"));
+    }
+    // the frontier: higher IC only for higher R
+    let ics: Vec<f64> = cands.iter().map(|c| c["frontage_ic"].as_f64().unwrap()).collect();
+    for i in 0..cands.len() {
+        for j in 0..cands.len() {
+            assert!(!(ics[j] <= ics[i] && rs[j] > rs[i] && ics[j] < ics[i]), "dominated: {cands:?}");
+        }
+    }
+    // the incumbent's layout is in the space: the best R is not below it
+    let txt = out["result"].as_str().unwrap();
+    let r_of = |key: &str| -> f64 {
+        let i = txt.find(key).unwrap() + key.len();
+        txt[i..].split_whitespace().next().unwrap().parse().unwrap()
+    };
+    let best = rs.iter().cloned().fold(f64::MIN, f64::max);
+    assert!(best + 1e-9 >= r_of("| incumbent Line (w6) R "), "{txt}");
+    // a record to cite
+    let recs = call(&h, json!({"op": "records", "mechanic": "search"}).as_object().unwrap()).unwrap();
+    assert_eq!(recs["total"], json!(1));
+}
+
+#[test]
+fn search_refuses_a_hidden_enemy_in_a_campaign_and_needs_our_techs() {
+    let t = battle_game();
+    let q = |h: &Fake, versus: Value, country: Option<&str>| {
+        let mut a = json!({"op": "search", "game_dir": h.game, "versus": versus, "terrain": "plains"});
+        if let Some(c) = country {
+            a["country"] = json!(c);
+        }
+        call(h, a.as_object().unwrap())
+    };
+    let h = fake(&t, true);
+    let e = q(&h, json!({"template": "Ghost", "country": "BBB"}), Some("AAA")).unwrap_err();
+    assert_eq!(e.code, "fair_rule_refused");
+    let e = q(&h, json!({"template": "Tanks", "country": "BBB"}), None).unwrap_err();
+    assert_eq!(e.code, "invalid_arguments");
+}
+
+/// The real 1.20.1 files (HOI4_GAME_DIR): GER at its 1936 start attacking POL's main start
+/// template on plains and forest. Prints the frontier; asserts the search finds a layout at least
+/// as good as GER's own 1936 Infanterie-Division within 18-30 width. Run in release:
+/// HOI4_GAME_DIR=... cargo test --release -- --ignored search_on_the_real_files --nocapture
+#[test]
+#[ignore]
+fn search_on_the_real_files() {
+    let Some(g) = env_dir("HOI4_GAME_DIR") else {
+        return;
+    };
+    let q = json!({"op": "search", "game_dir": g, "country": "GER", "detail": true, "top": 5,
+        "versus": {"template": "Dywizja Piechoty", "country": "POL"}, "terrain": {"plains": 0.6, "forest": 0.4},
+        "constraints": {"width": [18, 30]}, "hours": 72,
+        "incumbent": "Infanterie-Division"});
+    let t0 = std::time::Instant::now();
+    let out = call(&NoGame, q.as_object().unwrap()).unwrap();
+    println!("{}", serde_json::to_string_pretty(&out).unwrap());
+    println!("took {:?}", t0.elapsed());
+    let txt = out["result"].as_str().unwrap();
+    let r_after = |from: &str| -> f64 {
+        let i = txt.find(from).unwrap();
+        let j = i + txt[i..].find(" R ").unwrap() + 3;
+        txt[j..].split_whitespace().next().unwrap().parse().unwrap()
+    };
+    assert!(r_after("best: ") + 1e-9 >= r_after("| incumbent "), "{txt}");
+}

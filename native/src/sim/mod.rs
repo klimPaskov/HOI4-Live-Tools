@@ -14,6 +14,7 @@ pub mod combat;
 pub mod content;
 pub mod defines;
 pub mod division;
+pub mod search;
 pub mod seen;
 pub mod units;
 pub mod versus;
@@ -35,9 +36,9 @@ pub const TOOL: &str = "hoi4_sim";
 pub const MODEL: &str = "division-1";
 
 pub fn tool() -> Value {
-    json!({"name": TOOL, "description": "Mathematical answers from the loaded game's and mods' files (no input, no lease, never pauses; constants read from the files at run time, never typed in). op division: exact division statistics of a template: width, HP, organisation, soft/hard/air attack, defence, breakthrough, armour, piercing, hardness, speed, supply, fuel, manpower, training days, IC and equipment need. template: an own template's name (read live with our held equipment, technologies and doctrines), a template of `country`'s history files by name, or {regiments: [[unit,..],..] or {unit: n}, support: [..]}. Battalion = per-piece stats of its needed equipment x (1 + own factor) x (1 + technology/doctrine factors); the division sums, organisation is the mean of every sub-unit, armour and piercing weight the best battalion by the defines NMilitary.ARMOR_VS_AVERAGE / PEN_VS_AVERAGE. versus: \"seen\" (the enemy templates our own battles showed, from their files), {armor, piercing} or {template, country}: the piercing tiers both ways (NMilitary.PIERCING_THRESHOLDS) and, when ours is below full damage, the cheapest fixes the files offer (a support company or battalion our technologies unlock, or the technology of a better gun). op battle: two sides on a terrain hour by hour in expected values (the hit, dice and piercing rules of the 1.20.1 reconstruction, every constant from the defines): the winner and hour, HP, organisation and IC lost, the first hour's damage with its spread, what is not modelled. op check: our own battles (hoi4_battles) predicted at first sight and scored after 6 hours against the damage the game counts, with the model health per mechanic (SUSPECT when 3 of the last 10 miss the band). op records: the run's records (status, kind, mechanic, limit). The division answer is six lines: result, cost, versus, uncertainty (what is not modelled or needs an experiment), provenance (file-group hashes) and a record id; detail:true adds the numbers.",
+    json!({"name": TOOL, "description": "Mathematical answers from the loaded game's and mods' files (no input, no lease, never pauses; constants read from the files at run time, never typed in). op division: exact division statistics of a template: width, HP, organisation, soft/hard/air attack, defence, breakthrough, armour, piercing, hardness, speed, supply, fuel, manpower, training days, IC and equipment need. template: an own template's name (read live with our held equipment, technologies and doctrines), a template of `country`'s history files by name, or {regiments: [[unit,..],..] or {unit: n}, support: [..]}. Battalion = per-piece stats of its needed equipment x (1 + own factor) x (1 + technology/doctrine factors); the division sums, organisation is the mean of every sub-unit, armour and piercing weight the best battalion by the defines NMilitary.ARMOR_VS_AVERAGE / PEN_VS_AVERAGE. versus: \"seen\" (the enemy templates our own battles showed, from their files), {armor, piercing} or {template, country}: the piercing tiers both ways (NMilitary.PIERCING_THRESHOLDS) and, when ours is below full damage, the cheapest fixes the files offer (a support company or battalion our technologies unlock, or the technology of a better gun). op battle: two sides on a terrain hour by hour in expected values (the hit, dice and piercing rules of the 1.20.1 reconstruction, every constant from the defines): the winner and hour, HP, organisation and IC lost, the first hour's damage with its spread, what is not modelled. op check: our own battles (hoi4_battles) predicted at first sight and scored after 6 hours against the damage the game counts, with the model health per mechanic (SUSPECT when 3 of the last 10 miss the band). op search: the template for a stated operation chosen by computation: versus (\"seen\" or {template, country}), terrain (a key or {key: share}: each terrain's own width), role, constraints; every layout of one or two line battalion types our technologies unlock within the designer's columns and rows, support companies added by gain per IC, scored in expected-value battles that fill each terrain's width (R = enemy organisation share lost / ours), the Pareto frontier of frontage IC against R with a record id to cite in a plan row. op records: the run's records (status, kind, mechanic, limit). The division answer is six lines: result, cost, versus, uncertainty (what is not modelled or needs an experiment), provenance (file-group hashes) and a record id; detail:true adds the numbers.",
         "inputSchema": {"type": "object", "properties": {
-            "op": {"type": "string", "enum": ["division", "battle", "check", "records"]},
+            "op": {"type": "string", "enum": ["division", "battle", "check", "records", "search"]},
             "attacker": {"type": "object", "description": "battle: {template (own name or layout; with country: that country's history template), country, n, strength and org (shares, default 1), planning, attack, defence (extra factors, named in the answer)}"},
             "defender": {"type": "object", "description": "battle: as attacker"},
             "terrain": {"type": "string", "description": "battle: a land terrain key of the loaded common/terrain (width, support width, the attacker's attack modifier)"},
@@ -50,6 +51,10 @@ pub fn tool() -> Value {
             "kind": {"type": "string", "description": "records: prediction, observation, finding"},
             "mechanic": {"type": "string", "description": "records: a mechanic tag prefix, e.g. land.org_damage"},
             "limit": {"type": "integer", "minimum": 1, "maximum": 500},
+            "role": {"type": "string", "enum": ["attack", "defend"], "description": "search: our side in the battles (default attack)"},
+            "constraints": {"type": "object", "description": "search: {width: [min, max], max_ic (per division), supply_max, units: [allowed line and support sub-units]}"},
+            "top": {"type": "integer", "minimum": 1, "maximum": 20, "description": "search: frontier points shown"},
+            "incumbent": {"description": "search: the template to beat (own name, or a layout)", "anyOf": [{"type": "string"}, {"type": "object"}]},
             "template": {"description": "own template name, a history template name with country, or {regiments, support}", "anyOf": [
                 {"type": "string", "maxLength": 128},
                 {"type": "object"}]},
@@ -794,22 +799,32 @@ pub fn call(host: &dyn Host, args: &Map<String, Value>) -> Result<Value> {
         "kind",
         "mechanic",
         "limit",
+        "role",
+        "constraints",
+        "top",
+        "incumbent",
     ];
     if let Some(k) = args.keys().find(|k| !known.contains(&k.as_str())) {
         return Err(bad(format!("hoi4_sim does not take {k}")));
     }
     let op = args.get("op").and_then(Value::as_str);
     match op {
-        Some("division" | "battle" | "check" | "records") => {}
+        Some("division" | "battle" | "check" | "records" | "search") => {}
         Some(o) => {
             return Err(bad(format!(
-                "hoi4_sim op {o} is not built yet; ops: division, battle, check, records"
+                "hoi4_sim op {o} is not built yet; ops: division, battle, check, records, search"
             )))
         }
         None => return Err(bad("op required")),
     }
     if op == Some("records") {
         return check::records(host, args);
+    }
+    if op == Some("search") {
+        let (game, mods) = folders(host, args)?;
+        let g = game_for(&game, &mods);
+        let live = host.content().is_some() && !args.contains_key("game_dir");
+        return search::call(host, &g, args, live);
     }
     if op == Some("battle") || op == Some("check") {
         let (game, mods) = folders(host, args)?;
