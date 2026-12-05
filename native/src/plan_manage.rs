@@ -8643,6 +8643,7 @@ fn politics_by_value(
     let mut unpriced = 0usize;
     let mut kept = 0usize;
     let mut read_now = 0usize;
+    let mut carried = 0usize;
     for (category, seed) in VALUE_SEATS {
         let cat_orders = state
             .manage
@@ -8658,6 +8659,25 @@ fn politics_by_value(
             .map(|l| l.iter().map(|(n, _)| *n).collect())
             .unwrap_or_default();
         let mut first: Option<Value> = None;
+        // the seats and their holders from memory first (slots_only: no window); a window read
+        // lists them only when the memory read gives nothing (builder 284C)
+        if seats.is_empty() {
+            if let Ok(r) = tools.call(
+                "hoi4_politics_options",
+                &json!({"category": category, "slot": seed, "slots_only": true, "lease_token": lease}),
+            ) {
+                if r["slots"].is_array() {
+                    politics_holders_log(category, "by_value", "its category not listed yet");
+                    politics_listed(state, category, &r, now);
+                    seats = state
+                        .manage
+                        .pp_listed
+                        .get(category)
+                        .map(|l| l.iter().map(|(n, _)| *n).collect())
+                        .unwrap_or_default();
+                }
+            }
+        }
         if seats.is_empty() {
             politics_read_log(
                 category,
@@ -8681,22 +8701,39 @@ fn politics_by_value(
                 .unwrap_or_else(|| vec![seed]);
             first = Some(r);
         }
+        // ONE SEAT WINDOW A CATEGORY A TURN (builder 284C, pr8b 1939.09.15: one turn with no
+        // memo read 14 seat windows at about 1 s each and picked nothing): the seats that can
+        // change are read first (a vacant one, then one whose memo moved, then one never read),
+        // one window per category; the rest are carried to the next turns
+        let mut seats_ranked: Vec<(u8, i64, String)> = Vec::new();
         for seat in seats {
+            let key = format!("ppval:{category}:{seat}");
+            let listed = listed_holder(state, category, seat);
+            let rank_why = match state.manage.pp_memo.get(&key) {
+                _ if first.is_some() && seat == seed => Some((0, String::new())),
+                Some(m) => seat_due(m, listed, cat_orders, budget, &mut || unlocks_now.clone())
+                    .map(|w| (if listed == Some("") { 1 } else { 2 }, w)),
+                None if listed == Some("") => Some((1, "its first read (vacant)".to_string())),
+                None => Some((3, "its first read".to_string())),
+            };
+            match rank_why {
+                Some((rank, why)) => seats_ranked.push((rank, seat, why)),
+                None => kept += 1,
+            }
+        }
+        seats_ranked.sort_by_key(|(rank, seat, _)| (*rank, *seat));
+        // the seed's window read (only when the memory listing failed) is the category's window
+        let mut windows = usize::from(first.is_some());
+        for (_, seat, why) in seats_ranked {
             let key = format!("ppval:{category}:{seat}");
             let read = match first.take_if(|_| seat == seed) {
                 Some(r) => r,
                 None => {
-                    let mut why = "its first read".to_string();
-                    if let Some(m) = state.manage.pp_memo.get(&key) {
-                        let listed = listed_holder(state, category, seat);
-                        match seat_due(m, listed, cat_orders, budget, &mut || unlocks_now.clone()) {
-                            Some(w) => why = w,
-                            None => {
-                                kept += 1;
-                                continue;
-                            }
-                        }
+                    if windows >= 1 {
+                        carried += 1;
+                        continue;
                     }
+                    windows += 1;
                     politics_read_log(category, &json!(seat), "by_value", &why);
                     match tools.call(
                         "hoi4_politics_options",
@@ -8798,9 +8835,17 @@ fn politics_by_value(
             "nothing the {budget:.0} free power pays is worth more than what the seats hold (each \
              option valued against its seat's holder{}); {read_now} seats read, {kept} kept: a \
              seat is read again when its holder, an order of ours in its category, the power \
-             reaching a better option's price or a focus, decision or war for a shut option moves",
+             reaching a better option's price or a focus, decision or war for a shut option moves{}",
             if unpriced > 0 {
                 format!("; {unpriced} options without a price in the read")
+            } else {
+                String::new()
+            },
+            if carried > 0 {
+                format!(
+                    "; {carried} seats not read yet, carried to the next turns (one seat window a \
+                     category a turn, vacant and moved seats first)"
+                )
             } else {
                 String::new()
             },
@@ -19205,6 +19250,82 @@ mod tests {
         );
     }
 
+    /// Builder 284C, pr8b 1939.09.15-16: one turn of the by-value step with no seat memo read 14
+    /// seat windows ("its first read" for every seat, [step] hoi4_politics_options x20 14.4 s) and
+    /// picked nothing. Now the seats come from the memory listing (slots_only, no window), at most
+    /// one seat window a category a turn is opened (a vacant seat first), the rest are carried to
+    /// the next turns and the note says so; once every seat is read, nothing is read again while
+    /// nothing moved.
+    #[test]
+    fn pr8b_replayed_the_value_step_opens_one_seat_window_a_category_a_turn() {
+        let effects = |k: &str, v: f64| json!({"parts": [{"days": null, "modifiers": {k: v}}], "once": {}, "unread": []});
+        let seats = |vacant: Option<i64>| {
+            json!((0..6)
+                .map(|n| json!({"slot": n, "current": if Some(n) == vacant { Value::Null } else { json!(format!("h{n}")) }}))
+                .collect::<Vec<_>>())
+        };
+        // each seat's read: its own holder (military_staff 4 vacant), the category's seats
+        let read = |seat: i64, vacant: Option<i64>| {
+            let current = if Some(seat) == vacant {
+                Value::Null
+            } else {
+                json!(format!("h{seat}"))
+            };
+            json!({"current": current, "slots": seats(vacant), "options": [
+                {"idea": format!("h{seat}"), "enabled": false, "cost": 150.0,
+                 "effects": effects("production_speed_buildings_factor", 0.05)}]})
+        };
+        let mut economy = pp(120.0);
+        economy["factory_trigger_count"] = json!({"military": 28, "civilian": 35, "naval": 10});
+        let mut replies = vec![("hoi4_economy".to_string(), economy)];
+        for category in ["government", "research_production", "military_staff"] {
+            let vacant = (category == "military_staff").then_some(4);
+            for seat in 0..6 {
+                replies.push((
+                    format!("hoi4_politics_options {category}:{seat}"),
+                    read(seat, vacant),
+                ));
+            }
+        }
+        let tools = fake(
+            replies
+                .iter()
+                .map(|(k, v)| (k.as_str(), v.clone()))
+                .collect(),
+        );
+        let plan =
+            json!({"politics_auto": {"fill_vacant": false, "order": [], "idle_wake_days": 0}});
+        let mut state = State::default();
+        let windows = |t: &Fake| {
+            t.calls
+                .borrow()
+                .iter()
+                .filter(|(n, a)| n == "hoi4_politics_options" && a["slots_only"] != json!(true))
+                .map(|(_, a)| {
+                    (
+                        a["category"].as_str().unwrap_or("").to_string(),
+                        a["slot"].as_i64().unwrap_or(-1),
+                    )
+                })
+                .collect::<Vec<_>>()
+        };
+        politics_auto_step(&mut state, &tools, &plan, "l", START).unwrap();
+        let first = windows(&tools);
+        assert!(first.len() <= 3, "{first:?}");
+        let n = state.manage.notes["politics_by_value"].clone();
+        assert!(n.contains("carried to the next turns"), "{n}");
+        assert!(actions(&tools).is_empty());
+        for day in 1..12 {
+            politics_auto_step(&mut state, &tools, &plan, "l", START + day * DAY).unwrap();
+        }
+        let all = windows(&tools);
+        let distinct: HashSet<_> = all.iter().cloned().collect();
+        assert_eq!(all.len(), distinct.len(), "a seat read twice: {all:?}");
+        assert_eq!(distinct.len(), 18, "{all:?}");
+        let n = &state.manage.notes["politics_by_value"];
+        assert!(!n.contains("carried"), "{n}");
+    }
+
     /// B217, the live sequence of bu193a (master m9fed36a3, film179 autosave 1938.09.01 ->
     /// 1939.03.08): every seat read and nothing worth buying; then a decision taken by value
     /// (1939.03.02 GER_dismantle_czechoslovakian_forts) and a game alert lighting
@@ -19241,10 +19362,13 @@ mod tests {
             json!({"politics_auto": {"fill_vacant": false, "order": [], "idle_wake_days": 0}});
         let mut state = State::default();
         let opened = |t: &Fake| reads(t, "hoi4_politics_options");
-        assert_eq!(
-            politics_auto_step(&mut state, &tools, &plan, "l", START).unwrap(),
-            None
-        );
+        // one seat window a category a turn: the first two days read every seat once
+        for day in 0..2 {
+            assert_eq!(
+                politics_auto_step(&mut state, &tools, &plan, "l", START + day * DAY).unwrap(),
+                None
+            );
+        }
         let first = opened(&tools);
         assert!(first >= 6, "every seat read once: {first}");
         // a decision taken by value and the game's alert row moving: no seat's choice changed

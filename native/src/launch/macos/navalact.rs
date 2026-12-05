@@ -500,6 +500,97 @@ pub(super) fn search_sign(entries: &[nui::Entry], name: &str) -> i32 {
         _ => -1,
     }
 }
+/// Where the wheel turns the task force list: over its placed, shown entries (a list scrolls only
+/// under the cursor) at the middle of its band; (200, 600) only when no entry is placed.
+pub(super) fn list_wheel_point(entries: &[nui::Entry], band: (i32, i32)) -> (f64, f64) {
+    entries
+        .iter()
+        .find(|e| e.placed && e.shown && e.select.w > 0)
+        .map_or((200.0, 600.0), |e| {
+            (
+                f64::from(e.select.x) + f64::from(e.select.w) / 2.0,
+                f64::from(band.0 + band.1) / 2.0,
+            )
+        })
+}
+
+/// The placed entries' layout: (name, top of the select button) of every entry a window stands
+/// for.
+fn entry_layout(entries: &[nui::Entry]) -> Vec<(String, i32)> {
+    entries
+        .iter()
+        .filter(|e| e.placed)
+        .map(|e| (e.name.trim().to_lowercase(), e.select.y))
+        .collect()
+}
+
+/// BOUNDED SEARCH FOR A TASK FORCE NO WINDOW STANDS FOR (builder 284C). pr8a: hoi4_fleet_mission
+/// 'hold -> training' for Hochseeflotte and I. U-Boots Flottille Weddigen hit the 60 s action
+/// deadline 9 times (540 s): 55 wheel events and 865 waits for a movement that never came (the
+/// glide's search waits 0.7 s for every event that moves nothing, 40 events a glide, and the
+/// caller glided again up to 14 times). Here one wheel event at a time goes towards the entry's
+/// side, at the list's own point ([`list_wheel_point`]), at most one event more than the rows
+/// between it and the placed entries; an event that moves no placed entry ends the search at once
+/// with what was seen (the list does not scroll under that point, or is at its end).
+/// `read_after(before)` reads the entries once the list rests after an event; `send(sign)` sends
+/// one wheel event.
+pub(super) fn search_unplaced(
+    name: &str,
+    at: (f64, f64),
+    entries: Vec<nui::Entry>,
+    mut send: impl FnMut(i32) -> Result<()>,
+    mut read_after: impl FnMut(&[(String, i32)]) -> Result<Vec<nui::Entry>>,
+) -> Result<Vec<nui::Entry>> {
+    let index = entries.iter().position(|e| same_name(&e.name, name));
+    let placed: Vec<usize> = (0..entries.len()).filter(|i| entries[*i].placed).collect();
+    let (Some(index), Some(first), Some(last)) = (index, placed.first(), placed.last()) else {
+        return Err(Error::new(
+            "gui_target_unavailable",
+            format!("No window of the fleet panel's task force list is placed to scroll from ({name} not placed); nothing was changed"),
+        ));
+    };
+    let sign = search_sign(&entries, name);
+    let distance = if index < *first {
+        first - index
+    } else {
+        index.saturating_sub(*last)
+    };
+    let bound = distance + 1;
+    let names: Vec<String> = entries.iter().map(|e| e.name.trim().to_string()).collect();
+    let mut entries = entries;
+    for k in 1..=bound {
+        let before = entry_layout(&entries);
+        send(sign)?;
+        let now = read_after(&before)?;
+        if now.iter().any(|e| same_name(&e.name, name) && e.placed) {
+            return Ok(now);
+        }
+        if entry_layout(&now) == before {
+            return Err(Error::new(
+                "gui_target_unavailable",
+                format!(
+                    "A wheel event at ({:.0}, {:.0}) moved no entry of the fleet panel's task force list (event {k} of at most {bound}, direction {sign}): {name} is entry {} of {} ({names:?}), windows stand for {:?}; nothing was changed. Live check: whether that list scrolls under this point at this resolution (the point is the placed entries' select button column, at the middle of the list band) and whether the panel shows more task forces than its rows",
+                    at.0,
+                    at.1,
+                    index + 1,
+                    names.len(),
+                    before.iter().map(|(n, y)| format!("{n}@{y}")).collect::<Vec<_>>()
+                ),
+            ));
+        }
+        entries = now;
+    }
+    Err(Error::new(
+        "gui_target_unavailable",
+        format!(
+            "{bound} wheel events at ({:.0}, {:.0}) (the rows between {name} and the placed entries, plus one) brought no window for it; windows stand for {:?}; nothing was changed",
+            at.0,
+            at.1,
+            entry_layout(&entries)
+        ),
+    ))
+}
+
 pub(super) fn select_task_force(
     process: &dyn Process,
     keys: &dyn GameInput,
@@ -532,6 +623,39 @@ pub(super) fn select_task_force(
         // The list's view: where its shown entries lie (a hidden entry is outside it; live 129, g129a: the sixth task
         // force of a fleet was never selectable), within the panel's own band.
         let (top, bottom) = list_band(&entries, (250, 1000));
+        let at = list_wheel_point(&entries, (top, bottom));
+        if !entry.placed {
+            let want = name.to_string();
+            search_unplaced(
+                &want,
+                at,
+                entries.clone(),
+                |sign| keys.scroll_burst(GAME, at, sign * 240, 1),
+                |before| {
+                    // the movement starts within MOVE_START and rests when two reads agree
+                    let started = std::time::Instant::now();
+                    let mut last = read(process, nui::entries)?;
+                    while entry_layout(&last) == before
+                        && started.elapsed() < Duration::from_millis(700)
+                    {
+                        pause(40);
+                        last = read(process, nui::entries)?;
+                    }
+                    let resting = std::time::Instant::now();
+                    while resting.elapsed() < Duration::from_millis(1200) {
+                        pause(40);
+                        let now = read(process, nui::entries)?;
+                        if entry_layout(&now) == entry_layout(&last) {
+                            return Ok(now);
+                        }
+                        last = now;
+                    }
+                    Ok(last)
+                },
+            )?;
+            pause(250);
+            continue;
+        }
         if !entry.shown || entry.select.y < top || entry.select.y + entry.select.h > bottom {
             // One glide brings the entry into the panel's list, then it is looked at afresh. An
             // entry no window stands for yet (a list recycling its windows) is searched for one
@@ -541,7 +665,7 @@ pub(super) fn select_task_force(
                 process,
                 keys,
                 &super::glide::Glide {
-                    at: (200.0, 600.0),
+                    at,
                     pixels: 240,
                     band: (f64::from(top), f64::from(bottom)),
                     search: search_sign(&entries, name),
@@ -557,16 +681,32 @@ pub(super) fn select_task_force(
             pause(250);
             continue;
         }
-        click_at(
-            keys,
+        let click = (
             f64::from(entry.select.x) + 30.0,
             f64::from(entry.select.y + entry.select.h / 2),
-        )?;
+        );
+        click_at(keys, click.0, click.1)?;
         let want = name.to_string();
         wait(process, "task force selected", move |r, i| {
             Ok(nui::entries(r, i)?
                 .iter()
                 .any(|e| same_name(&e.name, &want) && e.selected))
+        })
+        .map_err(|e| {
+            // what the live engineer needs to tell a missed click from a refused one (builder
+            // 284C: pr8a 16 'task force selected: expected game change not observed', ~6.5 s each)
+            let after = read(process, nui::entries).ok().map(|now| select_diagnosis(&now));
+            Error::new(
+                e.code,
+                format!(
+                    "{}; clicked ({:.0}, {:.0}) on {name}'s select button {:?}; entries after the click: {}",
+                    e.message,
+                    click.0,
+                    click.1,
+                    entry.select,
+                    after.unwrap_or_else(|| "unread".to_string())
+                ),
+            )
         })?;
         pause(250);
         return Ok(());
@@ -575,6 +715,27 @@ pub(super) fn select_task_force(
         "gui_target_unavailable",
         "The task force's select button could not be scrolled into view",
     ))
+}
+
+/// The entries as a failure note shows them: name, placed/shown, selected, select button.
+fn select_diagnosis(entries: &[nui::Entry]) -> String {
+    entries
+        .iter()
+        .map(|e| {
+            format!(
+                "{}[{}{}{}]@({},{} {}x{})",
+                e.name.trim(),
+                if e.placed { "p" } else { "-" },
+                if e.shown { "s" } else { "-" },
+                if e.selected { "S" } else { "-" },
+                e.select.x,
+                e.select.y,
+                e.select.w,
+                e.select.h
+            )
+        })
+        .collect::<Vec<_>>()
+        .join(", ")
 }
 
 /// Give the task force its mission with the game's mission button.
@@ -1278,6 +1439,105 @@ mod tests {
             list_band(&[e(200, true), e(990, true)], (250, 1000)),
             (250, 1000)
         );
+    }
+    #[test]
+    fn pr8a_replayed_an_unplaced_task_force_search_is_bounded_and_fails_fast_with_what_it_saw() {
+        // pr8a: 'Hochseeflotte (Kriegsmarine) hold -> training' hit the 60 s deadline 6 times,
+        // each with 55 wheel events and 865 waits for a movement (the list never moved)
+        let names = [
+            "Ostseeflotte",
+            "Marineschule Kiel",
+            "Aufklärungsstreitkräfte",
+            "Panzerschiffe",
+            "Zerstörer",
+            "Torpedoboote",
+            "Hochseeflotte",
+        ];
+        let rows = |offset: usize| -> Vec<nui::Entry> {
+            names
+                .iter()
+                .enumerate()
+                .map(|(i, n)| {
+                    let row = i as i32 - offset as i32;
+                    let placed = (0..5).contains(&row);
+                    nui::Entry {
+                        name: n.to_string(),
+                        select: crate::gui_tree::Rect {
+                            x: if placed { 40 } else { 0 },
+                            y: if placed { 320 + 60 * row } else { 0 },
+                            w: if placed { 60 } else { 0 },
+                            h: if placed { 30 } else { 0 },
+                        },
+                        selected: false,
+                        y: 0,
+                        shown: placed,
+                        placed,
+                    }
+                })
+                .collect()
+        };
+        let start = rows(0);
+        let band = list_band(&start, (250, 1000));
+        let at = list_wheel_point(&start, band);
+        assert_eq!(at, (70.0, f64::from(band.0 + band.1) / 2.0));
+        // the list does not move under the wheel: one event, then the real reason
+        let mut sent = 0;
+        let err = search_unplaced(
+            "Hochseeflotte",
+            at,
+            start.clone(),
+            |_| {
+                sent += 1;
+                Ok(())
+            },
+            |_| Ok(rows(0)),
+        )
+        .unwrap_err();
+        assert_eq!(sent, 1);
+        assert_eq!(err.code, "gui_target_unavailable");
+        assert!(
+            err.message.contains("moved no entry") && err.message.contains("entry 7 of 7"),
+            "{}",
+            err.message
+        );
+        // a list that scrolls one row an event: two rows away, found in two events
+        let mut offset = 0;
+        let mut signs = Vec::new();
+        let found = search_unplaced(
+            "Hochseeflotte",
+            at,
+            start.clone(),
+            |sign| {
+                signs.push(sign);
+                Ok(())
+            },
+            |_| {
+                offset += 1;
+                Ok(rows(offset))
+            },
+        )
+        .unwrap();
+        assert_eq!(signs, vec![-1, -1]);
+        assert!(found.iter().any(|e| e.name == "Hochseeflotte" && e.placed));
+        // a list that moves but never brings it: at most the rows between plus one event
+        let mut sent = 0;
+        let mut flip = false;
+        let err = search_unplaced(
+            "Hochseeflotte",
+            at,
+            start,
+            |_| {
+                sent += 1;
+                Ok(())
+            },
+            |_| {
+                flip = !flip;
+                Ok(rows(usize::from(flip)))
+            },
+        )
+        .unwrap_err();
+        assert_eq!(sent, 3);
+        assert!(err.message.contains("brought no window"), "{}", err.message);
     }
     #[test]
     fn task_force_rows_are_matched_by_the_names_their_windows_show() {
