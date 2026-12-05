@@ -2618,10 +2618,19 @@ pub(super) fn group_marshal_step(
     let Ok(roster) = tools.call("hoi4_armies", &json!({"threat": false})) else {
         return Ok(None);
     };
-    let vacant: Vec<(String, u64)> = groups_without_marshal(&roster)
+    let mut vacant: Vec<(String, u64)> = groups_without_marshal(&roster)
         .into_iter()
         .filter(|(g, _)| !state.skipped(now, "gfmg", g))
+        // one decision (plan_command, builder 274): the volunteers force's group is led by the
+        // field marshal the volunteers step chooses for it (pr6b 09.24/09.26: this step gave it
+        // Rundstedt, the volunteers step replaced him by Leeb two days later)
+        .filter(|(g, _)| {
+            super::plan_command::volunteer_row(plan, &roster, g)
+                .is_none_or(|row| super::plan_command::volunteer_marshals(row).is_empty())
+        })
         .collect();
+    // the group that leads the most divisions first: the best free field marshal goes to it
+    vacant.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
     if vacant.is_empty() {
         note(
             state,
@@ -2659,7 +2668,15 @@ pub(super) fn group_marshal_step(
                     .map(|n| (n.clone(), false))
             })
             .flatten();
-        let Some((general, promotes)) = marshal_pick(rows, &tag, &named, &skip).or(blind) else {
+        // a side force (the plan's volunteers group naming no marshal) takes the least fit free
+        // field marshal, never a promotion: the best stay free for the main force
+        let side = super::plan_command::volunteer_row(plan, &roster, &group).is_some();
+        let pick = if side {
+            super::plan_command::least_fit_free_marshal(rows, &tag, &skip).map(|g| (g, false))
+        } else {
+            marshal_pick(rows, &tag, &named, &skip).or(blind)
+        };
+        let Some((general, promotes)) = pick else {
             note(
                 state,
                 key,
