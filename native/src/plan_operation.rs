@@ -14488,7 +14488,10 @@ fn planning_held(
     }
     let share = cfg["share"].as_f64().unwrap_or(0.9);
     let cap = cfg["cap"].as_f64().unwrap_or(PLANNING_CAP);
-    let wait = cfg["max_wait_days"].as_i64().unwrap_or(7);
+    // builder 283c: the bonus is built BEFORE the date; with no `max_wait_days` named it never
+    // holds the declaration past it (pr9b, 5 Dec 2026: "planning 0.26 against 0.27 wanted: the
+    // declaration waits (1 of at most 7 days past its date)" held Poland from 09.03 to 09.06)
+    let wait = cfg["max_wait_days"].as_i64();
     let (mut sum, mut n) = (0.0, 0.0);
     for u in units
         .iter()
@@ -14517,10 +14520,14 @@ fn planning_held(
     let since = state.done.get(&rk).copied().unwrap_or(now);
     let flat = mean > 0.0 && now - since >= 2 * DAY;
     let due_at = state.done.get(&key(id, "due")).copied();
-    let forced = due_at.is_some_and(|d| now - d >= wait * DAY);
+    let forced = match wait {
+        Some(w) => due_at.is_some_and(|d| now - d >= w * DAY),
+        None => due_at.is_some() || pre_executing(state, now),
+    };
     if mean + 1e-9 >= share * cap || flat || forced {
         return None;
     }
+    let wait = wait.unwrap_or(0);
     Some(format!(
         "operation {id}: planning {mean:.2} against {:.2} wanted: the declaration waits{}",
         share * cap,
@@ -14546,10 +14553,12 @@ fn weather_held(
     if *cfg == json!(false) {
         return None;
     }
+    // builder 283c: bad ground holds the declaration past its date only as long as the plan names
+    // (`max_wait_days`); with none named the date counts more than the ground
     let wait = cfg["max_wait_days"]
         .as_i64()
         .or_else(|| op["planning_gate"]["max_wait_days"].as_i64())
-        .unwrap_or(7);
+        .unwrap_or(0);
     let nk = format!("{id}:ground");
     let rk = key(id, "ground_read");
     let hk = key(id, "ground_hold");
