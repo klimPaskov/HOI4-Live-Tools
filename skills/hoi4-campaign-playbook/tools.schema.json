@@ -5193,6 +5193,110 @@
    },
    "source": "--list-tools"
   },
+  "hoi4_sim": {
+   "description": "Mathematical answers from the loaded game's and mods' files (no input, no lease, never pauses; constants read from the files at run time, never typed in). op division: exact division statistics of a template: width, HP, organisation, soft/hard/air attack, defence, breakthrough, armour, piercing, hardness, speed, supply, fuel, manpower, training days, IC and equipment need. template: an own template's name (read live with our held equipment, technologies and doctrines), a template of `country`'s history files by name, or {regiments: [[unit,..],..] or {unit: n}, support: [..]}. Battalion = per-piece stats of its needed equipment x (1 + own factor) x (1 + technology/doctrine factors); the division sums, organisation is the mean of every sub-unit, armour and piercing weight the best battalion by the defines NMilitary.ARMOR_VS_AVERAGE / PEN_VS_AVERAGE. versus: {armor, piercing} or {template, country}: the piercing tiers both ways (NMilitary.PIERCING_THRESHOLDS). The answer is six lines: result, cost, versus, uncertainty (what is not modelled or needs an experiment), provenance (file-group hashes) and a record id; detail:true adds the numbers.",
+   "inputSchema": {
+    "additionalProperties": false,
+    "properties": {
+     "country": {
+      "description": "a tag: its history start (technologies, doctrines, designs) and its history templates",
+      "pattern": "^[A-Z][A-Z0-9]{2}$",
+      "type": "string"
+     },
+     "detail": {
+      "description": "add the full numbers",
+      "type": "boolean"
+     },
+     "doctrines": {
+      "description": "grand and sub doctrines (replaces the state's)",
+      "items": {
+       "type": "string"
+      },
+      "maxItems": 100,
+      "type": "array"
+     },
+     "equipment": {
+      "description": "archetype -> equipment key or a history design name (default: the newest variant the technologies enable)",
+      "type": "object"
+     },
+     "game_dir": {
+      "description": "the game folder (default: the running game's)",
+      "type": "string"
+     },
+     "mods": {
+      "description": "mod folders in load order (default: the running game's enabled mods)",
+      "items": {
+       "type": "string"
+      },
+      "type": "array"
+     },
+     "op": {
+      "enum": [
+       "division"
+      ],
+      "type": "string"
+     },
+     "record": {
+      "description": "append the answer to the run folder's sim/records.jsonl (default true when a run folder exists)",
+      "type": "boolean"
+     },
+     "rewards": {
+      "anyOf": [
+       {
+        "items": {
+         "type": "string"
+        },
+        "type": "array"
+       },
+       {
+        "enum": [
+         "all"
+        ],
+        "type": "string"
+       }
+      ],
+      "description": "doctrine mastery rewards: names, or \"all\""
+     },
+     "state": {
+      "description": "held: our live technologies, doctrines and equipment (default for an own template); start: the country's history files",
+      "enum": [
+       "held",
+       "start"
+      ],
+      "type": "string"
+     },
+     "techs": {
+      "description": "technologies (replaces the state's)",
+      "items": {
+       "type": "string"
+      },
+      "maxItems": 2000,
+      "type": "array"
+     },
+     "template": {
+      "anyOf": [
+       {
+        "maxLength": 128,
+        "type": "string"
+       },
+       {
+        "type": "object"
+       }
+      ],
+      "description": "own template name, a history template name with country, or {regiments, support}"
+     },
+     "versus": {
+      "description": "{armor, piercing} numbers, or {template, country} from the files",
+      "type": "object"
+     }
+    },
+    "required": [
+     "op"
+    ],
+    "type": "object"
+   },
+   "source": "--list-tools"
+  },
   "hoi4_skill_list": {
    "description": "Read-only: the saved skills (name, purpose, parameters, status active/stale/retired, runs that worked and failed, whether it can run on this game version and mod set) and the current mod set. No input. Example: {}",
    "inputSchema": {
@@ -5954,6 +6058,90 @@
      "new_name",
      "request_id",
      "lease_token"
+    ],
+    "type": "object"
+   },
+   "source": "--list-tools"
+  },
+  "hoi4_test": {
+   "description": "Test a mod change by a test plan (format hoi4-test-plan/1: what changed, claims with setup / act / expect / restore, exploration, budget; schema hoi4_live/testplan/test_plan.schema.json). op validate: checks the plan against the mod's files and this server's tools and lists the exploration items derived from the files; nothing is typed. op derive: with no plan, a plan from what changed (git_range in the mod folder, or changed_files), shown with what was assumed. op run: runs the plan (or the derived one when only git_range / changed_files is given) deliberately: file checks first, the error.log baseline, each claim (a failed step fails its claim and the rest goes on unless it is a blocker), every option and neighbour of what changed (one step, capped at explore.max_items live checks, default 60; what is cut is listed as not covered), all sweeps, restore; a crash is one blocker finding with the last actions and the crash log's tail. Writes report.json, report.md, steps.jsonl and screens/ and returns the verdict, findings and the screenshot checks waiting for your look (pending_looks: the image and a precise question). op verdict: your look at one of them (claim, check, ok, note = what you saw). op status / report: the last run. The mod folder comes from mod_dir, the plan's mod.path or name, else the last enabled mod; the game folder from game_dir or the running game. The tester reports to the coordinating agent; it never edits the mod.",
+   "inputSchema": {
+    "additionalProperties": false,
+    "properties": {
+     "changed_files": {
+      "description": "derive from these files (relative to the mod folder): every definition in them counts as changed",
+      "items": {
+       "maxLength": 400,
+       "type": "string"
+      },
+      "maxItems": 500,
+      "type": "array"
+     },
+     "check": {
+      "minimum": 0,
+      "type": "integer"
+     },
+     "claim": {
+      "type": "string"
+     },
+     "country": {
+      "description": "the country a derived plan fires events for",
+      "pattern": "^[A-Z][A-Z0-9]{2}$",
+      "type": "string"
+     },
+     "game_dir": {
+      "description": "the game folder (vanilla fallbacks)",
+      "type": "string"
+     },
+     "git_range": {
+      "description": "derive from `git diff <range>` in the mod folder, e.g. HEAD~1..HEAD or HEAD (uncommitted changes)",
+      "maxLength": 200,
+      "type": "string"
+     },
+     "lease_token": {
+      "description": "the input lease the steps use (default: one is taken for the run and released after)",
+      "type": "string"
+     },
+     "mod_dir": {
+      "description": "the mod folder under test",
+      "type": "string"
+     },
+     "note": {
+      "maxLength": 400,
+      "type": "string"
+     },
+     "ok": {
+      "type": "boolean"
+     },
+     "op": {
+      "enum": [
+       "validate",
+       "derive",
+       "run",
+       "status",
+       "report",
+       "verdict"
+      ],
+      "type": "string"
+     },
+     "other_mods": {
+      "description": "other mods of the playset, in load order",
+      "items": {
+       "type": "string"
+      },
+      "type": "array"
+     },
+     "out_dir": {
+      "description": "where the report goes (default: the run folder's tests/)",
+      "type": "string"
+     },
+     "plan": {
+      "description": "the test plan (hoi4-test-plan/1)",
+      "type": "object"
+     }
+    },
+    "required": [
+     "op"
     ],
     "type": "object"
    },
