@@ -1981,7 +1981,11 @@ static int be_post2(const char *op, const char *objs, const char *vals, const ch
         else if (!jus && !tgl && !ll && (nv != 1 || j->val[0] < 1 || j->val[0] > 100000)) why = "vals: the receiving country's tag id";
         else if (jus && (nv < 2 || nv - 1 >= (int)sizeof j->wgkey || j->val[0] < 1 || j->val[0] > 100000))
             why = "vals: the receiving country's tag id, then the war goal type's key as character codes (1..63)";
-        else if ((flag != 0 && flag != 2 && flag != 3) || (obj2 && *obj2) || (!jus && provs && *provs)) why = "diplomacy ops take flag 0 (post), 2 (check only) or 3 (check and the acceptance) and no obj2 or provs";
+        /* builder 271: flag 4 (post with the "Send Air Volunteers" box ticked, builder 241) is a send's flag too; refused
+         * here before, every air send of pr6a/pr6b stopped at this line and no legion left */
+        else if ((flag != 0 && flag != 2 && flag != 3 && !(flag == 4 && !strcmp(op, "diplomacy.send_volunteers"))) || (obj2 && *obj2) ||
+                 (!jus && provs && *provs))
+            why = "diplomacy ops take flag 0 (post), 2 (check only) or 3 (check and the acceptance), send_volunteers also 4 (post asking air volunteers), and no obj2 or provs";
         else if (flag == 3 && !g_t.st2.diplo.accept_ok) why = "the acceptance function was not found on this build";
         else if (!wants_divs && divs && *divs) why = "this diplomatic action takes no divs";
         else if (lic && ((j->ndiv = parse_list_u64(divs ? divs : "", j->divs, 16)) < 1)) why = "divs: 1 to 16 comma-separated design (CEquipmentVariant) addresses of the licensor";
