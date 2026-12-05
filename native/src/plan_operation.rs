@@ -5242,6 +5242,43 @@ fn one(
     let pre_pass = pre_executing_op(state, op, now)
         && !strings(op, "enemies").is_empty()
         && !before_war_of(op, &at_war);
+    // THE ATTACK'S HOUR EXECUTES FIRST: once execute_on holds, an attacker that can execute now
+    // (not executing, its line or front drawn, no commence wait read, no execute this hour) is
+    // ordered before the prepare's arrows, opening fill, supply and stacking, as in the pass
+    // before a declaration; they follow once it executes. w10f (5 Dec 2026): op_france was at war
+    // with FRA since 1939, so the pre-declaration pass never applied; from HOL's declaration
+    // (hour 60797693) each pass ended at a prepare order ('form the second echelon ?: false
+    // deferred', 'supply before the attack: railway toward province 3488 ... false deferred')
+    // and Army Group 3 executed only at 60798686 (W+41).
+    let execute_on = neighbour_free(op, list(plan, "operations"), &at_war, &op["execute_on"]);
+    let exec_due = !op["execute_on"].is_null() && holds(state, tools, &execute_on, now);
+    let front_only = |state: &State, u: &Unit| {
+        at_war.contains(&u.enemy) && has_front(roster, &u.name) && drawn_out(state, id, u)
+    };
+    let attack_first = !pre_pass
+        && exec_due
+        && units.iter().any(|u| {
+            attacker(u)
+                && u.role != Role::Wing
+                && !executing(roster, &u.name)
+                && (!offensives(roster, &u.name).is_empty() || front_only(state, u))
+                && !state
+                    .done
+                    .contains_key(&key(id, &format!("commence:{}", u.name)))
+                && !state.skipped(now, "opexec", &u.name)
+        });
+    if attack_first {
+        state.op_notes.insert(
+            format!("{id}:attack_first"),
+            format!(
+                "operation {id}: execute_on holds: the attack executes first, the prepare's \
+                 arrows, supply and stacking follow"
+            ),
+        );
+    } else {
+        state.op_notes.remove(&format!("{id}:attack_first"));
+    }
+    let pre_pass = pre_pass || attack_first;
     // THE ARROWS OVER OPEN GROUND: an arrow the game routed through one rough-ground choke is
     // redrawn over an open way in, or its army keeps what the choke carries
     if !pre_pass {
@@ -5323,8 +5360,7 @@ fn one(
     // a free start executes once its war is on (its plan trigger is what did not hold)
     let free = state.done.contains_key(&key(id, "freestart"))
         && strings(op, "enemies").iter().any(|e| at_war.contains(e));
-    let execute_on = neighbour_free(op, list(plan, "operations"), &at_war, &op["execute_on"]);
-    if !pre && !free && (op["execute_on"].is_null() || !holds(state, tools, &execute_on, now)) {
+    if !pre && !free && !exec_due {
         state.op_notes.insert(
             id.to_string(),
             format!("operation {id}: prepared, waits for execute_on"),
@@ -5333,9 +5369,6 @@ fn one(
     }
     // EXECUTE: every attacker, never a hold. At war an attacker whose offensive never read back
     // executes its front alone (its divisions attack along the line) rather than stand.
-    let front_only = |state: &State, u: &Unit| {
-        at_war.contains(&u.enemy) && has_front(roster, &u.name) && drawn_out(state, id, u)
-    };
     // a wing whose every way in is a hard crossing holds (ASSAULT GUARD)
     let mut guarded: HashSet<String> = HashSet::new();
     // the attackers this pass executes besides a wing: the operation's own attack of the same

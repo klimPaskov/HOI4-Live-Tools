@@ -10999,3 +10999,49 @@ fn s2aw_a_declarations_burst_executes_only_the_operations_of_that_war() {
     // the burst over, nothing
     assert!(!pre_executing_op(&state, &denmark, now + PRE_EXECUTE + 1));
 }
+
+#[test]
+fn w10f_the_attack_executes_first_once_execute_on_holds_while_another_enemy_is_at_war() {
+    // w10f (5 Dec 2026): op_france (enemies FRA, LUX, BEL; execute_on at_war_with:HOL) was at war
+    // with FRA since 1939, so the pass before a declaration never applied; from HOL's declaration
+    // each pass ended at a prepare order (stacking, 'supply before the attack: railway toward
+    // province 3488 (state 980 ...)') and Army Group 3 executed 41 days later
+    let game = Game::new();
+    let mut plan = plan();
+    plan["operations"][0]["execute_on"] = json!("at_war_with:HOL");
+    let mut state = State::default();
+    prepared(&mut state, &game, &plan);
+    *game.enemies.borrow_mut() = vec!["POL"];
+    burst(&mut state, &game, &plan, START + DAY);
+    assert!(state.op_notes["op_pol"].contains("waits for execute_on"));
+    // the start line starves: the prepare has a railway to ask for
+    let ids = |n: usize| -> Vec<Value> { (0..n).map(|i| json!(format!("a{i}"))).collect() };
+    let divisions: Vec<Value> = (0..26)
+        .map(|i| json!({"id": format!("a{i}"), "army": "Mitte"}))
+        .collect();
+    *game.supply.borrow_mut() = Some(json!({"divisions": divisions,
+        "supply_nodes": [{"node": 1, "kind": "hub", "province_id": 3500, "railway_level": 0}],
+        "provinces": [
+        {"province_id": 3488, "state_id": 67, "divisions": 26, "division_ids": ids(26),
+         "supply": 1.66, "demand": 21.3, "railway_level": 0,
+         "flows": [{"node": 1, "flow": 1.4, "node_province": 3500}]}]}));
+    game.calls.borrow_mut().clear();
+    *game.enemies.borrow_mut() = vec!["POL", "HOL"];
+    burst(&mut state, &game, &plan, START + 2 * DAY);
+    let sent = game.orders();
+    let first_exec = sent
+        .iter()
+        .position(|(n, a)| n == "hoi4_army_plan" && a["execute"] == json!(true))
+        .expect("an execute");
+    let first_prep = sent
+        .iter()
+        .position(|(n, _)| n == "hoi4_railway_build" || n == "hoi4_army_detach");
+    assert!(
+        first_prep.is_none_or(|p| p > first_exec),
+        "{:?}",
+        sent.iter()
+            .map(|(n, a)| format!("{n} {}", text(&a["army"])))
+            .collect::<Vec<_>>()
+    );
+    assert_eq!(first_exec, 0, "{sent:?}");
+}
