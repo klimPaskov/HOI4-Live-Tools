@@ -2077,10 +2077,18 @@
    "source": "--list-tools"
   },
   "hoi4_decisions_list": {
-   "description": "Open the decisions panel and list offered decisions (key, enabled by the game, whether a timer for it is running). Changes nothing.",
+   "description": "Open the decisions panel and list offered decisions (key, enabled by the game, whether a timer for it is running). With facts (decision keys), also what can make each takeable from the game's scripts: the input classes of its visible and available triggers (focus, war, territory with the states named, flag a script changes, date, power, other), fire_only_once, days_remove, days_re_enable. Changes nothing.",
    "inputSchema": {
     "additionalProperties": false,
     "properties": {
+     "facts": {
+      "items": {
+       "maxLength": 128,
+       "type": "string"
+      },
+      "maxItems": 64,
+      "type": "array"
+     },
      "lease_token": {
       "type": "string"
      }

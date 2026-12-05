@@ -1106,7 +1106,7 @@ pub fn mac_tool_list() -> Vec<Value> {
         json!({"name":"hoi4_construction_add","description":"Queue more of a building in an own state with ordinary input: construction panel, the building button, the game's Find view to centre the state (F, state_id, Return), then clicks at the screen centre. Verified from the own construction queue (the building located in that state); placement mode is switched off afterwards. Typed errors: building_select_failed (the building button click was sent, the selection never named it, no map click was sent), no_free_slot_or_not_allowed (one centre click did not raise the queue in the state: likely no free slot or building not allowed, not proven; check hoi4_state_slots; never repeat blindly), ui_blocked (names the notice pop-up classes and open events). Building keys: arms_factory, industrial_complex, dockyard, infrastructure, air_base, anti_air_building, radar_station, synthetic_refinery, fuel_silo, rocket_site, ... Province buildings (supply_node = supply hub, naval_base, bunker, coastal_bunker) are clicked on a province: pass province_id, or the tool tries the state's provinces nearest the centre in turn until the game accepts one (a supply hub needs a province the game allows, usually on a railway). Railways (rail_way) are not supported.","inputSchema":{"type":"object","properties":{"building":{"type":"string","maxLength":64},"state_id":{"type":"integer","minimum":1,"maximum":4095},"province_id":{"type":"integer","minimum":1,"maximum":99999},"count":{"type":"integer","minimum":1,"maximum":10,"default":1},"fill":{"type":"boolean","description":"With bulk: count is every free slot of the building in the state: the first click is the game's Shift+Click (build the maximum amount), read back from the queue; plain clicks finish the count when the game took it as one."},"bulk":{"type":"boolean"},"request_id":{"type":"string"},"lease_token":{"type":"string"}},"required":["building","state_id","request_id","lease_token"],"additionalProperties":false}}),
         json!({"name":"hoi4_politics_options","description":"List the ideas offered for one politics slot (opens the slot's selection window and closes it again; changes nothing). category: government (slots 0 mobilization law, 1 trade law, 2 economy law, 3-5 political advisors), research_production (slots 0 tank, 1 naval, 2 aircraft and 3 materiel designer, 4 industrial concern, 5 theorist; with Arms Against Tyranny the designer slots hold Military Industrial Organizations: hoi4_mio_* tools) or military_staff (slots 0 chief of army, 1 chief of navy, 2 chief of air force, 3-5 high command). A slot index is the slot's position in its category, the order of the slot lines in the game's common/idea_tags (a mod can change it); an advisor is hired from a slot of its own kind, so a high command advisor needs slot 3, 4 or 5. Returns each idea key with the game's enabled state, the slot's current idea, and slots: every slot of the category with its index and what it holds now. slots_only:true reads only the holders (current and slots) from game memory: no window, no input, no options.","inputSchema":{"type":"object","properties":{"category":{"type":"string","enum":["government","research_production","military_staff"]},"slot":{"type":"integer","minimum":0,"maximum":7},"slots_only":{"type":"boolean"},"lease_token":{"type":"string"}},"required":["category","slot","lease_token"],"additionalProperties":false}}),
         json!({"name":"hoi4_politics_choose","description":"Take an idea (law, advisor, designer) for one politics slot with ordinary input; verified when the slot holds the idea in memory. Refuses ideas the game disables. Same category/slot numbering as hoi4_politics_options (military_staff: 0 chief of army, 1 chief of navy, 2 chief of air force, 3-5 high command; research_production: 5 theorist); the idea must be one the slot offers, so use a slot of the idea's own kind.","inputSchema":{"type":"object","properties":{"category":{"type":"string","enum":["government","research_production","military_staff"]},"slot":{"type":"integer","minimum":0,"maximum":7},"idea":{"type":"string","maxLength":128},"request_id":{"type":"string"},"lease_token":{"type":"string"}},"required":["category","slot","idea","request_id","lease_token"],"additionalProperties":false}}),
-        json!({"name":"hoi4_decisions_list","description":"Open the decisions panel and list offered decisions (key, enabled by the game, whether a timer for it is running). Changes nothing.","inputSchema":{"type":"object","properties":{"lease_token":{"type":"string"}},"required":["lease_token"],"additionalProperties":false}}),
+        json!({"name":"hoi4_decisions_list","description":"Open the decisions panel and list offered decisions (key, enabled by the game, whether a timer for it is running). With facts (decision keys), also what can make each takeable from the game's scripts: the input classes of its visible and available triggers (focus, war, territory with the states named, flag a script changes, date, power, other), fire_only_once, days_remove, days_re_enable. Changes nothing.","inputSchema":{"type":"object","properties":{"lease_token":{"type":"string"},"facts":{"type":"array","items":{"type":"string","maxLength":128},"maxItems":64}},"required":["lease_token"],"additionalProperties":false}}),
         json!({"name":"hoi4_decision_take","description":"Take an own decision with ordinary input (decisions panel, its row, select; the game's confirmation for exactly this decision is accepted). Verified when the decision view shows it taken (timer started, entry gone or disabled). Refuses decisions the game disables, and before input with insufficient_political_power a decision whose script cost (common/decisions, a plain number) is above the political power held: the game draws it enabled and a click does nothing. A targeted decision has one row per target: pass `target` (part of the row title as hoi4_decisions_list shows it, e.g. the target country's name) to pick that row.","inputSchema":{"type":"object","properties":{"decision":{"type":"string","maxLength":128},"target":{"type":"string","maxLength":96},"request_id":{"type":"string"},"lease_token":{"type":"string"}},"required":["decision","request_id","lease_token"],"additionalProperties":false}}),
         json!({"name":"hoi4_division_templates","description":"Own division template names (for hoi4_train) and how many training lines each has queued. Pure read; no lease needed.","inputSchema":{"type":"object","properties":{},"additionalProperties":false}}),
         json!({"name":"hoi4_train","description":"Queue `count` divisions of an own template in ONE training queue with ordinary input: the template's Train button creates the queue, its + sets each line to train one division (the game's default is infinite: a line that trains forever), then Add Unit adds the other lines in parallel; the queue gets the own state deploy_state_id as location (a queue without a location never deploys). Each step is verified on the queue in memory (amount, line count). In process (family training) the template's standing queue that deploys to the same state takes the new lines instead (one queue per template; reply reused_queue, lines_before).","inputSchema":{"type":"object","properties":{"template":{"type":"string","maxLength":128},"count":{"type":"integer","minimum":1,"maximum":24},"deploy_state_id":{"type":"integer","minimum":1,"maximum":4095},"request_id":{"type":"string"},"lease_token":{"type":"string"}},"required":["template","count","deploy_state_id","request_id","lease_token"],"additionalProperties":false}}),
@@ -10281,12 +10281,37 @@ impl MacClock {
             return Ok(with_inproc(receipt, locate_reply));
         }
         if name == "hoi4_decisions_list" {
-            allowed(args, &["lease_token"])?;
+            allowed(args, &["lease_token", "facts"])?;
             let token = string(args, "lease_token")?;
+            // builder 272: what can make each named decision takeable, from the game's scripts
+            let wanted: Vec<String> = match args.get("facts") {
+                None => Vec::new(),
+                Some(Value::Array(keys)) if keys.len() <= 64 => keys
+                    .iter()
+                    .map(|k| {
+                        k.as_str()
+                            .filter(|s| !s.is_empty() && s.len() <= 128)
+                            .map(str::to_string)
+                            .ok_or_else(|| Error::new("invalid_argument", "facts: decision keys"))
+                    })
+                    .collect::<Result<_>>()?,
+                Some(_) => {
+                    return Err(Error::new(
+                        "invalid_argument",
+                        "facts: an array of at most 64 decision keys",
+                    ))
+                }
+            };
             let epoch = guard.observe(process)?.epoch;
             authority.authorize(token, &epoch)?;
             self.keys.preflight()?;
-            return Ok(json!({"decisions":decisions::list(process, &self.keys)?}));
+            let mut out = json!({"decisions":decisions::list(process, &self.keys)?});
+            if !wanted.is_empty() {
+                if let Ok(dir) = mgmt::game_dir(process) {
+                    out["facts"] = crate::decision_facts::facts(&dir, &wanted);
+                }
+            }
+            return Ok(out);
         }
         if name == "hoi4_decision_take" {
             allowed(args, &["decision", "target", "request_id", "lease_token"])?;
