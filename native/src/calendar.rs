@@ -100,6 +100,12 @@ pub fn set_testing(testing: bool) {
 pub fn set_game_window(w: Option<Window>) {
     update(|g| g.game = w);
 }
+/// Whether a day number (`year * 365 + day of year`, as the daily journals store it) lies in the
+/// active window.
+pub fn day_in_window(day: i64) -> bool {
+    let w = window();
+    (w.first_year * 365..(w.last_year + 1) * 365).contains(&day)
+}
 /// Whether a testing session still waits for the loaded game's calendar to be read.
 pub fn wants_game_window() -> bool {
     let g = gate();
