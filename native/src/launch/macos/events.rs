@@ -226,8 +226,18 @@ fn open_events(r: &Reader<'_>, image: u64) -> Result<Vec<Open>> {
             options.push(text);
         }
         let (centres, scan) = option_centres(r, image, window, grid, &kind, options.len())?;
+        // the window's bottom edge: a container has no sprite of its own to measure, so the
+        // window's own Background sprite gives it (builder 284I, w10f: every read was 'window
+        // bottom None', and the scan's last bar, the commanders' row at y 995 under
+        // EventWindow_Operative, took the click 8 times while the option bar stood at 712-750)
         let bottom = gui_tree::rect(r, image, window, GAME)
             .ok()
+            .or_else(|| {
+                find(r, image, window, "Background", 0)
+                    .ok()
+                    .flatten()
+                    .and_then(|b| gui_tree::rect(r, image, b, GAME).ok())
+            })
             .map(|w| f64::from(w.y + w.h))
             .filter(|b| *b > 0.0 && *b <= f64::from(GAME.1));
         out.push(Open {
@@ -662,6 +672,13 @@ pub(super) fn choose(
     };
     let top = &open[at];
     let result = click_option(process, keys, &open, at, option);
+    // a refusal that names another event over this one is no failure of this answer
+    count_answer(
+        id,
+        result
+            .as_ref()
+            .map_or_else(|e| e.code != "input_readback_failed", |_| true),
+    );
     match result {
         Err(e) if e.code == "input_readback_failed" && open.len() > 1 => {
             // Still open with other windows up: one of them covers it. Windows with a single
@@ -854,21 +871,58 @@ fn click_option(
     })
 }
 
-/// The option bars among the dark bars a news window's scan found (top to bottom): the options
-/// sit at the bottom of the window, under a description and picture of any height, so they are
-/// the last `count` bars above the window's bottom edge (a bar past it is the map). None when
+/// The option bars among the dark bars a scan found (top to bottom): the options sit at the
+/// bottom of the window, under a description and picture of any height, so with the window's
+/// bottom edge known they are the last `count` bars above it (a bar past it is the map or the
+/// interface under the window). With the edge unknown, the first `count` bars below the scan's
+/// start: bars further down may be anything under the window (w10f: the commanders' row at
+/// 984-1006 under lar_operative_event.6, taken as its option by the last-bar rule). None when
 /// fewer bars than options lie inside. Pure.
 fn option_bands(
     bands: &[(f64, f64)],
     count: usize,
     bottom: Option<f64>,
 ) -> Option<Vec<(f64, f64)>> {
+    let Some(edge) = bottom else {
+        return (count > 0 && bands.len() >= count).then(|| bands[..count].to_vec());
+    };
     let inside: Vec<(f64, f64)> = bands
         .iter()
         .copied()
-        .filter(|(_, b)| bottom.is_none_or(|edge| *b <= edge + 2.0))
+        .filter(|(_, b)| *b <= edge + 2.0)
         .collect();
     (count > 0 && inside.len() >= count).then(|| inside[inside.len() - count..].to_vec())
+}
+
+/// ONE UNANSWERABLE EVENT NEVER REFUSES EVERY OTHER ORDER (builder 284I, w10f 1940.05-07:
+/// lar_operative_event.6 refused its answer 8 times and 'events_open' refused every other
+/// input order for 74 game days, op_france's attacks and the trains included): the failed
+/// answers of each open event, counted here; reset by an answer that holds.
+static FAILED_ANSWERS: std::sync::Mutex<Vec<(String, u32)>> = std::sync::Mutex::new(Vec::new());
+/// Failed answers after which an open event no longer holds other orders back.
+pub(super) const UNANSWERABLE_AFTER: u32 = 3;
+
+fn count_answer(id: &str, ok: bool) {
+    let mut failed = FAILED_ANSWERS.lock().unwrap_or_else(|e| e.into_inner());
+    failed.retain(|(k, _)| k != id || !ok);
+    if !ok {
+        match failed.iter_mut().find(|(k, _)| k == id) {
+            Some((_, n)) => *n += 1,
+            None => failed.push((id.to_string(), 1)),
+        }
+    }
+}
+
+/// The open events whose answer failed UNANSWERABLE_AFTER times or more, with the count (the
+/// counts of events no longer open are forgotten, so one that opens again starts afresh).
+pub(super) fn unanswerable(open: &[String]) -> Vec<(String, u32)> {
+    let mut failed = FAILED_ANSWERS.lock().unwrap_or_else(|e| e.into_inner());
+    failed.retain(|(k, _)| open.contains(k));
+    failed
+        .iter()
+        .filter(|(_, n)| *n >= UNANSWERABLE_AFTER)
+        .cloned()
+        .collect()
 }
 
 /// STACKING OF EVENT WINDOWS (builder 197, film179 1938.01.05-18: GER_inner_circle.01 opened
@@ -1118,7 +1172,43 @@ mod tests {
         );
         // fewer bars inside than options: no click
         assert_eq!(option_bands(&bands[2..], 1, Some(800.0)), None);
-        assert_eq!(option_bands(&bands, 1, None), Some(vec![(900.0, 940.0)]));
+        // the bottom unknown: the first bar under the scan's start, not the last
+        assert_eq!(option_bands(&bands, 1, None), Some(vec![(560.0, 590.0)]));
+    }
+    #[test]
+    fn w10f_replayed_the_operative_option_is_not_the_commanders_row_under_the_window() {
+        // w10f 1940.05.06-07.14: 'clicked (918, 995) for option 0 of lar_operative_event.6
+        // (EventWindow_Operative, window bottom None); the scan's column x 918 found dark bars
+        // [(712.0, 750.0), (936.0, 970.0), (984.0, 1006.0)]' 8 times; the option stood at 712-750
+        // (the window seen on r4live/cam at 1940.05.04; a later read of the same layout gave the
+        // option point (918, 730))
+        let bands = [(712.0, 750.0), (936.0, 970.0), (984.0, 1006.0)];
+        let pick = |bottom| option_bands(&bands, 1, bottom).map(|b| (b[0].0 + b[0].1) / 2.0);
+        assert_eq!(pick(None), Some(731.0));
+        // the window's Background bottom (window top 230 + 521 in eventwindow.gui)
+        assert_eq!(pick(Some(751.0)), Some(731.0));
+        let bars = [(712.0, 750.0), (980.0, 1006.0)];
+        assert_eq!(option_bands(&bars, 1, None), Some(vec![(712.0, 750.0)]));
+    }
+    #[test]
+    fn an_event_whose_answer_failed_three_times_is_named_unanswerable_until_it_closes() {
+        let id = "lar_operative_event.6#test";
+        let open = vec![id.to_string()];
+        for _ in 0..2 {
+            count_answer(id, false);
+        }
+        assert!(unanswerable(&open).is_empty());
+        count_answer(id, false);
+        assert_eq!(unanswerable(&open), vec![(id.to_string(), 3)]);
+        // closed (by the game's timeout): forgotten; opened again it starts afresh
+        assert!(unanswerable(&[]).is_empty());
+        count_answer(id, false);
+        assert!(unanswerable(&open).is_empty());
+        // an answer that holds resets it
+        count_answer(id, false);
+        count_answer(id, false);
+        count_answer(id, true);
+        assert!(unanswerable(&open).is_empty());
     }
     #[test]
     fn news_option_bars_are_found_below_the_text() {

@@ -297,6 +297,25 @@ fn clear_notices_inner(process: &dyn Process, keys: &dyn GameInput) -> Result<us
     // player answers events before anything else.
     let open = read(process, super::events::open_ids)?;
     if !open.is_empty() {
+        // AN EVENT WHOSE ANSWER FAILED UNANSWERABLE_AFTER TIMES HOLDS NO OTHER ORDER BACK
+        // (builder 284I, w10f: lar_operative_event.6 refused 8 answers and every other input
+        // order for 74 game days): the order goes on; the executor's event step keeps asking
+        // for the answer (at most once a game day by its ledger)
+        let stuck = super::events::unanswerable(&open);
+        if stuck.len() == open.len() {
+            // one line each time the set of such events changes, not each order
+            static SAID: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+            let mut said = SAID.lock().unwrap_or_else(|e| e.into_inner());
+            if *said != open {
+                *said = open.clone();
+                eprintln!(
+                    "[events] guard_open {}",
+                    serde_json::json!({"events": stuck.iter().map(|(k, n)| serde_json::json!({"event": k, "failed_answers": n})).collect::<Vec<_>>(),
+                    "why": format!("answer failed {} times or more: orders that need no click on its window go on", super::events::UNANSWERABLE_AFTER)})
+                );
+            }
+            return Ok(cleared);
+        }
         return Err(Error::new(
             "events_open",
             format!("Answer the open event(s) first: {}", open.join(", ")),
