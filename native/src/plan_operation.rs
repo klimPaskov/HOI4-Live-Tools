@@ -2246,6 +2246,15 @@ fn opening_day(
         .done
         .get(&key(id, &format!("war0:{enemy}")))
         .copied()?;
+    // an opening only: the operation was prepared before this war began (c11w: op_france wrote
+    // 'opening FRA: day 229, executed 0 of 0' every day, France at war since 1939)
+    let prepared = ["ready", "primed"]
+        .iter()
+        .filter_map(|k| state.done.get(&key(id, k)).copied())
+        .min()?;
+    if prepared > w0 {
+        return None;
+    }
     let day = now.saturating_sub(w0) / DAY + 1;
     let dk = key(id, &format!("openday:{enemy}"));
     if state.done.get(&dk).is_some_and(|d| *d >= day) {
@@ -4689,6 +4698,17 @@ fn orders_for_declaration(
         let Some(row) = army_row(&roster, name) else {
             continue;
         };
+        // AHEAD, an army an operation owns or a group carries gets only its general: its order
+        // comes from its operation's prepare (c11w, 6 Dec 2026: the orders ahead gave Armee
+        // Pommern an area defence on 05.08, op_lowlands cleared it again in the declaration's
+        // burst, and the burst's seconds went to three such clears before op_france's execute)
+        if ahead
+            && !row["commander"].is_null()
+            && (state.op_owned.contains_key(name.as_str())
+                || row["army_group"].as_str().is_some_and(|g| !g.is_empty()))
+        {
+            continue;
+        }
         state.done.insert(tk, tries + 1);
         state.skip(now, "predecl", name, 1);
         if row["commander"].is_null() {
