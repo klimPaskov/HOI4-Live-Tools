@@ -1123,7 +1123,7 @@ pub fn mac_tool_list() -> Vec<Value> {
         json!({"name":"hoi4_wars","description":"Own land borders, occupied and threatened own states, from state owner/controller, own division positions and state adjacency derived from the install map files. Pure read; no lease. Stage B: wars lists the own wars (enemies, allies at war, start date) from war relations; sides, leaders, war score and justification timers are unvalidated; surrender progress (wars[].enemy_surrender_progress and own_surrender_progress, 0..1, with _limit and _basis) comes from the game's own surrender formula over the country's victory points held, its surrender modifiers, the collaboration in the country (_collaboration, 0..1; SURRENDER_LIMIT_REDUCTION_PER_COLLABORATION per point) and the defines (the basis says when collaboration could not be read; not yet compared with the war overview live); the naval intel against each enemy (wars[].own_naval_intel) is not yet built and always null with a reason; hostility is the war enemies plus the occupation proxy and the optional enemies tags you pass; covered is a heuristic (own divisions stand in the border states), not a front-line-order read. Alerts: own_state_occupied, border_uncovered, threatened_state_undefended. capital_land: own-controlled states the capital reaches over own-controlled land (history capital, else the largest own area); a division elsewhere is overseas (disbanding it loses 75% of its equipment).","inputSchema":{"type":"object","properties":{"enemies":{"type":"array","items":{"type":"string","minLength":3,"maxLength":3},"maxItems":32},"max_states":{"type":"integer","minimum":1,"maximum":1100}},"additionalProperties":false}}),
         json!({"name":"hoi4_province_graph","description":"Land provinces of the given states and the provinces each one touches, from the install's map files (provinces.bmp, definition.csv, history/states): per province its id, its state and its land neighbours; its terrain with the terrain's combat width, support width, attack modifier, movement cost and attrition (common/terrain), whether it is coastal, and the bunker levels its state history sets (forts_in_history: start or the dated block; live levels are not read here); per border (borders[]) the river that draws it (small or large, with the attack penalty of the river defines; touches = a river meets the border only at a point, estimate) and special crossings of adjacencies.csv (sea strait with the sea province, impassable, canal rule). Use it to see which provinces an objective can be attacked from and to find a way over land; who holds a province is in hoi4_states (a state id query lists its provinces with their controllers). Pure read; no lease, no game memory.","inputSchema":{"type":"object","properties":{"states":{"type":"array","items":{"type":"integer","minimum":1,"maximum":4095},"minItems":1,"maxItems":128}},"required":["states"],"additionalProperties":false}}),
         json!({"name":"hoi4_front_plan","description":"War plan for the named enemy tags (a tag, a comma list or an array): per contiguous border the own and enemy border states, ranked attack axes (cheapest route by terrain, infrastructure, urban and bunkers toward the enemy capital and valuable states, with the states along it), holding-line and second-line states for the other fronts, own divisions per front versus what is missing, and concrete hoi4_army_front / hoi4_army_offensive / hoi4_army_plan suggestions with state ids (add request_id and lease_token). Pure read; visible ownership and own division positions only, vanilla map files; no lease.","inputSchema":{"type":"object","properties":{"enemy":{"type":["string","array"],"items":{"type":"string"},"description":"enemy tag(s), e.g. POL or [\"FRA\",\"BEL\"]"},"max_axes":{"type":"integer","minimum":1,"maximum":6}},"required":["enemy"],"additionalProperties":false}}),
-        json!({"name":"hoi4_encirclement_candidates","description":"Pockets of enemy-controlled states that taking at most max_gap neck states would cut off: the pocket, the neck, the two pincer arms (own state into neck state), divisions needed and available per arm, value (points, industry, manpower, resources) and a score; sea, impassable states and neutral neighbours count as walls. Pure read; no lease.","inputSchema":{"type":"object","properties":{"enemy":{"type":["string","array"],"items":{"type":"string"}},"max_gap":{"type":"integer","minimum":0,"maximum":3},"limit":{"type":"integer","minimum":1,"maximum":20}},"required":["enemy"],"additionalProperties":false}}),
+        json!({"name":"hoi4_encirclement_candidates","description":"Pockets of enemy-controlled states that taking at most max_gap neck states would cut off: the pocket, the neck, the two pincer arms (own state into neck state), divisions needed and available per arm, value (points, industry, manpower, resources) and a score; sea, impassable states and neutral neighbours count as walls. Pure read; no lease.","inputSchema":{"type":"object","properties":{"enemy":{"type":["string","array"],"items":{"type":"string"}},"max_gap":{"type":"integer","minimum":0,"maximum":3},"limit":{"type":"integer","minimum":1,"maximum":20},"host":{"type":"string","minLength":3,"maxLength":6,"description":"volunteers: the country whose war we help (a tag, or ?<index> for a country created in the game); its states are the own side the pincers start from"}},"required":["enemy"],"additionalProperties":false}}),
         json!({"name":"hoi4_war_goal_targets","description":"Which enemy-owned states to demand in the peace conference, ranked by points, industry, manpower and resources with tiers (must_take, worth_taking, optional), resource prizes, contiguous blocks, own cores and which states we already occupy. A read, not an action; the conference cost itself is not modelled. No lease.","inputSchema":{"type":"object","properties":{"enemy":{"type":["string","array"],"items":{"type":"string"}},"limit":{"type":"integer","minimum":1,"maximum":100}},"required":["enemy"],"additionalProperties":false}}),
         json!({"name":"hoi4_events","description":"Open event windows in order (the last is on top) with their title and option texts. Pure read; no lease needed. Each event comes with its full text read from game memory (no screenshot): title, description (markup removed), the leader for leader/operative layouts, and every option text, so the event can be judged from the report alone. option_keys gives, per shown option, the name the event script uses for it (for example my_event.1.b; null when it cannot be told from the event files and the localisation), so a rule or a guide that names an option by its script name finds the right one even when an option is hidden.","inputSchema":{"type":"object","properties":{},"additionalProperties":false}}),
         json!({"name":"hoi4_event_choose","description":"Choose an option of an open event by clicking it: `option` is the 0-based index in listed order, or the option's script key as hoi4_events lists it in option_keys (\"germany.14.a\", or just \"a\"), or its shown text (the list order is not the stacking order: single-option windows over it are acknowledged first; a choice window over it is named in event_covered). Verified when exactly that event window closes.","inputSchema":{"type":"object","properties":{"event":{"type":"string"},"option":{"anyOf":[{"type":"integer","minimum":0,"maximum":7},{"type":"string","minLength":1,"maxLength":200}]},"request_id":{"type":"string"},"lease_token":{"type":"string"}},"required":["event","option","request_id","lease_token"],"additionalProperties":false}}),
@@ -2431,7 +2431,16 @@ impl MacClock {
             name,
             "hoi4_front_plan" | "hoi4_encirclement_candidates" | "hoi4_war_goal_targets"
         ) {
-            allowed(args, &["enemy", "enemies", "max_axes", "max_gap", "limit"])?;
+            allowed(
+                args,
+                &["enemy", "enemies", "max_axes", "max_gap", "limit", "host"],
+            )?;
+            if name != "hoi4_encirclement_candidates" && args.contains_key("host") {
+                return Err(Error::new(
+                    "invalid_arguments",
+                    "host is taken by hoi4_encirclement_candidates only",
+                ));
+            }
             let exe = &process
                 .identity()
                 .ok_or_else(|| Error::new("map_data_unavailable", "Game identity unavailable"))?
@@ -11162,6 +11171,10 @@ struct FrontStated {
     /// engineer 231: the country whose side of the border the front stands on (default the player): the volunteers'
     /// host, so their army holds the host's front against its enemy
     host: Option<String>,
+    /// builder 241: with a host, the state the front faces (`state_id`): when that country holds it,
+    /// the line runs along that state only (a force abroad attacks one state at a time, as our own
+    /// armies do), else along the whole border
+    facing: Option<i32>,
     parent: Option<i32>,
     replace: Option<i32>,
 }
@@ -11282,10 +11295,16 @@ fn front_stated(args: &serde_json::Map<String, Value>) -> Result<Option<FrontSta
     if provinces.is_none() && against.is_none() {
         return Ok(None);
     }
+    let facing = host
+        .as_ref()
+        .and_then(|_| args.get("state_id"))
+        .and_then(Value::as_i64)
+        .map(|v| v as i32);
     Ok(Some(FrontStated {
         provinces,
         against: against.map(|t| (t, own_states)),
         host,
+        facing,
         parent,
         replace,
     }))
@@ -11808,6 +11827,7 @@ fn front_in_process(
                     tag,
                     own.as_deref(),
                     st.host.as_deref(),
+                    st.facing,
                 ) {
                     Ok(c) => all.extend(c),
                     Err(e) if e.code == "no_border" && tags.len() > 1 => none.push(tag.clone()),
