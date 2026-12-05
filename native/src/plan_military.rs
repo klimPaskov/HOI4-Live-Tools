@@ -100,9 +100,9 @@
 //!                `route_regions` [sea regions the transports cross, as navy missions write them]
 //!                go into `fleet`'s area before its invasion support (hoi4_fleet_region, one a tick;
 //!                `inv:<id>:reg:<region>`, `inv:<id>:route` when all are in); `execute_when` (a
-//!                predicate, e.g. at_war_with:NOR) holds the prepared landing until it is true
-//!                (the order is drawn and prepared before the declaration; the execute_days clock
-//!                then runs from the declaration); `gates` {"convoys_per_division" (6, the game's
+//!                predicate, e.g. at_war_with:NOR) holds the order until it is true (the army
+//!                and the fleet stage before; the order is drawn onto enemy coast only, so the
+//!                preparation starts at the declaration; the clocks run from it); `gates` {"convoys_per_division" (6, the game's
 //!                ESTIMATED_CONVOYS_PER_DIVISION), "patrol_days" (50: dominance grows 2% of its
 //!                target a day), "when" (e.g. naval_dominance:<region> >= 0.6 per route region,
 //!                air superiority)} hold the execute while transports are short (the need is
@@ -994,8 +994,8 @@ fn invasion_route(
 /// Whether a sea operation may execute now: None = go, Some(reason) = hold. Only what the entry
 /// asks for is checked (an entry without `execute_when`, `gates` or `route_regions` executes as
 /// soon as it is prepared, as before):
-///   `execute_when`  a predicate that must hold (e.g. "at_war_with:NOR": the order is drawn and
-///                   prepared before, the landing goes in at the declaration);
+///   `execute_when`  a predicate that must hold (e.g. "at_war_with:NOR": the army stages
+///                   before, the order and its preparation follow the declaration);
 ///   convoys         `gates.convoys_per_division` (default 6, the game's estimate) times the
 ///                   landing armies' divisions free (hoi4_convoys); the need is reserved for the
 ///                   convoy rule meanwhile (`State::manage.convoy_reserve`), so idle dockyards
@@ -1608,6 +1608,40 @@ fn invasion_step(
             state.skip(now, "inv", &id, DAY / 2);
             return Ok(None);
         }
+        // The order is drawn onto enemy coast only (hoi4_naval_invasion refuses enemy_required
+        // before any input while the target's owner is not at war with us): with `execute_when`
+        // the staged army waits in its port for it, without the stage clock, and the clock of a
+        // refused order runs from the declaration (s2aw's row would have been refused from
+        // 1940.01.25 and aborted 30 days later, before the declaration of 04.10).
+        if !entry["execute_when"].is_null() {
+            match when_holds(state, tools, &entry["execute_when"], now) {
+                Truth::True => {
+                    state
+                        .done
+                        .entry(format!("inv:{id}:declared"))
+                        .or_insert(now);
+                }
+                t => {
+                    note(
+                        state,
+                        &label,
+                        format!(
+                            "{army} staged in state {from}; the order waits for execute_when ({}): an invasion is drawn onto enemy coast only",
+                            t.label()
+                        ),
+                    );
+                    state.skip(now, "inv", &id, DAY);
+                    return Ok(None);
+                }
+            }
+        }
+        let turn = turn.max(
+            state
+                .done
+                .get(&format!("inv:{id}:declared"))
+                .copied()
+                .unwrap_or(0),
+        );
         let mut args = json!({"state_id": target, "army": army, "source_state_id": from});
         for key in ["with_harbor", "source_offset", "landing_offset"] {
             if !entry[key].is_null() {
@@ -6604,46 +6638,49 @@ mod tests {
         assert!(at(&mut state, 0)
             .unwrap()
             .contains("TF 1 invasion_support: true"));
-        assert!(at(&mut state, 0)
-            .unwrap()
-            .contains("Seelöwe from 59 to state 120: true"));
-        // prepared but the declaration has not come: hold, no abort however long it takes
-        assert_eq!(at(&mut state, 11), None);
-        assert!(state.military.notes["invasion:weser"].contains("holds: execute_when false"));
+        // staged in the port, but the game draws an invasion onto enemy coast only: the order
+        // waits for the declaration, no abort however long it takes
+        assert_eq!(at(&mut state, 0), None);
+        assert!(state.military.notes["invasion:weser"]
+            .contains("the order waits for execute_when (false)"));
         assert_eq!(at(&mut state, 200), None);
         assert!(!state.done.contains_key("inv:weser:aborted"));
-        // declared: the convoys are short
+        // declared: the order, then the preparation
         let mut declared = plan.clone();
         declared["invasions"][0]["execute_when"] = json!("");
         let at = |state: &mut State, d: i64| {
             let now = START + d * DAY;
             invasion_step(clocked(state, now), &tools, &declared, "l", now).unwrap()
         };
-        assert_eq!(at(&mut state, 201), None);
+        assert!(at(&mut state, 201)
+            .unwrap()
+            .contains("Seelöwe from 59 to state 120: true"));
+        // prepared (10 days): the convoys are short
+        assert_eq!(at(&mut state, 211), None);
         assert!(state.military.notes["invasion:weser"].contains("convoys 10 free of 24 needed"));
         // convoys there; the route was patrolled long enough (route since day 0): execute
         tools.reply("hoi4_convoys", json!({"convoys": {"free": 30.0}}));
         assert_eq!(
-            at(&mut state, 202).as_deref(),
+            at(&mut state, 212).as_deref(),
             Some("invasion weser: Seelöwe executes: true Verified")
         );
         // landed: the convoys are released, the reinforcement crosses through the beachhead
         tools.reply("hoi4_states", landing("GER"));
-        assert_eq!(at(&mut state, 203), None);
+        assert_eq!(at(&mut state, 213), None);
         assert!(state.done.contains_key("inv:weser:landed"));
         assert_eq!(state.manage.convoy_reserve, None);
         assert_eq!(
-            at(&mut state, 204).as_deref(),
+            at(&mut state, 214).as_deref(),
             Some(
                 "invasion weser: reinforcement Armee Nord through the beachhead 120: true Verified"
             )
         );
         // the beachhead is lost within the watch: the landing army withdraws to its port
         tools.reply("hoi4_states", landing("ENG"));
-        assert_eq!(at(&mut state, 206), None);
+        assert_eq!(at(&mut state, 216), None);
         assert!(state.done.contains_key("inv:weser:cut"));
         assert_eq!(
-            at(&mut state, 207).as_deref(),
+            at(&mut state, 217).as_deref(),
             Some("invasion weser: beachhead lost, Seelöwe withdraws to state 59: true Verified")
         );
         let wakes = take_alarms(&mut state);
@@ -7032,13 +7069,26 @@ mod tests {
             at(&mut state, 1).as_deref(),
             Some("invasion inv_weser_oslo: Army 9 to the port state 58: true Verified")
         );
-        // 5. in Kiel: the order
+        // 5. in Kiel before the declaration: staged, the order waits (the tool refuses
+        // enemy_required while Norway is not at war with us), no stage clock
         let mut kiel = tools.0.replies.borrow()["hoi4_armies"].clone();
         let rows = kiel["armies"].as_array_mut().unwrap();
         rows.last_mut().unwrap()["main_state"] = json!(58);
         tools.0.reply("hoi4_armies", kiel);
+        assert_eq!(at(&mut state, 3), None);
+        assert!(state.military.notes["invasion:inv_weser_oslo"]
+            .contains("Army 9 staged in state 58; the order waits for execute_when (false)"));
+        assert_eq!(at(&mut state, 66), None);
+        assert!(!state.done.contains_key("inv:inv_weser_oslo:aborted"));
+        // 6. declared (s2aw: 1940.04.10.22, 66 days after the start): the order
+        let mut plan = plan.clone();
+        plan["invasions"][0]["execute_when"] = json!("");
+        let at = |state: &mut State, d: i64| {
+            let now = START + d * DAY;
+            invasion_step(clocked(state, now), &tools, &plan, "l", now).unwrap()
+        };
         assert_eq!(
-            at(&mut state, 3).as_deref(),
+            at(&mut state, 67).as_deref(),
             Some("invasion inv_weser_oslo: Army 9 from 58 to state 110: true Verified")
         );
         let sent = actions(&tools.0);
