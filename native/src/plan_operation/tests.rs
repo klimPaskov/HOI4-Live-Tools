@@ -5462,6 +5462,40 @@ fn at_war_the_mode_follows_the_battles_and_the_losses_of_the_attack() {
 }
 
 #[test]
+fn w10f_no_rush_while_the_decisive_objective_leaves_forts_alone() {
+    // w10f (5 Dec 2026): Army Group 3 went rush on 1940.06.29 with a front on the Maginot
+    let game = Game::new();
+    game.unit("Nord", |r| r["plan_executing"] = json!(true));
+    *game.supply.borrow_mut() = Some(json!({"divisions": [
+        {"id": "n1", "army": "Nord"}, {"id": "n2", "army": "Nord"}]}));
+    *game.battles.borrow_mut() = Some(json!({"list": [
+        battle_row(3488, 786.0, 139.0, &["n1"], &["FRA"]),
+        battle_row(11562, 2120.0, 90.0, &["n2"], &["FRA"]),
+        battle_row(6583, 549.0, 1113.0, &["n2"], &["FRA"])]}));
+    let mut u = unit("Nord".into(), Role::Wing, &Value::Null, &Value::Null);
+    u.enemy = "FRA".into();
+    let units = vec![u];
+    let at_war = vec!["FRA".to_string()];
+    let op = json!({"id": "op_fra", "enemies": ["FRA"]});
+    let roster = game.roster.borrow().clone();
+    let mut state = State::default();
+    state.done.insert(key("op_fra", "decisiveoff:28"), START);
+    assert!(
+        war_modes(&mut state, &game, "op_fra", &op, &units, &roster, &at_war, "l", START)
+            .unwrap()
+            .is_some()
+    );
+    let sent: Vec<String> = game
+        .orders()
+        .iter()
+        .filter(|(n, _)| n == "hoi4_army_plan")
+        .map(|(_, a)| text(&a["mode"]).to_string())
+        .collect();
+    assert_eq!(sent, vec!["balanced"]);
+    assert!(state.op_notes["op_fra:mode:Nord"].contains("leaves forts alone"));
+}
+
+#[test]
 fn a_starving_attack_that_wins_on_its_losses_is_not_stopped_for_its_supply() {
     let game = Game::new();
     game.unit("Nord", |r| r["plan_executing"] = json!(true));

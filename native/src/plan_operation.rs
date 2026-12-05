@@ -5536,6 +5536,20 @@ fn war_modes(
         } else {
             (mode, why)
         };
+        // NO RUSH INTO THE FORTS: rush attacks every province of the plan, the forts the decisive
+        // objective leaves alone too; while it leaves any, the attack goes balanced at most
+        // (w10f, 5 Dec 2026: Army Group 3 went rush on 1940.06.29 with its front 163 on the
+        // Maginot, 1 of 4 battles won, 3 lost)
+        let prefix = key(id, "decisiveoff:");
+        let forts_left = state.done.keys().any(|k| k.starts_with(&prefix));
+        let (mode, why) = if mode == "rush" && forts_left {
+            (
+                "balanced",
+                format!("{why}; the decisive objective leaves forts alone: rush would attack them"),
+            )
+        } else {
+            (mode, why)
+        };
         // the attack WINS when it presses on the losses' word (not only for want of losses): the
         // supply pace lets such an attacker go on (see `supply_pace`)
         let judged = window.0 + window.1 >= rule.min_losses || total.0 + total.1 >= rule.min_losses;
