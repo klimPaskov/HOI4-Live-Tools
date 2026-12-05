@@ -3915,97 +3915,208 @@ pub(super) fn settled_supply(state: &mut State, read: &Value) -> Option<Province
     }
 }
 
-/// What a station is short of: over the provinces where the army's divisions stand with
-/// negative headroom, the summed shortfall, the divisions of the army there, and the least supply
-/// need of one of them (the computed margin: a shortfall under one division's draw is noise of
-/// the day's supply, and no march clears less than one division). Pure.
-pub(super) fn station_short(
-    read: &Value,
-    provinces: &ProvinceSupply,
-    army: &str,
-    settling: &dyn Fn(i64) -> bool,
-) -> (f64, usize, f64, Vec<i64>) {
-    let mut short: HashMap<i64, f64> = HashMap::new();
-    let (mut n, mut least) = (0usize, f64::INFINITY);
-    for d in list(read, "divisions")
-        .iter()
-        .filter(|d| text(&d["army"]) == army)
-    {
-        let Some(pid) = d["province_id"].as_i64().filter(|p| !settling(*p)) else {
-            continue;
-        };
-        if let Some((_, h)) = provinces.get(&pid).filter(|(_, h)| *h < 0.0) {
-            short.insert(pid, -h);
-            n += 1;
-            if let Some(need) = d["supply_need"].as_f64().filter(|x| *x > 0.0) {
-                least = least.min(need);
-            }
-        }
-    }
-    let mut ids: Vec<i64> = short.keys().copied().collect();
-    ids.sort_unstable();
-    (short.values().sum(), n, least, ids)
+/// One stationed army as the station solve takes it: its divisions, the supply one of them
+/// draws (the mean of its read divisions' need) and the states it would keep first (its area
+/// order's states, then its role's), in that order.
+#[derive(Clone, Debug)]
+pub(super) struct StationArmy {
+    pub name: String,
+    pub divisions: usize,
+    pub need: f64,
+    pub prefer: Vec<i64>,
 }
 
-/// The own state that widens a station short of `need` supply: the nearest state (to the
-/// station's centre) whose read provinces hold at least `need` of headroom, else the nearest own
-/// state where no own division stands (no read: nothing there draws on it); never a state in
-/// `have`, never one whose read headroom cannot take the need. Distances from the state centres;
-/// a state without a centre is never chosen. Pure.
-pub(super) fn widen_to(
+/// One read state as the station solve takes it: the supply its read provinces deliver less what
+/// divisions outside the solve draw there, and its read provinces (each takes at most the stack
+/// limit of divisions).
+#[derive(Clone, Debug, Default)]
+pub(super) struct StateRoom {
+    pub supply: f64,
+    pub provinces: usize,
+}
+
+/// STATIONING AS ONE ASSIGNMENT (builder 281, round 5): the stations of all stationed armies,
+/// solved together from the read supply. Only read states are candidates (no reading, no room
+/// assumed). Each army takes whole divisions into a state while the state's supply carries one
+/// more of its divisions and its read provinces hold fewer than `stack` of them each; a state no
+/// other army holds goes before one already given (armies share a state only where the supply
+/// left after the first carries the second), then the army's own states in order, then the
+/// nearest to them. Every army first gets one state (largest army first), then the rest of each
+/// army's divisions are placed the same way, at most STATION_STATES states an army. Returns each
+/// army's states and the divisions no read state carries (a railway or hub is needed for them).
+/// Pure and deterministic.
+pub(super) fn solve_stations(
+    armies: &[StationArmy],
+    rooms: &HashMap<i64, StateRoom>,
     centres: &HashMap<i32, (f64, f64)>,
-    own: &[i64],
-    have: &[i64],
-    provinces: &ProvinceSupply,
-    need: f64,
-    read_only: bool,
-) -> Option<i64> {
-    let at: Vec<(f64, f64)> = have
+    stack: usize,
+) -> HashMap<String, (Vec<i64>, usize)> {
+    let mut order: Vec<&StationArmy> = armies.iter().filter(|a| a.divisions > 0).collect();
+    order.sort_by(|a, b| b.divisions.cmp(&a.divisions).then(a.name.cmp(&b.name)));
+    let mut supply: HashMap<i64, f64> = rooms.iter().map(|(s, r)| (*s, r.supply)).collect();
+    let mut slots: HashMap<i64, usize> = rooms
         .iter()
-        .filter_map(|s| centres.get(&(*s as i32)).copied())
+        .map(|(s, r)| (*s, r.provinces * stack))
         .collect();
-    if at.is_empty() {
-        return None;
+    let mut held: HashMap<i64, usize> = HashMap::new();
+    let mut out: HashMap<String, (Vec<i64>, usize)> = order
+        .iter()
+        .map(|a| (a.name.clone(), (Vec::new(), a.divisions)))
+        .collect();
+    let anchor = |a: &StationArmy| -> Option<(f64, f64)> {
+        let at: Vec<(f64, f64)> = a
+            .prefer
+            .iter()
+            .filter_map(|s| centres.get(&(*s as i32)).copied())
+            .collect();
+        (!at.is_empty()).then(|| {
+            (
+                at.iter().map(|p| p.0).sum::<f64>() / at.len() as f64,
+                at.iter().map(|p| p.1).sum::<f64>() / at.len() as f64,
+            )
+        })
+    };
+    let place = |a: &StationArmy,
+                 out: &mut HashMap<String, (Vec<i64>, usize)>,
+                 supply: &mut HashMap<i64, f64>,
+                 slots: &mut HashMap<i64, usize>,
+                 held: &mut HashMap<i64, usize>|
+     -> bool {
+        let (have, left) = out.get(&a.name).cloned().unwrap_or_default();
+        if left == 0 || have.len() >= STATION_STATES || a.need <= 0.0 {
+            return false;
+        }
+        let at = anchor(a);
+        let best = rooms
+            .keys()
+            .filter(|s| !have.contains(s))
+            .filter(|s| {
+                // a state another army holds is shared only where its supply left carries ALL
+                // of this army's divisions still to place (the game puts each army's divisions
+                // on every key province of its states: a share is no small top-up)
+                if held.get(*s).copied().unwrap_or(0) > 0 {
+                    supply[*s] >= left as f64 * a.need && slots[*s] >= left
+                } else {
+                    supply[*s] >= a.need && slots[*s] > 0
+                }
+            })
+            .map(|s| {
+                let shared = held.get(s).copied().unwrap_or(0) > 0;
+                let rank = a.prefer.iter().position(|p| p == s).unwrap_or(usize::MAX);
+                let d = match (at, centres.get(&(*s as i32))) {
+                    (Some((cx, cz)), Some((x, z))) => (x - cx).powi(2) + (z - cz).powi(2),
+                    _ => f64::MAX,
+                };
+                (shared, rank, d, *s)
+            })
+            .min_by(|x, y| {
+                x.0.cmp(&y.0)
+                    .then(x.1.cmp(&y.1))
+                    .then(x.2.total_cmp(&y.2))
+                    .then(x.3.cmp(&y.3))
+            });
+        let Some((_, _, _, s)) = best else {
+            return false;
+        };
+        let fits = ((supply[&s] / a.need).floor() as usize)
+            .min(slots[&s])
+            .min(left);
+        if let Some(sp) = supply.get_mut(&s) {
+            *sp -= fits as f64 * a.need;
+        }
+        if let Some(sl) = slots.get_mut(&s) {
+            *sl -= fits;
+        }
+        *held.entry(s).or_default() += 1;
+        if let Some(e) = out.get_mut(&a.name) {
+            e.0.push(s);
+            e.1 -= fits;
+        }
+        true
+    };
+    for a in &order {
+        place(a, &mut out, &mut supply, &mut slots, &mut held);
     }
-    let (cx, cz) = (
-        at.iter().map(|p| p.0).sum::<f64>() / at.len() as f64,
-        at.iter().map(|p| p.1).sum::<f64>() / at.len() as f64,
-    );
-    let mut room: HashMap<i64, f64> = HashMap::new();
-    for (s, h) in provinces.values() {
-        *room.entry(*s).or_default() += h;
+    for a in &order {
+        while place(a, &mut out, &mut supply, &mut slots, &mut held) {}
     }
-    own.iter()
-        .filter(|s| !have.contains(s))
-        .filter_map(|s| {
-            let (x, z) = centres.get(&(*s as i32))?;
-            let d = (x - cx).powi(2) + (z - cz).powi(2);
-            match room.get(s) {
-                Some(r) if *r >= need => Some((0u8, d, *s)),
-                Some(_) => None,
-                None if read_only => None,
-                None => Some((1u8, d, *s)),
+    out
+}
+
+/// The states of an army's area order in a roster read (`hoi4_armies`: the order row's `states`
+/// or its line's), else the states its divisions stand in; pure.
+pub(super) fn area_states(row: &Value) -> Vec<i64> {
+    let mut out: Vec<i64> = list(row, "plan")
+        .iter()
+        .filter(|o| text(&o["kind"]) == "area_defense")
+        .flat_map(|o| {
+            let v = ints(&o["line"]["states"]);
+            if v.is_empty() {
+                ints(&o["states"])
+            } else {
+                v
             }
         })
-        .min_by(|a, b| a.0.cmp(&b.0).then(a.1.total_cmp(&b.1)).then(a.2.cmp(&b.2)))
-        .map(|(_, _, s)| s)
+        .collect();
+    out.dedup();
+    if out.is_empty() {
+        standing_states(row)
+    } else {
+        out
+    }
 }
 
-/// STATIONING BY SUPPLY (builder 275, 5 Dec 2026): in peace a standing army's station is its own
-/// decision, judged by the game's supply, not a side effect of its membership. The game spreads
-/// an area defence over its states' key provinces; when the provinces where a stationed army's
-/// divisions stand are overdrawn by more than one of its divisions draws (`station_short`), the
-/// army takes a second area defence over the nearest own state whose read headroom takes the
-/// shortfall, else the nearest own state no own division stands in (`widen_to`): the game then
-/// splits the army's divisions between its two orders, and the station is fed. Of several short
-/// stations the army with most divisions in the overdrawn provinces goes first; one order per
-/// call. No churn: a state is only ever added (never taken back), at most STATION_STATES states
-/// an army, and a widened army is judged again only after STATION_WALK (its divisions walk).
-/// The same peace gates as `stations` (an army under an operation's, the war step's or the
-/// player's orders is stationed by them), and only an army whose every order is an area defence
-/// (its station). pr6b (1938.09.16-1939.03.10): Armee Süd's 24 and Panzergruppe Ost's 14
-/// divisions both held state 67 alone, province 479 went 6/-1.5 -> 8/-1.0..-3.5 -> 10/-5.3 and
-/// nothing thinned it. `war.stations: false` turns it off with the stations.
+/// The provinces a station solve answers: at negative read headroom, holding divisions of a stationed army, and short by at least one division's draw or
+/// shared by two armies (several armies' stations meeting in one province: the input that
+/// changed). Sorted; pure.
+pub(super) fn station_trouble(
+    read: &Value,
+    provinces: &ProvinceSupply,
+    stationed: &[String],
+) -> Vec<i64> {
+    let mut armies: HashMap<i64, HashSet<&str>> = HashMap::new();
+    let mut least = f64::INFINITY;
+    for d in list(read, "divisions") {
+        let army = text(&d["army"]);
+        if !stationed.iter().any(|n| n == army) {
+            continue;
+        }
+        if let Some(pid) = d["province_id"].as_i64() {
+            armies.entry(pid).or_default().insert(army);
+        }
+        if let Some(need) = d["supply_need"].as_f64().filter(|x| *x > 0.0) {
+            least = least.min(need);
+        }
+    }
+    let mut out: Vec<i64> = armies
+        .iter()
+        .filter(|(p, who)| {
+            provinces
+                .get(p)
+                .is_some_and(|(_, h)| *h < 0.0 && (-h >= least || who.len() >= 2))
+        })
+        .map(|(p, _)| *p)
+        .collect();
+    out.sort_unstable();
+    out
+}
+
+/// STATIONS SOLVED TOGETHER (builder 281, round 5; replaces 275's widening by shortfall): in
+/// peace the stations of every stationed army are one assignment, judged from the game's supply
+/// read. The game keeps ONE area order per army and puts one of its divisions on every key
+/// province of every state in it, so armies whose orders share states meet in the same
+/// provinces (pr8b 1939.04-07: 11467, state 67's hub, held divisions of four armies at
+/// -1.1..-3.2), and widening one army by one state at a time sent one more division of each
+/// widened army into the same shared provinces (17 widenings, never cleared). When the read shows
+/// a province in trouble (`station_trouble`), `solve_stations` places every stationed army's
+/// whole divisions over the read states by their supply and the stack limit
+/// (COMBAT_STACKING_START), and of the armies with divisions there (largest first) the first
+/// whose order differs from its solved states takes it: added states only by one area order,
+/// a station that drops states by clearing its orders and one new area order. One army a call
+/// (the next calls move the others to the same solve: a moved army keeps its solved states
+/// first); a moved army is judged again only after STATION_WALK (its divisions walk). An army whose order already matches the solve is never touched: no move
+/// without a clear change in the read. The same peace gates as `stations`, only armies whose every
+/// order is an area defence. `war.stations: false` turns it off with the stations.
 #[allow(clippy::too_many_arguments)]
 fn feed_stations(
     state: &mut State,
@@ -4025,7 +4136,6 @@ fn feed_stations(
         .filter(|n| {
             !state.op_owned.contains_key(n)
                 && !reserve.contains(n)
-                && !state.skipped(now, "feedst", n)
                 && !state.war_move.contains(n)
                 && !state.war_rest.contains_key(n)
                 && !state.war_stage.contains_key(&format!("guard:{n}"))
@@ -4041,76 +4151,126 @@ fn feed_stations(
     let Some(provinces) = settled_supply(state, &read) else {
         return Ok(None);
     };
-    // a province a widened station is leaving is judged again only after the walk (the army
-    // sharing it waits for the first one's divisions to go)
-    let settling = |p: i64| state.skipped(now, "feedprov", &p.to_string());
-    let mut short: Vec<(String, f64, usize, Vec<i64>, f64)> = stationed
-        .iter()
-        .filter_map(|n| {
-            let (s, k, least, ps) = station_short(&read, &provinces, n, &settling);
-            (k > 0 && least.is_finite() && s > 0.0).then(|| (n.clone(), s, k, ps, least))
-        })
-        .collect();
-    if short.is_empty() {
+    let trouble = station_trouble(&read, &provinces, &stationed);
+    if trouble.is_empty() {
         state.skip(now, "feedst", "x", DAY);
         return Ok(None);
     }
-    short.sort_by(|a, b| b.2.cmp(&a.2).then(a.0.cmp(&b.0)));
+    // the inputs: every read state's supply less what divisions outside the solve draw there
+    let mut rooms: HashMap<i64, StateRoom> = HashMap::new();
+    for p in list(&read, "provinces") {
+        let Some(s) = p["state_id"].as_i64() else {
+            continue;
+        };
+        let r = rooms.entry(s).or_default();
+        r.supply += p["supply"].as_f64().unwrap_or(0.0);
+        r.provinces += 1;
+    }
+    let mut needs: HashMap<&str, Vec<f64>> = HashMap::new();
+    let mut in_trouble: HashMap<&str, usize> = HashMap::new();
+    for d in list(&read, "divisions") {
+        let army = text(&d["army"]);
+        let need = d["supply_need"].as_f64().unwrap_or(0.0);
+        if stationed.iter().any(|n| n == army) {
+            needs.entry(army).or_default().push(need);
+            if d["province_id"]
+                .as_i64()
+                .is_some_and(|p| trouble.contains(&p))
+            {
+                *in_trouble.entry(army).or_default() += 1;
+            }
+        } else if let Some(r) = d["state_id"].as_i64().and_then(|s| rooms.get_mut(&s)) {
+            r.supply -= need;
+        }
+    }
+    let role_of: HashMap<String, String> = state
+        .layout
+        .iter()
+        .filter(|(_, a)| !a.is_empty())
+        .map(|(h, a)| (a.clone(), h.clone()))
+        .collect();
+    let armies: Vec<StationArmy> = stationed
+        .iter()
+        .filter_map(|n| {
+            let row = army_row(roster, n)?;
+            let v = needs.get(n.as_str())?;
+            let mut prefer = area_states(row);
+            let hint = role_of.get(n).cloned().unwrap_or_default();
+            for s in station_states(plan, &hint, row) {
+                if !prefer.contains(&s) {
+                    prefer.push(s);
+                }
+            }
+            Some(StationArmy {
+                name: n.clone(),
+                divisions: row["division_count"].as_u64().unwrap_or(v.len() as u64) as usize,
+                need: v.iter().sum::<f64>() / v.len() as f64,
+                prefer,
+            })
+        })
+        .collect();
     let me = player(tools, plan);
     learn_centres(state, tools, std::slice::from_ref(&me));
-    let own: Vec<i64> = tools
-        .call("hoi4_states", &json!({"query": me, "owned_only": true}))
-        .map(|r| {
-            list(&r, "states")
-                .iter()
-                .filter(|s| text(&s["owner"]) == me && text(&s["controller"]) == me)
-                .filter_map(|s| s["state_id"].as_i64())
-                .collect()
-        })
-        .unwrap_or_default();
-    for (name, need, k, overdrawn, least) in short {
-        let Some(row) = army_row(roster, &name) else {
-            continue;
-        };
-        let mut have = standing_states(row);
-        let pre = format!("stationx:{name}:");
-        have.extend(
-            state
-                .done
-                .keys()
-                .filter_map(|key| key.strip_prefix(&pre)?.parse::<i64>().ok()),
-        );
-        have.sort_unstable();
-        have.dedup();
-        if have.len() >= STATION_STATES {
-            state.skip(now, "feedst", &name, STATION_WALK);
+    let solved = solve_stations(
+        &armies,
+        &rooms,
+        &state.centers,
+        ground::STACKING_START as usize,
+    );
+    let mut movers: Vec<(&str, usize)> = in_trouble.into_iter().collect();
+    movers.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(b.0)));
+    for (name, k) in movers {
+        if state.skipped(now, "feedst", name) {
             continue;
         }
-        // builder 281: a shortfall under one division's draw is relieved too, judged by the
-        // province: only into a state read fed that keeps its headroom after it takes the
-        // shortfall and one division more (the gain is clear: the source's deficit goes, the
-        // target stays fed); never into an unread state on so small a need (pr7b: 479 ended at
-        // -0.5 and 9252 at -1.8 under the margin of one division's need)
-        let small = need < least;
-        let room_for = if small { need + least } else { need };
-        let Some(to) = widen_to(&state.centers, &own, &have, &provinces, room_for, small) else {
-            state.skip(now, "feedst", &name, STATION_WALK);
-            plan_manage_note(
-                state,
-                format!(
-                    "{name}'s station {have:?} is short {need:.1} supply ({k} division(s) overdrawn): no own state near it with room; railway or hub needed"
-                ),
-            );
+        let Some(row) = army_row(roster, name) else {
             continue;
         };
-        state.done.insert(format!("{pre}{to}"), now);
-        state.skip(now, "feedst", &name, STATION_WALK);
-        for p in &overdrawn {
-            state.skip(now, "feedprov", &p.to_string(), STATION_WALK);
+        let cur = area_states(row);
+        let Some((to, unfed)) = solved.get(name).filter(|(to, _)| !to.is_empty()) else {
+            continue;
+        };
+        let (mut a, mut b) = (cur.clone(), to.clone());
+        a.sort_unstable();
+        b.sort_unstable();
+        if a == b {
+            continue;
         }
+        state.skip(now, "feedst", name, STATION_WALK);
+        let short = if *unfed > 0 {
+            format!("; {unfed} division(s) no read state carries: railway or hub needed")
+        } else {
+            String::new()
+        };
         let what = format!(
-            "{name}'s station {have:?} is short {need:.1} supply ({k} division(s) where headroom is negative): it widens to state {to} (area defence; the game splits the army between its stations)"
+            "{name}'s station {cur:?} has {k} division(s) in overdrawn or shared provinces {trouble:?}: the stations solved together give it {to:?} (area defence){short}"
         );
+        let to = to.clone();
+        if cur.iter().all(|s| to.contains(s)) {
+            return Ok(Some(order(
+                state,
+                tools,
+                lease,
+                "station",
+                &what,
+                "hoi4_army_area_defense",
+                json!({"army": name, "states": to}),
+            )?));
+        }
+        // a station that drops states: the game keeps one area order an army and a click on a
+        // held state removes it, so the old order goes and the solved one is drawn new
+        let cleared = order(
+            state,
+            tools,
+            lease,
+            "station",
+            &format!("{name}'s station moves: its old orders are cleared first"),
+            "hoi4_army_plan",
+            json!({"army": name, "clear_orders": true}),
+        )?;
+        if state.last_ok == Some(false) {
+            return Ok(Some(cleared));
+        }
         return Ok(Some(order(
             state,
             tools,
@@ -4118,9 +4278,27 @@ fn feed_stations(
             "station",
             &what,
             "hoi4_army_area_defense",
-            json!({"army": name, "states": [to]}),
+            json!({"army": name, "states": to}),
         )?));
     }
+    // nothing to move: the read room is spent; say which stations need more supply
+    let short: Vec<String> = stationed
+        .iter()
+        .filter_map(|n| {
+            let (_, unfed) = solved.get(n)?;
+            (*unfed > 0).then(|| format!("{n} {unfed}"))
+        })
+        .collect();
+    if !short.is_empty() {
+        plan_manage_note(
+            state,
+            format!(
+                "stations solved together: no read state carries these divisions (railway or hub needed): {}; troubled provinces {trouble:?}",
+                short.join(", ")
+            ),
+        );
+    }
+    state.skip(now, "feedst", "x", DAY);
     Ok(None)
 }
 
