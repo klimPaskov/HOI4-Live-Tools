@@ -1355,11 +1355,23 @@ fn roster(army: &Value) -> Vec<String> {
 /// Why an army is in use (it is not taken off its work for an exercise), or None: it holds a
 /// front or offensive line, executes its plan, or an operation that is at war or whose
 /// declaration is near names it.
+///
+/// A garrison is not use: an area defence or a fallback line holds no front. The army's own order
+/// rows (hoi4_armies `plan`, each with its `kind`) decide when they are read; the counts only
+/// without them (builder 240: on 1.20.1 the station's area defence read as battle_plan_orders 1,
+/// defensive_orders 0, and no stationed army exercised in pr193a or pr193b).
 fn army_in_use(army: &Value, wanted: &BTreeMap<String, String>) -> Option<String> {
     let name = text(&army["army"]);
-    let orders = army["battle_plan_orders"].as_u64().unwrap_or(0);
-    let defensive = army["defensive_orders"].as_u64().unwrap_or(0);
-    if orders > defensive {
+    let rows = list(army, "plan");
+    let lines = if rows.is_empty() {
+        let orders = army["battle_plan_orders"].as_u64().unwrap_or(0);
+        let defensive = army["defensive_orders"].as_u64().unwrap_or(0);
+        orders > defensive
+    } else {
+        rows.iter()
+            .any(|o| !matches!(text(&o["kind"]), "area_defense" | "fallback"))
+    };
+    if lines {
         return Some("holds a front or offensive line".into());
     }
     if army["plan_executing"].as_bool() == Some(true) {
@@ -3926,6 +3938,44 @@ mod tests {
             army_case(&memory, &row(2, 1), &free, None, false, 0),
             ArmyCase::Leave(why) if why.contains("in use")
         ));
+    }
+
+    /// pr193b (1.20.1, 1939.03.05 hoi4_armies): every stationed army read battle_plan_orders 1,
+    /// defensive_orders 0, its one plan row an area defence; the lane took it for a front and no
+    /// stationed army exercised from 1938.09.22 on. Its order rows decide: the area defence is no
+    /// use, a front or an offensive is.
+    #[test]
+    fn a_stationed_army_read_as_one_line_and_no_defensive_order_still_exercises() {
+        let row = |kind: &str| {
+            json!({"army": "Armee Mitte", "battle_plan_orders": 1, "defensive_orders": 0,
+                "plan": [{"divisions": 23, "executing": false, "id": 3, "kind": kind,
+                          "states": [66, 68, 64]}],
+                "plan_executing": false, "exercising": false, "division_count": 23,
+                "divisions": ["00000033:00000017", "00001269:000012be"]})
+        };
+        let free = BTreeMap::new();
+        let memory = Memory::default();
+        assert_eq!(
+            army_case(&memory, &row("area_defense"), &free, None, false, 0),
+            ArmyCase::Start
+        );
+        assert_eq!(
+            army_case(&memory, &row("fallback"), &free, None, false, 0),
+            ArmyCase::Start
+        );
+        for kind in ["front", "offensive"] {
+            assert!(matches!(
+                army_case(&memory, &row(kind), &free, None, false, 0),
+                ArmyCase::Leave(why) if why.contains("in use")
+            ));
+        }
+        // exercising and stationed: left running, not stopped as "in use" (1938.09.22 stopped 3)
+        let mut running = row("area_defense");
+        running["exercising"] = json!(true);
+        assert_eq!(
+            army_case(&memory, &running, &free, None, false, 0),
+            ArmyCase::Running
+        );
     }
 
     /// Seat D meets seat B (integrator 219, cut4): a volunteer force's armies are its own step's

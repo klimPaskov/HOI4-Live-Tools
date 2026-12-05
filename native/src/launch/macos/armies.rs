@@ -845,12 +845,19 @@ pub(super) fn armies(process: &dyn Process) -> Result<Value> {
                 // front, offensive and other plan orders, then the fallback and area defence
                 // orders the game keeps in two lists of their own (fb2, 16 Nov 2026: an area
                 // order left +0x98 empty): an army holding only those still has orders
+                // (an area defence counts as defensive in whichever list the build keeps it:
+                // orders::counts; the list lengths alone when the orders do not read)
                 let u = ui(r)?;
-                let lines = r.array_header(group + u.group_orders)?.2;
-                let mut defensive = 0;
-                for list in u.group_fallback_lists.into_iter().flatten() {
-                    defensive += r.array_header(group + list)?.2;
-                }
+                let (lines, defensive) = match orders::group_orders(r, image, group) {
+                    Ok(nodes) => orders::counts(&nodes),
+                    Err(_) => {
+                        let mut defensive = 0;
+                        for list in u.group_fallback_lists.into_iter().flatten() {
+                            defensive += r.array_header(group + list)?.2;
+                        }
+                        (r.array_header(group + u.group_orders)?.2, defensive)
+                    }
+                };
                 let orders = lines + defensive;
                 let executing = executing(r, image, &name).ok();
                 let exercise = exercise::state(r, image, &name).ok();
