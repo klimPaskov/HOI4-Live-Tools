@@ -148,7 +148,11 @@ pub(super) fn lookup(
     let query = query.trim();
     // A country tag (e.g. GER, POL) lists the states that country owns or controls: one memory
     // pass (state_table), filtered and sorted in the server.
-    if query.len() == 3 && query.bytes().all(|b| b.is_ascii_uppercase()) {
+    // builder 241: or a country the game created (`?<index>`, as the readers print it: the
+    // Spanish Republic of the civil war), so a volunteer force's host war reads both sides
+    if (query.len() == 3 && query.bytes().all(|b| b.is_ascii_uppercase()))
+        || (query.starts_with('?') && super::volunteers::valid_tag(query))
+    {
         return super::state_table::table(process, dir, query, table);
     }
     if table.is_some() {

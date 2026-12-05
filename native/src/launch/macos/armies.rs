@@ -2947,6 +2947,17 @@ fn group_cards_in_order(cards: Vec<(u64, Rect)>, armies: &BTreeSet<u64>, parent:
 pub(super) fn shown_card(process: &dyn Process, keys: &dyn GameInput, army: &str) -> Result<Rect> {
     let first = read(process, |r, i| card_rect(r, i, army, "portrait_btn"));
     match first {
+        // builder 241: an army abroad (volunteers) is in no group card of ours: no card is clicked
+        // looking for it (the orders that need no card go by command, see `abroad`)
+        Err(e)
+            if e.message == "Army card not shown"
+                && read(process, |r, i| abroad(r, i, army)).unwrap_or(false) =>
+        {
+            Err(Error::new(
+                "army_abroad_no_card",
+                format!("{army} stands abroad (its divisions are in another country's list): the bar shows no card of it; nothing was clicked"),
+            ))
+        }
         Err(e) if e.message == "Army card not shown" => {
             let groups = read(process, |r, i| group_cards(r, i, army))?;
             for rect in groups.into_iter().take(4) {
@@ -4022,9 +4033,39 @@ pub(super) fn front(
     ))
 }
 
-/// Whether the army's battle plan is executing (the card's execute animation).
+/// Whether the army's battle plan is executing (the card's execute animation). builder 241: an
+/// army whose card the bar does not show (volunteers abroad: pr193a, 1936.08-1937.01, every read
+/// of Legion Condor's card answered "Army card not shown" while its front stood in Spain) is read
+/// from its battle plan itself: executing when one of its attack orders executes.
 pub(super) fn executing(r: &Reader<'_>, image: u64, army: &str) -> Result<bool> {
-    gui_tree::shown(r, card_widget(r, image, army, "btn_execute_anim")?)
+    match card_widget(r, image, army, "btn_execute_anim") {
+        Ok(widget) => gui_tree::shown(r, widget),
+        Err(e) if e.code == "gui_target_unavailable" => {
+            let group = group_named(r, image, army)?;
+            Ok(attack_orders_executing(&orders::group_orders(
+                r, image, group,
+            )?))
+        }
+        Err(e) => Err(e),
+    }
+}
+
+/// Whether any attack order of a battle plan (a top-list front or one of its arrows) executes.
+pub(super) fn attack_orders_executing(tree: &[(orders::List, orders::OrderNode)]) -> bool {
+    tree.iter()
+        .filter(|(list, front)| *list == orders::List::Top && front.kind == 2)
+        .any(|(_, front)| {
+            front.executing || front.children.iter().any(|c| c.kind == 1 && c.executing)
+        })
+}
+
+/// builder 241: whether every division of `army` stands in another country's list (volunteers sent
+/// abroad): such an army has no card in the bar, so its orders go by command, never by a click on
+/// another card (pr193a: the execute clicked group cards looking for it and timed out six times).
+pub(super) fn abroad(r: &Reader<'_>, image: u64, army: &str) -> Result<bool> {
+    let group = group_named(r, image, army)?;
+    let all = group_ptrs(r, image, group, true)?;
+    Ok(!all.is_empty() && group_ptrs(r, image, group, false)?.is_empty())
 }
 
 /// The attack orders of `army` that read unexecuted while they should run: its fronts (top-list

@@ -401,6 +401,15 @@ fn hubs_step(
     let supply = tools.call("hoi4_supply", &json!({}))?;
     let ops = operation_armies(state, plan);
     let mut wants = hub_wants(plan, &roster, &supply, &ops);
+    // builder 241: a volunteer force abroad stands on its host's supply network and has no card in
+    // our bar (the motorization order is the card's): it is left out, not asked and refused (pr193a:
+    // 'Legion Condor II hub motorization 0 -> 1' failed "Army card not shown" 9 times)
+    wants.retain(|w| {
+        !state
+            .op_owned
+            .get(&w.army)
+            .is_some_and(|o| o.starts_with("volunteers:"))
+    });
     let mut kept = Vec::new();
     wants.retain(|w| {
         let keep = keeps_supply_raise(state, w);

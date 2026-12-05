@@ -1734,9 +1734,11 @@ pub(super) fn war_goal_targets(g: &StateGraph, limit: usize) -> Value {
 // Tool entry points.
 
 fn tag_ok(t: &str) -> bool {
-    t.len() == 3
+    (t.len() == 3
         && t.bytes()
-            .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit())
+            .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit()))
+        // builder 241: a country the game created (`?<index>`: the Spanish Republic)
+        || (t.starts_with('?') && super::volunteers::valid_tag(t))
 }
 
 /// `enemy` (or `enemies`): one tag, a comma separated list or an array.
@@ -1845,12 +1847,17 @@ pub(super) fn border_front_provinces(
     against: &str,
     own_states: Option<&[i32]>,
     host: Option<&str>,
+    facing: Option<i32>,
 ) -> Result<Vec<Vec<i32>>> {
     let g = live_graph(process, dir, BTreeSet::from([against.to_string()]))?;
     // engineer 231: the volunteers' host stands where the player would (default the player)
     let side = host.unwrap_or(g.player.as_str()).to_string();
     let mine = |s: i32| g.controller.get(&s).is_some_and(|c| *c == side);
-    let theirs = |s: i32| g.controller.get(&s).is_some_and(|c| c == against);
+    // builder 241: a front facing one state `against` holds runs along that state only
+    let facing = facing.filter(|f| g.controller.get(f).is_some_and(|c| c == against));
+    let theirs = |s: i32| {
+        g.controller.get(&s).is_some_and(|c| c == against) && facing.is_none_or(|f| f == s)
+    };
     let mut own = BTreeSet::new();
     let mut enemy = BTreeSet::new();
     for (p, s) in &g.map.prov_state {
@@ -1922,7 +1929,22 @@ pub(super) fn encirclement_tool(
     let enemies = parse_enemies(args)?;
     let max_gap = bounded(args, "max_gap", 2, 0, 3)?;
     let limit = bounded(args, "limit", 6, 1, 20)?;
-    let g = live_graph(process, dir, enemies)?;
+    let mut g = live_graph(process, dir, enemies)?;
+    // builder 241: `host`: the pockets of a war we help as volunteers, the pincers starting from
+    // the host's states (the host stands where the player would)
+    if let Some(host) = args.get("host").filter(|v| !v.is_null()) {
+        let host = host
+            .as_str()
+            .filter(|t| tag_ok(t))
+            .ok_or_else(|| Error::new("invalid_tag", "host: a country tag or ?<index>"))?;
+        if g.enemies.contains(host) {
+            return Err(Error::new(
+                "invalid_arguments",
+                "The host cannot be one of the enemies",
+            ));
+        }
+        g.player = host.to_string();
+    }
     Ok(finish(encirclement_candidates(
         &g,
         &armies_of(process),

@@ -254,6 +254,7 @@ pub(super) fn refresh(state: &mut State, tools: &dyn Tools, plan: &Value, now: G
     let ops = list(plan, "operations");
     if ops.is_empty() || layout_pending(state, plan, now).is_some() {
         state.op_owned.clear();
+        super::plan_volunteers::own(state, plan);
         publish(&state.op_owned);
         return;
     }
@@ -368,8 +369,12 @@ pub(super) fn refresh(state: &mut State, tools: &dyn Tools, plan: &Value, now: G
     active.sort_by_key(|(id, _)| state.done.get(&key(id, "prep")).copied().unwrap_or(0));
     let mut owned: HashMap<String, String> = HashMap::new();
     if active.is_empty() {
-        publish(&owned);
         state.op_owned = owned;
+        // builder 241: the volunteer forces own their armies through every refresh (pr193a: this
+        // step's refresh replaced the map without them, and in the same tick the armies step merged
+        // Legion Condor II into Legion Condor and the idle-hold step gave it an area defence)
+        super::plan_volunteers::own(state, plan);
+        publish(&state.op_owned);
         return;
     }
     let roster = tools
@@ -380,8 +385,9 @@ pub(super) fn refresh(state: &mut State, tools: &dyn Tools, plan: &Value, now: G
             owned.entry(name).or_insert_with(|| id.clone());
         }
     }
-    publish(&owned);
     state.op_owned = owned;
+    super::plan_volunteers::own(state, plan);
+    publish(&state.op_owned);
 }
 
 /// NOT HELD BY A NEIGHBOUR'S CAPITULATION (war engineer 146): once one of the operation's own

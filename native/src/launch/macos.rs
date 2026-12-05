@@ -1123,7 +1123,7 @@ pub fn mac_tool_list() -> Vec<Value> {
         json!({"name":"hoi4_wars","description":"Own land borders, occupied and threatened own states, from state owner/controller, own division positions and state adjacency derived from the install map files. Pure read; no lease. Stage B: wars lists the own wars (enemies, allies at war, start date) from war relations; sides, leaders, war score and justification timers are unvalidated; surrender progress (wars[].enemy_surrender_progress and own_surrender_progress, 0..1, with _limit and _basis) comes from the game's own surrender formula over the country's victory points held, its surrender modifiers, the collaboration in the country (_collaboration, 0..1; SURRENDER_LIMIT_REDUCTION_PER_COLLABORATION per point) and the defines (the basis says when collaboration could not be read; not yet compared with the war overview live); the naval intel against each enemy (wars[].own_naval_intel) is not yet built and always null with a reason; hostility is the war enemies plus the occupation proxy and the optional enemies tags you pass; covered is a heuristic (own divisions stand in the border states), not a front-line-order read. Alerts: own_state_occupied, border_uncovered, threatened_state_undefended. capital_land: own-controlled states the capital reaches over own-controlled land (history capital, else the largest own area); a division elsewhere is overseas (disbanding it loses 75% of its equipment).","inputSchema":{"type":"object","properties":{"enemies":{"type":"array","items":{"type":"string","minLength":3,"maxLength":3},"maxItems":32},"max_states":{"type":"integer","minimum":1,"maximum":1100}},"additionalProperties":false}}),
         json!({"name":"hoi4_province_graph","description":"Land provinces of the given states and the provinces each one touches, from the install's map files (provinces.bmp, definition.csv, history/states): per province its id, its state and its land neighbours; its terrain with the terrain's combat width, support width, attack modifier, movement cost and attrition (common/terrain), whether it is coastal, and the bunker levels its state history sets (forts_in_history: start or the dated block; live levels are not read here); per border (borders[]) the river that draws it (small or large, with the attack penalty of the river defines; touches = a river meets the border only at a point, estimate) and special crossings of adjacencies.csv (sea strait with the sea province, impassable, canal rule). Use it to see which provinces an objective can be attacked from and to find a way over land; who holds a province is in hoi4_states (a state id query lists its provinces with their controllers). Pure read; no lease, no game memory.","inputSchema":{"type":"object","properties":{"states":{"type":"array","items":{"type":"integer","minimum":1,"maximum":4095},"minItems":1,"maxItems":128}},"required":["states"],"additionalProperties":false}}),
         json!({"name":"hoi4_front_plan","description":"War plan for the named enemy tags (a tag, a comma list or an array): per contiguous border the own and enemy border states, ranked attack axes (cheapest route by terrain, infrastructure, urban and bunkers toward the enemy capital and valuable states, with the states along it), holding-line and second-line states for the other fronts, own divisions per front versus what is missing, and concrete hoi4_army_front / hoi4_army_offensive / hoi4_army_plan suggestions with state ids (add request_id and lease_token). Pure read; visible ownership and own division positions only, vanilla map files; no lease.","inputSchema":{"type":"object","properties":{"enemy":{"type":["string","array"],"items":{"type":"string"},"description":"enemy tag(s), e.g. POL or [\"FRA\",\"BEL\"]"},"max_axes":{"type":"integer","minimum":1,"maximum":6}},"required":["enemy"],"additionalProperties":false}}),
-        json!({"name":"hoi4_encirclement_candidates","description":"Pockets of enemy-controlled states that taking at most max_gap neck states would cut off: the pocket, the neck, the two pincer arms (own state into neck state), divisions needed and available per arm, value (points, industry, manpower, resources) and a score; sea, impassable states and neutral neighbours count as walls. Pure read; no lease.","inputSchema":{"type":"object","properties":{"enemy":{"type":["string","array"],"items":{"type":"string"}},"max_gap":{"type":"integer","minimum":0,"maximum":3},"limit":{"type":"integer","minimum":1,"maximum":20}},"required":["enemy"],"additionalProperties":false}}),
+        json!({"name":"hoi4_encirclement_candidates","description":"Pockets of enemy-controlled states that taking at most max_gap neck states would cut off: the pocket, the neck, the two pincer arms (own state into neck state), divisions needed and available per arm, value (points, industry, manpower, resources) and a score; sea, impassable states and neutral neighbours count as walls. Pure read; no lease.","inputSchema":{"type":"object","properties":{"enemy":{"type":["string","array"],"items":{"type":"string"}},"max_gap":{"type":"integer","minimum":0,"maximum":3},"limit":{"type":"integer","minimum":1,"maximum":20},"host":{"type":"string","minLength":3,"maxLength":6,"description":"volunteers: the country whose war we help (a tag, or ?<index> for a country created in the game); its states are the own side the pincers start from"}},"required":["enemy"],"additionalProperties":false}}),
         json!({"name":"hoi4_war_goal_targets","description":"Which enemy-owned states to demand in the peace conference, ranked by points, industry, manpower and resources with tiers (must_take, worth_taking, optional), resource prizes, contiguous blocks, own cores and which states we already occupy. A read, not an action; the conference cost itself is not modelled. No lease.","inputSchema":{"type":"object","properties":{"enemy":{"type":["string","array"],"items":{"type":"string"}},"limit":{"type":"integer","minimum":1,"maximum":100}},"required":["enemy"],"additionalProperties":false}}),
         json!({"name":"hoi4_events","description":"Open event windows in order (the last is on top) with their title and option texts. Pure read; no lease needed. Each event comes with its full text read from game memory (no screenshot): title, description (markup removed), the leader for leader/operative layouts, and every option text, so the event can be judged from the report alone. option_keys gives, per shown option, the name the event script uses for it (for example my_event.1.b; null when it cannot be told from the event files and the localisation), so a rule or a guide that names an option by its script name finds the right one even when an option is hidden.","inputSchema":{"type":"object","properties":{},"additionalProperties":false}}),
         json!({"name":"hoi4_event_choose","description":"Choose an option of an open event by clicking it: `option` is the 0-based index in listed order, or the option's script key as hoi4_events lists it in option_keys (\"germany.14.a\", or just \"a\"), or its shown text (the list order is not the stacking order: single-option windows over it are acknowledged first; a choice window over it is named in event_covered). Verified when exactly that event window closes.","inputSchema":{"type":"object","properties":{"event":{"type":"string"},"option":{"anyOf":[{"type":"integer","minimum":0,"maximum":7},{"type":"string","minLength":1,"maxLength":200}]},"request_id":{"type":"string"},"lease_token":{"type":"string"}},"required":["event","option","request_id","lease_token"],"additionalProperties":false}}),
@@ -1133,7 +1133,7 @@ pub fn mac_tool_list() -> Vec<Value> {
         json!({"name":"hoi4_construction_order","description":"Reorder or remove one own construction line with its row buttons in the construction panel: action top (Shift+Click on the up arrow), up, down, bottom or remove (the row's close button). `line` is the 0-based index as hoi4_construction_queue lists the lines; the first lines get the civilian factories (15 per line), so put the supply hub or railway the front needs first. Verified by the line's new position in the own queue (or its absence after remove).","inputSchema":{"type":"object","properties":{"line":{"type":"integer","minimum":0,"maximum":127},"action":{"type":"string","enum":["top","up","down","bottom","remove"]},"request_id":{"type":"string"},"lease_token":{"type":"string"}},"required":["line","action","request_id","lease_token"],"additionalProperties":false}}),
         json!({"name":"hoi4_save","description":"Save the running game with the game's own Save dialog (Escape, Save, Save) under the name the game proposes (country and date), overwriting a save of the same name, and verify that a save file was written in the run's userdata/save games. Use it at the end of a campaign segment so the next launch continues exactly from this point (no turns are replayed). The game stays paused if it was paused; a game that was running is unpaused again after the save (resumed:true). The game refuses its Save while an event window is open (events_open). `answer_events:true` (the close of a leg or segment; needs the standing plan) answers the events in the way by the executor's own rule (the plan's event_rules, event_options, event_prefix_options, else option 0, the game's own timeout choice) and tries again, a few rounds; the answer says save_rounds and events_answered, and a save still refused is end_save_refused naming every refusal (never replaced by an autosave).","inputSchema":{"type":"object","properties":{"answer_events":{"type":"boolean"},"request_id":{"type":"string"},"lease_token":{"type":"string"}},"required":["request_id","lease_token"],"additionalProperties":false}}),
         json!({"name":"hoi4_war_risk","description":"Read-only, before justifying or declaring war on `country`: which countries would join that war on its side (its faction, every country guaranteeing it, its overlord and subjects) and which of our borders with them are not held (need a division in every border state and two per state). hoi4_diplomacy_act declare_war refuses with war_would_widen in that case unless accept_widening:true. Memory and map files only; no input.","inputSchema":{"type":"object","properties":{"country":{"type":"string","pattern":"^([A-Z0-9]{3}|\\?[0-9]{1,5})$"}},"required":["country"],"additionalProperties":false}}),
-        json!({"name":"hoi4_diplomacy_act","description":"Take ONE diplomatic action toward a country with the ordinary diplomacy view. Address it by `country` (tag, e.g. POL) or `state_id`. `action` is a canonical key (improve_relations, guarantee, revoke_guarantee, non_aggression_pact, ask_military_access, offer_military_access, revoke_military_access, ask_docking_rights, offer_docking_rights, send_attache, invite_to_faction, join_faction, kick_from_faction, call_to_arms, request_licence_production, start_lend_lease, request_lend_lease, send_volunteers, expeditionary_force, return_expeditions, boost_party_popularity, stage_coup, embargo, justify_war_goal, add_war_goal, cancel_war_goal, declare_war, ...) or an exact row name from hoi4_diplomacy. justify_war_goal / add_war_goal also need `war_goal` (type, e.g. Conquer) and 1..5 `states` by name (preview them first with hoi4_diplomacy). declare_war needs `confirm:\"declare_war\"` and a completed war goal; without one the call is refused with war_goal_required and nothing is sent. Typed refusals before any input: action_not_offered (lists the offered rows), action_disabled, war_goal_required, ai_would_refuse (the game's red cross on the row; pass try_anyway:true to send anyway), nothing_to_change, confirmation_required, dialog_unsupported (dialogs that need choices the tool cannot make yet), war_would_widen (declare_war: the target's faction, guarantors or overlord/subjects border us where the border is not held; lists them; accept_widening:true overrides). The receipt is settled from memory by the one relation, war goal, war or faction membership the action can create or remove (see hoi4_diplomacy_state); an AI refusal is a NotApplied receipt. send_volunteers / recall_volunteers carry `army` (the army whose divisions go) and optionally `division_ids` within it, and go through the in-process module's diplomacy family (the view's own action; HOI4_BACKEND=inprocess until S25-VOLUNTEERS): the game's own check decides (volunteer cap, divisions required, recall lock, war and ideology gates; refused_by_game posts nothing). Air volunteers are a rebase of wings to the receiver's air base (hoi4_air_rebase). Any other key that hoi4_diplomacy catalog:true lists with route in_process (a game action class with no view row the tool reads: air_base_access, offer_air_base_access, naval_blockade, peace_proposal, reduce_autonomy, increase_autonomy, request_access_to_license_production, cancel_licensed_production, or one a later game adds) takes `country` only and goes through the module's diplomacy2 family (HOI4_BACKEND=inprocess until S27-DIPLOMACY-ANY); a key whose shape the module cannot build is refused dialog_unsupported and nothing is sent. justify_war_goal may instead carry `war_goal_key` (the game's own key from common/wargoals, e.g. take_state, annex_everything, topple_government) and `state_ids` (the states a take-state goal names; none for a goal on the whole country): the module's diplomacy2 family then builds the justification by the action's own constructor and the game's own check decides (HOI4_BACKEND=inprocess until S27-DIPLOMACY-ANY). expeditionary_force with `army` (and optionally `division_ids`) goes the same way as send_volunteers, through the diplomacy2 family. request_licence_production with `equipment` (1..16 of the licensor's design names or equipment type keys, as the licence dialog lists the licensor's designs; a type key picks its newest design) and call_to_arms / join_allies with `enemy` (the tag whose war the ally is called into or joins) go through the diplomacy2 family too (HOI4_BACKEND=inprocess until their live step passes): the game's own check decides. start_lend_lease with `lend_lease` (1..16 rows of {equipment: one of our design names or an equipment type key, amount, per: month (whole units each month, the default), share (a percentage of our production of it) or once (whole units once)}) fills the lend-lease dialog's rows and goes through the module's diplomacy family (HOI4_BACKEND=inprocess until its live step passes): the game's own check decides (stock, relations); fuel rows are not built. action faction_goal sets a goal of our faction (we lead it): `faction_goal` is the goal's key or localised name from common/factions/goals (so mods work; list:true lists key, name, category, group and available (the game's own check for setting it now, asked through the faction family without posting; null without it), available goals first, and changes nothing); action become_spymaster makes us the faction's spymaster. Both go only through the in-process module's faction family (no mouse path; HOI4_BACKEND=inprocess until S32-FACTION): the game's own check decides (a faction, the goal available to it, a free slot of its category, the initiative; an empty spymaster slot), refused_by_game_check posts nothing and is the reply (never action_unconfirmed); faction_goal_unknown names the closest keys; goal_in_list is the module's read-back of the faction's goal list. action faction_intel_slot puts one of our political advisors into a slot of the faction's intelligence: `intel_slot` (spymaster, head_of_cryptology, head_of_counter_intelligence, head_of_operations) and `advisor` (the character's key; only a political advisor with a trait the defines list in FACTION_INTELLIGENCE_ALLOWED_ADVISOR_TRAIT, from the game files, so mods work; list:true lists them, advisor_not_allowed otherwise); action faction_program adds our special project `facility` (its id from hoi4_special_projects) to the faction's joint research; action faction_attach_scientist attaches our `scientist` (character id) to our joint research `facility`. These go only through the module's faction2 family (no mouse path; HOI4_BACKEND=inprocess until S36-FACTION2): the game's own check decides (a faction, the slot free or ours, the faction initiative), refused_by_game_check posts nothing; read_back is the module's read of the slot record or the joint research list.","inputSchema":{"type":"object","properties":{"faction_goal":{"type":"string","maxLength":128},"list":{"type":"boolean"},"intel_slot":{"type":"string","enum":["spymaster","head_of_cryptology","head_of_counter_intelligence","head_of_operations"]},"advisor":{"type":"string","pattern":"^[A-Za-z0-9_]{1,63}$"},"facility":{"type":"integer","minimum":0},"scientist":{"type":"integer","minimum":0},"country":{"type":"string","pattern":"^([A-Z0-9]{3}|\\?[0-9]{1,5})$"},"equipment":{"type":"array","items":{"type":"string","minLength":1,"maxLength":128},"minItems":1,"maxItems":16},"lend_lease":{"type":"array","items":{"type":"object","properties":{"equipment":{"type":"string","minLength":1,"maxLength":128},"amount":{"type":"number","exclusiveMinimum":0},"per":{"type":"string","enum":["month","share","once"]}},"required":["equipment","amount"],"additionalProperties":false},"minItems":1,"maxItems":16},"enemy":{"type":"string","pattern":"^([A-Z0-9]{3}|\\?[0-9]{1,5})$"},"army":{"type":"string"},"division_ids":{"type":"array","items":{"type":"string"},"minItems":1,"maxItems":64},"state_id":{"type":"integer","minimum":1,"maximum":4095},"action":{"type":"string"},"war_goal":{"type":"string"},"war_goal_key":{"type":"string","pattern":"^[A-Za-z0-9_]{1,39}$"},"state_ids":{"type":"array","items":{"type":"integer","minimum":1,"maximum":100000},"maxItems":64},"states":{"type":"array","items":{"type":"string"},"maxItems":5},"try_anyway":{"type":"boolean"},"accept_widening":{"type":"boolean"},"confirm":{"type":"string"},"request_id":{"type":"string"},"lease_token":{"type":"string"}},"required":["action","request_id","lease_token"],"additionalProperties":false}}),
+        json!({"name":"hoi4_diplomacy_act","description":"Take ONE diplomatic action toward a country with the ordinary diplomacy view. Address it by `country` (tag, e.g. POL) or `state_id`. `action` is a canonical key (improve_relations, guarantee, revoke_guarantee, non_aggression_pact, ask_military_access, offer_military_access, revoke_military_access, ask_docking_rights, offer_docking_rights, send_attache, invite_to_faction, join_faction, kick_from_faction, call_to_arms, request_licence_production, start_lend_lease, request_lend_lease, send_volunteers, expeditionary_force, return_expeditions, boost_party_popularity, stage_coup, embargo, justify_war_goal, add_war_goal, cancel_war_goal, declare_war, ...) or an exact row name from hoi4_diplomacy. justify_war_goal / add_war_goal also need `war_goal` (type, e.g. Conquer) and 1..5 `states` by name (preview them first with hoi4_diplomacy). declare_war needs `confirm:\"declare_war\"` and a completed war goal; without one the call is refused with war_goal_required and nothing is sent. Typed refusals before any input: action_not_offered (lists the offered rows), action_disabled, war_goal_required, ai_would_refuse (the game's red cross on the row; pass try_anyway:true to send anyway), nothing_to_change, confirmation_required, dialog_unsupported (dialogs that need choices the tool cannot make yet), war_would_widen (declare_war: the target's faction, guarantors or overlord/subjects border us where the border is not held; lists them; accept_widening:true overrides). The receipt is settled from memory by the one relation, war goal, war or faction membership the action can create or remove (see hoi4_diplomacy_state); an AI refusal is a NotApplied receipt. send_volunteers / recall_volunteers carry `army` (the army whose divisions go) and optionally `division_ids` within it, and go through the in-process module's diplomacy family (the view's own action; HOI4_BACKEND=inprocess until S25-VOLUNTEERS): the game's own check decides (volunteer cap, divisions required, recall lock, war and ideology gates; refused_by_game posts nothing). Air volunteers are a rebase of wings to the receiver's air base (hoi4_air_rebase), asked for with the land send (air:true ticks the dialog's Send Air Volunteers box). Any other key that hoi4_diplomacy catalog:true lists with route in_process (a game action class with no view row the tool reads: air_base_access, offer_air_base_access, naval_blockade, peace_proposal, reduce_autonomy, increase_autonomy, request_access_to_license_production, cancel_licensed_production, or one a later game adds) takes `country` only and goes through the module's diplomacy2 family (HOI4_BACKEND=inprocess until S27-DIPLOMACY-ANY); a key whose shape the module cannot build is refused dialog_unsupported and nothing is sent. justify_war_goal may instead carry `war_goal_key` (the game's own key from common/wargoals, e.g. take_state, annex_everything, topple_government) and `state_ids` (the states a take-state goal names; none for a goal on the whole country): the module's diplomacy2 family then builds the justification by the action's own constructor and the game's own check decides (HOI4_BACKEND=inprocess until S27-DIPLOMACY-ANY). expeditionary_force with `army` (and optionally `division_ids`) goes the same way as send_volunteers, through the diplomacy2 family. request_licence_production with `equipment` (1..16 of the licensor's design names or equipment type keys, as the licence dialog lists the licensor's designs; a type key picks its newest design) and call_to_arms / join_allies with `enemy` (the tag whose war the ally is called into or joins) go through the diplomacy2 family too (HOI4_BACKEND=inprocess until their live step passes): the game's own check decides. start_lend_lease with `lend_lease` (1..16 rows of {equipment: one of our design names or an equipment type key, amount, per: month (whole units each month, the default), share (a percentage of our production of it) or once (whole units once)}) fills the lend-lease dialog's rows and goes through the module's diplomacy family (HOI4_BACKEND=inprocess until its live step passes): the game's own check decides (stock, relations); fuel rows are not built. action faction_goal sets a goal of our faction (we lead it): `faction_goal` is the goal's key or localised name from common/factions/goals (so mods work; list:true lists key, name, category, group and available (the game's own check for setting it now, asked through the faction family without posting; null without it), available goals first, and changes nothing); action become_spymaster makes us the faction's spymaster. Both go only through the in-process module's faction family (no mouse path; HOI4_BACKEND=inprocess until S32-FACTION): the game's own check decides (a faction, the goal available to it, a free slot of its category, the initiative; an empty spymaster slot), refused_by_game_check posts nothing and is the reply (never action_unconfirmed); faction_goal_unknown names the closest keys; goal_in_list is the module's read-back of the faction's goal list. action faction_intel_slot puts one of our political advisors into a slot of the faction's intelligence: `intel_slot` (spymaster, head_of_cryptology, head_of_counter_intelligence, head_of_operations) and `advisor` (the character's key; only a political advisor with a trait the defines list in FACTION_INTELLIGENCE_ALLOWED_ADVISOR_TRAIT, from the game files, so mods work; list:true lists them, advisor_not_allowed otherwise); action faction_program adds our special project `facility` (its id from hoi4_special_projects) to the faction's joint research; action faction_attach_scientist attaches our `scientist` (character id) to our joint research `facility`. These go only through the module's faction2 family (no mouse path; HOI4_BACKEND=inprocess until S36-FACTION2): the game's own check decides (a faction, the slot free or ours, the faction initiative), refused_by_game_check posts nothing; read_back is the module's read of the slot record or the joint research list.","inputSchema":{"type":"object","properties":{"faction_goal":{"type":"string","maxLength":128},"list":{"type":"boolean"},"intel_slot":{"type":"string","enum":["spymaster","head_of_cryptology","head_of_counter_intelligence","head_of_operations"]},"advisor":{"type":"string","pattern":"^[A-Za-z0-9_]{1,63}$"},"facility":{"type":"integer","minimum":0},"scientist":{"type":"integer","minimum":0},"country":{"type":"string","pattern":"^([A-Z0-9]{3}|\\?[0-9]{1,5})$"},"equipment":{"type":"array","items":{"type":"string","minLength":1,"maxLength":128},"minItems":1,"maxItems":16},"lend_lease":{"type":"array","items":{"type":"object","properties":{"equipment":{"type":"string","minLength":1,"maxLength":128},"amount":{"type":"number","exclusiveMinimum":0},"per":{"type":"string","enum":["month","share","once"]}},"required":["equipment","amount"],"additionalProperties":false},"minItems":1,"maxItems":16},"enemy":{"type":"string","pattern":"^([A-Z0-9]{3}|\\?[0-9]{1,5})$"},"army":{"type":"string"},"air":{"type":"boolean","description":"send_volunteers: tick the send dialog's Send Air Volunteers box (the permission to rebase our air wings to the receiver's bases; the wings then go with hoi4_air_rebase host). In-process only: the box is the byte the action's own serializer writes, found per build by the module's scan (air_off); without it on this build the send is refused and nothing is posted"},"division_ids":{"type":"array","items":{"type":"string"},"minItems":1,"maxItems":64},"state_id":{"type":"integer","minimum":1,"maximum":4095},"action":{"type":"string"},"war_goal":{"type":"string"},"war_goal_key":{"type":"string","pattern":"^[A-Za-z0-9_]{1,39}$"},"state_ids":{"type":"array","items":{"type":"integer","minimum":1,"maximum":100000},"maxItems":64},"states":{"type":"array","items":{"type":"string"},"maxItems":5},"try_anyway":{"type":"boolean"},"accept_widening":{"type":"boolean"},"confirm":{"type":"string"},"request_id":{"type":"string"},"lease_token":{"type":"string"}},"required":["action","request_id","lease_token"],"additionalProperties":false}}),
         commanders::tool(),
         supply::tool(),
         template_get::tool(),
@@ -2431,7 +2431,16 @@ impl MacClock {
             name,
             "hoi4_front_plan" | "hoi4_encirclement_candidates" | "hoi4_war_goal_targets"
         ) {
-            allowed(args, &["enemy", "enemies", "max_axes", "max_gap", "limit"])?;
+            allowed(
+                args,
+                &["enemy", "enemies", "max_axes", "max_gap", "limit", "host"],
+            )?;
+            if name != "hoi4_encirclement_candidates" && args.contains_key("host") {
+                return Err(Error::new(
+                    "invalid_arguments",
+                    "host is taken by hoi4_encirclement_candidates only",
+                ));
+            }
             let exe = &process
                 .identity()
                 .ok_or_else(|| Error::new("map_data_unavailable", "Game identity unavailable"))?
@@ -4254,11 +4263,20 @@ impl MacClock {
                     "army",
                     "division_ids",
                     "try_anyway",
+                    "air",
                     "request_id",
                     "lease_token",
                 ],
             )?;
             volunteers::allowed_mode(inproc::mode())?;
+            // builder 241: the send dialog's "Send Air Volunteers" box (the permission to rebase air wings to the
+            // receiver's bases is asked with the land send)
+            let air = match args.get("air") {
+                None | Some(Value::Null) => false,
+                Some(v) => v
+                    .as_bool()
+                    .ok_or_else(|| Error::new("invalid_arguments", "air must be true or false"))?,
+            };
             let action = volunteers::Action::from_key(string(args, "action")?)
                 .ok_or_else(|| Error::new("invalid_arguments", "not a volunteers action"))?;
             let country = string(args, "country")?;
@@ -4363,8 +4381,11 @@ impl MacClock {
                     ),
                 ));
             }
-            let what = json!({"kind":"volunteers","action":action.op(),"country":country,"army":army,
+            let mut what = json!({"kind":"volunteers","action":action.op(),"country":country,"army":army,
                 "divisions":divisions.len()});
+            if air {
+                what["air"] = json!(true);
+            }
             // engineer 134: the ids of the divisions asked (the not-sent ones are named back), and the game's own rules
             let asked_ids: Vec<String> = ui::read(process, |r, _| {
                 divisions
@@ -4427,13 +4448,13 @@ impl MacClock {
                 let ch = route
                     .as_mut()
                     .ok_or_else(|| Error::new("in_process_unavailable", "no channel"))?;
-                let mut res = volunteers::post(ch, action, tag_index, &divisions);
+                let mut res = volunteers::post(ch, action, tag_index, &divisions, air);
                 // engineer 134: a first group the cap no longer fits whole: the game's check on one division decides
                 if action == volunteers::Action::Send
                     && divisions.len() > 1
                     && matches!(&res, Err(e) if e.code == "refused_by_game")
                 {
-                    res = volunteers::post(ch, action, tag_index, &divisions[..1]);
+                    res = volunteers::post(ch, action, tag_index, &divisions[..1], air);
                     if res.is_ok() {
                         posted_n.set(1);
                     }
@@ -9779,10 +9800,29 @@ impl MacClock {
                 }
             };
             let retry = actions.receipt_exists(id);
-            if !retry {
+            // builder 241: an army abroad (volunteers) has no card in the bar: its execute or stop
+            // goes by command (family orders: COrderExecuteCommand on the whole plan), never by
+            // clicks on other cards looking for it (pr193a: 'Legion Condor executes its front'
+            // answered "Army card not shown" six times from 1936.08 to 1937.01)
+            let abroad = ui::read(process, |r, i| armies::abroad(r, i, army)).unwrap_or(false);
+            let mut exec_route = if abroad {
+                Some(inproc::route("orders").ok_or_else(|| {
+                    Error::new(
+                        "army_abroad_no_card",
+                        format!(
+                            "{army} stands abroad (its divisions are in another country's list) and has no card in the bar; its plan is executed by command (in-process family orders), which is not usable here{}",
+                            inproc::os_unavailable().map(|r| format!(": {r}")).unwrap_or_default()
+                        ),
+                    )
+                })?)
+            } else {
+                None
+            };
+            if !retry && exec_route.is_none() {
                 self.keys.preflight()?;
             }
             let action = json!({"kind":"army_plan","army":army,"execute":run});
+            let module_reply: std::cell::RefCell<Value> = std::cell::RefCell::new(Value::Null);
             let mut settle = || {
                 let now = state()?;
                 let unexecuted = if now == run { idle()? } else { Vec::new() };
@@ -9798,13 +9838,23 @@ impl MacClock {
             };
             let mut dispatch = || {
                 authority.authorize(token, &epoch)?;
+                if let Some(ch) = exec_route.as_mut() {
+                    let reply = execute_in_process(process, ch, army, run)?;
+                    *module_reply.borrow_mut() = reply;
+                    return Ok(());
+                }
                 armies::execute(process, keys, army, run)
             };
             let receipt = actions.execute(id, &epoch, action, &mut settle, &mut dispatch)?;
-            return Ok(match mode_receipt {
+            let mut out = match mode_receipt {
                 Some(mode) => json!({"receipt":receipt,"mode_receipt":mode}),
                 None => json!({"receipt":receipt}),
-            });
+            };
+            let reply = module_reply.borrow().clone();
+            if !reply.is_null() {
+                out["in_process"] = reply;
+            }
+            return Ok(out);
         }
         if name == "hoi4_army_front" {
             allowed(
@@ -11133,6 +11183,10 @@ struct FrontStated {
     /// engineer 231: the country whose side of the border the front stands on (default the player): the volunteers'
     /// host, so their army holds the host's front against its enemy
     host: Option<String>,
+    /// builder 241: with a host, the state the front faces (`state_id`): when that country holds it,
+    /// the line runs along that state only (a force abroad attacks one state at a time, as our own
+    /// armies do), else along the whole border
+    facing: Option<i32>,
     parent: Option<i32>,
     replace: Option<i32>,
 }
@@ -11253,10 +11307,16 @@ fn front_stated(args: &serde_json::Map<String, Value>) -> Result<Option<FrontSta
     if provinces.is_none() && against.is_none() {
         return Ok(None);
     }
+    let facing = host
+        .as_ref()
+        .and_then(|_| args.get("state_id"))
+        .and_then(Value::as_i64)
+        .map(|v| v as i32);
     Ok(Some(FrontStated {
         provinces,
         against: against.map(|t| (t, own_states)),
         host,
+        facing,
         parent,
         replace,
     }))
@@ -11698,6 +11758,51 @@ fn assign_order_in_process(
 /// (orders2.new_root, bound to the theatre front section holding the chain) per chain (or one orders.set_path on
 /// `replace_order`, the first chain).
 /// The journal's settle (one more battle-plan order on the army, from the external read) stays the authority.
+/// builder 241: execute (`run`) or stop the whole battle plan of `army` by command (family orders,
+/// `orders.execute` with order id 0), for an army with no card in the bar (volunteers abroad). The
+/// game's own check decides; the caller reads the plan back (armies::executing reads the plan's
+/// orders when the card is not shown).
+fn execute_in_process(
+    process: &dyn Process,
+    ch: &mut inproc::Channel,
+    army: &str,
+    run: bool,
+) -> Result<Value> {
+    if ui::read(process, |r, i| armies::orders(r, i, army))? == 0 {
+        return Err(Error::new(
+            "invalid_target",
+            "This army has no battle plan; draw a front line first",
+        ));
+    }
+    let group = ui::read(process, |r, i| armies::group_address(r, i, army))?;
+    let req = inproc_orders::request("orders.execute", group, 0, &[], None, Some(i64::from(run)))?;
+    let reply = ch.orders_post(req)?;
+    if inproc::game_refused(&reply) {
+        return Err(Error::new(
+            "execute_refused",
+            format!(
+                "the game's own check refused the {}: {}",
+                if run { "execute" } else { "stop" },
+                reply["reason"].as_str().unwrap_or("?")
+            ),
+        ));
+    }
+    if !inproc::all_posted(&reply) {
+        return Err(Error::new(
+            "inproc_refused",
+            format!(
+                "the module did not post the {}: {}",
+                if run { "execute" } else { "stop" },
+                reply["reason"]
+                    .as_str()
+                    .or(reply["error"].as_str())
+                    .unwrap_or("?")
+            ),
+        ));
+    }
+    Ok(reply)
+}
+
 fn front_in_process(
     process: &dyn Process,
     ch: &mut inproc::Channel,
@@ -11734,6 +11839,7 @@ fn front_in_process(
                     tag,
                     own.as_deref(),
                     st.host.as_deref(),
+                    st.facing,
                 ) {
                     Ok(c) => all.extend(c),
                     Err(e) if e.code == "no_border" && tags.len() > 1 => none.push(tag.clone()),

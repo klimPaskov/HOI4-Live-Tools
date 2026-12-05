@@ -911,6 +911,9 @@ pub struct State {
     war_stage: HashMap<String, u8>,
     /// The war step runs as the opening pass: it only draws the lines of armies that have none.
     war_lines_only: bool,
+    /// builder 241: the war step runs for a force abroad (volunteers): the host's tag and its
+    /// enemies. `act` states the force's land orders on the host's side (see `abroad_args`).
+    war_host: Option<(String, Vec<String>)>,
     /// Armies given a war order (sent or failed) in this tick: a burst gives each army at most
     /// one order per tick and goes on to the next (not persisted).
     war_tick: HashSet<String>,
@@ -988,6 +991,9 @@ pub struct State {
     act_basis: Option<String>,
     /// The encirclement operation: the pocket, its arms, the ring, pockets given up.
     encircle: plan_encircle::Memory,
+    /// builder 241: the encirclement memory of the war a force of ours fights abroad (volunteers): one operation at a
+    /// time per war, so a pocket at home and one in the host's war never end each other's.
+    encircle_abroad: plan_encircle::Memory,
     /// Army moves: the commitment rule, the budget and each move's reason.
     moves: Moves,
     /// divisions disbanded by the `disband` stage
@@ -1844,6 +1850,7 @@ impl Default for State {
             war_assign: HashMap::new(),
             war_stage: HashMap::new(),
             war_lines_only: false,
+            war_host: None,
             war_tick: HashSet::new(),
             war_bursting: false,
             war_active: false,
@@ -1880,6 +1887,7 @@ impl Default for State {
             flips: Default::default(),
             act_basis: None,
             encircle: Default::default(),
+            encircle_abroad: Default::default(),
             moves: Moves::default(),
             disbanded: 0,
             undisbandable: HashSet::new(),
@@ -2496,6 +2504,9 @@ impl State {
         }
         // An army an operation owns takes land orders from that operation only.
         let mut args = args;
+        if let Some((host, enemies)) = &self.war_host {
+            abroad_args(tools, host, enemies, name, &mut args);
+        }
         if !self.op_acting {
             if let Some(why) = plan_operation::guard(&self.op_owned, name, &mut args) {
                 self.last_ok = Some(false);
@@ -12744,12 +12755,171 @@ pub(crate) fn land_orders(plan: &Value) -> bool {
     plan["war"]["land_orders"] != json!(false)
 }
 
+/// builder 241: a force of ours abroad (volunteers) in its host's war: the host's tag, the host's
+/// enemies and the armies of the force. It fights through the war step itself.
+pub(super) struct Abroad {
+    pub(super) host: String,
+    pub(super) enemies: Vec<String>,
+    pub(super) armies: HashSet<String>,
+}
+
+/// The war keys a force abroad does NOT take from the plan's own war: they name our war (its
+/// enemies, the side we prepare against, axes, the theatre, guard posts, reserves, strikes) or
+/// need the army card in our bar (the execution mode, the trucks), which an army abroad lacks.
+const ABROAD_DROPPED: [&str; 16] = [
+    "enemies",
+    "prepare_against",
+    "axes",
+    "theatre",
+    "guards",
+    "guard_states",
+    "reserve",
+    "strike",
+    "motorization",
+    "execution",
+    "stall_rush",
+    "posture",
+    "supply_first",
+    "land_orders",
+    "vp_targets",
+    "min_army",
+];
+
+/// builder 241: the plan the war step reads for a force abroad: our plan's war rules (rests,
+/// supply limits, planning wait, stall answers, pockets, encirclement), with the host as the side
+/// whose land is "own", the host's enemies as the enemies, every army of the force driven (one
+/// division is an army too), and no railway or truck lever (the host's network, not ours).
+pub(super) fn abroad_plan(plan: &Value, ab: &Abroad) -> Value {
+    let mut cfg = plan["war"].as_object().cloned().unwrap_or_default();
+    for k in ABROAD_DROPPED {
+        cfg.remove(k);
+    }
+    cfg.insert("me".into(), json!(ab.host));
+    cfg.insert("enemies".into(), json!(ab.enemies));
+    cfg.insert("min_army".into(), json!(1));
+    cfg.insert("posture".into(), json!("attack"));
+    cfg.insert("supply_first".into(), json!(false));
+    cfg.insert("supply_relief".into(), json!(false));
+    json!({"war": Value::Object(cfg)})
+}
+
+/// builder 241: one pass of the war step for a force abroad (plan_volunteers.rs calls it each
+/// volunteers pass once the force has arrived). Its orders are the operation's own (the force's
+/// ownership lets them through) and are stated on the host's side of the map (`abroad_args`).
+pub(super) fn war_abroad(
+    state: &mut State,
+    tools: &dyn Tools,
+    plan: &Value,
+    lease: &str,
+    now: GameHour,
+    ab: &Abroad,
+) -> Result<Option<String>> {
+    let side = abroad_plan(plan, ab);
+    let lines_only = std::mem::replace(&mut state.war_lines_only, false);
+    let acting = std::mem::replace(&mut state.op_acting, true);
+    let host = state
+        .war_host
+        .replace((ab.host.clone(), ab.enemies.clone()));
+    std::mem::swap(&mut state.encircle, &mut state.encircle_abroad);
+    let out = war_step_in(state, tools, &side, lease, now, Some(ab));
+    std::mem::swap(&mut state.encircle, &mut state.encircle_abroad);
+    state.war_host = host;
+    state.op_acting = acting;
+    state.war_lines_only = lines_only;
+    out
+}
+
+/// builder 241: a land order of a force abroad, stated on the host's side. The war step names a
+/// state; an army abroad has no card in our bar, so its front and offensive go by command:
+/// - a front toward state T: along the host's border with T's controller, facing T
+///   (`against` + `host`; the tool narrows the line to T when T is that country's);
+/// - an offensive into state T: its target line is T's provinces an enemy of the host controls,
+///   along the state's longer side (`target_provinces`).
+fn abroad_args(tools: &dyn Tools, host: &str, enemies: &[String], name: &str, args: &mut Value) {
+    let Some(target) = args["state_id"].as_i64() else {
+        return;
+    };
+    let read = || {
+        tools
+            .call("hoi4_states", &json!({"query": target.to_string()}))
+            .ok()
+            .and_then(|v| list(&v, "states").first().cloned())
+    };
+    match name {
+        "hoi4_army_front" if args.get("against").is_none() && args.get("provinces").is_none() => {
+            let controller = read()
+                .map(|r| text(&r["controller"]).to_string())
+                .unwrap_or_default();
+            args["against"] = if enemies.contains(&controller) {
+                json!(controller)
+            } else {
+                json!(enemies)
+            };
+            args["host"] = json!(host);
+        }
+        "hoi4_army_offensive" if args.get("target_provinces").is_none() => {
+            if let Some(line) = read().and_then(|r| abroad_line(&r, enemies)) {
+                args["target_provinces"] = json!(line);
+                if let Some(o) = args.as_object_mut() {
+                    o.remove("province_id");
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
+/// The provinces of one state (a `hoi4_states` row of one id) that `enemies` control, in drawing
+/// order along the state's longer side; None when no enemy holds any of them.
+fn abroad_line(row: &Value, enemies: &[String]) -> Option<Vec<i64>> {
+    let mut held: Vec<(i64, f64, f64)> = list(row, "provinces")
+        .iter()
+        .filter(|p| enemies.iter().any(|e| e == text(&p["controller"])))
+        .filter_map(|p| {
+            Some((
+                p["province"].as_i64()?,
+                p["x"].as_f64().unwrap_or(0.0),
+                p["z"].as_f64().unwrap_or(0.0),
+            ))
+        })
+        .collect();
+    if held.is_empty() {
+        return None;
+    }
+    let span = |f: fn(&(i64, f64, f64)) -> f64| {
+        let (lo, hi) = held
+            .iter()
+            .map(f)
+            .fold((f64::MAX, f64::MIN), |(a, b), v| (a.min(v), b.max(v)));
+        hi - lo
+    };
+    if span(|p| p.1) >= span(|p| p.2) {
+        held.sort_by(|a, b| a.1.total_cmp(&b.1));
+    } else {
+        held.sort_by(|a, b| a.2.total_cmp(&b.2));
+    }
+    Some(held.into_iter().map(|p| p.0).collect())
+}
+
 fn war_step(
     state: &mut State,
     tools: &dyn Tools,
     plan: &Value,
     lease: &str,
     now: GameHour,
+) -> Result<Option<String>> {
+    war_step_in(state, tools, plan, lease, now, None)
+}
+
+/// The war step; `abroad` names a force of ours in its host's war (`war_abroad`), else the
+/// country's own war.
+fn war_step_in(
+    state: &mut State,
+    tools: &dyn Tools,
+    plan: &Value,
+    lease: &str,
+    now: GameHour,
+    abroad: Option<&Abroad>,
 ) -> Result<Option<String>> {
     let cfg = &plan["war"];
     if !land_orders(plan) {
@@ -12799,7 +12969,12 @@ fn war_step(
     // The plan's enemies count only while at war with them (live 8 Nov 2026: after the peace
     // the executor still sent "stalled" moves into Ethiopia). Best effort: without a validated
     // war list the plan's names stand.
-    let wars_read = tools.call("hoi4_wars", &json!({})).ok();
+    // (a force abroad fights its host's enemies: our own war read says nothing of that war)
+    let wars_read = if abroad.is_some() {
+        None
+    } else {
+        tools.call("hoi4_wars", &json!({})).ok()
+    };
     if let Some(wars) = &wars_read {
         let w = &wars["wars"];
         if w["validated"] == json!(true) {
@@ -12834,7 +13009,7 @@ fn war_step(
             !enemies.is_empty()
         }
     };
-    if !lines_only {
+    if !lines_only && abroad.is_none() {
         let active = !pre_war && !enemies.is_empty();
         if active != state.war_active {
             state.inputs_changed();
@@ -12843,7 +13018,7 @@ fn war_step(
     }
     // Objective strikes (`war.strike`): once on, the step owns the driven armies and the rest of
     // the war step (battle plans, rests, pocket fall-back, stall answers) does not run.
-    if !lines_only && !pre_war {
+    if !lines_only && !pre_war && abroad.is_none() {
         if let Some(done) =
             plan_strike::step(state, tools, plan, lease, &me, &enemies, &reserve, now)?
         {
@@ -12947,8 +13122,22 @@ fn war_step(
         }
     }
     let mut roster = tools.call("hoi4_armies", &json!({}))?;
-    // the armies an operation owns take no order from the war step (strike, guard, retake)
-    plan_operation::hide_owned(state, &mut roster);
+    // every army that stands, driven or not: the war memory of the others is kept (builder 241: a
+    // pass for a force abroad sees only that force, and our own pass hides the owned armies)
+    let standing_all: HashSet<String> = list(&roster, "armies")
+        .iter()
+        .map(|a| text(&a["army"]).to_string())
+        .collect();
+    match abroad {
+        // a force abroad: only its own armies are driven
+        Some(ab) => {
+            if let Some(rows) = roster["armies"].as_array_mut() {
+                rows.retain(|a| ab.armies.contains(text(&a["army"])));
+            }
+        }
+        // the armies an operation owns take no order from the war step (strike, guard, retake)
+        None => plan_operation::hide_owned(state, &mut roster),
+    }
     let mut vp_rows: HashMap<i64, Value> = HashMap::new();
     let mut load: HashMap<i32, usize> = HashMap::new();
     for target in state.war_assign.values() {
@@ -13104,10 +13293,7 @@ fn war_step(
             state.war_guard.insert(n, post);
         }
     }
-    let present: HashSet<String> = list(&roster, "armies")
-        .iter()
-        .map(|a| text(&a["army"]).to_string())
-        .collect();
+    let present = standing_all;
     state.war_guard.retain(|n, _| present.contains(n));
     plan_war::forget_absent(state, &present);
     for (n, p) in &state.war_guard {
@@ -13378,6 +13564,7 @@ fn war_step(
             tools,
             plan,
             &plan_encircle::Ctx {
+                host: abroad.map(|a| a.host.as_str()),
                 enemies: &tags,
                 held: &enemy_held,
                 armies: &cands,
@@ -21722,6 +21909,60 @@ mod tests {
         assert!(
             sent.iter()
                 .any(|c| c[1]["source"] == "Panzergruppe Ost" && c[1]["target"] == "Armee Mitte"),
+            "{sent:?}"
+        );
+    }
+
+    #[test]
+    fn the_operation_refresh_keeps_the_volunteer_force_owned() {
+        // pr193a (bins/v1201-film193e, 1936.11.19): the operation step's own refresh replaced the
+        // ownership map without the volunteer force (no operation had started yet), and in the same
+        // tick the armies step merged Legion Condor II into Legion Condor and the idle-hold step
+        // gave Legion Condor II an area defence in Galicia ("state 171 is not controlled by the
+        // player"). The refresh now always carries the volunteer forces.
+        struct Roster(RefCell<Vec<Value>>);
+        impl Tools for Roster {
+            fn call(&self, name: &str, args: &Value) -> Result<Value> {
+                match name {
+                    "hoi4_wars" => Ok(json!({"wars": {"validated": true, "enemies": []}})),
+                    "hoi4_armies" => Ok(json!({"unassigned_by_state": [], "armies": [
+                        {"army": "Legion Condor", "division_count": 1, "commander": "Ewald von Kleist"},
+                        {"army": "Legion Condor II", "division_count": 1, "commander": "Friedrich Paulus"},
+                        {"army": "Armee Mitte", "division_count": 20, "commander": "Günther von Kluge"}]})),
+                    "hoi4_army_merge" | "hoi4_army_split" => {
+                        self.0.borrow_mut().push(json!([name, args]));
+                        Ok(json!({"receipt": {"status": "Verified"}}))
+                    }
+                    _ => Ok(json!({})),
+                }
+            }
+        }
+        let plan = json!({"armies": {"max": 24, "min_divisions": 3, "min_for_general": 3},
+            "operations": [{"id": "op_poland", "prepare_from": "date >= 1939.7.15",
+                "formations": [{"army": "Armee Mitte", "role": "line"}]}],
+            "volunteers": [{"id": "vol_spain_land", "target": "SPR", "kind": "land", "why": "t",
+                "when": "date >= 1936.7.1", "form": {"templates": ["Panzer-Division"], "divisions": 1,
+                "armies": [{"army": "Legion Condor"}, {"army": "Legion Condor II"}],
+                "group": {"name": "Condor"}}}]});
+        let tools = Roster(RefCell::new(vec![]));
+        let mut state = State::default();
+        // the tick's own map first (run), then the operation step's refresh one game day on
+        plan_operation::refresh(&mut state, &tools, &plan, START);
+        plan_volunteers::own(&mut state, &plan);
+        plan_operation::refresh(&mut state, &tools, &plan, START + DAY);
+        for army in ["Legion Condor", "Legion Condor II", "Condor"] {
+            assert_eq!(
+                state.op_owned.get(army).map(String::as_str),
+                Some("volunteers:vol_spain_land"),
+                "{army}: {:?}",
+                state.op_owned
+            );
+        }
+        let _ = armies_step(&mut state, &tools, &plan, "l", START + DAY).unwrap();
+        let sent = tools.0.borrow();
+        assert!(
+            sent.iter()
+                .all(|c| !c.to_string().contains("Legion Condor")),
             "{sent:?}"
         );
     }

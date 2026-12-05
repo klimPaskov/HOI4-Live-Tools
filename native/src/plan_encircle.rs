@@ -139,7 +139,10 @@ pub(super) struct Cand {
 
 /// What the war step knows this tick.
 pub(super) struct Ctx<'a> {
-    /// enemy tags at war with the player
+    /// builder 241: the country whose war a force abroad fights (volunteers): the pockets are read
+    /// from its side; None for our own war
+    pub host: Option<&'a str>,
+    /// enemy tags at war with the player (or with the host)
     pub enemies: &'a [String],
     /// states an enemy controls
     pub held: &'a HashSet<i32>,
@@ -346,30 +349,38 @@ pub(super) fn step(
 }
 
 /// The candidate read for the enemies at war (tags only), or why it failed.
-fn read(tools: &dyn Tools, cfg: &Cfg, enemies: &[String]) -> std::result::Result<Value, String> {
+fn read(
+    tools: &dyn Tools,
+    cfg: &Cfg,
+    enemies: &[String],
+    host: Option<&str>,
+) -> std::result::Result<Value, String> {
     let tags: Vec<&String> = enemies
         .iter()
         .filter(|t| {
-            t.len() == 3
+            (t.len() == 3
                 && t.bytes()
-                    .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit())
+                    .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit()))
+                // builder 241: a country the game created (`?<index>`)
+                || (t.len() > 1 && t.starts_with('?') && t[1..].bytes().all(|b| b.is_ascii_digit()))
         })
-        .take(32)
+        .take(8)
         .collect();
     if tags.is_empty() {
         return Err("no enemy at war".into());
     }
+    let mut args = json!({"enemy": tags, "max_gap": cfg.max_gap, "limit": 8});
+    if let Some(h) = host {
+        args["host"] = json!(h);
+    }
     tools
-        .call(
-            "hoi4_encirclement_candidates",
-            &json!({"enemy": tags, "max_gap": cfg.max_gap, "limit": 8}),
-        )
+        .call("hoi4_encirclement_candidates", &args)
         .map_err(|e| e.to_string())
 }
 
 /// Look for the best pocket the armies can close now, and start the operation on it.
 fn scan(state: &mut State, tools: &dyn Tools, cfg: &Cfg, ctx: &Ctx) -> Result<()> {
-    let read = match read(tools, cfg, ctx.enemies) {
+    let read = match read(tools, cfg, ctx.enemies, ctx.host) {
         Ok(v) => v,
         Err(why) => {
             note(state, format!("no pocket read: {why}"));
@@ -706,7 +717,7 @@ fn follow(state: &mut State, tools: &dyn Tools, cfg: &Cfg, ctx: &Ctx) -> Result<
             }
             if now - op.checked >= DAY {
                 op.checked = now;
-                if let Ok(read) = read(tools, cfg, ctx.enemies) {
+                if let Ok(read) = read(tools, cfg, ctx.enemies, ctx.host) {
                     let still = list(&read, "pockets").iter().any(|p| {
                         let pocket = ids(p, "pocket_states");
                         !pocket.is_empty() && pocket.iter().all(|s| op.pocket.contains(s))

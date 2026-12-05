@@ -218,7 +218,26 @@ pub(super) fn valid_tag(tag: &str) -> bool {
 }
 
 /// The module's request for one call: objs = 0 (no object), vals = the receiver's tag index, divs = the divisions.
+#[cfg(test)]
 pub(super) fn module_request(action: Action, tag_index: i32, divisions: &[u64]) -> Result<Value> {
+    module_request_air(action, tag_index, divisions, false)
+}
+
+/// builder 241: the request with the send dialog's "Send Air Volunteers" box ticked (`air`): the module's flag 4 (post,
+/// box ticked; the box is the byte the action's own serializer writes as key 0x3866, found per build by the module's
+/// scan). Only a send asks for it.
+pub(super) fn module_request_air(
+    action: Action,
+    tag_index: i32,
+    divisions: &[u64],
+    air: bool,
+) -> Result<Value> {
+    if air && action != Action::Send {
+        return Err(Error::new(
+            "invalid_arguments",
+            "air goes with send_volunteers only (the send dialog's Send Air Volunteers box)",
+        ));
+    }
     if tag_index <= 0 {
         return Err(Error::new(
             "invalid_target",
@@ -236,7 +255,11 @@ pub(super) fn module_request(action: Action, tag_index: i32, divisions: &[u64]) 
     } else {
         &[]
     };
-    request(action.op(), &[0], divs, &[i64::from(tag_index)], None)
+    let mut req = request(action.op(), &[0], divs, &[i64::from(tag_index)], None)?;
+    if air {
+        req["flag"] = json!(4);
+    }
+    Ok(req)
 }
 
 /// Post one call; the module's reply on success. A refusal by the game's own check (the view would grey the button)
@@ -246,8 +269,9 @@ pub(super) fn post(
     action: Action,
     tag_index: i32,
     divisions: &[u64],
+    air: bool,
 ) -> Result<Value> {
-    let req = module_request(action, tag_index, divisions)?;
+    let req = module_request_air(action, tag_index, divisions, air)?;
     let reply = ch.post_raw(req)?;
     // engineer 134: a send posts its first group and skips the rest (named by the caller as not sent)
     if action == Action::Send && first_group_posted(&reply) {
@@ -340,6 +364,14 @@ mod tests {
 
     #[test]
     fn requests_carry_the_tag_and_the_divisions() {
+        // builder 241: the air volunteers box rides on the send as flag 4; nothing else takes it
+        let a = module_request_air(Action::Send, 17, &[0x10], true).unwrap();
+        assert_eq!(a["flag"], json!(4));
+        assert!(module_request(Action::Send, 17, &[0x10])
+            .unwrap()
+            .get("flag")
+            .is_none());
+        assert!(module_request_air(Action::Recall, 17, &[0x10], true).is_err());
         let r = module_request(Action::Send, 17, &[0x10, 0x20]).unwrap();
         assert_eq!(r["cmd"], "diplomacy.send_volunteers");
         assert_eq!(r["objs"], "0x0");

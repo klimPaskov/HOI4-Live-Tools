@@ -170,14 +170,14 @@ fn rows_step(
         };
         // engineer 231: a land row with `form` raises its own force (armies of the plan's templates, each under the
         // general chosen once, an army group under the field marshal), sends each army, then fights it abroad on the
-        // host's front (one army-group front, executed); the recall below stays as it was
+        // host's war through the war step itself (builder 241); the recall below stays as it was
         if form {
             if !rules.allows("volunteers") {
                 continue;
             }
-            if let Some(step) =
-                force_step(state, tools, row, &id, &tag, ended, lease, now, &mut notes)?
-            {
+            if let Some(step) = force_step(
+                state, tools, plan, row, &id, &tag, ended, lease, now, &mut notes,
+            )? {
                 return Ok(Some(step));
             }
             if !(sent && ended) {
@@ -343,6 +343,24 @@ fn rows_step(
     Ok(None)
 }
 
+/// builder 241: whether an air row of the plan follows land row `id` (its `after`): the land send then asks for air.
+fn air_follows(plan: &Value, id: &str) -> bool {
+    list(plan, "volunteers")
+        .iter()
+        .any(|r| text(&r["kind"]) == "air" && text(&r["after"]) == id && r["air"].is_object())
+}
+
+/// builder 241: the state the force of land row `id` attacks now (the war step's target of its first army that has
+/// one): where its air volunteers fly their missions (air support of the force).
+pub(super) fn force_target(state: &State, plan: &Value, id: &str) -> Option<i64> {
+    let row = list(plan, "volunteers")
+        .iter()
+        .find(|r| text(&r["id"]) == id)?;
+    form_armies(row)
+        .iter()
+        .find_map(|a| state.war_assign.get(a).map(|t| i64::from(*t)))
+}
+
 /// engineer 231: the names of the armies a land row's `form` raises, in order.
 fn form_armies(row: &Value) -> Vec<String> {
     list(&row["form"], "armies")
@@ -461,13 +479,15 @@ fn choose_leader(
 /// 3. two or more armies: one ARMY GROUP named `form.group.name` under the first free `form.group.field_marshal`
 ///    (promoted first when `promote` and he is no field marshal yet: PROMOTE_LEADER_CP_COST);
 /// 4. SEND each army while `when` holds and the host is at war (one army a call, the game's own check decides);
-/// 5. FIGHT: once arrived (the transfer days past), the group (or the lone army) gets ONE front along the host's
-///    border with its enemy (hoi4_army_front against + host) and executes it; a front gone is drawn again after two
-///    weeks, never more often.
+/// 5. FIGHT: once arrived (the transfer days past), every army of the force is driven by the war step itself in the
+///    host's war (plan_run.rs war_abroad, builder 241): its front and offensive, the planning wait, the execute,
+///    rests and recovery, pockets, stalls and encirclements, as any army of ours at war; the army group the game took
+///    apart on arrival is formed again under its field marshal (at most FM_TRIES tries each).
 #[allow(clippy::too_many_arguments)]
 fn force_step(
     state: &mut State,
     tools: &dyn Tools,
+    plan: &Value,
     row: &Value,
     id: &str,
     tag: &str,
@@ -736,11 +756,20 @@ fn force_step(
                 state.done.entry(format!("volfirst:{id}")).or_insert(now);
                 continue;
             }
-            let args = json!({"action": "send_volunteers", "army": n, "country": tag,
+            let mut args = json!({"action": "send_volunteers", "army": n, "country": tag,
                 "request_id": rid(&["vol-send", id, n, &now.to_string()]), "lease_token": lease});
+            // builder 241: an air row that follows this land row (`after`) is asked for with the send: the
+            // dialog's "Send Air Volunteers" box (the permission the wings' rebase needs; e234/AIR-STATE.md)
+            if air_follows(plan, id) && !state.done.contains_key(&format!("volairasked:{id}")) {
+                args["air"] = json!(true);
+            }
             return Ok(Some(match tools.call("hoi4_diplomacy_act", &args) {
                 Ok(body) => {
                     let gone = strs(&body["receipt"]["detail"]["sent"]);
+                    if args["air"] == json!(true) && !gone.is_empty() {
+                        // asked once: the permission stands for the war (REQUEST_AIR_VOLUNTEERS_SENT)
+                        state.done.insert(format!("volairasked:{id}"), now);
+                    }
                     for d in &gone {
                         state.done.insert(format!("volid:{id}:{d}"), now);
                     }
@@ -779,7 +808,11 @@ fn force_step(
             }));
         }
     }
-    // 5. fight abroad: one front of the host against its enemy, executed
+    // 5. fight abroad: the force is one more army of ours at war, in its host's war, driven by the
+    // war step itself (plan_run.rs war_abroad): a front facing the state it attacks, the offensive,
+    // the planning wait, the execute, rests at low organisation or supply, the pocket fall-back, the
+    // stall answers and the encirclement search, exactly as for our own armies (builder 241; pr193a:
+    // the one front of the old step was "executed" six times by a card the bar never showed)
     let arrived: Vec<String> = names
         .iter()
         .filter(|n| {
@@ -787,98 +820,137 @@ fn force_step(
         })
         .cloned()
         .collect();
-    if arrived.is_empty() || state.skipped(now, "volfront", id) {
+    if arrived.is_empty() {
         return Ok(None);
     }
     let rows: Vec<Value> = arrived.iter().filter_map(|n| row_of(n)).collect();
     if rows.is_empty() {
-        state.skip(now, "volfront", id, 7 * DAY);
+        if !state.skipped(now, "volfront", id) {
+            state.skip(now, "volfront", id, 7 * DAY);
+            notes.push(format!(
+                "{id}: {arrived:?} not readable abroad ({} division id(s) registered): no order can be given",
+                abroad.len()
+            ));
+        }
+        return Ok(None);
+    }
+    if let Some(line) = regroup_abroad(state, tools, row, id, &rows, &roster, lease, now)? {
+        return Ok(Some(line));
+    }
+    let world = countries(tools);
+    let enemies = enemies_of(tag, &world);
+    if enemies.is_empty() {
         notes.push(format!(
-            "{id}: {arrived:?} not readable abroad ({} division id(s) registered): no front can be drawn",
-            abroad.len()
+            "{id}: {tag} is at war with nobody: nothing to fight"
         ));
         return Ok(None);
     }
-    // the order goes to the army group the volunteers stand in (the field marshal divides it), else the army
-    let group = rows[0]["army_group"]
-        .as_str()
-        .filter(|g| !g.is_empty())
-        .map(str::to_string);
-    let (target, has_plan, executing) = match &group {
-        Some(g) => {
-            let gr = list(&roster, "army_groups")
-                .iter()
-                .find(|x| text(&x["army_group"]) == g)
-                .cloned();
-            let has = gr
-                .as_ref()
-                .is_some_and(|x| x["plan"].as_array().is_some_and(|p| !p.is_empty()));
-            let exe = gr
-                .as_ref()
-                .and_then(|x| x["plan"].as_array())
-                .is_some_and(|p| p.iter().any(|o| o["executing"].as_bool() == Some(true)));
-            (g.clone(), has, exe)
-        }
-        None => {
-            let a = &rows[0];
-            let has = a["battle_plan_orders"].as_i64().unwrap_or(0) > 0;
-            (
-                text(&a["army"]).to_string(),
-                has,
-                a["plan_executing"].as_bool() == Some(true),
-            )
-        }
+    let force = super::Abroad {
+        host: tag.to_string(),
+        enemies,
+        armies: rows.iter().map(|a| text(&a["army"]).to_string()).collect(),
     };
-    if has_plan && executing {
+    let out = super::war_abroad(state, tools, plan, lease, now, &force)?;
+    Ok(out.map(|line| {
+        let line = format!("volunteers {id} in {tag}'s war: {line}");
+        super::plan_manage::note(state, "volunteers_war", line.clone());
+        line
+    }))
+}
+
+/// builder 241: the game takes an arriving force out of our army group (pr193a: Condor read no army
+/// group from 1936.08.05, the day the legions stood in Galicia, and Leeb led nothing): the group is
+/// formed again abroad, named, and its field marshal (the one chosen at home) leads it again. Each
+/// of the two (the group, the field marshal) is tried at most FM_TRIES times, then the armies fight
+/// on without it: no repeated refusal.
+#[allow(clippy::too_many_arguments)]
+fn regroup_abroad(
+    state: &mut State,
+    tools: &dyn Tools,
+    row: &Value,
+    id: &str,
+    rows: &[Value],
+    roster: &Value,
+    lease: &str,
+    now: GameHour,
+) -> Result<Option<String>> {
+    let Some(group) = form_group(row) else {
+        return Ok(None);
+    };
+    if rows.len() < 2 || state.skipped(now, "volregroup", id) {
         return Ok(None);
     }
-    state.skip(now, "volfront", id, FRONT_AGAIN);
-    if has_plan {
+    let tries = |state: &State, kind: &str| -> usize {
+        (1..=FM_TRIES)
+            .filter(|k| state.done.contains_key(&format!("{kind}:{id}:{k}")))
+            .count()
+    };
+    let spend = |state: &mut State, kind: &str| {
+        let k = tries(state, kind) + 1;
+        state.done.insert(format!("{kind}:{id}:{k}"), now);
+    };
+    let parents: Vec<&str> = rows.iter().map(|a| text(&a["army_group"])).collect();
+    let armies: Vec<String> = rows.iter().map(|a| text(&a["army"]).to_string()).collect();
+    if parents.iter().all(|p| *p == group) {
+        // the group stands: its field marshal
+        let led = list(roster, "army_groups")
+            .iter()
+            .find(|g| text(&g["army_group"]) == group)
+            .is_some_and(|g| g["field_marshal"].as_str().is_some_and(|f| !f.is_empty()));
+        if led || tries(state, "volfmabroad") >= FM_TRIES {
+            return Ok(None);
+        }
+        let prefer = strings(&row["form"]["group"], "field_marshal");
+        let Some((fm, _)) = choose_leader(state, tools, &prefer, &group, now) else {
+            return Ok(None);
+        };
+        spend(state, "volfmabroad");
         let (ok, why) = own_act(
             state,
             tools,
             lease,
-            "hoi4_army_plan",
-            json!({"army": target, "execute": true}),
+            "hoi4_army_commander",
+            json!({"army": group, "general": fm}),
         )?;
+        if !ok {
+            state.skip(now, "volregroup", id, 7 * DAY);
+        }
         return Ok(Some(format!(
-            "volunteers {id}: {target} executes its front in {tag}'s war: {ok} {why}"
+            "volunteers {id}: field marshal {fm} -> {group} again, abroad: {ok} {why}"
         )));
     }
-    let world = countries(tools);
-    let Some(enemy) = enemy_of(tag, &world) else {
-        notes.push(format!("{id}: {tag} is at war with nobody: no front"));
+    if tries(state, "volregroup") >= FM_TRIES {
         return Ok(None);
+    }
+    spend(state, "volregroup");
+    let (line, (ok, why)) = if !parents[0].is_empty() && parents.iter().all(|p| *p == parents[0]) {
+        let from = parents[0].to_string();
+        (
+            format!("army group {from} named {group}"),
+            own_act(
+                state,
+                tools,
+                lease,
+                "hoi4_army_rename",
+                json!({"army": from, "name": group}),
+            )?,
+        )
+    } else {
+        (
+            format!("army group of {armies:?} formed again abroad"),
+            own_act(
+                state,
+                tools,
+                lease,
+                "hoi4_army_group_create",
+                json!({"armies": armies}),
+            )?,
+        )
     };
-    let at = rows[0]["main_state"].as_i64().unwrap_or(0);
-    if at <= 0 {
-        notes.push(format!(
-            "{id}: {target} stands in no state yet (in transit)"
-        ));
-        state.skip(now, "volfront", id, 2 * DAY);
-        return Ok(None);
+    if !ok {
+        state.skip(now, "volregroup", id, 7 * DAY);
     }
-    let (ok, why) = own_act(
-        state,
-        tools,
-        lease,
-        "hoi4_army_front",
-        json!({"army": target, "state_id": at, "against": enemy, "host": tag}),
-    )?;
-    let mut line =
-        format!("volunteers {id}: {target} front along {tag}'s border with {enemy}: {ok} {why}");
-    if ok {
-        let (ok2, why2) = own_act(
-            state,
-            tools,
-            lease,
-            "hoi4_army_plan",
-            json!({"army": target, "execute": true}),
-        )?;
-        line.push_str(&format!("; executed: {ok2} {why2}"));
-    }
-    super::plan_manage::note(state, "volunteers_force", line.clone());
-    Ok(Some(line))
+    Ok(Some(format!("volunteers {id}: {line}: {ok} {why}")))
 }
 
 /// Days after the recall before the force is looked for at home: VOLUNTEERS_RECALL_DAYS_PER_UNIT 2 a division (at most
@@ -987,20 +1059,33 @@ fn give_up(state: &mut State, id: &str, now: GameHour) -> bool {
 
 /// Transfer days (VOLUNTEERS_TRANSFER_SPEED 14 in 1.20.1) and two days' margin before the force is looked for abroad.
 const ARRIVAL: GameHour = 16 * DAY;
-/// How soon a front the volunteers lost (or never got) is drawn again.
-const FRONT_AGAIN: GameHour = 14 * DAY;
 
-/// The host's enemy: the country at war with it that holds the most states (a civil war's other side).
-pub(super) fn enemy_of(host: &str, world: &Value) -> Option<String> {
-    list(world, "countries")
+/// builder 241: every country at war with the host, the one holding most states first (the war step
+/// fights all of them; a civil war has one).
+pub(super) fn enemies_of(host: &str, world: &Value) -> Vec<String> {
+    let mut at: Vec<(i64, String)> = list(world, "countries")
         .iter()
         .filter(|c| {
             c["at_war_with"]
                 .as_array()
                 .is_some_and(|w| w.iter().any(|t| t.as_str() == Some(host)))
         })
-        .max_by_key(|c| c["states"].as_i64().unwrap_or(0))
-        .map(|c| text(&c["tag"]).to_string())
+        .map(|c| {
+            (
+                c["states"].as_i64().unwrap_or(0),
+                text(&c["tag"]).to_string(),
+            )
+        })
+        .filter(|(_, t)| !t.is_empty())
+        .collect();
+    at.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(&b.1)));
+    at.into_iter().map(|(_, t)| t).collect()
+}
+
+/// The host's enemy: the country at war with it that holds the most states (a civil war's other side).
+#[cfg(test)]
+pub(super) fn enemy_of(host: &str, world: &Value) -> Option<String> {
+    enemies_of(host, world).into_iter().next()
 }
 
 /// Raise one army of the force: `form.divisions` divisions of `form.templates` (first template first) from the home
@@ -1513,8 +1598,11 @@ mod tests {
                         .borrow()
                         .iter()
                         .filter(|a| {
+                            // the tool remembers the ids sent for the session (the send registers them)
                             a["abroad"].as_bool() != Some(true)
-                                || strings(a, "divisions").iter().all(|d| abroad.contains(d))
+                                || strings(a, "divisions")
+                                    .iter()
+                                    .all(|d| abroad.contains(d) || self.abroad.borrow().contains(d))
                         })
                         .cloned()
                         .collect();
@@ -1551,6 +1639,10 @@ mod tests {
                     } else {
                         json!({"countries": [{"tag": "SPR", "ideology": "democratic", "states": 26, "at_war_with": []}]})
                     })
+                }
+                // builder 241: the war step's reads abroad (the Spanish map of `Spain`)
+                "hoi4_states" | "hoi4_encirclement_candidates" => {
+                    return Spain::new(None).call(name, args);
                 }
                 _ => {}
             }
@@ -1637,16 +1729,12 @@ mod tests {
                     self.abroad.borrow_mut().extend(ids.iter().cloned());
                     Ok(json!({"receipt": {"status": "Reached", "detail": {"sent": ids}}}))
                 }
-                "hoi4_army_front" => {
-                    let target = text(&args["army"]).to_string();
-                    for g in self
-                        .groups
-                        .borrow_mut()
-                        .iter_mut()
-                        .filter(|g| text(&g["army_group"]) == target)
-                    {
-                        g["plan"] = json!([{"kind": "front", "id": 1, "executing": false}]);
-                    }
+                "hoi4_army_front" | "hoi4_army_offensive" => {
+                    self.army_mut(text(&args["army"]), |a| {
+                        let n = a["battle_plan_orders"].as_u64().unwrap_or(0) + 1;
+                        a["battle_plan_orders"] = json!(n);
+                        a["planning"] = json!({"mean": 0.3});
+                    });
                     ok
                 }
                 "hoi4_army_merge" => {
@@ -1655,15 +1743,8 @@ mod tests {
                     ok
                 }
                 "hoi4_army_plan" => {
-                    let target = text(&args["army"]).to_string();
-                    for g in self
-                        .groups
-                        .borrow_mut()
-                        .iter_mut()
-                        .filter(|g| text(&g["army_group"]) == target)
-                    {
-                        g["plan"] = json!([{"kind": "front", "id": 1, "executing": true}]);
-                    }
+                    let run = args["execute"].as_bool() == Some(true);
+                    self.army_mut(text(&args["army"]), |a| a["plan_executing"] = json!(run));
                     ok
                 }
                 _ => ok,
@@ -1709,7 +1790,7 @@ mod tests {
         let lines = run_days(&mut state, &tools, &plan, t0, 60);
         let names = tools.names();
         assert_eq!(
-            names,
+            names[..18],
             [
                 // raise both armies: one Panzer-Division each from Panzergruppe Ost, named at once
                 "hoi4_army_detach",
@@ -1727,8 +1808,13 @@ mod tests {
                 // the war is on (1936.7.1): each army goes
                 "hoi4_diplomacy_act:send_volunteers",
                 "hoi4_diplomacy_act:send_volunteers",
-                // arrived: ONE front for the group against the Republic, executed
+                // arrived: each legion is an army of ours at war (builder 241): its front facing
+                // the state it attacks and its offensive, then, planned, its execute
                 "hoi4_army_front",
+                "hoi4_army_offensive",
+                "hoi4_army_plan",
+                "hoi4_army_front",
+                "hoi4_army_offensive",
                 "hoi4_army_plan",
             ],
             "{lines:#?}"
@@ -1745,10 +1831,13 @@ mod tests {
         assert_eq!(calls[8].1["promote"], json!(true));
         assert_eq!(calls[9].1["army"], "Condor");
         assert_eq!(calls[10].1["country"], "SPR");
-        assert_eq!(calls[12].1["army"], "Condor");
+        assert_eq!(calls[12].1["army"], "Legion Condor");
         assert_eq!(calls[12].1["against"], "?440");
         assert_eq!(calls[12].1["host"], "SPR");
-        assert_eq!(calls[13].1["execute"], json!(true));
+        assert!(calls[13].1["target_provinces"].is_array());
+        assert_eq!(calls[14].1["execute"], json!(true));
+        assert_eq!(calls[15].1["army"], "Legion Condor II");
+        assert_eq!(calls[17].1["execute"], json!(true));
         drop(calls);
         // the force's armies are its own: no other step may order them
         assert_eq!(
@@ -1762,10 +1851,20 @@ mod tests {
         // the general's choice says why the first one was passed over
         assert!(lines.iter().any(|l| l.contains("Ewald von Kleist")
             && l.contains("Heinz Guderian: leads Panzergruppe Ost")));
-        // nothing is sent twice and the executing front is left alone for months
+        // months at war: every order goes to a legion, through the war step (its answers to a
+        // stall included), never to the group, a home army or by a card abroad
         let more = run_days(&mut state, &tools, &plan, t0 + 60 * DAY, 120);
-        let n = tools.calls.borrow().len();
-        assert_eq!(n, 14, "{more:#?}");
+        for (n, a) in tools.calls.borrow().iter().skip(18) {
+            if n == "hoi4_wars" {
+                continue; // a read
+            }
+            assert!(
+                n.starts_with("hoi4_army_")
+                    && text(&a["army"]).starts_with("Legion Condor")
+                    && n != "hoi4_army_motorization",
+                "{n} {a}: {more:#?}"
+            );
+        }
         // the recall names the divisions that left, then the armies are the plan's again
         let t1 = crate::plan_predicate::date_hour("1939.4.2").unwrap();
         let out = run_days(&mut state, &tools, &plan, t1, 2);
@@ -1802,6 +1901,42 @@ mod tests {
         state.op_owned.clear();
         own(&mut state, &plan);
         assert!(state.op_owned.is_empty());
+    }
+
+    #[test]
+    fn the_land_send_asks_for_air_volunteers_when_an_air_row_follows_it() {
+        // builder 234 (e234/AIR-STATE.md): the permission to rebase our wings to the host's bases is the send dialog's
+        // "Send Air Volunteers" box; pr193a sent both legions without it
+        let tools = Force::new(true);
+        let mut plan = force_plan();
+        plan["volunteers"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"id": "vol_spain_air", "target": "SPR",
+            "kind": "air", "after": "vol_spain", "air": {"missions": ["air_superiority", "cas"]}}));
+        let mut state = State::default();
+        let t0 = crate::plan_predicate::date_hour("1936.6.1").unwrap();
+        run_days(&mut state, &tools, &plan, t0, 40);
+        let sends: Vec<Value> = tools
+            .calls
+            .borrow()
+            .iter()
+            .filter(|(n, a)| n == "hoi4_diplomacy_act" && a["action"] == "send_volunteers")
+            .map(|(_, a)| a.clone())
+            .collect();
+        assert_eq!(sends.len(), 2, "{sends:?}");
+        // asked once, with the first send: the permission stands for the war
+        assert_eq!(sends[0]["air"], json!(true));
+        assert!(sends[1].get("air").is_none(), "{sends:?}");
+        // without an air row nothing is asked
+        let tools = Force::new(true);
+        let mut state = State::default();
+        run_days(&mut state, &tools, &force_plan(), t0, 40);
+        assert!(tools
+            .calls
+            .borrow()
+            .iter()
+            .all(|(_, a)| a.get("air").is_none()));
     }
 
     #[test]
@@ -1926,5 +2061,405 @@ mod tests {
         assert_eq!(enemy_of("SPR", &spain_at_war()).as_deref(), Some("?440"));
         assert_eq!(enemy_of("?440", &spain_at_war()).as_deref(), Some("SPR"));
         assert_eq!(enemy_of("SOV", &spain_at_war()), None);
+    }
+
+    /// builder 241: the force as pr193a read it after its arrival (state/1936.08.12.20.json: Legion
+    /// Condor and Legion Condor II, one Panzer-Division each, under Kleist and Paulus, in Galicia
+    /// (171), no army group, organisation 23.33, supply 81-87%), on a small Spanish map: the
+    /// Nationalists (SPR, the host) hold Galicia, Leon, Valladolid, Burgos and Western Aragon; the
+    /// Republic (?440) holds Guadalajara (SPR's, taken) and its own Eastern Aragon and Catalonia.
+    struct Spain {
+        calls: std::cell::RefCell<Vec<(String, Value)>>,
+        armies: std::cell::RefCell<Vec<Value>>,
+        groups: std::cell::RefCell<Vec<Value>>,
+        /// the organisation every division reads (the war's wear)
+        org: std::cell::Cell<f64>,
+    }
+    impl Spain {
+        fn new(group: Option<&str>) -> Self {
+            let army = |name: &str, general: &str, div: &str| {
+                json!({"army": name, "army_group": group, "commander": general, "division_count": 1,
+                    "divisions": [div], "main_state": 171, "states": {"171": 1}, "battle_plan_orders": 0,
+                    "plan_executing": false, "planning": {"mean": 0.0}, "motorization": 0})
+            };
+            Spain {
+                calls: Default::default(),
+                armies: std::cell::RefCell::new(vec![
+                    army("Legion Condor", "Ewald von Kleist", "00000033:00000005"),
+                    army("Legion Condor II", "Friedrich Paulus", "00000033:00000006"),
+                    json!({"army": "Armee Mitte", "army_group": "Army Group 1", "commander": "Günther von Kluge",
+                        "division_count": 20, "divisions": [], "main_state": 64, "states": {"64": 20},
+                        "battle_plan_orders": 0, "plan_executing": false}),
+                ]),
+                groups: std::cell::RefCell::new(match group {
+                    Some(g) => vec![
+                        json!({"army_group": g, "field_marshal": "Wilhelm Ritter von Leeb", "plan": []}),
+                    ],
+                    None => vec![],
+                }),
+                org: std::cell::Cell::new(23.33),
+            }
+        }
+        fn army_mut(&self, name: &str, f: impl FnOnce(&mut Value)) {
+            if let Some(a) = self
+                .armies
+                .borrow_mut()
+                .iter_mut()
+                .find(|a| text(&a["army"]) == name)
+            {
+                f(a)
+            }
+        }
+        fn orders(&self) -> Vec<(String, Value)> {
+            self.calls.borrow().clone()
+        }
+    }
+    /// (state, owner, controller, x, z, provinces)
+    type MapState = (i64, &'static str, &'static str, f64, f64, [i64; 3]);
+    const SPAIN: [MapState; 8] = [
+        (171, "SPR", "SPR", 100.0, 500.0, [758, 6955, 11692]),
+        (174, "SPR", "SPR", 200.0, 500.0, [3859, 6936, 9870]),
+        (791, "SPR", "SPR", 250.0, 450.0, [6936, 3887, 9871]),
+        (176, "SPR", "SPR", 300.0, 520.0, [3887, 9872, 9873]),
+        (166, "SPR", "SPR", 420.0, 470.0, [7213, 948, 813]),
+        (793, "SPR", "?440", 330.0, 380.0, [11870, 888, 942]),
+        (794, "?440", "?440", 520.0, 470.0, [6879, 9757, 9785]),
+        (165, "?440", "?440", 600.0, 500.0, [9852, 9933, 11742]),
+    ];
+    impl Tools for Spain {
+        fn call(&self, name: &str, args: &Value) -> Result<Value> {
+            let ok = Ok(json!({"receipt": {"status": "Verified"}}));
+            match name {
+                "hoi4_armies" => {
+                    return Ok(json!({"armies": self.armies.borrow().clone(),
+                        "army_groups": self.groups.borrow().clone(), "unassigned": []}))
+                }
+                "hoi4_supply" => {
+                    let org = self.org.get();
+                    let mut armies = Vec::new();
+                    let mut divs = Vec::new();
+                    for a in self.armies.borrow().iter() {
+                        armies.push(json!({"army": a["army"], "organisation_mean": org,
+                            "supply_percent_mean": 87.0}));
+                        for d in strings(a, "divisions") {
+                            divs.push(json!({"id": d, "army": a["army"], "template": "Panzer-Division",
+                                "organisation": org, "supply": 87.0, "province": 758, "state": a["main_state"]}));
+                        }
+                    }
+                    return Ok(json!({"armies": armies, "divisions": divs}));
+                }
+                "hoi4_diplomacy_countries" => return Ok(spain_at_war()),
+                "hoi4_commanders" => {
+                    return Ok(json!({"commanders": [
+                        {"name": "Wilhelm Ritter von Leeb", "assigned_to": null}]}))
+                }
+                "hoi4_states" => {
+                    let q = text(&args["query"]).to_string();
+                    let row = |st: &MapState| {
+                        json!({"state_id": st.0, "owner": st.1, "controller": st.2, "x": st.3, "z": st.4,
+                            "provinces_held_by_others": [],
+                            "provinces": st.5.iter().enumerate().map(|(k, p)| json!({"province": p,
+                                "controller": st.2, "x": st.3 + 10.0 * k as f64, "z": st.4})).collect::<Vec<_>>()})
+                    };
+                    let rows: Vec<Value> = SPAIN
+                        .iter()
+                        .filter(|st| st.1 == q || st.2 == q || st.0.to_string() == q)
+                        .map(row)
+                        .collect();
+                    return Ok(json!({"states": rows}));
+                }
+                "hoi4_encirclement_candidates" => {
+                    self.calls
+                        .borrow_mut()
+                        .push((name.to_string(), args.clone()));
+                    return Ok(json!({"pockets": []}));
+                }
+                _ => {}
+            }
+            self.calls
+                .borrow_mut()
+                .push((name.to_string(), args.clone()));
+            let army = text(&args["army"]).to_string();
+            match name {
+                "hoi4_army_front" => {
+                    self.army_mut(&army, |a| {
+                        a["battle_plan_orders"] = json!(1);
+                        a["planning"] = json!({"mean": 0.05});
+                    });
+                    ok
+                }
+                "hoi4_army_offensive" => {
+                    self.army_mut(&army, |a| {
+                        a["battle_plan_orders"] = json!(2);
+                        // planning grows to its cap while the lines stand
+                        a["planning"] = json!({"mean": 0.3});
+                    });
+                    ok
+                }
+                "hoi4_army_plan" => {
+                    let run = args["execute"].as_bool() == Some(true);
+                    self.army_mut(&army, |a| a["plan_executing"] = json!(run));
+                    ok
+                }
+                "hoi4_army_group_create" => {
+                    for n in strings(args, "armies") {
+                        self.army_mut(&n, |a| a["army_group"] = json!("Army Group 2"));
+                    }
+                    self.groups.borrow_mut().push(
+                        json!({"army_group": "Army Group 2", "field_marshal": null, "plan": []}),
+                    );
+                    ok
+                }
+                "hoi4_army_rename" => {
+                    let to = text(&args["name"]).to_string();
+                    for g in self.groups.borrow_mut().iter_mut() {
+                        if text(&g["army_group"]) == army {
+                            g["army_group"] = json!(to);
+                        }
+                    }
+                    for a in self.armies.borrow_mut().iter_mut() {
+                        if text(&a["army_group"]) == army {
+                            a["army_group"] = json!(to);
+                        }
+                    }
+                    ok
+                }
+                "hoi4_army_commander" => {
+                    for g in self.groups.borrow_mut().iter_mut() {
+                        if text(&g["army_group"]) == army {
+                            g["field_marshal"] = args["general"].clone();
+                        }
+                    }
+                    ok
+                }
+                _ => ok,
+            }
+        }
+    }
+
+    /// The film plan's land row as pr193a ran it (e233/film-b385ba43d7a2), with the war rules every
+    /// army of ours fights by; `group` keeps or drops the army group of `form`.
+    fn spain_plan(group: bool) -> Value {
+        let mut form = json!({"prepare": "date >= 1936.6.1", "templates": ["Panzer-Division"], "divisions": 1,
+            "armies": [{"army": "Legion Condor", "general": ["Ewald von Kleist"]},
+                       {"army": "Legion Condor II", "general": ["Erich von Manstein", "Friedrich Paulus"]}],
+            "why": "x"});
+        if group {
+            form["group"] = json!({"name": "Condor", "field_marshal": ["Wilhelm Ritter von Leeb"], "promote": true});
+        }
+        json!({"war": {"enemies": ["POL"], "axes": [[64, 10]], "motorization": 1, "execution": "careful",
+                "min_army": 6},
+            "volunteers": [{"id": "vol_spain_land", "target": "SPR", "side": ["fascism", "neutrality"],
+                "kind": "land", "when": "date >= 1936.7.1", "until": "date >= 1939.5.1", "form": form, "why": "x"}]})
+    }
+
+    /// The force's memory as pr193a left it: raised, led, grouped and sent (1936.07.21 and 07.24).
+    fn sent_state(group: bool) -> (State, GameHour) {
+        let mut state = State::default();
+        let sent = crate::plan_predicate::date_hour("1936.7.21").unwrap();
+        for (k, v) in [
+            ("voldonor:Legion Condor:Panzergruppe Ost", sent),
+            ("voldonor:Legion Condor II:Panzergruppe Ost", sent),
+            ("volgen:Legion Condor", sent),
+            ("volgen:Legion Condor II", sent),
+            ("volid:vol_spain_land:00000033:00000005", sent),
+            ("volid:vol_spain_land:00000033:00000006", sent + 3 * DAY),
+            ("volsent:vol_spain_land:Legion Condor", sent),
+            ("volsent:vol_spain_land:Legion Condor II", sent + 3 * DAY),
+        ] {
+            state.done.insert(k.to_string(), v);
+        }
+        if group {
+            for k in [
+                "volgroup:vol_spain_land",
+                "volfm:vol_spain_land",
+                "volprom:Wilhelm Ritter von Leeb",
+            ] {
+                state.done.insert(k.to_string(), sent);
+            }
+        }
+        state
+            .manage
+            .volunteer_side
+            .insert("vol_spain_land".into(), "SPR".into());
+        (state, sent)
+    }
+
+    #[test]
+    fn an_army_abroad_gets_its_orders_from_the_war_step_each_pass() {
+        // pr193a: after the arrival (1936.08.05) the old step drew one front and sent 'executes its
+        // front' six times by a card the bar never showed; the legions stood still, fought one
+        // battle in five months, and Kleist's and Paulus's skill never moved. Now each legion is an
+        // army of ours at war: a front facing the state it attacks, its offensive, the planning
+        // wait, the execute; tired, it rests; recovered, it attacks again.
+        let tools = Spain::new(Some("Condor"));
+        let plan = spain_plan(true);
+        let (mut state, sent) = sent_state(true);
+        let t0 = sent + 20 * DAY; // 1936.08.10: both arrived (ARRIVAL 16 days)
+        let mut acted = Vec::new();
+        for d in 0..6 {
+            let t = t0 + d * DAY + 1;
+            state.clock = t;
+            own(&mut state, &plan);
+            let out = volunteers_step(&mut state, &tools, &plan, "l", t).unwrap();
+            acted.push(out);
+        }
+        let orders: Vec<(String, Value)> = tools
+            .orders()
+            .into_iter()
+            .filter(|(n, _)| n != "hoi4_encirclement_candidates")
+            .collect();
+        let of = |army: &str, tool: &str| -> Vec<Value> {
+            orders
+                .iter()
+                .filter(|(n, a)| n == tool && a["army"] == army)
+                .map(|(_, a)| a.clone())
+                .collect()
+        };
+        for army in ["Legion Condor", "Legion Condor II"] {
+            // the front: the host's side of the border, facing the state it attacks, by command
+            let fronts = of(army, "hoi4_army_front");
+            assert_eq!(fronts.len(), 1, "{army}: {orders:#?}");
+            assert_eq!(fronts[0]["host"], "SPR");
+            assert_eq!(fronts[0]["against"], "?440");
+            let target = fronts[0]["state_id"].as_i64().unwrap();
+            assert!([793, 794, 165].contains(&target), "{target}");
+            // the offensive into it: its provinces the Republic holds, by command (no card abroad)
+            let offensives = of(army, "hoi4_army_offensive");
+            assert_eq!(offensives.len(), 1, "{army}: {orders:#?}");
+            assert_eq!(offensives[0]["state_id"], target);
+            let line = &offensives[0]["target_provinces"];
+            let want: Vec<i64> = SPAIN.iter().find(|s| s.0 == target).unwrap().5.to_vec();
+            assert_eq!(line, &json!(want), "{army}");
+            // planned, then executed once
+            let plans = of(army, "hoi4_army_plan");
+            assert_eq!(plans.len(), 1, "{army}: {orders:#?}");
+            assert_eq!(plans[0]["execute"], json!(true));
+        }
+        // nothing that needs the card or names our own war: no trucks, no execution mode, no
+        // order for an army at home
+        assert!(
+            orders.iter().all(|(n, a)| n != "hoi4_army_motorization"
+                && a.get("mode").is_none()
+                && a["army"] != "Armee Mitte"),
+            "{orders:#?}"
+        );
+        // the encirclement search ran on the host's side of the map
+        let pockets: Vec<Value> = tools
+            .orders()
+            .into_iter()
+            .filter(|(n, _)| n == "hoi4_encirclement_candidates")
+            .map(|(_, a)| a)
+            .collect();
+        assert!(!pockets.is_empty());
+        assert_eq!(pockets[0]["host"], "SPR");
+        assert_eq!(pockets[0]["enemy"], json!(["?440"]));
+        // every pass until both execute gave an order (never idle), one order of the war step each
+        let busy = acted.iter().take_while(|o| o.is_some()).count();
+        assert!(busy >= 4, "{acted:#?}");
+        assert!(
+            acted
+                .iter()
+                .flatten()
+                .all(|l| l.contains("in SPR's war: war ")),
+            "{acted:#?}"
+        );
+        // worn down (organisation 23.33 -> 5): each legion stops to recover
+        let n = tools.orders().len();
+        tools.org.set(5.0);
+        let t1 = t0 + 6 * DAY;
+        for d in 0..6 {
+            let t = t1 + d * DAY + 1;
+            state.clock = t;
+            volunteers_step(&mut state, &tools, &plan, "l", t).unwrap();
+        }
+        let rests: Vec<(String, Value)> = tools.orders()[n..]
+            .iter()
+            .filter(|(t, _)| t == "hoi4_army_plan")
+            .cloned()
+            .collect();
+        assert_eq!(rests.len(), 2, "{rests:#?}");
+        assert!(rests.iter().all(|(_, a)| a["execute"] == json!(false)));
+        // recovered: both attack again
+        let n = tools.orders().len();
+        tools.org.set(23.33);
+        let t2 = t1 + 6 * DAY;
+        for d in 0..6 {
+            let t = t2 + d * DAY + 1;
+            state.clock = t;
+            volunteers_step(&mut state, &tools, &plan, "l", t).unwrap();
+        }
+        let resumed: Vec<(String, Value)> = tools.orders()[n..]
+            .iter()
+            .filter(|(t, _)| t == "hoi4_army_plan")
+            .cloned()
+            .collect();
+        assert_eq!(resumed.len(), 2, "{resumed:#?}");
+        assert!(resumed.iter().all(|(_, a)| a["execute"] == json!(true)));
+        // the plan's own war rules for our war are untouched
+        assert!(state.war_host.is_none());
+        assert!(!state.op_acting);
+    }
+
+    #[test]
+    fn the_army_group_the_game_took_apart_on_arrival_is_formed_again_under_its_field_marshal() {
+        // pr193a: Condor (Leeb) read no army group from 1936.08.05, when the legions stood in Galicia
+        let tools = Spain::new(None);
+        let plan = spain_plan(true);
+        let (mut state, sent) = sent_state(true);
+        let t0 = sent + 20 * DAY;
+        for d in 0..3 {
+            let t = t0 + d * DAY + 1;
+            state.clock = t;
+            own(&mut state, &plan);
+            volunteers_step(&mut state, &tools, &plan, "l", t).unwrap();
+        }
+        let names: Vec<String> = tools.orders().iter().map(|(n, _)| n.clone()).collect();
+        assert_eq!(
+            names[..3],
+            [
+                "hoi4_army_group_create",
+                "hoi4_army_rename",
+                "hoi4_army_commander"
+            ],
+            "{names:?}"
+        );
+        let calls = tools.orders();
+        assert_eq!(calls[1].1["name"], "Condor");
+        assert_eq!(calls[2].1["army"], "Condor");
+        assert_eq!(calls[2].1["general"], "Wilhelm Ritter von Leeb");
+        // never more than FM_TRIES tries when the game refuses: here it did not, so none again
+        let n = tools.orders().len();
+        for d in 3..10 {
+            let t = t0 + d * DAY + 1;
+            state.clock = t;
+            volunteers_step(&mut state, &tools, &plan, "l", t).unwrap();
+        }
+        assert!(tools.orders()[n..].iter().all(|(n, _)| ![
+            "hoi4_army_group_create",
+            "hoi4_army_commander"
+        ]
+        .contains(&n.as_str())));
+    }
+
+    #[test]
+    fn the_force_abroad_and_our_war_keep_their_war_rules_apart() {
+        let plan = spain_plan(false);
+        let force = super::super::Abroad {
+            host: "SPR".into(),
+            enemies: vec!["?440".into()],
+            armies: ["Legion Condor".to_string()].into_iter().collect(),
+        };
+        let side = super::super::abroad_plan(&plan, &force);
+        let war = &side["war"];
+        assert_eq!(war["me"], "SPR");
+        assert_eq!(war["enemies"], json!(["?440"]));
+        assert_eq!(war["min_army"], 1);
+        assert_eq!(war["supply_relief"], json!(false));
+        for k in ["axes", "motorization", "execution"] {
+            assert!(war.get(k).is_none(), "{k}");
+        }
+        // the plan itself is not changed
+        assert_eq!(plan["war"]["enemies"], json!(["POL"]));
     }
 }
