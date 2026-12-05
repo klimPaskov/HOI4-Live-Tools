@@ -1015,6 +1015,9 @@ pub struct State {
     /// country has gained some (a refusal is usually a missing few points).
     pol_pp_at_fail: HashMap<String, f64>,
     centers: HashMap<i32, (f64, f64)>,
+    /// Provinces fed (supply > 0) at the last hoi4_supply read the stations judged (builder 281:
+    /// plan_operation::settled_supply skips a read that catches a partial supply-map rebuild).
+    fed_provinces: HashSet<i64>,
     /// State -> strategic region id, read with the centres (hoi4_states `region`, when the
     /// platform's read gives it).
     regions: HashMap<i32, i64>,
@@ -1899,6 +1902,7 @@ impl Default for State {
             pol_fails: HashMap::new(),
             pol_pp_at_fail: HashMap::new(),
             centers: HashMap::new(),
+            fed_provinces: HashSet::new(),
             regions: HashMap::new(),
             centre_tags: HashSet::new(),
             con: ConState::default(),
@@ -4110,6 +4114,19 @@ fn lanes_tick_inner(
     let due = war_first
         && plan_operation::awaiting_war(state)
         && plan_affairs::declaration_near(state, tools, plan, now, AIR_DECLARE_AHEAD);
+    // NEW DIVISIONS JOIN AN ARMY IN THE TICK THEY ARE SEEN (builder 281): see `loose_first`
+    if !due && state.sched.tick_turned.insert("loose") {
+        if let Some(line) = loose_first(state, tools, plan, lease, now)? {
+            trace_lanes(now, "loose_first");
+            return Ok(Tick::Acted(line));
+        }
+    }
+    if !due && state.sched.tick_turned.insert("exercise_tick") {
+        if let Some(line) = plan_seams::exercise_tick(state, tools, plan, lease, now)? {
+            trace_lanes(now, "exercise_tick");
+            return Ok(Tick::Acted(line));
+        }
+    }
     state.sched.hold_sweep |= due;
     state.sched.tick_no += 1;
     let op_war = plan_operation::executing_any(state)
@@ -8082,7 +8099,8 @@ fn route_trainees(
     }
     // builder 275: the supply headroom of each army's station (`station_feed`), lowered as
     // trainees are sent this call; an army whose station cannot feed them is chosen last
-    let mut feed = station_feed(&supply);
+    let fed = plan_operation::settled_supply(state, &supply);
+    let mut feed = station_feed(&supply, fed);
     let cfg = &plan["armies"];
     // room under each standing army's commander limit; lowered as trainees are sent this call
     let mut room: HashMap<String, (u64, Option<i64>)> = list(roster, "armies")
@@ -8251,12 +8269,45 @@ fn route_trainees(
     Ok(Some(lines.join("; ")))
 }
 
+/// NEW DIVISIONS JOIN AN ARMY IN THE TICK THEY ARE SEEN (builder 281): once a game day, in any
+/// tick, a division outside any army (hoi4_armies `unassigned`) takes the armies step at once
+/// (`armies_step`: the training rows' routing, else the gather or the state-by-state assign),
+/// ahead of the lanes and the war's turn. The armies step was reached only inside the war-first
+/// block, 13th of its 14 steps behind a 30-second budget: pr7a (1936.10.29-1937.01.02) 3 new
+/// Infanterie-Division stood in province 3545 for 64 days while Armee Mitte, the row's army, had
+/// 13 places free: no tick from 10.29 to 11.28, two war turns in 64 days, and the 12.04 turn
+/// (35 s: a rename acted, then the reads ran out its budget) broke before the armies step; 7
+/// more stood there in 1937.01. The station choice may fall back (route_trainees); the
+/// assignment does not wait for a war turn.
+fn loose_first(
+    state: &mut State,
+    tools: &dyn Tools,
+    plan: &Value,
+    lease: &str,
+    now: GameHour,
+) -> Result<Option<String>> {
+    if !plan["armies"].is_object() || state.skipped(now, "loosefirst", "x") {
+        return Ok(None);
+    }
+    state.skip(now, "loosefirst", "x", DAY);
+    let Ok(roster) = tools.call("hoi4_armies", &json!({"threat": false})) else {
+        return Ok(None);
+    };
+    if list(&roster, "unassigned").is_empty() {
+        return Ok(None);
+    }
+    armies_step(state, tools, plan, lease, now)
+}
+
 /// The supply headroom of each army's station from a hoi4_supply read (builder 275): the summed
 /// headroom of the provinces its divisions stand in (each province once), so a station whose
 /// provinces are overdrawn reads negative; an army with no division read is absent (nothing of it
 /// draws yet). A read without supply figures gives nothing. Pure.
-fn station_feed(supply: &Value) -> HashMap<String, f64> {
-    let Some(provinces) = plan_operation::province_supply(supply) else {
+fn station_feed(
+    supply: &Value,
+    provinces: Option<plan_operation::ProvinceSupply>,
+) -> HashMap<String, f64> {
+    let Some(provinces) = provinces else {
         return HashMap::new();
     };
     let mut seen: HashMap<String, HashSet<i64>> = HashMap::new();
@@ -20595,6 +20646,89 @@ mod tests {
         assert_eq!(sent.len(), 2, "never into the armour of another role");
     }
 
+    /// pr7a (1936.10.29-1937.01.02, state/*.json, decisions.jsonl, mcp.stderr [lanes]): 3 new
+    /// Infanterie-Division stood outside any army in province 3545 (state 66) for 64 days while
+    /// Armee Mitte, an army the row names, held 11 of 24; the armies step ran only in two war
+    /// turns. Any tick routes them now, once a game day, and a tick without loose divisions costs
+    /// one roster read.
+    #[test]
+    fn pr7a_new_divisions_join_their_army_in_the_tick_they_are_seen() {
+        struct Game {
+            loose: RefCell<Vec<&'static str>>,
+            calls: RefCell<Vec<(String, Value)>>,
+        }
+        impl Tools for Game {
+            fn call(&self, name: &str, args: &Value) -> Result<Value> {
+                self.calls
+                    .borrow_mut()
+                    .push((name.to_string(), args.clone()));
+                let army = |n: &str, c: u64, st: i64| {
+                    json!({"army": n, "division_count": c,
+                    "division_limit": 24, "main_state": st, "commander": "G",
+                    "plan": [{"kind": "area_defense"}]})
+                };
+                Ok(match name {
+                    "hoi4_armies" => json!({"unassigned": self.loose.borrow().clone(), "armies": [
+                        army("Armee Pommern", 23, 63), army("Armee Mitte", 11, 66),
+                        army("Armee West Süd", 5, 53), army("Panzergruppe Ost", 4, 67)]}),
+                    "hoi4_supply" => json!({"divisions": self.loose.borrow().iter().map(|d|
+                        json!({"id": d, "template": "Infanterie-Division", "state_id": 66,
+                            "province_id": 3545})).collect::<Vec<_>>()}),
+                    "hoi4_army_detach" => {
+                        self.loose.borrow_mut().clear();
+                        json!({"receipt": {"status": "Verified"}})
+                    }
+                    _ => json!({}),
+                })
+            }
+        }
+        let tools = Game {
+            loose: RefCell::new(vec!["d1", "d2", "d3"]),
+            calls: RefCell::new(vec![]),
+        };
+        let plan = json!({"armies": {"max": 24},
+            "training": [{"template": "Infanterie-Division",
+                "armies": ["Armee Mitte", "Armee Süd", "Armee West Süd", "Armee Pommern"]}]});
+        let mut state = State::default();
+        for (st, x, z) in [
+            (66, 3060.0, 1544.0),
+            (63, 3056.0, 1595.0),
+            (53, 3000.0, 1498.0),
+        ] {
+            state.centers.insert(st, (x, z));
+        }
+        let now = hour("1936.10.29");
+        let line = loose_first(&mut state, &tools, &plan, "l", now)
+            .unwrap()
+            .expect("routed in the tick");
+        assert!(
+            line.starts_with("trainees 3 Infanterie-Division -> Armee Mitte: true"),
+            "{line}"
+        );
+        // the same game day: no second roster read
+        let reads = tools.calls.borrow().len();
+        assert_eq!(
+            loose_first(&mut state, &tools, &plan, "l", now + 3).unwrap(),
+            None
+        );
+        assert_eq!(tools.calls.borrow().len(), reads);
+        // a day later with nothing loose: one roster read, nothing else
+        assert_eq!(
+            loose_first(&mut state, &tools, &plan, "l", now + DAY).unwrap(),
+            None
+        );
+        let after: Vec<String> = tools.calls.borrow()[reads..]
+            .iter()
+            .map(|(n, _)| n.clone())
+            .collect();
+        assert_eq!(after, vec!["hoi4_armies".to_string()]);
+        // a plan without `armies` leaves it to the player
+        assert_eq!(
+            loose_first(&mut State::default(), &tools, &json!({}), "l", now).unwrap(),
+            None
+        );
+    }
+
     /// pr6b 1939.03.04 (decisions seq 433; roster 1939.03.03, supply 1939.02.23/03.10 reads): 8
     /// new Infanterie-Division in province 3545 (state 66); Armee West Süd had room for 2, every
     /// other army the row names was full; the 6 went to Panzergruppe Ost, the nearest army of the
@@ -20702,16 +20836,15 @@ mod tests {
         );
         assert!(line.contains("whose station has supply headroom"), "{line}");
         // the station feed: Panzergruppe Ost's three provinces sum -8.0, West Nord's +12.8
-        let feed = station_feed(&tools.call("hoi4_supply", &json!({})).unwrap());
+        let read = tools.call("hoi4_supply", &json!({})).unwrap();
+        let feed = station_feed(&read, plan_operation::province_supply(&read));
         assert!((feed["Panzergruppe Ost"] + 8.0).abs() < 1e-9);
         assert!((feed["Armee West Nord"] - 12.8).abs() < 1e-9);
         // a read without supply figures (pr6b 1939.03.03: every province at 0.0) feeds nothing:
         // routing falls back to role and distance
-        assert!(
-            station_feed(&json!({"provinces": [{"province_id": 1, "state_id": 2,
-            "supply": 0.0, "headroom": -3.0}]}))
-            .is_empty()
-        );
+        let zero = json!({"provinces": [{"province_id": 1, "state_id": 2,
+            "supply": 0.0, "headroom": -3.0}]});
+        assert!(station_feed(&zero, plan_operation::province_supply(&zero)).is_empty());
     }
 
     /// pr193b: in peace, with ticks a day or more apart, the lanes were owed every tick and the
