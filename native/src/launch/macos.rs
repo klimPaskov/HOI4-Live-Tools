@@ -55,6 +55,7 @@ mod construction_cancel;
 mod construction_open;
 // Default-off one-action qualification; full campaign acceptance remains false.
 mod abilities;
+mod camera;
 mod construction_place;
 mod construction_select;
 mod controller_epoch;
@@ -1171,6 +1172,7 @@ pub fn mac_tool_list() -> Vec<Value> {
         json!({"name":"hoi4_division_disband","description":"Disband own divisions of one army (the division list's delete button; their equipment and manpower go back to the pool). Use it to cut useless divisions that only eat equipment, manpower and supply: tiny starting divisions (2-4 battalions), cavalry or irregulars a strong player would not keep, once the army has enough good divisions. `divisions` are ids as hoi4_armies / hoi4_supply list them; listing every division of the army disbands the whole army in one press. Each division is verified gone. Refused before input when a division is not in that army.","inputSchema":{"type":"object","properties":{"army":{"type":"string","maxLength":128},"divisions":{"type":"array","items":{"type":"string","maxLength":32},"minItems":1,"maxItems":24},"request_id":{"type":"string"},"lease_token":{"type":"string"}},"required":["army","divisions","request_id","lease_token"],"additionalProperties":false}}),
         json!({"name":"hoi4_map_mode","description":"Switch the map mode with the game's own F-key shortcut, as a human checks the map: political (F1, default; armies and fronts), naval (F2), air (F3, air regions and superiority), supply (F4), terrain (F5), resistance (F6), compliance (F7), resources (F8), air_raids (F9), factions (F10). A view change only (no game state changes, nothing to read back): switch to political again before giving army orders. Look at a mode when its domain matters: supply before an offensive, resistance and compliance for occupied states, air for superiority, naval for sea lanes.","inputSchema":{"type":"object","properties":{"mode":{"type":"string","enum":["political","naval","air","supply","terrain","resistance","compliance","resources","air_raids","factions"]},"lease_token":{"type":"string"}},"required":["mode","lease_token"],"additionalProperties":false}}),
         daynight::tool(),
+        camera::tool(),
         json!({"name":"hoi4_army_detach","description":"Move chosen divisions out of an army: `divisions` are ids as hoi4_armies / hoi4_supply list them (hoi4_supply shows each division's template, equipment fill, strength and supply, so you can pick weak or strong ones). Without `into` they form one new army; with `into` they join that own army. Uses the game's controls one division at a time (the army's card, the division's row in its list, then the new-army card or a right click on the target's card), each move verified from division membership. Use it to pull weak units (irregulars, cavalry, low equipment) out of a strike army into a rear army, or to send fresh divisions forward. Refused before input when a division is not in the army or the army would be emptied (use hoi4_army_merge). Without `army`: the divisions stand outside any army (fresh from training, hoi4_armies unassigned) and join `into` by one command (in-process units family only; refused with capability_unavailable without it, invalid_target for a division inside an army).","inputSchema":{"type":"object","properties":{"army":{"type":"string","maxLength":128},"divisions":{"type":"array","items":{"type":"string","maxLength":32},"minItems":1,"maxItems":18},"into":{"type":"string","maxLength":128},"request_id":{"type":"string"},"lease_token":{"type":"string"}},"required":["divisions","request_id","lease_token"],"additionalProperties":false}}),
         json!({"name":"hoi4_army_merge","description":"Move every division of army `source` into army `target` with the game's own controls: a left click on the source's card selects exactly its divisions, a right click on the target's card transfers them (the empty source army disappears). Use it to fold many small armies into a few full ones (24 divisions each, one general each). Refused before input when either army is unknown, they are the same, or the merged army would exceed 24 divisions (split first). Verified from division membership.","inputSchema":{"type":"object","properties":{"source":{"type":"string"},"target":{"type":"string"},"request_id":{"type":"string"},"lease_token":{"type":"string"}},"required":["source","target","request_id","lease_token"],"additionalProperties":false}}),
         json!({"name":"hoi4_army_gather","description":"Put EVERY own division that is outside an army into one army, wherever the divisions stand, with the game's own controls: Shift+click on the unassigned-divisions alert selects all of them (the alert's tooltip), a right click on the army's card assigns them (army), or a click on the new-army card makes one new army of them (no army). No state is opened and the camera does not travel: the cost is the same for 3 divisions or 300. Refused before input with no_unassigned, no_such_army, army_full (the army would pass max, default 24: name another army or leave army out and split afterwards) or gui_target_unavailable (the game shows the alert some days after a division is left outside an army). Verified from division membership.","inputSchema":{"type":"object","properties":{"army":{"type":"string","maxLength":128},"max":{"type":"integer","minimum":1,"maximum":1000},"request_id":{"type":"string"},"lease_token":{"type":"string"}},"required":["request_id","lease_token"],"additionalProperties":false}}),
@@ -1207,6 +1209,7 @@ impl Commands for MacClock {
     // read-only tools (hoi4_armies, hoi4_states, hoi4_events) should list it too.
     fn supports(&self, name: &str) -> bool {
         fleetops::handles(name)
+            || name == camera::TOOL
             || crate::test_tools::handles(name)
             || leader_act::TOOLS.contains(&name)
             || learn_tools::READS.contains(&name)
@@ -1496,7 +1499,13 @@ impl MacClock {
         // (maintainer, 8 Nov 2026); the strategic view comes back before the next action that
         // is not an army order.
         let army_tool = name.starts_with("hoi4_army_");
+        // builder 287: the spectator camera owns the view between actions; a tool that never
+        // uses the map (a panel, an in-process order) leaves it where the camera put it
+        let camera_on = camera::auto_on();
+        let camera_tool = name == camera::TOOL;
         if !army_tool
+            && !camera_tool
+            && !(camera_on && camera::panel_only(name))
             && !journaled
             && arguments.get("request_id").is_some()
             && process.identity() == self.process.identity()
@@ -1507,6 +1516,7 @@ impl MacClock {
         // by the last army order keeps the unit list and the battle-plan bar over the map and
         // the panels, and map clicks then land on them or become orders.
         if !army_tool
+            && !camera_tool
             && !journaled
             && name != "hoi4_time"
             && arguments.get("lease_token").is_some()
@@ -1532,9 +1542,22 @@ impl MacClock {
         }
         // Map actions zoom in to aim (Find, border clicks); give the player and the viewer the
         // strategic view back afterwards. Best effort: never changes the tool's result.
-        if MAP_TOOLS.contains(&name) && !army_tool && process.identity() == self.process.identity()
+        // builder 287: with the spectator camera on, the camera's next step returns the view to
+        // its subject instead (the next map action still starts from the strategic height above)
+        if MAP_TOOLS.contains(&name)
+            && !army_tool
+            && !camera_on
+            && process.identity() == self.process.identity()
         {
             let _ = screenmap::restore_zoom(self.process.as_ref(), &*self.keys);
+        }
+        if !camera_tool && !journaled && arguments.get("request_id").is_some() {
+            camera::note_action(process, name, arguments);
+            // the cursor leaves the map at once: a cursor left where the order clicked raised
+            // province, fleet and naval tooltips in 3 of 12 c287a war samples
+            if camera_on && process.identity() == self.process.identity() {
+                let _ = camera::park(&*self.keys);
+            }
         }
         let Some(scope) = scope else {
             return result;
@@ -7708,6 +7731,24 @@ impl MacClock {
             };
             let receipt = actions.execute(id, &epoch, action, &mut settle, &mut dispatch)?;
             return Ok(json!({"receipt":receipt}));
+        }
+        if name == camera::TOOL {
+            allowed(
+                args,
+                &[
+                    "auto",
+                    "hour",
+                    "enabled",
+                    "park",
+                    "goto",
+                    "pan",
+                    "lease_token",
+                ],
+            )?;
+            let token = string(args, "lease_token")?;
+            let epoch = guard.observe(process)?.epoch;
+            authority.authorize(token, &epoch)?;
+            return camera::run(process, &*self.keys, &Value::Object(args.clone()));
         }
         if name == daynight::TOOL {
             allowed(args, &["on", "lease_token"])?;
