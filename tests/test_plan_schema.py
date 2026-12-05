@@ -469,6 +469,8 @@ class CoverageKeys(unittest.TestCase):
                 "air_training": True, "air_training_why": "", "air_training_fuel": 0.5, "fuel_days_floor": 30,
                 # engineer 125: training stops after the game's cap (facts.py air-training); null: no limit
                 "air_training_days": None,
+                # builder 243: the plan's burn per training plane until the run measures one
+                "air_training_burn": None, "air_training_burn_why": "",
                 # plan_military.rs: fleet training held below the training fuel floor (g141a)
                 "fleet_training_fuel": None, "fleet_training_resume": None,
                 # plan_seams.rs: fuel-burning armies leave the exercises below the floor (bu141a)
