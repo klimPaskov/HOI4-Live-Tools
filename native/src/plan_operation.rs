@@ -5039,6 +5039,16 @@ fn one(
         .cloned()
         .collect();
     widen_wings(&mut units, &enemies, wars);
+    // AN ENEMY OUT STOPS THE MOVES AT ONCE (builder 283c): with every enemy out of the war the
+    // operation only finishes (its orders cleared, its echelons back, its `redeploy` rows); no
+    // strike, reserve, stacking or front step of the finished war moves an army any more (s1pol,
+    // 5 Dec 2026: after Poland's capitulation on 10.08 the armies of op_poland were still moved
+    // while the next operation's assembly and the layout took them west)
+    if executed && enemies.is_empty() {
+        return advance(
+            state, tools, plan, id, op, &units, roster, wars, &enemies, &at_war, &gone, lease, now,
+        );
+    }
     if executed {
         // every tag is read once per server life (learn_centres keeps the tags it read): the air
         // plan's own-state centres in peace must not stop the enemies' from being read here
