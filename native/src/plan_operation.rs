@@ -3751,6 +3751,36 @@ pub(super) fn idle_holds(
         .filter(|(_, a)| !a.is_empty())
         .map(|(h, a)| (a.clone(), h.clone()))
         .collect();
+    // A HOLD NEVER STORMS THE FORTS: an army that joined an operation's hold front attacks
+    // carefully, the game's own mode that never attacks a heavily fortified province (w10f, 5 Dec
+    // 2026: single divisions of Armee Süd, Nord and Mitte, idle after the Low Countries, stood on
+    // the hold's front at 28 and attacked the Maginot at 549 and 9503 four times at organisation
+    // 3-20; no operation ordered it)
+    for row in list(roster, "armies") {
+        let name = text(&row["army"]).to_string();
+        let (held, careful) = (format!("idlefront:{name}"), format!("idlecareful:{name}"));
+        if !state.done.contains_key(&held)
+            || state.done.contains_key(&careful)
+            || state.op_owned.contains_key(&name)
+            || state.skipped(now, "idlecareful", &name)
+        {
+            continue;
+        }
+        state.skip(now, "idlecareful", &name, DAY);
+        let line = order(
+            state,
+            tools,
+            lease,
+            "hold",
+            &format!("{name} holds a front facing forts: careful, it never attacks them"),
+            "hoi4_army_plan",
+            json!({"army": name, "mode": "careful"}),
+        )?;
+        if state.last_ok == Some(true) {
+            state.done.insert(careful, now);
+        }
+        return Ok(Some(line));
+    }
     for row in list(roster, "armies") {
         let name = text(&row["army"]).to_string();
         if name.is_empty()
@@ -3792,6 +3822,7 @@ pub(super) fn idle_holds(
             .into_iter()
             .take(3)
             .collect();
+        let to_front = hold.is_some();
         let (what, tool, args) = match hold {
             Some((op_id, click)) => (
                 format!(
@@ -3819,9 +3850,17 @@ pub(super) fn idle_holds(
                 )
             }
         };
-        state.done.insert(tk, tries + 1);
+        state.done.insert(tk.clone(), tries + 1);
         state.skip(now, "idlehold", &name, DAY);
-        return Ok(Some(order(state, tools, lease, "hold", &what, tool, args)?));
+        let line = order(state, tools, lease, "hold", &what, tool, args)?;
+        if line.contains(": false deferred") {
+            // a deferred order was never tried: it keeps its try (w10f: Armee Nord's hold front
+            // was deferred and the army stood without any order to the leg's end)
+            state.done.insert(tk, tries);
+        } else if to_front && state.last_ok == Some(true) {
+            state.done.insert(format!("idlefront:{name}"), now);
+        }
+        return Ok(Some(line));
     }
     Ok(None)
 }
@@ -5654,6 +5693,20 @@ fn war_modes(
             (
                 "balanced",
                 format!("{why}; attacking exhausted: balanced keeps its worn divisions out of the attack"),
+            )
+        } else {
+            (mode, why)
+        };
+        // NO RUSH INTO THE FORTS: rush attacks every province of the plan, the forts the decisive
+        // objective leaves alone too; while it leaves any, the attack goes balanced at most
+        // (w10f, 5 Dec 2026: Army Group 3 went rush on 1940.06.29 with its front 163 on the
+        // Maginot, 1 of 4 battles won, 3 lost)
+        let prefix = key(id, "decisiveoff:");
+        let forts_left = state.done.keys().any(|k| k.starts_with(&prefix));
+        let (mode, why) = if mode == "rush" && forts_left {
+            (
+                "balanced",
+                format!("{why}; the decisive objective leaves forts alone: rush would attack them"),
             )
         } else {
             (mode, why)
@@ -16139,7 +16192,13 @@ fn opening_tags(
             armies.push(u.name.clone());
             shares.insert(u.name.clone(), n);
         }
-        for u in units.iter().filter(|u| attacker(u) && u.enemy == *tag) {
+        // the front's other enemies are faced by the same armies (w10f: op_lowlands' one front
+        // faces HOL and BEL; the opening read '0 divisions facing' BEL and sized nothing for it)
+        let primary = units.iter().any(|u| attacker(u) && u.enemy == *tag);
+        for u in units
+            .iter()
+            .filter(|u| attacker(u) && (u.enemy == *tag || (!primary && u.enemies.contains(tag))))
+        {
             if u.role == Role::Group {
                 armies.extend(
                     units
