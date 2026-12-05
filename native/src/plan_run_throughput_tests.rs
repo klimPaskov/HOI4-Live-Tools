@@ -1410,3 +1410,63 @@ fn s1pol_replayed_at_war_a_lane_past_the_fairness_promise_has_an_input_turn_in_a
     state.sched.fair_tick = Some((state.sched.tick_no, START));
     assert_eq!(run(&mut state), 0);
 }
+
+#[test]
+fn s2aw_replayed_a_lane_whose_row_falls_due_has_its_turn_first_and_one_with_nothing_due_costs_no_input(
+) {
+    // s2aw (5 Dec 2026): the invasion lane had no turn from 1939.10.17 to 1940.04.04 though its
+    // row's `when` held from 01.25; the navy lane one turn in the leg
+    let plan = json!({"politics": [
+        {"id": "a", "category": "government", "slot": 0, "idea": "idea_a",
+         "when": "date >= 1849.6.1"}]});
+    assert_eq!(lane_whens(&plan, "politics").len(), 1);
+    assert_eq!(
+        lane_whens(
+            &json!({"invasions": [{"when": "x"}], "_w": [{"when": "y"}]}),
+            "invasion"
+        )
+        .len(),
+        1
+    );
+    assert_eq!(
+        lane_whens(&json!({"decision_rules": [{"when": "x"}]}), "decisions").len(),
+        1
+    );
+    assert!(lane_whens(&json!({"mio": [{"when": "x"}]}), "mio_lines").is_empty());
+    let game = Game::new(false);
+    let mut state = State::default();
+    // an input lane, turned long ago
+    state.sched.lane_input.insert("politics", true);
+    state.sched.lane_input.insert("fast:politics", true);
+    state.sched.turns.insert("politics", START - DAY);
+    let early = START; // late April 1849: the row is not due
+    state.sched.begin_tick(early);
+    due_eval(&mut state, &game, &plan, early);
+    assert_eq!(state.sched.due.get("politics").map(|d| d.1), Some(0));
+    // nothing due: the input sweep gives it no input turn
+    let mut lines = Vec::new();
+    input_sweep(
+        &mut state,
+        &game,
+        &plan,
+        "l",
+        early,
+        std::time::Instant::now(),
+        Duration::ZERO,
+        &mut lines,
+    )
+    .unwrap();
+    assert!(!state.sched.tick_turned.contains("politics"));
+    // two months on the row has fallen due: the lane is served first
+    let late = START + 60 * DAY;
+    state.sched.begin_tick(late);
+    due_eval(&mut state, &game, &plan, late);
+    assert!(state.sched.due_fresh.contains_key("politics"));
+    due_turn(&mut state, &game, &plan, "l", late).unwrap();
+    assert_eq!(
+        state.sched.turns.get("politics"),
+        Some(&late),
+        "its turn came first"
+    );
+    assert!(state.sched.due_fresh.is_empty(), "served");
+}
