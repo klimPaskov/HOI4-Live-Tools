@@ -243,16 +243,11 @@ pub(super) struct Memory {
     /// The decisions step's last hoi4_decisions_list read (that read opens the panel, so the
     /// omissions read uses this copy and never opens it itself).
     pub(super) decisions_seen: Option<(GameHour, Value)>,
-    /// The last decisions read that found nothing pending to take: (its pending/affordable key,
-    /// the decisions situation then: war, the game's decisions alert, the running focus). The
-    /// panel is not reopened while both read the same, for at most `DECISIONS_REREAD` (builder
-    /// 230: bu193fa reopened it 19 times in six months, after any alert anywhere, and took
-    /// nothing in 17).
-    pub(super) decisions_held: Option<(String, String)>,
-    /// builder 243: the pending decisions as the last read showed them (present, enabled, timed)
-    /// and how many reads in a row found them so (each doubles the wait before an unforced read).
-    pub(super) decisions_sig: String,
-    pub(super) decisions_backoff: u32,
+    /// builder 272: what alone can make each pending decision of the last read takeable (its
+    /// row, the game's scripts); the panel is reopened only when one of those inputs moved.
+    pub(super) decisions_gate: Option<super::DecisionsGate>,
+    /// builder 272: the script facts of the plan's decisions (hoi4_decisions_list `facts`).
+    pub(super) decisions_facts: Value,
     /// builder 243: the war and alert situation of the last read made while the plan wanted no
     /// decision (that read is made again only when it moved).
     pub(super) decisions_idle_situation: Option<String>,

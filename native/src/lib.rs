@@ -3,6 +3,7 @@ pub mod alarms;
 pub mod autopilot;
 pub mod builds;
 pub mod calendar;
+pub(crate) mod decision_facts;
 pub mod doctor;
 pub mod error;
 pub mod fair_guard;
