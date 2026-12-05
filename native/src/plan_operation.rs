@@ -4186,6 +4186,90 @@ pub(super) fn solve_stations(
     out
 }
 
+/// ONE DESTINATION PER ARMY (builder 283c): after a step moved divisions into or out of an
+/// army, no other step moves that army's divisions the other way for CLAIM_HOLD, the span of one
+/// march order (two game days). s1pol (5 Dec 2026): the layout carved Armee Rhein from Armee
+/// Mitte on 10.11 and op_lowlands' assembly put 12 divisions into Mitte and took 1 out on 10.12.
+pub(super) const CLAIM_HOLD: GameHour = 2 * DAY;
+
+/// Records that `owner` (an operation id, or `layout`) moved divisions of `army` now.
+pub(super) fn claim_army(state: &mut State, army: &str, owner: &str, now: GameHour) {
+    state
+        .done
+        .retain(|k, t| !k.starts_with("claim:") || now - *t < CLAIM_HOLD);
+    state.done.insert(format!("claim:{army}\u{1}{owner}"), now);
+}
+
+/// The other owner that moved divisions of one of `armies` within CLAIM_HOLD, if any.
+pub(super) fn claimed_elsewhere(
+    state: &State,
+    armies: &[&str],
+    owner: &str,
+    now: GameHour,
+) -> Option<String> {
+    let mut by: Vec<String> = state
+        .done
+        .iter()
+        .filter(|(_, t)| now >= **t && now - **t < CLAIM_HOLD)
+        .filter_map(|(k, _)| {
+            let (army, who) = k.strip_prefix("claim:")?.split_once('\u{1}')?;
+            (who != owner && armies.contains(&army)).then(|| who.to_string())
+        })
+        .collect();
+    by.sort_unstable();
+    by.dedup();
+    (!by.is_empty()).then(|| by.join(", "))
+}
+
+/// The start states a marching formation spreads over (builder 283c): its own states in order,
+/// each read state taking the whole divisions its tightest province carries (`station_rooms`
+/// with the formation's own divisions left out, at most the stack limit a province), until the
+/// formation's divisions are carried. A state with no reading is passed over (no room assumed);
+/// with nothing read, or when the first state carries them all, the first state alone.
+pub(super) fn march_states(read: &Value, army: &str, own: &[i64], divisions: usize) -> Vec<i64> {
+    let Some(first) = own.first().copied() else {
+        return Vec::new();
+    };
+    let needs: Vec<f64> = list(read, "divisions")
+        .iter()
+        .filter(|d| text(&d["army"]) == army)
+        .filter_map(|d| d["supply_need"].as_f64())
+        .collect();
+    let rooms = station_rooms(read, &[army.to_string()]);
+    if needs.is_empty() || rooms.is_empty() {
+        return vec![first];
+    }
+    let need = needs.iter().sum::<f64>() / needs.len() as f64;
+    if need <= 0.0 {
+        return vec![first];
+    }
+    let stack = ground::STACKING_START;
+    let mut out: Vec<i64> = Vec::new();
+    let mut carried = 0usize;
+    for s in own {
+        let Some(r) = rooms.get(s) else {
+            continue;
+        };
+        if out.contains(s) {
+            continue;
+        }
+        let per = (r.low / need).min(stack).max(0.0);
+        let fits = (per * r.provinces.max(1) as f64 + 1e-9).floor() as usize;
+        if fits == 0 {
+            continue;
+        }
+        out.push(*s);
+        carried += fits;
+        if carried >= divisions {
+            break;
+        }
+    }
+    if out.is_empty() {
+        return vec![first];
+    }
+    out
+}
+
 /// The read states for the station solve: per read province the supply left after the divisions
 /// of armies outside `stationed` standing there, gathered by state (`StateRoom::of`); pure.
 pub(super) fn station_rooms(read: &Value, stationed: &[String]) -> HashMap<i64, StateRoom> {
@@ -6416,7 +6500,12 @@ fn assemble(
             let out_key = key(id, &format!("asmout:{name}"));
             let k = state.done.get(&out_key).copied().unwrap_or(0);
             if let Some(target) = target.filter(|_| !strays.is_empty()) {
-                if k < 6 && !state.skipped(now, "opasmout", name) {
+                if let Some(by) = claimed_elsewhere(state, &[name, &target], id, now) {
+                    state.op_notes.insert(
+                        format!("{id}:claim:{name}"),
+                        format!("assemble {name}: waits, {by} moves its divisions these days"),
+                    );
+                } else if k < 6 && !state.skipped(now, "opasmout", name) {
                     state.done.insert(out_key, k + 1);
                     let line = order(
                         state,
@@ -6432,6 +6521,9 @@ fn assemble(
                     )?;
                     if state.last_ok == Some(false) {
                         state.skip(now, "opasmout", name, DAY / 4);
+                    } else {
+                        claim_army(state, name, id, now);
+                        claim_army(state, &target, id, now);
                     }
                     return Ok(Some(line));
                 }
@@ -6505,6 +6597,15 @@ fn assemble(
             state.done.insert(done, now);
             continue;
         };
+        // ONE DESTINATION PER ARMY: an army another step (the layout, another operation) moved
+        // divisions of within CLAIM_HOLD is not pulled the other way now
+        if let Some(by) = claimed_elsewhere(state, &[source.as_str(), name.as_str()], id, now) {
+            state.op_notes.insert(
+                format!("{id}:claim:{name}"),
+                format!("assemble {name}: waits, {by} moves the divisions of {source} these days"),
+            );
+            continue;
+        }
         state.done.insert(tries, n + 1);
         let exists = army_row(roster, name).is_some();
         let before: HashSet<String> = list(roster, "armies")
@@ -6528,6 +6629,8 @@ fn assemble(
             state.skip(now, "opasm", name, DAY / 4);
             return Ok(Some(line));
         }
+        claim_army(state, &source, id, now);
+        claim_army(state, name, id, now);
         if !exists {
             // the new army: the one name the roster did not have; renamed to the formation's
             let after = tools.call("hoi4_armies", &json!({"threat": false}))?;
@@ -9104,19 +9207,47 @@ fn prepare(
     // both Panzergruppen stood in Poland and Slovakia until the war in the West, g17n and w42s)
     let op_enemies = strings(op, "enemies");
     if !war_tags(wars).iter().any(|t| op_enemies.contains(t)) {
+        let mut supply: Option<Value> = None;
         for u in units.iter().filter(|u| u.role == Role::Strike || u.spear) {
-            let Some(start) = u.own_states.first().copied() else {
+            if u.own_states.is_empty() {
                 continue;
-            };
+            }
             let Some(row) = army_row(roster, &u.name) else {
                 continue;
             };
             let total = row["division_count"].as_i64().unwrap_or(0).max(1);
-            let there = row["states"][start.to_string()].as_i64().unwrap_or(0);
             // a formation with its own front walks to it with the plan: a manual move on top
             // costs planning (PLAYER_ORDER_PLANNING_DECAY) and moves nothing the front does not
-            if there * 2 >= total || has_front(roster, &u.name) {
+            if has_front(roster, &u.name) {
                 continue;
+            }
+            // THE ASSEMBLY SPREADS BY ROOM (builder 283c): the column arrives in time but spread
+            // over its own states by the same room rule as stationing (`station_rooms`: a state
+            // carries what its tightest province carries), never piled into the first state
+            // (pr9b, 1939.07-08: Panzergruppe Ost marching to 67 and Army 2 to 63 stood in the
+            // overdrawn provinces the stack measure flagged)
+            let read = supply.get_or_insert_with(|| {
+                tools.call("hoi4_supply", &json!({})).unwrap_or(Value::Null)
+            });
+            let to = march_states(read, &u.name, &u.own_states, total as usize);
+            let there: i64 = to
+                .iter()
+                .map(|s| row["states"][s.to_string()].as_i64().unwrap_or(0))
+                .sum();
+            if there * 2 >= total {
+                continue;
+            }
+            // the spread order stands (its area reads back): the column is on its way, nothing is
+            // sent again (pr9b: the march to 67 was re-sent every 2 game days while the column
+            // walked, and its move budget, 3 in 10 days, refused it on the declaration's eve)
+            if to.len() > 1 {
+                let mut have = area_states(row);
+                have.sort_unstable();
+                let mut want = to.clone();
+                want.sort_unstable();
+                if have == want {
+                    continue;
+                }
             }
             state.skip(now, "opasm", &format!("march:{}", u.name), DAY / 2);
             // one march order per two GAME days: in the paused setup the column cannot move, and
@@ -9130,15 +9261,30 @@ fn prepare(
             }
             state.done.insert(mk, now);
             state.skip(now, "opmarch", &u.name, 2 * DAY);
-            let line = order(
-                state,
-                tools,
-                lease,
-                id,
-                &format!("{} marches to its start state {start}", u.name),
-                "hoi4_army_move",
-                json!({"army": u.name, "state_id": start}),
-            )?;
+            let line = if to.len() > 1 {
+                order(
+                    state,
+                    tools,
+                    lease,
+                    id,
+                    &format!(
+                        "{} marches to its start states {to:?}, spread by their room",
+                        u.name
+                    ),
+                    "hoi4_army_area_defense",
+                    json!({"army": u.name, "states": to}),
+                )?
+            } else {
+                order(
+                    state,
+                    tools,
+                    lease,
+                    id,
+                    &format!("{} marches to its start state {}", u.name, to[0]),
+                    "hoi4_army_move",
+                    json!({"army": u.name, "state_id": to[0]}),
+                )?
+            };
             return Ok(Some(line));
         }
     }

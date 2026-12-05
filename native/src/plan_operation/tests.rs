@@ -10435,3 +10435,69 @@ fn pr9b_the_opening_writes_one_line_a_day_with_executed_armour_and_states_taken(
     )
     .is_some());
 }
+
+// builder 283c, pr9b 1939.07-08 (seat 281's measure): Panzergruppe Ost marched whole into state
+// 67, whose tightest province had room for under 3 divisions; the march spreads by room now
+#[test]
+fn pr9b_the_armours_march_spreads_over_its_start_states_by_the_tightest_province() {
+    let read = json!({
+        "provinces": [
+            {"state_id": 67, "province_id": 479, "supply": 4.935},
+            {"state_id": 67, "province_id": 480, "supply": 6.0},
+            {"state_id": 67, "province_id": 481, "supply": 7.0},
+            {"state_id": 66, "province_id": 470, "supply": 6.0},
+            {"state_id": 66, "province_id": 471, "supply": 9.0},
+            {"state_id": 68, "province_id": 490, "supply": 9.0}
+        ],
+        "divisions": [
+            {"army": "Armee Süd", "province_id": 479, "supply_need": 1.0},
+            {"army": "Armee Süd", "province_id": 479, "supply_need": 1.0},
+            {"army": "Panzergruppe Ost", "province_id": 900, "supply_need": 1.0},
+            {"army": "Panzergruppe Ost", "province_id": 900, "supply_need": 1.0}
+        ]
+    });
+    // 67: 2.935 left in 479 a province, 3 provinces -> 8; 66: 5 a province (the stack), 2 -> 10
+    assert_eq!(
+        march_states(&read, "Panzergruppe Ost", &[67, 66, 68], 14),
+        vec![67, 66]
+    );
+    // few enough for the first state: it alone
+    assert_eq!(
+        march_states(&read, "Panzergruppe Ost", &[67, 66, 68], 8),
+        vec![67]
+    );
+    // nothing read: the first state as before
+    assert_eq!(
+        march_states(&Value::Null, "Panzergruppe Ost", &[67, 66], 14),
+        vec![67]
+    );
+}
+
+// s1pol (10.11-10.12): the layout carved Armee Rhein out of Armee Mitte, the next day op_lowlands'
+// assembly moved 12 divisions into Mitte and 1 out: one destination per army within CLAIM_HOLD
+#[test]
+fn s1pol_an_army_the_layout_carved_is_not_pulled_by_an_assembly_the_same_days() {
+    let mut state = State::default();
+    claim_army(&mut state, "Armee Mitte", "layout", START);
+    assert_eq!(
+        claimed_elsewhere(
+            &state,
+            &["Panzergruppe Ost", "Armee Mitte"],
+            "op_lowlands",
+            START + DAY
+        ),
+        Some("layout".to_string())
+    );
+    // its own owner goes on; another army is free
+    assert!(claimed_elsewhere(&state, &["Armee Mitte"], "layout", START + DAY).is_none());
+    assert!(claimed_elsewhere(&state, &["Army 2"], "op_lowlands", START + DAY).is_none());
+    // after CLAIM_HOLD the army is free again, and old claims are dropped
+    assert!(
+        claimed_elsewhere(&state, &["Armee Mitte"], "op_lowlands", START + CLAIM_HOLD).is_none()
+    );
+    claim_army(&mut state, "Army 2", "op_lowlands", START + CLAIM_HOLD);
+    assert!(!state
+        .done
+        .keys()
+        .any(|k| k.starts_with("claim:Armee Mitte")));
+}
