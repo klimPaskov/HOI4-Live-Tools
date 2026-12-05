@@ -82,7 +82,8 @@ fn orders_by_command_share_one_tick_and_a_mouse_order_ends_it() {
         state.sched.more
     );
     assert_eq!(state.sched.ticks, 1);
-    // by mouse: one input sequence a tick
+    // by mouse: one input sequence a tick's rounds (the input sweep serves only lanes that have
+    // waited, see pr9b_replayed_...)
     let game = Game::new(false);
     let mut state = State::default();
     tick(&mut state, &game, &two_picks(), "l", START).unwrap();
@@ -1135,4 +1136,180 @@ fn a_starved_lane_that_needs_the_input_says_why_it_was_not_served() {
         .unwrap()
         .starts_with("needs the input"));
     assert!(row("trade")["unserved"].is_null());
+}
+
+/// Mouse orders of 1.2 s (pr9b's quick panel orders: occupation law, air wing, train).
+struct QuickMouse(Game);
+impl Tools for QuickMouse {
+    fn call(&self, name: &str, args: &Value) -> Result<Value> {
+        if args.get("request_id").is_some() {
+            std::thread::sleep(Duration::from_millis(1200));
+        }
+        self.0.call(name, args)
+    }
+}
+
+/// A plan whose pass lanes by mouse have waited: politics (two picks) and the given lanes' last
+/// turns two game days ago, each by the input.
+fn waited_by_mouse(state: &mut State, plan: &Value) {
+    for (name, _) in lanes(plan, false) {
+        state.sched.turns.insert(name, START - 2 * DAY);
+        state.sched.lane_input.insert(name, true);
+    }
+}
+
+#[test]
+fn pr9b_replayed_after_the_rounds_input_order_a_waiting_input_lane_has_another_within_the_yield() {
+    // pr9b (5 Dec 2026): 235 input orders in 233 ticks, one a tick; 106 input ticks ended under
+    // 3 s with 153 s unused while all 16 lanes starved at the end were input lanes
+    let plan = two_picks();
+    let ready = |state: &mut State| {
+        state.sched.begin_tick(START);
+        waited_by_mouse(state, &plan);
+    };
+    // the rounds' input order took 1.2 s: 1.8 s left holds another 1.2 s round
+    let game = QuickMouse(Game::new(false));
+    let mut state = State::default();
+    ready(&mut state);
+    let mut lines = Vec::new();
+    let at = std::time::Instant::now();
+    let started = at - Duration::from_millis(1200);
+    input_sweep(
+        &mut state,
+        &game,
+        &plan,
+        "l",
+        START,
+        started,
+        Duration::from_millis(1200),
+        &mut lines,
+    )
+    .unwrap();
+    assert_eq!(
+        game.0.orders(),
+        1,
+        "the waiting politics lane's pick by mouse: {lines:?}"
+    );
+    assert!(
+        started.elapsed() < RUN_YIELD + Duration::from_millis(300),
+        "the tick stays within the run's yield: {:?}",
+        started.elapsed()
+    );
+    // a 2.1 s order leaves 0.9 s: nothing more in this tick
+    let game = QuickMouse(Game::new(false));
+    let mut state = State::default();
+    ready(&mut state);
+    let started = std::time::Instant::now() - Duration::from_millis(2100);
+    input_sweep(
+        &mut state,
+        &game,
+        &plan,
+        "l",
+        START,
+        started,
+        Duration::from_millis(2100),
+        &mut lines,
+    )
+    .unwrap();
+    assert_eq!(game.0.orders(), 0);
+    // a lane turned within INPUT_SWEEP_WAIT keeps the pass's order
+    let game = QuickMouse(Game::new(false));
+    let mut state = State::default();
+    ready(&mut state);
+    state.sched.turns.insert("politics", START - DAY);
+    input_sweep(
+        &mut state,
+        &game,
+        &plan,
+        "l",
+        START,
+        std::time::Instant::now(),
+        Duration::ZERO,
+        &mut lines,
+    )
+    .unwrap();
+    assert_eq!(game.0.orders(), 0);
+    // while the war's mouse orders wait for their input turn, the war keeps the input
+    let game = QuickMouse(Game::new(false));
+    let mut state = State::default();
+    ready(&mut state);
+    state.round.war_waits = true;
+    input_sweep(
+        &mut state,
+        &game,
+        &plan,
+        "l",
+        START,
+        std::time::Instant::now(),
+        Duration::ZERO,
+        &mut lines,
+    )
+    .unwrap();
+    assert_eq!(game.0.orders(), 0);
+    // in a whole tick: the fast lane's pick in the rounds, then the waiting lanes in the input sweep
+    // (the plan can keep one input order a tick: `scheduler.input_rounds: false`)
+    let game = QuickMouse(Game::new(false));
+    let mut state = State::default();
+    waited_by_mouse(&mut state, &plan);
+    tick(&mut state, &game, &plan, "l", START).unwrap();
+    assert!(
+        state.sched.tick_turned.len() > 20,
+        "the waiting lanes were offered in the tick"
+    );
+}
+
+#[test]
+fn pr9b_replayed_while_a_declaration_waits_the_lanes_by_command_still_turn() {
+    // pr9b 1939.09.02-05: the declaration waited for Army 1's general; 35 "declaring: nothing"
+    // ticks held the sweep and no lane turned for four days at war
+    let game = Game::new(true);
+    let mut state = State::default();
+    IN_PROCESS_ORDERS.with(|c| c.set(c.get() + 1));
+    let mut plan = two_picks();
+    plan["war"] = json!({"enabled": true});
+    // an operation is prepared and its declaration is near (the remembered answer)
+    state.done.insert("op:0:ready".into(), START - DAY);
+    let ahead = AIR_DECLARE_AHEAD;
+    state.done.insert(format!("declnear:at:{ahead}"), START);
+    state.done.insert(format!("declnear:v:{ahead}"), 1);
+    assert!(plan_operation::awaiting_war(&state));
+    // the politics lane's last turn needed no input (its picks go by command)
+    state.sched.lane_input.insert("politics", false);
+    state.sched.lane_input.insert("fast:politics", false);
+    tick(&mut state, &game, &plan, "l", START).unwrap();
+    assert!(
+        game.count("hoi4_politics_choose") >= 1,
+        "the sweep turned a lane by command while the declaration waited"
+    );
+    // a tool that needed the input last time is deferred in that sweep (qq2: a slow mouse
+    // order put the declaration a week late)
+    let game = Game::new(false);
+    let mut state2 = State::default();
+    for (k, v) in &state.done {
+        if k.starts_with("op:") || k.starts_with("declnear:") {
+            state2.done.insert(k.clone(), *v);
+        }
+    }
+    state2.sched.lane_input.insert("politics", false);
+    state2.sched.lane_input.insert("fast:politics", false);
+    note_tool_input("hoi4_politics_choose", true);
+    tick(&mut state2, &game, &plan, "l", START).unwrap();
+    assert_eq!(
+        game.orders(),
+        0,
+        "no mouse order while the declaration is near"
+    );
+    // the plan can hold the sweep as before
+    let game = Game::new(true);
+    let mut state3 = State::default();
+    for (k, v) in &state.done {
+        if k.starts_with("op:") || k.starts_with("declnear:") {
+            state3.done.insert(k.clone(), *v);
+        }
+    }
+    state3.sched.lane_input.insert("politics", false);
+    state3.sched.lane_input.insert("fast:politics", false);
+    plan["scheduler"] = json!({"sweep_while_declaring": false});
+    tick(&mut state3, &game, &plan, "l", START).unwrap();
+    assert_eq!(game.count("hoi4_politics_choose"), 0);
 }

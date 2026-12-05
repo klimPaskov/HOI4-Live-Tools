@@ -1725,7 +1725,15 @@ impl Server {
                 };
                 let mut guard = PLAN_STATE.lock().unwrap_or_else(|p| p.into_inner());
                 let state = guard.get_or_insert_with(Default::default);
-                crate::plan_run::run(state, &tools, &path, lease, seconds)
+                let body = crate::plan_run::run(state, &tools, &path, lease, seconds)?;
+                // builder 286c: the executor's actions in a run the PLAYER called reach the feed
+                // too, as the background step's do (resident::autopilot_step), marked by whom.
+                // pr9b 1939.09.07-12: the orders went out in the player's hoi4_plan_run calls,
+                // their lines went back only to the player, and the decisions log had no row.
+                if !crate::autopilot::autopilot().in_step() {
+                    note_player_run_actions(&body);
+                }
+                Ok(body)
             }
             // engineer 159 (T155-4): the end save of a leg answers the events in the way by the
             // executor's own rule (plan_run::end_save) and tries again; false is the plain save
@@ -1946,6 +1954,20 @@ impl Server {
                 json!({"jsonrpc":"2.0","id":id,"error":{"code":code,"message":message}})
             }
         })
+    }
+}
+
+/// The actions of a standing-plan run the player called, as `autopilot_action` feed notes with
+/// `by: "player_plan_run"` (builder 286c).
+fn note_player_run_actions(body: &Value) {
+    for a in body["actions"].as_array().into_iter().flatten() {
+        if let Some(a) = a.as_str() {
+            crate::watch::feed().note(
+                "autopilot_action",
+                false,
+                json!({"action": a, "by": "player_plan_run"}),
+            );
+        }
     }
 }
 
