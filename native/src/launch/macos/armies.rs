@@ -642,7 +642,8 @@ pub(super) fn halt(process: &dyn Process, keys: &dyn GameInput, army: &str) -> R
     Ok(clicked)
 }
 /// `threat` per army in an `armies` view: the land provinces bordering the army's provinces
-/// (outside them) and how many another country holds. `encirclement_risk` from 70% on.
+/// (outside them) and how many another country holds; `encirclement_risk` when countries at war
+/// with the player hold 70% or more of them (`threat`).
 pub(super) fn add_threats(
     process: &dyn Process,
     dir: &std::path::Path,
@@ -653,6 +654,9 @@ pub(super) fn add_threats(
     let own = super::ui::retry_torn(|| crate::economy::snapshot(process))
         .ok()
         .and_then(|e| e["player"].as_str().map(str::to_string));
+    let enemies = super::diplomacy_state::player_wars(process)
+        .ok()
+        .map(|w| w.enemies);
     let Some(armies) = view["armies"].as_array_mut() else {
         return Ok(());
     };
@@ -678,20 +682,32 @@ pub(super) fn add_threats(
             super::states::province_controllers(r, i, &ring)
         })?;
         let Some(me) = own.as_ref() else { continue };
-        let hostile = held.iter().filter(|(_, c)| c != me).count();
-        let share = if held.is_empty() {
-            0.0
-        } else {
-            hostile as f64 / held.len() as f64
-        };
-        army["threat"] = json!({
-            "neighbour_provinces": held.len(),
-            "held_by_others": hostile,
-            "share": (share * 100.0).round() / 100.0,
-            "encirclement_risk": share >= 0.7,
-        });
+        army["threat"] = threat(&held, me, enemies.as_ref());
     }
     Ok(())
+}
+
+/// An army's `threat` from the controllers of the provinces around it: `held_by_others` counts
+/// every other controller (context), the risk counts only countries at war with the player. An
+/// encirclement needs an enemy: at peace (or with the war list unread) there is none, so no
+/// risk. pr9a 1936.03.01 (peace): "Panzergruppe Ost at risk of encirclement" on the border; pr7b
+/// 1939 (peace): Legion Condor in Spain and Armee Süd on foreign borders (builder 281, round 6).
+fn threat(held: &[(i32, String)], me: &str, enemies: Option<&BTreeSet<String>>) -> Value {
+    let hostile = held.iter().filter(|(_, c)| c.as_str() != me).count();
+    let enemy = enemies.map_or(0, |e| held.iter().filter(|(_, c)| e.contains(c)).count());
+    let share = if held.is_empty() {
+        0.0
+    } else {
+        enemy as f64 / held.len() as f64
+    };
+    json!({
+        "neighbour_provinces": held.len(),
+        "held_by_others": hostile,
+        "held_by_enemies": enemy,
+        "wars_read": enemies.is_some(),
+        "share": (share * 100.0).round() / 100.0,
+        "encirclement_risk": enemy > 0 && share >= 0.7,
+    })
 }
 /// Screen rectangle: top-left and bottom-right corners.
 type ScreenBox = ((f64, f64), (f64, f64));
@@ -6260,6 +6276,33 @@ mod tests {
         assert_eq!(order.iter().map(|r| r.x).collect::<Vec<_>>(), [3, 2]);
     }
     use super::*;
+
+    #[test]
+    fn pr9a_no_encirclement_risk_at_peace_only_enemies_count() {
+        // pr9a 1936.03.01: Panzergruppe Ost on the border, 8 of 10 neighbours foreign, no war
+        let held: Vec<(i32, String)> = (0..10)
+            .map(|p| (p, if p < 8 { "POL" } else { "GER" }.to_string()))
+            .collect();
+        let peace = BTreeSet::new();
+        let t = threat(&held, "GER", Some(&peace));
+        assert_eq!(t["encirclement_risk"], json!(false));
+        assert_eq!(t["held_by_others"], json!(8));
+        assert_eq!(
+            threat(&held, "GER", None)["encirclement_risk"],
+            json!(false)
+        );
+        // at war with POL the same ring is a risk; a neutral's land is not an enemy's
+        let war: BTreeSet<String> = ["POL".to_string()].into();
+        assert_eq!(
+            threat(&held, "GER", Some(&war))["encirclement_risk"],
+            json!(true)
+        );
+        let other: BTreeSet<String> = ["FRA".to_string()].into();
+        assert_eq!(
+            threat(&held, "GER", Some(&other))["encirclement_risk"],
+            json!(false)
+        );
+    }
 
     #[test]
     fn an_offensive_line_runs_across_the_target_at_the_depth_of_its_objective() {
