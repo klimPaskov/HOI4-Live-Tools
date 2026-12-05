@@ -379,6 +379,9 @@ pub(super) struct Memory {
     /// builder 284: the shortages (resource, deficit, lines short of it, imported) the trade
     /// judgement last judged; a different set is judged at the next executor tick (fast lane).
     trade_short_judged: Option<String>,
+    /// When a refused buy is judged again by the fast lane (builder 284B): the next seller, the
+    /// next day, whatever the routine pass reaches.
+    trade_short_retry_at: Option<GameHour>,
     /// Divisions sent out of overdrawn provinces and where they go.
     spread: Vec<Spread>,
     /// engineer 145 (plan_volunteers.rs): per `volunteers` row id, the country its `side` resolved to when it was
@@ -3515,6 +3518,30 @@ fn worth_buying(
     )
 }
 
+/// The deficit and the factories short of a resource as its value is judged: the day's, raised
+/// to the foreseen need (`trade_foresee`: due rows and the recent peak) when that is higher, the
+/// factories in proportion to the need (builder 284B: pr8a's tungsten, short 3 on 4 artillery
+/// factories with "artillery_equipment +1 factories due" from 1936.04.11, was left by value for ten
+/// months at 0.6 against 0.80 and bought only when the fifth factory ran on 1937.01.01, at 4 on 5:
+/// 1.0 against 0.80; the purchase was already sized to the foreseen need, its value was not). The
+/// third value says the foreseen part for the note. Pure.
+fn foreseen_value(deficit: f64, factories: f64, foresee: (f64, f64)) -> (f64, f64, String) {
+    let (foreseen, beyond) = foresee;
+    let today = foreseen - beyond;
+    if beyond <= 1e-9 || today <= 1e-9 || factories <= 0.0 {
+        return (deficit, factories, String::new());
+    }
+    let f = factories * foreseen / today;
+    (
+        deficit + beyond,
+        f,
+        format!(
+            " (judged on the foreseen need {foreseen:.1}, {beyond:.1} above today's {today:.1}: deficit {:.1} on {f:.1} factories)",
+            deficit + beyond
+        ),
+    )
+}
+
 /// The judgement for one resource: cancel the first contract that fails (delivers too little)
 /// or that a better-placed seller can replace (a rival, or a sea route gone unsafe, while a safe
 /// non-rival seller has units), then buy the deficit from the best seller.
@@ -3992,10 +4019,12 @@ fn trade_judge_rule(
         return Ok(Some(out));
     }
     // the shortages this judgement answers (trade_short_step judges again when they change)
+    let (due, _) = due_need(state, tools, plan, shortages.as_ref(), now);
     state.manage.trade_short_judged = Some(trade_short_key(
         &resources,
         shortages.as_ref(),
         state.manage.trade_table.as_ref().map(|(_, t)| t),
+        &due,
     ));
     let mut left: Vec<String> = Vec::new();
     for (resource, deficit) in deficits {
@@ -4009,6 +4038,14 @@ fn trade_judge_rule(
                     .sum()
             })
             .unwrap_or(0.0);
+        let foresee = state
+            .manage
+            .trade_foresee
+            .get(&resource)
+            .copied()
+            .unwrap_or((0.0, 0.0));
+        let (value_deficit, value_factories, foreseen_said) =
+            foreseen_value(deficit, short_factories, foresee);
         // the plan's `accept` is a temporary deficit the strategist judged cheaper than its trade;
         // the value judgement read from the game decides it now (owner, 23 Nov 2026: a temporary
         // deficit is fine when it costs less than the civilian factories): it stands while the
@@ -4025,7 +4062,14 @@ fn trade_judge_rule(
         {
             let cheapest = world.price.values().copied().fold(1.0, f64::min);
             let value = (short_factories > 0.0).then(|| {
-                worth_buying(deficit, short_factories, cheapest, civ_worth, world.block())
+                let (b, said) = worth_buying(
+                    value_deficit,
+                    value_factories,
+                    cheapest,
+                    civ_worth,
+                    world.block(),
+                );
+                (b, format!("{said}{foreseen_said}"))
             });
             match value {
                 Some((true, said)) => {
@@ -4065,23 +4109,23 @@ fn trade_judge_rule(
         });
         if short_factories > 0.0 && importing == Some(false) {
             let cheapest = world.price.values().copied().fold(1.0, f64::min);
-            let (buy, said) =
-                worth_buying(deficit, short_factories, cheapest, civ_worth, world.block());
+            let (buy, said) = worth_buying(
+                value_deficit,
+                value_factories,
+                cheapest,
+                civ_worth,
+                world.block(),
+            );
             if !buy {
                 left.push(format!(
-                    "{resource} {deficit:.1} left as a temporary deficit: {said} at the best price any seller gives ({cheapest:.2}); its sellers are not read"
+                    "{resource} {deficit:.1} left as a temporary deficit: {said} at the best price any seller gives ({cheapest:.2}){foreseen_said}; its sellers are not read"
                 ));
                 continue;
             }
         }
         // builder 276: one standing decision per resource's imports: bought again only for a
         // need it did not judge; and a purchase is sized to the foreseen need, not the day's gap
-        let (foreseen, beyond) = state
-            .manage
-            .trade_foresee
-            .get(&resource)
-            .copied()
-            .unwrap_or((0.0, 0.0));
+        let (foreseen, beyond) = foresee;
         if foreseen > 0.0 {
             if let Some(h) = import_buy_held(
                 state.manage.import_owner.get(&resource),
@@ -4143,13 +4187,14 @@ fn trade_judge_rule(
         excluded.extend(resting);
         let best_price = ranked.first().map_or(1.0, |(s, _)| world.price(&s.country));
         let buy = if short_factories > 0.0 {
-            worth_buying(
-                deficit,
-                short_factories,
+            let (b, said) = worth_buying(
+                value_deficit,
+                value_factories,
                 best_price,
                 civ_worth,
                 world.block(),
-            )
+            );
+            (b, format!("{said}{foreseen_said}"))
         } else {
             // a country-wide need no line shows (coal for energy, oil for fuel): bought
             (
@@ -4275,6 +4320,8 @@ fn trade_judge_rule(
                 (super::plan_military::code(&why).to_string(), available),
             );
             state.skip(now, "mtradej", "x", DAY);
+            // the fast lane judges it again the next day, whatever the routine pass reaches
+            state.manage.trade_short_retry_at = Some(now + DAY);
         }
         let line = format!(
             "{resource} {deficit:.1} short: {what} {amount} from {country}: {ok}{}",
@@ -4292,9 +4339,39 @@ fn trade_judge_rule(
     Ok(None)
 }
 
+/// The due rows' need, priced from the running lines; builder 276: the rows the plan raises by
+/// the dated horizon count too (the use of the lines already planned, not the day's).
+fn due_need(
+    state: &mut State,
+    tools: &dyn Tools,
+    plan: &Value,
+    shortages: Option<&Value>,
+    now: GameHour,
+) -> (HashMap<String, f64>, Vec<String>) {
+    match (shortages, stockpile(state, tools, now)) {
+        (Some(sh), Some(stock)) => {
+            let (mut floors, _) = production_floors(plan, &stock, now);
+            let ahead = now + DONOR_HORIZON_DAYS as GameHour * DAY;
+            for (a, f) in production_floors(plan, &stock, ahead).0 {
+                let e = floors.entry(a).or_insert(0);
+                *e = (*e).max(f);
+            }
+            let of = |e: &str| archetype_row(&stock, e).unwrap_or_else(|| family(e).to_string());
+            due_row_need(&floors, list(sh, "lines"), &of)
+        }
+        _ => (HashMap::new(), vec![]),
+    }
+}
+
 /// The shortages as the trade judgement weighs them, in whole units: each short resource's
-/// deficit, the military factories on lines short of it and the units it imports. Pure.
-fn trade_short_key(resources: &Value, shortages: Option<&Value>, table: Option<&Value>) -> String {
+/// deficit, the military factories on lines short of it, the units it imports and the need of
+/// the plan's due rows for it (builder 284B: a due line raises its value). Pure.
+fn trade_short_key(
+    resources: &Value,
+    shortages: Option<&Value>,
+    table: Option<&Value>,
+    due: &HashMap<String, f64>,
+) -> String {
     let mut rows: Vec<String> = resources["resources"]
         .as_object()
         .map(|m| {
@@ -4320,7 +4397,14 @@ fn trade_short_key(resources: &Value, shortages: Option<&Value>, table: Option<&
                                 .unwrap_or(0.0)
                         })
                         .unwrap_or(0.0);
-                    format!("{k}:{:.0}:{:.0}:{:.0}", deficit.ceil(), factories, imported)
+                    let due = due.get(k).copied().unwrap_or(0.0);
+                    format!(
+                        "{k}:{:.0}:{:.0}:{:.0}:{:.0}",
+                        deficit.ceil(),
+                        factories,
+                        imported,
+                        due.ceil()
+                    )
                 })
                 .collect()
         })
@@ -4353,20 +4437,37 @@ pub(super) fn trade_short_step(
     let Ok(resources) = tools.call("hoi4_resources", &json!({})) else {
         return Ok(None);
     };
+    let short = resources["resources"]
+        .as_object()
+        .is_some_and(|m| m.values().any(|r| r["shortage"]["short"] == json!(true)));
+    if !short {
+        return Ok(None);
+    }
     let shortages = tools.call("hoi4_production_shortages", &json!({})).ok();
+    let (due, _) = due_need(state, tools, plan, shortages.as_ref(), now);
     let key = trade_short_key(
         &resources,
         shortages.as_ref(),
         state.manage.trade_table.as_ref().map(|(_, t)| t),
+        &due,
     );
-    if key.is_empty() || state.manage.trade_short_judged.as_deref() == Some(key.as_str()) {
+    // a refused buy is judged again the next day (its refused seller is passed over)
+    let retry = state
+        .manage
+        .trade_short_retry_at
+        .is_some_and(|at| now >= at);
+    if key.is_empty()
+        || (!retry && state.manage.trade_short_judged.as_deref() == Some(key.as_str()))
+    {
         return Ok(None);
     }
-    note(
-        state,
-        "trade_short",
-        format!("shortages changed since the last trade judgement ({key}): judged now"),
-    );
+    let said = if retry {
+        format!("a buy refused the day before is judged again with its refused seller passed over ({key})")
+    } else {
+        format!("shortages changed since the last trade judgement ({key}): judged now")
+    };
+    state.manage.trade_short_retry_at = None;
+    note(state, "trade_short", said);
     state.unskip("mtradej", "x");
     let out = trade_judge_rule(state, tools, plan, lease, now)?;
     if state.manage.trade_short_judged.as_deref() != Some(key.as_str()) {
@@ -4607,21 +4708,7 @@ fn trade_cut_step(
             "reserve": trade_reserve(plan, &r.resource).0})).collect::<Vec<_>>(),
             "civilian_factories": factories, "from_memory": from_memory}),
     ));
-    // the due rows' need, priced from the running lines; builder 276: the rows the plan raises
-    // by the dated horizon count too (the use of the lines already planned, not the day's)
-    let (due, due_said) = match (shortages, stockpile(state, tools, now)) {
-        (Some(sh), Some(stock)) => {
-            let (mut floors, _) = production_floors(plan, &stock, now);
-            let ahead = now + DONOR_HORIZON_DAYS as GameHour * DAY;
-            for (a, f) in production_floors(plan, &stock, ahead).0 {
-                let e = floors.entry(a).or_insert(0);
-                *e = (*e).max(f);
-            }
-            let of = |e: &str| archetype_row(&stock, e).unwrap_or_else(|| family(e).to_string());
-            due_row_need(&floors, list(sh, "lines"), &of)
-        }
-        _ => (HashMap::new(), vec![]),
-    };
+    let (due, due_said) = due_need(state, tools, plan, shortages, now);
     // builder 276: the lines' need is judged by its highest of the last NEED_MEMORY_DAYS
     let needed: HashMap<String, f64> = rows
         .iter()
@@ -21123,6 +21210,108 @@ mod tests {
         assert_eq!(acts.len(), 1, "{acts:?}");
         assert_eq!(acts[0].1["resource"], "tungsten");
         assert_eq!(acts[0].1["country"], "Sweden");
+    }
+
+    #[test]
+    fn pr8a_replayed_a_shortage_is_valued_on_its_foreseen_need_and_a_refused_buy_retried() {
+        // pr8a: tungsten -3 on 4 artillery factories from 1936.03.05 (needed 4), left by value
+        // every week ("deficit 3.0 costs about 0.6 factories of output on 4 short; buying costs
+        // 0.80 civilian factories"); "artillery_equipment +1 factories due" from 1936.04.11; the
+        // fifth factory ran on 1937.01.01 (needed 5) and 8 were bought from Sweden that day
+        let res = json!({"resources": {"tungsten": {"shortage": {"short": true, "deficit": 3.0}}},
+                         "fuel": {"ratio": 0.9}});
+        let sh = json!({"lines": [{"equipment": "artillery_equipment_1", "factories": 4,
+                                   "short_of": ["tungsten"]}]});
+        let tools = fake(vec![
+            (
+                "hoi4_auto_import",
+                json!({"auto_import": {"enabled": false}}),
+            ),
+            ("hoi4_resources", res.clone()),
+            ("hoi4_production_shortages", sh.clone()),
+            (
+                "hoi4_trade",
+                json!({"partners": [
+                    {"country": "Sweden", "delivered_over_contracted": "0/0",
+                     "available": "0/24", "convoys": "0"},
+                    {"country": "Romania", "delivered_over_contracted": "0/0",
+                     "available": "0/16", "convoys": "0"}]}),
+            ),
+        ]);
+        // Romania at the same price (a second seller whose value verdict is the same)
+        let plan = json!({"trade": {"judge": {"on": true, "days": 30,
+            "names": {"SWE": "Sweden", "ROM": "Romania"}, "discounts": {"SWE": -0.2, "ROM": -0.2},
+            "prefer": ["SWE"]}}});
+        let mut state = State::default();
+        state.done.insert("tradej:auto_off".into(), START);
+        let table = json!({"resources": [{"resource": "tungsten", "balance": -3.0, "produced": 6.0,
+            "imported": 0.0, "exported": 4.8, "needed": 4.0}]});
+        state.manage.trade_table = Some((START, table.clone()));
+        // 03.05: no due row of it yet: left by value, the reason said
+        trade_judge_rule(&mut state, &tools, &plan, "l", START).unwrap();
+        let n = note_of(&state, "trade").unwrap_or_default().to_string();
+        assert!(
+            n.contains("tungsten 3.0 left as a temporary deficit: deficit 3.0 costs about 0.6 factories of output on 4 short"),
+            "{n}"
+        );
+        assert!(actions(&tools).is_empty());
+        // the due row moves the fast lane's key: judged at the next tick, not at the period
+        let none = HashMap::new();
+        let due: HashMap<String, f64> = [("tungsten".to_string(), 1.0)].into_iter().collect();
+        assert_ne!(
+            trade_short_key(&res, Some(&sh), Some(&table), &none),
+            trade_short_key(&res, Some(&sh), Some(&table), &due)
+        );
+        // 04.11: the foreseen need is 5 (one more artillery factory due): 3 + 1 on 5 factories
+        // loses 1.0 factories of output against 0.80: bought; the first seller refuses
+        state
+            .manage
+            .trade_foresee
+            .insert("tungsten".into(), (5.0, 1.0));
+        state.unskip("mtradej", "x");
+        tools
+            .refuse
+            .borrow_mut()
+            .insert("hoi4_trade_set".into(), "not_applied");
+        let at = START + 37 * DAY;
+        let out = trade_judge_rule(&mut state, &tools, &plan, "l", at)
+            .unwrap()
+            .unwrap_or_default();
+        assert!(out.contains("from Sweden: false"), "{out}");
+        tools.refuse.borrow_mut().clear();
+        // the fast lane retries it the next day with the next seller, the routine pass unreached
+        assert_eq!(
+            trade_short_step(&mut state, &tools, &plan, "l", at + DAY / 2).unwrap(),
+            None
+        );
+        let out = trade_short_step(&mut state, &tools, &plan, "l", at + DAY)
+            .unwrap()
+            .unwrap_or_default();
+        assert!(
+            out.contains("buy") && out.contains("from Romania: true"),
+            "{out} | {:?} | {:?} | {:?}",
+            note_of(&state, "trade"),
+            note_of(&state, "trade_short"),
+            actions(&tools)
+        );
+        let acts = actions(&tools);
+        let last = acts.last().unwrap();
+        assert_eq!(
+            (last.1["resource"].clone(), last.1["country"].clone()),
+            (json!("tungsten"), json!("Romania"))
+        );
+        assert_eq!(last.1["amount"], 8);
+        assert!(note_of(&state, "trade_short")
+            .unwrap_or_default()
+            .contains("a buy refused the day before is judged again"));
+        // the value said, with the foreseen part
+        let (_, d, said) = foreseen_value(3.0, 4.0, (5.0, 1.0));
+        assert!((d - 5.0).abs() < 1e-9);
+        assert!(
+            said.contains("foreseen need 5.0, 1.0 above today's 4.0: deficit 4.0 on 5.0 factories"),
+            "{said}"
+        );
+        assert!(worth_buying(4.0, 5.0, 0.8, 1.0, 8.0).0);
     }
 
     #[test]

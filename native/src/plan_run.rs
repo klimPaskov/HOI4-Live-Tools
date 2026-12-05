@@ -16162,7 +16162,11 @@ fn decisions_step(
             {
                 judge_decisions(state, tools, plan, &mut offered, &[], now);
                 state.manage.decisions_seen = Some((now, offered.clone()));
-                let line = decisions_left_note(plan, &offered, &[]);
+                let line = format!(
+                    "decisions panel read: the game's decisions alert or the war changed since the last read and {} political power above the plan's reserve could buy one; {}",
+                    budget.map_or("unread".to_string(), |b| format!("{b:.0}")),
+                    decisions_left_note(plan, &offered, &[])
+                );
                 plan_manage::note(state, "decisions", line);
                 offer_unwanted_decisions(state, plan, &offered, &[], now);
             }
@@ -16205,13 +16209,13 @@ fn decisions_step(
         plan_manage::note(state, "decisions", line);
         return take_by_value(state, tools, plan, lease, &pending, now);
     }
-    if let Some(Some(why)) = &opens {
-        plan_manage::note(
-            state,
-            "decisions_read",
-            format!("decisions panel read: {why}"),
-        );
-    }
+    // why the panel is read, carried in the rule's own note (the one the decisions_available
+    // omission exports): pr8b's 1939.01.01 read for a newly wanted decision left its reason in a
+    // separate note no snapshot carried (builder 284B)
+    let read_why = match &opens {
+        Some(Some(why)) => why.clone(),
+        _ => "no earlier read in this run to judge the pending decisions from".to_string(),
+    };
     // facts for every decision the plan names (pending first), kept for judging a decision
     // the plan wants later without the panel
     let mut named: Vec<String> = pending.clone();
@@ -16234,14 +16238,16 @@ fn decisions_step(
             all.extend(new.clone());
         }
     }
-    state.manage.decisions_gate = Some(decisions_gate(state, tools, &offered, &pending, now));
+    let gate = decisions_gate(state, tools, &offered, &pending, now);
+    let shows = decisions_gate_note(&gate, &pending);
+    state.manage.decisions_gate = Some(gate);
     judge_decisions(state, tools, plan, &mut offered, &pending, now);
     state.manage.decisions_seen = Some((now, offered.clone()));
-    plan_manage::note(
-        state,
-        "decisions",
-        decisions_left_note(plan, &offered, &pending),
+    let line = format!(
+        "decisions panel read: {read_why}; it shows {shows}; {}",
+        decisions_left_note(plan, &offered, &pending)
     );
+    plan_manage::note(state, "decisions", line);
     offer_unwanted_decisions(state, plan, &offered, &pending, now);
     // A decision the country cannot afford yet waits for the political power: the game draws
     // it enabled and a click does nothing (g17c: three refusals in nine days, then taken).
@@ -31012,6 +31018,93 @@ mod tests {
                 .count(),
             1
         );
+    }
+
+    #[test]
+    fn pr8b_replayed_every_panel_read_writes_its_reason_in_the_exported_note() {
+        // pr8b: the executor read the panel on 1939.01.01.22 and took nothing; the only note the
+        // snapshots carry (the decisions rule's, via the decisions_available omission) said
+        // "wanted, waiting for the game or its rule: ..., GER_eastern_state_development" and no
+        // snapshot said why the panel was opened (the reason went to a note no export carries).
+        // Eastern's rule `when` (date >= 1939.1.1) turned true that day and its `available`
+        // (states 763, 5, 66, 67 fully controlled) read as all German: a needed read.
+        let plan = json!({"decision_rules": [
+            {"id": "dr_guns_before_butter", "decision": "GER_guns_before_butter", "max": 1},
+            {"id": "dr_ger_eastern_state_development", "decision": "GER_eastern_state_development",
+             "max": 1, "when": {"all": ["date >= 1939.1.1"]}}]});
+        let facts = json!({
+            "GER_guns_before_butter": {"found": true, "fire_only_once": true,
+                "visible": {"classes": [], "states": []}, "available": {"classes": [], "states": []}},
+            "GER_eastern_state_development": {"found": true, "fire_only_once": true, "days_remove": 30.0,
+                "visible": {"classes": [], "states": []},
+                "available": {"classes": ["territory"], "states": [5, 66, 67, 763]}}});
+        let tools = || {
+            fake(vec![
+                (
+                    "hoi4_decisions_list",
+                    json!({"decisions": [
+                        {"decision": "GER_southern_state_development", "enabled": true,
+                         "active_timer": false, "cost": 50.0}], "facts": facts.clone()}),
+                ),
+                (
+                    "hoi4_overview",
+                    json!({"player": "GER", "focus": {"key": "f"}}),
+                ),
+                (
+                    "hoi4_economy",
+                    json!({"political_power": {"raw_signed": 13_000_000}}),
+                ),
+                (
+                    "hoi4_states",
+                    json!({"states": [
+                    {"state_id": 5, "owner": "GER", "controller": "GER"},
+                    {"state_id": 66, "owner": "GER", "controller": "GER"},
+                    {"state_id": 67, "owner": "GER", "controller": "GER"},
+                    {"state_id": 763, "owner": "GER", "controller": "GER"}]}),
+                ),
+            ])
+        };
+        let dec31 = crate::calendar::encode(1938, 12, 31).unwrap() as GameHour;
+        let mut state = State::default();
+        state
+            .manage
+            .alert_since
+            .insert("decisions_available".into(), dec31);
+        let mut reads = Vec::new();
+        for day in 0..4i64 {
+            let t = tools();
+            let now = dec31 + day * DAY + 22;
+            state.clock = now;
+            state.inputs_changed();
+            state.bad.clear();
+            decisions_step(&mut state, &t, &plan, "l", now).unwrap();
+            let n = plan_manage::note_of(&state, "decisions").unwrap_or_default();
+            for (name, args) in t.calls.borrow().iter() {
+                assert!(
+                    name != "hoi4_decision_take" || args.get("request_id").is_none(),
+                    "{name}"
+                );
+                if name == "hoi4_decisions_list" {
+                    reads.push(day);
+                    // every read names why it was opened and what it showed for each pending
+                    assert!(n.starts_with("decisions panel read: "), "{n}");
+                }
+            }
+            if day == 1 {
+                assert!(
+                    n.contains(
+                        "decisions panel read: GER_eastern_state_development is newly wanted by the plan; it shows "
+                    ),
+                    "{n}"
+                );
+                assert!(
+                    n.contains("GER_eastern_state_development (absent; nothing that shows it changes in play)"),
+                    "{n}"
+                );
+            }
+        }
+        // 12.31 the run's first read, 01.01 the needed read for eastern, then none
+        assert_eq!(reads, vec![0, 1]);
     }
 
     #[test]
