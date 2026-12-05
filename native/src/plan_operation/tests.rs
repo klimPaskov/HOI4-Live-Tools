@@ -982,6 +982,56 @@ fn a_mobile_formation_gathers_its_templates_from_the_other_armies_but_not_from_a
 }
 
 #[test]
+fn pr193c_armour_trained_after_the_assembly_joins_it_before_the_war() {
+    // pr193c (4 Dec 2026): Panzergruppe Ost assembled on 1 April with what stood then; three
+    // Panzer divisions of Army 6 were never gathered and fought as another army's echelon
+    let game = Game::new();
+    let d = |id: &str, army: &str, t: &str| (id.to_string(), army.to_string(), t.to_string());
+    *game.divs.borrow_mut() = vec![
+        d("d1", "Mitte", "Pz"),
+        d("d2", "Mitte", "Inf"),
+        d("d3", "WestA", "Pz"),
+        d("d5", "WestA", "Inf"),
+    ];
+    let mut plan = plan();
+    plan["operations"][0]["formations"][2] = json!({"army": "Schnell", "role": "mobile",
+        "divisions": {"Pz": 4}, "front": {"enemy": "POL", "own_states": [67]},
+        "offensive": {"axis": [67, 10], "target_line": [10]}});
+    let mut state = State::default();
+    let mut t = START;
+    let asm = |s: &State| {
+        s.done
+            .contains_key(&key("op_pol", &format!("asm:{}", resolve(s, "Schnell"))))
+    };
+    while !asm(&state) && t < START + DAY {
+        burst(&mut state, &game, &plan, t);
+        t += DAY / 4 + 1;
+    }
+    assert!(asm(&state), "{:?}", state.done);
+    let formed = resolve(&state, "Schnell");
+    // a Panzer division appears in another army after the assembly
+    game.divs.borrow_mut().push(d("d7", "WestA", "Pz"));
+    // within the refine interval the assembly stays done
+    game.calls.borrow_mut().clear();
+    burst(&mut state, &game, &plan, START + 2 * DAY);
+    assert!(!game
+        .orders()
+        .iter()
+        .any(|(n, a)| n == "hoi4_army_detach" && a["divisions"] == json!(["d7"])));
+    // once the interval has passed (and the operation still prepares) it reads again
+    game.calls.borrow_mut().clear();
+    burst(&mut state, &game, &plan, START + 6 * DAY);
+    let sent = game.orders();
+    assert!(
+        sent.iter().any(|(n, a)| n == "hoi4_army_detach"
+            && a["army"] == json!("WestA")
+            && a["divisions"] == json!(["d7"])
+            && a["into"] == json!(formed)),
+        "{sent:?}"
+    );
+}
+
+#[test]
 fn a_declaration_waits_for_an_operation_still_preparing() {
     let plan = json!({"operations": [{"id": "op_poland", "enemies": ["POL"]}]});
     let mut state = State::default();

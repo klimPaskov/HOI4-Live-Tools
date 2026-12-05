@@ -6176,6 +6176,25 @@ fn assemble(
         }
         let done = key(id, &format!("asm:{name}"));
         let tries = key(id, &format!("asmtry:{name}"));
+        // THE ARMOUR GATHERS UNTIL THE WAR: an attacking mobile formation assembled before its
+        // operation executes reads its template again once `refine_days` (divisions trained or
+        // freed since then join it). pr193c (4 Dec 2026): Panzergruppe Ost's assembly was done on
+        // 1940.04.01 with 8 Panzer divisions; 3 more stood in Army 6 at the declaration on 05.10
+        // and fought as Army 4's echelon
+        if strike_names.contains(name) && !state.done.contains_key(&key(id, "exec")) {
+            let days = op["refine_days"]
+                .as_i64()
+                .filter(|d| *d >= 0)
+                .unwrap_or(REFINE_DAYS);
+            if state
+                .done
+                .get(&done)
+                .is_some_and(|t| now.saturating_sub(*t) >= days * DAY)
+            {
+                state.done.remove(&done);
+                state.done.remove(&tries);
+            }
+        }
         let n = state.done.get(&tries).copied().unwrap_or(0);
         if !state.done.contains_key(&done) && n >= 1 && due(state, id) {
             state.done.insert(done, now);
