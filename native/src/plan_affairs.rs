@@ -2328,7 +2328,33 @@ fn war_goal_watch(
         );
         return Ok(None);
     }
-    state.done.remove(&format!("dipgoal:{key}"));
+    // builder 283b: a goal the watch saw is gone: it expired (or was spent); said once, exactly,
+    // with the day it was first seen, so the lane names why the declaration cannot go out (pr8b:
+    // the take_state goal on POL, seen 1939.07.15, lapsed in September and the declaration
+    // waited on with no word)
+    if let Some(had) = state.done.remove(&format!("dipgoal:{key}")) {
+        let seen: Vec<String> = state
+            .done
+            .iter()
+            .filter(|(k, _)| k.starts_with(&format!("goalseen:{target}:")))
+            .map(|(k, t)| format!("{} seen at hour {t}", k.rsplit(':').next().unwrap_or("")))
+            .collect();
+        state
+            .done
+            .retain(|k, _| !k.starts_with(&format!("goalseen:{target}:")));
+        wake(
+            state,
+            run.plan,
+            now,
+            29,
+            &format!("war_goal_expired:{key}"),
+            format!(
+                "war_goal_expired: the war goal on {target} ({}) is gone, last read at hour {had}: the declaration cannot go out until a new goal stands (a justification row makes one)",
+                seen.join(", ")
+            ),
+            json!({"target": target, "item": item}),
+        );
+    }
     state.done.remove(&format!("dipearly:{key}"));
     let days = justifies
         .iter()
