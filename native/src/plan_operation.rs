@@ -4953,6 +4953,10 @@ fn one(
         if opening_orders_first(state, id, op, &units, roster, &at_war, now) {
             return Ok(None);
         }
+        // ROTATION: a worn attacker swaps its worn divisions for fresh ones of an idle army
+        if let Some(line) = rotate(state, tools, plan, id, op, &units, roster, wars, lease, now)? {
+            return Ok(Some(line));
+        }
         return stuck_push_step(state, tools, id, op, &units, roster, wars, lease, now);
     }
     // BORDER FRONTS: marked before the prepare's own reconcile, so the unit's line offensive goes
@@ -13989,6 +13993,335 @@ fn capacity_slack(op: &Value, rooms: &[capacity::Room]) -> i64 {
         .unwrap_or_else(|| (rooms.iter().map(|r| r.divisions).sum::<i64>() / 5).max(3))
 }
 
+/// The rotation's pick (pure): among `members`, the army with most worn divisions (fighting
+/// organisation below `worn_below`), most worn first; among `idle`, the army with most fresh
+/// divisions (organisation at or above `fresh_from`), freshest first; K = the smaller count.
+/// None when either side has none.
+fn rotation_pick(
+    read: &Value,
+    members: &[String],
+    idle: &[String],
+    worn_below: f64,
+    fresh_from: f64,
+) -> Option<(String, Vec<String>, String, Vec<String>)> {
+    let org = |d: &Value| d["organisation"].as_f64().unwrap_or(0.0);
+    let id_of = |d: &Value| {
+        d["id"]
+            .as_str()
+            .map(String::from)
+            .or_else(|| d["id"].as_i64().map(|n| n.to_string()))
+    };
+    let of = |army: &str, keep: &dyn Fn(f64) -> bool, worn_first: bool| -> Vec<(f64, String)> {
+        let mut v: Vec<(f64, String)> = list(read, "divisions")
+            .iter()
+            .filter(|d| text(&d["army"]) == army && keep(org(d)))
+            .filter_map(|d| Some((org(d), id_of(d)?)))
+            .collect();
+        v.sort_by(|a, b| {
+            let o = a.0.total_cmp(&b.0);
+            (if worn_first { o } else { o.reverse() }).then(a.1.cmp(&b.1))
+        });
+        v
+    };
+    let (mname, worn) = members
+        .iter()
+        .map(|m| (m.clone(), of(m, &|o| o < worn_below, true)))
+        .filter(|(_, w)| !w.is_empty())
+        .max_by(|a, b| a.1.len().cmp(&b.1.len()).then(b.0.cmp(&a.0)))?;
+    let (rname, fresh) = idle
+        .iter()
+        .map(|a| (a.clone(), of(a, &|o| o >= fresh_from, false)))
+        .filter(|(_, f)| !f.is_empty())
+        .max_by(|a, b| a.1.len().cmp(&b.1.len()).then(b.0.cmp(&a.0)))?;
+    let k = worn.len().min(fresh.len());
+    Some((
+        mname,
+        worn.into_iter().take(k).map(|x| x.1).collect(),
+        rname,
+        fresh.into_iter().take(k).map(|x| x.1).collect(),
+    ))
+}
+
+/// The armies a worn attacker of operation `id` may rotate with: the armies of the roster with
+/// divisions that no other running operation owns, with no executing order, in contact with no
+/// enemy, not kept by the plan (`lend.keep`) and not this operation's own attackers or holds.
+fn idle_for_rotation(
+    state: &State,
+    plan: &Value,
+    id: &str,
+    op: &Value,
+    roster: &Value,
+    wars: &Value,
+    own: &HashSet<String>,
+) -> Vec<String> {
+    let kept: HashSet<String> = list(&plan["lend"], "keep")
+        .iter()
+        .map(|k| text(&k["army"]).to_string())
+        .collect();
+    let holds: HashSet<String> = list(op, "holds")
+        .iter()
+        .flat_map(|h| list(h, "armies").iter())
+        .map(|a| text(&a["army"]).to_string())
+        .collect();
+    let mut out: Vec<String> = list(roster, "armies")
+        .iter()
+        .filter(|r| r["division_count"].as_i64().unwrap_or(0) > 0)
+        .map(|r| text(&r["army"]).to_string())
+        .filter(|n| !n.is_empty() && !own.contains(n) && !kept.contains(n) && !holds.contains(n))
+        .filter(|n| state.op_owned.get(n).is_none_or(|o| o == id))
+        .filter(|n| !executing(roster, n) && !in_contact(roster, wars, n))
+        .collect();
+    out.sort();
+    out
+}
+
+/// ROTATION (`rotation: false` switches it off; seat 293 after builder 203's draft): an attacker
+/// of a running operation that rests or attacks exhausted (`ready_pace`) gives its worn divisions
+/// (fighting organisation below the balanced mode's share of its rested peak) for as many fresh
+/// ones (at or above the careful mode's share) of an idle army of the war, in three orders, one a
+/// call: (1) the worn leave their army as one new army; (2) the fresh join that army; (3) the
+/// worn army goes to the idle army's place to rest. The count on the line stays the same, so a
+/// front over its supply gets no deeper. pr193c (4 Dec 2026): Army Group 1 rested at organisation
+/// 19 of 41 from 06.09 while Army 2 (16-18 divisions at 46) stood on a hold at home all war ('no
+/// executing operation has room on its front'). Every share is the game's own define.
+#[allow(clippy::too_many_arguments)]
+fn rotate(
+    state: &mut State,
+    tools: &dyn Tools,
+    plan: &Value,
+    id: &str,
+    op: &Value,
+    units: &[Unit],
+    roster: &Value,
+    wars: &Value,
+    lease: &str,
+    now: GameHour,
+) -> Result<Option<String>> {
+    if op["rotation"] == json!(false) {
+        return Ok(None);
+    }
+    let own = attacking_armies(units, roster);
+    for u in units.iter().filter(|u| attacker(u)) {
+        let sk = key(id, &format!("rot:{}", u.name));
+        let step = state.done.get(&sk).copied();
+        if step.is_none()
+            && (!worn(state, id, &u.name)
+                || !refine_due(state, id, op, &u.name, now)
+                || state.skipped(now, "oprot", &u.name))
+        {
+            continue;
+        }
+        state.skip(now, "oprot", &u.name, DAY / 4);
+        let Some(defs) = attack_defines(state, tools, now) else {
+            return Ok(None);
+        };
+        let Ok(read) = tools.call("hoi4_supply", &json!({})) else {
+            continue;
+        };
+        let mut members: Vec<String> = unit_members(roster, u).into_iter().collect();
+        members.sort();
+        let peak = state
+            .done
+            .get(&key(id, &format!("orgpeak:{}", u.name)))
+            .map(|p| *p as f64 / 100.0)
+            .unwrap_or(0.0);
+        let idp = key(id, &format!("rotid:{}:", u.name));
+        let worn_ids: Vec<String> = state
+            .done
+            .keys()
+            .filter_map(|k| k.strip_prefix(idp.as_str()).map(str::to_string))
+            .collect();
+        let end = |state: &mut State| {
+            state.done.remove(&sk);
+            state.done.retain(|k, _| !k.starts_with(idp.as_str()));
+        };
+        let (what, tool, args, next) = match step {
+            None => {
+                if peak <= 0.0 {
+                    continue;
+                }
+                let idle = idle_for_rotation(state, plan, id, op, roster, wars, &own);
+                let Some((mname, worn, rname, _fresh)) = rotation_pick(
+                    &read,
+                    &members,
+                    &idle,
+                    defs.org_balanced * peak,
+                    defs.org_careful * peak,
+                ) else {
+                    state.op_notes.insert(
+                        format!("{id}:rotation:{}", u.name),
+                        format!(
+                            "{}: worn, and no idle army of the war ({}) holds a fresh division",
+                            u.name,
+                            if idle.is_empty() {
+                                "none".to_string()
+                            } else {
+                                idle.join(", ")
+                            }
+                        ),
+                    );
+                    continue;
+                };
+                state.done.retain(|k, _| !k.starts_with(idp.as_str()));
+                for w in &worn {
+                    state.done.insert(format!("{idp}{w}"), now);
+                }
+                state.op_notes.insert(
+                    format!("{id}:rotpair:{}", u.name),
+                    format!("{mname}|{rname}"),
+                );
+                (
+                    format!(
+                        "rotation: {} worn division(s) of {mname} (organisation under {:.0}, the balanced share of {peak:.0}) leave the line for as many fresh of {rname}",
+                        worn.len(),
+                        defs.org_balanced * peak
+                    ),
+                    "hoi4_army_detach",
+                    json!({"army": mname, "divisions": worn}),
+                    1,
+                )
+            }
+            Some(1) => {
+                let pair = state
+                    .op_notes
+                    .get(&format!("{id}:rotpair:{}", u.name))
+                    .cloned()
+                    .unwrap_or_default();
+                let (mname, rname) = pair.split_once('|').unwrap_or(("", ""));
+                let fresh: Vec<String> = rotation_pick(
+                    &read,
+                    &[mname.to_string()],
+                    &[rname.to_string()],
+                    f64::INFINITY,
+                    defs.org_careful * peak,
+                )
+                .map(|p| p.3)
+                .unwrap_or_default()
+                .into_iter()
+                .take(worn_ids.len())
+                .collect();
+                if fresh.is_empty() || mname.is_empty() {
+                    end(state);
+                    continue;
+                }
+                (
+                    format!(
+                        "rotation: {} fresh division(s) of {rname} into {mname}",
+                        fresh.len()
+                    ),
+                    "hoi4_army_detach",
+                    json!({"army": rname, "divisions": fresh, "into": mname}),
+                    2,
+                )
+            }
+            Some(2) => {
+                let pair = state
+                    .op_notes
+                    .get(&format!("{id}:rotpair:{}", u.name))
+                    .cloned()
+                    .unwrap_or_default();
+                let (mname, rname) = pair.split_once('|').unwrap_or(("", ""));
+                let worn_army = list(&read, "divisions")
+                    .iter()
+                    .find(|d| {
+                        let did = d["id"]
+                            .as_str()
+                            .map(String::from)
+                            .or_else(|| d["id"].as_i64().map(|n| n.to_string()))
+                            .unwrap_or_default();
+                        worn_ids.contains(&did) && text(&d["army"]) != mname
+                    })
+                    .map(|d| text(&d["army"]).to_string());
+                let station = list(op, "reserve")
+                    .iter()
+                    .find(|r| text(&r["army"]) == rname)
+                    .and_then(|r| r["station"].as_i64())
+                    .or_else(|| army_row(roster, rname).and_then(main_state));
+                let (Some(w), Some(station)) = (worn_army, station) else {
+                    end(state);
+                    continue;
+                };
+                (
+                    format!("rotation: the worn {w} back to state {station} to rest"),
+                    "hoi4_army_move",
+                    json!({"army": w, "state_id": station}),
+                    3,
+                )
+            }
+            _ => {
+                end(state);
+                refined(state, id, &u.name, now);
+                continue;
+            }
+        };
+        let line = order(state, tools, lease, id, &what, tool, args)?;
+        if line.contains(": false deferred") {
+            // the step goes again in the war's next input turn
+        } else if state.last_ok == Some(true) {
+            state.done.insert(sk, next);
+        } else {
+            end(state);
+            refined(state, id, &u.name, now);
+        }
+        state
+            .op_notes
+            .insert(format!("{id}:rotation:{}", u.name), line.clone());
+        return Ok(Some(line));
+    }
+    Ok(None)
+}
+
+/// The spearhead's one axis (pure): when some of its `fronts` carry an offensive and some do
+/// not, its divisions standing (not marching) on a front with none, for the arrowed front that
+/// holds most of its divisions; None otherwise.
+fn spear_one_axis(
+    fronts: &[Value],
+    read: &Value,
+    root_of: &HashMap<i64, i64>,
+    ours: &HashSet<String>,
+) -> Option<(i64, Vec<String>)> {
+    let arrowed: Vec<&Value> = fronts
+        .iter()
+        .filter(|f| !list(f, "offensives").is_empty())
+        .collect();
+    if arrowed.is_empty() || arrowed.len() == fronts.len() {
+        return None;
+    }
+    let bare: HashSet<i64> = fronts
+        .iter()
+        .filter(|f| list(f, "offensives").is_empty())
+        .filter_map(|f| f["id"].as_i64())
+        .collect();
+    let to = arrowed
+        .iter()
+        .max_by_key(|f| {
+            (
+                f["divisions"].as_i64().unwrap_or(0),
+                std::cmp::Reverse(f["id"].as_i64().unwrap_or(0)),
+            )
+        })
+        .and_then(|f| f["id"].as_i64())?;
+    let mut ids: Vec<String> = list(read, "divisions")
+        .iter()
+        .filter(|d| d["heading_province"].is_null())
+        .filter(|d| {
+            d["province_id"]
+                .as_i64()
+                .and_then(|p| root_of.get(&p))
+                .is_some_and(|r| bare.contains(r))
+        })
+        .filter_map(|d| {
+            d["id"]
+                .as_str()
+                .map(String::from)
+                .or_else(|| d["id"].as_i64().map(|n| n.to_string()))
+        })
+        .filter(|i| ours.contains(i))
+        .collect();
+    ids.sort();
+    (!ids.is_empty()).then_some((to, ids))
+}
+
 /// CAPACITY AT ITS TURN (once a game day per unit with two or more fronts, by command): the rooms
 /// in the note; in the prepare a spread that stands far from them (`capacity::unbalanced`) is
 /// spread again by them (at most once in `refine_days`); at war the surplus of a battle whose
@@ -14059,6 +14392,29 @@ fn capacity_turn(
         .call("hoi4_armies", &json!({"threat": false}))
         .unwrap_or(Value::Null);
     let (ours, _) = unit_divisions(&read_cap.read, &roster, u, &HashMap::new());
+    // THE ARMOUR ON ONE AXIS: a spearhead's divisions on a front of its own that carries no
+    // offensive go to its front that does (pr193c 06.02-06.16: Panzergruppe Ost's 8 Panzer
+    // divisions stood 3 on front 150 with its arrow and 5 on front 151 with none)
+    if u.spear && refine_due(state, id, op, &u.name, now) {
+        if let Some((to, divisions)) = spear_one_axis(fronts, &read_cap.read, root_of, &ours) {
+            refined(state, id, &u.name, now);
+            let what = format!(
+                "{}: the armour on one axis: {} division(s) from its fronts with no offensive onto front {to}",
+                u.name,
+                divisions.len()
+            );
+            state.op_notes.insert(nk, format!("{note}; {what}"));
+            return Ok(Some(order(
+                state,
+                tools,
+                lease,
+                id,
+                &what,
+                "hoi4_army_plan",
+                json!({"army": u.name, "assign": {"order": to, "divisions": divisions}}),
+            )?));
+        }
+    }
     // a front facing no enemy province first: its divisions fight nowhere (p101a: 22 divisions
     // on four such fronts all through the war on Poland); then the battles' reserves beyond
     // their engaged, then the front provinces standing over what their battles take (w96a W+1:

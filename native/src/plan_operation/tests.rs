@@ -10322,3 +10322,66 @@ fn a_line_aimed_only_at_left_alone_states_turns_to_the_decisive_state() {
     assert!(decisive_off(&state, "op_france", 28));
     assert!(!decisive_off(&state, "op_france", 785));
 }
+
+#[test]
+fn pr193c_the_worn_line_gives_its_worn_divisions_for_the_fresh_of_the_idle_army() {
+    // pr193c 06.16: Army Group 1 rests, its fighting divisions at organisation 19 of the rested
+    // 41; Army 2 (fresh, 46) idle on a hold at home. Balanced share 0.7 -> worn under 28.7,
+    // careful 0.85 -> fresh from 34.85 (illustrative defines; the live ones are read)
+    let read = json!({"divisions": [
+        {"id": "m1", "army": "Armee Mitte", "organisation": 12.0},
+        {"id": "m2", "army": "Armee Mitte", "organisation": 19.0},
+        {"id": "m3", "army": "Armee Mitte", "organisation": 40.0},
+        {"id": "n1", "army": "Armee Nord", "organisation": 25.0},
+        {"id": "r1", "army": "Army 2", "organisation": 46.0},
+        {"id": "r2", "army": "Army 2", "organisation": 45.0},
+        {"id": "r3", "army": "Army 2", "organisation": 46.06},
+        {"id": "t1", "army": "Army 3", "organisation": 30.0}]});
+    let members = vec!["Armee Mitte".to_string(), "Armee Nord".to_string()];
+    let idle = vec!["Army 2".to_string(), "Army 3".to_string()];
+    let (m, worn, r, fresh) =
+        rotation_pick(&read, &members, &idle, 0.7 * 41.0, 0.85 * 41.0).unwrap();
+    assert_eq!(m, "Armee Mitte");
+    assert_eq!(worn, vec!["m1", "m2"]);
+    assert_eq!(r, "Army 2");
+    assert_eq!(fresh, vec!["r3", "r1"]);
+    // no fresh division anywhere: no rotation
+    assert!(rotation_pick(
+        &read,
+        &members,
+        &["Army 3".to_string()],
+        0.7 * 41.0,
+        0.85 * 41.0
+    )
+    .is_none());
+}
+
+#[test]
+fn pr193c_the_armour_s_bare_front_gives_its_divisions_to_the_arrowed_one() {
+    // pr193c 06.02: Panzergruppe Ost front 150 (3 divisions, offensive into [28, 18]) and front
+    // 151 (5, no offensive)
+    let fronts = vec![
+        json!({"kind": "front", "id": 150, "divisions": 3, "offensives": [{"id": 193}]}),
+        json!({"kind": "front", "id": 151, "divisions": 5, "offensives": []}),
+    ];
+    let read = json!({"divisions": [
+        {"id": "p1", "army": "Panzergruppe Ost", "province_id": 10, "heading_province": null},
+        {"id": "p2", "army": "Panzergruppe Ost", "province_id": 20, "heading_province": null},
+        {"id": "p3", "army": "Panzergruppe Ost", "province_id": 21, "heading_province": null},
+        {"id": "p4", "army": "Panzergruppe Ost", "province_id": 21, "heading_province": 10}]});
+    let root_of: HashMap<i64, i64> = [(10, 150), (20, 151), (21, 151)].into_iter().collect();
+    let ours: HashSet<String> = ["p1", "p2", "p3", "p4"]
+        .iter()
+        .map(|s| s.to_string())
+        .collect();
+    assert_eq!(
+        spear_one_axis(&fronts, &read, &root_of, &ours),
+        Some((150, vec!["p2".to_string(), "p3".to_string()]))
+    );
+    // both fronts arrowed (or none): nothing to move
+    let both = vec![
+        fronts[0].clone(),
+        json!({"id": 151, "offensives": [{"id": 9}]}),
+    ];
+    assert_eq!(spear_one_axis(&both, &read, &root_of, &ours), None);
+}
