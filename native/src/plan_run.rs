@@ -628,6 +628,19 @@ struct TickReads<'a> {
     seen: std::cell::RefCell<HashMap<String, (std::time::Instant, Value)>>,
 }
 const TICK_READ_FRESH: Duration = Duration::from_secs(2);
+/// builder 286c: the economy and research reads (production, stockpile, supply, states, trade,
+/// research...) move by the game day, not by the second: shared for this long in a tick unless
+/// an order of their family forgets them (p10a, October 1939: ticks of 8.2 s re-read them after
+/// every 2 s).
+const TICK_SLOW_FRESH: Duration = Duration::from_secs(8);
+/// How long a tick shares read `name` (see TICK_READ_FRESH, TICK_SLOW_FRESH); pure.
+fn tick_read_fresh(name: &str) -> Duration {
+    if ECONOMY_READS.contains(&name) || RESEARCH_READS.contains(&name) {
+        TICK_SLOW_FRESH
+    } else {
+        TICK_READ_FRESH
+    }
+}
 /// Reads that are never shared: the change feed and the date stop's state.
 const TICK_UNSHARED_READS: [&str; 3] = ["hoi4_observe", "hoi4_wait_change", "hoi4_date_stop"];
 /// Memory reads an order cannot move, whatever it is: the map's province graph.
@@ -680,6 +693,7 @@ enum OrderFamily {
     Economy,
     Research,
     Air,
+    Land,
 }
 fn order_family(action: &str) -> Option<OrderFamily> {
     const ECONOMY: [&str; 10] = [
@@ -703,6 +717,14 @@ fn order_family(action: &str) -> Option<OrderFamily> {
     // a wing attached to an army changes the army: not this family
     if action.starts_with("hoi4_air_") && action != "hoi4_air_attach" {
         return Some(OrderFamily::Air);
+    }
+    // builder 286c: an army's order (a front, a plan, an attack, a move, a gather, a commander)
+    // moves the armies, wars and battles, not the economy, research or air reads; a disbanded
+    // division's equipment goes back to the stockpile, so that one forgets everything. p10a (5
+    // Dec 2026): the war turn's 10-19 army orders a tick made every read fresh after each, 13
+    // hoi4_supply reads in one 14.9 s tick
+    if action.starts_with("hoi4_army_") && action != "hoi4_army_disband" {
+        return Some(OrderFamily::Land);
     }
     None
 }
@@ -730,6 +752,7 @@ fn read_survives(action: &str, read: &str) -> bool {
             land || air || (economy && !matches!(read, "hoi4_country_status" | "hoi4_alerts"))
         }
         OrderFamily::Air => land || research || (economy && read != "hoi4_alerts"),
+        OrderFamily::Land => !land && (economy || research || air) && read != "hoi4_alerts",
     }
 }
 impl Tools for TickReads<'_> {
@@ -746,10 +769,12 @@ impl Tools for TickReads<'_> {
         }
         let key = format!("{name} {args}");
         if let Some((at, v)) = self.seen.borrow().get(&key) {
-            if at.elapsed() < TICK_READ_FRESH {
+            if at.elapsed() < tick_read_fresh(name) {
+                TICK_READS.with(|c| c.set((c.get().0 + 1, c.get().1)));
                 return Ok(v.clone());
             }
         }
+        TICK_READS.with(|c| c.set((c.get().0, c.get().1 + 1)));
         let out = self.inner.call(name, args)?;
         self.seen
             .borrow_mut()
@@ -759,6 +784,8 @@ impl Tools for TickReads<'_> {
 }
 
 thread_local! {
+    /// builder 286c: the tick snapshot's reads on this thread so far: (shared, read from the game)
+    static TICK_READS: std::cell::Cell<(u64, u64)> = const { std::cell::Cell::new((0, 0)) };
     /// The executor's tool calls that needed the game's input (see [`Metered`]).
     static INPUT_CALLS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
     /// The executor's orders that the tool answered as sent in process (see [`reply_in_process`]).
@@ -4011,6 +4038,7 @@ fn lanes_turns(
     let started = std::time::Instant::now();
     let turns_before = state.sched.lane_turn_count;
     let inputs_before = input_calls();
+    let reads_before = TICK_READS.with(|c| c.get());
     // a bound on the rounds whatever the lanes do (each round turns at least one lane)
     let most = lanes(plan, true).len() + lanes(plan, false).len() + FAST_LANES.len() * 2;
     let mut lines: Vec<String> = Vec::new();
@@ -4066,7 +4094,7 @@ fn lanes_turns(
     trace_lanes(
         now,
         &format!(
-            "tick end: {} turns, {} acted, input {}, {} ms",
+            "tick end: {} turns, {} acted, input {}, {} ms, reads {} shared {} fresh",
             state.sched.lane_turn_count - turns_before,
             lines.len(),
             if input_calls() != inputs_before {
@@ -4074,7 +4102,9 @@ fn lanes_turns(
             } else {
                 "none"
             },
-            started.elapsed().as_millis()
+            started.elapsed().as_millis(),
+            TICK_READS.with(|c| c.get().0) - reads_before.0,
+            TICK_READS.with(|c| c.get().1) - reads_before.1
         ),
     );
     if lines.is_empty() {
