@@ -119,6 +119,35 @@ pub(super) fn least_fit_free_marshal(
         .filter(|n| !n.is_empty())
 }
 
+/// The first field marshal of a main-force group among the plan's `listed` names and every free
+/// field marshal: the fittest free one; at equal fitness one who is a field marshal already (no
+/// promotion bought), then the plan's order. None when the read shows none of them; pure.
+pub(super) fn fittest_first_marshal(
+    rows: &[Value],
+    tag: &str,
+    listed: &[String],
+    skip: &dyn Fn(&str) -> bool,
+) -> Option<String> {
+    let order = |n: &str| listed.iter().position(|l| l == n).unwrap_or(listed.len());
+    super::plan_formations::free_commanders(rows, tag)
+        .into_iter()
+        .filter(|c| c["visible_when"].is_null())
+        .filter(|c| !skip(text(&c["name"])))
+        .filter(|c| {
+            listed.iter().any(|l| l == text(&c["name"]))
+                || super::plan_formations::is_field_marshal(c)
+        })
+        .max_by_key(|c| {
+            (
+                fitness(c),
+                super::plan_formations::is_field_marshal(c),
+                std::cmp::Reverse(order(text(&c["name"]))),
+            )
+        })
+        .map(|c| text(&c["name"]).to_string())
+        .filter(|n| !n.is_empty())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -269,6 +298,35 @@ mod tests {
         assert_eq!(
             least_fit_free_marshal(&rows, "GER", &|_| false).as_deref(),
             Some("Wilhelm Ritter von Leeb")
+        );
+    }
+
+    #[test]
+    fn the_largest_group_gets_the_fittest_and_no_promotion_beside_an_equal_field_marshal() {
+        // 1.20.1 common/characters/GER.txt at 1936: Bock 4/4/3 (general), Rundstedt 4/4/2
+        // (general), Mackensen 4/3/3 (field marshal); plan ag_ost marshal [Bock, Rundstedt, Leeb]
+        let row = |n: &str, promote: bool, s: i64, p: i64, l: i64| {
+            json!({"name": n, "id": format!("GER_{n}"), "assigned_to": null,
+                "listed_in_panel_or_assigned": true, "available": true,
+                "promotion_needed_for_group": promote, "skill": s, "planning": p,
+                "logistics": l, "traits": []})
+        };
+        let listed: Vec<String> = ["Bock", "Rundstedt", "Leeb"].map(String::from).to_vec();
+        let rows = [
+            row("Mackensen", false, 4, 3, 3),
+            row("Rundstedt", true, 4, 4, 2),
+            row("Bock", true, 4, 4, 3),
+            row("Leeb", true, 3, 2, 2),
+        ];
+        assert_eq!(
+            fittest_first_marshal(&rows, "GER", &listed, &|_| false).as_deref(),
+            Some("Bock")
+        );
+        // Bock gone: Rundstedt and Mackensen are equal (46): the field marshal, no promotion
+        let skip = |n: &str| n == "Bock";
+        assert_eq!(
+            fittest_first_marshal(&rows, "GER", &listed, &skip).as_deref(),
+            Some("Mackensen")
         );
     }
 

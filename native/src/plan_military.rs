@@ -2441,10 +2441,28 @@ pub(super) fn army_group_step(
         }
         // The plan's names first; when none of them is free, the best free field marshal of the
         // country (a theatre group made by plan_formations.rs names none).
-        let listed = candidates
+        // one decision (plan_command, builder 274): among the plan's names and every free field
+        // marshal, the fittest; at equal fitness one who needs no promotion; the plan's first
+        // name only when the read shows none of them
+        let open_names: Vec<String> = candidates
             .iter()
-            .find(|c| !state.skipped(now, "agfmc", &format!("{id}|{c}")))
-            .cloned();
+            .filter(|c| !state.skipped(now, "agfmc", &format!("{id}|{c}")))
+            .cloned()
+            .collect();
+        let fittest = tools
+            .call("hoi4_commanders", &json!({}))
+            .ok()
+            .and_then(|read| {
+                let tag = super::plan_formations::country_tag(state, tools, plan);
+                let skip = |n: &str| state.skipped(now, "agfmc", &format!("{id}|{n}"));
+                super::plan_command::fittest_first_marshal(
+                    list(&read, "commanders"),
+                    &tag,
+                    &open_names,
+                    &skip,
+                )
+            });
+        let listed = fittest.or_else(|| open_names.first().cloned());
         let fallback = || {
             let skip = |n: &str| {
                 candidates.iter().any(|c| c == n)
