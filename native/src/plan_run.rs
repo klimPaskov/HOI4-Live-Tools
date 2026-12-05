@@ -908,6 +908,13 @@ pub struct State {
     /// One-shot work done (`pol:..`, `prod:..`, `doc:..`): key -> game hour it was done.
     done: HashMap<String, GameHour>,
     seen: HashMap<String, GameHour>,
+    /// EVERY EVENT IS ANSWERED WITHIN A BOUND OF GAME HOURS (builder 284D): the choice events
+    /// handed to the model (no plan rule, no planned option), with the wall second each was
+    /// handed; one the model answered leaves a sample of its reply time in `reply_secs`.
+    handed: HashMap<String, u64>,
+    /// The slowest reply of the model to a handed event this run, real seconds (None: none
+    /// measured yet, PLAYER_REPLY_PRIOR_SECS stands in).
+    reply_secs: Option<f64>,
     /// A transient foreign window over the game (see [`CoverEpisode`]); None while none is known.
     cover: Option<CoverEpisode>,
     seq: u64,
@@ -1869,6 +1876,8 @@ impl Default for State {
             last_hour: 0,
             done: HashMap::new(),
             seen: HashMap::new(),
+            handed: HashMap::new(),
+            reply_secs: None,
             cover: None,
             seq: 0,
             war_assign: HashMap::new(),
@@ -2582,6 +2591,12 @@ impl State {
         // ledger's game-time scale (`backing_off`, at most a day in peace), and an event left
         // open with its answer refused wakes the player (`event_stuck`).
         let event_answer = name == "hoi4_event_choose";
+        if event_answer {
+            // the executor's own answer: the event's close is no sample of the model's reply
+            if let Some(key) = args["event"].as_str() {
+                self.handed.remove(key);
+            }
+        }
         if !war_scale && !event_answer {
             if let Some(why) = self.refusal_held(tools, name, &args) {
                 self.last_ok = Some(false);
@@ -3663,6 +3678,21 @@ fn tick_inner(
     // began about five game days late and the game's own 13-day timeout closed it unanswered).
     // An event no longer open is forgotten, so one that opens again later waits afresh.
     let mut fresh: HashSet<String> = HashSet::new();
+    // a handed event closed without the executor's answer: the model answered it; its reply
+    // time is the model's deadline from now on when it is the slowest yet (see `model_deadline`)
+    let wall = state.wall_now();
+    let replied: Vec<f64> = state
+        .handed
+        .iter()
+        .filter(|(k, _)| !open_keys.contains(k))
+        .map(|(_, at)| wall.saturating_sub(*at) as f64)
+        .collect();
+    state.handed.retain(|k, _| open_keys.contains(k));
+    for secs in replied {
+        state.reply_secs = Some(state.reply_secs.map_or(secs, |s| s.max(secs)));
+    }
+    let reply = state.reply_secs.unwrap_or(PLAYER_REPLY_PRIOR_SECS);
+    let pace = state.round.hours_per_sec;
     state.seen.retain(|k, _| open_keys.contains(k));
     for key in &open_keys {
         if !state.seen.contains_key(key) {
@@ -3731,7 +3761,13 @@ fn tick_inner(
         // that it takes option 0, the one the game itself takes when the event times out. Left
         // open it blocked every other step until that timeout (g17a, 17 Nov 2026:
         // denmark_trade_deal.1 and GER_inner_circle.03 open 13 days each).
-        let lapsed = (waited > patience || state.op_events_now) && chosen.is_none() && !news;
+        // THE MODEL'S WAIT IS BOUNDED IN GAME HOURS (builder 284D): it is woken at once (the
+        // first tick that sees the event returns `event_open`) and has its slowest reply yet at
+        // the measured pace, never more than `wait_events_days`; then the game's own choice is
+        // taken (s1pol 1939.10.09: germany.14, unruled, open about 14 game hours until the model
+        // answered; at three days' patience it could have stood 72)
+        let deadline = model_deadline(patience, reply, pace);
+        let lapsed = (waited > deadline || state.op_events_now) && chosen.is_none() && !news;
         let how = if let Some(under) = &over {
             format!(
                 "{how} (it lies over {under}, whose answer waits for it: answered first{})",
@@ -3740,6 +3776,12 @@ fn tick_inner(
                 } else {
                     ""
                 }
+            )
+        } else if lapsed && deadline < patience {
+            format!(
+                "{how} (unanswered {waited} game hours, past the model's deadline of {deadline} \
+                 game hours: its slowest reply {reply:.0} s at {pace:.2} game hours a second: \
+                 the game's own timeout choice)"
             )
         } else if lapsed {
             format!(
@@ -3752,7 +3794,7 @@ fn tick_inner(
         if auto
             && (news
                 || chosen.is_some()
-                || waited > patience
+                || waited > deadline
                 || state.op_events_now
                 || over.is_some())
         {
@@ -3873,6 +3915,9 @@ fn tick_inner(
                 });
             }
             return Ok(Tick::Acted(line));
+        }
+        if !news && chosen.is_none() {
+            state.handed.entry(key.clone()).or_insert(wall);
         }
         waiting.get_or_insert((key, new));
     }
@@ -16973,6 +17018,23 @@ fn event_stuck(state: &mut State, open: &[String], stack: &EventStack, now: Game
 
 /// The option the plan names for an open event without a condition: `event_options` by its key,
 /// else `event_prefix_options` for a whole family ({"DOD_": "last"} or an index).
+/// The model's reply to a handed event before anything was measured this run, real seconds
+/// (s1pol, 5 Dec 2026: germany.14 polled at 1611.9 s, the model's verified answer at 1628.7 s).
+const PLAYER_REPLY_PRIOR_SECS: f64 = 17.0;
+
+/// The game hours a choice event the plan does not decide waits for the model: its slowest
+/// reply (`reply_secs`) at the measured pace (`hours_per_sec`), at least one game hour, never
+/// more than the plan's `patience`; an unmeasured pace (a paused game moves no hour) keeps the
+/// patience. Pure.
+fn model_deadline(patience: GameHour, reply_secs: f64, hours_per_sec: f64) -> GameHour {
+    if hours_per_sec <= 0.0 {
+        return patience;
+    }
+    ((reply_secs * hours_per_sec).ceil() as GameHour)
+        .max(1)
+        .min(patience)
+}
+
 fn planned_option(plan: &Value, key: &str, top: &Value) -> Option<u64> {
     plan["event_options"][key].as_u64().or_else(|| {
         plan["event_prefix_options"]
@@ -31523,6 +31585,66 @@ mod tests {
             step.starts_with("event france.14 option 0 (event_rules 'france.14.a'): true"),
             "{step}"
         );
+    }
+
+    #[test]
+    fn s1pol_replayed_an_unruled_event_waits_for_the_model_game_hours_not_days() {
+        // s1pol (5 Dec 2026, cut9): germany.14 'The Partitioning of Poland', no rule in the plan,
+        // wait_events_days 3; the game ran 25 game hours in 30 s (the monitor's polls). The
+        // model was woken at once and answered; unanswered, the executor would have waited 72
+        // game hours. Now it waits the model's reply at the measured pace.
+        let events = json!({"events": [{"event": "germany.14",
+            "options": ["Yes. Treaty stipulations must be obeyed.",
+                        "No! All of Poland belongs to the Vaterland!"],
+            "option_keys": ["germany.14.a", "germany.14.b"]}]});
+        let open = fake(vec![("hoi4_events", events.clone())]);
+        let plan = json!({"wait_events_days": 3});
+        let mut state = State::default();
+        state.round.hours_per_sec = 25.0 / 30.0;
+        state.wall = Some(1_000);
+        // woken at once
+        assert_eq!(
+            tick(&mut state, &open, &plan, "l", START).unwrap(),
+            Tick::Waiting {
+                event: "germany.14".into(),
+                new: true
+            }
+        );
+        // the deadline: the prior reply (17 s) at 0.83 game hours a second, 15 game hours
+        assert_eq!(
+            model_deadline(3 * DAY, PLAYER_REPLY_PRIOR_SECS, 25.0 / 30.0),
+            15
+        );
+        state.wall = Some(1_012);
+        assert!(matches!(
+            tick(&mut state, &open, &plan, "l", START + 14).unwrap(),
+            Tick::Waiting { new: false, .. }
+        ));
+        state.wall = Some(1_014);
+        let step = acted(tick(&mut state, &open, &plan, "l", START + 16).unwrap());
+        assert!(
+            step.starts_with(
+                "event germany.14 option 0 (unanswered 16 game hours, past the model's deadline \
+                 of 15 game hours"
+            ),
+            "{step}"
+        );
+        // the executor's own answer is no sample of the model's reply
+        assert!(state.handed.is_empty());
+        // the model answers in 30 s: its slowest reply is the deadline from then on
+        let mut state = State::default();
+        state.round.hours_per_sec = 25.0 / 30.0;
+        state.wall = Some(2_000);
+        tick(&mut state, &open, &plan, "l", START).unwrap();
+        state.wall = Some(2_030);
+        let closed = fake(vec![("hoi4_events", json!({"events": []}))]);
+        tick(&mut state, &closed, &plan, "l", START + 25).unwrap();
+        assert_eq!(state.reply_secs, Some(30.0));
+        assert_eq!(model_deadline(3 * DAY, 30.0, 25.0 / 30.0), 25);
+        // a paused or unmeasured pace keeps the plan's patience; never past it
+        assert_eq!(model_deadline(3 * DAY, 30.0, 0.0), 3 * DAY);
+        assert_eq!(model_deadline(3 * DAY, 1e6, 1.0), 3 * DAY);
+        assert_eq!(model_deadline(0, 30.0, 1.0), 0);
     }
 
     #[test]
