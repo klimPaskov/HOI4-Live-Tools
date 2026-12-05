@@ -344,6 +344,11 @@ pub(super) struct Memory {
     tpl_days: HashMap<String, f64>,
     /// Production balance: when a line last gave factories away (PR09: once per 30 days).
     pulled: HashMap<String, GameHour>,
+    /// Production balance (builder 242): each archetype's dated need per game day (the day's
+    /// highest) over the last NEED_MEMORY_DAYS: a line gives factories away only while its stock
+    /// and output cover the highest of these, so a need that swings with the training queue does
+    /// not take factories one week and ask them back the next.
+    need_seen: HashMap<String, Vec<(GameHour, f64)>>,
     /// Divisions sent out of overdrawn provinces and where they go.
     spread: Vec<Spread>,
     /// engineer 145 (plan_volunteers.rs): per `volunteers` row id, the country its `side` resolved to when it was
@@ -11000,6 +11005,37 @@ struct BalanceIn {
     /// shortfall, the plan's stock reserve, the training queue's draw and the measured use over
     /// these days). 0: the need is undated (the whole of it counts now, the old reading).
     horizon: f64,
+    /// The highest dated need of each archetype measured over the last NEED_MEMORY_DAYS (the
+    /// need a line is judged by when it would give factories away; see [`keep_need`]).
+    need_peak: HashMap<String, f64>,
+}
+
+/// Game days a measured need is remembered for the give-away test (builder 242): as long as the
+/// reversal guard's window (plan_flip::REVERSAL_DAYS), so a line the balance lowered is never
+/// one whose need was higher within the window the guard watches.
+const NEED_MEMORY_DAYS: GameHour = 30;
+
+/// Records today's dated need of each archetype (the day's highest) and returns, per archetype,
+/// the highest need of the last NEED_MEMORY_DAYS (today's included). Pure on its inputs.
+fn remember_need(
+    seen: &mut HashMap<String, Vec<(GameHour, f64)>>,
+    need: &HashMap<String, f64>,
+    now: GameHour,
+) -> HashMap<String, f64> {
+    for (a, n) in need {
+        let days = seen.entry(a.clone()).or_default();
+        match days.last_mut() {
+            Some((at, top)) if *at / DAY == now / DAY => *top = top.max(*n),
+            _ => days.push((now, *n)),
+        }
+    }
+    seen.retain(|_, days| {
+        days.retain(|(at, _)| now - *at < NEED_MEMORY_DAYS * DAY);
+        !days.is_empty()
+    });
+    seen.iter()
+        .map(|(a, days)| (a.clone(), days.iter().map(|(_, n)| *n).fold(0.0, f64::max)))
+        .collect()
 }
 
 /// The state key that remembers a 'No producible design' refusal of `equipment`.
@@ -11050,8 +11086,12 @@ fn unbuildable_now(state: &State, now: GameHour) -> HashSet<String> {
 /// of production' with 47,364 in stock, because the need counted every division of the
 /// training cap at once, while the tanks the fielded divisions lacked, 434, waited).
 fn fill_days(b: &BalanceIn, arche: &str) -> f64 {
-    let short =
-        b.need.get(arche).copied().unwrap_or(0.0) - b.stock.get(arche).copied().unwrap_or(0.0);
+    short_days(b, arche, b.need.get(arche).copied().unwrap_or(0.0))
+}
+
+/// [`fill_days`] against a given need.
+fn short_days(b: &BalanceIn, arche: &str, need: f64) -> f64 {
+    let short = need - b.stock.get(arche).copied().unwrap_or(0.0);
     if short <= 0.0 {
         return 0.0;
     }
@@ -11074,7 +11114,15 @@ fn needed_factories(b: &BalanceIn, arche: &str) -> Option<i64> {
     if b.horizon <= 0.0 {
         return None;
     }
-    let need = *b.need.get(arche)?;
+    b.need.get(arche)?;
+    let need = keep_need(b, arche);
+    // a stock that covers the need takes no factory, whether a line runs or not (pr193a
+    // 1936.07.11-24: artillery's last factory left for the support row, its line then had no
+    // active factory, 'none' read as 'the whole row of 4', the freed factory came straight back
+    // on a new artillery line and left again: 26 Verified orders in two weeks)
+    if b.stock.get(arche).copied().unwrap_or(0.0) >= need {
+        return Some(0);
+    }
     let rate = b.per_day.get(arche).copied().unwrap_or(0.0);
     let active: i64 = b
         .lines
@@ -11095,20 +11143,58 @@ fn needed_factories(b: &BalanceIn, arche: &str) -> Option<i64> {
 /// 1939.02.24: 70,798 rifles in stock on a row of 18 factories while the fielded tank divisions
 /// lacked 286 tanks). With nothing short every row stands as the plan wrote it.
 fn floors_now(b: &BalanceIn) -> HashMap<String, i64> {
-    let any_short = b
-        .need
-        .keys()
-        .any(|a| !b.removed.contains(a) && fill_days(b, a) > 0.0);
+    let any_short = any_short(b);
     b.floors
         .iter()
         .map(|(a, f)| {
             let held = match needed_factories(b, a) {
-                Some(n) if any_short && fill_days(b, a) <= 0.0 => n.min(*f),
+                Some(n) if any_short && holds(b, a) => n.min(*f),
                 _ => *f,
             };
             (a.clone(), held)
         })
         .collect()
+}
+
+/// The need a line is judged by when it would give factories away (builder 242): the higher of
+/// its dated need now and the highest measured over the last NEED_MEMORY_DAYS. The gap between
+/// this and the need now is the hysteresis: a line is short (it takes) by the need now and gives
+/// only while it covers the higher one, so the same small swing of the measured need cannot
+/// first take its factories and then ask them back (pr193a: rifles 15-14-15-14-13-14-15,
+/// artillery 4-2-4-2-1-0, trucks 3-4-5-3-4-3, support 4-5-4-5-4-5 in one year, every order by
+/// the balance, each half of a pair from a different step of it).
+fn keep_need(b: &BalanceIn, arche: &str) -> f64 {
+    let now = b.need.get(arche).copied().unwrap_or(0.0);
+    b.need_peak.get(arche).copied().unwrap_or(0.0).max(now)
+}
+
+/// Whether the archetype's stock and output cover the need it is judged by as a donor
+/// ([`keep_need`]) by the horizon: only such a line gives factories to another.
+fn holds(b: &BalanceIn, arche: &str) -> bool {
+    short_days(b, arche, keep_need(b, arche)) <= 0.0
+}
+
+/// Whether the balance can make the archetype at all: a line of it runs, or the equipment a new
+/// line of it would make is offered (not held by a 'No producible design' refusal) and the plan
+/// has not closed it.
+fn makeable(b: &BalanceIn, arche: &str) -> bool {
+    if b.removed.contains(arche) {
+        return false;
+    }
+    if b.lines.iter().any(|l| l.archetype == arche) {
+        return true;
+    }
+    b.floor_equipment
+        .get(arche)
+        .or_else(|| b.variant.get(arche))
+        .is_some_and(|v| !b.unbuildable.contains(v))
+}
+
+/// Whether an equipment the balance can make is short by its need now (see [`fill_days`]).
+fn any_short(b: &BalanceIn) -> bool {
+    b.need
+        .keys()
+        .any(|a| makeable(b, a) && fill_days(b, a) > 0.0)
 }
 
 fn priority_rank(b: &BalanceIn, arche: &str) -> usize {
@@ -11272,14 +11358,18 @@ fn balance_decide(b: &BalanceIn) -> Option<BalanceAct> {
     // 4. no idle factory: a long shortfall may pull from a line with a large surplus, at most a
     //    fifth of it and once in 30 days per line (PR09: a moved factory restarts at the start
     //    efficiency, so pulls are rare and small). The freed factories go by need next tick.
-    let (needy, days) = short.first()?;
+    // only for an equipment a line can make: pr193a 1936.12.03 and pr193b 1938.12.17 took 1 and
+    // 2 rifle factories for 'light_tank_chassis short by no line', an archetype the plan had
+    // closed: no line was added and the factories went back to the rows (a turn-back the guard
+    // then held against the short tanks)
+    let (needy, days) = short.iter().find(|(a, _)| makeable(b, a))?;
     if *days < b.pull_days {
         return None;
     }
     // a line's own dated need: what it must keep (0 with an undated need, or none of it)
     let keeps = |l: &ProdLine| -> Option<i64> {
         if b.horizon > 0.0 && b.need.contains_key(&l.archetype) {
-            if fill_days(b, &l.archetype) > 0.0 {
+            if !holds(b, &l.archetype) {
                 return None;
             }
             return needed_factories(b, &l.archetype);
@@ -11369,14 +11459,23 @@ fn floor_decide<'a>(
         .map(|(a, f)| (a, f - asked_for(b, a)))
         .filter(|(_, g)| *g > 0)
         .collect();
+    // builder 242: the rows of short equipment first; while an equipment is short, the free
+    // factories go by need before any row whose own stock and output cover it (pr193b
+    // 1938.11.10: 3 idle went to the rifle row 'the plan's line is 10' while the fielded tank
+    // divisions lacked 434 tanks, and the tank pulls from rifles were then held as turn-backs)
+    let something_short = b.horizon > 0.0 && any_short(b);
     gaps.sort_by(|x, y| {
-        priority_rank(b, x.0)
-            .cmp(&priority_rank(b, y.0))
+        (fill_days(b, x.0) <= 0.0)
+            .cmp(&(fill_days(b, y.0) <= 0.0))
+            .then(priority_rank(b, x.0).cmp(&priority_rank(b, y.0)))
             .then(y.1.cmp(&x.1))
             .then(x.0.cmp(y.0))
     });
     for (arche, gap) in gaps {
         let floor = floors[arche];
+        if idle > 0 && something_short && fill_days(b, arche) <= 0.0 {
+            continue;
+        }
         if idle > 0 {
             let give = idle.min(gap);
             return match line_of(arche) {
@@ -11414,21 +11513,48 @@ fn floor_decide<'a>(
         // the motorised row of 6 stood at 1 factory, support at 6 of 8, artillery at 8 of 10,
         // CAS at 1 of 4 all year). A row that starves its own line is the plan's to correct (its
         // shortfall is named in the order's reason).
-        let surplus = |l: &ProdLine| match floors.get(&l.archetype) {
-            Some(f) => l.requested - f,
-            None if b.removed.contains(&l.archetype) => l.requested,
-            None if fill_days(b, &l.archetype) <= 0.0 && !b.targets.contains_key(&l.archetype) => {
-                // a dated need keeps the factories it takes
-                (l.requested - needed_factories(b, &l.archetype).unwrap_or(0)).max(0)
+        //
+        // Builder 242: ONE owner per line. With a dated need, a line gives only what its own
+        // dated need does not take, judged by the highest need of the last NEED_MEMORY_DAYS
+        // ([`holds`]); a line its need still wants (short now, or short by that higher need)
+        // gives nothing, whatever its row says. pr193a: trucks raised 3 -> 5 by need ('short by
+        // 210 days') were cut back to their row of 3 for the artillery row ('2 of 5 factories
+        // leave motorized_equipment_1 (above its plan line) ... still short by 210 days: its own
+        // row decides') and raised again by need a month later; rifles likewise 15-14-15-14.
+        let keep = |l: &ProdLine| -> Option<i64> {
+            if b.horizon > 0.0 && b.need.contains_key(&l.archetype) {
+                if !holds(b, &l.archetype) {
+                    return None;
+                }
+                return Some(needed_factories(b, &l.archetype).unwrap_or(0));
             }
-            None => 0,
+            Some(0)
+        };
+        let surplus = |l: &ProdLine| -> i64 {
+            if b.removed.contains(&l.archetype) {
+                return l.requested;
+            }
+            let Some(keep) = keep(l) else {
+                return 0;
+            };
+            match floors.get(&l.archetype) {
+                Some(f) => l.requested - (*f).max(keep),
+                None if fill_days(b, &l.archetype) <= 0.0
+                    && !b.targets.contains_key(&l.archetype) =>
+                {
+                    // a dated need keeps the factories it takes
+                    (l.requested - keep).max(0)
+                }
+                None => 0,
+            }
         };
         let Some(donor) = b
             .lines
             .iter()
             .filter(|l| l.archetype != *arche && surplus(l) > 0)
-            // a line short by date gives to another row only when no covered line can: fx193b
-            // 1939.01.09 took 2 of the short tank line's 26 for the fighter row (24-26-23-26)
+            // a line short by date gives to another row only when no covered line can (undated
+            // reading; dated, a short line keeps its factories above): fx193b 1939.01.09 took 2
+            // of the short tank line's 26 for the fighter row (24-26-23-26)
             .max_by_key(|l| (fill_days(b, &l.archetype) <= 0.0, surplus(l), -l.index))
         else {
             continue;
@@ -11964,6 +12090,11 @@ fn balance_once(
             *b.need.entry(a.clone()).or_insert(0.0) += need;
         }
     }
+    // the need each archetype is judged by as a donor: the highest of the last NEED_MEMORY_DAYS
+    // (builder 242; one entry per game day, the day's highest)
+    if dated {
+        b.need_peak = remember_need(&mut state.manage.need_seen, &b.need, now);
+    }
     // A production entry built in dockyards (convoys, hulls) is no military target: its line is a
     // naval line the military list never shows, so the balance saw "a target with no line" and
     // added one every pass (bu141a, 29 Nov 2026: 280 convoy_1 lines from the plan's one-dockyard
@@ -12020,12 +12151,19 @@ fn balance_once(
         .keys()
         .map(|a| {
             let d = fill_days(&b, a);
+            // a line that would give is judged by its 30-day peak need (builder 242)
+            let peak = keep_need(&b, a);
             format!(
-                "{a} {}",
+                "{a} {}{}",
                 if d.is_finite() {
                     format!("{d:.0}d")
                 } else {
                     "no line".into()
+                },
+                if peak > b.need.get(a).copied().unwrap_or(0.0) + 0.5 {
+                    format!(" (gives by its 30-day peak need {peak:.0})")
+                } else {
+                    String::new()
                 }
             )
         })
@@ -17795,6 +17933,210 @@ mod tests {
         assert_eq!(needed_factories(&b, "infantry_equipment"), Some(0));
     }
 
+    /// builder 242: a dated balance input from (archetype, stock, made a day, need) rows.
+    fn dated(total: i64, lines: Vec<ProdLine>, rows: &[(&str, f64, f64, f64)]) -> BalanceIn {
+        let mut b = BalanceIn {
+            total,
+            horizon: DONOR_HORIZON_DAYS,
+            pull_days: 120.0,
+            lines,
+            ..Default::default()
+        };
+        for (a, stock, made, need) in rows {
+            b.stock.insert((*a).into(), *stock);
+            b.per_day.insert((*a).into(), *made);
+            b.need.insert((*a).into(), *need);
+        }
+        b
+    }
+
+    #[test]
+    fn pr193a_trucks_raised_by_need_are_not_cut_back_to_their_row_for_another_row() {
+        // pr193a 1936.05.28: trucks 5 factories (row 3) 'still short by 210 days', the artillery
+        // row of 4 asked 2: '2 of 5 factories leave motorized_equipment_1 (above its plan line)'
+        // and a month later '+1 to motorized_equipment_1 (short by 210 days)' (3-4-5-3-4-3)
+        let mut b = dated(
+            22,
+            vec![
+                pl(0, "infantry_equipment_1", 15, 15, 60.0),
+                pl(1, "artillery_equipment_1", 2, 2, 50.0),
+                pl(2, "motorized_equipment_1", 5, 5, 40.0),
+            ],
+            &[
+                ("infantry_equipment", 0.0, 100.0, 18000.0),
+                ("artillery_equipment", 173.0, 0.8, 500.0),
+                ("motorized_equipment", 0.0, 1.0, 400.0),
+            ],
+        );
+        for (a, f) in [
+            ("infantry_equipment", 15),
+            ("artillery_equipment", 4),
+            ("motorized_equipment", 3),
+        ] {
+            b.floors.insert(a.into(), f);
+        }
+        // the trucks' own need wants all 5: no step takes them, the artillery row waits for a
+        // factory nobody needs (and the rifles keep the 15 their need takes)
+        assert_eq!(balance_decide(&b), None);
+        // trucks covered (their need met with factories to spare): the row gap takes the spare
+        b.stock.insert("motorized_equipment".into(), 400.0);
+        b.need.insert("motorized_equipment".into(), 500.0);
+        match balance_decide(&b) {
+            Some(BalanceAct::Set {
+                equipment,
+                factories,
+                ..
+            }) => {
+                assert_eq!(equipment, "motorized_equipment_1");
+                // they keep what covers their need by the horizon: (500-400)/180 a day at 0.2
+                // a factory = 3 factories
+                assert_eq!(factories, 3);
+            }
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn pr193a_a_stock_that_covers_its_need_takes_no_factory_back_once_its_line_is_empty() {
+        // pr193a 1936.07.11-24: '1 of 1 factories leave artillery_equipment_1 ... for
+        // support_equipment_1 (the plan's line is 5, it asks 4)' then '1 idle: the plan's
+        // artillery_equipment_1 line (4 factories by now)', thirteen times in two weeks
+        let mut b = dated(
+            5,
+            vec![
+                pl(0, "artillery_equipment_1", 0, 0, 30.0),
+                pl(1, "support_equipment_1", 4, 4, 40.0),
+            ],
+            &[
+                ("artillery_equipment", 203.0, 0.0, 150.0),
+                ("support_equipment", 0.0, 2.0, 600.0),
+            ],
+        );
+        b.floors.insert("artillery_equipment".into(), 4);
+        b.floors.insert("support_equipment".into(), 5);
+        assert_eq!(needed_factories(&b, "artillery_equipment"), Some(0));
+        assert_eq!(floors_now(&b)["artillery_equipment"], 0);
+        match balance_decide(&b) {
+            Some(BalanceAct::Set {
+                equipment,
+                factories,
+                ..
+            }) => {
+                assert_eq!(equipment, "support_equipment_1");
+                assert_eq!(factories, 5);
+            }
+            other => panic!("{other:?}"),
+        }
+        // nothing short any more: the artillery row stands as written again (from idle only)
+        b.stock.insert("support_equipment".into(), 1000.0);
+        assert_eq!(floors_now(&b)["artillery_equipment"], 4);
+    }
+
+    #[test]
+    fn pr193b_a_line_gives_only_while_it_covers_its_highest_need_of_the_last_month() {
+        // pr193b rifles: need 36,692 (10.10) -> 49,031 (11.17) -> 51,230 (11.21) -> 36,695
+        // (12.03) with ~31,500-33,200 in stock: each low reading offered rifle factories to the
+        // tanks, each high one asked them back
+        let mut seen = HashMap::new();
+        let need = |n: f64| HashMap::from([("infantry_equipment".to_string(), n)]);
+        let t0 = START;
+        remember_need(&mut seen, &need(51230.0), t0);
+        remember_need(&mut seen, &need(40000.0), t0 + 3 * DAY);
+        let peak = remember_need(&mut seen, &need(36695.0), t0 + 12 * DAY);
+        assert_eq!(peak["infantry_equipment"], 51230.0);
+        // one entry a day, the day's highest
+        remember_need(&mut seen, &need(52000.0), t0 + 12 * DAY + 5);
+        assert_eq!(seen["infantry_equipment"].len(), 3);
+        // a month on, the old high reading is forgotten
+        let later = remember_need(&mut seen, &need(36695.0), t0 + 45 * DAY);
+        assert_eq!(later["infantry_equipment"], 36695.0);
+
+        let mut b = dated(
+            36,
+            vec![
+                pl(0, "infantry_equipment_1", 12, 12, 70.0),
+                pl(1, "medium_tank_chassis_1", 24, 24, 40.0),
+            ],
+            &[
+                ("infantry_equipment", 33237.0, 90.0, 36695.0),
+                ("medium_tank_chassis", 0.0, 12.0, 4000.0),
+            ],
+        );
+        // the need now alone: the rifles cover it and 2 of 12 leave for the tanks (the old pull)
+        assert!(matches!(
+            balance_decide(&b),
+            Some(BalanceAct::Set { ref equipment, factories: 10, .. }) if equipment == "infantry_equipment_1"
+        ));
+        // judged by the month's highest need they do not: no factory leaves
+        b.need_peak
+            .insert("infantry_equipment".into(), peak["infantry_equipment"]);
+        assert!(!holds(&b, "infantry_equipment"));
+        assert_eq!(balance_decide(&b), None);
+    }
+
+    #[test]
+    fn no_factory_leaves_for_an_equipment_the_plan_closed() {
+        // pr193a 1936.12.03 '1 of 16 factories leave infantry_equipment_1' and pr193b 1938.12.17
+        // '2 of 12', both for 'light_tank_chassis short by no line' (removed by the plan 1936.9.1)
+        let mut b = dated(
+            16,
+            vec![pl(0, "infantry_equipment_1", 16, 16, 70.0)],
+            &[
+                ("infantry_equipment", 4235.0, 90.0, 15941.0),
+                ("light_tank_chassis", 31.0, 0.0, 38.0),
+            ],
+        );
+        b.removed.insert("light_tank_chassis".into());
+        assert_eq!(balance_decide(&b), None);
+        // the same shortfall for an archetype a line can make still pulls
+        b.removed.clear();
+        b.variant
+            .insert("light_tank_chassis".into(), "light_tank_chassis_2".into());
+        assert!(matches!(
+            balance_decide(&b),
+            Some(BalanceAct::Set { ref equipment, .. }) if equipment == "infantry_equipment_1"
+        ));
+    }
+
+    #[test]
+    fn pr193b_free_factories_go_to_the_short_tanks_before_a_covered_row() {
+        // pr193b 1938.11.10: '3 idle: +1 to infantry_equipment_1 (the plan's line is 10
+        // factories by now)' while 'medium_tank_chassis short by 378 days'
+        let mut b = dated(
+            36,
+            vec![
+                pl(0, "infantry_equipment_1", 9, 9, 70.0),
+                pl(1, "medium_tank_chassis_1", 24, 24, 40.0),
+            ],
+            &[
+                ("infantry_equipment", 20000.0, 100.0, 36000.0),
+                ("medium_tank_chassis", 0.0, 12.0, 4000.0),
+            ],
+        );
+        b.need_peak.insert("infantry_equipment".into(), 40000.0);
+        b.floors.insert("infantry_equipment".into(), 10);
+        b.floors.insert("medium_tank_chassis".into(), 15);
+        match balance_decide(&b) {
+            Some(BalanceAct::Set { equipment, .. }) => {
+                assert_eq!(equipment, "medium_tank_chassis_1")
+            }
+            other => panic!("{other:?}"),
+        }
+        // tanks covered: the rifle row takes its free factory
+        b.stock.insert("medium_tank_chassis".into(), 5000.0);
+        match balance_decide(&b) {
+            Some(BalanceAct::Set {
+                equipment,
+                factories,
+                ..
+            }) => {
+                assert_eq!(equipment, "infantry_equipment_1");
+                assert_eq!(factories, 10);
+            }
+            other => panic!("{other:?}"),
+        }
+    }
+
     #[test]
     fn a_dockyard_production_entry_is_no_military_target_of_the_balance() {
         for with_line in [true, false] {
@@ -19253,6 +19595,17 @@ mod tests {
         b.lines.push(pl(8, "light_tank_chassis_2", 3, 3, 10.0));
         b.need.insert("light_tank_chassis".into(), 40.0);
         b.total = 31;
+        // (builder 242: the row of the short trucks, 6 of 7, comes before the covered fighter
+        // row, so one factory leaves first)
+        match balance_decide(&b) {
+            Some(BalanceAct::Set {
+                index, factories, ..
+            }) => assert_eq!((index, factories), (8, 2)),
+            other => panic!("{other:?}"),
+        }
+        b.lines[1].requested = 7;
+        b.lines[1].active = 7;
+        b.total = 32;
         match balance_decide(&b) {
             Some(BalanceAct::Set {
                 index, factories, ..
