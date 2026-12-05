@@ -299,6 +299,10 @@ pub(super) struct Memory {
     /// `ppval:` the by-value step), with what can change its choice ([`SeatMemo`]): a seat is
     /// read again only when one of those moved ([`seat_due`]), never because any order was taken.
     pp_memo: HashMap<String, SeatMemo>,
+    /// The by-value step's free power at its last look into a seat whose offers no window-free
+    /// fact predicted, that found nothing (builder 284D): the next such look waits for the power
+    /// to grow by `recheck_pp` above it.
+    pp_explore: Option<f64>,
     /// Politics orders the game took, per category ([`politics_taken`]): a seat taken changes
     /// what every seat of its category holds and offers, nothing in the other categories.
     pp_cat_orders: HashMap<String, u64>,
@@ -8644,6 +8648,88 @@ fn politics_by_value(
     let mut kept = 0usize;
     let mut read_now = 0usize;
     let mut carried = 0usize;
+    // A SEAT WINDOW IS OPENED ONLY FOR A PICK THE STEP CAN FORESEE (builder 284D, pr9b 1939.08-09:
+    // 19 seat windows opened with no pick, one turn with 4): from facts read without a window (the
+    // holders from memory, each seat's memo of its last read: the lowest price of an option it
+    // valued above the holder), a seat whose better option the free power now pays is read, at
+    // most one window a step. What a never-read seat, a seat whose holder changed or a seat of a
+    // category we took a seat in offers cannot be known without its window: one such seat is
+    // looked at only each time the free power has grown by `recheck_pp` since the last look that
+    // found nothing (vacant seats first).
+    if let Some(p) = state.manage.pp_explore.filter(|p| budget < *p) {
+        state.manage.pp_explore = Some(budget.min(p));
+    }
+    let explore_ok = state.manage.pp_explore.is_none_or(|p| budget >= p + grow);
+    let mut chosen: Option<(u8, String, i64, String)> = None;
+    let mut unknown = 0usize;
+    for (category, seed) in VALUE_SEATS {
+        if !state.manage.pp_listed.contains_key(category) {
+            if let Ok(r) = tools.call(
+                "hoi4_politics_options",
+                &json!({"category": category, "slot": seed, "slots_only": true, "lease_token": lease}),
+            ) {
+                if r["slots"].is_array() {
+                    politics_holders_log(category, "by_value", "its category not listed yet");
+                    politics_listed(state, category, &r, now);
+                }
+            }
+        }
+        let cat_orders = state
+            .manage
+            .pp_cat_orders
+            .get(category)
+            .copied()
+            .unwrap_or(0);
+        let seats: Vec<i64> = state
+            .manage
+            .pp_listed
+            .get(category)
+            .map(|l| l.iter().map(|(n, _)| *n).collect())
+            .unwrap_or_default();
+        for seat in seats {
+            // the government's seat 0 takes only the plan's conscription laws: with none named,
+            // it is known without a window that nothing there is bought
+            if category == "government" && seat == 0 && conscription.is_empty() {
+                continue;
+            }
+            let listed = listed_holder(state, category, seat);
+            let memo = state
+                .manage
+                .pp_memo
+                .get(&format!("ppval:{category}:{seat}"));
+            let rank = match memo {
+                Some(m)
+                    if m.price.is_some_and(|p| p <= budget)
+                        && listed.is_none_or(|h| h == m.holder) =>
+                {
+                    Some((
+                        1,
+                        format!(
+                            "the free power {budget:.0} pays {:.0}, an option its last read valued above its holder",
+                            m.price.unwrap_or(0.0)
+                        ),
+                    ))
+                }
+                Some(m) => seat_due(m, listed, cat_orders, budget, &mut || unlocks_now.clone())
+                    .map(|w| (if listed == Some("") { 2 } else { 3 }, w)),
+                None if listed == Some("") => Some((2, "its first read (vacant)".to_string())),
+                None => Some((4, "its first read".to_string())),
+            };
+            let Some((rank, why)) = rank else {
+                continue;
+            };
+            if rank >= 2 {
+                unknown += 1;
+                if !explore_ok {
+                    continue;
+                }
+            }
+            if chosen.as_ref().is_none_or(|c| rank < c.0) {
+                chosen = Some((rank, category.to_string(), seat, why));
+            }
+        }
+    }
+    let mut window_used = false;
     for (category, seed) in VALUE_SEATS {
         let cat_orders = state
             .manage
@@ -8692,6 +8778,7 @@ fn politics_by_value(
                 continue;
             };
             read_now += 1;
+            window_used = true;
             politics_listed(state, category, &r, now);
             seats = state
                 .manage
@@ -8711,6 +8798,7 @@ fn politics_by_value(
             let listed = listed_holder(state, category, seat);
             let rank_why = match state.manage.pp_memo.get(&key) {
                 _ if first.is_some() && seat == seed => Some((0, String::new())),
+                _ if category == "government" && seat == 0 && conscription.is_empty() => None,
                 Some(m) => seat_due(m, listed, cat_orders, budget, &mut || unlocks_now.clone())
                     .map(|w| (if listed == Some("") { 1 } else { 2 }, w)),
                 None if listed == Some("") => Some((1, "its first read (vacant)".to_string())),
@@ -8729,11 +8817,16 @@ fn politics_by_value(
             let read = match first.take_if(|_| seat == seed) {
                 Some(r) => r,
                 None => {
-                    if windows >= 1 {
+                    let is_chosen = chosen
+                        .as_ref()
+                        .is_some_and(|c| c.1 == category && c.2 == seat);
+                    if windows >= 1 || window_used || !is_chosen {
                         carried += 1;
                         continue;
                     }
                     windows += 1;
+                    window_used = true;
+                    let why = chosen.as_ref().map_or(why, |c| c.3.clone());
                     politics_read_log(category, &json!(seat), "by_value", &why);
                     match tools.call(
                         "hoi4_politics_options",
@@ -8830,12 +8923,31 @@ fn politics_by_value(
             state.manage.pp_memo.insert(key, memo);
         }
     }
+    let explored = chosen.as_ref().is_some_and(|c| c.0 >= 2) && read_now > 0;
+    // a pick spends the power: the next look waits for the power to grow past what is left
+    if let Some(b) = &best {
+        state.manage.pp_explore = Some((budget - b.7).max(0.0));
+    } else if explored {
+        state.manage.pp_explore = Some(budget);
+    }
+    let unknowable =
+        if unknown > 0 && best.is_none() {
+            let next = state.manage.pp_explore.map(|p| p + grow);
+            format!(
+            "; {unknown} seats' offers cannot be known without their windows (never read, their \
+             holder changed or an order of ours took a seat of their category): one is looked at \
+             only each time the free power grows by {grow:.0} since the last look found nothing{}",
+            next.map_or(String::new(), |n| format!(" (next at {n:.0} free power, {budget:.0} now)"))
+        )
+        } else {
+            String::new()
+        };
     let Some((per, category, slot, holder, idea, v, held_value, cost)) = best else {
         let why = format!(
             "nothing the {budget:.0} free power pays is worth more than what the seats hold (each \
              option valued against its seat's holder{}); {read_now} seats read, {kept} kept: a \
              seat is read again when its holder, an order of ours in its category, the power \
-             reaching a better option's price or a focus, decision or war for a shut option moves{}",
+             reaching a better option's price or a focus, decision or war for a shut option moves{}{unknowable}",
             if unpriced > 0 {
                 format!("; {unpriced} options without a price in the read")
             } else {
@@ -8843,8 +8955,8 @@ fn politics_by_value(
             },
             if carried > 0 {
                 format!(
-                    "; {carried} seats not read yet, carried to the next turns (one seat window a \
-                     category a turn, vacant and moved seats first)"
+                    "; {carried} seats due but not read this step (one seat window a step, only \
+                     for a pick the window-free facts foresee or a gated look)"
                 )
             } else {
                 String::new()
@@ -19257,7 +19369,7 @@ mod tests {
     /// the next turns and the note says so; once every seat is read, nothing is read again while
     /// nothing moved.
     #[test]
-    fn pr8b_replayed_the_value_step_opens_one_seat_window_a_category_a_turn() {
+    fn pr9b_replayed_a_seat_window_opens_only_for_a_foreseen_pick_or_a_rare_look() {
         let effects = |k: &str, v: f64| json!({"parts": [{"days": null, "modifiers": {k: v}}], "once": {}, "unread": []});
         let seats = |vacant: Option<i64>| {
             json!((0..6)
@@ -19309,21 +19421,37 @@ mod tests {
                 })
                 .collect::<Vec<_>>()
         };
+        // builder 284D, pr9b 1939.08-09 (power 225-263, nothing worth buying in any seat): one
+        // look at a seat no window-free fact predicts, then none while the power stays
         politics_auto_step(&mut state, &tools, &plan, "l", START).unwrap();
         let first = windows(&tools);
-        assert!(first.len() <= 3, "{first:?}");
-        let n = state.manage.notes["politics_by_value"].clone();
-        assert!(n.contains("carried to the next turns"), "{n}");
+        assert_eq!(first.len(), 1, "{first:?}");
+        // the vacant seat is looked at first
+        assert_eq!(first[0], ("military_staff".to_string(), 4));
         assert!(actions(&tools).is_empty());
         for day in 1..12 {
             politics_auto_step(&mut state, &tools, &plan, "l", START + day * DAY).unwrap();
         }
+        assert_eq!(windows(&tools).len(), 1, "{:?}", windows(&tools));
+        let n = state.manage.notes["politics_by_value"].clone();
+        assert!(
+            n.contains("cannot be known without their windows") && n.contains("next at 145"),
+            "{n}"
+        );
+        // the free power grows by recheck_pp (25): one more look, then none again
+        let mut economy = pp(146.0);
+        economy["factory_trigger_count"] = json!({"military": 28, "civilian": 35, "naval": 10});
+        tools
+            .replies
+            .borrow_mut()
+            .insert("hoi4_economy".into(), economy);
+        for day in 12..20 {
+            politics_auto_step(&mut state, &tools, &plan, "l", START + day * DAY).unwrap();
+        }
         let all = windows(&tools);
+        assert_eq!(all.len(), 2, "{all:?}");
         let distinct: HashSet<_> = all.iter().cloned().collect();
-        assert_eq!(all.len(), distinct.len(), "a seat read twice: {all:?}");
-        assert_eq!(distinct.len(), 18, "{all:?}");
-        let n = &state.manage.notes["politics_by_value"];
-        assert!(!n.contains("carried"), "{n}");
+        assert_eq!(distinct.len(), 2, "a seat read twice: {all:?}");
     }
 
     /// B217, the live sequence of bu193a (master m9fed36a3, film179 autosave 1938.09.01 ->
@@ -19362,15 +19490,25 @@ mod tests {
             json!({"politics_auto": {"fill_vacant": false, "order": [], "idle_wake_days": 0}});
         let mut state = State::default();
         let opened = |t: &Fake| reads(t, "hoi4_politics_options");
-        // one seat window a category a turn: the first two days read every seat once
-        for day in 0..2 {
+        // builder 284D: a seat no window-free fact predicts is looked at once each time the free
+        // power grows by recheck_pp (25): power rising 30 a day reads the five seats that can be bought in six days
+        for day in 0..6 {
+            let mut e = economy.clone();
+            e["political_power"] = pp(200.0 + 30.0 * day as f64)["political_power"].clone();
+            tools.replies.borrow_mut().insert("hoi4_economy".into(), e);
             assert_eq!(
                 politics_auto_step(&mut state, &tools, &plan, "l", START + day * DAY).unwrap(),
                 None
             );
         }
+        tools
+            .replies
+            .borrow_mut()
+            .insert("hoi4_economy".into(), economy.clone());
         let first = opened(&tools);
-        assert!(first >= 6, "every seat read once: {first}");
+        // every seat read once, but the government's seat 0: with no conscription law in the
+        // plan nothing there can be bought, known without a window
+        assert!(first >= 5, "every seat read once: {first}");
         // a decision taken by value and the game's alert row moving: no seat's choice changed
         state.done.insert(
             format!(
@@ -19380,7 +19518,7 @@ mod tests {
             START + DAY,
         );
         state.inputs_changed();
-        for day in 2..40 {
+        for day in 6..40 {
             politics_auto_step(&mut state, &tools, &plan, "l", START + day * DAY).unwrap();
         }
         assert_eq!(opened(&tools), first, "{:?}", state.manage.notes);
@@ -19402,7 +19540,9 @@ mod tests {
         let out = politics_auto_step(&mut state, &tools, &plan, "l", START + 41 * DAY).unwrap();
         assert!(out.is_some_and(|o| o.contains("-> the_better")));
         assert_eq!(opened(&tools), first + 1);
-        // after the buy only the seats of its category are read again
+        // after the buy, with 10 power that buys nothing, no seat is read (builder 284D: what the
+        // category's seats offer after our order cannot be known without a window, and the
+        // power has not grown to make a look worth it)
         economy["political_power"] = pp(10.0)["political_power"].clone();
         tools
             .replies
@@ -19415,7 +19555,7 @@ mod tests {
         for day in 43..80 {
             politics_auto_step(&mut state, &tools, &plan, "l", START + day * DAY).unwrap();
         }
-        assert_eq!(opened(&tools), first + 3, "{:?}", state.manage.notes);
+        assert_eq!(opened(&tools), first + 1, "{:?}", state.manage.notes);
     }
 
     /// bu193c (1938.09.01, 09.10): the order's seat read vacant while its advisor sat in another
