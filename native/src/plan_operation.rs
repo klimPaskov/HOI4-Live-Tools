@@ -2207,6 +2207,104 @@ fn org_stall_clear(state: &mut State, id: &str, what: &str, unit: &str) {
     state.done.remove(&key(id, &format!("{what}highat:{unit}")));
 }
 
+/// The operation's opening blow against `enemy`: it was prepared (ready or primed) by the hour it
+/// first met that war (`war0:`) and has not executed yet. Its attackers execute at once.
+fn opening_blow(state: &State, id: &str, enemy: &str) -> bool {
+    if state.done.contains_key(&key(id, "exec")) {
+        return false;
+    }
+    let Some(w0) = state.done.get(&key(id, &format!("war0:{enemy}"))).copied() else {
+        return false;
+    };
+    ["ready", "primed"]
+        .iter()
+        .any(|k| state.done.get(&key(id, k)).is_some_and(|t| *t <= w0))
+}
+
+/// THE OPENING, DAY BY DAY (builder 283c): once a game day per enemy the operation fights, from
+/// the hour it met the war until the enemy is out: `opening <TAG>: day N, executed k of n,
+/// armour objective ..., states taken t of o`. The line goes to the log (`[ops]`) and the notes.
+fn opening_day(
+    state: &mut State,
+    id: &str,
+    units: &[Unit],
+    roster: &Value,
+    wars: &Value,
+    enemy: &str,
+    now: GameHour,
+) -> Option<String> {
+    let w0 = state
+        .done
+        .get(&key(id, &format!("war0:{enemy}")))
+        .copied()?;
+    let day = now.saturating_sub(w0) / DAY + 1;
+    let dk = key(id, &format!("openday:{enemy}"));
+    if state.done.get(&dk).is_some_and(|d| *d >= day) {
+        return None;
+    }
+    state.done.insert(dk, day);
+    let line = opening_day_line(units, roster, wars, enemy, day);
+    state
+        .op_notes
+        .insert(format!("{id}:opening_day:{enemy}"), line.clone());
+    Some(line)
+}
+
+/// The text of `opening_day` (pure: the roster and the wars read).
+fn opening_day_line(units: &[Unit], roster: &Value, wars: &Value, enemy: &str, day: i64) -> String {
+    let attackers: Vec<&Unit> = units
+        .iter()
+        .filter(|u| (attacker(u) || u.role == Role::Strike) && u.enemy == enemy)
+        .collect();
+    let executed = attackers
+        .iter()
+        .filter(|u| executing(roster, &u.name))
+        .count();
+    let armour: Vec<String> = units
+        .iter()
+        .filter(|u| {
+            u.enemy == enemy && (u.role == Role::Strike || u.role == Role::Mobile || u.spear)
+        })
+        .map(|u| {
+            let offs = offensives(roster, &u.name);
+            let mut target: Vec<i64> = offs
+                .iter()
+                .flat_map(|o| ints(&o["target"]["states"]))
+                .collect();
+            target.sort_unstable();
+            target.dedup();
+            let going = offs.iter().any(|o| o["executing"] == json!(true));
+            if target.is_empty() {
+                format!("{} no arrow", u.name)
+            } else {
+                format!(
+                    "{} {target:?} {}",
+                    u.name,
+                    if going { "executing" } else { "NOT executing" }
+                )
+            }
+        })
+        .collect();
+    let taken = list(&wars["wars"], "wars")
+        .iter()
+        .find(|w| text(&w["enemy"]["tag"]) == enemy)
+        .and_then(|w| {
+            let owned = w["enemy_land"]["states_owned"].as_i64()?;
+            let held = w["enemy_land"]["states_controlled"].as_i64()?;
+            Some(format!("{} of {owned}", (owned - held).max(0)))
+        })
+        .unwrap_or_else(|| "unread".to_string());
+    format!(
+        "opening {enemy}: day {day}, executed {executed} of {}, armour objective {}, states taken {taken}",
+        attackers.len(),
+        if armour.is_empty() {
+            "none".to_string()
+        } else {
+            armour.join("; ")
+        }
+    )
+}
+
 /// THE PHASE COMMENCES READY (war engineer 146): at war an attacker of the operation that has
 /// not executed yet waits until its divisions hold the organisation and the planning the game
 /// says they can reach (`ready::ready`), at most `rest_max_days` from the first wait; never
@@ -2227,8 +2325,17 @@ fn commence_wait(
     if op["ready"]["pace"] == json!(false) {
         return None;
     }
-    let wk = key(id, &format!("commence:{}", u.name));
     let nk = format!("{id}:commence:{}", u.name);
+    // THE OPENING BLOW GOES AT ONCE (builder 283c): an attacker of an operation prepared before
+    // its war (ready or primed by the declaration) executes from the declaration's hour, and an
+    // execute refused there is retried at once, not after a rest (pr9b, 5 Dec 2026: Poland
+    // declared 09.06.16, Panzergruppe Ost's attack was refused in the declaration's burst, then
+    // "waits to commence (organisation 20 of 27)" until 09.17 and executed on 09.20)
+    if opening_blow(state, id, &u.enemy) {
+        state.op_notes.remove(&nk);
+        return None;
+    }
+    let wk = key(id, &format!("commence:{}", u.name));
     // one wait per attacker within rest_max_days: an execute that fails or is put off after the
     // wait ended is retried at once, not preceded by a second wait of the same length
     let ck = key(id, &format!("commenced:{}", u.name));
@@ -4783,6 +4890,11 @@ fn one(
         .cloned()
         .collect();
     at_war.retain(|t| !out.contains(t));
+    for e in enemies.iter().filter(|e| at_war.contains(e)) {
+        if let Some(line) = opening_day(state, id, &units, roster, wars, e, now) {
+            eprintln!("[ops] {line} ({id})");
+        }
+    }
     // the next enemy: the first one at war, else the first one not yet fought (its war is
     // declared next: the units' fronts and arrows are drawn against it before the declaration)
     let next = enemies
