@@ -163,6 +163,8 @@ struct Open {
     /// News windows: options are found on screen below this point within
     /// this column (centre x, half width, top y).
     scan: Option<(f64, f64, f64)>,
+    /// The window's bottom edge on screen (None: unread): a scan for option bars stops there.
+    bottom: Option<f64>,
     /// Root window name of the event layout (EventWindow, EventWindow_News, ...).
     layout: String,
 }
@@ -224,6 +226,10 @@ fn open_events(r: &Reader<'_>, image: u64) -> Result<Vec<Open>> {
             options.push(text);
         }
         let (centres, scan) = option_centres(r, image, window, grid, &kind, options.len())?;
+        let bottom = gui_tree::rect(r, image, window, GAME)
+            .ok()
+            .map(|w| f64::from(w.y + w.h))
+            .filter(|b| *b > 0.0 && *b <= f64::from(GAME.1));
         out.push(Open {
             event,
             window: object,
@@ -234,6 +240,7 @@ fn open_events(r: &Reader<'_>, image: u64) -> Result<Vec<Open>> {
             options,
             centres,
             scan,
+            bottom,
             layout: kind,
         });
     }
@@ -724,6 +731,8 @@ fn click_option(
     option: usize,
 ) -> Result<()> {
     let top = &open[at];
+    // what a news window's scan found, for the failure's words (builder 284D)
+    let mut scanned: Option<(f64, Vec<(f64, f64)>)> = None;
     let centres = match (&top.centres, top.scan) {
         (Some(c), _) => c.clone(),
         (None, Some((centre, half, from))) => {
@@ -743,13 +752,21 @@ fn click_option(
                 }
                 crate::phase::sleep(std::time::Duration::from_millis(250));
             }
-            if bands.len() < top.options.len() {
+            let Some(chosen) = option_bands(&bands, top.options.len(), top.bottom) else {
                 return Err(Error::new(
                     "gui_target_unavailable",
-                    "News event options not found on screen",
+                    format!(
+                        "News event options not found on screen: {} option(s), dark bars {bands:?} in the column at x {centre:.0} from y {from:.0} to the window's bottom {:?}",
+                        top.options.len(),
+                        top.bottom
+                    ),
                 ));
-            }
-            bands.iter().map(|(a, b)| (centre, (a + b) / 2.0)).collect()
+            };
+            scanned = Some((centre, bands.clone()));
+            chosen
+                .iter()
+                .map(|(a, b)| (centre, (a + b) / 2.0))
+                .collect()
         }
         (None, None) => {
             return Err(Error::new(
@@ -797,7 +814,7 @@ fn click_option(
         }
     }
     keys.click(GAME, x, y)?;
-    match wait(process, "event answered", answered) {
+    let out = match wait(process, "event answered", answered) {
         Ok(()) => Ok(()),
         // A news window still fading in can drop the first click (the plan loop's retry always
         // worked, live 6 Nov 2026): click the same option once more while it is still open.
@@ -811,7 +828,39 @@ fn click_option(
             wait(process, "event answered", answered)
         }
         Err(e) => Err(e),
-    }
+    };
+    // builder 284D (pr9b: news.32 and news.22 refused 'event answered: expected game change not
+    // observed' 5-7 times each, open 8-13 days): the failure names where it clicked and what the
+    // scan saw, so the live engineer can tell a wrong bar from a window that takes no click
+    out.map_err(|e| {
+        let seen = scanned.as_ref().map_or(String::new(), |(c, b)| {
+            format!("; the scan's column x {c:.0} found dark bars {b:?}")
+        });
+        Error::new(
+            e.code,
+            format!(
+                "{}; clicked ({x:.0}, {y:.0}) for option {option} of {} ({}, window bottom {:?}){seen}",
+                e.message, top.id, top.layout, top.bottom
+            ),
+        )
+    })
+}
+
+/// The option bars among the dark bars a news window's scan found (top to bottom): the options
+/// sit at the bottom of the window, under a description and picture of any height, so they are
+/// the last `count` bars above the window's bottom edge (a bar past it is the map). None when
+/// fewer bars than options lie inside. Pure.
+fn option_bands(
+    bands: &[(f64, f64)],
+    count: usize,
+    bottom: Option<f64>,
+) -> Option<Vec<(f64, f64)>> {
+    let inside: Vec<(f64, f64)> = bands
+        .iter()
+        .copied()
+        .filter(|(_, b)| bottom.is_none_or(|edge| *b <= edge + 2.0))
+        .collect();
+    (count > 0 && inside.len() >= count).then(|| inside[inside.len() - count..].to_vec())
 }
 
 /// STACKING OF EVENT WINDOWS (builder 197, film179 1938.01.05-18: GER_inner_circle.01 opened
@@ -959,6 +1008,7 @@ mod tests {
             options: centres.iter().map(|_| "o".to_string()).collect(),
             centres: Some(centres.to_vec()),
             scan: None,
+            bottom: None,
             layout: "EventWindow".into(),
         }
     }
@@ -1043,6 +1093,25 @@ mod tests {
         assert!(!same_spot((600.0, 474.0), (1043.0, 474.0)));
     }
 
+    #[test]
+    fn pr9b_replayed_a_news_option_is_the_last_bar_inside_its_window() {
+        // pr9b: news.32 (1939.03.18-31) and news.22 (05.12-25) refused every answer: the click
+        // went to the first dark bar under the picture; the option bar is the window's last one
+        let bands = [(560.0, 590.0), (738.0, 776.0), (900.0, 940.0)];
+        // the third bar lies below the window's bottom (the map): the option is the second
+        assert_eq!(
+            option_bands(&bands, 1, Some(800.0)),
+            Some(vec![(738.0, 776.0)])
+        );
+        // two options: the last two inside
+        assert_eq!(
+            option_bands(&bands, 2, Some(800.0)),
+            Some(vec![(560.0, 590.0), (738.0, 776.0)])
+        );
+        // fewer bars inside than options: no click
+        assert_eq!(option_bands(&bands[2..], 1, Some(800.0)), None);
+        assert_eq!(option_bands(&bands, 1, None), Some(vec![(900.0, 940.0)]));
+    }
     #[test]
     fn news_option_bars_are_found_below_the_text() {
         let (width, height) = (1920usize, 1080usize);

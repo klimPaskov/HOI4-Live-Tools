@@ -3716,7 +3716,10 @@ fn tick_inner(
         // (or it has waited `wait_events_days`, below).
         // `event_rules` come first: an option by its name; an unknown condition waits.
         let ruled = event_rule_choice(state, tools, plan, &key, top, now);
-        if matches!(ruled, Some(None)) && over.is_none() {
+        // A PLAN RULE ALWAYS WINS OVER A FALLBACK (builder 284D): a rule whose condition cannot
+        // be judged yet waits even when the event lies over another; before, that case took the
+        // event_options / timeout choice instead of the rule's
+        if matches!(ruled, Some(None)) {
             waiting.get_or_insert((key, new));
             continue;
         }
@@ -31493,6 +31496,33 @@ mod tests {
         let step = acted(tick(&mut state, &game(None), &unmatched, "l", START).unwrap());
         assert!(step.starts_with("event ita_eth.5 option 1: true"), "{step}");
         assert!(state.strategy.unknown["event_rules ita_eth.5"].contains("Retreat"));
+    }
+
+    #[test]
+    fn a_plan_event_rule_wins_over_every_fallback_vichy() {
+        // the plan engineer's Vichy rule (france.14 -> france.14.a) against a prefix fallback
+        // that would take the last option, and past the model's patience
+        let events = json!({"events": [{"event": "france.14",
+            "options": ["Collaborate", "Fight on"],
+            "option_keys": ["france.14.a", "france.14.b"]}]});
+        let plan = json!({"event_rules": [{"event": "france.14", "option_name": "france.14.a"}],
+            "event_prefix_options": {"france.": "last"}, "wait_events_days": 0});
+        let mut state = State::default();
+        state.seen.insert("france.14".into(), START - 30 * DAY);
+        let step = acted(
+            tick(
+                &mut state,
+                &fake(vec![("hoi4_events", events.clone())]),
+                &plan,
+                "l",
+                START,
+            )
+            .unwrap(),
+        );
+        assert!(
+            step.starts_with("event france.14 option 0 (event_rules 'france.14.a'): true"),
+            "{step}"
+        );
     }
 
     #[test]
