@@ -194,3 +194,42 @@ fn peace_shows_the_recent_order_then_where_the_divisions_stand() {
     assert_eq!(old.state, Some(64));
     assert_eq!(peace_subject(None, &[]), None);
 }
+
+#[test]
+fn c287a_at_war_the_fighting_replaces_an_acting_state_at_once() {
+    // c287a (5 Dec 2026): 'acting' Nassau (55) was held from before the war into the May battles
+    let f = fixture();
+    let (prov, state) = lookups(&f);
+    let acting = Subject {
+        centre: state_point(&f, 55),
+        state: Some(55),
+        height: UNIT,
+        weight: 1.0,
+        kind: "acting",
+    };
+    let mut wars = 0;
+    for snap in f["snapshots"].as_array().unwrap() {
+        let spots = war_spots(&snap["battles"], &snap["armies"], &prov, &state);
+        let Some(s) = subject(&spots) else { continue };
+        wars += 1;
+        let busy = weight_at(&spots, acting.centre);
+        // held only 5 s, and its place lies near the front: the war subject still wins
+        assert_eq!(
+            decide(Some((&acting, 5.0)), busy, Some(s.clone())),
+            Choice::Take(s),
+            "{}",
+            snap["date"]
+        );
+    }
+    assert!(wars >= 8);
+}
+
+#[test]
+fn unit_zoom_is_the_goto_height_and_not_the_strategic_views_c287a_accepted() {
+    // 327: the director goto's unit-level Belgian front; 511-653 and the Find views 1015/1201
+    // showed Europe-wide views on screen
+    assert!(unit_zoom(327.0) && unit_zoom(UNIT) && unit_zoom(UNIT_HIGH));
+    for far in [511.0, 554.0, 641.0, 653.0, 1015.0, 1201.0] {
+        assert!(!unit_zoom(far), "{far}");
+    }
+}

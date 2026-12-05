@@ -205,7 +205,7 @@ fn frame(
     let _phase = crate::phase::enter("camera");
     let (p, h) = look(process, at)?;
     let framed = p.is_some_and(|p| inside(p, FRAMED));
-    let zoomed = (h - height).abs() <= height * 0.2;
+    let zoomed = (h - height).abs() <= height * spectator::ZOOM_TOLERANCE;
     if framed && zoomed {
         return Ok("none");
     }
@@ -217,6 +217,9 @@ fn frame(
             if let Some(s) = state {
                 // far: the game's Find view glides there (Ctrl+F, the state id, Return)
                 super::ui::find_state(process, keys, s)?;
+                // the Find glide can outlast find_state's own wait: a swoop judged on a camera
+                // still gliding was reversed and left it at 1015-1201 (c287a)
+                screenmap::wait_camera_still(process, 2500);
                 how = "find";
             }
         }
@@ -240,8 +243,9 @@ fn park_point() -> (f64, f64) {
         .unwrap_or(PARK)
 }
 
-/// Move the cursor (no click, no wheel) to the park point.
-fn park(keys: &dyn GameInput) -> Result<()> {
+/// Move the cursor (no click, no wheel) to the park point (also after every action while the
+/// camera is on: c287a's tooltips came from a cursor left where an order clicked).
+pub(super) fn park(keys: &dyn GameInput) -> Result<()> {
     keys.scroll(GAME, park_point(), 0)
 }
 
@@ -254,7 +258,7 @@ fn subject_json(s: &Subject) -> Value {
 type Look = (Option<(f64, f64)>, f64);
 /// Whether a look shows the subject framed at unit zoom.
 fn on_subject(l: &Look) -> bool {
-    l.0.is_some_and(|p| inside(p, FRAMED)) && l.1 <= spectator::UNIT_HIGH * 1.2
+    l.0.is_some_and(|p| inside(p, FRAMED)) && spectator::unit_zoom(l.1)
 }
 
 fn log(
@@ -263,6 +267,7 @@ fn log(
     subject: Option<&Subject>,
     look: Option<&Look>,
     before: Option<&Look>,
+    ms: Option<u64>,
 ) {
     let unix_ms = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -276,7 +281,7 @@ fn log(
                "subject": subject.map(subject_json),
                "px": look.and_then(|l| l.0).map(|p| [p.0.round(), p.1.round()]),
                "height": look.map(|l| l.1.round()), "on_subject": on,
-               "on_before": on_before})
+               "on_before": on_before, "ms": ms})
     );
 }
 
@@ -348,11 +353,12 @@ fn auto_step(process: &dyn Process, keys: &dyn GameInput, hour: Option<i64>) -> 
     let held = cam().held.as_ref().map(|(s, _)| s.clone());
     let Some(subject) = held else {
         cam().last_eval = Some(Instant::now());
-        log(hour, "no_subject", None, None, None);
+        log(hour, "no_subject", None, None, None, None);
         return Ok(json!({"camera": "no_subject"}));
     };
     // the view as the spectator saw it before this step (the measure's 'before')
     let before = look(process, subject.centre).ok();
+    let started = Instant::now();
     let how = frame(process, keys, subject.centre, subject.state, subject.height)?;
     let moved = how != "none";
     if moved || touched {
@@ -367,7 +373,15 @@ fn auto_step(process: &dyn Process, keys: &dyn GameInput, hour: Option<i64>) -> 
             c.moves += 1;
         }
     }
-    log(hour, how, Some(&subject), seen.as_ref(), before.as_ref());
+    let ms = started.elapsed().as_millis() as u64;
+    log(
+        hour,
+        how,
+        Some(&subject),
+        seen.as_ref(),
+        before.as_ref(),
+        Some(ms),
+    );
     Ok(json!({"camera": "auto", "moved": how, "subject": subject_json(&subject)}))
 }
 
@@ -387,8 +401,35 @@ fn place(dir: &std::path::Path, v: &Value) -> Result<(Point, Option<i32>)> {
         })
 }
 
-/// A slow pan from where the camera stands to `to` over `seconds`: arrow taps spaced by the
-/// measured step so the travel takes about that long.
+/// A pan ends when the target is this close to the frame centre (game pixels).
+const PAN_DONE: f64 = 120.0;
+
+/// Seconds to wait before the next pan tap so the taps still needed (the target `off_px` from
+/// the centre, `step_px` per tap as measured) spread over the `left_s` seconds left; at most
+/// 8 s between taps. Pure.
+fn tap_gap(left_s: f64, off_px: f64, step_px: f64) -> f64 {
+    let taps = (off_px / step_px.max(1.0)).ceil().max(1.0);
+    (left_s.max(0.0) / taps).clamp(0.0, 8.0)
+}
+
+/// One arrow tap (or a pair) towards bringing `p` within `slack` pixels of the frame centre.
+fn tap_to_centre(keys: &dyn GameInput, p: Option<(f64, f64)>, slack: f64) -> Result<()> {
+    let Some((x, y)) = p else {
+        return keys.press_code(vk::DOWN);
+    };
+    let (cx, cy) = ((FRAMED.0 + FRAMED.2) / 2.0, (FRAMED.1 + FRAMED.3) / 2.0);
+    if (x - cx).abs() > slack {
+        keys.press_code(if x < cx { vk::LEFT } else { vk::RIGHT })?;
+    }
+    if (y - cy).abs() > slack {
+        keys.press_code(if y < cy { vk::UP } else { vk::DOWN })?;
+    }
+    Ok(())
+}
+
+/// A slow pan from where the camera stands to `to` over `seconds`: arrow taps (each a short
+/// glide of the game's camera) spaced evenly over the time asked, from the measured step.
+/// c287a: the taps came 0-1.5 s apart and a 20 s pan ended in 1.8 s.
 fn slow_pan(process: &dyn Process, keys: &dyn GameInput, to: Point, seconds: f64) -> Result<bool> {
     let start = Instant::now();
     let centre = ((FRAMED.0 + FRAMED.2) / 2.0, (FRAMED.1 + FRAMED.3) / 2.0);
@@ -397,32 +438,33 @@ fn slow_pan(process: &dyn Process, keys: &dyn GameInput, to: Point, seconds: f64
             ((p.0 - centre.0).powi(2) + (p.1 - centre.1).powi(2)).sqrt()
         })
     };
-    let mut step_px: Option<f64> = None;
-    for _ in 0..400 {
-        let (p, _) = look(process, to)?;
-        if p.is_some_and(|p| inside(p, FRAMED)) {
+    // a first guess of a tap's travel until one is measured (railway pans, 1.19.4)
+    let mut step_px = 250.0;
+    for _ in 0..200 {
+        let before = off(look(process, to)?.0);
+        if before <= PAN_DONE {
             return Ok(true);
         }
         if start.elapsed().as_secs_f64() > seconds * 1.5 + 5.0 {
             break;
         }
-        let before = off(p);
-        tap_towards(keys, p)?;
-        crate::phase::sleep(Duration::from_millis(120));
-        let after = off(look(process, to)?.0);
-        if before - after > 1.0 {
-            step_px = Some(before - after);
+        // spread the taps still needed over the time left, the first one at once
+        if start.elapsed().as_secs_f64() > 0.5 {
+            let left = seconds - start.elapsed().as_secs_f64();
+            crate::phase::sleep(Duration::from_secs_f64(tap_gap(left, before, step_px)));
         }
-        let left = (seconds - start.elapsed().as_secs_f64()).max(0.0);
-        let taps = step_px.map_or(10.0, |s| (after / s).max(1.0));
-        let gap = (left / taps).clamp(0.0, 1.5);
-        crate::phase::sleep(Duration::from_secs_f64(gap));
+        tap_to_centre(keys, look(process, to)?.0, PAN_DONE * 0.7)?;
+        screenmap::wait_camera_still(process, 900);
+        let after = off(look(process, to)?.0);
+        if before - after > 5.0 {
+            step_px = before - after;
+        }
     }
     Ok(false)
 }
 
 pub(super) fn tool() -> Value {
-    json!({"name": TOOL, "description": "The spectator camera (for the film director and the executor; a player need not call it). auto:true: one camera step: the view returns to the subject at unit-visible zoom (at war the place with the most fighting and the main push, framed with its front and arrows; in peace where the last order acted, else where the divisions stand), held at least 40 s, moving only for a clearly busier place; the cursor is parked where it raises no tooltip. The executor calls it at the end of every tick. Director: goto {state|province, height?, hold_s?} frames that place (height = camera eye height, 300-560 is unit zoom; default 450) and keeps the automatic camera off it for hold_s (default 20); pan {from, to, seconds, height?, hold_s?} frames `from` then pans slowly to `to` over about `seconds`; enabled:false turns the automatic camera off (true on again; HOI4_SPECTATOR_CAMERA=off at start); park:true only parks the cursor. Ordinary input only: arrow keys, the Find view, one wheel swoop at the screen centre; never pauses.", "inputSchema": {"type": "object", "properties": {
+    json!({"name": TOOL, "description": "The spectator camera (for the film director and the executor; a player need not call it). auto:true: one camera step: the view returns to the subject at unit-visible zoom (at war the place with the most fighting and the main push, framed with its front and arrows; in peace where the last order acted, else where the divisions stand), held at least 40 s, moving only for a clearly busier place; the cursor is parked where it raises no tooltip. The executor calls it at the end of every tick. Director: goto {state|province, height?, hold_s?} frames that place (height = camera eye height, about 330 is unit zoom, 290-420 the band; default 330) and keeps the automatic camera off it for hold_s (default 20); pan {from, to, seconds, height?, hold_s?} frames `from` then pans slowly to `to` over about `seconds`; enabled:false turns the automatic camera off (true on again; HOI4_SPECTATOR_CAMERA=off at start); park:true only parks the cursor. Ordinary input only: arrow keys, the Find view, one wheel swoop at the screen centre; never pauses.", "inputSchema": {"type": "object", "properties": {
         "auto": {"type": "boolean"},
         "hour": {"type": "integer"},
         "enabled": {"type": "boolean"},
@@ -448,7 +490,10 @@ pub(super) fn run(process: &dyn Process, keys: &dyn GameInput, args: &Value) -> 
         let dir = game_dir(process)
             .ok_or_else(|| Error::new("map_data_unavailable", "Game folder unavailable"))?;
         let (at, state) = place(&dir, g)?;
-        let height = g.get("height").and_then(Value::as_f64).unwrap_or(450.0);
+        let height = g
+            .get("height")
+            .and_then(Value::as_f64)
+            .unwrap_or(spectator::UNIT);
         keys.preflight()?;
         let how = frame(process, keys, at, state, height)?;
         park(keys)?;
@@ -459,6 +504,7 @@ pub(super) fn run(process: &dyn Process, keys: &dyn GameInput, args: &Value) -> 
             None,
             look(process, at).ok().as_ref(),
             None,
+            None,
         );
         return Ok(json!({"camera": "goto", "moved": how, "x": at.0.round(), "z": at.1.round()}));
     }
@@ -468,7 +514,10 @@ pub(super) fn run(process: &dyn Process, keys: &dyn GameInput, args: &Value) -> 
         let (from, state) = place(&dir, &p["from"])?;
         let (to, _) = place(&dir, &p["to"])?;
         let seconds = p.get("seconds").and_then(Value::as_f64).unwrap_or(10.0);
-        let height = p.get("height").and_then(Value::as_f64).unwrap_or(450.0);
+        let height = p
+            .get("height")
+            .and_then(Value::as_f64)
+            .unwrap_or(spectator::UNIT);
         keys.preflight()?;
         // the automatic camera keeps off during the pan and the hold after it
         cam().hold_until = Some(Instant::now() + Duration::from_secs_f64(seconds * 2.0 + 30.0));
@@ -476,12 +525,14 @@ pub(super) fn run(process: &dyn Process, keys: &dyn GameInput, args: &Value) -> 
         park(keys)?;
         let started = Instant::now();
         let reached = slow_pan(process, keys, to, seconds)?;
+        park(keys)?;
         hold(p, 10.0);
         log(
             None,
             "director_pan",
             None,
             look(process, to).ok().as_ref(),
+            None,
             None,
         );
         return Ok(json!({"camera": "pan", "reached": reached,
@@ -512,6 +563,36 @@ fn auto_on_locked(c: &Cam) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_pan_spreads_its_taps_over_the_time_asked() {
+        // c287a: a 20 s pan of about three taps' travel ended in 1.8 s
+        assert!((tap_gap(20.0, 600.0, 200.0) - 20.0 / 3.0).abs() < 1e-9);
+        // simulate: taps of 200 px over 600 px in 20 s land about evenly to the end
+        let (mut t, mut off) = (0.0, 600.0);
+        let mut first = true;
+        while off > PAN_DONE {
+            if !first {
+                t += tap_gap(20.0 - t, off, 200.0);
+            }
+            first = false;
+            t += 0.3; // the tap's own glide
+            off -= 200.0;
+        }
+        assert!(t > 12.0 && t < 21.0, "pan took {t} s");
+        // no time left: no waiting; never more than 8 s between taps
+        assert_eq!(tap_gap(0.0, 600.0, 200.0), 0.0);
+        assert_eq!(tap_gap(100.0, 100.0, 200.0), 8.0);
+    }
+
+    #[test]
+    fn on_subject_needs_unit_zoom_not_the_c287a_strategic_heights() {
+        let centre = Some((960.0, 540.0));
+        assert!(on_subject(&(centre, 327.0)));
+        assert!(!on_subject(&(centre, 641.0)));
+        assert!(!on_subject(&(centre, 1015.0)));
+        assert!(!on_subject(&(Some((100.0, 540.0)), 330.0)));
+    }
 
     #[test]
     fn panel_tools_keep_the_view_and_map_tools_do_not() {

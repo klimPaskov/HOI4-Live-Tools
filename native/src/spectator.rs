@@ -18,10 +18,10 @@ use serde_json::Value;
 /// Map units (map/unitstacks.txt pixels, about 15 per degree of longitude) around a place that
 /// one unit-zoom frame shows: the game's view is about 0.94 x 0.52 of the camera height across
 /// (the strategic view at 750 spans Lisbon to Damascus, ~700 units, t5a film 24 s), so the
-/// farthest unit zoom (UNIT_HIGH) shows about 145 units above and below its centre.
-pub const FRAME_RADIUS: f64 = 120.0;
+/// farthest unit zoom (UNIT_HIGH) shows about 110 units above and below its centre.
+pub const FRAME_RADIUS: f64 = 100.0;
 /// Two subjects closer than this are the same place (no move): a third of a frame.
-pub const SAME_PLACE: f64 = 40.0;
+pub const SAME_PLACE: f64 = 35.0;
 /// Seconds a subject is held before another may replace it.
 pub const HOLD_MIN_S: f64 = 40.0;
 /// How much busier a new place must be to replace the held one.
@@ -29,10 +29,25 @@ pub const BUSIER: f64 = 1.5;
 /// Seconds an order's place counts as where the agent acts (peace).
 pub const ACT_RECENT_S: f64 = 90.0;
 /// Camera heights (eye above the map; the game starts at 800, 50 is fully in, 3000 fully out)
-/// of the unit-visible zoom: never closer than LOW (a front of a few provinces still fits),
-/// never farther than HIGH (counters and plan arrows readable; the game draws fronts up to 760).
-pub const UNIT_LOW: f64 = 300.0;
-pub const UNIT_HIGH: f64 = 560.0;
+/// of the unit-visible zoom. Live c287a (5 Dec 2026, 1920x1080): 327 showed the Belgian front at
+/// unit level with clear division counters; 511-653 showed all of western and central Europe
+/// (counters as pins). UNIT is the aim; a front wider than one frame there may take the camera
+/// up to HIGH, never farther; never closer than LOW.
+pub const UNIT: f64 = 330.0;
+pub const UNIT_LOW: f64 = 290.0;
+pub const UNIT_HIGH: f64 = 420.0;
+/// A settled camera within this share of its aim counts as at the aim (one wheel event is 10%).
+pub const ZOOM_TOLERANCE: f64 = 0.12;
+
+/// Whether a camera height is unit zoom on screen (the measure and the camera's own check). Pure.
+pub fn unit_zoom(height: f64) -> bool {
+    (UNIT_LOW * (1.0 - ZOOM_TOLERANCE)..=UNIT_HIGH * (1.0 + ZOOM_TOLERANCE)).contains(&height)
+}
+
+/// Whether a subject kind is the war's (a battle, a running push or front).
+pub fn war_kind(kind: &str) -> bool {
+    matches!(kind, "battle" | "push" | "front")
+}
 /// The ground half-height a frame shows is about 0.26 x the camera height; a subject of radius r
 /// with a 15% margin needs height 4.5 r.
 const HEIGHT_PER_SPAN: f64 = 4.5;
@@ -229,7 +244,7 @@ pub fn subject(spots: &[Spot]) -> Option<Subject> {
     Some(Subject {
         centre,
         state,
-        height: (HEIGHT_PER_SPAN * span).clamp(UNIT_LOW, UNIT_HIGH),
+        height: (HEIGHT_PER_SPAN * span).clamp(UNIT, UNIT_HIGH),
         weight: total,
         kind,
     })
@@ -255,6 +270,11 @@ pub fn decide(
     let Some((old, for_s)) = held else {
         return Choice::Take(new);
     };
+    // at war the fighting always wins over a peace place (where orders act, where divisions
+    // stand), at once: c287a held an acting state inside Germany for 2-3 minutes of the May war
+    if war_kind(new.kind) && !war_kind(old.kind) {
+        return Choice::Take(new);
+    }
     if dist(old.centre, new.centre) <= SAME_PLACE {
         // the same place: follow its centre and framing only when they drifted clearly
         return if for_s >= HOLD_MIN_S && dist(old.centre, new.centre) > SAME_PLACE / 2.0 {
@@ -283,7 +303,7 @@ pub fn peace_subject(
             return Some(Subject {
                 centre: at,
                 state,
-                height: UNIT_HIGH,
+                height: UNIT,
                 weight: 1.0,
                 kind: "acting",
             });

@@ -1553,6 +1553,11 @@ impl MacClock {
         }
         if !camera_tool && !journaled && arguments.get("request_id").is_some() {
             camera::note_action(process, name, arguments);
+            // the cursor leaves the map at once: a cursor left where the order clicked raised
+            // province, fleet and naval tooltips in 3 of 12 c287a war samples
+            if camera_on && process.identity() == self.process.identity() {
+                let _ = camera::park(&*self.keys);
+            }
         }
         let Some(scope) = scope else {
             return result;

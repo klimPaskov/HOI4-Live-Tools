@@ -198,31 +198,45 @@ pub(super) fn zoom_to(
     target: f64,
 ) -> Result<f64> {
     let _phase = crate::phase::enter("camera");
-    let h = super::ui::read(process, camera_height)?;
-    if (h - target).abs() <= target * 0.15 {
-        return Ok(h);
+    // judged on a settled camera only: c287a read a camera still gliding after a Find view,
+    // took the glide for this backend scrolling the other way and swooped out to 1015-1201
+    wait_camera_still(process, 1500);
+    let mut h = super::ui::read(process, camera_height)?;
+    for _ in 0..2 {
+        let Some((pixels, events)) = zoom_plan(h, target) else {
+            return Ok(h);
+        };
+        keys.scroll_burst(super::panelkit::GAME, (960.0, 540.0), pixels, events)?;
+        let now = height_after_burst(process, h, 400, 1500)?;
+        if zoom_wrong_way(h, now, pixels) {
+            // this backend scrolls the other way: the same plan from here, reversed
+            if let Some((p, n)) = zoom_plan(now, target) {
+                keys.scroll_burst(super::panelkit::GAME, (960.0, 540.0), -p, n)?;
+            }
+            return height_after_burst(process, now, 400, 1500);
+        }
+        h = now;
     }
-    // -120 per event takes the camera out on this backend (measured, see restore_zoom)
-    let out = target > h;
-    let pixels = if out { -120 } else { 120 };
-    keys.scroll_burst(
-        super::panelkit::GAME,
-        (960.0, 540.0),
-        pixels,
-        zoom_events(h, target),
-    )?;
-    let now = height_after_burst(process, h, 400, 1500)?;
-    let wrong_way = if out { now < h - 1.0 } else { now > h + 1.0 };
-    if wrong_way {
-        keys.scroll_burst(
-            super::panelkit::GAME,
-            (960.0, 540.0),
-            -pixels,
-            zoom_events(now, target),
-        )?;
-        return height_after_burst(process, now, 400, 1500);
+    Ok(h)
+}
+
+/// The wheel burst that takes a settled camera from `h` to `target` (-120 per event outward on
+/// this backend, as measured), None within spectator::ZOOM_TOLERANCE; pure.
+pub(super) fn zoom_plan(h: f64, target: f64) -> Option<(i32, u32)> {
+    if (h - target).abs() <= target * crate::spectator::ZOOM_TOLERANCE {
+        return None;
     }
-    Ok(now)
+    Some((if target > h { -120 } else { 120 }, zoom_events(h, target)))
+}
+
+/// Whether a burst of `pixels` moved a settled camera clearly the wrong way (more than 3%:
+/// a read's jitter or the end of a glide is no proof); pure.
+pub(super) fn zoom_wrong_way(before: f64, now: f64, pixels: i32) -> bool {
+    if pixels < 0 {
+        now < before * 0.97
+    } else {
+        now > before * 1.03
+    }
 }
 
 /// Bring a far-out camera in to the strategic height in one swoop (map icons such as air
@@ -341,6 +355,20 @@ pub(super) fn project_at(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn the_spectator_zoom_goes_in_from_a_find_view_and_only_reverses_on_a_clear_move() {
+        // c287a: from the Find view's 1015 to the unit zoom 330: in (+120), about 12 events
+        let (p, n) = zoom_plan(1015.0, 330.0).unwrap();
+        assert_eq!(p, 120);
+        assert!((11..=13).contains(&n), "{n}");
+        assert_eq!(zoom_plan(345.0, 330.0), None);
+        assert_eq!(zoom_plan(641.0, 330.0).map(|x| x.0), Some(120));
+        // a glide still rising by 1% is no reversal; 20% the wrong way is
+        assert!(!zoom_wrong_way(674.0, 680.0, 120));
+        assert!(zoom_wrong_way(674.0, 1015.0, 120));
+        assert!(!zoom_wrong_way(1015.0, 400.0, 120));
+    }
+
     #[test]
     fn a_zoom_restore_is_corrected_from_the_settled_camera_and_never_ends_fully_out() {
         // fx193a: from about 170 the first burst is 16 events; read mid-ease the camera looked
