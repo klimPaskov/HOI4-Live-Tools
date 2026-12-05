@@ -180,6 +180,10 @@ fn ui(r: &Reader<'_>) -> Result<Ui> {
         container_base: f(&CONTAINER, m.container_base)?,
     })
 }
+/// The own country's address (the `abroad_walk` status names ids at home by it).
+pub(super) fn own_country_ptr(r: &Reader<'_>, image: u64) -> Result<u64> {
+    own_country(r, image)
+}
 fn own_country(r: &Reader<'_>, image: u64) -> Result<u64> {
     let g = game::layout(r);
     let gs = r.u64(image + g.gs_global)?;
@@ -206,24 +210,98 @@ fn own_country(r: &Reader<'_>, image: u64) -> Result<u64> {
 /// volunteers' army with its commander, group, states and plan, and the army tools find it by name. Only registered ids
 /// are looked for (no foreign division is ever taken for ours); an id no list holds (in transit, recalled, lost) is
 /// left out of the read. Each id remembers the country it was last found in, so a read walks one foreign list.
-static ABROAD: std::sync::Mutex<BTreeMap<String, u64>> = std::sync::Mutex::new(BTreeMap::new());
+static ABROAD: std::sync::Mutex<Abroad> = std::sync::Mutex::new(Abroad::new());
+
+/// builder 286: the register of volunteer ids abroad and when the next walk of every country's list may run.
+/// A registered id that no foreign list held (it stood in the own list, was in transit, recalled or lost) sent EVERY
+/// own-division read through every country's division list (about 3 memory reads per division of the world):
+/// hoi4_armies took 0.8-1.3 s instead of 20-40 ms from the Legion Condor send on (pr7a 1936.07.18, pr7b 1938.11.18),
+/// and each army-addressed read paid one more for its role check (a step's 33-48 hoi4_supply {army} calls 23-30 s),
+/// so the executor ran 2-9 lanes ticks a game month and 41-50 of 55 lanes starved. Now an id found in the own list is
+/// home (read by the own walk, never searched abroad), and the walk of every country for an id still missing runs
+/// at most once per `FULL_WALK_FIRST`, doubling while it keeps missing up to `FULL_WALK_MOST` (a new send or a find
+/// starts again at once).
+pub(super) struct Abroad {
+    /// id -> the country it was last found in (0: not yet; the own country: at home)
+    ids: BTreeMap<String, u64>,
+    /// the earliest time the next walk of every country may run (None: at once)
+    next_full: Option<std::time::Instant>,
+    /// full walks in a row that left an id missing
+    misses: u32,
+}
+/// The first wait after a walk of every country left an id missing. One such walk read about 0.15-0.25 s of memory
+/// (pr7a: hoi4_armies, about five own-division walks, 1.0 s against 0.04 s before the send): at most one a second
+/// keeps the dearest case near a fifth of the reader's time, and the doubling takes it under 1% within a minute.
+const FULL_WALK_FIRST: std::time::Duration = std::time::Duration::from_secs(1);
+/// The longest wait between two walks of every country for an id still missing: an arrival in a foreign list is seen
+/// within this (about 20 game days at speed 3 on a game year of 15.8 wall minutes, pr7a), and the walk's cost stays
+/// under 0.5% of the reader's time.
+const FULL_WALK_MOST: std::time::Duration = std::time::Duration::from_secs(60);
+impl Abroad {
+    pub(super) const fn new() -> Self {
+        Self {
+            ids: BTreeMap::new(),
+            next_full: None,
+            misses: 0,
+        }
+    }
+    /// Register ids; a new one may be looked for everywhere at once.
+    fn note(&mut self, ids: &[String]) {
+        for id in ids {
+            if !id.is_empty() && id.len() <= 64 && !self.ids.contains_key(id) {
+                self.ids.insert(id.clone(), 0);
+                self.next_full = None;
+                self.misses = 0;
+            }
+        }
+    }
+    fn full_due(&self, now: std::time::Instant) -> bool {
+        self.next_full.is_none_or(|at| now >= at)
+    }
+    /// A walk of every country ran: none missing starts the wait again; a miss doubles it.
+    fn full_walked(&mut self, missing: bool, now: std::time::Instant) {
+        if missing {
+            self.misses = self.misses.saturating_add(1);
+            let wait = FULL_WALK_FIRST
+                .saturating_mul(1 << self.misses.saturating_sub(1).min(16))
+                .min(FULL_WALK_MOST);
+            self.next_full = Some(now + wait);
+        } else {
+            self.next_full = None;
+            self.misses = 0;
+        }
+    }
+}
 
 /// Register division ids sent abroad as volunteers (the own-division reads then walk them too).
 pub(super) fn note_abroad(ids: &[String]) {
     if let Ok(mut m) = ABROAD.lock() {
-        for id in ids {
-            if !id.is_empty() && id.len() <= 64 {
-                m.entry(id.clone()).or_insert(0);
-            }
-        }
+        m.note(ids);
     }
+}
+
+/// builder 286: where the registered ids were last found (hoi4_armies prints it as `abroad_walk`): how many abroad,
+/// at home or missing, and the seconds until missing ones are looked for in every country again.
+pub(super) fn abroad_walk(own: Option<u64>) -> Value {
+    let Ok(m) = ABROAD.lock() else {
+        return Value::Null;
+    };
+    let home = m.ids.values().filter(|c| Some(**c) == own).count();
+    let missing = m.ids.values().filter(|c| **c == 0).count();
+    let wait = m.next_full.map(|at| {
+        at.saturating_duration_since(std::time::Instant::now())
+            .as_secs_f64()
+    });
+    json!({"abroad": m.ids.len() - home - missing, "home": home, "missing": missing,
+        "world_walk_in_s": wait.map(|w| (w * 10.0).round() / 10.0),
+        "rule": "missing ids are looked for in every country at most once per wait (1 s doubling to 60 s)"})
 }
 
 /// The registered ids (hoi4_armies prints them as `abroad_registered`).
 pub(super) fn abroad_ids() -> Vec<String> {
     ABROAD
         .lock()
-        .map(|m| m.keys().cloned().collect())
+        .map(|m| m.ids.keys().cloned().collect())
         .unwrap_or_default()
 }
 
@@ -239,10 +317,26 @@ fn handle_id(r: &Reader<'_>, u: &Ui, division: u64) -> Result<String> {
 /// The registered volunteer divisions standing in another country's list: (id, address). Never fails: an unreadable
 /// list is skipped (the own read stays whole).
 fn abroad_divisions(r: &Reader<'_>, image: u64, u: &Ui, own: u64) -> Vec<(String, u64)> {
-    let wanted: BTreeMap<String, u64> = match ABROAD.lock() {
-        Ok(m) if !m.is_empty() => m.clone(),
-        _ => return Vec::new(),
+    let Ok(mut memo) = ABROAD.lock() else {
+        return Vec::new();
     };
+    // the walk holds the register: the reads of other threads wait for it instead of walking the world as well
+    abroad_divisions_in(r, image, u, own, &mut memo, std::time::Instant::now())
+}
+
+/// [`abroad_divisions`] over a given register (tests use their own).
+fn abroad_divisions_in(
+    r: &Reader<'_>,
+    image: u64,
+    u: &Ui,
+    own: u64,
+    memo: &mut Abroad,
+    now: std::time::Instant,
+) -> Vec<(String, u64)> {
+    if memo.ids.is_empty() {
+        return Vec::new();
+    }
+    let wanted = memo.ids.clone();
     let mut found: BTreeMap<String, (u64, u64)> = BTreeMap::new();
     let walk = |country: u64, found: &mut BTreeMap<String, (u64, u64)>| {
         let Ok((_, data, count)) = r.array_header(country + u.country_divisions) else {
@@ -262,7 +356,7 @@ fn abroad_divisions(r: &Reader<'_>, image: u64, u: &Ui, own: u64) -> Vec<(String
             }
         }
     };
-    // the countries they were last found in first, then every other country while one is missing
+    // the countries they were last found in first
     let hints: BTreeSet<u64> = wanted
         .values()
         .copied()
@@ -273,7 +367,18 @@ fn abroad_divisions(r: &Reader<'_>, image: u64, u: &Ui, own: u64) -> Vec<(String
             walk(*c, &mut found);
         }
     }
+    // builder 286: an id the own list holds is at home: the own walk reads it, nothing to look for abroad
+    let mut home: BTreeMap<String, (u64, u64)> = BTreeMap::new();
     if found.len() < wanted.len() {
+        walk(own, &mut home);
+    }
+    let missing = |found: &BTreeMap<String, (u64, u64)>| {
+        wanted
+            .keys()
+            .any(|id| !found.contains_key(id) && !home.contains_key(id))
+    };
+    // then every other country while one is missing, not more often than the register allows
+    if missing(&found) && memo.full_due(now) {
         let g = game::layout(r);
         if let Ok(gs) = r.u64(image + g.gs_global) {
             if let Ok((_, data, count)) = r.array_header(gs + g.countries) {
@@ -289,18 +394,17 @@ fn abroad_divisions(r: &Reader<'_>, image: u64, u: &Ui, own: u64) -> Vec<(String
                         continue;
                     }
                     walk(other, &mut found);
-                    if found.len() >= wanted.len() {
+                    if !missing(&found) {
                         break;
                     }
                 }
             }
         }
+        memo.full_walked(missing(&found), now);
     }
-    if let Ok(mut m) = ABROAD.lock() {
-        for (id, (_, country)) in &found {
-            if let Some(slot) = m.get_mut(id) {
-                *slot = *country;
-            }
+    for (id, (_, country)) in found.iter().chain(home.iter()) {
+        if let Some(slot) = memo.ids.get_mut(id) {
+            *slot = *country;
         }
     }
     found.into_iter().map(|(id, (d, _))| (id, d)).collect()
@@ -6503,5 +6607,115 @@ mod tests {
                 Some("name_taken")
             );
         }
+    }
+
+    /// builder 286 (pr7a/pr7b): the Legion Condor's registered ids that no foreign list held sent every own-division
+    /// read through every country's list (hoi4_armies 0.8-1.3 s from the send on, the executor down to 2-9 lanes
+    /// ticks a game month). Replayed on a synthetic world: one id stands in the own list (home), one in no list
+    /// (lost or in transit), the world holds 120 countries of 25 divisions. The first read looks everywhere once;
+    /// the reads after it walk the own list only until the wait is over; a new send looks everywhere at once.
+    #[test]
+    fn pr7a_replayed_a_registered_id_no_foreign_list_holds_does_not_walk_the_world_every_read() {
+        use super::super::testmem::{Mem, IMAGE};
+        use super::{abroad_divisions_in, ui, Abroad, FULL_WALK_FIRST, FULL_WALK_MOST};
+        use crate::memory::{ReadMemory, Reader, StringAbi};
+        use std::cell::Cell;
+        use std::time::{Duration, Instant};
+        struct Counted<'a>(&'a Mem, Cell<usize>);
+        impl ReadMemory for Counted<'_> {
+            fn read(&self, a: u64, n: usize) -> crate::error::Result<Vec<u8>> {
+                self.1.set(self.1.get() + 1);
+                self.0.read(a, n)
+            }
+            fn string_abi(&self) -> StringAbi {
+                StringAbi::LibCxx
+            }
+        }
+        let mem = Mem::new();
+        let counted = Counted(&mem, Cell::new(0));
+        let r = Reader::new(&counted);
+        let u = ui(&r).unwrap();
+        let g = crate::game::layout(&r);
+        // the image's game-state global
+        let globals = IMAGE + g.gs_global;
+        mem.map(globals, 16);
+        let gs = mem.alloc(g.countries + 16);
+        mem.u64(globals, gs);
+        let mut next = 0u32;
+        let mut country = |divisions: usize| {
+            let c = mem.alloc(u.country_divisions + 16);
+            mem.u64(c, IMAGE + g.country_vtable);
+            let list: Vec<u64> = (0..divisions)
+                .map(|_| {
+                    let d = mem.alloc(u.division_handle + 16);
+                    mem.u64(d, IMAGE + u.division_vtable);
+                    mem.i32(d + u.division_handle, 0x51);
+                    mem.i32(d + u.division_handle + 4, next as i32);
+                    next += 1;
+                    d
+                })
+                .collect();
+            mem.pointer_array(c + u.country_divisions, &list);
+            c
+        };
+        let own = country(3); // ids 00000051:00000000 .. 02
+        let mut countries = vec![own];
+        for _ in 0..120 {
+            countries.push(country(25));
+        }
+        let spain = countries[7];
+        mem.pointer_array(gs + g.countries, &countries);
+        let id = |n: u32| format!("00000051:{n:08x}");
+        let mut memo = Abroad::new();
+        // the Condor's division stands in the own list; its second id stands in no list
+        memo.note(&[id(1), "00000033:00000006".into()]);
+        let t0 = Instant::now();
+        let reads = |memo: &mut Abroad, at: Instant| {
+            counted.1.set(0);
+            let out = abroad_divisions_in(&r, IMAGE, &u, own, memo, at);
+            (out, counted.1.get())
+        };
+        let (out, world) = reads(&mut memo, t0);
+        assert!(out.is_empty(), "nothing stands abroad");
+        assert!(
+            world > 120 * 25 * 2,
+            "the first read looks everywhere: {world}"
+        );
+        // the old read walked the world again on every call: now the own list only, until the wait is over
+        let (_, again) = reads(&mut memo, t0 + Duration::from_millis(300));
+        assert!(again * 20 < world, "{again} reads against {world}");
+        let (_, after) = reads(&mut memo, t0 + FULL_WALK_FIRST);
+        assert!(after > 120 * 25 * 2, "looked again after the first wait");
+        // the wait doubles while the id stays missing, never past the longest
+        let (_, soon) = reads(&mut memo, t0 + FULL_WALK_FIRST + FULL_WALK_FIRST);
+        assert!(soon * 20 < world, "second wait is twice the first");
+        let mut at = t0;
+        for _ in 0..12 {
+            at += FULL_WALK_MOST;
+            let (_, n) = reads(&mut memo, at);
+            assert!(
+                n > 120 * 25 * 2,
+                "a full walk at least every {FULL_WALK_MOST:?}"
+            );
+        }
+        // a new send: its id is looked for at once and remembered by its country
+        let legion = mem.alloc(u.division_handle + 16);
+        mem.u64(legion, IMAGE + u.division_vtable);
+        mem.i32(legion + u.division_handle, 0x33);
+        mem.i32(legion + u.division_handle + 4, 9);
+        mem.pointer_array(spain + u.country_divisions, &[legion]);
+        memo.note(&["00000033:00000009".into()]);
+        let (out, _) = reads(&mut memo, at + Duration::from_millis(1));
+        assert_eq!(out, vec![("00000033:00000009".to_string(), legion)]);
+        assert_eq!(memo.ids["00000033:00000009"], spain);
+        assert_eq!(
+            memo.ids[&id(1)],
+            own,
+            "the division at home is remembered as home"
+        );
+        // found ones cost one foreign list: with the lost id still missing and the wait running, a read is small
+        let (out, n) = reads(&mut memo, at + Duration::from_millis(2));
+        assert_eq!(out.len(), 1);
+        assert!(n * 20 < world, "{n}");
     }
 }
