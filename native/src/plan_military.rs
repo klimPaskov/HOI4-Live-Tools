@@ -100,9 +100,11 @@
 //!                `route_regions` [sea regions the transports cross, as navy missions write them]
 //!                go into `fleet`'s area before its invasion support (hoi4_fleet_region, one a tick;
 //!                `inv:<id>:reg:<region>`, `inv:<id>:route` when all are in); `execute_when` (a
-//!                predicate, e.g. at_war_with:NOR) holds the prepared landing until it is true
-//!                (the order is drawn and prepared before the declaration; the execute_days clock
-//!                then runs from the declaration); `gates` {"convoys_per_division" (6, the game's
+//!                predicate, e.g. at_war_with:NOR) holds the execute until it is true; before it
+//!                the order is tried as a pre-war order (hoi4_naval_invasion before_war) that
+//!                prepares in peace; a game that takes none (before_war_not_taken) makes the
+//!                staged army wait for the declaration and order then (`inv:<id>:prewar_refused`);
+//!                the clocks run from the declaration; `gates` {"convoys_per_division" (6, the game's
 //!                ESTIMATED_CONVOYS_PER_DIVISION), "patrol_days" (50: dominance grows 2% of its
 //!                target a day), "when" (e.g. naval_dominance:<region> >= 0.6 per route region,
 //!                air superiority)} hold the execute while transports are short (the need is
@@ -585,6 +587,76 @@ fn landing_army(state: &State, id: &str, planned: &str) -> String {
         .unwrap_or_else(|| resolve(state, planned))
 }
 
+/// The landing force for an invasion army that is not on the map (s2aw, 5 Dec 2026: the plan
+/// named "Armee Garnison Ost", no army of that name or binding existed, the step waited 30 days
+/// and aborted without one order). Computed from the roster, any country: an army that no plan
+/// role holds (the layout's bindings, the armies the plan's operations, army groups and other
+/// invasions name), in no army group, without battle plan orders and not executing; one
+/// standing in the port state `from` first, then the most divisions, then the name. None when
+/// no army is free. The caller detaches the tech cap from it or takes it whole.
+fn fallback_landing_force(
+    state: &State,
+    plan: &Value,
+    roster: &Value,
+    from: i64,
+    own: &[String],
+) -> Option<Value> {
+    let mut held: HashSet<String> = state
+        .layout
+        .values()
+        .filter(|a| !a.is_empty())
+        .cloned()
+        .collect();
+    held.extend(own.iter().cloned());
+    let mut name = |h: &str| {
+        if !h.is_empty() {
+            held.insert(resolve(state, h));
+        }
+    };
+    for op in list(plan, "operations") {
+        for part in list(op, "formations")
+            .iter()
+            .chain(list(op, "holds").iter())
+        {
+            name(text(&part["army"]));
+            name(text(&part["from"]));
+        }
+    }
+    for group in list(plan, "army_group") {
+        for army in strings(group, "armies") {
+            name(&army);
+        }
+    }
+    for entry in list(plan, "invasions") {
+        for army in strings(entry, "armies") {
+            name(&army);
+        }
+    }
+    list(roster, "armies")
+        .iter()
+        .filter(|a| {
+            let army = text(&a["army"]);
+            !army.is_empty()
+                && !held.contains(army)
+                && a["army_group"].as_str().is_none_or(str::is_empty)
+                && a["battle_plan_orders"].as_i64().unwrap_or(0) == 0
+                && a["plan_executing"] != json!(true)
+                && a["division_count"].as_i64().unwrap_or(0) > 0
+        })
+        .max_by(|a, b| {
+            let key = |r: &Value| {
+                (
+                    r["main_state"].as_i64() == Some(from),
+                    r["division_count"].as_i64().unwrap_or(0),
+                )
+            };
+            key(a)
+                .cmp(&key(b))
+                .then_with(|| text(&b["army"]).cmp(text(&a["army"])))
+        })
+        .cloned()
+}
+
 /// The game's invasion techs (1.19.4 files): (tech, preparation days, division cap) changes.
 /// Man the Guns' tree first, then the base tree.
 const INVASION_TECHS: [(&str, i64, i64); 6] = [
@@ -924,8 +996,8 @@ fn invasion_route(
 /// Whether a sea operation may execute now: None = go, Some(reason) = hold. Only what the entry
 /// asks for is checked (an entry without `execute_when`, `gates` or `route_regions` executes as
 /// soon as it is prepared, as before):
-///   `execute_when`  a predicate that must hold (e.g. "at_war_with:NOR": the order is drawn and
-///                   prepared before, the landing goes in at the declaration);
+///   `execute_when`  a predicate that must hold (e.g. "at_war_with:NOR": the order is tried
+///                   before the war and prepares in peace, else it follows the declaration);
 ///   convoys         `gates.convoys_per_division` (default 6, the game's estimate) times the
 ///                   landing armies' divisions free (hoi4_convoys); the need is reserved for the
 ///                   convoy rule meanwhile (`State::manage.convoy_reserve`), so idle dockyards
@@ -1263,6 +1335,17 @@ fn invasion_step(
         note(state, &label, format!("{how} in state {target}"));
         return Ok(None);
     }
+    // The route's sea regions go into the fleet's area from the operation's start, whatever the
+    // armies do: the dominance builds while they stage (s2aw, 5 Dec 2026: the step waited for a
+    // missing army and never reached the route, 0 hoi4_fleet_region in game-actions.jsonl).
+    if let Some(line) = invasion_route(state, tools, plan, lease, &id, &entry, now)? {
+        return Ok(Some(line));
+    }
+    // and its task forces on invasion support (dominance ratio 1.0; training and hold give 0,
+    // NNavy MISSION_DOMINANCE_RATIOS, 1.20.1: s2aw's Hochseeflotte trained in the Danish Belts)
+    if let Some(line) = invasion_fleet(state, tools, plan, lease, &id, &entry, now)? {
+        return Ok(Some(line));
+    }
     let mut turn = started;
     for (index, army) in armies.iter().enumerate() {
         if let Some(at) = exec_at(state, army) {
@@ -1371,7 +1454,35 @@ fn invasion_step(
             note(state, &label, format!("{army} execute: {ok} {why}"));
             return Ok(Some(format!("invasion {id}: {army} executes: {ok} {why}")));
         }
-        // this army's turn: transports, staging, the order
+        // this army's turn: transports, staging, the order; a named army that is not on the map
+        // gives way to a landing force computed from the roster
+        let hint = landing_hint(&id, &planned[index]);
+        let (army, row) = match row {
+            Some(row) => (army.clone(), Some(row)),
+            None if !state.layout.contains_key(&hint) => {
+                match fallback_landing_force(state, plan, &roster, from, &armies) {
+                    Some(donor) => {
+                        let name = text(&donor["army"]).to_string();
+                        let count = donor["division_count"].as_i64().unwrap_or(0);
+                        if count <= cap {
+                            state.layout.insert(hint.clone(), name.clone());
+                        }
+                        note(
+                            state,
+                            &label,
+                            format!(
+                                "{army} is not on the map: the landing force comes from {name} ({count} divisions in state {}, cap {cap})",
+                                donor["main_state"]
+                            ),
+                        );
+                        (name, Some(donor))
+                    }
+                    None => (army.clone(), None),
+                }
+            }
+            None => (army.clone(), None),
+        };
+        let army = &army;
         let Some(row) = row else {
             if now - turn > stage_days {
                 abort_invasion(
@@ -1384,7 +1495,15 @@ fn invasion_step(
                     json!({"army": army}),
                 );
             } else {
-                note(state, &label, format!("waiting for {army}"));
+                note(
+                    state,
+                    &label,
+                    format!(
+                        "waiting for {army}: not on the map and no free army for a landing force ({} of {} days)",
+                        (now - turn) / DAY,
+                        stage_days / DAY
+                    ),
+                );
                 state.skip(now, "inv", &id, DAY);
             }
             return Ok(None);
@@ -1392,7 +1511,6 @@ fn invasion_step(
         // Its own army first: a front order keeps an invasion from starting, and one plan
         // carries at most `cap` divisions (techs). Divisions with orders or over the cap are
         // detached into a new army (no orders); the landing army is bound to a role name.
-        let hint = landing_hint(&id, &planned[index]);
         let count = row["division_count"].as_i64().unwrap_or(0);
         let orders = row["battle_plan_orders"].as_i64().unwrap_or(0);
         if !state.layout.contains_key(&hint) && (count > cap || (orders > 0 && count > 1)) {
@@ -1453,12 +1571,6 @@ fn invasion_step(
                 pick.len()
             )));
         }
-        if let Some(line) = invasion_route(state, tools, plan, lease, &id, &entry, now)? {
-            return Ok(Some(line));
-        }
-        if let Some(line) = invasion_fleet(state, tools, plan, lease, &id, &entry, now)? {
-            return Ok(Some(line));
-        }
         let here = row["main_state"].as_i64();
         if here != Some(from) {
             if now - turn > stage_days {
@@ -1498,11 +1610,52 @@ fn invasion_step(
             state.skip(now, "inv", &id, DAY / 2);
             return Ok(None);
         }
+        // Before `execute_when` (the declaration) the order is tried as a pre-war order
+        // (hoi4_naval_invasion before_war: players draw a landing in peace, it prepares, and it
+        // is executed at the declaration; the plan's design). Whether this game build takes it is
+        // read back by the tool: `before_war_not_taken` (or a pre-war attempt that keeps failing
+        // for stage_days) sets `inv:<id>:prewar_refused`, and the staged army then waits in its
+        // port for the declaration, without the stage clock, as the order is drawn onto enemy
+        // coast only (s2aw, 5 Dec 2026: without this the row aborted before the declaration).
+        let mut before_war = false;
+        if !entry["execute_when"].is_null() {
+            match when_holds(state, tools, &entry["execute_when"], now) {
+                Truth::True => {
+                    state
+                        .done
+                        .entry(format!("inv:{id}:declared"))
+                        .or_insert(now);
+                }
+                t if state.done.contains_key(&format!("inv:{id}:prewar_refused")) => {
+                    note(
+                        state,
+                        &label,
+                        format!(
+                            "{army} staged in state {from}; the game took no pre-war order: the order waits for execute_when ({})",
+                            t.label()
+                        ),
+                    );
+                    state.skip(now, "inv", &id, DAY);
+                    return Ok(None);
+                }
+                _ => before_war = true,
+            }
+        }
+        let turn = turn.max(
+            state
+                .done
+                .get(&format!("inv:{id}:declared"))
+                .copied()
+                .unwrap_or(0),
+        );
         let mut args = json!({"state_id": target, "army": army, "source_state_id": from});
         for key in ["with_harbor", "source_offset", "landing_offset"] {
             if !entry[key].is_null() {
                 args[key] = entry[key].clone();
             }
+        }
+        if before_war {
+            args["before_war"] = json!(true);
         }
         let (ok, why) = state.act(tools, lease, "hoi4_naval_invasion", args, "in")?;
         if ok {
@@ -1511,7 +1664,8 @@ fn invasion_step(
                 state,
                 &label,
                 format!(
-                    "{army} ordered; preparation {} days, cap {cap} divisions (techs: {})",
+                    "{army} ordered{}; preparation {} days, cap {cap} divisions (techs: {})",
+                    if before_war { " before the war" } else { "" },
                     prepare / DAY,
                     if techs.is_empty() {
                         "none known".to_string()
@@ -1532,7 +1686,16 @@ fn invasion_step(
                     | "gui_target_unavailable"
                     | "gui_geometry_unavailable"
             );
-            if transient && now - turn <= stage_days {
+            if before_war && (code(&why) == "before_war_not_taken" || now - turn > stage_days) {
+                // no abort before the war: the order waits for the declaration
+                state.done.insert(format!("inv:{id}:prewar_refused"), now);
+                state.skip(now, "inv", &id, DAY);
+                note(
+                    state,
+                    &label,
+                    format!("{army}: the game took no pre-war order ({why}); the order waits for the declaration"),
+                );
+            } else if (transient || before_war) && now - turn <= stage_days {
                 state.skip(now, "inv", &id, 2 * DAY);
                 note(
                     state,
@@ -6497,6 +6660,10 @@ mod tests {
         assert!(at(&mut state, 0)
             .unwrap()
             .contains("Seelöwe from 59 to state 120: true"));
+        // drawn before the war (the declaration is execute_when): a pre-war order
+        let sent = actions(&tools);
+        assert_eq!(sent.last().unwrap().1["before_war"], true);
+        assert!(state.military.notes["invasion:weser"].contains("ordered before the war"));
         // prepared but the declaration has not come: hold, no abort however long it takes
         assert_eq!(at(&mut state, 11), None);
         assert!(state.military.notes["invasion:weser"].contains("holds: execute_when false"));
@@ -6804,6 +6971,231 @@ mod tests {
         assert!(!state.done.contains_key("inv:x:start"));
         invasion_step(clocked(&mut state, at), &tools, &plan, "l", at).unwrap();
         assert!(state.done.contains_key("inv:x:start"));
+    }
+
+    /// s2aw (5 Dec 2026, cut9, plan cut9w/film-e97eda25cf8d): inv_weser_oslo started
+    /// 1940.04.04 (plan_state inv:inv_weser_oslo:start 60796647), its army "Armee Garnison Ost"
+    /// was in no roster and no layout binding (weser/armies-1940.04.03.json, plan_state layout),
+    /// the step waited at "waiting for" before the route and the fleet, and aborted 05.05 with 0
+    /// hoi4_fleet_region and 0 hoi4_naval_invasion in game-actions.jsonl. Replayed on that
+    /// roster and fleet read: the route and the fleet's invasion support first, then a landing
+    /// force from the free army in the roster (Army 7, 8 divisions, no group, no orders), the
+    /// cap detached, staging and the order.
+    fn s2aw_weser_replay(prewar_taken: bool) {
+        let roster = json!({"armies": [
+            {"army": "Army 8", "army_group": null, "battle_plan_orders": 0, "plan_executing": false, "division_count": 1, "main_state": 64},
+            {"army": "Army 7", "army_group": null, "battle_plan_orders": 0, "plan_executing": false, "division_count": 8, "main_state": 64,
+             "divisions": ["00001269:0000468e", "00001269:00004698", "00001269:00004699", "00001269:000046c7",
+                           "00001269:000046fc", "00001269:000046fd", "00001269:000046fe", "00001269:000048c5"]},
+            {"army": "Army 6", "army_group": null, "battle_plan_orders": 0, "plan_executing": false, "division_count": 7, "main_state": 51},
+            {"army": "Panzergruppe Ost", "army_group": null, "battle_plan_orders": 0, "plan_executing": false, "division_count": 15, "main_state": 51},
+            {"army": "Armee Pommern", "army_group": "Army Group 2", "battle_plan_orders": 0, "plan_executing": false, "division_count": 8, "main_state": 51},
+            {"army": "Armee Mitte", "army_group": "Army Group 2", "battle_plan_orders": 0, "plan_executing": false, "division_count": 10, "main_state": 56},
+            {"army": "Armee Nord", "army_group": null, "battle_plan_orders": 1, "plan_executing": true, "division_count": 23, "main_state": 763},
+            {"army": "Armee West Nord", "army_group": null, "battle_plan_orders": 1, "plan_executing": false, "division_count": 20, "main_state": 56},
+            {"army": "Army 2", "army_group": null, "battle_plan_orders": 1, "plan_executing": false, "division_count": 10, "main_state": 56},
+            {"army": "Army 1", "army_group": "Army Group 1", "battle_plan_orders": 0, "plan_executing": false, "division_count": 24, "main_state": 42},
+            {"army": "Army 3", "army_group": null, "battle_plan_orders": 0, "plan_executing": false, "division_count": 10, "main_state": 56},
+            {"army": "Army 4", "army_group": null, "battle_plan_orders": 0, "plan_executing": false, "division_count": 10, "main_state": 56},
+            {"army": "Army 5", "army_group": null, "battle_plan_orders": 1, "plan_executing": false, "division_count": 12, "main_state": 55}]});
+        /// hoi4_army_detach makes "Army 9" of the picked divisions in Army 7's state.
+        struct Detach(Fake, Value);
+        impl Tools for Detach {
+            fn call(&self, name: &str, args: &Value) -> Result<Value> {
+                if name == "hoi4_army_detach" && args.get("request_id").is_some() {
+                    let mut after = self.1.clone();
+                    after["armies"][1]["division_count"] = json!(4);
+                    after["armies"].as_array_mut().unwrap().push(
+                        json!({"army": "Army 9", "army_group": null, "battle_plan_orders": 0,
+                            "plan_executing": false, "division_count": 4, "main_state": 64}),
+                    );
+                    self.0.reply("hoi4_armies", after);
+                }
+                self.0.call(name, args)
+            }
+        }
+        let tools = Detach(
+            fake(vec![
+                ("hoi4_overview", json!({"player": "GER"})),
+                ("hoi4_armies", roster.clone()),
+                ("hoi4_states", landing("NOR")),
+                ("hoi4_convoys", json!({"convoys": {"free": 60.0}})),
+                (
+                    "hoi4_fleets",
+                    json!({"fleets": [{"fleet": "Kriegsmarine", "home_port": {"state_id": 58},
+                    "assigned_regions": [{"key": "STRATEGICREGION_173", "name": "Eastern North Sea"},
+                                         {"key": "STRATEGICREGION_206", "name": "Lower Baltic Sea"}],
+                    "task_forces": [
+                        {"task_force": "Hochseeflotte", "mission": {"name": "training"}, "strength_percent": 91.088},
+                        {"task_force": "Ostseeflotte", "mission": {"name": "hold"}, "strength_percent": 100.0}]}]}),
+                ),
+            ]),
+            roster,
+        );
+        // the s2aw row (its `when` held; `execute_when` waits for the declaration)
+        let plan = json!({
+            "invasions": [{"id": "inv_weser_oslo", "from_state": 58, "target_state": 110,
+                "target_province": 6115, "armies": ["Armee Garnison Ost"], "fleet": "Kriegsmarine",
+                "prepare_days": 50, "gates": {"convoys_per_division": 6, "patrol_days": 50},
+                "route_regions": ["Danish Belts", "Eastern North Sea"],
+                "execute_when": "date >= 1950.1.1", "stage_days": 30, "land_days": 30}],
+            "operations": [{"id": "op_weser_den", "formations": [
+                {"army": "Armee Dänemark", "from": "Armee Garnison Ost"}]}]});
+        let mut state = State::default();
+        // the s2aw layout: the plan's roles bound to their armies
+        for (role, army) in [
+            ("Armee Garnison West", "Army 1"),
+            ("Armee Rhein", "Army 4"),
+            ("Armee Weißrussland", "Army 3"),
+            ("Panzergruppe Nord", "Army 2"),
+            ("Panzergruppe Ost", "Panzergruppe Ost"),
+            ("Armee Nord", "Armee Nord"),
+        ] {
+            state.layout.insert(role.into(), army.into());
+        }
+        let at = |state: &mut State, d: i64| {
+            let now = START + d * DAY;
+            invasion_step(clocked(state, now), &tools, &plan, "l", now).unwrap()
+        };
+        // 1. the route's missing region goes to the fleet before any army is found
+        assert_eq!(
+            at(&mut state, 0).as_deref(),
+            Some("invasion inv_weser_oslo: Kriegsmarine route region Danish Belts: true Verified")
+        );
+        // 2. both task forces on invasion support (Hochseeflotte trained: no dominance)
+        assert!(at(&mut state, 0)
+            .unwrap()
+            .contains("Hochseeflotte invasion_support: true"));
+        assert!(at(&mut state, 0)
+            .unwrap()
+            .contains("Ostseeflotte invasion_support: true"));
+        // 3. no "Armee Garnison Ost": the free army with the most divisions gives the cap (4)
+        let out = at(&mut state, 0).unwrap();
+        assert_eq!(
+            out,
+            "invasion inv_weser_oslo: 4 divisions of Army 7 into their own army (Armee Garnison Ost (inv_weser_oslo)): true Verified"
+        );
+        assert_eq!(
+            state.layout["Armee Garnison Ost (inv_weser_oslo)"],
+            "Army 9"
+        );
+        let sent = actions(&tools.0);
+        assert_eq!(sent[3].0, "hoi4_army_detach");
+        assert_eq!(sent[3].1["army"], "Army 7");
+        assert_eq!(sent[3].1["divisions"].as_array().unwrap().len(), 4);
+        // 4. the landing army to Kiel
+        assert_eq!(
+            at(&mut state, 1).as_deref(),
+            Some("invasion inv_weser_oslo: Army 9 to the port state 58: true Verified")
+        );
+        // 5. in Kiel before the declaration (Norway at peace): the pre-war order
+        let mut kiel = tools.0.replies.borrow()["hoi4_armies"].clone();
+        let rows = kiel["armies"].as_array_mut().unwrap();
+        rows.last_mut().unwrap()["main_state"] = json!(58);
+        tools.0.reply("hoi4_armies", kiel);
+        if !prewar_taken {
+            tools
+                .0
+                .refusing("hoi4_naval_invasion", "before_war_not_taken");
+        }
+        let out = at(&mut state, 3).unwrap();
+        let sent = actions(&tools.0);
+        let order = &sent.last().unwrap().1;
+        assert_eq!(sent.last().unwrap().0, "hoi4_naval_invasion");
+        assert_eq!(order["army"], "Army 9");
+        assert_eq!(order["state_id"], 110);
+        assert_eq!(order["source_state_id"], 58);
+        assert_eq!(order["before_war"], true);
+        let declared = {
+            let mut p = plan.clone();
+            p["invasions"][0]["execute_when"] = json!("");
+            p
+        };
+        let then = |state: &mut State, d: i64| {
+            let now = START + d * DAY;
+            invasion_step(clocked(state, now), &tools, &declared, "l", now).unwrap()
+        };
+        if prewar_taken {
+            // the game took it: 50 days of preparation in peace, then held for the declaration
+            assert_eq!(
+                out,
+                "invasion inv_weser_oslo: Army 9 from 58 to state 110: true Verified"
+            );
+            assert!(state.military.notes["invasion:inv_weser_oslo"]
+                .contains("Army 9 ordered before the war; preparation 50 days"));
+            assert_eq!(at(&mut state, 30), None);
+            assert!(state.military.notes["invasion:inv_weser_oslo"].contains("prepares (27 of 50"));
+            assert_eq!(at(&mut state, 60), None);
+            assert!(state.military.notes["invasion:inv_weser_oslo"]
+                .contains("prepared; holds: execute_when false"));
+            // 6. declared (s2aw: 66 days after the start): executed at once
+            assert_eq!(
+                then(&mut state, 66).as_deref(),
+                Some("invasion inv_weser_oslo: Army 9 executes: true Verified")
+            );
+            // region, 2 x support, detach, move, order, execute: nothing repeated
+            assert_eq!(actions(&tools.0).len(), 7);
+        } else {
+            // the game took none: no abort, the army waits in Kiel, said once in the notes
+            assert!(out.contains("from 58 to state 110: false before_war_not_taken"));
+            assert!(state.done.contains_key("inv:inv_weser_oslo:prewar_refused"));
+            assert_eq!(at(&mut state, 4), None);
+            assert!(state.military.notes["invasion:inv_weser_oslo"].contains(
+                "Army 9 staged in state 58; the game took no pre-war order: the order waits for execute_when (false)"
+            ));
+            assert_eq!(at(&mut state, 66), None);
+            assert!(!state.done.contains_key("inv:inv_weser_oslo:aborted"));
+            // 6. declared: the ordinary order
+            tools.0.allow();
+            assert_eq!(
+                then(&mut state, 67).as_deref(),
+                Some("invasion inv_weser_oslo: Army 9 from 58 to state 110: true Verified")
+            );
+            let sent = actions(&tools.0);
+            assert!(sent.last().unwrap().1.get("before_war").is_none());
+            // region, 2 x support, detach, move, the refused pre-war order, the order
+            assert_eq!(sent.len(), 7);
+        }
+        assert!(!state.done.contains_key("inv:inv_weser_oslo:aborted"));
+    }
+
+    #[test]
+    fn s2aw_weser_prewar_order_taken_prepares_in_peace() {
+        s2aw_weser_replay(true);
+    }
+
+    #[test]
+    fn s2aw_weser_prewar_order_refused_waits_for_the_declaration() {
+        s2aw_weser_replay(false);
+    }
+
+    #[test]
+    fn no_free_army_waits_and_says_why() {
+        let tools = fake(vec![
+            ("hoi4_overview", json!({"player": "GER"})),
+            (
+                "hoi4_armies",
+                json!({"armies": [
+                {"army": "Armee Nord", "army_group": null, "battle_plan_orders": 1,
+                 "plan_executing": true, "division_count": 23, "main_state": 763},
+                {"army": "Army 1", "army_group": "Army Group 1", "battle_plan_orders": 0,
+                 "plan_executing": false, "division_count": 24, "main_state": 42},
+                {"army": "Army 4", "army_group": null, "battle_plan_orders": 0,
+                 "plan_executing": false, "division_count": 10, "main_state": 56}]}),
+            ),
+            ("hoi4_states", landing("NOR")),
+        ]);
+        let plan = json!({"invasions": [{"id": "x", "from_state": 58, "target_state": 110,
+            "armies": ["Missing"], "stage_days": 30}]});
+        let mut state = State::default();
+        state.layout.insert("Armee Rhein".into(), "Army 4".into());
+        assert_eq!(
+            invasion_step(clocked(&mut state, START), &tools, &plan, "l", START).unwrap(),
+            None
+        );
+        assert!(state.military.notes["invasion:x"]
+            .starts_with("waiting for Missing: not on the map and no free army"));
+        assert!(actions(&tools).is_empty());
     }
 
     // --- hold_targets (lesson L01) ---------------------------------------------------------

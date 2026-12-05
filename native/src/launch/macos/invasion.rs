@@ -65,6 +65,9 @@ pub(super) struct Plan {
     pub landing_offset: (i32, i32),
     /// Battle plan order nodes of the army before (army selector).
     pub nodes_before: usize,
+    /// The order was attempted while the target is not at war with us (`before_war`).
+    #[serde(default)]
+    pub before_war: bool,
 }
 /// Everything the refusals are computed from (all reads, no input).
 pub(super) struct Facts {
@@ -88,6 +91,10 @@ pub(super) struct Request {
     pub harbor: bool,
     pub source_offset: (i32, i32),
     pub landing_offset: (i32, i32),
+    /// Probe (seat 297, 5 Dec 2026): attempt the order onto a coast whose owner is not at war
+    /// with us; the game's read-back decides (players prepare landings in peace and execute
+    /// them at the declaration; not yet seen in this game build).
+    pub before_war: bool,
 }
 
 fn army_row<'a>(view: &'a Value, name: &str) -> Option<&'a Value> {
@@ -111,7 +118,8 @@ pub(super) fn plan(req: &Request, facts: &Facts) -> Result<Plan> {
             format!("State {} is held by the player; an invasion lands on enemy coast (use hoi4_army_move)", req.target_state),
         ));
     }
-    if !facts.enemies.contains(owner) && !facts.enemies.contains(controller) {
+    let at_war = facts.enemies.contains(owner) || facts.enemies.contains(controller);
+    if !at_war && !req.before_war {
         return Err(Error::new(
             "enemy_required",
             format!(
@@ -242,6 +250,7 @@ pub(super) fn plan(req: &Request, facts: &Facts) -> Result<Plan> {
         source_offset: req.source_offset,
         landing_offset: req.landing_offset,
         nodes_before: facts.nodes_before,
+        before_war: !at_war,
     })
 }
 
@@ -510,6 +519,17 @@ pub(super) fn drive(process: &dyn Process, keys: &dyn GameInput, plan: &Plan) ->
         };
         Ok(settle(&expect, nodes, heading) == Verdict::Reached)
     });
+    if seen.is_err() && plan.before_war {
+        cancel_drawing(process, keys);
+        return Err(Error::new(
+            "before_war_not_taken",
+            format!(
+                "No invasion order appeared for state {} (source state {}) while its owner is not at war with us: the game did not take a \
+                 pre-war order (or the aim missed the coast). The drawing was cancelled with Escape; nothing was repeated",
+                plan.target_state, plan.source_state
+            ),
+        ));
+    }
     if seen.is_err() {
         cancel_drawing(process, keys);
         return Err(Error::new(
@@ -525,6 +545,7 @@ pub(super) fn drive(process: &dyn Process, keys: &dyn GameInput, plan: &Plan) ->
     Ok(
         json!({"selector":plan.selector,"source_state":plan.source_state,"target_state":plan.target_state,"harbor":plan.harbor,
         "battle_plan_nodes_before":plan.nodes_before,"battle_plan_nodes_now":nodes,"divisions_heading_for_target":heading,
+        "before_war":plan.before_war,
         "note":"An invasion needs convoys, preparation time and naval dominance on the route; read the army card and hoi4_armies for the preparation progress"}),
     )
 }
@@ -558,6 +579,7 @@ pub(super) fn call(args: &Map<String, Value>, env: kit::Env<'_>) -> Result<Value
             "with_harbor",
             "source_offset",
             "landing_offset",
+            "before_war",
             "request_id",
             "lease_token",
         ],
@@ -609,11 +631,15 @@ pub(super) fn call(args: &Map<String, Value>, env: kit::Env<'_>) -> Result<Value
             .unwrap_or(false),
         source_offset: pair(args, "source_offset")?,
         landing_offset: pair(args, "landing_offset")?,
+        before_war: args
+            .get("before_war")
+            .and_then(Value::as_bool)
+            .unwrap_or(false),
     };
     let id = super::string(args, "request_id")?.to_string();
     let token = super::string(args, "lease_token")?.to_string();
     let action = json!({"kind":"naval_invasion","state_id":target_state,"army":req.army,"divisions":req.divisions,
-        "source_state_id":source_state,"with_harbor":req.harbor,"source_offset":req.source_offset,"landing_offset":req.landing_offset});
+        "source_state_id":source_state,"with_harbor":req.harbor,"before_war":req.before_war,"source_offset":req.source_offset,"landing_offset":req.landing_offset});
     kit::run(
         env,
         kit::Request {
@@ -647,12 +673,13 @@ pub(super) fn call(args: &Map<String, Value>, env: kit::Env<'_>) -> Result<Value
 }
 
 pub(super) fn tool() -> Value {
-    json!({"name":TOOL,"description":format!("{}Order ONE naval invasion of an enemy coastal state for land units: the army's card selects it (or a box selection takes exactly the named `divisions` standing in one state), the battle plan toolbar's naval invasion button (with_harbor:true picks the harbour variant), a left click on the source state's centre, a right click on the destination state's centre, Return. One deliberate order per call, nothing is repeated. Aim: the Find view centres each state and the click goes to the centre plus an optional pixel offset ([dx,dy], within 350); a centre that is not a valid port or coast needs an offset. The game needs convoys, preparation days and naval dominance (read the army card). Typed refusals before input: own_state, enemy_required (the state's owner or controller is not at war with us), not_coastal, source_not_coastal, no_transports (no convoys), no_such_army, no_such_division, divisions_not_together, divisions_not_isolated, army_location_unknown, invalid_target; while driving selection_mismatch, button_disabled, input_readback_failed (the drawing is cancelled with Escape). Verified by more battle plan orders on the army or divisions heading for a province of the state. Result has validated:false.", kit::UNVALIDATED),
+    json!({"name":TOOL,"description":format!("{}Order ONE naval invasion of an enemy coastal state for land units: the army's card selects it (or a box selection takes exactly the named `divisions` standing in one state), the battle plan toolbar's naval invasion button (with_harbor:true picks the harbour variant), a left click on the source state's centre, a right click on the destination state's centre, Return. One deliberate order per call, nothing is repeated. Aim: the Find view centres each state and the click goes to the centre plus an optional pixel offset ([dx,dy], within 350); a centre that is not a valid port or coast needs an offset. The game needs convoys, preparation days and naval dominance (read the army card). Typed refusals before input: own_state, enemy_required (the state's owner or controller is not at war with us; before_war:true attempts the order anyway, a probe: the game's read-back decides and before_war_not_taken says it did not take it), not_coastal, source_not_coastal, no_transports (no convoys), no_such_army, no_such_division, divisions_not_together, divisions_not_isolated, army_location_unknown, invalid_target; while driving selection_mismatch, button_disabled, input_readback_failed (the drawing is cancelled with Escape). Verified by more battle plan orders on the army or divisions heading for a province of the state. Result has validated:false.", kit::UNVALIDATED),
         "inputSchema":{"type":"object","properties":{"state_id":{"type":"integer","minimum":1,"maximum":4095},
             "army":{"type":"string","maxLength":128},
             "divisions":{"type":"array","items":{"type":"string"},"minItems":1,"maxItems":40},
             "source_state_id":{"type":"integer","minimum":1,"maximum":4095},
             "with_harbor":{"type":"boolean"},
+            "before_war":{"type":"boolean"},
             "source_offset":{"type":"array","items":{"type":"integer","minimum":-350,"maximum":350},"minItems":2,"maxItems":2},
             "landing_offset":{"type":"array","items":{"type":"integer","minimum":-350,"maximum":350},"minItems":2,"maxItems":2},
             "request_id":{"type":"string"},"lease_token":{"type":"string"}},
@@ -694,6 +721,7 @@ mod tests {
             harbor: false,
             source_offset: (0, 0),
             landing_offset: (10, -20),
+            before_war: false,
         }
     }
     #[test]
@@ -718,6 +746,18 @@ mod tests {
         let mut f = facts();
         f.enemies.clear();
         assert_eq!(code(request(), f), "enemy_required");
+        // the pre-war probe passes the guard and says so in its plan
+        let mut f = facts();
+        f.enemies.clear();
+        let mut r = request();
+        r.before_war = true;
+        assert!(plan(&r, &f).unwrap().before_war);
+        let mut r = request();
+        r.before_war = true;
+        assert!(
+            !plan(&r, &facts()).unwrap().before_war,
+            "at war: an ordinary order"
+        );
         let mut f = facts();
         f.target_coastal = Some(false);
         assert_eq!(code(request(), f), "not_coastal");

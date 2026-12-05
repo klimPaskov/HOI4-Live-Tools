@@ -103,6 +103,28 @@ pub fn autopilot_stops_on(code: &str) -> bool {
                 | ""
         )
 }
+/// The notes of the daily `[ops]` line: the operations' notes and the naval invasions' status
+/// lines (`military` notes `invasion:<id>`), so what a sea landing waits for is in the record
+/// (s2aw, 5 Dec 2026: inv_weser_oslo waited 30 days for a missing army and no line said so).
+/// Null when neither has a note.
+fn ops_notes(body: &serde_json::Value) -> serde_json::Value {
+    let mut notes = body["operations"]["notes"]
+        .as_object()
+        .cloned()
+        .unwrap_or_default();
+    if let Some(military) = body["military"].as_object() {
+        for (key, line) in military {
+            if key.starts_with("invasion") {
+                notes.insert(key.clone(), line.clone());
+            }
+        }
+    }
+    if notes.is_empty() && !body["operations"]["notes"].is_object() {
+        serde_json::Value::Null
+    } else {
+        serde_json::Value::Object(notes)
+    }
+}
 /// An executor step that lasts this long is logged with its timing.
 pub const SLOW_STEP: std::time::Duration = std::time::Duration::from_secs(5);
 /// One executor step on the input lane when it is idle (see `hoi4_autopilot`). True when it ran.
@@ -168,17 +190,17 @@ pub fn autopilot_step(server: &Server, commands: &dyn crate::protocol::Commands)
     }
     // The operations' notes (width, planning, axis, opening) likewise, once a game day at most:
     // what the live reader checks on days 1, 5, 10 and 20 of a war
-    if body["operations"]["notes"].is_object() {
+    let notes = ops_notes(&body);
+    if notes.is_object() {
         static LAST_OPS: std::sync::Mutex<(i64, String)> =
             std::sync::Mutex::new((i64::MIN, String::new()));
-        let now = body["operations"]["notes"].to_string();
+        let now = notes.to_string();
         let day = body["game_hour"].as_i64().unwrap_or(0) / 24;
         if let Ok(mut last) = LAST_OPS.lock() {
             if last.1 != now && last.0 != day {
                 eprintln!(
                     "[ops] {}",
-                    serde_json::json!({"game_hour": body["game_hour"],
-                        "notes": body["operations"]["notes"]})
+                    serde_json::json!({"game_hour": body["game_hour"], "notes": notes})
                 );
                 *last = (day, now);
             }
@@ -243,6 +265,29 @@ pub fn autopilot_step(server: &Server, commands: &dyn crate::protocol::Commands)
 
 #[cfg(test)]
 mod autopilot_stop_tests {
+    /// s2aw (5 Dec 2026): the invasion's "waiting for Armee Garnison Ost" never reached a record;
+    /// the [ops] line now carries the invasions' notes next to the operations' notes.
+    #[test]
+    fn the_ops_line_carries_the_invasions_status() {
+        let body = serde_json::json!({
+            "operations": {"notes": {"op_weser_den": "operation op_weser_den: executing"}},
+            "military": {"invasion:inv_weser_oslo": "waiting for Armee Garnison Ost",
+                         "casualties": "ratio 3.1"}});
+        let notes = super::ops_notes(&body);
+        assert_eq!(notes["op_weser_den"], "operation op_weser_den: executing");
+        assert_eq!(
+            notes["invasion:inv_weser_oslo"],
+            "waiting for Armee Garnison Ost"
+        );
+        assert!(notes.get("casualties").is_none());
+        let only = serde_json::json!({"military": {"invasion:x": "prepares (3 of 50 days)"}});
+        assert_eq!(
+            super::ops_notes(&only)["invasion:x"],
+            "prepares (3 of 50 days)"
+        );
+        assert!(super::ops_notes(&serde_json::json!({})).is_null());
+    }
+
     #[test]
     fn transient_errors_back_off_and_lost_authority_stops() {
         for code in [
