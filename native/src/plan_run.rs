@@ -7264,6 +7264,11 @@ fn declare_first(
         )?;
         state.last_ok = None;
     }
+    // builder 283b: no declaration due now: the earlier declaration's hold is cleared
+    if !plan_operation::awaiting_war(state) || !within_hold(state) {
+        let due = plan_affairs::declaration_near(state, tools, plan, now, 0);
+        plan_operation::predecl_settle(state, due);
+    }
     // NO ARMY WITHOUT AN ORDER AT THE DECLARATION: within the same PRE_HOLD every army with no
     // order gets one first (a general, then an area defence where it stands), one per call; after
     // PRE_HOLD the declaration goes out and the notes name who still stands without one
@@ -7313,6 +7318,7 @@ fn declare_first(
     }
     if let Some(declared) = declared {
         state.done.remove("declnext");
+        state.done.remove(plan_operation::PREDECL_FIRST);
         if state.last_ok == Some(false) {
             state.last_ok = None;
         } else {
