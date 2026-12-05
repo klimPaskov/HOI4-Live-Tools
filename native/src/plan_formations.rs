@@ -495,10 +495,207 @@ pub(super) fn command_step(
             return Ok(Some(done));
         }
     }
+    if let Some(done) = upgrade_step(state, tools, plan, lease, now)? {
+        return Ok(Some(done));
+    }
     if let Some(done) = plan_military::army_group_step(state, tools, plan, lease, now)? {
         return Ok(Some(done));
     }
     plan_military::group_marshal_step(state, tools, plan, lease, now)
+}
+
+/// The traits that suit a formation: armour leaders for an armoured formation, attackers for a
+/// strike, defenders for a guard (the same families [`general_score`] weighs).
+fn role_traits(strike: bool, armour: bool) -> &'static [&'static str] {
+    if armour {
+        &["armor_officer", "panzer_leader", "panzer_expert"]
+    } else if strike {
+        &[
+            "infantry_officer",
+            "trait_mountaineer",
+            "desert_fox",
+            "hill_fighter",
+            "trait_engineer",
+            "fortress_buster",
+        ]
+    } else {
+        &[
+            "unyielding_defender",
+            "trait_cautious",
+            "organizer",
+            "trait_engineer",
+        ]
+    }
+}
+
+/// Whether a layout entry's formation is armoured: one of its templates is a plan template of
+/// role armour, or has an armour battalion. Pure.
+fn armoured(plan: &Value, entry: &Value) -> bool {
+    let names = strings(entry, "templates");
+    list(plan, "templates").iter().any(|t| {
+        names.iter().any(|n| n == text(&t["name"]))
+            && (text(&t["role"]) == "armour"
+                || t["regiments"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .flat_map(|col| col.as_array().into_iter().flatten())
+                    .any(|r| r.as_str().is_some_and(|r| r.contains("armor"))))
+    })
+}
+
+/// A commander's standing for a formation: (skill, the formation's traits he has). None while
+/// his skill is unknown. Pure.
+fn standing(c: &Value, strike: bool, armour: bool) -> Option<(i64, usize)> {
+    let skill = c["skill"].as_i64()?;
+    let fit = strings(c, "traits")
+        .iter()
+        .filter(|t| role_traits(strike, armour).contains(&t.as_str()))
+        .count();
+    Some((skill, fit))
+}
+
+/// Whether `cand` is a stronger leader for the formation than `cur`: a higher skill, or the same
+/// skill and more of the formation's own traits. Pure.
+pub(super) fn stronger(cand: &Value, cur: &Value, strike: bool, armour: bool) -> bool {
+    match (
+        standing(cand, strike, armour),
+        standing(cur, strike, armour),
+    ) {
+        (Some(a), Some(b)) => a.0 > b.0 || (a.0 == b.0 && a.1 > b.1),
+        _ => false,
+    }
+}
+
+/// builder 243 (A7; pr193b 1938.09-1939.03: Panzergruppe Ost led by Weichs, a cavalry officer,
+/// while Guderian, skill 4 with armor_officer and panzer_leader, led nothing for six months; the
+/// fill step gives a general only where an army has none). In peace, a formation of the plan's
+/// layout whose general is weaker than a free, visible, suitable one gets that general, ONCE per
+/// formation in the run (never churned): the new general is kept there, the plan's own named
+/// general on his formation is never replaced, field marshals and the plan's marshals stay for the
+/// army groups, an operation's armies are left alone, and the new general's own command limit is
+/// the game's (the assignment refuses one above it). At most one change a call, looked at weekly.
+fn upgrade_step(
+    state: &mut State,
+    tools: &dyn Tools,
+    plan: &Value,
+    lease: &str,
+    now: GameHour,
+) -> Result<Option<String>> {
+    let entries = list(plan, "army_layout");
+    if entries.is_empty() || state.war_active || state.skipped(now, "command", "upgrade") {
+        return Ok(None);
+    }
+    state.skip(now, "command", "upgrade", 7 * DAY);
+    let roster = tools.call("hoi4_armies", &json!({"threat": false}))?;
+    let armies = list(&roster, "armies");
+    let read = tools.call("hoi4_commanders", &json!({}))?;
+    let rows = list(&read, "commanders");
+    let tag = own_tag(state, tools, plan);
+    let hidden = hidden_now(state, tools, rows, now);
+    let marshals: HashSet<String> = list(plan, "army_group")
+        .iter()
+        .flat_map(|g| match &g["marshal"] {
+            Value::String(s) => vec![s.clone()],
+            Value::Array(a) => a
+                .iter()
+                .filter_map(|v| v.as_str().map(str::to_string))
+                .collect(),
+            _ => Vec::new(),
+        })
+        .collect();
+    let busy: HashSet<String> = armies
+        .iter()
+        .filter_map(|a| a["commander"].as_str().map(str::to_string))
+        .chain(
+            rows.iter()
+                .filter(|c| !c["assigned_to"].is_null())
+                .map(|c| text(&c["name"]).to_string()),
+        )
+        .collect();
+    // the plan's named general of a formation that stands now goes to it by the layout step
+    let named_now: HashSet<String> = entries
+        .iter()
+        .filter(|e| {
+            state
+                .layout
+                .get(text(&e["name_hint"]))
+                .is_some_and(|a| armies.iter().any(|x| text(&x["army"]) == a.as_str()))
+        })
+        .map(|e| text(&e["general"]).to_string())
+        .filter(|g| !g.is_empty())
+        .collect();
+    let row_of = |name: &str| rows.iter().find(|c| text(&c["name"]) == name);
+    for e in entries {
+        let hint = text(&e["name_hint"]);
+        let Some(army) = state.layout.get(hint).filter(|a| !a.is_empty()).cloned() else {
+            continue;
+        };
+        let Some(current) = armies
+            .iter()
+            .find(|a| text(&a["army"]) == army)
+            .and_then(|a| a["commander"].as_str())
+            .map(str::to_string)
+        else {
+            continue;
+        };
+        if current == text(&e["general"])
+            || state.op_owned.contains_key(&army)
+            || state.done.contains_key(&format!("cgenup:{army}"))
+            || state.done.contains_key(&format!("cgenkeep:{current}"))
+            || state.skipped(now, "cgenup", &army)
+        {
+            continue;
+        }
+        let Some(cur) = row_of(&current) else {
+            continue;
+        };
+        let strike = text(&e["role"]) != "guard";
+        let armour = armoured(plan, e);
+        let best = pickable(rows, &tag)
+            .into_iter()
+            .filter(|c| {
+                let n = text(&c["name"]);
+                !n.is_empty()
+                    && !busy.contains(n)
+                    && !hidden.contains(n)
+                    && !marshals.contains(n)
+                    && !named_now.contains(n)
+                    && !is_field_marshal(c)
+                    && !state.skipped(now, "cgenx", n)
+            })
+            .filter(|c| stronger(c, cur, strike, armour))
+            .max_by_key(|c| standing(c, strike, armour));
+        let Some(best) = best else {
+            continue;
+        };
+        let general = text(&best["name"]).to_string();
+        let (ok, why) = state.act(
+            tools,
+            lease,
+            "hoi4_army_commander",
+            json!({"army": army, "general": general}),
+            "cu",
+        )?;
+        if ok {
+            state.done.insert(format!("cgenup:{army}"), now);
+            state.done.insert(format!("cgenkeep:{general}"), now);
+        } else {
+            state.skip(now, "cgenup", &army, 30 * DAY);
+            state.skip(now, "cgenx", &general, 30 * DAY);
+        }
+        let (a, b) = (
+            standing(best, strike, armour).unwrap_or_default(),
+            standing(cur, strike, armour).unwrap_or_default(),
+        );
+        let line = format!(
+            "command: {general} (skill {}, {} of the formation's traits) takes {army} from {current} (skill {}, {}), once: {ok} {why}",
+            a.0, a.1, b.0, b.1
+        );
+        plan_military::set_note(state, "command_upgrade", line.clone());
+        return Ok(Some(line));
+    }
+    Ok(None)
 }
 
 /// An army with no order at all that no operation names (formation, hold or reserve row) is a
@@ -1744,6 +1941,81 @@ mod tests {
             out.starts_with("command: general Later Hero -> Guard: true"),
             "{out}"
         );
+    }
+
+    /// builder 243, pr193b (1938.09.01-1939.03.03): Panzergruppe Ost (Panzer-Division (M)) led by
+    /// Weichs (skill 4, cavalry_officer); Guderian (skill 4, armor_officer, panzer_leader; base
+    /// values from the character files) and Rundstedt (a plan marshal) led nothing. Guderian takes
+    /// the Panzergruppe once; the next week nothing moves; the plan's own general is never replaced.
+    #[test]
+    fn a_stronger_free_general_takes_a_weaker_generals_formation_once() {
+        let plan = json!({"war": {"me": "GER"},
+            "templates": [{"name": "Panzer-Division (M)", "role": "armour",
+                "regiments": [["motorized"], ["medium_armor"]]}],
+            "army_layout": [
+                {"name_hint": "Panzergruppe Ost", "role": "strike", "general": "Erich von Manstein",
+                 "templates": ["Panzer-Division (M)"]},
+                {"name_hint": "Armee Pommern", "role": "strike", "general": "Albert Kesselring",
+                 "templates": ["Infanterie-Division"]},
+                {"name_hint": "Panzergruppe Nord", "role": "strike", "general": "Heinz Guderian",
+                 "templates": ["Panzer-Division (M)"]}],
+            "army_group": [{"id": "ag", "armies": ["Armee Pommern"], "marshal": ["Gerd von Rundstedt"]}]});
+        let commander = |name: &str, assigned: Option<&str>, skill: i64, traits: &[&str]| {
+            json!({"name": name, "id": format!("GER_{name}"), "skill": skill, "traits": traits,
+                "assigned_to": assigned.map(|a| json!({"kind": "army", "name": a})),
+                "listed_in_panel_or_assigned": true, "available": assigned.is_none()})
+        };
+        let tools = || {
+            game(vec![
+                (
+                    "hoi4_armies",
+                    json!({"armies": [
+                        {"army": "Panzergruppe Ost", "division_count": 7, "commander": "Maximilian von Weichs"},
+                        {"army": "Armee Pommern", "division_count": 18, "commander": "Erich von Manstein"}]}),
+                ),
+                (
+                    "hoi4_commanders",
+                    json!({"commanders": [
+                        commander("Maximilian von Weichs", Some("Panzergruppe Ost"), 4, &["cavalry_officer"]),
+                        commander("Erich von Manstein", Some("Armee Pommern"), 4, &["infantry_officer"]),
+                        commander("Heinz Guderian", None, 4, &["brilliant_strategist", "armor_officer", "panzer_leader"]),
+                        commander("Gerd von Rundstedt", None, 5, &["old_guard"]),
+                        commander("Walter Model", None, 3, &["armor_officer"])]}),
+                ),
+            ])
+        };
+        let mut state = State::default();
+        state
+            .layout
+            .insert("Panzergruppe Ost".into(), "Panzergruppe Ost".into());
+        state
+            .layout
+            .insert("Armee Pommern".into(), "Armee Pommern".into());
+        let t = tools();
+        let out = upgrade_step(&mut state, &t, &plan, "l", 1000)
+            .unwrap()
+            .unwrap();
+        assert!(
+            out.starts_with("command: Heinz Guderian (skill 4, 2 of the formation's traits) takes Panzergruppe Ost from Maximilian von Weichs"),
+            "{out}"
+        );
+        let (name, args) = t.actions.borrow().last().cloned().unwrap();
+        assert_eq!(name, "hoi4_army_commander");
+        assert_eq!(args["general"], json!("Heinz Guderian"));
+        // chosen once: a week later (the read still shows Weichs) nothing is changed again
+        let t = tools();
+        assert!(upgrade_step(&mut state, &t, &plan, "l", 1000 + 8 * DAY)
+            .unwrap()
+            .is_none());
+        assert!(t.actions.borrow().is_empty());
+        // Rundstedt (a plan marshal) and Model (weaker) are never the pick; Pommern's general
+        // is weaker than nobody free who is not a marshal
+        assert!(!stronger(
+            &commander("Walter Model", None, 3, &["armor_officer"]),
+            &commander("Erich von Manstein", None, 4, &[]),
+            true,
+            false
+        ));
     }
 
     #[test]

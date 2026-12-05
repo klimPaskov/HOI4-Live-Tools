@@ -8809,6 +8809,22 @@ fn layout_step(
             continue;
         }
         let row = armies.iter().find(|a| text(&a["army"]) == army);
+        // builder 243: a general who leads another formation already is not moved: the game
+        // would take him from it (a general is chosen once, never churned; owner, 8 Nov 2026);
+        // the command step gives this army the best free general instead
+        let leads_other = armies
+            .iter()
+            .find(|a| text(&a["army"]) != army && a["commander"].as_str() == Some(general))
+            .map(|a| text(&a["army"]).to_string());
+        if let (Some(other), true) = (leads_other, row.is_some_and(|a| a["commander"].is_null())) {
+            state.skip(now, "layoutgen", &army, 30 * DAY);
+            plan_manage::note(
+                state,
+                "layout_general",
+                format!("{general} leads {other} already and is not moved to {army}: the command step gives {army} the best free general"),
+            );
+            continue;
+        }
         if row.is_some_and(|a| a["commander"].is_null()) {
             // a general whose army role the game hides now is not given the army: the game
             // would take him off again (g92b: Hoth, hidden until a focus, verified on Armee
