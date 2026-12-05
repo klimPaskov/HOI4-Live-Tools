@@ -991,6 +991,9 @@ pub struct State {
     act_basis: Option<String>,
     /// The encirclement operation: the pocket, its arms, the ring, pockets given up.
     encircle: plan_encircle::Memory,
+    /// builder 241: the encirclement memory of the war a force of ours fights abroad (volunteers): one operation at a
+    /// time per war, so a pocket at home and one in the host's war never end each other's.
+    encircle_abroad: plan_encircle::Memory,
     /// Army moves: the commitment rule, the budget and each move's reason.
     moves: Moves,
     /// divisions disbanded by the `disband` stage
@@ -1884,6 +1887,7 @@ impl Default for State {
             flips: Default::default(),
             act_basis: None,
             encircle: Default::default(),
+            encircle_abroad: Default::default(),
             moves: Moves::default(),
             disbanded: 0,
             undisbandable: HashSet::new(),
@@ -12682,7 +12686,9 @@ pub(super) fn war_abroad(
     let host = state
         .war_host
         .replace((ab.host.clone(), ab.enemies.clone()));
+    std::mem::swap(&mut state.encircle, &mut state.encircle_abroad);
     let out = war_step_in(state, tools, &side, lease, now, Some(ab));
+    std::mem::swap(&mut state.encircle, &mut state.encircle_abroad);
     state.war_host = host;
     state.op_acting = acting;
     state.war_lines_only = lines_only;
