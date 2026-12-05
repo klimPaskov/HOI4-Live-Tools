@@ -203,6 +203,10 @@ fn view(r: &Reader<'_>, image: u64) -> Result<u64> {
     let u = ui(r)?;
     r.u64(r.u64(idler + u.manager)? + u.view)
 }
+/// builder 287C: whether Recruit & Deploy is open (the spectator camera waits while it is).
+pub(super) fn is_open(r: &Reader<'_>, image: u64) -> Result<bool> {
+    open(r, image)
+}
 fn open(r: &Reader<'_>, image: u64) -> Result<bool> {
     let root = gui_tree::container(r, r.u64(view(r, image)? + ui(r)?.view_root)?, image)?
         .ok_or_else(|| Error::new("invalid_gui", "Deployment view root unavailable"))?;
