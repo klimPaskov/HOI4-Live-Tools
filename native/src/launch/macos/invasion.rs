@@ -396,6 +396,8 @@ fn cancel_drawing(process: &dyn Process, keys: &dyn GameInput) {
 /// screen centre not kept from 56 or 58; t297m2: the same order aimed 80 px south, at province
 /// 3171, kept).
 const LANDING_AIMS: usize = 6;
+/// A coastal province on screen: id, map position (x, z), screen point.
+type OnScreen = (i32, (f64, f64), (f64, f64));
 /// Screen points of the target state's coastal provinces to aim at, in order: the named
 /// `target_province` and the coastal provinces nearest it (map distance), else the nearest the
 /// screen centre first (unit position from map/unitstacks.txt, coastal flag from
@@ -417,7 +419,7 @@ fn landing_points(process: &dyn Process, plan: &Plan) -> Result<Vec<(i32, (f64, 
     let named = plan
         .target_province
         .and_then(|t| points.iter().find(|(p, _)| *p == t).map(|(_, xz)| *xz));
-    let on_screen: Vec<(i32, (f64, f64), (f64, f64))> = read(process, |r, i| {
+    let on_screen: Vec<OnScreen> = read(process, |r, i| {
         let mut out = Vec::new();
         for (p, (x, z)) in &points {
             if let Some((sx, sy)) = super::screenmap::to_screen(r, i, *x, *z)? {
@@ -432,11 +434,8 @@ fn landing_points(process: &dyn Process, plan: &Plan) -> Result<Vec<(i32, (f64, 
 }
 /// The aim order of `landing_points` (pure): by map distance to the named province, else by
 /// screen distance to the centre.
-fn order_aims(
-    mut on_screen: Vec<(i32, (f64, f64), (f64, f64))>,
-    named: Option<(f64, f64)>,
-) -> Vec<(i32, (f64, f64))> {
-    let key = |(_, (x, z), (sx, sy)): &(i32, (f64, f64), (f64, f64))| match named {
+fn order_aims(mut on_screen: Vec<OnScreen>, named: Option<(f64, f64)>) -> Vec<(i32, (f64, f64))> {
+    let key = |(_, (x, z), (sx, sy)): &OnScreen| match named {
         Some((nx, nz)) => (x - nx).powi(2) + (z - nz).powi(2),
         None => (sx - 960.0).powi(2) + (sy - 540.0).powi(2),
     };
