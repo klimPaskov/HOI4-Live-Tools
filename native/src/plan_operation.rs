@@ -247,7 +247,7 @@ pub(super) fn group_formed_by(state: &State, plan: &Value, group: &str) -> Optio
         .find(|id| started(state, id))
 }
 
-fn started(state: &State, id: &str) -> bool {
+pub(super) fn started(state: &State, id: &str) -> bool {
     state.done.contains_key(&key(id, "prep")) && !state.done.contains_key(&key(id, "end"))
 }
 
@@ -289,6 +289,12 @@ pub(super) fn refresh(state: &mut State, tools: &dyn Tools, plan: &Value, now: G
     for (i, op) in ops.iter().enumerate() {
         let id = op_id(op, i);
         if state.done.contains_key(&key(&id, "prep")) || state.done.contains_key(&key(&id, "end")) {
+            continue;
+        }
+        // M3 abort before it started: the operation never prepares and owns nothing
+        if !op["abort"].is_null() && op["abort"] != json!(false) && holds(state, tools, &op["abort"], now) {
+            state.done.insert(key(&id, "end"), now);
+            state.done.insert(key(&id, "aborted"), now);
             continue;
         }
         if op["prepare_from"].is_null() && op["execute_on"].is_null() {
@@ -11449,9 +11455,17 @@ fn advance(
     lease: &str,
     now: GameHour,
 ) -> Result<Option<String>> {
+    // M3 ABORT (plan key operations[].abort: true or a predicate): the finish path runs at once
+    // (orders cleared, echelons merged back) and the operation ends without redeploy or next, so
+    // its armies are released to the war step and the layout
+    let aborted = state.done.contains_key(&key(id, "aborted"))
+        || (!op["abort"].is_null() && op["abort"] != json!(false) && holds(state, tools, &op["abort"], now));
+    if aborted {
+        state.done.entry(key(id, "aborted")).or_insert(now);
+    }
     // FINISH: every enemy out of the war (`enemies` holds the ones not out yet: an enemy not yet
     // declared keeps the operation going, its war comes next)
-    if enemies.is_empty() {
+    if enemies.is_empty() || aborted {
         for u in units.iter().filter(|u| attacker(u)) {
             let k = key(id, &format!("fin:{}", u.name));
             if state.done.contains_key(&k) || orders(roster, &u.name).is_empty() {
@@ -11491,6 +11505,13 @@ fn advance(
                 "hoi4_army_merge",
                 json!({"source": e, "target": src}),
             )?;
+            return Ok(Some(line));
+        }
+        if aborted {
+            state.done.insert(key(id, "end"), now);
+            state.op_owned_at = None;
+            let line = format!("operation {id}: aborted, its armies released");
+            state.op_notes.insert(id.to_string(), line.clone());
             return Ok(Some(line));
         }
         if let Some(line) = redeploy(state, tools, id, op, roster, wars, lease, now)? {

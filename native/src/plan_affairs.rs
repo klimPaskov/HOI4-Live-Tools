@@ -1858,6 +1858,14 @@ fn diplomacy_items(
         if state.done.contains_key(&key) {
             continue;
         }
+        // M3: a row bound to an operation (`operation`: its id) goes only while that operation
+        // runs (prepared, not ended or aborted): a dated declaration never fires without it
+        if let Some(op) = item["operation"].as_str() {
+            if !super::plan_operation::started(state, op) {
+                waits.push(format!("{target}: waits for its operation {op}"));
+                continue;
+            }
+        }
         let label = item_id(item).unwrap_or_else(|| format!("{action} {target}"));
         if target.len() != 3 {
             waits.push(format!("{label}: no target tag"));

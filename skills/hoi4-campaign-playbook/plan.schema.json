@@ -79,6 +79,23 @@
         }
       }
     },
+    "obliged": {
+      "type": "object",
+      "x-owner": "executor",
+      "description": "M1 obliged response (native/src/plan_oblige.rs): finding class prefix -> ordered responders (lane:<name>, revise, stop_attack, player) and the deadline in game days by severity; an open issue past its deadline runs the next responder, the last repeats",
+      "properties": {
+        "off": {
+          "type": "boolean"
+        },
+        "deadline_days": {
+          "type": "object"
+        },
+        "classes": {
+          "type": "object"
+        }
+      },
+      "additionalProperties": false
+    },
     "continuous": {
       "type": "object",
       "x-owner": "executor",
@@ -2963,6 +2980,9 @@
       "items": {
         "type": "object",
         "properties": {
+          "abort": {
+            "description": "M3: true or a predicate; when it holds the operation ends at once: orders cleared, echelons merged back, armies released (no redeploy, no next)"
+          },
           "id": {
             "$ref": "#/definitions/id"
           },
@@ -4235,6 +4255,10 @@
       "items": {
         "type": "object",
         "properties": {
+          "operation": {
+            "type": "string",
+            "description": "M3: the id of the operation this row belongs to; the row goes only while that operation runs (prepared, not ended or aborted)"
+          },
           "id": {
             "$ref": "#/definitions/id"
           },

@@ -1,0 +1,283 @@
+//! M1 obliged response (coordinator 6, 6 Dec 2026, CUMULATIVE-IMPROVEMENT-1206.md): an open
+//! monitor issue is owed an answer. Each finding class has an ordered responder chain and a
+//! deadline in game days by severity; every time the deadline passes with the issue still open
+//! the next responder in the chain is run (the last one repeats). "parked", "cannot" and a held
+//! lane are not terminal: the engine tracks the issue itself, not the lane's answer.
+//!
+//! Responders (generic: keyed by finding class, never by tag, state or date):
+//!   lane:<name>   the executor lane runs NOW, past its holds (opening, war hold, once-a-day);
+//!                 the lane decides from the game state what to do (war: every controller of an
+//!                 own state is an enemy to fight, the nearest uncommitted formation answers;
+//!                 politics/officer_corps/doctrines: the existing value chooser spends the pool;
+//!                 training: deploy; air/navy: a mission for idle wings and fleets)
+//!   revise        a stage request through continuous planning (plan_stage::ask)
+//!   player        a wake_player row with the issue's packet
+//!   stop_attack:  (losing exchange) the attacking army's offensive is cleared through the war
+//!                 lane's fallback order; the lane is told by `State::oblige.stop` (read by the
+//!                 war step before any offensive)
+//!
+//! Plan key `obliged` (optional, data-driven; the defaults below apply without it):
+//!   {"off"?: true, "deadline_days"?: {"high": 2, "medium": 7},
+//!    "classes"?: {"<class prefix>": ["lane:war", "revise", "player"], ...}}
+//! Every obliged step is written to RUN/issue_outcomes.jsonl as outcome `obliged:<responder>`.
+use super::GameHour;
+use super::DAY;
+use serde_json::{json, Value};
+use std::collections::HashMap;
+
+/// Default chains, the most specific prefix first. A class not listed gets
+/// ["lane:<its own lane>", "revise", "player"].
+const DEFAULT_CHAINS: &[(&str, &[&str])] = &[
+    // enemy on own soil: the war step answers with the nearest uncommitted formation
+    ("own_state_enemy_held", &["lane:war", "revise", "player"]),
+    ("threatened_state_undefended", &["lane:war", "lane:formations", "player"]),
+    ("front_without_divisions", &["lane:war", "lane:formations", "player"]),
+    // losing exchange: stop that attack first
+    ("losing_exchange", &["stop_attack", "lane:war", "player"]),
+    ("battle_being_lost", &["stop_attack", "lane:war", "player"]),
+    ("attacking_exhausted", &["stop_attack", "lane:war", "player"]),
+    // idle pools: spend by value with the existing chooser
+    ("experience_unspent", &["lane:officer_corps", "lane:doctrines", "player"]),
+    ("political_power_unspent", &["lane:politics", "revise", "player"]),
+    ("command_power_unspent", &["lane:cp_spend", "player"]),
+    // undeployed divisions
+    ("deployment_ready", &["lane:training", "player"]),
+    // wings and fleets without a mission
+    ("air_reserve_unused", &["lane:air", "revise", "player"]),
+    ("army_without_order", &["lane:war", "player"]),
+    ("fleet_without_mission", &["lane:navy", "player"]),
+];
+const DEFAULT_HIGH_DAYS: i64 = 2;
+const DEFAULT_MEDIUM_DAYS: i64 = 7;
+
+#[derive(Default)]
+pub(super) struct Oblige {
+    /// issue id -> (game hour first seen open, responders already run)
+    seen: HashMap<String, (GameHour, usize)>,
+    /// armies whose offensive an obliged stop_attack cleared (read by the war step)
+    pub(super) stop: Vec<String>,
+}
+
+/// One obliged step due now.
+#[derive(Debug, PartialEq)]
+pub(super) struct Duty {
+    pub id: String,
+    pub class: String,
+    pub responder: String,
+    pub step: usize,
+    pub evidence: Value,
+}
+
+/// The finding class of an issue: its `code`, else its key without the monitor's wrappers
+/// (`lane_wait_outlived:`, `issue:`) and without the instance after the first ':'.
+pub(super) fn class_of(issue: &Value) -> String {
+    let mut key = issue["key"].as_str().unwrap_or_default();
+    for wrapper in ["lane_wait_outlived:", "issue:"] {
+        while let Some(rest) = key.strip_prefix(wrapper) {
+            key = rest;
+        }
+    }
+    let base = key.split(':').next().unwrap_or_default();
+    if !base.is_empty() {
+        return base.to_string();
+    }
+    issue["code"].as_str().unwrap_or_default().to_string()
+}
+
+/// The responder chain of a class: the plan's `obliged.classes` (longest matching prefix), the
+/// defaults, else the issue's own lane, a revision, the player.
+pub(super) fn chain(plan: &Value, class: &str, lane: Option<&str>) -> Vec<String> {
+    if let Some(map) = plan["obliged"]["classes"].as_object() {
+        if let Some((_, v)) = map
+            .iter()
+            .filter(|(k, _)| class.starts_with(k.as_str()))
+            .max_by_key(|(k, _)| k.len())
+        {
+            let out: Vec<String> = v
+                .as_array()
+                .map(|a| a.iter().filter_map(|s| s.as_str().map(str::to_string)).collect())
+                .unwrap_or_default();
+            if !out.is_empty() {
+                return out;
+            }
+        }
+    }
+    if let Some((_, c)) = DEFAULT_CHAINS
+        .iter()
+        .filter(|(k, _)| class.starts_with(k))
+        .max_by_key(|(k, _)| k.len())
+    {
+        return c.iter().map(|s| s.to_string()).collect();
+    }
+    let mut out = Vec::new();
+    if let Some(l) = lane.filter(|l| !l.is_empty()) {
+        out.push(format!("lane:{}", super::plan_issues::executor_lane(l)));
+    }
+    out.push("revise".into());
+    out.push("player".into());
+    out
+}
+
+/// The deadline of a severity in game hours (None: low severity is never obliged).
+pub(super) fn deadline(plan: &Value, severity: &str) -> Option<GameHour> {
+    let days = &plan["obliged"]["deadline_days"];
+    let d = match severity {
+        "high" => days["high"].as_i64().unwrap_or(DEFAULT_HIGH_DAYS),
+        "medium" => days["medium"].as_i64().unwrap_or(DEFAULT_MEDIUM_DAYS),
+        _ => return None,
+    };
+    Some(d.max(0) * DAY)
+}
+
+impl Oblige {
+    /// The obliged steps due now over the monitor's open issues. An issue is due once per
+    /// deadline period after it was first seen; each period runs the next responder (the last
+    /// repeats). Resolved or vanished issues are forgotten.
+    pub(super) fn due(&mut self, plan: &Value, open: &[Value], now: GameHour) -> Vec<Duty> {
+        if plan["obliged"]["off"] == json!(true) {
+            return Vec::new();
+        }
+        let live: Vec<&Value> = open
+            .iter()
+            .filter(|i| i["state"] != json!("resolved"))
+            .collect();
+        self.seen.retain(|id, _| {
+            live.iter()
+                .any(|i| i["id"].as_str() == Some(id.as_str()))
+        });
+        let mut out = Vec::new();
+        for issue in live {
+            let Some(id) = issue["id"].as_str() else {
+                continue;
+            };
+            let Some(limit) = deadline(plan, issue["severity"].as_str().unwrap_or("low")) else {
+                continue;
+            };
+            let entry = self.seen.entry(id.to_string()).or_insert((now, 0));
+            let (since, done) = *entry;
+            // step k is due once k+1 deadline periods have passed since first seen
+            if now < since + limit * (done as GameHour + 1) {
+                continue;
+            }
+            let class = class_of(issue);
+            let responders = chain(plan, &class, issue["lane"].as_str());
+            let Some(last) = responders.len().checked_sub(1) else {
+                continue;
+            };
+            let responder = responders[done.min(last)].clone();
+            entry.1 = done + 1;
+            out.push(Duty {
+                id: id.to_string(),
+                class,
+                responder,
+                step: done,
+                evidence: json!({"key": issue["key"], "severity": issue["severity"],
+                    "lane": issue["lane"], "text": issue["text"], "packet": issue["packet"]}),
+            });
+        }
+        out
+    }
+}
+
+/// The army a losing-exchange / battle finding names (evidence fields the monitor writes), if any.
+pub(super) fn army_of(evidence: &Value) -> Option<String> {
+    for path in [["packet", "army"], ["packet", "attacker"]] {
+        if let Some(a) = evidence[path[0]][path[1]].as_str() {
+            return Some(a.to_string());
+        }
+    }
+    let key = evidence["key"].as_str()?;
+    let instance = key.rsplit(':').next()?;
+    (instance != key && !instance.is_empty()).then(|| instance.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    //! UNRUN (written 6 Dec 2026 while a game ran; no cargo allowed). Fixtures are issue rows
+    //! of live1206b/issues_open.json and escalations.jsonl as recorded.
+    use super::*;
+
+    fn issue(id: &str, key: &str, lane: &str, severity: &str) -> Value {
+        json!({"id": id, "key": key, "lane": lane, "severity": severity, "state": "open"})
+    }
+
+    #[test]
+    fn classes_drop_the_monitor_wrappers_and_the_instance() {
+        assert_eq!(
+            class_of(&issue("I1", "lane_wait_outlived:plan_row_no_line:anti_air_equipment", "production", "high")),
+            "plan_row_no_line"
+        );
+        assert_eq!(class_of(&issue("I2", "issue:import_above_need:oil", "alerts", "high")), "import_above_need");
+        assert_eq!(class_of(&issue("I3", "own_state_enemy_held:64", "war", "high")), "own_state_enemy_held");
+    }
+
+    #[test]
+    fn enemy_on_own_soil_runs_the_war_lane_then_a_revision_then_the_player_and_never_ends() {
+        // live1206b: own_state_enemy_held x11 escalations, each "player wake", nothing obliged
+        let plan = json!({});
+        let open = vec![issue("I9", "own_state_enemy_held:64", "war", "high")];
+        let mut o = Oblige::default();
+        assert!(o.due(&plan, &open, 1000).is_empty());
+        let step = |o: &mut Oblige, at: GameHour| o.due(&plan, &open, at)[0].responder.clone();
+        assert_eq!(step(&mut o, 1000 + 2 * DAY), "lane:war");
+        assert!(o.due(&plan, &open, 1000 + 3 * DAY).is_empty());
+        assert_eq!(step(&mut o, 1000 + 4 * DAY), "revise");
+        assert_eq!(step(&mut o, 1000 + 6 * DAY), "player");
+        assert_eq!(step(&mut o, 1000 + 8 * DAY), "player");
+    }
+
+    #[test]
+    fn idle_pools_undeployed_divisions_and_idle_wings_go_to_their_spending_lane_first() {
+        let plan = json!({});
+        let open = vec![
+            issue("A", "experience_unspent:air", "officer_corps", "high"),
+            issue("B", "political_power_unspent", "politics", "high"),
+            issue("C", "lane_wait_outlived:deployment_ready", "training", "high"),
+            issue("D", "air_reserve_unused", "air", "high"),
+            issue("E", "losing_exchange:Armee 4", "war", "high"),
+            issue("F", "decisions_available", "decisions", "medium"),
+            issue("G", "victory_points_flat", "war", "low"),
+        ];
+        let mut o = Oblige::default();
+        o.due(&plan, &open, 0);
+        let first: Vec<(String, String)> = o
+            .due(&plan, &open, 2 * DAY)
+            .into_iter()
+            .map(|d| (d.id, d.responder))
+            .collect();
+        assert_eq!(
+            first,
+            [
+                ("A".to_string(), "lane:officer_corps".to_string()),
+                ("B".to_string(), "lane:politics".to_string()),
+                ("C".to_string(), "lane:training".to_string()),
+                ("D".to_string(), "lane:air".to_string()),
+                ("E".to_string(), "stop_attack".to_string()),
+            ]
+        );
+        // medium waits its 7 days; low is never obliged
+        let later: Vec<String> = o.due(&plan, &open, 7 * DAY).into_iter().map(|d| d.id).collect();
+        assert!(later.contains(&"F".to_string()));
+        assert!(!later.contains(&"G".to_string()));
+    }
+
+    #[test]
+    fn the_plan_table_overrides_and_a_resolved_issue_is_forgotten() {
+        let plan = json!({"obliged": {"deadline_days": {"high": 1},
+            "classes": {"own_state": ["player"]}}});
+        let mut open = vec![issue("I1", "own_state_enemy_held:5", "war", "high")];
+        let mut o = Oblige::default();
+        o.due(&plan, &open, 0);
+        assert_eq!(o.due(&plan, &open, DAY)[0].responder, "player");
+        open[0]["state"] = json!("resolved");
+        assert!(o.due(&plan, &open, 5 * DAY).is_empty());
+        assert!(o.seen.is_empty());
+    }
+
+    #[test]
+    fn the_attacking_army_is_read_from_the_evidence() {
+        let d = json!({"key": "losing_exchange:Armee 4", "packet": {}});
+        assert_eq!(army_of(&d).as_deref(), Some("Armee 4"));
+        assert_eq!(army_of(&json!({"key": "losing_exchange"})), None);
+    }
+}

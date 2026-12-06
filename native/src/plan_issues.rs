@@ -347,6 +347,25 @@ impl Issues {
     }
 }
 
+impl Issues {
+    /// One obliged responder's answer for one issue (plan_oblige.rs): outcome `obliged:<responder>`.
+    pub fn record_obliged(&mut self, id: &str, responder: &str, reason: &str, now: GameHour) {
+        let Some(dir) = self.run_dir.clone() else {
+            return;
+        };
+        let line = json!({"id": id, "outcome": format!("obliged:{responder}"),
+            "reason": reason.chars().take(400).collect::<String>(), "hour": now});
+        use std::io::Write;
+        if let Ok(mut f) = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(dir.join("issue_outcomes.jsonl"))
+        {
+            let _ = writeln!(f, "{line}");
+        }
+    }
+}
+
 fn usable_treat(le: &Value, run: Option<&str>) -> Option<Treat> {
     if le["status"].as_str().unwrap_or("active") != "active" {
         return None;

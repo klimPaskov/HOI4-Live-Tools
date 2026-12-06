@@ -388,6 +388,9 @@ mod plan_issues;
 // `continuous`, seat 303)
 #[path = "plan_stage.rs"]
 mod plan_stage;
+// M1 obliged response: an open monitor issue is owed an answer by a deadline (seat 303)
+#[path = "plan_oblige.rs"]
+mod plan_oblige;
 pub use plan_stage::ask as stage_ask;
 // Game speed by the war the country manages (peace 3, a war to manage 2; a human's choice kept).
 #[path = "plan_speed.rs"]
@@ -977,6 +980,8 @@ pub struct State {
     issues: plan_issues::Issues,
     /// Continuous planning: the open stage request, its rest and the digest block.
     stage: plan_stage::Stage,
+    /// M1 obliged response: issues first seen, responders run, attacks to stop.
+    oblige: plan_oblige::Oblige,
     /// The pass scheduler (`lanes_tick`).
     round: Round,
     /// armies on direct move orders (their battle plan did not advance)
@@ -1986,6 +1991,7 @@ impl Default for State {
             sched: Sched::default(),
             issues: plan_issues::Issues::default(),
             stage: plan_stage::Stage::default(),
+            oblige: plan_oblige::Oblige::default(),
             round: Round::default(),
             war_move: HashSet::new(),
             war_rest: HashMap::new(),
@@ -5283,6 +5289,72 @@ fn fair_turn_open(sched: &Sched, war_owed: bool, now: GameHour) -> bool {
     !war_owed || sched.war_tick.is_some_and(|w| w > tick) || now.saturating_sub(at) > FAIR_MAX_WAIT
 }
 
+/// One obliged responder (plan_oblige.rs), recorded as `obliged:<responder>` for its issue.
+fn obliged_step(
+    state: &mut State,
+    tools: &dyn Tools,
+    plan: &Value,
+    lease: &str,
+    now: GameHour,
+    lanes: &[Lane],
+    duty: &plan_oblige::Duty,
+) -> Result<Option<String>> {
+    let why = format!(
+        "{} open past its deadline (step {}): {}",
+        duty.class, duty.step, duty.responder
+    );
+    let wake = |state: &mut State, message: String| {
+        state.gave_up.push(json!({"code": "wake_player", "rule": "obliged",
+            "reason": format!("obliged:{}:{}", duty.class, duty.id), "message": message,
+            "evidence": duty.evidence}));
+    };
+    let (outcome, line) = if let Some(lane) = duty.responder.strip_prefix("lane:") {
+        match lanes.iter().find(|(n, _)| *n == lane) {
+            // the lane runs now: its holds (opening, war hold, once a day) do not apply
+            Some(&(name, step)) if !state.sched.tick_turned.contains(name) => {
+                state.sched.turns.insert(name, now);
+                state.last_ok = None;
+                let all_before = all_notes(state);
+                let opened = open_turn(state, name, now);
+                let result = step(state, tools, plan, lease, now)?;
+                let (result, _) = close_turn(state, name, opened, result);
+                record_turn(state, name, result.as_ref(), &all_before, now);
+                match result {
+                    Some(l) => (format!("acted: {l}"), Some(l)),
+                    None => (format!("lane {name} ran and found nothing"), None),
+                }
+            }
+            Some(_) => ("lane already ran this tick".to_string(), None),
+            None => (format!("no executor lane {lane}"), None),
+        }
+    } else if duty.responder == "revise" {
+        let asked = match state.stage.path.clone() {
+            Some(path) => plan_stage::ask(&path, &why).unwrap_or(false),
+            None => false,
+        };
+        if !asked {
+            wake(state, format!("{why}; continuous planning is off: decide or revise the plan"));
+        }
+        (
+            String::from(if asked { "stage requested" } else { "player woken (planning off)" }),
+            None,
+        )
+    } else if duty.responder == "stop_attack" {
+        if let Some(army) = plan_oblige::army_of(&duty.evidence) {
+            if !state.oblige.stop.contains(&army) {
+                state.oblige.stop.push(army.clone());
+            }
+        }
+        wake(state, format!("{why}: the attack is to stop; hold or fall back"));
+        ("attack marked to stop, player woken".to_string(), None)
+    } else {
+        wake(state, why.clone());
+        ("player woken".to_string(), None)
+    };
+    state.issues.record_obliged(&duty.id, &duty.responder, &outcome, now);
+    Ok(line.map(|l| format!("{l} (obliged: {} {})", duty.class, duty.id)))
+}
+
 /// The lanes the run monitor's open issues name, offered ahead of the pass (see `plan_issues`).
 fn issue_lanes(
     state: &mut State,
@@ -5293,6 +5365,14 @@ fn issue_lanes(
     lanes: &[Lane],
 ) -> Result<Option<String>> {
     state.issues.refresh();
+    // M1: an issue past its deadline runs the next responder of its class, whatever the lane
+    // answered before (plan_oblige.rs)
+    let open = state.issues.open.clone();
+    for duty in state.oblige.due(plan, &open, now) {
+        if let Some(line) = obliged_step(state, tools, plan, lease, now, lanes, &duty)? {
+            return Ok(Some(line));
+        }
+    }
     for (lane, id) in state.issues.due_lanes() {
         let Some(&(name, step)) = lanes.iter().find(|(n, _)| *n == lane) else {
             continue;
