@@ -2934,10 +2934,11 @@ impl State {
                 };
                 self.issues.refresh();
                 let lesson = self.issues.advice(name, &cause, Some(&args));
+                let means = self.waits_for_means(&cause);
                 let run = self.failed_run.entry(signature.clone()).or_default();
                 run.0 += 1;
                 run.1 = cause.clone();
-                if !self.waits_for_means(&cause) && !covered_click(&cause) {
+                if !means && !covered_click(&cause) {
                     let epoch = self.inputs_epoch;
                     for key in [signature.clone(), order_class(name, &args)] {
                         let e = self.unchanged_fail.entry(key).or_insert((0, epoch));
@@ -2974,7 +2975,7 @@ impl State {
                         "evidence": {"tool": name, "args": shown, "failures": 1, "last_refusal": cause, "lesson": adv.id}}));
                 } else if run.0 == GIVE_UP_AFTER
                     && treat != Some(plan_issues::Treat::Transient)
-                    && !self.waits_for_means(&cause)
+                    && !means
                     && !(name == "hoi4_event_choose" && covered_click(&cause))
                 {
                     // Diagnosed once: the order, how often it failed and the game's last
