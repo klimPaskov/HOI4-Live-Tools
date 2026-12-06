@@ -1076,10 +1076,17 @@ fn merge_and_lead(
         .iter()
         .map(|(a, g)| format!("{a} ({g})"))
         .collect();
+    // seat 301: the airborne army is one division on purpose (a drop's paratroopers) and is led
+    // whatever its size (min_for_general 3 in cut9w8 left Fliegerdivision 7 without a general)
+    let led = |a: &Value| {
+        let n = a["division_count"].as_u64().unwrap_or(0);
+        n >= min_general
+            || (n > 0 && super::plan_airborne::is_airborne_army(&*state, plan, text(&a["army"])))
+    };
     let leaderless: Vec<(String, Option<String>)> = armies
         .iter()
         .filter(|a| a["commander"].is_null())
-        .filter(|a| a["division_count"].as_u64().unwrap_or(0) >= min_general)
+        .filter(|a| led(a))
         .map(|a| text(&a["army"]).to_string())
         .filter(|n| !state.skipped(now, "cgen", n))
         .filter(|n| !state.done.contains_key(&format!("cgenstop:{n}")))
@@ -1096,7 +1103,7 @@ fn merge_and_lead(
         let resting: Vec<String> = armies
             .iter()
             .filter(|a| a["commander"].is_null())
-            .filter(|a| a["division_count"].as_u64().unwrap_or(0) >= min_general)
+            .filter(|a| led(a))
             .map(|a| text(&a["army"]).to_string())
             .collect();
         let line = if resting.is_empty() {

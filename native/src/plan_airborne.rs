@@ -18,10 +18,17 @@
 //! (paratroopers, transports, PARADROP_AIR_SUPERIORITY_RATIO) still decide. The strategist writes the targets
 //! (victory points, ports, air fields) from the game files for any country; a roleplay goal switches the rule off
 //! (`enabled: false`). Drops are off by default in FAIR (the owner's rule of 28 Nov) and on in META; in FAIR a player's
-//! request (`roleplay_request: true`) turns them on. hoi4_paradrop itself is off in auto until S21-PARADROP passes; the rule then waits on its
-//! refusal (paradrop_unvalidated) with the reason in the digest.
+//! request (`roleplay_request: true`) turns them on. hoi4_paradrop itself is off in auto until S21-PARADROP passes.
+//!
+//! Seat 301: staging, in peace and at war while a drop is ahead (one order every 3 days): the army is formed from the
+//! divisions of its templates (`templates`, its army_layout row, the training rows that name it) and bound to its
+//! hint; transport wings (`transport_type`, default "transport") are rebased to the from_states base holding most of
+//! them, or founded there from reserve planes (hoi4_air_wing_create `transport_aircraft`, default "transport"); the
+//! army marches to that base's state. Each drop is tried ONCE: taken, refused or failed, the target is logged and
+//! skipped; the tool's own refusals (paradrop_unvalidated, in_process_unavailable, a FAIR rule) end the rule for the
+//! run. No operation gate waits for a drop.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use serde_json::{json, Value};
 
@@ -136,7 +143,443 @@ pub(super) fn transports_needed(divisions: u64, min: u64, per_division: u64) -> 
     (divisions * per_division).max(min)
 }
 
-/// The lane step (plan_military LANES `airborne`).
+/// The army the rule drops: the layout's army for the `army` hint once one is bound, else the
+/// name as written.
+pub(super) fn army_of(state: &State, cfg: &Value) -> String {
+    let hint = text(&cfg["army"]);
+    state
+        .layout
+        .get(hint)
+        .filter(|a| !a.is_empty())
+        .cloned()
+        .unwrap_or_else(|| hint.to_string())
+}
+
+/// Whether `army` is the plan's airborne army (it gets a general whatever its size).
+pub(super) fn is_airborne_army(state: &State, plan: &Value, army: &str) -> bool {
+    let cfg = &plan["airborne"];
+    cfg.is_object()
+        && cfg["enabled"] != json!(false)
+        && !text(&cfg["army"]).is_empty()
+        && army_of(state, cfg) == army
+}
+
+/// The templates the airborne army is made of: the rule's `templates`, the army_layout row
+/// whose name_hint is the army, and the training rows that send their divisions to it.
+pub(super) fn airborne_templates(plan: &Value, hint: &str) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    let mut add = |t: &str| {
+        if !t.is_empty() && !out.iter().any(|o| o == t) {
+            out.push(t.to_string());
+        }
+    };
+    for t in list(&plan["airborne"], "templates") {
+        add(text(t));
+    }
+    for e in list(plan, "army_layout")
+        .iter()
+        .filter(|e| text(&e["name_hint"]) == hint)
+    {
+        for t in list(e, "templates") {
+            add(text(t));
+        }
+    }
+    let rows: Vec<&Value> = match &plan["training"] {
+        Value::Array(a) => a.iter().collect(),
+        v @ Value::Object(_) => vec![v],
+        _ => Vec::new(),
+    };
+    for r in rows {
+        if list(r, "armies").iter().any(|a| text(a) == hint) {
+            add(text(&r["template"]));
+        }
+    }
+    out
+}
+
+/// What forms the airborne army, from the divisions of its templates: (army, ids) groups.
+#[derive(Debug, PartialEq)]
+pub(super) enum Form {
+    /// An army holding only them and no other role: it becomes the airborne army.
+    Bind(String),
+    /// Out of a larger army into a new one.
+    Carve(String, Vec<String>),
+    /// Loose in a state where every loose division is one of them: a new army there.
+    Create(i64),
+    /// Nothing to do now, and why.
+    Wait(String),
+}
+
+/// The way to the airborne army (pure). `divisions`: (id, template, army or "", state);
+/// `sizes`: divisions per army; `loose_in`: loose divisions per state; `taken`: armies other
+/// roles hold.
+pub(super) fn form_choice(
+    templates: &[String],
+    divisions: &[(String, String, String, i64)],
+    sizes: &HashMap<String, u64>,
+    loose_in: &HashMap<i64, u64>,
+    taken: &[String],
+) -> Form {
+    let ours: Vec<&(String, String, String, i64)> = divisions
+        .iter()
+        .filter(|d| templates.contains(&d.1))
+        .collect();
+    if ours.is_empty() {
+        return Form::Wait(format!("no division of {} yet", templates.join(", ")));
+    }
+    let mut by_army: Vec<(String, Vec<String>)> = Vec::new();
+    for d in ours.iter().filter(|d| !d.2.is_empty()) {
+        match by_army.iter_mut().find(|(a, _)| *a == d.2) {
+            Some((_, ids)) => ids.push(d.0.clone()),
+            None => by_army.push((d.2.clone(), vec![d.0.clone()])),
+        }
+    }
+    if let Some((a, _)) = by_army
+        .iter()
+        .find(|(a, ids)| sizes.get(a) == Some(&(ids.len() as u64)) && !taken.contains(a))
+    {
+        return Form::Bind(a.clone());
+    }
+    if let Some((a, ids)) = by_army
+        .iter()
+        .find(|(a, ids)| sizes.get(a).is_some_and(|n| *n > ids.len() as u64))
+    {
+        return Form::Carve(a.clone(), ids.iter().take(18).cloned().collect());
+    }
+    let mut loose: HashMap<i64, u64> = HashMap::new();
+    for d in ours.iter().filter(|d| d.2.is_empty()) {
+        *loose.entry(d.3).or_default() += 1;
+    }
+    let mut states: Vec<(i64, u64)> = loose.into_iter().collect();
+    states.sort();
+    if let Some((s, _)) = states
+        .iter()
+        .find(|(s, n)| *s > 0 && loose_in.get(s) == Some(n))
+    {
+        return Form::Create(*s);
+    }
+    Form::Wait(format!(
+        "{} division(s) of {} stand loose beside other loose divisions or in another role's army: the trainee route or the gather moves them first",
+        ours.len(),
+        templates.join(", ")
+    ))
+}
+
+/// The transport staging (pure): the wings to rebase to the drop base, or the reserve planes to
+/// found a wing with there. `wings`: (name, planes, base state, in transfer); `bases`: (state,
+/// free room) of the rule's own air bases in `from_states` order.
+#[derive(Debug, PartialEq)]
+pub(super) enum Lift {
+    Rebase(Vec<String>, i64),
+    Found(i64, i64),
+    Ready(i64),
+    Wait(String),
+}
+
+pub(super) fn lift_choice(
+    wings: &[(String, i64, i64, bool)],
+    bases: &[(i64, i64)],
+    reserve: i64,
+    need: i64,
+) -> Lift {
+    let Some(first) = bases.first() else {
+        return Lift::Wait("no own air base in the rule's from_states".into());
+    };
+    let at = |s: i64| -> i64 { wings.iter().filter(|w| w.2 == s).map(|w| w.1).sum::<i64>() };
+    // the drop base: the one holding most transports already, else the roomiest
+    let dest = bases
+        .iter()
+        .max_by_key(|(s, free)| (at(*s), *free))
+        .map_or(first.0, |b| b.0);
+    let here = at(dest);
+    if here >= need {
+        return Lift::Ready(dest);
+    }
+    let free = bases.iter().find(|b| b.0 == dest).map_or(0, |b| b.1);
+    let mut room = free;
+    let away: Vec<String> = wings
+        .iter()
+        .filter(|w| w.2 != dest && !w.3)
+        .filter(|w| {
+            let fits = w.1 <= room;
+            if fits {
+                room -= w.1;
+            }
+            fits
+        })
+        .map(|w| w.0.clone())
+        .take(24)
+        .collect();
+    if !away.is_empty() {
+        return Lift::Rebase(away, dest);
+    }
+    let moving: i64 = wings.iter().filter(|w| w.3).map(|w| w.1).sum();
+    let short = need - here - moving;
+    if short <= 0 {
+        return Lift::Wait(format!(
+            "{moving} transport planes on their way to state {dest}"
+        ));
+    }
+    let take = short.min(100);
+    if reserve >= take && free >= take {
+        return Lift::Found(dest, take);
+    }
+    Lift::Wait(format!(
+        "{here} transport planes at state {dest}, {need} needed: {reserve} in reserve (a wing of {take} wanted), {free} free room there"
+    ))
+}
+
+/// Staging, in peace and at war while a drop is still ahead (one order a call, every 3 days):
+/// the airborne army is formed from its templates' divisions (and bound to its layout hint),
+/// transport wings are rebased to the drop base (the from_states base holding most of them) or
+/// founded there from reserve planes, and the army marches to that base's state. A refusal is
+/// logged; the next try waits 3 days and LAYOUT_TRIES failures end that part for the run.
+fn stage(
+    state: &mut State,
+    tools: &dyn Tools,
+    plan: &Value,
+    lease: &str,
+    now: GameHour,
+) -> Option<String> {
+    let cfg = &plan["airborne"];
+    if state.skipped(now, "airborne", "stage") {
+        return None;
+    }
+    state.skip(now, "airborne", "stage", 3 * DAY);
+    let hint = text(&cfg["army"]).to_string();
+    let roster = tools.call("hoi4_armies", &json!({"threat": false})).ok()?;
+    let sizes: HashMap<String, u64> = list(&roster, "armies")
+        .iter()
+        .map(|a| {
+            (
+                text(&a["army"]).to_string(),
+                a["division_count"].as_u64().unwrap_or(0),
+            )
+        })
+        .collect();
+    let mut army = army_of(state, cfg);
+    let mut notes: Vec<String> = Vec::new();
+    if sizes.get(&army).copied().unwrap_or(0) == 0 && !state.done.contains_key("airborne:noarmy") {
+        let templates = airborne_templates(plan, &hint);
+        if templates.is_empty() {
+            super::plan_manage::note(
+                state,
+                "airborne",
+                format!("{hint}: no template names its divisions (airborne.templates, its army_layout row or a training row)"),
+            );
+            return None;
+        }
+        let supply = tools.call("hoi4_supply", &json!({})).ok()?;
+        let divisions: Vec<(String, String, String, i64)> = list(&supply, "divisions")
+            .iter()
+            .filter_map(|d| {
+                Some((
+                    d["id"].as_str()?.to_string(),
+                    text(&d["template"]).to_string(),
+                    text(&d["army"]).to_string(),
+                    d["state_id"].as_i64().unwrap_or(0),
+                ))
+            })
+            .collect();
+        let loose_in: HashMap<i64, u64> = list(&roster, "unassigned_by_state")
+            .iter()
+            .filter_map(|r| Some((r["state_id"].as_i64()?, r["divisions"].as_u64()?)))
+            .collect();
+        let taken: Vec<String> = state
+            .layout
+            .iter()
+            .filter(|(h, a)| **h != hint && !a.is_empty())
+            .map(|(_, a)| a.clone())
+            .collect();
+        let before: HashSet<String> = sizes.keys().cloned().collect();
+        let choice = form_choice(&templates, &divisions, &sizes, &loose_in, &taken);
+        let (sent, what) = match &choice {
+            Form::Bind(a) => {
+                state.layout.insert(hint.clone(), a.clone());
+                return Some(format!(
+                    "airborne: {a} is {hint} (all its divisions are {})",
+                    templates.join(", ")
+                ));
+            }
+            Form::Wait(why) => {
+                // nothing trained yet: read again in 10 days, not every 3
+                state.skip(now, "airborne", "stage", 10 * DAY);
+                super::plan_manage::note(state, "airborne", format!("{hint}: {why}"));
+                return None;
+            }
+            Form::Carve(from, ids) => {
+                // the rule's own carve: the paratroopers leave whatever army the trainee route or
+                // the gather put them in (an operation's too: they are not its to attack with)
+                let was = state.op_acting;
+                state.op_acting = true;
+                let r = state.act(
+                    tools,
+                    lease,
+                    "hoi4_army_detach",
+                    json!({"army": from, "divisions": ids}),
+                    "ab",
+                );
+                state.op_acting = was;
+                (r, format!("{} division(s) out of {from}", ids.len()))
+            }
+            Form::Create(s) => (
+                state.act(
+                    tools,
+                    lease,
+                    "hoi4_army_create",
+                    json!({"state_id": s}),
+                    "ab",
+                ),
+                format!("a new army of the loose division(s) in state {s}"),
+            ),
+        };
+        let (ok, why) = sent.unwrap_or_else(|e| (false, e.to_string()));
+        if ok {
+            let taken: HashSet<String> = taken.into_iter().collect();
+            if let Ok(Some(new)) = super::new_army(tools, &before, &taken) {
+                state.layout.insert(hint.clone(), new.clone());
+                return Some(format!("airborne: {what} -> {new} ({hint}): true {why}"));
+            }
+            return Some(format!(
+                "airborne: {what} for {hint}: true {why} (no new army seen yet)"
+            ));
+        }
+        if !super::held_back(&why) && super::layout_failed(state, &format!("airborne:{hint}")) {
+            state.done.insert("airborne:noarmy".into(), now);
+            return Some(format!(
+                "airborne: {hint} not formed after {} refusals ({why}); no drop this run",
+                super::LAYOUT_TRIES
+            ));
+        }
+        return Some(format!("airborne: {what} for {hint}: false {why}"));
+    } else if sizes.get(&army).copied().unwrap_or(0) == 0 {
+        notes.push(format!("{hint}: not formed (given up)"));
+        army.clear();
+    }
+    // the lift: transports at one of the rule's air bases, enough for the army
+    let Ok(air) = tools.call("hoi4_air", &json!({})) else {
+        return None;
+    };
+    let kind = cfg["transport_type"]
+        .as_str()
+        .unwrap_or("transport")
+        .to_lowercase();
+    let wings: Vec<(String, i64, i64, bool)> = list(&air, "wings")
+        .iter()
+        .filter(|w| text(&w["aircraft_type"]).to_lowercase().contains(&kind))
+        .map(|w| {
+            (
+                text(&w["wing"]).to_string(),
+                w["aircraft"].as_i64().unwrap_or(0),
+                w["air_base"]["state_id"].as_i64().unwrap_or(0),
+                !w["transfer_to_base_id"].is_null(),
+            )
+        })
+        .collect();
+    let wanted = super::ints(&cfg["from_states"]);
+    let bases: Vec<(i64, i64)> = wanted
+        .iter()
+        .filter_map(|s| {
+            list(&air, "air_bases")
+                .iter()
+                .find(|b| b["state_id"].as_i64() == Some(*s))
+                .map(|b| (*s, b["free"].as_i64().unwrap_or(0)))
+        })
+        .collect();
+    let divisions = sizes.get(&army).copied().unwrap_or(0).max(1);
+    let need = transports_needed(
+        divisions,
+        cfg["min_transports"].as_u64().unwrap_or(50),
+        cfg["transports_per_division"].as_u64().unwrap_or(45),
+    ) as i64;
+    let reserve: i64 = tools
+        .call("hoi4_stockpile", &json!({}))
+        .map(|s| {
+            list(&s, "equipment")
+                .iter()
+                .filter(|r| text(&r["archetype"]).to_lowercase().contains(&kind))
+                .filter_map(|r| r["stockpile"].as_f64())
+                .sum::<f64>()
+                .floor() as i64
+        })
+        .unwrap_or(0);
+    let lift = lift_choice(&wings, &bases, reserve, need);
+    let (tool, args, what) = match &lift {
+        Lift::Rebase(names, s) => (
+            "hoi4_air_rebase",
+            json!({"wings": names, "state_id": s}),
+            format!("transport wing(s) {} to state {s}", names.join(", ")),
+        ),
+        Lift::Found(s, n) => (
+            "hoi4_air_wing_create",
+            json!({"state_id": s, "aircraft": cfg["transport_aircraft"].as_str().unwrap_or("transport")}),
+            format!("a transport wing of {n} reserve planes at state {s}"),
+        ),
+        Lift::Wait(why) => {
+            notes.push(why.clone());
+            ("", Value::Null, String::new())
+        }
+        Lift::Ready(s) => {
+            // the army waits at the drop base's state
+            let main = list(&roster, "armies")
+                .iter()
+                .find(|a| text(&a["army"]) == army)
+                .and_then(|a| a["main_state"].as_i64());
+            if army.is_empty() || main == Some(*s) || main.is_none() {
+                notes.push(format!("{need} transport planes ready at state {s}"));
+                ("", Value::Null, String::new())
+            } else {
+                (
+                    "hoi4_army_move",
+                    json!({"army": army, "state_id": s}),
+                    format!("{army} to the drop base's state {s}"),
+                )
+            }
+        }
+    };
+    if tool.is_empty() {
+        super::plan_manage::note(state, "airborne", notes.join("; "));
+        return None;
+    }
+    let key = format!("airborne:{tool}");
+    if state.done.contains_key(&format!("{key}:off")) {
+        return None;
+    }
+    if tool == "hoi4_army_move" && state.skipped(now, "airborne", "march") {
+        return None;
+    }
+    let (ok, why) = state
+        .act(tools, lease, tool, args, "ab")
+        .unwrap_or_else(|e| (false, e.to_string()));
+    if ok && tool == "hoi4_army_move" {
+        state.skip(now, "airborne", "march", 20 * DAY);
+    }
+    if !ok && !super::held_back(&why) && super::layout_failed(state, &key) {
+        state.done.insert(format!("{key}:off"), now);
+        return Some(format!(
+            "airborne: {what}: false {why} (given up for the run)"
+        ));
+    }
+    Some(format!("airborne: {what}: {ok} {why}"))
+}
+
+/// Whether a refusal of hoi4_paradrop ends the rule for the run (the tool cannot drop here at
+/// all), rather than this target alone.
+pub(super) fn ends_the_rule(why: &str) -> bool {
+    [
+        "paradrop_unvalidated",
+        "in_process_unavailable",
+        "capability_unavailable",
+        "fair_rule_refused",
+        "tool_without_receipt",
+    ]
+    .iter()
+    .any(|c| why.contains(c))
+}
+
+/// The lane step (plan_military LANES `airborne`). A drop is tried once: a refusal, an
+/// unvalidated tool or a failed order is logged once and the target is skipped (the tool's
+/// own refusals end the rule for the run); no gate of any operation waits for a drop.
 pub(super) fn airborne_step(
     state: &mut State,
     tools: &dyn Tools,
@@ -145,7 +588,11 @@ pub(super) fn airborne_step(
     now: GameHour,
 ) -> Result<Option<String>> {
     let cfg = &plan["airborne"];
-    if !cfg.is_object() || cfg["enabled"] == json!(false) || state.skipped(now, "airborne", "x") {
+    if !cfg.is_object()
+        || cfg["enabled"] == json!(false)
+        || state.done.contains_key("airborne:off")
+        || state.skipped(now, "airborne", "x")
+    {
         return Ok(None);
     }
     // the owner's rule (28 Nov): drops are off by default in FAIR, on in META, and on in FAIR when the player asks for
@@ -153,10 +600,22 @@ pub(super) fn airborne_step(
     if !drops_allowed(&crate::fair_guard::Run::from_plan(plan), cfg) {
         return Ok(None);
     }
-    let army = text(&cfg["army"]).to_string();
-    if army.is_empty() {
+    if text(&cfg["army"]).is_empty() {
         return Ok(None);
     }
+    // every drop done or skipped: nothing to stage or drop
+    let pending = list(cfg, "targets")
+        .iter()
+        .chain(list(cfg, "drops").iter())
+        .filter_map(|t| t["province"].as_i64().or(t["target_province"].as_i64()))
+        .any(|p| !state.done.contains_key(&format!("airborne:{p}")));
+    if !pending {
+        return Ok(None);
+    }
+    if let Some(line) = stage(state, tools, plan, lease, now) {
+        return Ok(Some(line));
+    }
+    let army = army_of(state, cfg);
     state.skip(now, "airborne", "x", DAY);
     let Ok(wars) = tools.call("hoi4_wars", &json!({})) else {
         return Ok(None);
@@ -172,13 +631,13 @@ pub(super) fn airborne_step(
     let Ok(air) = tools.call("hoi4_air", &json!({})) else {
         return Ok(None);
     };
+    let kind = cfg["transport_type"]
+        .as_str()
+        .unwrap_or("transport")
+        .to_lowercase();
     let transports: Vec<&Value> = list(&air, "wings")
         .iter()
-        .filter(|w| {
-            text(&w["aircraft_type"])
-                .to_lowercase()
-                .contains("transport")
-        })
+        .filter(|w| text(&w["aircraft_type"]).to_lowercase().contains(&kind))
         .collect();
     let transport_km = transports
         .iter()
@@ -192,10 +651,6 @@ pub(super) fn airborne_step(
         );
         return Ok(None);
     }
-    let planes: u64 = transports
-        .iter()
-        .filter_map(|w| w["aircraft"].as_u64())
-        .sum();
     let divisions = tools
         .call("hoi4_armies", &json!({}))
         .ok()
@@ -211,12 +666,20 @@ pub(super) fn airborne_step(
         cfg["min_transports"].as_u64().unwrap_or(50),
         cfg["transports_per_division"].as_u64().unwrap_or(45),
     );
+    // the planes count where they stand: a drop leaves from the air base holding them
+    let mut planes_at: HashMap<i64, u64> = HashMap::new();
+    for w in &transports {
+        if let (Some(s), Some(n)) = (w["air_base"]["state_id"].as_i64(), w["aircraft"].as_u64()) {
+            *planes_at.entry(s).or_default() += n;
+        }
+    }
+    let planes = planes_at.values().copied().max().unwrap_or(0);
     if divisions == 0 || planes < need {
         super::plan_manage::note(
             state,
             "airborne",
             format!(
-                "{army}: {divisions} divisions need {need} transport planes, {planes} in wings: no drop"
+                "{army}: {divisions} divisions need {need} transport planes at one air base, {planes} at the best: no drop"
             ),
         );
         return Ok(None);
@@ -230,6 +693,7 @@ pub(super) fn airborne_step(
         .iter()
         .filter_map(|b| b["state_id"].as_i64())
         .filter(|s| wanted.is_empty() || wanted.contains(s))
+        .filter(|s| planes_at.get(s).is_some_and(|n| *n >= need))
         .collect();
     let mut targets = Vec::new();
     // the plan's `drops[]` rows (target_province / target_state) are targets after `targets[]`
@@ -311,22 +775,35 @@ pub(super) fn airborne_step(
     let Some((t, base)) = pick else {
         return Ok(None);
     };
-    let (ok, reply) = state.act(
-        tools,
-        lease,
-        "hoi4_paradrop",
-        json!({"army": army, "from_state": base, "target_province": t.province}),
-        "pd",
-    )?;
-    let cool = cfg["cooldown_days"].as_u64().unwrap_or(14).max(1) as GameHour * DAY;
-    state.skip(now, "airborne", "x", if ok { cool } else { 3 * DAY });
-    if ok {
-        state.done.insert(format!("airborne:{}", t.province), now);
+    let (ok, reply) = state
+        .act(
+            tools,
+            lease,
+            "hoi4_paradrop",
+            json!({"army": army, "from_state": base, "target_province": t.province}),
+            "pd",
+        )
+        .unwrap_or_else(|e| (false, e.to_string()));
+    if !ok && super::held_back(&reply) {
+        // the ledger did not send it: nothing was tried
+        return Ok(None);
     }
-    Ok(Some(format!(
+    // once: a drop taken, refused or failed is not tried again on this target; the tool's own
+    // refusals (unvalidated, no module, a FAIR rule) end the rule for the run
+    state.done.insert(format!("airborne:{}", t.province), now);
+    let mut line = format!(
         "airborne: {army} from state {base} onto province {}: {ok} {reply}",
         t.province
-    )))
+    );
+    if !ok && ends_the_rule(&reply) {
+        state.done.insert("airborne:off".into(), now);
+        line.push_str(" (airborne drops off for the run; no operation waits for them)");
+    } else if !ok {
+        line.push_str(" (the target is skipped; no operation waits for it)");
+    }
+    let cool = cfg["cooldown_days"].as_u64().unwrap_or(14).max(1) as GameHour * DAY;
+    state.skip(now, "airborne", "x", if ok { cool } else { DAY });
+    Ok(Some(line))
 }
 
 #[cfg(test)]
@@ -413,5 +890,188 @@ mod tests {
     #[test]
     fn off_unless_named() {
         assert!(!json!({}).get("airborne").is_some_and(Value::is_object));
+    }
+
+    fn d(id: &str, t: &str, army: &str, s: i64) -> (String, String, String, i64) {
+        (id.into(), t.into(), army.into(), s)
+    }
+
+    #[test]
+    fn the_airborne_army_is_formed_from_its_templates_only() {
+        // cut9w8: L_fj names Fliegerdivision 7 (Fallschirmjäger-Division); the layout binds it only
+        // when the trainee stands in Armee West Nord on 1939.9.1, else "" for the run
+        let plan = json!({"airborne": {"army": "Fliegerdivision 7"},
+            "army_layout": [{"name_hint": "Fliegerdivision 7", "templates": ["FJ"]}],
+            "training": [{"template": "FJ2", "armies": ["Fliegerdivision 7"]},
+                         {"template": "Inf", "armies": ["Armee Nord"]}]});
+        let t = airborne_templates(&plan, "Fliegerdivision 7");
+        assert_eq!(t, vec!["FJ".to_string(), "FJ2".to_string()]);
+        let sizes: HashMap<String, u64> =
+            [("West Nord".to_string(), 12), ("Army 9".to_string(), 1)]
+                .into_iter()
+                .collect();
+        let none = HashMap::new();
+        // nothing trained yet
+        assert!(matches!(
+            form_choice(&t, &[d("1", "Inf", "West Nord", 56)], &sizes, &none, &[]),
+            Form::Wait(_)
+        ));
+        // the trainee went into a strike army: carved out of it
+        let divs = [
+            d("1", "Inf", "West Nord", 56),
+            d("2", "FJ", "West Nord", 56),
+        ];
+        assert_eq!(
+            form_choice(&t, &divs, &sizes, &none, &[]),
+            Form::Carve("West Nord".into(), vec!["2".into()])
+        );
+        // an army of it alone becomes the airborne army, unless another role holds it
+        let divs = [d("3", "FJ2", "Army 9", 56)];
+        assert_eq!(
+            form_choice(&t, &divs, &sizes, &none, &[]),
+            Form::Bind("Army 9".into())
+        );
+        assert!(matches!(
+            form_choice(&t, &divs, &sizes, &none, &["Army 9".into()]),
+            Form::Wait(_)
+        ));
+        // loose, alone in its state: a new army there; beside other loose divisions: the route first
+        let divs = [d("4", "FJ", "", 56)];
+        let loose: HashMap<i64, u64> = [(56, 1)].into_iter().collect();
+        assert_eq!(
+            form_choice(&t, &divs, &sizes, &loose, &[]),
+            Form::Create(56)
+        );
+        let crowded: HashMap<i64, u64> = [(56, 3)].into_iter().collect();
+        assert!(matches!(
+            form_choice(&t, &divs, &sizes, &crowded, &[]),
+            Form::Wait(_)
+        ));
+    }
+
+    #[test]
+    fn the_airborne_army_is_the_layout_army_of_its_hint() {
+        let plan = json!({"airborne": {"army": "Fliegerdivision 7"}});
+        let mut state = State::default();
+        assert!(is_airborne_army(&state, &plan, "Fliegerdivision 7"));
+        state
+            .layout
+            .insert("Fliegerdivision 7".into(), "Army 12".into());
+        assert!(is_airborne_army(&state, &plan, "Army 12"));
+        assert!(!is_airborne_army(&state, &plan, "Fliegerdivision 7"));
+        let off = json!({"airborne": {"army": "Fliegerdivision 7", "enabled": false}});
+        assert!(!is_airborne_army(&state, &off, "Army 12"));
+    }
+
+    #[test]
+    fn transports_gather_at_one_drop_base_or_are_founded_there() {
+        let bases = [(56, 400), (57, 300)];
+        // the start wing (80 planes) stands in Berlin: rebased to the roomiest drop base
+        let w = |n: &str, p: i64, s: i64, moving: bool| (n.to_string(), p, s, moving);
+        assert_eq!(
+            lift_choice(&[w("KGzbV 1", 80, 64, false)], &bases, 0, 50),
+            Lift::Rebase(vec!["KGzbV 1".into()], 56)
+        );
+        // on its way: wait; arrived: ready
+        assert!(matches!(
+            lift_choice(&[w("KGzbV 1", 80, 64, true)], &bases, 0, 50),
+            Lift::Wait(_)
+        ));
+        assert_eq!(
+            lift_choice(&[w("KGzbV 1", 80, 57, false)], &bases, 0, 50),
+            Lift::Ready(57)
+        );
+        // none: a wing from the reserve when the reserve holds what is short
+        assert_eq!(lift_choice(&[], &bases, 60, 50), Lift::Found(56, 50));
+        assert!(matches!(lift_choice(&[], &bases, 20, 50), Lift::Wait(_)));
+        // two divisions (90): the 50 at the base and 40 more founded there
+        assert_eq!(
+            lift_choice(&[w("A", 50, 56, false)], &bases, 45, 90),
+            Lift::Found(56, 40)
+        );
+        // no base in from_states
+        assert!(matches!(lift_choice(&[], &[], 100, 50), Lift::Wait(_)));
+    }
+
+    #[test]
+    fn the_tools_own_refusals_end_the_rule_a_game_refusal_skips_the_target() {
+        assert!(ends_the_rule(
+            "paradrop_unvalidated: hoi4_paradrop runs through the in-process module only"
+        ));
+        assert!(ends_the_rule(
+            "in_process_unavailable: the module's orders2 family is not serving"
+        ));
+        assert!(ends_the_rule("fair_rule_refused: fair.paradrops: ..."));
+        assert!(!ends_the_rule(
+            "paradrop_refused: the game's own check refused the drop province"
+        ));
+    }
+
+    struct Fake {
+        calls: std::cell::RefCell<Vec<String>>,
+    }
+    impl Tools for Fake {
+        fn call(&self, name: &str, _args: &Value) -> Result<Value> {
+            self.calls.borrow_mut().push(name.to_string());
+            Ok(match name {
+                "hoi4_armies" => json!({"armies": [{"army": "FJ Army", "division_count": 1,
+                    "main_state": 56}], "unassigned_by_state": []}),
+                "hoi4_air" => json!({"wings": [{"wing": "KGzbV 1",
+                    "aircraft_type": "transport_plane_equipment_1", "aircraft": 80,
+                    "air_base": {"state_id": 56}, "air_range_km": 1000.0}],
+                    "air_bases": [{"state_id": 56, "free": 300}], "km_per_pixel": 1.0}),
+                "hoi4_wars" => json!({"wars": {"enemies": ["HOL"]}}),
+                "hoi4_battles" => json!({"list": [{"state": 7}]}),
+                "hoi4_paradrop" => {
+                    return Err(crate::error::Error::new(
+                        "paradrop_unvalidated",
+                        "hoi4_paradrop runs through the in-process module only",
+                    ))
+                }
+                _ => json!({}),
+            })
+        }
+    }
+
+    #[test]
+    fn an_unvalidated_drop_is_tried_once_and_ends_the_rule() {
+        let plan = json!({"airborne": {"army": "FJ Army", "roleplay_request": true,
+            "from_states": [56], "drops": [{"target_province": 9498, "target_state": 7}]}});
+        let tools = Fake {
+            calls: Default::default(),
+        };
+        let mut state = State::default();
+        state.centers.insert(56, (0.0, 0.0));
+        state.centers.insert(7, (200.0, 0.0));
+        state.regions.insert(7, 3);
+        let now = 1000 * DAY;
+        state.military.air_share.insert(3, (0.1, now));
+        let mut said = Vec::new();
+        for k in 0..10 {
+            if let Some(line) =
+                airborne_step(&mut state, &tools, &plan, "l", now + k * DAY).unwrap()
+            {
+                said.push(line);
+            }
+        }
+        let drops = tools
+            .calls
+            .borrow()
+            .iter()
+            .filter(|n| *n == "hoi4_paradrop")
+            .count();
+        assert_eq!(drops, 1, "{said:?}");
+        assert!(state.done.contains_key("airborne:off"));
+        assert!(
+            said.iter().any(|l| l.contains("off for the run")),
+            "{said:?}"
+        );
+        // the rule is silent afterwards: no read, no order
+        let before = tools.calls.borrow().len();
+        assert_eq!(
+            airborne_step(&mut state, &tools, &plan, "l", now + 20 * DAY).unwrap(),
+            None
+        );
+        assert_eq!(tools.calls.borrow().len(), before);
     }
 }

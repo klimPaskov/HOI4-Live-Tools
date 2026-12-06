@@ -12898,6 +12898,14 @@ fn allocate(b: &BalanceIn, prev: Option<&AllocMemo>) -> AllocMemo {
             }
         }
     }
+    // seat 301: each deadline as met with the factories there are, before a solved count inside
+    // its spread stands (below): the floor a starter row's donors keep
+    let scaled: HashMap<String, i64> = raw.iter().map(|(a, (f, _))| (a.clone(), *f)).collect();
+    let is_starter = |x: &str| {
+        !divisional(x)
+            && row_of(x).is_some_and(|n| n > 0)
+            && !b.lines.iter().any(|l| l.archetype == x)
+    };
     let mut hold: HashMap<String, i64> = HashMap::new();
     let mut deadline: HashMap<String, i64> = HashMap::new();
     let mut req: HashMap<String, i64> = HashMap::new();
@@ -12949,9 +12957,16 @@ fn allocate(b: &BalanceIn, prev: Option<&AllocMemo>) -> AllocMemo {
         free -= n;
         gap -= n;
         *hold.get_mut(a).expect("held") += n;
+        // seat 301: a plan row no line makes yet and no division needs (a starter: the
+        // transports of a drop) is reserved in `room`, yet the deadlines standing at their
+        // solved count inside their spread held every factory (s1pol 1939.10.01: 106 of 106
+        // factories requested, rows of transports, AA and tank destroyers 'no line makes' for
+        // the whole run): it takes from a deadline line down to that line's met deadline
+        let starter = is_starter(a);
         // donors: above their own requirement first, then (for a deadline) lower-priority lines
-        // held by their row only, lowest priority first
-        for pass in 0..2 {
+        // held by their row only, lowest priority first; then (a starter) deadline lines above
+        // their met deadline
+        for pass in 0..3 {
             for d in order.iter().rev() {
                 // a line whose planned divisions are still ahead keeps what it has until they
                 // are due (pr7b replay: tanks lowered for the rows of 1939.1.1 and 1939.6.1 and
@@ -12961,8 +12976,18 @@ fn allocate(b: &BalanceIn, prev: Option<&AllocMemo>) -> AllocMemo {
                 }
                 let floor = if pass == 0 {
                     req[d]
-                } else if own_deadline && order.iter().position(|x| x == d) > Some(i) {
-                    deadline.get(d).copied().unwrap_or(0)
+                } else if pass == 1 && own_deadline && order.iter().position(|x| x == d) > Some(i) {
+                    // a starter keeps the row it was just given (no deadline line takes it back
+                    // the same solve)
+                    deadline
+                        .get(d)
+                        .copied()
+                        .unwrap_or(if is_starter(d) { req[d] } else { 0 })
+                } else if pass == 2 && starter {
+                    match scaled.get(d) {
+                        Some(f) => *f,
+                        None => continue,
+                    }
                 } else {
                     continue;
                 };
@@ -23368,6 +23393,79 @@ mod tests {
             !once.contains("state.act("),
             "balance_once posts no order itself"
         );
+    }
+
+    /// Seat 301 (s1pol 1939.10.01: 106 of 106 factories requested, 'no line makes
+    /// transport_plane_equipment' for the whole run): a dated row no line makes and no division
+    /// needs gets its factories from the deadline lines standing above their met deadline, and
+    /// the moves found its line.
+    #[test]
+    fn s1pol_a_starter_row_takes_from_deadlines_standing_inside_their_spread() {
+        let h = DONOR_HORIZON_DAYS;
+        let mut b = dated(
+            20,
+            vec![
+                pl(0, "infantry_equipment_1", 12, 12, 60.0),
+                pl(1, "artillery_equipment_1", 8, 8, 60.0),
+            ],
+            &[
+                // 1 a factory a day: 10.5 and 6.5 horizons of output: deadlines 11 and 7
+                ("infantry_equipment", 0.0, 12.0, 10.5 * h),
+                ("artillery_equipment", 0.0, 8.0, 6.5 * h),
+            ],
+        );
+        b.floors.insert("transport_plane_equipment".into(), 2);
+        b.floor_equipment.insert(
+            "transport_plane_equipment".into(),
+            "transport_plane_equipment_1".into(),
+        );
+        // the last solve held the deadline lines where they stand (12 and 8: inside the spread)
+        let prev = AllocMemo {
+            targets: [
+                ("infantry_equipment".to_string(), 12),
+                ("artillery_equipment".to_string(), 8),
+            ]
+            .into_iter()
+            .collect(),
+            ..Default::default()
+        };
+        let m = allocate(&b, Some(&prev));
+        assert_eq!(m.targets["transport_plane_equipment"], 2, "{:?}", m.why);
+        assert_eq!(m.targets["infantry_equipment"], 11, "{:?}", m.why);
+        assert_eq!(m.targets["artillery_equipment"], 7, "{:?}", m.why);
+        // the moves: the lowerings first, then the new line on the factories they freed
+        let mut acts = Vec::new();
+        for _ in 0..4 {
+            let Some(act) = alloc_act(&b, &m) else { break };
+            match &act {
+                BalanceAct::Set {
+                    index, factories, ..
+                } => {
+                    let l = b.lines.iter_mut().find(|l| l.index == *index).unwrap();
+                    l.requested = *factories;
+                    l.active = *factories;
+                }
+                BalanceAct::Add {
+                    equipment,
+                    factories,
+                    ..
+                } => b.lines.push(pl(2, equipment, *factories, 0, 10.0)),
+                other => panic!("{other:?}"),
+            }
+            acts.push(act);
+        }
+        assert!(
+            acts.iter().any(
+                |a| matches!(a, BalanceAct::Add { equipment, factories: 2, .. }
+                if equipment == "transport_plane_equipment_1")
+            ),
+            "{acts:?}"
+        );
+        // a line it already has is no starter: a deadline above it in priority may take it (w10f)
+        assert!(b
+            .lines
+            .iter()
+            .any(|l| l.equipment == "transport_plane_equipment_1"));
     }
 
     /// Builder 282: on the dated path the allocation is the one owner of the military factories:

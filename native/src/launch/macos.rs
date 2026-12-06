@@ -8785,12 +8785,44 @@ impl MacClock {
                     None => journal::Outcome::Unchanged(detail),
                 })
             };
+            let kind4 = || -> Result<Vec<(i32, i32, bool)>> {
+                Ok(
+                    ui::read(process, |r, i| armies::orders::group_orders(r, i, group))?
+                        .into_iter()
+                        .map(|(_, n)| (n.kind, n.id, n.executing))
+                        .collect(),
+                )
+            };
+            let before: Vec<i32> = kind4()?
+                .into_iter()
+                .filter(|o| o.0 == 4)
+                .map(|o| o.1)
+                .collect();
             let mut dispatch = || {
                 authority.authorize(token, &epoch)?;
                 let ch = route
                     .as_mut()
                     .ok_or_else(|| Error::new("in_process_unavailable", "no channel"))?;
-                let (o, r) = paradrop::drop(ch, group, source, target, &divisions, execute)?;
+                // the source post runs on the game's queue: the new order is read from the army
+                // for up to 3 s (S21-PARADROP t301p)
+                let mut new_order = || -> Result<Option<i32>> {
+                    for _ in 0..30 {
+                        if let Some(o) = paradrop::new_paradrop(&before, &kind4()?) {
+                            return Ok(Some(o));
+                        }
+                        crate::phase::sleep(std::time::Duration::from_millis(100));
+                    }
+                    Ok(None)
+                };
+                let (o, r) = paradrop::drop(
+                    ch,
+                    group,
+                    source,
+                    target,
+                    &divisions,
+                    execute,
+                    &mut new_order,
+                )?;
                 order.set(Some(o));
                 reply = r;
                 Ok(())
