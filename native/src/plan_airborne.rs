@@ -627,6 +627,107 @@ pub(super) fn lift_need(cfg: &Value, divisions: u64, weight: Option<f64>) -> u64
 /// The own fighter wings that may fly air superiority over region `r` for a drop: fighters
 /// (`fighter_type`, default the vanilla small_plane_airframe), not over `r` already, not in
 /// transfer, attached to no army.
+/// The strategic regions the game's paradrop check names as short of the air share (its line
+/// "... Air Superiority in next strategic regions: A, B"), as region ids by their names in
+/// hoi4_air_regions (the same localisation). Empty when the text names none.
+pub(super) fn path_regions(tools: &dyn Tools, says: &str) -> Vec<i64> {
+    let Some((_, tail)) = says.rsplit_once(':') else {
+        return Vec::new();
+    };
+    let names: Vec<String> = tail
+        .split([',', '|'])
+        .map(|n| n.trim().to_lowercase())
+        .filter(|n| !n.is_empty())
+        .collect();
+    if names.is_empty() {
+        return Vec::new();
+    }
+    let regions = tools
+        .call("hoi4_air_regions", &json!({}))
+        .unwrap_or(Value::Null);
+    let mut out: Vec<i64> = Vec::new();
+    for n in &names {
+        if let Some(id) = list(&regions, "regions")
+            .iter()
+            .find(|r| text(&r["name"]).to_lowercase() == *n)
+            .and_then(|r| r["region_id"].as_i64())
+        {
+            if !out.contains(&id) {
+                out.push(id);
+            }
+        }
+    }
+    out
+}
+
+/// Our free fighter wings shared over several regions (round robin by name), one air superiority
+/// order per region for the wings not already there (every 3 days at most).
+fn raise_air_over(
+    state: &mut State,
+    tools: &dyn Tools,
+    cfg: &Value,
+    air: &Value,
+    regions: &[i64],
+    lease: &str,
+    now: GameHour,
+) -> Option<String> {
+    if regions.is_empty() || state.skipped(now, "airborne", "air") {
+        return None;
+    }
+    state.skip(now, "airborne", "air", 3 * DAY);
+    let plan = share_fighters(air, cfg, regions);
+    if plan.is_empty() {
+        super::plan_manage::note(
+            state,
+            "airborne",
+            format!("the air over regions {regions:?} is below the drop's ratio and no fighter wing is free"),
+        );
+        return None;
+    }
+    let mut said = Vec::new();
+    for (r, wings) in plan {
+        let (ok, why) = state
+            .act(
+                tools,
+                lease,
+                "hoi4_air_mission",
+                json!({"wings": wings, "mission": "air_superiority", "region": r}),
+                "ab",
+            )
+            .unwrap_or_else(|e| (false, e.to_string()));
+        said.push(format!("{} to region {r}: {ok} {why}", wings.len()));
+    }
+    Some(format!(
+        "airborne: fighters over the drop's path (the game's check names these regions): {}",
+        said.join("; ")
+    ))
+}
+
+/// The fighter wings each region gets: every free fighter wing (as `fighters_for`, wherever it
+/// flies now) dealt round robin over `regions`; a wing already over its region is left alone.
+pub(super) fn share_fighters(air: &Value, cfg: &Value, regions: &[i64]) -> Vec<(i64, Vec<String>)> {
+    let kind = cfg["fighter_type"]
+        .as_str()
+        .unwrap_or("small_plane_airframe");
+    let mut wings: Vec<(&str, Option<i64>)> = list(air, "wings")
+        .iter()
+        .filter(|w| text(&w["aircraft_type"]).starts_with(kind))
+        .filter(|w| w["transfer_to_base_id"].is_null() && w["attached_army"].is_null())
+        .map(|w| (text(&w["wing"]), w["region"]["id"].as_i64()))
+        .filter(|(n, _)| !n.is_empty())
+        .collect();
+    wings.sort();
+    let mut out: Vec<(i64, Vec<String>)> = regions.iter().map(|r| (*r, Vec::new())).collect();
+    for (i, (name, now_over)) in wings.into_iter().take(48).enumerate() {
+        let slot = i % regions.len();
+        if now_over != Some(regions[slot]) {
+            out[slot].1.push(name.to_string());
+        }
+    }
+    out.retain(|(_, w)| !w.is_empty());
+    out
+}
+
 pub(super) fn fighters_for(air: &Value, cfg: &Value, r: i64) -> Vec<String> {
     let kind = cfg["fighter_type"]
         .as_str()
@@ -720,16 +821,24 @@ fn watch(
         .find(|o| text(&o["kind"]) == "paradrop")
         .cloned();
     let lift = lift_read(tools, &army);
+    // the game's own verdict (the plan button's tooltip, read in-process): what the order waits for
+    let ready = order.as_ref().and_then(|o| o["ready"].as_bool());
+    let says = order
+        .as_ref()
+        .map(|o| text(&o["game_says"]).to_string())
+        .unwrap_or_default();
     super::plan_manage::note(
         state,
         "airborne",
         format!(
-            "drop on {p}: {army} order {} executing {}, divisions in provinces {:?}",
+            "drop on {p}: {army} order {} executing {}, divisions in provinces {:?}; the game: ready {} '{}'",
             order.as_ref().map_or(json!(null), |o| o["id"].clone()),
             order
                 .as_ref()
                 .map_or(json!(null), |o| o["executing"].clone()),
-            lift.provinces
+            lift.provinces,
+            ready.map_or("unread".to_string(), |r| r.to_string()),
+            says
         ),
     );
     if order.is_none() || lift.provinces.contains(&p) {
@@ -738,6 +847,16 @@ fn watch(
             .done
             .retain(|k, _| !k.starts_with(&format!("airborne:watch:{p}:")));
         return None;
+    }
+    if ready == Some(false) {
+        // the game names the strategic regions on the path where our share is short: hold the
+        // air over each of them, not only the drop's region
+        let named = path_regions(tools, &says);
+        if !named.is_empty() {
+            let air = tools.call("hoi4_air", &json!({})).ok()?;
+            state.unskip("airborne", "air");
+            return raise_air_over(state, tools, cfg, &air, &named, lease, now);
+        }
     }
     let r = state.regions.get(&(s as i32)).copied()?;
     let seen = tools
@@ -1339,6 +1458,42 @@ mod tests {
         assert_eq!(
             fighters_for(&air, &json!({}), 5),
             vec!["JG 136".to_string()]
+        );
+    }
+
+    struct Regions;
+    impl Tools for Regions {
+        fn call(&self, _: &str, _: &Value) -> Result<Value> {
+            Ok(
+                json!({"regions": [{"region_id": 5, "name": "Benelux Region"},
+                                  {"region_id": 6, "name": "North-West Germany"}]}),
+            )
+        }
+    }
+
+    #[test]
+    fn s21v5_the_games_check_names_the_short_regions_on_the_path() {
+        // the paradrop check's tooltip (V4: the order sat 13 days with the air held over the drop's
+        // region only; the check reads every strategic region on the path from the base)
+        let says =
+            "To perform a Paradrop operation we must have more than 70% Air Superiority in next \
+                    strategic regions: North-West Germany, Benelux Region";
+        assert_eq!(path_regions(&Regions, says), vec![6, 5]);
+        assert!(path_regions(&Regions, "Paradrop is still preparing 3/7 days.").is_empty());
+        assert!(path_regions(&Regions, "").is_empty());
+        // the fighters dealt over both regions; a wing already over its share stays
+        let air = json!({"wings": [
+            {"wing": "JG 1", "aircraft_type": "small_plane_airframe_1", "region": {"id": 5},
+             "transfer_to_base_id": null, "attached_army": null},
+            {"wing": "JG 2", "aircraft_type": "small_plane_airframe_1", "region": {"id": 5},
+             "transfer_to_base_id": null, "attached_army": null},
+            {"wing": "JG 3", "aircraft_type": "small_plane_airframe_1", "region": {"id": 5},
+             "transfer_to_base_id": null, "attached_army": null},
+            {"wing": "LG", "aircraft_type": "transport_plane_equipment_1", "region": null,
+             "transfer_to_base_id": null, "attached_army": null}]});
+        assert_eq!(
+            share_fighters(&air, &json!({}), &[6, 5]),
+            vec![(6, vec!["JG 1".to_string(), "JG 3".to_string()])]
         );
     }
 

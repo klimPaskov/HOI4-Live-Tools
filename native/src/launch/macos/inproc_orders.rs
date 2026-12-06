@@ -41,6 +41,10 @@ pub(super) fn tree_nodes(tree: &Value) -> Result<Vec<(List, OrderNode)>> {
             states: Vec::new(),
             divisions: v["divisions"].as_u64().unwrap_or(0) as usize,
             children,
+            // seat 301: the game's own check, present when the module called it for this order
+            game_says: v["ready"]
+                .as_bool()
+                .map(|r| (r, v["game_says"].as_str().unwrap_or_default().to_string())),
         })
     }
     if tree["truncated"].as_bool() == Some(true) {

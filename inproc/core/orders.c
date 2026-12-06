@@ -38,6 +38,16 @@ static uint64_t fn_start(const scan_image *im, uint64_t a) {
     return im->fstarts[lo] <= a ? im->fstarts[lo] : 0;
 }
 
+/* an exact NUL-terminated string in __cstring (preceded by NUL): its address or 0 */
+static uint64_t cstr_find(const scan_image *im, const char *s) {
+    const uint8_t *b = scan_ptr(im, im->cstr_addr, im->cstr_size);
+    size_t n = strlen(s) + 1;
+    if (!b || im->cstr_size < n) return 0;
+    for (uint64_t i = 0; i + n <= im->cstr_size; i++)
+        if (b[i] == (uint8_t)s[0] && !memcmp(b + i, s, n) && (i == 0 || b[i - 1] == 0)) return im->cstr_addr + i;
+    return 0;
+}
+
 /* the target of a rel32 call/jmp whose 4-byte displacement starts at `at` */
 static uint64_t rel_target(uint64_t at, uint32_t disp) { return at + 4 + (int64_t)(int32_t)disp; }
 
@@ -121,6 +131,36 @@ int scan_orders_facts(const scan_image *im, orders_facts *f) {
         }
         if (sites != 1) { f->div_get_slot = f->div_alive_off = f->div_sub_off = 0; f->div_ui_site = 0; }
     }
+    /* 8. seat 301: the paradrop and naval-invasion "can execute" checks (each the one function naming its key), and
+     *    the kinds the game's own dispatcher sends to them */
+    {
+        static const char *const key[2] = {"NOT_PARADROP_PREPARED", "NAVAL_INVASION_LACK_PREPARATION"};
+        for (int k = 0; k < 2; k++) {
+            uint64_t s = cstr_find(im, key[k]), st2[4] = {0}, fs = 0;
+            unsigned ns2 = s ? lea_sites(im, s, st2, 4) : 0;
+            for (unsigned i = 0; i < ns2 && i < 4; i++) {
+                uint64_t a = fn_start(im, st2[i]);
+                if (!a || (fs && a != fs)) { fs = 0; break; }
+                fs = a;
+            }
+            const uint8_t *pb = fs ? scan_ptr(im, fs, 4) : NULL;
+            if (pb && pb[0] == 0x55 && pb[1] == 0x48 && pb[2] == 0x89 && pb[3] == 0xe5) f->ready_fn[k] = fs;
+        }
+        const uint8_t *t = scan_ptr(im, im->text_addr, im->text_size);
+        unsigned sites = 0;
+        for (uint64_t i = 0x20; t && f->ready_fn[1] && i + 5 <= im->text_size; i++) {
+            if (t[i] != 0xe8 || rel_target(im->text_addr + i + 1, (uint32_t)rds32(t + i + 1)) != f->ready_fn[1]) continue;
+            uint32_t cc[8];
+            if (!cmd_pmatch(t + i - 0x10, 0x15, "8b 47 B 83 f8 B 74 ?? 83 f8 B 75 ?? 48 89 df e8", cc, 8)) continue;
+            if (cc[0] != f->kind_off || cc[1] == cc[2]) continue;
+            /* the je of kind A lands on "mov rdi,rbx ; call check[0]" */
+            uint64_t ja = i - 0x10 + 8 + (uint64_t)(int64_t)(int8_t)t[i - 0x10 + 7];
+            if (ja + 8 > im->text_size || t[ja] != 0x48 || t[ja + 1] != 0x89 || t[ja + 2] != 0xdf || t[ja + 3] != 0xe8 ||
+                rel_target(im->text_addr + ja + 4, (uint32_t)rds32(t + ja + 4)) != f->ready_fn[0]) continue;
+            if (!sites++) { f->ready_kind[0] = (int32_t)cc[1]; f->ready_kind[1] = (int32_t)cc[2]; }
+        }
+        if (sites != 1) f->ready_kind[0] = f->ready_kind[1] = 0;
+    }
     f->ok = f->vt_order && f->lookup_fn && in_text(im, f->lookup_fn) && in_text(im, f->subtree_fn) && f->kind_off && f->owner_off &&
             f->id_off && f->exec_off == f->id_off + 4 && f->provs_off && f->provs_cnt == f->provs_off + 0xc && f->divs_off &&
             f->divs_cnt == f->divs_off + 0xc && f->child_cnt[0] == f->child_off[0] + 0xc && f->child_cnt[1] == f->child_off[1] + 0xc &&
@@ -141,11 +181,13 @@ const char *orders_facts_json(const orders_facts *f, char *buf, size_t n) {
     snprintf(buf, n,
              "{\"ok\":%s,\"vt_order\":\"0x%llx\",\"lookup\":\"0x%llx\",\"kind\":%u,\"owner\":%u,\"id\":%u,\"exec\":%u,"
              "\"lists\":[%u,%u,%u],\"children\":[%u,%u],\"provinces\":%u,\"divisions\":%u,\"blitz\":%u,\"withdraw\":%u,"
-             "\"drawer\":%u,\"lock\":%u,\"div_get_slot\":%u,\"div_alive\":%u,\"div_sub\":%u}",
+             "\"drawer\":%u,\"lock\":%u,\"div_get_slot\":%u,\"div_alive\":%u,\"div_sub\":%u,"
+             "\"ready_fn\":[\"0x%llx\",\"0x%llx\"],\"ready_kind\":[%d,%d]}",
              f->ok ? "true" : "false", (unsigned long long)f->vt_order, (unsigned long long)f->lookup_fn, f->kind_off,
              f->owner_off, f->id_off, f->exec_off, f->list_off[0], f->list_off[1], f->list_off[2], f->child_off[0],
              f->child_off[1], f->provs_off, f->divs_off, f->blitz_off, f->withdraw_off, f->drawer_off, f->lock_off,
-             f->div_get_slot, f->div_alive_off, f->div_sub_off);
+             f->div_get_slot, f->div_alive_off, f->div_sub_off, (unsigned long long)f->ready_fn[0],
+             (unsigned long long)f->ready_fn[1], f->ready_kind[0], f->ready_kind[1]);
     return buf;
 }
 
@@ -162,6 +204,27 @@ static void w(wbuf *b, const char *fmt, ...) {
     b->at += (size_t)k;
 }
 
+static orders_why g_why;
+void orders_set_why(orders_why why) { g_why = why; }
+
+void orders_plain_text(const char *in, size_t len, char *out, size_t n) {
+    size_t o = 0;
+    if (!n) return;
+    for (size_t i = 0; i < len && o + 4 < n; i++) {
+        unsigned char c = (unsigned char)in[i];
+        if (c == 0x11 || c == 0xa7) { i++; continue; }           /* a colour code and its letter */
+        if (c == 0xc2 && i + 1 < len && (unsigned char)in[i + 1] == 0xa7) { i += 2; continue; } /* the same in UTF-8 */
+        if (c == '\n') { if (o && out[o - 1] != ' ') out[o++] = ' '; if (o) { out[o++] = '|'; out[o++] = ' '; } continue; }
+        if (c == '"') c = '\'';
+        if (c == '\\') c = '/';
+        if (c < 0x20 || c > 0x7e) continue;
+        if (c == ' ' && o && out[o - 1] == ' ') continue;
+        out[o++] = (char)c;
+    }
+    while (o && (out[o - 1] == ' ' || out[o - 1] == '|')) o--;
+    out[o] = 0;
+}
+
 /* a CPdxArray header {data, capacity, size}: data at off, size at cnt */
 static int arr(orders_rd rd, uint64_t obj, uint32_t off, uint32_t cnt, uint64_t *data, int32_t *size) {
     return rd(obj + off, data, 8) && rd(obj + cnt, size, 4) && *size >= 0 && *size < 100000;
@@ -174,9 +237,15 @@ static int node_json(const orders_facts *f, orders_rd rd, uint64_t vt, uint64_t 
         !rd(o + f->withdraw_off, &wd, 1) || !rd(o + f->drawer_off, &drawer, 8) || !rd(o + f->lock_off, &lock, 8))
         return -1;
     int count = 1;
-    w(b, "{\"order\":\"0x%llx\",\"kind\":%d,\"id\":%d,\"executing\":%s,\"blitz\":%s,\"withdraw\":%s,\"locked\":%s,\"drawer\":\"0x%llx\",\"provinces\":[",
+    w(b, "{\"order\":\"0x%llx\",\"kind\":%d,\"id\":%d,\"executing\":%s,\"blitz\":%s,\"withdraw\":%s,\"locked\":%s,\"drawer\":\"0x%llx\",",
       (unsigned long long)o, kind, id, ex ? "true" : "false", bl ? "true" : "false", wd ? "true" : "false", lock ? "true" : "false",
       (unsigned long long)drawer);
+    if (g_why) { /* seat 301: the game's own verdict, the plan button's tooltip */
+        char says[400]; says[0] = 0;
+        int r = g_why(o, kind, says, sizeof says);
+        if (r >= 0) w(b, "\"ready\":%s,\"game_says\":\"%s\",", r ? "true" : "false", says);
+    }
+    w(b, "\"provinces\":[");
     if (!arr(rd, o, f->provs_off, f->provs_cnt, &data, &size)) return -1;
     for (int32_t i = 0; i < size && i < 4096; i++) { int32_t pv = 0; if (!rd(data + 4 * (uint64_t)i, &pv, 4)) return -1; w(b, "%s%d", i ? "," : "", pv); }
     if (!arr(rd, o, f->divs_off, f->divs_cnt, &data, &size)) return -1;

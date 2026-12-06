@@ -40,6 +40,9 @@ pub(crate) struct OrderNode {
     pub states: Vec<i32>,
     pub divisions: usize,
     pub children: Vec<OrderNode>,
+    /// seat 301: the game's own verdict on a paradrop or naval-invasion order (the in-process read
+    /// calls the check the plan button's tooltip calls): ready, and the tooltip's reasons.
+    pub game_says: Option<(bool, String)>,
 }
 
 /// The list an order sits in: the group's top orders or one of its two defensive lists.
@@ -107,6 +110,10 @@ pub(crate) fn order_json(
     let kind = kind_name(node.kind, list);
     let mut row = json!({"kind": kind, "id": node.id, "executing": node.executing,
                          "divisions": node.divisions});
+    if let Some((ready, says)) = &node.game_says {
+        row["ready"] = json!(ready);
+        row["game_says"] = json!(says);
+    }
     if node.kind == 5 {
         row["states"] = json!(node.states);
     } else {
@@ -172,6 +179,7 @@ fn node(r: &Reader<'_>, image: u64, order: u64, depth: usize) -> Result<OrderNod
         states: i32_array(r, order + f(STATES)?, 1024)?,
         divisions: r.array_header(order + f(DIVISIONS)?)?.2,
         children: Vec::new(),
+        game_says: None,
     };
     if depth < 3 {
         let (_, data, count) = r.array_header(order + f(CHILDREN)?)?;

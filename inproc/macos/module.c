@@ -2900,6 +2900,36 @@ typedef struct {
 static void jobo_release(jobo_t *j) {
     if (__atomic_sub_fetch(&j->refs, 1, __ATOMIC_ACQ_REL) == 0) { dispatch_release(j->done); free(j->out); free(j); }
 }
+/* seat 301 (6 Dec): the game's own "can this order execute" check, called the way the plan button's tooltip calls it:
+ * check(order, &text) with an empty libc++ std::string (24 zero bytes is the empty short form); the game appends its
+ * reasons (NOT_PARADROP_PREPARED, PARADROP_PLANES_REQUIRED, PARADROP_INVASION_CAN_NOT_TRANSFER; the invasion's lack of
+ * transports / preparation / transfer) and returns 1 when the order may execute. Main thread only (run_jobo, between
+ * frames, the same point the read itself runs); a pure check: it reads the game state and writes only the string. A
+ * long string's buffer goes back through the operator delete the game itself uses. */
+typedef unsigned char (*ready_check_fn)(void *, void *);
+static int module_why(uint64_t order, int32_t kind, char *out, size_t n) {
+    const orders_facts *of = &g_t.st2.orders;
+    int k = -1;
+    for (int i = 0; i < 2; i++) if (of->ready_kind[i] > 0 && kind == of->ready_kind[i] && of->ready_fn[i]) k = i;
+    /* ready_kind[0] = the kind the dispatcher sends to the paradrop check (ready_fn[0]), [1] to the invasion's */
+    if (k < 0) return -1;
+    uint64_t fn = of->ready_fn[k] + (uint64_t)g_slide;
+    if (!code_ptr(fn)) return -1;
+    unsigned char s[24]; memset(s, 0, sizeof s);
+    unsigned char ok = ((ready_check_fn)(uintptr_t)fn)((void *)(uintptr_t)order, s);
+    const char *txt; size_t len; char *heap = NULL;
+    if (s[0] & 1) { memcpy(&len, s + 8, 8); memcpy(&heap, s + 16, 8); txt = heap; }
+    else { len = s[0] >> 1; txt = (const char *)s + 1; }
+    if (!txt || len > 1 << 16) len = 0;
+    orders_plain_text(txt ? txt : "", len, out, n);
+    if (heap) {
+        static void (*del)(void *);
+        if (!del) del = (void (*)(void *))dlsym(RTLD_DEFAULT, "_ZdlPv");
+        if (del) del(heap);
+    }
+    return ok ? 1 : 0;
+}
+
 static void run_jobo(void *ctx) {
     jobo_t *j = (jobo_t *)ctx;
     const cmd_type *dt = stage2_find(&g_t.st2, "orders.delete");
@@ -2924,7 +2954,9 @@ static void run_jobo(void *ctx) {
             if (!j->ok) snprintf(j->reason, sizeof j->reason, "a front is not what the facts say (nothing guessed)");
         }
     } else {
+        orders_set_why(module_why); /* main thread only: set for this read, cleared after */
         j->n = orders_tree_json(&g_t.st2.orders, sread, g_t.st2.orders.vt_order + (uint64_t)g_slide, j->group, j->out, j->cap);
+        orders_set_why(NULL);
         j->ok = j->n >= 0;
         if (!j->ok) snprintf(j->reason, sizeof j->reason, "an order is not what the facts say (nothing guessed)");
     }

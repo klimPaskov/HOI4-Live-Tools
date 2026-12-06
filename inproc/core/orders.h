@@ -42,6 +42,13 @@ typedef struct {
      * front tool's loop (1.20.1.0 0x1025bc25b; one site in 1.19.4.1, 1.20.0.0 and 1.20.1.0). 0 = not found. */
     uint32_t div_get_slot, div_alive_off, div_sub_off;
     uint64_t div_ui_site;
+    /* seat 301 (6 Dec): the game's own "can this order execute" checks, the ones that write the plan button's
+     * tooltip: bool check(COrderInstance *, std::string *tooltip or NULL). [0] the paradrop order's (the only
+     * function that names "NOT_PARADROP_PREPARED"), [1] the naval invasion's (the only one that names
+     * "NAVAL_INVASION_LACK_PREPARATION"); ready_kind[] = the order kinds the game's own dispatcher sends to each
+     * ("cmp [order+kind],A ; je ; cmp [order+kind],B ; jne ; call check[1]"). 0 = not found (no "game_says"). */
+    uint64_t ready_fn[2];
+    int32_t ready_kind[2];
     char evidence[480];
 } orders_facts;
 
@@ -57,6 +64,15 @@ typedef int (*orders_rd)(uint64_t addr, void *buf, size_t n);
  * "children":[node...],"target_copies":[node...]}. vt_order_slid = the vtable as loaded. Returns the number of orders
  * read, or -1 when an object is not what the facts say (a wrong vtable: nothing is guessed). */
 int orders_tree_json(const orders_facts *f, orders_rd rd, uint64_t vt_order_slid, uint64_t group, char *out, size_t n);
+
+/* seat 301: the game's own verdict on an order, set by the module (main thread only). It returns -1 when the order's
+ * kind has no check, else 1 ready / 0 not, with the tooltip text (plain ASCII, JSON-safe) in out. When set, a node
+ * whose kind has a check also carries "ready":b,"game_says":"..." (the plan button's "cannot execute" reasons). */
+typedef int (*orders_why)(uint64_t order, int32_t kind, char *out, size_t n);
+void orders_set_why(orders_why why);
+/* the tooltip a check wrote (a libc++ std::string's bytes) as plain JSON-safe ASCII: colour codes (0xA7 + one char,
+ * 0x11 + one char), icon names and other non-ASCII bytes dropped, newlines as " | ", quotes as '. */
+void orders_plain_text(const char *in, size_t len, char *out, size_t n);
 
 /* An order of `group` by id, read the way the game's lookup walks (lists, then each subtree; depth <= 4).
  * Returns the order address or 0. The module calls the game's own lookup instead; this one serves the offline test
