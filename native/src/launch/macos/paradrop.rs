@@ -201,9 +201,15 @@ mod tests {
             .filter(|o| o.0 == 4)
             .map(|o| o.1)
             .collect();
-        assert_eq!(new_paradrop(&before, &[(2, 5, false), (4, 162, false)]), Some(162));
+        assert_eq!(
+            new_paradrop(&before, &[(2, 5, false), (4, 162, false)]),
+            Some(162)
+        );
         // the retry: 162 stood already, 163 is the new one
-        assert_eq!(new_paradrop(&[162], &[(4, 162, false), (4, 163, false)]), Some(163));
+        assert_eq!(
+            new_paradrop(&[162], &[(4, 162, false), (4, 163, false)]),
+            Some(163)
+        );
         assert_eq!(new_paradrop(&[162], &[(4, 162, false)]), None);
     }
 

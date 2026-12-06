@@ -12902,7 +12902,9 @@ fn allocate(b: &BalanceIn, prev: Option<&AllocMemo>) -> AllocMemo {
     // its spread stands (below): the floor a starter row's donors keep
     let scaled: HashMap<String, i64> = raw.iter().map(|(a, (f, _))| (a.clone(), *f)).collect();
     let is_starter = |x: &str| {
-        !divisional(x) && row_of(x).is_some_and(|n| n > 0) && !b.lines.iter().any(|l| l.archetype == x)
+        !divisional(x)
+            && row_of(x).is_some_and(|n| n > 0)
+            && !b.lines.iter().any(|l| l.archetype == x)
     };
     let mut hold: HashMap<String, i64> = HashMap::new();
     let mut deadline: HashMap<String, i64> = HashMap::new();
@@ -12974,8 +12976,7 @@ fn allocate(b: &BalanceIn, prev: Option<&AllocMemo>) -> AllocMemo {
                 }
                 let floor = if pass == 0 {
                     req[d]
-                } else if pass == 1 && own_deadline && order.iter().position(|x| x == d) > Some(i)
-                {
+                } else if pass == 1 && own_deadline && order.iter().position(|x| x == d) > Some(i) {
                     // a starter keeps the row it was just given (no deadline line takes it back
                     // the same solve)
                     deadline
@@ -23454,8 +23455,10 @@ mod tests {
             acts.push(act);
         }
         assert!(
-            acts.iter().any(|a| matches!(a, BalanceAct::Add { equipment, factories: 2, .. }
-                if equipment == "transport_plane_equipment_1")),
+            acts.iter().any(
+                |a| matches!(a, BalanceAct::Add { equipment, factories: 2, .. }
+                if equipment == "transport_plane_equipment_1")
+            ),
             "{acts:?}"
         );
         // a line it already has is no starter: a deadline above it in priority may take it (w10f)

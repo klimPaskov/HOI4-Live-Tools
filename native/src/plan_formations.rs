@@ -1080,13 +1080,12 @@ fn merge_and_lead(
     let led = |a: &Value| {
         let n = a["division_count"].as_u64().unwrap_or(0);
         n >= min_general
-            || (n > 0
-                && super::plan_airborne::is_airborne_army(&*state, plan, text(&a["army"])))
+            || (n > 0 && super::plan_airborne::is_airborne_army(&*state, plan, text(&a["army"])))
     };
     let leaderless: Vec<(String, Option<String>)> = armies
         .iter()
         .filter(|a| a["commander"].is_null())
-        .filter(|a| led(*a))
+        .filter(|a| led(a))
         .map(|a| text(&a["army"]).to_string())
         .filter(|n| !state.skipped(now, "cgen", n))
         .filter(|n| !state.done.contains_key(&format!("cgenstop:{n}")))
@@ -1103,7 +1102,7 @@ fn merge_and_lead(
         let resting: Vec<String> = armies
             .iter()
             .filter(|a| a["commander"].is_null())
-            .filter(|a| led(*a))
+            .filter(|a| led(a))
             .map(|a| text(&a["army"]).to_string())
             .collect();
         let line = if resting.is_empty() {

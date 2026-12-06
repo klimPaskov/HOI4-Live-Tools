@@ -285,13 +285,7 @@ pub(super) fn lift_choice(
     let Some(first) = bases.first() else {
         return Lift::Wait("no own air base in the rule's from_states".into());
     };
-    let at = |s: i64| -> i64 {
-        wings
-            .iter()
-            .filter(|w| w.2 == s)
-            .map(|w| w.1)
-            .sum::<i64>()
-    };
+    let at = |s: i64| -> i64 { wings.iter().filter(|w| w.2 == s).map(|w| w.1).sum::<i64>() };
     // the drop base: the one holding most transports already, else the roomiest
     let dest = bases
         .iter()
@@ -301,10 +295,7 @@ pub(super) fn lift_choice(
     if here >= need {
         return Lift::Ready(dest);
     }
-    let free = bases
-        .iter()
-        .find(|b| b.0 == dest)
-        .map_or(0, |b| b.1);
+    let free = bases.iter().find(|b| b.0 == dest).map_or(0, |b| b.1);
     let mut room = free;
     let away: Vec<String> = wings
         .iter()
@@ -368,9 +359,7 @@ fn stage(
         .collect();
     let mut army = army_of(state, cfg);
     let mut notes: Vec<String> = Vec::new();
-    if sizes.get(&army).copied().unwrap_or(0) == 0
-        && !state.done.contains_key("airborne:noarmy")
-    {
+    if sizes.get(&army).copied().unwrap_or(0) == 0 && !state.done.contains_key("airborne:noarmy") {
         let templates = airborne_templates(plan, &hint);
         if templates.is_empty() {
             super::plan_manage::note(
@@ -917,27 +906,47 @@ mod tests {
                          {"template": "Inf", "armies": ["Armee Nord"]}]});
         let t = airborne_templates(&plan, "Fliegerdivision 7");
         assert_eq!(t, vec!["FJ".to_string(), "FJ2".to_string()]);
-        let sizes: HashMap<String, u64> = [("West Nord".to_string(), 12), ("Army 9".to_string(), 1)]
-            .into_iter()
-            .collect();
+        let sizes: HashMap<String, u64> =
+            [("West Nord".to_string(), 12), ("Army 9".to_string(), 1)]
+                .into_iter()
+                .collect();
         let none = HashMap::new();
         // nothing trained yet
-        assert!(matches!(form_choice(&t, &[d("1", "Inf", "West Nord", 56)], &sizes, &none, &[]),
-            Form::Wait(_)));
+        assert!(matches!(
+            form_choice(&t, &[d("1", "Inf", "West Nord", 56)], &sizes, &none, &[]),
+            Form::Wait(_)
+        ));
         // the trainee went into a strike army: carved out of it
-        let divs = [d("1", "Inf", "West Nord", 56), d("2", "FJ", "West Nord", 56)];
-        assert_eq!(form_choice(&t, &divs, &sizes, &none, &[]),
-            Form::Carve("West Nord".into(), vec!["2".into()]));
+        let divs = [
+            d("1", "Inf", "West Nord", 56),
+            d("2", "FJ", "West Nord", 56),
+        ];
+        assert_eq!(
+            form_choice(&t, &divs, &sizes, &none, &[]),
+            Form::Carve("West Nord".into(), vec!["2".into()])
+        );
         // an army of it alone becomes the airborne army, unless another role holds it
         let divs = [d("3", "FJ2", "Army 9", 56)];
-        assert_eq!(form_choice(&t, &divs, &sizes, &none, &[]), Form::Bind("Army 9".into()));
-        assert!(matches!(form_choice(&t, &divs, &sizes, &none, &["Army 9".into()]), Form::Wait(_)));
+        assert_eq!(
+            form_choice(&t, &divs, &sizes, &none, &[]),
+            Form::Bind("Army 9".into())
+        );
+        assert!(matches!(
+            form_choice(&t, &divs, &sizes, &none, &["Army 9".into()]),
+            Form::Wait(_)
+        ));
         // loose, alone in its state: a new army there; beside other loose divisions: the route first
         let divs = [d("4", "FJ", "", 56)];
         let loose: HashMap<i64, u64> = [(56, 1)].into_iter().collect();
-        assert_eq!(form_choice(&t, &divs, &sizes, &loose, &[]), Form::Create(56));
+        assert_eq!(
+            form_choice(&t, &divs, &sizes, &loose, &[]),
+            Form::Create(56)
+        );
         let crowded: HashMap<i64, u64> = [(56, 3)].into_iter().collect();
-        assert!(matches!(form_choice(&t, &divs, &sizes, &crowded, &[]), Form::Wait(_)));
+        assert!(matches!(
+            form_choice(&t, &divs, &sizes, &crowded, &[]),
+            Form::Wait(_)
+        ));
     }
 
     #[test]
@@ -964,23 +973,38 @@ mod tests {
             Lift::Rebase(vec!["KGzbV 1".into()], 56)
         );
         // on its way: wait; arrived: ready
-        assert!(matches!(lift_choice(&[w("KGzbV 1", 80, 64, true)], &bases, 0, 50), Lift::Wait(_)));
-        assert_eq!(lift_choice(&[w("KGzbV 1", 80, 57, false)], &bases, 0, 50), Lift::Ready(57));
+        assert!(matches!(
+            lift_choice(&[w("KGzbV 1", 80, 64, true)], &bases, 0, 50),
+            Lift::Wait(_)
+        ));
+        assert_eq!(
+            lift_choice(&[w("KGzbV 1", 80, 57, false)], &bases, 0, 50),
+            Lift::Ready(57)
+        );
         // none: a wing from the reserve when the reserve holds what is short
         assert_eq!(lift_choice(&[], &bases, 60, 50), Lift::Found(56, 50));
         assert!(matches!(lift_choice(&[], &bases, 20, 50), Lift::Wait(_)));
         // two divisions (90): the 50 at the base and 40 more founded there
-        assert_eq!(lift_choice(&[w("A", 50, 56, false)], &bases, 45, 90), Lift::Found(56, 40));
+        assert_eq!(
+            lift_choice(&[w("A", 50, 56, false)], &bases, 45, 90),
+            Lift::Found(56, 40)
+        );
         // no base in from_states
         assert!(matches!(lift_choice(&[], &[], 100, 50), Lift::Wait(_)));
     }
 
     #[test]
     fn the_tools_own_refusals_end_the_rule_a_game_refusal_skips_the_target() {
-        assert!(ends_the_rule("paradrop_unvalidated: hoi4_paradrop runs through the in-process module only"));
-        assert!(ends_the_rule("in_process_unavailable: the module's orders2 family is not serving"));
+        assert!(ends_the_rule(
+            "paradrop_unvalidated: hoi4_paradrop runs through the in-process module only"
+        ));
+        assert!(ends_the_rule(
+            "in_process_unavailable: the module's orders2 family is not serving"
+        ));
         assert!(ends_the_rule("fair_rule_refused: fair.paradrops: ..."));
-        assert!(!ends_the_rule("paradrop_refused: the game's own check refused the drop province"));
+        assert!(!ends_the_rule(
+            "paradrop_refused: the game's own check refused the drop province"
+        ));
     }
 
     struct Fake {
@@ -1024,17 +1048,30 @@ mod tests {
         state.military.air_share.insert(3, (0.1, now));
         let mut said = Vec::new();
         for k in 0..10 {
-            if let Some(line) = airborne_step(&mut state, &tools, &plan, "l", now + k * DAY).unwrap() {
+            if let Some(line) =
+                airborne_step(&mut state, &tools, &plan, "l", now + k * DAY).unwrap()
+            {
                 said.push(line);
             }
         }
-        let drops = tools.calls.borrow().iter().filter(|n| *n == "hoi4_paradrop").count();
+        let drops = tools
+            .calls
+            .borrow()
+            .iter()
+            .filter(|n| *n == "hoi4_paradrop")
+            .count();
         assert_eq!(drops, 1, "{said:?}");
         assert!(state.done.contains_key("airborne:off"));
-        assert!(said.iter().any(|l| l.contains("off for the run")), "{said:?}");
+        assert!(
+            said.iter().any(|l| l.contains("off for the run")),
+            "{said:?}"
+        );
         // the rule is silent afterwards: no read, no order
         let before = tools.calls.borrow().len();
-        assert_eq!(airborne_step(&mut state, &tools, &plan, "l", now + 20 * DAY).unwrap(), None);
+        assert_eq!(
+            airborne_step(&mut state, &tools, &plan, "l", now + 20 * DAY).unwrap(),
+            None
+        );
         assert_eq!(tools.calls.borrow().len(), before);
     }
 }
