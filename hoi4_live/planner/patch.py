@@ -38,7 +38,8 @@ STRATEGY_KEYS = {"goal", "phases", "checkpoints", "focus_deadlines", "horizons",
 OPS = ("extend", "replace_tail", "set", "add", "remove")
 # Lists whose items carry an `id` in the schema (the executor keys its memory on it); an added item gets one.
 ID_KEYS = {"construction_plan", "politics", "templates", "designs", "diplomacy", "army_group", "hold_targets",
-           "invasions", "doctrines", "trade", "contingencies", "checkpoints", "phases", "horizons"}
+           "invasions", "doctrines", "trade", "contingencies", "checkpoints", "phases", "horizons", "goals",
+           "operations"}
 
 
 class PatchError(ValueError):
@@ -53,8 +54,9 @@ def is_strategy(key):
     return key in STRATEGY_KEYS or _root(key) in STRATEGY_KEYS
 
 
-def shape_errors(patch):
-    """Why the patch's shape is refused ([] when it is fine)."""
+def shape_errors(patch, allowed=None):
+    """Why the patch's shape is refused ([] when it is fine). `allowed`: the top-level keys this kind of update
+    may change in place of DETAIL_KEYS and STRATEGY_KEYS (a continuous-planning stage, stage.py)."""
     if not isinstance(patch, dict) or not isinstance(patch.get("ops"), list):
         return ["a patch is an object with an ops list"]
     out = []
@@ -66,6 +68,11 @@ def shape_errors(patch):
         key = op["key"]
         if key == "war" and op["op"] == "set":
             out.append("ops[%d]: war is changed by its sub-keys (war.supply_floor, ...), never as a whole" % i)
+        elif allowed is not None and _root(key) not in allowed:
+            out.append("ops[%d]: %s is not a key this update may change" % (i, key))
+        elif allowed is not None:
+            if not escalated or not str(patch.get("reason") or "").strip():
+                out.append("ops[%d]: %s: a stage is an escalated update with a reason" % (i, key))
         elif is_strategy(key):
             if not escalated or not str(patch.get("reason") or "").strip():
                 out.append("ops[%d]: %s is a strategy key: only an escalated update with a reason may change it"
@@ -113,9 +120,9 @@ def _done(item, done):
     return False
 
 
-def apply(plan, patch, done=(), new_id=None):
+def apply(plan, patch, done=(), new_id=None, allowed=None):
     """A new plan with the patch's operations applied; raises PatchError with every reason it cannot."""
-    errors = shape_errors(patch)
+    errors = shape_errors(patch, allowed)
     if errors:
         raise PatchError("; ".join(errors))
     out = copy.deepcopy(plan)

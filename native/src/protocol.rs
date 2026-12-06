@@ -1693,6 +1693,16 @@ impl Server {
                                 false,
                                 json!({"reason": reason, "mode": "quick", "by": "player"}),
                             );
+                            // continuous planning on (plan key `continuous`, seat 303): the
+                            // request goes to the stage writer, which answers with a new stage
+                            // merged while the game runs (feed plan_revised or stage_refused)
+                            if crate::plan_run::stage_ask(&path, &reason)? {
+                                return Ok(json!({"recorded": true, "applied": false, "reason": reason,
+                                    "executor_changed": false, "stage_requested": true,
+                                    "why_not_applied": "the stage writer answers it in the background; the plan in force runs until then",
+                                    "act_now": "to change what the executor does now, change the plan itself with {op:set, plan:{<key>: <value>}}, or give the order with the domain's own tool",
+                                    "next": "keep playing the plan in force; the answer arrives as the feed change plan_revised (re-read the goals and plan.brief.md) or stage_refused"}));
+                            }
                             // NOT APPLIED, SAID SO (seat 300): a request changes nothing the
                             // executor does until a revised plan arrives; the reply says it in
                             // typed fields and names the means that act now (c13w2, 6 Dec 2026:

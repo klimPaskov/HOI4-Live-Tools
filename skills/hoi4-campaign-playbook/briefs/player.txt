@@ -59,7 +59,14 @@ hoi4_observe in the loop (the wait reply carries `now`).
     event_opened             -> the plan's rule answers it within a game day; an event the plan does not
                                 name: hoi4_events once, then hoi4_event_choose by the brief's rule, at once
     checkpoint_missed        -> when the brief's action for it is `revise`: one request_revision; log it
-    plan_revised             -> re-read {RUN}/plan.brief.md once; drop items it no longer lists
+    plan_revised             -> re-read {RUN}/plan.brief.md once; drop items it no longer lists. With
+                                continuous planning on (plan key continuous) it also brings the next stage:
+                                hoi4_plan get once for the new goals[] and their by dates; the executor
+                                already follows the new rows
+    stage_due                -> nothing: the stage writer is writing the next stage; keep playing
+    stage_refused            -> log one line; the plan in force runs on and the stage is asked again later.
+                                When the current stage is clearly over early (its enemies out before the
+                                rows say so), one request_revision with the evidence asks for the next one
     goal_at_risk / phase_changed / contingency_triggered / army_gone -> log one line
     peace_conference_opened  -> follow the brief's peace items
  E. Your items from the brief, at their dates, in the same batch as C.

@@ -384,6 +384,11 @@ mod plan_logistics;
 // the run monitor's open issues and lessons (docs/dev/MONITORING.md)
 #[path = "plan_issues.rs"]
 mod plan_issues;
+// Continuous planning: the next stage written and merged while the game runs (plan key
+// `continuous`, seat 303)
+#[path = "plan_stage.rs"]
+mod plan_stage;
+pub use plan_stage::ask as stage_ask;
 // Game speed by the war the country manages (peace 3, a war to manage 2; a human's choice kept).
 #[path = "plan_speed.rs"]
 mod plan_speed;
@@ -970,6 +975,8 @@ pub struct State {
     sched: Sched,
     /// The run monitor's open issues and the lessons (read from files; never persisted).
     issues: plan_issues::Issues,
+    /// Continuous planning: the open stage request, its rest and the digest block.
+    stage: plan_stage::Stage,
     /// The pass scheduler (`lanes_tick`).
     round: Round,
     /// armies on direct move orders (their battle plan did not advance)
@@ -1978,6 +1985,7 @@ impl Default for State {
             war_since: HashMap::new(),
             sched: Sched::default(),
             issues: plan_issues::Issues::default(),
+            stage: plan_stage::Stage::default(),
             round: Round::default(),
             war_move: HashSet::new(),
             war_rest: HashMap::new(),
@@ -3774,6 +3782,11 @@ fn tick_inner(
     // context per tick: every read behind a predicate happens at most once.
     state.pcache = None;
     let merged = strategy_step(state, tools, plan, now);
+    // continuous planning (reads only): the next stage asked for when this one is finished
+    plan_stage::step(state, tools, plan, now);
+    if !state.stage.summary.is_null() && state.strategy.summary.is_object() {
+        state.strategy.summary["continuous"] = state.stage.summary.clone();
+    }
     let plan = merged.as_ref().unwrap_or(plan);
     // production lines whose `until` held close from that day (read as remove rows)
     let ended = production_until(state, tools, plan, now);
@@ -18052,6 +18065,16 @@ pub fn read_plan(path: &Path) -> Result<Value> {
 
 /// Merge `changes` into the plan file (a null value removes a key) and return it.
 pub fn merge_plan(path: &Path, changes: &Map<String, Value>) -> Result<Value> {
+    let _guard = PLAN_WRITE.lock().unwrap_or_else(|p| p.into_inner());
+    merge_plan_locked(path, changes)
+}
+
+/// One writer of plan.json at a time in this process: the player's `hoi4_plan {op:set}` and a
+/// continuous-planning stage (plan_stage.rs) never interleave a read-modify-write.
+static PLAN_WRITE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+/// `merge_plan` with `PLAN_WRITE` already held.
+fn merge_plan_locked(path: &Path, changes: &Map<String, Value>) -> Result<Value> {
     let mut plan = read_plan(path)?;
     let object = plan
         .as_object_mut()
@@ -18318,7 +18341,10 @@ pub fn run(
     if let Some(dir) = plan_path.parent() {
         state.issues.set_run_dir(dir);
     }
+    state.stage.path = Some(plan_path.to_path_buf());
     let reason = loop {
+        // a next stage written outside the runtime is merged before the plan is read
+        plan_stage::apply_pending(state, plan_path, state.last_hour);
         let plan = read_plan(plan_path)?;
         let now = game_hour(state, tools);
         if !state.persist.restored && now > 0 {

@@ -31,8 +31,8 @@
     },
     "goals": {
       "type": "array",
-      "x-owner": "player",
-      "description": "what this run is for, in order: the human's roleplay goals first (they override FAIR rules), then the campaign aims; the generator of a plan family reads it and the trace lint (scripts/hoi4facts/lint_trace.py) checks that each goal has a source and that `constraints` agrees with it",
+      "x-owner": "executor",
+      "description": "what this run is for, in order: the human's roleplay goals first (they override FAIR rules), then the campaign aims; the generator of a plan family reads it and the trace lint (scripts/hoi4facts/lint_trace.py) checks that each goal has a source and that `constraints` agrees with it. With continuous.enabled the executor judges each row's `done` (native/src/plan_stage.rs): when every judgeable row holds the next stage is asked for; a stage adds rows with source `stage`",
       "items": {
         "type": "object",
         "required": [
@@ -53,7 +53,8 @@
               "fair",
               "meta",
               "computed",
-              "default"
+              "default",
+              "stage"
             ],
             "description": "who set it: a roleplay goal outranks FAIR"
           },
@@ -77,6 +78,26 @@
           }
         }
       }
+    },
+    "continuous": {
+      "type": "object",
+      "x-owner": "executor",
+      "description": "continuous planning (native/src/plan_stage.rs, hoi4_live/planner/stage.py, docs/dev/ROLLING_PLAN.md section 8): when every goals[] row with a done predicate holds, the goal is reached or the player asks with hoi4_plan request_revision, the executor writes RUN/stage/request-<n>.json; the stage writer answers with the next stage toward end_goal and the executor merges it while the game runs. Off unless enabled is true",
+      "properties": {
+        "enabled": {
+          "type": "boolean"
+        },
+        "end_goal": {
+          "type": "string",
+          "description": "the standing end goal the stages work toward (default world_conquest)"
+        },
+        "retry_days": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "game days a refused or unanswered stage rests before it is asked for again (default 30)"
+        }
+      },
+      "additionalProperties": false
     },
     "constraints": {
       "type": "object",
