@@ -573,7 +573,12 @@ pub(super) fn step(
         .copied()
         .filter(|d| now / 24 - d < HEAVY_WINDOW / 24)
         .collect();
-    let heavy_sustained = preparing || window.len() >= HEAVY_DAYS;
+    // STARVED LANES HOLD THE RULE'S SPEED (COORDINATOR 6, 6 Dec 2026: c11s rose to 4-5 'in a
+    // stretch without heavy work' with 49 lanes starved): work the executor has not reached is
+    // work under way; while any pass lane is starved the speed never rises, and 4 or 5 drops back
+    // to the phase's speed at once
+    let starved = super::starved_lanes(state, now);
+    let heavy_sustained = preparing || window.len() >= HEAVY_DAYS || starved > 0;
     // a human in the game (multiplayer, a human host, or a speed a human chose in this run):
     // only the human may choose speed 5. The executor is alone only when the plan says so
     // (`speed.alone`, set by an unattended harness) and no human's speed change was seen.
@@ -627,7 +632,9 @@ pub(super) fn step(
     };
     // why a faster speed is not taken now (the hold's reason, logged at every hold: bu193c ran
     // at 3 from 09.01 to 11.27 with no line saying why)
-    let held_by = if !calm.dwell_over {
+    let held_by = if starved > 0 {
+        "lanes are starved (the executor has not reached their work)"
+    } else if !calm.dwell_over {
         "the chosen speed holds its dwell (14 game days and 90 real seconds since the last change)"
     } else if calm.heavy_sustained {
         "heavy work the executor cannot do in time at the faster speed is under way"
@@ -662,7 +669,12 @@ pub(super) fn step(
         (None, "far") => " in a stretch without heavy work (no heavy order for 2 days, heavy work no more than once a dwell, no new omission; minor picks are done at 5)".to_string(),
         (None, "wait") => " with only minor work due (picks, power, decisions)".to_string(),
         (None, _) => format!(
-            " with heavy peace work under way (production, construction, armies, templates, air, an operation preparing){}",
+            " with heavy peace work under way (production, construction, armies, templates, air, an operation preparing){}{}",
+            if starved > 0 {
+                format!("; {starved} lane(s) starved")
+            } else {
+                String::new()
+            },
             if fresh > 0 {
                 format!("; {fresh} new omission(s)")
             } else {
@@ -1257,6 +1269,49 @@ mod tests {
             .unwrap()
             .is_none());
         assert!(!st.done.contains_key("spd:phase:far"));
+    }
+
+    /// COORDINATOR 6, 6 Dec 2026 (c11s: speed 4-5 with 49 lanes starved): a starved pass lane
+    /// drops 5 to the phase's speed at once and no faster speed is taken while it starves.
+    #[test]
+    fn starved_lanes_hold_the_rule_speed_and_drop_five_at_once() {
+        const DAY: GameHour = 24;
+        let alone = json!({"speed": {"alone": true}});
+        let t0 = 1000 * 365 * DAY;
+        let tools = calm_game();
+        let mut st = State::default();
+        set_real(0);
+        step(&mut st, &tools, &alone, "l", t0).unwrap();
+        set_real(10_000);
+        let out = step(&mut st, &tools, &alone, "l", t0 + 30 * DAY)
+            .unwrap()
+            .unwrap();
+        assert!(out.contains("speed 3 -> 5"), "{out}");
+        // the trade lane, seen 31 days ago, never turned: starved
+        st.sched.pass_names.insert("trade");
+        st.sched.fair_seen.insert("trade", t0);
+        let out = step(&mut st, &tools, &alone, "l", t0 + 31 * DAY)
+            .unwrap()
+            .unwrap();
+        assert!(
+            out.contains("speed 5 -> 3") && out.contains("1 lane(s) starved"),
+            "{out}"
+        );
+        // starved for two months more: 3 throughout
+        for day in 32..90 {
+            set_real(10_000 + day * 1000);
+            assert!(step(&mut st, &tools, &alone, "l", t0 + day * DAY)
+                .unwrap()
+                .is_none());
+        }
+        assert!(st.done.contains_key("spd:phase:peace"));
+        // served: the faster speed again after the dwell
+        st.sched.turns.insert("trade", t0 + 90 * DAY);
+        set_real(1_000_000);
+        let out = step(&mut st, &tools, &alone, "l", t0 + 91 * DAY)
+            .unwrap()
+            .unwrap();
+        assert!(out.contains("speed 3 -> "), "{out}");
     }
 
     #[test]
