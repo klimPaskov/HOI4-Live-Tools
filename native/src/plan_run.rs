@@ -5352,24 +5352,6 @@ fn obliged_step(
             }),
             None,
         )
-    } else if duty.responder == "deploy" {
-        // training lines without a location never deploy: every one gets the state nearest the
-        // danger (hoi4_deploy_locations, verified by the lines' deployment provinces)
-        let wars = tools.call("hoi4_wars", &json!({})).unwrap_or(Value::Null);
-        match plan_oblige::deploy_state(&wars) {
-            Some(id) => {
-                let (ok, said) = state.act(
-                    tools,
-                    lease,
-                    "hoi4_deploy_locations",
-                    json!({"state_id": id}),
-                    "tr",
-                )?;
-                let line = format!("obliged deploy: training lines -> state {id}: {ok} {said}");
-                (line.clone(), Some(line))
-            }
-            None => ("no own state to deploy to could be read".to_string(), None),
-        }
     } else if duty.responder == "stop_attack" {
         if let Some(army) = plan_oblige::army_of(&duty.evidence) {
             if !state.oblige.stop.contains(&army) {
@@ -5391,6 +5373,75 @@ fn obliged_step(
     Ok(line.map(|l| format!("{l} (obliged: {} {})", duty.class, duty.id)))
 }
 
+/// idle_capacity: usable capacity the game state shows unused (the monitor's `idling` issues:
+/// unspent experience, political or command power, ready divisions, wings and fleets without a
+/// mission, a doctrine the experience pays for, ...) is used the moment it is seen. Its lane runs
+/// at once past its schedule holds (opening, war hold, once a day) and its own chooser decides
+/// what to spend on; once per appearance (an issue back `recurring` after the answer is a new
+/// appearance). No deadline, no chain, nothing added to any model context (owner, 6 Dec 2026).
+fn idle_capacity(
+    state: &mut State,
+    tools: &dyn Tools,
+    plan: &Value,
+    lease: &str,
+    now: GameHour,
+    lanes: &[Lane],
+    open: &[Value],
+) -> Result<Option<String>> {
+    let idle: Vec<&Value> = open
+        .iter()
+        .filter(|i| i["state"] != json!("resolved") && plan_oblige::is_idle(i))
+        .collect();
+    state
+        .oblige
+        .idle_seen
+        .retain(|id, _| idle.iter().any(|i| i["id"].as_str() == Some(id.as_str())));
+    for issue in idle {
+        let Some(id) = issue["id"].as_str() else {
+            continue;
+        };
+        let mark = issue["state"].as_str().unwrap_or("open").to_string();
+        if state.oblige.idle_seen.get(id) == Some(&mark) {
+            continue;
+        }
+        let lane = plan_issues::executor_lane(issue["lane"].as_str().unwrap_or_default());
+        let Some(&(name, step)) = lanes.iter().find(|(n, _)| *n == lane) else {
+            state.oblige.idle_seen.insert(id.to_string(), mark);
+            state.issues.record_answer(
+                id,
+                "idle_capacity:no_lane",
+                &format!("no executor lane {lane}"),
+                now,
+            );
+            continue;
+        };
+        // a lane already run this tick answers at its next tick (the issue stays unanswered)
+        if state.sched.tick_turned.contains(name) {
+            continue;
+        }
+        state.oblige.idle_seen.insert(id.to_string(), mark);
+        state.sched.turns.insert(name, now);
+        state.last_ok = None;
+        let all_before = all_notes(state);
+        let opened = open_turn(state, name, now);
+        let result = step(state, tools, plan, lease, now)?;
+        let (result, _) = close_turn(state, name, opened, result);
+        record_turn(state, name, result.as_ref(), &all_before, now);
+        let reason = match &result {
+            Some(l) => format!("acted: {l}"),
+            None => format!("lane {name} ran: nothing its chooser can spend on now"),
+        };
+        state
+            .issues
+            .record_answer(id, &format!("idle_capacity:{name}"), &reason, now);
+        if let Some(line) = result {
+            state.round.lane_acted(now);
+            return Ok(Some(format!("{line} (idle capacity {id})")));
+        }
+    }
+    Ok(None)
+}
+
 /// The lanes the run monitor's open issues name, offered ahead of the pass (see `plan_issues`).
 fn issue_lanes(
     state: &mut State,
@@ -5401,9 +5452,13 @@ fn issue_lanes(
     lanes: &[Lane],
 ) -> Result<Option<String>> {
     state.issues.refresh();
-    // M1: an issue past its deadline runs the next responder of its class, whatever the lane
-    // answered before (plan_oblige.rs)
     let open = state.issues.open.clone();
+    if let Some(line) = idle_capacity(state, tools, plan, lease, now, lanes, &open)? {
+        return Ok(Some(line));
+    }
+    // M1: a real problem past its deadline runs the next responder of its class, whatever the
+    // lane answered before (plan_oblige.rs); idle capacity is never obliged
+
     for duty in state.oblige.due(plan, &open, now) {
         if let Some(line) = obliged_step(state, tools, plan, lease, now, lanes, &duty)? {
             return Ok(Some(line));
@@ -12886,9 +12941,22 @@ fn doctrine_fill(
                 continue;
             }
             let options = list(folder, "available_grand_doctrines");
-            let choice = preferred
+            let price = |o: &Value| {
+                o["estimated_cost_after_reduction"]
+                    .as_f64()
+                    .or_else(|| o["xp_cost"].as_f64())
+                    .unwrap_or(f64::MAX)
+            };
+            // the best named option the experience pays for, else the best named (its wait)
+            let named: Vec<&Value> = preferred
                 .iter()
-                .find_map(|p| options.iter().find(|o| text(&o["id"]) == p.as_str()));
+                .filter_map(|p| options.iter().find(|o| text(&o["id"]) == p.as_str()))
+                .collect();
+            let choice = named
+                .iter()
+                .find(|o| xp - reserve >= price(o))
+                .or(named.first())
+                .copied();
             let Some(choice) = choice else {
                 lines.push(format!(
                         "{key}: no grand doctrine, {}: none the plan or the evaluators name is offered ({})",
@@ -12897,10 +12965,7 @@ fn doctrine_fill(
                     ));
                 continue;
             };
-            let cost = choice["estimated_cost_after_reduction"]
-                .as_f64()
-                .or_else(|| choice["xp_cost"].as_f64())
-                .unwrap_or(f64::MAX);
+            let cost = price(choice);
             let id = text(&choice["id"]).to_string();
             if xp - reserve < cost {
                 lines.push(format!("{key}: no grand doctrine yet; {id} costs {cost:.0}, {xp:.0} held ({reserve:.0} kept back)"));
@@ -12947,9 +13012,20 @@ fn doctrine_fill(
                     .or_else(|| o["xp_cost"].as_f64())
                     .unwrap_or(f64::MAX)
             };
-            let choice = preferred
+            let named: Vec<&Value> = preferred
                 .iter()
-                .find_map(|p| options.iter().find(|o| text(&o["id"]) == p.as_str()))
+                .filter_map(|p| {
+                    options
+                        .iter()
+                        .find(|o| text(&o["id"]) == p.as_str())
+                        .copied()
+                })
+                .collect();
+            // the best named subdoctrine the experience pays for, else the best named (its wait)
+            let choice = named
+                .iter()
+                .find(|o| xp - reserve >= price(o))
+                .or(named.first())
                 .copied();
             let Some(choice) = choice else {
                 if !options.is_empty() {
@@ -13091,10 +13167,9 @@ fn extras_step(
                 // filled, a precondition): the next entry may spend meanwhile (bu141, 29 Nov
                 // 2026: siege_artillery, never offered, held the army queue for a year with 331
                 // experience banked); a wait for experience still holds the queue
-                if state.doc_refused.contains_key(&part_key) {
-                    continue;
-                }
-                break;
+                // a wait for experience no longer holds the queue either: the next affordable
+                // entry spends (owner, 6 Dec 2026)
+                continue;
             }
             let folder = entry["folder"].as_str().unwrap_or("land");
             let kind = match folder {
@@ -13140,7 +13215,8 @@ fn extras_step(
                         ),
                     );
                 }
-                break;
+                // the next affordable row spends meanwhile (owner, 6 Dec 2026)
+                continue;
             }
             // the game disabled Unlock at this experience (the plan's cost is an estimate; the
             // game's own cost modifiers are not read): wait until it has grown
@@ -13153,7 +13229,7 @@ fn extras_step(
                             "{doctrine}: Unlock was disabled; waits for {failed:.0} experience"
                         ),
                     );
-                    break;
+                    continue;
                 }
             }
             let mut args = json!({"doctrine": doctrine});
@@ -29054,10 +29130,8 @@ mod tests {
         );
     }
 
-    // live1206b/state/1940.08.02.05.json: losing_exchange escalations with no order to stop the
-    // attack; an obliged stop_attack stops the army's plan as the war step's first order
     #[test]
-    fn an_obliged_deploy_gives_the_training_lines_the_threatened_state() {
+    fn ready_lines_get_the_threatened_state_from_the_training_lane_once_per_lighting() {
         // live1206b/state/1940.08.02.05.json: deployment_ready (high) open 172 days
         let tools = fake(vec![(
             "hoi4_wars",
@@ -29065,26 +29139,172 @@ mod tests {
                 {"state_id": 5, "defended": false, "hostile_tags": ["POL"]}]}),
         )]);
         let mut state = State::default();
-        let duty = plan_oblige::Duty {
-            id: "I0099".into(),
-            class: "deployment_ready".into(),
-            responder: "deploy".into(),
-            step: 0,
-            evidence: json!({}),
-        };
-        let line = obliged_step(&mut state, &tools, &json!({}), "l", START, &[], &duty)
+        state
+            .manage
+            .alert_since
+            .insert("deployment_ready".into(), START);
+        let line = plan_manage::training_step(&mut state, &tools, &json!({}), "l", START)
             .map_err(|e| e.to_string())
             .unwrap();
         assert!(
-            line.as_deref()
-                .is_some_and(|l| l.starts_with("obliged deploy: training lines -> state 5")),
+            line.as_deref().is_some_and(
+                |l| l.starts_with("training lines ready without a location -> state 5")
+            ),
             "{line:?}"
         );
-        assert!(tools
-            .calls
-            .borrow()
-            .iter()
-            .any(|(n, a)| n == "hoi4_deploy_locations" && a["state_id"] == 5));
+        let deploys = |t: &Fake| {
+            t.calls
+                .borrow()
+                .iter()
+                .filter(|(n, a)| n == "hoi4_deploy_locations" && a["state_id"] == 5)
+                .count()
+        };
+        assert_eq!(deploys(&tools), 1);
+        // the same lighting is answered once
+        let _ = plan_manage::training_step(&mut state, &tools, &json!({}), "l", START + DAY);
+        assert_eq!(deploys(&tools), 1);
+    }
+
+    /// idle_capacity over the idling kinds of live1206b/state/1940.08.02.05.json and
+    /// 1940.10.08.24.json (issues_open.json rows as the monitor wrote them): each is answered at
+    /// once by its executor lane, past the lane's holds, once per appearance; back `recurring`
+    /// it is answered again; never through the obliged chain.
+    #[test]
+    fn idle_capacity_is_used_at_once_by_its_own_lane() {
+        fn spend(
+            _: &mut State,
+            _: &dyn Tools,
+            _: &Value,
+            _: &str,
+            _: GameHour,
+        ) -> Result<Option<String>> {
+            Ok(Some("spent".into()))
+        }
+        // (snapshot, monitor key, monitor lane, executor lane)
+        let table = [
+            (
+                "1940.08.02.05",
+                "experience_unspent:air",
+                "officer_corps",
+                "officer_corps",
+            ),
+            (
+                "1940.08.02.05",
+                "political_power_unspent",
+                "politics",
+                "politics",
+            ),
+            ("1940.08.02.05", "command_power_at_cap", "cp_spend", "seams"),
+            (
+                "1940.08.02.05",
+                "doctrine_affordable",
+                "doctrines",
+                "extras",
+            ),
+            (
+                "1940.08.02.05",
+                "lane_wait_outlived:air_wings_without_mission",
+                "air",
+                "air_plan",
+            ),
+            ("1940.08.02.05", "deployment_ready", "training", "training"),
+            ("1940.08.02.05", "mio_traits", "mio", "mio"),
+            (
+                "1940.10.08.24",
+                "decisions_available",
+                "decisions",
+                "decisions",
+            ),
+            (
+                "1940.10.08.24",
+                "outdated_equipment_in_production",
+                "naval_queue",
+                "naval_queue",
+            ),
+            ("1940.10.08.24", "import_above_need:oil", "trade", "trade"),
+            (
+                "1940.10.08.24",
+                "no_crypto_is_being_decrypted",
+                "intelligence",
+                "intelligence",
+            ),
+            (
+                "1940.10.08.24",
+                "missing_equipment_production",
+                "production",
+                "production",
+            ),
+            (
+                "1940.10.08.24",
+                "lane_wait_outlived:political_power_unspent",
+                "politics",
+                "politics",
+            ),
+        ];
+        // the real executor lanes, each with a chooser stub
+        let real = lanes(&json!({}), false);
+        let stubs: Vec<Lane> = real.iter().map(|(n, _)| (*n, spend as Step)).collect();
+        for (i, (snap, key, lane, want)) in table.iter().enumerate() {
+            assert!(
+                real.iter().any(|(n, _)| n == want),
+                "{snap} {key}: no lane {want}"
+            );
+            let id = format!("I{i}");
+            let mut issue = json!({"id": id, "key": key, "lane": lane, "severity": "high",
+                "class": "idling", "state": "open"});
+            let mut state = State::default();
+            let now = START + i as GameHour;
+            let line = idle_capacity(
+                &mut state,
+                &fake(vec![]),
+                &json!({}),
+                "l",
+                now,
+                &stubs,
+                std::slice::from_ref(&issue),
+            )
+            .map_err(|e| e.to_string())
+            .unwrap();
+            assert_eq!(
+                line,
+                Some(format!("spent (idle capacity {id})")),
+                "{snap} {key}"
+            );
+            assert_eq!(state.sched.turns.get(want), Some(&now), "{snap} {key}");
+            // seen and answered: no repeated check while it stays the same
+            state.sched.tick_turned.clear();
+            let again = idle_capacity(
+                &mut state,
+                &fake(vec![]),
+                &json!({}),
+                "l",
+                now + 1,
+                &stubs,
+                std::slice::from_ref(&issue),
+            )
+            .map_err(|e| e.to_string())
+            .unwrap();
+            assert_eq!(again, None, "{snap} {key}");
+            // back after the answer: a new appearance
+            issue["state"] = json!("recurring");
+            let back = idle_capacity(
+                &mut state,
+                &fake(vec![]),
+                &json!({}),
+                "l",
+                now + 2,
+                &stubs,
+                std::slice::from_ref(&issue),
+            )
+            .map_err(|e| e.to_string())
+            .unwrap();
+            assert!(back.is_some(), "{snap} {key}");
+            // never obliged
+            assert!(state
+                .oblige
+                .due(&json!({}), std::slice::from_ref(&issue), now + 30 * DAY)
+                .is_empty());
+        }
     }
 
     #[test]
@@ -30785,15 +31005,19 @@ mod tests {
             "{first}"
         );
         doctrine_pass(&mut state, &tools, &plan, 1).unwrap();
-        // the naval entry waits for navy XP (10 < 50) and blocks the entry after it
-        assert_eq!(doctrine_pass(&mut state, &tools, &plan, 2), None);
+        // the naval entry waits for navy XP (10 < 50); the next affordable entry spends
+        // meanwhile instead of stopping at it (owner, 6 Dec 2026)
+        let third = doctrine_pass(&mut state, &tools, &plan, 2).unwrap();
+        assert!(third.starts_with("doctrine x: true"), "{third}");
         assert_eq!(
             adopted(&tools),
             vec![
                 json!({"doctrine": "new_mobile_warfare"}),
                 json!({"doctrine": "mobile_infantry", "track": "infantry"}),
+                json!({"doctrine": "x"}),
             ]
         );
+        assert!(!state.done.contains_key("doc:id:navy-grand"));
         assert!(state.done.contains_key("doc:id:land-grand"));
         assert!(state.done.contains_key("doc:id:land-inf"));
     }
@@ -30844,16 +31068,20 @@ mod tests {
         assert!(held.contains(plan_manage::LEFT_BY_PLAN), "{held}");
         assert_eq!(adopted(&tools).len(), sent);
         // the evaluators' ranking, best value first (inf_a 0.05 over inf_b 0.01), logged with
-        // its value; 100 > 120 - the plan's reserve of 30 waits
+        // its value; inf_a's 100 > 120 - the plan's reserve of 30, so the best affordable one
+        // (inf_b, 60) is taken instead of stopping at inf_a (owner, 6 Dec 2026)
         let ranking = json!({"evaluator": "force.subdoctrines", "rank": {"land": [
             {"id": "inf_b", "track": "infantry", "value": 0.01},
             {"id": "inf_a", "track": "infantry", "value": 0.05, "why": "attacker R"}]}});
         let plan = json!({"idle_sinks": {"army_experience": ranking},
             "manage": {"xp_reserve": {"army": 30}}});
         let mut state = State::default();
-        assert_eq!(
-            doctrine_fill(&mut state, &tools, &plan, "l", START).unwrap(),
-            None
+        let step = doctrine_fill(&mut state, &tools, &plan, "l", START)
+            .unwrap()
+            .unwrap();
+        assert!(
+            step.starts_with("doctrine fill land/infantry: inf_b"),
+            "{step}"
         );
         let plan = json!({"idle_sinks": {"army_experience": ranking}});
         let mut state = State::default();

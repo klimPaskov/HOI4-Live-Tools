@@ -8,13 +8,17 @@
 //!   lane:<name>   the executor lane runs NOW, past its holds (opening, war hold, once-a-day);
 //!                 the lane decides from the game state what to do (war: every controller of an
 //!                 own state is an enemy to fight, the nearest uncommitted formation answers;
-//!                 politics/officer_corps/doctrines: the existing value chooser spends the pool;
-//!                 training: deploy; air/navy: a mission for idle wings and fleets)
+//!                 formations: the nearest uncommitted divisions)
 //!   revise        a stage request through continuous planning (plan_stage::ask)
 //!   player        a wake_player row with the issue's packet
 //!   stop_attack:  (losing exchange) the attacking army's offensive is cleared through the war
 //!                 lane's fallback order; the lane is told by `State::oblige.stop` (read by the
 //!                 war step before any offensive)
+//!
+//! Idle capacity is not obliged here: an issue the monitor classes `idling` (unspent pools,
+//! ready divisions, wings and fleets without a mission, ...) is answered the moment it is seen
+//! by its lane's own chooser (`idle_capacity` in plan_run.rs), with no deadline and no chain.
+//! This table holds only real problems: enemy on own soil, a losing attack, a blocked plan.
 //!
 //! Plan key `obliged` (optional, data-driven; the defaults below apply without it):
 //!   {"off"?: true, "deadline_days"?: {"high": 2, "medium": 7},
@@ -45,22 +49,6 @@ const DEFAULT_CHAINS: &[(&str, &[&str])] = &[
         "attacking_exhausted",
         &["stop_attack", "lane:war", "player"],
     ),
-    // idle pools: spend by value with the existing chooser
-    (
-        "experience_unspent",
-        &["lane:officer_corps", "lane:doctrines", "player"],
-    ),
-    (
-        "political_power_unspent",
-        &["lane:politics", "revise", "player"],
-    ),
-    ("command_power_unspent", &["lane:cp_spend", "player"]),
-    // undeployed divisions
-    ("deployment_ready", &["deploy", "lane:training", "player"]),
-    // wings and fleets without a mission
-    ("air_reserve_unused", &["lane:air", "revise", "player"]),
-    ("army_without_order", &["lane:war", "player"]),
-    ("fleet_without_mission", &["lane:navy", "player"]),
 ];
 const DEFAULT_HIGH_DAYS: i64 = 2;
 const DEFAULT_MEDIUM_DAYS: i64 = 7;
@@ -74,6 +62,9 @@ pub(super) struct Oblige {
     /// enemy on own soil obliged: until then the war step retakes own land even in a defend
     /// posture (a hold phase that "retakes nothing")
     pub(super) soil_until: Option<GameHour>,
+    /// idle capacity answered: issue id -> the monitor state it was answered in (an issue that
+    /// comes back `recurring` after the answer is a new appearance)
+    pub(super) idle_seen: HashMap<String, String>,
 }
 
 /// The finding class whose responder obliges the war step to retake own land.
@@ -173,7 +164,7 @@ impl Oblige {
         }
         let live: Vec<&Value> = open
             .iter()
-            .filter(|i| i["state"] != json!("resolved"))
+            .filter(|i| i["state"] != json!("resolved") && !is_idle(i))
             .collect();
         self.seen
             .retain(|id, _| live.iter().any(|i| i["id"].as_str() == Some(id.as_str())));
@@ -211,7 +202,12 @@ impl Oblige {
     }
 }
 
-/// Where obliged training lines deploy (`deploy`): the own state nearest the danger the game
+/// Idle capacity (the monitor's class `idling`): used at once by its lane, never obliged.
+pub(super) fn is_idle(issue: &Value) -> bool {
+    issue["class"] == json!("idling")
+}
+
+/// Where ready training lines deploy (the training lane): the own state nearest the danger the game
 /// shows (an undefended threatened own state, else a threatened one), else the capital.
 pub(super) fn deploy_state(wars: &Value) -> Option<i64> {
     let threatened = wars["threatened_own_states"].as_array();
@@ -241,7 +237,7 @@ pub(super) fn army_of(evidence: &Value) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
-    //! UNRUN (written 6 Dec 2026 while a game ran; no cargo allowed). Fixtures are issue rows
+    //! Fixtures are issue rows
     //! of live1206b/issues_open.json and escalations.jsonl as recorded.
     use super::*;
 
@@ -291,18 +287,18 @@ mod tests {
     }
 
     #[test]
-    fn idle_pools_undeployed_divisions_and_idle_wings_go_to_their_spending_lane_first() {
+    fn idle_capacity_is_never_obliged_and_real_problems_keep_their_chain() {
         let plan = json!({});
+        let idle = |id: &str, key: &str, lane: &str| {
+            let mut i = issue(id, key, lane, "high");
+            i["class"] = json!("idling");
+            i
+        };
         let open = vec![
-            issue("A", "experience_unspent:air", "officer_corps", "high"),
-            issue("B", "political_power_unspent", "politics", "high"),
-            issue(
-                "C",
-                "lane_wait_outlived:deployment_ready",
-                "training",
-                "high",
-            ),
-            issue("D", "air_reserve_unused", "air", "high"),
+            idle("A", "experience_unspent:air", "officer_corps"),
+            idle("B", "political_power_unspent", "politics"),
+            idle("C", "lane_wait_outlived:deployment_ready", "training"),
+            idle("D", "air_wings_without_mission", "air_plan"),
             issue("E", "losing_exchange:Armee 4", "war", "high"),
             issue("F", "decisions_available", "decisions", "medium"),
             issue("G", "victory_points_flat", "war", "low"),
@@ -314,16 +310,7 @@ mod tests {
             .into_iter()
             .map(|d| (d.id, d.responder))
             .collect();
-        assert_eq!(
-            first,
-            [
-                ("A".to_string(), "lane:officer_corps".to_string()),
-                ("B".to_string(), "lane:politics".to_string()),
-                ("C".to_string(), "deploy".to_string()),
-                ("D".to_string(), "lane:air".to_string()),
-                ("E".to_string(), "stop_attack".to_string()),
-            ]
-        );
+        assert_eq!(first, [("E".to_string(), "stop_attack".to_string())]);
         // medium waits its 7 days; low is never obliged
         let later: Vec<String> = o
             .due(&plan, &open, 7 * DAY)
@@ -358,15 +345,6 @@ mod tests {
         assert_eq!(deploy_state(&wars), Some(42));
         let calm = json!({"capital_land": {"capital_state": 64}, "threatened_own_states": []});
         assert_eq!(deploy_state(&calm), Some(64));
-        let open = vec![issue(
-            "I7",
-            "lane_wait_outlived:deployment_ready",
-            "training",
-            "high",
-        )];
-        let mut o = Oblige::default();
-        o.due(&json!({}), &open, 0);
-        assert_eq!(o.due(&json!({}), &open, 2 * DAY)[0].responder, "deploy");
     }
 
     #[test]

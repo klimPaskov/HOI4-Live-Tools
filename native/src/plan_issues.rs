@@ -350,10 +350,15 @@ impl Issues {
 impl Issues {
     /// One obliged responder's answer for one issue (plan_oblige.rs): outcome `obliged:<responder>`.
     pub fn record_obliged(&mut self, id: &str, responder: &str, reason: &str, now: GameHour) {
+        self.record_answer(id, &format!("obliged:{responder}"), reason, now);
+    }
+
+    /// One answer for one issue id in RUN/issue_outcomes.jsonl.
+    pub fn record_answer(&mut self, id: &str, outcome: &str, reason: &str, now: GameHour) {
         let Some(dir) = self.run_dir.clone() else {
             return;
         };
-        let line = json!({"id": id, "outcome": format!("obliged:{responder}"),
+        let line = json!({"id": id, "outcome": outcome,
             "reason": reason.chars().take(400).collect::<String>(), "hour": now});
         use std::io::Write;
         if let Ok(mut f) = std::fs::OpenOptions::new()

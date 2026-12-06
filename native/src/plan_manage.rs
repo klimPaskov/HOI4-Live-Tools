@@ -1705,6 +1705,34 @@ pub(super) fn training_step(
     lease: &str,
     now: GameHour,
 ) -> Result<Option<String>> {
+    // Ready lines without a location (the game's deployment_ready alert) never deploy: once per
+    // lighting the lane gives them the own state nearest the danger the game shows, else the
+    // capital (hoi4_deploy_locations, verified by the lines' deployment provinces). Default
+    // behaviour of the lane, no plan key: idle capacity is used when it is seen (owner, 6 Dec).
+    if let Some(since) = state.manage.alert_since.get("deployment_ready").copied() {
+        let once = format!("traindeployready:{since}");
+        if let std::collections::hash_map::Entry::Vacant(slot) = state.done.entry(once) {
+            slot.insert(now);
+            let wars = tools.call("hoi4_wars", &json!({})).unwrap_or(Value::Null);
+            if let Some(id) = super::plan_oblige::deploy_state(&wars) {
+                let (ok, said) = state.act(
+                    tools,
+                    lease,
+                    "hoi4_deploy_locations",
+                    json!({"state_id": id}),
+                    "tr",
+                )?;
+                return Ok(Some(format!(
+                    "training lines ready without a location -> state {id}: {ok} {said}"
+                )));
+            }
+            note(
+                state,
+                "training",
+                "ready lines: no own state to deploy to could be read",
+            );
+        }
+    }
     let entries: Vec<&Value> = match &plan["training"] {
         entry @ Value::Object(_) => vec![entry],
         Value::Array(items) => items.iter().filter(|v| v.is_object()).collect(),
