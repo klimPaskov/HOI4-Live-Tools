@@ -90,6 +90,7 @@ pub(super) fn drop(
     target: i32,
     divisions: &[u64],
     execute: bool,
+    new_order: &mut dyn FnMut() -> Result<Option<i32>>,
 ) -> Result<(i32, Value)> {
     if divisions.is_empty() {
         return Err(Error::new("invalid_arguments", "no division to drop"));
@@ -104,15 +105,18 @@ pub(super) fn drop(
     )?;
     let first = ch.orders_post(req)?;
     check(&first, "paradrop order (source)")?;
-    let order = first["order_id"]
-        .as_i64()
-        .filter(|id| *id > 0)
-        .ok_or_else(|| {
+    // S21-PARADROP (t301p, 05:39): the module posts the source click on the game's queue and
+    // answers before the game runs it (readback_ms -1, no order_id), while the order (id 162, the
+    // division in it) stood a moment later: the new id is read from the group's own orders
+    let order = match first["order_id"].as_i64().filter(|id| *id > 0) {
+        Some(id) => id as i32,
+        None => new_order()?.ok_or_else(|| {
             Error::new(
                 "inproc_refused",
-                "the module read back no new paradrop order id",
+                "the module read back no new paradrop order id and the army shows none after the post",
             )
-        })? as i32;
+        })?,
+    };
     let req = inproc_orders::request2(
         "orders2.paradrop_target",
         group,
@@ -135,6 +139,16 @@ pub(super) fn drop(
         order,
         json!({"order_id":order,"source":first,"target":second,"execute":third}),
     ))
+}
+
+/// The paradrop order the source click made: a kind-4 order of the group that was not there
+/// before the post (`before`: its kind-4 ids then). `orders`: (kind, id, executing) now.
+pub(super) fn new_paradrop(before: &[i32], orders: &[(i32, i32, bool)]) -> Option<i32> {
+    orders
+        .iter()
+        .filter(|(k, id, _)| *k == 4 && *id > 0 && !before.contains(id))
+        .map(|(_, id, _)| *id)
+        .max()
 }
 
 /// The read-back: the group's paradrop order with that id and whether it executes. `orders`: (kind, id, executing)
@@ -177,6 +191,20 @@ mod tests {
             assert_eq!(e.code, "paradrop_unvalidated");
         }
         assert!(allowed_mode(inproc::Mode::Gui).is_err());
+    }
+
+    #[test]
+    fn t301p_the_new_order_is_read_from_the_army_when_the_module_answers_before_the_game() {
+        // t301p: the army held no paradrop order; after the post order 162 (kind 4) stood
+        let before: Vec<i32> = [(2, 5, false)]
+            .iter()
+            .filter(|o| o.0 == 4)
+            .map(|o| o.1)
+            .collect();
+        assert_eq!(new_paradrop(&before, &[(2, 5, false), (4, 162, false)]), Some(162));
+        // the retry: 162 stood already, 163 is the new one
+        assert_eq!(new_paradrop(&[162], &[(4, 162, false), (4, 163, false)]), Some(163));
+        assert_eq!(new_paradrop(&[162], &[(4, 162, false)]), None);
     }
 
     #[test]
