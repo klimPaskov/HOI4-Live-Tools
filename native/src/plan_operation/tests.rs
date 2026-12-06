@@ -11426,3 +11426,45 @@ fn t299p_a_border_front_whose_enemy_capitulated_attacks_the_next_enemy_from_wher
     // the execute follows in the war's next call
     assert!(!state.skipped(START, "opexec", "Army Group 1"));
 }
+
+#[test]
+fn c13w_a_stretch_facing_only_states_left_alone_takes_no_room_in_the_spread() {
+    // c13w (6 Dec 2026, 07.09): 58 of the groups' 139 divisions stood fresh in the Saar and the
+    // Rhineland facing only the Maginot 28, which the decisive objective leaves alone
+    let game = Game::new();
+    capacity_theatre(&game, 0, 68);
+    let wars = json!({"wars": {"enemies": ["HOL", "BEL"]}, "borders": [
+        {"neighbour_tag": "HOL", "neighbour_states": [7], "own_border_states": [57]},
+        {"neighbour_tag": "BEL", "neighbour_states": [6], "own_border_states": [42]}]});
+    let mut grp = unit(
+        "Army Group 1".into(),
+        Role::Group,
+        &json!({"enemy": "HOL", "enemies": ["HOL", "BEL"], "own_states": [57, 42]}),
+        &json!({"target_line": [7]}),
+    );
+    grp.members = vec!["Mitte".into(), "Sued".into()];
+    let units = vec![grp];
+    let op = json!({"id": "op", "enemies": ["HOL", "BEL"], "refine_days": 0});
+    let mut state = State::default();
+    state.done.insert(key("op", "by_command"), 1);
+    state.done.insert(key("op", "deep_line"), 1);
+    // the forest state 6 is left alone by the decisive objective
+    state.done.insert(key("op", "decisiveoff:6"), START);
+    let roster = game.roster.borrow().clone();
+    let line = border_fronts(
+        &mut state, &game, "op", &op, &units, &roster, &wars, "l", START,
+    )
+    .unwrap()
+    .expect("a spread");
+    assert!(line.contains("by capacity"), "{line}");
+    let spread = game
+        .orders()
+        .into_iter()
+        .find(|(n, a)| n == "hoi4_army_plan" && a["distribute"].is_object())
+        .expect("a spread by weights");
+    assert_eq!(
+        spread.1["distribute"]["weights"],
+        json!({"109": 10, "110": 0})
+    );
+    assert!(state.op_notes["op:capacity_off:Army Group 1"].contains("no room facing [6]"));
+}
