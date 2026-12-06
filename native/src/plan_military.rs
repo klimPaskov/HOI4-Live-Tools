@@ -69,8 +69,8 @@
 //!                `facts.py province <id>` names it; the tool lands on a state). Its armies are
 //!                driven one after another (the game's base cap is one invasion plan; an army over
 //!                the division cap, base 4, is the game's refusal): `fleet` first gets
-//!                invasion_support on every sound task force not already on patrol or strike
-//!                force (once per invasion), the army moves to `from_state` (hoi4_army_move once),
+//!                patrol on every surface task force of the country over every route region
+//!                (earlier missions given back after the landing or the final abort), the army moves to `from_state` (hoi4_army_move once),
 //!                the invasion is ordered (source_state_id `from_state`), and after `prepare_days`
 //!                its plan is executed (hoi4_army_plan execute:true, every 5 game days while the
 //!                game answers plan_not_executable: preparation or naval dominance). Default
@@ -905,6 +905,16 @@ fn invasion_fleet(
         return Ok(None);
     };
     let key = format!("inv:{id}:fleet");
+    // the supremacy of every route region, each day until the landing is ashore: no tool reads
+    // the game's naval dominance yet, so the value prints as 'unread' against the 0.6 it needs
+    if !state.done.contains_key(&format!("inv:{id}:landed")) && !state.skipped(now, "invsup", id) {
+        state.skip(now, "invsup", id, DAY);
+        for r in list(entry, "route_regions") {
+            if let Some((region, _)) = region_spec(r) {
+                eprintln!("[ops] supremacy {region}: unread of 0.6 ({id})");
+            }
+        }
+    }
     if state.done.contains_key(&key) || state.skipped(now, "invfleet", id) {
         return Ok(None);
     }
@@ -924,83 +934,158 @@ fn invasion_fleet(
         state.skip(now, "invfleet", id, 7 * DAY);
         return Ok(None);
     };
-    let repair_below = fraction(&plan["navy"]["repair_below"], 0.5);
-    // THE ROUTE NEEDS THE FLEET'S BULK, NOT EVERY HULL: the sound surface task forces from the
-    // strongest down until they carry 70% of the fleet's sound strength, all in this one turn
-    // (t297l2/c11n, 6 Dec 2026: twelve one-ship reserve fleets took one executor turn each, two
-    // game days apiece at speed 5, and the landing force was detached a month late)
-    let sound: Vec<&Value> = list(row, "task_forces")
+    let _ = row;
+    // EVERY SURFACE TASK FORCE ON PATROL OVER EVERY REGION OF THE ROUTE while the landing runs:
+    // the landing sails only with supremacy (DOMINANCE_CONTROLLED_THRESHOLD_RATIO 0.6 of the
+    // needed dominance against all enemies) in each region of its path (l2c15, 6 Dec 2026: Oslo's
+    // only sea is Eastern North Sea; two task forces on invasion support in Danish Belts, the plan
+    // 'executing' from 06.20 and nothing sailed). PATROL, not strike force: both count 1.0
+    // (NNavy MISSION_DOMINANCE_RATIOS), but a strike force's dominance multiplier decays 5% per
+    // extra region (NAVAL_DOMINANCE_STRIKE_FORCE_MULTIREGION_DECAY 0.05) and the route has two or
+    // more; invasion support also counts 1.0 but acts only beside an executing landing. The
+    // missions they had are kept (`inv:<id>:prev:<task force>:<mission>`) and given back after the
+    // landing or the final abort (`restore_invasion_fleets`). Submarines keep their raiding.
+    let route: Vec<String> = list(entry, "route_regions")
         .iter()
-        .filter(|tf| !strength(tf).is_some_and(|s| s < repair_below))
-        .filter(|tf| {
-            tf["ships_by_type"]
-                .as_object()
-                .is_none_or(|m| m.keys().any(|k| k != "submarine"))
-        })
+        .filter_map(|r| region_spec(r).map(|(name, _)| name))
         .collect();
-    let weight = |tf: &Value| {
-        tf["max_strength"]
-            .as_f64()
-            .or(tf["ship_count"].as_f64())
-            .unwrap_or(1.0)
-    };
-    let total: f64 = sound.iter().map(|tf| weight(tf)).sum();
-    let mut by_size = sound.clone();
-    by_size.sort_by(|a, b| weight(b).total_cmp(&weight(a)));
-    let mut carried = 0.0;
-    let mut needed: Vec<&Value> = Vec::new();
-    for tf in by_size {
-        if carried >= 0.7 * total {
-            break;
-        }
-        carried += weight(tf);
-        needed.push(tf);
-    }
+    let from = entry["from_state"].as_i64();
     let mut lines: Vec<String> = Vec::new();
-    for tf in needed {
-        let name = text(&tf["task_force"]).to_string();
-        let mission = tf["mission"]["name"].as_str().unwrap_or("");
-        if name.is_empty()
-            || matches!(
-                mission,
-                "invasion_support" | "strike_force" | "patrol" | "reserve"
-            )
-            || state.skipped(now, "navtf", &name)
-            || state.done.contains_key(&format!("inv:{id}:tf:{name}"))
-        {
+    for fl in list(&read, "fleets") {
+        let fname = text(&fl["fleet"]).to_string();
+        let surface: Vec<&Value> = list(fl, "task_forces")
+            .iter()
+            .filter(|tf| {
+                tf["ships_by_type"]
+                    .as_object()
+                    .is_none_or(|m| m.keys().any(|k| k != "submarine"))
+            })
+            .collect();
+        if surface.is_empty() || fname.is_empty() {
             continue;
         }
-        let (ok, why) = state.act(
-            tools,
-            lease,
-            "hoi4_fleet_mission",
-            json!({"task_force": name, "mission": "invasion_support"}),
-            "ni",
-        )?;
-        if ok || code(&why) == "nothing_to_change" {
-            state.done.insert(format!("inv:{id}:tf:{name}"), now);
-        } else {
-            state.skip(now, "navtf", &name, 3 * DAY);
-            if code(&why) == "no_assigned_region" {
-                wake(
-                    state,
-                    plan,
-                    now,
-                    json!("H16"),
-                    &format!("invasion_fleet:{id}"),
-                    format!("invasion {id}: fleet {fleet} has no sea region; add the route's regions (navy.fleets[].missions[].regions)"),
-                    json!({"fleet": fleet, "task_force": name, "refusal": why}),
-                );
+        // the route's regions into this fleet's area (the named fleet's come from the route step)
+        let assigned: Vec<String> = list(fl, "assigned_regions")
+            .iter()
+            .flat_map(|r| [text(&r["key"]).to_string(), text(&r["name"]).to_string()])
+            .collect();
+        let home = fl["home_port"]["state_id"].as_i64();
+        for region in &route {
+            let rk = format!("inv:{id}:reg:{fname}:{region}");
+            let by_route = same_name(&fname, fleet)
+                && state.done.contains_key(&format!("inv:{id}:reg:{region}"));
+            if by_route
+                || assigned.iter().any(|a| same_name(a, region))
+                || state.done.contains_key(&rk)
+            {
+                continue;
             }
+            let Some(sid) = from.or(home) else {
+                continue;
+            };
+            let (ok, why) = state.act(
+                tools,
+                lease,
+                "hoi4_fleet_region",
+                json!({"fleet": fname, "region": region, "state_id": sid}),
+                "ir",
+            )?;
+            state.done.insert(rk, now);
+            lines.push(format!("invasion {id}: {fname} route region {region}: {ok} {why}"));
         }
-        lines.push(format!(
-            "invasion {id}: {name} invasion_support: {ok} {why}"
-        ));
+        for tf in surface {
+            let name = text(&tf["task_force"]).to_string();
+            let mission = tf["mission"]["name"].as_str().unwrap_or("").to_string();
+            if name.is_empty()
+                || mission == "patrol"
+                || state.skipped(now, "navtf", &name)
+                || state.done.contains_key(&format!("inv:{id}:tf:{name}"))
+            {
+                continue;
+            }
+            let (ok, why) = state.act(
+                tools,
+                lease,
+                "hoi4_fleet_mission",
+                json!({"task_force": name, "mission": "patrol"}),
+                "ni",
+            )?;
+            if ok || code(&why) == "nothing_to_change" {
+                state.done.insert(format!("inv:{id}:tf:{name}"), now);
+                if !mission.is_empty() {
+                    state
+                        .done
+                        .insert(format!("inv:{id}:prev:{name}:{mission}"), now);
+                }
+            } else {
+                state.skip(now, "navtf", &name, 3 * DAY);
+                if code(&why) == "no_assigned_region" {
+                    wake(
+                        state,
+                        plan,
+                        now,
+                        json!("H16"),
+                        &format!("invasion_fleet:{id}"),
+                        format!("invasion {id}: fleet {fname} has no sea region; add the route's regions (navy.fleets[].missions[].regions)"),
+                        json!({"fleet": fname, "task_force": name, "refusal": why}),
+                    );
+                }
+            }
+            lines.push(format!("invasion {id}: {name} patrol: {ok} {why}"));
+        }
     }
     if lines.iter().all(|l| l.contains(": true ")) {
         state.done.insert(key, now);
     } else {
         state.skip(now, "invfleet", id, DAY);
+    }
+    Ok((!lines.is_empty()).then(|| lines.join("; ")))
+}
+
+/// Gives the task forces the missions they had before a landing took them for its route
+/// (`inv:<id>:prev:<task force>:<mission>`), once the landing is ashore or given up for good;
+/// all in one turn.
+fn restore_invasion_fleets(
+    state: &mut State,
+    tools: &dyn Tools,
+    plan: &Value,
+    lease: &str,
+) -> Result<Option<String>> {
+    let mut lines = Vec::new();
+    for (i, e) in list(plan, "invasions").iter().enumerate() {
+        let id = invasion_key(e, i);
+        let given_up = state.done.contains_key(&format!("inv:{id}:aborted"))
+            && state
+                .done
+                .get(&format!("inv:{id}:restarts"))
+                .copied()
+                .unwrap_or(0)
+                >= INVASION_RESTARTS;
+        if !(state.done.contains_key(&format!("inv:{id}:landed")) || given_up) {
+            continue;
+        }
+        let prefix = format!("inv:{id}:prev:");
+        let prev: Vec<String> = state
+            .done
+            .keys()
+            .filter(|k| k.starts_with(&prefix))
+            .cloned()
+            .collect();
+        for k in prev {
+            state.done.remove(&k);
+            let Some((tf, mission)) = k[prefix.len()..].rsplit_once(':') else {
+                continue;
+            };
+            let (tf, mission) = (tf.to_string(), mission.to_string());
+            let (ok, why) = state.act(
+                tools,
+                lease,
+                "hoi4_fleet_mission",
+                json!({"task_force": tf, "mission": mission}),
+                "nr",
+            )?;
+            lines.push(format!("invasion {id} over: {tf} back to {mission}: {ok} {why}"));
+        }
     }
     Ok((!lines.is_empty()).then(|| lines.join("; ")))
 }
@@ -1397,6 +1482,9 @@ fn invasion_lane(
         return Ok(None);
     }
     if let Some(line) = invasion_follow_up(state, tools, plan, lease, now)? {
+        return Ok(Some(line));
+    }
+    if let Some(line) = restore_invasion_fleets(state, tools, plan, lease)? {
         return Ok(Some(line));
     }
     let (id, entry) = match active_invasion(state, plan) {
@@ -7048,7 +7136,7 @@ mod tests {
         // the route's region into the fleet's area and invasion support in one turn, then the order
         assert_eq!(
             at(&mut state, 0).as_deref(),
-            Some("invasion weser: Hochseeflotte route region Skagerrak: true Verified; invasion weser: TF 1 invasion_support: true Verified")
+            Some("invasion weser: Hochseeflotte route region Skagerrak: true Verified; invasion weser: TF 1 patrol: true Verified")
         );
         // 4 divisions x 6 convoys are reserved for the convoy rule from the start
         assert_eq!(
@@ -7187,7 +7275,7 @@ mod tests {
         let out = invasion_step(clocked(&mut state, START), &tools, &plan, "l", START).unwrap();
         assert_eq!(
             out.as_deref(),
-            Some("invasion sealion: TF 1 invasion_support: true Verified")
+            Some("invasion sealion: TF 1 patrol: true Verified")
         );
         assert_eq!(
             invasion_step(
@@ -7483,10 +7571,10 @@ mod tests {
             "{out}"
         );
         assert!(
-            out.contains("Hochseeflotte invasion_support: true"),
+            out.contains("Hochseeflotte patrol: true"),
             "{out}"
         );
-        assert!(out.contains("Ostseeflotte invasion_support: true"), "{out}");
+        assert!(out.contains("Ostseeflotte patrol: true"), "{out}");
         // 5. in Kiel before the declaration (Norway at peace): the pre-war order
         let mut kiel = tools.0.replies.borrow()["hoi4_armies"].clone();
         let rows = kiel["armies"].as_array_mut().unwrap();
@@ -7802,11 +7890,11 @@ mod tests {
             "{out}"
         );
         assert!(
-            out.contains("Hochseeflotte invasion_support: true"),
+            out.contains("Hochseeflotte patrol: true"),
             "{out}"
         );
-        assert!(out.contains("Ostseeflotte invasion_support: true"), "{out}");
-        assert!(!out.contains("Reserve fleet"), "{out}");
+        assert!(out.contains("Ostseeflotte patrol: true"), "{out}");
+        assert!(out.contains("Reserve fleet 5 patrol: true"), "{out}");
         assert!(!out.contains("U-Flottille"), "{out}");
         // 4. a slow march: no abort 20 days after the march (the operation is 61 days old)
         assert_eq!(at(&mut state, 21), None);
