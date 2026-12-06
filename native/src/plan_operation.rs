@@ -4778,6 +4778,42 @@ pub(super) fn order_before_declaration(
     orders_for_declaration(state, tools, plan, lease, now, false)
 }
 
+/// At most this many armies get their order before the declaration in its own tick.
+pub(super) const PREDECL_PER_TICK: usize = 4;
+
+/// EVERY ORDER, THEN THE DECLARATION IN THE SAME TICK (builder 283c): the armies without an order
+/// get theirs one after another (at most PREDECL_PER_TICK, one call each) and the declaration
+/// follows in the same tick; an order sent no longer costs the declaration its tick. c15p (6 Dec
+/// 2026, cut15): the tick of 09.01.01 sent Armee West Nord's area defence and ended as 'the
+/// declaration waits for its armies' orders'; Poland was declared in the next tick, 09.01.12 (c13n:
+/// Denmark and Norway 04.09.21 for 04.09, the Low Countries 05.11.02 for 05.10, each 19 hours
+/// late the same way). Returns the orders sent and the armies still without one.
+pub(super) fn orders_before_declaration(
+    state: &mut State,
+    tools: &dyn Tools,
+    plan: &Value,
+    lease: &str,
+    now: GameHour,
+) -> Result<(Vec<String>, Vec<String>)> {
+    let mut sent: Vec<String> = Vec::new();
+    let mut idle: Vec<String> = Vec::new();
+    for _ in 0..PREDECL_PER_TICK {
+        let (one, still) = order_before_declaration(state, tools, plan, lease, now)?;
+        idle = still;
+        match one {
+            Some(line) => sent.push(line),
+            None => break,
+        }
+    }
+    idle.retain(|name| {
+        let says = format!("{name} has no ");
+        !sent
+            .iter()
+            .any(|l| l.starts_with(&says) || l.contains(&format!(": {says}")))
+    });
+    Ok((sent, idle))
+}
+
 /// The same orders AHEAD of a dated declaration (builder 283c): sent in the days before its date
 /// (plan_run declare_first, within `plan_speed::DECLARE_LEAD`), outside the PRE_HOLD bound and
 /// holding nothing, so the date's own tick only bursts and declares. p10a (5 Dec 2026, cut10): the

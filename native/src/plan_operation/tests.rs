@@ -11523,3 +11523,52 @@ fn c13w2_a_front_without_an_attack_beside_one_that_has_it_gets_its_own_offensive
     .expect("front 110's own offensive");
     assert!(line.contains("against FRA from its front 110"), "{line}");
 }
+
+struct TwoIdle {
+    calls: RefCell<Vec<(String, Value)>>,
+}
+
+impl Tools for TwoIdle {
+    fn call(&self, name: &str, args: &Value) -> Result<Value> {
+        self.calls
+            .borrow_mut()
+            .push((name.to_string(), args.clone()));
+        Ok(match name {
+            "hoi4_armies" => json!({"armies": [
+                {"army": "Armee West Nord", "division_count": 20, "commander": "Leeb",
+                 "states": {"56": 8, "66": 6}, "main_state": 56},
+                {"army": "Army 1", "division_count": 8, "commander": "Kluge",
+                 "states": {"66": 8}, "main_state": 66}]}),
+            _ => json!({"receipt": {"status": "Verified"}}),
+        })
+    }
+}
+
+#[test]
+fn c15p_every_armys_order_goes_in_the_declarations_own_tick() {
+    // c15p (cut15): 09.01.01 sent Armee West Nord's area defence and ended the tick; Poland was
+    // declared 11 game hours later. Both idle armies get their order in one call, none is left
+    let tools = TwoIdle {
+        calls: RefCell::new(Vec::new()),
+    };
+    let mut state = State::default();
+    let (sent, idle) =
+        orders_before_declaration(&mut state, &tools, &json!({}), "l", START).unwrap();
+    assert_eq!(sent.len(), 2, "{sent:?}");
+    assert!(
+        sent[0].contains(": Armee West Nord has no order"),
+        "{sent:?}"
+    );
+    assert!(sent[1].contains(": Army 1 has no order"), "{sent:?}");
+    assert!(idle.is_empty(), "{idle:?}");
+    let sends = tools
+        .calls
+        .borrow()
+        .iter()
+        .filter(|(n, _)| n == "hoi4_army_area_defense")
+        .count();
+    assert_eq!(sends, 2);
+    // the same tick again sends nothing more (each army once per hour)
+    let (again, _) = orders_before_declaration(&mut state, &tools, &json!({}), "l", START).unwrap();
+    assert!(again.is_empty(), "{again:?}");
+}
