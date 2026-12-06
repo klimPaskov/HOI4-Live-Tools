@@ -5310,6 +5310,9 @@ fn obliged_step(
             "reason": format!("obliged:{}:{}", duty.class, duty.id), "message": message,
             "evidence": duty.evidence}));
     };
+    if duty.class.starts_with(plan_oblige::SOIL_CLASS) {
+        state.oblige.soil_until = Some(now + plan_oblige::OBLIGED_HOLD);
+    }
     let (outcome, line) = if let Some(lane) = duty.responder.strip_prefix("lane:") {
         match lanes.iter().find(|(n, _)| *n == lane) {
             // the lane runs now: its holds (opening, war hold, once a day) do not apply
@@ -13931,7 +13934,37 @@ fn war_step(
     lease: &str,
     now: GameHour,
 ) -> Result<Option<String>> {
+    if let Some(line) = obliged_stop(state, tools, lease, now)? {
+        return Ok(Some(line));
+    }
     war_step_in(state, tools, plan, lease, now, None)
+}
+
+/// M1 losing exchange: an army the obliged responder marked stops executing its plan (its
+/// lines stay) and rests from the war step's orders for `OBLIGED_HOLD`.
+fn obliged_stop(
+    state: &mut State,
+    tools: &dyn Tools,
+    lease: &str,
+    now: GameHour,
+) -> Result<Option<String>> {
+    if state.oblige.stop.is_empty() {
+        return Ok(None);
+    }
+    let army = state.oblige.stop.remove(0);
+    let (ok, why) = state.act(
+        tools,
+        lease,
+        "hoi4_army_plan",
+        json!({"army": army, "execute": false}),
+        "wr",
+    )?;
+    state
+        .war_cool
+        .insert(army.clone(), now + plan_oblige::OBLIGED_HOLD);
+    Ok(Some(format!(
+        "obliged stop {army}: its losing attack stopped (lines kept): {ok} {why}"
+    )))
 }
 
 /// The war step; `abroad` names a force of ours in its host's war (`war_abroad`), else the
@@ -14204,7 +14237,9 @@ fn war_step_in(
     // (Ethiopia e2/e5, 16 Nov 2026: retake fronts to three lost states and fronts with
     // offensive lines toward Eritrea and Somaliland in the hold phase, casualties 3-5 to 1
     // against an AI that lasted months longer with the same rifles).
-    let defend = cfg["posture"] == json!("defend");
+    // M1: an enemy on own soil obliged (plan_oblige.rs) lifts the defend posture's "retakes
+    // nothing": own land is retaken by the nearest army the war step drives
+    let defend = cfg["posture"] == json!("defend") && !state.oblige.soil(now);
     let prepare = hold_only
         && !defend
         && cfg["hold_prepares"] != json!(false)
@@ -28961,6 +28996,65 @@ mod tests {
         assert_eq!(calls[0].0, "hoi4_army_front");
         assert!(state.war_stage.is_empty());
         assert!(state.war_cool.is_empty());
+    }
+
+    // live1206b/state/1939.11.05.14.json: own_states_lost [{state 5 Ermland-Masuren, controller
+    // POL}, 188 FRA, 763 ENG] while the plan's phase held; the War fake carries state 5 held by POL
+    fn defend_hold_plan() -> Value {
+        json!({"war": {"enemies": ["FRA"], "cooldown": 40, "posture": "defend", "axes": []}})
+    }
+
+    #[test]
+    fn an_obliged_enemy_on_own_soil_is_retaken_even_in_a_defend_hold() {
+        let w = War {
+            liberate: true,
+            front_ok: true,
+            calls: RefCell::new(vec![]),
+        };
+        let mut state = State::default();
+        state.oblige.soil_until = Some(START + 7 * DAY);
+        let step = tick(&mut state, &w, &defend_hold_plan(), "l", START).unwrap();
+        assert!(
+            matches!(&step, Tick::Acted(s) if s.starts_with("war front and offensive Army 1 -> state 5")),
+            "{step:?}"
+        );
+    }
+
+    #[test]
+    fn without_the_obligation_a_defend_hold_does_not_retake() {
+        let w = War {
+            liberate: true,
+            front_ok: true,
+            calls: RefCell::new(vec![]),
+        };
+        let mut state = State::default();
+        let step = tick(&mut state, &w, &defend_hold_plan(), "l", START).unwrap();
+        assert!(
+            !matches!(&step, Tick::Acted(s) if s.starts_with("war front and offensive Army 1 -> state 5")),
+            "{step:?}"
+        );
+    }
+
+    // live1206b/state/1940.08.02.05.json: losing_exchange escalations with no order to stop the
+    // attack; an obliged stop_attack stops the army's plan as the war step's first order
+    #[test]
+    fn an_obliged_stop_stops_the_losing_attack() {
+        let w = War {
+            liberate: false,
+            front_ok: true,
+            calls: RefCell::new(vec![]),
+        };
+        let mut state = State::default();
+        state.oblige.stop.push("Army 1".into());
+        let step = tick(&mut state, &w, &war_plan(), "l", START).unwrap();
+        assert!(
+            matches!(&step, Tick::Acted(s) if s.starts_with("obliged stop Army 1")),
+            "{step:?}"
+        );
+        assert!(w.calls.borrow().iter().any(|(n, a)| n == "hoi4_army_plan"
+            && a["army"] == "Army 1"
+            && a["execute"] == json!(false)));
+        assert!(state.oblige.stop.is_empty());
     }
 
     #[test]

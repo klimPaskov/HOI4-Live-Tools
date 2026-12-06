@@ -69,8 +69,23 @@ const DEFAULT_MEDIUM_DAYS: i64 = 7;
 pub(super) struct Oblige {
     /// issue id -> (game hour first seen open, responders already run)
     seen: HashMap<String, (GameHour, usize)>,
-    /// armies whose offensive an obliged stop_attack cleared (read by the war step)
+    /// armies whose offensive an obliged stop_attack stops (read by the war step)
     pub(super) stop: Vec<String>,
+    /// enemy on own soil obliged: until then the war step retakes own land even in a defend
+    /// posture (a hold phase that "retakes nothing")
+    pub(super) soil_until: Option<GameHour>,
+}
+
+/// The finding class whose responder obliges the war step to retake own land.
+pub(super) const SOIL_CLASS: &str = "own_state_enemy_held";
+/// How long an obliged retake or stop holds (game hours).
+pub(super) const OBLIGED_HOLD: GameHour = 7 * DAY;
+
+impl Oblige {
+    /// An enemy on own soil was obliged recently: retakes go ahead whatever the posture.
+    pub(super) fn soil(&self, now: GameHour) -> bool {
+        self.soil_until.is_some_and(|u| now < u)
+    }
 }
 
 /// One obliged step due now.
