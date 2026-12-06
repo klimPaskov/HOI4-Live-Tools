@@ -13175,7 +13175,8 @@ fn came_back(wars: &Value, tag: &str) -> bool {
 
 /// LAND LOST: an enemy we fought on a land front that now has no land touching ours (`hoi4_wars`
 /// `wars.no_land_front`: what a capitulated country keeps across the sea while its government in
-/// exile keeps the war) is out of the operation: its units turn on the next enemy at once. An
+/// exile keeps the war) AND that the game reads capitulated or landless (`really_out`) is out of
+/// the operation: its units turn on the next enemy at once. An
 /// enemy never met on land (a landing's target) is not. w101b (28 Nov 2026): Holland
 /// capitulated at W+3.1 keeping three states overseas; the capitulation predicate read "not
 /// capitulated" (30 of 91 victory points abroad), 82 divisions stayed "facing" Holland ("HOL day
@@ -13189,8 +13190,36 @@ fn left_the_land(state: &mut State, id: &str, wars: &Value, e: &str) -> bool {
         state.done.entry(met).or_insert(0);
         return false;
     }
-    state.done.contains_key(&met)
-        && list(&wars["wars"], "no_land_front")
+    if !state.done.contains_key(&met)
+        || !list(&wars["wars"], "no_land_front")
+            .iter()
+            .any(|t| t.as_str() == Some(e))
+    {
+        return false;
+    }
+    if really_out(wars, e) {
+        return true;
+    }
+    state.op_notes.insert(
+        format!("{id}:notout:{e}"),
+        format!(
+            "operation {id}: {e} has no land front but has not capitulated (game flag {:?}): not out, the attack goes on over the straits or by sea",
+            crate::plan_predicate::game_capitulated(wars, e)
+        ),
+    );
+    false
+}
+
+/// REALLY OUT (seat 300): the game itself says the enemy is beaten: its own capitulated flag is
+/// set (`enemy_capitulated`), or it controls no state any more (`wars.wars_won`). No land touching
+/// ours is never enough by itself: a country whose last states lie across a strait or the sea
+/// fights on (c11n, 6 Dec 2026: Denmark held Zealand and Copenhagen, 24 of 39 victory points,
+/// across the Great Belt; op_weser_den read "enemy out of the war", cleared Army 7 and Denmark
+/// never capitulated, surrender progress 0.36 on 06.09). An unread flag is not a capitulation.
+/// Peace is the caller's `at_war` test. Pure.
+fn really_out(wars: &Value, e: &str) -> bool {
+    crate::plan_predicate::game_capitulated(wars, e) == Some(true)
+        || list(&wars["wars"], "wars_won")
             .iter()
             .any(|t| t.as_str() == Some(e))
 }

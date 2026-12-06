@@ -10,8 +10,13 @@
 //! - state adjacency: derived here from `map/provinces.bmp` (two land
 //!   provinces touch where neighbouring pixels differ), `map/definition.csv`
 //!   (colour to province id and land/sea/lake) and `history/states` (province
-//!   lists). Vanilla install files only (mods are ignored); sea crossings
-//!   (`map/adjacencies.csv`, type `sea`) are deliberately NOT land adjacency.
+//!   lists). Vanilla install files only (mods are ignored). Strait crossings
+//!   (`map/adjacencies.csv`, type `sea` between two land provinces, no canal
+//!   rule) join the borders, the threatened states and the enemy-held adjacent
+//!   states: land units move and attack over them and the game draws fronts
+//!   across them (seat 300, c11n 6 Dec 2026: Denmark kept Zealand across the
+//!   Great Belt and read "no land front"). The capital's land
+//!   (`capital_land`) stays on land contact alone.
 //!   Not yet compared with the live map (checks in the module notes below).
 //!
 //! What this tool does NOT know (reported, never guessed):
@@ -201,6 +206,60 @@ pub(super) fn province_neighbours(dir: &Path) -> Result<Neighbours> {
     let map = Arc::new(map);
     cache.lock().unwrap().insert(dir.to_path_buf(), map.clone());
     Ok(map)
+}
+
+/// STRAITS (seat 300): the province pairs of `adjacencies.csv` rows of type `sea` between two
+/// land provinces (`land`) with no adjacency rule (a canal's rule decides who may pass): land
+/// units cross them, attack over them and the game draws a front across them (Little Belt
+/// 3277-3325, Great Belt 3260-3325, Messina, Bosphorus). Pure.
+pub(super) fn strait_edges(text: &str, land: &BTreeSet<i32>) -> BTreeSet<(i32, i32)> {
+    super::terrain::parse_adjacencies(text)
+        .into_iter()
+        .filter(|((a, b), specs)| {
+            land.contains(a)
+                && land.contains(b)
+                && specs.iter().any(|s| s.kind == "sea" && s.rule.is_none())
+        })
+        .map(|(pair, _)| pair)
+        .collect()
+}
+
+/// The state adjacency the fronts use: land contact plus the straits (`strait_edges`).
+fn build_front_adjacency(dir: &Path, land: &Adjacency) -> Adjacency {
+    let mut out = land.clone();
+    let (Ok(definition), Ok(adjacencies)) = (
+        std::fs::read_to_string(dir.join("map/definition.csv")),
+        std::fs::read_to_string(dir.join("map/adjacencies.csv")),
+    ) else {
+        return out;
+    };
+    let land_ids: BTreeSet<i32> = parse_definition(&definition)
+        .into_values()
+        .filter(|(_, l)| *l)
+        .map(|(id, _)| id)
+        .collect();
+    let Ok(state_of) = province_states(dir) else {
+        return out;
+    };
+    for (s, set) in fold_states(&strait_edges(&adjacencies, &land_ids), &state_of) {
+        out.entry(s).or_default().extend(set);
+    }
+    out
+}
+
+/// The front adjacency of the install (land contact and straits), built once per directory.
+fn front_adjacency(dir: &Path) -> Result<Arc<Adjacency>> {
+    static CACHE: OnceLock<Mutex<HashMap<PathBuf, Arc<Adjacency>>>> = OnceLock::new();
+    let cache = CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+    if let Some(found) = cache.lock().unwrap().get(dir) {
+        return Ok(found.clone());
+    }
+    let built = Arc::new(build_front_adjacency(dir, adjacency(dir)?.as_ref()));
+    cache
+        .lock()
+        .unwrap()
+        .insert(dir.to_path_buf(), built.clone());
+    Ok(built)
 }
 
 /// State adjacency of the install, built once per install directory.
@@ -511,7 +570,7 @@ fn land_fronts(result: &mut Value) {
         if !land {
             let owned = war["enemy_land"]["states_owned"].as_u64().unwrap_or(0);
             let controlled = war["enemy_land"]["states_controlled"].as_u64().unwrap_or(0);
-            war["result"] = json!(format!("ongoing, no land front: {tag} owns {owned} and controls {controlled} state(s), none touching our land (an overseas enemy, or the remnant a capitulated country keeps across the sea while its government in exile keeps the war relation; a capitulation shows as the game's capitulation news, hoi4_events)"));
+            war["result"] = json!(format!("ongoing, no land front: {tag} owns {owned} and controls {controlled} state(s), none touching our land or across a strait from it (an overseas enemy, or the remnant a capitulated country keeps across the sea while its government in exile keeps the war relation; a capitulation shows as the game's capitulation news, hoi4_events)"));
             overseas.push(tag);
         }
     }
@@ -816,10 +875,11 @@ pub(super) fn wars(process: &dyn Process, dir: &Path, args: &Map<String, Value>)
     let started = Instant::now();
     let snap = read(process, snapshot)?;
     let graph = adjacency(dir);
+    let fronts = front_adjacency(dir);
     let names: HashMap<i32, String> = super::states::names(dir)
         .map(|n| n.into_iter().collect())
         .unwrap_or_default();
-    let graph_ref = match &graph {
+    let graph_ref = match &fronts {
         Ok(g) => Ok(g.as_ref()),
         Err(e) => Err(format!("{}: {}", e.code, e.message)),
     };
@@ -1315,5 +1375,24 @@ mod tests {
                 assert!(adj[b].contains(a), "asymmetric {a}-{b}");
             }
         }
+    }
+
+    #[test]
+    fn c11n_straits_join_the_front_adjacency_canals_and_sea_provinces_do_not() {
+        // 1.20.1 adjacencies.csv rows: the Great Belt (Zealand 3260 - Fyn 3325 through 2408),
+        // the Kiel canal (a rule), a row whose end is no land province
+        let text =
+            "From;To;Type;Through;start_x;start_y;stop_x;stop_y;adjacency_rule_name;Comment\n\
+            3260;3325;sea;2408;-1;-1;-1;-1;;Sjaelland-Fyn\n\
+            2729;2408;sea;6257;2949;1598;2962;1612;KIEL_CANAL;Kiel\n\
+            3325;9999;sea;2408;-1;-1;-1;-1;;not land\n\
+            -1;-1;;-1;-1;-1;-1;-1;;\n";
+        let land: BTreeSet<i32> = [3260, 3325, 2729, 2408].into_iter().collect();
+        let edges = strait_edges(text, &land);
+        assert_eq!(edges, BTreeSet::from([(3260, 3325)]));
+        // folded to states: Zealand (37) borders Fyn (911)
+        let state_of: HashMap<i32, i32> = [(3260, 37), (3325, 911)].into_iter().collect();
+        let adj = fold_states(&edges, &state_of);
+        assert!(adj[&911].contains(&37) && adj[&37].contains(&911));
     }
 }

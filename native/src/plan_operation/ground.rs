@@ -973,6 +973,20 @@ mod tests {
     }
 
     #[test]
+    fn c11n_a_strait_border_of_the_graph_read_is_a_way_in() {
+        // the Great Belt: Fyn 3325 (state 911) to Zealand 3260 (state 37, Copenhagen), listed by
+        // hoi4_province_graph as a neighbour with special kind sea (seat 300)
+        let read = json!({"provinces": [
+            {"province": 3325, "state_id": 911, "terrain": "plains", "borders": [
+                {"province": 3260, "special": [{"kind": "sea", "through": 2408, "rule": null}]}]},
+            {"province": 3260, "state_id": 37, "terrain": "urban", "borders": [
+                {"province": 3325, "special": [{"kind": "sea", "through": 2408, "rule": null}]}]}]});
+        let g = read_graph(&read);
+        assert_eq!(g[&3325].borders, vec![(3260, 0.0)]);
+        assert_eq!(g[&3260].borders, vec![(3325, 0.0)]);
+    }
+
+    #[test]
     fn the_graph_read_keeps_rivers_forts_and_drops_impassable_borders() {
         let read = json!({"provinces": [
             {"province": 1, "state_id": 7, "terrain": "forest", "combat_width": 60.0,

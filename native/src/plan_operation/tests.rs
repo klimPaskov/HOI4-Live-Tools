@@ -6550,7 +6550,8 @@ fn an_enemy_met_on_land_that_keeps_only_land_overseas_is_out_of_the_operation() 
     let fought = json!({"wars": {"enemies": ["HOL", "BEL"], "no_land_front": []},
         "borders": [{"neighbour_tag": "HOL", "own_border_states": [56], "neighbour_states": [36]}]});
     assert!(!left_the_land(&mut state, "op", &fought, "HOL"));
-    let gone = json!({"wars": {"enemies": ["HOL", "BEL"], "no_land_front": ["HOL"]},
+    let gone = json!({"wars": {"enemies": ["HOL", "BEL"], "no_land_front": ["HOL"],
+            "wars": [{"enemy": {"tag": "HOL"}, "enemy_capitulated": true}]},
         "borders": [{"neighbour_tag": "BEL", "own_border_states": [35], "neighbour_states": [6]}]});
     assert!(left_the_land(&mut state, "op", &gone, "HOL"));
     // an enemy never met on land (a landing's target) is not out
@@ -11244,4 +11245,32 @@ fn c11n_an_army_of_an_operations_group_gets_no_area_defence_at_the_declaration()
     let (sent, _) =
         order_before_declaration(&mut free, &GroupedIdle, &json!({}), "l", START).unwrap();
     assert!(sent.is_some());
+}
+
+#[test]
+fn c11n_an_enemy_across_a_strait_that_has_not_capitulated_is_not_out() {
+    // c11n (6 Dec 2026): Denmark lost Jutland, Sonderjylland and Fyn, kept Zealand (Copenhagen,
+    // VP 20) across the Great Belt: no land border, `no_land_front` lists it, the game's flag
+    // reads false; op_weser_den called it "enemy out of the war", cleared Army 7 and Denmark stood
+    let mut state = State::default();
+    let fought = json!({"wars": {"enemies": ["DEN"], "no_land_front": []},
+        "borders": [{"neighbour_tag": "DEN", "own_border_states": [909], "neighbour_states": [912]}]});
+    assert!(!left_the_land(&mut state, "op_weser_den", &fought, "DEN"));
+    let islands = json!({"wars": {"enemies": ["DEN"], "no_land_front": ["DEN"],
+            "wars": [{"enemy": {"tag": "DEN"}, "enemy_capitulated": false}],
+            "wars_won": [], "fighting": ["DEN"]},
+        "borders": []});
+    assert!(!left_the_land(&mut state, "op_weser_den", &islands, "DEN"));
+    assert!(!really_out(&islands, "DEN"));
+    // an unread flag is no capitulation either
+    let unread = json!({"wars": {"enemies": ["DEN"], "no_land_front": ["DEN"]}, "borders": []});
+    assert!(!left_the_land(&mut state, "op_weser_den", &unread, "DEN"));
+    // the game's own flag, or no state left, makes it out
+    let fell = json!({"wars": {"enemies": ["DEN"], "no_land_front": ["DEN"],
+            "wars": [{"enemy": {"tag": "DEN"}, "enemy_capitulated": true}]},
+        "borders": []});
+    assert!(left_the_land(&mut state, "op_weser_den", &fell, "DEN"));
+    let landless = json!({"wars": {"enemies": ["DEN"], "no_land_front": ["DEN"],
+            "wars_won": ["DEN"]}, "borders": []});
+    assert!(left_the_land(&mut state, "op_weser_den", &landless, "DEN"));
 }
