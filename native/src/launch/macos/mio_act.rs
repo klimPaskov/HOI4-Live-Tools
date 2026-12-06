@@ -2278,8 +2278,12 @@ pub(super) fn call(
                         format!("trait {i} now"),
                     )];
                     let action = json!({"kind":"mio_trait","organization":organization,"trait_index":index,"slot":slot});
+                    // seat 299 (live1206, 1939.03): an unlock is reached only when the trait reads
+                    // unlocked AND the organisation's points fell (39 picks read 'Verified' with no
+                    // point spent); a queue when it reads queued
+                    let before = org.points;
                     let held = |m: &super::inproc_mio::Mios, _: &[Value]| {
-                        super::inproc_mio::trait_held(m, organization, t)
+                        super::inproc_mio::step_done(m, organization, st, before)
                     };
                     let gui = |p: &dyn Process, k: &dyn GameInput| -> Driven {
                         let n = names(p, organization, None)?;
