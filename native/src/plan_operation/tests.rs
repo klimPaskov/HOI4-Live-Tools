@@ -11374,3 +11374,55 @@ fn no_land_front_against_a_country_with_no_land_border() {
     assert!(!no_land_border(&json!({"borders": []}), "NOR"));
     assert!(!no_land_border(&wars, ""));
 }
+
+#[test]
+fn t299p_a_border_front_whose_enemy_capitulated_attacks_the_next_enemy_from_where_it_stands() {
+    // c11w/t299p (6 Dec 2026): Belgium fell on 06.07; Army Group 3's front 164 already spanned the
+    // new French border, held 41 divisions, had no offensive and did not execute to 07.16
+    let game = Game::new();
+    two_fronts(&game, 30, 38);
+    *game.graph.borrow_mut() = Some(json!({"provinces": [
+        graph_row(420, 42, "plains", &[(60, 0.0)]),
+        graph_row(60, 6, "forest", &[(420, 0.0), (61, 0.0)]),
+        graph_row(61, 6, "plains", &[(60, 0.0), (900, 0.0)])]}));
+    let mut grp = unit(
+        "Army Group 1".into(),
+        Role::Group,
+        &json!({"enemy": "HOL", "enemies": ["HOL", "BEL"], "own_states": [57, 56, 42]}),
+        &json!({"target_line": [7]}),
+    );
+    grp.members = vec!["Mitte".into()];
+    let units = vec![grp];
+    let op = json!({"id": "op", "enemies": ["HOL", "BEL", "FRA"]});
+    let mut state = State::default();
+    state.done.insert(key("op", "by_command"), 1);
+    state.done.insert(key("op", "deep_line"), 1);
+    state.done.insert(key("op", "spread:Army Group 1:2"), START);
+    state
+        .done
+        .insert(key("op", "bfront:Army Group 1:110"), START);
+    state.done.insert(key("op", "out:BEL"), START);
+    state.done.insert(key("op", "out:HOL"), START);
+    // Belgium is out; France borders the front's state 42
+    let wars = json!({"wars": {"enemies": ["FRA"]}, "borders": [
+        {"neighbour_tag": "FRA", "neighbour_states": [6], "own_border_states": [42]}]});
+    let roster = game.roster.borrow().clone();
+    state.skip(START, "opexec", "Army Group 1", DAY);
+    let line = border_fronts(
+        &mut state, &game, "op", &op, &units, &roster, &wars, "l", START,
+    )
+    .unwrap()
+    .expect("the turn on France");
+    assert!(line.contains("against FRA from its front 110"), "{line}");
+    assert!(
+        state.op_notes["op:bturn:Army Group 1:110"].contains("its standing front 110 turns on FRA")
+    );
+    let off = game
+        .orders()
+        .into_iter()
+        .find(|(n, _)| n == "hoi4_army_offensive")
+        .unwrap();
+    assert_eq!(off.1["parent_order"], json!(110));
+    // the execute follows in the war's next call
+    assert!(!state.skipped(START, "opexec", "Army Group 1"));
+}
