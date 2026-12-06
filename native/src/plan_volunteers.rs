@@ -983,10 +983,20 @@ fn force_step(
         ));
         return Ok(None);
     }
+    if let Some(out) = group_war(
+        state, tools, plan, row, id, tag, &enemies, &rows, &roster, lease, now,
+    )? {
+        return Ok(out.map(|line| {
+            let line = format!("volunteers {id} in {tag}'s war: {line}");
+            super::plan_manage::note(state, "volunteers_war", line.clone());
+            line
+        }));
+    }
     let force = super::Abroad {
         host: tag.to_string(),
         enemies,
         armies: rows.iter().map(|a| text(&a["army"]).to_string()).collect(),
+        rules: row["war"].clone(),
     };
     let out = super::war_abroad(state, tools, plan, lease, now, &force)?;
     Ok(out.map(|line| {
@@ -994,6 +1004,230 @@ fn force_step(
         super::plan_manage::note(state, "volunteers_war", line.clone());
         line
     }))
+}
+
+/// Days a force's battle plan plans before it executes when no planning read reaches the floor.
+const GROUP_PLAN_DAYS: GameHour = 5 * DAY;
+/// The planning bonus (0..1, the armies' `planning.mean`) at which the group's plan executes.
+const GROUP_PLAN_READY: f64 = 0.25;
+
+/// seat 299 (live1206, 1936.10): a force of two or more armies standing in its army group fights
+/// as ONE battle plan under its field marshal, the way a player sends a volunteer corps: one
+/// group front along the host's whole side of the border against the host's enemies (`against`
+/// + `host`: one plan root per border section, the group's divisions shared over them by the
+/// game), the offensive onto the row's `war.objective` states when it names any (else the front
+/// alone, executed, attacks where it is favourable), the planning wait, the execute; at rest
+/// under the force's own limits (`abroad_plan`: our war's, over `war.abroad`, over the row's own
+/// `war`) judged on this pass's hoi4_supply read, and back in when fresh. It never moves an army
+/// by itself: no move mode, no step into a state. None when the force is not one group (its
+/// armies then fight one by one in the war step, `war_abroad`); Some(None) when the group waits.
+#[allow(clippy::too_many_arguments)]
+fn group_war(
+    state: &mut State,
+    tools: &dyn Tools,
+    plan: &Value,
+    row: &Value,
+    id: &str,
+    tag: &str,
+    enemies: &[String],
+    rows: &[Value],
+    roster: &Value,
+    lease: &str,
+    now: GameHour,
+) -> Result<Option<Option<String>>> {
+    let Some(group) = form_group(row) else {
+        return Ok(None);
+    };
+    if rows.len() < 2 || !rows.iter().all(|a| text(&a["army_group"]) == group) {
+        return Ok(None);
+    }
+    let Some(grow) = list(roster, "army_groups")
+        .iter()
+        .find(|g| text(&g["army_group"]) == group)
+        .cloned()
+    else {
+        return Ok(None);
+    };
+    if state.skipped(now, "volgroupwar", id) {
+        return Ok(Some(None));
+    }
+    let force = super::Abroad {
+        host: tag.to_string(),
+        enemies: enemies.to_vec(),
+        armies: rows.iter().map(|a| text(&a["army"]).to_string()).collect(),
+        rules: row["war"].clone(),
+    };
+    let side = super::abroad_plan(plan, &force);
+    let limits = super::plan_war::Limits::of(&side);
+    // this pass's read: the limits are judged on it and the hold line names it with its date
+    let read = tools.call("hoi4_supply", &json!({})).ok();
+    let fighting = super::plan_war::fighting_organisation(read.as_ref());
+    let fill = super::plan_war::army_fill(read.as_ref());
+    let mut condition: std::collections::HashMap<String, (f64, f64)> = Default::default();
+    for a in read.as_ref().map(|r| list(r, "armies")).unwrap_or_default() {
+        let name = text(&a["army"]).to_string();
+        if !force.armies.contains(&name) {
+            continue;
+        }
+        let org = match fighting.get(&name) {
+            Some(o) => *o,
+            None => match a["organisation_mean"].as_f64() {
+                Some(o) => o,
+                None => continue,
+            },
+        };
+        let supply = a["supply_percent_mean"].as_f64().unwrap_or(100.0);
+        condition.insert(name, (org, supply));
+    }
+    super::plan_war::observe(state, &condition);
+    let rest_key = format!("volgrest:{id}");
+    let resting = state.done.contains_key(&rest_key);
+    let ready = |state: &State, name: &str| -> bool {
+        let Some(&(org, supply)) = condition.get(name) else {
+            // no read for this army: the limits cannot hold it
+            return true;
+        };
+        let under = limits.underfilled(fill.get(name).copied());
+        if resting {
+            limits.fresh(state, name, org) && limits.supplied(supply) && !under
+        } else {
+            !(limits.tired(state, name, org) || limits.starving(supply) || under)
+        }
+    };
+    let fit: Vec<String> = rows
+        .iter()
+        .map(|a| text(&a["army"]).to_string())
+        .filter(|n| ready(&*state, n.as_str()))
+        .collect();
+    let read_line = || -> String {
+        let mut parts: Vec<String> = rows
+            .iter()
+            .map(|a| {
+                let n = text(&a["army"]);
+                match condition.get(n) {
+                    Some((o, s)) => {
+                        let f = fill
+                            .get(n)
+                            .map(|f| format!(", equipment fill {:.0}%", f * 100.0))
+                            .unwrap_or_default();
+                        format!("{n} organisation {o:.0}, supply {s:.0}%{f}")
+                    }
+                    None => format!("{n} not in the supply read"),
+                }
+            })
+            .collect();
+        parts.push(format!("read {}", super::hour_ymd(now)));
+        parts.join("; ")
+    };
+    let has_front = !list(&grow, "plan").is_empty()
+        || rows
+            .iter()
+            .all(|a| a["battle_plan_orders"].as_u64().unwrap_or(0) > 0);
+    let executing = rows.iter().any(|a| a["plan_executing"] == json!(true));
+    let front_key = format!("volgfront:{id}");
+    // 1. the group's front: lines are drawn whatever the limits read (drawing is no attack)
+    if !has_front {
+        state.done.remove(&format!("volgoff:{id}"));
+        let Some(click) = rows.iter().find_map(|a| a["main_state"].as_i64()) else {
+            state.skip(now, "volgroupwar", id, DAY);
+            return Ok(Some(None));
+        };
+        let (ok, why) = own_act(
+            state,
+            tools,
+            lease,
+            "hoi4_army_front",
+            json!({"army": group, "state_id": click, "against": enemies, "host": tag}),
+        )?;
+        if ok {
+            state.done.insert(front_key, now);
+        }
+        state.skip(now, "volgroupwar", id, if ok { DAY } else { 2 * DAY });
+        return Ok(Some(Some(format!(
+            "front of {group} (field marshal {}) along {tag}'s border against {enemies:?}: {ok} {why}",
+            grow["field_marshal"].as_str().unwrap_or("none")
+        ))));
+    }
+    // 2. its offensive onto the row's objective, once per front
+    let objective: Vec<i64> = list(&row["war"], "objective")
+        .iter()
+        .filter_map(Value::as_i64)
+        .collect();
+    let off_key = format!("volgoff:{id}");
+    if !objective.is_empty() && !executing && !state.done.contains_key(&off_key) {
+        let mut args = if objective.len() >= 2 {
+            json!({"army": group, "state_id": objective[0],
+                "states": objective.iter().take(12).collect::<Vec<_>>()})
+        } else {
+            json!({"army": group, "state_id": objective[0]})
+        };
+        if objective.len() == 1 {
+            super::abroad_args(tools, tag, enemies, "hoi4_army_offensive", &mut args);
+        }
+        let (ok, why) = own_act(state, tools, lease, "hoi4_army_offensive", args)?;
+        // drawn or not, once: a front without its offensive still executes
+        state.done.insert(off_key, now);
+        state.skip(now, "volgroupwar", id, DAY);
+        return Ok(Some(Some(format!(
+            "offensive of {group} onto {objective:?}: {ok} {why}"
+        ))));
+    }
+    // 3. worn while executing: the whole group rests (one order), its lines stay
+    if fit.is_empty() {
+        let line = format!("{group} gets no attack order: {}", read_line());
+        super::plan_manage::note(state, &format!("hold:{group}"), line.clone());
+        if executing {
+            let (ok, why) = own_act(
+                state,
+                tools,
+                lease,
+                "hoi4_army_plan",
+                json!({"army": group, "execute": false}),
+            )?;
+            if ok {
+                state.done.insert(rest_key, now);
+            }
+            state.skip(now, "volgroupwar", id, DAY);
+            return Ok(Some(Some(format!("rest {group}: {ok} {why} ({})", read_line()))));
+        }
+        state.skip(now, "volgroupwar", id, DAY);
+        return Ok(Some(None));
+    }
+    super::plan_manage::note(
+        state,
+        &format!("hold:{group}"),
+        format!("{group} holds nothing: {}", read_line()),
+    );
+    if executing {
+        return Ok(Some(None));
+    }
+    // 4. the planning wait, then the execute (the whole group, one order)
+    let drawn = state.done.get(&front_key).copied().unwrap_or(now);
+    let planned = rows
+        .iter()
+        .filter_map(|a| a["planning"]["mean"].as_f64())
+        .fold(0.0_f64, f64::max);
+    if planned < GROUP_PLAN_READY && now - drawn < GROUP_PLAN_DAYS {
+        state.skip(now, "volgroupwar", id, DAY);
+        return Ok(Some(None));
+    }
+    let (ok, why) = own_act(
+        state,
+        tools,
+        lease,
+        "hoi4_army_plan",
+        json!({"army": group, "execute": true}),
+    )?;
+    if ok {
+        state.done.remove(&rest_key);
+    }
+    state.skip(now, "volgroupwar", id, DAY);
+    Ok(Some(Some(format!(
+        "execute {group}'s battle plan ({} of {} armies fit): {ok} {why} ({})",
+        fit.len(),
+        rows.len(),
+        read_line()
+    ))))
 }
 
 /// builder 285 (pr7b): the host's war ended (the game brought Legion Condor home 1938.12.20-1939.01.03)
@@ -2689,6 +2923,8 @@ mod tests {
         groups: std::cell::RefCell<Vec<Value>>,
         /// the organisation every division reads (the war's wear)
         org: std::cell::Cell<f64>,
+        /// every front order comes back diverged (live1206: Legion Condor's front try)
+        front_fails: std::cell::Cell<bool>,
     }
     impl Spain {
         fn new(group: Option<&str>) -> Self {
@@ -2713,6 +2949,7 @@ mod tests {
                     None => vec![],
                 }),
                 org: std::cell::Cell::new(23.33),
+                front_fails: std::cell::Cell::new(false),
             }
         }
         fn army_mut(&self, name: &str, f: impl FnOnce(&mut Value)) {
@@ -2795,6 +3032,52 @@ mod tests {
                 .borrow_mut()
                 .push((name.to_string(), args.clone()));
             let army = text(&args["army"]).to_string();
+            if name == "hoi4_army_front" && self.front_fails.get() {
+                return Err(crate::error::Error::new(
+                    "action_diverged",
+                    "The action did not reach its target (Diverged)",
+                ));
+            }
+            // an order to the army group reaches every army in it (the group's battle plan)
+            let members: Vec<String> = self
+                .armies
+                .borrow()
+                .iter()
+                .filter(|a| text(&a["army_group"]) == army)
+                .map(|a| text(&a["army"]).to_string())
+                .collect();
+            if !members.is_empty() {
+                for m in &members {
+                    match name {
+                        "hoi4_army_front" => self.army_mut(m, |a| {
+                            a["battle_plan_orders"] = json!(1);
+                            a["planning"] = json!({"mean": 0.05});
+                        }),
+                        "hoi4_army_offensive" => self.army_mut(m, |a| {
+                            a["battle_plan_orders"] = json!(2);
+                            a["planning"] = json!({"mean": 0.3});
+                        }),
+                        "hoi4_army_plan" => {
+                            let run = args["execute"].as_bool() == Some(true);
+                            self.army_mut(m, |a| a["plan_executing"] = json!(run));
+                        }
+                        _ => {}
+                    }
+                }
+                if name == "hoi4_army_front" {
+                    for g in self.groups.borrow_mut().iter_mut() {
+                        if text(&g["army_group"]) == army {
+                            g["plan"] = json!([{"kind": "front"}]);
+                        }
+                    }
+                }
+                if matches!(
+                    name,
+                    "hoi4_army_front" | "hoi4_army_offensive" | "hoi4_army_plan"
+                ) {
+                    return ok;
+                }
+            }
             match name {
                 "hoi4_army_front" => {
                     self.army_mut(&army, |a| {
@@ -2906,10 +3189,11 @@ mod tests {
         // front' six times by a card the bar never showed; the legions stood still, fought one
         // battle in five months, and Kleist's and Paulus's skill never moved. Now each legion is an
         // army of ours at war: a front facing the state it attacks, its offensive, the planning
-        // wait, the execute; tired, it rests; recovered, it attacks again.
-        let tools = Spain::new(Some("Condor"));
-        let plan = spain_plan(true);
-        let (mut state, sent) = sent_state(true);
+        // wait, the execute; tired, it rests; recovered, it attacks again. (A force formed in one
+        // army group fights as the group's one battle plan: the test below.)
+        let tools = Spain::new(None);
+        let plan = spain_plan(false);
+        let (mut state, sent) = sent_state(false);
         let t0 = sent + 20 * DAY; // 1936.08.10: both arrived (ARRIVAL 16 days)
         let mut acted = Vec::new();
         for d in 0..6 {
@@ -3016,6 +3300,163 @@ mod tests {
         assert!(!state.op_acting);
     }
 
+    /// The land orders a force's armies or group can be given.
+    const LAND: [&str; 4] = [
+        "hoi4_army_front",
+        "hoi4_army_offensive",
+        "hoi4_army_plan",
+        "hoi4_army_move",
+    ];
+    fn land(orders: &[(String, Value)]) -> Vec<(String, Value)> {
+        orders
+            .iter()
+            .filter(|(n, _)| LAND.contains(&n.as_str()))
+            .cloned()
+            .collect()
+    }
+
+    /// seat 299 (live1206, 1936.10): Condor (Leeb) with Legion Condor and Legion Condor II stood
+    /// in Spain with 0 battle plan orders for weeks: one front try diverged into a move, the other
+    /// legion was sent 'move -> state 166' while it stood in 166. A force in one army group now
+    /// fights as the group's one battle plan: front, offensive, execute, rest and back, no move.
+    #[test]
+    fn a_force_in_one_army_group_fights_as_one_battle_plan_under_its_field_marshal() {
+        let tools = Spain::new(Some("Condor"));
+        let mut plan = spain_plan(true);
+        plan["volunteers"][0]["war"] = json!({"objective": [794], "supply_floor": 20});
+        let (mut state, sent) = sent_state(true);
+        let t0 = sent + 20 * DAY;
+        let mut acted = Vec::new();
+        for d in 0..4 {
+            let t = t0 + d * DAY + 1;
+            state.clock = t;
+            own(&mut state, &plan);
+            acted.push(volunteers_step(&mut state, &tools, &plan, "l", t).unwrap());
+        }
+        let orders: Vec<(String, Value)> = tools
+            .orders()
+            .into_iter()
+            .filter(|(n, _)| LAND.contains(&n.as_str()))
+            .collect();
+        let names: Vec<&str> = orders.iter().map(|(n, _)| n.as_str()).collect();
+        assert_eq!(
+            names,
+            ["hoi4_army_front", "hoi4_army_offensive", "hoi4_army_plan"],
+            "{orders:#?} {acted:#?}"
+        );
+        // every order is the group's: one front on the host's side against its enemies
+        assert!(orders.iter().all(|(_, a)| a["army"] == "Condor"), "{orders:#?}");
+        assert_eq!(orders[0].1["host"], "SPR");
+        assert_eq!(orders[0].1["against"], json!(["?440"]));
+        // the offensive onto the row's objective, its provinces the Republic holds
+        assert_eq!(orders[1].1["state_id"], 794);
+        assert_eq!(orders[1].1["target_provinces"], json!([6879, 9757, 9785]));
+        assert_eq!(orders[2].1["execute"], json!(true));
+        // worn: the whole group rests with one order; the hold line names this pass's read
+        let n = tools.orders().len();
+        tools.org.set(5.0);
+        let t1 = t0 + 4 * DAY;
+        for d in 0..3 {
+            let t = t1 + d * DAY + 1;
+            state.clock = t;
+            volunteers_step(&mut state, &tools, &plan, "l", t).unwrap();
+        }
+        let rests: Vec<(String, Value)> = land(&tools.orders()[n..]);
+        assert_eq!(rests.len(), 1, "{rests:#?}");
+        assert_eq!(rests[0].0, "hoi4_army_plan");
+        assert_eq!(rests[0].1["army"], "Condor");
+        assert_eq!(rests[0].1["execute"], json!(false));
+        let hold = super::super::plan_manage::notes(&state)
+            .get("hold:Condor")
+            .cloned()
+            .unwrap_or_default();
+        assert!(
+            hold.contains("gets no attack order") && hold.contains("organisation 5") && hold.contains("read 1936."),
+            "{hold}"
+        );
+        // fresh again: the group's plan executes again, and the hold line says so
+        let n = tools.orders().len();
+        tools.org.set(23.33);
+        let t2 = t1 + 3 * DAY;
+        for d in 0..3 {
+            let t = t2 + d * DAY + 1;
+            state.clock = t;
+            volunteers_step(&mut state, &tools, &plan, "l", t).unwrap();
+        }
+        let back: Vec<(String, Value)> = land(&tools.orders()[n..]);
+        assert_eq!(back.len(), 1, "{back:#?}");
+        assert_eq!(back[0].1["execute"], json!(true));
+        let hold = super::super::plan_manage::notes(&state)["hold:Condor"].clone();
+        assert!(hold.contains("holds nothing"), "{hold}");
+        // never a move, never an order to one legion alone
+        assert!(tools.orders().iter().all(|(n, a)| n != "hoi4_army_move"
+            && !a["army"].as_str().is_some_and(|x| x.starts_with("Legion"))));
+        assert!(state.war_move.is_empty());
+    }
+
+    #[test]
+    fn a_diverged_front_abroad_is_tried_again_and_never_turns_into_a_move() {
+        // live1206: 'war move Legion Condor -> state 792 (front: action_diverged)', then weeks
+        // with 0 battle plan orders in move mode
+        let tools = Spain::new(None);
+        tools.front_fails.set(true);
+        let plan = spain_plan(false);
+        let (mut state, sent) = sent_state(false);
+        let t0 = sent + 20 * DAY;
+        let mut acted = Vec::new();
+        for d in 0..8 {
+            let t = t0 + d * DAY + 1;
+            state.clock = t;
+            own(&mut state, &plan);
+            acted.push(volunteers_step(&mut state, &tools, &plan, "l", t).unwrap());
+        }
+        let orders = land(&tools.orders());
+        assert!(orders.iter().any(|(n, _)| n == "hoi4_army_front"), "{orders:#?}");
+        assert!(orders.iter().all(|(n, _)| n != "hoi4_army_move"), "{orders:#?}");
+        assert!(state.war_move.is_empty());
+        assert!(
+            acted
+                .iter()
+                .flatten()
+                .any(|l| l.contains("a force abroad draws its front by command")),
+            "{acted:#?}"
+        );
+    }
+
+    #[test]
+    fn a_force_abroad_holds_by_its_own_limits_and_our_war_keeps_its_own() {
+        // the row's own supply floor (95) holds the group at the host's 87%; our war has none
+        let tools = Spain::new(Some("Condor"));
+        let mut plan = spain_plan(true);
+        plan["volunteers"][0]["war"] = json!({"supply_floor": 95});
+        let (mut state, sent) = sent_state(true);
+        let t0 = sent + 20 * DAY;
+        for d in 0..8 {
+            let t = t0 + d * DAY + 1;
+            state.clock = t;
+            own(&mut state, &plan);
+            volunteers_step(&mut state, &tools, &plan, "l", t).unwrap();
+        }
+        let names: Vec<String> = land(&tools.orders()).into_iter().map(|(n, _)| n).collect();
+        // the front is drawn (no attack), no execute below the force's own floor
+        assert_eq!(names, ["hoi4_army_front"], "{names:?}");
+        let hold = super::super::plan_manage::notes(&state)["hold:Condor"].clone();
+        assert!(hold.contains("supply 87%") && hold.contains("read 1936."), "{hold}");
+        // our war's limits are untouched; `war.abroad` sets every force's, the row its own
+        plan["war"]["abroad"] = json!({"supply_floor": 30, "fill_floor": 0.5});
+        let force = super::super::Abroad {
+            host: "SPR".into(),
+            enemies: vec!["?440".into()],
+            armies: ["Legion Condor".to_string()].into_iter().collect(),
+            rules: plan["volunteers"][0]["war"].clone(),
+        };
+        let war = super::super::abroad_plan(&plan, &force)["war"].clone();
+        assert_eq!(war["supply_floor"], 95);
+        assert_eq!(war["fill_floor"], 0.5);
+        assert!(war.get("abroad").is_none());
+        assert!(plan["war"].get("supply_floor").is_none());
+    }
+
     #[test]
     fn the_army_group_the_game_took_apart_on_arrival_is_formed_again_under_its_field_marshal() {
         // pr193a: Condor (Leeb) read no army group from 1936.08.05, when the legions stood in Galicia
@@ -3064,6 +3505,7 @@ mod tests {
             host: "SPR".into(),
             enemies: vec!["?440".into()],
             armies: ["Legion Condor".to_string()].into_iter().collect(),
+            rules: Value::Null,
         };
         let side = super::super::abroad_plan(&plan, &force);
         let war = &side["war"];

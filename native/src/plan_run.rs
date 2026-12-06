@@ -13677,7 +13677,27 @@ pub(super) struct Abroad {
     pub(super) host: String,
     pub(super) enemies: Vec<String>,
     pub(super) armies: HashSet<String>,
+    /// The force's own war rules: its plan row's `war` object (limits and pace for this force;
+    /// see `ABROAD_LIMITS`), over the plan's `war.abroad` block for every force abroad.
+    pub(super) rules: Value,
 }
+
+/// The limit and pace keys a force abroad may set apart from our own war: `war.abroad` (every
+/// force abroad) and then the volunteer row's own `war` (that force) override our war's values
+/// for the host's war only. Our war keeps its own (live1206, 1936.10: our 50/25 supply floor and
+/// 0.85 fill floor held Legion Condor in Spain with no way to set the host's war apart).
+pub(super) const ABROAD_LIMITS: [&str; 10] = [
+    "supply_floor",
+    "supply_hold",
+    "supply_resume",
+    "fill_floor",
+    "rest_below",
+    "rest_below_pct",
+    "resume_above",
+    "resume_above_pct",
+    "rest_max_days",
+    "stall_days",
+];
 
 /// The war keys a force abroad does NOT take from the plan's own war: they name our war (its
 /// enemies, the side we prepare against, axes, the theatre, guard posts, reserves, strikes) or
@@ -13709,6 +13729,14 @@ pub(super) fn abroad_plan(plan: &Value, ab: &Abroad) -> Value {
     let mut cfg = plan["war"].as_object().cloned().unwrap_or_default();
     for k in ABROAD_DROPPED {
         cfg.remove(k);
+    }
+    let general = cfg.remove("abroad").unwrap_or(Value::Null);
+    for block in [&general, &ab.rules] {
+        for k in ABROAD_LIMITS {
+            if let Some(v) = block.get(k).filter(|v| !v.is_null()) {
+                cfg.insert(k.into(), v.clone());
+            }
+        }
     }
     cfg.insert("me".into(), json!(ab.host));
     cfg.insert("enemies".into(), json!(ab.enemies));
@@ -14805,8 +14833,14 @@ fn war_step_in(
         // A retake moves province by province only inside a state the enemy holds part of (the
         // front tool takes no own-controlled state); an own state the enemy controls whole gets
         // the battle plan: front, offensive and execute without a planning wait.
+        // A force abroad takes back its host's land by the battle plan too: its front is drawn by
+        // command along the host's side of the border against the host's enemies (abroad_args), so
+        // it needs no step into the state (live1206, 1936.10: Legion Condor II, standing in
+        // Western Aragon, was sent 'move -> state 166' again and again and never had a front).
         let liberate = direct
-            || (targets.iter().any(|t| t.0 == target && t.1) && !taken_own.contains(&target));
+            || (abroad.is_none()
+                && targets.iter().any(|t| t.0 == target && t.1)
+                && !taken_own.contains(&target));
         // Battle plan orders that plan (a planning bonus above zero): a front stands.
         let orders = if army["planning"]["mean"].as_f64().unwrap_or(0.0) > 0.0 {
             army["battle_plan_orders"].as_u64().unwrap_or(0)
@@ -14932,6 +14966,11 @@ fn war_step_in(
         // recovers, or after `rest_max_days` when the supply is above the hard hold (supply where
         // the army stands may never recover). A direct-move army has no plan to stop: it rests by
         // getting no new order (w24 kept pushing at 22-28% supply and organisation 17-27).
+        // A hold line is this pass's read or nothing: the hold set below (or later in this pass)
+        // names the organisation and supply read now with its date; a pass that holds nothing
+        // clears it (live1206, 1936.10: 'supply 0%' stood in the war block for weeks after the
+        // legions read 83-100% and were moving).
+        plan_war::set_note(state, &format!("hold:{name}"), None);
         if let Some((org, supply)) = org {
             let tired = limits.tired(state, &name, org);
             let starving = limits.starving(supply);
@@ -15027,7 +15066,8 @@ fn war_step_in(
                     state,
                     &name,
                     format!(
-                        "{name} gets no attack order: organisation {org:.0}, supply {supply:.0}%{fill_note}"
+                        "{name} gets no attack order: organisation {org:.0}, supply {supply:.0}%{fill_note} (read {})",
+                        hour_ymd(now)
                     ),
                 );
                 state.war_cool.insert(name.clone(), now + cooldown);
@@ -15350,6 +15390,26 @@ fn war_step_in(
             {
                 stalled["province_id"] = json!(v.province);
             }
+            // No move to the state the army already stands in (it goes nowhere and is sent again
+            // at every stall), and no bare move for an army abroad that holds no battle plan
+            // order: both get their front again (stage 0), never move mode without orders.
+            if (standing_in_target && stalled.get("province_id").is_none())
+                || (abroad.is_some() && raw_orders == 0)
+            {
+                state.war_move.remove(&name);
+                state.war_stage.insert(name.clone(), 0);
+                state.war_since.insert(name.clone(), (target, here, now));
+                state.war_cool.insert(name.clone(), now + cooldown);
+                return Ok(Some(format!(
+                    "war stalled {name} {} days on state {target}: no move ({}): its front is drawn again",
+                    (now - since) / DAY,
+                    if standing_in_target {
+                        "it stands there already"
+                    } else {
+                        "abroad with no battle plan order"
+                    }
+                )));
+            }
             let (ok, why) = state.act(tools, lease, "hoi4_army_move", stalled, "wm")?;
             state.war_move.insert(name.clone());
             state.war_since.insert(name.clone(), (target, here, now));
@@ -15362,6 +15422,22 @@ fn war_step_in(
                 (now - since) / DAY
             )));
         }
+        // A move that arrived ends move mode: an army standing in its target with no battle plan
+        // order and no liberation inside the state gets its front again, so a front try that
+        // fell back to a step into the state never leaves the army moved and without orders
+        // (live1206, 1936.09-10: Legion Condor, front diverged -> move -> 0 orders for weeks).
+        let stage = if state.war_move.contains(&name)
+            && standing_in_target
+            && !liberate
+            && raw_orders == 0
+            && !executing
+        {
+            state.war_move.remove(&name);
+            state.war_stage.insert(name.clone(), 0);
+            0
+        } else {
+            stage
+        };
         if state.war_move.contains(&name) && !(liberate && standing_in_target) {
             // Moving: wait for progress (the stall check above re-issues the move). Inside a
             // state to retake or take, go on province by province below.
@@ -15556,6 +15632,22 @@ fn war_step_in(
                     "the phase holds"
                 } else {
                     "the army is below its limits"
+                }
+            )));
+        }
+        // A front try that failed never sends the army to the state it already stands in, and
+        // never steps a force abroad into enemy land: its fronts are drawn by command along the
+        // host's side (abroad_args), so the try is repeated after the cooldown, no move mode
+        // (live1206: 'war move Legion Condor -> state 792 (front: action_diverged)' left the
+        // legion moved with no order).
+        if label == "front" && (standing_in_target || abroad.is_some()) {
+            state.war_cool.insert(name.clone(), now + cooldown);
+            return Ok(Some(format!(
+                "war front {name} -> state {target}: false {why} (no step into the state: {}; the front is tried again)",
+                if standing_in_target {
+                    "it stands there already"
+                } else {
+                    "a force abroad draws its front by command"
                 }
             )));
         }
