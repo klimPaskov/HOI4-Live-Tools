@@ -506,6 +506,54 @@ fn by_command_alone_the_war_s_mouse_orders_wait_and_its_orders_by_command_go() {
     assert_eq!(game.orders(), 2);
 }
 
+/// COORDINATOR 6, 6 Dec 2026 (c11p: 'execute Armee Nord' deferred six times behind lane input):
+/// an operation's execute and a declaration go even while the war's turn runs by command alone.
+#[test]
+fn c11p_replayed_an_execute_and_a_declaration_are_never_deferred_behind_lane_input() {
+    let game = Game::new(false);
+    let metered = Metered { inner: &game };
+    let mut state = State::default();
+    note_tool_input("hoi4_army_plan", true);
+    note_tool_input("hoi4_diplomacy_act", true);
+    state.sched.input_yield = true;
+    // a plan's other orders still wait
+    let (ok, why) = state
+        .act(
+            &metered,
+            "l",
+            "hoi4_army_plan",
+            json!({"army": "Armee Nord", "prepare": true}),
+            "t",
+        )
+        .unwrap();
+    assert!(
+        !ok && why.starts_with("deferred: the lanes have this tick's input"),
+        "{why}"
+    );
+    let (ok, why) = state
+        .act(
+            &metered,
+            "l",
+            "hoi4_army_plan",
+            json!({"army": "Armee Nord", "execute": true}),
+            "t",
+        )
+        .unwrap();
+    assert!(ok, "{why}");
+    let (ok, why) = state
+        .act(
+            &metered,
+            "l",
+            "hoi4_diplomacy_act",
+            json!({"action": "declare_war", "country": "POL", "confirm": "declare_war"}),
+            "t",
+        )
+        .unwrap();
+    assert!(ok, "{why}");
+    assert_eq!(game.orders(), 2);
+    assert_eq!(state.sched.yielded, 1);
+}
+
 #[test]
 fn a_slow_panel_read_stands_for_its_span_at_war_and_an_order_of_its_family_forgets_it() {
     let game = Game::new(false);
@@ -1324,6 +1372,25 @@ fn pr9b_replayed_while_a_declaration_waits_the_lanes_by_command_still_turn() {
         0,
         "no mouse order while the declaration is near"
     );
+    // p10a 1939.08.31.15: the input sweep sent a 9.9 s mouse order in the last declaring tick and
+    // the next tick came 27 game hours later; a waiting input lane takes no turn there
+    let game = Game::new(false);
+    let mut state4 = State::default();
+    for (k, v) in &state.done {
+        if k.starts_with("op:") || k.starts_with("declnear:") {
+            state4.done.insert(k.clone(), *v);
+        }
+    }
+    state4.sched.lane_input.insert("politics", true);
+    state4.sched.lane_input.insert("fast:politics", true);
+    state4.sched.turns.insert("politics", START - 5 * DAY);
+    state4.war_active = true;
+    tick(&mut state4, &game, &plan, "l", START).unwrap();
+    assert_eq!(
+        game.orders(),
+        0,
+        "no mouse order while the declaration is near"
+    );
     // the plan can hold the sweep as before
     let game = Game::new(true);
     let mut state3 = State::default();
@@ -1494,4 +1561,60 @@ fn s2aw_replayed_a_lane_whose_row_falls_due_has_its_turn_first_and_one_with_noth
         "its turn came first"
     );
     assert!(state.sched.due_fresh.is_empty(), "served");
+}
+
+#[test]
+fn p10a_replayed_a_lane_quiet_on_its_input_turns_rests_and_the_lane_that_acted_goes_first() {
+    // p10a (5 Dec 2026): mio_traits was quiet on all four of its turns, each an input turn, while
+    // production acted on every turn it had and waited 22 days in October
+    assert_eq!(quiet_rest(0), 0);
+    assert_eq!(quiet_rest(1), 0);
+    assert_eq!(quiet_rest(2), 2 * FAIR_MAX_WAIT);
+    assert_eq!(quiet_rest(3), 4 * FAIR_MAX_WAIT);
+    assert_eq!(quiet_rest(9), QUIET_REST_MAX);
+    let plan = two_picks();
+    let mut state = State::default();
+    state.sched.begin_tick(START);
+    state.sched.lane_input.insert("politics", true);
+    state.sched.quiet_in_row.insert("politics", 2);
+    state.sched.turns.insert("politics", START - 4 * DAY);
+    assert!(
+        quiet_rests(&state, &plan, "politics", START),
+        "6 days' rest after 2 quiet turns"
+    );
+    assert!(
+        !quiet_rests(&state, &plan, "politics", START + 3 * DAY),
+        "rested"
+    );
+    // a fallen-due row ends the rest; the plan can turn it off
+    state.sched.due_fresh.insert("politics", START);
+    assert!(!quiet_rests(&state, &plan, "politics", START));
+    state.sched.due_fresh.clear();
+    let mut off = plan.clone();
+    off["scheduler"] = json!({"quiet_rest": false});
+    assert!(!quiet_rests(&state, &off, "politics", START));
+    // the input sweep passes the resting lane by
+    let game = Game::new(false);
+    let mut lines = Vec::new();
+    input_sweep(
+        &mut state,
+        &game,
+        &plan,
+        "l",
+        START,
+        std::time::Instant::now(),
+        Duration::ZERO,
+        &mut lines,
+    )
+    .unwrap();
+    assert!(!state.sched.tick_turned.contains("politics"));
+    // a quiet input turn counts, an acting one clears the count
+    let mut state = State::default();
+    let opened = open_turn(&mut state, "politics", START);
+    INPUT_CALLS.with(|c| c.set(c.get() + 1));
+    close_turn(&mut state, "politics", opened, None);
+    assert_eq!(state.sched.quiet_in_row.get("politics"), Some(&1));
+    let opened = open_turn(&mut state, "politics", START);
+    close_turn(&mut state, "politics", opened, Some("acted".into()));
+    assert_eq!(state.sched.quiet_in_row.get("politics"), None);
 }

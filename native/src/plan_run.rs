@@ -1147,6 +1147,8 @@ struct Sched {
     /// builder 286c: lanes whose rows have just fallen due (none due at the last judgement, some
     /// now), with the hour; served first (`due_turns`), cleared by the lane's next turn
     due_fresh: HashMap<&'static str, GameHour>,
+    /// builder 286c: input turns in a row that found nothing to do, per lane (`quiet_rests`)
+    quiet_in_row: HashMap<&'static str, u32>,
     /// builder 286b: the lanes the sweep found held in this tick (offered, as the pass's `held`)
     tick_held: HashSet<&'static str>,
     /// Ticks and lane turns since the first tick at `first_hour` (the gate's rates per game day).
@@ -1522,6 +1524,12 @@ fn close_turn(
     result: Option<String>,
 ) -> (Option<String>, bool) {
     let input = input_calls() != opened.inputs;
+    // builder 286c: the lane's input turns that found nothing in a row (see `quiet_rests`)
+    if result.is_some() {
+        state.sched.quiet_in_row.remove(name);
+    } else if input {
+        *state.sched.quiet_in_row.entry(name).or_insert(0) += 1;
+    }
     // builder 286c: an order deferred for want of the input means the lane's work needs it (a
     // turn by command alone that found mouse work is no quiet lane for the sweep)
     state
@@ -1629,6 +1637,26 @@ fn record_turn(
 
 /// Turns per lane for the gate packet: every lane the scheduler offered (or first saw waiting),
 /// its turns, the game days since its last one, and whether it ever said anything; pure.
+/// The pass lanes starved now (`lane_turns`' `starved`): past the longest wait any rule gives
+/// them and not resting after quiet input turns. The speed rule never rises while any is
+/// (plan_speed.rs).
+pub(super) fn starved_lanes(state: &State, now: GameHour) -> usize {
+    state
+        .sched
+        .pass_names
+        .iter()
+        .filter(|n| {
+            state
+                .sched
+                .turns
+                .get(**n)
+                .or_else(|| state.sched.fair_seen.get(**n))
+                .is_some_and(|at| now.saturating_sub(*at) > FAIR_MAX_WAIT.max(DEFERRED_MAX_WAIT))
+                && !resting(state, n, now)
+        })
+        .count()
+}
+
 pub(super) fn lane_turns(state: &State, now: GameHour) -> Value {
     let mut names: Vec<String> = state
         .sched
@@ -1659,8 +1687,10 @@ pub(super) fn lane_turns(state: &State, now: GameHour) -> Value {
             let waited = last
                 .or_else(|| state.sched.fair_seen.get(n.as_str()).copied())
                 .map(|at| now.saturating_sub(at));
+            // builder 286c: a lane resting after quiet input turns is not starved (`quiet_rests`)
             let starved = state.sched.pass_names.contains(n.as_str())
-                && waited.is_some_and(|w| w > FAIR_MAX_WAIT.max(DEFERRED_MAX_WAIT));
+                && waited.is_some_and(|w| w > FAIR_MAX_WAIT.max(DEFERRED_MAX_WAIT))
+                && !resting(state, n.as_str(), now);
             // builder 286b: a starved lane says why it was not served: its turns need the input,
             // which one order a tick serves (the sweep turns only the lanes that need none)
             let needs_input = state.sched.lane_input.get(n.as_str()) == Some(&true);
@@ -1678,6 +1708,7 @@ pub(super) fn lane_turns(state: &State, now: GameHour) -> Value {
                 "input": state.sched.lane_input.get(n.as_str()),
                 "days_since": last.map(|at| now.saturating_sub(at) / DAY),
                 "starved": starved,
+                "resting": resting(state, n.as_str(), now),
                 "silent": said.is_none_or(|s| s.silent)})
         })
         .collect();
@@ -2156,6 +2187,17 @@ fn op_prepare_order(tool: &str) -> bool {
                 | "hoi4_army_exercise"
                 | "hoi4_army_commander"
         )
+}
+
+/// AN OPERATION'S EXECUTE AND A DECLARATION NEVER WAIT BEHIND LANE INPUT (COORDINATOR 6, 04:56;
+/// c11p deferred 'execute Armee Nord' six times from 1939.09.04, executed 09.05.12 against p10a's
+/// 09.02.08): the war's turn by command alone (`Sched::input_yield`) does not defer them.
+fn never_yields(tool: &str, args: &Value) -> bool {
+    match tool {
+        "hoi4_army_plan" => args["execute"] == json!(true),
+        "hoi4_diplomacy_act" => args["action"].as_str() == Some("declare_war"),
+        _ => false,
+    }
 }
 
 fn war_order(tool: &str) -> bool {
@@ -2742,7 +2784,7 @@ impl State {
             Some(input) => input,
             None => self.sched.input_probe,
         };
-        if self.sched.input_yield && needs_input {
+        if self.sched.input_yield && needs_input && !never_yields(name, &args) {
             self.sched.deferred = true;
             self.sched.yielded += 1;
             self.last_ok = Some(false);
@@ -4023,7 +4065,10 @@ fn lanes_turns(
             _ => break,
         }
     }
-    if many && !state.sched.hold_sweep && !input_rounds_off(plan) {
+    // never in a declaring tick: its sweep is by command only, and a mouse order there puts the
+    // declaration late (p10a 1939.08.31.15: the input sweep sent a 9.9 s general trait in the
+    // last declaring tick; the next tick came 27 game hours later, Poland was declared 09.02.14)
+    if many && !state.sched.hold_sweep && !state.sched.sweep_by_command && !input_rounds_off(plan) {
         input_sweep(
             state,
             tools,
@@ -4277,6 +4322,12 @@ fn due_turn(
     {
         return Ok(None);
     }
+    // never while a dated declaration is near: its mouse orders could put it late (p10a)
+    if plan_operation::awaiting_war(state)
+        && plan_affairs::declaration_near(state, tools, plan, now, AIR_DECLARE_AHEAD)
+    {
+        return Ok(None);
+    }
     let war_first = plan["war"].is_object()
         && plan["war"]["enabled"] != json!(false)
         && plan["war"]["first"] != json!(false);
@@ -4306,7 +4357,11 @@ fn due_turn(
         let at = std::time::Instant::now();
         let opened = open_turn(state, name, now);
         let result = step(state, tools, plan, lease, now)?;
-        let (result, _) = close_turn(state, name, opened, result);
+        let (result, input) = close_turn(state, name, opened, result);
+        // an input turn pays the lanes' share: the war is not owed to them again (c11p)
+        if input {
+            state.round.lanes_turn(now);
+        }
         state.sched.tick_turned.insert(name);
         state.round.timed(name, result.is_some(), at);
         record_turn(state, name, result.as_ref(), &before, now);
@@ -4327,6 +4382,43 @@ fn due_turn(
 /// before the input sweep offers them (half the fairness's promise: they are served before they
 /// starve, and a lane turned in the last game day keeps the pass's order).
 const INPUT_SWEEP_WAIT: GameHour = FAIR_MAX_WAIT / 2;
+
+/// The longest a quiet input lane rests (see [`quiet_rests`]).
+const QUIET_REST_MAX: GameHour = 16 * DAY;
+
+/// How long a lane whose last `k` input turns in a row found nothing rests before its next input
+/// turn: none before two, then twice the fairness's promise doubling, at most QUIET_REST_MAX; pure.
+fn quiet_rest(k: u32) -> GameHour {
+    if k < 2 {
+        return 0;
+    }
+    (FAIR_MAX_WAIT << (k - 1).min(4)).min(QUIET_REST_MAX)
+}
+
+/// A LANE WITH NOTHING DUE TAKES NO INPUT TURN (builder 286c): a lane whose turns need the input
+/// and whose last two or more input turns found nothing rests ([`quiet_rest`]) unless its plan
+/// rows fell due ([`due_eval`]); the pass, the fairness and the input sweep pass it by and its
+/// wait is no starvation. `scheduler.quiet_rest: false` turns it off. p10a (5 Dec 2026):
+/// mio_traits was quiet on all four of its turns and each took an input turn, while production,
+/// which acted on every turn it had, waited 22 days.
+fn quiet_rests(state: &State, plan: &Value, name: &str, now: GameHour) -> bool {
+    plan["scheduler"]["quiet_rest"] != json!(false) && resting(state, name, now)
+}
+
+/// [`quiet_rests`] whatever the plan says (the lane table reads it).
+fn resting(state: &State, name: &str, now: GameHour) -> bool {
+    if state.sched.lane_input.get(name) != Some(&true) || state.sched.due_fresh.contains_key(name) {
+        return false;
+    }
+    let k = state.sched.quiet_in_row.get(name).copied().unwrap_or(0);
+    let rest = quiet_rest(k);
+    rest > 0
+        && state
+            .sched
+            .turns
+            .get(name)
+            .is_some_and(|at| now.saturating_sub(*at) < rest)
+}
 
 /// THE INPUT SWEEP (builder 286c): after the tick's rounds, further INPUT turns for the pass
 /// lanes whose last turn needed the input (or that have had none) and that have waited over
@@ -4360,7 +4452,13 @@ fn input_sweep(
         && plan["war"]["first"] != json!(false);
     let mut pass = sweep_order(&lanes(plan, war_first), &state.sched.turns);
     // lanes with plan rows due first (the sort is stable: longest wait first among each)
-    pass.sort_by_key(|(name, _)| !state.sched.due.get(name).is_some_and(|&(_, n)| n > 0));
+    // then the lanes whose last turn acted (work was waiting: p10a's production acted on every
+    // turn it had), then the rest
+    pass.sort_by_key(|(name, _)| {
+        let due = state.sched.due.get(name).is_some_and(|&(_, n)| n > 0);
+        let quiet = state.sched.quiet_in_row.get(name).copied().unwrap_or(0);
+        (!due, quiet > 0)
+    });
     // THE WAR FLOOR: at war the war's turn alone takes most of a tick (s1pol: 3.6 s of the 8.3 s
     // of executor time a war game day, ticks of 4.8 s), so the yield never leaves room; a lane
     // past the fairness's promise then still has one input turn in a tick the fairness did not
@@ -4375,7 +4473,7 @@ fn input_sweep(
         };
         // a row-driven lane with nothing due costs no input turn; one with rows due waits a day
         let due = state.sched.due.get(name).map(|&(_, n)| n);
-        if due == Some(0) {
+        if due == Some(0) || quiet_rests(state, plan, name, now) {
             continue;
         }
         let (wait, floor_wait) = match due {
@@ -4414,6 +4512,10 @@ fn input_sweep(
         let (result, input) = close_turn(state, name, opened, result);
         if input {
             floor = false;
+            // AN INPUT TURN PAYS THE LANES' SHARE (c11p, 6 Dec 2026): the sweep's and the floor's
+            // input turns left the lanes 'owed', so the war's next turns ran by command alone and
+            // deferred its execute orders (6 in c11p, Armee Nord a day and a half late)
+            state.round.lanes_turn(now);
         }
         state.sched.tick_turned.insert(name);
         state.round.timed(name, result.is_some(), at);
@@ -4799,6 +4901,11 @@ fn lanes_tick_inner(
         if state.sched.tick_turned.contains(name) {
             continue;
         }
+        if quiet_rests(state, plan, name, now) {
+            state.sched.tick_held.insert(name);
+            trace_lanes(now, &format!("pass {name} rests"));
+            continue;
+        }
         // slow GUI lanes that do not decide a running war wait while an operation's attack
         // executes (its orders need the input; a design company's monthly trait keeps a few
         // weeks). Value judgement: they do not wait for the whole war. Deferred for every war day
@@ -5001,6 +5108,7 @@ fn overdue_turns(
         }
         let (name, step) = lanes[i];
         if state.sched.tick_turned.contains(name)
+            || quiet_rests(state, plan, name, now)
             || war_holds_lane(state, name, now)
             || opening_holds(state, tools, plan, name, now)
             || (name.starts_with("air") && air_waits_for_war(state, tools, plan, now))
