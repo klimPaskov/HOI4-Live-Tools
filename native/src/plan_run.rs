@@ -7968,13 +7968,30 @@ fn burst_refused(events_now: bool, executed: Option<&str>) -> bool {
 }
 
 /// A due declaration of war, then (same tick) the execution of the operations that wait for
-/// it and the opening air burst; None when no declaration is due or it was refused.
+/// it and the opening air burst; None when no declaration is due or it was refused. The orders
+/// the armies got before it in the same tick lead the line.
 fn declare_first(
     state: &mut State,
     tools: &dyn Tools,
     plan: &Value,
     lease: &str,
     now: GameHour,
+) -> Result<Option<String>> {
+    let mut waited: Option<String> = None;
+    let line = declare_first_inner(state, tools, plan, lease, now, &mut waited)?;
+    Ok(match (waited, line) {
+        (Some(w), Some(l)) => Some(format!("{w}; {l}")),
+        (w, l) => w.or(l),
+    })
+}
+
+fn declare_first_inner(
+    state: &mut State,
+    tools: &dyn Tools,
+    plan: &Value,
+    lease: &str,
+    now: GameHour,
+    waited: &mut Option<String>,
 ) -> Result<Option<String>> {
     // A war whose declaration is due starts before any line is redrawn, and an operation that
     // waits for that war executes in the same tick (e1h1, 18 Nov 2026: the executor declared and
@@ -8049,11 +8066,12 @@ fn declare_first(
         }
     }
     // NO ARMY WITHOUT AN ORDER AT THE DECLARATION: within the same PRE_HOLD every army with no
-    // order gets one first (a general, then an area defence where it stands), one per call; after
-    // PRE_HOLD the declaration goes out and the notes name who still stands without one
+    // order gets one first (a general, then an area defence where it stands), and the declaration
+    // follows in the same tick (builder 283c, c15p: the order used to end the tick and Poland went
+    // 11 game hours late); after PRE_HOLD the notes name who still stands without one
     if plan_operation::awaiting_war(state) && within_hold(state) {
         let (sent, idle) =
-            plan_operation::order_before_declaration(state, tools, plan, lease, now)?;
+            plan_operation::orders_before_declaration(state, tools, plan, lease, now)?;
         if idle.is_empty() {
             state.op_notes.remove("predecl");
         } else {
@@ -8065,11 +8083,11 @@ fn declare_first(
                 ),
             );
         }
-        if let Some(line) = sent {
-            return Ok(Some(format!(
-                "the declaration waits for its armies' orders: {line}{}",
-                pre.map(|p| format!("; {p}")).unwrap_or_default()
-            )));
+        if !sent.is_empty() {
+            *waited = Some(format!(
+                "orders before the declaration: {}",
+                sent.join("; ")
+            ));
         }
     }
     // VERIFIED BEFORE THE DECLARATION: an attacker the roster does not read executing holds the
