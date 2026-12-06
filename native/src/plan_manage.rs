@@ -358,6 +358,10 @@ pub(super) struct Memory {
     /// Production balance: each template's equipment need per division (hoi4_template_get),
     /// read at most every 30 game days.
     tpl_need: HashMap<String, TemplateNeed>,
+    /// Template edits: each battalion's or company's equipment need per unit read from the
+    /// division designer (hoi4_template_options, a 6.7 s screen read), kept 30 game days: the
+    /// designer is opened at most once per template row in that time (`tplopt`).
+    unit_need: HashMap<String, (GameHour, HashMap<String, f64>)>,
     /// Production balance: each template's training time in game days (its longest unit's
     /// `training_days`, hoi4_template_get), read with `tpl_need`.
     tpl_days: HashMap<String, f64>,
@@ -2383,7 +2387,20 @@ fn edit_stock_short(
         .filter_map(Value::as_str)
         .map(str::to_string)
         .collect();
-    if keys.iter().any(|k| !needs.contains_key(k)) {
+    // a battalion no own template carries: its need as the designer listed it within 30 days,
+    // else one designer read per template row per 30 game days (live 6 Dec 2026: t_inf_art opened
+    // the designer every game day while the artillery stock was short and saved nothing)
+    for k in &keys {
+        if !needs.contains_key(k) {
+            if let Some((at, n)) = state.manage.unit_need.get(k) {
+                if now.saturating_sub(*at) < 30 * DAY {
+                    needs.insert(k.clone(), n.clone());
+                }
+            }
+        }
+    }
+    if keys.iter().any(|k| !needs.contains_key(k)) && !state.skipped(now, "tplopt", target) {
+        state.skip(now, "tplopt", target, 30 * DAY);
         if let Ok(options) = tools.call("hoi4_template_options", &json!({"lease_token": lease})) {
             for u in list(&options, "battalions")
                 .iter()
@@ -2393,11 +2410,15 @@ fn edit_stock_short(
                 let Some(m) = u["equipment_need"].as_object() else {
                     continue;
                 };
-                needs.entry(key).or_insert_with(|| {
-                    m.iter()
-                        .filter_map(|(a, n)| Some((a.clone(), n.as_f64()?)))
-                        .collect()
-                });
+                let need: HashMap<String, f64> = m
+                    .iter()
+                    .filter_map(|(a, n)| Some((a.clone(), n.as_f64()?)))
+                    .collect();
+                state
+                    .manage
+                    .unit_need
+                    .insert(key.clone(), (now, need.clone()));
+                needs.entry(key).or_insert(need);
             }
         }
     }
@@ -2671,7 +2692,17 @@ fn templates_step(
                 super::plan_xp::Spender::Ref(format!("template:{id}"))
             });
             let (before, names) = super::plan_xp::ahead(state, tools, plan, "army", &who, now);
-            // an unreadable XP leaves the check to the tool's own insufficient_experience
+            // an unreadable XP leaves the check to the tool's own insufficient_experience, at
+            // most once per row per 30 game days (the tool opens the designer to check it)
+            if let Some(None) = army_xp {
+                if state.skipped(now, "tplxp", &key) {
+                    waits.push(format!(
+                        "{name}: army XP unread, the designer is tried again within 30 days"
+                    ));
+                    continue;
+                }
+                state.skip(now, "tplxp", &key, 30 * DAY);
+            }
             if let Some(Some(xp)) = army_xp {
                 if xp < need + before {
                     let held = if names.is_empty() {
@@ -2754,6 +2785,9 @@ fn templates_step(
             // unit not yet researched does not change in a week: rest 90 days and say so (gr1-gr6:
             // Panzer-Division 36 refused slot_locked 9 times). Lint: templates.column_height.
             let days = match super::plan_military::code(&why) {
+                // short of army experience: the designer is not opened again for 30 game days
+                // (live 6 Dec 2026: t_fj at 67 of 120 opened it every round)
+                "insufficient_experience" => 30,
                 "slot_locked" | "unit_not_unlocked" | "template_too_wide" => {
                     extra.push(format!(
                         "refused {why}: rests 90 days, the plan must change it"
@@ -14964,7 +14998,41 @@ mod tests {
             "{}",
             wait.why
         );
+        // t_inf_art (6 Dec 2026): looked at again the next day with the stock still short, the
+        // need comes from the kept designer read: no second designer read within 30 days
+        let again = fake(vec![
+            ("hoi4_template_get", read.clone()),
+            (
+                "hoi4_stockpile",
+                json!({"equipment": [{"archetype": "artillery_equipment",
+                "stockpile": 20.0, "cover_after_shortfall": 20.0, "produced_per_day": 0.0}]}),
+            ),
+        ]);
+        for d in 1..4 {
+            let wait = edit_stock_short(
+                &mut state,
+                &again,
+                &json!({}),
+                "l",
+                START + d * DAY,
+                "Inf",
+                &regiments,
+                &[],
+            )
+            .unwrap();
+            assert!(
+                wait.why.starts_with("artillery_equipment 20 < 120"),
+                "{}",
+                wait.why
+            );
+        }
+        assert!(!again
+            .calls
+            .borrow()
+            .iter()
+            .any(|(n, _)| n == "hoi4_template_options"));
         // unread: the edit waits rather than passing unjudged
+        let mut state = State::default();
         let tools = fake(vec![("hoi4_template_get", read)]);
         let wait = edit_stock_short(
             &mut state,
@@ -16183,6 +16251,52 @@ mod tests {
             None
         );
         assert_eq!(actions(&tools).len(), 1);
+    }
+
+    /// t_fj (live 6 Dec 2026): a create from an empty draft at 67 of 120 army experience
+    /// opened the division designer every round and saved nothing. Held experience short: no
+    /// designer at all; experience unread: one try, and after the game's insufficient_experience
+    /// the designer stays shut for 30 game days.
+    #[test]
+    fn t_fj_short_of_experience_never_opens_the_designer_every_day() {
+        let plan = json!({"templates": [{"id": "t_fj", "name": "Fallschirmjäger-Division",
+            "xp": 120, "regiments": [["paratrooper", "paratrooper"]]}]});
+        let tools = fake(vec![
+            (
+                "hoi4_division_templates",
+                templates_read(&[("Infantry Division", 0)]),
+            ),
+            (
+                "hoi4_doctrines",
+                json!({"experience": {"army": {"value": 67.0}}}),
+            ),
+        ]);
+        let mut state = State::default();
+        for d in 0..5 {
+            assert_eq!(
+                step(&mut state, &tools, &plan, "l", START + d * DAY).unwrap(),
+                None
+            );
+        }
+        assert!(actions(&tools).is_empty());
+        assert!(state.manage.notes["templates"].contains("army XP 67 < 120"));
+        // the experience unread: the tool's own check, once; refused, then shut for 30 days
+        let tools = fake(vec![
+            (
+                "hoi4_division_templates",
+                templates_read(&[("Infantry Division", 0)]),
+            ),
+            ("hoi4_doctrines", json!({})),
+        ]);
+        tools
+            .refuse
+            .borrow_mut()
+            .insert("hoi4_template_create".into(), "insufficient_experience");
+        let mut state = State::default();
+        for d in 0..29 {
+            let _ = step(&mut state, &tools, &plan, "l", START + d * DAY).unwrap();
+        }
+        assert_eq!(actions(&tools).len(), 1, "{:?}", actions(&tools));
     }
 
     #[test]
