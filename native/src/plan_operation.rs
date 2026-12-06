@@ -14265,14 +14265,35 @@ fn border_fronts(
             }
         }
         // 2. each border front's own deep offensive
-        if u.enemies.is_empty() {
+        // A FRONT WITHOUT AN ATTACK BESIDE ONE THAT HAS IT: at war, a front of the unit holding
+        // divisions and no offensive while another of its fronts carries one is given its own
+        // offensive like a border front (the game made it, e.g. after a refused redraw).
+        // c13w2 (6 Dec 2026): Army Group 3's front 202 over [978 .. 35] held 35-37 divisions with
+        // no offensive from 06.09 to 06.21 beside front 163's offensive 167; France stood at 0.0.
+        let at_war_now = war_tags(wars);
+        let carried = fronts.iter().any(|f| !list(f, "offensives").is_empty());
+        let executed = state.done.contains_key(&key(id, "exec"));
+        let spare: HashSet<i64> = fronts
+            .iter()
+            .filter(|f| {
+                carried
+                    && executed
+                    && list(f, "offensives").is_empty()
+                    && f["divisions"].as_i64().unwrap_or(0) > 0
+                    && strings(op, "enemies")
+                        .iter()
+                        .any(|e| at_war_now.contains(e))
+            })
+            .filter_map(|f| f["id"].as_i64())
+            .collect();
+        if u.enemies.is_empty() && spare.is_empty() {
             continue;
         }
         for f in &fronts {
             let Some(fid) = f["id"].as_i64() else {
                 continue;
             };
-            if !border_front(state, id, &u.name, f)
+            if !(border_front(state, id, &u.name, f) || spare.contains(&fid))
                 || !list(f, "offensives").is_empty()
                 || state.skipped(now, "opbdraw", &format!("{}:{fid}", u.name))
             {
@@ -14291,8 +14312,11 @@ fn border_fronts(
             // Belgium fell on 06.07 Army Group 3's front 164 over [8, 980, 34, 785, 29, 6] held 41
             // divisions with no offensive and not executing to 07.16; the per-enemy redraw was
             // refused ('plan_front_missing': no section of its own for the piece).
+            // (before the operation's attack executed, a front's enemy not yet at war keeps it)
             let tag = if state.done.contains_key(&key(id, &format!("out:{tag}")))
-                || (!war_tags(wars).contains(&tag) && !pre_executing_op(state, op, now))
+                || (!war_tags(wars).contains(&tag)
+                    && !pre_executing_op(state, op, now)
+                    && state.done.contains_key(&key(id, "exec")))
             {
                 match next_front_enemy(state, id, op, u, wars, f) {
                     Some(next) => {

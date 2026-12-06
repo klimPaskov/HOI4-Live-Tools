@@ -11468,3 +11468,58 @@ fn c13w_a_stretch_facing_only_states_left_alone_takes_no_room_in_the_spread() {
     );
     assert!(state.op_notes["op:capacity_off:Army Group 1"].contains("no room facing [6]"));
 }
+
+#[test]
+fn c13w2_a_front_without_an_attack_beside_one_that_has_it_gets_its_own_offensive() {
+    // c13w2 (6 Dec 2026): Army Group 3's front 202 held 35-37 divisions with no offensive from
+    // 06.09 to 06.21 beside front 163's offensive 167; France stood at 0.0
+    let game = Game::new();
+    game.unit("Army Group 1", |r| {
+        r["plan"] = json!([
+            {"kind": "front", "id": 109, "executing": true, "divisions": 10,
+             "line": {"states": [57]}, "offensives": [{"id": 111, "divisions": 10}]},
+            {"kind": "front", "id": 110, "executing": true, "divisions": 35,
+             "line": {"states": [42]}, "offensives": []}]);
+    });
+    *game.graph.borrow_mut() = Some(json!({"provinces": [
+        graph_row(420, 42, "plains", &[(60, 0.0)]),
+        graph_row(60, 6, "forest", &[(420, 0.0), (61, 0.0)]),
+        graph_row(61, 6, "plains", &[(60, 0.0), (900, 0.0)])]}));
+    let mut grp = unit(
+        "Army Group 1".into(),
+        Role::Group,
+        &json!({"enemy": "FRA", "own_states": [57, 42]}),
+        &json!({"target_line": [7]}),
+    );
+    grp.members = vec!["Mitte".into()];
+    let units = vec![grp];
+    let op = json!({"id": "op", "enemies": ["FRA"]});
+    let wars = json!({"wars": {"enemies": ["FRA"]}, "borders": [
+        {"neighbour_tag": "FRA", "neighbour_states": [6, 7], "own_border_states": [42, 57]}]});
+    let mut state = State::default();
+    state.done.insert(key("op", "by_command"), 1);
+    state.done.insert(key("op", "deep_line"), 1);
+    state.done.insert(key("op", "spread:Army Group 1:2"), START);
+    let roster = game.roster.borrow().clone();
+    // before the operation's attack executed: nothing drawn
+    let mut early = State::default();
+    early.done.insert(key("op", "by_command"), 1);
+    early.done.insert(key("op", "deep_line"), 1);
+    early.done.insert(key("op", "spread:Army Group 1:2"), START);
+    early.skip(START, "opspread", "Army Group 1", DAY);
+    early.skip(START, "opcap", "Army Group 1", DAY);
+    assert!(
+        border_fronts(&mut early, &game, "op", &op, &units, &roster, &wars, "l", START)
+            .unwrap()
+            .is_none()
+    );
+    state.done.insert(key("op", "exec"), START);
+    state.skip(START, "opspread", "Army Group 1", DAY);
+    state.skip(START, "opcap", "Army Group 1", DAY);
+    let line = border_fronts(
+        &mut state, &game, "op", &op, &units, &roster, &wars, "l", START,
+    )
+    .unwrap()
+    .expect("front 110's own offensive");
+    assert!(line.contains("against FRA from its front 110"), "{line}");
+}
