@@ -553,6 +553,7 @@ pub const RECEIPT_TOOLS: &[&str] = &[
     "hoi4_construction_add",
     "hoi4_construction_order",
     "hoi4_decision_take",
+    "hoi4_deploy_locations",
     "hoi4_design_create",
     "hoi4_design_obsolete",
     "hoi4_design_set_production",
@@ -5351,6 +5352,24 @@ fn obliged_step(
             }),
             None,
         )
+    } else if duty.responder == "deploy" {
+        // training lines without a location never deploy: every one gets the state nearest the
+        // danger (hoi4_deploy_locations, verified by the lines' deployment provinces)
+        let wars = tools.call("hoi4_wars", &json!({})).unwrap_or(Value::Null);
+        match plan_oblige::deploy_state(&wars) {
+            Some(id) => {
+                let (ok, said) = state.act(
+                    tools,
+                    lease,
+                    "hoi4_deploy_locations",
+                    json!({"state_id": id}),
+                    "tr",
+                )?;
+                let line = format!("obliged deploy: training lines -> state {id}: {ok} {said}");
+                (line.clone(), Some(line))
+            }
+            None => ("no own state to deploy to could be read".to_string(), None),
+        }
     } else if duty.responder == "stop_attack" {
         if let Some(army) = plan_oblige::army_of(&duty.evidence) {
             if !state.oblige.stop.contains(&army) {
@@ -29037,6 +29056,37 @@ mod tests {
 
     // live1206b/state/1940.08.02.05.json: losing_exchange escalations with no order to stop the
     // attack; an obliged stop_attack stops the army's plan as the war step's first order
+    #[test]
+    fn an_obliged_deploy_gives_the_training_lines_the_threatened_state() {
+        // live1206b/state/1940.08.02.05.json: deployment_ready (high) open 172 days
+        let tools = fake(vec![(
+            "hoi4_wars",
+            json!({"capital_land": {"capital_state": 64}, "threatened_own_states": [
+                {"state_id": 5, "defended": false, "hostile_tags": ["POL"]}]}),
+        )]);
+        let mut state = State::default();
+        let duty = plan_oblige::Duty {
+            id: "I0099".into(),
+            class: "deployment_ready".into(),
+            responder: "deploy".into(),
+            step: 0,
+            evidence: json!({}),
+        };
+        let line = obliged_step(&mut state, &tools, &json!({}), "l", START, &[], &duty)
+            .map_err(|e| e.to_string())
+            .unwrap();
+        assert!(
+            line.as_deref()
+                .is_some_and(|l| l.starts_with("obliged deploy: training lines -> state 5")),
+            "{line:?}"
+        );
+        assert!(tools
+            .calls
+            .borrow()
+            .iter()
+            .any(|(n, a)| n == "hoi4_deploy_locations" && a["state_id"] == 5));
+    }
+
     #[test]
     fn an_obliged_stop_stops_the_losing_attack() {
         let w = War {

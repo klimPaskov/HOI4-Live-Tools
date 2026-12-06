@@ -56,7 +56,7 @@ const DEFAULT_CHAINS: &[(&str, &[&str])] = &[
     ),
     ("command_power_unspent", &["lane:cp_spend", "player"]),
     // undeployed divisions
-    ("deployment_ready", &["lane:training", "player"]),
+    ("deployment_ready", &["deploy", "lane:training", "player"]),
     // wings and fleets without a mission
     ("air_reserve_unused", &["lane:air", "revise", "player"]),
     ("army_without_order", &["lane:war", "player"]),
@@ -211,6 +211,22 @@ impl Oblige {
     }
 }
 
+/// Where obliged training lines deploy (`deploy`): the own state nearest the danger the game
+/// shows (an undefended threatened own state, else a threatened one), else the capital.
+pub(super) fn deploy_state(wars: &Value) -> Option<i64> {
+    let threatened = wars["threatened_own_states"].as_array();
+    let pick = |undefended: bool| {
+        threatened.and_then(|rows| {
+            rows.iter()
+                .filter(|r| !undefended || r["defended"] == json!(false))
+                .find_map(|r| r["state_id"].as_i64())
+        })
+    };
+    pick(true)
+        .or_else(|| pick(false))
+        .or_else(|| wars["capital_land"]["capital_state"].as_i64())
+}
+
 /// The army a losing-exchange / battle finding names (evidence fields the monitor writes), if any.
 pub(super) fn army_of(evidence: &Value) -> Option<String> {
     for path in [["packet", "army"], ["packet", "attacker"]] {
@@ -303,7 +319,7 @@ mod tests {
             [
                 ("A".to_string(), "lane:officer_corps".to_string()),
                 ("B".to_string(), "lane:politics".to_string()),
-                ("C".to_string(), "lane:training".to_string()),
+                ("C".to_string(), "deploy".to_string()),
                 ("D".to_string(), "lane:air".to_string()),
                 ("E".to_string(), "stop_attack".to_string()),
             ]
@@ -329,6 +345,28 @@ mod tests {
         open[0]["state"] = json!("resolved");
         assert!(o.due(&plan, &open, 5 * DAY).is_empty());
         assert!(o.seen.is_empty());
+    }
+
+    // live1206b/state/1940.08.02.05.json: deployment_ready open 172 days, the training lane
+    // "nothing queued this turn"; hoi4_wars of live1206b: Ermland-Masuren (5) threatened by POL
+    #[test]
+    fn ready_divisions_deploy_to_the_undefended_threatened_state_else_the_capital() {
+        let wars = json!({"capital_land": {"capital_state": 64},
+            "threatened_own_states": [
+                {"state_id": 5, "defended": true, "hostile_tags": ["POL"]},
+                {"state_id": 42, "defended": false, "hostile_tags": ["FRA"]}]});
+        assert_eq!(deploy_state(&wars), Some(42));
+        let calm = json!({"capital_land": {"capital_state": 64}, "threatened_own_states": []});
+        assert_eq!(deploy_state(&calm), Some(64));
+        let open = vec![issue(
+            "I7",
+            "lane_wait_outlived:deployment_ready",
+            "training",
+            "high",
+        )];
+        let mut o = Oblige::default();
+        o.due(&json!({}), &open, 0);
+        assert_eq!(o.due(&json!({}), &open, 2 * DAY)[0].responder, "deploy");
     }
 
     #[test]
