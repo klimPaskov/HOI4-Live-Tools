@@ -1349,6 +1349,24 @@ fn invasion_follow_up(
     Ok(None)
 }
 
+/// The invasion's fast turn (plan_run FAST_LANES): only while an invasion runs (started, not
+/// landed or aborted), so the lane's checks cost nothing otherwise; the lane's own skip timers
+/// keep it to one read a tick at most while it waits (march, preparation).
+pub(super) fn invasion_fast_step(
+    state: &mut State,
+    tools: &dyn Tools,
+    plan: &Value,
+    lease: &str,
+    now: GameHour,
+) -> Result<Option<String>> {
+    match active_invasion(state, plan) {
+        Some((id, _)) if !state.skipped(now, "inv", &id) => {
+            invasion_step(state, tools, plan, lease, now)
+        }
+        _ => Ok(None),
+    }
+}
+
 /// The invasion lane: its orders on its own landing armies pass the landing guard (and only
 /// its own: `landing_owned` is worked out again before and after it acts).
 fn invasion_step(
@@ -7942,6 +7960,28 @@ mod tests {
         // a division ashore: the operation takes it over
         state.done.insert("inv:inv_weser_oslo:landed".into(), now);
         assert!(landing_owned(&state, &plan).is_empty());
+    }
+
+    /// c15n (6 Dec 2026): five invasion lane turns in 35 days (force 04.15, march 04.24, support
+    /// 05.13, order 05.20). The running invasion takes a fast turn every tick; none runs while no
+    /// invasion has started (no `when` read every tick).
+    #[test]
+    fn c15n_a_running_invasion_takes_a_turn_every_tick() {
+        let tools = fake(vec![
+            ("hoi4_overview", json!({"player": "GER"})),
+            ("hoi4_armies", invader(50, false)),
+            ("hoi4_states", landing("NOR")),
+        ]);
+        let plan = json!({"invasions": [{"id": "p", "from_state": 59, "target_state": 110,
+            "armies": ["Seelöwe"], "prepare_days": 50, "when": "date >= 1950.1.1"}]});
+        let mut state = State::default();
+        assert_eq!(invasion_fast_step(&mut state, &tools, &plan, "l", START).unwrap(), None);
+        assert!(tools.calls.borrow().is_empty(), "nothing read while none runs");
+        state.done.insert("inv:p:start".into(), START);
+        let out = invasion_fast_step(clocked(&mut state, START), &tools, &plan, "l", START)
+            .unwrap()
+            .unwrap();
+        assert_eq!(out, "invasion p: Seelöwe to the port state 59: true Verified");
     }
 
     #[test]

@@ -6826,11 +6826,12 @@ fn fast_key(name: &'static str) -> &'static str {
         "politics" => "fast:politics",
         "construction" => "fast:construction",
         "trade" => "fast:trade",
+        "invasion" => "fast:invasion",
         _ => name,
     }
 }
 
-const FAST_LANES: [Lane; 6] = [
+const FAST_LANES: [Lane; 7] = [
     ("factories", factories_lane),
     ("research", research_lane),
     ("focus", focus_lane),
@@ -6838,6 +6839,11 @@ const FAST_LANES: [Lane; 6] = [
     ("construction", construction_fast_lane),
     // builder 284: a shortage the trade judgement has not answered (plan_manage::trade_short_step)
     ("trade", plan_manage::trade_short_step),
+    // builder 297: a running sea landing's next step (detach, march, sea support, the order at
+    // the declaration or on arrival, the execute) every tick, not when the pass comes round
+    // (c15n, 6 Dec 2026: force formed 04.15, march 04.24, support 05.13, order 05.20, five lane
+    // turns in 35 days)
+    ("invasion", plan_military::invasion_fast_step),
 ];
 
 /// Civilian factories with nothing to build are checked every tick like a free military factory

@@ -446,6 +446,45 @@ fn order_aims(mut on_screen: Vec<OnScreen>, named: Option<(f64, f64)>) -> Vec<(i
         .map(|(p, _, s)| (p, s))
         .collect()
 }
+/// The landing provinces of the army's invasion order onto the target state: the line of its
+/// battle-plan rows (hoi4_armies `plan[].line`) that lie in the target state; empty when the
+/// selector is a division box or nothing reads (t297m2, 6 Dec 2026: the row read 'line 3171,
+/// state 110' while the receipt said the landing province was not read).
+fn landing_provinces(process: &dyn Process, plan: &Plan) -> Vec<i64> {
+    let Selector::Army(name) = &plan.selector else {
+        return Vec::new();
+    };
+    let Ok(view) = armies::armies(process) else {
+        return Vec::new();
+    };
+    army_row(&view, name)
+        .map(|row| landing_line(row, plan.target_state, &plan.target_provinces))
+        .unwrap_or_default()
+}
+/// [`landing_provinces`] of one army row (pure).
+fn landing_line(row: &Value, target_state: i32, provinces: &[i32]) -> Vec<i64> {
+    let mut out = Vec::new();
+    for order in row["plan"].as_array().into_iter().flatten() {
+        let line = &order["line"];
+        let on_target = line["states"]
+            .as_array()
+            .is_some_and(|s| s.iter().any(|v| v.as_i64() == Some(i64::from(target_state))));
+        for id in line["ids"].as_array().into_iter().flatten().filter_map(Value::as_i64) {
+            if (on_target || provinces.iter().any(|p| i64::from(*p) == id)) && !out.contains(&id) {
+                out.push(id);
+            }
+        }
+    }
+    out
+}
+/// The landing is verified when the order's line lies in the target state (the named
+/// province, if any, among it).
+fn landing_verified(plan: &Plan, landing: &[i64]) -> bool {
+    !landing.is_empty()
+        && plan
+            .target_province
+            .is_none_or(|p| landing.contains(&i64::from(p)))
+}
 /// Centre of the solid cyan patch (invasion highlight, about R<90, G>170, B>170) nearest the
 /// screen centre, outside the panels; None when the screen shows none.
 fn nearest_cyan(c: &crate::platform::game_input::Capture) -> Option<(f64, f64)> {
@@ -644,6 +683,7 @@ fn draw(process: &dyn Process, keys: &dyn GameInput, plan: &Plan, k: usize) -> R
         json!({"selector":plan.selector,"kept_after_leaving_the_drawing":true,"source_state":plan.source_state,"target_state":plan.target_state,"harbor":plan.harbor,
         "battle_plan_nodes_before":plan.nodes_before,"battle_plan_nodes_now":nodes,"divisions_heading_for_target":heading,
         "before_war":plan.before_war,"aimed_province":aimed,"target_province":plan.target_province,
+        "landing_provinces":landing_provinces(process, plan),
         "note":"An invasion needs convoys, preparation time and naval dominance on the route; read the army card and hoi4_armies for the preparation progress"}),
     )
 }
@@ -768,9 +808,11 @@ pub(super) fn call(args: &Map<String, Value>, env: kit::Env<'_>) -> Result<Value
                 ));
             };
             let (nodes, heading) = progress(p, &pl)?;
+            let landing = landing_provinces(p, &pl);
+            let verified = heading.is_some_and(|h| h > 0) || landing_verified(&pl, &landing);
             Ok(settle(&pl, nodes, heading).outcome(json!({"nodes":nodes,"heading":heading,
-                "landing_verified":heading.is_some_and(|h| h > 0),
-                "note":"The order's landing province is not read; it was aimed at the target state's coastal province nearest the screen centre"})))
+                "landing_provinces":landing,"landing_verified":verified,
+                "note":"landing_provinces: the line of the army's invasion order onto the target state, read from the army's battle plan"})))
         },
         &|p, keys, planned| drive(p, keys, planned),
     )
@@ -853,6 +895,19 @@ mod tests {
             None,
             "not of the state"
         );
+    }
+    #[test]
+    fn the_landing_province_is_read_from_the_armys_plan_line() {
+        let row = json!({"army": "Army 2", "plan": [{"id": 162, "kind": "kind_3",
+            "line": {"ends": [3171, 3171], "ids": [3171], "states": [110]}},
+            {"id": 9, "kind": "kind_1", "line": {"ids": [55], "states": [64]}}]});
+        assert_eq!(landing_line(&row, 110, &[]), vec![3171]);
+        assert!(landing_line(&row, 142, &[]).is_empty());
+        let mut p = plan(&request(), &facts()).unwrap();
+        p.target_province = Some(3171);
+        assert!(landing_verified(&p, &[3171]));
+        assert!(!landing_verified(&p, &[6115]));
+        assert!(!landing_verified(&p, &[]));
     }
     #[test]
     fn plans_an_army_invasion() {
