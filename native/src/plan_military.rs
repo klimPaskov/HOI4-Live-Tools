@@ -590,7 +590,10 @@ fn restart_aborted(state: &mut State, id: &str, now: GameHour) {
     note(
         state,
         &format!("invasion:{id}"),
-        format!("restarted after its abort ({} of {INVASION_RESTARTS})", done + 1),
+        format!(
+            "restarted after its abort ({} of {INVASION_RESTARTS})",
+            done + 1
+        ),
     );
 }
 
@@ -948,7 +951,9 @@ fn invasion_fleet(
                 );
             }
         }
-        lines.push(format!("invasion {id}: {name} invasion_support: {ok} {why}"));
+        lines.push(format!(
+            "invasion {id}: {name} invasion_support: {ok} {why}"
+        ));
     }
     if lines.iter().all(|l| l.contains(": true ")) {
         state.done.insert(key, now);
@@ -1868,7 +1873,9 @@ fn invasion_step(
                 state.done.insert(key, n);
                 let at = beaches.iter().position(|b| *b == beach).unwrap_or(0);
                 if at + 1 < beaches.len() {
-                    state.done.insert(format!("inv:{id}:beach"), (at + 1) as i64);
+                    state
+                        .done
+                        .insert(format!("inv:{id}:beach"), (at + 1) as i64);
                     note(
                         state,
                         &label,
@@ -1879,7 +1886,10 @@ fn invasion_step(
             // a coast the game dropped an order on is retried within the stage clock even when the
             // ledger holds the unchanged re-send (its answer is then no order_not_kept text)
             let transient = transient
-                || (!before_war && state.done.contains_key(&format!("inv:{id}:notkept:{beach}")));
+                || (!before_war
+                    && state
+                        .done
+                        .contains_key(&format!("inv:{id}:notkept:{beach}")));
             if before_war && (code(&why) == "before_war_not_taken" || now - turn > stage_days) {
                 // no abort before the war: the order waits for the declaration
                 state.done.insert(format!("inv:{id}:prewar_refused"), now);
@@ -7390,8 +7400,14 @@ mod tests {
         // 3. on its way: the route's missing region and both task forces in one turn
         // (Hochseeflotte trained: no dominance)
         let out = at(&mut state, 1).unwrap();
-        assert!(out.contains("Kriegsmarine route region Danish Belts: true Verified"), "{out}");
-        assert!(out.contains("Hochseeflotte invasion_support: true"), "{out}");
+        assert!(
+            out.contains("Kriegsmarine route region Danish Belts: true Verified"),
+            "{out}"
+        );
+        assert!(
+            out.contains("Hochseeflotte invasion_support: true"),
+            "{out}"
+        );
         assert!(out.contains("Ostseeflotte invasion_support: true"), "{out}");
         // 5. in Kiel before the declaration (Norway at peace): the pre-war order
         let mut kiel = tools.0.replies.borrow()["hoi4_armies"].clone();
@@ -7629,7 +7645,9 @@ mod tests {
     /// forces the route needs follow in ONE turn, and the stage clock runs from the march.
     #[test]
     fn c11n_the_landing_force_marches_first_and_its_clock_runs_from_the_march() {
-        let ids: Vec<String> = (0..20).map(|i| format!("00001269:{:08x}", 0x4600 + i)).collect();
+        let ids: Vec<String> = (0..20)
+            .map(|i| format!("00001269:{:08x}", 0x4600 + i))
+            .collect();
         let roster = json!({"armies": [
             {"army": "Armee West Nord", "army_group": null, "battle_plan_orders": 1,
              "plan_executing": false, "division_count": 20, "main_state": 56, "divisions": ids}]});
@@ -7680,14 +7698,19 @@ mod tests {
             "manage": {"invasion_base_divisions": 6}});
         let mut state = State::default();
         // the operation started 40 days ago (its `when` held long before the force was free)
-        state.done.insert("inv:inv_weser_oslo:start".into(), START - 40 * DAY);
+        state
+            .done
+            .insert("inv:inv_weser_oslo:start".into(), START - 40 * DAY);
         let at = |state: &mut State, d: i64| {
             let now = START + d * DAY;
             invasion_step(clocked(state, now), &tools, &plan, "l", now).unwrap()
         };
         // 1. the landing force first
         let out = at(&mut state, 0).unwrap();
-        assert!(out.contains("6 divisions of Armee West Nord into their own army"), "{out}");
+        assert!(
+            out.contains("6 divisions of Armee West Nord into their own army"),
+            "{out}"
+        );
         // 2. its march
         assert_eq!(
             at(&mut state, 1).as_deref(),
@@ -7696,8 +7719,14 @@ mod tests {
         // 3. on its way: the whole route and the task forces the route needs, in one turn
         let out = at(&mut state, 2).unwrap();
         assert!(out.contains("route region Danish Belts: true"), "{out}");
-        assert!(out.contains("route region Eastern North Sea: true"), "{out}");
-        assert!(out.contains("Hochseeflotte invasion_support: true"), "{out}");
+        assert!(
+            out.contains("route region Eastern North Sea: true"),
+            "{out}"
+        );
+        assert!(
+            out.contains("Hochseeflotte invasion_support: true"),
+            "{out}"
+        );
         assert!(out.contains("Ostseeflotte invasion_support: true"), "{out}");
         assert!(!out.contains("Reserve fleet"), "{out}");
         assert!(!out.contains("U-Flottille"), "{out}");
@@ -7735,7 +7764,10 @@ mod tests {
         let out = at(&mut state, 0).unwrap();
         assert!(out.contains("false order_not_kept"), "{out}");
         assert_eq!(actions(&tools)[0].1["target_province"], 3321);
-        assert!(!state.done.contains_key("inv:p:aborted"), "retried, not aborted");
+        assert!(
+            !state.done.contains_key("inv:p:aborted"),
+            "retried, not aborted"
+        );
         assert!(at(&mut state, 3).is_some());
         assert!(!state.done.contains_key("inv:p:aborted"));
         // past stage_days: aborted, then restarted INVASION_RESTART_DAYS later
@@ -7768,7 +7800,10 @@ mod tests {
         };
         tools.refusing("hoi4_naval_invasion", "order_not_kept");
         at(&mut state, 0);
-        assert_eq!(state.done["inv:p:beach"], 1, "the landing turns to state 921");
+        assert_eq!(
+            state.done["inv:p:beach"], 1,
+            "the landing turns to state 921"
+        );
         tools.allow();
         let out = at(&mut state, 3).unwrap();
         assert!(out.contains("from 59 to state 921: true"), "{out}");

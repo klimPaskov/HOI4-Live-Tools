@@ -489,8 +489,7 @@ pub(super) fn drive(process: &dyn Process, keys: &dyn GameInput, plan: &Plan) ->
                 return Ok(out);
             }
             Err(e)
-                if k + 1 < aims
-                    && matches!(e.code, "order_not_kept" | "input_readback_failed") =>
+                if k + 1 < aims && matches!(e.code, "order_not_kept" | "input_readback_failed") =>
             {
                 missed.push(format!("{}: {}", e.code, e.message));
             }
@@ -552,7 +551,11 @@ fn draw(process: &dyn Process, keys: &dyn GameInput, plan: &Plan, k: usize) -> R
             if k > 0 && k >= points.len() {
                 return Err(Error::new(
                     "order_not_kept",
-                    format!("no coastal province of state {} left to aim at ({} on screen)", plan.target_state, points.len()),
+                    format!(
+                        "no coastal province of state {} left to aim at ({} on screen)",
+                        plan.target_state,
+                        points.len()
+                    ),
                 ));
             }
             points.get(k).copied()
@@ -846,7 +849,11 @@ mod tests {
         r.target_province = Some(2);
         assert_eq!(plan(&r, &facts()).unwrap().target_province, Some(2));
         r.target_province = Some(99);
-        assert_eq!(plan(&r, &facts()).unwrap().target_province, None, "not of the state");
+        assert_eq!(
+            plan(&r, &facts()).unwrap().target_province,
+            None,
+            "not of the state"
+        );
     }
     #[test]
     fn plans_an_army_invasion() {
