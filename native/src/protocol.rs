@@ -1693,7 +1693,15 @@ impl Server {
                                 false,
                                 json!({"reason": reason, "mode": "quick", "by": "player"}),
                             );
-                            Ok(json!({"recorded": true, "reason": reason,
+                            // NOT APPLIED, SAID SO (seat 300): a request changes nothing the
+                            // executor does until a revised plan arrives; the reply says it in
+                            // typed fields and names the means that act now (c13w2, 6 Dec 2026:
+                            // the player's "hold the 1940.5.10 attack 7 days" was answered
+                            // "recorded" and the attack went out on the day, no reviser ran)
+                            Ok(json!({"recorded": true, "applied": false, "reason": reason,
+                                "executor_changed": false,
+                                "why_not_applied": "a revision request is a note for the plan's author: no step of the executor reads it; the plan in force runs unchanged until the feed change plan_revised",
+                                "act_now": "to change what the executor does now, change the plan itself with {op:set, plan:{<key>: <value>}} (for example an operation's execute_on or a phase's exit), or give the order with the domain's own tool",
                                 "next": "the plan in force stays; keep playing it. A revised plan arrives as the feed change plan_revised"}))
                         }
                         _ => Err(Error::new(
