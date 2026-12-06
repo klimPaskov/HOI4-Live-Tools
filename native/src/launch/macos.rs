@@ -10018,7 +10018,21 @@ impl MacClock {
                     *module_reply.borrow_mut() = reply;
                     return Ok(());
                 }
-                armies::execute(process, keys, army, run)
+                // seat 299 (live1206, 1936.10): the legions' divisions stood in OUR list, so
+                // `abroad` read false, yet the bar showed no card of Legion Condor or of Condor
+                // and the click path ended gui_target_unavailable / army_unknown: an army whose
+                // card cannot be found is executed by command when the module offers 'orders'
+                match armies::execute(process, keys, army, run) {
+                    Err(e) if no_card(&e) => {
+                        let Some(mut ch) = inproc::route("orders") else {
+                            return Err(e);
+                        };
+                        let reply = execute_in_process(process, &mut ch, army, run)?;
+                        *module_reply.borrow_mut() = reply;
+                        Ok(())
+                    }
+                    other => other,
+                }
             };
             let receipt = actions.execute(id, &epoch, action, &mut settle, &mut dispatch)?;
             let mut out = match mode_receipt {
@@ -11962,6 +11976,28 @@ fn assign_order_in_process(
 /// `orders.execute` with order id 0), for an army with no card in the bar (volunteers abroad). The
 /// game's own check decides; the caller reads the plan back (armies::executing reads the plan's
 /// orders when the card is not shown).
+/// Whether an execute by the card failed because no card of the army could be found (not a
+/// refusal of the order itself): the execute then goes by command.
+fn no_card(e: &Error) -> bool {
+    e.code == "army_unknown"
+        || e.code == "army_abroad_no_card"
+        || (e.code == "gui_target_unavailable" && e.message.to_lowercase().contains("card"))
+}
+
+#[cfg(test)]
+mod no_card_tests {
+    use super::*;
+
+    #[test]
+    fn only_a_missing_card_sends_the_execute_by_command() {
+        assert!(no_card(&Error::new("gui_target_unavailable", "Army card not shown")));
+        assert!(no_card(&Error::new("army_unknown", "Legion Condor")));
+        assert!(no_card(&Error::new("army_abroad_no_card", "abroad")));
+        assert!(!no_card(&Error::new("gui_target_unavailable", "No shown halt button")));
+        assert!(!no_card(&Error::new("invalid_target", "no order to execute")));
+    }
+}
+
 fn execute_in_process(
     process: &dyn Process,
     ch: &mut inproc::Channel,

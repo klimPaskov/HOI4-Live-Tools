@@ -143,7 +143,7 @@ const STRIKE_MAX_DAYS: f64 = 10.0;
 const IN_PROCESS_PLAN_ARGS: bool = false;
 
 /// Land order tools another step may not send for an owned army (by its `army` argument).
-const LAND_ORDERS: [&str; 11] = [
+pub(super) const LAND_ORDERS: [&str; 11] = [
     "hoi4_army_move",
     "hoi4_army_front",
     "hoi4_army_offensive",

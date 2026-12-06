@@ -2739,6 +2739,15 @@ impl State {
                 return Ok((false, why));
             }
         }
+        // seat 299: an army standing abroad (volunteers) takes no home lane's order; the force's
+        // own step orders it (op_acting), and orders from outside are not held here
+        if !self.op_acting {
+            let abroad = plan_volunteers::abroad_armies(self);
+            if let Some(why) = plan_volunteers::guard_abroad(&abroad, name, &args) {
+                self.last_ok = Some(false);
+                return Ok((false, why));
+            }
+        }
         // the invasion's own landing army: the operation that will take it over after the
         // landing does not hold it back meanwhile
         let landing_own = self.inv_acting

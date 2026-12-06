@@ -428,6 +428,57 @@ pub(super) fn own(state: &mut State, plan: &Value) {
     }
 }
 
+/// seat 299 (live1206, 12:46): the armies of ours that stand abroad as volunteers, by the
+/// done-memory alone (sent: `volsent:<row>:<army>`, and the row not recalled), with the row that
+/// sent them. It holds whatever the plan says now: when the plan released the force (its row
+/// without `form`), the home lanes reached the legions in the same second (mg merged Legion Condor
+/// into Legion Condor II, so moved one toward state 64 in Germany).
+pub(super) fn abroad_armies(state: &State) -> std::collections::HashMap<String, String> {
+    state
+        .done
+        .keys()
+        .filter_map(|k| {
+            let mut parts = k.strip_prefix("volsent:")?.splitn(2, ':');
+            let (id, army) = (parts.next()?, parts.next()?);
+            (!army.is_empty() && !state.done.contains_key(&format!("volrecalled:{id}")))
+                .then(|| (army.to_string(), id.to_string()))
+        })
+        .collect()
+}
+
+/// The one test every home lane meets (State::act, for any order not given by the force's own
+/// step): Some(refusal) for an order that would take, move, merge, split, group, exercise or
+/// re-lead an army standing abroad. Orders from outside the executor are not held here.
+pub(super) fn guard_abroad(
+    abroad: &std::collections::HashMap<String, String>,
+    tool: &str,
+    args: &Value,
+) -> Option<String> {
+    if abroad.is_empty() {
+        return None;
+    }
+    let refuse = |name: &str| {
+        abroad.get(name).map(|id| {
+            format!(
+                "army_abroad: {name} stands abroad with volunteers {id}; no home step orders it \
+                 (merge, move, split, group, exercise, commander)"
+            )
+        })
+    };
+    match tool {
+        "hoi4_army_merge" => {
+            refuse(text(&args["source"])).or_else(|| refuse(text(&args["target"])))
+        }
+        "hoi4_army_detach" | "hoi4_army_split" => refuse(text(&args["army"])),
+        "hoi4_army_group_create" | "hoi4_army_exercise" => {
+            strings(args, "armies").iter().find_map(|a| refuse(a))
+        }
+        "hoi4_army_commander" if args["reassign"] == json!(true) => refuse(text(&args["army"])),
+        t if super::plan_operation::LAND_ORDERS.contains(&t) => refuse(text(&args["army"])),
+        _ => None,
+    }
+}
+
 /// The game hour a key of the done-memory was set (None: never).
 fn done_at(state: &State, key: &str) -> Option<GameHour> {
     state.done.get(key).copied()
@@ -3392,6 +3443,40 @@ mod tests {
         assert!(tools.orders().iter().all(|(n, a)| n != "hoi4_army_move"
             && !a["army"].as_str().is_some_and(|x| x.starts_with("Legion"))));
         assert!(state.war_move.is_empty());
+    }
+
+    #[test]
+    fn no_home_lane_orders_an_army_that_stands_abroad() {
+        // live1206 12:46: the plan released the force; mg merged Legion Condor into Legion Condor
+        // II and so moved one toward Germany in the same second
+        let (mut state, _) = sent_state(false);
+        let abroad = abroad_armies(&state);
+        assert_eq!(abroad.len(), 2, "{abroad:?}");
+        let merge = json!({"source": "Legion Condor", "target": "Legion Condor II"});
+        assert!(guard_abroad(&abroad, "hoi4_army_merge", &merge).is_some_and(|w| w.starts_with("army_abroad")));
+        let into = json!({"source": "Armee Mitte", "target": "Legion Condor"});
+        assert!(guard_abroad(&abroad, "hoi4_army_merge", &into).is_some());
+        let mv = json!({"army": "Legion Condor II", "state_id": 64, "divisions": ["00000033:00000006"]});
+        assert!(guard_abroad(&abroad, "hoi4_army_move", &mv).is_some());
+        let ex = json!({"armies": ["Legion Condor"], "on": true});
+        assert!(guard_abroad(&abroad, "hoi4_army_exercise", &ex).is_some());
+        let home = json!({"army": "Armee Mitte", "state_id": 64});
+        assert!(guard_abroad(&abroad, "hoi4_army_move", &home).is_none());
+        // the executor's own act holds it for a home lane, and the force's own step passes
+        struct Any;
+        impl Tools for Any {
+            fn call(&self, _: &str, _: &Value) -> Result<Value> {
+                Ok(json!({"receipt": {"status": "Verified"}}))
+            }
+        }
+        let (ok, why) = state.act(&Any, "l", "hoi4_army_merge", merge.clone(), "mg").unwrap();
+        assert!(!ok && why.starts_with("army_abroad"), "{why}");
+        let (ok, why) = own_act(&mut state, &Any, "l", "hoi4_army_merge", merge).unwrap();
+        assert!(!why.starts_with("army_abroad"), "{why}");
+        let _ = (ok, mv);
+        // recalled: home again, the home lanes may order it
+        state.done.insert("volrecalled:vol_spain_land".into(), 0);
+        assert!(abroad_armies(&state).is_empty());
     }
 
     #[test]
