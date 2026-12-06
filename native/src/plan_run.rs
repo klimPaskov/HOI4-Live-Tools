@@ -2524,7 +2524,78 @@ fn cp_cost(why: &str) -> Option<f64> {
     rest.split_whitespace().next()?.parse().ok()
 }
 
+/// The game hours from `now` a typed refusal names before its work can be done: "in N days"
+/// (the first number before "days") or a game date "YYYY.M.D" after `now`; None when it names
+/// neither (live1206: "The new operative slot offers candidates in 12 days").
+fn refusal_horizon(why: &str, now: GameHour) -> Option<GameHour> {
+    let words: Vec<&str> = why.split_whitespace().collect();
+    let days = words.windows(2).find_map(|w| {
+        (w[1].trim_end_matches(|c: char| !c.is_alphanumeric()) == "days")
+            .then(|| w[0].parse::<i64>().ok())
+            .flatten()
+    });
+    if let Some(d) = days.filter(|d| *d >= 0) {
+        return Some(d * DAY);
+    }
+    words.iter().find_map(|w| {
+        let w = w.trim_matches(|c: char| !c.is_ascii_digit());
+        (w.matches('.').count() == 2)
+            .then(|| crate::plan_predicate::date_hour(w))
+            .flatten()
+            .filter(|at| *at > now)
+            .map(|at| at - now)
+    })
+}
+
+/// Whether a typed refusal says the roster or the slots are full ("no_free_...", "..._full", or
+/// "N of N ... filled"): nothing to do until something frees one, no failure of the rule.
+fn refusal_full(why: &str) -> bool {
+    let code = why.split(':').next().unwrap_or("").trim();
+    if code.starts_with("no_free") || code.ends_with("_full") {
+        return true;
+    }
+    let words: Vec<&str> = why.split_whitespace().collect();
+    words.windows(3).any(|w| {
+        w[1] == "of"
+            && w[0] == w[2].trim_end_matches(|c: char| !c.is_ascii_digit())
+            && w[0].parse::<u64>().is_ok()
+    }) && ["filled", "full", "used"].iter().any(|k| why.contains(k))
+}
+
 impl State {
+    /// seat 299 (owner, 6 Dec: "Spies don't just spawn"): one rule for every tool. A typed
+    /// refusal that names when its work becomes possible (in N days, a date) or that the roster
+    /// is full is a dated WAIT, not a failure: the skip timer `kind`/`key` runs to the named
+    /// horizon (a full roster: `full_days`, its next look), and the returned note says
+    /// "waiting until <date> (<code>)", so the lane's note carries its horizon
+    /// (plan_manage::waits_with_horizon) and the open game alert it answers is no omission.
+    /// None for any other refusal (the caller keeps its own retry).
+    fn wait_on_refusal(
+        &mut self,
+        now: GameHour,
+        kind: &str,
+        key: &str,
+        why: &str,
+        full_days: i64,
+    ) -> Option<String> {
+        let hours = refusal_horizon(why, now)
+            .or_else(|| refusal_full(why).then_some(full_days * DAY))?
+            .max(DAY);
+        self.skip(now, kind, key, hours);
+        Some(format!(
+            "waiting until {} ({})",
+            hour_ymd(now + hours),
+            why.split(':').next().unwrap_or("").trim()
+        ))
+    }
+    /// The horizon of a running skip timer as a lane note ("waiting until <date>"), None when
+    /// it does not run: a lane that skips its work says until when.
+    fn waiting_note(&self, now: GameHour, kind: &str, key: &str) -> Option<String> {
+        self.skipped(now, kind, key)
+            .then(|| self.bad.get(&skip_key(kind, key)).copied())
+            .flatten()
+            .map(|until| format!("waiting until {}", hour_ymd(until)))
+    }
     fn skip(&mut self, now: GameHour, kind: &str, key: &str, hours: GameHour) {
         let key = skip_key(kind, key);
         self.journal_skip(&key);

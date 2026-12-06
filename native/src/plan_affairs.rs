@@ -4869,7 +4869,12 @@ fn intelligence_step(state: &mut State, run: &Run<'_>) -> Result<Option<String>>
             (0..operatives.len()).find(|i| !state.done.contains_key(&format!("intel:op:{i}")))
         {
             if state.skipped(now, "intelop", "x") {
-                waits.push("operatives: no free slot".into());
+                // the horizon of the wait, not "no free slot": the game's alert stays lit while
+                // the slot is locked or the roster full, and an undated note read as idling
+                let wait = state
+                    .waiting_note(now, "intelop", "x")
+                    .unwrap_or_else(|| "waiting for a free slot".into());
+                waits.push(format!("operatives: {wait}"));
             } else {
                 let (ok, why) =
                     state.act(tools, run.lease, "hoi4_operative_recruit", json!({}), "ir")?;
@@ -4879,12 +4884,15 @@ fn intelligence_step(state: &mut State, run: &Run<'_>) -> Result<Option<String>>
                     let days = match code(&why) {
                         "no_free_operative_slot" => 30,
                         "agency_not_created" => 15,
-                        // the slot offers candidates after the game's own wait, which the refusal
-                        // names (g115a, 28 Nov 2026: refused twice a week apart, 7 days each)
-                        "operative_slot_locked" => days_named(&why).unwrap_or(7).max(1),
                         _ => 7,
                     };
-                    state.skip(now, "intelop", "x", days * DAY);
+                    // the slot offers candidates after the game's own wait, which the refusal
+                    // names (g115a, 28 Nov 2026: refused twice a week apart, 7 days each); a full
+                    // roster waits for its next look: both are dated waits (State::wait_on_refusal)
+                    match state.wait_on_refusal(now, "intelop", "x", &why, days) {
+                        Some(wait) => note(state, "intelligence", format!("operatives: {wait}")),
+                        None => state.skip(now, "intelop", "x", days * DAY),
+                    }
                 }
                 return Ok(Some(format!(
                     "intelligence operative {i} recruit: {ok} {why}"
@@ -5009,16 +5017,6 @@ fn intelligence_step(state: &mut State, run: &Run<'_>) -> Result<Option<String>>
     }
     state.skip(now, "mintel", "x", DAY);
     Ok(None)
-}
-
-/// The days a refusal names ("... in 12 days ..."), the first such number.
-fn days_named(why: &str) -> Option<i64> {
-    let words: Vec<&str> = why.split_whitespace().collect();
-    words.windows(2).find_map(|w| {
-        (w[1].trim_end_matches(|c: char| !c.is_alphanumeric()) == "days")
-            .then(|| w[0].parse::<i64>().ok())
-            .flatten()
-    })
 }
 
 /// The first operative a network entry that names none may take: idle, on no operation and no
@@ -8588,12 +8586,44 @@ mod tests {
     }
 
     #[test]
-    fn a_refusal_naming_days_is_waited_for_those_days() {
+    fn a_refusal_naming_days_a_date_or_a_full_roster_is_a_dated_wait() {
+        use super::super::{refusal_full, refusal_horizon};
+        let day = |d: &str| crate::plan_predicate::date_hour(d).unwrap();
+        let now = day("1936.10.1");
+        let locked = "operative_slot_locked: The new operative slot offers candidates in 12 days (waited 18 of 30)";
+        let full = "no_free_operative_slot: 2 of 2 operative slots are filled; five agency upgrades open one more";
+        assert_eq!(refusal_horizon(locked, now), Some(12 * DAY));
         assert_eq!(
-            days_named("The new operative slot offers candidates in 12 days (waited 18 of 30)"),
-            Some(12)
+            refusal_horizon("x_not_yet: possible from 1937.6.1.", now),
+            Some(day("1937.6.1") - now)
         );
-        assert_eq!(days_named("no number here"), None);
+        assert_eq!(refusal_horizon("no number here", now), None);
+        assert_eq!(refusal_horizon("x_late: since 1936.1.1", now), None);
+        assert!(refusal_full(full));
+        assert!(refusal_full("some_refusal: 3 of 3 slots are used"));
+        assert!(!refusal_full(locked));
+        // the wait: the skip timer runs to the horizon and the lane's note names its date
+        let mut state = State::default();
+        let wait = state.wait_on_refusal(now, "intelop", "x", locked, 30).unwrap();
+        assert_eq!(wait, "waiting until 1936.10.13 (operative_slot_locked)");
+        assert!(state.skipped(now + 11 * DAY, "intelop", "x"));
+        assert!(!state.skipped(now + 12 * DAY, "intelop", "x"));
+        assert_eq!(
+            state.waiting_note(now + DAY, "intelop", "x").as_deref(),
+            Some("waiting until 1936.10.13")
+        );
+        // a dated wait is a reason, never a contradiction of the game's open alert
+        let lane = format!("operatives: {wait}").to_lowercase();
+        assert!(super::super::plan_manage::waits_with_horizon(&lane));
+        // a full roster waits for its next look, dated too; any other refusal is no wait
+        assert_eq!(
+            state.wait_on_refusal(now, "intelop", "y", full, 30).as_deref(),
+            Some("waiting until 1936.10.31 (no_free_operative_slot)")
+        );
+        assert_eq!(
+            state.wait_on_refusal(now, "intelop", "z", "unknown_candidate: 2 candidates", 7),
+            None
+        );
     }
 
     // ----- research bonuses
