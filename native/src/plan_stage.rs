@@ -280,9 +280,13 @@ pub(super) fn step(state: &mut State, tools: &dyn Tools, plan: &Value, now: Game
         .map(|b| sha256_hex(&b))
         .unwrap_or_default();
     let mut reads = Map::new();
-    for name in ["hoi4_overview", "hoi4_wars", "hoi4_diplomacy_countries"] {
+    for (name, args) in [
+        ("hoi4_overview", json!({})),
+        ("hoi4_wars", json!({})),
+        ("hoi4_diplomacy_countries", json!({"limit": 200})),
+    ] {
         let read = tools
-            .call(name, &json!({}))
+            .call(name, &args)
             .unwrap_or_else(|e| json!({"error": e.to_string()}));
         reads.insert(name.to_string(), read);
     }

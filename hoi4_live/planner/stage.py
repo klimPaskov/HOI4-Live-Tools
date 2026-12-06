@@ -120,13 +120,35 @@ def _tags(obj, out=None):
     return out
 
 
+def _war_tags(wars):
+    """The tags hoi4_wars lists as plain strings (wars.enemies, wars.capitulated, hostile_tags, ...)."""
+    out = set()
+    stack = [wars]
+    while stack:
+        node = stack.pop()
+        if isinstance(node, dict):
+            stack.extend(node.values())
+        elif isinstance(node, list):
+            for v in node:
+                if isinstance(v, str) and re.fullmatch(r"[A-Z][A-Z0-9]{2}", v):
+                    out.add(v)
+                else:
+                    stack.append(v)
+    return out
+
+
 def facts_of(request):
     """Today's date, the player's tag and the countries the reads name."""
     reads = request.get("state") or {}
     overview = reads.get("hoi4_overview") or {}
-    date = _find(overview, ("date", "game_date"))
-    player = _find(overview, ("player", "tag"))
-    known = _tags(reads.get("hoi4_diplomacy_countries")) | _tags(reads.get("hoi4_wars"))
+    date = overview.get("date")
+    if isinstance(date, dict):
+        date = date.get("text") or ("%s.%s.%s" % (date["year"], date["month"], date["day"])
+                                    if all(k in date for k in ("year", "month", "day")) else None)
+    if date is None:
+        date = _find(overview, ("game_date",))
+    player = overview.get("player") if isinstance(overview.get("player"), str) else _find(overview, ("tag",))
+    known = _tags(reads.get("hoi4_diplomacy_countries")) | _war_tags(reads.get("hoi4_wars"))
     return {"date": str(date) if date is not None else None,
             "player": player if isinstance(player, str) else None, "known": known}
 
@@ -276,6 +298,20 @@ def hand_in(run, seq, plan_bytes, candidate, patch):
     return sorted(keys)
 
 
+class FileProposer:
+    """A written patch (and brief) in place of a model: for beds and offline checks (`--patch FILE`)."""
+
+    def __init__(self, path, brief=None):
+        self.path, self.brief = path, brief
+
+    def propose(self, folder, escalated):
+        patch = read_json(self.path)
+        if self.brief:
+            with open(os.path.join(folder, "brief.md"), "w", encoding="utf-8") as f:
+                f.write(self.brief)
+        return {"patch": patch, "seconds": 0.0, "model": "file:%s" % os.path.basename(self.path)}
+
+
 class Writer:
     def __init__(self, run, proposer=None, tools=None, plan_name="plan.json"):
         self.run, self.tools = run, tools
@@ -385,13 +421,16 @@ def main(argv=None):
     ap.add_argument("--provider")
     ap.add_argument("--timeout", type=int, default=MODEL_TIMEOUT)
     ap.add_argument("--no-tool-gates", action="store_true", help="skip validate_plan and lint (shape/invariants only)")
+    ap.add_argument("--patch", help="answer with this written patch instead of a model call (beds, offline checks)")
     args = ap.parse_args(argv)
     from . import facts as pf
     tools_dir = pf.tools_dir()
     if not tools_dir:
         sys.exit("stage: the planning tools (scripts/strategist, scripts/hoi4facts) are not found")
     tools = None if args.no_tool_gates else gt.ToolGates(tools_dir, pf.game_dir())
-    writer = Writer(args.run, ModelProposer(tools_dir, args.provider, args.timeout), tools)
+    proposer = FileProposer(args.patch, "Stage from %s.\n" % os.path.basename(args.patch)) if args.patch \
+        else ModelProposer(tools_dir, args.provider, args.timeout)
+    writer = Writer(args.run, proposer, tools)
     while True:
         writer.once()
         if not args.watch or not os.path.isdir(args.run):

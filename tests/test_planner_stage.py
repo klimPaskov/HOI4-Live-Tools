@@ -29,8 +29,8 @@ PLAN = {
 REQUEST = {
     "seq": 1, "kind": "stage_due", "reason": "all_goals_done", "game_hour": 1000, "end_goal": "world_conquest",
     "goals": [{"id": "g_ussr", "holds": "true"}],
-    "state": {"hoi4_overview": {"player": "GER", "date": "1942.8.1"},
-              "hoi4_wars": {"wars": [{"enemies": [{"tag": "ENG"}, {"tag": "USA"}]}]},
+    "state": {"hoi4_overview": {"player": "GER", "date": {"text": "1942.08.01.14", "year": 1942, "month": 8, "day": 1}},
+              "hoi4_wars": {"wars": {"enemies": ["ENG", "USA"], "capitulated": ["SOV"]}},
               "hoi4_diplomacy_countries": {"countries": [{"tag": "ENG"}, {"tag": "USA"}, {"tag": "GER"},
                                                          {"tag": "TUR"}]}},
 }
@@ -96,9 +96,10 @@ class Fixture(unittest.TestCase):
 class PacketAndGates(unittest.TestCase):
     def test_facts_come_from_the_reads(self):
         f = facts()
-        self.assertEqual(f["date"], "1942.8.1")
+        self.assertEqual(f["date"], "1942.08.01.14")
+        self.assertEqual(stage.date_key(f["date"]), (1942, 8, 1))
         self.assertEqual(f["player"], "GER")
-        self.assertEqual(f["known"], {"ENG", "USA", "GER", "TUR"})
+        self.assertEqual(f["known"], {"ENG", "USA", "GER", "TUR", "SOV"})
 
     def test_packet_names_the_end_goal_the_rule_the_reason_and_the_row_formats(self):
         text = stage.packet("RUN", REQUEST, PLAN, {"mode": "fair", "tag": "GER"})
@@ -212,6 +213,14 @@ class WriterFlow(Fixture):
         self.assertEqual(text.count("## Stage 1 (continuous planning)"), 1)
         self.assertIn("Britain, then the USA", text)
         self.assertIsNone(writer.open_request())
+
+    def test_a_written_patch_answers_without_a_model(self):
+        path = self.path("canned.json")
+        with open(path, "w") as f:
+            json.dump(GOOD, f)
+        writer = stage.Writer(self.run, stage.FileProposer(path, "Stage from canned.\n"))
+        self.assertEqual(writer.once(), 1)
+        self.assertEqual(self.read("plan.stage.json")["keys"]["goals"][-1]["id"], "g_s1_britain")
 
 
 if __name__ == "__main__":
