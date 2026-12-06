@@ -634,3 +634,37 @@ fn a_moving_or_paused_clock_after_our_key_is_no_stall() {
     let (_, watch) = quiet.watched(OPEN);
     assert_eq!(watch.key_stall(Duration::ZERO), None);
 }
+
+/// hoi4_design_create after Save (c13n 6 Dec 2026, and 72 of 75 saved designs since bu4b, each
+/// self_pause:true): Save closes the designer itself, the designer still reads as open for a
+/// few reads, and the tidy-up pressed Escape for it, then for the selection list and the
+/// Production panel; one Escape too many reached the free map and opened the game menu. The
+/// design tools now close through `escape_close` (design_ui.rs close and leave): one Escape per
+/// layer that has visibly changed, none with the menu up.
+#[test]
+fn after_save_the_designer_that_closed_itself_costs_no_escape_to_the_free_map() {
+    // what the old tidy-up did: an Escape for each layer read as open, on its own wait
+    let game = Keys::default();
+    game.game().views = 2; // selection list and Production panel; the designer has just gone
+    game.game().stale = 2; // and still reads as open
+    game.game().lag = 1;
+    escape_on_a_timer(&game, 4);
+    assert!(
+        game.game().paused,
+        "the model reproduces the save path's self-pause"
+    );
+    // now: the tidy-up first waits until the designer Save closed reads as closed
+    // (design_edit.rs saved_designer_settles, design_ui.rs leave's settled read), then closes
+    // through escape_close
+    let game = Keys::default();
+    game.game().views = 2;
+    game.game().stale = 2;
+    game.game().lag = 3;
+    while game.game().stale > 0 {
+        let _ = game.game().look();
+    }
+    let pressed = close(&game, 4, Duration::from_secs(30));
+    assert_eq!(pressed, 2);
+    assert!(!game.game().paused && !game.game().menu);
+    assert_eq!(game.game().views, 0);
+}

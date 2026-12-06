@@ -1149,11 +1149,23 @@ fn apply_upgrade(process: &dyn Process, keys: &dyn GameInput, plan: &Planned) ->
     let _ = wait(process, "design saved", |r, i| {
         Ok(!dui::designer_open(r, i)? || designs_have(r, i, &plan.want))
     });
+    saved_designer_settles(process);
     Ok(
         json!({"designer":"upgrade","experience_cost":cost,"experience_before":experience_before,
         "levels":targets.iter().map(|(w, l)| json!({"row":w,"level":l})).collect::<Vec<_>>(),
         "stats_planned":stats,"base_stats":s.base_stats,"name":plan.want.name}),
     )
+}
+/// After Save: give the designer the moment it takes to close itself, so the tidy-up that follows
+/// presses no Escape for a window that is already going (the saved design is listed before the
+/// designer has closed; an Escape sent then lands past it).
+fn saved_designer_settles(process: &dyn Process) {
+    let _ = super::ui::wait_up_to(
+        process,
+        "saved designer closes before the tidy-up",
+        Duration::from_millis(1500),
+        |r, i| Ok(!dui::designer_open(r, i)?),
+    );
 }
 fn designs_have(r: &crate::memory::Reader<'_>, image: u64, want: &Want) -> bool {
     let Ok((_, production)) = crate::economy::own_production(r, image) else {
@@ -1292,6 +1304,7 @@ fn apply_modules(
     let _ = wait(process, "design saved", |r, i| {
         Ok(!dui::designer_open(r, i)? || designs_have(r, i, &plan.want))
     });
+    saved_designer_settles(process);
     Ok(
         json!({"designer":format!("{kind}_modules"),"experience_cost":cost,"experience_before":experience_before,
         "modules_before":start,"modules_planned":want_modules,"stats_planned":planned_stats,
