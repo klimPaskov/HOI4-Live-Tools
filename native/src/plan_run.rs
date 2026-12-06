@@ -2313,6 +2313,15 @@ fn resource_wait(cause: &str) -> bool {
     .any(|c| cause.starts_with(c))
 }
 
+impl State {
+    /// A refusal that waits for the means: a resource that accrues, or a prepared naval
+    /// invasion's execute refused for the dominance its route builds day by day
+    /// (`plan_not_executable` from the invasion lane only). Never held or given up.
+    fn waits_for_means(&self, cause: &str) -> bool {
+        resource_wait(cause) || (self.inv_acting && cause.starts_with("plan_not_executable"))
+    }
+}
+
 /// Refusals in a row with the same reason after which an identical order is held.
 const REPEAT_HOLD_AFTER: u32 = 2;
 
@@ -2928,7 +2937,7 @@ impl State {
                 let run = self.failed_run.entry(signature.clone()).or_default();
                 run.0 += 1;
                 run.1 = cause.clone();
-                if !resource_wait(&cause) && !covered_click(&cause) {
+                if !self.waits_for_means(&cause) && !covered_click(&cause) {
                     let epoch = self.inputs_epoch;
                     for key in [signature.clone(), order_class(name, &args)] {
                         let e = self.unchanged_fail.entry(key).or_insert((0, epoch));
@@ -2965,6 +2974,7 @@ impl State {
                         "evidence": {"tool": name, "args": shown, "failures": 1, "last_refusal": cause, "lesson": adv.id}}));
                 } else if run.0 == GIVE_UP_AFTER
                     && treat != Some(plan_issues::Treat::Transient)
+                    && !self.waits_for_means(&cause)
                     && !(name == "hoi4_event_choose" && covered_click(&cause))
                 {
                     // Diagnosed once: the order, how often it failed and the game's last
@@ -3063,7 +3073,7 @@ impl State {
     /// held). Some(the refusal) while held.
     fn repeat_held(&mut self, signature: &str, name: &str, args: &Value) -> Option<String> {
         let (code, n, last) = self.refusal_hold.get(signature)?.clone();
-        if n < REPEAT_HOLD_AFTER || resource_wait(&code) {
+        if n < REPEAT_HOLD_AFTER || self.waits_for_means(&code) {
             return None;
         }
         self.issues.refresh();
@@ -3236,7 +3246,10 @@ impl State {
             rest = rest.min(EVENT_WAR_REST);
         }
         let covered_event = event_at_war && covered_click(&cause);
-        if resource_wait(&cause) {
+        if self.inv_acting && cause.starts_with("plan_not_executable") {
+            rest = rest.min(DAY);
+            why = Rest::Repeated;
+        } else if resource_wait(&cause) {
             // short of experience, political or command power: a wait for the means, never a
             // give-up (g17j3: the Panzer (M) template was given up at 144 army experience for
             // 240 days and never made at 273)

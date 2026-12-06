@@ -1756,6 +1756,12 @@ fn invasion_lane(
             )?;
             if ok {
                 state.done.insert(format!("inv:{id}:exec:{army}"), now);
+            } else if code(&why) == "plan_not_executable" {
+                // prepared and not sailing (no supremacy on the route yet): tried again each day
+                // until the abort clock, never dropped by the unchanged-refusal hold (l3e297h,
+                // 6 Dec 2026: the execute was skipped as 'not taken 2 times in a row'); one
+                // turn a day, the reads between are the lane's own
+                state.skip(now, "invexec", army, DAY);
             } else {
                 // 5 game days apart: never 3 refusals in the ledger's 10 days
                 state.skip(now, "invexec", army, 5 * DAY);
