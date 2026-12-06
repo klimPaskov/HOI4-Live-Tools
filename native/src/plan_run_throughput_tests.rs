@@ -1504,6 +1504,39 @@ fn s1pol_replayed_at_war_a_lane_past_the_fairness_promise_has_an_input_turn_in_a
 }
 
 #[test]
+fn c13n_replayed_the_war_floor_goes_to_the_starved_lane_not_to_a_lane_with_rows_due_for_a_day() {
+    // c13n (6 Dec 2026): the floor went to navy 18 times (rows due, a day's wait) while
+    // production, politics and trade starved 15-47 days and no pass completed
+    let plan = two_picks();
+    let mut state = State::default();
+    state.sched.begin_tick(START);
+    for (name, _) in lanes(&plan, false) {
+        state.sched.turns.insert(name, START - DAY / 2);
+        state.sched.lane_input.insert(name, true);
+    }
+    state.sched.turns.insert("politics", START - 10 * DAY);
+    state.sched.turns.insert("navy", START - 2 * DAY);
+    assert!(lanes(&plan, false).iter().any(|(n, _)| *n == "navy"));
+    state.sched.due.insert("navy", (START, 1));
+    state.war_active = true;
+    let game = Game::new(false);
+    let mut lines = Vec::new();
+    input_sweep(
+        &mut state,
+        &game,
+        &plan,
+        "l",
+        START,
+        std::time::Instant::now() - Duration::from_millis(4800),
+        Duration::from_millis(2400),
+        &mut lines,
+    )
+    .unwrap();
+    assert_eq!(game.count("hoi4_politics_choose"), 1, "{lines:?}");
+    assert!(!state.sched.tick_turned.contains("navy"));
+}
+
+#[test]
 fn s2aw_replayed_a_lane_whose_row_falls_due_has_its_turn_first_and_one_with_nothing_due_costs_no_input(
 ) {
     // s2aw (5 Dec 2026): the invasion lane had no turn from 1939.10.17 to 1940.04.04 though its
