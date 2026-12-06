@@ -68,6 +68,10 @@ pub(super) struct Plan {
     /// The order was attempted while the target is not at war with us (`before_war`).
     #[serde(default)]
     pub before_war: bool,
+    /// The landing province the caller names (a coastal province of the target state): aimed
+    /// at first, then the state's other coastal provinces nearest it.
+    #[serde(default)]
+    pub target_province: Option<i32>,
 }
 /// Everything the refusals are computed from (all reads, no input).
 pub(super) struct Facts {
@@ -95,6 +99,7 @@ pub(super) struct Request {
     /// with us; the game's read-back decides (players prepare landings in peace and execute
     /// them at the declaration; not yet seen in this game build).
     pub before_war: bool,
+    pub target_province: Option<i32>,
 }
 
 fn army_row<'a>(view: &'a Value, name: &str) -> Option<&'a Value> {
@@ -251,6 +256,9 @@ pub(super) fn plan(req: &Request, facts: &Facts) -> Result<Plan> {
         landing_offset: req.landing_offset,
         nodes_before: facts.nodes_before,
         before_war: !at_war,
+        target_province: req
+            .target_province
+            .filter(|p| facts.target_provinces.is_empty() || facts.target_provinces.contains(p)),
     })
 }
 
@@ -382,9 +390,17 @@ fn cancel_drawing(process: &dyn Process, keys: &dyn GameInput) {
     pause(300);
     let _ = super::ui::close_menu(process, keys);
 }
-/// Screen point of the target state's coastal province nearest the screen centre (unit
-/// position from map/unitstacks.txt, coastal flag from map/definition.csv).
-fn landing_point(process: &dyn Process, plan: &Plan) -> Result<Option<(f64, f64)>> {
+/// How many landing provinces one call aims at before it reports order_not_kept: a right click
+/// the game does not take as a landing leaves a drawing that the Escape deletes, so the next
+/// aim is no second order (t297l3/t297m, 6 Dec 2026: Oslo 110 at war, the aim nearest the
+/// screen centre not kept from 56 or 58; t297m2: the same order aimed 80 px south, at province
+/// 3171, kept).
+const LANDING_AIMS: usize = 6;
+/// Screen points of the target state's coastal provinces to aim at, in order: the named
+/// `target_province` and the coastal provinces nearest it (map distance), else the nearest the
+/// screen centre first (unit position from map/unitstacks.txt, coastal flag from
+/// map/definition.csv). At most LANDING_AIMS, each on screen.
+fn landing_points(process: &dyn Process, plan: &Plan) -> Result<Vec<(i32, (f64, f64))>> {
     let exe = &process
         .identity()
         .ok_or_else(|| Error::new("map_data_unavailable", "Game identity unavailable"))?
@@ -393,26 +409,43 @@ fn landing_point(process: &dyn Process, plan: &Plan) -> Result<Option<(f64, f64)
     let coastal = mapdata::coastal_provinces(&dir)?;
     let positions = mapdata::positions(&dir)?;
     let provinces = mapdata::state_provinces(&dir, plan.target_state)?;
-    let points: Vec<(f64, f64)> = provinces
+    let points: Vec<(i32, (f64, f64))> = provinces
         .iter()
         .filter(|p| coastal.contains(p))
-        .filter_map(|p| positions.get(p).copied())
+        .filter_map(|p| positions.get(p).map(|xz| (*p, *xz)))
         .collect();
-    read(process, |r, i| {
-        let mut best: Option<(f64, (f64, f64))> = None;
-        for (x, z) in &points {
+    let named = plan
+        .target_province
+        .and_then(|t| points.iter().find(|(p, _)| *p == t).map(|(_, xz)| *xz));
+    let on_screen: Vec<(i32, (f64, f64), (f64, f64))> = read(process, |r, i| {
+        let mut out = Vec::new();
+        for (p, (x, z)) in &points {
             if let Some((sx, sy)) = super::screenmap::to_screen(r, i, *x, *z)? {
-                if !(470.0..1450.0).contains(&sx) || !(120.0..820.0).contains(&sy) {
-                    continue;
-                }
-                let d = (sx - 960.0).powi(2) + (sy - 540.0).powi(2);
-                if best.is_none_or(|b| d < b.0) {
-                    best = Some((d, (sx, sy)));
+                if (470.0..1450.0).contains(&sx) && (120.0..820.0).contains(&sy) {
+                    out.push((*p, (*x, *z), (sx, sy)));
                 }
             }
         }
-        Ok(best.map(|b| b.1))
-    })
+        Ok(out)
+    })?;
+    Ok(order_aims(on_screen, named))
+}
+/// The aim order of `landing_points` (pure): by map distance to the named province, else by
+/// screen distance to the centre.
+fn order_aims(
+    mut on_screen: Vec<(i32, (f64, f64), (f64, f64))>,
+    named: Option<(f64, f64)>,
+) -> Vec<(i32, (f64, f64))> {
+    let key = |(_, (x, z), (sx, sy)): &(i32, (f64, f64), (f64, f64))| match named {
+        Some((nx, nz)) => (x - nx).powi(2) + (z - nz).powi(2),
+        None => (sx - 960.0).powi(2) + (sy - 540.0).powi(2),
+    };
+    on_screen.sort_by(|a, b| key(a).total_cmp(&key(b)));
+    on_screen
+        .into_iter()
+        .take(LANDING_AIMS)
+        .map(|(p, _, s)| (p, s))
+        .collect()
 }
 /// Centre of the solid cyan patch (invasion highlight, about R<90, G>170, B>170) nearest the
 /// screen centre, outside the panels; None when the screen shows none.
@@ -441,6 +474,33 @@ fn nearest_cyan(c: &crate::platform::game_input::Capture) -> Option<(f64, f64)> 
     best.map(|b| (b.1, b.2))
 }
 pub(super) fn drive(process: &dyn Process, keys: &dyn GameInput, plan: &Plan) -> Result<Value> {
+    // One order per call: an aim the game does not take leaves nothing (the Escape deletes the
+    // drawing), so the next coastal province is tried, at most LANDING_AIMS, before the refusal.
+    let aims = if plan.landing_offset == (0, 0) && !plan.before_war {
+        LANDING_AIMS
+    } else {
+        1
+    };
+    let mut missed: Vec<String> = Vec::new();
+    for k in 0..aims {
+        match draw(process, keys, plan, k) {
+            Ok(mut out) => {
+                out["aims_missed"] = json!(missed);
+                return Ok(out);
+            }
+            Err(e)
+                if k + 1 < aims
+                    && matches!(e.code, "order_not_kept" | "input_readback_failed") =>
+            {
+                missed.push(format!("{}: {}", e.code, e.message));
+            }
+            Err(e) => return Err(e),
+        }
+    }
+    Err(Error::new("order_not_kept", "no landing aim was left"))
+}
+/// One drawing aimed at the `k`-th landing province of `landing_points`.
+fn draw(process: &dyn Process, keys: &dyn GameInput, plan: &Plan, k: usize) -> Result<Value> {
     clear_notices(process, keys)?;
     match &plan.selector {
         Selector::Army(name) => {
@@ -462,6 +522,7 @@ pub(super) fn drive(process: &dyn Process, keys: &dyn GameInput, plan: &Plan) ->
             "The game disables the naval invasion order for this selection (no coast reachable, or units not able to embark)",
         ));
     }
+    let mut aimed: Option<i32> = None;
     let drawn = (|| -> Result<()> {
         kit::click(keys, rect)?;
         pause(400);
@@ -483,14 +544,25 @@ pub(super) fn drive(process: &dyn Process, keys: &dyn GameInput, plan: &Plan) ->
         // an order on an own port, seen live 2 November 2026.)
         find_state(process, keys, plan.target_state)?;
         pause(400);
-        // Without an explicit offset, aim at the target state's coastal province nearest the
-        // screen centre, projected through the live camera.
+        // Without an explicit offset, aim at the named landing province, else the target
+        // state's coastal province nearest the screen centre, projected through the live
+        // camera; the k-th aim is the k-th nearest
         let landing = if plan.landing_offset == (0, 0) {
-            landing_point(process, plan).ok().flatten()
+            let points = landing_points(process, plan).unwrap_or_default();
+            if k > 0 && k >= points.len() {
+                return Err(Error::new(
+                    "order_not_kept",
+                    format!("no coastal province of state {} left to aim at ({} on screen)", plan.target_state, points.len()),
+                ));
+            }
+            points.get(k).copied()
         } else {
             None
         };
-        let (tx, ty) = landing.unwrap_or_else(|| aim((960.0, 540.0), plan.landing_offset));
+        aimed = landing.map(|l| l.0);
+        let (tx, ty) = landing
+            .map(|l| l.1)
+            .unwrap_or_else(|| aim((960.0, 540.0), plan.landing_offset));
         keys.right_click(kit::GAME, tx, ty)?;
         pause(600);
         keys.press(Key::Return)?;
@@ -569,7 +641,7 @@ pub(super) fn drive(process: &dyn Process, keys: &dyn GameInput, plan: &Plan) ->
     Ok(
         json!({"selector":plan.selector,"kept_after_leaving_the_drawing":true,"source_state":plan.source_state,"target_state":plan.target_state,"harbor":plan.harbor,
         "battle_plan_nodes_before":plan.nodes_before,"battle_plan_nodes_now":nodes,"divisions_heading_for_target":heading,
-        "before_war":plan.before_war,
+        "before_war":plan.before_war,"aimed_province":aimed,"target_province":plan.target_province,
         "note":"An invasion needs convoys, preparation time and naval dominance on the route; read the army card and hoi4_armies for the preparation progress"}),
     )
 }
@@ -604,6 +676,7 @@ pub(super) fn call(args: &Map<String, Value>, env: kit::Env<'_>) -> Result<Value
             "source_offset",
             "landing_offset",
             "before_war",
+            "target_province",
             "request_id",
             "lease_token",
         ],
@@ -659,11 +732,16 @@ pub(super) fn call(args: &Map<String, Value>, env: kit::Env<'_>) -> Result<Value
             .get("before_war")
             .and_then(Value::as_bool)
             .unwrap_or(false),
+        target_province: args
+            .get("target_province")
+            .and_then(Value::as_i64)
+            .filter(|p| (1..=20000).contains(p))
+            .map(|p| p as i32),
     };
     let id = super::string(args, "request_id")?.to_string();
     let token = super::string(args, "lease_token")?.to_string();
     let action = json!({"kind":"naval_invasion","state_id":target_state,"army":req.army,"divisions":req.divisions,
-        "source_state_id":source_state,"with_harbor":req.harbor,"before_war":req.before_war,"source_offset":req.source_offset,"landing_offset":req.landing_offset});
+        "source_state_id":source_state,"with_harbor":req.harbor,"before_war":req.before_war,"target_province":req.target_province,"source_offset":req.source_offset,"landing_offset":req.landing_offset});
     kit::run(
         env,
         kit::Request {
@@ -697,13 +775,14 @@ pub(super) fn call(args: &Map<String, Value>, env: kit::Env<'_>) -> Result<Value
 }
 
 pub(super) fn tool() -> Value {
-    json!({"name":TOOL,"description":format!("{}Order ONE naval invasion of an enemy coastal state for land units: the army's card selects it (or a box selection takes exactly the named `divisions` standing in one state), the battle plan toolbar's naval invasion button (with_harbor:true picks the harbour variant), a left click on the source state's centre, a right click on the destination state's centre, Return. One deliberate order per call, nothing is repeated. Aim: the Find view centres each state and the click goes to the centre plus an optional pixel offset ([dx,dy], within 350); a centre that is not a valid port or coast needs an offset. The game needs convoys, preparation days and naval dominance (read the army card). Typed refusals before input: own_state, enemy_required (the state's owner or controller is not at war with us; before_war:true attempts the order anyway, a probe: the game's read-back decides and before_war_not_taken says it did not take it), not_coastal, source_not_coastal, no_transports (no convoys), no_such_army, no_such_division, divisions_not_together, divisions_not_isolated, army_location_unknown, invalid_target; while driving selection_mismatch, button_disabled, input_readback_failed (the drawing is cancelled with Escape). Verified by more battle plan orders on the army or divisions heading for a province of the state, read again after the drawing is left with Escape (an order the game did not keep is order_not_kept, or before_war_not_taken for a pre-war order). The preparation is not read from memory: the army card's plan button shows it. Result has validated:false.", kit::UNVALIDATED),
+    json!({"name":TOOL,"description":format!("{}Order ONE naval invasion of an enemy coastal state for land units: the army's card selects it (or a box selection takes exactly the named `divisions` standing in one state), the battle plan toolbar's naval invasion button (with_harbor:true picks the harbour variant), a left click on the source state's centre, a right click on the destination state's centre, Return. One deliberate order per call: target_province names the landing province (aimed first); an aim the game does not keep leaves no order, so the next coastal provinces nearest it are tried, at most 6 (aims_missed in the receipt). Aim: the Find view centres each state and the click goes to the centre plus an optional pixel offset ([dx,dy], within 350); a centre that is not a valid port or coast needs an offset. The game needs convoys, preparation days and naval dominance (read the army card). Typed refusals before input: own_state, enemy_required (the state's owner or controller is not at war with us; before_war:true attempts the order anyway, a probe: the game's read-back decides and before_war_not_taken says it did not take it), not_coastal, source_not_coastal, no_transports (no convoys), no_such_army, no_such_division, divisions_not_together, divisions_not_isolated, army_location_unknown, invalid_target; while driving selection_mismatch, button_disabled, input_readback_failed (the drawing is cancelled with Escape). Verified by more battle plan orders on the army or divisions heading for a province of the state, read again after the drawing is left with Escape (an order the game did not keep is order_not_kept, or before_war_not_taken for a pre-war order). The preparation is not read from memory: the army card's plan button shows it. Result has validated:false.", kit::UNVALIDATED),
         "inputSchema":{"type":"object","properties":{"state_id":{"type":"integer","minimum":1,"maximum":4095},
             "army":{"type":"string","maxLength":128},
             "divisions":{"type":"array","items":{"type":"string"},"minItems":1,"maxItems":40},
             "source_state_id":{"type":"integer","minimum":1,"maximum":4095},
             "with_harbor":{"type":"boolean"},
             "before_war":{"type":"boolean"},
+            "target_province":{"type":"integer","minimum":1,"maximum":20000},
             "source_offset":{"type":"array","items":{"type":"integer","minimum":-350,"maximum":350},"minItems":2,"maxItems":2},
             "landing_offset":{"type":"array","items":{"type":"integer","minimum":-350,"maximum":350},"minItems":2,"maxItems":2},
             "request_id":{"type":"string"},"lease_token":{"type":"string"}},
@@ -746,7 +825,28 @@ mod tests {
             source_offset: (0, 0),
             landing_offset: (10, -20),
             before_war: false,
+            target_province: None,
         }
+    }
+    #[test]
+    fn the_named_landing_province_is_aimed_first_then_its_neighbours() {
+        let on = vec![
+            (14, (0.0, 0.0), (960.0, 540.0)),
+            (6115, (100.0, 100.0), (1300.0, 700.0)),
+            (3007, (110.0, 100.0), (1320.0, 700.0)),
+            (9103, (300.0, 300.0), (500.0, 200.0)),
+        ];
+        let ids = |v: Vec<(i32, (f64, f64))>| v.into_iter().map(|a| a.0).collect::<Vec<_>>();
+        assert_eq!(
+            ids(order_aims(on.clone(), Some((100.0, 100.0)))),
+            vec![6115, 3007, 14, 9103]
+        );
+        assert_eq!(ids(order_aims(on, None)), vec![14, 6115, 3007, 9103]);
+        let mut r = request();
+        r.target_province = Some(2);
+        assert_eq!(plan(&r, &facts()).unwrap().target_province, Some(2));
+        r.target_province = Some(99);
+        assert_eq!(plan(&r, &facts()).unwrap().target_province, None, "not of the state");
     }
     #[test]
     fn plans_an_army_invasion() {

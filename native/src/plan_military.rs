@@ -560,6 +560,40 @@ fn invasion_ended(state: &State, id: &str) -> bool {
         || state.done.contains_key(&format!("inv:{id}:aborted"))
 }
 
+/// Restarts an invasion one aborted: a landing is the only way into a country with no land
+/// border, so the war retries it (c11n, 6 Dec 2026: after the abort op_weser_nor drew land
+/// fronts against Norway, 'no_border', for two weeks). INVASION_RESTARTS times, each
+/// INVASION_RESTART_DAYS after the abort; its `when` is read again; the landing army's binding,
+/// the route and the declaration stay, the rest of its memory is cleared.
+const INVASION_RESTARTS: i64 = 2;
+const INVASION_RESTART_DAYS: i64 = 5;
+fn restart_aborted(state: &mut State, id: &str, now: GameHour) {
+    let Some(at) = state.done.get(&format!("inv:{id}:aborted")).copied() else {
+        return;
+    };
+    let tries = format!("inv:{id}:restarts");
+    let done = state.done.get(&tries).copied().unwrap_or(0);
+    if state.done.contains_key(&format!("inv:{id}:landed"))
+        || done >= INVASION_RESTARTS
+        || now - at < INVASION_RESTART_DAYS * DAY
+    {
+        return;
+    }
+    let prefix = format!("inv:{id}:");
+    state.done.retain(|k, _| {
+        !k.starts_with(&prefix)
+            || ["reg:", "route", "declared", "formed", "beach", "notkept:"]
+                .iter()
+                .any(|keep| k[prefix.len()..].starts_with(keep))
+    });
+    state.done.insert(tries, done + 1);
+    note(
+        state,
+        &format!("invasion:{id}"),
+        format!("restarted after its abort ({} of {INVASION_RESTARTS})", done + 1),
+    );
+}
+
 /// The running invasion: the first started and not finished.
 fn active_invasion(state: &State, plan: &Value) -> Option<(String, Value)> {
     list(plan, "invasions")
@@ -846,7 +880,39 @@ fn invasion_fleet(
         return Ok(None);
     };
     let repair_below = fraction(&plan["navy"]["repair_below"], 0.5);
-    for tf in list(row, "task_forces") {
+    // THE ROUTE NEEDS THE FLEET'S BULK, NOT EVERY HULL: the sound surface task forces from the
+    // strongest down until they carry 70% of the fleet's sound strength, all in this one turn
+    // (t297l2/c11n, 6 Dec 2026: twelve one-ship reserve fleets took one executor turn each, two
+    // game days apiece at speed 5, and the landing force was detached a month late)
+    let sound: Vec<&Value> = list(row, "task_forces")
+        .iter()
+        .filter(|tf| !strength(tf).is_some_and(|s| s < repair_below))
+        .filter(|tf| {
+            tf["ships_by_type"]
+                .as_object()
+                .is_none_or(|m| m.keys().any(|k| k != "submarine"))
+        })
+        .collect();
+    let weight = |tf: &Value| {
+        tf["max_strength"]
+            .as_f64()
+            .or(tf["ship_count"].as_f64())
+            .unwrap_or(1.0)
+    };
+    let total: f64 = sound.iter().map(|tf| weight(tf)).sum();
+    let mut by_size = sound.clone();
+    by_size.sort_by(|a, b| weight(b).total_cmp(&weight(a)));
+    let mut carried = 0.0;
+    let mut needed: Vec<&Value> = Vec::new();
+    for tf in by_size {
+        if carried >= 0.7 * total {
+            break;
+        }
+        carried += weight(tf);
+        needed.push(tf);
+    }
+    let mut lines: Vec<String> = Vec::new();
+    for tf in needed {
         let name = text(&tf["task_force"]).to_string();
         let mission = tf["mission"]["name"].as_str().unwrap_or("");
         if name.is_empty()
@@ -854,7 +920,6 @@ fn invasion_fleet(
                 mission,
                 "invasion_support" | "strike_force" | "patrol" | "reserve"
             )
-            || strength(tf).is_some_and(|s| s < repair_below)
             || state.skipped(now, "navtf", &name)
             || state.done.contains_key(&format!("inv:{id}:tf:{name}"))
         {
@@ -883,12 +948,14 @@ fn invasion_fleet(
                 );
             }
         }
-        return Ok(Some(format!(
-            "invasion {id}: {name} invasion_support: {ok} {why}"
-        )));
+        lines.push(format!("invasion {id}: {name} invasion_support: {ok} {why}"));
     }
-    state.done.insert(key, now);
-    Ok(None)
+    if lines.iter().all(|l| l.contains(": true ")) {
+        state.done.insert(key, now);
+    } else {
+        state.skip(now, "invfleet", id, DAY);
+    }
+    Ok((!lines.is_empty()).then(|| lines.join("; ")))
 }
 
 /// The game's own estimate of convoys one invading division needs (NAI
@@ -899,6 +966,28 @@ const CONVOYS_PER_DIVISION: f64 = 6.0;
 /// (NNavy DOMINANCE_DAILY_GAIN_FACTOR 0.02), so about 50 days; the default of `gates.patrol_days`
 /// while no tool reads the dominance itself.
 const PATROL_DAYS: i64 = 50;
+
+/// The sea side of an invasion in ONE turn: the route's regions into the fleet's area and the
+/// task forces the route needs on invasion support. Called once the landing army is formed and
+/// on its way (the army first: c11n, 6 Dec 2026, the fleet steps from 02.28 delayed the detach
+/// to 04.08 and the stage clock aborted the landing); the dominance builds while it marches
+/// and prepares (NNavy MISSION_DOMINANCE_RATIOS: training and hold give 0).
+fn invasion_support(
+    state: &mut State,
+    tools: &dyn Tools,
+    plan: &Value,
+    lease: &str,
+    id: &str,
+    entry: &Value,
+    now: GameHour,
+) -> Result<Option<String>> {
+    let route = invasion_route(state, tools, plan, lease, id, entry, now)?;
+    let fleet = invasion_fleet(state, tools, plan, lease, id, entry, now)?;
+    Ok(match (route, fleet) {
+        (Some(a), Some(b)) => Some(format!("{a}; {b}")),
+        (a, b) => a.or(b),
+    })
+}
 
 /// `route_regions` of a sea operation: every sea region the transports cross is added to the
 /// invasion fleet's area (hoi4_fleet_region, one order per tick) before its task forces get
@@ -949,6 +1038,7 @@ fn invasion_route(
         .collect();
     let home = row["home_port"]["state_id"].as_i64();
     let from = entry["from_state"].as_i64();
+    let mut lines: Vec<String> = Vec::new();
     for spec in regions {
         let Some((region, sid)) = region_spec(spec) else {
             continue;
@@ -982,9 +1072,13 @@ fn invasion_route(
                 json!({"fleet": fleet, "region": region, "state_id": sid, "refusal": why}),
             );
         }
-        return Ok(Some(format!(
+        lines.push(format!(
             "invasion {id}: {fleet} route region {region}: {ok} {why}"
-        )));
+        ));
+    }
+    if !lines.is_empty() {
+        // all of the route in one turn; `inv:<id>:route` on the next read finds them assigned
+        return Ok(Some(lines.join("; ")));
     }
     state.done.insert(format!("inv:{id}:route"), now);
     note(
@@ -1228,6 +1322,7 @@ fn invasion_step(
             let mut start = None;
             for (i, e) in entries.iter().enumerate() {
                 let id = invasion_key(e, i);
+                restart_aborted(state, &id, now);
                 if invasion_ended(state, &id) {
                     continue;
                 }
@@ -1279,6 +1374,25 @@ fn invasion_step(
         );
         return Ok(None);
     };
+    // THE BEACH THE GAME KEEPS: `landing_states` [state ids] are the coasts the order turns to,
+    // in order, when the game keeps no order drawn onto the one before (order_not_kept at war,
+    // after the tool aimed at every coastal province of it); the land war goes on from the beachhead (t297m, 6 Dec 2026: every
+    // order onto Oslo 110 was dropped after the drawing, from 56 and from 58; 58 -> 142 kept)
+    let beaches: Vec<i64> = std::iter::once(target)
+        .chain(
+            entry["landing_states"]
+                .as_array()
+                .map(|a| a.iter().filter_map(Value::as_i64).collect::<Vec<_>>())
+                .unwrap_or_default(),
+        )
+        .collect();
+    let beach = beaches[(state
+        .done
+        .get(&format!("inv:{id}:beach"))
+        .copied()
+        .unwrap_or(0)
+        .max(0) as usize)
+        .min(beaches.len() - 1)];
     if armies.is_empty() {
         abort_invasion(
             state,
@@ -1321,7 +1435,10 @@ fn invasion_step(
     }
     let exec_at =
         |state: &State, army: &str| state.done.get(&format!("inv:{id}:exec:{army}")).copied();
-    let landing = landed(tools, target, province, &me);
+    let mut landing = landed(tools, target, province, &me);
+    if landing != Truth::True && beach != target {
+        landing = landed(tools, beach, None, &me);
+    }
     let any_exec = armies.iter().any(|a| exec_at(state, a).is_some());
     if landing == Truth::True {
         state.done.insert(format!("inv:{id}:landed"), now);
@@ -1336,17 +1453,6 @@ fn invasion_step(
         };
         note(state, &label, format!("{how} in state {target}"));
         return Ok(None);
-    }
-    // The route's sea regions go into the fleet's area from the operation's start, whatever the
-    // armies do: the dominance builds while they stage (s2aw, 5 Dec 2026: the step waited for a
-    // missing army and never reached the route, 0 hoi4_fleet_region in game-actions.jsonl).
-    if let Some(line) = invasion_route(state, tools, plan, lease, &id, &entry, now)? {
-        return Ok(Some(line));
-    }
-    // and its task forces on invasion support (dominance ratio 1.0; training and hold give 0,
-    // NNavy MISSION_DOMINANCE_RATIOS, 1.20.1: s2aw's Hochseeflotte trained in the Danish Belts)
-    if let Some(line) = invasion_fleet(state, tools, plan, lease, &id, &entry, now)? {
-        return Ok(Some(line));
     }
     let mut turn = started;
     for (index, army) in armies.iter().enumerate() {
@@ -1494,6 +1600,7 @@ fn invasion_step(
                         let count = donor["division_count"].as_i64().unwrap_or(0);
                         if count <= cap {
                             state.layout.insert(hint.clone(), name.clone());
+                            state.done.insert(format!("inv:{id}:formed"), now);
                         }
                         note(
                             state,
@@ -1595,6 +1702,7 @@ fn invasion_step(
             match &new {
                 Some(new) => {
                     state.layout.insert(hint.clone(), new.clone());
+                    state.done.insert(format!("inv:{id}:formed"), now);
                     state.war_cool.insert(new.clone(), now + 2 * DAY);
                     note(
                         state,
@@ -1610,8 +1718,14 @@ fn invasion_step(
             )));
         }
         let here = row["main_state"].as_i64();
+        // THE STAGE CLOCK RUNS FROM THE ARMY'S OWN START: its forming (detach or binding) and
+        // its march order, never the operation's start (t297l2, 6 Dec 2026: detached 05.02,
+        // aborted 05.05 'did not reach state 58 in 30 days' with no march ever ordered)
+        let marched = state.done.get(&format!("inv:{id}:move:{army}")).copied();
+        let formed = state.done.get(&format!("inv:{id}:formed")).copied();
+        let stage_from = turn.max(formed.unwrap_or(0)).max(marched.unwrap_or(0));
         if here != Some(from) {
-            if now - turn > stage_days {
+            if marched.is_some() && now - stage_from > stage_days {
                 abort_invasion(
                     state,
                     plan,
@@ -1644,6 +1758,9 @@ fn invasion_step(
                     "invasion {id}: {army} to the port state {from}: {ok} {why}"
                 )));
             }
+            if let Some(line) = invasion_support(state, tools, plan, lease, &id, &entry, now)? {
+                return Ok(Some(line));
+            }
             note(state, &label, format!("{army} on its way to state {from}"));
             state.skip(now, "inv", &id, DAY / 2);
             return Ok(None);
@@ -1655,6 +1772,9 @@ fn invasion_step(
         // for stage_days) sets `inv:<id>:prewar_refused`, and the staged army then waits in its
         // port for the declaration, without the stage clock, as the order is drawn onto enemy
         // coast only (s2aw, 5 Dec 2026: without this the row aborted before the declaration).
+        if let Some(line) = invasion_support(state, tools, plan, lease, &id, &entry, now)? {
+            return Ok(Some(line));
+        }
         let mut before_war = false;
         if !entry["execute_when"].is_null() {
             match when_holds(state, tools, &entry["execute_when"], now) {
@@ -1691,14 +1811,19 @@ fn invasion_step(
                 _ => before_war = true,
             }
         }
-        let turn = turn.max(
+        let turn = stage_from.max(
             state
                 .done
                 .get(&format!("inv:{id}:declared"))
                 .copied()
                 .unwrap_or(0),
         );
-        let mut args = json!({"state_id": target, "army": army, "source_state_id": from});
+        let mut args = json!({"state_id": beach, "army": army, "source_state_id": from});
+        // the plan's landing province is aimed at first (t297l3: the tool's own pick, the
+        // coastal province nearest the screen centre, was not kept)
+        if let Some(p) = province.filter(|_| beach == target) {
+            args["target_province"] = json!(p);
+        }
         for key in ["with_harbor", "source_offset", "landing_offset"] {
             if !entry[key].is_null() {
                 args[key] = entry[key].clone();
@@ -1729,6 +1854,7 @@ fn invasion_step(
                 code(&why),
                 "no_transports"
                     | "enemy_required"
+                    | "order_not_kept"
                     | "army_location_unknown"
                     | "selection_mismatch"
                     | "button_disabled"
@@ -1736,6 +1862,24 @@ fn invasion_step(
                     | "gui_target_unavailable"
                     | "gui_geometry_unavailable"
             );
+            if !before_war && !ok && why.contains("order_not_kept") {
+                let key = format!("inv:{id}:notkept:{beach}");
+                let n = state.done.get(&key).copied().unwrap_or(0) + 1;
+                state.done.insert(key, n);
+                let at = beaches.iter().position(|b| *b == beach).unwrap_or(0);
+                if at + 1 < beaches.len() {
+                    state.done.insert(format!("inv:{id}:beach"), (at + 1) as i64);
+                    note(
+                        state,
+                        &label,
+                        format!("no order onto state {beach} is kept ({n} tries): the landing turns to state {}", beaches[at + 1]),
+                    );
+                }
+            }
+            // a coast the game dropped an order on is retried within the stage clock even when the
+            // ledger holds the unchanged re-send (its answer is then no order_not_kept text)
+            let transient = transient
+                || (!before_war && state.done.contains_key(&format!("inv:{id}:notkept:{beach}")));
             if before_war && (code(&why) == "before_war_not_taken" || now - turn > stage_days) {
                 // no abort before the war: the order waits for the declaration
                 state.done.insert(format!("inv:{id}:prewar_refused"), now);
@@ -1765,7 +1909,7 @@ fn invasion_step(
             }
         }
         return Ok(Some(format!(
-            "invasion {id}: {army} from {from} to state {target}: {ok} {why}"
+            "invasion {id}: {army} from {from} to state {beach}: {ok} {why}"
         )));
     }
     // every army executes: wait for the landing
@@ -6813,19 +6957,16 @@ mod tests {
             let now = START + d * DAY;
             invasion_step(clocked(state, now), &tools, &plan, "l", now).unwrap()
         };
-        // the route's region into the fleet's area first, then invasion support, then the order
+        // the route's region into the fleet's area and invasion support in one turn, then the order
         assert_eq!(
             at(&mut state, 0).as_deref(),
-            Some("invasion weser: Hochseeflotte route region Skagerrak: true Verified")
+            Some("invasion weser: Hochseeflotte route region Skagerrak: true Verified; invasion weser: TF 1 invasion_support: true Verified")
         );
         // 4 divisions x 6 convoys are reserved for the convoy rule from the start
         assert_eq!(
             state.manage.convoy_reserve,
             Some((24.0, "weser".to_string()))
         );
-        assert!(at(&mut state, 0)
-            .unwrap()
-            .contains("TF 1 invasion_support: true"));
         assert!(at(&mut state, 0)
             .unwrap()
             .contains("Seelöwe from 59 to state 120: true"));
@@ -6939,11 +7080,11 @@ mod tests {
             p
         };
         let plan = plan_at_war;
-        // the fleet supports first (TF 2 is already on strike force), then the army stages
+        // the army marches first, then the fleet supports (TF 2 is already on strike force)
         let out = invasion_step(clocked(&mut state, START), &tools, &plan, "l", START).unwrap();
         assert_eq!(
             out.as_deref(),
-            Some("invasion sealion: TF 1 invasion_support: true Verified")
+            Some("invasion sealion: Seelöwe to the port state 59: true Verified")
         );
         assert_eq!(
             state.war_cool["Seelöwe"],
@@ -6958,7 +7099,7 @@ mod tests {
         let out = invasion_step(clocked(&mut state, START), &tools, &plan, "l", START).unwrap();
         assert_eq!(
             out.as_deref(),
-            Some("invasion sealion: Seelöwe to the port state 59: true Verified")
+            Some("invasion sealion: TF 1 invasion_support: true Verified")
         );
         assert_eq!(
             invasion_step(
@@ -7226,19 +7367,8 @@ mod tests {
             let now = START + d * DAY;
             invasion_step(clocked(state, now), &tools, &plan, "l", now).unwrap()
         };
-        // 1. the route's missing region goes to the fleet before any army is found
-        assert_eq!(
-            at(&mut state, 0).as_deref(),
-            Some("invasion inv_weser_oslo: Kriegsmarine route region Danish Belts: true Verified")
-        );
-        // 2. both task forces on invasion support (Hochseeflotte trained: no dominance)
-        assert!(at(&mut state, 0)
-            .unwrap()
-            .contains("Hochseeflotte invasion_support: true"));
-        assert!(at(&mut state, 0)
-            .unwrap()
-            .contains("Ostseeflotte invasion_support: true"));
-        // 3. no "Armee Garnison Ost": the free army with the most divisions gives the cap (4)
+        // 1. no "Armee Garnison Ost": the free army with the most divisions gives the cap (4),
+        // the landing force first (c11n: the fleet steps went first and the force came late)
         let out = at(&mut state, 0).unwrap();
         assert_eq!(
             out,
@@ -7249,14 +7379,20 @@ mod tests {
             "Army 9"
         );
         let sent = actions(&tools.0);
-        assert_eq!(sent[3].0, "hoi4_army_detach");
-        assert_eq!(sent[3].1["army"], "Army 7");
-        assert_eq!(sent[3].1["divisions"].as_array().unwrap().len(), 4);
-        // 4. the landing army to Kiel
+        assert_eq!(sent[0].0, "hoi4_army_detach");
+        assert_eq!(sent[0].1["army"], "Army 7");
+        assert_eq!(sent[0].1["divisions"].as_array().unwrap().len(), 4);
+        // 2. the landing army to Kiel
         assert_eq!(
             at(&mut state, 1).as_deref(),
             Some("invasion inv_weser_oslo: Army 9 to the port state 58: true Verified")
         );
+        // 3. on its way: the route's missing region and both task forces in one turn
+        // (Hochseeflotte trained: no dominance)
+        let out = at(&mut state, 1).unwrap();
+        assert!(out.contains("Kriegsmarine route region Danish Belts: true Verified"), "{out}");
+        assert!(out.contains("Hochseeflotte invasion_support: true"), "{out}");
+        assert!(out.contains("Ostseeflotte invasion_support: true"), "{out}");
         // 5. in Kiel before the declaration (Norway at peace): the pre-war order
         let mut kiel = tools.0.replies.borrow()["hoi4_armies"].clone();
         let rows = kiel["armies"].as_array_mut().unwrap();
@@ -7485,6 +7621,161 @@ mod tests {
         assert!(out.contains("from 59 to state 110: true"), "{out}");
         assert!(actions(&tools)[0].1.get("before_war").is_none());
         assert!(state.done.contains_key("inv:p:declared"));
+    }
+
+    /// c11n and t297l2 (6 Dec 2026): twelve fleet steps, one a turn, went first; the landing force
+    /// was detached a month late and aborted three days later ('did not reach state 58 in 30
+    /// days', no march ever ordered). The army forms and marches first, the route and the task
+    /// forces the route needs follow in ONE turn, and the stage clock runs from the march.
+    #[test]
+    fn c11n_the_landing_force_marches_first_and_its_clock_runs_from_the_march() {
+        let ids: Vec<String> = (0..20).map(|i| format!("00001269:{:08x}", 0x4600 + i)).collect();
+        let roster = json!({"armies": [
+            {"army": "Armee West Nord", "army_group": null, "battle_plan_orders": 1,
+             "plan_executing": false, "division_count": 20, "main_state": 56, "divisions": ids}]});
+        struct Detach(Fake, Value);
+        impl Tools for Detach {
+            fn call(&self, name: &str, args: &Value) -> Result<Value> {
+                if name == "hoi4_army_detach" && args.get("request_id").is_some() {
+                    let mut after = self.1.clone();
+                    after["armies"][0]["division_count"] = json!(14);
+                    after["armies"].as_array_mut().unwrap().push(
+                        json!({"army": "Army 5", "army_group": null, "battle_plan_orders": 0,
+                            "plan_executing": false, "division_count": 6, "main_state": 56}),
+                    );
+                    self.0.reply("hoi4_armies", after);
+                }
+                self.0.call(name, args)
+            }
+        }
+        let tf = |name: &str, max: f64, ships: Value| {
+            json!({"task_force": name, "mission": {"name": "hold"}, "strength_percent": 100.0,
+                "max_strength": max, "ships_by_type": ships})
+        };
+        let tools = Detach(
+            fake(vec![
+                ("hoi4_overview", json!({"player": "GER"})),
+                ("hoi4_armies", roster.clone()),
+                ("hoi4_states", landing("NOR")),
+                ("hoi4_convoys", json!({"convoys": {"free": 60.0}})),
+                (
+                    "hoi4_fleets",
+                    json!({"fleets": [{"fleet": "Kriegsmarine", "home_port": {"state_id": 58},
+                    "assigned_regions": [], "task_forces": [
+                        tf("German Reich Reserve fleet 5", 40.0, json!({"destroyer": 1})),
+                        tf("Hochseeflotte", 1280.0, json!({"heavy_cruiser": 2, "destroyer": 4})),
+                        tf("Marineschule Kiel", 200.0, json!({"light_cruiser": 2})),
+                        tf("Ostseeflotte", 830.0, json!({"battleship": 2})),
+                        tf("U-Flottille", 105.0, json!({"submarine": 7})),
+                        tf("German Reich Reserve fleet 6", 220.0, json!({"heavy_cruiser": 1}))]}]}),
+                ),
+            ]),
+            roster,
+        );
+        let plan = json!({
+            "invasions": [{"id": "inv_weser_oslo", "from_state": 58, "target_state": 110,
+                "target_province": 6115, "armies": ["Armee West Nord"], "fleet": "Kriegsmarine",
+                "route_regions": ["Danish Belts", "Eastern North Sea"], "prepare_days": 50,
+                "execute_when": "date >= 1950.1.1", "stage_days": 30}],
+            "manage": {"invasion_base_divisions": 6}});
+        let mut state = State::default();
+        // the operation started 40 days ago (its `when` held long before the force was free)
+        state.done.insert("inv:inv_weser_oslo:start".into(), START - 40 * DAY);
+        let at = |state: &mut State, d: i64| {
+            let now = START + d * DAY;
+            invasion_step(clocked(state, now), &tools, &plan, "l", now).unwrap()
+        };
+        // 1. the landing force first
+        let out = at(&mut state, 0).unwrap();
+        assert!(out.contains("6 divisions of Armee West Nord into their own army"), "{out}");
+        // 2. its march
+        assert_eq!(
+            at(&mut state, 1).as_deref(),
+            Some("invasion inv_weser_oslo: Army 5 to the port state 58: true Verified")
+        );
+        // 3. on its way: the whole route and the task forces the route needs, in one turn
+        let out = at(&mut state, 2).unwrap();
+        assert!(out.contains("route region Danish Belts: true"), "{out}");
+        assert!(out.contains("route region Eastern North Sea: true"), "{out}");
+        assert!(out.contains("Hochseeflotte invasion_support: true"), "{out}");
+        assert!(out.contains("Ostseeflotte invasion_support: true"), "{out}");
+        assert!(!out.contains("Reserve fleet"), "{out}");
+        assert!(!out.contains("U-Flottille"), "{out}");
+        // 4. a slow march: no abort 20 days after the march (the operation is 61 days old)
+        assert_eq!(at(&mut state, 21), None);
+        assert!(!state.done.contains_key("inv:inv_weser_oslo:aborted"));
+        assert!(state.military.notes["invasion:inv_weser_oslo"].contains("on its way to state 58"));
+        // 5. 30 days after the march order: the stage clock runs out
+        assert_eq!(at(&mut state, 32), None);
+        assert!(state.done.contains_key("inv:inv_weser_oslo:aborted"));
+    }
+
+    /// t297l3 (6 Dec 2026): at war the order for Oslo was 'order_not_kept' and the landing was
+    /// aborted on that one answer. The order names the plan's landing province, a not-kept order
+    /// is retried, and an aborted landing restarts (a country with no land border is reached
+    /// only by sea).
+    #[test]
+    fn t297l3_a_landing_not_kept_at_war_is_retried_and_an_abort_restarts() {
+        let tools = fake(vec![
+            ("hoi4_overview", json!({"player": "GER"})),
+            ("hoi4_armies", invader(59, false)),
+            ("hoi4_states", landing("NOR")),
+        ]);
+        let plan = json!({"invasions": [{"id": "p", "from_state": 59, "target_state": 110,
+            "target_province": 3321, "armies": ["Seelöwe"], "prepare_days": 50, "stage_days": 10}]});
+        let mut state = State {
+            war_active: true,
+            ..State::default()
+        };
+        let at = |state: &mut State, d: i64| {
+            let now = START + d * DAY;
+            invasion_step(clocked(state, now), &tools, &plan, "l", now).unwrap()
+        };
+        tools.refusing("hoi4_naval_invasion", "order_not_kept");
+        let out = at(&mut state, 0).unwrap();
+        assert!(out.contains("false order_not_kept"), "{out}");
+        assert_eq!(actions(&tools)[0].1["target_province"], 3321);
+        assert!(!state.done.contains_key("inv:p:aborted"), "retried, not aborted");
+        assert!(at(&mut state, 3).is_some());
+        assert!(!state.done.contains_key("inv:p:aborted"));
+        // past stage_days: aborted, then restarted INVASION_RESTART_DAYS later
+        at(&mut state, 12);
+        assert!(state.done.contains_key("inv:p:aborted"));
+        tools.allow();
+        assert_eq!(at(&mut state, 14), None, "no restart before 5 days");
+        let out = at(&mut state, 18).unwrap();
+        assert!(out.contains("from 59 to state 110: true"), "{out}");
+        assert!(!state.done.contains_key("inv:p:aborted"));
+        assert_eq!(state.done["inv:p:restarts"], 1);
+    }
+
+    /// t297m (6 Dec 2026): no order onto Oslo 110 was kept, from 56 or 58; 58 -> 142 was. After
+    /// a not-kept order (the tool aimed at every coast of the state) the landing turns to the entry's next `landing_states` coast.
+    #[test]
+    fn t297m_a_coast_the_game_keeps_no_order_on_gives_way_to_the_next_beach() {
+        let tools = fake(vec![
+            ("hoi4_overview", json!({"player": "GER"})),
+            ("hoi4_armies", invader(59, false)),
+            ("hoi4_states", landing("NOR")),
+        ]);
+        let plan = json!({"invasions": [{"id": "p", "from_state": 59, "target_state": 110,
+            "target_province": 3321, "landing_states": [921], "armies": ["Seelöwe"],
+            "prepare_days": 50, "stage_days": 30}]});
+        let mut state = State::default();
+        let at = |state: &mut State, d: i64| {
+            let now = START + d * DAY;
+            invasion_step(clocked(state, now), &tools, &plan, "l", now).unwrap()
+        };
+        tools.refusing("hoi4_naval_invasion", "order_not_kept");
+        at(&mut state, 0);
+        assert_eq!(state.done["inv:p:beach"], 1, "the landing turns to state 921");
+        tools.allow();
+        let out = at(&mut state, 3).unwrap();
+        assert!(out.contains("from 59 to state 921: true"), "{out}");
+        let sent = actions(&tools);
+        assert_eq!(sent[1].1["state_id"], 921);
+        assert!(sent[1].1.get("target_province").is_none());
+        assert_eq!(sent[0].1["target_province"], 3321);
     }
 
     #[test]

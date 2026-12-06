@@ -2178,6 +2178,9 @@ fn war_order(tool: &str) -> bool {
             | "hoi4_army_area_defense"
             | "hoi4_air_mission"
             | "hoi4_air_rebase"
+            // a landing the game dropped is drawn again (t297l3/t297m, 6 Dec 2026: not kept on
+            // one aim, kept on another; the ledger held the re-send for good)
+            | "hoi4_naval_invasion"
     )
 }
 
