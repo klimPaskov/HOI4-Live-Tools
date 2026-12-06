@@ -487,11 +487,12 @@ fn stage(
         })
         .collect();
     let divisions = sizes.get(&army).copied().unwrap_or(0).max(1);
-    let need = transports_needed(
-        divisions,
-        cfg["min_transports"].as_u64().unwrap_or(50),
-        cfg["transports_per_division"].as_u64().unwrap_or(45),
-    ) as i64;
+    let weight = if army.is_empty() {
+        None
+    } else {
+        lift_read(tools, &army).weight
+    };
+    let need = lift_need(cfg, divisions, weight) as i64;
     let reserve: i64 = tools
         .call("hoi4_stockpile", &json!({}))
         .map(|s| {
@@ -563,6 +564,199 @@ fn stage(
     Some(format!("airborne: {what}: {ok} {why}"))
 }
 
+/// The army's divisions as the drop sees them: their summed template weight (hoi4_template_get
+/// totals.weight; None when a template is unread) and the provinces they stand in.
+pub(super) struct LiftRead {
+    pub weight: Option<f64>,
+    pub provinces: Vec<i64>,
+}
+
+fn lift_read(tools: &dyn Tools, army: &str) -> LiftRead {
+    let mut out = LiftRead {
+        weight: None,
+        provinces: Vec::new(),
+    };
+    let Ok(sup) = tools.call("hoi4_supply", &json!({"army": army})) else {
+        return out;
+    };
+    let mut cache: HashMap<String, Option<f64>> = HashMap::new();
+    let mut sum = Some(0.0);
+    let mut n = 0;
+    for d in list(&sup, "divisions")
+        .iter()
+        .filter(|d| text(&d["army"]) == army)
+    {
+        n += 1;
+        if let Some(p) = d["province_id"].as_i64() {
+            out.provinces.push(p);
+        }
+        let t = text(&d["template"]).to_string();
+        let w = *cache.entry(t.clone()).or_insert_with(|| {
+            tools
+                .call("hoi4_template_get", &json!({"template": t}))
+                .ok()
+                .and_then(|v| {
+                    list(&v, "templates")
+                        .first()
+                        .and_then(|x| x["totals"]["weight"].as_f64())
+                })
+        });
+        sum = sum.zip(w).map(|(a, b)| a + b);
+    }
+    out.weight = sum.filter(|_| n > 0);
+    out
+}
+
+/// Transport planes a drop needs: the divisions' weight x `transports_per_weight` (the game's
+/// BASE_UNIT_WEIGHT_IN_TRANSPORT_PLANES, 45), at least `min_transports` (MIN_PLANE_COUNT_PARADROP,
+/// 50); unread weight: `transports_per_division` a division.
+pub(super) fn lift_need(cfg: &Value, divisions: u64, weight: Option<f64>) -> u64 {
+    let min = cfg["min_transports"].as_u64().unwrap_or(50);
+    match weight.filter(|w| *w > 0.0) {
+        Some(w) => {
+            ((w * cfg["transports_per_weight"].as_f64().unwrap_or(45.0)).ceil() as u64).max(min)
+        }
+        None => transports_needed(
+            divisions,
+            min,
+            cfg["transports_per_division"].as_u64().unwrap_or(45),
+        ),
+    }
+}
+
+/// The own fighter wings that may fly air superiority over region `r` for a drop: fighters
+/// (`fighter_type`, default the vanilla small_plane_airframe), not over `r` already, not in
+/// transfer, attached to no army.
+pub(super) fn fighters_for(air: &Value, cfg: &Value, r: i64) -> Vec<String> {
+    let kind = cfg["fighter_type"]
+        .as_str()
+        .unwrap_or("small_plane_airframe");
+    list(air, "wings")
+        .iter()
+        .filter(|w| text(&w["aircraft_type"]).starts_with(kind))
+        .filter(|w| w["region"]["id"].as_i64() != Some(r))
+        .filter(|w| w["transfer_to_base_id"].is_null() && w["attached_army"].is_null())
+        .map(|w| text(&w["wing"]).to_string())
+        .filter(|n| !n.is_empty())
+        .take(24)
+        .collect()
+}
+
+/// Our fighters to air superiority over the drop's region (every 3 days at most).
+fn raise_air(
+    state: &mut State,
+    tools: &dyn Tools,
+    cfg: &Value,
+    air: &Value,
+    r: i64,
+    lease: &str,
+    now: GameHour,
+) -> Option<String> {
+    if state.skipped(now, "airborne", "air") {
+        return None;
+    }
+    state.skip(now, "airborne", "air", 3 * DAY);
+    let wings = fighters_for(air, cfg, r);
+    if wings.is_empty() {
+        super::plan_manage::note(
+            state,
+            "airborne",
+            format!("the air over region {r} is below the drop's ratio and no free fighter wing is left"),
+        );
+        return None;
+    }
+    let (ok, why) = state
+        .act(
+            tools,
+            lease,
+            "hoi4_air_mission",
+            json!({"wings": wings, "mission": "air_superiority", "region": r}),
+            "ab",
+        )
+        .unwrap_or_else(|e| (false, e.to_string()));
+    Some(format!(
+        "airborne: {} fighter wing(s) to air superiority over region {r} (the drop needs the game's ratio there): {ok} {why}",
+        wings.len()
+    ))
+}
+
+/// A posted drop prepares (NAir.AIR_INVASION_PREPARE_DAYS, 7) and leaves only while the air over
+/// its target holds the game's ratio: for 14 days after the order, every 3 days the region is
+/// read and our fighters go there when it is short; the order's state is noted.
+fn watch(
+    state: &mut State,
+    tools: &dyn Tools,
+    cfg: &Value,
+    lease: &str,
+    now: GameHour,
+) -> Option<String> {
+    let open: Vec<(i64, i64)> = state
+        .done
+        .iter()
+        .filter(|(_, at)| now.saturating_sub(**at) < 14 * DAY)
+        .filter_map(|(k, _)| {
+            let mut it = k.strip_prefix("airborne:watch:")?.split(':');
+            Some((it.next()?.parse().ok()?, it.next()?.parse().ok()?))
+        })
+        .collect();
+    let (p, s) = *open.first()?;
+    if state.skipped(now, "airborne", "watch") {
+        return None;
+    }
+    state.skip(now, "airborne", "watch", 3 * DAY);
+    let army = army_of(state, cfg);
+    let row = tools
+        .call("hoi4_armies", &json!({}))
+        .ok()
+        .and_then(|v| {
+            list(&v, "armies")
+                .iter()
+                .find(|a| text(&a["army"]) == army)
+                .cloned()
+        })
+        .unwrap_or(Value::Null);
+    let order = list(&row, "plan")
+        .iter()
+        .find(|o| text(&o["kind"]) == "paradrop")
+        .cloned();
+    let lift = lift_read(tools, &army);
+    super::plan_manage::note(
+        state,
+        "airborne",
+        format!(
+            "drop on {p}: {army} order {} executing {}, divisions in provinces {:?}",
+            order.as_ref().map_or(json!(null), |o| o["id"].clone()),
+            order
+                .as_ref()
+                .map_or(json!(null), |o| o["executing"].clone()),
+            lift.provinces
+        ),
+    );
+    if order.is_none() || lift.provinces.contains(&p) {
+        // dropped (or the order is gone): nothing to hold up
+        state
+            .done
+            .retain(|k, _| !k.starts_with(&format!("airborne:watch:{p}:")));
+        return None;
+    }
+    let r = state.regions.get(&(s as i32)).copied()?;
+    let seen = tools
+        .call(
+            "hoi4_air_region_probe",
+            &json!({"region": r.to_string(), "lease_token": lease}),
+        )
+        .ok()?;
+    let e = seen["enemy_air_superiority_estimate"].as_f64()?;
+    state.military.air_share.insert(r, (e, now));
+    let min = cfg["min_air_share"].as_f64().unwrap_or(0.7).clamp(0.0, 1.0);
+    if 1.0 - e >= min {
+        return None;
+    }
+    let air = tools.call("hoi4_air", &json!({})).ok()?;
+    state.unskip("airborne", "air");
+    raise_air(state, tools, cfg, &air, r, lease, now)
+}
+
 /// Whether a refusal of hoi4_paradrop ends the rule for the run (the tool cannot drop here at
 /// all), rather than this target alone.
 pub(super) fn ends_the_rule(why: &str) -> bool {
@@ -609,6 +803,9 @@ pub(super) fn airborne_step(
         .chain(list(cfg, "drops").iter())
         .filter_map(|t| t["province"].as_i64().or(t["target_province"].as_i64()))
         .any(|p| !state.done.contains_key(&format!("airborne:{p}")));
+    if let Some(line) = watch(state, tools, cfg, lease, now) {
+        return Ok(Some(line));
+    }
     if !pending {
         return Ok(None);
     }
@@ -661,11 +858,11 @@ pub(super) fn airborne_step(
                 .and_then(|a| a["division_count"].as_u64())
         })
         .unwrap_or(0);
-    let need = transports_needed(
-        divisions,
-        cfg["min_transports"].as_u64().unwrap_or(50),
-        cfg["transports_per_division"].as_u64().unwrap_or(45),
-    );
+    // the game's need: the dropped divisions' weight x BASE_UNIT_WEIGHT_IN_TRANSPORT_PLANES, at
+    // least MIN_PLANE_COUNT_PARADROP (S21 V3: 45 a division undercounted the plan's 5.2-weight
+    // Fallschirmjäger-Division, 234 planes)
+    let lift = lift_read(tools, &army);
+    let need = lift_need(cfg, divisions, lift.weight);
     // the planes count where they stand: a drop leaves from the air base holding them
     let mut planes_at: HashMap<i64, u64> = HashMap::new();
     for w in &transports {
@@ -770,11 +967,46 @@ pub(super) fn airborne_step(
         min_air_share: cfg["min_air_share"].as_f64().unwrap_or(0.7).clamp(0.0, 1.0),
         link_up_km: fair.then(|| cfg["link_up_km"].as_f64().unwrap_or(300.0)),
     };
+    let min_air = sky.min_air_share;
     let (pick, why) = pick_drop(&targets, &bases, &sky);
     super::plan_manage::note(state, "airborne", why.join("; "));
     let Some((t, base)) = pick else {
+        // the air over a target in reach is short of the game's ratio: our fighters go there
+        let low = targets.iter().find_map(|t| {
+            let r = t.region?;
+            let e = share.get(&r)?;
+            (1.0 - e < min_air).then_some(r)
+        });
+        if let Some(r) = low {
+            return Ok(raise_air(state, tools, cfg, &air, r, lease, now));
+        }
         return Ok(None);
     };
+    // the game drops only divisions standing on the source air base's province: they go there first
+    let base_province = list(&air, "air_bases")
+        .iter()
+        .find(|b| b["state_id"].as_i64() == Some(base))
+        .and_then(|b| b["province"].as_i64());
+    if let Some(bp) = base_province {
+        if lift.provinces.iter().any(|p| *p != bp) {
+            if state.skipped(now, "airborne", "onbase") {
+                return Ok(None);
+            }
+            state.skip(now, "airborne", "onbase", DAY);
+            let (ok, why) = state
+                .act(
+                    tools,
+                    lease,
+                    "hoi4_army_move",
+                    json!({"army": army, "state_id": base, "province_id": bp}),
+                    "ab",
+                )
+                .unwrap_or_else(|e| (false, e.to_string()));
+            return Ok(Some(format!(
+                "airborne: {army} onto the air base's province {bp} (state {base}) before the drop: {ok} {why}"
+            )));
+        }
+    }
     let (ok, reply) = state
         .act(
             tools,
@@ -791,6 +1023,12 @@ pub(super) fn airborne_step(
     // once: a drop taken, refused or failed is not tried again on this target; the tool's own
     // refusals (unvalidated, no module, a FAIR rule) end the rule for the run
     state.done.insert(format!("airborne:{}", t.province), now);
+    if ok {
+        // the order prepares (AIR_INVASION_PREPARE_DAYS) and drops only while the air holds
+        state
+            .done
+            .insert(format!("airborne:watch:{}:{}", t.province, t.state), now);
+    }
     let mut line = format!(
         "airborne: {army} from state {base} onto province {}: {ok} {reply}",
         t.province
@@ -1073,5 +1311,132 @@ mod tests {
             None
         );
         assert_eq!(tools.calls.borrow().len(), before);
+    }
+
+    #[test]
+    fn s21v3_the_lift_is_the_weight_of_the_divisions() {
+        let cfg = json!({});
+        // S21: 3 paratrooper battalions, weight 1.5 -> 68; the plan's FJ (10 para + eng + recon) 5.2 -> 234
+        assert_eq!(lift_need(&cfg, 1, Some(1.5)), 68);
+        assert_eq!(lift_need(&cfg, 1, Some(5.2)), 234);
+        assert_eq!(lift_need(&cfg, 1, Some(0.5)), 50);
+        assert_eq!(lift_need(&cfg, 2, None), 90);
+    }
+
+    #[test]
+    fn s21v3_fighters_free_for_the_drops_region() {
+        let air = json!({"wings": [
+            {"wing": "JG 136", "aircraft_type": "small_plane_airframe_1", "region": {"id": 7},
+             "transfer_to_base_id": null, "attached_army": null},
+            {"wing": "JG 53", "aircraft_type": "small_plane_airframe_1", "region": {"id": 5},
+             "transfer_to_base_id": null, "attached_army": null},
+            {"wing": "StG 1", "aircraft_type": "small_plane_cas_airframe_1", "region": null,
+             "transfer_to_base_id": null, "attached_army": null},
+            {"wing": "JG 2", "aircraft_type": "small_plane_airframe_1", "region": null,
+             "transfer_to_base_id": 4, "attached_army": null},
+            {"wing": "LG", "aircraft_type": "transport_plane_equipment_1", "region": null,
+             "transfer_to_base_id": null, "attached_army": null}]});
+        assert_eq!(
+            fighters_for(&air, &json!({}), 5),
+            vec!["JG 136".to_string()]
+        );
+    }
+
+    struct Bed {
+        province: i64,
+        enemy: f64,
+        calls: std::cell::RefCell<Vec<(String, Value)>>,
+    }
+    impl Tools for Bed {
+        fn call(&self, name: &str, args: &Value) -> Result<Value> {
+            self.calls
+                .borrow_mut()
+                .push((name.to_string(), args.clone()));
+            Ok(match name {
+                "hoi4_armies" => json!({"armies": [{"army": "P", "division_count": 1,
+                    "main_state": 56, "plan": []}], "unassigned_by_state": []}),
+                "hoi4_supply" => json!({"divisions": [{"id": "d1", "army": "P",
+                    "template": "Paratroopers", "state_id": 56, "province_id": self.province}]}),
+                "hoi4_template_get" => json!({"templates": [{"totals": {"weight": 1.5}}]}),
+                "hoi4_air" => json!({"wings": [
+                    {"wing": "LG", "aircraft_type": "transport_plane_equipment_1", "aircraft": 100,
+                     "air_base": {"state_id": 56}, "air_range_km": 1000.0,
+                     "transfer_to_base_id": null, "attached_army": null},
+                    {"wing": "JG 136", "aircraft_type": "small_plane_airframe_1", "aircraft": 100,
+                     "air_base": {"state_id": 56}, "region": {"id": 7},
+                     "transfer_to_base_id": null, "attached_army": null}],
+                    "air_bases": [{"state_id": 56, "province": 336, "free": 300}], "km_per_pixel": 1.0}),
+                "hoi4_wars" => json!({"wars": {"enemies": ["HOL"]}}),
+                "hoi4_battles" => json!({"list": [{"state": 7}]}),
+                "hoi4_air_region_probe" => json!({"enemy_air_superiority_estimate": self.enemy}),
+                _ => json!({"receipt": {"status": "Verified"}}),
+            })
+        }
+    }
+
+    fn bed_run(province: i64, enemy: f64) -> (Vec<String>, Vec<(String, Value)>) {
+        let plan = json!({"airborne": {"army": "P", "roleplay_request": true, "from_states": [56],
+            "drops": [{"target_province": 9498, "target_state": 7}]}});
+        let tools = Bed {
+            province,
+            enemy,
+            calls: Default::default(),
+        };
+        let mut state = State::default();
+        state.centers.insert(56, (0.0, 0.0));
+        state.centers.insert(7, (200.0, 0.0));
+        state.regions.insert(7, 5);
+        let mut said = Vec::new();
+        for k in 0..4 {
+            if let Some(l) =
+                airborne_step(&mut state, &tools, &plan, "l", 1000 * DAY + k * DAY).unwrap()
+            {
+                said.push(l);
+            }
+        }
+        let orders = tools
+            .calls
+            .borrow()
+            .iter()
+            .filter(|(n, a)| a.get("request_id").is_some() || n == "hoi4_paradrop")
+            .cloned()
+            .collect();
+        (said, orders)
+    }
+
+    #[test]
+    fn s21v3_no_order_before_the_division_stands_on_the_base_and_the_air_holds() {
+        // t301p2: an executing order the game sat on for 8 days
+        // off the base province: it marches onto 336 first, no drop yet
+        let (said, orders) = bed_run(400, 0.1);
+        assert!(
+            orders
+                .iter()
+                .any(|(n, a)| n == "hoi4_army_move" && a["province_id"] == 336),
+            "{said:?}"
+        );
+        assert!(
+            !orders.iter().any(|(n, _)| n == "hoi4_paradrop"),
+            "{said:?}"
+        );
+        // the air is the enemy's (60% theirs): our free fighters go over region 5, no drop
+        let (said, orders) = bed_run(336, 0.6);
+        assert!(
+            orders.iter().any(|(n, a)| n == "hoi4_air_mission"
+                && a["region"] == 5
+                && a["wings"] == json!(["JG 136"])),
+            "{said:?}"
+        );
+        assert!(
+            !orders.iter().any(|(n, _)| n == "hoi4_paradrop"),
+            "{said:?}"
+        );
+        // on the base, the air ours: one drop with the weight's lift (68 of 100)
+        let (said, orders) = bed_run(336, 0.1);
+        assert_eq!(
+            orders.iter().filter(|(n, _)| n == "hoi4_paradrop").count(),
+            1,
+            "{said:?}"
+        );
     }
 }
