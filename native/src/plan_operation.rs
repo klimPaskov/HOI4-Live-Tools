@@ -2264,6 +2264,15 @@ fn opening_day(
         .done
         .get(&key(id, &format!("war0:{enemy}")))
         .copied()?;
+    // an opening only: the operation was prepared before this war began (c11w: op_france wrote
+    // 'opening FRA: day 229, executed 0 of 0' every day, France at war since 1939)
+    let prepared = ["ready", "primed"]
+        .iter()
+        .filter_map(|k| state.done.get(&key(id, k)).copied())
+        .min()?;
+    if prepared > w0 {
+        return None;
+    }
     let day = now.saturating_sub(w0) / DAY + 1;
     let dk = key(id, &format!("openday:{enemy}"));
     if state.done.get(&dk).is_some_and(|d| *d >= day) {
@@ -4752,6 +4761,22 @@ fn orders_for_declaration(
         let Some(row) = army_row(&roster, name) else {
             continue;
         };
+        // AHEAD, an army an operation owns or a group carries gets only its general: its order
+        // comes from its operation's prepare (c11w, 6 Dec 2026: the orders ahead gave Armee
+        // Pommern an area defence on 05.08, op_lowlands cleared it again in the declaration's
+        // burst, and the burst's seconds went to three such clears before op_france's execute)
+        // and AT THE DATE an army of a group an operation owns is left to that group too: the
+        // operation commits its line armies to the group's front and clears their own orders
+        // (c11n, 6 Dec 2026: Armee Pommern of Army Group 2 got an area defence in Denmark's tick
+        // and op_lowlands cleared it in the same burst, three times over, while the declaration
+        // waited for 'its armies' orders'; Denmark went 04.10.17)
+        let group = row["army_group"].as_str().filter(|g| !g.is_empty());
+        if !row["commander"].is_null()
+            && ((ahead && (state.op_owned.contains_key(name.as_str()) || group.is_some()))
+                || group.is_some_and(|g| state.op_owned.contains_key(g)))
+        {
+            continue;
+        }
         state.done.insert(tk, tries + 1);
         state.skip(now, "predecl", name, 1);
         if row["commander"].is_null() {

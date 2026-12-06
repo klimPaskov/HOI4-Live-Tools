@@ -10934,6 +10934,7 @@ fn pr9b_the_opening_writes_one_line_a_day_with_executed_armour_and_states_taken(
     let units = vec![pz, nord];
     let mut state = State::default();
     state.done.insert("op:op_poland:war0:POL".into(), START);
+    state.done.insert("op:op_poland:primed".into(), START - DAY);
     let line = opening_day(
         &mut state,
         "op_poland",
@@ -11159,4 +11160,88 @@ fn w10f_the_attack_executes_first_once_execute_on_holds_while_another_enemy_is_a
             .collect::<Vec<_>>()
     );
     assert_eq!(first_exec, 0, "{sent:?}");
+}
+
+// builder 283c, c11w (cut11, 6 Dec 2026): op_france printed 'opening FRA: day 229' every day (France
+// at war since 1939, before the prepare), and the orders ahead gave grouped, owned armies area
+// defences their operation cleared again in the declaration's burst
+#[test]
+fn c11w_no_opening_line_for_an_old_war_and_no_order_ahead_for_a_grouped_army() {
+    let units: Vec<Unit> = Vec::new();
+    let roster = json!({"armies": []});
+    let wars = json!({});
+    let mut state = State::default();
+    state.done.insert("op:op_france:war0:FRA".into(), START);
+    state
+        .done
+        .insert("op:op_france:primed".into(), START + 60 * DAY);
+    assert!(opening_day(
+        &mut state,
+        "op_france",
+        &units,
+        &roster,
+        &wars,
+        "FRA",
+        START + 229 * DAY
+    )
+    .is_none());
+    state
+        .done
+        .insert("op:op_france:war0:BEL".into(), START + 228 * DAY);
+    assert!(opening_day(
+        &mut state,
+        "op_france",
+        &units,
+        &roster,
+        &wars,
+        "BEL",
+        START + 229 * DAY
+    )
+    .is_some());
+    // ahead: an army an operation owns gets no area defence (Unordered: Armee West Süd has a general)
+    let tools = Unordered {
+        calls: RefCell::new(Vec::new()),
+    };
+    let mut state = State::default();
+    state
+        .op_owned
+        .insert("Armee West Süd".into(), "op_france".into());
+    let _ = order_ahead_of_declaration(&mut state, &tools, &json!({}), "l", START).unwrap();
+    assert!(!tools
+        .calls
+        .borrow()
+        .iter()
+        .any(|(n, a)| n == "hoi4_army_area_defense" && a["army"] == "Armee West Süd"));
+}
+
+/// c11n: Armee Pommern stands in Army Group 2 (op_lowlands' group, no front drawn yet), a general,
+/// no order of its own.
+struct GroupedIdle;
+impl Tools for GroupedIdle {
+    fn call(&self, name: &str, _args: &Value) -> Result<Value> {
+        Ok(match name {
+            "hoi4_armies" => json!({"armies": [
+                {"army": "Armee Pommern", "division_count": 12, "commander": "Bock",
+                 "army_group": "Army Group 2", "states": {"51": 6, "56": 6}, "main_state": 51},
+                {"army": "Army Group 2", "division_count": 0}]}),
+            _ => json!({"receipt": {"status": "Verified"}}),
+        })
+    }
+}
+
+#[test]
+fn c11n_an_army_of_an_operations_group_gets_no_area_defence_at_the_declaration() {
+    let mut state = State::default();
+    state
+        .op_owned
+        .insert("Army Group 2".into(), "op_lowlands".into());
+    let (sent, idle) =
+        order_before_declaration(&mut state, &GroupedIdle, &json!({}), "l", START).unwrap();
+    assert!(sent.is_none(), "{sent:?}");
+    assert_eq!(idle, vec!["Armee Pommern"]);
+    // a group no operation owns: the army still gets its hold
+    let mut free = State::default();
+    let (sent, _) =
+        order_before_declaration(&mut free, &GroupedIdle, &json!({}), "l", START).unwrap();
+    assert!(sent.is_some());
 }
