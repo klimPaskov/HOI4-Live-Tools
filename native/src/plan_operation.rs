@@ -13885,6 +13885,45 @@ fn front_enemy(wars: &Value, u: &Unit, front: &Value) -> String {
     best.1
 }
 
+/// The operation's enemy at war (not out) whose border the front's states touch most: the enemy a
+/// border front turns on once its own enemy is out. None when its states border none of them.
+fn next_front_enemy(
+    state: &State,
+    id: &str,
+    op: &Value,
+    u: &Unit,
+    wars: &Value,
+    front: &Value,
+) -> Option<String> {
+    let at_war = war_tags(wars);
+    let mine = ints(&front["line"]["states"]);
+    let mut best: Option<(usize, String)> = None;
+    let mut seen: Vec<String> = Vec::new();
+    for t in std::iter::once(u.enemy.clone())
+        .chain(u.enemies.iter().cloned())
+        .chain(strings(op, "enemies"))
+    {
+        if t.is_empty()
+            || seen.contains(&t)
+            || !at_war.contains(&t)
+            || state.done.contains_key(&key(id, &format!("out:{t}")))
+        {
+            continue;
+        }
+        seen.push(t.clone());
+        let n = list(wars, "borders")
+            .iter()
+            .filter(|b| text(&b["neighbour_tag"]) == t.as_str())
+            .flat_map(|b| ints(&b["own_border_states"]))
+            .filter(|s| mine.contains(s))
+            .count();
+        if n > 0 && best.as_ref().is_none_or(|(m, _)| n > *m) {
+            best = Some((n, t));
+        }
+    }
+    best.map(|(_, t)| t)
+}
+
 /// The states of `tag` our country sees: its controlled states (hoi4_states by tag), else its
 /// border states (hoi4_wars).
 fn enemy_states(tools: &dyn Tools, wars: &Value, tag: &str) -> Vec<i64> {
@@ -14151,6 +14190,32 @@ fn border_fronts(
                 .keys()
                 .find_map(|k| k.strip_prefix(&pre).map(str::to_string))
                 .unwrap_or_else(|| front_enemy(wars, u, f));
+            // THE STANDING FRONT TURNS ON THE NEXT ENEMY: a border front whose enemy is out (it
+            // capitulated) keeps its root, which already spans the new border (the game's section
+            // runs on along the whole line), and gets its offensive into the operation's enemy at
+            // war that its states border, executed in the same turn. c11w/t299p (6 Dec 2026): after
+            // Belgium fell on 06.07 Army Group 3's front 164 over [8, 980, 34, 785, 29, 6] held 41
+            // divisions with no offensive and not executing to 07.16; the per-enemy redraw was
+            // refused ('plan_front_missing': no section of its own for the piece).
+            let tag = if state.done.contains_key(&key(id, &format!("out:{tag}")))
+                || (!war_tags(wars).contains(&tag) && !pre_executing_op(state, op, now))
+            {
+                match next_front_enemy(state, id, op, u, wars, f) {
+                    Some(next) => {
+                        state.op_notes.insert(
+                            format!("{id}:bturn:{}:{fid}", u.name),
+                            format!(
+                                "{}: {tag} is out: its standing front {fid} turns on {next} (its offensive from where it stands)",
+                                u.name
+                            ),
+                        );
+                        next
+                    }
+                    None => tag,
+                }
+            } else {
+                tag
+            };
             // NO OFFENSIVE AGAINST A COUNTRY NOT AT WAR, outside the declaration's burst: the
             // module never saw it posted, and its failures in peace gave the order up before its
             // war (c11w, 6 Dec 2026: 'offensive of Army Group 3 against BEL from its front 164':
@@ -14202,6 +14267,10 @@ fn border_fronts(
                 args,
             )?;
             border_draw_rest(state, id, &u.name, fid, now);
+            if state.last_ok == Some(true) {
+                // the new arrow starts unexecuted: the execute goes in the war's next call
+                state.bad.remove(&super::skip_key("opexec", &u.name));
+            }
             return Ok(Some(out));
         }
     }
