@@ -2414,7 +2414,10 @@ fn edit_stock_short(
                     .iter()
                     .filter_map(|(a, n)| Some((a.clone(), n.as_f64()?)))
                     .collect();
-                state.manage.unit_need.insert(key.clone(), (now, need.clone()));
+                state
+                    .manage
+                    .unit_need
+                    .insert(key.clone(), (now, need.clone()));
                 needs.entry(key).or_insert(need);
             }
         }
@@ -2693,7 +2696,9 @@ fn templates_step(
             // most once per row per 30 game days (the tool opens the designer to check it)
             if let Some(None) = army_xp {
                 if state.skipped(now, "tplxp", &key) {
-                    waits.push(format!("{name}: army XP unread, the designer is tried again within 30 days"));
+                    waits.push(format!(
+                        "{name}: army XP unread, the designer is tried again within 30 days"
+                    ));
                     continue;
                 }
                 state.skip(now, "tplxp", &key, 30 * DAY);
@@ -15005,12 +15010,27 @@ mod tests {
         ]);
         for d in 1..4 {
             let wait = edit_stock_short(
-                &mut state, &again, &json!({}), "l", START + d * DAY, "Inf", &regiments, &[],
+                &mut state,
+                &again,
+                &json!({}),
+                "l",
+                START + d * DAY,
+                "Inf",
+                &regiments,
+                &[],
             )
             .unwrap();
-            assert!(wait.why.starts_with("artillery_equipment 20 < 120"), "{}", wait.why);
+            assert!(
+                wait.why.starts_with("artillery_equipment 20 < 120"),
+                "{}",
+                wait.why
+            );
         }
-        assert!(!again.calls.borrow().iter().any(|(n, _)| n == "hoi4_template_options"));
+        assert!(!again
+            .calls
+            .borrow()
+            .iter()
+            .any(|(n, _)| n == "hoi4_template_options"));
         // unread: the edit waits rather than passing unjudged
         let mut state = State::default();
         let tools = fake(vec![("hoi4_template_get", read)]);
@@ -16242,18 +16262,30 @@ mod tests {
         let plan = json!({"templates": [{"id": "t_fj", "name": "Fallschirmjäger-Division",
             "xp": 120, "regiments": [["paratrooper", "paratrooper"]]}]});
         let tools = fake(vec![
-            ("hoi4_division_templates", templates_read(&[("Infantry Division", 0)])),
-            ("hoi4_doctrines", json!({"experience": {"army": {"value": 67.0}}})),
+            (
+                "hoi4_division_templates",
+                templates_read(&[("Infantry Division", 0)]),
+            ),
+            (
+                "hoi4_doctrines",
+                json!({"experience": {"army": {"value": 67.0}}}),
+            ),
         ]);
         let mut state = State::default();
         for d in 0..5 {
-            assert_eq!(step(&mut state, &tools, &plan, "l", START + d * DAY).unwrap(), None);
+            assert_eq!(
+                step(&mut state, &tools, &plan, "l", START + d * DAY).unwrap(),
+                None
+            );
         }
         assert!(actions(&tools).is_empty());
         assert!(state.manage.notes["templates"].contains("army XP 67 < 120"));
         // the experience unread: the tool's own check, once; refused, then shut for 30 days
         let tools = fake(vec![
-            ("hoi4_division_templates", templates_read(&[("Infantry Division", 0)])),
+            (
+                "hoi4_division_templates",
+                templates_read(&[("Infantry Division", 0)]),
+            ),
             ("hoi4_doctrines", json!({})),
         ]);
         tools
