@@ -5302,6 +5302,30 @@ fn a_group_with_two_fronts_spreads_its_divisions_and_each_border_gets_its_own_de
         graph_row(60, 6, "forest", &[(420, 0.0), (61, 0.0)]),
         graph_row(61, 6, "plains", &[(60, 0.0), (900, 0.0)])]}));
     let roster = game.roster.borrow().clone();
+    // c11w (6 Dec 2026): no offensive against BEL before the war with it (the module refused it
+    // six times from 04.10 and the order was given up on the first war day)
+    let none = border_fronts(
+        &mut state,
+        &game,
+        "op",
+        &json!({}),
+        &units,
+        &roster,
+        &wars,
+        "l",
+        START + DAY,
+    )
+    .unwrap();
+    assert!(none.is_none(), "{none:?}");
+    assert!(!game
+        .orders()
+        .iter()
+        .any(|(n, _)| n == "hoi4_army_offensive"));
+    assert!(state.op_notes["op:bfront:Army Group 1:110"]
+        .contains("no offensive before the war with BEL"));
+    let wars = json!({"wars": {"enemies": ["HOL", "BEL"]}, "borders": [
+        {"neighbour_tag": "HOL", "neighbour_states": [7], "own_border_states": [57, 56]},
+        {"neighbour_tag": "BEL", "neighbour_states": [6], "own_border_states": [42]}]});
     let line = border_fronts(
         &mut state,
         &game,
@@ -5336,12 +5360,14 @@ fn a_group_with_two_fronts_spreads_its_divisions_and_each_border_gets_its_own_de
         // the group's two fronts were spread already (above): this block starts at the attack
         st.done.insert(key("op", "spread:Army Group 1:2"), START);
         *game.refuse_all.borrow_mut() = true;
+        // at war with Belgium (its front's enemy) only
+        let bel = json!({"wars": {"enemies": ["BEL"]}, "borders": wars["borders"].clone()});
         let tries = |st: &mut State, at: GameHour| -> usize {
             st.clock = at;
             // border fronts run inside the operation (`one` sets it), on the war's scale
             st.op_acting = true;
             game.calls.borrow_mut().clear();
-            let _ = border_fronts(st, &game, "op", &json!({}), &units, &roster, &wars, "l", at);
+            let _ = border_fronts(st, &game, "op", &json!({}), &units, &roster, &bel, "l", at);
             game.orders()
                 .iter()
                 .filter(|(n, _)| n == "hoi4_army_offensive")
@@ -11273,4 +11299,64 @@ fn c11n_an_enemy_across_a_strait_that_has_not_capitulated_is_not_out() {
     let landless = json!({"wars": {"enemies": ["DEN"], "no_land_front": ["DEN"],
             "wars_won": ["DEN"]}, "borders": []});
     assert!(left_the_land(&mut state, "op_weser_den", &landless, "DEN"));
+}
+
+#[test]
+fn c11w_a_worn_group_never_stops_its_whole_arrow_while_the_armour_carries() {
+    // c11w (6 Dec 2026): Army Group 3 stopped its arrow to rest 06.16-06.24, 06.28-07.09 and
+    // 07.12-07.14 ('rested 7.2 days', 'rested 11.6 days') while Panzergruppe Ost carried alone
+    let game = Game::new();
+    for a in ["Mitte", "Nord"] {
+        game.unit(a, |r| {
+            r["plan_executing"] = json!(true);
+            r["planning"] = json!({"mean": 0.12});
+        });
+    }
+    game.unit("Mitte", |r| r["army_group"] = json!("Army Group 3"));
+    let tools = WithDefines(&game);
+    let plan = json!({});
+    let op = json!({"id": "op_x"});
+    let mut grp = unit(
+        "Army Group 3".into(),
+        Role::Group,
+        &Value::Null,
+        &Value::Null,
+    );
+    grp.enemy = "FRA".into();
+    let mut armour = unit("Nord".into(), Role::Mobile, &Value::Null, &Value::Null);
+    armour.enemy = "FRA".into();
+    let units = vec![grp.clone(), armour];
+    let at_war = vec!["FRA".to_string()];
+    let mut state = State::default();
+    let roster = game.roster.borrow().clone();
+    let pace = |state: &mut State, now: GameHour| {
+        ready_pace(
+            state, &tools, &plan, "op_x", &op, &grp, &units, &roster, &at_war, "l", now,
+        )
+        .unwrap()
+    };
+    *game.supply.borrow_mut() = Some(mitte_orgs([68.0, 70.0, 70.0, 72.0]));
+    *game.battles.borrow_mut() = Some(mitte_battles(0, 0));
+    assert_eq!(pace(&mut state, START), Paced::Go);
+    // worn and losing 6 of 9 while the armour carries: a wing would rest; the group attacks on
+    *game.supply.borrow_mut() = Some(mitte_orgs([35.0, 38.0, 60.0, 65.0]));
+    *game.battles.borrow_mut() = Some(mitte_battles(9, 6));
+    assert_eq!(pace(&mut state, START + DAY), Paced::Go);
+    assert!(!game
+        .orders()
+        .iter()
+        .any(|(n, a)| n == "hoi4_army_plan" && a["execute"] == json!(false)));
+    assert!(!state.done.contains_key("op:op_x:readyheld:Army Group 3"));
+    // named exhausted: the mode rule keeps its worn divisions out (balanced)
+    assert!(
+        state.done.contains_key("op:op_x:exhausted:Army Group 3"),
+        "{:?} {:?}",
+        state.done,
+        state.op_notes
+    );
+    assert!(
+        state.op_notes["op_x:ready:Army Group 3"].contains("a group never stops its whole arrow"),
+        "{}",
+        state.op_notes["op_x:ready:Army Group 3"]
+    );
 }
