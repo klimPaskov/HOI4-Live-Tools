@@ -108,7 +108,7 @@ ENTRY_VARS = {
     "incoming_proposals": (["incoming_step", "incoming_answer"], ["rule"]),
     "trade": (["trade_step"], ["item"]),
     "army_group": (["army_group_step", "marshals"], ["entry", "e"]),
-    "invasions": (["invasion_step", "invasion_fleet", "invasion_claims"], ["entry", "e"]),
+    "invasions": (["invasion_lane", "invasion_fleet", "invasion_claims", "landing_owned"], ["entry", "e"]),
 }
 # Plan objects the child modules read through a local variable in a helper: function -> {variable: key path}.
 NESTED_VARS = {

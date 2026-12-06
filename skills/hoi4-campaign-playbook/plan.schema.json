@@ -6449,6 +6449,16 @@
             "items": {"$ref": "#/definitions/sea_region"},
             "description": "sea regions the transports cross (facts navy.route_regions): added to `fleet`'s area before its invasion support (hoi4_fleet_region); their patrol time is the dominance proxy of `gates`. Never run live: absent, nothing changes"
           },
+          "landing_states": {
+            "type": "array",
+            "items": {"type": "integer", "minimum": 1},
+            "description": "enemy coastal states the landing turns to, in order, when the game keeps no order drawn onto target_state (order_not_kept at war, every coastal province of it aimed at); the land war goes on from that beachhead"
+          },
+          "prewar_order": {
+            "type": "boolean",
+            "default": false,
+            "description": "try the order before execute_when holds (hoi4_naval_invasion before_war); 1.20.1 keeps no landing order drawn in peace (297P3), so the default waits and orders at the declaration"
+          },
           "execute_when": {
             "$ref": "#/definitions/predicate",
             "description": "the prepared landing executes only once this holds (e.g. at_war_with:NOR: drawn and prepared before the declaration, launched at it); the execute_days clock runs from then"

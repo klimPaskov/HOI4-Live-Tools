@@ -392,9 +392,14 @@ pub(super) fn refresh(state: &mut State, tools: &dyn Tools, plan: &Value, now: G
     let roster = tools
         .call("hoi4_armies", &json!({"threat": false}))
         .unwrap_or(Value::Null);
+    // a landing army belongs to its invasion until a division is ashore: the operation that
+    // follows the landing takes it over then (c13n, 6 Dec 2026)
+    state.inv_owned = super::plan_military::landing_owned(state, plan);
     for (id, op) in active {
         for name in owned_names(state, plan, op, &roster) {
-            owned.entry(name).or_insert_with(|| id.clone());
+            if !state.inv_owned.contains_key(&name) {
+                owned.entry(name).or_insert_with(|| id.clone());
+            }
         }
     }
     state.op_owned = owned;
@@ -895,6 +900,41 @@ pub(super) fn guard(
         "hoi4_army_merge" => refuse(text(&args["source"])),
         "hoi4_army_detach" => refuse(text(&args["army"])),
         "hoi4_army_group_create" => strings(args, "armies").iter().find_map(|a| refuse(a)),
+        t if LAND_ORDERS.contains(&t) => refuse(text(&args["army"])),
+        _ => None,
+    }
+}
+
+/// Refuses any step's order on a landing army its invasion holds (None lets it pass): the land
+/// orders, a merge into or out of it, a detach from it, a group that would take it, a second
+/// invasion order.
+pub(super) fn guard_landing(
+    held: &HashMap<String, String>,
+    tool: &str,
+    args: &Value,
+) -> Option<String> {
+    if held.is_empty() {
+        return None;
+    }
+    let refuse = |name: &str| {
+        held.get(name).map(|inv| {
+            format!(
+                "held_by_landing: {name} is the landing army of invasion {inv} until a division \
+                 is ashore; no other step orders it"
+            )
+        })
+    };
+    match tool {
+        "hoi4_army_merge" => {
+            refuse(text(&args["source"])).or_else(|| refuse(text(&args["target"])))
+        }
+        "hoi4_army_detach" | "hoi4_naval_invasion" | "hoi4_army_split" => {
+            refuse(text(&args["army"]))
+        }
+        "hoi4_army_group_create" | "hoi4_army_exercise" => {
+            strings(args, "armies").iter().find_map(|a| refuse(a))
+        }
+        "hoi4_army_commander" if args["reassign"] == json!(true) => refuse(text(&args["army"])),
         t if LAND_ORDERS.contains(&t) => refuse(text(&args["army"])),
         _ => None,
     }

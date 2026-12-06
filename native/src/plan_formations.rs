@@ -779,6 +779,7 @@ fn straggler_step(
                 let tn = text(&t["army"]);
                 tn != name
                     && lines.contains(tn)
+                    && !state.inv_owned.contains_key(tn)
                     && t["defensive_orders"].as_u64().unwrap_or(0) == 0
                     && !reserved.contains(tn)
                     && t["division_count"].as_u64().unwrap_or(0) + n

@@ -1077,6 +1077,12 @@ pub struct State {
     op_owned_at: Option<(GameHour, String)>,
     /// The operation step sends the order (its own armies pass the ownership guard).
     op_acting: bool,
+    /// Landing armies -> the invasion that holds them from its force's forming until a division
+    /// is ashore or the landing is given up for good (plan_military::landing_owned); no other
+    /// step, an operation included, orders them meanwhile (c13n, 6 Dec 2026).
+    inv_owned: HashMap<String, String>,
+    /// The invasion step sends the order (its landing armies pass the landing guard).
+    inv_acting: bool,
     /// an operation order was refused for an open event: the next event pass answers at once
     op_events_now: bool,
     /// Each operation's last status line (digest).
@@ -2020,6 +2026,8 @@ impl Default for State {
             bulk: HashSet::new(),
             op_owned_at: None,
             op_acting: false,
+            inv_owned: HashMap::new(),
+            inv_acting: false,
             op_events_now: false,
             op_notes: BTreeMap::new(),
             slow_reads: SlowCache::new(),
@@ -2641,7 +2649,23 @@ impl State {
         if let Some((host, enemies)) = &self.war_host {
             abroad_args(tools, host, enemies, name, &mut args);
         }
-        if !self.op_acting {
+        // A landing army is its invasion's until a division is ashore: an operation's order on it
+        // is refused as well (c13n: op_weser_nor owned Army 9, the landing force, from 04.14 and
+        // the invasion's march to Kiel was refused 21 times; the opening merged 16 divisions into
+        // it)
+        if !self.inv_acting {
+            if let Some(why) = plan_operation::guard_landing(&self.inv_owned, name, &args) {
+                self.last_ok = Some(false);
+                return Ok((false, why));
+            }
+        }
+        // the invasion's own landing army: the operation that will take it over after the
+        // landing does not hold it back meanwhile
+        let landing_own = self.inv_acting
+            && ["army", "source", "target"]
+                .iter()
+                .any(|k| self.inv_owned.contains_key(text(&args[*k])));
+        if !self.op_acting && !landing_own {
             if let Some(why) = plan_operation::guard(&self.op_owned, name, &mut args) {
                 self.last_ok = Some(false);
                 return Ok((false, why));

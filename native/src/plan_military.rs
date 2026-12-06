@@ -597,6 +597,48 @@ fn restart_aborted(state: &mut State, id: &str, now: GameHour) {
     );
 }
 
+/// The landing armies the invasions hold -> the invasion: every started entry not landed and not
+/// given up for good (aborted with its restarts used) holds the army bound to its landing role
+/// (the force it formed) and a planned army it marched or ordered itself. An operation takes
+/// such an army over only once a division is ashore (c13n, 6 Dec 2026: op_weser_nor owned the
+/// landing force Army 9 from the day it formed; 21 marches to Kiel refused, no landing order).
+pub(super) fn landing_owned(state: &State, plan: &Value) -> HashMap<String, String> {
+    let mut held = HashMap::new();
+    for (i, e) in list(plan, "invasions").iter().enumerate() {
+        let id = invasion_key(e, i);
+        let given_up = state.done.contains_key(&format!("inv:{id}:aborted"))
+            && state
+                .done
+                .get(&format!("inv:{id}:restarts"))
+                .copied()
+                .unwrap_or(0)
+                >= INVASION_RESTARTS;
+        if !state.done.contains_key(&format!("inv:{id}:start"))
+            || state.done.contains_key(&format!("inv:{id}:landed"))
+            || given_up
+        {
+            continue;
+        }
+        for planned in strings(e, "armies") {
+            if let Some(army) = state
+                .layout
+                .get(&landing_hint(&id, &planned))
+                .filter(|a| !a.is_empty())
+            {
+                held.insert(army.clone(), id.clone());
+            } else {
+                let army = resolve(state, &planned);
+                if state.done.contains_key(&format!("inv:{id}:move:{army}"))
+                    || state.done.contains_key(&format!("inv:{id}:ordered:{army}"))
+                {
+                    held.insert(army, id.clone());
+                }
+            }
+        }
+    }
+    held
+}
+
 /// The running invasion: the first started and not finished.
 fn active_invasion(state: &State, plan: &Value) -> Option<(String, Value)> {
     list(plan, "invasions")
@@ -1307,7 +1349,25 @@ fn invasion_follow_up(
     Ok(None)
 }
 
+/// The invasion lane: its orders on its own landing armies pass the landing guard (and only
+/// its own: `landing_owned` is worked out again before and after it acts).
 fn invasion_step(
+    state: &mut State,
+    tools: &dyn Tools,
+    plan: &Value,
+    lease: &str,
+    now: GameHour,
+) -> Result<Option<String>> {
+    state.inv_owned = landing_owned(state, plan);
+    let was = state.inv_acting;
+    state.inv_acting = true;
+    let out = invasion_lane(state, tools, plan, lease, now);
+    state.inv_acting = was;
+    state.inv_owned = landing_owned(state, plan);
+    out
+}
+
+fn invasion_lane(
     state: &mut State,
     tools: &dyn Tools,
     plan: &Value,
@@ -7811,6 +7871,77 @@ mod tests {
         assert_eq!(sent[1].1["state_id"], 921);
         assert!(sent[1].1.get("target_province").is_none());
         assert_eq!(sent[0].1["target_province"], 3321);
+    }
+
+    /// c13n (6 Dec 2026): the landing force Army 9 (formed 04.14 from Armee West Nord) was owned
+    /// by op_weser_nor, the land operation that follows the landing: its march to Kiel was refused
+    /// owned_by_operation 21 times, the operation put it in a group and the opening merged 16
+    /// divisions into it; no landing order was ever posted. The invasion holds its landing army
+    /// until a division is ashore; every other step, an operation included, is refused meanwhile.
+    #[test]
+    fn c13n_the_invasion_holds_its_landing_army_until_a_division_is_ashore() {
+        let roster = json!({"armies": [
+            {"army": "Army 9", "army_group": null, "battle_plan_orders": 0, "plan_executing": false,
+             "division_count": 6, "main_state": 56},
+            {"army": "Armee Dänemark", "army_group": null, "battle_plan_orders": 0,
+             "plan_executing": false, "division_count": 5, "main_state": 909}]});
+        let tools = fake(vec![
+            ("hoi4_overview", json!({"player": "GER"})),
+            ("hoi4_armies", roster),
+            ("hoi4_states", landing("NOR")),
+        ]);
+        let plan = json!({
+            "invasions": [{"id": "inv_weser_oslo", "from_state": 58, "target_state": 110,
+                "target_province": 3171, "armies": ["Armee West Nord"], "prepare_days": 50,
+                "execute_when": "date >= 1950.1.1", "stage_days": 30}],
+            "operations": [{"id": "op_weser_nor", "formations": [
+                {"army": "Armee West Nord (inv_weser_oslo)", "role": "line"},
+                {"army": "Armee Dänemark", "role": "line"}]}],
+            "manage": {"invasion_base_divisions": 6}});
+        let mut state = State::default();
+        state.done.insert("inv:inv_weser_oslo:start".into(), START);
+        state.done.insert("inv:inv_weser_oslo:formed".into(), START);
+        state
+            .layout
+            .insert("Armee West Nord (inv_weser_oslo)".into(), "Army 9".into());
+        // the c13n ownership: the operation's refresh had taken the landing army
+        state
+            .op_owned
+            .insert("Army 9".into(), "op_weser_nor".into());
+        assert_eq!(
+            landing_owned(&state, &plan)["Army 9"],
+            "inv_weser_oslo",
+            "held from its forming"
+        );
+        let now = START + DAY;
+        let out = invasion_step(clocked(&mut state, now), &tools, &plan, "l", now).unwrap();
+        assert_eq!(
+            out.as_deref(),
+            Some("invasion inv_weser_oslo: Army 9 to the port state 58: true Verified")
+        );
+        // an operation's orders on it (op_acting) are refused: its group, a merge into it, a front
+        state.op_acting = true;
+        for (tool, args) in [
+            (
+                "hoi4_army_group_create",
+                json!({"armies": ["Army 9", "Armee Dänemark"]}),
+            ),
+            (
+                "hoi4_army_merge",
+                json!({"source": "Army 12", "target": "Army 9"}),
+            ),
+            (
+                "hoi4_army_front",
+                json!({"army": "Army 9", "state_id": 920}),
+            ),
+        ] {
+            let (ok, why) = state.act(&tools, "l", tool, args, "t").unwrap();
+            assert!(!ok && why.starts_with("held_by_landing"), "{tool}: {why}");
+        }
+        state.op_acting = false;
+        // a division ashore: the operation takes it over
+        state.done.insert("inv:inv_weser_oslo:landed".into(), now);
+        assert!(landing_owned(&state, &plan).is_empty());
     }
 
     #[test]
