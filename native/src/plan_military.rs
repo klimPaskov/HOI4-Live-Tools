@@ -7975,13 +7975,22 @@ mod tests {
         let plan = json!({"invasions": [{"id": "p", "from_state": 59, "target_state": 110,
             "armies": ["Seelöwe"], "prepare_days": 50, "when": "date >= 1950.1.1"}]});
         let mut state = State::default();
-        assert_eq!(invasion_fast_step(&mut state, &tools, &plan, "l", START).unwrap(), None);
-        assert!(tools.calls.borrow().is_empty(), "nothing read while none runs");
+        assert_eq!(
+            invasion_fast_step(&mut state, &tools, &plan, "l", START).unwrap(),
+            None
+        );
+        assert!(
+            tools.calls.borrow().is_empty(),
+            "nothing read while none runs"
+        );
         state.done.insert("inv:p:start".into(), START);
         let out = invasion_fast_step(clocked(&mut state, START), &tools, &plan, "l", START)
             .unwrap()
             .unwrap();
-        assert_eq!(out, "invasion p: Seelöwe to the port state 59: true Verified");
+        assert_eq!(
+            out,
+            "invasion p: Seelöwe to the port state 59: true Verified"
+        );
     }
 
     #[test]

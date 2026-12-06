@@ -466,10 +466,16 @@ fn landing_line(row: &Value, target_state: i32, provinces: &[i32]) -> Vec<i64> {
     let mut out = Vec::new();
     for order in row["plan"].as_array().into_iter().flatten() {
         let line = &order["line"];
-        let on_target = line["states"]
+        let on_target = line["states"].as_array().is_some_and(|s| {
+            s.iter()
+                .any(|v| v.as_i64() == Some(i64::from(target_state)))
+        });
+        for id in line["ids"]
             .as_array()
-            .is_some_and(|s| s.iter().any(|v| v.as_i64() == Some(i64::from(target_state))));
-        for id in line["ids"].as_array().into_iter().flatten().filter_map(Value::as_i64) {
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_i64)
+        {
             if (on_target || provinces.iter().any(|p| i64::from(*p) == id)) && !out.contains(&id) {
                 out.push(id);
             }
