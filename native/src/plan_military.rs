@@ -7905,7 +7905,9 @@ mod tests {
             .layout
             .insert("Armee West Nord (inv_weser_oslo)".into(), "Army 9".into());
         // the c13n ownership: the operation's refresh had taken the landing army
-        state.op_owned.insert("Army 9".into(), "op_weser_nor".into());
+        state
+            .op_owned
+            .insert("Army 9".into(), "op_weser_nor".into());
         assert_eq!(
             landing_owned(&state, &plan)["Army 9"],
             "inv_weser_oslo",
@@ -7920,9 +7922,18 @@ mod tests {
         // an operation's orders on it (op_acting) are refused: its group, a merge into it, a front
         state.op_acting = true;
         for (tool, args) in [
-            ("hoi4_army_group_create", json!({"armies": ["Army 9", "Armee Dänemark"]})),
-            ("hoi4_army_merge", json!({"source": "Army 12", "target": "Army 9"})),
-            ("hoi4_army_front", json!({"army": "Army 9", "state_id": 920})),
+            (
+                "hoi4_army_group_create",
+                json!({"armies": ["Army 9", "Armee Dänemark"]}),
+            ),
+            (
+                "hoi4_army_merge",
+                json!({"source": "Army 12", "target": "Army 9"}),
+            ),
+            (
+                "hoi4_army_front",
+                json!({"army": "Army 9", "state_id": 920}),
+            ),
         ] {
             let (ok, why) = state.act(&tools, "l", tool, args, "t").unwrap();
             assert!(!ok && why.starts_with("held_by_landing"), "{tool}: {why}");

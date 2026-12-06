@@ -925,8 +925,12 @@ pub(super) fn guard_landing(
         })
     };
     match tool {
-        "hoi4_army_merge" => refuse(text(&args["source"])).or_else(|| refuse(text(&args["target"]))),
-        "hoi4_army_detach" | "hoi4_naval_invasion" | "hoi4_army_split" => refuse(text(&args["army"])),
+        "hoi4_army_merge" => {
+            refuse(text(&args["source"])).or_else(|| refuse(text(&args["target"])))
+        }
+        "hoi4_army_detach" | "hoi4_naval_invasion" | "hoi4_army_split" => {
+            refuse(text(&args["army"]))
+        }
         "hoi4_army_group_create" | "hoi4_army_exercise" => {
             strings(args, "armies").iter().find_map(|a| refuse(a))
         }
