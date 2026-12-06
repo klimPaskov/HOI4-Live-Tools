@@ -292,7 +292,10 @@ pub(super) fn refresh(state: &mut State, tools: &dyn Tools, plan: &Value, now: G
             continue;
         }
         // M3 abort before it started: the operation never prepares and owns nothing
-        if !op["abort"].is_null() && op["abort"] != json!(false) && holds(state, tools, &op["abort"], now) {
+        if !op["abort"].is_null()
+            && op["abort"] != json!(false)
+            && holds(state, tools, &op["abort"], now)
+        {
             state.done.insert(key(&id, "end"), now);
             state.done.insert(key(&id, "aborted"), now);
             continue;
@@ -11459,7 +11462,9 @@ fn advance(
     // (orders cleared, echelons merged back) and the operation ends without redeploy or next, so
     // its armies are released to the war step and the layout
     let aborted = state.done.contains_key(&key(id, "aborted"))
-        || (!op["abort"].is_null() && op["abort"] != json!(false) && holds(state, tools, &op["abort"], now));
+        || (!op["abort"].is_null()
+            && op["abort"] != json!(false)
+            && holds(state, tools, &op["abort"], now));
     if aborted {
         state.done.entry(key(id, "aborted")).or_insert(now);
     }

@@ -30,15 +30,30 @@ use std::collections::HashMap;
 const DEFAULT_CHAINS: &[(&str, &[&str])] = &[
     // enemy on own soil: the war step answers with the nearest uncommitted formation
     ("own_state_enemy_held", &["lane:war", "revise", "player"]),
-    ("threatened_state_undefended", &["lane:war", "lane:formations", "player"]),
-    ("front_without_divisions", &["lane:war", "lane:formations", "player"]),
+    (
+        "threatened_state_undefended",
+        &["lane:war", "lane:formations", "player"],
+    ),
+    (
+        "front_without_divisions",
+        &["lane:war", "lane:formations", "player"],
+    ),
     // losing exchange: stop that attack first
     ("losing_exchange", &["stop_attack", "lane:war", "player"]),
     ("battle_being_lost", &["stop_attack", "lane:war", "player"]),
-    ("attacking_exhausted", &["stop_attack", "lane:war", "player"]),
+    (
+        "attacking_exhausted",
+        &["stop_attack", "lane:war", "player"],
+    ),
     // idle pools: spend by value with the existing chooser
-    ("experience_unspent", &["lane:officer_corps", "lane:doctrines", "player"]),
-    ("political_power_unspent", &["lane:politics", "revise", "player"]),
+    (
+        "experience_unspent",
+        &["lane:officer_corps", "lane:doctrines", "player"],
+    ),
+    (
+        "political_power_unspent",
+        &["lane:politics", "revise", "player"],
+    ),
     ("command_power_unspent", &["lane:cp_spend", "player"]),
     // undeployed divisions
     ("deployment_ready", &["lane:training", "player"]),
@@ -95,7 +110,11 @@ pub(super) fn chain(plan: &Value, class: &str, lane: Option<&str>) -> Vec<String
         {
             let out: Vec<String> = v
                 .as_array()
-                .map(|a| a.iter().filter_map(|s| s.as_str().map(str::to_string)).collect())
+                .map(|a| {
+                    a.iter()
+                        .filter_map(|s| s.as_str().map(str::to_string))
+                        .collect()
+                })
                 .unwrap_or_default();
             if !out.is_empty() {
                 return out;
@@ -141,10 +160,8 @@ impl Oblige {
             .iter()
             .filter(|i| i["state"] != json!("resolved"))
             .collect();
-        self.seen.retain(|id, _| {
-            live.iter()
-                .any(|i| i["id"].as_str() == Some(id.as_str()))
-        });
+        self.seen
+            .retain(|id, _| live.iter().any(|i| i["id"].as_str() == Some(id.as_str())));
         let mut out = Vec::new();
         for issue in live {
             let Some(id) = issue["id"].as_str() else {
@@ -204,11 +221,27 @@ mod tests {
     #[test]
     fn classes_drop_the_monitor_wrappers_and_the_instance() {
         assert_eq!(
-            class_of(&issue("I1", "lane_wait_outlived:plan_row_no_line:anti_air_equipment", "production", "high")),
+            class_of(&issue(
+                "I1",
+                "lane_wait_outlived:plan_row_no_line:anti_air_equipment",
+                "production",
+                "high"
+            )),
             "plan_row_no_line"
         );
-        assert_eq!(class_of(&issue("I2", "issue:import_above_need:oil", "alerts", "high")), "import_above_need");
-        assert_eq!(class_of(&issue("I3", "own_state_enemy_held:64", "war", "high")), "own_state_enemy_held");
+        assert_eq!(
+            class_of(&issue(
+                "I2",
+                "issue:import_above_need:oil",
+                "alerts",
+                "high"
+            )),
+            "import_above_need"
+        );
+        assert_eq!(
+            class_of(&issue("I3", "own_state_enemy_held:64", "war", "high")),
+            "own_state_enemy_held"
+        );
     }
 
     #[test]
@@ -232,7 +265,12 @@ mod tests {
         let open = vec![
             issue("A", "experience_unspent:air", "officer_corps", "high"),
             issue("B", "political_power_unspent", "politics", "high"),
-            issue("C", "lane_wait_outlived:deployment_ready", "training", "high"),
+            issue(
+                "C",
+                "lane_wait_outlived:deployment_ready",
+                "training",
+                "high",
+            ),
             issue("D", "air_reserve_unused", "air", "high"),
             issue("E", "losing_exchange:Armee 4", "war", "high"),
             issue("F", "decisions_available", "decisions", "medium"),
@@ -256,7 +294,11 @@ mod tests {
             ]
         );
         // medium waits its 7 days; low is never obliged
-        let later: Vec<String> = o.due(&plan, &open, 7 * DAY).into_iter().map(|d| d.id).collect();
+        let later: Vec<String> = o
+            .due(&plan, &open, 7 * DAY)
+            .into_iter()
+            .map(|d| d.id)
+            .collect();
         assert!(later.contains(&"F".to_string()));
         assert!(!later.contains(&"G".to_string()));
     }

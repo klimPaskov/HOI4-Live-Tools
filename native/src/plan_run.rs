@@ -5304,7 +5304,9 @@ fn obliged_step(
         duty.class, duty.step, duty.responder
     );
     let wake = |state: &mut State, message: String| {
-        state.gave_up.push(json!({"code": "wake_player", "rule": "obliged",
+        state
+            .gave_up
+            .push(json!({"code": "wake_player", "rule": "obliged",
             "reason": format!("obliged:{}:{}", duty.class, duty.id), "message": message,
             "evidence": duty.evidence}));
     };
@@ -5333,10 +5335,17 @@ fn obliged_step(
             None => false,
         };
         if !asked {
-            wake(state, format!("{why}; continuous planning is off: decide or revise the plan"));
+            wake(
+                state,
+                format!("{why}; continuous planning is off: decide or revise the plan"),
+            );
         }
         (
-            String::from(if asked { "stage requested" } else { "player woken (planning off)" }),
+            String::from(if asked {
+                "stage requested"
+            } else {
+                "player woken (planning off)"
+            }),
             None,
         )
     } else if duty.responder == "stop_attack" {
@@ -5345,13 +5354,18 @@ fn obliged_step(
                 state.oblige.stop.push(army.clone());
             }
         }
-        wake(state, format!("{why}: the attack is to stop; hold or fall back"));
+        wake(
+            state,
+            format!("{why}: the attack is to stop; hold or fall back"),
+        );
         ("attack marked to stop, player woken".to_string(), None)
     } else {
         wake(state, why.clone());
         ("player woken".to_string(), None)
     };
-    state.issues.record_obliged(&duty.id, &duty.responder, &outcome, now);
+    state
+        .issues
+        .record_obliged(&duty.id, &duty.responder, &outcome, now);
     Ok(line.map(|l| format!("{l} (obliged: {} {})", duty.class, duty.id)))
 }
 

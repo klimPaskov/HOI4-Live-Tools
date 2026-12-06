@@ -168,8 +168,10 @@ fn take_ask(dir: &Path) -> Option<String> {
 }
 
 fn wake(state: &mut State, rule: &str, reason: String, message: String, evidence: Value) {
-    state.gave_up.push(json!({"code": "wake_player", "rule": rule, "reason": reason,
-        "message": message, "evidence": evidence}));
+    state.gave_up.push(
+        json!({"code": "wake_player", "rule": rule, "reason": reason,
+        "message": message, "evidence": evidence}),
+    );
 }
 
 /// The strategy-layer step (reads only): writer refusals noticed, goal rows judged, a request
@@ -264,14 +266,18 @@ pub(super) fn step(state: &mut State, tools: &dyn Tools, plan: &Value, now: Game
     }
     let signature = format!(
         "{}|{}",
-        rows.iter().map(|(id, _)| id.as_str()).collect::<Vec<_>>().join(","),
+        rows.iter()
+            .map(|(id, _)| id.as_str())
+            .collect::<Vec<_>>()
+            .join(","),
         goal_reached
     );
     if asked.is_none() {
         if state.stage.rest_until.is_some_and(|r| now < r) {
             return;
         }
-        if state.stage.rest_until.is_none() && state.stage.asked_for.as_deref() == Some(signature.as_str())
+        if state.stage.rest_until.is_none()
+            && state.stage.asked_for.as_deref() == Some(signature.as_str())
         {
             return;
         }
@@ -322,13 +328,19 @@ pub(super) fn check(
         ));
     }
     if candidate["base_sha256"].as_str() != Some(sha256_hex(current).as_str()) {
-        return Err(("stale_base: the plan changed after the stage was written".into(), true));
+        return Err((
+            "stale_base: the plan changed after the stage was written".into(),
+            true,
+        ));
     }
     let Some(keys) = candidate["keys"].as_object().filter(|k| !k.is_empty()) else {
         return Err(("keys must be a non-empty object of plan keys".into(), false));
     };
     if let Some(k) = keys.keys().find(|k| RUN_SETTINGS.contains(&k.as_str())) {
-        return Err((format!("{k} is a run setting: a stage never writes it"), false));
+        return Err((
+            format!("{k} is a run setting: a stage never writes it"),
+            false,
+        ));
     }
     let plan: Value = serde_json::from_slice(current).unwrap_or(Value::Null);
     let known: Vec<String> = list(&plan, "goals").iter().filter_map(item_id).collect();
@@ -468,10 +480,8 @@ mod tests {
             .duration_since(std::time::UNIX_EPOCH)
             .map(|d| d.as_nanos())
             .unwrap_or(0);
-        let dir = std::env::temp_dir().join(format!(
-            "hoi4-stage-{name}-{}-{nanos}",
-            std::process::id()
-        ));
+        let dir =
+            std::env::temp_dir().join(format!("hoi4-stage-{name}-{}-{nanos}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         dir
@@ -497,9 +507,15 @@ mod tests {
     #[test]
     fn due_needs_every_judgeable_row_true_and_waits_on_unknown() {
         let t = |v: &[Truth]| -> Vec<(String, Truth)> {
-            v.iter().enumerate().map(|(i, t)| (format!("g{i}"), *t)).collect()
+            v.iter()
+                .enumerate()
+                .map(|(i, t)| (format!("g{i}"), *t))
+                .collect()
         };
-        assert_eq!(due(&t(&[Truth::True, Truth::True]), false), Some("all_goals_done"));
+        assert_eq!(
+            due(&t(&[Truth::True, Truth::True]), false),
+            Some("all_goals_done")
+        );
         assert_eq!(due(&t(&[Truth::True, Truth::False]), false), None);
         assert_eq!(due(&t(&[Truth::True, Truth::Unknown]), false), None);
         assert_eq!(due(&t(&[]), false), Some("no_open_goals"));
@@ -622,7 +638,10 @@ mod tests {
         assert_eq!(read(&path), plan);
         step(&mut state, &Reads, &plan, 112);
         assert!(state.stage.open.is_none());
-        assert!(state.gave_up.iter().any(|a| a["reason"] == "stage_refused:1"));
+        assert!(state
+            .gave_up
+            .iter()
+            .any(|a| a["reason"] == "stage_refused:1"));
         step(&mut state, &Reads, &plan, 112 + 9 * DAY);
         assert!(!dir.join("stage/request-2.json").exists());
         step(&mut state, &Reads, &plan, 112 + 10 * DAY);
@@ -633,8 +652,12 @@ mod tests {
     fn a_stage_without_a_new_judgeable_goal_is_refused() {
         let plan = json!({"goals": [{"id": "g1", "done": "phase:p1"}]});
         let bytes = serde_json::to_vec(&plan).unwrap();
-        let same = candidate(3, &bytes, json!({"goals": [{"id": "g1", "done": "phase:p1"},
-            {"id": "aim", "aim": "conquer"}]}));
+        let same = candidate(
+            3,
+            &bytes,
+            json!({"goals": [{"id": "g1", "done": "phase:p1"},
+            {"id": "aim", "aim": "conquer"}]}),
+        );
         let (why, stale) = check(&bytes, &same, Some(3)).unwrap_err();
         assert!(!stale);
         assert!(why.contains("no new goal"));
