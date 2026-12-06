@@ -3077,7 +3077,8 @@ fn occupation_step(
             if ok {
                 state.done.insert(key, now);
             } else {
-                state.skip(now, "occstate", &key, 7 * DAY);
+                // live1206 13:31-13:37: the game's own refusal rests as long as any refused order
+                state.skip(now, "occstate", &key, refusal_rest(&why));
             }
             note(
                 state,
@@ -3150,11 +3151,14 @@ fn occupation_step(
         json!({"law": law, "via_state": via}),
         "ol",
     )?;
+    // live1206 13:31-13:37: 'secret_police_oversight -> local_police_force_garrison: false
+    // invalid_target' (9 s each) came back every 7 game days, about every 2 real minutes: the
+    // game's refusal rests as every refused order does (refusal_rest: 30 days for a game rule).
     state.skip(
         now,
         "occchange",
         "x",
-        if ok { change_days * DAY } else { 7 * DAY },
+        if ok { change_days * DAY } else { refusal_rest(&why) },
     );
     note(
         state,
@@ -16441,6 +16445,34 @@ mod tests {
         let out = step(&mut state, &tools, &plan, "l", START + 70 * DAY).unwrap();
         assert!(out.unwrap().contains("-> local_police_force_garrison"));
         assert_eq!(actions(&tools).len(), 3);
+    }
+
+    #[test]
+    fn a_refused_occupation_law_rests_as_a_game_refusal() {
+        // live1206 13:31-13:37 (mcp.stderr [step]): the ladder's change refused with
+        // invalid_target, 9 s each, sent again every 7 game days
+        let tools = fake(vec![(
+            "hoi4_occupation",
+            occupation_read("secret_police_oversight", &[(972, 10.0, 45.0)]),
+        )]);
+        tools
+            .refuse
+            .borrow_mut()
+            .insert("hoi4_occupation_law".into(), "invalid_target");
+        *tools.message.borrow_mut() = Some(
+            "State 972 shows no occupation law (not an occupied or resisting state?)",
+        );
+        let plan = json!({"occupation": {},
+            "manage": {"off": ["manpower", "stability", "equipment_fill", "resources"]}});
+        let mut state = State::default();
+        let out = step(&mut state, &tools, &plan, "l", START).unwrap().unwrap();
+        assert!(out.contains("-> local_police_force_garrison") && out.contains("false"), "{out}");
+        let sent = |t: &Fake| t.calls.borrow().iter().filter(|(n, a)| n == "hoi4_occupation_law" && a.get("request_id").is_some()).count();
+        assert_eq!(sent(&tools), 1);
+        for day in [7, 14, 21, 28] {
+            step(&mut state, &tools, &plan, "l", START + day * DAY).unwrap();
+        }
+        assert_eq!(sent(&tools), 1, "not re-sent within 30 game days");
     }
 
     fn peace_read(end_turn: bool, done: bool, points: f64) -> Value {
