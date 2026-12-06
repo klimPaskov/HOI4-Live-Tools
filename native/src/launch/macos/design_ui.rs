@@ -1035,17 +1035,13 @@ pub(super) fn row_equipment_button(r: &Reader<'_>, image: u64, id: i32) -> Resul
 
 /// Close the designer (Escape drops the draft, nothing is saved), then the selection list.
 pub(super) fn close(process: &dyn Process, keys: &dyn GameInput) -> Result<()> {
-    for _ in 0..4 {
-        if !read(process, designer_open)? {
-            break;
-        }
-        // A module selector open inside the ship designer is closed by Back first.
-        keys.press(Key::Escape)?;
-        let deadline = Instant::now() + Duration::from_secs(2);
-        while Instant::now() < deadline && read(process, designer_open)? {
-            crate::phase::sleep(Duration::from_millis(60));
-        }
-    }
+    // One Escape per layer that reads as open, the next only after what was open has changed
+    // (pause_guard::escape_close): a designer that Save is closing still reads as open for a
+    // moment, and an Escape on a timer then went past it to the free map, opened the game menu
+    // and paused the game.
+    super::ui::escape_close(process, keys, 4, crate::pause_guard::ESCAPE_WAIT, |r, i| {
+        Ok(designer_open(r, i)?.then_some(()))
+    })?;
     if read(process, designer_open)? {
         return Err(Error::new(
             "input_readback_failed",
@@ -1054,26 +1050,48 @@ pub(super) fn close(process: &dyn Process, keys: &dyn GameInput) -> Result<()> {
     }
     Ok(())
 }
-/// Close the designer, the selection list and the Production panel if they are open.
+/// What of the designer's way in is still open, from the top: designer, selection list,
+/// Production panel. None when all three are closed.
+fn open_layers(r: &Reader<'_>, image: u64) -> Result<Option<(bool, bool, bool)>> {
+    let layers = (
+        designer_open(r, image)?,
+        selection_open(r, image)?,
+        super::production::open(r, image)?,
+    );
+    Ok((layers != (false, false, false)).then_some(layers))
+}
+/// Close the designer, the selection list and the Production panel if they are open: one
+/// Escape per open layer, each only after the previous one has visibly closed something, never
+/// with the game menu up (c13n, 6 Dec 2026, and 72 of 75 saved designs since bu4b: every
+/// hoi4_design_create that saved paused the game for a moment, self_pause:true restored by the
+/// pause guard; the 204 that typed their name with spaces and stopped before Save never did:
+/// the stray key was a spare Escape after Save had closed the designer, not a Space).
 pub(super) fn leave(process: &dyn Process, keys: &dyn GameInput) {
     let _ = close(process, keys);
-    for _ in 0..2 {
-        if read(process, selection_open).unwrap_or(false) {
-            if read(process, outdated_ticked).unwrap_or(false) {
-                let _ = untick_outdated(process, keys);
-            }
-            let _ = keys.press(Key::Escape);
-            let _ = wait(process, "close selection", |r, i| {
-                Ok(!selection_open(r, i)?)
-            });
+    if read(process, selection_open).unwrap_or(false)
+        && read(process, outdated_ticked).unwrap_or(false)
+    {
+        let _ = untick_outdated(process, keys);
+    }
+    // the layers must read the same twice, 100 ms apart, before the first Escape: a window
+    // that is closing on its own still reads as open for a moment
+    let deadline = Instant::now() + Duration::from_millis(1500);
+    let mut last = read(process, open_layers).ok().flatten();
+    while Instant::now() < deadline {
+        crate::phase::sleep(Duration::from_millis(100));
+        let now = read(process, open_layers).ok().flatten();
+        if now == last {
+            break;
         }
+        last = now;
     }
-    if read(process, super::production::open).unwrap_or(false) {
-        let _ = keys.press(Key::Escape);
-        let _ = wait(process, "close production", |r, i| {
-            Ok(!super::production::open(r, i)?)
-        });
-    }
+    let _ = super::ui::escape_close(
+        process,
+        keys,
+        3,
+        crate::pause_guard::ESCAPE_WAIT,
+        open_layers,
+    );
 }
 
 #[allow(dead_code)]
