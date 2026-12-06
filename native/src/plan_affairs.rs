@@ -3968,11 +3968,72 @@ fn mio_plan(state: &mut State, run: &Run<'_>) -> Result<Option<String>> {
             )));
         }
         if let Some(r) = next {
-            match &r {
-                TraitRef::Index(i) => args["trait_index"] = json!(i),
-                TraitRef::Key(k) => args["trait"] = json!(k),
+            // seat 299 (live1206, 1939.03): the row's next trait was sent although the
+            // organisation held it, the tool said Verified and no point moved (39 such picks).
+            // The module's tree decides: held or queued traits of the row are settled, the first
+            // row trait the game offers now (unlockable_now) is sent by its key, and the send
+            // counts only when the organisation's points fall (or, with none, it is queued).
+            let wanted: Vec<TraitRef> = list(entry, "traits")
+                .iter()
+                .filter_map(TraitRef::of)
+                .filter(|t| !state.done.contains_key(&t.done(&org)))
+                .filter(|t| !state.skipped(now, "miotr", &trait_wait_key(&org, t)))
+                .collect();
+            let tree_read = |tools: &dyn Tools| -> Option<Value> {
+                tools
+                    .call(
+                        "hoi4_mio_trait",
+                        &json!({"organization": org, "list": true,
+                            "request_id": format!("plan-mtr-{}-{}", org.len(), now),
+                            "lease_token": run.lease}),
+                    )
+                    .ok()
+                    .map(|l| l["observed"].clone())
+                    .filter(|o| o["entries"].is_array())
+            };
+            let tree = tree_read(tools);
+            let (r, sent_key) = match &tree {
+                Some(t) => {
+                    let (pick, held) = row_pick(list(t, "entries"), &wanted);
+                    for h in &held {
+                        state.done.insert(h.done(&org), now);
+                    }
+                    let Some((r, key)) = pick else {
+                        waits.push(format!(
+                            "{org}: no trait of the row is offered now (held: {}; the rest locked)",
+                            held.iter().map(TraitRef::label).collect::<Vec<_>>().join(", ")
+                        ));
+                        state.skip(now, "mio", &org, 7 * DAY);
+                        continue;
+                    };
+                    (r, Some(key))
+                }
+                None => (r, None),
+            };
+            match (&r, &sent_key) {
+                (_, Some(k)) => args["trait"] = json!(k),
+                (TraitRef::Index(i), None) => args["trait_index"] = json!(i),
+                (TraitRef::Key(k), None) => args["trait"] = json!(k),
             }
             let (ok, why) = state.act(tools, run.lease, "hoi4_mio_trait", args, "mi")?;
+            let (ok, why) = match (&tree, &sent_key) {
+                (Some(before), Some(k)) if ok => {
+                    let after = tree_read(tools).unwrap_or(Value::Null);
+                    if trait_spent(before, &after, k) {
+                        (ok, why)
+                    } else {
+                        (
+                            false,
+                            format!(
+                                "trait_not_spent: {k} sent ({why}) but the points did not fall \
+                                 ({} -> {}) and it is not held",
+                                before["trait_points"], after["trait_points"]
+                            ),
+                        )
+                    }
+                }
+                _ => (ok, why),
+            };
             if ok || code(&why) == "trait_already_queued" {
                 state.done.insert(r.done(&org), now);
             } else if trait_own_refusal(&why) {
@@ -3988,6 +4049,43 @@ fn mio_plan(state: &mut State, run: &Run<'_>) -> Result<Option<String>> {
         state.skip(now, "mmio", "x", DAY);
     }
     Ok(None)
+}
+
+/// The row's next trait from the module's tree (`entries`: index, trait, unlocked, queued,
+/// unlockable_now), in the row's order: (the first one the game offers now, with its key; the
+/// row's traits the organisation holds or has queued already, to settle). A locked one waits.
+fn row_pick(tree: &[Value], wanted: &[TraitRef]) -> (Option<(TraitRef, String)>, Vec<TraitRef>) {
+    let mut held = Vec::new();
+    let mut pick = None;
+    for r in wanted {
+        let entry = tree.iter().find(|e| match r {
+            TraitRef::Key(k) => text(&e["trait"]) == k,
+            TraitRef::Index(i) => e["index"].as_u64() == Some(*i),
+        });
+        let Some(e) = entry else { continue };
+        if e["unlocked"] == json!(true) || e["queued"] == json!(true) {
+            held.push(r.clone());
+        } else if pick.is_none() && e["unlockable_now"] == json!(true) {
+            pick = Some((r.clone(), text(&e["trait"]).to_string()));
+        }
+    }
+    (pick, held)
+}
+
+/// Whether a trait send spent: with points before, they fell or the trait reads unlocked; with
+/// none, the trait reads queued or unlocked (two module listings, before and after).
+fn trait_spent(before: &Value, after: &Value, key: &str) -> bool {
+    let entry = list(after, "entries")
+        .iter()
+        .find(|e| text(&e["trait"]) == key)
+        .cloned()
+        .unwrap_or(Value::Null);
+    let points = |v: &Value| v["trait_points"].as_i64().unwrap_or(0);
+    if points(before) > 0 {
+        points(after) < points(before) || entry["unlocked"] == json!(true)
+    } else {
+        entry["queued"] == json!(true) || entry["unlocked"] == json!(true)
+    }
 }
 
 /// The organisation the plan names for a line's equipment family (`mio[].line`).
@@ -8585,6 +8683,42 @@ mod tests {
             json!({"idle": true, "operation": null, "mission": null}),
         ];
         assert_eq!(free_operative(&ops, &held), Some(3));
+    }
+
+    #[test]
+    fn a_row_trait_is_picked_among_those_offered_now_and_counts_only_when_points_fall() {
+        // live1206 (1939.03, Henschel Kassel, 2 points): the row's material_improvements was
+        // held already; it was sent, read 'Verified' and the points stayed 2 (39 such picks)
+        let entry = |i: u64, k: &str, unlocked: bool, now: bool| {
+            json!({"index": i, "trait": k, "unlocked": unlocked, "queued": false, "unlockable_now": now})
+        };
+        let before = json!({"trait_points": 2, "entries": [
+            entry(0, "generic_mio_trait_joint_stock_scheme", false, true),
+            entry(1, "generic_mio_trait_material_improvements", true, false),
+            entry(2, "generic_mio_trait_improved_axle_fitting", false, false)]});
+        let wanted = vec![
+            TraitRef::Key("generic_mio_trait_material_improvements".into()),
+            TraitRef::Index(2),
+            TraitRef::Key("generic_mio_trait_joint_stock_scheme".into()),
+        ];
+        let (pick, held) = row_pick(list(&before, "entries"), &wanted);
+        assert_eq!(held, vec![wanted[0].clone()]);
+        // the locked axle fitting waits; the one offered now goes, by its key
+        assert_eq!(
+            pick,
+            Some((wanted[2].clone(), "generic_mio_trait_joint_stock_scheme".to_string()))
+        );
+        // the live fault: 'Verified', points 2 -> 2 and the trait not held: not spent
+        let same = before.clone();
+        assert!(!trait_spent(&before, &same, "generic_mio_trait_joint_stock_scheme"));
+        // R4's send by key: points 2 -> 1, the trait unlocked
+        let mut after = before.clone();
+        after["trait_points"] = json!(1);
+        after["entries"][0]["unlocked"] = json!(true);
+        assert!(trait_spent(&before, &after, "generic_mio_trait_joint_stock_scheme"));
+        // nothing offered now: no pick
+        let (none, _) = row_pick(list(&before, "entries"), &[TraitRef::Index(2)]);
+        assert!(none.is_none());
     }
 
     #[test]
