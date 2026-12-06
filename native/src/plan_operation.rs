@@ -2080,6 +2080,23 @@ fn ready_pace(
                 state.op_notes.insert(nk, format!("{}: {why}", u.name));
                 return Ok(Paced::Go);
             }
+            ready::Running::Rest(why) if u.role == Role::Group => {
+                // THE GROUP NEVER STOPS WHOLE: it holds the operation's front; a stop of its arrow
+                // gives the enemy a quiet front everywhere, while the attack mode (balanced for an
+                // attacker named exhausted) keeps its worn divisions out of the attack, division by
+                // division. c11w (6 Dec 2026): Army Group 3 stopped to rest 06.16-06.24, 06.28-07.09
+                // and 07.12-07.14 while Panzergruppe Ost bled alone ('rested 7.2 days', 'rested 11.6
+                // days'); FRA's surrender stood at 0.075 at 07.15.
+                state.done.entry(ek).or_insert(now);
+                state.op_notes.insert(
+                    nk,
+                    format!(
+                        "{}: {why}; a group never stops its whole arrow: it attacks on, balanced keeps its worn divisions out",
+                        u.name
+                    ),
+                );
+                return Ok(Paced::Go);
+            }
             ready::Running::Rest(why) => {
                 // a rest is a refinement: at most once per refine_days per army
                 if !refine_due(state, id, op, &u.name, now) {
@@ -14128,13 +14145,29 @@ fn border_fronts(
             {
                 continue;
             }
-            state.skip(now, "opbdraw", &format!("{}:{fid}", u.name), DAY);
             let pre = key(id, &format!("bftag:{}:{fid}:", u.name));
             let tag = state
                 .done
                 .keys()
                 .find_map(|k| k.strip_prefix(&pre).map(str::to_string))
                 .unwrap_or_else(|| front_enemy(wars, u, f));
+            // NO OFFENSIVE AGAINST A COUNTRY NOT AT WAR, outside the declaration's burst: the
+            // module never saw it posted, and its failures in peace gave the order up before its
+            // war (c11w, 6 Dec 2026: 'offensive of Army Group 3 against BEL from its front 164':
+            // inproc_refused six times from 04.10, 'given up after 6 failures' on 05.18, the
+            // first war day; drawn at war on 05.23 it read back Verified). The front stays; the
+            // offensive is drawn in the burst or the war's first call, with no failures behind it.
+            if !war_tags(wars).contains(&tag) && !pre_executing_op(state, op, now) {
+                state.op_notes.insert(
+                    format!("{id}:bfront:{}:{fid}", u.name),
+                    format!(
+                        "{}: its front {fid} against {tag}: no offensive before the war with {tag} (drawn in the declaration's burst)",
+                        u.name
+                    ),
+                );
+                continue;
+            }
+            state.skip(now, "opbdraw", &format!("{}:{fid}", u.name), DAY);
             let line = enemy_states(tools, wars, &tag);
             let side = Unit {
                 enemy: tag.clone(),
