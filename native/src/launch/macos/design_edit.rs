@@ -1160,11 +1160,12 @@ fn apply_upgrade(process: &dyn Process, keys: &dyn GameInput, plan: &Planned) ->
 /// presses no Escape for a window that is already going (the saved design is listed before the
 /// designer has closed; an Escape sent then lands past it).
 fn saved_designer_settles(process: &dyn Process) {
-    let deadline = std::time::Instant::now() + Duration::from_millis(1500);
-    while std::time::Instant::now() < deadline && read(process, dui::designer_open).unwrap_or(false)
-    {
-        crate::phase::sleep(Duration::from_millis(40));
-    }
+    let _ = super::ui::wait_up_to(
+        process,
+        "saved designer closes before the tidy-up",
+        Duration::from_millis(1500),
+        |r, i| Ok(!dui::designer_open(r, i)?),
+    );
 }
 fn designs_have(r: &crate::memory::Reader<'_>, image: u64, want: &Want) -> bool {
     let Ok((_, production)) = crate::economy::own_production(r, image) else {
