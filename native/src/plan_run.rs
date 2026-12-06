@@ -4454,10 +4454,22 @@ fn input_sweep(
     // lanes with plan rows due first (the sort is stable: longest wait first among each)
     // then the lanes whose last turn acted (work was waiting: p10a's production acted on every
     // turn it had), then the rest
+    // STARVED FIRST (c13n, 6 Dec 2026: three wars, every tick used the input, the pass never ran;
+    // the war floor went to navy 18 times because its rows were due after a day, while
+    // production, politics and trade starved 15-47 days): a lane past the fairness's promise
+    // with work possibly due goes before the lanes with rows due (longest wait first)
     pass.sort_by_key(|(name, _)| {
         let due = state.sched.due.get(name).is_some_and(|&(_, n)| n > 0);
         let quiet = state.sched.quiet_in_row.get(name).copied().unwrap_or(0);
-        (!due, quiet > 0)
+        let starved = state.sched.due.get(name).map(|&(_, n)| n) != Some(0)
+            && state
+                .sched
+                .turns
+                .get(name)
+                .or_else(|| state.sched.fair_seen.get(name))
+                .is_some_and(|at| now.saturating_sub(*at) > FAIR_MAX_WAIT)
+            && !quiet_rests(state, plan, name, now);
+        (!starved, !due, quiet > 0)
     });
     // THE WAR FLOOR: at war the war's turn alone takes most of a tick (s1pol: 3.6 s of the 8.3 s
     // of executor time a war game day, ticks of 4.8 s), so the yield never leaves room; a lane
@@ -4476,8 +4488,9 @@ fn input_sweep(
         if due == Some(0) || quiet_rests(state, plan, name, now) {
             continue;
         }
+        // the war floor only for a lane past the fairness's promise, rows due or not (c13n)
         let (wait, floor_wait) = match due {
-            Some(_) => (DAY, DAY),
+            Some(_) => (DAY, FAIR_MAX_WAIT),
             None => (INPUT_SWEEP_WAIT, FAIR_MAX_WAIT),
         };
         if RUN_YIELD.saturating_sub(started.elapsed()) < longest && !(floor && waited > floor_wait)
