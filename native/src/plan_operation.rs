@@ -14665,7 +14665,7 @@ fn front_provinces(f: &Value, g: &HashMap<i64, ground::Prov>, enemy: &HashSet<i6
 fn unit_rooms(
     state: &mut State,
     tools: &dyn Tools,
-    _id: &str,
+    id: &str,
     op: &Value,
     u: &Unit,
     fronts: &[Value],
@@ -14688,6 +14688,27 @@ fn unit_rooms(
         .collect();
     enemy_states.sort_unstable();
     enemy_states.dedup();
+    // NO ROOM FACING WHAT IS LEFT ALONE: a stretch whose only enemy states are those the decisive
+    // objective leaves alone (behind forts on every way in) takes no division in the spread or a
+    // sideways move; they go where the decisive states are faced. c13w (6 Dec 2026, 07.09): after
+    // Belgium fell one theatre section ran from Flanders to the Saar; 58 of the two groups' 139
+    // divisions stood fresh in the Saar 978 and the Rhineland 42 facing only the Maginot 28,
+    // 50 on the open ground 29/785/34, and the battles took 16 engaged of them.
+    let left_alone: Vec<i64> = enemy_states
+        .iter()
+        .copied()
+        .filter(|s| decisive_off(state, id, *s))
+        .collect();
+    if !left_alone.is_empty() && left_alone.len() < enemy_states.len() {
+        enemy_states.retain(|s| !left_alone.contains(s));
+        state.op_notes.insert(
+            format!("{id}:capacity_off:{}", u.name),
+            format!(
+                "{}: no room facing {left_alone:?} (left alone by the decisive objective): its divisions go where the decisive states are faced",
+                u.name
+            ),
+        );
+    }
     let mut ask: Vec<i64> = fronts
         .iter()
         .flat_map(|f| ints(&f["line"]["states"]))
