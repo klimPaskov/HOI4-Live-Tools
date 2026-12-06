@@ -991,7 +991,9 @@ fn invasion_fleet(
                 "ir",
             )?;
             state.done.insert(rk, now);
-            lines.push(format!("invasion {id}: {fname} route region {region}: {ok} {why}"));
+            lines.push(format!(
+                "invasion {id}: {fname} route region {region}: {ok} {why}"
+            ));
         }
         for tf in surface {
             let name = text(&tf["task_force"]).to_string();
@@ -1084,7 +1086,9 @@ fn restore_invasion_fleets(
                 json!({"task_force": tf, "mission": mission}),
                 "nr",
             )?;
-            lines.push(format!("invasion {id} over: {tf} back to {mission}: {ok} {why}"));
+            lines.push(format!(
+                "invasion {id} over: {tf} back to {mission}: {ok} {why}"
+            ));
         }
     }
     Ok((!lines.is_empty()).then(|| lines.join("; ")))
@@ -7570,10 +7574,7 @@ mod tests {
             out.contains("Kriegsmarine route region Danish Belts: true Verified"),
             "{out}"
         );
-        assert!(
-            out.contains("Hochseeflotte patrol: true"),
-            "{out}"
-        );
+        assert!(out.contains("Hochseeflotte patrol: true"), "{out}");
         assert!(out.contains("Ostseeflotte patrol: true"), "{out}");
         // 5. in Kiel before the declaration (Norway at peace): the pre-war order
         let mut kiel = tools.0.replies.borrow()["hoi4_armies"].clone();
@@ -7889,10 +7890,7 @@ mod tests {
             out.contains("route region Eastern North Sea: true"),
             "{out}"
         );
-        assert!(
-            out.contains("Hochseeflotte patrol: true"),
-            "{out}"
-        );
+        assert!(out.contains("Hochseeflotte patrol: true"), "{out}");
         assert!(out.contains("Ostseeflotte patrol: true"), "{out}");
         assert!(out.contains("Reserve fleet 5 patrol: true"), "{out}");
         assert!(!out.contains("U-Flottille"), "{out}");
