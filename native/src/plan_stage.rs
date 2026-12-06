@@ -201,7 +201,7 @@ pub(super) fn step(state: &mut State, tools: &dyn Tools, plan: &Value, now: Game
             crate::watch::feed().note(
                 STAGE_REFUSED,
                 true,
-                json!({"seq": n, "why": why, "game_hour": now}),
+                json!({"seq": n, "why": why.clone(), "game_hour": now}),
             );
             wake(
                 state,
@@ -253,8 +253,8 @@ pub(super) fn step(state: &mut State, tools: &dyn Tools, plan: &Value, now: Game
         .iter()
         .map(|(id, t)| json!({"id": id, "holds": t.label()}))
         .collect();
-    state.stage.summary = json!({"end_goal": cfg.end_goal, "open_request": state.stage.open,
-        "due": reason, "goals": shown,
+    state.stage.summary = json!({"end_goal": cfg.end_goal.clone(), "open_request": state.stage.open,
+        "due": reason.clone(), "goals": shown.clone(),
         "rest_days": state.stage.rest_until.filter(|r| *r > now).map(|r| (r - now) / DAY)});
     let Some(reason) = reason else {
         return;
@@ -271,7 +271,7 @@ pub(super) fn step(state: &mut State, tools: &dyn Tools, plan: &Value, now: Game
         if state.stage.rest_until.is_some_and(|r| now < r) {
             return;
         }
-        if state.stage.rest_until.is_none() && state.stage.asked_for.as_deref() == Some(&signature)
+        if state.stage.rest_until.is_none() && state.stage.asked_for.as_deref() == Some(signature.as_str())
         {
             return;
         }
@@ -291,7 +291,7 @@ pub(super) fn step(state: &mut State, tools: &dyn Tools, plan: &Value, now: Game
         reads.insert(name.to_string(), read);
     }
     let n = newest(&dir) + 1;
-    let request = json!({"seq": n, "kind": STAGE_DUE, "reason": reason, "game_hour": now,
+    let request = json!({"seq": n, "kind": STAGE_DUE, "reason": reason.clone(), "game_hour": now,
         "plan_sha256": plan_sha, "end_goal": cfg.end_goal, "goals": shown,
         "state": Value::Object(reads)});
     if write_json(&file(&dir, "request", n), &request).is_err() {
@@ -464,10 +464,13 @@ mod tests {
     }
 
     fn run_dir(name: &str) -> PathBuf {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
         let dir = std::env::temp_dir().join(format!(
-            "hoi4-stage-{name}-{}-{:?}",
-            std::process::id(),
-            std::time::SystemTime::now()
+            "hoi4-stage-{name}-{}-{nanos}",
+            std::process::id()
         ));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();

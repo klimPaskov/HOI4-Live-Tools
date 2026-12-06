@@ -18344,7 +18344,8 @@ pub fn run(
     state.stage.path = Some(plan_path.to_path_buf());
     let reason = loop {
         // a next stage written outside the runtime is merged before the plan is read
-        plan_stage::apply_pending(state, plan_path, state.last_hour);
+        let last_hour = state.last_hour;
+        plan_stage::apply_pending(state, plan_path, last_hour);
         let plan = read_plan(plan_path)?;
         let now = game_hour(state, tools);
         if !state.persist.restored && now > 0 {
