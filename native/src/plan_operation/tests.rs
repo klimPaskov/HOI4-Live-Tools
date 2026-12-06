@@ -11360,3 +11360,17 @@ fn c11w_a_worn_group_never_stops_its_whole_arrow_while_the_armour_carries() {
         state.op_notes["op_x:ready:Army Group 3"]
     );
 }
+
+/// c11n (6 Dec 2026): op_weser_nor drew land fronts against Norway, 'no_border', 05.16-05.30.
+/// No land border with the enemy: no front; an unread borders list says nothing.
+#[test]
+fn no_land_front_against_a_country_with_no_land_border() {
+    let wars = json!({"borders": [
+        {"neighbour_tag": "DEN", "hostile": true, "own_border_states": [58], "neighbour_states": [99]},
+        {"neighbour_tag": "SWI", "hostile": false, "own_border_states": [1], "neighbour_states": [2]}]});
+    assert!(no_land_border(&wars, "NOR"));
+    assert!(!no_land_border(&wars, "DEN"));
+    assert!(!no_land_border(&json!({}), "NOR"));
+    assert!(!no_land_border(&json!({"borders": []}), "NOR"));
+    assert!(!no_land_border(&wars, ""));
+}

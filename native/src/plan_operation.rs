@@ -1608,6 +1608,15 @@ fn contact_states(wars: &Value) -> HashSet<i64> {
         .collect()
 }
 
+/// Whether the borders read (hoi4_wars `borders`, every neighbour) names no state of `enemy`: no
+/// land front can be drawn against it. An unread or empty borders list says nothing (false).
+fn no_land_border(wars: &Value, enemy: &str) -> bool {
+    let borders = list(wars, "borders");
+    !enemy.is_empty()
+        && !borders.is_empty()
+        && !borders.iter().any(|b| text(&b["neighbour_tag"]) == enemy)
+}
+
 /// The countries at war with us whose border states (either side) the army stands in.
 fn contact_tags(roster: &Value, wars: &Value, name: &str) -> Vec<String> {
     let Some(at) = army_row(roster, name).and_then(|r| r["states"].as_object()) else {
@@ -10194,6 +10203,22 @@ fn reconcile(
                 .remove(&key(id, &format!("fronts:{}:{c}", u.name)));
         }
     } else {
+        // NO LAND BORDER, NO LAND FRONT: against a country we touch nowhere by land (the borders
+        // read names no state of it) the game refuses every front ('no_border'); the landing
+        // carries that war (the invasion step restarts an aborted one) and the front is drawn
+        // once a beachhead makes the border (c11n, 6 Dec 2026: op_weser_nor drew 'front ...
+        // no_border' against Norway every day 05.16-05.30)
+        if no_land_border(wars, &u.enemy) {
+            state.op_notes.insert(
+                format!("{id}:{}", u.name),
+                format!(
+                    "{}: no land border with {}: no front; the landing carries this war",
+                    u.name, u.enemy
+                ),
+            );
+            state.skip(now, "opdraw", &u.name, DAY);
+            return Ok(None);
+        }
         // at war the front is clicked at the line to take: the nearest highlighted border there
         // is the contact line, not the pre-war border; then the contact state nearest the army
         // itself, then the line's first state: a click whose draws ran out gives way to the next
