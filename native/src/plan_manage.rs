@@ -6182,6 +6182,72 @@ fn rebase_target(entry: &Value, flying: &Value, wing: &Value, bases: &[Value]) -
     roomiest_base(bases, want, here, planes)
 }
 
+/// The coverage under which a wing of an `air_plan` entry is moved to a base that reaches its
+/// region in full: the plan's `air_situation.min_coverage`, else the air situation's default.
+fn reach_min(plan: &Value) -> f64 {
+    plan["air_situation"]["min_coverage"]
+        .as_f64()
+        .filter(|c| *c > 0.0)
+        .unwrap_or(AIR_REACH_MIN)
+        .min(1.0)
+}
+
+/// The air situation's default reach (plan_air `min_coverage`): a wing covering less of its
+/// region than this flies most of its mission out of range.
+const AIR_REACH_MIN: f64 = 0.5;
+
+/// SHORT OF REACH (seat 300): a wing of an entry that names no base, flying the entry's region
+/// at a coverage under `min` (hoi4_air `coverage.share`), goes to the base with room that covers
+/// the region in full with its range (hoi4_air `air_bases[].reach_full_km`), the nearest such
+/// base first (least range needed), then the most room. None when it reaches enough, when no base
+/// reaches the region in full, or without the reads. c13w2 (6 Dec 2026): 14 fighter wings of
+/// ap_west_old_fighters/_ben flew over Benelux (5) from Emsland 56 and Westfalen 57 at 0.436 the
+/// whole spring; on the offensive's day the region window showed 0 active own fighters against
+/// 100 bombers and 107 CAS, while Western Germany's bases covered Benelux in full. Pure.
+fn reach_base(
+    entry: &Value,
+    flying: &Value,
+    wing: &Value,
+    bases: &[Value],
+    min: f64,
+) -> Option<i64> {
+    if !entry["base_state"].is_null() || wing["transfer_to_base_id"].as_i64().is_some() {
+        return None;
+    }
+    let region = flying
+        .as_i64()
+        .or_else(|| flying.as_str().and_then(|s| s.trim().parse().ok()))?;
+    if wing["coverage"]["region_id"].as_i64() != Some(region) {
+        return None;
+    }
+    let share = wing["coverage"]["share"].as_f64()?;
+    let range = wing["air_range_km"].as_f64().filter(|r| *r > 0.0)?;
+    if share >= min {
+        return None;
+    }
+    let here = wing["air_base"]["state_id"].as_i64();
+    let planes = wing["aircraft"].as_i64().unwrap_or(0);
+    bases
+        .iter()
+        .filter(|b| b["state_id"].as_i64().is_some() && b["state_id"].as_i64() != here)
+        .filter(|b| b["free"].as_i64().unwrap_or(0) >= planes)
+        .filter_map(|b| {
+            let need = list(b, "reach_full_km")
+                .iter()
+                .find(|r| r["region_id"].as_i64() == Some(region))?["range_for_full_km"]
+                .as_f64()?;
+            (need <= range).then(|| {
+                (
+                    need,
+                    b["free"].as_i64().unwrap_or(0),
+                    b["state_id"].as_i64(),
+                )
+            })
+        })
+        .min_by(|a, b| a.0.total_cmp(&b.0).then(b.1.cmp(&a.1)))
+        .and_then(|(_, _, s)| s)
+}
+
 /// An `air_plan` entry's `deploy` settings: (min_planes, max_wings, wing_size), None without one.
 fn deploy_settings(entry: &Value) -> Option<(i64, Option<i64>, i64)> {
     let d = &entry["deploy"];
@@ -6960,6 +7026,7 @@ pub(super) fn air_plan_step(
                     .filter(|_| !state.skipped(now, "airrebase", &name))
             } else {
                 rebase_target(entry, region, wing, &open)
+                    .or_else(|| reach_base(entry, region, wing, &open, reach_min(plan)))
                     .or_else(|| {
                         refused_here
                             .then(|| roomiest_base(&open, region, here, planes))
@@ -23829,6 +23896,41 @@ mod tests {
             }
             assert!(!sets.is_empty(), "{run}: the replay moved nothing");
         }
+    }
+
+    #[test]
+    fn c13w2_a_wing_short_of_its_region_goes_to_the_base_that_reaches_it_in_full() {
+        // 14 He 51 wings flew over Benelux (5) from Emsland 56 at 0.436 (range 400, full 644);
+        // Western Germany's base 51 needs 470, base 42 needs 380
+        let entry =
+            json!({"id": "ap_west_old_fighters", "mission": "air_superiority", "region": 5});
+        let wing = json!({"wing": "JG 6", "aircraft": 100, "air_range_km": 400.0,
+            "air_base": {"base_id": 1, "state_id": 56},
+            "coverage": {"region_id": 5, "share": 0.436, "range_km": 400.0, "range_for_full_km": 644.0},
+            "region": {"id": 5}, "missions": ["air_superiority"]});
+        let bases = vec![
+            json!({"base_id": 1, "state_id": 56, "free": 0, "reach_full_km": [{"region_id": 5, "range_for_full_km": 644.0}]}),
+            json!({"base_id": 2, "state_id": 51, "free": 900, "reach_full_km": [{"region_id": 5, "range_for_full_km": 470.0}]}),
+            json!({"base_id": 3, "state_id": 42, "free": 500, "reach_full_km": [{"region_id": 5, "range_for_full_km": 380.0}]}),
+            json!({"base_id": 4, "state_id": 52, "free": 50, "reach_full_km": [{"region_id": 5, "range_for_full_km": 300.0}]}),
+        ];
+        assert_eq!(reach_base(&entry, &json!(5), &wing, &bases, 0.5), Some(42));
+        // a wing that reaches enough stays
+        let mut near = wing.clone();
+        near["coverage"]["share"] = json!(0.97);
+        assert_eq!(reach_base(&entry, &json!(5), &near, &bases, 0.5), None);
+        // an entry that names its base keeps it; a wing over another region is not judged here
+        let based = json!({"mission": "air_superiority", "region": 5, "base_state": 56});
+        assert_eq!(reach_base(&based, &json!(5), &wing, &bases, 0.5), None);
+        assert_eq!(reach_base(&entry, &json!(19), &wing, &bases, 0.5), None);
+        // no base reaches the region in full: no move
+        let far = vec![bases[0].clone(), bases[1].clone()];
+        assert_eq!(reach_base(&entry, &json!(5), &wing, &far, 0.5), None);
+        assert_eq!(reach_min(&json!({})), 0.5);
+        assert_eq!(
+            reach_min(&json!({"air_situation": {"min_coverage": 0.8}})),
+            0.8
+        );
     }
 }
 

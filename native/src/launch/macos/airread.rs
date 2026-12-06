@@ -370,9 +370,31 @@ fn view(
                 "region":(w.region_id > 0).then(|| json!({"id":w.region_id,"name":w.region_name.as_ref().or_else(|| names.get(&w.region_id))}))})
         })
         .collect();
+    // REACH (seat 300): per base, the least range that covers each region an own wing flies over
+    // in full, so a wing short of its region finds the base that reaches it (c13w2, 6 Dec 2026:
+    // 14 fighter wings flew over Benelux from Emsland at 0.436 coverage while bases in Western
+    // Germany covered it whole)
+    let mut flown: Vec<i32> = wings
+        .iter()
+        .map(|w| w.region_id)
+        .filter(|r| *r > 0)
+        .collect();
+    flown.sort_unstable();
+    flown.dedup();
     let base_rows: Vec<Value> = bases
         .iter()
         .map(|b| {
+            let reach: Vec<Value> = geo
+                .map(|g| {
+                    flown
+                        .iter()
+                        .filter_map(|r| {
+                            g.range_for(*r, b.province, 1.0)
+                                .map(|km| json!({"region_id": r, "range_for_full_km": km}))
+                        })
+                        .collect()
+                })
+                .unwrap_or_default();
             let here: Vec<&Wing> = wings.iter().filter(|w| w.base_id == b.id).collect();
             let used: i32 = here.iter().map(|w| w.planes).sum();
             json!({"base_id":b.id,"state_id":b.state,"province":b.province,
@@ -380,6 +402,7 @@ fn view(
                 "level":b.capacity / CAPACITY_PER_LEVEL,"capacity":b.capacity,
                 "aircraft_stationed":used,"free":b.capacity - used,
                 "over_capacity":super::aircover::over_capacity(b.capacity, used),
+                "reach_full_km":reach,
                 "wings":here.iter().map(|w| w.name.as_str()).collect::<Vec<_>>()})
         })
         .collect();
