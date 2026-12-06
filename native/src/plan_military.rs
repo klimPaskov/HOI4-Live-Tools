@@ -7193,6 +7193,11 @@ mod tests {
         );
         // the beachhead is lost within the watch: the landing army withdraws to its port
         tools.reply("hoi4_states", landing("ENG"));
+        // the landing is ashore: the task forces get their earlier missions back first
+        assert_eq!(
+            at(&mut state, 205).as_deref(),
+            Some("invasion weser over: TF 1 back to hold: true Verified")
+        );
         assert_eq!(at(&mut state, 206), None);
         assert!(state.done.contains_key("inv:weser:cut"));
         assert_eq!(
@@ -7285,7 +7290,7 @@ mod tests {
         let out = invasion_step(clocked(&mut state, START), &tools, &plan, "l", START).unwrap();
         assert_eq!(
             out.as_deref(),
-            Some("invasion sealion: TF 1 patrol: true Verified")
+            Some("invasion sealion: TF 1 patrol: true Verified; invasion sealion: TF 2 patrol: true Verified")
         );
         assert_eq!(
             invasion_step(
