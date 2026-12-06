@@ -4183,6 +4183,21 @@ fn lanes_tick_inner(
         if let Some(line) = plan_speed::step(state, tools, plan, lease, now)? {
             state.sched.turns.insert("speed", now);
             trace_lanes(now, "speed");
+            // THE DECLARATION IN THE SAME TICK (builder 283c): a speed change is one quick order;
+            // a declaration due now goes in the tick it changed in, not the next one (c11p, 6 Dec
+            // 2026: 'speed 3 -> 2 ... the declaration on POL is due' took the tick of 09.02.09,
+            // the next tick came 9 game hours later and Poland was declared on 09.03.02)
+            if war_first
+                && plan_operation::awaiting_war(state)
+                && plan_affairs::declaration_near(state, tools, plan, now, 0)
+                && state.sched.tick_turned.insert("declare")
+            {
+                state.sched.war_tick = Some(state.sched.tick_no);
+                if let Some(d) = declare_first(state, tools, plan, lease, now)? {
+                    trace_lanes(now, "declare_first");
+                    return Ok(Tick::Acted(format!("{line}; {d}")));
+                }
+            }
             return Ok(Tick::Acted(line));
         }
     }
