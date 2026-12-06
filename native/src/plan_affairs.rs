@@ -6649,6 +6649,35 @@ mod tests {
         );
     }
 
+    // M3 (live1206b: dated declarations fired while their operation was not ready): a row bound to
+    // an operation waits until that operation runs, then goes out
+    #[test]
+    fn a_declaration_bound_to_its_operation_waits_until_the_operation_runs() {
+        let tools = fake(vec![
+            ("hoi4_diplomacy", declare_rows(true)),
+            (
+                "hoi4_war_risk",
+                json!({"country": "POL", "would_join": [], "borders_not_held": []}),
+            ),
+        ]);
+        // the bound operation's own readiness gate is tested elsewhere: here the binding alone
+        let plan = json!({"diplomacy": [
+            {"id": "dow", "action": "declare", "target": "POL", "operation": "op_pol"}]});
+        let mut state = State::default();
+        assert_eq!(
+            declare_due_step(&mut state, &tools, &plan, "l", START).unwrap(),
+            None
+        );
+        assert!(actions(&tools).is_empty());
+        state.done.insert("op:op_pol:prep".into(), START);
+        let out = declare_due_step(&mut state, &tools, &plan, "l", START + DAY).unwrap();
+        assert_eq!(
+            out.as_deref(),
+            Some("diplomacy declare_war POL: true Verified")
+        );
+        assert_eq!(actions(&tools)[0].1["action"], "declare_war");
+    }
+
     fn same_hour_plan() -> Value {
         let when = json!({"all": ["date >= 1940.5.10"]});
         json!({"operations": [

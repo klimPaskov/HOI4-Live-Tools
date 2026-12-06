@@ -862,6 +862,49 @@ fn other_steps_cannot_order_an_owned_army() {
     assert_eq!(left, ["Other"]);
 }
 
+// M3 (live1206b, 1939.10-1940.06: op rows kept their armies while the war went elsewhere; the
+// owner asked for an abort that frees them at once): abort runs the finish path mid-war, ends the
+// operation without starting its next one and frees its armies
+#[test]
+fn an_aborted_operation_clears_its_orders_and_frees_its_armies_without_a_next() {
+    let game = Game::new();
+    let mut plan = plan();
+    let mut state = State::default();
+    prepared(&mut state, &game, &plan);
+    *game.enemies.borrow_mut() = vec!["POL"];
+    burst(&mut state, &game, &plan, START + DAY);
+    game.calls.borrow_mut().clear();
+    plan["operations"][0]["abort"] = json!(true);
+    let lines = burst(&mut state, &game, &plan, START + 2 * DAY);
+    let cleared: Vec<String> = game
+        .orders()
+        .iter()
+        .filter(|(_, a)| a["clear_orders"] == json!(true))
+        .map(|(_, a)| text(&a["army"]).to_string())
+        .collect();
+    assert!(!cleared.is_empty(), "{lines:?}");
+    assert!(lines.iter().any(|l| l.contains("aborted")), "{lines:?}");
+    assert!(state.done.contains_key("op:op_pol:end"));
+    assert!(!state.done.contains_key("op:op_west:prep"));
+    refresh(&mut state, &game, &plan, START + 2 * DAY + 1);
+    assert!(
+        !state.op_owned.contains_key("Mitte"),
+        "the aborted operation's armies are free"
+    );
+}
+
+#[test]
+fn an_operation_aborted_before_it_starts_never_prepares() {
+    let game = Game::new();
+    let mut plan = plan();
+    plan["operations"][0]["abort"] = json!(true);
+    let mut state = State::default();
+    refresh(&mut state, &game, &plan, START);
+    assert!(state.done.contains_key("op:op_pol:aborted"));
+    assert!(!state.done.contains_key("op:op_pol:prep"));
+    assert!(!state.op_owned.contains_key("Mitte"));
+}
+
 #[test]
 fn the_capitulation_clears_the_orders_and_starts_the_next_operation() {
     let game = Game::new();
