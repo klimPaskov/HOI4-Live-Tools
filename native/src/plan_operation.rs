@@ -4702,10 +4702,15 @@ fn orders_for_declaration(
         // comes from its operation's prepare (c11w, 6 Dec 2026: the orders ahead gave Armee
         // Pommern an area defence on 05.08, op_lowlands cleared it again in the declaration's
         // burst, and the burst's seconds went to three such clears before op_france's execute)
-        if ahead
-            && !row["commander"].is_null()
-            && (state.op_owned.contains_key(name.as_str())
-                || row["army_group"].as_str().is_some_and(|g| !g.is_empty()))
+        // and AT THE DATE an army of a group an operation owns is left to that group too: the
+        // operation commits its line armies to the group's front and clears their own orders
+        // (c11n, 6 Dec 2026: Armee Pommern of Army Group 2 got an area defence in Denmark's tick
+        // and op_lowlands cleared it in the same burst, three times over, while the declaration
+        // waited for 'its armies' orders'; Denmark went 04.10.17)
+        let group = row["army_group"].as_str().filter(|g| !g.is_empty());
+        if !row["commander"].is_null()
+            && ((ahead && (state.op_owned.contains_key(name.as_str()) || group.is_some()))
+                || group.is_some_and(|g| state.op_owned.contains_key(g)))
         {
             continue;
         }
