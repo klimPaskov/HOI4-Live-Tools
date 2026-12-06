@@ -3705,6 +3705,12 @@ fn rank_sellers(world: &TradeWorld, sellers: &[Seller]) -> (Vec<(Seller, String)
     (out.into_iter().map(|(_, s, w)| (s, w)).collect(), excluded)
 }
 
+/// The units a purchase is sized for: the present deficit and the need of the line changes due
+/// within TRADE_SIZE_DAYS (the window rounds it up to one contract). Pure.
+fn trade_size(deficit: f64, due_soon: f64) -> f64 {
+    deficit.max(0.0) + due_soon.max(0.0)
+}
+
 /// What the judgement does for one short resource.
 #[derive(Debug, PartialEq)]
 enum TradeAct {
@@ -3758,7 +3764,7 @@ fn foreseen_value(deficit: f64, factories: f64, foresee: (f64, f64)) -> (f64, f6
         deficit + beyond,
         f,
         format!(
-            " (judged on the foreseen need {foreseen:.1}, {beyond:.1} above today's {today:.1}: deficit {:.1} on {f:.1} factories)",
+            " (judged on the need due within 30 days {foreseen:.1}, {beyond:.1} above today's {today:.1}: deficit {:.1} on {f:.1} factories)",
             deficit + beyond
         ),
     )
@@ -4244,6 +4250,9 @@ fn trade_judge_rule(
     }
     // the shortages this judgement answers (trade_short_step judges again when they change)
     let (due, _) = due_need(state, tools, plan, shortages.as_ref(), now);
+    // a purchase is sized and valued on the present deficit and the line changes due within
+    // TRADE_SIZE_DAYS, never on the need foreseen beyond them
+    let (near, _) = due_need_within(state, tools, plan, shortages.as_ref(), now, TRADE_SIZE_DAYS);
     state.manage.trade_short_judged = Some(trade_short_key(
         &resources,
         shortages.as_ref(),
@@ -4290,8 +4299,10 @@ fn trade_judge_rule(
             .get(&resource)
             .copied()
             .unwrap_or((0.0, 0.0));
+        let soon = near.get(&resource).copied().unwrap_or(0.0).max(0.0);
+        let today = (foresee.0 - foresee.1).max(0.0);
         let (value_deficit, value_factories, foreseen_said) =
-            foreseen_value(deficit, short_factories, foresee);
+            foreseen_value(deficit, short_factories, (today + soon, soon));
         // the plan's `accept` is a temporary deficit the strategist judged cheaper than its trade;
         // the value judgement read from the game decides it now (owner, 23 Nov 2026: a temporary
         // deficit is fine when it costs less than the civilian factories): it stands while the
@@ -4382,7 +4393,8 @@ fn trade_judge_rule(
                 continue;
             }
         }
-        let sized = deficit + beyond.max(0.0);
+        let _ = beyond;
+        let sized = trade_size(deficit, soon);
         let inputs = trade_inputs(state, &resource, fuel_low.is_some());
         if let Some(h) = trade_undo_held(state.manage.trade_last.get(&resource), 1, &inputs) {
             left.push(format!("{resource} {deficit:.1} short: {h}"));
@@ -4627,10 +4639,26 @@ fn due_need(
     shortages: Option<&Value>,
     now: GameHour,
 ) -> (HashMap<String, f64>, Vec<String>) {
+    due_need_within(state, tools, plan, shortages, now, DONOR_HORIZON_DAYS)
+}
+
+/// Game days of plan-dated line changes a purchase is sized for (owner, 6 Dec 2026, four times
+/// "overimporting": rubber 2 short was bought 16 -> 40 on a need foreseen half a year out).
+const TRADE_SIZE_DAYS: f64 = 30.0;
+
+/// [`due_need`] over the next `days` game days only.
+fn due_need_within(
+    state: &mut State,
+    tools: &dyn Tools,
+    plan: &Value,
+    shortages: Option<&Value>,
+    now: GameHour,
+    days: f64,
+) -> (HashMap<String, f64>, Vec<String>) {
     match (shortages, stockpile(state, tools, now)) {
         (Some(sh), Some(stock)) => {
             let (mut floors, _) = production_floors(plan, &stock, now);
-            let ahead = now + DONOR_HORIZON_DAYS as GameHour * DAY;
+            let ahead = now + days as GameHour * DAY;
             for (a, f) in production_floors(plan, &stock, ahead).0 {
                 let e = floors.entry(a).or_insert(0);
                 *e = (*e).max(f);
@@ -22485,10 +22513,49 @@ mod tests {
         let (_, d, said) = foreseen_value(3.0, 4.0, (5.0, 1.0));
         assert!((d - 5.0).abs() < 1e-9);
         assert!(
-            said.contains("foreseen need 5.0, 1.0 above today's 4.0: deficit 4.0 on 5.0 factories"),
+            said.contains(
+                "need due within 30 days 5.0, 1.0 above today's 4.0: deficit 4.0 on 5.0 factories"
+            ),
             "{said}"
         );
         assert!(worth_buying(4.0, 5.0, 0.8, 1.0, 8.0).0);
+    }
+
+    #[test]
+    fn seat301_a_buy_is_sized_on_the_present_deficit_and_the_next_30_days() {
+        // live1206 13:20:46 (game-actions plan-tj-1017/1018): rubber 2 short on 18 factories,
+        // 16 bought from the Dutch East Indies; the need foreseen half a year out (37, 19 above
+        // today's 18) sized the buy to 21 and raised the contract 16 -> 40 (5 civilian
+        // factories) on "deficit 21.0 costs about 37.0 factories of output, buying 2.40"
+        let w = world();
+        let dei = vec![seller("Dutch East Indies", 64, (16, 16), 0.0)];
+        let (value_deficit, value_factories, _) = foreseen_value(2.0, 18.0, (18.0, 0.0));
+        let buy = worth_buying(value_deficit, value_factories, 0.8, 1.0, w.block());
+        assert!(buy.0, "{}", buy.1);
+        assert!(
+            buy.1.contains("buying costs 0.80 civilian factories"),
+            "{}",
+            buy.1
+        );
+        assert_eq!(
+            trade_decide(&w, &dei, trade_size(2.0, 0.0), buy),
+            Some(TradeAct::Buy("Dutch East Indies".into(), 24, String::new())).map(|a| match a {
+                TradeAct::Buy(c, u, _) =>
+                    TradeAct::Buy(c, u, rank_sellers(&w, &dei).0[0].1.clone()),
+                o => o,
+            })
+        );
+        // a line change due within 30 days adds its need: one more contract, not the half year
+        assert_eq!(trade_size(2.0, 7.0), 9.0);
+        match trade_decide(&w, &dei, trade_size(2.0, 7.0), (true, String::new())) {
+            Some(TradeAct::Buy(_, units, _)) => assert_eq!(units, 32),
+            other => panic!("{other:?}"),
+        }
+        // the old sizing (deficit + everything foreseen) is what bought 40
+        match trade_decide(&w, &dei, 2.0 + 19.0, (true, String::new())) {
+            Some(TradeAct::Buy(_, units, _)) => assert_eq!(units, 40),
+            other => panic!("{other:?}"),
+        }
     }
 
     #[test]
