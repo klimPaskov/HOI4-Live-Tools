@@ -461,7 +461,7 @@ pushing new history or artifacts.
 After acceptance, update version/changelog together, run the release builder,
 audit the archive, and tag/publish a tested release. Follow
 [RELEASING.md](RELEASING.md). The Windows side then pins that exact release URL,
-version, SHA-256 and size in the [HOI4 Mod Setup](https://github.com/klimPaskov/HOI4-Mod-Setup)
+version, SHA-256 and size in the [HOI4 Agentic Setup](https://github.com/klimPaskov/HOI4-Mod-Setup)
 app and [Agentic HOI4 Modding](https://github.com/klimPaskov/Agentic-HOI4-Modding)
 repository; update bundled skills/config names, run clean install/upgrade smoke
 and verify the advertised tools. Do not pin unfinished WIP as a stable release.

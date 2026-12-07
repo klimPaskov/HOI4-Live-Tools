@@ -67,7 +67,7 @@ raw file copies them too). On that day remove the "not published yet" lines and 
 
    Download the asset from the release page and compare its SHA-256 with the pinned value before pushing the
    Agentic HOI4 Modding repository.
-9. **Push the dependents** in this order: Agentic HOI4 Modding (CI refreshes its manifest), then HOI4 Mod Setup
+9. **Push the dependents** in this order: Agentic HOI4 Modding (CI refreshes its manifest), then HOI4 Agentic Setup
    (its source manifest copy follows the published manifest).
 10. **After release.** Record the version in `docs/STATUS.md` and, for a machine that runs agents, run
     `python install.py` from the new archive so the installed copy matches.
