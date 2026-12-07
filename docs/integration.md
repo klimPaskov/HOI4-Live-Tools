@@ -4,7 +4,7 @@ How HOI4 Live Tools is installed, registered and used by the other two projects 
 
 | project | what it does with HOI4 Live Tools |
 |---|---|
-| [HOI4 Mod Setup](https://github.com/klimPaskov/HOI4-Mod-Setup) | installs the release as an optional component and registers it for the user's coding clients |
+| [HOI4 Agentic Setup](https://github.com/klimPaskov/HOI4-Mod-Setup) | installs the release as an optional component and registers it for the user's coding clients |
 | [Agentic HOI4 Modding](https://github.com/klimPaskov/Agentic-HOI4-Modding) | ships the pinned bootstrap that the setup app runs, the `hoi4-live-playtest` skill and the `hoi4-debug-playtest` routing that make live play the normal way to test a mod |
 
 ## The installer contract
@@ -48,7 +48,7 @@ that fails), the `hoi4-live` command in the prefix, and a link to it in `~/.loca
   registrations it wrote; `--purge` also removes
   `config.json` and `artifacts\`.
 
-## HOI4 Mod Setup
+## HOI4 Agentic Setup
 
 The setup app lists **HOI4 Live Tools** under the optional workflows. Selecting it adds two managed components of the
 Agentic HOI4 Modding manifest:

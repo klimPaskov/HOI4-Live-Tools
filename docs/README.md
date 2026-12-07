@@ -26,7 +26,7 @@ start with [Testing a mod or scenario](MOD_TESTING.md).
 | Page | For |
 | --- | --- |
 | [How `hoi4-live play` works](PLAY_FLOW.md) | the command, the supervisor and the `hoi4-live-play` proxy |
-| [Integration](integration.md) | the installer contract used by HOI4 Mod Setup and Agentic HOI4 Modding |
+| [Integration](integration.md) | the installer contract used by HOI4 Agentic Setup and Agentic HOI4 Modding |
 | [The owned Linux launcher](OWNED_LINUX_LAUNCHER.md) | the Linux native runtime (for developers) |
 | [Campaign playbook](../skills/hoi4-campaign-playbook/SKILL.md) and [strategist](../skills/hoi4-strategist/SKILL.md) | the strategy and the plan-writing skill the agent uses |
 

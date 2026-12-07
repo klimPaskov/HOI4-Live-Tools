@@ -197,9 +197,9 @@ On macOS the native runtime reads the game's memory, so it sees a modded game ex
 
 For mod tests on macOS without a plan, see [attach to a running game without a plan](#macos-attach-to-a-running-game-without-a-plan).
 
-## With HOI4 Mod Setup and Agentic HOI4 Modding
+## With HOI4 Agentic Setup and Agentic HOI4 Modding
 
-[HOI4 Mod Setup](https://github.com/klimPaskov/HOI4-Mod-Setup) installs HOI4 Live Tools as an optional workflow for a
+[HOI4 Agentic Setup](https://github.com/klimPaskov/HOI4-Mod-Setup) installs HOI4 Live Tools as an optional workflow for a
 mod project, and [Agentic HOI4 Modding](https://github.com/klimPaskov/Agentic-HOI4-Modding) gives the agent the
 `hoi4-live-playtest` skill (checks before the first call, a feature-test recipe: set up, trigger, advance, inspect,
 compare saves) and routes debugging play tests through these tools. How the projects fit together:

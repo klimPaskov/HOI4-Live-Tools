@@ -26,7 +26,7 @@ also play a whole campaign from a written plan.
 > latest stable release is [1.4.2](https://github.com/klimPaskov/HOI4-Live-Tools/releases/tag/v1.4.2), which does not
 > read HOI4 1.20.1 on macOS and Linux. [Install](docs/INSTALL.md) covers both.
 
-Part of the HOI4 modding toolkit: [HOI4 Mod Setup](https://github.com/klimPaskov/HOI4-Mod-Setup) installs it for you,
+Part of the HOI4 modding toolkit: [HOI4 Agentic Setup](https://github.com/klimPaskov/HOI4-Mod-Setup) installs it for you,
 [Agentic HOI4 Modding](https://github.com/klimPaskov/Agentic-HOI4-Modding) gives your agent modding skills, and
 [HOI4 Agent Tools](https://github.com/klimPaskov/hoi4-agent-tools) builds and previews mod content.
 
