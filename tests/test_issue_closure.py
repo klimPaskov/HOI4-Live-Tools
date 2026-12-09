@@ -169,6 +169,26 @@ class UnitKinds(unittest.TestCase):
                         [{"code": "air_wings_without_mission", "text": "x"}])
         self.assertEqual(self._end(det, "air_wings_without_mission"), ("ended_unknown", "fewer_units"))
 
+    def test_unnamed_task_forces_merged_without_a_ship_lost_and_a_game_alert_named_after_itself(self):
+        f = [{"code": "reserve_fleet_ships", "text": "z"},
+             {"code": "game_alert:admiral_assignable", "subject": "admiral_assignable", "text": "a"}]
+        det = self._run(self._navy(("R1", 3, "reserve"), ("R2", 2, "reserve"), ("TF", 5, "patrol")),
+                        self._navy(("R1", 5, "patrol"), ("TF", 5, "patrol")), f)
+        self.assertEqual(self._end(det, "reserve_fleet_ships"), ("resolved", "reorganised"))
+        # the alert's subject is its own name, not a task force that was sunk
+        self.assertEqual(self._end(det, "game_alert:admiral_assignable:admiral_assignable"),
+                         ("resolved", "reorganised"))
+
+    def test_the_games_aggregate_equipment_alert(self):
+        def stock(short, n):
+            return {"production": {"stockpile": [{"archetype": "a", "stockpile": 0, "fielded_short": short}]},
+                    "land": {"division_count": n}}
+        f = [{"code": "game_alert:division_no_equipment", "subject": "division_no_equipment", "text": "x"}]
+        self.assertEqual(self._end(self._run(stock(40, 30), stock(0, 30), f),
+                                   "game_alert:division_no_equipment:division_no_equipment"), ("resolved", "supplied"))
+        self.assertEqual(self._end(self._run(stock(40, 30), stock(0, 25), f),
+                                   "game_alert:division_no_equipment:division_no_equipment"), ("failed", "need_lost"))
+
     def test_division_equipment_supplied_ran_out_and_need_lost(self):
         def stock(rows, n):
             return {"production": {"stockpile": [dict(archetype=a, stockpile=s, fielded_short=sh) for a, s, sh in rows]},
@@ -203,28 +223,32 @@ class UnitKinds(unittest.TestCase):
         self.assertEqual(self._end(det, "province_overstacked:300"), ("failed", "lost"))
 
     def test_supply_recovered_halted_or_starved_out(self):
-        def land(divs, mean):
+        def land(divs, mean, executing=()):
             armies = {}
             for d in divs:
                 armies.setdefault(d["army"], []).append(d["supply"])
-            return {"land": {"divisions": divs, "armies": [{"army": a, "supply_mean": sum(v) / len(v)}
+            return {"land": {"divisions": divs, "armies": [{"army": a, "supply_mean": sum(v) / len(v),
+                                                            "executing": a in executing}
                                                            for a, v in armies.items()]},
                     "stacking": {"supply_mean": mean}}
         first = land([_div(1, "A", supply=20), _div(2, "A", supply=30), _div(3, "B", supply=10),
-                      _div(4, "B", supply=80), _div(5, "C", supply=40)], 36)
+                      _div(4, "B", supply=80), _div(5, "C", supply=40), _div(6, "E", supply=40)], 36,
+                     executing=("C", "E"))
         second = land([_div(1, "A", supply=70), _div(2, "A", supply=70), _div(4, "B", supply=80),
-                       _div(5, "C", supply=40)], 65)
+                       _div(5, "C", supply=40), _div(6, "E", supply=40)], 65, executing=("E",))
         f = [{"code": "starving_hubs_low", "subject": "A", "text": "a"},
              {"code": "starving_hubs_low", "subject": "B", "text": "b"},
-             {"code": "starving_hubs_low", "subject": "C", "text": "c"}]
+             {"code": "starving_hubs_low", "subject": "C", "text": "c"},
+             {"code": "starving_hubs_low", "subject": "E", "text": "e"}]
         det = self._run(first, second, f)
         self.assertEqual(self._end(det, "starving_hubs_low:A"), ("resolved", "supplied"))
         self.assertEqual(self._end(det, "starving_hubs_low:B"), ("failed", "starved_out"))
         self.assertEqual(self._end(det, "starving_hubs_low:C"), ("resolved", "halted"))
+        self.assertEqual(self._end(det, "starving_hubs_low:E"), ("ended_unknown", "supply_flat"))
         det = self._run(first, second, [{"code": "supply_collapsing", "text": "s"}])
         self.assertEqual(self._end(det, "supply_collapsing"), ("resolved", "supplied"))  # survivors better
         third = land([_div(1, "A", supply=20), _div(2, "A", supply=30), _div(4, "B", supply=80),
-                      _div(5, "C", supply=40)], 42)
+                      _div(5, "C", supply=40), _div(6, "E", supply=40)], 42)
         det = self._run(first, third, [{"code": "supply_collapsing", "text": "s"}])
         self.assertEqual(self._end(det, "supply_collapsing"), ("failed", "starved_out"))
 

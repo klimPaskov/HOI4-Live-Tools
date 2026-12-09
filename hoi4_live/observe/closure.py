@@ -140,11 +140,14 @@ def members(issue):
     """The named units, states or items an issue is about: the names its finding listed
     (numbers.members: an aggregate finding such as "3 task forces on hold", or the wings flying over
     a region), else its subject."""
+    from . import issue_rules as R
     m = (issue.get("numbers") or {}).get("members")
     if isinstance(m, (list, tuple)) and m:
         return [str(x) for x in m]
     s = issue.get("subject")
-    return [str(s)] if s not in (None, "") else []
+    if s in (None, "") or str(s) == R.alert_name(str(issue.get("code") or "")):
+        return []   # a game alert's subject is its own name, not a unit
+    return [str(s)]
 
 
 def _before(prev):
@@ -317,7 +320,8 @@ def _division_ids(snap, armies=None):
 
 
 def _total(roster):
-    return sum((r or {}).get("strength") or 0 for r in roster.values())
+    """The strength a roster holds: ships, aircraft, or an army's divisions."""
+    return sum((r or {}).get("strength") or (r or {}).get("divisions") or 0 for r in roster.values())
 
 
 def roster_kept(kind, gone, snap, before):
@@ -413,7 +417,14 @@ def _read_unit_pool(kind, roster, snap, before):
     was = ROSTERS[kind](before) if before is not None else None
     if was is None:
         return "unreadable"
-    return "used" if len(roster) >= len(was) else "fewer_units"
+    if len(roster) >= len(was):
+        return "used"
+    tops = _fleet_names(before) | _fleet_names(snap) if kind == "fleet" else set()
+    s_was = _total({n: r for n, r in was.items() if n not in tops})
+    s_now = _total({n: r for n, r in roster.items() if n not in tops})
+    if s_was and s_now >= s_was:
+        return "reorganised"   # fewer units holding as much as before: merged, nothing lost
+    return "fewer_units"
 
 
 read_army, read_group = read_unit("army"), read_unit("group")
@@ -453,11 +464,18 @@ def read_equipment(issue, snap, prev):
         return "unreadable"
     short = sum(r.get("fielded_short") or 0 for r in picked)
     stock = sum(r.get("stockpile") or 0 for r in picked)
-    if short > 0 and stock <= 0 and names:
-        return "ran_out"
-    if short > 0 and not names:
-        return "unreadable"
     was, now = _division_count(_before(prev)), _division_count(snap)
+    if not names:
+        # the game's aggregate alert: the field's whole shortfall against the last sighting
+        b = _stock_rows(_before(prev))
+        if b is None:
+            return "unreadable"
+        short_was = sum(r.get("fielded_short") or 0 for r in b.values())
+        if short >= short_was:
+            return "unreadable"
+        return "need_lost" if was is not None and now is not None and now < was else "supplied"
+    if short > 0 and stock <= 0:
+        return "ran_out"
     if stock <= 0 and was is not None and now is not None and now < was:
         return "need_lost"
     return "supplied"
@@ -509,12 +527,24 @@ def _supply_of(snap, army):
     return st.get("supply_mean") if isinstance(st, dict) else None
 
 
+def _attacking(snap, army):
+    """Is the army (or any army) executing an attack? None when the snapshot cannot tell."""
+    roster = _roster_army(snap)
+    if roster is None:
+        return None
+    rows = [roster[army]] if army and army in roster else ([] if army else list(roster.values()))
+    if army and not rows:
+        return None
+    return any(r.get("executing") or any((o or {}).get("offensives") for o in r.get("orders") or [])
+               for r in rows)
+
+
 def read_supply(issue, snap, prev):
     """Supply of an army (subject: its name) or of the whole field (no subject). The army is gone: as
     for any army. Some of its divisions are gone and the survivors are no better supplied than
     before: the read rose only because the starving divisions were lost (starved_out). Otherwise the
-    supply recovered (supplied), or it did not and the condition ended because the attack that
-    starved it stopped (halted)."""
+    supply recovered (supplied), or it did not and the attack that starved it stopped (halted); a flat
+    supply with the attack still on is an unknown end (supply_flat)."""
     army = str(issue.get("subject")) if issue.get("subject") not in (None, "") else None
     if army:
         roster = _roster_army(snap)
@@ -544,7 +574,9 @@ def read_supply(issue, snap, prev):
         return "unreadable"
     if s_now > s_was:
         return "supplied"
-    return "halted"
+    if _attacking(before, army) and _attacking(snap, army) is False:
+        return "halted"
+    return "supply_flat"
 
 
 def read_pool(issue, snap, prev):
@@ -555,7 +587,7 @@ READERS = {"state": read_state, "army": read_army, "group": read_group, "provinc
            "enemy": read_enemy, "pool": read_pool, "fleet": read_fleet, "wing": read_wing,
            "equipment": read_equipment, "stack": read_stack, "supply": read_supply}
 # kinds whose reader also judges a finding that names no subject (an aggregate count)
-AGGREGATE_KINDS = ("pool", "fleet", "wing", "equipment", "supply")
+AGGREGATE_KINDS = ("pool", "army", "group", "fleet", "wing", "equipment", "supply")
 
 
 def judge(issue, snap, prev=()):
