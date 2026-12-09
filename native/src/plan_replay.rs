@@ -1318,6 +1318,51 @@ mod gate {
         }
     }
 
+    /// T16 (round 5, step 1): the executor's memory survives a restart. 1939.12.08.13: the
+    /// own-soil offer for Ostmark (68) is made, the server restarts six hours later from
+    /// plan_state.json; the default still runs at the original deadline (offer + window), not
+    /// a window after the restart. An army excluded for an order without effect stays excluded
+    /// for its state, a pending measure is still judged, the last outcome is still shown.
+    /// Before round 5 the restart forgot the offer (failed first: the default came a window
+    /// after the restart).
+    #[test]
+    fn t16_the_executors_memory_survives_a_restart() {
+        let window = plan_oblige::CHOICE_HOURS;
+        let mut m = load("1939.12.08.13");
+        m.run(0, EVERY);
+        let offered: Vec<String> = m.state.oblige.offered.keys().cloned().collect();
+        assert!(!offered.is_empty());
+        m.state
+            .oblige
+            .failed_with
+            .insert(68, vec!["Army 2".to_string()]);
+        let restart = m.now + EVERY;
+        let saved = m.state.memory(restart);
+        let mut r = load("1939.12.08.13");
+        r.state.restore(&saved, restart);
+        for id in &offered {
+            assert!(r.state.oblige.offered.contains_key(id), "offer {id} lost");
+            assert!(r.state.oblige.last.contains_key(id), "last of {id} lost");
+        }
+        assert_eq!(
+            r.state.oblige.failed_with.get(&68),
+            Some(&vec!["Army 2".to_string()])
+        );
+        let start = r.now;
+        r.now = restart;
+        r.run(window, EVERY);
+        let orders = duty_land_orders(&r, 68);
+        assert!(!orders.is_empty(), "no default on 68 after the restart");
+        assert_eq!(orders[0].0, start + window, "{orders:?}");
+        assert!(orders.iter().all(|(_, a)| a != "Army 2"), "{orders:?}");
+        // a rewind restores none of it
+        let mut w = load("1939.12.08.13");
+        let mut rewound = saved.clone();
+        rewound["game_hour"] = json!(restart + 30 * DAY);
+        w.state.restore(&rewound, restart);
+        assert!(w.state.oblige.offered.is_empty() && w.state.oblige.failed_with.is_empty());
+    }
+
     /// T13 (round 4): the war's idle rows in a war-first plan have an owner. live1206b filed
     /// `army_without_order:<army>`, `war_orders_silent` and `war_day_without_turn` under the lane
     /// `war`, which a war-first pass does not have; no lane answered them (Army 3 stood without

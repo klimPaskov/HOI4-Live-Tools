@@ -586,9 +586,53 @@ impl Oblige {
             .filter(|(_, (_, until))| *until > now)
             .map(|(army, (target, until))| (army.clone(), json!({"state": target, "until": until})))
             .collect();
+        // round 5: the executor's own memory (offers, pending measures, last outcomes, the
+        // armies excluded for no effect, the last measures), for the duties still seen
+        let live = |id: &String| self.seen.contains_key(id);
+        let offered: serde_json::Map<String, Value> = self
+            .offered
+            .iter()
+            .filter(|(id, _)| live(id))
+            .map(|(id, (at, o))| (id.clone(), json!({"at": at, "offer": o})))
+            .collect();
+        let pending: serde_json::Map<String, Value> = self
+            .pending
+            .iter()
+            .filter(|(id, _)| live(id))
+            .map(|(id, p)| {
+                (
+                    id.clone(),
+                    json!({"class": p.class, "subject": p.subject, "step": p.step,
+                        "responder": p.responder, "before": p.before, "at": p.at}),
+                )
+            })
+            .collect();
+        let last: serde_json::Map<String, Value> = self
+            .last
+            .iter()
+            .filter(|(id, _)| live(id))
+            .map(|(id, (r, o, at))| {
+                (
+                    id.clone(),
+                    json!({"responder": r, "outcome": o, "hour": at}),
+                )
+            })
+            .collect();
+        let measured: serde_json::Map<String, Value> = self
+            .measured
+            .iter()
+            .filter(|(id, _)| live(id))
+            .map(|(id, r)| (id.clone(), r.clone()))
+            .collect();
+        let failed_with: serde_json::Map<String, Value> = self
+            .failed_with
+            .iter()
+            .map(|(s, a)| (s.to_string(), json!(a)))
+            .collect();
         json!({"seen": seen, "released": released, "committed": committed,
             "soil_until": self.soil_until.filter(|u| *u > now),
-            "idle_seen": self.idle_seen})
+            "idle_seen": self.idle_seen, "offered": offered, "pending": pending,
+            "last": last, "measured": measured, "failed_with": failed_with})
     }
 
     /// Take back [`Oblige::memory`]. A missing key (an older plan_state.json) leaves the
@@ -643,6 +687,56 @@ impl Oblige {
                     self.idle_seen
                         .entry(id.clone())
                         .or_insert_with(|| mark.to_string());
+                }
+            }
+        }
+        let rows = |k: &str| saved[k].as_object().cloned().unwrap_or_default();
+        for (id, row) in rows("offered") {
+            if let Some(at) = row["at"].as_i64().filter(|a| *a <= now) {
+                self.offered.entry(id).or_insert((at, row["offer"].clone()));
+            }
+        }
+        for (id, row) in rows("pending") {
+            let (Some(class), Some(subject), Some(step), Some(responder), Some(at)) = (
+                row["class"].as_str(),
+                row["subject"].as_str(),
+                row["step"].as_u64().and_then(|s| usize::try_from(s).ok()),
+                row["responder"].as_str(),
+                row["at"].as_i64().filter(|a| *a <= now),
+            ) else {
+                continue;
+            };
+            self.pending.entry(id).or_insert(Pending {
+                class: class.to_string(),
+                subject: subject.to_string(),
+                step,
+                responder: responder.to_string(),
+                before: row["before"].as_f64(),
+                at,
+            });
+        }
+        for (id, row) in rows("last") {
+            if let (Some(r), Some(o), Some(at)) = (
+                row["responder"].as_str(),
+                row["outcome"].as_str(),
+                row["hour"].as_i64(),
+            ) {
+                self.last
+                    .entry(id)
+                    .or_insert((r.to_string(), o.to_string(), at));
+            }
+        }
+        for (id, row) in rows("measured") {
+            self.measured.entry(id).or_insert(row);
+        }
+        for (state, armies) in rows("failed_with") {
+            let (Ok(state), Some(armies)) = (state.parse::<i64>(), armies.as_array()) else {
+                continue;
+            };
+            let have = self.failed_with.entry(state).or_default();
+            for a in armies.iter().filter_map(Value::as_str) {
+                if !have.iter().any(|h| h == a) {
+                    have.push(a.to_string());
                 }
             }
         }
