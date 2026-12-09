@@ -601,6 +601,8 @@ class Detector:
         for it in self.issues.values():
             if it["id"] == rec.get("id") and not closure.is_closed(it):
                 it["lane_outcome"] = {k: rec.get(k) for k in ("outcome", "reason", "lane", "hour")}
+                if rec.get("outcome") == "worse":
+                    self._emit("worse", it, reason=str(rec.get("reason") or "")[:200])
                 if rec.get("reason"):
                     it["lane_reason"] = str(rec["reason"])[:300]
                 self.idle.answer(it, rec.get("outcome"), rec.get("reason"))

@@ -54,6 +54,9 @@ class Monitor:
                              run_name=self.name,
                              live=not replay)
         self.budget = budget.Budget()
+        # D4: escalate on news only (HOI4_MONITOR_STANDING=1 restores escalating standing conditions,
+        # for the replay comparison)
+        self.onset_only = os.environ.get("HOI4_MONITOR_STANDING") != "1"
         self.reviews = {}            # game year -> gate reviews asked
         self.last_sync = 0.0
         self.stop_written = False
@@ -85,10 +88,15 @@ class Monitor:
     # --- events -------------------------------------------------------------------------------
 
     def _on_event(self, event, issue):
-        if event in ("overdue", "recurred", "stale"):
-            rec = self.esc.consider(event, issue, self.det.date, self.det.at_war)
+        if event in ("overdue", "recurred", "stale", "worse") and self.esc.trigger(event, issue) or event == "worse":
+            # D4: only news escalates and wakes; a standing condition is the obligations' (deadlines)
+            code = issue.get("code")
+            open_same = sum(1 for i in self.det.issues.values() if i.get("code") == code
+                            and i.get("state") in ("open", "acted", "recurring"))
+            news = self.esc.news(event, issue, open_same) if self.onset_only else "standing allowed"
+            rec = self.esc.consider(event, issue, self.det.date, self.det.at_war) if news else None
             if rec:
-                self.det._emit("escalated", issue, tier=rec.get("tier", 1), why=rec.get("why"))
+                self.det._emit("escalated", issue, tier=rec.get("tier", 1), why=rec.get("why"), news=news)
         if event in LESSON_EVENTS and not issue.get("hand"):
             le = lessons_from_issue(self.lessons, issue, event, self.name, self.plan_name, self.country,
                                     bed=self.bed, replayable=self._replayable())

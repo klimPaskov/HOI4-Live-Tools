@@ -132,6 +132,11 @@ def validate_answer(text, issue):
     return ans, "ok"
 
 
+# the measures of an issue whose growth is a worsening (more men lost, more equipment short, more
+# divisions on a stack, a larger deficit); a time since onset is not: it grows for any standing condition
+WORSE_KEYS = ("lost", "short", "divisions", "deficit", "states", "armies")
+
+
 class Escalator:
     def __init__(self, out_dir, per_year=ESCALATIONS_PER_YEAR, answer_cmd=None, lessons=None, run_name="",
                  live=True):
@@ -148,6 +153,44 @@ class Escalator:
         self.recent = []         # recent refusals and actions for packets
         self.lane_packets = {}   # lane -> (game days, first issue id, packet path) of its open review
         self.asked = set()       # issue ids asked per issue (EVERY): one answer each
+        self.conditions = {}     # D4: condition (code family) -> what was last seen of it
+        self.worse_seen = set()  # issue ids whose responder outcome `worse` was news already
+        self.standing = 0        # escalation events held back as standing conditions
+
+    def news(self, event, issue, open_same=1):
+        """D4: why this event is news, or None for a standing condition. News is a condition's first
+        appearance, a severity rise, a worsening past the last seen value (more open issues of the
+        condition, or the issue's own measure grown: WORSE_KEYS) or a responder outcome `worse`.
+        The last seen values follow the condition down too, so a rise after a fall is news again."""
+        cond = R.family(issue.get("code"))
+        sev = {"high": 3, "medium": 2, "low": 1}.get(issue.get("severity"), 0)
+        measure = {k: v for k, v in (issue.get("numbers") or {}).items()
+                   if k in WORSE_KEYS and isinstance(v, (int, float)) and not isinstance(v, bool)}
+        last = self.conditions.get(cond)
+        why = None
+        if event == "worse" or (issue.get("lane_outcome") or {}).get("outcome") == "worse":
+            if issue["id"] not in self.worse_seen:
+                self.worse_seen.add(issue["id"])
+                why = "responder outcome worse"
+        if why is None and last is None:
+            why = "first appearance"
+        elif why is None and sev > last["sev"]:
+            why = "severity rose"
+        elif why is None and open_same > last["open"]:
+            why = f"worsened: {open_same} open issues of the condition (last seen {last['open']})"
+        elif why is None:
+            was = last["measure"].get(issue["key"]) or {}
+            grown = [k for k, v in measure.items() if k in was and v > was[k]]
+            if grown:
+                why = "worsened: " + ", ".join(f"{k} {was[k]} -> {measure[k]}" for k in grown)
+        row = last or {"sev": sev, "open": open_same, "measure": {}}
+        row["sev"] = sev
+        row["open"] = open_same
+        row["measure"][issue["key"]] = measure
+        self.conditions[cond] = row
+        if why is None:
+            self.standing += 1
+        return why
 
     def note(self, line):
         self.recent.append(line)
@@ -188,7 +231,7 @@ class Escalator:
         return None
 
     def consider(self, event, issue, date, at_war=None):
-        why = self.trigger(event, issue)
+        why = "responder outcome worse" if event == "worse" else self.trigger(event, issue)
         if not why:
             return None
         year = (date or "?")[:4]
