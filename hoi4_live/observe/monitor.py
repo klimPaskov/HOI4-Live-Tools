@@ -121,9 +121,33 @@ class Monitor:
         rows.sort(key=lambda r: (r[0], r[1]))
         return rows
 
+    def _read_outcomes(self):
+        path = os.path.join(self.run, "issue_outcomes.jsonl")
+        out = []
+        try:
+            with open(path, encoding="utf-8") as f:
+                for line in f:
+                    try:
+                        out.append(json.loads(line))
+                    except ValueError:
+                        continue
+                self.outcome_pos = f.tell()
+        except OSError:
+            return []
+        return sorted(out, key=lambda r: r.get("hour") or 0)
+
+    def _drain_outcomes(self, days):
+        """Replay: the outcomes whose game hour is at or before `days` (None: all that are left).
+        The executor's hour counts from year -5000 (HOI4's own calendar origin)."""
+        rows = getattr(self, "_replay_outcomes", None)
+        while rows and (days is None or (rows[0].get("hour") or 0) / 24.0 - 1825000 <= days):
+            self.det.outcome(rows.pop(0))
+
     def feed(self, rows):
         self.det.player_model = os.path.exists(os.path.join(self.run, "player.json"))
         for utc, _, kind, rec in rows:
+            if self.replaying and getattr(self, "_replay_outcomes", None) and self.det.days is not None:
+                self._drain_outcomes(self.det.days)
             if kind == "call":
                 d = body_date(rec.get("body"))
                 b = rec.get("body") if isinstance(rec.get("body"), dict) else {}
@@ -218,10 +242,17 @@ class Monitor:
         polled = self.logs.poll()
         rows = self._stream(polled)
         self.judge_rows(polled.get("judge") or [])
+        # the executor's typed outcomes (RUN/issue_outcomes.jsonl, game hours) go in at their game
+        # time, between the rows: applied after the whole run they reached no open issue
+        self._replay_outcomes = self._read_outcomes()
         for i in range(0, len(rows), 200):
             self.feed(rows[i:i + 200])
             self.det.flush()
+        self._drain_outcomes(None)
         self._outcomes()
+        # the executor's final plan_state (a replay has no earlier one): its open offers
+        self.det.plan_state = self._plan_state()
+        self.det.offers_check()
         for r in polled["rss"]:
             self.det.rss(r)
         self.det.flush()

@@ -42,8 +42,9 @@ ANSWER_KINDS = ("action", "plan_edit", "leave")
 TIER1_CLASSES = ("idling", "gameplay", "tool_use")
 COOLDOWN_DAYS = 14       # one escalation of a kind per two game weeks: the answer covers its siblings
 ACTED = "the owning lane's verified orders did not make it go: the remedy did not hold"
+REFUSED = "the owning lane's orders on it were refused: no remedy ran"
 HIGH = "high severity and past its deadline"
-EVERY = (ACTED, HIGH)    # asked per issue: no sibling cooldown, no lane bundle
+EVERY = (ACTED, REFUSED, HIGH)    # asked per issue: no sibling cooldown, no lane bundle
 
 
 def allowed_responses(issue):
@@ -61,10 +62,14 @@ def build_packet(issue, recent=(), lessons=(), trend=None, date=None):
         f"({issue['severity']})",
         f"WHAT: {issue['text'][:400]}",
         f"SINCE: {issue.get('first_seen')} (deadline {issue.get('deadline')}: {issue.get('deadline_reason', '')[:160]})",
-        f"STATE: {issue.get('state')}; owner lane {issue.get('lane') or '-'}; verified orders of that lane since: "
-        f"{issue.get('acts', 0)}; recurrences {issue.get('recurrences', 0)}",
+        f"STATE: {issue.get('state')}; owner lane {issue.get('lane') or '-'}; orders of that lane naming it: "
+        f"{issue.get('acts', 0)} ({sum(1 for t in issue.get('tried') or [] if str(t).startswith('ok'))} verified, the "
+        f"rest refused); recurrences {issue.get('recurrences', 0)}",
     ]
-    if issue.get("acts"):
+    if issue.get("acts") and not issue.get("fix_kinds"):
+        lines.append("NOTE: every order on it was refused (TRIED, LANE SAYS): no remedy has run yet; the refusal's "
+                     "cause decides the next order.")
+    elif issue.get("acts"):
         lines.append(f"NOTE: the issue is still seen after those orders ({issue.get('no_effect', 0)} time(s) more than "
                      f"a few game days after one): they did not fix it. 'The lane already acted' is no reason to leave it.")
     if issue.get("lane_reason") or issue.get("lane_outcome"):
@@ -208,9 +213,12 @@ class Escalator:
             return "recurring after resolution"
         if event == "overdue" and issue.get("code") in R.ALTERNATIVES and issue.get("severity") == "high":
             return "a judgement between named alternatives"
-        if event == "overdue" and issue.get("acts"):
+        if event == "overdue" and issue.get("acts") and issue.get("fix_kinds"):
             # the lane acted and the issue outlived its deadline: the remedy did not hold
             return ACTED
+        if event == "overdue" and issue.get("acts"):
+            # c9r-l0b I0020: every order on it was refused (No front line was placed): no remedy ran
+            return REFUSED
         if event == "overdue" and issue["class"] in ("idling", "gameplay") and (
                 issue.get("lane_outcome") or issue.get("lane_reason") or issue.get("acts")
                 or any(R.LANE_KINDS.get(issue.get("lane") or "", ()))):

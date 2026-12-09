@@ -29,6 +29,7 @@ Files (in the output directory, normally the run directory):
 from __future__ import annotations
 
 import json
+import re
 import os
 import time
 from collections import defaultdict, deque
@@ -345,8 +346,13 @@ class Detector:
                 self.raise_issue(key, "read_errors", f"the snapshot's {k} read failed: {str(v)[:120]}",
                                  "medium", origin="snapshot", subject=k)
                 present.add(key)
+        lit = {a.get("alert") for a in snap.get("alerts") or [] if a.get("alert")} if not light else set()
         for it in list(self.issues.values()):
             if closure.is_closed(it) or it["key"] in present:
+                continue
+            if f"game_alert:{it['code']}" in present or f"duty:{it['key']}" in present or it["code"] in lit:
+                # c9r beds: the condition still seen under another name (the same alert filed as
+                # game_alert:<name>, a condition as its duty, an alert still lit) is not gone
                 continue
             if it["origin"] == "omission" or (not light and it["origin"] == "snapshot"):
                 self._mark_reorganised(it)
@@ -472,6 +478,31 @@ class Detector:
         return isinstance(settled, list) and len(settled) > 1 and settled[1] is True and \
             (hour is None or settled[0] <= hour)
 
+    def offers_check(self):
+        """c9r-l0b F9: the war lane's open offers (plan_state oblige.last, "own soil N: k options offered,
+        default ARMY at hour H") naming one army the default for several states. An army holds one
+        commitment (oblige.committed), so all but one of those defaults cannot be carried out."""
+        last = ((self.plan_state or {}).get("oblige") or {}).get("last") or {}
+        by = {}
+        for row in last.values():
+            m = re.search(r"(?:own soil|threatened) (\d+): \d+ options? offered, default (.+?) at hour",
+                          str((row or {}).get("outcome") or ""))
+            if m:
+                by.setdefault(m.group(2), set()).add(int(m.group(1)))
+        out = []
+        for army, states in sorted(by.items()):
+            if len(states) < 2:
+                continue
+            key = f"default_overcommitted:{army}"
+            st = sorted(states)
+            self.raise_issue(key, "default_overcommitted",
+                             f"{army} is the default answer for {len(st)} states at once "
+                             f"({', '.join(map(str, st[:12]))}): it can carry out one; give the others their own "
+                             f"formation or a fallback order", "high", {"states": st, "count": len(st)},
+                             origin="snapshot", subject=army, lane="war")
+            out.append(key)
+        return out
+
     def _plan_rules(self, snap):
         out = []
         hour = (snap.get("executor") or {}).get("game_hour")
@@ -489,6 +520,7 @@ class Detector:
                                  subject=cp["id"], lane=R.checkpoint_lane(cp.get("must")))
                 out.append(key)
         out.extend(self._doctrine_done_not_held(snap))
+        out.extend(self.offers_check())
         fielded = (snap.get("land") or {}).get("division_count")
         rows = (self.plan.get("force_design") or {}).get("land") if isinstance(self.plan.get("force_design"), dict) else None
         if fielded and isinstance(rows, list) and self.days is not None:

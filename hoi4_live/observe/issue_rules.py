@@ -157,6 +157,9 @@ RULES = {
                              "an own state held by the enemy costs its factories and points; a week allows a "
                              "counterattack to start"),
     "threatened_state_undefended": ("gameplay", "war", 2, 7, "a state on a hostile border with no division falls"),
+    "default_overcommitted": ("gameplay", "war", 1, 2,
+                              "one army named the default answer for several states carries out one of them (an "
+                              "army holds one commitment): every other state falls back to no order at the deadline"),
     "offensive_at_own_state": ("gameplay", "war", 2, 7, "an arrow at our own state attacks nothing"),
     "offensive_off_line": ("gameplay", "war", 7, 14, "an arrow that does not start from its front line"),
     "planning_near_zero": ("gameplay", "war", 3, 14,
@@ -261,6 +264,7 @@ _POOL = (
     "special_project_facility_idle", "no_national_focus", "import_above_need", "air_reserve_unused",
     "no_crypto_is_being_decrypted", "resource_deficit", "insufficient_resources", "unfulfilled_import_requests",
     "events_open", "events_or_decisions_timeout", "doctrine_done_not_held",
+    "deployment_ready",   # c9r beds: trained divisions waiting to deploy; deploying them uses the pool
     "lane_due_idle", "lane_wait_outlived", "lane_silent", "read_errors",
     # a lane's own silence: any order of the lane is its answer
     "war_orders_silent", "executor_silent",
@@ -268,7 +272,7 @@ _POOL = (
     "operative_recruitable", "no_divisions_in_training", "research_slot_available", "can_assign_field_marshal",
 )
 SUBJECT_KIND = dict({c: "pool" for c in _POOL}, **{
-    "threatened_state_undefended": "state", "own_state_enemy_held": "state",
+    "threatened_state_undefended": "state", "own_state_enemy_held": "state", "default_overcommitted": "army",
     "army_without_general": "army", "army_without_order": "army", "front_without_divisions": "army",
     "offensive_at_own_state": "army", "offensive_off_line": "army", "planning_near_zero": "army",
     "order_not_executing": "army", "army_outside_group_front": "army", "army_over_limit": "army",
