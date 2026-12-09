@@ -17,11 +17,17 @@ use std::sync::Mutex;
 
 /// The channel for the armies read: an explicit in-process backend and a module whose army facts resolved.
 pub(super) fn route() -> Option<Channel> {
-    if inproc::mode() != Mode::InProcess || inproc::os_unavailable().is_some() {
+    if inproc::os_unavailable().is_some() {
         return None;
     }
     let ch = Channel::connect()?;
-    (ch.hello["armies_read"].as_bool() == Some(true)).then_some(ch)
+    read_allowed(inproc::mode(), &ch.hello).then_some(ch)
+}
+
+/// live probe 13+ (9 Dec, pure): the armies read is a read: it never depends on the order backend (under auto
+/// hoi4_army_state was unavailable); only the module's own hello decides.
+pub(super) fn read_allowed(_mode: Mode, hello: &Value) -> bool {
+    hello["armies_read"].as_bool() == Some(true)
 }
 
 /// The module's request: every row, or the rows changed since `since` of tracker `epoch`.
@@ -230,7 +236,7 @@ pub(super) fn state(epoch: Option<&str>, since: Option<u64>) -> Result<Value> {
     let mut ch = route().ok_or_else(|| {
         Error::new(
             "capability_unavailable",
-            "the in-process armies read needs HOI4_BACKEND=inprocess and a module whose army facts resolved",
+            "the in-process armies read needs the loaded module (any backend) whose army facts resolved",
         )
     })?;
     let reply = ch.call_raw(request(epoch, since))?;
@@ -341,6 +347,15 @@ mod tests {
             .apply(&json!({"ok":false,"reason":"army facts unresolved on this build"}))
             .unwrap_err();
         assert!(e.message.contains("army facts unresolved"));
+    }
+
+    #[test]
+    fn the_armies_read_works_in_every_backend() {
+        let on = json!({"armies_read": true});
+        for m in [Mode::Auto, Mode::InProcess, Mode::Gui] {
+            assert!(read_allowed(m, &on));
+            assert!(!read_allowed(m, &json!({})));
+        }
     }
 
     #[test]
