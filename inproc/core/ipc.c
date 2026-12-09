@@ -410,6 +410,11 @@ static void handle(int fd, int lfd, const ipc_backend *b, ipc_policy *p, rate_st
                 else ok = b->fronts(g->str, frag, sizeof frag);
             }
             else if (!strcmp(op->str, "mios")) ok = b->mios ? b->mios(frag, sizeof frag) : 0; /* engineer 84: a pure read */
+            else if (!strcmp(op->str, "armies")) { /* bridge c9 slice 4: a pure read of the player's own armies */
+                const ipc_member *ep = get(m, nm, "epoch"), *sn = get(m, nm, "since");
+                if ((ep && ep->is_num) || (sn && !sn->is_num)) err = "armies: epoch is the tracker's hex id, since a generation";
+                else ok = b->armies ? b->armies(ep ? ep->str : "", sn ? sn->num : -1, frag, sizeof frag) : 0;
+            }
             else if (!strcmp(op->str, "diplomacy_actions")) ok = b->diplomacy_actions ? b->diplomacy_actions(frag, sizeof frag) : 0; /* engineer 122: the scan's catalog */
             else if (!strcmp(op->str, "post")) {
                 const ipc_member *c = get(m, nm, "cmd"), *sp = get(m, nm, "speed"), *ridm = get(m, nm, "rid");

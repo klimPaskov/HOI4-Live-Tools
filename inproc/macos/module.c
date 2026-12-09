@@ -301,8 +301,8 @@ static int be_hello(char *out, size_t n) {
         at += (size_t)snprintf(out + at, n - at, "%s\"%s\":%s", i ? "," : "", g_t.cap[i].name, g_t.cap[i].ok ? "true" : "false");
     if (at < n)
         snprintf(out + at, n - at, "},\"speed\":{\"type_id\":%u,\"payload_off\":%u,\"range_max\":%u,\"field_id\":%u,\"speed_field\":%u},"
-                 "\"game_loaded\":%s", g_t.speed.type_id, g_t.speed.payload_off, g_t.speed.range_max, g_t.speed.field_id,
-                 g_t.speed.speed_field, g_gs_glob && g_idler_glob ? "true" : "false");
+                 "\"game_loaded\":%s,\"armies_read\":%s", g_t.speed.type_id, g_t.speed.payload_off, g_t.speed.range_max, g_t.speed.field_id,
+                 g_t.speed.speed_field, g_gs_glob && g_idler_glob ? "true" : "false", g_t.st2.army.ok ? "true" : "false");
     return 1;
 }
 
@@ -3168,6 +3168,69 @@ static int be_mios(char *out, size_t n) {
     return ok;
 }
 
+/* bridge c9 slice 4: the player's own armies as one structure (core/armies.c). The reads run as one main-thread job
+ * (between frames: one consistent moment, nothing changes while it reads); the change tracker and the JSON run on the
+ * channel's thread afterwards, so the main thread only reads. Served whenever the army facts resolved: it reads only
+ * the player's own divisions and groups and posts nothing. */
+typedef struct { int refs, ok, n; int32_t tag; char reason[160]; army_read *r; long long main_us; dispatch_semaphore_t done; } joba_t;
+static void joba_release(joba_t *j) {
+    if (__atomic_sub_fetch(&j->refs, 1, __ATOMIC_ACQ_REL) == 0) { dispatch_release(j->done); free(j->r); free(j); }
+}
+static void run_joba(void *ctx) {
+    joba_t *j = (joba_t *)ctx;
+    long long t0 = mono_us();
+    uint64_t gs = 0, vp = 0;
+    const army_facts *af = &g_t.st2.army;
+    uint64_t cf = g_t.st2.diplo.country_of + (uint64_t)g_slide;
+    if (killed()) snprintf(j->reason, sizeof j->reason, "kill switch");
+    else if (!af->ok) snprintf(j->reason, sizeof j->reason, "army facts unresolved on this build: %.100s", af->evidence);
+    else if (!g_gs_glob || !sq(g_gs_glob + (uint64_t)g_slide, &gs) || !sq(gs, &vp) || vp != g_vt_gs ||
+             !sread(gs + g_t.st2.common.player_tag_off, &j->tag, 4) || j->tag <= 0)
+        snprintf(j->reason, sizeof j->reason, "no loaded game with a player country");
+    else if (!g_t.st2.diplo.country_of || !code_ptr(cf)) snprintf(j->reason, sizeof j->reason, "the country lookup is unresolved");
+    else {
+        void *pcn = ((country_of_fn)(uintptr_t)cf)(&j->tag);
+        army_vts vt = {af->vt_army + (uint64_t)g_slide, af->vt_group + (uint64_t)g_slide, g_t.st2.orders.vt_order + (uint64_t)g_slide};
+        j->n = pcn ? armies_read(af, &g_t.st2.orders, sread, vt, (uint64_t)(uintptr_t)pcn, j->tag, j->r) : -1;
+        j->ok = j->n >= 0;
+        if (!j->ok) snprintf(j->reason, sizeof j->reason, "the player's division list is unreadable");
+    }
+    j->main_us = mono_us() - t0;
+    dispatch_semaphore_signal(j->done);
+    joba_release(j);
+}
+static armies_track g_armies_track;
+static int g_armies_track_on;
+static int be_armies(const char *epoch, int64_t since, char *out, size_t n) {
+    joba_t *j = (joba_t *)calloc(1, sizeof *j);
+    if (!j || !(j->r = (army_read *)calloc(1, sizeof *j->r))) { if (j) free(j); return 0; }
+    j->refs = 2; j->done = dispatch_semaphore_create(0);
+    long long t0 = mono_us();
+    dispatch_async_f(dispatch_get_main_queue(), j, run_joba);
+    if (dispatch_semaphore_wait(j->done, dispatch_time(DISPATCH_TIME_NOW, 1500 * NSEC_PER_MSEC))) {
+        snprintf(out, n, "\"reason\":\"the main thread did not run the read within 1.5 s\"");
+        joba_release(j); return 0;
+    }
+    int ok = j->ok, w = -1;
+    if (ok) {
+        if (!g_armies_track_on || g_armies_track.tag != j->tag) {
+            armies_track_reset(&g_armies_track, ((uint64_t)mono_us() << 16) ^ (uint64_t)getpid(), j->tag);
+            g_armies_track_on = 1;
+        }
+        armies_track_update(&g_armies_track, j->r);
+        uint64_t ep = epoch && *epoch ? strtoull(epoch, NULL, 16) : 0;
+        char facts[1200]; army_facts_json(&g_t.st2.army, facts, sizeof facts);
+        int head = snprintf(out, n, "\"facts\":%s,\"player_tag_id\":%d,\"main_ms\":%.2f,", facts, j->tag, j->main_us / 1000.0);
+        if (head > 0 && (size_t)head < n) w = armies_json(&g_t.st2.army, &g_armies_track, j->r, ep, since, out + head, n - (size_t)head - 32);
+        if (w < 0) { ok = 0; snprintf(out, n, "\"reason\":\"the answer does not fit the channel (%d divisions): ask with since\"", j->r->nd); }
+        else snprintf(out + head + w, n - (size_t)(head + w), ",\"read_ms\":%.2f", (mono_us() - t0) / 1000.0);
+    } else snprintf(out, n, "\"reason\":\"%s\"", j->reason);
+    logj("\"event\":\"armies_read\",\"ok\":%s,\"n\":%d,\"gen\":%u,\"since\":%lld,\"main_ms\":%.2f,\"ms\":%.2f", ok ? "true" : "false", j->n,
+         g_armies_track.gen, (long long)since, j->main_us / 1000.0, (mono_us() - t0) / 1000.0);
+    joba_release(j);
+    return ok;
+}
+
 static int be_orders(const char *group, char *out, size_t n) { return be_tree(group, out, n, 0); }
 /* engineer 122: the diplomacy catalog (scan facts only; no game state is read, so no main-thread job) */
 static int be_diplomacy_actions(char *out, size_t n) {
@@ -3180,7 +3243,7 @@ static void be_log(const char *members) { logj("%s", members); }
 
 static void *ipc_thread(void *arg) {
     pthread_setname_np("hoi4-live-inproc-ipc");
-    static const ipc_backend be = {be_hello, be_read, be_probe, be_post_speed, be_post2, be_orders, be_fronts, be_mios, be_diplomacy_actions, killed, be_log};
+    static const ipc_backend be = {be_hello, be_read, be_probe, be_post_speed, be_post2, be_orders, be_fronts, be_mios, be_diplomacy_actions, killed, be_log, be_armies};
     ipc_serve((const char *)arg, &be, &g_policy);
     return NULL;
 }

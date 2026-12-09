@@ -2033,6 +2033,7 @@ int scan_stage2(const scan_image *im, const post_layout *pl, uint64_t gs_global,
     scan_stage2_common(im, pl, gs_global, &t->common);
     scan_orders_facts(im, &t->orders);
     scan_fronts_facts(im, &t->fronts);
+    scan_army_facts(im, &t->orders, &t->fronts, &t->army); /* bridge c9 slice 4 */
     int on = 0;
     for (int i = 0; i < CMD2_NSPECS && i < CMD2_MAX; i++) {
         on += scan_cmd_type(im, pl, &t->common, &CMD2_SPECS[i], &t->t[i]);

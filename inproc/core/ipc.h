@@ -45,6 +45,9 @@ typedef struct {
     int (*diplomacy_actions)(char *out, size_t n);
     int (*killed)(void);
     void (*log)(const char *json_members);
+    /* bridge c9 slice 4: the player's own armies as one structure (core/armies.h), read between two frames: every row
+     * (since < 0, or another epoch) or only the rows changed after generation `since` of tracker `epoch` (hex) */
+    int (*armies)(const char *epoch, int64_t since, char *out, size_t n);
 } ipc_backend;
 
 #define IPC_MAX_FAMILIES 48 /* engineer 159: 35 families with railway */
