@@ -423,6 +423,11 @@ impl Oblige {
 }
 
 impl Oblige {
+    /// How many steps of issue `id`'s chain have run (0 for an issue not obliged yet).
+    pub(super) fn steps_run(&self, id: &str) -> usize {
+        self.seen.get(id).map_or(0, |e| e.1)
+    }
+
     /// D3: the step `duty` ran at `now`; its subject measured `before` then.
     pub(super) fn start_measure(&mut self, duty: &Duty, before: Option<f64>, now: GameHour) {
         let key = duty.evidence["key"].as_str().unwrap_or_default();

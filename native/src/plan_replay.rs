@@ -1430,6 +1430,61 @@ mod gate {
         assert!(!h.state.done.contains_key(&format!("op:{id}:aborted")));
     }
 
+    /// T18 (round 5, D10): at the first recorded moment with lost home states (1939.10.09.10:
+    /// Memel 188 and Königsberg 763 held by the enemy, 2 of 55 own states) a stage request is
+    /// raised once, not at every judgement, and its packet lists what failed (the own states
+    /// lost, the operations failing or aborted with the executor's note, the goal rows that do
+    /// not hold, the measured outcomes). The next loss asks again; the same loss does not. Before
+    /// round 5 the stage was due only when goal rows were done (failed first: no request).
+    #[test]
+    fn t18_lost_home_states_ask_for_a_stage_once_with_what_failed() {
+        let mut m = load("1939.10.09.10");
+        m.plan["continuous"] = json!({"enabled": true});
+        let dir = std::env::temp_dir().join(format!("hoi4-t18-{}", std::process::id()));
+        std::fs::remove_dir_all(&dir).ok();
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("plan.json");
+        std::fs::write(&path, m.plan.to_string()).unwrap();
+        m.state.stage.path = Some(path);
+        m.state.oblige.measured.insert(
+            "I0001".into(),
+            json!({"id": "I0001", "effect": "not_improved", "hour": m.now}),
+        );
+        for k in 0..8 {
+            super::super::plan_stage::step(
+                &mut m.state,
+                &m.tools,
+                &m.plan,
+                m.now + k * super::super::STRATEGY_EVERY,
+            );
+        }
+        let requests: Vec<Value> = std::fs::read_dir(dir.join("stage"))
+            .map(|d| {
+                d.filter_map(|e| e.ok())
+                    .filter(|e| e.file_name().to_string_lossy().starts_with("request-"))
+                    .filter_map(|e| serde_json::from_slice(&std::fs::read(e.path()).ok()?).ok())
+                    .collect()
+            })
+            .unwrap_or_default();
+        std::fs::remove_dir_all(&dir).ok();
+        assert_eq!(requests.len(), 1, "{requests:#?}");
+        let r = &requests[0];
+        assert!(
+            text(&r["reason"]).starts_with("own_states_lost"),
+            "{}",
+            r["reason"]
+        );
+        let mut lost: Vec<i64> = list(&r["failed"], "own_states_lost")
+            .iter()
+            .filter_map(Value::as_i64)
+            .collect();
+        lost.sort();
+        assert_eq!(lost, [188, 763]);
+        assert_eq!(list(&r["failed"], "measured").len(), 1);
+        assert!(r["failed"]["goals_not_done"].is_array());
+        assert!(r["failed"]["operations"].is_array());
+    }
+
     /// T13 (round 4): the war's idle rows in a war-first plan have an owner. live1206b filed
     /// `army_without_order:<army>`, `war_orders_silent` and `war_day_without_turn` under the lane
     /// `war`, which a war-first pass does not have; no lane answered them (Army 3 stood without
