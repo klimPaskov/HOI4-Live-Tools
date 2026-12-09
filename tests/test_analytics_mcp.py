@@ -231,20 +231,34 @@ class PythonServer(Base):
     @classmethod
     def setUpClass(cls):
         super().setUpClass()
-        stubbed = False
+        cls._modules_before = set(sys.modules)
+        cls._stubbed = False
         try:
             importlib.import_module("cv2")
         except ImportError:  # the tools package imports OpenCV for screen work; analytics needs none of it
             sys.modules["cv2"] = types.ModuleType("cv2")
-            stubbed = True
+            cls._stubbed = True
         try:
             from hoi4_live.tools import analytics_tools, registry
         except ImportError as exc:
+            cls._forget_stubbed_imports()
+            super().tearDownClass()
             raise unittest.SkipTest("the Python stdio server on this line has no analytics registration (%s)" % exc)
-        finally:
-            if stubbed:  # later imports of cv2 elsewhere fail as they would without this test
-                del sys.modules["cv2"]
         cls.at, cls.registry = analytics_tools, registry
+
+    @classmethod
+    def tearDownClass(cls):
+        cls._forget_stubbed_imports()
+        super().tearDownClass()
+
+    @classmethod
+    def _forget_stubbed_imports(cls):
+        """With the cv2 stub, drop every module imported under it, so later tests import them as they would
+        without this class (and fail on the missing cv2 where they would)."""
+        if cls._stubbed:
+            for name in set(sys.modules) - cls._modules_before:
+                del sys.modules[name]
+            cls._stubbed = False
 
     def _session(self, mode):
         return types.SimpleNamespace(mode=mode, _campaign_latched=False, cfg=types.SimpleNamespace(artifacts_dir=None))
