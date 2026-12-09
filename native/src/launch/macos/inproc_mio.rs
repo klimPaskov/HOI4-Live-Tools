@@ -260,6 +260,22 @@ pub(super) fn line_request(line: u64, org: Option<u64>) -> Result<Value> {
 }
 
 /// Read-back: the trait is queued or unlocked now.
+/// Read-back of one trait step: an unlock is done when the trait reads unlocked and the
+/// organisation holds fewer points than `points_before` (the module may queue what it was asked
+/// to unlock, or the trait was held already: neither spends a point); a queue when it reads
+/// queued or unlocked.
+pub(super) fn step_done(m: &Mios, org_key: &str, st: Step, points_before: i64) -> Option<bool> {
+    let o = m.org(org_key)?;
+    let token = match st {
+        Step::Unlock(t) | Step::Queue(t) => t,
+    };
+    let t = o.traits.iter().find(|t| t.token == token)?;
+    Some(match st {
+        Step::Unlock(_) => t.state == 'u' && o.points < points_before,
+        Step::Queue(_) => t.state == 'q' || t.state == 'u',
+    })
+}
+
 pub(super) fn trait_held(m: &Mios, org_key: &str, token: i64) -> Option<bool> {
     let t = m.org(org_key)?.traits.iter().find(|t| t.token == token)?;
     Some(t.state == 'q' || t.state == 'u')
@@ -362,6 +378,26 @@ mod tests {
             parse(&json!({"ok":false,"reason":"organisation facts unresolved on this build"}))
                 .is_err()
         );
+    }
+
+    #[test]
+    fn an_unlock_is_done_only_when_a_point_was_spent() {
+        // live1206 (1939.03): Henschel Kassel's held trait read 'Verified', points 2 -> 2
+        let m = parse(&reply()).unwrap();
+        let key = "ITA_ansaldo_organization";
+        // held already, the points did not fall: not done
+        assert_eq!(step_done(&m, key, Step::Unlock(111), 1), Some(false));
+        // queued instead of unlocked: not done
+        assert_eq!(step_done(&m, key, Step::Unlock(112), 1), Some(false));
+        // unlocked and the point gone: done
+        let mut r = reply();
+        r["organisations"][0]["trait_points"] = json!(0);
+        r["organisations"][0]["traits"][2] = json!([113, "c_trait", "u"]);
+        let after = parse(&r).unwrap();
+        assert_eq!(step_done(&after, key, Step::Unlock(113), 1), Some(true));
+        // a queue is done when it reads queued
+        assert_eq!(step_done(&m, key, Step::Queue(112), 0), Some(true));
+        assert_eq!(step_done(&m, key, Step::Queue(115), 0), Some(false));
     }
 
     #[test]

@@ -358,6 +358,10 @@ pub(super) struct Memory {
     /// Production balance: each template's equipment need per division (hoi4_template_get),
     /// read at most every 30 game days.
     tpl_need: HashMap<String, TemplateNeed>,
+    /// Template edits: each battalion's or company's equipment need per unit read from the
+    /// division designer (hoi4_template_options, a 6.7 s screen read), kept 30 game days: the
+    /// designer is opened at most once per template row in that time (`tplopt`).
+    unit_need: HashMap<String, (GameHour, HashMap<String, f64>)>,
     /// Production balance: each template's training time in game days (its longest unit's
     /// `training_days`, hoi4_template_get), read with `tpl_need`.
     tpl_days: HashMap<String, f64>,
@@ -2411,7 +2415,20 @@ fn edit_stock_short(
         .filter_map(Value::as_str)
         .map(str::to_string)
         .collect();
-    if keys.iter().any(|k| !needs.contains_key(k)) {
+    // a battalion no own template carries: its need as the designer listed it within 30 days,
+    // else one designer read per template row per 30 game days (live 6 Dec 2026: t_inf_art opened
+    // the designer every game day while the artillery stock was short and saved nothing)
+    for k in &keys {
+        if !needs.contains_key(k) {
+            if let Some((at, n)) = state.manage.unit_need.get(k) {
+                if now.saturating_sub(*at) < 30 * DAY {
+                    needs.insert(k.clone(), n.clone());
+                }
+            }
+        }
+    }
+    if keys.iter().any(|k| !needs.contains_key(k)) && !state.skipped(now, "tplopt", target) {
+        state.skip(now, "tplopt", target, 30 * DAY);
         if let Ok(options) = tools.call("hoi4_template_options", &json!({"lease_token": lease})) {
             for u in list(&options, "battalions")
                 .iter()
@@ -2421,11 +2438,15 @@ fn edit_stock_short(
                 let Some(m) = u["equipment_need"].as_object() else {
                     continue;
                 };
-                needs.entry(key).or_insert_with(|| {
-                    m.iter()
-                        .filter_map(|(a, n)| Some((a.clone(), n.as_f64()?)))
-                        .collect()
-                });
+                let need: HashMap<String, f64> = m
+                    .iter()
+                    .filter_map(|(a, n)| Some((a.clone(), n.as_f64()?)))
+                    .collect();
+                state
+                    .manage
+                    .unit_need
+                    .insert(key.clone(), (now, need.clone()));
+                needs.entry(key).or_insert(need);
             }
         }
     }
@@ -2699,7 +2720,17 @@ fn templates_step(
                 super::plan_xp::Spender::Ref(format!("template:{id}"))
             });
             let (before, names) = super::plan_xp::ahead(state, tools, plan, "army", &who, now);
-            // an unreadable XP leaves the check to the tool's own insufficient_experience
+            // an unreadable XP leaves the check to the tool's own insufficient_experience, at
+            // most once per row per 30 game days (the tool opens the designer to check it)
+            if let Some(None) = army_xp {
+                if state.skipped(now, "tplxp", &key) {
+                    waits.push(format!(
+                        "{name}: army XP unread, the designer is tried again within 30 days"
+                    ));
+                    continue;
+                }
+                state.skip(now, "tplxp", &key, 30 * DAY);
+            }
             if let Some(Some(xp)) = army_xp {
                 if xp < need + before {
                     let held = if names.is_empty() {
@@ -2782,6 +2813,9 @@ fn templates_step(
             // unit not yet researched does not change in a week: rest 90 days and say so (gr1-gr6:
             // Panzer-Division 36 refused slot_locked 9 times). Lint: templates.column_height.
             let days = match super::plan_military::code(&why) {
+                // short of army experience: the designer is not opened again for 30 game days
+                // (live 6 Dec 2026: t_fj at 67 of 120 opened it every round)
+                "insufficient_experience" => 30,
                 "slot_locked" | "unit_not_unlocked" | "template_too_wide" => {
                     extra.push(format!(
                         "refused {why}: rests 90 days, the plan must change it"
@@ -3071,7 +3105,8 @@ fn occupation_step(
             if ok {
                 state.done.insert(key, now);
             } else {
-                state.skip(now, "occstate", &key, 7 * DAY);
+                // live1206 13:31-13:37: the game's own refusal rests as long as any refused order
+                state.skip(now, "occstate", &key, refusal_rest(&why));
             }
             note(
                 state,
@@ -3144,11 +3179,14 @@ fn occupation_step(
         json!({"law": law, "via_state": via}),
         "ol",
     )?;
+    // live1206 13:31-13:37: 'secret_police_oversight -> local_police_force_garrison: false
+    // invalid_target' (9 s each) came back every 7 game days, about every 2 real minutes: the
+    // game's refusal rests as every refused order does (refusal_rest: 30 days for a game rule).
     state.skip(
         now,
         "occchange",
         "x",
-        if ok { change_days * DAY } else { 7 * DAY },
+        if ok { change_days * DAY } else { refusal_rest(&why) },
     );
     note(
         state,
@@ -3695,6 +3733,12 @@ fn rank_sellers(world: &TradeWorld, sellers: &[Seller]) -> (Vec<(Seller, String)
     (out.into_iter().map(|(_, s, w)| (s, w)).collect(), excluded)
 }
 
+/// The units a purchase is sized for: the present deficit and the need of the line changes due
+/// within TRADE_SIZE_DAYS (the window rounds it up to one contract). Pure.
+fn trade_size(deficit: f64, due_soon: f64) -> f64 {
+    deficit.max(0.0) + due_soon.max(0.0)
+}
+
 /// What the judgement does for one short resource.
 #[derive(Debug, PartialEq)]
 enum TradeAct {
@@ -3748,7 +3792,7 @@ fn foreseen_value(deficit: f64, factories: f64, foresee: (f64, f64)) -> (f64, f6
         deficit + beyond,
         f,
         format!(
-            " (judged on the foreseen need {foreseen:.1}, {beyond:.1} above today's {today:.1}: deficit {:.1} on {f:.1} factories)",
+            " (judged on the need due within 30 days {foreseen:.1}, {beyond:.1} above today's {today:.1}: deficit {:.1} on {f:.1} factories)",
             deficit + beyond
         ),
     )
@@ -4234,6 +4278,9 @@ fn trade_judge_rule(
     }
     // the shortages this judgement answers (trade_short_step judges again when they change)
     let (due, _) = due_need(state, tools, plan, shortages.as_ref(), now);
+    // a purchase is sized and valued on the present deficit and the line changes due within
+    // TRADE_SIZE_DAYS, never on the need foreseen beyond them
+    let (near, _) = due_need_within(state, tools, plan, shortages.as_ref(), now, TRADE_SIZE_DAYS);
     state.manage.trade_short_judged = Some(trade_short_key(
         &resources,
         shortages.as_ref(),
@@ -4280,8 +4327,10 @@ fn trade_judge_rule(
             .get(&resource)
             .copied()
             .unwrap_or((0.0, 0.0));
+        let soon = near.get(&resource).copied().unwrap_or(0.0).max(0.0);
+        let today = (foresee.0 - foresee.1).max(0.0);
         let (value_deficit, value_factories, foreseen_said) =
-            foreseen_value(deficit, short_factories, foresee);
+            foreseen_value(deficit, short_factories, (today + soon, soon));
         // the plan's `accept` is a temporary deficit the strategist judged cheaper than its trade;
         // the value judgement read from the game decides it now (owner, 23 Nov 2026: a temporary
         // deficit is fine when it costs less than the civilian factories): it stands while the
@@ -4372,7 +4421,8 @@ fn trade_judge_rule(
                 continue;
             }
         }
-        let sized = deficit + beyond.max(0.0);
+        let _ = beyond;
+        let sized = trade_size(deficit, soon);
         let inputs = trade_inputs(state, &resource, fuel_low.is_some());
         if let Some(h) = trade_undo_held(state.manage.trade_last.get(&resource), 1, &inputs) {
             left.push(format!("{resource} {deficit:.1} short: {h}"));
@@ -4617,10 +4667,26 @@ fn due_need(
     shortages: Option<&Value>,
     now: GameHour,
 ) -> (HashMap<String, f64>, Vec<String>) {
+    due_need_within(state, tools, plan, shortages, now, DONOR_HORIZON_DAYS)
+}
+
+/// Game days of plan-dated line changes a purchase is sized for (owner, 6 Dec 2026, four times
+/// "overimporting": rubber 2 short was bought 16 -> 40 on a need foreseen half a year out).
+const TRADE_SIZE_DAYS: f64 = 30.0;
+
+/// [`due_need`] over the next `days` game days only.
+fn due_need_within(
+    state: &mut State,
+    tools: &dyn Tools,
+    plan: &Value,
+    shortages: Option<&Value>,
+    now: GameHour,
+    days: f64,
+) -> (HashMap<String, f64>, Vec<String>) {
     match (shortages, stockpile(state, tools, now)) {
         (Some(sh), Some(stock)) => {
             let (mut floors, _) = production_floors(plan, &stock, now);
-            let ahead = now + DONOR_HORIZON_DAYS as GameHour * DAY;
+            let ahead = now + days as GameHour * DAY;
             for (a, f) in production_floors(plan, &stock, ahead).0 {
                 let e = floors.entry(a).or_insert(0);
                 *e = (*e).max(f);
@@ -14992,7 +15058,41 @@ mod tests {
             "{}",
             wait.why
         );
+        // t_inf_art (6 Dec 2026): looked at again the next day with the stock still short, the
+        // need comes from the kept designer read: no second designer read within 30 days
+        let again = fake(vec![
+            ("hoi4_template_get", read.clone()),
+            (
+                "hoi4_stockpile",
+                json!({"equipment": [{"archetype": "artillery_equipment",
+                "stockpile": 20.0, "cover_after_shortfall": 20.0, "produced_per_day": 0.0}]}),
+            ),
+        ]);
+        for d in 1..4 {
+            let wait = edit_stock_short(
+                &mut state,
+                &again,
+                &json!({}),
+                "l",
+                START + d * DAY,
+                "Inf",
+                &regiments,
+                &[],
+            )
+            .unwrap();
+            assert!(
+                wait.why.starts_with("artillery_equipment 20 < 120"),
+                "{}",
+                wait.why
+            );
+        }
+        assert!(!again
+            .calls
+            .borrow()
+            .iter()
+            .any(|(n, _)| n == "hoi4_template_options"));
         // unread: the edit waits rather than passing unjudged
+        let mut state = State::default();
         let tools = fake(vec![("hoi4_template_get", read)]);
         let wait = edit_stock_short(
             &mut state,
@@ -16213,6 +16313,52 @@ mod tests {
         assert_eq!(actions(&tools).len(), 1);
     }
 
+    /// t_fj (live 6 Dec 2026): a create from an empty draft at 67 of 120 army experience
+    /// opened the division designer every round and saved nothing. Held experience short: no
+    /// designer at all; experience unread: one try, and after the game's insufficient_experience
+    /// the designer stays shut for 30 game days.
+    #[test]
+    fn t_fj_short_of_experience_never_opens_the_designer_every_day() {
+        let plan = json!({"templates": [{"id": "t_fj", "name": "Fallschirmjäger-Division",
+            "xp": 120, "regiments": [["paratrooper", "paratrooper"]]}]});
+        let tools = fake(vec![
+            (
+                "hoi4_division_templates",
+                templates_read(&[("Infantry Division", 0)]),
+            ),
+            (
+                "hoi4_doctrines",
+                json!({"experience": {"army": {"value": 67.0}}}),
+            ),
+        ]);
+        let mut state = State::default();
+        for d in 0..5 {
+            assert_eq!(
+                step(&mut state, &tools, &plan, "l", START + d * DAY).unwrap(),
+                None
+            );
+        }
+        assert!(actions(&tools).is_empty());
+        assert!(state.manage.notes["templates"].contains("army XP 67 < 120"));
+        // the experience unread: the tool's own check, once; refused, then shut for 30 days
+        let tools = fake(vec![
+            (
+                "hoi4_division_templates",
+                templates_read(&[("Infantry Division", 0)]),
+            ),
+            ("hoi4_doctrines", json!({})),
+        ]);
+        tools
+            .refuse
+            .borrow_mut()
+            .insert("hoi4_template_create".into(), "insufficient_experience");
+        let mut state = State::default();
+        for d in 0..29 {
+            let _ = step(&mut state, &tools, &plan, "l", START + d * DAY).unwrap();
+        }
+        assert_eq!(actions(&tools).len(), 1, "{:?}", actions(&tools));
+    }
+
     #[test]
     fn a_template_with_a_base_is_edited_and_renamed_and_refusals_wait() {
         let tools = fake(vec![(
@@ -16355,6 +16501,34 @@ mod tests {
         let out = step(&mut state, &tools, &plan, "l", START + 70 * DAY).unwrap();
         assert!(out.unwrap().contains("-> local_police_force_garrison"));
         assert_eq!(actions(&tools).len(), 3);
+    }
+
+    #[test]
+    fn a_refused_occupation_law_rests_as_a_game_refusal() {
+        // live1206 13:31-13:37 (mcp.stderr [step]): the ladder's change refused with
+        // invalid_target, 9 s each, sent again every 7 game days
+        let tools = fake(vec![(
+            "hoi4_occupation",
+            occupation_read("secret_police_oversight", &[(972, 10.0, 45.0)]),
+        )]);
+        tools
+            .refuse
+            .borrow_mut()
+            .insert("hoi4_occupation_law".into(), "invalid_target");
+        *tools.message.borrow_mut() = Some(
+            "State 972 shows no occupation law (not an occupied or resisting state?)",
+        );
+        let plan = json!({"occupation": {},
+            "manage": {"off": ["manpower", "stability", "equipment_fill", "resources"]}});
+        let mut state = State::default();
+        let out = step(&mut state, &tools, &plan, "l", START).unwrap().unwrap();
+        assert!(out.contains("-> local_police_force_garrison") && out.contains("false"), "{out}");
+        let sent = |t: &Fake| t.calls.borrow().iter().filter(|(n, a)| n == "hoi4_occupation_law" && a.get("request_id").is_some()).count();
+        assert_eq!(sent(&tools), 1);
+        for day in [7, 14, 21, 28] {
+            step(&mut state, &tools, &plan, "l", START + day * DAY).unwrap();
+        }
+        assert_eq!(sent(&tools), 1, "not re-sent within 30 game days");
     }
 
     fn peace_read(end_turn: bool, done: bool, points: f64) -> Value {
@@ -22367,10 +22541,49 @@ mod tests {
         let (_, d, said) = foreseen_value(3.0, 4.0, (5.0, 1.0));
         assert!((d - 5.0).abs() < 1e-9);
         assert!(
-            said.contains("foreseen need 5.0, 1.0 above today's 4.0: deficit 4.0 on 5.0 factories"),
+            said.contains(
+                "need due within 30 days 5.0, 1.0 above today's 4.0: deficit 4.0 on 5.0 factories"
+            ),
             "{said}"
         );
         assert!(worth_buying(4.0, 5.0, 0.8, 1.0, 8.0).0);
+    }
+
+    #[test]
+    fn seat301_a_buy_is_sized_on_the_present_deficit_and_the_next_30_days() {
+        // live1206 13:20:46 (game-actions plan-tj-1017/1018): rubber 2 short on 18 factories,
+        // 16 bought from the Dutch East Indies; the need foreseen half a year out (37, 19 above
+        // today's 18) sized the buy to 21 and raised the contract 16 -> 40 (5 civilian
+        // factories) on "deficit 21.0 costs about 37.0 factories of output, buying 2.40"
+        let w = world();
+        let dei = vec![seller("Dutch East Indies", 64, (16, 16), 0.0)];
+        let (value_deficit, value_factories, _) = foreseen_value(2.0, 18.0, (18.0, 0.0));
+        let buy = worth_buying(value_deficit, value_factories, 0.8, 1.0, w.block());
+        assert!(buy.0, "{}", buy.1);
+        assert!(
+            buy.1.contains("buying costs 0.80 civilian factories"),
+            "{}",
+            buy.1
+        );
+        assert_eq!(
+            trade_decide(&w, &dei, trade_size(2.0, 0.0), buy),
+            Some(TradeAct::Buy("Dutch East Indies".into(), 24, String::new())).map(|a| match a {
+                TradeAct::Buy(c, u, _) =>
+                    TradeAct::Buy(c, u, rank_sellers(&w, &dei).0[0].1.clone()),
+                o => o,
+            })
+        );
+        // a line change due within 30 days adds its need: one more contract, not the half year
+        assert_eq!(trade_size(2.0, 7.0), 9.0);
+        match trade_decide(&w, &dei, trade_size(2.0, 7.0), (true, String::new())) {
+            Some(TradeAct::Buy(_, units, _)) => assert_eq!(units, 32),
+            other => panic!("{other:?}"),
+        }
+        // the old sizing (deficit + everything foreseen) is what bought 40
+        match trade_decide(&w, &dei, 2.0 + 19.0, (true, String::new())) {
+            Some(TradeAct::Buy(_, units, _)) => assert_eq!(units, 40),
+            other => panic!("{other:?}"),
+        }
     }
 
     #[test]

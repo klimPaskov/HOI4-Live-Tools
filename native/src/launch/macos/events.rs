@@ -671,7 +671,38 @@ pub(super) fn choose(
         ));
     };
     let top = &open[at];
-    let result = click_option(process, keys, &open, at, option);
+    // NO UNCHANGED RESEND (seat 304, live1206 6 Dec 2026: news.32 refused 5 times and NSB_news.200
+    // 8 times, each the same click resent every few seconds while the window stayed open 240 h):
+    // after two refused clicks a window of one option, with only one-option windows open, is
+    // answered by its own shortcut (Return); a method that failed rests on a growing wall-clock
+    // wait instead of being sent again unchanged.
+    let ids: Vec<String> = open.iter().map(|e| e.id.clone()).collect();
+    let return_ok = option == 0 && open.iter().all(|e| e.options.len() == 1);
+    let method = match answer_plan(id, option, return_ok, &ids, std::time::Instant::now()) {
+        Method::Rest(left) => {
+            return Err(Error::new(
+                "answer_resting",
+                format!(
+                    "Event {id}: the last answers were refused unchanged ({}); the next try comes in {} s, not the same input again now",
+                    tried(id),
+                    left.as_secs()
+                ),
+            ))
+        }
+        m => m,
+    };
+    let result = match method {
+        Method::Return => press_return(process, keys, top.event),
+        _ => click_option(process, keys, &open, at, option),
+    };
+    answer_record(
+        id,
+        option,
+        method,
+        return_ok,
+        &result,
+        std::time::Instant::now(),
+    );
     // a refusal that names another event over this one is no failure of this answer
     count_answer(
         id,
@@ -679,6 +710,9 @@ pub(super) fn choose(
             .as_ref()
             .map_or_else(|e| e.code != "input_readback_failed", |_| true),
     );
+    if method == Method::Return {
+        return result;
+    }
     match result {
         Err(e) if e.code == "input_readback_failed" && open.len() > 1 => {
             // Still open with other windows up: one of them covers it. Windows with a single
@@ -894,6 +928,121 @@ fn option_bands(
     (count > 0 && inside.len() >= count).then(|| inside[inside.len() - count..].to_vec())
 }
 
+/// How an event answer is made (seat 304): the option's click, the window's own Return, or no
+/// input now (the method failed and rests).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Method {
+    Click,
+    Return,
+    Rest(std::time::Duration),
+}
+
+/// Refused answers per open event: (event, option, refused clicks, refused Returns, rests taken,
+/// no input before).
+type Tries = (String, usize, u32, u32, u32, Option<std::time::Instant>);
+static TRIES: std::sync::Mutex<Vec<Tries>> = std::sync::Mutex::new(Vec::new());
+/// The first rest after a method failed; doubled at every rest, at most REST_MAX.
+const REST_FIRST: std::time::Duration = std::time::Duration::from_secs(30);
+const REST_MAX: std::time::Duration = std::time::Duration::from_secs(480);
+
+/// The method for this answer: a click until two clicks were refused, then Return when it is safe
+/// (`return_ok`: option 0 and every open window has one option, so Return can only acknowledge a
+/// window with nothing to decide), then a rest. After a rest one click and Return again, the next
+/// rest twice as long. Events no longer open (`open`) are forgotten. Pure but for the table.
+fn answer_plan(
+    id: &str,
+    option: usize,
+    return_ok: bool,
+    open: &[String],
+    now: std::time::Instant,
+) -> Method {
+    let mut t = TRIES.lock().unwrap_or_else(|e| e.into_inner());
+    t.retain(|r| open.contains(&r.0));
+    let Some(r) = t.iter().find(|r| r.0 == id && r.1 == option) else {
+        return Method::Click;
+    };
+    if let Some(until) = r.5.filter(|u| now < *u) {
+        return Method::Rest(until - now);
+    }
+    if r.2 < 2 {
+        Method::Click
+    } else if return_ok && r.3 < 1 {
+        Method::Return
+    } else {
+        Method::Click
+    }
+}
+
+/// Note the outcome of one answer: success forgets the event; a refusal counts its method and,
+/// once the click (twice) and Return (when it was possible) failed, starts the next rest.
+fn answer_record(
+    id: &str,
+    option: usize,
+    method: Method,
+    return_ok: bool,
+    result: &Result<()>,
+    now: std::time::Instant,
+) {
+    let mut t = TRIES.lock().unwrap_or_else(|e| e.into_inner());
+    if result.is_ok() {
+        t.retain(|r| r.0 != id);
+        return;
+    }
+    // only a refused input counts: a refusal before input (no window, bad option) changes nothing
+    if !matches!(result, Err(e) if e.code == "input_readback_failed" || e.code == "event_covered") {
+        return;
+    }
+    let at = match t.iter().position(|r| r.0 == id && r.1 == option) {
+        Some(i) => i,
+        None => {
+            t.push((id.to_string(), option, 0, 0, 0, None));
+            t.len() - 1
+        }
+    };
+    let r = &mut t[at];
+    match method {
+        Method::Return => r.3 += 1,
+        _ => r.2 += 1,
+    }
+    // two refused clicks and, when it was possible, a refused Return: rest, then one click and
+    // Return again, each rest twice as long
+    if r.2 >= 2 && !(return_ok && r.3 == 0) {
+        let rest = REST_FIRST
+            .checked_mul(1u32 << r.4.min(4))
+            .unwrap_or(REST_MAX)
+            .min(REST_MAX);
+        r.5 = Some(now + rest);
+        r.4 += 1;
+        r.2 = 1;
+        r.3 = 0;
+    }
+}
+
+/// What was tried for `id`, for the refusal's words.
+fn tried(id: &str) -> String {
+    let t = TRIES.lock().unwrap_or_else(|e| e.into_inner());
+    t.iter()
+        .find(|r| r.0 == id)
+        .map_or_else(String::new, |r| format!("{} rest(s) taken", r.4))
+}
+
+/// Answer the one-option window on top by its own shortcut and wait until `event` closes.
+fn press_return(process: &dyn Process, keys: &dyn GameInput, event: u64) -> Result<()> {
+    keys.press(crate::platform::game_input::Key::Return)?;
+    wait_up_to(process, "event answered (Return)", ANSWERED_WAIT, |r, i| {
+        Ok(!open_events(r, i)?.iter().any(|e| e.event == event))
+    })
+    .map_err(|e| {
+        Error::new(
+            e.code,
+            format!(
+                "{}; pressed Return on a stack of one-option windows",
+                e.message
+            ),
+        )
+    })
+}
+
 /// ONE UNANSWERABLE EVENT NEVER REFUSES EVERY OTHER ORDER (builder 284I, w10f 1940.05-07:
 /// lar_operative_event.6 refused its answer 8 times and 'events_open' refused every other
 /// input order for 74 game days, op_france's attacks and the trains included): the failed
@@ -1025,6 +1174,110 @@ fn same_spot(a: (f64, f64), b: (f64, f64)) -> bool {
 mod tests {
     use super::*;
     use crate::memory::StringAbi;
+
+    fn refused() -> Result<()> {
+        Err(Error::new(
+            "input_readback_failed",
+            "event answered: expected game change not observed",
+        ))
+    }
+
+    /// live1206 (6 Dec 2026, mcp.stderr): news.32, one option, alone on screen, refused 5 times
+    /// 'clicked (908, 959) for option 0 of news.32 (EventWindow_News, window bottom None)', each the
+    /// same click again. Now: two clicks, then Return, then a rest; never a third identical click
+    /// at once.
+    #[test]
+    fn news_32_refused_twice_is_answered_by_return_then_rests() {
+        let id = "news.32";
+        let open = vec![id.to_string()];
+        let t0 = std::time::Instant::now();
+        let mut sent = Vec::new();
+        for k in 0..5u64 {
+            let now = t0 + std::time::Duration::from_millis(6000 * k);
+            let m = answer_plan(id, 0, true, &open, now);
+            sent.push(m);
+            if !matches!(m, Method::Rest(_)) {
+                answer_record(id, 0, m, true, &refused(), now);
+            }
+        }
+        assert_eq!(sent[0], Method::Click);
+        assert_eq!(sent[1], Method::Click);
+        assert_eq!(sent[2], Method::Return);
+        assert!(matches!(sent[3], Method::Rest(_)) && matches!(sent[4], Method::Rest(_)));
+        // after the rest: one click, then Return again, then a rest twice as long
+        let later = t0 + REST_FIRST + std::time::Duration::from_secs(20);
+        assert_eq!(answer_plan(id, 0, true, &open, later), Method::Click);
+        answer_record(id, 0, Method::Click, true, &refused(), later);
+        assert_eq!(answer_plan(id, 0, true, &open, later), Method::Return);
+        answer_record(id, 0, Method::Return, true, &refused(), later);
+        match answer_plan(id, 0, true, &open, later) {
+            Method::Rest(left) => assert!(left > REST_FIRST && left <= REST_FIRST * 2),
+            m => panic!("expected a longer rest, got {m:?}"),
+        }
+        // an answer that holds forgets it
+        answer_record(id, 0, Method::Click, true, &Ok(()), later);
+        assert_eq!(answer_plan(id, 0, true, &open, later), Method::Click);
+    }
+
+    /// live1206: NSB_news.200 refused 8 times (game-actions.jsonl NotApplied x8) while a choice
+    /// window (germany.22, stacked with news.19 for 312 h) could be on top: Return is not safe
+    /// there (it would take the choice window's first option), so after two refused clicks the
+    /// answer rests and the rests grow; at most 2 clicks a rest, never 8 unchanged in a row.
+    #[test]
+    fn nsb_news_200_under_a_choice_window_rests_without_return() {
+        let id = "NSB_news.200";
+        let open = vec![id.to_string(), "germany.22".to_string()];
+        let t0 = std::time::Instant::now();
+        let mut clicks_before_first_rest = 0;
+        let mut now = t0;
+        loop {
+            match answer_plan(id, 0, false, &open, now) {
+                Method::Click => {
+                    clicks_before_first_rest += 1;
+                    answer_record(id, 0, Method::Click, false, &refused(), now);
+                }
+                Method::Return => panic!("Return with a choice window open"),
+                Method::Rest(_) => break,
+            }
+            now += std::time::Duration::from_secs(6);
+        }
+        assert_eq!(clicks_before_first_rest, 2);
+        let mut rests = Vec::new();
+        for _ in 0..3 {
+            let Method::Rest(left) = answer_plan(id, 0, false, &open, now) else {
+                panic!("expected a rest")
+            };
+            rests.push(left);
+            now += left;
+            assert_eq!(answer_plan(id, 0, false, &open, now), Method::Click);
+            answer_record(id, 0, Method::Click, false, &refused(), now);
+        }
+        assert!(rests[1] > rests[0] && rests[2] > rests[1], "{rests:?}");
+        // a closed event is forgotten
+        assert_eq!(
+            answer_plan(id, 0, false, &["germany.22".into()], now),
+            Method::Click
+        );
+    }
+
+    /// A refusal before any input (an option the event does not have) is no refused method.
+    #[test]
+    fn a_refusal_before_input_counts_nothing() {
+        let id = "germany.55";
+        let open = vec![id.to_string()];
+        let now = std::time::Instant::now();
+        for _ in 0..3 {
+            answer_record(
+                id,
+                1,
+                Method::Click,
+                false,
+                &Err(Error::new("invalid_arguments", "no option")),
+                now,
+            );
+        }
+        assert_eq!(answer_plan(id, 1, false, &open, now), Method::Click);
+    }
     #[test]
     fn missing_peace_window_read_does_not_authorize_plan_progress() {
         struct MissingPeace;
