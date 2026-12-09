@@ -19031,6 +19031,11 @@ fn war_mission(kind: &str) -> Option<&'static str> {
 #[path = "plan_run_throughput_tests.rs"]
 mod throughput_tests;
 
+// The replay gate (coordinator 8): the executor's decisions at recorded moments of a real run.
+#[cfg(test)]
+#[path = "plan_replay.rs"]
+mod plan_replay;
+
 #[cfg(test)]
 mod tests {
     #[test]

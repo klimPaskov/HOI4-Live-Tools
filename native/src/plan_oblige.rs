@@ -205,6 +205,13 @@ impl Oblige {
 }
 
 impl Oblige {
+    /// Issue `id` was first seen open at `at` (a restart or a replay that knows the monitor's
+    /// `first_seen`): its deadlines run from then. A known issue keeps its own.
+    #[cfg(test)]
+    pub(super) fn first_seen(&mut self, id: &str, at: GameHour) {
+        self.seen.entry(id.to_string()).or_insert((at, 0));
+    }
+
     /// The responder of issue `id`'s due step ran (or was attempted and recorded): its next
     /// step falls due one deadline period later.
     pub(super) fn ran(&mut self, id: &str) {
