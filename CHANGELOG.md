@@ -10,7 +10,7 @@
   country's hidden state is refused or removed with the reason `hidden_by_fog`). Campaigns (FAIR or META) keep their
   rules and get the same observation limits.
 - **To test a mod or a scenario, switch test mode on**, by any one of: `HOI4_TEST_MODE=1` in the MCP server's
-  environment; `{"test_mode": true}` in `<run folder>/session.json`; or a standing plan whose mode is `"test"`
+  environment; `{"test_mode": true}` in `<run folder>/test_mode.json` (never write over `session.json`: it is the owned-session file; a `test_mode` key added to it is also read); or a standing plan whose mode is `"test"`
   (`_validator.mode`, `_meta.mode`, `run_spec.mode` or `_run_spec.mode`; a top-level `"mode"` only when none of those
   is set). Test mode is exactly the old default: every tool and every observation open.
 - `hoi4_overview` reports `default_mode: "play"` and the current `session_mode`; `hoi4_session` names the session
