@@ -886,6 +886,9 @@ pub struct State {
     /// sent again after 3 failures in 10 game days (w24: the same selection and research orders
     /// failed again and again).
     failures: HashMap<String, Vec<GameHour>>,
+    /// A division move the game took -> the game hour it took it (see `act`: not sent again
+    /// unchanged in that hour).
+    took: HashMap<String, GameHour>,
     /// Wall-clock second of each order's last failure (not persisted: a restart starts afresh).
     failed_wall: HashMap<String, u64>,
     /// Seconds the last failed try of each order held the input (not persisted).
@@ -1951,6 +1954,7 @@ impl Default for State {
             stop_on_failure: false,
             clock: 0,
             failures: HashMap::new(),
+            took: HashMap::new(),
             failed_wall: HashMap::new(),
             failed_cost: HashMap::new(),
             failed_run: HashMap::new(),
@@ -2230,6 +2234,11 @@ fn never_yields(tool: &str, args: &Value) -> bool {
         "hoi4_diplomacy_act" => args["action"].as_str() == Some("declare_war"),
         _ => false,
     }
+}
+
+/// The orders that move divisions between armies: sent twice unchanged, the second moves nothing.
+fn moves_divisions(tool: &str) -> bool {
+    matches!(tool, "hoi4_army_detach" | "hoi4_army_merge")
 }
 
 fn war_order(tool: &str) -> bool {
@@ -2802,6 +2811,22 @@ impl State {
                 return Ok((false, why));
             }
         }
+        // ONE REQUEST PER INTENDED ORDER (F6, c9r-l0b 9 Dec 2026: each of op_poland's three
+        // assembly detaches went out twice under consecutive ids, both Verified: the division
+        // list read after the first had not caught up, and the next step chose the same order
+        // again). A division move the game took (a detach or a merge: the same one again moves
+        // nothing) is not sent again unchanged in the same game hour: its effect is read first,
+        // in a later hour. Orders that draw (a front, an offensive) are redrawn by design when
+        // the game drops them, and stay out of this.
+        if moves_divisions(name) && self.took.get(&signature) == Some(&self.clock) {
+            self.sched.deferred = true;
+            self.last_ok = Some(false);
+            return Ok((
+                false,
+                "deferred: the game took the same order this game hour; its effect is read first"
+                    .to_string(),
+            ));
+        }
         // One lane per object in a tick: an object another lane ordered in this tick waits for
         // the next tick (it reads that order's effect then), so two lanes never act on the same
         // army, wing, line or slot in one tick. Not a failure: the ledger does not count it.
@@ -2904,6 +2929,10 @@ impl State {
             self.round.order_took(began.elapsed().as_secs_f64());
         }
         if self.last_ok == Some(true) {
+            if moves_divisions(name) {
+                self.took.retain(|_, at| *at == clock);
+                self.took.insert(signature.clone(), clock);
+            }
             // the last order of this tool the game took: a lane's due rows count their idle
             // days from it (plan_omissions `lanes_due`)
             self.done
@@ -5349,11 +5378,52 @@ fn obliged_step(
                 let l = l.filter(|l| said.as_ref() != Some(l));
                 if let Some(l) = &l {
                     state.oblige.note_outcome(&duty.id, &duty.responder, l, now);
+                    // Round 5 step 6: a new offer wakes the player (once: its own reason, D4)
+                    if let Some((_, offer)) = state.oblige.offered.get(&duty.id) {
+                        let mut evidence = duty.evidence.clone();
+                        evidence["offer"] = offer.clone();
+                        state
+                            .gave_up
+                            .push(json!({"code": "wake_player", "rule": "offer",
+                            "reason": format!("obliged:offer:{}", duty.id),
+                            "message": format!("{l}: choose with hoi4_plan set obliged.choices \
+                                (the options' `choose`), or the default runs at its hour"),
+                            "evidence": evidence}));
+                    }
                 }
                 return Ok((false, l));
             }
             Soil::Acted(l) => Some(l),
-            Soil::Nothing => None,
+            // B (c9r-l0b F10): attempted, not answered: the measured outcome says failed and
+            // the duty keeps its step (another army or kind next time)
+            Soil::Failed(l) | Soil::Unreachable(l) => {
+                let outcome = format!("attempted, failed: {l}");
+                state
+                    .issues
+                    .record_obliged(&duty.id, &duty.responder, &outcome, now);
+                state.issues.record_measure(&json!({"id": duty.id, "class": duty.class,
+                    "step": duty.step, "responder": duty.responder, "hour": now,
+                    "outcome": plan_oblige::FAILED, "effect": if l.contains("unreachable by land") {
+                        "unreachable by land: no state we control touches it (sea or air out of scope)"
+                    } else {
+                        "every kind of order refused"
+                    }}));
+                state
+                    .oblige
+                    .note_outcome(&duty.id, &duty.responder, &outcome, now);
+                return Ok((false, Some(l)));
+            }
+            Soil::Nothing(why) => {
+                if let Some(why) = why {
+                    state
+                        .issues
+                        .record_obliged(&duty.id, &duty.responder, &why, now);
+                    state
+                        .oblige
+                        .note_outcome(&duty.id, &duty.responder, &why, now);
+                }
+                None
+            }
         }
     } else {
         None
@@ -5487,13 +5557,49 @@ fn soil_step(
     duty: &plan_oblige::Duty,
 ) -> Result<Soil> {
     let Some(target) = plan_oblige::target_state(&duty.evidence) else {
-        return Ok(Soil::Nothing);
+        return Ok(Soil::Nothing(None));
     };
     let held = duty.class.starts_with(plan_oblige::SOIL_CLASS);
+    // A: another duty's army order of this game hour covers this state (one order over several
+    // states): nothing more to send for it
+    if let Some((_, line)) = state
+        .oblige
+        .covered
+        .get(&duty.id)
+        .filter(|(at, _)| *at == now)
+        .cloned()
+    {
+        state.oblige.offered.remove(&duty.id);
+        return Ok(Soil::Acted(format!("own soil {target}: in {line}")));
+    }
+    // B: a state found unreachable by land (`no_border`) stays due without land orders for a
+    // hold period (its last outcome says why); nothing is sent for it meanwhile
+    if state
+        .oblige
+        .unreachable
+        .get(&target)
+        .is_some_and(|until| now < *until)
+    {
+        return Ok(Soil::Offered(None));
+    }
     // D8: the options were offered and the player's choice window is still open with no choice:
-    // nothing to read or send until a choice arrives or the window closes
-    let choice = plan_oblige::soil_choice(plan, duty);
-    let window = plan_oblige::choice_hours(plan);
+    // nothing to read or send until a choice arrives or the window closes. D (c9r-l0b F13): the
+    // window is cut to what the deadline leaves once the due states' orders are counted at the
+    // game's measured pace (a 12-hour window lasted a few wall seconds live and no reader met it)
+    // Round 5 step 6: a choice already carried out for an earlier appearance of this key is
+    // spent (the plan keeps its line; this appearance gets its own choice)
+    let spent_key = |c: &str| format!("{}={c}", text(&duty.evidence["key"]));
+    let choice = plan_oblige::soil_choice(plan, duty).filter(|c| {
+        state
+            .oblige
+            .spent
+            .get(&spent_key(c))
+            .is_none_or(|id| *id == duty.id)
+    });
+    let per_sequence = state
+        .oblige
+        .hours_per_sequence(plan_speed::day_ms_now(state, plan));
+    let window = state.oblige.soil_window(plan, &duty.id, now, per_sequence);
     if choice.is_none()
         && state
             .oblige
@@ -5503,13 +5609,6 @@ fn soil_step(
     {
         return Ok(Soil::Offered(None));
     }
-    // the input of this tick went to a more urgent duty: a land order that needs it waits whole
-    // (no army committed, no air sent without it) for its own input turn
-    let land_tool = if held {
-        "hoi4_army_front"
-    } else {
-        "hoi4_army_move"
-    };
     let me = match plan["war"]["me"].as_str() {
         Some(t) => t.to_string(),
         None => text(&tools.call("hoi4_overview", &json!({}))?["player"]).to_string(),
@@ -5538,21 +5637,24 @@ fn soil_step(
             e.insert((x, z));
         }
     }
-    // the states beside the target the game names (an enemy-held own state's own neighbours)
-    let beside: Vec<i64> = list(&wars, "enemy_held_adjacent_states")
-        .iter()
-        .chain(list(&wars, "occupied_own_states").iter())
-        .filter(|r| r["state_id"].as_i64() == Some(target))
-        .flat_map(|r| {
-            r["adjacent_own_states"]
-                .as_array()
-                .cloned()
-                .unwrap_or_default()
-        })
-        .filter_map(|v| v.as_i64())
-        .collect();
+    // the states beside a state the game names (an enemy-held own state's own neighbours)
+    let beside_of = |s: i64| -> Vec<i64> {
+        list(&wars, "enemy_held_adjacent_states")
+            .iter()
+            .chain(list(&wars, "occupied_own_states").iter())
+            .filter(|r| r["state_id"].as_i64() == Some(s))
+            .flat_map(|r| {
+                r["adjacent_own_states"]
+                    .as_array()
+                    .cloned()
+                    .unwrap_or_default()
+            })
+            .filter_map(|v| v.as_i64())
+            .collect()
+    };
+    let beside = beside_of(target);
     let reserve = strings(&plan["war"], "reserve");
-    let skip = |name: &str| -> bool {
+    let skip_for = |state: &State, name: &str, target: i64| -> bool {
         reserve.iter().any(|r| r == name)
             || state.inv_owned.contains_key(name)
             || state
@@ -5564,7 +5666,8 @@ fn soil_step(
                 .committed
                 .get(name)
                 .is_some_and(|(s, until)| *s != target && now < *until)
-            // D3: an army whose order here was measured without effect is not sent here again
+            // D3: an army whose order here was measured without effect (or refused: B) is not
+            // sent here again
             || state
                 .oblige
                 .failed_with
@@ -5574,12 +5677,46 @@ fn soil_step(
             || (state.war_cool.get(name).is_some_and(|until| now < *until)
                 && !state.oblige.committed.get(name).is_some_and(|(s, _)| *s == target))
     };
-    // D8: the options are the armies the order invariants allow (`skip`), nearest first; the
-    // executor's default is the first. A choice the invariants refuse is no choice.
-    let ranked = plan_oblige::ranked_armies(&roster, &pos, target, &beside, &skip);
-    let Some((default, _)) = ranked.first().cloned() else {
-        return Ok(Soil::Nothing);
+    // D8: the options are the armies the order invariants allow (`skip`), nearest first. C
+    // (c9r-l0b F9): the executor's default is the nearest army that is not already the default
+    // of GROUP_STATES other open offers (one army's order covers at most that many states); one
+    // army was the default of all nineteen states live
+    let ranked = plan_oblige::ranked_armies(&roster, &pos, target, &beside, &|n: &str| {
+        skip_for(state, n, target)
+    });
+    if ranked.is_empty() {
+        let fielded = list(&roster, "armies")
+            .iter()
+            .filter(|a| a["division_count"].as_i64().unwrap_or(0) > 0)
+            .count();
+        return Ok(Soil::Nothing(Some(format!(
+            "no army can reach own state {target}: {fielded} fielded armies, none placed on the \
+             map near it or free of a reserve, a landing, volunteers, another duty or a refused \
+             order here"
+        ))));
+    }
+    let open_due: HashSet<&str> = state
+        .oblige
+        .soil_due
+        .iter()
+        .map(|(i, _)| i.as_str())
+        .filter(|i| !state.oblige.covered.contains_key(*i))
+        .collect();
+    let load = |army: &str| {
+        state
+            .oblige
+            .offered
+            .iter()
+            .filter(|(i, _)| *i != &duty.id && open_due.contains(i.as_str()))
+            .filter(|(_, (_, o))| o["default"].as_str() == Some(army))
+            .count()
     };
+    let default = ranked
+        .iter()
+        .find(|(a, _)| load(a) < plan_oblige::group_states(plan))
+        .unwrap_or(&ranked[0])
+        .0
+        .clone();
     let first_offer = !state.oblige.offered.contains_key(&duty.id);
     let offered_at = state
         .oblige
@@ -5627,7 +5764,74 @@ fn soil_step(
         }
         _ => default,
     };
-    if waits_for_input(state, land_tool) {
+    // A (c9r-l0b: 2 of 19 held states ordered in 10 game days, one state an input sequence and
+    // about 16 game hours a sequence): the army's order covers the other due own states nearest
+    // it, up to GROUP_STATES, in the same input sequence (an area defence over them); a state
+    // whose player chose another army keeps its own order
+    let mut members: Vec<(f64, String, i64)> = state
+        .oblige
+        .soil_due
+        .iter()
+        .filter(|(i, s)| *i != duty.id && *s != target && open_due.contains(i.as_str()))
+        .filter(|(i, _)| {
+            let key = state
+                .issues
+                .open
+                .iter()
+                .find(|o| o["id"].as_str() == Some(i.as_str()))
+                .map(|o| text(&o["key"]).to_string())
+                .unwrap_or_default();
+            let chosen = &plan["obliged"]["choices"];
+            let c = if chosen[key.as_str()].is_null() {
+                &chosen[i.as_str()]
+            } else {
+                &chosen[key.as_str()]
+            };
+            c.as_str()
+                .or_else(|| c["army"].as_str())
+                .is_none_or(|c| c == army)
+        })
+        .filter_map(|(i, s)| {
+            let d = plan_oblige::ranked_armies(&roster, &pos, *s, &beside_of(*s), &|n: &str| {
+                n != army || skip_for(state, n, *s)
+            })
+            .first()
+            .map(|(_, d)| *d)?;
+            Some((d, i.clone(), *s))
+        })
+        .collect();
+    // only states near the state itself (one region of the map, not the army's other side: an
+    // army in Silesia is no answer for an exclave across the enemy)
+    let reach = plan_oblige::GROUP_SPACINGS * plan_oblige::state_spacing(&pos);
+    let at = pos.get(&target).copied();
+    members.retain(|m| match (at, pos.get(&m.2)) {
+        (Some((x, z)), Some((mx, mz))) => (x - mx).hypot(z - mz) <= reach,
+        _ => false,
+    });
+    members.sort_by(|a, b| a.0.total_cmp(&b.0));
+    members.truncate(plan_oblige::group_states(plan) - 1);
+    let group: Vec<i64> = std::iter::once(target)
+        .chain(members.iter().map(|m| m.2))
+        .collect();
+    // B (c9r-l0b F10): the kinds of order in one input sequence, the next tried at once when the
+    // game refuses one. A group: the army's area defence over its states (a front takes the
+    // place of an area defence on the same army, so a group gets the one order that covers it).
+    // A held state: the front toward its occupier; refused as `front_not_offered`, the army
+    // holds the own states the tool names as facing it (an area defence) and moves into the
+    // state from there; refused as `no_border` (no land we control touches it) it is unreachable
+    // by land; any other refusal, a move into it (a plain move attacks what stands there), then
+    // an area defence on it. A threatened state: a move into it, then an area defence on it.
+    let lead_tool = if group.len() > 1 {
+        "hoi4_army_area_defense"
+    } else if held {
+        "hoi4_army_front"
+    } else {
+        "hoi4_army_move"
+    };
+    let on_lead = json!({"army": army, "state_id": target});
+    // the input of this tick went to a more urgent duty: a land order that needs it waits whole
+    // (no army committed, no air sent without it) for its own input turn
+    if waits_for_input(state, lead_tool) {
         return Ok(Soil::Waits);
     }
     let released = state.op_owned.get(&army).cloned();
@@ -5636,39 +5840,127 @@ fn soil_step(
         .oblige
         .committed
         .insert(army.clone(), (target, now + plan_oblige::OBLIGED_HOLD));
+    let began = std::time::Instant::now();
     let mut said: Vec<String> = Vec::new();
-    if held {
-        let (ok, w) = state.act(
-            tools,
-            lease,
-            "hoi4_army_front",
-            json!({"army": army, "state_id": target}),
-            "of",
-        )?;
-        said.push(format!("front {army} -> {target}: {ok} {w}"));
+    let send = |state: &mut State, tool: &str, args: Value, said: &mut Vec<String>| {
+        let tag = match tool {
+            "hoi4_army_front" => "of",
+            "hoi4_army_move" => "om",
+            "hoi4_army_plan" => "ox",
+            _ => "od",
+        };
+        let on = if tool == "hoi4_army_area_defense" {
+            args["states"].to_string()
+        } else {
+            target.to_string()
+        };
+        let (ok, w) = state.act(tools, lease, tool, args, tag)?;
+        said.push(format!(
+            "{} {army} -> {on}: {ok} {w}",
+            tool.trim_start_matches("hoi4_army_")
+        ));
+        Ok::<(bool, bool, String), Error>((ok, w.starts_with("deferred"), w))
+    };
+    let mut covered_all = false;
+    let mut answered = false;
+    let mut stop = false;
+    let mut unreachable: Option<String> = None;
+    if group.len() > 1 {
+        let area = json!({"army": army, "states": group});
+        let (ok, deferred, _) = send(state, "hoi4_army_area_defense", area, &mut said)?;
+        answered = ok;
+        covered_all = ok;
+        stop = deferred;
+    }
+    if !answered && !stop && held {
+        let (ok, deferred, w) = send(state, "hoi4_army_front", on_lead.clone(), &mut said)?;
+        stop = deferred;
         if ok {
-            let (ok, w) = state.act(
-                tools,
-                lease,
+            answered = true;
+            send(
+                state,
                 "hoi4_army_plan",
                 json!({"army": army, "execute": true}),
-                "ox",
+                &mut said,
             )?;
-            said.push(format!("execute {army}: {ok} {w}"));
+        } else if w.starts_with("no_border:") || w.contains(": no_border:") {
+            unreachable = Some(w);
+            stop = true;
+        } else if w.starts_with("front_not_offered:") || w.contains(": front_not_offered:") {
+            let facing: Vec<i64> = plan_oblige::facing_states(&w)
+                .into_iter()
+                .filter(|s| *s != target)
+                .take(8)
+                .collect();
+            if !facing.is_empty() {
+                let area = json!({"army": army, "states": facing});
+                stop = send(state, "hoi4_army_area_defense", area, &mut said)?.1;
+            }
         }
+    }
+    if !answered && !stop {
+        let (ok, deferred, _) = send(state, "hoi4_army_move", on_lead.clone(), &mut said)?;
+        answered = ok;
+        stop = deferred;
+    }
+    if !answered && !stop && group.len() == 1 && unreachable.is_none() {
+        let area = json!({"army": army, "states": [target]});
+        answered = send(state, "hoi4_army_area_defense", area, &mut said)?.0;
+    }
+    state.oblige.note_sequence(began.elapsed().as_secs_f64());
+    // Round 5 step 6: the offer is answered (the player's choice or the default at its time):
+    // it leaves the plan state and the wake; a choice carried out is spent
+    state.oblige.offered.remove(&duty.id);
+    if choice.as_deref() == Some(army.as_str()) {
+        state.oblige.spent.insert(spent_key(&army), duty.id.clone());
+    }
+    let from = released
+        .filter(|op| !op.starts_with("volunteers:"))
+        .map(|op| format!(" (released from {op})"))
+        .unwrap_or_default();
+    let by = if choice.as_deref() == Some(army.as_str()) {
+        " (the player's choice)"
     } else {
-        let (ok, w) = state.act(
-            tools,
-            lease,
-            "hoi4_army_move",
-            json!({"army": army, "state_id": target}),
-            "om",
-        )?;
-        said.push(format!("move {army} -> {target}: {ok} {w}"));
+        " (default)"
+    };
+    if let Some(why) = unreachable.filter(|_| !answered) {
+        // no land we control touches the state: no army reaches it by land (a landing by sea or
+        // air is outside the own-soil duty); it stays due, its land orders held a hold period,
+        // and the wake shows it as unreachable by land
+        state.oblige.committed.remove(&army);
+        state
+            .oblige
+            .unreachable
+            .insert(target, now + plan_oblige::OBLIGED_HOLD);
+        return Ok(Soil::Unreachable(format!(
+            "own soil {target}: unreachable by land ({why}); a landing by sea or air is outside \
+             the own-soil duty"
+        )));
+    }
+    if !answered {
+        // every kind refused: attempted, not answered; this army is not sent here again and the
+        // state stays due for another
+        state.oblige.committed.remove(&army);
+        state
+            .oblige
+            .failed_with
+            .entry(target)
+            .or_default()
+            .push(army.clone());
+        return Ok(Soil::Failed(format!(
+            "own soil {target}: {army}{from}{by}: {}",
+            said.join("; ")
+        )));
     }
     state
         .war_cool
         .insert(army.clone(), now + plan_oblige::OBLIGED_HOLD);
+    if covered_all {
+        let line = format!("{army}'s area defence over {group:?} (with {})", duty.id);
+        for (_, id, _) in &members {
+            state.oblige.covered.insert(id.clone(), (now, line.clone()));
+        }
+    }
     // the air over the state: the wings standing by (the offer's)
     {
         let (fighters, cas) = wings;
@@ -5689,15 +5981,6 @@ fn soil_step(
             ));
         }
     }
-    let from = released
-        .filter(|op| !op.starts_with("volunteers:"))
-        .map(|op| format!(" (released from {op})"))
-        .unwrap_or_default();
-    let by = if choice.as_deref() == Some(army.as_str()) {
-        " (the player's choice)"
-    } else {
-        " (default)"
-    };
     Ok(Soil::Acted(format!(
         "own soil {target}: {army}{from}{by}: {}",
         said.join("; ")
@@ -5744,8 +6027,13 @@ enum Soil {
     Acted(String),
     /// its land order needs the input another duty has in this tick
     Waits,
-    /// no state or no army to act on (the war lane, if any, answers instead)
-    Nothing,
+    /// no state or no army to act on (the war lane, if any, answers instead), with the reason
+    /// no army can reach the state when there is one
+    Nothing(Option<String>),
+    /// B: every kind of order was refused: attempted, not answered (the state stays due)
+    Failed(String),
+    /// B: no land we control touches the state (`no_border`): unreachable by land, still due
+    Unreachable(String),
     /// D8: options offered, the player's choice window open; the line to say, if new
     Offered(Option<String>),
 }
@@ -5955,6 +6243,8 @@ fn issue_lanes_from(
     // a later tick at the same step (`Sched::input_yield`). The orders by command share the
     // tick's time budget, counted without the input sequence's own seconds.
     let mut duties = state.oblige.due(plan, &open, now);
+    state.oblige.note_tick(now);
+    state.oblige.covered.retain(|_, (at, _)| *at == now);
     let wars = if duties.is_empty() && state.oblige.pending.is_empty() {
         Value::Null
     } else {
@@ -5979,15 +6269,40 @@ fn issue_lanes_from(
     if !duties.is_empty() {
         plan_oblige::by_urgency(&mut duties, &wars);
     }
+    // A: the own-soil duties due now, most urgent first (a group order picks its states here)
+    state.oblige.soil_due = duties
+        .iter()
+        .filter(|d| {
+            plan_oblige::SOIL_CLASSES
+                .iter()
+                .any(|c| d.class.starts_with(c))
+        })
+        .filter_map(|d| Some((d.id.clone(), plan_oblige::target_state(&d.evidence)?)))
+        .collect();
     let mut cheap = Duration::ZERO;
     let mut input_used = false;
     let outer = (state.sched.input_yield, state.sched.input_probe);
     let mut acted: Vec<String> = Vec::new();
+    // A (c9r-l0b: 20 own states in five regions, about 16 game hours a tick): an own state whose
+    // order would come after its deadline if it waited for the next tick joins this tick's input
+    // sequence (the ration is one sequence a tick; a deadline that falls before the next tick
+    // is the sequence's own)
+    // (the game hours between two ticks as measured; none before the second tick)
+    let per_tick = state.oblige.tick_hours;
     for duty in duties {
         let before = input_calls();
         let yielded = state.sched.yielded;
         let started = std::time::Instant::now();
-        if input_used {
+        let last_call = plan_oblige::SOIL_CLASSES
+            .iter()
+            .any(|c| duty.class.starts_with(c))
+            && {
+                // not yet past it (an issue already overdue, a restart's, waits its turn by
+                // urgency like the rest)
+                let by = state.oblige.due_by(plan, &duty.id, now);
+                per_tick > 0.0 && by > now && (by as f64) <= now as f64 + per_tick
+            };
+        if input_used && !last_call {
             state.sched.input_yield = true;
             state.sched.input_probe = true;
         }

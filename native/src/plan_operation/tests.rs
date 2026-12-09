@@ -43,6 +43,9 @@ struct Game {
     calls: RefCell<Vec<(String, Value)>>,
     /// the roster does not show a stop (a read taken before the stop landed)
     stale_stop: RefCell<bool>,
+    /// hoi4_supply does not show a detach yet (a read taken before the move landed: the live
+    /// in-process division list lagged the verified detach, c9r-l0b F6)
+    stale_detach: RefCell<bool>,
     /// every front drawn as a segment (`from_state`) refused
     refuse_segment: RefCell<bool>,
     /// the own states on the Polish border, as hoi4_wars lists them (none when empty)
@@ -96,6 +99,7 @@ impl Game {
             graph: RefCell::new(None),
             calls: RefCell::new(vec![]),
             stale_stop: RefCell::new(false),
+            stale_detach: RefCell::new(false),
             refuse_segment: RefCell::new(false),
             own_border: RefCell::new(vec![]),
             battles: RefCell::new(None),
@@ -332,7 +336,8 @@ impl Tools for Game {
                     }
                 };
                 let ids = strings(args, "divisions");
-                for d in self.divs.borrow_mut().iter_mut() {
+                let stale = *self.stale_detach.borrow();
+                for d in self.divs.borrow_mut().iter_mut().filter(|_| !stale) {
                     if ids.contains(&d.0) {
                         d.1 = into.clone();
                     }
@@ -1022,6 +1027,43 @@ fn a_mobile_formation_gathers_its_templates_from_the_other_armies_but_not_from_a
     burst(&mut state, &game, &plan, START + DAY / 4 + 1);
     assert!(!game.orders().iter().any(|(n, _)| n == "hoi4_army_rename"));
     assert_eq!(resolve(&state, "Schnell"), "Army 9");
+}
+
+/// F6 (c9r-l0b, 9 Dec 2026): each of op_poland's three assembly detaches went out twice under
+/// consecutive request ids, both Verified: the division list read after the first did not show
+/// it yet, and the next step chose the same order again. An order the game took is not sent
+/// again unchanged in the same game hour; its effect is read first.
+#[test]
+fn f6_a_taken_detach_is_not_sent_again_while_the_reads_lag_it() {
+    let game = Game::new();
+    let d = |id: &str, army: &str, t: &str| (id.to_string(), army.to_string(), t.to_string());
+    *game.divs.borrow_mut() = vec![
+        d("d1", "Mitte", "Pz"),
+        d("d2", "Mitte", "Inf"),
+        d("d3", "WestA", "Pz"),
+        d("d4", "WestA", "Pz"),
+        d("d5", "WestA", "Inf"),
+    ];
+    *game.stale_detach.borrow_mut() = true;
+    let mut plan = plan();
+    plan["operations"][0]["formations"][2] = json!({"army": "Schnell", "role": "mobile",
+        "divisions": {"Pz": 4}, "front": {"enemy": "POL", "own_states": [67]},
+        "offensive": {"axis": [67, 10], "target_line": [10]}});
+    let mut state = State::default();
+    burst(&mut state, &game, &plan, START);
+    let detaches: Vec<Value> = game
+        .orders()
+        .into_iter()
+        .filter(|(n, _)| n == "hoi4_army_detach")
+        .map(|(_, a)| a)
+        .collect();
+    let mut once = detaches.clone();
+    once.dedup();
+    assert!(!detaches.is_empty());
+    assert_eq!(
+        detaches, once,
+        "the same detach was sent twice: {detaches:?}"
+    );
 }
 
 #[test]

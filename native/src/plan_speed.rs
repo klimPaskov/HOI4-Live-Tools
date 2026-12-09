@@ -131,6 +131,19 @@ fn day_ms(state: &State, speed: i64) -> f64 {
         .unwrap_or(DAY_MS_DEFAULT[(speed.clamp(1, 5) - 1) as usize]) as f64
 }
 
+/// Real milliseconds a game day lasts at the speed the game last read running at (measured, else
+/// the default), or at the plan's war speed before any running read (own-soil pacing, plan_oblige
+/// `hours_per_sequence`).
+pub(super) fn day_ms_now(state: &State, plan: &Value) -> f64 {
+    let speed = state
+        .done
+        .get("spdw:read_speed")
+        .copied()
+        .filter(|s| (1..=5).contains(s))
+        .unwrap_or_else(|| wanted(plan, "war"));
+    day_ms(state, speed)
+}
+
 /// The day length the heavy weight is judged by at game speed `speed` (plan_run.rs
 /// HEAVY_GAME_DAYS): the measured one, kept within half and twice this Mac's film179 measure, so
 /// one bad sample (a read gap while the game stalled) cannot make every action minor or heavy.
