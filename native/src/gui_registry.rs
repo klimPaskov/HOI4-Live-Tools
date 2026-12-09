@@ -4,11 +4,9 @@
 //! collection and owning container. This helper only joins its parallel GNU
 //! string array; it does not treat a text registry as a generic widget tree.
 //! No global fallback, persistent cache, geometry or input authority is supplied.
-// GNU string semantics follow the derived memory.rs reader.
-// MIT notice in ../LICENSE.clausewitz, origin in ../PROVENANCE.md.
 use crate::{
     error::{Error, Result},
-    memory::{Reader, StringAbi},
+    memory::{gnu_payload, GnuPayload, Reader, StringAbi, GNU_STRING_SIZE},
 };
 
 const MAX_NAMES: usize = 256;
@@ -47,32 +45,30 @@ pub(crate) fn lookup(
     let names = if count == 0 {
         Vec::new()
     } else {
-        r.read(data, count * 32)?
+        r.read(data, count * GNU_STRING_SIZE)?
     };
     let mut selected = None;
-    for (index, bytes) in names.chunks_exact(32).enumerate() {
-        let address = data + index as u64 * 32;
-        let pointer = u64::from_le_bytes(bytes[..8].try_into().unwrap());
-        let size = u64::from_le_bytes(bytes[8..16].try_into().unwrap());
-        if size > name_limit as u64 || (pointer == address + 16 && size > 15) {
-            return Err(Error::new("invalid_string", "Invalid bounded GUI name"));
-        }
-        let heap;
-        let payload: &[u8] = if pointer == address + 16 {
-            &bytes[16..16 + size as usize]
-        } else if size == 0 {
-            &[]
-        } else {
-            heap = r.read(pointer, size as usize)?;
-            &heap
+    for ((index, object), value) in names.chunks_exact(GNU_STRING_SIZE).enumerate().zip(values) {
+        let at = data + (index * GNU_STRING_SIZE) as u64;
+        let external;
+        let text: &[u8] = match gnu_payload(object, at, 1, name_limit) {
+            None => return Err(Error::new("invalid_string", "Invalid bounded GUI name")),
+            Some(GnuPayload::Local(range)) => &object[range],
+            Some(GnuPayload::Remote { bytes: 0, .. }) => &[],
+            Some(GnuPayload::Remote { address, bytes }) => {
+                external = r.read(address, bytes)?;
+                &external
+            }
         };
-        let name = std::str::from_utf8(payload)
+        let name = std::str::from_utf8(text)
             .map_err(|_| Error::new("invalid_string", "Invalid UTF-8 GUI name"))?;
-        if name == key && selected.replace(values[index]).is_some() {
+        if name == key && selected.replace(*value).is_some() {
             return Err(invalid("Ambiguous requested GUI name"));
         }
     }
-    if (count != 0 && r.read(data, count * 32)? != names) || r.read(names_header, 16)? != header {
+    if (count != 0 && r.read(data, count * GNU_STRING_SIZE)? != names)
+        || r.read(names_header, 16)? != header
+    {
         return Err(Error::new("torn_read", "GUI name registry changed"));
     }
     Ok(selected)
