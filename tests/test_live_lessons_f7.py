@@ -81,5 +81,24 @@ class LiveLessons(unittest.TestCase):
         self.assertFalse([it for it in mon.det.issues.values() if it.get("hand")])
 
 
+class OneDeadlineSource(unittest.TestCase):
+    """The class deadline has one source, issue_rules.RULES (with its reason); every issues_open.json
+    row carries it as deadline_days for the executor's obliged steps (proposal in STATE.md)."""
+
+    def test_issues_open_rows_carry_the_class_deadline(self):
+        from hoi4_live.observe import issue_rules as R
+        tmp = tempfile.mkdtemp()
+        try:
+            det = Detector(tmp)
+            det.snapshot({"date": "1940.09.03.06", "utc": 0, "wars": {"at_war": True, "states_controlled": [1]},
+                          "findings": [{"code": "own_state_enemy_held", "subject": "75", "text": "x"}]}, [])
+            det.flush()
+            with open(os.path.join(tmp, "issues_open.json"), encoding="utf-8") as f:
+                row = json.load(f)["issues"][0]
+            self.assertEqual(row["deadline_days"], R.deadline_days("own_state_enemy_held", True)[0])
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+
+
 if __name__ == "__main__":
     unittest.main()

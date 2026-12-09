@@ -153,7 +153,8 @@ class Detector:
                   "subject": subject, "text": text, "numbers": numbers or {}, "lane": lane, "tool": tool,
                   "origin": origin, "first_seen": self.date, "last_seen": self.date, "seen": 1,
                   "deadline": date_of_days(self.days + days) if self.days is not None else None,
-                  "deadline_reason": f"{days} game day(s): {why}", "state": "open", "acts": 0,
+                  "deadline_reason": f"{days} game day(s): {why}", "deadline_days": days, "state": "open",
+                  "acts": 0,
                   "tried": [], "recurrences": 0, "overdue": False, "escalate": escalate,
                   "first_days": self.days, "exec_acts_at_open": self.exec_acts}
             if self._hand:
@@ -178,6 +179,7 @@ class Detector:
             days, why = R.deadline_days(code, self.at_war)
             it["first_days"], it["exec_acts_at_open"], it["stale"] = self.days, self.exec_acts, False
             it["deadline"] = date_of_days(self.days + days) if self.days is not None else None
+            it["deadline_days"] = days
             self._lesson(it)
             self._emit("recurred", it, recurrences=it["recurrences"])
         return it
@@ -798,7 +800,8 @@ class Detector:
         _atomic(os.path.join(self.out, "issues_open.json"), json.dumps({
             "date": self.date, "at_war": self.at_war,
             "issues": [dict({k: i.get(k) for k in ("id", "key", "code", "class", "severity", "lane", "tool", "actor",
-                                                    "first_seen", "deadline", "deadline_reason", "overdue", "state",
+                                                    "first_seen", "deadline", "deadline_days", "deadline_reason",
+                                                    "overdue", "state",
                                                     "text", "lesson", "packet", "answer", "no_effect")},
                             cause=(i.get("numbers") or {}).get("code"))
                        for i in rows[:60]]}, ensure_ascii=False, indent=1))
