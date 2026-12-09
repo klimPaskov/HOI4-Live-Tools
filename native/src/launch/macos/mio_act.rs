@@ -2270,9 +2270,6 @@ pub(super) fn call(
                     };
                     let st = super::inproc_mio::step(org, i, org.points)
                         .map_err(|(c, msg)| Error::new(c, msg))?;
-                    let t = match st {
-                        super::inproc_mio::Step::Unlock(t) | super::inproc_mio::Step::Queue(t) => t,
-                    };
                     let posts = vec![(
                         super::inproc_mio::trait_request(org, st)?,
                         format!("trait {i} now"),

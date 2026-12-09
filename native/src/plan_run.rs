@@ -24376,11 +24376,15 @@ mod tests {
                 war,
             }
         }
+        /// Orders of `tool` (the MIO module-tree read, `list: true`, carries a request id but
+        /// is a read: seat 299, cut17).
         fn sent(&self, tool: &str) -> usize {
             self.calls
                 .borrow()
                 .iter()
-                .filter(|(n, a)| n == tool && a.get("request_id").is_some())
+                .filter(|(n, a)| {
+                    n == tool && a.get("request_id").is_some() && a["list"] != json!(true)
+                })
                 .count()
         }
     }

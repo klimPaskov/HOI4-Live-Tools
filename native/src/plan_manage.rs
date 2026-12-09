@@ -3186,7 +3186,11 @@ fn occupation_step(
         now,
         "occchange",
         "x",
-        if ok { change_days * DAY } else { refusal_rest(&why) },
+        if ok {
+            change_days * DAY
+        } else {
+            refusal_rest(&why)
+        },
     );
     note(
         state,
@@ -16515,15 +16519,25 @@ mod tests {
             .refuse
             .borrow_mut()
             .insert("hoi4_occupation_law".into(), "invalid_target");
-        *tools.message.borrow_mut() = Some(
-            "State 972 shows no occupation law (not an occupied or resisting state?)",
-        );
+        *tools.message.borrow_mut() =
+            Some("State 972 shows no occupation law (not an occupied or resisting state?)");
         let plan = json!({"occupation": {},
             "manage": {"off": ["manpower", "stability", "equipment_fill", "resources"]}});
         let mut state = State::default();
-        let out = step(&mut state, &tools, &plan, "l", START).unwrap().unwrap();
-        assert!(out.contains("-> local_police_force_garrison") && out.contains("false"), "{out}");
-        let sent = |t: &Fake| t.calls.borrow().iter().filter(|(n, a)| n == "hoi4_occupation_law" && a.get("request_id").is_some()).count();
+        let out = step(&mut state, &tools, &plan, "l", START)
+            .unwrap()
+            .unwrap();
+        assert!(
+            out.contains("-> local_police_force_garrison") && out.contains("false"),
+            "{out}"
+        );
+        let sent = |t: &Fake| {
+            t.calls
+                .borrow()
+                .iter()
+                .filter(|(n, a)| n == "hoi4_occupation_law" && a.get("request_id").is_some())
+                .count()
+        };
         assert_eq!(sent(&tools), 1);
         for day in [7, 14, 21, 28] {
             step(&mut state, &tools, &plan, "l", START + day * DAY).unwrap();
@@ -22495,12 +22509,20 @@ mod tests {
             trade_short_key(&res, Some(&sh), Some(&table), &none),
             trade_short_key(&res, Some(&sh), Some(&table), &due)
         );
-        // 04.11: the foreseen need is 5 (one more artillery factory due): 3 + 1 on 5 factories
-        // loses 1.0 factories of output against 0.80: bought; the first seller refuses
-        state
-            .manage
-            .trade_foresee
-            .insert("tungsten".into(), (5.0, 1.0));
+        // 1937.01.01: the fifth factory runs (needed 5): 4 short on 5 factories loses 1.0
+        // factories of output against 0.80: bought; the first seller refuses. (Seat 301, cut17:
+        // a buy is sized and valued on the present deficit and the rows due within 30 days, no
+        // longer on the need foreseen beyond them, so the moment is the one the factory ran.)
+        tools.replies.borrow_mut().insert(
+            "hoi4_resources".into(),
+            json!({"resources": {"tungsten": {"shortage": {"short": true, "deficit": 4.0}}},
+                   "fuel": {"ratio": 0.9}}),
+        );
+        tools.replies.borrow_mut().insert(
+            "hoi4_production_shortages".into(),
+            json!({"lines": [{"equipment": "artillery_equipment_1", "factories": 5,
+                              "short_of": ["tungsten"]}]}),
+        );
         state.unskip("mtradej", "x");
         tools
             .refuse
