@@ -39,6 +39,7 @@ pub mod resident;
 pub mod screenshot;
 pub(crate) mod script;
 pub mod session_mode;
+pub mod visibility;
 pub mod spectator;
 mod target_node;
 pub mod tech_tree;

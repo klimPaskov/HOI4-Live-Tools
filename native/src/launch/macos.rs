@@ -2970,9 +2970,10 @@ impl MacClock {
                     allowed(args, &["op", "holder", "seconds"])?;
                     let token = nonce()?;
                     let holder = string(args, "holder")?;
-                    // a testing session takes any client name; a campaign keeps its controller
+                    // a session outside a campaign (testing or play) takes any client name; a
+                    // campaign keeps its controller
                     if crate::session_mode::of(self.plan_path().as_deref()).kind
-                        == crate::session_mode::Kind::Testing
+                        != crate::session_mode::Kind::Campaign
                     {
                         authority.adopt_holder(holder, std::time::Instant::now())?;
                     }
