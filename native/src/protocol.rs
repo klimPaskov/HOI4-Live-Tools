@@ -131,7 +131,11 @@ pub(crate) fn focus_content(
 /// The session kind for the visibility rule, read at most once a second (the plan file and the
 /// test-mode switch; session_mode.rs).
 fn session_kind(commands: Option<&dyn Commands>) -> crate::session_mode::Kind {
-    type Seen = (Option<std::path::PathBuf>, Instant, crate::session_mode::Kind);
+    type Seen = (
+        Option<std::path::PathBuf>,
+        Instant,
+        crate::session_mode::Kind,
+    );
     static SEEN: std::sync::Mutex<Option<Seen>> = std::sync::Mutex::new(None);
     let path = commands.and_then(|c| c.plan_path());
     let mut seen = SEEN.lock().unwrap_or_else(|p| p.into_inner());
@@ -667,7 +671,12 @@ impl Server {
         crate::visibility::reduce(name, &mut out, player.as_deref())?;
         Ok(out)
     }
-    fn call_unscoped(&self, name: &str, args: &Value, commands: Option<&dyn Commands>) -> Result<Value> {
+    fn call_unscoped(
+        &self,
+        name: &str,
+        args: &Value,
+        commands: Option<&dyn Commands>,
+    ) -> Result<Value> {
         // the date gate follows the session: a testing session reads the loaded game's own
         // calendar, a campaign keeps the verified window (calendar.rs); plan file only, no
         // process access here
@@ -888,8 +897,7 @@ impl Server {
                 let mut report = crate::focus_rules::live::report(&catalog, &facts, &focuses, wars);
                 // bridge c9 slice 2: the game's own "can start" and its reason, asked through the in-process module
                 // (nothing posted), is the go/no-go where it answers; the script reading stays the fallback
-                let answers =
-                    crate::launch::macos::focus_game_answers(self.process()?, &focuses);
+                let answers = crate::launch::macos::focus_game_answers(self.process()?, &focuses);
                 crate::launch::macos::merge_focus_answers(&mut report, answers);
                 Ok(report)
             }
@@ -1986,8 +1994,7 @@ impl Server {
                 if crate::analytics_bridge::is_analytics(name)
                     && crate::analytics_bridge::tool_list().is_some()
                 {
-                    let player_only =
-                        session_kind(commands) != crate::session_mode::Kind::Testing;
+                    let player_only = session_kind(commands) != crate::session_mode::Kind::Testing;
                     let plan = commands.and_then(|c| c.plan_path());
                     let v = crate::analytics_bridge::call(
                         name,
@@ -2127,7 +2134,10 @@ mod tests {
     fn the_overview_names_play_as_default_and_each_session_kind() {
         assert_eq!(session_label(crate::session_mode::Kind::Play), "play");
         assert_eq!(session_label(crate::session_mode::Kind::Testing), "testing");
-        assert_eq!(session_label(crate::session_mode::Kind::Campaign), "campaign");
+        assert_eq!(
+            session_label(crate::session_mode::Kind::Campaign),
+            "campaign"
+        );
         assert!(!include_str!("game.rs").contains(concat!("\"default_mode\":", "\"testing\"")));
     }
 

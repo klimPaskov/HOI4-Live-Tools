@@ -207,7 +207,10 @@ impl Session {
                 self.stats.queue_wait.fetch_add(1, Ordering::Relaxed);
                 return Err(Error::new(
                     "inproc_queue_wait",
-                    format!("the module's channel stayed busy for {} s; nothing was sent", WAIT.as_secs()),
+                    format!(
+                        "the module's channel stayed busy for {} s; nothing was sent",
+                        WAIT.as_secs()
+                    ),
                 ));
             }
             st.waiting += 1;
@@ -248,10 +251,7 @@ impl Session {
 
     #[cfg(test)]
     pub(super) fn drop_pooled(&self) {
-        self.state
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .conn = None;
+        self.state.lock().unwrap_or_else(|p| p.into_inner()).conn = None;
     }
 }
 
@@ -285,7 +285,10 @@ impl Lease {
                 if !resendable {
                     return Err(e);
                 }
-                self.session.stats.reconnects.fetch_add(1, Ordering::Relaxed);
+                self.session
+                    .stats
+                    .reconnects
+                    .fetch_add(1, Ordering::Relaxed);
                 let mut c = Conn::open(&self.path, &self.session.stats)?;
                 let v = c.call_once(req);
                 if v.is_ok() {
@@ -302,11 +305,7 @@ impl Drop for Lease {
         if !self.pooled {
             return;
         }
-        let mut st = self
-            .session
-            .state
-            .lock()
-            .unwrap_or_else(|p| p.into_inner());
+        let mut st = self.session.state.lock().unwrap_or_else(|p| p.into_inner());
         if let Some(c) = self.conn.take() {
             st.conn = Some(c);
         }
@@ -382,14 +381,8 @@ fn rank(stage: &str) -> Option<usize> {
 /// The furthest stage of a module reply, or of a list of replies (the furthest of them); None without one.
 pub(super) fn module_stage(reply: &Value) -> Option<&'static str> {
     match reply {
-        Value::Array(a) => a
-            .iter()
-            .filter_map(module_stage)
-            .max_by_key(|s| rank(s)),
-        Value::Object(_) => reply["stage"]
-            .as_str()
-            .and_then(rank)
-            .map(|i| STAGES[i]),
+        Value::Array(a) => a.iter().filter_map(module_stage).max_by_key(|s| rank(s)),
+        Value::Object(_) => reply["stage"].as_str().and_then(rank).map(|i| STAGES[i]),
         _ => None,
     }
 }

@@ -26,7 +26,10 @@ fn every_declared_tool_has_a_class() {
             }
             for line in text.lines() {
                 let l = line.trim();
-                if l.starts_with("pub(super) const ") || l.starts_with("pub const ") || l.starts_with("const ") {
+                if l.starts_with("pub(super) const ")
+                    || l.starts_with("pub const ")
+                    || l.starts_with("const ")
+                {
                     if let Some(i) = l.find(": &str = \"hoi4_") {
                         let rest = &l[i + 10..];
                         if let Some(end) = rest.find('"') {
@@ -38,7 +41,10 @@ fn every_declared_tool_has_a_class() {
         }
     }
     let missing: Vec<&String> = names.iter().filter(|n| class_of(n).is_none()).collect();
-    assert!(missing.is_empty(), "tools without a visibility class: {missing:?}");
+    assert!(
+        missing.is_empty(),
+        "tools without a visibility class: {missing:?}"
+    );
     let mut seen = std::collections::BTreeSet::new();
     for (t, _, _) in POLICY {
         assert!(seen.insert(*t), "{t} listed twice");
@@ -55,10 +61,18 @@ fn testing_is_unrestricted_and_play_and_campaign_are_not() {
 
 #[test]
 fn battles_all_and_another_country_are_refused_and_the_other_side_is_reduced() {
-    assert_eq!(check("hoi4_battles", &json!({"all":true})).unwrap_err().code, "hidden_by_fog");
+    assert_eq!(
+        check("hoi4_battles", &json!({"all":true}))
+            .unwrap_err()
+            .code,
+        "hidden_by_fog"
+    );
     assert!(check("hoi4_battles", &json!({"all":false,"limit":5})).is_ok());
     let mut foreign = json!({"country":"POL","player":"GER","list":[]});
-    assert_eq!(reduce("hoi4_battles", &mut foreign, None).unwrap_err().code, "hidden_by_fog");
+    assert_eq!(
+        reduce("hoi4_battles", &mut foreign, None).unwrap_err().code,
+        "hidden_by_fog"
+    );
     let mut own = json!({"country":"GER","player":"GER","battles_in_world":31,"list":[{
         "our_side":"attacker",
         "lines":[{"line":"planning","side":"attacker","value":0.2},{"line":"planning","side":"defender","value":0.1},
@@ -69,20 +83,45 @@ fn battles_all_and_another_country_are_refused_and_the_other_side_is_reduced() {
     reduce("hoi4_battles", &mut own, None).unwrap();
     assert!(own.get("battles_in_world").is_none());
     let b = &own["list"][0];
-    assert_eq!(b["attacker"]["engaged_divisions"][0]["planning"], 0.2, "our side untouched");
+    assert_eq!(
+        b["attacker"]["engaged_divisions"][0]["planning"], 0.2,
+        "our side untouched"
+    );
     assert!(b["defender"]["planning_mean"].is_null() && b["defender"]["supply_mean"].is_null());
     let enemy = &b["defender"]["engaged_divisions"][0];
     assert!(enemy.get("planning").is_none() && enemy.get("supply").is_none());
-    assert_eq!((enemy["org"].as_f64(), enemy["strength"].as_f64()), (Some(20.0), Some(80.0)), "what the combat view shows stays");
-    assert!(b["defender"]["reserve_divisions"][0].get("supply").is_none());
-    let lines: Vec<String> = b["lines"].as_array().unwrap().iter().map(|l| format!("{}:{}", l["line"].as_str().unwrap(), l["side"].as_str().unwrap())).collect();
+    assert_eq!(
+        (enemy["org"].as_f64(), enemy["strength"].as_f64()),
+        (Some(20.0), Some(80.0)),
+        "what the combat view shows stays"
+    );
+    assert!(b["defender"]["reserve_divisions"][0]
+        .get("supply")
+        .is_none());
+    let lines: Vec<String> = b["lines"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|l| {
+            format!(
+                "{}:{}",
+                l["line"].as_str().unwrap(),
+                l["side"].as_str().unwrap()
+            )
+        })
+        .collect();
     assert_eq!(lines, ["planning:attacker", "terrain:attacker"]);
     assert_eq!(own["visibility"]["sides_reduced"], 1);
 }
 
 #[test]
 fn war_stats_all_is_refused_and_the_own_wars_stay() {
-    assert_eq!(check("hoi4_war_stats", &json!({"all":true})).unwrap_err().code, "hidden_by_fog");
+    assert_eq!(
+        check("hoi4_war_stats", &json!({"all":true}))
+            .unwrap_err()
+            .code,
+        "hidden_by_fog"
+    );
     assert!(check("hoi4_war_stats", &json!({})).is_ok());
     let mut v = json!({"wars":[{"x":1}]});
     reduce("hoi4_war_stats", &mut v, Some("GER")).unwrap();
@@ -91,17 +130,24 @@ fn war_stats_all_is_refused_and_the_own_wars_stay() {
 
 #[test]
 fn occupation_scope_all_is_refused() {
-    assert_eq!(check("hoi4_occupation", &json!({"scope":"all"})).unwrap_err().code, "hidden_by_fog");
+    assert_eq!(
+        check("hoi4_occupation", &json!({"scope":"all"}))
+            .unwrap_err()
+            .code,
+        "hidden_by_fog"
+    );
     assert!(check("hoi4_occupation", &json!({"scope":"player"})).is_ok());
     assert!(check("hoi4_occupation", &json!({})).is_ok());
 }
 
 #[test]
 fn foreign_states_lose_live_buildings_factories_and_slots_and_keep_what_the_map_shows() {
-    let row = |id: i64, owner: &str, controller: &str| json!({"state_id":id,"owner":owner,"controller":controller,
+    let row = |id: i64, owner: &str, controller: &str| {
+        json!({"state_id":id,"owner":owner,"controller":controller,
         "category":"city","resources":{"steel":4},"victory_points":[{"province":5,"victory_points":10,"controller":controller}],
         "provinces_held_by_others":[], "factories_start":{"civilian":2},"buildings":{"arms_factory":3},
-        "factories":{"civilian":1,"military":3,"naval":0,"total":4},"slots":{"free":1}});
+        "factories":{"civilian":1,"military":3,"naval":0,"total":4},"slots":{"free":1}})
+    };
     let mut v = json!({"tag":"POL","states":[row(10,"POL","POL"),row(11,"POL","GER"),row(12,"GER","POL")],
         "totals":{"states_owned":2,"states_controlled":2,"factories":{"civilian":5},"free_slots":null}});
     reduce("hoi4_states", &mut v, Some("GER")).unwrap();
@@ -111,18 +157,30 @@ fn foreign_states_lose_live_buildings_factories_and_slots_and_keep_what_the_map_
         assert!(s[1].get(k).is_some(), "{k} of a state we control kept");
         assert!(s[2].get(k).is_some(), "{k} of a state we own kept");
     }
-    for k in ["owner", "controller", "category", "resources", "victory_points", "factories_start", "provinces_held_by_others"] {
+    for k in [
+        "owner",
+        "controller",
+        "category",
+        "resources",
+        "victory_points",
+        "factories_start",
+        "provinces_held_by_others",
+    ] {
         assert!(s[0].get(k).is_some(), "{k} stays (map, history files)");
     }
     assert_eq!(v["totals"], json!({"states_owned":2,"states_controlled":2}));
     assert_eq!(v["visibility"]["states_reduced"], 1);
     // the own country's query is untouched
-    let mut own = json!({"tag":"GER","states":[row(12,"GER","GER")],"totals":{"factories":{"civilian":5}}});
+    let mut own =
+        json!({"tag":"GER","states":[row(12,"GER","GER")],"totals":{"factories":{"civilian":5}}});
     let before = own.clone();
     reduce("hoi4_states", &mut own, Some("GER")).unwrap();
     assert_eq!(own, before);
     // no tag read: nothing returned
-    assert_eq!(reduce("hoi4_states", &mut v, None).unwrap_err().code, "hidden_by_fog");
+    assert_eq!(
+        reduce("hoi4_states", &mut v, None).unwrap_err().code,
+        "hidden_by_fog"
+    );
     assert!(needs_player("hoi4_states") && !needs_player("hoi4_battles"));
 }
 

@@ -137,7 +137,8 @@ mod tests {
             ),
             other => panic!("{other:?}"),
         }
-        let other = json!({"why":{"key":"FOCUS_OTHER_IN_PROGRESS","other":"GER_a","game_check":true}});
+        let other =
+            json!({"why":{"key":"FOCUS_OTHER_IN_PROGRESS","other":"GER_a","game_check":true}});
         assert_eq!(
             refusal_text(&other),
             "this focus now: the game says FOCUS_OTHER_IN_PROGRESS (GER_a is in progress)"
@@ -171,7 +172,10 @@ mod tests {
             "why":{"key":"FOCUS_OTHER_IN_PROGRESS","other":"GER_a","game_check":true}});
         assert_eq!(check_answer(&busy).unwrap()["can_start"], false);
         // the module did not answer (not a live object, policy, no reason): no answer, never a guess
-        assert!(check_answer(&json!({"per_object":[{"obj":"0x1","result":"not_a_live_object"}]})).is_none());
+        assert!(
+            check_answer(&json!({"per_object":[{"obj":"0x1","result":"not_a_live_object"}]}))
+                .is_none()
+        );
         assert!(check_answer(&json!({"per_object":[{"obj":"0x1","result":"can_do"}]})).is_none());
     }
 

@@ -1886,7 +1886,9 @@ pub(super) fn state_controller(
     state: i32,
 ) -> Result<Option<(String, String)>> {
     let g = live_graph(process, dir, BTreeSet::new())?;
-    Ok(g.controller.get(&state).map(|c| (c.clone(), g.player.clone())))
+    Ok(g.controller
+        .get(&state)
+        .map(|c| (c.clone(), g.player.clone())))
 }
 
 /// Explicit front provinces must lie in states the player controls (the UI's front tool only offers those; the game's
