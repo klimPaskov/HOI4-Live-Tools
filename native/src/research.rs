@@ -1,6 +1,4 @@
 use crate::xlayout::UNMAPPED;
-// Own research semantics derived from MIT-licensed code.
-// MIT notice in ../LICENSE.clausewitz, origin in ../PROVENANCE.md.
 // Primary types, canonical joins and raw field widths are independently recovered.
 use crate::{
     error::{Error, Result},

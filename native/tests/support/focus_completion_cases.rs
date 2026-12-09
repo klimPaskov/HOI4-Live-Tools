@@ -13,7 +13,7 @@ fn fixture() -> Fake {
     f.word(PROGRESS, 0x439e600);
     f.word(PROGRESS + 8, CO);
     f.array(PROGRESS + 0x40, DATA, &[F]);
-    // Poison the upstream field: this build's completion predicate uses +0x40.
+    // Poison an older table's field: this build's completion predicate uses +0x40.
     f.int(PROGRESS + 0x2c, -1);
     f
 }
@@ -31,7 +31,7 @@ fn add_second(f: &mut Fake) {
 }
 
 #[test]
-fn completion_uses_engine_membership_without_gui_or_upstream_field() {
+fn completion_uses_engine_membership_without_gui_or_older_field() {
     let f = fixture();
     let value = read(&f, 0, 100).unwrap();
     assert_eq!(value["completed"], json!(["GER_rhineland"]));

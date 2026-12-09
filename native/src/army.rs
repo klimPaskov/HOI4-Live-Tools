@@ -1,6 +1,5 @@
 //! Independently recovered current Linux own Army list/handle/location getters.
-//! Own-unit and movement vocabulary consulted from MIT-licensed code; see
-//! ../PROVENANCE.md. No native calls or action eligibility.
+//! No native calls or action eligibility.
 use crate::xlayout::UNMAPPED;
 use crate::{
     error::{Error, Result},

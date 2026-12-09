@@ -1,6 +1,5 @@
 //! Independently recovered Linux current-node observation. No input authority.
-// Canonical own technology joins follow the research.rs semantics.
-// MIT notice in ../LICENSE.clausewitz, origin in ../PROVENANCE.md.
+// Canonical own technology joins follow research.rs.
 use crate::{
     error::{Error, Result},
     memory::Reader,

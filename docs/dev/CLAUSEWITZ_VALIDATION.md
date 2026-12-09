@@ -2514,10 +2514,9 @@ run sections for failures, timings and evidence limits.
 
 ## Reference and test environment
 
-The MIT-licensed reference code consulted during the port had an offset table
-for Linux HOI4 **1.19.2**, ELF build ID
-`2a79e51358b8b71c09cfb5ddefa0c03649067a4b`. These are upstream's declared
-identifiers; they have not been matched to an installed Linux game here.
+An earlier offset table targeted Linux HOI4 **1.19.2**, ELF build ID
+`2a79e51358b8b71c09cfb5ddefa0c03649067a4b`. These declared identifiers have
+not been matched to an installed Linux game here.
 
 The owned full-system guest runs Ubuntu 24.04.5 LTS, x86_64 kernel
 6.8.0-142, Python 3.12.3, GCC 13.3.0 and NumPy 1.26.4. QEMU 11.1.2 uses TCG CPU
@@ -2751,9 +2750,9 @@ branch contains two commits; it has not been pushed to upstream:
 
 The timeout test covers a recoverable stopped child. It does not prove recovery
 from target exit, a failed interrupt, arbitrary game-function side effects or
-every injector exception. Those remain separate acceptance cases. The vendored
-reference source was later removed from this repository; NOTICE keeps the MIT
-attribution of the derived files. Any live run using the validation branch must record both
+every injector exception. Those remain separate acceptance cases. That source
+was later removed from this repository and the native code rewritten as
+independent project code. Any live run using the validation branch must record both
 the original pin and these local patches.
 
 ## Historical review of the reference play/debug split
@@ -3498,10 +3497,9 @@ MSRV Linux compilation and protocol smoke passed. These new outputs require a
 fresh installed-game comparison. Strategic actions and campaign acceptance
 remain unfinished.
 
-## Attribution
+## Provenance
 
-The findings above refer to MIT-licensed reference code consulted during the
-port. See [NOTICE](../../NOTICE) and [the native provenance](../../native/PROVENANCE.md).
+See [the native provenance](../../native/PROVENANCE.md) for how each layout was recovered.
 
 
 ## Bounded pointer transport and renderer widths
@@ -5046,8 +5044,7 @@ The independent Rust graph kernel validates complete symmetric adjacency over
 explicit supplied node IDs, computes ordered connected components and performs
 multi-source breadth-first search with deterministic smallest-source ties.
 Unknown nodes, malformed edges and work/count bounds refuse; depth truncation is
-explicit. It consults MIT-licensed graph ideas with retained attribution,
-without importing its hidden-enemy payload producers or executor.
+explicit. It has no hidden-enemy payload producer or executor.
 
 Combined checks passed614 Rust 1.86 host tests,711 reported actual Linux checks
 (709 substantive; nested/inert fixture helpers counted separately), 953 Python

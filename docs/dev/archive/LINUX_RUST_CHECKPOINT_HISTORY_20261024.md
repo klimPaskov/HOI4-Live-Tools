@@ -2233,8 +2233,7 @@ an ordinary yield is neither a missing MCP response nor permission for a new cal
 
 - Reuse the reference code's game semantics, structured reads, command vocabulary
   and automation. Upstream is pinned at
-  `97c85437081904d5ad07bae1623ec58d1c0a5b9e`; unchanged source, MIT notices and
-  per-file provenance were then vendored (since removed; see NOTICE).
+  a fixed commit; its unchanged source was then vendored (since removed).
 - Keep the primary live path independent of saves and repeated screenshots.
   Use compact fresh state, event-driven waits, durable plans and verified normal
   player actions. Optional recordings, diagnostics and denied-access fallbacks

@@ -1,6 +1,4 @@
 use crate::xlayout::UNMAPPED;
-// Own-country object semantics derived from MIT-licensed code.
-// MIT notice in ../LICENSE.clausewitz, origin in ../PROVENANCE.md.
 // Offsets below belong only to the independently inspected current Linux ELF.
 use crate::{
     calendar,

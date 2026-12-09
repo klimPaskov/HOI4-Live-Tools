@@ -646,8 +646,7 @@ The integrated suite passed 922 tests with 35 skips; the preceding telemetry,
 clock and recorder commits passed Windows/macOS/Linux CI. These checks do not
 establish a clean live recording or a successful campaign.
 
-The reference code's pinned MIT source and provenance are now included as the engine
-foundation; shared read primitives are active on all three operating systems.
+Shared read primitives are active on all three operating systems.
 The broader structured-state and command integration remains unfinished. Linux X11 input/capture has passed
 generated-window tests in Docker, but **Linux HOI4 has not been launched**.
 

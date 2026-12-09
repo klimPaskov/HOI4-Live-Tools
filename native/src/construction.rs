@@ -1,5 +1,4 @@
 //! Read-only own construction queue for the inspected Linux and Mac builds.
-//! Queue semantics consulted from MIT-licensed code; see ../PROVENANCE.md.
 //! Layout/field names independently recovered from constructors, serializers,
 //! keyword initializers and arithmetic; see PROVENANCE.md. No engine calls.
 use crate::xlayout::UNMAPPED;

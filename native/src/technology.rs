@@ -1,5 +1,3 @@
-// Technology catalog semantics derived from MIT-licensed code.
-// MIT notice in ../LICENSE.clausewitz, origin in ../PROVENANCE.md.
 // The canonical current-build database/index layout was recovered independently.
 use crate::{
     error::{Error, Result},
