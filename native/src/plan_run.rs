@@ -5291,6 +5291,8 @@ fn fair_turn_open(sched: &Sched, war_owed: bool, now: GameHour) -> bool {
 }
 
 /// One obliged responder (plan_oblige.rs), recorded as `obliged:<responder>` for its issue.
+/// Returns (whether the responder ran or was attempted, so its step is taken; the order line).
+/// A lane already run this tick is not a step taken: the duty stays due for the next tick.
 fn obliged_step(
     state: &mut State,
     tools: &dyn Tools,
@@ -5299,7 +5301,7 @@ fn obliged_step(
     now: GameHour,
     lanes: &[Lane],
     duty: &plan_oblige::Duty,
-) -> Result<Option<String>> {
+) -> Result<(bool, Option<String>)> {
     let why = format!(
         "{} open past its deadline (step {}): {}",
         duty.class, duty.step, duty.responder
@@ -5330,7 +5332,7 @@ fn obliged_step(
                     None => (format!("lane {name} ran and found nothing"), None),
                 }
             }
-            Some(_) => ("lane already ran this tick".to_string(), None),
+            Some(_) => return Ok((false, None)),
             None => (format!("no executor lane {lane}"), None),
         }
     } else if duty.responder == "revise" {
@@ -5370,7 +5372,10 @@ fn obliged_step(
     state
         .issues
         .record_obliged(&duty.id, &duty.responder, &outcome, now);
-    Ok(line.map(|l| format!("{l} (obliged: {} {})", duty.class, duty.id)))
+    Ok((
+        true,
+        line.map(|l| format!("{l} (obliged: {} {})", duty.class, duty.id)),
+    ))
 }
 
 /// idle_capacity: usable capacity the game state shows unused (the monitor's `idling` issues:
@@ -5459,8 +5464,14 @@ fn issue_lanes(
     // M1: a real problem past its deadline runs the next responder of its class, whatever the
     // lane answered before (plan_oblige.rs); idle capacity is never obliged
 
+    // D2 (c8): a duty's step is taken only when its responder ran; the duties after the one
+    // that acted stay due at their step for the next tick
     for duty in state.oblige.due(plan, &open, now) {
-        if let Some(line) = obliged_step(state, tools, plan, lease, now, lanes, &duty)? {
+        let (ran, line) = obliged_step(state, tools, plan, lease, now, lanes, &duty)?;
+        if ran {
+            state.oblige.ran(&duty.id);
+        }
+        if let Some(line) = line {
             return Ok(Some(line));
         }
     }
@@ -29327,6 +29338,69 @@ mod tests {
                 .due(&json!({}), std::slice::from_ref(&issue), now + 30 * DAY)
                 .is_empty());
         }
+    }
+
+    /// D2 (c8, DECISIONS.md): two high issues due in one tick, both answered by the war lane.
+    /// The tick returns after the first duty that acts; the second keeps its step and runs its
+    /// own first responder at the next tick (on 032ee3e7 it had lost that step unexecuted and
+    /// went straight to its second responder).
+    #[test]
+    fn two_duties_due_in_one_tick_both_run_their_responder() {
+        fn war(
+            _: &mut State,
+            _: &dyn Tools,
+            _: &Value,
+            _: &str,
+            _: GameHour,
+        ) -> Result<Option<String>> {
+            Ok(Some("front".into()))
+        }
+        let lanes: Vec<Lane> = vec![("war", war as Step), ("formations", war as Step)];
+        let mut state = State::default();
+        state.issues.open = vec![
+            json!({"id": "A", "key": "own_state_enemy_held:188", "lane": "war",
+                   "severity": "high", "state": "open"}),
+            json!({"id": "B", "key": "threatened_state_undefended:763", "lane": "war",
+                   "severity": "high", "state": "open"}),
+        ];
+        let plan = json!({"scheduler": {"issues_due": false}});
+        let tools = fake(vec![]);
+        // first seen
+        state.oblige.due(&plan, &state.issues.open.clone(), START);
+        let t = START + 2 * DAY;
+        let first = issue_lanes(&mut state, &tools, &plan, "l", t, &lanes)
+            .map_err(|e| e.to_string())
+            .unwrap();
+        assert_eq!(
+            first.as_deref(),
+            Some("front (obliged: own_state_enemy_held A)")
+        );
+        // the next tick: B's first responder, the war lane, not its second
+        state.sched.tick_turned.clear();
+        let second = issue_lanes(&mut state, &tools, &plan, "l", t + 1, &lanes)
+            .map_err(|e| e.to_string())
+            .unwrap();
+        assert_eq!(
+            second.as_deref(),
+            Some("front (obliged: threatened_state_undefended B)")
+        );
+        // both took exactly one step: nothing more is due before the next period
+        state.sched.tick_turned.clear();
+        let due = state.oblige.due(&plan, &state.issues.open.clone(), t + 2);
+        assert!(due.is_empty(), "{due:?}");
+        let later: Vec<(String, usize, String)> = state
+            .oblige
+            .due(&plan, &state.issues.open.clone(), START + 4 * DAY)
+            .into_iter()
+            .map(|d| (d.id, d.step, d.responder))
+            .collect();
+        assert_eq!(
+            later,
+            [
+                ("A".to_string(), 1, "revise".to_string()),
+                ("B".to_string(), 1, "lane:formations".to_string())
+            ]
+        );
     }
 
     #[test]

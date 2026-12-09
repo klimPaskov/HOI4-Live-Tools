@@ -157,7 +157,10 @@ pub(super) fn deadline(plan: &Value, severity: &str) -> Option<GameHour> {
 impl Oblige {
     /// The obliged steps due now over the monitor's open issues. An issue is due once per
     /// deadline period after it was first seen; each period runs the next responder (the last
-    /// repeats). Resolved or vanished issues are forgotten.
+    /// repeats). Resolved or vanished issues are forgotten. Nothing advances here: a duty's step
+    /// moves on only through [`Oblige::ran`], when its responder ran (D2, c8: the tick returns
+    /// after the first duty that acts, and the other duties due that tick kept a step they never
+    /// executed); a duty not reached stays due at the same step.
     pub(super) fn due(&mut self, plan: &Value, open: &[Value], now: GameHour) -> Vec<Duty> {
         if plan["obliged"]["off"] == json!(true) {
             return Vec::new();
@@ -188,7 +191,6 @@ impl Oblige {
                 continue;
             };
             let responder = responders[done.min(last)].clone();
-            entry.1 = done + 1;
             out.push(Duty {
                 id: id.to_string(),
                 class,
@@ -199,6 +201,16 @@ impl Oblige {
             });
         }
         out
+    }
+}
+
+impl Oblige {
+    /// The responder of issue `id`'s due step ran (or was attempted and recorded): its next
+    /// step falls due one deadline period later.
+    pub(super) fn ran(&mut self, id: &str) {
+        if let Some(e) = self.seen.get_mut(id) {
+            e.1 += 1;
+        }
     }
 }
 
@@ -278,7 +290,11 @@ mod tests {
         let open = vec![issue("I9", "own_state_enemy_held:64", "war", "high")];
         let mut o = Oblige::default();
         assert!(o.due(&plan, &open, 1000).is_empty());
-        let step = |o: &mut Oblige, at: GameHour| o.due(&plan, &open, at)[0].responder.clone();
+        let step = |o: &mut Oblige, at: GameHour| {
+            let d = o.due(&plan, &open, at).remove(0);
+            o.ran(&d.id);
+            d.responder
+        };
         assert_eq!(step(&mut o, 1000 + 2 * DAY), "lane:war");
         assert!(o.due(&plan, &open, 1000 + 3 * DAY).is_empty());
         assert_eq!(step(&mut o, 1000 + 4 * DAY), "revise");
@@ -308,7 +324,10 @@ mod tests {
         let first: Vec<(String, String)> = o
             .due(&plan, &open, 2 * DAY)
             .into_iter()
-            .map(|d| (d.id, d.responder))
+            .map(|d| {
+                o.ran(&d.id);
+                (d.id, d.responder)
+            })
             .collect();
         assert_eq!(first, [("E".to_string(), "stop_attack".to_string())]);
         // medium waits its 7 days; low is never obliged
@@ -319,6 +338,26 @@ mod tests {
             .collect();
         assert!(later.contains(&"F".to_string()));
         assert!(!later.contains(&"G".to_string()));
+    }
+
+    #[test]
+    fn a_duty_not_run_keeps_its_step_and_one_that_ran_moves_on() {
+        // D2 (c8): two high issues due in one tick; the tick ran only the first responder
+        let plan = json!({});
+        let open = vec![
+            issue("A", "own_state_enemy_held:188", "war", "high"),
+            issue("B", "threatened_state_undefended:763", "war", "high"),
+        ];
+        let mut o = Oblige::default();
+        o.due(&plan, &open, 0);
+        let both = o.due(&plan, &open, 2 * DAY);
+        assert_eq!(both.len(), 2);
+        o.ran(&both[0].id);
+        // B was not reached: still due at step 0, the same responder
+        let next = o.due(&plan, &open, 2 * DAY + 1);
+        assert_eq!(next.len(), 1);
+        assert_eq!((next[0].id.as_str(), next[0].step), ("B", 0));
+        assert_eq!(next[0].responder, "lane:war");
     }
 
     #[test]
