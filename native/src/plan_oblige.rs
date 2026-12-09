@@ -202,6 +202,12 @@ pub(super) struct Oblige {
     /// D: the enemy-held own states watched for their measure: issue id -> (state, first seen,
     /// own states enemy-held then, measure hour)
     pub(super) soil_watch: HashMap<String, (i64, GameHour, usize, GameHour)>,
+    /// F27c: per lost state, the attacking orders the game took for it (kind, armies,
+    /// divisions, hour), as sent: what the measured rows say went out
+    pub(super) issued: HashMap<i64, String>,
+    /// F26: the detachments' divisions that garrison a lost group's states until the whole
+    /// group is ours again (division id -> the group); no other own-soil order takes them
+    pub(super) garrison: HashMap<String, Vec<i64>>,
 }
 
 /// D (c9r-l0b F13): the wall seconds an executor tick with one own-soil input sequence lasts
@@ -975,6 +981,9 @@ impl Oblige {
                 .collect::<serde_json::Map<String, Value>>(),
             "escalation": self.escalation.iter().map(|(s, n)| (s.to_string(), json!(n)))
                 .collect::<serde_json::Map<String, Value>>(),
+            "issued": self.issued.iter().map(|(s, t)| (s.to_string(), json!(t)))
+                .collect::<serde_json::Map<String, Value>>(),
+            "garrison": self.garrison,
             "woke": self.woke.iter().map(|(k, (r, m))| (k.clone(), json!([r, m])))
                 .collect::<serde_json::Map<String, Value>>()})
     }
@@ -1010,6 +1019,24 @@ impl Oblige {
                         .entry(k.clone())
                         .or_insert_with(|| id.to_string());
                 }
+            }
+        }
+        if let Some(rows) = saved["issued"].as_object() {
+            for (state, t) in rows {
+                if let (Ok(state), Some(t)) = (state.parse::<i64>(), t.as_str()) {
+                    self.issued.entry(state).or_insert_with(|| t.to_string());
+                }
+            }
+        }
+        if let Some(rows) = saved["garrison"].as_object() {
+            for (id, g) in rows {
+                let g: Vec<i64> = g
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(Value::as_i64)
+                    .collect();
+                self.garrison.entry(id.clone()).or_insert(g);
             }
         }
         if let Some(rows) = saved["escalation"].as_object() {
@@ -1611,15 +1638,19 @@ impl Oblige {
             } else {
                 "still held"
             };
-            let ordered = self.attacks.values().any(|a| a.states.contains(&s))
-                || self.escalation.contains_key(&s);
+            // F27c: what went out for it, from the orders the game took (never inferred)
+            let issued = self.issued.get(&s);
+            let ordered = issued.is_some();
             out.push(
                 json!({"id": format!("soil:{id}"), "issue": id, "class": SOIL_CLASS,
                 "subject": s.to_string(), "hour": now, "step": 0, "responder": "lane:war",
                 "outcome": outcome,
                 "effect": format!("own state {s} {outcome} {} game hours after it was first seen \
                     ({} own states enemy-held then, {} now){}", now - first, before, lost.len(),
-                    if ordered { "" } else { "; no attacking order went out for it" }),
+                    match issued {
+                        Some(t) => format!("; ordered: {t}"),
+                        None => "; no attacking order went out for it".to_string(),
+                    }),
                 "before": before, "after": lost.len(), "ordered": ordered}),
             );
             if outcome == "retaken" {
@@ -1646,6 +1677,9 @@ impl Oblige {
             return Vec::new();
         };
         let lost: Vec<i64> = lost.iter().filter_map(|r| r["state_id"].as_i64()).collect();
+        // F26: a detachment garrisons its group until every state of it is ours again
+        self.garrison
+            .retain(|_, g| g.iter().any(|s| lost.contains(s)));
         let window = attack_window(plan);
         let mut ended: Vec<i64> = self
             .attacks
@@ -1830,13 +1864,8 @@ pub(super) fn deepest_state(
 /// hostile divisions of each enemy that holds the state, spread evenly over that enemy's border
 /// states (the same estimate the operations use); 0 when nothing is seen. Pure.
 pub(super) fn enemy_in_state(wars: &Value, state: i64) -> f64 {
-    let row = wars["occupied_own_states"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .find(|r| r["state_id"].as_i64() == Some(state));
-    if let Some(n) = row.and_then(|r| r["enemy_divisions"].as_f64()) {
-        return n.max(0.0);
+    if let Some(n) = enemy_counted(wars, state) {
+        return n;
     }
     wars["borders"]
         .as_array()
@@ -1858,6 +1887,20 @@ pub(super) fn enemy_in_state(wars: &Value, state: i64) -> f64 {
             Some(n / states.len() as f64)
         })
         .sum()
+}
+
+/// F26: the enemy divisions our country counted in one own state the enemy holds: the
+/// `hoi4_wars` row's `enemy_divisions` (0 = none seen); None when the read gives no count (no
+/// field, or null = unknown). The border spread of `enemy_in_state` is an estimate, never a
+/// count: it never makes a state defended. Pure.
+pub(super) fn enemy_counted(wars: &Value, state: i64) -> Option<f64> {
+    wars["occupied_own_states"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .find(|r| r["state_id"].as_i64() == Some(state))
+        .and_then(|r| r["enemy_divisions"].as_f64())
+        .map(|n| n.max(0.0))
 }
 
 /// B: the force an attack on a group needs: our divisions committed at least `ratio` times the
