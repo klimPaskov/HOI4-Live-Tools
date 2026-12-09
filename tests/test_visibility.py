@@ -1,5 +1,6 @@
 """Campaign visibility uses synthetic structured models and no live game files."""
 
+import needs  # noqa: E402  (tests that need cv2 skip without it)
 from copy import deepcopy
 from types import SimpleNamespace
 import unittest
@@ -149,6 +150,7 @@ class FrontVisibilityTests(unittest.TestCase):
         self.assertEqual([c.args[1] for c in divisions.call_args_list], ["GER", "POL"])
         self.assertEqual(sit["enemy"]["POL"]["divisions"], 1)
 
+    @needs.needs_cv2
     def test_tool_campaign_forwarding_and_none_sort(self):
         from hoi4_live.tools import front_tools
         session = SimpleNamespace(mode="campaign", telemetry=mock.Mock())

@@ -2,6 +2,9 @@
 the option, and the next firing's window opens under it with that option's tooltip covering the text (seen live on
 1.19.4.2, where the second firing of every event was read as garbage)."""
 
+import needs  # noqa: E402
+needs.require_cv2()  # the tool registry and the screen readers import cv2
+
 import unittest
 from unittest import mock
 

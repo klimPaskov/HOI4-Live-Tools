@@ -1,5 +1,8 @@
 """Offline governor acceptance: choices, retry safety, evidence and byte budgets."""
 
+import needs  # noqa: E402
+needs.require_cv2()  # the tool registry and the screen readers import cv2
+
 import copy
 import json
 import unittest

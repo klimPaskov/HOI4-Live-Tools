@@ -3,6 +3,7 @@ wings), the army card and battle plan readers on live screenshots, the fleet car
 spots, mission names, the battle plan toolbar layout from the game's interface file, map mode calibration storage
 and the Find view's name folding."""
 
+import needs  # noqa: E402  (tests that need cv2 skip without it)
 import os
 import tempfile
 from types import SimpleNamespace
@@ -98,12 +99,14 @@ class SaveModel(unittest.TestCase):
 
 
 class Screens(unittest.TestCase):
+    @needs.needs_cv2
     def test_army_card_boxes(self):
         from hoi4_live.game import armyview
         # live 1080p: [army group +][Army 1 4/24][Army 2 4/24][new army +], cropped from x = 480
         img = load("army_cards_480_bottom140.png")
         self.assertEqual(armyview.card_boxes(img), [307, 475, 556, 639])
 
+    @needs.needs_cv2
     def test_fleet_card_strip(self):
         from hoi4_live.game import navalairview
         img = load("navy_cards_480_bottom140.png")
@@ -111,6 +114,7 @@ class Screens(unittest.TestCase):
         self.assertEqual(len(xs), 8)                     # seven fleets and the naval theatre card
         self.assertEqual(xs[:3], [190, 270, 350])
 
+    @needs.needs_cv2
     def test_fleet_cards_a_highlight_hid_are_filled_in_from_the_grid(self):
         from hoi4_live.game import navalairview
         whole = [(552, 75), (643, 54), (723, 54), (803, 54), (883, 54), (963, 54), (1043, 54), (1123, 54), (1226, 55)]
@@ -123,6 +127,7 @@ class Screens(unittest.TestCase):
                          [670, 750, 830])
         self.assertEqual(navalairview.cards_from_runs([[]]), [])
 
+    @needs.needs_cv2
     def test_empty_map_points_avoid_counters(self):
         from hoi4_live.game import armyview
         img = np.full((1080, 1920, 3), (30, 50, 90), np.uint8)
@@ -136,6 +141,7 @@ class Screens(unittest.TestCase):
         img[:] = (255, 255, 255)                                         # nothing usable: a centre fallback
         self.assertEqual(armyview.empty_map_points(img, 1), [(960, 378)])
 
+    @needs.needs_cv2
     def test_the_offensive_arrow_under_the_night_tint_is_a_plan_line(self):
         from hoi4_live.game import armyview
         img = on_canvas(load("offensive_arrow_night_700x420.png"), 610, 330)
@@ -143,6 +149,7 @@ class Screens(unittest.TestCase):
         self.assertGreater(armyview.red_pixels_near(img, (960, 540)), 3000)
         self.assertGreaterEqual(len(armyview.plan_lines(img)), 2)
 
+    @needs.needs_cv2
     def test_plan_lines_on_the_map(self):
         from hoi4_live.game import armyview
         img = on_canvas(load("plan_lines_750_300.jpg"), 750, 300)
@@ -153,11 +160,13 @@ class Screens(unittest.TestCase):
         self.assertTrue(p and abs(p[0] - 960) < 120 and abs(p[1] - 540) < 120, p)
         self.assertEqual(armyview.red_pixels_near(np.zeros_like(img), (960, 540)), 0)
 
+    @needs.needs_cv2
     def test_air_counters(self):
         from hoi4_live.tools import military_tools
         img = on_canvas(load("air_counters_960_700.png"), 960, 700)
         self.assertEqual(military_tools._air_counters(img), [(1084, 785), (1084, 808)])
 
+    @needs.needs_cv2
     def test_green_deployment_spot(self):
         from hoi4_live.tools import military_tools
         img = np.full((1080, 1920, 3), 60, np.uint8)
@@ -167,6 +176,7 @@ class Screens(unittest.TestCase):
         self.assertTrue(1100 <= x <= 1130 and 400 <= y <= 700, (x, y))
         self.assertIsNone(military_tools._green_spot(np.full((1080, 1920, 3), 60, np.uint8), (960, 540)))
 
+    @needs.needs_cv2
     def test_word_groups(self):
         from hoi4_live.game import armyview
         words = [{"text": "4", "box": [936, 1060, 8, 10]}, {"text": "24", "box": [950, 1060, 16, 10]},
@@ -175,6 +185,7 @@ class Screens(unittest.TestCase):
 
 
 class Names(unittest.TestCase):
+    @needs.needs_cv2
     def test_mission_names(self):
         from hoi4_live.game import navalairview as nv
         from hoi4_live.tools.military_tools import _mission_key
@@ -185,16 +196,19 @@ class Names(unittest.TestCase):
         with self.assertRaises(Exception):
             _mission_key(nv.NAVAL_MISSIONS, "bombard the moon")
 
+    @needs.needs_cv2
     def test_find_view_folding(self):
         from hoi4_live.game.mapview import _fold
         self.assertEqual(_fold("Nuevo León"), "nuevoleon")
         self.assertEqual(_fold("Coahu ila"), "coahuila")
 
+    @needs.needs_cv2
     def test_words_in(self):
         from hoi4_live.tools.military_tools import _words_in
         self.assertTrue(_words_in("United States", "The United States"))
         self.assertFalse(_words_in("United States", "w Mexico"))
 
+    @needs.needs_cv2
     def test_battle_plan_toolbar_layout(self):
         from hoi4_live.game import armyview
         with tempfile.TemporaryDirectory(prefix="hoi4live_toolbar_") as root:

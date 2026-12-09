@@ -1,4 +1,7 @@
 """Focus scheduling uses closed batches plus ordinary UI preflight, not guessed idle state."""
+import needs  # noqa: E402
+needs.require_cv2()  # the tool registry and the screen readers import cv2
+
 import tempfile
 import unittest
 from unittest import mock

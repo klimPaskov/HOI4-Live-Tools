@@ -1,5 +1,8 @@
 """The DLC prepare step (decision R-6): copy launcher-v2.sqlite and dlc_signature, back up, restore. Temp folders only."""
 
+import needs  # noqa: E402
+needs.require_cv2()  # the tool registry and the screen readers import cv2
+
 import hashlib
 import os
 import tempfile

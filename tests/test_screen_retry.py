@@ -1,5 +1,8 @@
 """Issue 311: one unreadable frame must not make hoi4_screen answer `unknown`."""
 
+import needs  # noqa: E402
+needs.require_cv2()  # the tool registry and the screen readers import cv2
+
 import unittest
 from unittest import mock
 

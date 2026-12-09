@@ -2,6 +2,9 @@
 step, decisions checked and taken. The fake keeps one world: which event is current, which window is open, which
 error line each answer writes, and the answers to the trigger checks (same wrapper format as test_check_tools)."""
 
+import needs  # noqa: E402
+needs.require_cv2()  # the tool registry and the screen readers import cv2
+
 import json
 import os
 import tempfile

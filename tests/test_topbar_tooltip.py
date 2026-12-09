@@ -1,5 +1,8 @@
 """Top-bar values (OCR plus the game's font glyphs) and tooltip boxes, on a screenshot of the live game."""
 
+import needs  # noqa: E402
+needs.require_cv2()  # the tool registry and the screen readers import cv2
+
 import os
 import sys
 import unittest
