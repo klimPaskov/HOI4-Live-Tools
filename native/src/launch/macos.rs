@@ -852,6 +852,29 @@ fn allowed(args: &serde_json::Map<String, Value>, keys: &[&str]) -> Result<()> {
     Ok(())
 }
 
+/// bridge c9 slice 2: the game's own answer for each focus key, asked through the in-process module without posting
+/// (picks.focus, flag 2): Some(one answer per key; None where the module did not answer or the key is not in the own
+/// tree) when the module's picks family is usable in this backend mode, None otherwise (no module, GUI mode, `auto`
+/// before the family's live bed passed). Read-only: the module evaluates the game's checks and frees what it built.
+pub(crate) fn focus_game_answers(process: &dyn Process, keys: &[String]) -> Option<Vec<Option<Value>>> {
+    let mut ch = inproc::route("picks")?;
+    Some(
+        keys.iter()
+            .map(|k| {
+                let f = crate::own_focus::focus_address(process, k).ok()?;
+                inproc_picks::focus_check(&mut ch, f)
+            })
+            .collect(),
+    )
+}
+
+/// The script reading of hoi4_focus_available with the game's own answers laid over it: where the game answered, its
+/// answer is the go/no-go (`state`, `state_source: "game"`), the script's verdict stays as `script_state`; where it did
+/// not, the row is unchanged (`state_source: "script"`).
+pub(crate) fn merge_focus_answers(report: &mut Value, answers: Option<Vec<Option<Value>>>) {
+    inproc_picks::merge_answers(report, answers)
+}
+
 /// Pure resource/industry reads; also reachable without any input binding
 /// through the `macprobe` helper binary.
 pub fn read_only_call(process: &dyn Process, name: &str) -> Result<Value> {
