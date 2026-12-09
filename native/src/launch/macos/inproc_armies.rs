@@ -288,4 +288,43 @@ mod tests {
         assert!(valid_id("00000020:00000065"));
         assert!(!valid_id("00000020-00000065") && !valid_id("0x20:65"));
     }
+
+    /// Offline measurement (bridge-1209/measure_armies_1209.py writes the bodies): parse + fold time of each recorded
+    /// answer, 20 passes. `HOI4_ARMIES_BODIES=<bodies.jsonl> cargo test --lib -- --ignored decode_time_of_recorded`
+    #[test]
+    #[ignore]
+    fn decode_time_of_recorded_bodies() {
+        let path = std::env::var("HOI4_ARMIES_BODIES").expect("HOI4_ARMIES_BODIES");
+        let text = std::fs::read_to_string(path).unwrap();
+        let lines: Vec<&str> = text.lines().filter(|l| !l.is_empty()).collect();
+        let (mut full, mut delta) = (Vec::new(), Vec::new());
+        for _ in 0..20 {
+            let mut s = Snapshot::default();
+            for l in &lines {
+                let t = std::time::Instant::now();
+                let v: Value = serde_json::from_str(l).unwrap();
+                let is_full = v["full"] == true;
+                s.apply(&v).unwrap();
+                let us = t.elapsed().as_secs_f64() * 1e6;
+                if is_full {
+                    full.push(us)
+                } else {
+                    delta.push(us)
+                }
+            }
+        }
+        let q = |v: &mut Vec<f64>, p: f64| {
+            v.sort_by(f64::total_cmp);
+            v[((v.len() - 1) as f64 * p) as usize]
+        };
+        eprintln!(
+            "decode+apply us: full n={} p50={:.0} p95={:.0}; delta n={} p50={:.0} p95={:.0}",
+            full.len(),
+            q(&mut full, 0.5),
+            q(&mut full, 0.95),
+            delta.len(),
+            q(&mut delta, 0.5),
+            q(&mut delta, 0.95)
+        );
+    }
 }
