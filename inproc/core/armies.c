@@ -117,8 +117,19 @@ static void rstr(orders_rd rd, uint64_t s, char *out, size_t n) {
     if (!rd(s, raw, sizeof raw)) return;
     if (raw[0] & 1) { memcpy(&len, raw + 8, 8); memcpy(&data, raw + 16, 8); }
     else { len = raw[0] >> 1; data = s + 1; if (len > 22) return; }
-    if (len >= n) len = n - 1;
+    int cut = len >= n;
+    if (cut) len = n - 1;
     if (!len || !rd(data, out, (size_t)len)) { out[0] = 0; return; }
+    /* a name cut inside a UTF-8 sequence would make the whole answer invalid UTF-8: drop the partial character */
+    if (cut) {
+        uint64_t k = len;
+        while (k > 0 && ((unsigned char)out[k - 1] & 0xC0) == 0x80) k--;
+        if (k > 0 && (unsigned char)out[k - 1] >= 0xC0) {
+            unsigned char lead = (unsigned char)out[k - 1];
+            uint64_t need = lead >= 0xF0 ? 4 : lead >= 0xE0 ? 3 : 2;
+            if (len - (k - 1) < need) len = k - 1;
+        }
+    }
     out[len] = 0;
     for (uint64_t i = 0; i < len; i++) {
         unsigned char ch = (unsigned char)out[i];

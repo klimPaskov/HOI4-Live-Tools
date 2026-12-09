@@ -96,6 +96,10 @@ extern const char *const IPC_STAGE_NAMES[];
  * with "replayed":true and posts nothing; the same rid with a different request is refused (rid_conflict). A request
  * refused before the game path (policy, rate limit, main thread not run) is not kept: its retry may post. */
 #define IPC_RID_MAX 64
+/* bridge c9 slice 4: one answer's fragment. The armies read answers every own division in one line (about 190 bytes a
+ * division, 1500 at most; the worst case, every name and number at its longest, is 543 KB: tools/armies_test.c checks
+ * it fits); 64 KiB held about 340 divisions, fewer than a 1941 Germany has. */
+#define IPC_FRAG_MAX (768 * 1024)
 #define IPC_RID_KEEP 64
 int ipc_rid_valid(const char *rid);
 

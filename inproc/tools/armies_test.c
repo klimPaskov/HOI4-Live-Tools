@@ -4,6 +4,7 @@
  * the plan order holding a division, the generation counter (no change -> same generation), a delta with one changed
  * division, a gone division, a stale or foreign epoch -> full, a buffer too small -> -1. */
 #include "../core/armies.h"
+#include "../core/ipc.h"
 #include <stdio.h>
 #include <string.h>
 
@@ -118,6 +119,40 @@ int main(void) {
     w = armies_json(&f, &t, &r, 0xabc, g3 + 5, out, sizeof out);
     check("a generation from the future gets a full answer", w > 0 && strstr(out, "\"full\":true"));
     check("a buffer too small is refused", armies_json(&f, &t, &r, 0, -1, out, 40) == -1);
+
+    /* the worst case fits one IPC answer: every slot full, the longest names and order lists, the largest numbers */
+    {
+        static army_read big; static armies_track bt; static char bout[4 * IPC_FRAG_MAX];
+        memset(&big, 0, sizeof big);
+        big.nd = ARMIES_MAX_DIVS; big.ng = ARMIES_MAX_GROUPS;
+        for (int i = 0; i < big.ng; i++) {
+            army_group *g = &big.g[i];
+            g->addr = 0x7fffffff0000ull + (uint64_t)i * 0x1000; g->parent = i ? big.g[0].addr : 0; g->h0 = 0xffffffffu; g->h1 = (uint32_t)i;
+            memset(g->name, 'N', 63); memset(g->leader_name, 'L', 63); g->leader = 1;
+            g->norders = ARMIES_MAX_ORDERS; for (int k = 0; k < ARMIES_MAX_ORDERS; k++) g->orders[k] = -2147483647;
+        }
+        for (int i = 0; i < big.nd; i++) {
+            army_div *d = &big.d[i];
+            d->group = big.g[i % big.ng].addr; d->h0 = 0xffffffffu; d->h1 = (uint32_t)i; d->prov = -2147483647; d->order = -2147483647;
+            d->str = d->str_max = d->org = d->org_max = INT64_MIN + 1; memset(d->tname, 'T', 63);
+        }
+        armies_track_reset(&bt, 0xffffffffffffull, TAG); armies_track_update(&bt, &big);
+        int bw = armies_json(&f, &bt, &big, 0, -1, bout, sizeof bout);
+        printf("  worst-case full answer: %d bytes of %d\n", bw, IPC_FRAG_MAX);
+        check("the worst-case full answer fits one IPC answer (facts and envelope: 2 KiB)", bw > 0 && bw + 2048 <= IPC_FRAG_MAX);
+    }
+
+    /* a name cut inside a UTF-8 character is cut before it (the answer stays valid UTF-8) */
+    {
+        char longname[80]; memset(longname, 'x', 62); memcpy(longname + 62, "\xc3\x9f-Division", 12);
+        uint64_t t2 = alloc(0x80); wstr(t2 + 0x20, longname); w64(d1 + 0x3b0, t2);
+        armies_read(&f, &of, rd, vt, country, TAG, &r);
+        int found = 0;
+        for (int i = 0; i < r.nd; i++)
+            if (r.d[i].h1 == 101) found = strlen(r.d[i].tname) == 62 && r.d[i].tname[61] == 'x';
+        check("a template name cut inside a UTF-8 character drops the partial character", found);
+        w64(d1 + 0x3b0, tmpl);
+    }
     army_facts off = f; off.ok = 0;
     check("unresolved facts read nothing", armies_read(&off, &of, rd, vt, country, TAG, &r) == -1);
     printf("%s\n", fails ? "ARMIES FAIL" : "ARMIES ALL PASS");

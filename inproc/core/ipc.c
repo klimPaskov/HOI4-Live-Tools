@@ -335,7 +335,7 @@ static int rate_ok(rate_state *r, const ipc_policy *p, char *why, size_t n) {
 
 static void handle(int fd, int lfd, const ipc_backend *b, ipc_policy *p, rate_state *rs, rid_table *rt, const char *token) {
     static char line[20000]; size_t at = 0; int authed = 0; /* one request at a time per connection (one client) */
-    static char frag[65536], out[66000];
+    static char frag[IPC_FRAG_MAX], out[IPC_FRAG_MAX + 1024];
     static ipc_member m[12];
     for (;;) {
         if (b->killed()) return;
