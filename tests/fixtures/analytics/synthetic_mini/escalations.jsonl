@@ -1,0 +1,200 @@
+{"date":"1939.05.18.07","delivered":"player wake","id":"I0001","key":"synthetic_issue_0","lessons":["synthetic_lesson"],"packet_chars":1399,"packet_tokens_est":349,"tier":1,"why":"open past its deadline"}
+{"date":"1939.05.18.24","delivered":"player wake","id":"I0002","key":"synthetic_issue_1","lessons":["synthetic_lesson"],"packet_chars":1074,"packet_tokens_est":268,"tier":1,"why":"open past its deadline"}
+{"date":"1939.05.19.18","delivered":"player wake","id":"I0003","key":"synthetic_issue_2","lessons":["synthetic_lesson"],"packet_chars":1484,"packet_tokens_est":371,"tier":1,"why":"open past its deadline"}
+{"date":"1939.05.20.12","delivered":"player wake","id":"I0004","key":"synthetic_issue_3","lessons":["synthetic_lesson"],"packet_chars":1794,"packet_tokens_est":448,"tier":1,"why":"open past its deadline"}
+{"date":"1939.05.21.06","delivered":"player wake","id":"I0005","key":"synthetic_issue_4","lessons":["synthetic_lesson"],"packet_chars":1774,"packet_tokens_est":443,"tier":1,"why":"open past its deadline"}
+{"bundled_into":"I0005","date":"1939.05.21.24","id":"I0006","key":"synthetic_issue_5","tier":1,"why":"open past its deadline"}
+{"date":"1939.05.22.18","delivered":"player wake","id":"I0007","key":"synthetic_issue_6","lessons":["synthetic_lesson"],"packet_chars":1412,"packet_tokens_est":353,"tier":1,"why":"open past its deadline"}
+{"date":"1939.05.23.12","delivered":"player wake","id":"I0008","key":"synthetic_issue_0","lessons":["synthetic_lesson"],"packet_chars":1227,"packet_tokens_est":306,"tier":1,"why":"open past its deadline"}
+{"date":"1939.05.24.06","delivered":"player wake","id":"I0009","key":"synthetic_issue_1","lessons":["synthetic_lesson"],"packet_chars":814,"packet_tokens_est":203,"tier":1,"why":"open past its deadline"}
+{"date":"1939.05.24.24","delivered":"player wake","id":"I0010","key":"synthetic_issue_2","lessons":["synthetic_lesson"],"packet_chars":1551,"packet_tokens_est":387,"tier":1,"why":"open past its deadline"}
+{"date":"1939.05.25.18","delivered":"player wake","id":"I0011","key":"synthetic_issue_3","lessons":["synthetic_lesson"],"packet_chars":1846,"packet_tokens_est":461,"tier":1,"why":"open past its deadline"}
+{"bundled_into":"I0011","date":"1939.05.26.12","id":"I0012","key":"synthetic_issue_4","tier":1,"why":"open past its deadline"}
+{"date":"1939.05.27.06","delivered":"player wake","id":"I0013","key":"synthetic_issue_5","lessons":["synthetic_lesson"],"packet_chars":2357,"packet_tokens_est":589,"tier":1,"why":"open past its deadline"}
+{"date":"1939.05.27.24","delivered":"player wake","id":"I0014","key":"synthetic_issue_6","lessons":["synthetic_lesson"],"packet_chars":914,"packet_tokens_est":228,"tier":2,"why":"open past its deadline"}
+{"date":"1939.05.28.18","delivered":"player wake","id":"I0015","key":"synthetic_issue_0","lessons":["synthetic_lesson"],"packet_chars":1691,"packet_tokens_est":422,"tier":1,"why":"open past its deadline"}
+{"date":"1939.05.29.12","delivered":"player wake","id":"I0016","key":"synthetic_issue_1","lessons":["synthetic_lesson"],"packet_chars":581,"packet_tokens_est":145,"tier":1,"why":"open past its deadline"}
+{"date":"1939.05.30.06","delivered":"player wake","id":"I0017","key":"synthetic_issue_2","lessons":["synthetic_lesson"],"packet_chars":982,"packet_tokens_est":245,"tier":1,"why":"open past its deadline"}
+{"bundled_into":"I0017","date":"1939.05.30.24","id":"I0018","key":"synthetic_issue_3","tier":1,"why":"open past its deadline"}
+{"date":"1939.05.31.18","delivered":"player wake","id":"I0019","key":"synthetic_issue_4","lessons":["synthetic_lesson"],"packet_chars":1895,"packet_tokens_est":473,"tier":2,"why":"open past its deadline"}
+{"date":"1939.06.01.12","delivered":"player wake","id":"I0020","key":"synthetic_issue_5","lessons":["synthetic_lesson"],"packet_chars":697,"packet_tokens_est":174,"tier":1,"why":"open past its deadline"}
+{"date":"1939.06.02.06","delivered":"player wake","id":"I0021","key":"synthetic_issue_6","lessons":["synthetic_lesson"],"packet_chars":1808,"packet_tokens_est":452,"tier":2,"why":"open past its deadline"}
+{"date":"1939.06.02.24","delivered":"player wake","id":"I0022","key":"synthetic_issue_0","lessons":["synthetic_lesson"],"packet_chars":1678,"packet_tokens_est":419,"tier":1,"why":"open past its deadline"}
+{"date":"1939.06.03.18","delivered":"player wake","id":"I0023","key":"synthetic_issue_1","lessons":["synthetic_lesson"],"packet_chars":1611,"packet_tokens_est":402,"tier":1,"why":"open past its deadline"}
+{"bundled_into":"I0023","date":"1939.06.04.12","id":"I0024","key":"synthetic_issue_2","tier":1,"why":"open past its deadline"}
+{"date":"1939.06.05.06","delivered":"player wake","id":"I0025","key":"synthetic_issue_3","lessons":["synthetic_lesson"],"packet_chars":2144,"packet_tokens_est":536,"tier":1,"why":"open past its deadline"}
+{"date":"1939.06.05.24","delivered":"player wake","id":"I0026","key":"synthetic_issue_4","lessons":["synthetic_lesson"],"packet_chars":1412,"packet_tokens_est":353,"tier":1,"why":"open past its deadline"}
+{"date":"1939.06.06.18","delivered":"player wake","id":"I0027","key":"synthetic_issue_5","lessons":["synthetic_lesson"],"packet_chars":2319,"packet_tokens_est":579,"tier":1,"why":"open past its deadline"}
+{"date":"1939.06.07.12","delivered":"player wake","id":"I0028","key":"synthetic_issue_6","lessons":["synthetic_lesson"],"packet_chars":1009,"packet_tokens_est":252,"tier":1,"why":"open past its deadline"}
+{"date":"1939.06.08.06","delivered":"player wake","id":"I0029","key":"synthetic_issue_0","lessons":["synthetic_lesson"],"packet_chars":1625,"packet_tokens_est":406,"tier":1,"why":"open past its deadline"}
+{"bundled_into":"I0029","date":"1939.06.08.24","id":"I0030","key":"synthetic_issue_1","tier":1,"why":"open past its deadline"}
+{"date":"1939.06.09.18","delivered":"player wake","id":"I0031","key":"synthetic_issue_2","lessons":["synthetic_lesson"],"packet_chars":936,"packet_tokens_est":234,"tier":1,"why":"open past its deadline"}
+{"date":"1939.06.10.12","delivered":"player wake","id":"I0032","key":"synthetic_issue_3","lessons":["synthetic_lesson"],"packet_chars":2344,"packet_tokens_est":586,"tier":1,"why":"open past its deadline"}
+{"date":"1939.06.11.06","delivered":"player wake","id":"I0033","key":"synthetic_issue_4","lessons":["synthetic_lesson"],"packet_chars":579,"packet_tokens_est":144,"tier":1,"why":"open past its deadline"}
+{"date":"1939.06.11.24","delivered":"player wake","id":"I0034","key":"synthetic_issue_5","lessons":["synthetic_lesson"],"packet_chars":2074,"packet_tokens_est":518,"tier":1,"why":"open past its deadline"}
+{"date":"1939.06.12.18","delivered":"player wake","id":"I0035","key":"synthetic_issue_6","lessons":["synthetic_lesson"],"packet_chars":2267,"packet_tokens_est":566,"tier":1,"why":"open past its deadline"}
+{"bundled_into":"I0035","date":"1939.06.13.12","id":"I0036","key":"synthetic_issue_0","tier":1,"why":"open past its deadline"}
+{"date":"1939.06.14.06","delivered":"player wake","id":"I0037","key":"synthetic_issue_1","lessons":["synthetic_lesson"],"packet_chars":2397,"packet_tokens_est":599,"tier":1,"why":"open past its deadline"}
+{"date":"1939.06.14.24","delivered":"player wake","id":"I0038","key":"synthetic_issue_2","lessons":["synthetic_lesson"],"packet_chars":630,"packet_tokens_est":157,"tier":1,"why":"open past its deadline"}
+{"date":"1939.06.15.18","delivered":"player wake","id":"I0039","key":"synthetic_issue_3","lessons":["synthetic_lesson"],"packet_chars":1154,"packet_tokens_est":288,"tier":1,"why":"open past its deadline"}
+{"date":"1939.06.16.12","delivered":"player wake","id":"I0040","key":"synthetic_issue_4","lessons":["synthetic_lesson"],"packet_chars":1182,"packet_tokens_est":295,"tier":1,"why":"open past its deadline"}
+{"date":"1939.06.17.06","delivered":"player wake","id":"I0041","key":"synthetic_issue_5","lessons":["synthetic_lesson"],"packet_chars":602,"packet_tokens_est":150,"tier":1,"why":"open past its deadline"}
+{"bundled_into":"I0041","date":"1939.06.17.24","id":"I0042","key":"synthetic_issue_6","tier":1,"why":"open past its deadline"}
+{"date":"1939.06.18.18","delivered":"player wake","id":"I0043","key":"synthetic_issue_0","lessons":["synthetic_lesson"],"packet_chars":1701,"packet_tokens_est":425,"tier":2,"why":"open past its deadline"}
+{"date":"1939.06.19.12","delivered":"player wake","id":"I0044","key":"synthetic_issue_1","lessons":["synthetic_lesson"],"packet_chars":2414,"packet_tokens_est":603,"tier":1,"why":"open past its deadline"}
+{"date":"1939.06.20.06","delivered":"player wake","id":"I0045","key":"synthetic_issue_2","lessons":["synthetic_lesson"],"packet_chars":1875,"packet_tokens_est":468,"tier":2,"why":"open past its deadline"}
+{"date":"1939.06.20.24","delivered":"player wake","id":"I0046","key":"synthetic_issue_3","lessons":["synthetic_lesson"],"packet_chars":1558,"packet_tokens_est":389,"tier":1,"why":"open past its deadline"}
+{"date":"1939.06.21.18","delivered":"player wake","id":"I0047","key":"synthetic_issue_4","lessons":["synthetic_lesson"],"packet_chars":1972,"packet_tokens_est":493,"tier":1,"why":"open past its deadline"}
+{"bundled_into":"I0047","date":"1939.06.22.12","id":"I0048","key":"synthetic_issue_5","tier":1,"why":"open past its deadline"}
+{"date":"1939.06.23.06","delivered":"player wake","id":"I0049","key":"synthetic_issue_6","lessons":["synthetic_lesson"],"packet_chars":957,"packet_tokens_est":239,"tier":1,"why":"open past its deadline"}
+{"date":"1939.06.23.24","delivered":"player wake","id":"I0050","key":"synthetic_issue_0","lessons":["synthetic_lesson"],"packet_chars":2172,"packet_tokens_est":543,"tier":2,"why":"open past its deadline"}
+{"date":"1939.06.24.18","delivered":"player wake","id":"I0051","key":"synthetic_issue_1","lessons":["synthetic_lesson"],"packet_chars":718,"packet_tokens_est":179,"tier":2,"why":"open past its deadline"}
+{"date":"1939.06.25.11","delivered":"player wake","id":"I0052","key":"synthetic_issue_2","lessons":["synthetic_lesson"],"packet_chars":1495,"packet_tokens_est":373,"tier":1,"why":"open past its deadline"}
+{"date":"1939.06.26.05","delivered":"player wake","id":"I0053","key":"synthetic_issue_3","lessons":["synthetic_lesson"],"packet_chars":1883,"packet_tokens_est":470,"tier":2,"why":"open past its deadline"}
+{"bundled_into":"I0053","date":"1939.06.26.23","id":"I0054","key":"synthetic_issue_4","tier":1,"why":"open past its deadline"}
+{"date":"1939.06.27.17","delivered":"player wake","id":"I0055","key":"synthetic_issue_5","lessons":["synthetic_lesson"],"packet_chars":1448,"packet_tokens_est":362,"tier":1,"why":"open past its deadline"}
+{"date":"1939.06.28.11","delivered":"player wake","id":"I0056","key":"synthetic_issue_6","lessons":["synthetic_lesson"],"packet_chars":898,"packet_tokens_est":224,"tier":1,"why":"open past its deadline"}
+{"date":"1939.06.29.05","delivered":"player wake","id":"I0057","key":"synthetic_issue_0","lessons":["synthetic_lesson"],"packet_chars":586,"packet_tokens_est":146,"tier":2,"why":"open past its deadline"}
+{"date":"1939.06.29.23","delivered":"player wake","id":"I0058","key":"synthetic_issue_1","lessons":["synthetic_lesson"],"packet_chars":834,"packet_tokens_est":208,"tier":1,"why":"open past its deadline"}
+{"date":"1939.06.30.17","delivered":"player wake","id":"I0059","key":"synthetic_issue_2","lessons":["synthetic_lesson"],"packet_chars":579,"packet_tokens_est":144,"tier":1,"why":"open past its deadline"}
+{"bundled_into":"I0059","date":"1939.07.01.11","id":"I0060","key":"synthetic_issue_3","tier":1,"why":"open past its deadline"}
+{"date":"1939.07.02.05","delivered":"player wake","id":"I0061","key":"synthetic_issue_4","lessons":["synthetic_lesson"],"packet_chars":1271,"packet_tokens_est":317,"tier":1,"why":"open past its deadline"}
+{"date":"1939.07.02.23","delivered":"player wake","id":"I0062","key":"synthetic_issue_5","lessons":["synthetic_lesson"],"packet_chars":1063,"packet_tokens_est":265,"tier":1,"why":"open past its deadline"}
+{"date":"1939.07.03.17","delivered":"player wake","id":"I0063","key":"synthetic_issue_6","lessons":["synthetic_lesson"],"packet_chars":537,"packet_tokens_est":134,"tier":1,"why":"open past its deadline"}
+{"date":"1939.07.04.11","delivered":"player wake","id":"I0064","key":"synthetic_issue_0","lessons":["synthetic_lesson"],"packet_chars":1307,"packet_tokens_est":326,"tier":1,"why":"open past its deadline"}
+{"date":"1939.07.05.05","delivered":"player wake","id":"I0065","key":"synthetic_issue_1","lessons":["synthetic_lesson"],"packet_chars":2007,"packet_tokens_est":501,"tier":1,"why":"open past its deadline"}
+{"bundled_into":"I0065","date":"1939.07.05.23","id":"I0066","key":"synthetic_issue_2","tier":1,"why":"open past its deadline"}
+{"date":"1939.07.06.17","delivered":"player wake","id":"I0067","key":"synthetic_issue_3","lessons":["synthetic_lesson"],"packet_chars":1785,"packet_tokens_est":446,"tier":2,"why":"open past its deadline"}
+{"date":"1939.07.07.11","delivered":"player wake","id":"I0068","key":"synthetic_issue_4","lessons":["synthetic_lesson"],"packet_chars":925,"packet_tokens_est":231,"tier":1,"why":"open past its deadline"}
+{"date":"1939.07.08.05","delivered":"player wake","id":"I0069","key":"synthetic_issue_5","lessons":["synthetic_lesson"],"packet_chars":2111,"packet_tokens_est":527,"tier":1,"why":"open past its deadline"}
+{"date":"1939.07.08.23","delivered":"player wake","id":"I0070","key":"synthetic_issue_6","lessons":["synthetic_lesson"],"packet_chars":951,"packet_tokens_est":237,"tier":1,"why":"open past its deadline"}
+{"date":"1939.07.09.17","delivered":"player wake","id":"I0071","key":"synthetic_issue_0","lessons":["synthetic_lesson"],"packet_chars":1133,"packet_tokens_est":283,"tier":1,"why":"open past its deadline"}
+{"bundled_into":"I0071","date":"1939.07.10.11","id":"I0072","key":"synthetic_issue_1","tier":1,"why":"open past its deadline"}
+{"date":"1939.07.11.05","delivered":"player wake","id":"I0073","key":"synthetic_issue_2","lessons":["synthetic_lesson"],"packet_chars":910,"packet_tokens_est":227,"tier":1,"why":"open past its deadline"}
+{"date":"1939.07.11.23","delivered":"player wake","id":"I0074","key":"synthetic_issue_3","lessons":["synthetic_lesson"],"packet_chars":1808,"packet_tokens_est":452,"tier":1,"why":"open past its deadline"}
+{"date":"1939.07.12.17","delivered":"player wake","id":"I0075","key":"synthetic_issue_4","lessons":["synthetic_lesson"],"packet_chars":1259,"packet_tokens_est":314,"tier":1,"why":"open past its deadline"}
+{"date":"1939.07.13.11","delivered":"player wake","id":"I0076","key":"synthetic_issue_5","lessons":["synthetic_lesson"],"packet_chars":595,"packet_tokens_est":148,"tier":1,"why":"open past its deadline"}
+{"date":"1939.07.14.05","delivered":"player wake","id":"I0077","key":"synthetic_issue_6","lessons":["synthetic_lesson"],"packet_chars":1233,"packet_tokens_est":308,"tier":1,"why":"open past its deadline"}
+{"bundled_into":"I0077","date":"1939.07.14.23","id":"I0078","key":"synthetic_issue_0","tier":1,"why":"open past its deadline"}
+{"date":"1939.07.15.17","delivered":"player wake","id":"I0079","key":"synthetic_issue_1","lessons":["synthetic_lesson"],"packet_chars":1236,"packet_tokens_est":309,"tier":1,"why":"open past its deadline"}
+{"date":"1939.07.16.11","delivered":"player wake","id":"I0080","key":"synthetic_issue_2","lessons":["synthetic_lesson"],"packet_chars":2355,"packet_tokens_est":588,"tier":2,"why":"open past its deadline"}
+{"date":"1939.07.17.05","delivered":"player wake","id":"I0081","key":"synthetic_issue_3","lessons":["synthetic_lesson"],"packet_chars":2023,"packet_tokens_est":505,"tier":1,"why":"open past its deadline"}
+{"date":"1939.07.17.23","delivered":"player wake","id":"I0082","key":"synthetic_issue_4","lessons":["synthetic_lesson"],"packet_chars":2254,"packet_tokens_est":563,"tier":1,"why":"open past its deadline"}
+{"date":"1939.07.18.17","delivered":"player wake","id":"I0083","key":"synthetic_issue_5","lessons":["synthetic_lesson"],"packet_chars":2380,"packet_tokens_est":595,"tier":1,"why":"open past its deadline"}
+{"bundled_into":"I0083","date":"1939.07.19.11","id":"I0084","key":"synthetic_issue_6","tier":2,"why":"open past its deadline"}
+{"date":"1939.07.20.05","delivered":"player wake","id":"I0085","key":"synthetic_issue_0","lessons":["synthetic_lesson"],"packet_chars":1766,"packet_tokens_est":441,"tier":1,"why":"open past its deadline"}
+{"date":"1939.07.20.23","delivered":"player wake","id":"I0086","key":"synthetic_issue_1","lessons":["synthetic_lesson"],"packet_chars":1314,"packet_tokens_est":328,"tier":1,"why":"open past its deadline"}
+{"date":"1939.07.21.17","delivered":"player wake","id":"I0087","key":"synthetic_issue_2","lessons":["synthetic_lesson"],"packet_chars":2396,"packet_tokens_est":599,"tier":2,"why":"open past its deadline"}
+{"date":"1939.07.22.11","delivered":"player wake","id":"I0088","key":"synthetic_issue_3","lessons":["synthetic_lesson"],"packet_chars":1349,"packet_tokens_est":337,"tier":2,"why":"open past its deadline"}
+{"date":"1939.07.23.05","delivered":"player wake","id":"I0089","key":"synthetic_issue_4","lessons":["synthetic_lesson"],"packet_chars":1107,"packet_tokens_est":276,"tier":1,"why":"open past its deadline"}
+{"bundled_into":"I0089","date":"1939.07.23.23","id":"I0090","key":"synthetic_issue_5","tier":1,"why":"open past its deadline"}
+{"date":"1939.07.24.17","delivered":"player wake","id":"I0091","key":"synthetic_issue_6","lessons":["synthetic_lesson"],"packet_chars":1599,"packet_tokens_est":399,"tier":2,"why":"open past its deadline"}
+{"date":"1939.07.25.11","delivered":"player wake","id":"I0092","key":"synthetic_issue_0","lessons":["synthetic_lesson"],"packet_chars":506,"packet_tokens_est":126,"tier":1,"why":"open past its deadline"}
+{"date":"1939.07.26.05","delivered":"player wake","id":"I0093","key":"synthetic_issue_1","lessons":["synthetic_lesson"],"packet_chars":947,"packet_tokens_est":236,"tier":1,"why":"open past its deadline"}
+{"date":"1939.07.26.23","delivered":"player wake","id":"I0094","key":"synthetic_issue_2","lessons":["synthetic_lesson"],"packet_chars":605,"packet_tokens_est":151,"tier":1,"why":"open past its deadline"}
+{"date":"1939.07.27.17","delivered":"player wake","id":"I0095","key":"synthetic_issue_3","lessons":["synthetic_lesson"],"packet_chars":2343,"packet_tokens_est":585,"tier":1,"why":"open past its deadline"}
+{"bundled_into":"I0095","date":"1939.07.28.11","id":"I0096","key":"synthetic_issue_4","tier":1,"why":"open past its deadline"}
+{"date":"1939.07.29.05","delivered":"player wake","id":"I0097","key":"synthetic_issue_5","lessons":["synthetic_lesson"],"packet_chars":610,"packet_tokens_est":152,"tier":1,"why":"open past its deadline"}
+{"date":"1939.07.29.23","delivered":"player wake","id":"I0098","key":"synthetic_issue_6","lessons":["synthetic_lesson"],"packet_chars":802,"packet_tokens_est":200,"tier":1,"why":"open past its deadline"}
+{"date":"1939.07.30.17","delivered":"player wake","id":"I0099","key":"synthetic_issue_0","lessons":["synthetic_lesson"],"packet_chars":580,"packet_tokens_est":145,"tier":2,"why":"open past its deadline"}
+{"date":"1939.07.31.11","delivered":"player wake","id":"I0100","key":"synthetic_issue_1","lessons":["synthetic_lesson"],"packet_chars":2436,"packet_tokens_est":609,"tier":1,"why":"open past its deadline"}
+{"date":"1939.08.01.05","delivered":"player wake","id":"I0101","key":"synthetic_issue_2","lessons":["synthetic_lesson"],"packet_chars":1829,"packet_tokens_est":457,"tier":1,"why":"open past its deadline"}
+{"bundled_into":"I0101","date":"1939.08.01.22","id":"I0102","key":"synthetic_issue_3","tier":2,"why":"open past its deadline"}
+{"date":"1939.08.02.16","delivered":"player wake","id":"I0103","key":"synthetic_issue_4","lessons":["synthetic_lesson"],"packet_chars":886,"packet_tokens_est":221,"tier":1,"why":"open past its deadline"}
+{"date":"1939.08.03.10","delivered":"player wake","id":"I0104","key":"synthetic_issue_5","lessons":["synthetic_lesson"],"packet_chars":1409,"packet_tokens_est":352,"tier":2,"why":"open past its deadline"}
+{"date":"1939.08.04.04","delivered":"player wake","id":"I0105","key":"synthetic_issue_6","lessons":["synthetic_lesson"],"packet_chars":2469,"packet_tokens_est":617,"tier":1,"why":"open past its deadline"}
+{"date":"1939.08.04.22","delivered":"player wake","id":"I0106","key":"synthetic_issue_0","lessons":["synthetic_lesson"],"packet_chars":1766,"packet_tokens_est":441,"tier":1,"why":"open past its deadline"}
+{"date":"1939.08.05.16","delivered":"player wake","id":"I0107","key":"synthetic_issue_1","lessons":["synthetic_lesson"],"packet_chars":1732,"packet_tokens_est":433,"tier":1,"why":"open past its deadline"}
+{"bundled_into":"I0107","date":"1939.08.06.10","id":"I0108","key":"synthetic_issue_2","tier":1,"why":"open past its deadline"}
+{"date":"1939.08.07.04","delivered":"player wake","id":"I0109","key":"synthetic_issue_3","lessons":["synthetic_lesson"],"packet_chars":1905,"packet_tokens_est":476,"tier":1,"why":"open past its deadline"}
+{"date":"1939.08.07.22","delivered":"player wake","id":"I0110","key":"synthetic_issue_4","lessons":["synthetic_lesson"],"packet_chars":1704,"packet_tokens_est":426,"tier":1,"why":"open past its deadline"}
+{"date":"1939.08.08.16","delivered":"player wake","id":"I0111","key":"synthetic_issue_5","lessons":["synthetic_lesson"],"packet_chars":1109,"packet_tokens_est":277,"tier":1,"why":"open past its deadline"}
+{"date":"1939.08.09.10","delivered":"player wake","id":"I0112","key":"synthetic_issue_6","lessons":["synthetic_lesson"],"packet_chars":1447,"packet_tokens_est":361,"tier":1,"why":"open past its deadline"}
+{"date":"1939.08.10.04","delivered":"player wake","id":"I0113","key":"synthetic_issue_0","lessons":["synthetic_lesson"],"packet_chars":1708,"packet_tokens_est":427,"tier":1,"why":"open past its deadline"}
+{"bundled_into":"I0113","date":"1939.08.10.22","id":"I0114","key":"synthetic_issue_1","tier":2,"why":"open past its deadline"}
+{"date":"1939.08.11.16","delivered":"player wake","id":"I0115","key":"synthetic_issue_2","lessons":["synthetic_lesson"],"packet_chars":785,"packet_tokens_est":196,"tier":2,"why":"open past its deadline"}
+{"date":"1939.08.12.10","delivered":"player wake","id":"I0116","key":"synthetic_issue_3","lessons":["synthetic_lesson"],"packet_chars":2067,"packet_tokens_est":516,"tier":1,"why":"open past its deadline"}
+{"date":"1939.08.13.04","delivered":"player wake","id":"I0117","key":"synthetic_issue_4","lessons":["synthetic_lesson"],"packet_chars":2215,"packet_tokens_est":553,"tier":1,"why":"open past its deadline"}
+{"date":"1939.08.13.22","delivered":"player wake","id":"I0118","key":"synthetic_issue_5","lessons":["synthetic_lesson"],"packet_chars":1555,"packet_tokens_est":388,"tier":1,"why":"open past its deadline"}
+{"date":"1939.08.14.16","delivered":"player wake","id":"I0119","key":"synthetic_issue_6","lessons":["synthetic_lesson"],"packet_chars":1696,"packet_tokens_est":424,"tier":1,"why":"open past its deadline"}
+{"bundled_into":"I0119","date":"1939.08.15.10","id":"I0120","key":"synthetic_issue_0","tier":1,"why":"open past its deadline"}
+{"date":"1939.08.16.04","delivered":"player wake","id":"I0121","key":"synthetic_issue_1","lessons":["synthetic_lesson"],"packet_chars":776,"packet_tokens_est":194,"tier":2,"why":"open past its deadline"}
+{"date":"1939.08.16.22","delivered":"player wake","id":"I0122","key":"synthetic_issue_2","lessons":["synthetic_lesson"],"packet_chars":1541,"packet_tokens_est":385,"tier":2,"why":"open past its deadline"}
+{"date":"1939.08.17.16","delivered":"player wake","id":"I0123","key":"synthetic_issue_3","lessons":["synthetic_lesson"],"packet_chars":1486,"packet_tokens_est":371,"tier":1,"why":"open past its deadline"}
+{"date":"1939.08.18.10","delivered":"player wake","id":"I0124","key":"synthetic_issue_4","lessons":["synthetic_lesson"],"packet_chars":887,"packet_tokens_est":221,"tier":2,"why":"open past its deadline"}
+{"date":"1939.08.19.04","delivered":"player wake","id":"I0125","key":"synthetic_issue_5","lessons":["synthetic_lesson"],"packet_chars":2383,"packet_tokens_est":595,"tier":2,"why":"open past its deadline"}
+{"bundled_into":"I0125","date":"1939.08.19.22","id":"I0126","key":"synthetic_issue_6","tier":1,"why":"open past its deadline"}
+{"date":"1939.08.20.16","delivered":"player wake","id":"I0127","key":"synthetic_issue_0","lessons":["synthetic_lesson"],"packet_chars":1718,"packet_tokens_est":429,"tier":1,"why":"open past its deadline"}
+{"date":"1939.08.21.10","delivered":"player wake","id":"I0128","key":"synthetic_issue_1","lessons":["synthetic_lesson"],"packet_chars":2392,"packet_tokens_est":598,"tier":1,"why":"open past its deadline"}
+{"date":"1939.08.22.04","delivered":"player wake","id":"I0129","key":"synthetic_issue_2","lessons":["synthetic_lesson"],"packet_chars":2127,"packet_tokens_est":531,"tier":1,"why":"open past its deadline"}
+{"date":"1939.08.22.22","delivered":"player wake","id":"I0130","key":"synthetic_issue_3","lessons":["synthetic_lesson"],"packet_chars":1062,"packet_tokens_est":265,"tier":1,"why":"open past its deadline"}
+{"date":"1939.08.23.16","delivered":"player wake","id":"I0131","key":"synthetic_issue_4","lessons":["synthetic_lesson"],"packet_chars":1359,"packet_tokens_est":339,"tier":1,"why":"open past its deadline"}
+{"bundled_into":"I0131","date":"1939.08.24.10","id":"I0132","key":"synthetic_issue_5","tier":2,"why":"open past its deadline"}
+{"date":"1939.08.25.04","delivered":"player wake","id":"I0133","key":"synthetic_issue_6","lessons":["synthetic_lesson"],"packet_chars":656,"packet_tokens_est":164,"tier":1,"why":"open past its deadline"}
+{"date":"1939.08.25.22","delivered":"player wake","id":"I0134","key":"synthetic_issue_0","lessons":["synthetic_lesson"],"packet_chars":548,"packet_tokens_est":137,"tier":2,"why":"open past its deadline"}
+{"date":"1939.08.26.16","delivered":"player wake","id":"I0135","key":"synthetic_issue_1","lessons":["synthetic_lesson"],"packet_chars":1889,"packet_tokens_est":472,"tier":1,"why":"open past its deadline"}
+{"date":"1939.08.27.10","delivered":"player wake","id":"I0136","key":"synthetic_issue_2","lessons":["synthetic_lesson"],"packet_chars":2382,"packet_tokens_est":595,"tier":1,"why":"open past its deadline"}
+{"date":"1939.08.28.04","delivered":"player wake","id":"I0137","key":"synthetic_issue_3","lessons":["synthetic_lesson"],"packet_chars":1031,"packet_tokens_est":257,"tier":1,"why":"open past its deadline"}
+{"bundled_into":"I0137","date":"1939.08.28.22","id":"I0138","key":"synthetic_issue_4","tier":1,"why":"open past its deadline"}
+{"date":"1939.08.29.16","delivered":"player wake","id":"I0139","key":"synthetic_issue_5","lessons":["synthetic_lesson"],"packet_chars":954,"packet_tokens_est":238,"tier":2,"why":"open past its deadline"}
+{"date":"1939.08.30.10","delivered":"player wake","id":"I0140","key":"synthetic_issue_6","lessons":["synthetic_lesson"],"packet_chars":2033,"packet_tokens_est":508,"tier":1,"why":"open past its deadline"}
+{"date":"1939.08.31.04","delivered":"player wake","id":"I0141","key":"synthetic_issue_0","lessons":["synthetic_lesson"],"packet_chars":661,"packet_tokens_est":165,"tier":1,"why":"open past its deadline"}
+{"date":"1939.08.31.22","delivered":"player wake","id":"I0142","key":"synthetic_issue_1","lessons":["synthetic_lesson"],"packet_chars":1287,"packet_tokens_est":321,"tier":1,"why":"open past its deadline"}
+{"date":"1939.09.01.16","delivered":"player wake","id":"I0143","key":"synthetic_issue_2","lessons":["synthetic_lesson"],"packet_chars":610,"packet_tokens_est":152,"tier":2,"why":"open past its deadline"}
+{"bundled_into":"I0143","date":"1939.09.02.10","id":"I0144","key":"synthetic_issue_3","tier":1,"why":"open past its deadline"}
+{"date":"1939.09.03.04","delivered":"player wake","id":"I0145","key":"synthetic_issue_4","lessons":["synthetic_lesson"],"packet_chars":1158,"packet_tokens_est":289,"tier":1,"why":"open past its deadline"}
+{"date":"1939.09.03.22","delivered":"player wake","id":"I0146","key":"synthetic_issue_5","lessons":["synthetic_lesson"],"packet_chars":1209,"packet_tokens_est":302,"tier":1,"why":"open past its deadline"}
+{"date":"1939.09.04.16","delivered":"player wake","id":"I0147","key":"synthetic_issue_6","lessons":["synthetic_lesson"],"packet_chars":1690,"packet_tokens_est":422,"tier":1,"why":"open past its deadline"}
+{"date":"1939.09.05.10","delivered":"player wake","id":"I0148","key":"synthetic_issue_0","lessons":["synthetic_lesson"],"packet_chars":2190,"packet_tokens_est":547,"tier":1,"why":"open past its deadline"}
+{"date":"1939.09.06.04","delivered":"player wake","id":"I0149","key":"synthetic_issue_1","lessons":["synthetic_lesson"],"packet_chars":1062,"packet_tokens_est":265,"tier":1,"why":"open past its deadline"}
+{"bundled_into":"I0149","date":"1939.09.06.22","id":"I0150","key":"synthetic_issue_2","tier":1,"why":"open past its deadline"}
+{"date":"1939.09.07.16","delivered":"player wake","id":"I0151","key":"synthetic_issue_3","lessons":["synthetic_lesson"],"packet_chars":1948,"packet_tokens_est":487,"tier":2,"why":"open past its deadline"}
+{"date":"1939.09.08.09","delivered":"player wake","id":"I0152","key":"synthetic_issue_4","lessons":["synthetic_lesson"],"packet_chars":1790,"packet_tokens_est":447,"tier":1,"why":"open past its deadline"}
+{"date":"1939.09.09.03","delivered":"player wake","id":"I0153","key":"synthetic_issue_5","lessons":["synthetic_lesson"],"packet_chars":769,"packet_tokens_est":192,"tier":1,"why":"open past its deadline"}
+{"date":"1939.09.09.21","delivered":"player wake","id":"I0154","key":"synthetic_issue_6","lessons":["synthetic_lesson"],"packet_chars":1880,"packet_tokens_est":470,"tier":2,"why":"open past its deadline"}
+{"date":"1939.09.10.15","delivered":"player wake","id":"I0155","key":"synthetic_issue_0","lessons":["synthetic_lesson"],"packet_chars":1842,"packet_tokens_est":460,"tier":1,"why":"open past its deadline"}
+{"bundled_into":"I0155","date":"1939.09.11.09","id":"I0156","key":"synthetic_issue_1","tier":1,"why":"open past its deadline"}
+{"date":"1939.09.12.03","delivered":"player wake","id":"I0157","key":"synthetic_issue_2","lessons":["synthetic_lesson"],"packet_chars":1029,"packet_tokens_est":257,"tier":1,"why":"open past its deadline"}
+{"date":"1939.09.12.21","delivered":"player wake","id":"I0158","key":"synthetic_issue_3","lessons":["synthetic_lesson"],"packet_chars":1218,"packet_tokens_est":304,"tier":1,"why":"open past its deadline"}
+{"date":"1939.09.13.15","delivered":"player wake","id":"I0159","key":"synthetic_issue_4","lessons":["synthetic_lesson"],"packet_chars":2486,"packet_tokens_est":621,"tier":2,"why":"open past its deadline"}
+{"date":"1939.09.14.09","delivered":"player wake","id":"I0160","key":"synthetic_issue_5","lessons":["synthetic_lesson"],"packet_chars":1202,"packet_tokens_est":300,"tier":1,"why":"open past its deadline"}
+{"date":"1939.09.15.03","delivered":"player wake","id":"I0161","key":"synthetic_issue_6","lessons":["synthetic_lesson"],"packet_chars":2325,"packet_tokens_est":581,"tier":1,"why":"open past its deadline"}
+{"bundled_into":"I0161","date":"1939.09.15.21","id":"I0162","key":"synthetic_issue_0","tier":2,"why":"open past its deadline"}
+{"date":"1939.09.16.15","delivered":"player wake","id":"I0163","key":"synthetic_issue_1","lessons":["synthetic_lesson"],"packet_chars":1790,"packet_tokens_est":447,"tier":1,"why":"open past its deadline"}
+{"date":"1939.09.17.09","delivered":"player wake","id":"I0164","key":"synthetic_issue_2","lessons":["synthetic_lesson"],"packet_chars":2390,"packet_tokens_est":597,"tier":2,"why":"open past its deadline"}
+{"date":"1939.09.18.03","delivered":"player wake","id":"I0165","key":"synthetic_issue_3","lessons":["synthetic_lesson"],"packet_chars":2061,"packet_tokens_est":515,"tier":1,"why":"open past its deadline"}
+{"date":"1939.09.18.21","delivered":"player wake","id":"I0166","key":"synthetic_issue_4","lessons":["synthetic_lesson"],"packet_chars":1860,"packet_tokens_est":465,"tier":1,"why":"open past its deadline"}
+{"date":"1939.09.19.15","delivered":"player wake","id":"I0167","key":"synthetic_issue_5","lessons":["synthetic_lesson"],"packet_chars":619,"packet_tokens_est":154,"tier":1,"why":"open past its deadline"}
+{"bundled_into":"I0167","date":"1939.09.20.09","id":"I0168","key":"synthetic_issue_6","tier":1,"why":"open past its deadline"}
+{"date":"1939.09.21.03","delivered":"player wake","id":"I0169","key":"synthetic_issue_0","lessons":["synthetic_lesson"],"packet_chars":2349,"packet_tokens_est":587,"tier":1,"why":"open past its deadline"}
+{"date":"1939.09.21.21","delivered":"player wake","id":"I0170","key":"synthetic_issue_1","lessons":["synthetic_lesson"],"packet_chars":2069,"packet_tokens_est":517,"tier":1,"why":"open past its deadline"}
+{"date":"1939.09.22.15","delivered":"player wake","id":"I0171","key":"synthetic_issue_2","lessons":["synthetic_lesson"],"packet_chars":990,"packet_tokens_est":247,"tier":1,"why":"open past its deadline"}
+{"date":"1939.09.23.09","delivered":"player wake","id":"I0172","key":"synthetic_issue_3","lessons":["synthetic_lesson"],"packet_chars":937,"packet_tokens_est":234,"tier":1,"why":"open past its deadline"}
+{"date":"1939.09.24.03","delivered":"player wake","id":"I0173","key":"synthetic_issue_4","lessons":["synthetic_lesson"],"packet_chars":771,"packet_tokens_est":192,"tier":1,"why":"open past its deadline"}
+{"bundled_into":"I0173","date":"1939.09.24.21","id":"I0174","key":"synthetic_issue_5","tier":1,"why":"open past its deadline"}
+{"date":"1939.09.25.15","delivered":"player wake","id":"I0175","key":"synthetic_issue_6","lessons":["synthetic_lesson"],"packet_chars":2389,"packet_tokens_est":597,"tier":1,"why":"open past its deadline"}
+{"date":"1939.09.26.09","delivered":"player wake","id":"I0176","key":"synthetic_issue_0","lessons":["synthetic_lesson"],"packet_chars":1841,"packet_tokens_est":460,"tier":2,"why":"open past its deadline"}
+{"date":"1939.09.27.03","delivered":"player wake","id":"I0177","key":"synthetic_issue_1","lessons":["synthetic_lesson"],"packet_chars":859,"packet_tokens_est":214,"tier":1,"why":"open past its deadline"}
+{"date":"1939.09.27.21","delivered":"player wake","id":"I0178","key":"synthetic_issue_2","lessons":["synthetic_lesson"],"packet_chars":2097,"packet_tokens_est":524,"tier":1,"why":"open past its deadline"}
+{"date":"1939.09.28.15","delivered":"player wake","id":"I0179","key":"synthetic_issue_3","lessons":["synthetic_lesson"],"packet_chars":635,"packet_tokens_est":158,"tier":1,"why":"open past its deadline"}
+{"bundled_into":"I0179","date":"1939.09.29.09","id":"I0180","key":"synthetic_issue_4","tier":1,"why":"open past its deadline"}
+{"date":"1939.09.30.03","delivered":"player wake","id":"I0181","key":"synthetic_issue_5","lessons":["synthetic_lesson"],"packet_chars":767,"packet_tokens_est":191,"tier":1,"why":"open past its deadline"}
+{"date":"1939.09.30.21","delivered":"player wake","id":"I0182","key":"synthetic_issue_6","lessons":["synthetic_lesson"],"packet_chars":1710,"packet_tokens_est":427,"tier":1,"why":"open past its deadline"}
+{"date":"1939.10.01.15","delivered":"player wake","id":"I0183","key":"synthetic_issue_0","lessons":["synthetic_lesson"],"packet_chars":1881,"packet_tokens_est":470,"tier":2,"why":"open past its deadline"}
+{"date":"1939.10.02.09","delivered":"player wake","id":"I0184","key":"synthetic_issue_1","lessons":["synthetic_lesson"],"packet_chars":1268,"packet_tokens_est":317,"tier":1,"why":"open past its deadline"}
+{"date":"1939.10.03.03","delivered":"player wake","id":"I0185","key":"synthetic_issue_2","lessons":["synthetic_lesson"],"packet_chars":2343,"packet_tokens_est":585,"tier":1,"why":"open past its deadline"}
+{"bundled_into":"I0185","date":"1939.10.03.21","id":"I0186","key":"synthetic_issue_3","tier":1,"why":"open past its deadline"}
+{"date":"1939.10.04.15","delivered":"player wake","id":"I0187","key":"synthetic_issue_4","lessons":["synthetic_lesson"],"packet_chars":615,"packet_tokens_est":153,"tier":2,"why":"open past its deadline"}
+{"date":"1939.10.05.09","delivered":"player wake","id":"I0188","key":"synthetic_issue_5","lessons":["synthetic_lesson"],"packet_chars":2141,"packet_tokens_est":535,"tier":1,"why":"open past its deadline"}
+{"date":"1939.10.06.03","delivered":"player wake","id":"I0189","key":"synthetic_issue_6","lessons":["synthetic_lesson"],"packet_chars":2057,"packet_tokens_est":514,"tier":1,"why":"open past its deadline"}
+{"date":"1939.10.06.21","delivered":"player wake","id":"I0190","key":"synthetic_issue_0","lessons":["synthetic_lesson"],"packet_chars":1692,"packet_tokens_est":423,"tier":1,"why":"open past its deadline"}
+{"date":"1939.10.07.15","delivered":"player wake","id":"I0191","key":"synthetic_issue_1","lessons":["synthetic_lesson"],"packet_chars":2498,"packet_tokens_est":624,"tier":1,"why":"open past its deadline"}
+{"bundled_into":"I0191","date":"1939.10.08.09","id":"I0192","key":"synthetic_issue_2","tier":1,"why":"open past its deadline"}
+{"date":"1939.10.09.03","delivered":"player wake","id":"I0193","key":"synthetic_issue_3","lessons":["synthetic_lesson"],"packet_chars":749,"packet_tokens_est":187,"tier":1,"why":"open past its deadline"}
+{"date":"1939.10.09.21","delivered":"player wake","id":"I0194","key":"synthetic_issue_4","lessons":["synthetic_lesson"],"packet_chars":1694,"packet_tokens_est":423,"tier":2,"why":"open past its deadline"}
+{"date":"1939.10.10.15","delivered":"player wake","id":"I0195","key":"synthetic_issue_5","lessons":["synthetic_lesson"],"packet_chars":610,"packet_tokens_est":152,"tier":1,"why":"open past its deadline"}
+{"date":"1939.10.11.09","delivered":"player wake","id":"I0196","key":"synthetic_issue_6","lessons":["synthetic_lesson"],"packet_chars":1757,"packet_tokens_est":439,"tier":1,"why":"open past its deadline"}
+{"date":"1939.10.12.03","delivered":"player wake","id":"I0197","key":"synthetic_issue_0","lessons":["synthetic_lesson"],"packet_chars":1570,"packet_tokens_est":392,"tier":1,"why":"open past its deadline"}
+{"bundled_into":"I0197","date":"1939.10.12.21","id":"I0198","key":"synthetic_issue_1","tier":2,"why":"open past its deadline"}
+{"date":"1939.10.13.15","delivered":"player wake","id":"I0199","key":"synthetic_issue_2","lessons":["synthetic_lesson"],"packet_chars":2304,"packet_tokens_est":576,"tier":1,"why":"open past its deadline"}
+{"date":"1939.10.14.09","delivered":"player wake","id":"I0200","key":"synthetic_issue_3","lessons":["synthetic_lesson"],"packet_chars":1245,"packet_tokens_est":311,"tier":2,"why":"open past its deadline"}
