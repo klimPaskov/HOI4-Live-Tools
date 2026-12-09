@@ -1,0 +1,14 @@
+{
+ "game": {
+  "pid": 57102,
+  "start_ticks": "1796558119.230665",
+  "uid": 501
+ },
+ "supervisor": {
+  "pid": 57032,
+  "start_ticks": "1796558117.849376",
+  "uid": 501
+ },
+ "build_id": "B8BF4554-DC8D-3381-B277-9F4E6230CBA5",
+ "sha256": "69994d57057814a5c72bdcdaabc4afa5695178ed4a0239ec4d4bc43b5137032a"
+}
