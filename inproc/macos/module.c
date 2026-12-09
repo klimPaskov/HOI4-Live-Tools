@@ -354,10 +354,13 @@ static int be_post_speed(int64_t value, long id, char *out, size_t n, int *unexp
     *unexplained = j->unexplained;
     const char *result = !j->ran ? "not_run" : j->posted ? (j->post_ret ? (ok ? "executed" : "posted_not_executed") : "dropped_by_post")
                                                          : "refused";
-    snprintf(out, n, "\"cmd\":\"set_game_speed\",\"type_id\":%u,\"fields\":{\"speed\":%lld},\"result\":\"%s\",\"reason\":\"%s\","
+    /* bridge c9: the stage reached (core/ipc.h): Post took it = queued; the module read the new speed back = executed */
+    const char *stage = IPC_STAGE_NAMES[!j->ran || !j->posted ? IPC_STAGE_NONE : !j->post_ret ? IPC_STAGE_ACCEPTED :
+                                        ok ? IPC_STAGE_EXECUTED : IPC_STAGE_QUEUED];
+    snprintf(out, n, "\"cmd\":\"set_game_speed\",\"type_id\":%u,\"fields\":{\"speed\":%lld},\"result\":\"%s\",\"stage\":\"%s\",\"reason\":\"%s\","
              "\"speed_before\":%d,\"speed_after\":%d,\"main_wait_ms\":%.2f,\"requeues\":%d,\"forbid\":%d,\"post_us\":%lld,"
              "\"readback_ms\":%.2f,\"total_ms\":%.2f,\"paused\":%s",
-             g_t.speed.type_id, (long long)value, result, j->reason, j->speed_before, after, j->ran_us / 1000.0, j->requeues,
+             g_t.speed.type_id, (long long)value, result, stage, j->reason, j->speed_before, after, j->ran_us / 1000.0, j->requeues,
              j->forbid, j->post_us, rb_us >= 0 ? rb_us / 1000.0 : -1.0, (mono_us() - t0) / 1000.0,
              r0.ok && r0.has_date ? (r0.paused ? "true" : "false") : "null");
     logj("\"event\":\"post\",\"id\":%ld,%s", id, out);
@@ -1950,6 +1953,21 @@ static int parse_list_i32(const char *s, int32_t *out, int max) {
     return *s ? -1 : n;
 }
 
+/* bridge c9: the furthest stage one object of the request reached: the game's own check said no = constructed; yes
+ * without a post (a check-only request, or Post dropped it) = accepted; Post took it = queued; the module's own
+ * read-back saw the effect = executed. "verified" is the MCP side's own read-back (launch/macos/inproc.rs). */
+static const char *stage2_stage(const job2_t *j, int executed) {
+    int s = IPC_STAGE_NONE;
+    for (int i = 0; i < j->n && i < J2_MAX; i++) {
+        int r = j->res[i];
+        int v = r == R_POSTED ? IPC_STAGE_QUEUED : (r == R_CAN_DO || r == R_DROPPED) ? IPC_STAGE_ACCEPTED :
+                r == R_INVALID ? IPC_STAGE_CONSTRUCTED : IPC_STAGE_NONE;
+        if (v > s) s = v;
+    }
+    if (s == IPC_STAGE_QUEUED && executed > 0) s = IPC_STAGE_EXECUTED;
+    return IPC_STAGE_NAMES[s];
+}
+
 static int be_post2(const char *op, const char *objs, const char *vals, const char *obj2, const char *provs, const char *divs,
                     int64_t flag, long id, char *out, size_t n, int *unexplained) {
     if (!g_policy.build_verified) { /* bridge c9: never reached through the channel's gate; kept so no caller can skip it */
@@ -1957,7 +1975,7 @@ static int be_post2(const char *op, const char *objs, const char *vals, const ch
         return 0;
     }
     const cmd_type *ct = stage2_find(&g_t.st2, op);
-    if (!ct || !ct->ok) { snprintf(out, n, "\"op\":\"%s\",\"result\":\"refused\",\"reason\":\"type not resolved on this build\"", op); logj("\"event\":\"post2\",\"id\":%ld,%s", id, out); return 0; }
+    if (!ct || !ct->ok) { snprintf(out, n, "\"op\":\"%s\",\"result\":\"refused\",\"stage\":\"none\",\"reason\":\"type not resolved on this build\"", op); logj("\"event\":\"post2\",\"id\":%ld,%s", id, out); return 0; }
     job2_t *j = (job2_t *)calloc(1, sizeof *j);
     if (!j) return 0;
     j->refs = 2; j->ct = ct; j->id = id; j->flag = flag;
@@ -2020,7 +2038,7 @@ static int be_post2(const char *op, const char *objs, const char *vals, const ch
         }
         if (!why && tgl) nv = 1; /* the receiver stays in vals[0], the enemy in vals[1] */
         if (!why) { j->n = 1; j->obj[0] = 0; if (wants_divs && !lic) j->allow_free = 1; }
-        if (why) { snprintf(out, n, "\"op\":\"%s\",\"result\":\"refused_by_policy\",\"reason\":\"%s\"", op, why); free(j); logj("\"event\":\"post2\",\"id\":%ld,%s", id, out); return 0; }
+        if (why) { snprintf(out, n, "\"op\":\"%s\",\"result\":\"refused_by_policy\",\"stage\":\"none\",\"reason\":\"%s\"", op, why); free(j); logj("\"event\":\"post2\",\"id\":%ld,%s", id, out); return 0; }
         nv = 0; /* consumed */
     } else if (j->n < 1) why = "objs: comma-separated hex addresses";
     else if (!strcmp(op, "production.add_factories")) {
@@ -2566,7 +2584,7 @@ static int be_post2(const char *op, const char *objs, const char *vals, const ch
     j->queued_us = t0; j->deadline_us = t0 + 1000000;
     dispatch_async_f(dispatch_get_main_queue(), j, run_job2);
     if (dispatch_semaphore_wait(j->done, dispatch_time(DISPATCH_TIME_NOW, 1500 * NSEC_PER_MSEC))) {
-        snprintf(out, n, "\"op\":\"%s\",\"result\":\"not_run\",\"reason\":\"the main thread did not run the job within 1.5 s\"", op);
+        snprintf(out, n, "\"op\":\"%s\",\"result\":\"not_run\",\"stage\":\"none\",\"reason\":\"the main thread did not run the job within 1.5 s\"", op);
         logj("\"event\":\"post2\",\"id\":%ld,%s", id, out);
         return 0; /* the job keeps its reference; it expires by its deadline and posts nothing */
     }
@@ -2880,12 +2898,12 @@ static int be_post2(const char *op, const char *objs, const char *vals, const ch
         }
     }
     size_t at = (size_t)snprintf(out, n, "\"op\":\"%s\",\"type_id\":%u,\"objects\":%d,\"posted\":%d,\"refused\":%d,\"executed\":%d,"
-                                 "\"result\":\"%s\",\"reason\":\"%s\",\"main_wait_ms\":%.2f,\"requeues\":%d,\"forbid\":%d,"
+                                 "\"result\":\"%s\",\"stage\":\"%s\",\"reason\":\"%s\",\"main_wait_ms\":%.2f,\"requeues\":%d,\"forbid\":%d,"
                                  "\"post_us_total\":%lld,\"readback_ms\":%.2f,\"total_ms\":%.2f,\"player_tag_id\":%d,\"per_object\":[",
                                  op, ct->type_id, j->n, j->posted, j->refused, executed,
                                  !j->ran ? "not_run" : j->unexplained ? "unexplained" : (j->checked && !j->refused) ? "can_do" :
                                  j->refused ? (j->posted ? "partly_refused" : "refused") : "posted",
-                                 j->reason, j->ran_us / 1000.0, j->requeues, j->forbid, j->post_us, rb_us >= 0 ? rb_us / 1000.0 : -1.0,
+                                 !j->ran ? IPC_STAGE_NAMES[IPC_STAGE_NONE] : stage2_stage(j, executed), j->reason, j->ran_us / 1000.0, j->requeues, j->forbid, j->post_us, rb_us >= 0 ? rb_us / 1000.0 : -1.0,
                                  (mono_us() - t0) / 1000.0, j->player_tag);
     for (int i = 0; i < j->n && at < n; i++)
         at += (size_t)snprintf(out + at, n - at, "%s{\"obj\":\"0x%llx\",\"result\":\"%s\"%s}", i ? "," : "", (unsigned long long)j->obj[i],

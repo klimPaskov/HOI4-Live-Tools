@@ -115,6 +115,59 @@ const int IPC_LIVE_PASSED[] = {1 /* S1, 23 Nov */, 1 /* S2 production, 24 Nov */
                                    * view's own CBuildRailwayCommand (S43-RAILWAY PASSED live 29 Nov 2026, s163a 1939: T0-T7,
                                    * queued lines read back, railway_queued on a repeat, remove, refusals unposted) */};
 
+const char *const IPC_STAGE_NAMES[] = {"none", "constructed", "accepted", "queued", "executed", "verified"};
+
+int ipc_rid_valid(const char *rid) {
+    size_t n = rid ? strlen(rid) : 0;
+    if (n < 1 || n > IPC_RID_MAX) return 0;
+    for (size_t i = 0; i < n; i++) {
+        char c = rid[i];
+        if (!((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '.' || c == '_' || c == ':' || c == '-')) return 0;
+    }
+    return 1;
+}
+
+/* bridge c9: the receipts kept by request id (see ipc.h). One table per game process: it outlives a connection. */
+typedef struct { int used, ok; uint64_t h; long long t; char rid[IPC_RID_MAX + 1]; char frag[8192]; } rid_entry;
+typedef struct { rid_entry e[IPC_RID_KEEP]; int next; } rid_table;
+
+static uint64_t fnv(uint64_t h, const char *s) {
+    for (; s && *s; s++) { h ^= (unsigned char)*s; h *= 1099511628211ull; }
+    h ^= 0x1f; h *= 1099511628211ull; /* a separator, so "ab"+"c" differs from "a"+"bc" */
+    return h;
+}
+
+static rid_entry *rid_find(rid_table *t, const char *rid) {
+    for (int i = 0; i < IPC_RID_KEEP; i++) if (t->e[i].used && !strcmp(t->e[i].rid, rid)) return &t->e[i];
+    return NULL;
+}
+
+/* the value of a short string member of a JSON fragment ("result":"x"), or "" */
+static void frag_member(const char *frag, const char *key, char *out, size_t n) {
+    char k[40]; snprintf(k, sizeof k, "\"%s\":\"", key);
+    const char *a = strstr(frag, k);
+    out[0] = 0;
+    if (!a) return;
+    a += strlen(k);
+    size_t i = 0;
+    while (a[i] && a[i] != '"' && i + 1 < n) { out[i] = a[i]; i++; }
+    out[i] = 0;
+}
+
+static void rid_store(rid_table *t, const char *rid, uint64_t h, int ok, const char *frag) {
+    rid_entry *e = rid_find(t, rid);
+    if (!e) { e = &t->e[t->next]; t->next = (t->next + 1) % IPC_RID_KEEP; }
+    memset(e, 0, sizeof *e);
+    e->used = 1; e->ok = ok; e->h = h; e->t = 0;
+    snprintf(e->rid, sizeof e->rid, "%s", rid);
+    if (strlen(frag) < sizeof e->frag) snprintf(e->frag, sizeof e->frag, "%s", frag);
+    else { /* a receipt larger than a slot keeps its verdict */
+        char r[64], st[24], op[64];
+        frag_member(frag, "result", r, sizeof r); frag_member(frag, "stage", st, sizeof st); frag_member(frag, "op", op, sizeof op);
+        snprintf(e->frag, sizeof e->frag, "\"op\":\"%s\",\"result\":\"%s\",\"stage\":\"%s\",\"receipt_truncated\":true", op, r, st);
+    }
+}
+
 int ipc_family_of(const char *op) {
     const char *dot = op ? strchr(op, '.') : NULL;
     if (!dot) return -1;
@@ -280,10 +333,10 @@ static int rate_ok(rate_state *r, const ipc_policy *p, char *why, size_t n) {
     return 1;
 }
 
-static void handle(int fd, const ipc_backend *b, ipc_policy *p, rate_state *rs, const char *token) {
+static void handle(int fd, const ipc_backend *b, ipc_policy *p, rate_state *rs, rid_table *rt, const char *token) {
     static char line[20000]; size_t at = 0; int authed = 0; /* one request at a time per connection (one client) */
     static char frag[65536], out[66000];
-    static ipc_member m[11];
+    static ipc_member m[12];
     for (;;) {
         if (b->killed()) return;
         struct pollfd pf = {fd, POLLIN, 0};
@@ -297,7 +350,7 @@ static void handle(int fd, const ipc_backend *b, ipc_policy *p, rate_state *rs, 
         char *nl;
         while ((nl = strchr(line, '\n'))) {
             *nl = 0;
-            int nm = ipc_parse(line, m, 11);
+            int nm = ipc_parse(line, m, 12);
             const ipc_member *v = nm > 0 ? get(m, nm, "v") : NULL, *op = nm > 0 ? get(m, nm, "op") : NULL;
             const ipc_member *idm = nm > 0 ? get(m, nm, "id") : NULL;
             long id = idm && idm->is_num ? (long)idm->num : 0;
@@ -351,10 +404,29 @@ static void handle(int fd, const ipc_backend *b, ipc_policy *p, rate_state *rs, 
             else if (!strcmp(op->str, "mios")) ok = b->mios ? b->mios(frag, sizeof frag) : 0; /* engineer 84: a pure read */
             else if (!strcmp(op->str, "diplomacy_actions")) ok = b->diplomacy_actions ? b->diplomacy_actions(frag, sizeof frag) : 0; /* engineer 122: the scan's catalog */
             else if (!strcmp(op->str, "post")) {
-                const ipc_member *c = get(m, nm, "cmd"), *sp = get(m, nm, "speed");
-                int allowed = 0, fam = c && !c->is_num ? ipc_family_of(c->str) : -1;
+                const ipc_member *c = get(m, nm, "cmd"), *sp = get(m, nm, "speed"), *ridm = get(m, nm, "rid");
+                int allowed = 0, fam = c && !c->is_num ? ipc_family_of(c->str) : -1, reached = 0;
                 for (int i = 0; c && !c->is_num && i < 1; i++) if (!strcmp(c->str, IPC_ALLOWED[i])) allowed = 1;
-                if (!p->build_verified) { /* bridge c9: the module's own build gate, before any other rule */
+                /* bridge c9: the request's identity over what it asks (cmd and every argument; not v, id or rid) */
+                uint64_t rh = 1469598103934665603ull;
+                static const char *const AK[] = {"cmd", "objs", "vals", "obj2", "provs", "divs", "flag", "speed"};
+                for (size_t k = 0; k < sizeof AK / sizeof AK[0]; k++) {
+                    const ipc_member *a = get(m, nm, AK[k]); char num[24] = "";
+                    if (a && a->is_num) snprintf(num, sizeof num, "#%lld", (long long)a->num);
+                    rh = fnv(fnv(rh, AK[k]), !a ? "" : a->is_num ? num : a->str);
+                }
+                rid_entry *seen = ridm && !ridm->is_num && ipc_rid_valid(ridm->str) ? rid_find(rt, ridm->str) : NULL;
+                if (ridm && (ridm->is_num || !ipc_rid_valid(ridm->str))) err = "rid: 1 to 64 of A-Z a-z 0-9 . _ : -";
+                else if (seen && seen->h != rh) {
+                    snprintf(why, sizeof why, "rid_conflict: request id %s was used for a different request; nothing was posted", ridm->str);
+                    err = why;
+                } else if (seen) { /* the first receipt again; nothing is posted */
+                    snprintf(frag, sizeof frag, "%s,\"replayed\":true", seen->frag);
+                    ok = seen->ok;
+                    char lg[300];
+                    snprintf(lg, sizeof lg, "\"event\":\"post_replayed\",\"id\":%ld,\"rid\":\"%s\"", id, ridm->str);
+                    b->log(lg);
+                } else if (!p->build_verified) { /* bridge c9: the module's own build gate, before any other rule */
                     snprintf(why, sizeof why, "%s%.190s", strncmp(p->post_off_reason, "unsupported_build", 17) ? "unsupported_build: " : "",
                              p->post_off_reason);
                     err = why;
@@ -374,6 +446,7 @@ static void handle(int fd, const ipc_backend *b, ipc_policy *p, rate_state *rs, 
                         long long t0 = mono_ms();
                         ok = b->post2(c->str, ob->str, va ? va->str : "", o2 ? o2->str : "", pv ? pv->str : "", dv ? dv->str : "",
                                       fl ? fl->num : 0, id, frag, sizeof frag, &unexplained);
+                        reached = 1;
                         rs->in_flight = 0;
                         rs->last2 = t0;
                         if (rs->nwin2 < 128) { rs->win2[rs->nwin2] = t0; rs->cmds2[rs->nwin2] = nobj; rs->nwin2++; }
@@ -386,7 +459,7 @@ static void handle(int fd, const ipc_backend *b, ipc_policy *p, rate_state *rs, 
                 } else if (!p->post_enabled) { snprintf(why, sizeof why, "posting off: %s", p->post_off_reason); err = why; }
                 else if (!allowed) err = "command not on the allow-list";
                 else if (!p->fam_on[0]) err = "set_game_speed not named in the launcher's opt-in";
-                else if (nm != (idm ? 5 : 4)) err = "unexpected members for set_game_speed";
+                else if (nm != 4 + (idm ? 1 : 0) + (ridm ? 1 : 0)) err = "unexpected members for set_game_speed";
                 else if (!sp || !sp->is_num || sp->num < 0 || sp->num >= p->speed_max) err = "speed out of the scanned range";
                 else if (!rate_ok(rs, p, why, sizeof why)) err = why;
                 else {
@@ -394,6 +467,7 @@ static void handle(int fd, const ipc_backend *b, ipc_policy *p, rate_state *rs, 
                     rs->in_flight = 1;
                     long long t0 = mono_ms();
                     ok = b->post_speed(sp->num, id, frag, sizeof frag, &unexplained);
+                    reached = 1;
                     rs->in_flight = 0;
                     rs->last_post = t0;
                     if (rs->nwin < 64) rs->window[rs->nwin++] = t0;
@@ -402,6 +476,17 @@ static void handle(int fd, const ipc_backend *b, ipc_policy *p, rate_state *rs, 
                         snprintf(p->post_off_reason, sizeof p->post_off_reason, "switched off after an unexplained refusal");
                         b->log("\"event\":\"posting_off\",\"reason\":\"unexplained refusal\"");
                     }
+                }
+                /* bridge c9: keep the receipt of a request that reached the game path (the backend ran it, any stage but
+                 * none); echo the request id */
+                if (reached && ridm && !strstr(frag, "\"stage\":\"none\"")) rid_store(rt, ridm->str, rh, ok, frag);
+                if (err && !strstr(frag, "\"stage\":")) { /* a refusal before the game path: nothing was built */
+                    size_t fl0 = strlen(frag);
+                    snprintf(frag + fl0, sizeof frag - fl0, "%s\"stage\":\"none\"", fl0 ? "," : "");
+                }
+                if (ridm && !ridm->is_num && ipc_rid_valid(ridm->str) && strlen(frag) + IPC_RID_MAX + 16 < sizeof frag) {
+                    size_t fl0 = strlen(frag);
+                    snprintf(frag + fl0, sizeof frag - fl0, "%s\"rid\":\"%s\"", fl0 ? "," : "", ridm->str);
                 }
                 if (err) {
                     char lg[400];
@@ -453,6 +538,7 @@ int ipc_serve(const char *sock, const ipc_backend *b, ipc_policy *p) {
              IPC_PROTOCOL, p->post_enabled ? "true" : "false", p->post_off_reason);
     b->log(lg);
     rate_state rs; memset(&rs, 0, sizeof rs);
+    static rid_table rt; memset(&rt, 0, sizeof rt);
     while (!b->killed()) {
         struct pollfd pf = {fd, POLLIN, 0};
         int pr = poll(&pf, 1, 1000);
@@ -465,7 +551,7 @@ int ipc_serve(const char *sock, const ipc_backend *b, ipc_policy *p) {
 #endif
         if (!peer_is_us(c)) { b->log("\"event\":\"ipc_reject\",\"reason\":\"peer is another user\""); close(c); continue; }
         b->log("\"event\":\"ipc_client\"");
-        handle(c, b, p, &rs, token);
+        handle(c, b, p, &rs, &rt, token);
         close(c);
     }
     close(fd); unlink(sock);

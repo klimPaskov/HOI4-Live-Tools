@@ -8,7 +8,7 @@
 #include <sys/stat.h>
 
 static const char *g_sock;
-static int g_speed = 0;
+static int g_speed = 0, g_posts2 = 0;
 static int killed(void) { char p[1100]; struct stat st; snprintf(p, sizeof p, "%s.off", g_sock); return stat(p, &st) == 0; }
 static void lg(const char *m) { fprintf(stderr, "{%s}\n", m); }
 static int hello(char *o, size_t n) { snprintf(o, n, "\"module\":\"selftest\",\"capabilities\":{\"mock\":true}"); return 1; }
@@ -22,7 +22,7 @@ static int post(int64_t v, long id, char *o, size_t n, int *unexplained) {
     g_speed = (int)v;
     char p[1100]; snprintf(p, sizeof p, "%s.speed", g_sock); /* what the mock "external runtime" reads */
     FILE *f = fopen(p, "w"); if (f) { fprintf(f, "{\"speed\":%d}\n", g_speed); fclose(f); }
-    snprintf(o, n, "\"result\":\"executed\",\"speed_after\":%d,\"post_us\":3,\"main_wait_ms\":8.0,\"readback_ms\":12.0,\"total_ms\":20.0,\"requeues\":0", g_speed);
+    snprintf(o, n, "\"result\":\"executed\",\"stage\":\"executed\",\"speed_after\":%d,\"post_us\":3,\"main_wait_ms\":8.0,\"readback_ms\":12.0,\"total_ms\":20.0,\"requeues\":0", g_speed);
     return 1;
 }
 /* stage 2 mock: objects "0x1".."0x20" are own and valid; 0xbad is foreign (refused before posting); 0xdead makes the
@@ -30,13 +30,16 @@ static int post(int64_t v, long id, char *o, size_t n, int *unexplained) {
 static int post2(const char *op, const char *objs, const char *vals, const char *obj2, const char *provs, const char *divs, int64_t flag, long id,
                  char *o, size_t n, int *unexplained) {
     (void)vals; (void)obj2; (void)flag; (void)provs; (void)divs;
-    if (strstr(objs, "0x666")) { *unexplained = 1; snprintf(o, n, "\"op\":\"%s\",\"result\":\"dropped_by_post\",\"id\":%ld", op, id); return 0; }
+    if (strstr(objs, "0x666")) { *unexplained = 1; snprintf(o, n, "\"op\":\"%s\",\"result\":\"dropped_by_post\",\"stage\":\"accepted\",\"id\":%ld", op, id); return 0; }
+    if (strstr(objs, "0x777")) { snprintf(o, n, "\"op\":\"%s\",\"result\":\"not_run\",\"stage\":\"none\"", op); return 0; } /* bridge c9 */
     int posted = 0, refused = 0;
     char b[700]; snprintf(b, sizeof b, "%s", objs);
     for (char *s = NULL, *t = strtok_r(b, ",", &s); t; t = strtok_r(NULL, ",", &s)) {
         if (!strcmp(t, "0xbad") || !strcmp(t, "0xdead")) refused++; else posted++;
     }
-    snprintf(o, n, "\"op\":\"%s\",\"posted\":%d,\"refused\":%d", op, posted, refused);
+    g_posts2 += posted; /* bridge c9: what the mock game received, so a replay can be shown to post nothing */
+    snprintf(o, n, "\"op\":\"%s\",\"posted\":%d,\"refused\":%d,\"stage\":\"%s\",\"game_posts\":%d", op, posted, refused,
+             posted ? "queued" : refused ? "constructed" : "none", g_posts2);
     return refused == 0;
 }
 /* engineer 73: the order-tree read (mock: one front with one arrow) */
