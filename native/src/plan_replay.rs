@@ -743,6 +743,14 @@ mod gate {
         let mut m = load("1940.03.07.12");
         // the ration and the urgency at the hour the duties act (the choice window is T14's)
         m.plan["obliged"]["choice_hours"] = json!(0);
+        // the operation keeps its armies (the plan holds it): since round 5 the abort rule
+        // releases an unheld one whose home states stay held (T17); this test is the release
+        // through the duty itself
+        for op in m.plan["operations"].as_array_mut().unwrap() {
+            if op["id"] == json!("op_eastprussia") {
+                op["hold"] = json!(true);
+            }
+        }
         let now = m.now;
         plan_operation::refresh(&mut m.state, &m.tools, &m.plan, now);
         let owned: Vec<String> = m
@@ -1361,6 +1369,65 @@ mod gate {
         rewound["game_hour"] = json!(restart + 30 * DAY);
         w.state.restore(&rewound, restart);
         assert!(w.state.oblige.offered.is_empty() && w.state.oblige.failed_with.is_empty());
+    }
+
+    /// T17 (round 5, D5, class C2): an operation is aborted BY RULE when its own core states
+    /// (the own states it attacks from: its front's and its formations' `own_states`) stay
+    /// enemy-held past the high deadline, unless the plan holds it; its armies are released, the
+    /// first alternative whose `when` holds starts without a model, and the aborted operation
+    /// is not entered again for its `patience` unless a revision says `reenter`. 1940.03.07.12:
+    /// op_eastprussia kept ten armies while Pomerania-side home state 62 had been held by POL
+    /// since 1939.12 (live1206b faults rows 18-21: its armies answered no own-soil order).
+    /// Before round 5 it kept them (failed first: no abort, the armies still owned).
+    #[test]
+    fn t17_an_operation_whose_home_states_stay_held_is_aborted_by_rule() {
+        let id = "op_eastprussia";
+        let ops_with = |m: &mut Moment, f: &dyn Fn(&mut Value)| {
+            for op in m.plan["operations"].as_array_mut().unwrap() {
+                if op["id"] == json!(id) {
+                    f(op);
+                }
+            }
+        };
+        let mut m = load("1940.03.07.12");
+        ops_with(&mut m, &|op| {
+            op["alternatives"] = json!([
+                {"operation": "op_greece", "when": "date >= 1950.1.1"},
+                {"operation": "op_balkans", "when": "date >= 1939.1.1"}
+            ]);
+        });
+        let owned_before = m.state.op_owned.values().filter(|o| *o == id).count();
+        m.run(WINDOW, EVERY);
+        assert!(
+            m.state.done.contains_key(&format!("op:{id}:aborted")),
+            "not aborted: {:?}",
+            m.state.op_notes.get(id)
+        );
+        assert!(text(&json!(m.state.op_notes.get(id))).contains("by rule"));
+        assert!(
+            !m.state.op_owned.values().any(|o| o == id),
+            "{owned_before} owned before; still: {:?}",
+            m.state.op_owned
+        );
+        // the first alternative whose `when` holds starts; the other does not
+        assert!(m.state.done.contains_key("op:op_balkans:prep"));
+        assert!(!m.state.done.contains_key("op:op_greece:prep"));
+        // no re-entry within its patience: a plan that drops and re-adds it does not prepare it
+        m.state
+            .done
+            .retain(|k, _| !k.starts_with(&format!("op:{id}:")));
+        let at = m.now + 3 * DAY;
+        plan_operation::refresh(&mut m.state, &m.tools, &m.plan, at);
+        assert!(!m.state.done.contains_key(&format!("op:{id}:prep")));
+        // a revision that says so lets it in again
+        ops_with(&mut m, &|op| op["reenter"] = json!(true));
+        plan_operation::refresh(&mut m.state, &m.tools, &m.plan, at + 1);
+        assert!(m.state.done.contains_key(&format!("op:{id}:prep")));
+        // a held operation is never aborted by the rule
+        let mut h = load("1940.03.07.12");
+        ops_with(&mut h, &|op| op["hold"] = json!(true));
+        h.run(WINDOW, EVERY);
+        assert!(!h.state.done.contains_key(&format!("op:{id}:aborted")));
     }
 
     /// T13 (round 4): the war's idle rows in a war-first plan have an owner. live1206b filed

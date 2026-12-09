@@ -676,3 +676,145 @@ fn pr193c_frances_stall_week_is_failing_on_the_games_own_progress() {
         "the week that took Champagne kept pace: {rows:?}"
     );
 }
+
+type Series = Vec<(i64, Vec<Enemy>)>;
+
+/// D5 (c9 round 5): the day the abort rule would abort an operation fed `days_` (the judge
+/// read failing past its point of no return at `ABORT_CHECKS` checks running), if any.
+fn rule_abort_day(spec: &Spec, days_: &[(i64, Vec<Enemy>)]) -> Option<i64> {
+    let mut mem = Memory::default();
+    let mut run_ = 0;
+    for (d, en) in days_ {
+        let j = judge(spec, en, &[], spec.start + d * H, &mut mem);
+        run_ = no_return_run(run_, &j);
+        if run_ >= ABORT_CHECKS {
+            return Some(*d);
+        }
+    }
+    None
+}
+
+/// D5's FALSIFIER on the judge's own regression set: the abort rule must abort none of the
+/// operations that later succeeded (the Low Countries on schedule, the France leg that recovered
+/// after a raise, w215a's Low Countries as recorded). The stalled, costly France leg run on to
+/// its lost deadline is aborted (the rule is not inert). The count is the decision's number.
+#[test]
+fn d5_the_abort_rule_aborts_no_known_winner() {
+    let mut winners: Vec<(&str, Spec, Series)> = Vec::new();
+    // the Low Countries on schedule (an_operation_on_schedule_raises_nothing)
+    let mut seq = Vec::new();
+    for d in (0..=18).step_by(2) {
+        let (hol_cap, bel_cap) = (d >= 10, d >= 16);
+        seq.push((
+            d,
+            vec![
+                enemy(
+                    "HOL",
+                    4,
+                    if hol_cap { 0 } else { 4 - d / 4 },
+                    if hol_cap { 1.0 } else { 0.08 * d as f64 },
+                    hol_cap,
+                    300.0 * d as f64,
+                    1600.0 * d as f64,
+                ),
+                enemy(
+                    "BEL",
+                    4,
+                    if bel_cap { 0 } else { 4 - d / 5 },
+                    if bel_cap { 1.0 } else { 0.04 * d as f64 },
+                    bel_cap,
+                    500.0 * d as f64,
+                    1200.0 * d as f64,
+                ),
+            ],
+        ));
+    }
+    winners.push((
+        "on_schedule",
+        spec(30, &[("HOL", 12), ("BEL", 16)], 21),
+        seq,
+    ));
+    // the France leg raised failing that recovered (the_raise_clears_when_progress_recovers),
+    // then went on to win: France out by day 30
+    let mut seq = france_like(&[0, 2, 4, 6, 8, 10]);
+    for (d, cap, ctl) in [
+        (12, 0.05, 70),
+        (14, 0.12, 66),
+        (18, 0.3, 55),
+        (24, 0.6, 40),
+        (30, 1.0, 30),
+    ] {
+        seq.push((
+            d,
+            vec![
+                enemy("FRA", 75, ctl, cap, cap >= 1.0, 9000.0, 20000.0),
+                enemy("LUX", 1, 0, 1.0, true, 1200.0, 300.0),
+            ],
+        ));
+    }
+    winners.push(("recovered", spec(51, &[("LUX", 4)], 28), seq));
+    // w215a's Low Countries as recorded (w215a_lowlands_counts_its_capitulations)
+    let plan = json!({"checkpoints": []});
+    let op = w215a_op(
+        "op_lowlands",
+        "at_war_with:HOL",
+        "1940.6.9",
+        json!({"BEL": 16, "HOL": 12}),
+    );
+    let tags = vec!["BEL".to_string(), "HOL".to_string()];
+    let mut low = spec_of(&plan, &op, "op_lowlands", W215A_DECLARED, &tags);
+    low.enemies = tags;
+    let read = |h: GameHour, hol: (i64, f64, bool), bel: (i64, f64, bool)| {
+        (
+            (h - W215A_DECLARED) / H,
+            vec![
+                w215a_enemy("BEL", 4, bel.0, bel.1, bel.2, (0.0, 0.0)),
+                w215a_enemy("HOL", 5, hol.0, hol.1, hol.2, (0.0, 0.0)),
+            ],
+        )
+    };
+    let seq = vec![
+        read(60797572, (5, 0.0878, false), (4, 0.0, false)),
+        read(60797625, (5, 0.1158, false), (4, 0.0013, false)),
+        read(60797719, (3, 1.0, true), (4, 0.0013, false)),
+        read(60797890, (2, 1.0, true), (4, 0.019, false)),
+        read(60797954, (2, 1.0, true), (2, 1.0, true)),
+    ];
+    winners.push(("w215a_lowlands", low, seq));
+    let false_aborts: Vec<(&str, i64)> = winners
+        .iter()
+        .filter_map(|(n, s, seq)| rule_abort_day(s, seq).map(|d| (*n, d)))
+        .collect();
+    eprintln!(
+        "D5 falsifier: {} false aborts of {} known winners {false_aborts:?}",
+        false_aborts.len(),
+        winners.len()
+    );
+    assert!(false_aborts.is_empty(), "{false_aborts:?}");
+    // the plain reading (failing at two checks running, the point of no return not asked)
+    // aborts the leg that recovered: why the rule asks for it
+    let naive = winners
+        .iter()
+        .filter(|(_, s, seq)| {
+            let mut mem = Memory::default();
+            let mut n = 0;
+            seq.iter().any(|(d, en)| {
+                let j = judge(s, en, &[], s.start + d * H, &mut mem);
+                n = if j.verdict == Verdict::Failing {
+                    n + 1
+                } else {
+                    0
+                };
+                n >= ABORT_CHECKS
+            })
+        })
+        .count();
+    eprintln!("D5 falsifier: failing at two checks without the point of no return: {naive}");
+    assert_eq!(naive, 1);
+    // the stall run on to its lost deadline is aborted, and not before its point of no return
+    let s = spec(51, &[("LUX", 4)], 28);
+    let days_: Vec<i64> = (0..=50).step_by(2).collect();
+    let day = rule_abort_day(&s, &france_like(&days_));
+    eprintln!("D5: the stalled France leg is aborted on day {day:?} of 51");
+    assert!(day.is_some_and(|d| d > 8 && d < 51), "{day:?}");
+}
