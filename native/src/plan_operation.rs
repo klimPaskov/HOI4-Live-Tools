@@ -4004,6 +4004,35 @@ pub(super) fn idle_holds(
     Ok(None)
 }
 
+/// AN ARMY WITHOUT AN ORDER AT WAR HAS AN OWNER (c9 round 4; live1206b: `army_without_order`
+/// rows of the lane `war` in a war-first plan, Army 1 and Army 3 open 1939.11.30-1940.03.22,
+/// answered by no lane: the war lane is no lane of a war-first pass and `idle_holds` ran only
+/// inside a running operation's turn). Out of turn, as the idle answer: while operations carry
+/// the land war (land orders off) every army no operation owns gets its standing order
+/// ([`idle_holds`]: the front of an operation's hold facing its enemy, else an area defence of
+/// its posts or its state), with or without a started operation. With land orders on the war
+/// step draws every army's lines and this answers nothing.
+pub(super) fn idle_armies_step(
+    state: &mut State,
+    tools: &dyn Tools,
+    plan: &Value,
+    lease: &str,
+    now: GameHour,
+) -> Result<Option<String>> {
+    if super::land_orders(plan) {
+        return Ok(None);
+    }
+    let active: Vec<(String, Value)> = list(plan, "operations")
+        .iter()
+        .enumerate()
+        .map(|(i, op)| (op_id(op, i), op.clone()))
+        .filter(|(id, _)| started(state, id))
+        .collect();
+    let roster = tools.call("hoi4_armies", &json!({"threat": false}))?;
+    let wars = tools.call("hoi4_wars", &json!({}))?;
+    idle_holds(state, tools, plan, &active, &roster, &wars, lease, now)
+}
+
 /// The most states one area defence takes (the tool's own bound, `hoi4_army_area_defense`).
 const STATION_STATES: usize = 8;
 

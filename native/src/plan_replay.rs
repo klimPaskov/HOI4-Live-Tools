@@ -910,11 +910,8 @@ mod gate {
                 .filter(|i| idle_lane(i, &m.state.issues.open, &owners).is_none())
                 .filter(|i| {
                     let lane = plan_issues::executor_lane(text(&i["lane"]));
-                    // the war lane of a war-first plan is the war block, run every tick ahead
-                    // of the lanes (war_first_steps), not a lane of the pass
-                    lane != "war"
-                        && (lane != "alerts"
-                            || plan_manage::alert_step(&plan_oblige::class_of(i)).is_some())
+                    // the war's idle rows have their war-block step (round 4: they had none)
+                    lane != "alerts" || plan_manage::alert_step(&plan_oblige::class_of(i)).is_some()
                 })
                 .map(|i| format!("{} ({})", text(&i["key"]), text(&i["lane"])))
                 .collect();
@@ -929,6 +926,102 @@ mod gate {
             missing_rows,
             ["1940.08.02.05 lane_wait_outlived:air_wings_without_mission"],
             "table rows not open in the run's issues"
+        );
+    }
+
+    /// T13 (round 4): the war's idle rows in a war-first plan have an owner. live1206b filed
+    /// `army_without_order:<army>`, `war_orders_silent` and `war_day_without_turn` under the lane
+    /// `war`, which a war-first pass does not have; no lane answered them (Army 3 stood without
+    /// an order 1939.11.30-1940.03.22). At every moment at war each such row finds a war-block
+    /// step, and at 1939.12.08.13 the armies without an order are answered by that step with a
+    /// standing order of their own within the window.
+    #[test]
+    fn t13_the_wars_idle_rows_in_a_war_first_plan_have_an_owner() {
+        let mut checked = 0;
+        for date in [
+            "1939.09.09.14",
+            "1939.10.09.10",
+            "1939.11.30.10",
+            "1939.12.08.13",
+            "1940.03.14.21",
+            "1940.03.22.05",
+            "1940.10.08.24",
+        ] {
+            let m = load(date);
+            assert!(
+                m.state.war_active && m.plan["war"]["first"].is_null(),
+                "{date}"
+            );
+            let owners = issue_owners(&m.plan, true);
+            for i in m.state.issues.open.iter().filter(|i| {
+                plan_oblige::is_idle(i, true)
+                    && plan_issues::executor_lane(text(&i["lane"])) == "war"
+            }) {
+                checked += 1;
+                assert!(
+                    idle_lane(i, &m.state.issues.open, &owners).is_some(),
+                    "{date}: {} has no lane",
+                    i["key"]
+                );
+            }
+        }
+        assert!(checked >= 10, "{checked}");
+        let mut m = load("1939.12.08.13");
+        let rows: Vec<(String, String)> = m
+            .state
+            .issues
+            .open
+            .iter()
+            .filter(|i| text(&i["key"]).starts_with("army_without_order:"))
+            .map(|i| {
+                (
+                    text(&i["id"]).to_string(),
+                    text(&i["key"])
+                        .rsplit(':')
+                        .next()
+                        .unwrap_or_default()
+                        .to_string(),
+                )
+            })
+            .collect();
+        assert!(rows.len() >= 2, "{rows:?}");
+        let (lines, errors) = m.run(WINDOW, EVERY);
+        let outcomes = m.outcomes();
+        let answered: Vec<&(String, String)> = rows
+            .iter()
+            .filter(|(id, _)| {
+                outcomes.iter().any(|o| {
+                    o["id"] == json!(id) && o["outcome"] == json!("idle_capacity:idle_armies")
+                })
+            })
+            .collect();
+        assert!(
+            !answered.is_empty(),
+            "no army without an order answered by idle_armies: {:?}\n{}\n{}",
+            outcomes
+                .iter()
+                .filter(|o| rows.iter().any(|(id, _)| o["id"] == json!(id)))
+                .collect::<Vec<_>>(),
+            lines.join("\n"),
+            errors.join("\n")
+        );
+        assert!(outcomes
+            .iter()
+            .all(|o| !(rows.iter().any(|(id, _)| o["id"] == json!(id))
+                && o["outcome"] == json!("idle_capacity:no_lane"))));
+        let ordered: Vec<String> = m
+            .tools
+            .acts
+            .borrow()
+            .iter()
+            .filter(|(n, _)| n == "hoi4_army_area_defense" || n == "hoi4_army_front")
+            .map(|(_, a)| text(&a["army"]).to_string())
+            .filter(|a| rows.iter().any(|(_, army)| army == a))
+            .collect();
+        assert!(
+            !ordered.is_empty(),
+            "no standing order to {rows:?}:\n{}",
+            m.acts_said()
         );
     }
 

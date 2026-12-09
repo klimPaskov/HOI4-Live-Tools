@@ -5671,10 +5671,28 @@ fn idle_capacity(
         state.sched.turns.insert(name, now);
         state.last_ok = None;
         let all_before = all_notes(state);
+        let yielded = state.sched.yielded;
         let opened = open_turn(state, name, now);
         let result = step(state, tools, plan, lease, now)?;
         let (result, _) = close_turn(state, name, opened, result);
         record_turn(state, name, result.as_ref(), &all_before, now);
+        // an order of the lane waited for the input a duty had: the row is answered again in a
+        // later tick (not marked seen)
+        if state.sched.yielded != yielded {
+            state.oblige.idle_seen.remove(id);
+            state.issues.record_answer(
+                id,
+                &format!("idle_capacity:{name}"),
+                "waits for the input",
+                now,
+            );
+            if let Some(line) = result {
+                return Ok(Some(format!(
+                    "{line} (idle capacity {id}, waits for the input)"
+                )));
+            }
+            continue;
+        }
         let reason = match &result {
             Some(l) => format!("acted: {l}"),
             None => format!("lane {name} ran: nothing its chooser can spend on now"),
@@ -5705,10 +5723,12 @@ fn idle_lane(issue: &Value, open: &[Value], lanes: &[Lane]) -> Option<Lane> {
         return Some(lane);
     }
     let inner = plan_oblige::inner_key(issue);
+    let class = plan_oblige::class_of(issue);
     open.iter()
         .filter(|o| o["key"].as_str() == Some(inner) && o["id"] != issue["id"])
         .find_map(|o| find(o["lane"].as_str().unwrap_or_default()))
-        .or_else(|| plan_manage::alert_step(&plan_oblige::class_of(issue)).and_then(find))
+        .or_else(|| war_idle_lane(&class).and_then(find))
+        .or_else(|| plan_manage::alert_step(&class).and_then(find))
 }
 
 /// The lanes the run monitor's open issues name, offered ahead of the pass (see `plan_issues`).
@@ -5794,11 +5814,22 @@ fn issue_lanes(
             break;
         }
     }
+    // IDLE CAPACITY IN THE SAME TICK (c9 round 4, gate T13: with own soil held the duties acted
+    // in every tick of the window and no idle row was ever reached): after the duties, the idle
+    // answers run too, by the game's own command only once a duty had the tick's input
+    if cheap < TICK_BUDGET {
+        if input_used {
+            state.sched.input_yield = true;
+            state.sched.input_probe = true;
+        }
+        let idle = idle_capacity(state, tools, plan, lease, now, lanes, &open);
+        (state.sched.input_yield, state.sched.input_probe) = outer;
+        if let Some(line) = idle? {
+            acted.push(line);
+        }
+    }
     if !acted.is_empty() {
         return Ok(Some(acted.join("; ")));
-    }
-    if let Some(line) = idle_capacity(state, tools, plan, lease, now, lanes, &open)? {
-        return Ok(Some(line));
     }
     for (lane, id) in state.issues.due_lanes() {
         let Some(&(name, step)) = lanes.iter().find(|(n, _)| *n == lane) else {
@@ -7711,11 +7742,43 @@ fn lanes(plan: &Value, war_first: bool) -> Vec<Lane> {
 /// The weak-formation rule (`formations.act`) runs inside the war block too: its issue (a weak
 /// template fielded) found no lane and was counted "acted" by the war's orders (t1939n, 27 Nov
 /// 2026: six times, no effect).
-const WAR_BLOCK_ISSUE_LANES: [Lane; 3] = [
+const WAR_BLOCK_ISSUE_LANES: [Lane; 5] = [
     ("command", plan_formations::command_step),
     ("ship", plan_ship::step),
     ("formations", formations_lane),
+    // the war block's own answers to its idle rows (see [`war_idle_lane`])
+    ("idle_armies", plan_operation::idle_armies_step),
+    ("war_turn", war_turn_lane),
 ];
+
+/// The war's turn out of turn (the war block: the holds, then the war-first steps), unless the
+/// war had its turn in this tick already (one war turn a tick).
+fn war_turn_lane(
+    state: &mut State,
+    tools: &dyn Tools,
+    plan: &Value,
+    lease: &str,
+    now: GameHour,
+) -> Result<Option<String>> {
+    if state.sched.tick_turned.contains("war") {
+        return Ok(None);
+    }
+    war_lane_orders(state, tools, plan, lease, now)
+}
+
+/// THE WAR'S IDLE ROWS IN A WAR-FIRST PLAN (c9 round 4): the monitor files them under the lane
+/// `war`, which a war-first pass does not have (the war block runs ahead of the lanes), so no
+/// lane answered them. The war block's step that answers each: an army without an order gets
+/// its standing order (`idle_armies`); a war whose armies got no order for days, or a war day
+/// without a war turn, has the war's turn now (`war_turn`). None: no war-block step owns the
+/// class.
+fn war_idle_lane(class: &str) -> Option<&'static str> {
+    match class {
+        "army_without_order" => Some("idle_armies"),
+        "war_orders_silent" | "war_day_without_turn" => Some("war_turn"),
+        _ => None,
+    }
+}
 
 /// The weak-formation rule as a lane: the plan's disband list first, then the weak templates.
 fn formations_lane(
