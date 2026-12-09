@@ -274,15 +274,40 @@ def event_fields(log, rec):
 # ---------------------------------------------------------------- the import
 
 class _Timelines(object):
-    """Timelines: a decrease of the game hour in the clock's file order starts a new one.
+    """Timelines: a decrease of the game hour along one monotone source starts a new one (reason reload).
 
-    Snapshots are ordered by their own date, so they cannot show a decrease themselves; each is placed in the
-    clock segment its write time falls in. Interleaving snapshot write times with clock rows is not used to
-    find reloads: a snapshot's ``utc`` is taken after its date was read, so a snapshot can carry an hour a
-    few hours older than a clock row read a second before it (live1206b: 8 such pairs, 1-9 hours)."""
+    The source is ``clock.jsonl`` in file order, each row's own date (the poll writes the row after reading the
+    date, so file order is real-time order for that record). Without a clock it is the snapshot records in
+    their own write order (``utc``), each with its own date. Snapshot write times are never interleaved with
+    clock rows to find reloads: a snapshot's ``utc`` is taken after its date was read, so it can carry an hour
+    older than a clock row read a second before it (live1206b: 8 such pairs, 1-9 hours apart, no reload).
+    A snapshot goes to the clock segment its write time falls in, or to the segment before when its date is
+    nearer that segment's game hour at that moment (read before a reload, written after it)."""
 
     def __init__(self):
         self.items = []  # [index, first_hour, last_hour, branch_hour, first_unix]
+
+    def _hour_at(self, idx, u):
+        """The game hour of timeline idx's last clock row at or before real time u (its first row otherwise)."""
+        rows = self.rows[idx]
+        k = bisect.bisect_right([r[0] for r in rows], u) - 1
+        return rows[max(0, k)][1]
+
+    def _walk(self, rows, assign, kind):
+        prev = None
+        self.rows = []
+        for i, u, h in rows:
+            if not self.items:
+                self.items.append([0, h, h, None, u])
+            elif h < prev:
+                self.items.append([len(self.items), h, h, h, u])
+            cur = self.items[-1]
+            cur[1], cur[2] = min(cur[1], h), max(cur[2], h)
+            if len(self.rows) < len(self.items):
+                self.rows.append([])
+            self.rows[-1].append((u, h))
+            prev = h
+            assign[(kind, i)] = cur[0]
 
     @classmethod
     def build(cls, clock, snapshots):
@@ -291,35 +316,36 @@ class _Timelines(object):
         assign: {("clock", i) or ("snap", i): timeline index}."""
         tl = cls()
         assign = {}
-        prev = None
-        for i, (u, h) in enumerate(clock):
-            if not tl.items:
-                tl.items.append([0, h, h, None, u])
-            elif h < prev:
-                tl.items.append([len(tl.items), h, h, h, u])
-            cur = tl.items[-1]
-            cur[1], cur[2] = min(cur[1], h), max(cur[2], h)
-            prev = h
-            assign[("clock", i)] = cur[0]
+        if clock:
+            tl._walk([(i, u, h) for i, (u, h) in enumerate(clock)], assign, "clock")
+        else:
+            order = list(enumerate(snapshots))
+            if all(u is not None for u, _h in snapshots):
+                order.sort(key=lambda x: x[1][0])
+            else:
+                order.sort(key=lambda x: x[1][1])
+            tl._walk([(i, u, h) for i, (u, h) in order], assign, "snap")
+            return tl._finish(), assign
         starts = [item[4] for item in tl.items]
         for i, (u, h) in enumerate(snapshots):
-            if not tl.items:
-                tl.items.append([0, h, h, None, None])
-                starts = [None]
             if len(tl.items) == 1:
                 idx = 0
             elif u is not None:
                 idx = max(0, bisect.bisect_right(starts, u) - 1)
+                if idx > 0 and abs(h - tl._hour_at(idx, u)) > abs(h - tl._hour_at(idx - 1, u)):
+                    idx -= 1
             else:
                 idx = tl.containing(h)
                 idx = len(tl.items) - 1 if idx is None else idx
             item = tl.items[idx]
-            item[1] = h if item[1] is None else min(item[1], h)
-            item[2] = h if item[2] is None else max(item[2], h)
+            item[1], item[2] = min(item[1], h), max(item[2], h)
             assign[("snap", i)] = idx
-        if not tl.items:
-            tl.items.append([0, None, None, None, None])
-        return tl, assign
+        return tl._finish(), assign
+
+    def _finish(self):
+        if not self.items:
+            self.items.append([0, None, None, None, None])
+        return self
 
     def containing(self, h):
         if h is None:

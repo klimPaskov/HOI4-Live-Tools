@@ -7,6 +7,11 @@
     python -m hoi4_live.analytics events --store DB [--kind K] [--from DATE] [--to DATE] [--text T]
                                          [--limit N] [--cursor C]
     python -m hoi4_live.analytics export-csv --store DB --metric ID [--metric ID ...] [--entity KEY ...] --out FILE
+    python -m hoi4_live.analytics compare --store DB --metric ID --a KIND:ID --b KIND:ID [--entity KEY]
+                                          [--step day|week|month] [--align calendar|days_since_start]
+    python -m hoi4_live.analytics anomalies --store DB [--session N] [--metric ID ...] [--entity PREFIX] [--top N]
+    python -m hoi4_live.analytics report --store DB --out DIR [--session N]
+    python -m hoi4_live.analytics manifest FILE         (validate an experiment manifest)
 
 The role comes from HOI4_ANALYTICS_ROLE (default analyst)."""
 
@@ -14,7 +19,7 @@ import argparse
 import json
 import sys
 
-from . import gamehour, registry
+from . import anomalies, compare as compare_mod, experiment, gamehour, registry, report
 from .export import export_csv
 from .importers import import_run
 from .query import AGGS, STEPS, get_series, list_metrics, query_events
@@ -69,11 +74,43 @@ def build_parser():
     x.add_argument("--entity", action="append")
     x.add_argument("--session", type=int)
     x.add_argument("--out", required=True)
+    c = sub.add_parser("compare", help="one metric on two timelines, sessions or campaigns")
+    c.add_argument("--store", required=True)
+    c.add_argument("--metric", required=True)
+    c.add_argument("--a", required=True, help="timeline:N, session:N or campaign:N")
+    c.add_argument("--b", required=True, help="timeline:N, session:N or campaign:N")
+    c.add_argument("--entity")
+    c.add_argument("--step", choices=("day", "week", "month"), default="week")
+    c.add_argument("--align", choices=compare_mod.ALIGNS, default="calendar")
+    c.add_argument("--abs-tol", type=float, default=0.0)
+    c.add_argument("--rel-tol", type=float, default=0.01)
+
+    n = sub.add_parser("anomalies", help="gap, jump and flat-flow flags with evidence")
+    n.add_argument("--store", required=True)
+    n.add_argument("--session", type=int)
+    n.add_argument("--metric", action="append")
+    n.add_argument("--entity", help="entity key prefix, e.g. country:GER")
+    n.add_argument("--top", type=int, default=20)
+
+    r = sub.add_parser("report", help="offline HTML report and CSV for one session")
+    r.add_argument("--store", required=True)
+    r.add_argument("--out", required=True)
+    r.add_argument("--session", type=int)
+
+    m2 = sub.add_parser("manifest", help="validate an experiment manifest")
+    m2.add_argument("file")
     return p
+
+
+def _side(text):
+    kind, _sep, ident = text.partition(":")
+    return {kind: int(ident)}
 
 
 def run(argv=None):
     args = build_parser().parse_args(argv)
+    if args.cmd == "manifest":
+        return experiment.validate_file(args.file)
     conn = open_store(args.store)
     try:
         if args.cmd == "import":
@@ -91,6 +128,14 @@ def run(argv=None):
         if args.cmd == "events":
             return query_events(conn, kind_prefix=args.kind, from_hour=_hour(args.from_date),
                                 to_hour=_hour(args.to_date), text=args.text, limit=args.limit, cursor=args.cursor)
+        if args.cmd == "compare":
+            return compare_mod.compare(conn, args.metric, _side(args.a), _side(args.b), entity=args.entity,
+                                       step=args.step, align=args.align, abs_tol=args.abs_tol, rel_tol=args.rel_tol)
+        if args.cmd == "anomalies":
+            return anomalies.scan(conn, session=args.session, metrics=args.metric, entity_prefix=args.entity,
+                                  top=args.top)
+        if args.cmd == "report":
+            return report.build(conn, args.out, session=args.session)
         if args.cmd == "export-csv":
             out = export_csv(conn, args.out, args.metric, entity_keys=args.entity, session=args.session)
             out["path"] = args.out
@@ -107,7 +152,7 @@ def main(argv=None):
         sys.stdout.write(json.dumps({"error": type(exc).__name__, "message": str(exc)}) + "\n")
         return 1
     sys.stdout.write(json.dumps(result, sort_keys=True) + "\n")
-    return 0
+    return 1 if isinstance(result, dict) and result.get("ok") is False else 0
 
 
 if __name__ == "__main__":

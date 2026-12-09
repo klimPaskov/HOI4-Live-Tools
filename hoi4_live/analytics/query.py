@@ -35,7 +35,7 @@ def _role(conn):
 
 # ---------------------------------------------------------------- metrics
 
-def list_metrics(conn, registry, domain=None, text=None, visibility=None, limit=50, offset=0):
+def list_metrics(conn, registry, domain=None, text=None, visibility=None, limit=50, offset=0, status=None):
     limit = _clamp(limit, 1, METRIC_PAGE_MAX, METRIC_PAGE_MAX)
     offset = max(0, _clamp(offset, 0, 1 << 31, 0))
     cov = {}
@@ -62,6 +62,8 @@ def list_metrics(conn, registry, domain=None, text=None, visibility=None, limit=
         if domain and row["domain"] != domain:
             continue
         if visibility and row["visibility"] != visibility:
+            continue
+        if status and row["status"] != status:
             continue
         if text:
             hay = (mid + " " + ((e or {}).get("definition") or "")).lower()

@@ -216,6 +216,92 @@ class Behaviour(unittest.TestCase):
         self.assertEqual(rep["bodies"]["used"], 5)
 
 
+# The 8 (clock row, snapshot) pairs of live1206b where a snapshot written up to 1.2 s after a clock row carries an
+# older game hour (its date was read before its write time): (clock unix, clock hour, snapshot utc, snapshot hour).
+FALSE_RELOADS = (
+    (1796560334.791, 60792395, 1796560335.3, 60792393),
+    (1796560427.577, 60792567, 1796560428.2, 60792566),
+    (1796563200.092, 60797794, 1796563200.2, 60797793),
+    (1796563345.58, 60798057, 1796563345.9, 60798050),
+    (1796563622.967, 60798577, 1796563624.2, 60798568),
+    (1796565012.693, 60801144, 1796565013.3, 60801143),
+    (1796565105.442, 60801317, 1796565105.5, 60801316),
+    (1796565156.891, 60801415, 1796565157.3, 60801414),
+)
+
+
+def interleaved_decreases(clock, snaps):
+    """Hour decreases when clock rows and snapshot records are merged by real time (the rejected rule)."""
+    walk = sorted([(u, h) for u, h in clock] + [(u, h) for u, h in snaps])
+    return sum(1 for a, b in zip(walk, walk[1:]) if b[1] < a[1])
+
+
+class Reloads(unittest.TestCase):
+    """Timeline cuts come from one monotone source: clock.jsonl in file order with each row's own date."""
+
+    def setUp(self):
+        self.dir = tempfile.mkdtemp()
+        self.run = os.path.join(self.dir, "run")
+        shutil.copytree(FIXTURE, self.run)
+        self.conn = open_store(os.path.join(self.dir, "library.sqlite"), role="analyst")
+        with open(os.path.join(self.run, "state", "1939.12.07.15.json"), "r", encoding="utf-8") as f:
+            self.template = json.load(f)
+
+    def tearDown(self):
+        self.conn.close()
+        shutil.rmtree(self.dir, ignore_errors=True)
+
+    def _snapshot(self, utc, hour):
+        doc = dict(self.template, utc=utc, date=gamehour.text(hour))
+        with open(os.path.join(self.run, "state", doc["date"] + ".json"), "w", encoding="utf-8") as f:
+            json.dump(doc, f)
+
+    def _clock(self):
+        with open(os.path.join(self.run, "clock.jsonl"), "r", encoding="utf-8") as f:
+            return [json.loads(line) for line in f if line.strip()]
+
+    def test_the_eight_false_reloads_of_live1206b_stay_one_timeline(self):
+        clock = [(r["unix"], gamehour.hour(r["date"])) for r in self._clock()]
+        for cu, ch, _su, _sh in FALSE_RELOADS:
+            self.assertIn((cu, ch), clock)  # the fixture holds the real clock rows of every pair
+        for _cu, _ch, su, sh in FALSE_RELOADS:
+            self._snapshot(su, sh)
+        self.assertEqual(interleaved_decreases(clock, [(su, sh) for _c, _h, su, sh in FALSE_RELOADS]), 8)
+        rep = import_run(self.conn, self.run)
+        self.assertEqual(rep["timelines"], 1)
+        self.assertEqual(rep["snapshots"], 3 + 8)
+        self.assertEqual(self.conn.execute("SELECT count(*), min(reason) FROM timeline").fetchone(), (1, "start"))
+
+    def test_a_snapshot_read_before_a_reload_stays_on_the_old_timeline(self):
+        rows = self._clock()
+        last = rows[-1]
+        rows.append({"unix": last["unix"] + 100, "date": "1940.01.01.01", "paused": False, "speed": None})
+        rows.append({"unix": last["unix"] + 110, "date": "1940.01.02.01", "paused": False, "speed": None})
+        with open(os.path.join(self.run, "clock.jsonl"), "w", encoding="utf-8") as f:
+            f.write("\n".join(json.dumps(r) for r in rows) + "\n")
+        # read at 1940.11.20.01 on the old timeline, written 2 s after the reload's first clock row
+        self._snapshot(last["unix"] + 102, gamehour.hour("1940.11.20.01"))
+        # read and written on the new timeline
+        self._snapshot(last["unix"] + 112, gamehour.hour("1940.01.02.05"))
+        rep = import_run(self.conn, self.run)
+        self.assertEqual(rep["timelines"], 2)
+        tl = dict(self.conn.execute(
+            "SELECT p.hour, s.timeline_id FROM point p JOIN series s ON p.series_id=s.id JOIN metric m "
+            "ON s.metric_id=m.id WHERE m.key='pol.pp'").fetchall())
+        first, second = [r[0] for r in self.conn.execute("SELECT id FROM timeline ORDER BY id")]
+        self.assertEqual(tl[gamehour.hour("1940.11.20.01")], first)
+        self.assertEqual(tl[gamehour.hour("1940.01.02.05")], second)
+
+    def test_without_a_clock_the_snapshot_records_are_the_source(self):
+        os.remove(os.path.join(self.run, "clock.jsonl"))
+        os.remove(os.path.join(self.run, "calls.jsonl"))
+        self._snapshot(self.template["utc"] + 3600, gamehour.hour("1939.06.01.01"))  # written later, older date
+        rep = import_run(self.conn, self.run)
+        self.assertEqual(rep["timelines"], 2)
+        self.assertEqual(self.conn.execute("SELECT reason, branch_hour FROM timeline ORDER BY id").fetchall(),
+                         [("start", None), ("reload", gamehour.hour("1939.06.01.01"))])
+
+
 def _full_run_dir():
     path = os.environ.get(RUN_ENV)
     if not path:
@@ -270,6 +356,21 @@ class FullRun(unittest.TestCase):
         self.assertEqual(c.execute("SELECT count(*) FROM event").fetchone()[0], 19361)
         self.conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
         self.assertLess(os.path.getsize(self.db), 20 * 1024 * 1024)
+
+    def test_reload_rule_on_the_whole_run(self):
+        clock, snaps = [], []
+        with open(os.path.join(_RUN, "clock.jsonl"), "r", encoding="utf-8") as f:
+            for line in f:
+                if line.strip():
+                    r = json.loads(line)
+                    clock.append((r["unix"], gamehour.hour(r["date"])))
+        for path in glob.glob(os.path.join(_RUN, "state", "*.json")):
+            with open(path, "r", encoding="utf-8") as f:
+                doc = json.load(f)
+            snaps.append((doc["utc"], gamehour.hour(doc["date"])))
+        self.assertEqual(sum(1 for a, b in zip(clock, clock[1:]) if b[1] < a[1]), 0)
+        self.assertEqual(interleaved_decreases(clock, snaps), 8)
+        self.assertEqual(self.report["timelines"], 1)
 
     def test_line_efficiency_gap(self):
         groups = {}

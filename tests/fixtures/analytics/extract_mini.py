@@ -4,7 +4,8 @@
 
 Copies three snapshots (only the subtrees and item fields the registry's live_run_v1 mappings read, plus identity fields;
 land.divisions cut to 3), seven calls.jsonl production-line rows reduced to the fields the importer reads, every
-clock.jsonl row, the first 200 rows of each event log (strings cut to 200 characters), session.json, run_spec.json and closed.json. Every key
+clock.jsonl row, the first 200 rows of each event log (strings cut to 200 characters; game-actions keeps `epoch`, the
+run identity repeated on every row, on its first row only), session.json, run_spec.json and closed.json. Every key
 named ``exe`` is removed, and the script refuses to write anything containing a home-directory path.
 """
 
@@ -145,7 +146,10 @@ def main(run_dir, out_dir):
             for line in f:
                 if not line.strip():
                     continue
-                out.append(_dump(cap_strings(strip_key(json.loads(line)))))
+                rec = cap_strings(strip_key(json.loads(line)))
+                if name == "game-actions.jsonl" and out and isinstance(rec, dict):
+                    rec.pop("epoch", None)  # the same run identity on every row; the importer reads the first
+                out.append(_dump(rec))
                 if len(out) >= EVENT_ROWS:
                     break
         write(name, "\n".join(out) + "\n")
