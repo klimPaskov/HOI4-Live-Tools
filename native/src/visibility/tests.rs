@@ -225,3 +225,15 @@ fn the_armies_read_is_own_data_in_every_session() {
     assert_eq!(class_of("hoi4_armies"), Some(Class::Own));
     assert!(check("hoi4_army_state", &json!({})).is_ok());
 }
+
+#[test]
+fn an_enemy_division_is_seen_only_on_the_fog_line() {
+    // live F26 (10 Dec): the executor "saw" 2.6 divisions in a state with none (a border total spread out)
+    let n: std::collections::HashMap<i32, Vec<i32>> = [(1, vec![2]), (2, vec![1, 3]), (3, vec![2])]
+        .into_iter()
+        .collect();
+    let ours = |p: i32| p == 1;
+    assert!(super::enemy_division_seen(1, &ours, &n));
+    assert!(super::enemy_division_seen(2, &ours, &n));
+    assert!(!super::enemy_division_seen(3, &ours, &n));
+}

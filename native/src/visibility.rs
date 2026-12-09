@@ -597,5 +597,19 @@ fn reduce_states(out: &mut Value, me: &str) {
     }
 }
 
+/// live F26 (10 Dec, pure): whether an enemy division standing in `province` is one the player's map shows: in a
+/// province the player controls, or in a land province bordering one (the map's own fog line; recon by air, radar
+/// and intelligence is not counted, so a count may be low, never high). Hidden divisions are never counted.
+pub fn enemy_division_seen(
+    province: i32,
+    player_controls: &dyn Fn(i32) -> bool,
+    neighbours: &std::collections::HashMap<i32, Vec<i32>>,
+) -> bool {
+    player_controls(province)
+        || neighbours
+            .get(&province)
+            .is_some_and(|n| n.iter().any(|&q| player_controls(q)))
+}
+
 #[cfg(test)]
 mod tests;

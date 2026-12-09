@@ -1,6 +1,7 @@
 pub mod actions;
 pub mod alarms;
 pub mod analytics_bridge;
+pub mod arg_check;
 pub mod autopilot;
 pub mod builds;
 pub mod calendar;

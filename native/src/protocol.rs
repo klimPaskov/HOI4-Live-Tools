@@ -1827,42 +1827,13 @@ impl Server {
                 }
                 Ok(body)
             }
-            // engineer 159 (T155-4): the end save of a leg answers the events in the way by the
-            // executor's own rule (plan_run::end_save) and tries again; false is the plain save
+            // live F19 (9 Dec, w14a/f19_save.json): answer_events:true made the save answer our own news.22 and
+            // germany_mefo_bills.1 (plan_run::end_save). A save never answers an event (that is the player's or the
+            // plan's event rule's decision): answer_events is accepted for old callers and ignored; the plain save
+            // refuses with the open events named (events_open)
             "hoi4_save" if object.contains_key("answer_events") => {
-                let mut plain = object.clone();
-                let answer = plain.remove("answer_events");
-                if answer != Some(json!(true)) {
-                    if answer != Some(json!(false)) {
-                        return Err(Error::new(
-                            "invalid_arguments",
-                            "answer_events must be a boolean",
-                        ));
-                    }
-                    return self.call(name, &Value::Object(plain), commands);
-                }
-                let (Some(commands), Some(path)) = (commands, commands.and_then(|c| c.plan_path()))
-                else {
-                    return Err(Error::new(
-                        "capability_unavailable",
-                        "answer_events needs the standing plan (the executor's event rule) in this server",
-                    ));
-                };
-                let text = |k: &str| {
-                    plain
-                        .get(k)
-                        .and_then(Value::as_str)
-                        .map(str::to_string)
-                        .ok_or_else(|| Error::new("invalid_arguments", format!("{k} required")))
-                };
-                let (lease, id) = (text("lease_token")?, text("request_id")?);
-                let tools = Internal {
-                    server: self,
-                    commands,
-                };
-                let mut guard = PLAN_STATE.lock().unwrap_or_else(|p| p.into_inner());
-                let state = guard.get_or_insert_with(Default::default);
-                crate::plan_run::end_save(state, &tools, &path, &lease, &id)
+                let plain = save_plain_args(object)?;
+                self.call(name, &Value::Object(plain), commands)
             }
             _ if commands.is_some_and(|c| c.supports(name)) => {
                 let process = self.process.as_ref().ok_or_else(|| {
@@ -2078,8 +2049,33 @@ fn note_player_run_actions(body: &Value) {
     }
 }
 
+/// live F19 (pure): hoi4_save's arguments without answer_events (a boolean, ignored: a save never answers an event).
+fn save_plain_args(
+    object: &serde_json::Map<String, Value>,
+) -> Result<serde_json::Map<String, Value>> {
+    let mut plain = object.clone();
+    match plain.remove("answer_events") {
+        None | Some(Value::Bool(_)) => Ok(plain),
+        Some(_) => Err(Error::new(
+            "invalid_arguments",
+            "answer_events must be a boolean",
+        )),
+    }
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_save_never_answers_an_event() {
+        // live F19 (9 Dec): answer_events:true answered news.22 and germany_mefo_bills.1 inside the save
+        let o = json!({"answer_events": true, "request_id": "r", "lease_token": "l"});
+        let plain = super::save_plain_args(o.as_object().unwrap()).unwrap();
+        assert!(!plain.contains_key("answer_events"));
+        assert_eq!(plain.len(), 2);
+        let bad = json!({"answer_events": 1});
+        assert!(super::save_plain_args(bad.as_object().unwrap()).is_err());
+    }
+
     use super::*;
     use std::cell::Cell;
 

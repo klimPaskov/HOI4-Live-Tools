@@ -523,6 +523,37 @@ pub(super) fn division_states(r: &Reader<'_>, image: u64) -> Result<BTreeMap<Str
 }
 /// division id -> state id of another country's divisions (the same CCountry division list the
 /// own read walks; the caller passes a country pointer of the game state's country table).
+/// live F26 (10 Dec): (state, province) of each division of `country` (None when moving or unreadable): the same walk
+/// as `division_states_of`, with the province id the location object carries.
+pub(super) fn division_places_of(
+    r: &Reader<'_>,
+    image: u64,
+    country: u64,
+) -> Result<Vec<(u64, i32, i32)>> {
+    let u = ui(r)?;
+    let l = crate::construction::layout(r);
+    let (_, data, count) = r.array_header(country + u.country_divisions)?;
+    let mut out = Vec::new();
+    for index in 0..count.min(4096) as u64 {
+        let division = r.u64(data + index * 8)?;
+        let location = r.u64(division + u.division_location)?;
+        if location == 0 || r.u64(location)? != image + l.province_vtable {
+            continue;
+        }
+        let state = r.u64(location + l.province_state)?;
+        if state == 0 || r.u64(state)? != image + l.state_vtable {
+            continue;
+        }
+        // the division object's address: one division counted once, whatever list holds it twice
+        out.push((
+            division,
+            r.i32(state + l.state_id)?,
+            r.i32(location + l.province_id)?,
+        ));
+    }
+    Ok(out)
+}
+
 pub(super) fn division_states_of(
     r: &Reader<'_>,
     image: u64,
@@ -4329,6 +4360,7 @@ pub(super) fn unexecuted_attack_orders(
 }
 
 /// The words for orders that stand unexecuted: "order 386 (0 divisions), order 9 (5 divisions)".
+#[cfg(test)]
 pub(super) fn unexecuted_words(orders: &[(i32, usize)]) -> String {
     orders
         .iter()
@@ -4352,41 +4384,53 @@ pub(super) fn execute(
             "This army has no battle plan; draw a front line first",
         ));
     }
-    if read(process, |r, i| executing(r, i, army))? == run {
-        // the card executes, but an order drawn on an executing front starts unexecuted and the
-        // card offers only its stop button: an execute cannot start it, and saying it was done
-        // is what kept an arrow standing (p129a, 28 Nov 2026: six executes of Army 7 read back
-        // Verified over 5.3 days while its arrow 386 stayed unexecuted)
-        if run {
-            let all = read(process, |r, i| unexecuted_orders(r, i, army))?;
-            // an order with no divisions is started by no execute and no stop: it needs divisions
-            let (idle, empty): (Vec<_>, Vec<_>) = all.into_iter().partition(|(_, d)| *d > 0);
-            if idle.is_empty() && !empty.is_empty() {
-                return Err(Error::new(
-                    "plan_order_without_divisions",
-                    format!(
-                        "The army's plan executes but {} of its orders have no divisions: {}. No execute or \
-                         stop starts an order without divisions: give it divisions (assign) or delete it",
-                        empty.len(),
-                        unexecuted_words(&empty)
-                    ),
-                ));
-            }
-            if !idle.is_empty() {
-                return Err(Error::new(
-                    "plan_partly_executing",
-                    format!(
-                        "The army's plan executes but {} of its orders do not: {}. The card offers only its stop \
-                         button while the plan executes, so an execute cannot start them: stop the plan \
-                         (execute:false), then execute it",
-                        idle.len(),
-                        unexecuted_words(&idle)
-                    ),
-                ));
-            }
+    // live F30 (10 Dec, w16b): five of eight executes were refused plan_partly_executing: the card executed already
+    // and the new offensives stood unexecuted. A player presses stop and execute; the tool does the same.
+    let all = if run {
+        read(process, |r, i| unexecuted_orders(r, i, army))?
+    } else {
+        Vec::new()
+    };
+    match execute_step(read(process, |r, i| executing(r, i, army))?, run, &all) {
+        ExecuteStep::Done => Ok(()),
+        ExecuteStep::Press => press_plan(process, keys, army, run),
+        ExecuteStep::Restart => {
+            press_plan(process, keys, army, false)?;
+            press_plan(process, keys, army, true)
         }
-        return Ok(());
+        // every order with divisions runs: the receipt names the orders without any (plan_order_without_divisions)
+        ExecuteStep::NoDivisions(_) => Ok(()),
     }
+}
+
+/// What an execute (`run`) or stop does (pure): nothing, one press, a stop-then-execute when the card runs but orders
+/// with divisions do not, or the orders without divisions when nothing else is left.
+#[derive(Debug, PartialEq)]
+pub(super) enum ExecuteStep {
+    Done,
+    Press,
+    Restart,
+    NoDivisions(Vec<(i32, usize)>),
+}
+pub(super) fn execute_step(executing: bool, run: bool, unexecuted: &[(i32, usize)]) -> ExecuteStep {
+    if executing != run {
+        return ExecuteStep::Press;
+    }
+    if !run {
+        return ExecuteStep::Done;
+    }
+    let (idle, empty): (Vec<_>, Vec<_>) = unexecuted.iter().copied().partition(|(_, d)| *d > 0);
+    if !idle.is_empty() {
+        ExecuteStep::Restart
+    } else if !empty.is_empty() {
+        ExecuteStep::NoDivisions(empty)
+    } else {
+        ExecuteStep::Done
+    }
+}
+
+/// One press of the card's execute (`run`) or stop button, read back by the card's state.
+fn press_plan(process: &dyn Process, keys: &dyn GameInput, army: &str, run: bool) -> Result<()> {
     let name = if run { "btn_execute" } else { "btn_stop" };
     let rect = settled(process, "plan button", |r, i| {
         let button = card_widget(r, i, army, name)?;
