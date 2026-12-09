@@ -18620,7 +18620,8 @@ impl State {
                 .map(|(k, (l, g))| (k.clone(), json!({"by_lesson": l, "by_ledger": g})))
                 .collect::<serde_json::Map<String, Value>>(),
             "war": {"stage": stage, "assign": self.war_assign,
-                "rules": plan_war::memory(&self.war_rules)}})
+                "rules": plan_war::memory(&self.war_rules)},
+            "oblige": self.oblige.memory(now)})
     }
     /// Take back a saved memory. Work dated after `now` is dropped (an earlier save was
     /// loaded: in that game it has not happened); after such a reload the timers and the
@@ -18697,6 +18698,7 @@ impl State {
             }
         }
         self.strategy.restore(&saved["strategy"], now, rewound);
+        self.oblige.restore(&saved["oblige"], now, rewound);
     }
 }
 
@@ -26137,6 +26139,30 @@ mod tests {
             .borrow()
             .iter()
             .any(|(n, _)| n == "hoi4_army_front"));
+    }
+
+    #[test]
+    fn the_obligation_state_is_in_plan_state_and_comes_back_after_a_restart() {
+        let mut before = State::default();
+        before
+            .oblige
+            .released
+            .insert("Army 1".into(), START + 5 * DAY);
+        let saved = before.memory(START);
+        assert_eq!(
+            saved["oblige"]["released"]["Army 1"],
+            json!(START + 5 * DAY)
+        );
+        let mut state = State::default();
+        state.restore(&saved, START + DAY);
+        assert!(state.oblige.released("Army 1", START + 5 * DAY - 1));
+        // a plan_state.json written before the key existed still loads
+        let mut old = saved.clone();
+        old.as_object_mut().unwrap().remove("oblige");
+        let mut state = State::default();
+        state.restore(&old, START + DAY);
+        assert!(state.oblige.released.is_empty());
+        assert_eq!(state.war_stage, before.war_stage);
     }
 
     #[test]
