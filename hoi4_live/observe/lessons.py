@@ -60,10 +60,12 @@ def _contradict(c):
 
 class LessonStore:
     def __init__(self, store, game_version="", mod_set=""):
+        self.root = store
         self.dir = os.path.join(store, "lessons")
         self.game_version = game_version
         self.mod_set = mod_set
         self._cache = None
+        self._marks = None
 
     # --- files ---------------------------------------------------------------------------------
 
@@ -89,6 +91,37 @@ class LessonStore:
             if isinstance(v, dict) and v.get("id"):
                 out.append(v)
         self._cache = out
+        return out
+
+    def marked_unverified(self):
+        """Lesson ids a quarantine sidecar (STORE/unverified-*.json, observe.quarantine) marks unverified."""
+        out = set()
+        try:
+            names = sorted(n for n in os.listdir(self.root) if n.startswith("unverified") and n.endswith(".json"))
+        except OSError:
+            return out
+        for n in names:
+            try:
+                with open(os.path.join(self.root, n), encoding="utf-8") as f:
+                    out.update((json.load(f) or {}).get("lessons") or {})
+            except (OSError, ValueError, AttributeError):
+                continue
+        return out
+
+    def unverified(self, lesson):
+        """Marked unverified and not yet confirmed by a replayable run (replay_confirmed)."""
+        if self._marks is None:
+            self._marks = self.marked_unverified()
+        return lesson.get("id") in self._marks and not lesson.get("replay_confirmed")
+
+    def served(self, lesson):
+        """The lesson as a reader gets it: an unverified one is a labelled hypothesis (a copy; the
+        file is never edited), never "worked" knowledge."""
+        if not self.unverified(lesson):
+            return lesson
+        out = dict(lesson, hypothesis=True)
+        out["statement"] = ("HYPOTHESIS (unverified: no replayable run confirms it): "
+                            + str(lesson.get("statement") or ""))
         return out
 
     def save(self, lesson):
@@ -152,14 +185,16 @@ class LessonStore:
             if at_war is not None and when != "any" and (when == "war") != bool(at_war):
                 continue
             rows.append((score, le.get("confidence", 0), le))
-        rows.sort(key=lambda r: (-r[0], -r[1]))
-        return [r[2] for r in rows[:limit]]
+        rows.sort(key=lambda r: (-r[0], -r[1], bool(self.unverified(r[2]))))
+        return [self.served(r[2]) for r in rows[:limit]]
 
     def executor_advice(self, tool, cause, threshold=MIN_EXECUTOR_CONFIDENCE):
         """What the executor does with a refusal (tool, cause): the Python mirror of the server's
         lookup (native plan_issues.rs), for tests and for the packet."""
         for le in self.match(tool=tool, cause=cause, limit=10):
             ex = le.get("executor") or {}
+            if le.get("hypothesis"):
+                continue   # the executor acts on verified knowledge only
             if ex.get("treat_as") in TREATS and le.get("confidence", 0) >= threshold:
                 return le
         return None
@@ -167,7 +202,7 @@ class LessonStore:
     # --- learning ----------------------------------------------------------------------------------
 
     def learn(self, situation, statement, outcome, evidence, scope, tried=None, executor=None, source="detector",
-              confidence=0.4, bed=None):
+              confidence=0.4, bed=None, replayable=False):
         """Write a lesson, or confirm the one with the same situation and statement; a lesson whose
         situation matches with the opposite outcome is contradicted. `bed`: the test bed the run was
         ({"name", "preconditions"} as the bed harness states them), kept on the lesson so that a
@@ -192,6 +227,12 @@ class LessonStore:
                     other["status"], other["status_reason"] = "retired", "contradicted by later runs"
                 self.save(other)
         bed_row = {"run": run, "preconditions": (bed or {}).get("preconditions")} if bed else None
+        if same and replayable and self.unverified(same):
+            # a run with recorded snapshots (replayable) confirms a lesson the quarantine marked
+            same.setdefault("replay_confirmed", []).append(run)
+            self._marks = None
+            if any(str(e).split(" ", 1)[0] == run for e in same.get("evidence") or []):
+                return self.save(same)
         if same and any(str(e).split(" ", 1)[0] == run for e in same.get("evidence") or []):
             return same  # one run confirms a lesson once: a flickering issue is not more evidence
         if same:
@@ -290,7 +331,7 @@ def _matches(value, pl):
     return value is not None
 
 
-def lessons_from_issue(store, issue, event, run_name, plan_name=None, country=None, bed=None):
+def lessons_from_issue(store, issue, event, run_name, plan_name=None, country=None, bed=None, replayable=False):
     """The detector's lesson writer.
 
     - A state issue (idling, gameplay) that went past its deadline and then closed `resolved` for a
@@ -321,7 +362,8 @@ def lessons_from_issue(store, issue, event, run_name, plan_name=None, country=No
                   f"{issue.get('cause')} after {issue['acts']} order(s) naming it, lane {issue.get('lane')}")
             return store.learn({"code": code, "when": "any"},
                                f"{code}: {issue.get('cause')} after the {issue.get('lane')} lane's orders on "
-                               f"it (see tried)", "worked", ev, f"run:{run_name}", tried=tried, bed=bed)
+                               f"it (see tried)", "worked", ev, f"run:{run_name}", tried=tried, bed=bed,
+                               replayable=replayable)
         if event == "failed":
             ev = (f"{run_name} {issue.get('first_seen')}..{issue.get('resolved_at')}: {issue['text'][:160]}; "
                   f"subject {issue.get('subject')} {issue.get('cause')} after {issue.get('acts') or 0} order(s) "

@@ -70,6 +70,15 @@ class Monitor:
         self.lesson_events = 0
         self.full_seen = False
 
+    def _replayable(self):
+        """The run records snapshots (RUN/state): a replay can check what it teaches."""
+        if not getattr(self, "_has_state", False):
+            try:
+                self._has_state = any(n.endswith(".json") for n in os.listdir(os.path.join(self.run, "state")))
+            except OSError:
+                self._has_state = False
+        return self._has_state
+
     def _plan_state(self):
         return _load(os.path.join(self.run, "plan_state.json"), {}) or {}
 
@@ -82,7 +91,7 @@ class Monitor:
                 self.det._emit("escalated", issue, tier=rec.get("tier", 1), why=rec.get("why"))
         if event in LESSON_EVENTS and not issue.get("hand"):
             le = lessons_from_issue(self.lessons, issue, event, self.name, self.plan_name, self.country,
-                                    bed=self.bed)
+                                    bed=self.bed, replayable=self._replayable())
             if le:
                 self.lesson_events += 1
                 self.det.pending.append({"t": round(time.time(), 1), "date": self.det.date, "event": "lesson",

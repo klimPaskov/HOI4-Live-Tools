@@ -202,6 +202,10 @@ class Detector:
             ex = le.get("executor") or {}
             it["lesson"] = {"id": le["id"], "confidence": round(le.get("confidence", 0), 2),
                             "treat_as": ex.get("treat_as"), "advice": ex.get("advice") or le.get("statement", "")[:240]}
+            if le.get("hypothesis"):
+                it["lesson"].update(hypothesis=True, treat_as=None,
+                                    advice=("HYPOTHESIS (unverified): " + str(ex["advice"])[:220]) if ex.get("advice")
+                                    else str(le.get("statement", ""))[:260])
 
     def resolve(self, it, why, cause="answered"):
         """Close an issue for a cause the caller knows (an order passed, a save was written)."""
