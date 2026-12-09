@@ -251,8 +251,8 @@ def put_points(conn, series_id, rows):
 
 def delete_session(conn, session_id):
     """Remove one session and everything hanging from it (caller holds the transaction)."""
-    conn.execute("DELETE FROM point WHERE series_id IN (SELECT s.id FROM series s JOIN timeline t ON s.timeline_id=t.id "
-                 "WHERE t.session_id=?)", (session_id,))
+    conn.execute("DELETE FROM point WHERE series_id IN (SELECT s.id FROM series s "
+                 "JOIN timeline t ON s.timeline_id=t.id WHERE t.session_id=?)", (session_id,))
     conn.execute("DELETE FROM series WHERE timeline_id IN (SELECT id FROM timeline WHERE session_id=?)", (session_id,))
     conn.execute("DELETE FROM event WHERE source_id IN (SELECT id FROM source WHERE session_id=?)", (session_id,))
     conn.execute("DELETE FROM raw_doc WHERE source_id IN (SELECT id FROM source WHERE session_id=?)", (session_id,))
