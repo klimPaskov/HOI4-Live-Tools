@@ -4863,6 +4863,23 @@ fn lanes_tick_inner(
     let due = war_first
         && plan_operation::awaiting_war(state)
         && plan_affairs::declaration_near(state, tools, plan, now, AIR_DECLARE_AHEAD);
+    // the obliged duties due go ahead of the war's turn (see `obliged_turn`), and D11 (F32,
+    // w16a/w16c: an exercise stop took the first tick and the landing on 763 waited for the next)
+    // ahead of the loose divisions and the exercises too: enemy on own soil is answered in the
+    // first tick
+    if plan["scheduler"]["issues_due"] != json!(false) {
+        if let Some(line) = obliged_turn(
+            state,
+            tools,
+            plan,
+            lease,
+            now,
+            &issue_owners(plan, war_first),
+        )? {
+            trace_lanes(now, "obliged duties");
+            return Ok(Tick::Acted(format!("obliged: {line}")));
+        }
+    }
     // NEW DIVISIONS JOIN AN ARMY IN THE TICK THEY ARE SEEN (builder 281): see `loose_first`
     if !due && state.sched.tick_turned.insert("loose") {
         if let Some(line) = loose_first(state, tools, plan, lease, now)? {
@@ -4959,20 +4976,6 @@ fn lanes_tick_inner(
     // (0.7-0.8 game days) the lanes were owed after every input tick, and the war had at best every
     // other tick (w101b/w101c/p101b, 28 Nov 2026: 0.27-0.43 acting war ticks a war day, gaps of
     // 187-353 game hours).
-    // the obliged duties due go ahead of the war's turn (see `obliged_turn`)
-    if plan["scheduler"]["issues_due"] != json!(false) {
-        if let Some(line) = obliged_turn(
-            state,
-            tools,
-            plan,
-            lease,
-            now,
-            &issue_owners(plan, war_first),
-        )? {
-            trace_lanes(now, "obliged duties");
-            return Ok(Tick::Acted(format!("obliged: {line}")));
-        }
-    }
     let owed = state.round.lanes_owed(now);
     let peace_turn = war_first && !op_war && !declaring && peace_turn_due(&state.round, now);
     let war_turn = war_first
@@ -5403,10 +5406,30 @@ fn obliged_step(
                 }
                 return Ok((false, l));
             }
-            Soil::Acted(l) => Some(l),
+            Soil::Acted(l) => {
+                // D11: the player is told what was done at once, with the alternatives and how
+                // to override it (once per duty: its own reason, D4)
+                if let Some(offer) = state.oblige.acted_offer.remove(&duty.id) {
+                    let mut evidence = duty.evidence.clone();
+                    evidence["alternatives"] = offer["armies"].clone();
+                    evidence["air"] = offer["air"].clone();
+                    evidence["done"] = json!(l);
+                    state
+                        .gave_up
+                        .push(json!({"code": "wake_player", "rule": "own_soil_default",
+                        "reason": format!("obliged:default:{}", duty.id),
+                        "message": format!("{l}: done by default at once; to override, choose \
+                            another army with hoi4_plan set obliged.choices (the alternatives' \
+                            `choose`)"),
+                        "evidence": evidence}));
+                }
+                Some(l)
+            }
             // B (c9r-l0b F10): attempted, not answered: the measured outcome says failed and
             // the duty keeps its step (another army or kind next time)
             Soil::Failed(l) | Soil::Unreachable(l) => {
+                // D11: no offer stands waiting for an answer: the default was tried
+                state.oblige.offered.remove(&duty.id);
                 let outcome = format!("attempted, failed: {l}");
                 state
                     .issues
@@ -5424,6 +5447,7 @@ fn obliged_step(
                 return Ok((false, Some(l)));
             }
             Soil::Nothing(why) => {
+                state.oblige.offered.remove(&duty.id);
                 if let Some(why) = why {
                     state
                         .issues
@@ -5611,10 +5635,11 @@ fn soil_step(
             .get(&spent_key(c))
             .is_none_or(|id| *id == duty.id)
     });
-    let per_sequence = state
-        .oblige
-        .hours_per_sequence(plan_speed::day_ms_now(state, plan));
-    let window = state.oblige.soil_window(plan, &duty.id, now, per_sequence);
+    // D11 DEFAULT-FIRST (coordinator 9, 00:40; F13, F21, F28): enemy on own soil and a
+    // threatened own state have deadlines shorter than a reader answers at the live pace, so the
+    // executor's default goes out at once and the player is woken with what was done and the
+    // alternatives (a choice in the plan overrides it afterwards): no window, no waiting offer
+    let window: GameHour = 0;
     if choice.is_none()
         && state
             .oblige
@@ -5712,17 +5737,12 @@ fn soil_step(
     if ranked.is_empty() {
         if held {
             // B: no army is free to attack: the player decides which front to strip
-            let enemy = plan_oblige::enemy_in_state(&wars, target);
+            let enemy = plan_oblige::enemy_counted(&wars, target).unwrap_or(0.0);
             let level = state.oblige.escalation.get(&target).copied().unwrap_or(0);
             let need = plan_oblige::force_needed(plan, enemy, level);
             state
                 .gave_up
-                .push(json!({"code": "wake_player", "rule": "own_soil_force",
-                "reason": format!("obliged:force:{target}"),
-                "message": format!("own soil {target}: {enemy:.1} enemy divisions seen, no army \
-                    free to attack it ({need:.0} divisions needed): decide which front to strip"),
-                "evidence": {"group": [target], "enemy": enemy, "ours": 0, "needed": need,
-                    "decision": "which front to strip"}}));
+                .push(force_wake(now, &[target], enemy, 0.0, need, level, &[]));
         }
         let fielded = list(&roster, "armies")
             .iter()
@@ -5961,9 +5981,12 @@ fn soil_step(
             share,
             &|id: &str| state.oblige.garrison.contains_key(id),
         );
-        if !ids.is_empty() {
+        // F29 (w16b: three moves refused invalid_arguments, "divisions takes a province_id"):
+        // named divisions go to a province of the state
+        if let (false, Some(p)) = (ids.is_empty(), province_in(tools, target)) {
             let mut args = on_lead.clone();
             args["divisions"] = json!(ids);
+            args["province_id"] = json!(p);
             let (ok, deferred, _) = send(state, "hoi4_army_move", args, &mut said)?;
             answered = ok;
             stop = deferred;
@@ -5975,8 +5998,11 @@ fn soil_step(
     }
     state.oblige.note_sequence(began.elapsed().as_secs_f64());
     // Round 5 step 6: the offer is answered (the player's choice or the default at its time):
-    // it leaves the plan state and the wake; a choice carried out is spent
-    state.oblige.offered.remove(&duty.id);
+    // it leaves the plan state and the wake; a choice carried out is spent. D11: the
+    // alternatives go with the wake that says what was done
+    if let Some((_, o)) = state.oblige.offered.remove(&duty.id) {
+        state.oblige.acted_offer.insert(duty.id.clone(), o);
+    }
     if choice.as_deref() == Some(army.as_str()) {
         state.oblige.spent.insert(spent_key(&army), duty.id.clone());
     }
@@ -6106,10 +6132,23 @@ fn detachment_ids(
     mine.into_iter().take(give).map(|x| x.1).collect()
 }
 
+/// F29: a province of state `s` from the game's province graph (`hoi4_province_graph`), for a
+/// move of named divisions (the server takes them only to a province).
+fn province_in(tools: &dyn Tools, s: i64) -> Option<i64> {
+    let graph = tools
+        .call("hoi4_province_graph", &json!({"states": [s]}))
+        .ok()?;
+    list(&graph, "provinces")
+        .iter()
+        .find(|p| p["state_id"].as_i64() == Some(s))
+        .and_then(|p| p["province"].as_i64())
+}
+
 /// F27a: the wake for a lost group our free force cannot retake: one per group and escalation
 /// level (a later, larger hold on the same group is a new decision, not a repeat), with the
 /// numbers the decision needs.
 fn force_wake(
+    now: GameHour,
     group: &[i64],
     counted: f64,
     ours: f64,
@@ -6123,7 +6162,7 @@ fn force_wake(
             of ours committed of {need:.0} needed (escalation {level}): the contact is held; \
             decide which front to strip for the attack"),
         "evidence": {"group": group, "enemy": counted, "ours": ours, "needed": need,
-            "level": level, "armies": armies, "decision": "which front to strip"}})
+            "level": level, "armies": armies, "decision": "which front to strip", "hour": now}})
 }
 
 /// F27b: the front an offensive refused `plan_parent_unknown` hangs under: the refusal's
@@ -6295,7 +6334,7 @@ fn retake(
                 let need = plan_oblige::force_needed(plan, counted, level);
                 state
                     .gave_up
-                    .push(force_wake(&group, counted, 0.0, need, level, &[]));
+                    .push(force_wake(now, &group, counted, 0.0, need, level, &[]));
                 return Ok(Soil::Nothing(Some(format!(
                     "own soil {target}: no army free to attack {group:?} ({counted:.1} enemy \
                      divisions counted, {need:.0} needed): the player decides which front to strip"
@@ -6366,10 +6405,15 @@ fn retake(
             if ids.is_empty() {
                 continue;
             }
-            let mut args = json!({"army": a, "state_id": s, "divisions": ids});
-            if let Some(p) = entry(s) {
-                args["province_id"] = json!(p);
-            }
+            // F29: named divisions go to a province (the server's rule, arg_check): one
+            // touching our land when the graph names one, else any of the state's
+            let Some(p) = entry(s).or_else(|| province_in(tools, s)) else {
+                said.push(format!(
+                    "move {a} -> {s}: no province of the state is known"
+                ));
+                continue;
+            };
+            let args = json!({"army": a, "state_id": s, "divisions": ids, "province_id": p});
             release_from_operation(state, a, now);
             let (ok, w, _) = send(state, "hoi4_army_move", args, said)?;
             if w.starts_with("deferred") {
@@ -6443,7 +6487,7 @@ fn retake(
             kind = "hold";
             state
                 .gave_up
-                .push(force_wake(&group, counted, 0.0, need, level, &[]));
+                .push(force_wake(now, &group, counted, 0.0, need, level, &[]));
         }
     } else {
         let mut others: Vec<&(String, f64)> = ranked
@@ -6466,7 +6510,10 @@ fn retake(
         } else {
             contact[0]
         };
-        if total < need {
+        // F32 (w16c: 15 of ours against 4 counted held at escalation 1, the need doubled to 16):
+        // an escalation commits more force when there is more, but what decides attack or hold
+        // is the base ratio against the divisions counted now
+        if total < plan_oblige::force_needed(plan, counted, 0) {
             // not enough force anywhere free: the contact is held, and which front to strip is
             // the player's decision (the numbers in the wake)
             kind = "hold";
@@ -6480,9 +6527,9 @@ fn retake(
             answered = ok;
             armies.push(army.clone());
             ours = size(&army);
-            state
-                .gave_up
-                .push(force_wake(&group, counted, total, need, level, &commit));
+            state.gave_up.push(force_wake(
+                now, &group, counted, total, need, level, &commit,
+            ));
         } else {
             kind = "offensive";
             let mut short: Vec<String> = Vec::new();
@@ -6592,7 +6639,7 @@ fn retake(
             if !short.is_empty() {
                 state
                     .gave_up
-                    .push(force_wake(&group, counted, ours, need, level, &short));
+                    .push(force_wake(now, &group, counted, ours, need, level, &short));
             }
         }
     }
@@ -6615,7 +6662,9 @@ fn retake(
     }
     let enemy = if moves_in { enemy } else { counted };
     state.oblige.note_sequence(began.elapsed().as_secs_f64());
-    state.oblige.offered.remove(&duty.id);
+    if let Some((_, o)) = state.oblige.offered.remove(&duty.id) {
+        state.oblige.acted_offer.insert(duty.id.clone(), o);
+    }
     if chosen {
         state.oblige.spent.insert(
             format!("{}={army}", text(&duty.evidence["key"])),
@@ -6671,6 +6720,7 @@ fn retake(
             ours,
             enemy,
             level,
+            counted,
         },
     );
     let line = format!("{head} (with {})", duty.id);
@@ -6944,14 +6994,15 @@ fn issue_lanes_from(
     // C (l0d F21): the game's own list of enemy-held own states joins the monitor's rows (its
     // file carries the first 60 open issues only); B/D: the attacks are judged and every
     // enemy-held own state is measured at its time from the same read
-    let soil_wars = if state.war_active
-        || !state.oblige.soil_watch.is_empty()
-        || !state.oblige.attacks.is_empty()
-    {
-        tools.call("hoi4_wars", &json!({})).unwrap_or(Value::Null)
-    } else {
-        Value::Null
-    };
+    // F28 (w16b): read every tick, never behind the plan's war flag: the war step sets
+    // `war_active` from the plan's enemies, and on the 1940 bed it stayed false, so no game row
+    // joined the cut list and no own-soil duty ran for 9.6 game days. Enemy-held own soil is a
+    // game fact, whatever the plan names (one bounded read, about 50-170 ms live).
+    let soil_wars = tools.call("hoi4_wars", &json!({})).unwrap_or(Value::Null);
+    // D13 (F31, w16a: Polish units entered 763 after the detachment, the count went 0 -> 6 and
+    // the next decision came 5.7 game days later): a running attack whose group's count changed
+    // is decided again in this tick
+    let recounted = state.oblige.recount(&soil_wars);
     state
         .issues
         .open
@@ -6962,6 +7013,7 @@ fn issue_lanes_from(
     state.oblige.adopt_ids(&open);
     let mut rows = state.oblige.judge_attacks(plan, &soil_wars, now);
     state.oblige.due_again(&open, &rows, now);
+    state.oblige.due_again(&open, &recounted, now);
     rows.extend(state.oblige.watch_soil(plan, &open, &soil_wars, now));
     for r in &rows {
         state.issues.record_measure(r);
