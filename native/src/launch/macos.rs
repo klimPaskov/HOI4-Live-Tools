@@ -254,6 +254,9 @@ struct Guard {
     latest_date: i32,
     persisted: controller_epoch::ControllerEpoch,
     poisoned: bool,
+    /// live A8: the tag a test-mode console `tag` command switches to; the next observation that reads it moves the
+    /// epoch there (instead of quarantining the controller as another campaign)
+    follow: Option<String>,
 }
 impl Guard {
     /// Fresh own clock state; refuses another game, campaign or a rewound date.
@@ -286,6 +289,12 @@ impl Guard {
                 result => break result?,
             }
         };
+        if self.follow.as_deref() == Some(context.player.as_str())
+            && context.player != self.epoch.player
+        {
+            self.epoch = self.persisted.follow_player(&context)?;
+            self.follow = None;
+        }
         // Persisted validation is sticky, including a later restored context.
         self.persisted.observe(&self.epoch, &context)?;
         if context.anchors != self.anchors
@@ -470,6 +479,11 @@ impl MacClock {
                 actions,
                 ..
             } = &mut *state;
+            // live A8 (9 Dec, w14a): `tag POL` switched the country, the answer was action_unconfirmed and the next
+            // switch was refused invalid_controller_epoch: the epoch and the lease follow a test-mode switch
+            let switch = crate::test_tools::switch_target(&commands);
+            let old_epoch = guard.epoch.clone();
+            guard.follow = switch.clone();
             let job = ui_action::Job {
                 kind: "console",
                 action: json!({"kind": "console", "tool": name, "commands": commands}),
@@ -493,7 +507,7 @@ impl MacClock {
                     })
                 }),
             };
-            ui_action::run_bounded(
+            let ran = ui_action::run_bounded(
                 job,
                 // 4 s a command plus 0.1 s a typed character (long trigger checks)
                 30 + 4 * commands.len() as u64
@@ -505,7 +519,33 @@ impl MacClock {
                 guard,
                 authority,
                 actions,
-            )?
+            );
+            match switch {
+                None => ran?,
+                Some(tag) => {
+                    // the readback: the player read from the game after the switch
+                    let seen = guard.observe(process).map(|s| s.epoch.player);
+                    guard.follow = None;
+                    match seen {
+                        Ok(player) if player == tag => {
+                            if guard.epoch != old_epoch {
+                                authority.follow_epoch(&token, &old_epoch, guard.epoch.clone())?;
+                            }
+                            json!({"switched": {"to": tag, "player_read": player, "from": old_epoch.player},
+                                   "console": ran.ok()})
+                        }
+                        Ok(player) => {
+                            return Err(Error::new(
+                                "action_diverged",
+                                format!(
+                                    "tag {tag}: the game's player reads {player} after the command"
+                                ),
+                            ))
+                        }
+                        Err(e) => return Err(ran.err().unwrap_or(e)),
+                    }
+                }
+            }
         };
         let mut out =
             json!({"tool": name, "commands": commands, "game_date": date, "result": typed});
@@ -717,6 +757,7 @@ impl MacClock {
                     latest_date: context.date_raw,
                     persisted,
                     poisoned: false,
+                    follow: None,
                 },
             })),
         })
@@ -1162,7 +1203,7 @@ pub fn mac_tool_list() -> Vec<Value> {
         railway::tool(),
         json!({"name":"hoi4_army_attack","description":"Front line, offensive line and execute for one army in one call (the same steps as hoi4_army_front, hoi4_army_offensive and hoi4_army_plan execute:true, each verified and journalled as <request_id>:front, :offensive, :execute). Skip a step with front:false (the army already holds a front), offensive:false or execute:false. Stops at the first failing step and says which steps were done.","inputSchema":{"type":"object","properties":{"army":{"type":"string","maxLength":128},"state_id":{"type":"integer","minimum":1,"maximum":4095},"front":{"type":"boolean"},"offensive":{"type":"boolean"},"execute":{"type":"boolean"},"request_id":{"type":"string"},"lease_token":{"type":"string"}},"required":["army","state_id","request_id","lease_token"],"additionalProperties":false}}),
         json!({"name":"hoi4_construction_order","description":"Reorder or remove one own construction line with its row buttons in the construction panel: action top (Shift+Click on the up arrow), up, down, bottom or remove (the row's close button). `line` is the 0-based index as hoi4_construction_queue lists the lines; the first lines get the civilian factories (15 per line), so put the supply hub or railway the front needs first. Verified by the line's new position in the own queue (or its absence after remove).","inputSchema":{"type":"object","properties":{"line":{"type":"integer","minimum":0,"maximum":127},"action":{"type":"string","enum":["top","up","down","bottom","remove"]},"request_id":{"type":"string"},"lease_token":{"type":"string"}},"required":["line","action","request_id","lease_token"],"additionalProperties":false}}),
-        json!({"name":"hoi4_save","description":"Save the running game with the game's own Save dialog (Escape, Save, Save) under the name the game proposes (country and date), overwriting a save of the same name, and verify that a save file was written in the run's userdata/save games. Use it at the end of a campaign segment so the next launch continues exactly from this point (no turns are replayed). The game stays paused if it was paused; a game that was running is unpaused again after the save (resumed:true). The game refuses its Save while an event window is open (events_open). `answer_events:true` (the close of a leg or segment; needs the standing plan) answers the events in the way by the executor's own rule (the plan's event_rules, event_options, event_prefix_options, else option 0, the game's own timeout choice) and tries again, a few rounds; the answer says save_rounds and events_answered, and a save still refused is end_save_refused naming every refusal (never replaced by an autosave).","inputSchema":{"type":"object","properties":{"answer_events":{"type":"boolean"},"request_id":{"type":"string"},"lease_token":{"type":"string"}},"required":["request_id","lease_token"],"additionalProperties":false}}),
+        json!({"name":"hoi4_save","description":"Save the running game with the game's own Save dialog (Escape, Save, Save) under the name the game proposes (country and date), overwriting a save of the same name, and verify that a save file was written in the run's userdata/save games. Use it at the end of a campaign segment so the next launch continues exactly from this point (no turns are replayed). The game stays paused if it was paused; a game that was running is unpaused again after the save (resumed:true). A save never answers an event (not even one-option news): with one of our own event windows open it is refused events_open, naming the events, for the player or the plan's event rules to answer first; another country's window left alone is foreign_event_open. answer_events is accepted and ignored.","inputSchema":{"type":"object","properties":{"answer_events":{"type":"boolean"},"request_id":{"type":"string"},"lease_token":{"type":"string"}},"required":["request_id","lease_token"],"additionalProperties":false}}),
         json!({"name":"hoi4_war_risk","description":"Read-only, before justifying or declaring war on `country`: which countries would join that war on its side (its faction, every country guaranteeing it, its overlord and subjects) and which of our borders with them are not held (need a division in every border state and two per state). hoi4_diplomacy_act declare_war refuses with war_would_widen in that case unless accept_widening:true. Memory and map files only; no input.","inputSchema":{"type":"object","properties":{"country":{"type":"string","pattern":"^([A-Z0-9]{3}|\\?[0-9]{1,5})$"}},"required":["country"],"additionalProperties":false}}),
         json!({"name":"hoi4_diplomacy_act","description":"Take ONE diplomatic action toward a country with the ordinary diplomacy view. Address it by `country` (tag, e.g. POL) or `state_id`. `action` is a canonical key (improve_relations, guarantee, revoke_guarantee, non_aggression_pact, ask_military_access, offer_military_access, revoke_military_access, ask_docking_rights, offer_docking_rights, send_attache, invite_to_faction, join_faction, kick_from_faction, call_to_arms, request_licence_production, start_lend_lease, request_lend_lease, send_volunteers, expeditionary_force, return_expeditions, boost_party_popularity, stage_coup, embargo, justify_war_goal, add_war_goal, cancel_war_goal, declare_war, ...) or an exact row name from hoi4_diplomacy. justify_war_goal / add_war_goal also need `war_goal` (type, e.g. Conquer) and 1..5 `states` by name (preview them first with hoi4_diplomacy). declare_war needs `confirm:\"declare_war\"` and a completed war goal; without one the call is refused with war_goal_required and nothing is sent. Typed refusals before any input: action_not_offered (lists the offered rows), action_disabled, war_goal_required, ai_would_refuse (the game's red cross on the row; pass try_anyway:true to send anyway), nothing_to_change, confirmation_required, dialog_unsupported (dialogs that need choices the tool cannot make yet), war_would_widen (declare_war: the target's faction, guarantors or overlord/subjects border us where the border is not held; lists them; accept_widening:true overrides). The receipt is settled from memory by the one relation, war goal, war or faction membership the action can create or remove (see hoi4_diplomacy_state); an AI refusal is a NotApplied receipt. send_volunteers / recall_volunteers carry `army` (the army whose divisions go) and optionally `division_ids` within it, and go through the in-process module's diplomacy family (the view's own action; HOI4_BACKEND=inprocess until S25-VOLUNTEERS): the game's own check decides (volunteer cap, divisions required, recall lock, war and ideology gates; refused_by_game posts nothing). Air volunteers are a rebase of wings to the receiver's air base (hoi4_air_rebase), asked for with the land send (air:true ticks the dialog's Send Air Volunteers box). Any other key that hoi4_diplomacy catalog:true lists with route in_process (a game action class with no view row the tool reads: air_base_access, offer_air_base_access, naval_blockade, peace_proposal, reduce_autonomy, increase_autonomy, request_access_to_license_production, cancel_licensed_production, or one a later game adds) takes `country` only and goes through the module's diplomacy2 family (HOI4_BACKEND=inprocess until S27-DIPLOMACY-ANY); a key whose shape the module cannot build is refused dialog_unsupported and nothing is sent. justify_war_goal may instead carry `war_goal_key` (the game's own key from common/wargoals, e.g. take_state, annex_everything, topple_government) and `state_ids` (the states a take-state goal names; none for a goal on the whole country): the module's diplomacy2 family then builds the justification by the action's own constructor and the game's own check decides (HOI4_BACKEND=inprocess until S27-DIPLOMACY-ANY). expeditionary_force with `army` (and optionally `division_ids`) goes the same way as send_volunteers, through the diplomacy2 family. request_licence_production with `equipment` (1..16 of the licensor's design names or equipment type keys, as the licence dialog lists the licensor's designs; a type key picks its newest design) and call_to_arms / join_allies with `enemy` (the tag whose war the ally is called into or joins) go through the diplomacy2 family too (HOI4_BACKEND=inprocess until their live step passes): the game's own check decides. start_lend_lease with `lend_lease` (1..16 rows of {equipment: one of our design names or an equipment type key, amount, per: month (whole units each month, the default), share (a percentage of our production of it) or once (whole units once)}) fills the lend-lease dialog's rows and goes through the module's diplomacy family (HOI4_BACKEND=inprocess until its live step passes): the game's own check decides (stock, relations); fuel rows are not built. action faction_goal sets a goal of our faction (we lead it): `faction_goal` is the goal's key or localised name from common/factions/goals (so mods work; list:true lists key, name, category, group and available (the game's own check for setting it now, asked through the faction family without posting; null without it), available goals first, and changes nothing); action become_spymaster makes us the faction's spymaster. Both go only through the in-process module's faction family (no mouse path; HOI4_BACKEND=inprocess until S32-FACTION): the game's own check decides (a faction, the goal available to it, a free slot of its category, the initiative; an empty spymaster slot), refused_by_game_check posts nothing and is the reply (never action_unconfirmed); faction_goal_unknown names the closest keys; goal_in_list is the module's read-back of the faction's goal list. action faction_intel_slot puts one of our political advisors into a slot of the faction's intelligence: `intel_slot` (spymaster, head_of_cryptology, head_of_counter_intelligence, head_of_operations) and `advisor` (the character's key; only a political advisor with a trait the defines list in FACTION_INTELLIGENCE_ALLOWED_ADVISOR_TRAIT, from the game files, so mods work; list:true lists them, advisor_not_allowed otherwise); action faction_program adds our special project `facility` (its id from hoi4_special_projects) to the faction's joint research; action faction_attach_scientist attaches our `scientist` (character id) to our joint research `facility`. These go only through the module's faction2 family (no mouse path; HOI4_BACKEND=inprocess until S36-FACTION2): the game's own check decides (a faction, the slot free or ours, the faction initiative), refused_by_game_check posts nothing; read_back is the module's read of the slot record or the joint research list.","inputSchema":{"type":"object","properties":{"faction_goal":{"type":"string","maxLength":128},"list":{"type":"boolean"},"intel_slot":{"type":"string","enum":["spymaster","head_of_cryptology","head_of_counter_intelligence","head_of_operations"]},"advisor":{"type":"string","pattern":"^[A-Za-z0-9_]{1,63}$"},"facility":{"type":"integer","minimum":0},"scientist":{"type":"integer","minimum":0},"country":{"type":"string","pattern":"^([A-Z0-9]{3}|\\?[0-9]{1,5})$"},"equipment":{"type":"array","items":{"type":"string","minLength":1,"maxLength":128},"minItems":1,"maxItems":16},"lend_lease":{"type":"array","items":{"type":"object","properties":{"equipment":{"type":"string","minLength":1,"maxLength":128},"amount":{"type":"number","exclusiveMinimum":0},"per":{"type":"string","enum":["month","share","once"]}},"required":["equipment","amount"],"additionalProperties":false},"minItems":1,"maxItems":16},"enemy":{"type":"string","pattern":"^([A-Z0-9]{3}|\\?[0-9]{1,5})$"},"army":{"type":"string"},"air":{"type":"boolean","description":"send_volunteers: tick the send dialog's Send Air Volunteers box (the permission to rebase our air wings to the receiver's bases; the wings then go with hoi4_air_rebase host). In-process only: the box is the byte the action's own serializer writes, found per build by the module's scan (air_off); without it on this build the send is refused and nothing is posted"},"division_ids":{"type":"array","items":{"type":"string"},"minItems":1,"maxItems":64},"state_id":{"type":"integer","minimum":1,"maximum":4095},"action":{"type":"string"},"war_goal":{"type":"string"},"war_goal_key":{"type":"string","pattern":"^[A-Za-z0-9_]{1,39}$"},"state_ids":{"type":"array","items":{"type":"integer","minimum":1,"maximum":100000},"maxItems":64},"states":{"type":"array","items":{"type":"string"},"maxItems":5},"try_anyway":{"type":"boolean"},"accept_widening":{"type":"boolean"},"confirm":{"type":"string"},"request_id":{"type":"string"},"lease_token":{"type":"string"}},"required":["action","request_id","lease_token"],"additionalProperties":false}}),
         commanders::tool(),
@@ -9305,6 +9346,15 @@ impl MacClock {
             // live probe 13+ (9 Dec, probe-a2): with state_id alone the stroke through the state's middle was taken by
             // the game toward state 85 (Diverged); with a province of the state (A3: the arrow's target 6332, the
             // victory point of 763) it was Verified and the state retaken. The tool picks the objective itself.
+            // live F23 (9 Dec, w14a/t1_offensive.json): the objective 6332 (the victory point) was chosen, but the
+            // click stroke at its depth was still taken to 85; A3's stroke at 281 (near the front) reached 763. A
+            // plain offensive now goes in process whenever family orders serves (any backend): the game's own
+            // NewFront with the objective as its target line, never a stroke; the stroke is the fallback and then
+            // aims at the state's province nearest the front
+            let line_route =
+                (target.is_none() && across.is_none() && !spearhead && replace_order.is_none())
+                    .then(|| inproc::route("orders"))
+                    .flatten();
             let chosen = if through.is_none() && across.is_none() && target.is_none() {
                 let vps = mapdata::state_victory_points(&game_dir).ok();
                 let provs = mapdata::state_provinces(&game_dir, state).unwrap_or_default();
@@ -9314,6 +9364,7 @@ impl MacClock {
                     .filter_map(|p| pos.as_ref().and_then(|m| m.get(p).copied()))
                     .collect();
                 default_objective(
+                    line_route.is_none(),
                     vps.as_ref().and_then(|v| v.get(&state)).map(Vec::as_slice),
                     &provs,
                     &front,
@@ -9323,6 +9374,12 @@ impl MacClock {
                 None
             };
             let through = through.or(chosen);
+            let by_line = line_route.is_some() && through.is_some();
+            let target = if by_line {
+                through.map(|p| vec![p])
+            } else {
+                target
+            };
             // the states the new arrow must reach: the line's states, or the one target state
             let want: Vec<i32> = across.clone().unwrap_or_else(|| vec![state]);
             let retry = actions.receipt_exists(id);
@@ -9333,7 +9390,11 @@ impl MacClock {
             } else {
                 "orders2"
             };
-            let mut inproc_route = target.as_ref().and_then(|_| inproc::route(family));
+            let mut inproc_route = if by_line {
+                line_route
+            } else {
+                target.as_ref().and_then(|_| inproc::route(family))
+            };
             if !retry && inproc_route.is_none() {
                 self.keys.preflight()?;
             }
@@ -9344,6 +9405,9 @@ impl MacClock {
             }
             if let Some(p) = chosen {
                 action["objective_chosen"] = json!(p);
+            }
+            if by_line {
+                action["objective_line"] = json!(true);
             }
             if let Some(st) = &across {
                 action["states"] = json!(st);
@@ -10298,6 +10362,18 @@ impl MacClock {
                     }
                     return Ok(journal::Outcome::Diverged(detail));
                 }
+                // live F24 (9 Dec, w14b): a narrow drag answered Verified with a line over 9 states (64-69, 75
+                // occupied): a drawn stretch says what its line really holds
+                if let (Some(asked), false) = (segment.as_ref(), retry) {
+                    let plan = ui::read(process, |r, i| {
+                        armies::orders::of_named(r, i, army, &Default::default())
+                    })
+                    .map(Value::from)
+                    .unwrap_or(Value::Null);
+                    if let Some(w) = stretch_wider(&before, &now, &plan, asked) {
+                        detail["wider_than_asked"] = w;
+                    }
+                }
                 Ok(if retry {
                     journal::Outcome::Diverged(detail)
                 } else {
@@ -10324,6 +10400,7 @@ impl MacClock {
                     ));
                 };
                 armies::front(process, keys, army, state, segment.as_deref())
+                    .map_err(|e| narrow_refusal(narrow, state, segment.as_deref(), e))
             };
             let receipt = actions.execute(id, &epoch, action, &mut settle, &mut dispatch)?;
             return Ok(if inproc_reply.is_null() {
@@ -11641,6 +11718,43 @@ fn narrow_segment(args: &serde_json::Map<String, Value>) -> Result<Vec<i32>> {
         })
 }
 
+/// live F24 (pure): a front drawn along a stretch of own states whose new line holds states outside the stretch:
+/// {orders, span_states, outside, asked}; None when it holds only the stretch (or no new order stands).
+fn stretch_wider(before: &[i32], now: &[i32], plan: &Value, asked: &[i32]) -> Option<Value> {
+    let mut w = wider_front(before, now, plan)?;
+    let outside: Vec<i64> = w["span_states"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_i64)
+        .filter(|s| !asked.iter().any(|a| i64::from(*a) == *s))
+        .collect();
+    if outside.is_empty() {
+        return None;
+    }
+    w["outside"] = json!(outside);
+    w["asked"] = json!(asked);
+    w["why"] =
+        json!("the game extended the drawn stretch along the border; the line holds these states");
+    Some(w)
+}
+
+/// live F24 (pure): a narrow drag the screen could not draw is `narrow_unavailable`, with what to do instead.
+fn narrow_refusal(narrow: bool, state: i32, stretch: Option<&[i32]>, e: Error) -> Error {
+    if !narrow || e.code != "input_geometry_unverified" {
+        return e;
+    }
+    Error::new(
+        "narrow_unavailable",
+        format!(
+            "the contact of own states {stretch:?} toward state {state} could not be drawn ({}); nothing was placed. \
+             The in-process front against the enemy (against + own_states) is placed on the game's whole section (wider_than_asked)",
+            e.message
+        ),
+    )
+    .with_data(json!({"state": state, "own_states": stretch, "cause": e.code}))
+}
+
 /// live probe 13+ (pure): a front the game bound wider than asked: the new orders and every state their lines hold
 /// (None when no new order stands).
 fn wider_front(before: &[i32], now: &[i32], plan: &Value) -> Option<Value> {
@@ -11671,12 +11785,30 @@ fn wider_front(before: &[i32], now: &[i32], plan: &Value) -> Option<Value> {
 
 /// live probe 13+ (pure): the offensive's objective inside `state` when the caller names none: the state's largest
 /// victory point, else the state's province farthest from the army's front line, else None (the old stroke).
+/// live F23: for the stroke (`stroke`: no in-process line) the state's province NEAREST the front instead (a stroke
+/// at the far side's depth was taken to another state; A3's near one reached the state).
 fn default_objective(
+    stroke: bool,
     vps: Option<&[(i32, f64)]>,
     provinces: &[i32],
     front: &[(f64, f64)],
     at: impl Fn(i32) -> Option<(f64, f64)>,
 ) -> Option<i32> {
+    let near = |q: (f64, f64)| {
+        front
+            .iter()
+            .map(|f| (f.0 - q.0).powi(2) + (f.1 - q.1).powi(2))
+            .fold(f64::INFINITY, f64::min)
+    };
+    if stroke && !front.is_empty() {
+        if let Some((p, _)) = provinces
+            .iter()
+            .filter_map(|&p| at(p).map(|q| (p, near(q))))
+            .min_by(|a, b| a.1.total_cmp(&b.1))
+        {
+            return Some(p);
+        }
+    }
     if let Some(&(p, _)) = vps.and_then(|v| {
         v.iter()
             .filter(|(p, _)| provinces.is_empty() || provinces.contains(p))
@@ -11687,12 +11819,6 @@ fn default_objective(
     if front.is_empty() {
         return None;
     }
-    let near = |q: (f64, f64)| {
-        front
-            .iter()
-            .map(|f| (f.0 - q.0).powi(2) + (f.1 - q.1).powi(2))
-            .fold(f64::INFINITY, f64::min)
-    };
     provinces
         .iter()
         .filter_map(|&p| at(p).map(|q| (p, near(q))))
@@ -12611,21 +12737,50 @@ mod bridge_slice3_tests {
     }
 
     #[test]
+    fn a_narrow_front_says_what_it_covers_or_why_it_was_not_drawn() {
+        // live F24 (9 Dec, w14b): Panzergruppe Nord own_states [9,74] -> line over 9 states, Verified with no word
+        let plan = json!([{"id":356,"line":{"states":[74,9,69,66,65,64,75,972,4]}}]);
+        let w = stretch_wider(&[352], &[352, 356], &plan, &[9, 74]).unwrap();
+        assert_eq!(w["outside"], json!([4, 64, 65, 66, 69, 75, 972]));
+        let tight = json!([{"id":356,"line":{"states":[9,74]}}]);
+        assert!(stretch_wider(&[352], &[352, 356], &tight, &[9, 74]).is_none());
+        // Army 8: the drag found too few highlighted points
+        let e = Error::new("input_geometry_unverified", "not highlighted");
+        let n = narrow_refusal(true, 61, Some(&[59, 60]), e);
+        assert_eq!(n.code, "narrow_unavailable");
+        assert_eq!(n.data.unwrap()["own_states"], json!([59, 60]));
+        let e = Error::new("input_geometry_unverified", "x");
+        assert_eq!(
+            narrow_refusal(false, 61, None, e).code,
+            "input_geometry_unverified"
+        );
+    }
+
+    #[test]
     fn an_offensive_without_a_province_aims_at_the_states_victory_point_else_its_far_side() {
         // live probe 13+ (9 Dec, probe-a2): 763 alone drew the arrow to 85; 763's victory point 6332 was retaken
         let vps = [(6332, 10.0), (281, 1.0)];
         let provs = [281, 348, 395, 3384, 6332, 11265];
         assert_eq!(
-            default_objective(Some(&vps), &provs, &[], |_| None),
+            default_objective(false, Some(&vps), &provs, &[], |_| None),
             Some(6332)
         );
         // no victory point: the province farthest from the front
         let at = |p: i32| Some((f64::from(p), 0.0));
         assert_eq!(
-            default_objective(None, &[1, 5, 9], &[(0.0, 0.0)], at),
+            default_objective(false, None, &[1, 5, 9], &[(0.0, 0.0)], at),
             Some(9)
         );
-        assert_eq!(default_objective(None, &[1, 5, 9], &[], at), None);
+        assert_eq!(default_objective(false, None, &[1, 5, 9], &[], at), None);
+        // live F23 (w14a): the stroke at 6332's depth went to 85; by the stroke, the province nearest the front
+        assert_eq!(
+            default_objective(true, Some(&vps), &[1, 5, 9], &[(0.0, 0.0)], at),
+            Some(1)
+        );
+        assert_eq!(
+            default_objective(true, Some(&vps), &provs, &[], at),
+            Some(6332)
+        );
         let plan = json!([{"line":{"ids":[6402,11245]}}]);
         assert_eq!(plan_line_ids(&plan), vec![6402, 11245]);
     }
