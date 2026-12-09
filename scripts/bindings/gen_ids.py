@@ -112,10 +112,21 @@ def main():
         cands = R.vtables_of(name, ott)
         if cands != [va]:
             problems.append("image %s %s: rtti/ott %d gives %s" % (key, name, ott, [hex(c) for c in cands]))
-        ident = "vt." + demangle(name) + ("" if ott == 0 else "@-0x%x" % -ott)
+        path = None
+        if ott != 0:
+            paths = sorted((p for p, off in R.base_paths(name) if off == -ott), key=len)
+            if not paths:
+                problems.append("image %s %s: no base path at offset %d" % (key, name, -ott))
+                continue
+            path = paths[0]
+            if R.vtables_of(name, R.offset_to_top({"name": name, "base_path": path})) != [va]:
+                problems.append("image %s %s: base path does not give the vtable" % (key, name))
+        ident = "vt." + demangle(name) + ("" if path is None else "@" + demangle(path[-1]))
         tools = sorted(set(t for t in (tool_of(u) for u in e.get("used", [])) if t))
-        vts.append({"id": ident, "rtti": name, "offset_to_top": ott, "layout_key": key, "tools": tools,
-                    "row": "img.%s.vt.%s" % (key, name)})
+        m = {"id": ident, "rtti": name, "layout_key": key, "tools": tools, "row": "img.%s.vt.%s" % (key, name)}
+        if path:
+            m["base_path"] = path
+        vts.append(m)
 
     # -- command classes and operations --------------------------------------------------------------------------
     with open(os.path.join(args.root, "inproc/core/cmd2.c")) as f:

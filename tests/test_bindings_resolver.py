@@ -84,6 +84,13 @@ class Anchors(unittest.TestCase):
         self.assertTrue(self.R.pin({"kind": "rtti_at", "name": "4CBar", "offset_to_top": -8}, self.addr["vt_bar_sub"]))
         self.assertFalse(self.R.pin({"kind": "rtti_at", "name": "4CBar"}, self.addr["vt_bar_sub"]))
 
+    def test_sub_object_by_base_path(self):
+        self.assertEqual(self.R.base_paths("4CBar"), [(["4CFoo"], 0), (["4CBaz"], 8)])
+        spec = {"kind": "rtti", "name": "4CBar", "base_path": ["4CBaz"]}
+        self.assertEqual(self.R.anchor(spec), [self.addr["vt_bar_sub"]])
+        self.assertTrue(self.R.pin({"kind": "rtti_at", "name": "4CBar", "base_path": ["4CBaz"]}, self.addr["vt_bar_sub"]))
+        self.assertEqual(self.R.anchor({"kind": "rtti", "name": "4CBar", "base_path": ["4CNope"]}), [])
+
     def test_string_ref_and_relations(self):
         self.assertEqual(self.R.anchor({"kind": "string_ref", "text": "only this function says hello"}),
                          [self.addr["f_hello"]])

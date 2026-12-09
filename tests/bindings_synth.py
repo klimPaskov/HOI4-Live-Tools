@@ -142,6 +142,10 @@ def standard():
     s_uni = im.string("only this function says hello")
     s_two = im.string("shared text")
     addr = {}
+    ti_foo = im.qwords([0, n_foo, 0])
+
+    def ti_foo_ph():
+        return ti_foo
     addr["f_const"] = im.func([("const", 42)])
     addr["f_leaf"] = im.func([b"\x55\x48\x89\xe5\x5d"])
     addr["f_hello"] = im.func([b"\x55\x48\x89\xe5", ("lea", s_uni), ("call", addr["f_leaf"]), b"\x5d"])
@@ -151,7 +155,10 @@ def standard():
     addr["g1"] = im.func([b"\x90\x90"])
     addr["g2"] = im.func([b"\x90\x90\x90"])
     ti_foo = im.qwords([0, n_foo])
-    ti_bar = im.qwords([0, n_bar])
+    n_baz = im.string("4CBaz")
+    ti_baz = im.qwords([0, n_baz, 0])
+    # CBar : CFoo (at 0), CBaz (at 8): a multiple-inheritance typeinfo with two (base, offset << 8 | public) pairs
+    ti_bar = im.qwords([0, n_bar, 2 << 32, ti_foo_ph(), 2, ti_baz, (8 << 8) | 2])
     ti_dup1 = im.qwords([0, n_dup])
     ti_dup2 = im.qwords([0, n_dup])
     vt_foo = im.qwords([0, ti_foo, addr["f_hello"], addr["f_const"], addr["f_leaf"]]) + 16

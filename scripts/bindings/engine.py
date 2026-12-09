@@ -257,7 +257,8 @@ def resolve_one(R, b, results, stage2=None):
 def _anchor_desc(a):
     k = a["kind"]
     if k in ("rtti", "typeinfo", "symbol"):
-        return "%s %s%s" % (k, a["name"], " ott %d" % a["offset_to_top"] if a.get("offset_to_top") else "")
+        return "%s %s%s%s" % (k, a["name"], " ott %d" % a["offset_to_top"] if a.get("offset_to_top") else "",
+                               " base %s" % "/".join(a["base_path"]) if a.get("base_path") else "")
     if k in ("string_ref", "near_string", "pointer_beside_string"):
         return "%s %r" % (k, a["text"][:40])
     keys = [x for x in ("function", "vtable", "target", "global", "functions", "vtables", "callees", "slot", "nth",

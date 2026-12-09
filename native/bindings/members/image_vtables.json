@@ -6,7 +6,6 @@
   {
    "id": "vt.CAirWing",
    "rtti": "8CAirWing",
-   "offset_to_top": 0,
    "layout_key": "0x34ac5f8",
    "tools": [
     "launch/macos/airread.rs",
@@ -17,7 +16,6 @@
   {
    "id": "vt.CAirWingPool",
    "rtti": "12CAirWingPool",
-   "offset_to_top": 0,
    "layout_key": "0x34ac6c0",
    "tools": [
     "launch/macos/airread.rs"
@@ -27,7 +25,6 @@
   {
    "id": "vt.CArmy",
    "rtti": "5CArmy",
-   "offset_to_top": 0,
    "layout_key": "0x34ace60",
    "tools": [
     "launch/macos/armies.rs"
@@ -37,7 +34,6 @@
   {
    "id": "vt.CLandCombatant",
    "rtti": "14CLandCombatant",
-   "offset_to_top": 0,
    "layout_key": "0x34b0ab0",
    "tools": [
     "launch/macos/battles.rs"
@@ -47,7 +43,6 @@
   {
    "id": "vt.CLandCombat",
    "rtti": "11CLandCombat",
-   "offset_to_top": 0,
    "layout_key": "0x34b0bd8",
    "tools": [
     "launch/macos/battles.rs"
@@ -57,7 +52,6 @@
   {
    "id": "vt.CCombatManager",
    "rtti": "14CCombatManager",
-   "offset_to_top": 0,
    "layout_key": "0x34b1930",
    "tools": [
     "launch/macos/battles.rs"
@@ -67,7 +61,6 @@
   {
    "id": "vt.CCombatTactic",
    "rtti": "13CCombatTactic",
-   "offset_to_top": 0,
    "layout_key": "0x34b1b90",
    "tools": [
     "launch/macos/battles.rs"
@@ -77,7 +70,6 @@
   {
    "id": "vt.CCountryFuelStatus",
    "rtti": "18CCountryFuelStatus",
-   "offset_to_top": 0,
    "layout_key": "0x34b2928",
    "tools": [
     "launch/macos/economy_detail.rs",
@@ -88,7 +80,6 @@
   {
    "id": "vt.CCountryOccupationStatus",
    "rtti": "24CCountryOccupationStatus",
-   "offset_to_top": 0,
    "layout_key": "0x34bd248",
    "tools": [
     "launch/macos/occupation.rs"
@@ -98,7 +89,6 @@
   {
    "id": "vt.CDivisionTemplateData",
    "rtti": "21CDivisionTemplateData",
-   "offset_to_top": 0,
    "layout_key": "0x34fb310",
    "tools": [
     "launch/macos/units.rs"
@@ -108,7 +98,6 @@
   {
    "id": "vt.CReferencedDivisionTemplate",
    "rtti": "27CReferencedDivisionTemplate",
-   "offset_to_top": 0,
    "layout_key": "0x34fb370",
    "tools": [
     "launch/macos/units.rs"
@@ -118,7 +107,6 @@
   {
    "id": "vt.CEvent",
    "rtti": "6CEvent",
-   "offset_to_top": 0,
    "layout_key": "0x34fbb48",
    "tools": [
     "launch/macos/events.rs"
@@ -128,7 +116,6 @@
   {
    "id": "vt.CFleet",
    "rtti": "6CFleet",
-   "offset_to_top": 0,
    "layout_key": "0x34fc2e8",
    "tools": [
     "launch/macos/naval.rs"
@@ -138,7 +125,6 @@
   {
    "id": "vt.CCurrentGameState",
    "rtti": "17CCurrentGameState",
-   "offset_to_top": 0,
    "layout_key": "0x35044e8",
    "tools": [
     "launch/macos/battles.rs",
@@ -150,7 +136,6 @@
   {
    "id": "vt.CInGameIdler",
    "rtti": "12CInGameIdler",
-   "offset_to_top": 0,
    "layout_key": "0x35089d8",
    "tools": [
     "launch/macos/agency_act.rs",
@@ -162,7 +147,6 @@
   {
    "id": "vt.CCountryManpower",
    "rtti": "16CCountryManpower",
-   "offset_to_top": 0,
    "layout_key": "0x350ad90",
    "tools": [
     "launch/macos/economy_detail.rs"
@@ -172,7 +156,6 @@
   {
    "id": "vt.CModifier",
    "rtti": "9CModifier",
-   "offset_to_top": 0,
    "layout_key": "0x350cdc0",
    "tools": [
     "launch/macos/economy_detail.rs"
@@ -182,7 +165,6 @@
   {
    "id": "vt.COccupationLaw",
    "rtti": "14COccupationLaw",
-   "offset_to_top": 0,
    "layout_key": "0x35105d0",
    "tools": [
     "launch/macos/occupation.rs"
@@ -192,7 +174,6 @@
   {
    "id": "vt.COrderInstance",
    "rtti": "14COrderInstance",
-   "offset_to_top": 0,
    "layout_key": "0x3512bf0",
    "tools": [
     "launch/macos/armies.rs"
@@ -202,7 +183,6 @@
   {
    "id": "vt.COrdersGroup",
    "rtti": "12COrdersGroup",
-   "offset_to_top": 0,
    "layout_key": "0x3516b78",
    "tools": [
     "launch/macos/armies.rs"
@@ -212,7 +192,6 @@
   {
    "id": "vt.CResistance",
    "rtti": "11CResistance",
-   "offset_to_top": 0,
    "layout_key": "0x3518868",
    "tools": [
     "launch/macos/occupation.rs"
@@ -222,7 +201,6 @@
   {
    "id": "vt.CShip",
    "rtti": "5CShip",
-   "offset_to_top": 0,
    "layout_key": "0x3519a20",
    "tools": [
     "launch/macos/naval.rs"
@@ -232,7 +210,6 @@
   {
    "id": "vt.CCountryAirContainer",
    "rtti": "20CCountryAirContainer",
-   "offset_to_top": 0,
    "layout_key": "0x3519c88",
    "tools": [
     "launch/macos/airread.rs"
@@ -242,7 +219,6 @@
   {
    "id": "vt.CAirBase",
    "rtti": "8CAirBase",
-   "offset_to_top": 0,
    "layout_key": "0x3519d08",
    "tools": [
     "launch/macos/airread.rs"
@@ -252,7 +228,6 @@
   {
    "id": "vt.CStrategicAir",
    "rtti": "13CStrategicAir",
-   "offset_to_top": 0,
    "layout_key": "0x3519d70",
    "tools": [
     "launch/macos/airread.rs"
@@ -262,7 +237,6 @@
   {
    "id": "vt.CNavalBase",
    "rtti": "10CNavalBase",
-   "offset_to_top": 0,
    "layout_key": "0x351cf18",
    "tools": [
     "launch/macos/naval.rs"
@@ -272,7 +246,6 @@
   {
    "id": "vt.CStrategicResource",
    "rtti": "18CStrategicResource",
-   "offset_to_top": 0,
    "layout_key": "0x351e438",
    "tools": [
     "launch/macos/resources.rs"
@@ -282,7 +255,6 @@
   {
    "id": "vt.CStrategicResourcePool",
    "rtti": "22CStrategicResourcePool",
-   "offset_to_top": 0,
    "layout_key": "0x351e498",
    "tools": [
     "launch/macos/resources.rs"
@@ -292,7 +264,6 @@
   {
    "id": "vt.CStrategicResourceDatabase",
    "rtti": "26CStrategicResourceDatabase",
-   "offset_to_top": 0,
    "layout_key": "0x351e5e0",
    "tools": [
     "launch/macos/resources.rs"
@@ -302,7 +273,6 @@
   {
    "id": "vt.CSubUnitDefinition",
    "rtti": "18CSubUnitDefinition",
-   "offset_to_top": 0,
    "layout_key": "0x351e958",
    "tools": [
     "launch/macos/units.rs"
@@ -312,7 +282,6 @@
   {
    "id": "vt.CTaskForce",
    "rtti": "10CTaskForce",
-   "offset_to_top": 0,
    "layout_key": "0x351f208",
    "tools": [
     "launch/macos/naval.rs",
@@ -323,7 +292,6 @@
   {
    "id": "vt.CTerrainType",
    "rtti": "12CTerrainType",
-   "offset_to_top": 0,
    "layout_key": "0x351fe78",
    "tools": [
     "launch/macos/battles.rs"
@@ -333,7 +301,6 @@
   {
    "id": "vt.CWarGoal",
    "rtti": "8CWarGoal",
-   "offset_to_top": 0,
    "layout_key": "0x3525bf8",
    "tools": [
     "launch/macos/diplomacy_state.rs"
@@ -343,7 +310,6 @@
   {
    "id": "vt.CBuilding",
    "rtti": "9CBuilding",
-   "offset_to_top": 0,
    "layout_key": "0x352ee30",
    "tools": [
     "launch/macos/supplymem.rs",
@@ -354,7 +320,6 @@
   {
    "id": "vt.CBuildingStatus",
    "rtti": "15CBuildingStatus",
-   "offset_to_top": 0,
    "layout_key": "0x352f828",
    "tools": [
     "launch/macos/supplymem.rs",
@@ -365,7 +330,6 @@
   {
    "id": "vt.CBuildingTemplate",
    "rtti": "17CBuildingTemplate",
-   "offset_to_top": 0,
    "layout_key": "0x352fa88",
    "tools": [
     "launch/macos/construction.rs",
@@ -376,7 +340,6 @@
   {
    "id": "vt.CCharacter",
    "rtti": "10CCharacter",
-   "offset_to_top": 0,
    "layout_key": "0x3530150",
    "tools": [
     "launch/macos/politics.rs",
@@ -387,7 +350,6 @@
   {
    "id": "vt.CCountryCharacters",
    "rtti": "18CCountryCharacters",
-   "offset_to_top": 0,
    "layout_key": "0x3530728",
    "tools": [
     "launch/macos/naval.rs",
@@ -399,7 +361,6 @@
   {
    "id": "vt.CScientist",
    "rtti": "10CScientist",
-   "offset_to_top": 0,
    "layout_key": "0x3530f20",
    "tools": [
     "launch/macos/special_projects.rs"
@@ -409,7 +370,6 @@
   {
    "id": "vt.CScientistTrait",
    "rtti": "15CScientistTrait",
-   "offset_to_top": 0,
    "layout_key": "0x3531290",
    "tools": [
     "launch/macos/special_projects.rs"
@@ -419,7 +379,6 @@
   {
    "id": "vt.NFactions.NUi.CCountryFactionView",
    "rtti": "N9NFactions3NUi19CCountryFactionViewE",
-   "offset_to_top": 0,
    "layout_key": "0x3536180",
    "tools": [
     "launch/macos/faction.rs"
@@ -429,7 +388,6 @@
   {
    "id": "vt.NFactions.NUi.CFactionSetupWindow",
    "rtti": "N9NFactions3NUi19CFactionSetupWindowE",
-   "offset_to_top": 0,
    "layout_key": "0x353a060",
    "tools": [
     "launch/macos/faction.rs"
@@ -439,7 +397,6 @@
   {
    "id": "vt.NFactions.CFaction",
    "rtti": "N9NFactions8CFactionE",
-   "offset_to_top": 0,
    "layout_key": "0x353e188",
    "tools": [
     "launch/macos/diplomacy_state.rs"
@@ -449,7 +406,6 @@
   {
    "id": "vt.NFactions.CFactionSystem",
    "rtti": "N9NFactions14CFactionSystemE",
-   "offset_to_top": 0,
    "layout_key": "0x3540478",
    "tools": [
     "launch/macos/diplomacy_state.rs"
@@ -459,7 +415,6 @@
   {
    "id": "vt.CAirBaseAccessRelation",
    "rtti": "22CAirBaseAccessRelation",
-   "offset_to_top": 0,
    "layout_key": "0x35438d8",
    "tools": [
     "launch/macos/diplomacy_state.rs"
@@ -469,7 +424,6 @@
   {
    "id": "vt.COfferAirBaseAccessRelation",
    "rtti": "27COfferAirBaseAccessRelation",
-   "offset_to_top": 0,
    "layout_key": "0x35439a8",
    "tools": [
     "launch/macos/diplomacy_state.rs"
@@ -479,7 +433,6 @@
   {
    "id": "vt.CDockingRightsRelation",
    "rtti": "22CDockingRightsRelation",
-   "offset_to_top": 0,
    "layout_key": "0x3543b30",
    "tools": [
     "launch/macos/diplomacy_state.rs"
@@ -489,7 +442,6 @@
   {
    "id": "vt.COfferDockingRightsRelation",
    "rtti": "27COfferDockingRightsRelation",
-   "offset_to_top": 0,
    "layout_key": "0x3543c00",
    "tools": [
     "launch/macos/diplomacy_state.rs"
@@ -499,7 +451,6 @@
   {
    "id": "vt.CNavalBlockadeRelation",
    "rtti": "22CNavalBlockadeRelation",
-   "offset_to_top": 0,
    "layout_key": "0x3543d00",
    "tools": [
     "launch/macos/diplomacy_state.rs"
@@ -509,7 +460,6 @@
   {
    "id": "vt.CAutonomousState",
    "rtti": "16CAutonomousState",
-   "offset_to_top": 0,
    "layout_key": "0x3544048",
    "tools": [
     "launch/macos/diplomacy_state.rs"
@@ -519,7 +469,6 @@
   {
    "id": "vt.CDiplomacyStatus",
    "rtti": "16CDiplomacyStatus",
-   "offset_to_top": 0,
    "layout_key": "0x3544268",
    "tools": [
     "launch/macos/diplomacy_state.rs"
@@ -529,7 +478,6 @@
   {
    "id": "vt.CWarRelation",
    "rtti": "12CWarRelation",
-   "offset_to_top": 0,
    "layout_key": "0x354a170",
    "tools": [
     "launch/macos/diplomacy_state.rs"
@@ -539,7 +487,6 @@
   {
    "id": "vt.CLicenceProductionAccessRelation",
    "rtti": "32CLicenceProductionAccessRelation",
-   "offset_to_top": 0,
    "layout_key": "0x354a240",
    "tools": [
     "launch/macos/diplomacy_state.rs"
@@ -549,7 +496,6 @@
   {
    "id": "vt.CMilitaryAccessRelation",
    "rtti": "23CMilitaryAccessRelation",
-   "offset_to_top": 0,
    "layout_key": "0x354a310",
    "tools": [
     "launch/macos/diplomacy_state.rs"
@@ -559,7 +505,6 @@
   {
    "id": "vt.COfferMilitaryAccessRelation",
    "rtti": "28COfferMilitaryAccessRelation",
-   "offset_to_top": 0,
    "layout_key": "0x354a3e0",
    "tools": [
     "launch/macos/diplomacy_state.rs"
@@ -569,7 +514,6 @@
   {
    "id": "vt.CImproveRelationsRelation",
    "rtti": "25CImproveRelationsRelation",
-   "offset_to_top": 0,
    "layout_key": "0x354a4b0",
    "tools": [
     "launch/macos/diplomacy_state.rs"
@@ -579,7 +523,6 @@
   {
    "id": "vt.CAttacheRelation",
    "rtti": "16CAttacheRelation",
-   "offset_to_top": 0,
    "layout_key": "0x354a580",
    "tools": [
     "launch/macos/diplomacy_state.rs"
@@ -589,7 +532,6 @@
   {
    "id": "vt.CBoostPartyPopularityRelation",
    "rtti": "29CBoostPartyPopularityRelation",
-   "offset_to_top": 0,
    "layout_key": "0x354a650",
    "tools": [
     "launch/macos/diplomacy_state.rs"
@@ -599,7 +541,6 @@
   {
    "id": "vt.CGuaranteeRelation",
    "rtti": "18CGuaranteeRelation",
-   "offset_to_top": 0,
    "layout_key": "0x354a720",
    "tools": [
     "launch/macos/diplomacy_state.rs"
@@ -609,7 +550,6 @@
   {
    "id": "vt.CNonAggressionPactRelation",
    "rtti": "26CNonAggressionPactRelation",
-   "offset_to_top": 0,
    "layout_key": "0x354a7f0",
    "tools": [
     "launch/macos/diplomacy_state.rs"
@@ -619,7 +559,6 @@
   {
    "id": "vt.CLendLeaseRelation",
    "rtti": "18CLendLeaseRelation",
-   "offset_to_top": 0,
    "layout_key": "0x354a8c0",
    "tools": [
     "launch/macos/diplomacy_state.rs"
@@ -629,7 +568,6 @@
   {
    "id": "vt.CSubjectRelation",
    "rtti": "16CSubjectRelation",
-   "offset_to_top": 0,
    "layout_key": "0x354aa60",
    "tools": [
     "launch/macos/diplomacy_state.rs"
@@ -639,7 +577,6 @@
   {
    "id": "vt.CEmbargoRelation",
    "rtti": "16CEmbargoRelation",
-   "offset_to_top": 0,
    "layout_key": "0x354abc0",
    "tools": [
     "launch/macos/diplomacy_state.rs"
@@ -649,7 +586,6 @@
   {
    "id": "vt.CWorldThreat",
    "rtti": "12CWorldThreat",
-   "offset_to_top": 0,
    "layout_key": "0x354b628",
    "tools": [
     "launch/macos/diplomacy_state.rs"
@@ -659,7 +595,6 @@
   {
    "id": "vt.NDoctrines.CCountryDoctrineView",
    "rtti": "N10NDoctrines20CCountryDoctrineViewE",
-   "offset_to_top": 0,
    "layout_key": "0x354e610",
    "tools": [
     "launch/macos/doctrine_act.rs",
@@ -670,7 +605,6 @@
   {
    "id": "vt.NDoctrines.CDoctrineSelectionList",
    "rtti": "N10NDoctrines22CDoctrineSelectionListE",
-   "offset_to_top": 0,
    "layout_key": "0x354e920",
    "tools": [
     "launch/macos/doctrine_act.rs",
@@ -681,7 +615,6 @@
   {
    "id": "vt.CEquipmentType",
    "rtti": "14CEquipmentType",
-   "offset_to_top": 0,
    "layout_key": "0x357bad8",
    "tools": [
     "launch/macos/fleetmem.rs",
@@ -693,7 +626,6 @@
   {
    "id": "vt.CEquipmentModule",
    "rtti": "16CEquipmentModule",
-   "offset_to_top": 0,
    "layout_key": "0x357ccd8",
    "tools": [
     "launch/macos/design_ui.rs",
@@ -704,7 +636,6 @@
   {
    "id": "vt.CEquipmentModuleSlot",
    "rtti": "20CEquipmentModuleSlot",
-   "offset_to_top": 0,
    "layout_key": "0x357ce80",
    "tools": [
     "launch/macos/design_ui.rs"
@@ -714,7 +645,6 @@
   {
    "id": "vt.CEquipmentVariantPool",
    "rtti": "21CEquipmentVariantPool",
-   "offset_to_top": 0,
    "layout_key": "0x357cef8",
    "tools": [
     "launch/macos/stockpile.rs"
@@ -724,7 +654,6 @@
   {
    "id": "vt.CEquipmentVariant",
    "rtti": "17CEquipmentVariant",
-   "offset_to_top": 0,
    "layout_key": "0x357d1b8",
    "tools": [
     "launch/macos/fleetmem.rs",
@@ -736,7 +665,6 @@
   {
    "id": "vt.CCountry",
    "rtti": "8CCountry",
-   "offset_to_top": 0,
    "layout_key": "0x357e388",
    "tools": [
     "launch/macos/armies.rs",
@@ -748,7 +676,6 @@
   {
    "id": "vt.CProvince",
    "rtti": "9CProvince",
-   "offset_to_top": 0,
    "layout_key": "0x357f020",
    "tools": [
     "launch/macos/fleetmem.rs"
@@ -758,7 +685,6 @@
   {
    "id": "vt.CState",
    "rtti": "6CState",
-   "offset_to_top": 0,
    "layout_key": "0x357f410",
    "tools": [
     "launch/macos/fleetmem.rs",
@@ -770,7 +696,6 @@
   {
    "id": "vt.CWarGoalType",
    "rtti": "12CWarGoalType",
-   "offset_to_top": 0,
    "layout_key": "0x3587fd0",
    "tools": [
     "launch/macos/diplomacy_state.rs"
@@ -780,7 +705,6 @@
   {
    "id": "vt.CIdea",
    "rtti": "5CIdea",
-   "offset_to_top": 0,
    "layout_key": "0x35882b8",
    "tools": [
     "launch/macos/economy_detail.rs",
@@ -791,7 +715,6 @@
   {
    "id": "vt.CPoliticalStatus",
    "rtti": "16CPoliticalStatus",
-   "offset_to_top": 0,
    "layout_key": "0x3589e48",
    "tools": [
     "launch/macos/economy_detail.rs",
@@ -802,7 +725,6 @@
   {
    "id": "vt.CPowerBalance",
    "rtti": "13CPowerBalance",
-   "offset_to_top": 0,
    "layout_key": "0x358a268",
    "tools": [
     "launch/macos/bop.rs"
@@ -812,7 +734,6 @@
   {
    "id": "vt.CPowerBalanceSystem",
    "rtti": "19CPowerBalanceSystem",
-   "offset_to_top": 0,
    "layout_key": "0x358a2c8",
    "tools": [
     "launch/macos/bop.rs"
@@ -822,7 +743,6 @@
   {
    "id": "vt.CPowerBalanceTemplate",
    "rtti": "21CPowerBalanceTemplate",
-   "offset_to_top": 0,
    "layout_key": "0x358a5b8",
    "tools": [
     "launch/macos/bop.rs"
@@ -832,7 +752,6 @@
   {
    "id": "vt.CPowerBalanceRange",
    "rtti": "18CPowerBalanceRange",
-   "offset_to_top": 0,
    "layout_key": "0x358a6a0",
    "tools": [
     "launch/macos/bop.rs"
@@ -842,7 +761,6 @@
   {
    "id": "vt.CPowerBalanceSide",
    "rtti": "17CPowerBalanceSide",
-   "offset_to_top": 0,
    "layout_key": "0x358a750",
    "tools": [
     "launch/macos/bop.rs"
@@ -852,7 +770,6 @@
   {
    "id": "vt.NIndustrialOrganisation.COrganisationDatabase",
    "rtti": "N23NIndustrialOrganisation21COrganisationDatabaseE",
-   "offset_to_top": 0,
    "layout_key": "0x358c220",
    "tools": [
     "launch/macos/mios.rs"
@@ -862,7 +779,6 @@
   {
    "id": "vt.NIndustrialOrganisation.CTraitBonus",
    "rtti": "N23NIndustrialOrganisation11CTraitBonusE",
-   "offset_to_top": 0,
    "layout_key": "0x358c418",
    "tools": [
     "production_lines/output.rs"
@@ -872,7 +788,6 @@
   {
    "id": "vt.CMilitaryProductionLine",
    "rtti": "23CMilitaryProductionLine",
-   "offset_to_top": 0,
    "layout_key": "0x358ca80",
    "tools": [
     "launch/macos/designs.rs",
@@ -883,7 +798,6 @@
   {
    "id": "vt.CNavalProductionLine",
    "rtti": "20CNavalProductionLine",
-   "offset_to_top": 0,
    "layout_key": "0x358cc00",
    "tools": [
     "launch/macos/resources.rs"
@@ -893,7 +807,6 @@
   {
    "id": "vt.CProductionLine",
    "rtti": "15CProductionLine",
-   "offset_to_top": 0,
    "layout_key": "0x358ce80",
    "tools": [
     "launch/macos/resources.rs",
@@ -905,7 +818,6 @@
   {
    "id": "vt.CConsumerGoodsConsumer",
    "rtti": "22CConsumerGoodsConsumer",
-   "offset_to_top": 0,
    "layout_key": "0x358d580",
    "tools": [
     "launch/macos/economy_detail.rs"
@@ -915,7 +827,6 @@
   {
    "id": "vt.CSpecialProjectsConsumer",
    "rtti": "24CSpecialProjectsConsumer",
-   "offset_to_top": 0,
    "layout_key": "0x358d5c0",
    "tools": [
     "launch/macos/economy_detail.rs"
@@ -925,7 +836,6 @@
   {
    "id": "vt.CLicensedProductionConsumer",
    "rtti": "27CLicensedProductionConsumer",
-   "offset_to_top": 0,
    "layout_key": "0x358d600",
    "tools": [
     "launch/macos/economy_detail.rs"
@@ -935,7 +845,6 @@
   {
    "id": "vt.CTradeConsumer",
    "rtti": "14CTradeConsumer",
-   "offset_to_top": 0,
    "layout_key": "0x358d640",
    "tools": [
     "launch/macos/economy_detail.rs"
@@ -945,7 +854,6 @@
   {
    "id": "vt.CContractPaymentConsumer",
    "rtti": "24CContractPaymentConsumer",
-   "offset_to_top": 0,
    "layout_key": "0x358d680",
    "tools": [
     "launch/macos/economy_detail.rs"
@@ -955,7 +863,6 @@
   {
    "id": "vt.CDeploymentStatus",
    "rtti": "17CDeploymentStatus",
-   "offset_to_top": 0,
    "layout_key": "0x358d850",
    "tools": [
     "launch/macos/deployment.rs"
@@ -965,7 +872,6 @@
   {
    "id": "vt.CMilitaryDeploymentConveyor",
    "rtti": "27CMilitaryDeploymentConveyor",
-   "offset_to_top": 0,
    "layout_key": "0x358dff8",
    "tools": [
     "launch/macos/deployment.rs"
@@ -975,7 +881,6 @@
   {
    "id": "vt.CProductionStatus",
    "rtti": "17CProductionStatus",
-   "offset_to_top": 0,
    "layout_key": "0x358e0c8",
    "tools": [
     "launch/macos/designs.rs",
@@ -987,7 +892,6 @@
   {
    "id": "vt.CProductionResourceCost",
    "rtti": "23CProductionResourceCost",
-   "offset_to_top": 0,
    "layout_key": "0x358e878",
    "tools": [
     "launch/macos/resources.rs"
@@ -997,7 +901,6 @@
   {
    "id": "vt.CGenericDefaultConfirmationPopUpWindow",
    "rtti": "38CGenericDefaultConfirmationPopUpWindow",
-   "offset_to_top": 0,
    "layout_key": "0x358ff80",
    "tools": [
     "launch/macos/kit.rs",
@@ -1008,7 +911,6 @@
   {
    "id": "vt.NProject.CProgram",
    "rtti": "N8NProject8CProgramE",
-   "offset_to_top": 0,
    "layout_key": "0x359c918",
    "tools": [
     "launch/macos/special_projects.rs"
@@ -1018,7 +920,6 @@
   {
    "id": "vt.NProject.CProject",
    "rtti": "N8NProject8CProjectE",
-   "offset_to_top": 0,
    "layout_key": "0x359ca08",
    "tools": [
     "launch/macos/special_projects.rs"
@@ -1028,7 +929,6 @@
   {
    "id": "vt.NProject.CProjectTemplate",
    "rtti": "N8NProject16CProjectTemplateE",
-   "offset_to_top": 0,
    "layout_key": "0x359d7f8",
    "tools": [
     "launch/macos/special_projects.rs"
@@ -1038,7 +938,6 @@
   {
    "id": "vt.NProject.SProjectHistory",
    "rtti": "N8NProject15SProjectHistoryE",
-   "offset_to_top": 0,
    "layout_key": "0x359f820",
    "tools": [
     "launch/macos/special_projects.rs"
@@ -1048,7 +947,6 @@
   {
    "id": "vt.NProject.CProjectPool",
    "rtti": "N8NProject12CProjectPoolE",
-   "offset_to_top": 0,
    "layout_key": "0x359f8b0",
    "tools": [
     "launch/macos/special_projects.rs"
@@ -1058,7 +956,6 @@
   {
    "id": "vt.NProject.CSimpleProjectState",
    "rtti": "N8NProject19CSimpleProjectStateE",
-   "offset_to_top": 0,
    "layout_key": "0x359f990",
    "tools": [
     "launch/macos/special_projects.rs"
@@ -1068,7 +965,6 @@
   {
    "id": "vt.NProject.CProjectStateMachine",
    "rtti": "N8NProject20CProjectStateMachineE",
-   "offset_to_top": 0,
    "layout_key": "0x359fa60",
    "tools": [
     "launch/macos/special_projects.rs"
@@ -1078,7 +974,6 @@
   {
    "id": "vt.NProject.CProgramStatus",
    "rtti": "N8NProject14CProgramStatusE",
-   "offset_to_top": 0,
    "layout_key": "0x359fdb0",
    "tools": [
     "launch/macos/special_projects.rs"
@@ -1088,7 +983,6 @@
   {
    "id": "vt.NProject.NUi.CFacilitiesTabView",
    "rtti": "N8NProject3NUi18CFacilitiesTabViewE",
-   "offset_to_top": 0,
    "layout_key": "0x35a0300",
    "tools": [
     "launch/macos/special_projects.rs"
@@ -1098,7 +992,6 @@
   {
    "id": "vt.NProject.NUi.CProgramItem",
    "rtti": "N8NProject3NUi12CProgramItemE",
-   "offset_to_top": 0,
    "layout_key": "0x35a1018",
    "tools": [
     "launch/macos/special_projects.rs"
@@ -1108,7 +1001,6 @@
   {
    "id": "vt.NProject.NUi.CScientistItem",
    "rtti": "N8NProject3NUi14CScientistItemE",
-   "offset_to_top": 0,
    "layout_key": "0x35a1970",
    "tools": [
     "launch/macos/special_projects.rs"
@@ -1118,7 +1010,6 @@
   {
    "id": "vt.NProject.NUi.CScientistRoster",
    "rtti": "N8NProject3NUi16CScientistRosterE",
-   "offset_to_top": 0,
    "layout_key": "0x35a1b08",
    "tools": [
     "launch/macos/special_projects.rs"
@@ -1128,7 +1019,6 @@
   {
    "id": "vt.NProject.NUi.CProgramView",
    "rtti": "N8NProject3NUi12CProgramViewE",
-   "offset_to_top": 0,
    "layout_key": "0x35a1cb8",
    "tools": [
     "launch/macos/special_projects.rs"
@@ -1138,7 +1028,6 @@
   {
    "id": "vt.NProject.NUi.CProjectItem",
    "rtti": "N8NProject3NUi12CProjectItemE",
-   "offset_to_top": 0,
    "layout_key": "0x35a2910",
    "tools": [
     "launch/macos/special_projects.rs"
@@ -1148,7 +1037,6 @@
   {
    "id": "vt.NProject.NUi.CRecruitScientistWindow",
    "rtti": "N8NProject3NUi23CRecruitScientistWindowE",
-   "offset_to_top": 0,
    "layout_key": "0x35a3908",
    "tools": [
     "launch/macos/special_projects.rs"
@@ -1158,7 +1046,6 @@
   {
    "id": "vt.CCountrySupplySystem",
    "rtti": "20CCountrySupplySystem",
-   "offset_to_top": 0,
    "layout_key": "0x35a4000",
    "tools": [
     "launch/macos/supplymem.rs"
@@ -1168,7 +1055,6 @@
   {
    "id": "vt.CProvinceRailwayInfo",
    "rtti": "20CProvinceRailwayInfo",
-   "offset_to_top": 0,
    "layout_key": "0x35a4748",
    "tools": [
     "launch/macos/supplymem.rs"
@@ -1178,7 +1064,6 @@
   {
    "id": "vt.CRailwayManager",
    "rtti": "15CRailwayManager",
-   "offset_to_top": 0,
    "layout_key": "0x35a47a8",
    "tools": [
     "launch/macos/supplymem.rs"
@@ -1188,7 +1073,6 @@
   {
    "id": "vt.CSupplySystem",
    "rtti": "13CSupplySystem",
-   "offset_to_top": 0,
    "layout_key": "0x35a4838",
    "tools": [
     "launch/macos/supplymem.rs"
@@ -1198,7 +1082,6 @@
   {
    "id": "vt.CCountryResources",
    "rtti": "17CCountryResources",
-   "offset_to_top": 0,
    "layout_key": "0x35a8b50",
    "tools": [
     "launch/macos/resources.rs"
@@ -1208,7 +1091,6 @@
   {
    "id": "vt.CArmyLeader",
    "rtti": "11CArmyLeader",
-   "offset_to_top": 0,
    "layout_key": "0x35d8db0",
    "tools": [
     "launch/macos/units.rs"
@@ -1216,19 +1098,20 @@
    "row": "img.0x35d8db0.vt.11CArmyLeader"
   },
   {
-   "id": "vt.CEventWindow@-0x20",
+   "id": "vt.CEventWindow@CUpdateable",
    "rtti": "12CEventWindow",
-   "offset_to_top": -32,
    "layout_key": "0x35e5c88",
    "tools": [
     "launch/macos/events.rs"
    ],
-   "row": "img.0x35e5c88.vt.12CEventWindow"
+   "row": "img.0x35e5c88.vt.12CEventWindow",
+   "base_path": [
+    "11CUpdateable"
+   ]
   },
   {
    "id": "vt.CAirBaseMapIcon",
    "rtti": "15CAirBaseMapIcon",
-   "offset_to_top": 0,
    "layout_key": "0x35e77d8",
    "tools": [
     "launch/macos/airui.rs"
@@ -1238,7 +1121,6 @@
   {
    "id": "vt.CEquipmentModuleSlotView",
    "rtti": "24CEquipmentModuleSlotView",
-   "offset_to_top": 0,
    "layout_key": "0x360b170",
    "tools": [
     "launch/macos/design_ui.rs"
@@ -1248,7 +1130,6 @@
   {
    "id": "vt.CEquipmentDesignerView",
    "rtti": "22CEquipmentDesignerView",
-   "offset_to_top": 0,
    "layout_key": "0x360b818",
    "tools": [
     "launch/macos/design_ui.rs"
@@ -1258,7 +1139,6 @@
   {
    "id": "vt.CEquipmentModuleEntry",
    "rtti": "21CEquipmentModuleEntry",
-   "offset_to_top": 0,
    "layout_key": "0x360db18",
    "tools": [
     "launch/macos/design_ui.rs"
@@ -1268,7 +1148,6 @@
   {
    "id": "vt.CNationalFocusInfoWindow",
    "rtti": "24CNationalFocusInfoWindow",
-   "offset_to_top": 0,
    "layout_key": "0x36106d8",
    "tools": [
     "launch/macos/focus.rs"
@@ -1278,7 +1157,6 @@
   {
    "id": "vt.CNationalFocusTreeItem",
    "rtti": "22CNationalFocusTreeItem",
-   "offset_to_top": 0,
    "layout_key": "0x3611108",
    "tools": [
     "launch/macos/focus.rs"
@@ -1288,7 +1166,6 @@
   {
    "id": "vt.CNationalFocusView",
    "rtti": "18CNationalFocusView",
-   "offset_to_top": 0,
    "layout_key": "0x3611298",
    "tools": [
     "launch/macos/focus.rs"
@@ -1298,7 +1175,6 @@
   {
    "id": "vt.NInternationalMarket.CCountryInternationalMarketView",
    "rtti": "N20NInternationalMarket31CCountryInternationalMarketViewE",
-   "offset_to_top": 0,
    "layout_key": "0x3613100",
    "tools": [
     "launch/macos/panelkit.rs"
@@ -1308,7 +1184,6 @@
   {
    "id": "vt.COperationOverviewWindow",
    "rtti": "24COperationOverviewWindow",
-   "offset_to_top": 0,
    "layout_key": "0x36208e0",
    "tools": [
     "launch/macos/panelkit.rs"
@@ -1318,7 +1193,6 @@
   {
    "id": "vt.CAgencyLogoSelectionWindow",
    "rtti": "26CAgencyLogoSelectionWindow",
-   "offset_to_top": 0,
    "layout_key": "0x3621f70",
    "tools": [
     "launch/macos/panelkit.rs"
@@ -1328,7 +1202,6 @@
   {
    "id": "vt.CAgencyUpgradesWindow",
    "rtti": "21CAgencyUpgradesWindow",
-   "offset_to_top": 0,
    "layout_key": "0x3622a70",
    "tools": [
     "launch/macos/panelkit.rs"
@@ -1338,7 +1211,6 @@
   {
    "id": "vt.CCountryIntelligenceAgencyView",
    "rtti": "30CCountryIntelligenceAgencyView",
-   "offset_to_top": 0,
    "layout_key": "0x36249c0",
    "tools": [
     "launch/macos/panelkit.rs"
@@ -1348,7 +1220,6 @@
   {
    "id": "vt.COperativeBottomBar",
    "rtti": "19COperativeBottomBar",
-   "offset_to_top": 0,
    "layout_key": "0x36257e8",
    "tools": [
     "launch/macos/panelkit.rs"
@@ -1358,7 +1229,6 @@
   {
    "id": "vt.COperativeOrderBar",
    "rtti": "18COperativeOrderBar",
-   "offset_to_top": 0,
    "layout_key": "0x3626830",
    "tools": [
     "launch/macos/panelkit.rs"
@@ -1368,7 +1238,6 @@
   {
    "id": "vt.CPeaceConferenceWindow",
    "rtti": "22CPeaceConferenceWindow",
-   "offset_to_top": 0,
    "layout_key": "0x362a5b8",
    "tools": [
     "launch/macos/events.rs"
@@ -1378,7 +1247,6 @@
   {
    "id": "vt.NIndustrialOrganisation.COrganisationListItem",
    "rtti": "N23NIndustrialOrganisation21COrganisationListItemE",
-   "offset_to_top": 0,
    "layout_key": "0x362cd98",
    "tools": [
     "launch/macos/panelkit.rs"
@@ -1388,7 +1256,6 @@
   {
    "id": "vt.NIndustrialOrganisation.COrganisationListWindow",
    "rtti": "N23NIndustrialOrganisation23COrganisationListWindowE",
-   "offset_to_top": 0,
    "layout_key": "0x362d5b0",
    "tools": [
     "launch/macos/mio_act.rs",
@@ -1399,7 +1266,6 @@
   {
    "id": "vt.NIndustrialOrganisation.CPolicyWindow",
    "rtti": "N23NIndustrialOrganisation13CPolicyWindowE",
-   "offset_to_top": 0,
    "layout_key": "0x362de58",
    "tools": [
     "launch/macos/panelkit.rs"
@@ -1409,7 +1275,6 @@
   {
    "id": "vt.NIndustrialOrganisation.COpenRosterButtonForPoliticalScreen",
    "rtti": "N23NIndustrialOrganisation35COpenRosterButtonForPoliticalScreenE",
-   "offset_to_top": 0,
    "layout_key": "0x362e210",
    "tools": [
     "launch/macos/politics.rs"
@@ -1417,19 +1282,20 @@
    "row": "img.0x362e210.vt.N23NIndustrialOrganisation35COpenRosterButtonForPoliticalScreenE"
   },
   {
-   "id": "vt.NIndustrialOrganisation.COpenRosterButtonForPoliticalScreen@-0x8",
+   "id": "vt.NIndustrialOrganisation.COpenRosterButtonForPoliticalScreen@CStandardGridBoxItem",
    "rtti": "N23NIndustrialOrganisation35COpenRosterButtonForPoliticalScreenE",
-   "offset_to_top": -8,
    "layout_key": "0x362e238",
    "tools": [
     "launch/macos/politics.rs"
    ],
-   "row": "img.0x362e238.vt.N23NIndustrialOrganisation35COpenRosterButtonForPoliticalScreenE"
+   "row": "img.0x362e238.vt.N23NIndustrialOrganisation35COpenRosterButtonForPoliticalScreenE",
+   "base_path": [
+    "20CStandardGridBoxItem"
+   ]
   },
   {
    "id": "vt.CTechnologyInfoWindow",
    "rtti": "21CTechnologyInfoWindow",
-   "offset_to_top": 0,
    "layout_key": "0x3632080",
    "tools": [
     "launch/macos/research.rs"
@@ -1439,7 +1305,6 @@
   {
    "id": "vt.CTechnologyTreeTechItem",
    "rtti": "23CTechnologyTreeTechItem",
-   "offset_to_top": 0,
    "layout_key": "0x3633588",
    "tools": [
     "launch/macos/research.rs"
@@ -1449,7 +1314,6 @@
   {
    "id": "vt.CResearchSlotItem",
    "rtti": "17CResearchSlotItem",
-   "offset_to_top": 0,
    "layout_key": "0x3633a80",
    "tools": [
     "launch/macos/research.rs"
@@ -1459,7 +1323,6 @@
   {
    "id": "vt.CAcceptCommandDialog",
    "rtti": "20CAcceptCommandDialog",
-   "offset_to_top": 0,
    "layout_key": "0x363b690",
    "tools": [
     "launch/macos/kit.rs",
@@ -1470,7 +1333,6 @@
   {
    "id": "vt.CConfirmCancelNavyActivityDialog",
    "rtti": "32CConfirmCancelNavyActivityDialog",
-   "offset_to_top": 0,
    "layout_key": "0x363b9d8",
    "tools": [
     "launch/macos/kit.rs"
@@ -1480,7 +1342,6 @@
   {
    "id": "vt.CArmiesView",
    "rtti": "11CArmiesView",
-   "offset_to_top": 0,
    "layout_key": "0x363d530",
    "tools": [
     "launch/macos/armies.rs"
@@ -1490,7 +1351,6 @@
   {
    "id": "vt.CArmyBadgeView",
    "rtti": "14CArmyBadgeView",
-   "offset_to_top": 0,
    "layout_key": "0x363d598",
    "tools": [
     "launch/macos/armies.rs"
@@ -1500,7 +1360,6 @@
   {
    "id": "vt.CArmyDivisionListView",
    "rtti": "21CArmyDivisionListView",
-   "offset_to_top": 0,
    "layout_key": "0x363d5c0",
    "tools": [
     "launch/macos/armies.rs"
@@ -1510,7 +1369,6 @@
   {
    "id": "vt.CArmyDivisionView",
    "rtti": "17CArmyDivisionView",
-   "offset_to_top": 0,
    "layout_key": "0x363d658",
    "tools": [
     "launch/macos/armies.rs"
@@ -1520,7 +1378,6 @@
   {
    "id": "vt.CArmyLeaderTraitWindow",
    "rtti": "22CArmyLeaderTraitWindow",
-   "offset_to_top": 0,
    "layout_key": "0x3640050",
    "tools": [
     "launch/macos/leader_act.rs"
@@ -1530,7 +1387,6 @@
   {
    "id": "vt.CChangeGroupLeaderDialog",
    "rtti": "24CChangeGroupLeaderDialog",
-   "offset_to_top": 0,
    "layout_key": "0x3643990",
    "tools": [
     "launch/macos/ui.rs"
@@ -1540,7 +1396,6 @@
   {
    "id": "vt.CChangeNavyLeaderDialog",
    "rtti": "23CChangeNavyLeaderDialog",
-   "offset_to_top": 0,
    "layout_key": "0x3643ac0",
    "tools": [
     "launch/macos/ui.rs"
@@ -1550,7 +1405,6 @@
   {
    "id": "vt.CCountryConstructionViewBuildingItem",
    "rtti": "36CCountryConstructionViewBuildingItem",
-   "offset_to_top": 0,
    "layout_key": "0x3647398",
    "tools": [
     "launch/macos/construction.rs"
@@ -1560,7 +1414,6 @@
   {
    "id": "vt.CCountryDeploymentView",
    "rtti": "22CCountryDeploymentView",
-   "offset_to_top": 0,
    "layout_key": "0x364a878",
    "tools": [
     "launch/macos/deployment.rs"
@@ -1570,7 +1423,6 @@
   {
    "id": "vt.CCountryDiplomacyView",
    "rtti": "21CCountryDiplomacyView",
-   "offset_to_top": 0,
    "layout_key": "0x364aa18",
    "tools": [
     "launch/macos/diplomacy.rs"
@@ -1580,7 +1432,6 @@
   {
    "id": "vt.CCountryPoliticsView",
    "rtti": "20CCountryPoliticsView",
-   "offset_to_top": 0,
    "layout_key": "0x36511f0",
    "tools": [
     "launch/macos/panelkit.rs"
@@ -1590,7 +1441,6 @@
   {
    "id": "vt.CDiplomacyPopupWindowBase",
    "rtti": "25CDiplomacyPopupWindowBase",
-   "offset_to_top": 0,
    "layout_key": "0x365b4d0",
    "tools": [
     "launch/macos/kit.rs"
@@ -1600,7 +1450,6 @@
   {
    "id": "vt.CStandardDiplomacyPopup",
    "rtti": "23CStandardDiplomacyPopup",
-   "offset_to_top": 0,
    "layout_key": "0x365b5f8",
    "tools": [
     "launch/macos/faction.rs",
@@ -1611,7 +1460,6 @@
   {
    "id": "vt.CScriptedGUIDiplomacyPopup",
    "rtti": "26CScriptedGUIDiplomacyPopup",
-   "offset_to_top": 0,
    "layout_key": "0x365b720",
    "tools": [
     "launch/macos/faction.rs",
@@ -1622,7 +1470,6 @@
   {
    "id": "vt.CIncomingLendLeaseDiplomacyPopup",
    "rtti": "32CIncomingLendLeaseDiplomacyPopup",
-   "offset_to_top": 0,
    "layout_key": "0x365b848",
    "tools": [
     "launch/macos/faction.rs",
@@ -1633,7 +1480,6 @@
   {
    "id": "vt.CForeignManpowerDiplomacyPopup",
    "rtti": "30CForeignManpowerDiplomacyPopup",
-   "offset_to_top": 0,
    "layout_key": "0x365b970",
    "tools": [
     "launch/macos/faction.rs",
@@ -1644,7 +1490,6 @@
   {
    "id": "vt.CDismantleFactionDialog",
    "rtti": "23CDismantleFactionDialog",
-   "offset_to_top": 0,
    "layout_key": "0x3661350",
    "tools": [
     "launch/macos/kit.rs"
@@ -1654,7 +1499,6 @@
   {
    "id": "vt.CEquipmentUpgradeDesignerView",
    "rtti": "29CEquipmentUpgradeDesignerView",
-   "offset_to_top": 0,
    "layout_key": "0x36634f0",
    "tools": [
     "launch/macos/design_ui.rs"
@@ -1664,7 +1508,6 @@
   {
    "id": "vt.CEquipmentUpgradeDesignerWindow",
    "rtti": "31CEquipmentUpgradeDesignerWindow",
-   "offset_to_top": 0,
    "layout_key": "0x3663518",
    "tools": [
     "launch/macos/design_ui.rs"
@@ -1674,7 +1517,6 @@
   {
    "id": "vt.CFindView",
    "rtti": "9CFindView",
-   "offset_to_top": 0,
    "layout_key": "0x3665308",
    "tools": [
     "launch/macos/construction_place/point.rs"
@@ -1684,7 +1526,6 @@
   {
    "id": "vt.CLeaderGroupView",
    "rtti": "16CLeaderGroupView",
-   "offset_to_top": 0,
    "layout_key": "0x3670a20",
    "tools": [
     "launch/macos/armies.rs"
@@ -1692,19 +1533,20 @@
    "row": "img.0x3670a20.vt.16CLeaderGroupView"
   },
   {
-   "id": "vt.CPoliticalIdeaItem@-0x8",
+   "id": "vt.CPoliticalIdeaItem@CStandardGridBoxItem",
    "rtti": "18CPoliticalIdeaItem",
-   "offset_to_top": -8,
    "layout_key": "0x367efa0",
    "tools": [
     "launch/macos/politics.rs"
    ],
-   "row": "img.0x367efa0.vt.18CPoliticalIdeaItem"
+   "row": "img.0x367efa0.vt.18CPoliticalIdeaItem",
+   "base_path": [
+    "20CStandardGridBoxItem"
+   ]
   },
   {
    "id": "vt.CPoliticalSelectableIdeaItem",
    "rtti": "28CPoliticalSelectableIdeaItem",
-   "offset_to_top": 0,
    "layout_key": "0x367f050",
    "tools": [
     "launch/macos/politics.rs"
@@ -1714,7 +1556,6 @@
   {
    "id": "vt.CPoliticsIdeaCategoryEntry",
    "rtti": "26CPoliticsIdeaCategoryEntry",
-   "offset_to_top": 0,
    "layout_key": "0x367f210",
    "tools": [
     "launch/macos/politics.rs"
@@ -1724,7 +1565,6 @@
   {
    "id": "vt.CDefaultConfirmationPopUpWindow",
    "rtti": "31CDefaultConfirmationPopUpWindow",
-   "offset_to_top": 0,
    "layout_key": "0x367fd40",
    "tools": [
     "launch/macos/kit.rs"
@@ -1734,7 +1574,6 @@
   {
    "id": "vt.CResearchFinishedPopUpWindow",
    "rtti": "28CResearchFinishedPopUpWindow",
-   "offset_to_top": 0,
    "layout_key": "0x3680170",
    "tools": [
     "launch/macos/ui.rs"
@@ -1744,7 +1583,6 @@
   {
    "id": "vt.CIntelAgencyFinishedPopUpWindow",
    "rtti": "31CIntelAgencyFinishedPopUpWindow",
-   "offset_to_top": 0,
    "layout_key": "0x3680288",
    "tools": [
     "launch/macos/ui.rs"
@@ -1754,7 +1592,6 @@
   {
    "id": "vt.CSpecialProjectFinishedPopUpWindow",
    "rtti": "34CSpecialProjectFinishedPopUpWindow",
-   "offset_to_top": 0,
    "layout_key": "0x36803a0",
    "tools": [
     "launch/macos/ui.rs"
@@ -1764,7 +1601,6 @@
   {
    "id": "vt.CSpecialProjectCapturedPopUpWindow",
    "rtti": "34CSpecialProjectCapturedPopUpWindow",
-   "offset_to_top": 0,
    "layout_key": "0x36804b8",
    "tools": [
     "launch/macos/ui.rs"
@@ -1774,7 +1610,6 @@
   {
    "id": "vt.CConfirmationPopUpWindow",
    "rtti": "24CConfirmationPopUpWindow",
-   "offset_to_top": 0,
    "layout_key": "0x36805d0",
    "tools": [
     "launch/macos/ui.rs"
@@ -1784,7 +1619,6 @@
   {
    "id": "vt.CFocusFinishedPopUpWindow",
    "rtti": "25CFocusFinishedPopUpWindow",
-   "offset_to_top": 0,
    "layout_key": "0x36806e8",
    "tools": [
     "launch/macos/ui.rs"
@@ -1794,7 +1628,6 @@
   {
    "id": "vt.CPeaceSummaryPopUpWindow",
    "rtti": "24CPeaceSummaryPopUpWindow",
-   "offset_to_top": 0,
    "layout_key": "0x3680800",
    "tools": [
     "launch/macos/ui.rs"
@@ -1804,7 +1637,6 @@
   {
    "id": "vt.CProductionEquipmentWindow",
    "rtti": "26CProductionEquipmentWindow",
-   "offset_to_top": 0,
    "layout_key": "0x3685b58",
    "tools": [
     "launch/macos/design_ui.rs"
@@ -1814,7 +1646,6 @@
   {
    "id": "vt.CProductionLineMilitaryItem",
    "rtti": "27CProductionLineMilitaryItem",
-   "offset_to_top": 0,
    "layout_key": "0x3686b08",
    "tools": [
     "launch/macos/production.rs"
@@ -1824,7 +1655,6 @@
   {
    "id": "vt.CProductionLineNavalItem",
    "rtti": "24CProductionLineNavalItem",
-   "offset_to_top": 0,
    "layout_key": "0x3686c50",
    "tools": [
     "launch/macos/production.rs"
@@ -1834,7 +1664,6 @@
   {
    "id": "vt.CReassignFullOrdersGroupDialog",
    "rtti": "30CReassignFullOrdersGroupDialog",
-   "offset_to_top": 0,
    "layout_key": "0x368b8a8",
    "tools": [
     "launch/macos/ui.rs"
@@ -1844,7 +1673,6 @@
   {
    "id": "vt.CSurrenderedPopupWindow",
    "rtti": "23CSurrenderedPopupWindow",
-   "offset_to_top": 0,
    "layout_key": "0x3695460",
    "tools": [
     "launch/macos/ui.rs"
@@ -1854,7 +1682,6 @@
   {
    "id": "vt.CTopBar",
    "rtti": "7CTopBar",
-   "offset_to_top": 0,
    "layout_key": "0x3697918",
    "tools": [
     "launch/macos/agency_act.rs",
@@ -1865,7 +1692,6 @@
   {
    "id": "vt.CTradeOfferWindow",
    "rtti": "17CTradeOfferWindow",
-   "offset_to_top": 0,
    "layout_key": "0x3698030",
    "tools": [
     "launch/macos/trade.rs"
@@ -1875,7 +1701,6 @@
   {
    "id": "vt.CConfirmDeleteUnits",
    "rtti": "19CConfirmDeleteUnits",
-   "offset_to_top": 0,
    "layout_key": "0x36998b0",
    "tools": [
     "launch/macos/kit.rs"
@@ -1885,7 +1710,6 @@
   {
    "id": "vt.COperativeLeaderRecruitmentWindow",
    "rtti": "33COperativeLeaderRecruitmentWindow",
-   "offset_to_top": 0,
    "layout_key": "0x369bd60",
    "tools": [
     "launch/macos/panelkit.rs"
@@ -1895,7 +1719,6 @@
   {
    "id": "vt.COperativeLeaderForOperationWindow",
    "rtti": "34COperativeLeaderForOperationWindow",
-   "offset_to_top": 0,
    "layout_key": "0x369beb0",
    "tools": [
     "launch/macos/panelkit.rs"
@@ -1905,7 +1728,6 @@
   {
    "id": "vt.CWorldTensionPopUpWindow",
    "rtti": "24CWorldTensionPopUpWindow",
-   "offset_to_top": 0,
    "layout_key": "0x36a1f88",
    "tools": [
     "launch/macos/ui.rs"
@@ -1915,7 +1737,6 @@
   {
    "id": "vt.CCountryArmyOfficerCorpView",
    "rtti": "27CCountryArmyOfficerCorpView",
-   "offset_to_top": 0,
    "layout_key": "0x36a2a78",
    "tools": [
     "launch/macos/panelkit.rs"
@@ -1925,7 +1746,6 @@
   {
    "id": "vt.CCountryCharacterSelectionItem",
    "rtti": "30CCountryCharacterSelectionItem",
-   "offset_to_top": 0,
    "layout_key": "0x36a40e8",
    "tools": [
     "launch/macos/politics.rs"
@@ -1935,7 +1755,6 @@
   {
    "id": "vt.CCommandStructureLeaderView",
    "rtti": "27CCommandStructureLeaderView",
-   "offset_to_top": 0,
    "layout_key": "0x36a4d00",
    "tools": [
     "launch/macos/politics.rs"
@@ -1945,7 +1764,6 @@
   {
    "id": "vt.CIcon",
    "rtti": "5CIcon",
-   "offset_to_top": 0,
    "layout_key": "0x36b6880",
    "tools": [
     "gui_tree.rs",
@@ -1956,7 +1774,6 @@
   {
    "id": "vt.CButtonStandard",
    "rtti": "15CButtonStandard",
-   "offset_to_top": 0,
    "layout_key": "0x36b9738",
    "tools": [
     "gui_tree.rs"
@@ -1966,7 +1783,6 @@
   {
    "id": "vt.CCheckBox",
    "rtti": "9CCheckBox",
-   "offset_to_top": 0,
    "layout_key": "0x36ba080",
    "tools": [
     "gui_tree.rs"
@@ -1976,7 +1792,6 @@
   {
    "id": "vt.CContainerWindow",
    "rtti": "16CContainerWindow",
-   "offset_to_top": 0,
    "layout_key": "0x36ba978",
    "tools": [
     "gui_tree.rs"
@@ -1986,7 +1801,6 @@
   {
    "id": "vt.CEditBox",
    "rtti": "8CEditBox",
-   "offset_to_top": 0,
    "layout_key": "0x36bc6a0",
    "tools": [
     "launch/macos/design_ui.rs",
@@ -1997,7 +1811,6 @@
   {
    "id": "vt.CFrameAnimatedSprite",
    "rtti": "20CFrameAnimatedSprite",
-   "offset_to_top": 0,
    "layout_key": "0x36be530",
    "tools": [
     "gui_tree.rs"
@@ -2007,7 +1820,6 @@
   {
    "id": "vt.CInstantTextObject",
    "rtti": "18CInstantTextObject",
-   "offset_to_top": 0,
    "layout_key": "0x36c04b8",
    "tools": [
     "launch/macos/navalui.rs"
@@ -2015,19 +1827,21 @@
    "row": "img.0x36c04b8.vt.18CInstantTextObject"
   },
   {
-   "id": "vt.CSmoothListbox@-0x8",
+   "id": "vt.CSmoothListbox@CGuiObject",
    "rtti": "14CSmoothListbox",
-   "offset_to_top": -8,
    "layout_key": "0x36cbb20",
    "tools": [
     "launch/macos/mio_act.rs"
    ],
-   "row": "img.0x36cbb20.vt.14CSmoothListbox"
+   "row": "img.0x36cbb20.vt.14CSmoothListbox",
+   "base_path": [
+    "8CListboxI18CSmoothListboxItem11CDeleteListE",
+    "10CGuiObject"
+   ]
   },
   {
    "id": "vt.CSprite",
    "rtti": "7CSprite",
-   "offset_to_top": 0,
    "layout_key": "0x36cc528",
    "tools": [
     "gui_tree.rs",
@@ -2038,7 +1852,6 @@
   {
    "id": "vt.CStandardGridBox",
    "rtti": "16CStandardGridBox",
-   "offset_to_top": 0,
    "layout_key": "0x36cca80",
    "tools": [
     "launch/macos/air.rs",
@@ -2050,7 +1863,6 @@
   {
    "id": "vt.CTextSprite",
    "rtti": "11CTextSprite",
-   "offset_to_top": 0,
    "layout_key": "0x36cee08",
    "tools": [
     "gui_tree.rs"

@@ -12,7 +12,7 @@
   "label": "1.20.1.0"
  },
  "timing_seconds": {
-  "stage1": 4.4,
+  "stage1": 5.1,
   "stage2": 0.0
  },
  "stage2": "not run (no hook given)",
@@ -4994,10 +4994,10 @@
    "kind": "vtable",
    "layout_key": "0x34fbb48"
   },
-  "vt.CEventWindow@-0x20": {
+  "vt.CEventWindow@CUpdateable": {
    "value": "0x1035eada8",
    "verdict": "pinned",
-   "evidence": "rtti 12CEventWindow ott -32: 0x1035eada8; pins rtti_at:12CEventWindow",
+   "evidence": "rtti 12CEventWindow base 11CUpdateable: 0x1035eada8; pins rtti_at:12CEventWindow",
    "offset": "0x35eada8",
    "kind": "vtable",
    "layout_key": "0x35e5c88"
@@ -5354,10 +5354,10 @@
    "kind": "vtable",
    "layout_key": "0x3680800"
   },
-  "vt.CPoliticalIdeaItem@-0x8": {
+  "vt.CPoliticalIdeaItem@CStandardGridBoxItem": {
    "value": "0x1036840d0",
    "verdict": "pinned",
-   "evidence": "rtti 18CPoliticalIdeaItem ott -8: 0x1036840d0; pins rtti_at:18CPoliticalIdeaItem",
+   "evidence": "rtti 18CPoliticalIdeaItem base 20CStandardGridBoxItem: 0x1036840d0; pins rtti_at:18CPoliticalIdeaItem",
    "offset": "0x36840d0",
    "kind": "vtable",
    "layout_key": "0x367efa0"
@@ -5570,10 +5570,10 @@
    "kind": "vtable",
    "layout_key": "0x3519a20"
   },
-  "vt.CSmoothListbox@-0x8": {
+  "vt.CSmoothListbox@CGuiObject": {
    "value": "0x1036d0c80",
    "verdict": "pinned",
-   "evidence": "rtti 14CSmoothListbox ott -8: 0x1036d0c80; pins rtti_at:14CSmoothListbox",
+   "evidence": "rtti 14CSmoothListbox base 8CListboxI18CSmoothListboxItem11CDeleteListE/10CGuiObject: 0x1036d0c80; pins rtti_at:14CSmoothListbox",
    "offset": "0x36d0c80",
    "kind": "vtable",
    "layout_key": "0x36cbb20"
@@ -5858,10 +5858,10 @@
    "kind": "vtable",
    "layout_key": "0x362e210"
   },
-  "vt.NIndustrialOrganisation.COpenRosterButtonForPoliticalScreen@-0x8": {
+  "vt.NIndustrialOrganisation.COpenRosterButtonForPoliticalScreen@CStandardGridBoxItem": {
    "value": "0x103633360",
    "verdict": "pinned",
-   "evidence": "rtti N23NIndustrialOrganisation35COpenRosterButtonForPoliticalScreenE ott -8: 0x103633360; pins rtti_at:N23NIndustrialOrganisation35COpenRosterButtonForPoliticalScreenE",
+   "evidence": "rtti N23NIndustrialOrganisation35COpenRosterButtonForPoliticalScreenE base 20CStandardGridBoxItem: 0x103633360; pins rtti_at:N23NIndustrialOrganisation35COpenRosterButtonForPoliticalScreenE",
    "offset": "0x3633360",
    "kind": "vtable",
    "layout_key": "0x362e238"

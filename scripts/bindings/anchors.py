@@ -66,6 +66,59 @@ class Resolver:
             return None
         return self.typeinfo_name(ti)
 
+    def bases_of(self, ti):
+        """Direct non-virtual bases of a typeinfo as [(base typeinfo, offset)]: a single-inheritance typeinfo holds
+        one base pointer at +16; a multiple-inheritance one holds flags, a count and (base, offset<<8|flags) pairs."""
+        b = self.img.u64(ti + 16)
+        if b is not None and self.img.is_data(b) and self._looks_typeinfo(b):
+            return [(b, 0)]
+        w = self.img.u64(ti + 16)
+        if w is None:
+            return []
+        count = w >> 32
+        if not 0 < count < 64:
+            return []
+        out = []
+        for i in range(count):
+            bt = self.img.u64(ti + 24 + 16 * i)
+            of = self.img.i64(ti + 32 + 16 * i)
+            if bt is None or of is None or not self._looks_typeinfo(bt):
+                return []
+            if of & 1:  # virtual base: its offset is not static
+                continue
+            out.append((bt, of >> 8))
+        return out
+
+    def _looks_typeinfo(self, t):
+        n = self.typeinfo_name(t)
+        return bool(n) and len(n) < 400 and n[:1].isalnum() and n.isprintable()
+
+    def base_paths(self, name, limit=4):
+        """Every (path of base class names, offset) of a class, depth-first, up to `limit` levels."""
+        tis = self.typeinfos(name)
+        if len(tis) != 1:
+            return []
+        out = []
+
+        def walk(ti, path, off, depth):
+            for bt, bo in self.bases_of(ti):
+                p2 = path + [self.typeinfo_name(bt)]
+                out.append((p2, off + bo))
+                if depth < limit:
+                    walk(bt, p2, off + bo, depth + 1)
+        walk(tis[0], [], 0, 1)
+        return out
+
+    def offset_to_top(self, spec):
+        """The offset-to-top a sub-object vtable has: from `base_path` (resolved on this build from the RTTI base
+        lists) or a stated `offset_to_top`. None when the path does not exist."""
+        if spec.get("base_path"):
+            for path, off in self.base_paths(spec["name"], len(spec["base_path"])):
+                if path == spec["base_path"]:
+                    return -off
+            return None
+        return spec.get("offset_to_top", 0)
+
     def vtables_of(self, name, ott=0):
         out = []
         for ti in self.typeinfos(name):
@@ -106,7 +159,8 @@ class Resolver:
         return f(a)
 
     def a_rtti(self, a):
-        return self.vtables_of(a["name"], a.get("offset_to_top", 0))
+        ott = self.offset_to_top(a)
+        return [] if ott is None else self.vtables_of(a["name"], ott)
 
     def a_typeinfo(self, a):
         return self.typeinfos(a["name"])
@@ -439,7 +493,7 @@ class Resolver:
 
     def p_rtti_at(self, p, v):
         ott = self.img.i64(v - 16)
-        return ott == p.get("offset_to_top", 0) and self.vtable_typeinfo_name(v) == p["name"]
+        return ott == self.offset_to_top(p) and self.vtable_typeinfo_name(v) == p["name"]
 
     def p_typeinfo_symbol(self, p, v):
         """The typeinfo the vtable points to carries the matching __ZTI symbol (a second, independent source)."""
