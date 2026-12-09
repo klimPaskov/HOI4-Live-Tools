@@ -66,7 +66,7 @@ fn described() -> Vec<Value> {
     let blind = json!({"type":"boolean","default":false,"description":"skip reading whether the console is open (only when the window cannot be captured): toggles blind, no reply image"});
     vec![
         json!({"name":"hoi4_console","description":format!("Run console commands in the game, in order: the console is opened with its key, each command typed and sent with Return, and the console closed again. Whether the console is open is read from the screen before (an open console is not toggled again) and after (the close is checked). Returns what was typed, the console's reply as an image (its output area, captured after the last command and saved under the run folder), the new error.log and game.log lines, and (in a campaign) the run mark. keep_open leaves the console open. Characters: letters, digits, space and _ . , - = + : ; ' \" / \\ | ( ) [ ] {{ }} < > ! ? @ # % & * (a quote inside a script string is written \\\", as in a script file). {NOTE}"),"inputSchema":{"type":"object","properties":{"commands":{"type":"array","items":{"type":"string","minLength":1,"maxLength":MAX_COMMAND},"minItems":1,"maxItems":30},"toggle_key_code":key,"keep_open":{"type":"boolean","default":false},"blind":blind,"request_id":{"type":"string"},"lease_token":lease},"required":["commands","request_id","lease_token"],"additionalProperties":false}}),
-        json!({"name":"hoi4_eval_effect","description":format!("Execute an inline effect through the console: `eval_effect <scope> = {{ <effect> }}`, or without a scope on the player. Returns the command, the console's reply as an image, new error.log/game.log lines and the run mark in a campaign. {NOTE}"),"inputSchema":{"type":"object","properties":{"effect":{"type":"string","minLength":1,"maxLength":200,"description":"effect script, e.g. add_political_power = 50; a quote inside a script string is escaped as in a script file. create_unit runs only in a STATE scope (in a country scope the game logs 'create_unit -- invalid scope state'; the game's own events call it inside a state scope) and places the division in provinces its owner holds first: scope = a state the owner owns and controls, e.g. scope 97 (Bialystok, POL), effect create_unit = { division = \"name = \\\"L1a\\\" division_template = \\\"Dywizja Piechoty\\\"\" owner = POL prioritize_location = 281 allow_spawning_on_enemy_provs = yes }"},"scope":{"type":"string","maxLength":16,"pattern":"^[A-Za-z0-9_]+$","description":"country tag or state id; omit for the player"},"toggle_key_code":key,"blind":blind,"request_id":{"type":"string"},"lease_token":lease},"required":["effect","request_id","lease_token"],"additionalProperties":false}}),
+        json!({"name":"hoi4_eval_effect","description":format!("Execute an inline effect through the console: `eval_effect <scope> = {{ <effect> }}`, or without a scope on the player. Returns the command, the console's reply as an image, new error.log/game.log lines and the run mark in a campaign. {NOTE}"),"inputSchema":{"type":"object","properties":{"effect":{"type":"string","minLength":1,"maxLength":200,"description":"effect script, e.g. add_political_power = 50; a quote inside a script string is escaped as in a script file. create_unit runs only in a STATE scope (in a country scope the game logs 'create_unit -- invalid scope state'; the game's own events call it inside a state scope) and places the division INSIDE that scope state (prioritize_location does not move it to another state; a template the owner lacks logs 'Division template not found'): scope = the state where the division must stand (a state the owner controls, or with allow_spawning_on_enemy_provs = yes one the enemy holds), e.g. scope 97 (Bialystok, POL), effect create_unit = { division = \"name = \\\"L1a\\\" division_template = \\\"Dywizja Piechoty\\\"\" owner = POL prioritize_location = 281 allow_spawning_on_enemy_provs = yes }"},"scope":{"type":"string","maxLength":16,"pattern":"^[A-Za-z0-9_]+$","description":"country tag or state id; omit for the player"},"toggle_key_code":key,"blind":blind,"request_id":{"type":"string"},"lease_token":lease},"required":["effect","request_id","lease_token"],"additionalProperties":false}}),
         json!({"name":"hoi4_fire_event","description":format!("Fire an event through the console: `event <id> [TAG]`; then the open event windows are read (hoi4_events: title, text, options). Returns them with new error.log/game.log lines and the run mark in a campaign. {NOTE}"),"inputSchema":{"type":"object","properties":{"event":{"type":"string","minLength":1,"maxLength":128,"pattern":"^[A-Za-z0-9_.]+$","description":"event id, e.g. my_mod.1"},"tag":{"type":"string","pattern":"^[A-Z][A-Z0-9]{2}$"},"wait_s":{"type":"number","minimum":0,"maximum":10,"default":1.5},"toggle_key_code":key,"blind":blind,"request_id":{"type":"string"},"lease_token":lease},"required":["event","request_id","lease_token"],"additionalProperties":false}}),
         json!({"name":CHECK_TRIGGER,"description":format!("Evaluate a trigger in the running game for a country and answer true or false per top-level condition, with the unmet ones named. Each condition is asked through the console as `eval_effect [scope = {{ ]if = {{ limit = {{ <condition> }} log = \"<tag> TRUE\" else = {{ log = \"<tag> FALSE\" }} }}`, and the answer is read from game.log (the log effect writes there); nothing else in the game changes. `trigger` is the conditions as written in a script, with or without an outer `limit = {{ }}`. A condition longer than the console takes is reported as too long (split it yourself). Only top-level conditions are asked: a false OR/AND/scope block is not yet explained by its children here (the Python server does that). Also returns the console's reply image and new error.log lines. {NOTE}"),"inputSchema":{"type":"object","properties":{"trigger":{"type":"string","minLength":1,"maxLength":6000},"scope":{"type":"string","maxLength":16,"pattern":"^[A-Za-z0-9_]+$","description":"country tag or state id; omit for the player"},"wait_s":{"type":"number","minimum":0,"maximum":20,"default":6},"toggle_key_code":key,"blind":blind,"request_id":{"type":"string"},"lease_token":lease},"required":["trigger","request_id","lease_token"],"additionalProperties":false}}),
         crate::screenshot::tool(),
@@ -544,8 +544,37 @@ fn close(
     ))
 }
 
+/// live A8 (pure): the country a console `tag XXX` command switches to (the last such command), else None.
+pub fn switch_target(commands: &[String]) -> Option<String> {
+    commands.iter().rev().find_map(|c| {
+        let mut w = c.split_whitespace();
+        match (w.next(), w.next(), w.next()) {
+            (Some(k), Some(t), None)
+                if k.eq_ignore_ascii_case("tag")
+                    && t.len() == 3
+                    && t.bytes()
+                        .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit()) =>
+            {
+                Some(t.to_string())
+            }
+            _ => None,
+        }
+    })
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_console_tag_command_names_the_country_switched_to() {
+        // live A8 (9 Dec, w14a): `tag POL` switched the country; the controller epoch must follow it
+        assert_eq!(
+            super::switch_target(&["tag POL".into()]),
+            Some("POL".into())
+        );
+        assert_eq!(super::switch_target(&["tag".into()]), None);
+        assert_eq!(super::switch_target(&["event news.24 ENG".into()]), None);
+    }
+
     use super::*;
 
     fn m(v: Value) -> Map<String, Value> {
