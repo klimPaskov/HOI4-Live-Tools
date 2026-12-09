@@ -1,0 +1,3487 @@
+{
+ "registry_version": 1,
+ "note": "metric registry; DESIGN.md 2.2 rows (design_row) split into sub-metrics as INCREMENT-1.md section 3 lists them",
+ "metrics": [
+  {
+   "id": "ind.ic.mil",
+   "version": 1,
+   "domain": "industry",
+   "definition": "IC delivered to own military production lines on the last daily tick",
+   "unit": "IC/day",
+   "kind": "flow",
+   "entity": "country",
+   "visibility": "OWN",
+   "status": "active",
+   "evidence": "live-recorded live1206b calls.jsonl (70 bodies)",
+   "sources": [
+    {
+     "type": "tool",
+     "path": "hoi4_production_lines lines[].output.ic_last_day"
+    }
+   ],
+   "sampling": "per_call",
+   "builds": [
+    "B8BF4554-DC8D-3381-B277-9F4E6230CBA5"
+   ],
+   "design_row": 1,
+   "importer": {
+    "live_run_v1": {
+     "from": "calls",
+     "tool": "hoi4_production_lines",
+     "derive": "ic_mil",
+     "entity": "country",
+     "path": "body.lines[line_kind=military].output.ic_last_day"
+    }
+   }
+  },
+  {
+   "id": "ind.ic.nav",
+   "version": 1,
+   "domain": "industry",
+   "definition": "IC delivered to own naval production lines on the last daily tick",
+   "unit": "IC/day",
+   "kind": "flow",
+   "entity": "country",
+   "visibility": "OWN",
+   "status": "active",
+   "evidence": "live-recorded live1206b calls.jsonl",
+   "sources": [
+    {
+     "type": "tool",
+     "path": "hoi4_production_lines lines[].output.ic_last_day"
+    }
+   ],
+   "sampling": "per_call",
+   "builds": [
+    "B8BF4554-DC8D-3381-B277-9F4E6230CBA5"
+   ],
+   "design_row": 2,
+   "importer": {
+    "live_run_v1": {
+     "from": "calls",
+     "tool": "hoi4_production_lines",
+     "derive": "ic_nav",
+     "entity": "country",
+     "path": "body.lines[line_kind=naval].output.ic_last_day"
+    }
+   }
+  },
+  {
+   "id": "ind.ic.construction",
+   "version": 1,
+   "domain": "industry",
+   "definition": "IC delivered to building (construction) lines per day; never civilian output",
+   "unit": "IC/day",
+   "kind": "flow",
+   "entity": "country",
+   "visibility": "OWN",
+   "status": "needs_binding",
+   "evidence": "no_source",
+   "sources": [
+    {
+     "type": "native",
+     "path": "building line +0x30"
+    }
+   ],
+   "sampling": "daily",
+   "builds": [],
+   "design_row": 3
+  },
+  {
+   "id": "ind.ic.mil.cum",
+   "version": 1,
+   "domain": "industry",
+   "definition": "sum of ind.ic.mil over the days of one timeline; exact only with daily samples",
+   "unit": "IC",
+   "kind": "cumulative",
+   "entity": "country",
+   "visibility": "OWN",
+   "status": "estimated",
+   "evidence": "written",
+   "sources": [
+    {
+     "type": "derived",
+     "path": "ind.ic.mil"
+    }
+   ],
+   "sampling": "daily",
+   "builds": [
+    "B8BF4554-DC8D-3381-B277-9F4E6230CBA5"
+   ],
+   "design_row": 4,
+   "derive": "cumsum(ind.ic.mil) per timeline"
+  },
+  {
+   "id": "ind.ic.per_effective_factory",
+   "version": 1,
+   "domain": "industry",
+   "definition": "ind.ic.mil divided by the sum over military lines of active factories x efficiency/100 (IC per fully efficient factory-day)",
+   "unit": "IC/factory-day",
+   "kind": "flow",
+   "entity": "country",
+   "visibility": "OWN",
+   "status": "estimated",
+   "evidence": "live-recorded live1206b calls.jsonl (plateaus 6.8-7.6; 4.9-5.7 under shortage)",
+   "sources": [
+    {
+     "type": "tool",
+     "path": "hoi4_production_lines lines[].output.ic_last_day"
+    },
+    {
+     "type": "tool",
+     "path": "hoi4_production_lines lines[].factory_counters.active_factories_raw_signed"
+    }
+   ],
+   "sampling": "per_call",
+   "builds": [
+    "B8BF4554-DC8D-3381-B277-9F4E6230CBA5"
+   ],
+   "design_row": 5,
+   "derive": "ind.ic.mil / sum(active x efficiency/100)",
+   "importer": {
+    "live_run_v1": {
+     "from": "calls",
+     "tool": "hoi4_production_lines",
+     "derive": "ic_per_effective_factory",
+     "entity": "country",
+     "path": "ic_mil / sum(active_factories_raw_signed*efficiency/100)"
+    }
+   }
+  },
+  {
+   "id": "ind.factories.civ",
+   "version": 1,
+   "domain": "industry",
+   "definition": "civilian factories the country owns (economy view count; a capacity, not output)",
+   "unit": "count",
+   "kind": "stock",
+   "entity": "country",
+   "visibility": "OWN",
+   "status": "active",
+   "evidence": "live-recorded live1206b",
+   "sources": [
+    {
+     "type": "snapshot",
+     "path": "economy.factories.civilian"
+    }
+   ],
+   "sampling": "snapshot",
+   "builds": [
+    "B8BF4554-DC8D-3381-B277-9F4E6230CBA5"
+   ],
+   "design_row": 6,
+   "importer": {
+    "live_run_v1": {
+     "from": "snapshot",
+     "path": "economy.factories.civilian"
+    }
+   }
+  },
+  {
+   "id": "ind.factories.mil",
+   "version": 1,
+   "domain": "industry",
+   "definition": "military factories the country owns (economy view count; a capacity, not output)",
+   "unit": "count",
+   "kind": "stock",
+   "entity": "country",
+   "visibility": "OWN",
+   "status": "active",
+   "evidence": "live-recorded live1206b",
+   "sources": [
+    {
+     "type": "snapshot",
+     "path": "economy.factories.military"
+    }
+   ],
+   "sampling": "snapshot",
+   "builds": [
+    "B8BF4554-DC8D-3381-B277-9F4E6230CBA5"
+   ],
+   "design_row": 7,
+   "importer": {
+    "live_run_v1": {
+     "from": "snapshot",
+     "path": "economy.factories.military"
+    }
+   }
+  },
+  {
+   "id": "ind.factories.nav",
+   "version": 1,
+   "domain": "industry",
+   "definition": "dockyards the country owns (economy view count; a capacity, not output)",
+   "unit": "count",
+   "kind": "stock",
+   "entity": "country",
+   "visibility": "OWN",
+   "status": "active",
+   "evidence": "live-recorded live1206b",
+   "sources": [
+    {
+     "type": "snapshot",
+     "path": "economy.factories.naval"
+    }
+   ],
+   "sampling": "snapshot",
+   "builds": [
+    "B8BF4554-DC8D-3381-B277-9F4E6230CBA5"
+   ],
+   "design_row": 8,
+   "importer": {
+    "live_run_v1": {
+     "from": "snapshot",
+     "path": "economy.factories.naval"
+    }
+   }
+  },
+  {
+   "id": "ind.civ.on_construction",
+   "version": 1,
+   "domain": "industry",
+   "definition": "civilian factories on construction",
+   "unit": "count",
+   "kind": "stock",
+   "entity": "country",
+   "visibility": "OWN",
+   "status": "active",
+   "evidence": "live-recorded live1206b",
+   "sources": [
+    {
+     "type": "snapshot",
+     "path": "economy.civilian_on_construction"
+    }
+   ],
+   "sampling": "snapshot",
+   "builds": [
+    "B8BF4554-DC8D-3381-B277-9F4E6230CBA5"
+   ],
+   "design_row": 9,
+   "importer": {
+    "live_run_v1": {
+     "from": "snapshot",
+     "path": "economy.civilian_on_construction"
+    }
+   }
+  },
+  {
+   "id": "ind.civ.idle",
+   "version": 1,
+   "domain": "industry",
+   "definition": "idle civilian factories",
+   "unit": "count",
+   "kind": "stock",
+   "entity": "country",
+   "visibility": "OWN",
+   "status": "active",
+   "evidence": "live-recorded live1206b",
+   "sources": [
+    {
+     "type": "snapshot",
+     "path": "economy.civilian_idle"
+    }
+   ],
+   "sampling": "snapshot",
+   "builds": [
+    "B8BF4554-DC8D-3381-B277-9F4E6230CBA5"
+   ],
+   "design_row": 10,
+   "importer": {
+    "live_run_v1": {
+     "from": "snapshot",
+     "path": "economy.civilian_idle"
+    }
+   }
+  },
+  {
+   "id": "ind.civ.consumer_goods",
+   "version": 1,
+   "domain": "industry",
+   "definition": "civilian factories on consumer goods",
+   "unit": "count",
+   "kind": "stock",
+   "entity": "country",
+   "visibility": "OWN",
+   "status": "active",
+   "evidence": "live-recorded live1206b",
+   "sources": [
+    {
+     "type": "snapshot",
+     "path": "economy.consumer_goods"
+    }
+   ],
+   "sampling": "snapshot",
+   "builds": [
+    "B8BF4554-DC8D-3381-B277-9F4E6230CBA5"
+   ],
+   "design_row": 11,
+   "importer": {
+    "live_run_v1": {
+     "from": "snapshot",
+     "path": "economy.consumer_goods"
+    }
+   }
+  },
+  {
+   "id": "ind.civ.traded_est",
+   "version": 1,
+   "domain": "industry",
+   "definition": "civilian factories paid for imports (estimate; trade_civilian is not read)",
+   "unit": "count",
+   "kind": "stock",
+   "entity": "country",
+   "visibility": "OWN",
+   "status": "estimated",
+   "evidence": "live-recorded live1206b (estimate)",
+   "sources": [
+    {
+     "type": "snapshot",
+     "path": "economy.trade_civilian_estimate"
+    }
+   ],
+   "sampling": "snapshot",
+   "builds": [
+    "B8BF4554-DC8D-3381-B277-9F4E6230CBA5"
+   ],
+   "design_row": 12,
+   "importer": {
+    "live_run_v1": {
+     "from": "snapshot",
+     "path": "economy.trade_civilian_estimate"
+    }
+   }
+  },
+  {
+   "id": "ind.mil.on_lines",
+   "version": 1,
+   "domain": "industry",
+   "definition": "military factories active on production lines (computed from the lines)",
+   "unit": "count",
+   "kind": "stock",
+   "entity": "country",
+   "visibility": "OWN",
+   "status": "active",
+   "evidence": "live-recorded live1206b",
+   "sources": [
+    {
+     "type": "snapshot",
+     "path": "production.military_assigned"
+    }
+   ],
+   "sampling": "snapshot",
+   "builds": [
+    "B8BF4554-DC8D-3381-B277-9F4E6230CBA5"
+   ],
+   "design_row": 13,
+   "importer": {
+    "live_run_v1": {
+     "from": "snapshot",
+     "path": "production.military_assigned"
+    }
+   }
+  },
+  {
+   "id": "ind.nav.on_lines",
+   "version": 1,
+   "domain": "industry",
+   "definition": "dockyards active on production lines",
+   "unit": "count",
+   "kind": "stock",
+   "entity": "country",
+   "visibility": "OWN",
+   "status": "active",
+   "evidence": "live-recorded live1206b",
+   "sources": [
+    {
+     "type": "snapshot",
+     "path": "production.naval_assigned"
+    }
+   ],
+   "sampling": "snapshot",
+   "builds": [
+    "B8BF4554-DC8D-3381-B277-9F4E6230CBA5"
+   ],
+   "design_row": 14,
+   "importer": {
+    "live_run_v1": {
+     "from": "snapshot",
+     "path": "production.naval_assigned"
+    }
+   }
+  },
+  {
+   "id": "ind.lines.count",
+   "version": 1,
+   "domain": "industry",
+   "definition": "production lines",
+   "unit": "count",
+   "kind": "stock",
+   "entity": "country",
+   "visibility": "OWN",
+   "status": "active",
+   "evidence": "live-recorded live1206b",
+   "sources": [
+    {
+     "type": "snapshot",
+     "path": "production.line_total"
+    }
+   ],
+   "sampling": "snapshot",
+   "builds": [
+    "B8BF4554-DC8D-3381-B277-9F4E6230CBA5"
+   ],
+   "design_row": 15,
+   "importer": {
+    "live_run_v1": {
+     "from": "snapshot",
+     "path": "production.line_total"
+    }
+   }
+  },
+  {
+   "id": "ind.factory_output_mod",
+   "version": 1,
+   "domain": "industry",
+   "definition": "country factory and dockyard output modifier",
+   "unit": "fraction",
+   "kind": "stock",
+   "entity": "country",
+   "visibility": "OWN",
+   "status": "needs_binding",
+   "evidence": "no_source",
+   "sources": [
+    {
+     "type": "native",
+     "path": "country modifier table id unknown"
+    }
+   ],
+   "sampling": "snapshot",
+   "builds": [],
+   "design_row": 16
+  },
+  {
+   "id": "ind.energy.balance",
+   "version": 1,
+   "domain": "industry",
+   "definition": "energy produced minus used; powered share",
+   "unit": "energy",
+   "kind": "stock",
+   "entity": "country",
+   "visibility": "OWN",
+   "status": "needs_binding",
+   "evidence": "no_source",
+   "sources": [
+    {
+     "type": "native",
+     "path": "1.20 energy"
+    }
+   ],
+   "sampling": "snapshot",
+   "builds": [],
+   "design_row": 17
+  },
+  {
+   "id": "line.factories",
+   "version": 1,
+   "domain": "production",
+   "definition": "active factories on the lines of one equipment (sum over its lines)",
+   "unit": "count",
+   "kind": "stock",
+   "entity": "equipment",
+   "visibility": "OWN",
+   "status": "active",
+   "evidence": "live-recorded live1206b",
+   "sources": [
+    {
+     "type": "snapshot",
+     "path": "production.lines[].factories"
+    }
+   ],
+   "sampling": "snapshot",
+   "builds": [
+    "B8BF4554-DC8D-3381-B277-9F4E6230CBA5"
+   ],
+   "design_row": 18,
+   "importer": {
+    "live_run_v1": {
+     "from": "snapshot",
+     "each": "production.lines",
+     "key": "equipment",
+     "entity": "equipment",
+     "field": "factories",
+     "agg": "sum"
+    }
+   }
+  },
+  {
+   "id": "line.requested",
+   "version": 1,
+   "domain": "production",
+   "definition": "requested factories on the lines of one equipment (sum)",
+   "unit": "count",
+   "kind": "stock",
+   "entity": "equipment",
+   "visibility": "OWN",
+   "status": "active",
+   "evidence": "live-recorded live1206b",
+   "sources": [
+    {
+     "type": "snapshot",
+     "path": "production.lines[].requested"
+    }
+   ],
+   "sampling": "snapshot",
+   "builds": [
+    "B8BF4554-DC8D-3381-B277-9F4E6230CBA5"
+   ],
+   "design_row": 19,
+   "importer": {
+    "live_run_v1": {
+     "from": "snapshot",
+     "each": "production.lines",
+     "key": "equipment",
+     "entity": "equipment",
+     "field": "requested",
+     "agg": "sum"
+    }
+   }
+  },
+  {
+   "id": "line.efficiency",
+   "version": 1,
+   "domain": "production",
+   "definition": "factory-weighted mean production efficiency of one equipment's lines",
+   "unit": "%",
+   "kind": "stock",
+   "entity": "equipment",
+   "visibility": "OWN",
+   "status": "active",
+   "evidence": "live-recorded live1206b + live-claim native/src/production_lines/output.rs:13-21",
+   "sources": [
+    {
+     "type": "snapshot",
+     "path": "production.lines[].efficiency"
+    }
+   ],
+   "sampling": "snapshot",
+   "builds": [
+    "B8BF4554-DC8D-3381-B277-9F4E6230CBA5"
+   ],
+   "design_row": 20,
+   "importer": {
+    "live_run_v1": {
+     "from": "snapshot",
+     "each": "production.lines",
+     "key": "equipment",
+     "entity": "equipment",
+     "field": "efficiency",
+     "agg": "wmean",
+     "weight": "factories"
+    }
+   }
+  },
+  {
+   "id": "line.efficiency_cap",
+   "version": 1,
+   "domain": "production",
+   "definition": "efficiency cap of one equipment's lines (max)",
+   "unit": "%",
+   "kind": "stock",
+   "entity": "equipment",
+   "visibility": "OWN",
+   "status": "active",
+   "evidence": "live-recorded live1206b",
+   "sources": [
+    {
+     "type": "snapshot",
+     "path": "production.lines[].efficiency_cap"
+    }
+   ],
+   "sampling": "snapshot",
+   "builds": [
+    "B8BF4554-DC8D-3381-B277-9F4E6230CBA5"
+   ],
+   "design_row": 21,
+   "importer": {
+    "live_run_v1": {
+     "from": "snapshot",
+     "each": "production.lines",
+     "key": "equipment",
+     "entity": "equipment",
+     "field": "efficiency_cap",
+     "agg": "max"
+    }
+   }
+  },
+  {
+   "id": "line.units_per_day",
+   "version": 1,
+   "domain": "production",
+   "definition": "units per day of one equipment's lines (sum)",
+   "unit": "units/day",
+   "kind": "flow",
+   "entity": "equipment",
+   "visibility": "OWN",
+   "status": "active",
+   "evidence": "live-recorded live1206b",
+   "sources": [
+    {
+     "type": "snapshot",
+     "path": "production.lines[].units_per_day"
+    }
+   ],
+   "sampling": "snapshot",
+   "builds": [
+    "B8BF4554-DC8D-3381-B277-9F4E6230CBA5"
+   ],
+   "design_row": 22,
+   "importer": {
+    "live_run_v1": {
+     "from": "snapshot",
+     "each": "production.lines",
+     "key": "equipment",
+     "entity": "equipment",
+     "field": "units_per_day",
+     "agg": "sum"
+    }
+   }
+  },
+  {
+   "id": "line.ic",
+   "version": 1,
+   "domain": "production",
+   "definition": "daily IC delivered to one equipment's lines (sum of ic_last_day)",
+   "unit": "IC/day",
+   "kind": "flow",
+   "entity": "equipment",
+   "visibility": "OWN",
+   "status": "active",
+   "evidence": "live-recorded live1206b calls.jsonl",
+   "sources": [
+    {
+     "type": "tool",
+     "path": "hoi4_production_lines lines[].output.ic_last_day"
+    }
+   ],
+   "sampling": "per_call",
+   "builds": [
+    "B8BF4554-DC8D-3381-B277-9F4E6230CBA5"
+   ],
+   "design_row": 23,
+   "importer": {
+    "live_run_v1": {
+     "from": "calls",
+     "tool": "hoi4_production_lines",
+     "derive": "line_ic",
+     "entity": "equipment",
+     "path": "body.lines[].output.ic_last_day by equipment_id"
+    }
+   }
+  },
+  {
+   "id": "line.unit_cost",
+   "version": 1,
+   "domain": "production",
+   "definition": "IC per unit of a line",
+   "unit": "IC",
+   "kind": "state",
+   "entity": "equipment",
+   "visibility": "OWN",
+   "status": "active",
+   "evidence": "live-recorded live1206b calls.jsonl",
+   "sources": [
+    {
+     "type": "tool",
+     "path": "hoi4_production_lines lines[].output.unit_cost"
+    }
+   ],
+   "sampling": "per_call",
+   "builds": [
+    "B8BF4554-DC8D-3381-B277-9F4E6230CBA5"
+   ],
+   "design_row": 24
+  },
+  {
+   "id": "con.queue",
+   "version": 1,
+   "domain": "construction",
+   "definition": "construction projects queued",
+   "unit": "count",
+   "kind": "stock",
+   "entity": "country",
+   "visibility": "OWN",
+   "status": "active",
+   "evidence": "live-recorded live1206b",
+   "sources": [
+    {
+     "type": "snapshot",
+     "path": "construction.queued"
+    }
+   ],
+   "sampling": "snapshot",
+   "builds": [
+    "B8BF4554-DC8D-3381-B277-9F4E6230CBA5"
+   ],
+   "design_row": 25,
+   "importer": {
+    "live_run_v1": {
+     "from": "snapshot",
+     "path": "construction.queued"
+    }
+   }
+  },
+  {
+   "id": "con.factories_working",
+   "version": 1,
+   "domain": "construction",
+   "definition": "civilian factories working on construction lines",
+   "unit": "count",
+   "kind": "stock",
+   "entity": "country",
+   "visibility": "OWN",
+   "status": "active",
+   "evidence": "live-recorded live1206b",
+   "sources": [
+    {
+     "type": "snapshot",
+     "path": "construction.factories_working"
+    }
+   ],
+   "sampling": "snapshot",
+   "builds": [
+    "B8BF4554-DC8D-3381-B277-9F4E6230CBA5"
+   ],
+   "design_row": 26,
+   "importer": {
+    "live_run_v1": {
+     "from": "snapshot",
+     "path": "construction.factories_working"
+    }
+   }
+  },
+  {
+   "id": "con.progress",
+   "version": 1,
+   "domain": "construction",
+   "definition": "progress of one construction project",
+   "unit": "0..1",
+   "kind": "stock",
+   "entity": "state",
+   "visibility": "OWN",
+   "status": "active",
+   "evidence": "live-recorded live1206b",
+   "sources": [
+    {
+     "type": "snapshot",
+     "path": "construction.queue[].progress"
+    }
+   ],
+   "sampling": "snapshot",
+   "builds": [
+    "B8BF4554-DC8D-3381-B277-9F4E6230CBA5"
+   ],
+   "design_row": 27
+  },
+  {
+   "id": "con.completed",
+   "version": 1,
+   "domain": "construction",
+   "definition": "buildings completed (derived from snapshot diffs)",
+   "unit": "count",
+   "kind": "event",
+   "entity": "country",
+   "visibility": "OWN",
+   "status": "estimated",
+   "evidence": "written",
+   "sources": [
+    {
+     "type": "derived",
+     "path": "snapshot diffs"
+    }
+   ],
+   "sampling": "snapshot",
+   "builds": [
+    "B8BF4554-DC8D-3381-B277-9F4E6230CBA5"
+   ],
+   "design_row": 28
+  },
+  {
+   "id": "eq.stockpile",
+   "version": 1,
+   "domain": "equipment",
+   "definition": "equipment in the stockpile per archetype",
+   "unit": "units",
+   "kind": "stock",
+   "entity": "archetype",
+   "visibility": "OWN",
+   "status": "active",
+   "evidence": "live-recorded live1206b",
+   "sources": [
+    {
+     "type": "snapshot",
+     "path": "production.stockpile[].stockpile"
+    }
+   ],
+   "sampling": "snapshot",
+   "builds": [
+    "B8BF4554-DC8D-3381-B277-9F4E6230CBA5"
+   ],
+   "design_row": 29,
+   "importer": {
+    "live_run_v1": {
+     "from": "snapshot",
+     "each": "production.stockpile",
+     "key": "archetype",
+     "entity": "archetype",
+     "field": "stockpile",
+     "agg": "one"
+    }
+   }
+  },
+  {
+   "id": "eq.net",
+   "version": 1,
+   "domain": "equipment",
+   "definition": "net stockpile change per day per archetype",
+   "unit": "units/day",
+   "kind": "flow",
+   "entity": "archetype",
+   "visibility": "OWN",
+   "status": "active",
+   "evidence": "live-recorded live1206b",
+   "sources": [
+    {
+     "type": "snapshot",
+     "path": "production.stockpile[].net_per_day"
+    }
+   ],
+   "sampling": "snapshot",
+   "builds": [
+    "B8BF4554-DC8D-3381-B277-9F4E6230CBA5"
+   ],
+   "design_row": 30,
+   "importer": {
+    "live_run_v1": {
+     "from": "snapshot",
+     "each": "production.stockpile",
+     "key": "archetype",
+     "entity": "archetype",
+     "field": "net_per_day",
+     "agg": "one"
+    }
+   }
+  },
+  {
+   "id": "eq.produced",
+   "version": 1,
+   "domain": "equipment",
+   "definition": "units produced per day per archetype",
+   "unit": "units/day",
+   "kind": "flow",
+   "entity": "archetype",
+   "visibility": "OWN",
+   "status": "active",
+   "evidence": "live-recorded live1206b",
+   "sources": [
+    {
+     "type": "snapshot",
+     "path": "production.stockpile[].produced_per_day"
+    }
+   ],
+   "sampling": "snapshot",
+   "builds": [
+    "B8BF4554-DC8D-3381-B277-9F4E6230CBA5"
+   ],
+   "design_row": 31,
+   "importer": {
+    "live_run_v1": {
+     "from": "snapshot",
+     "each": "production.stockpile",
+     "key": "archetype",
+     "entity": "archetype",
+     "field": "produced_per_day",
+     "agg": "one"
+    }
+   }
+  },
+  {
+   "id": "eq.fielded_short",
+   "version": 1,
+   "domain": "equipment",
+   "definition": "equipment missing in fielded divisions per archetype",
+   "unit": "units",
+   "kind": "stock",
+   "entity": "archetype",
+   "visibility": "OWN",
+   "status": "active",
+   "evidence": "live-recorded live1206b",
+   "sources": [
+    {
+     "type": "snapshot",
+     "path": "production.stockpile[].fielded_short"
+    }
+   ],
+   "sampling": "snapshot",
+   "builds": [
+    "B8BF4554-DC8D-3381-B277-9F4E6230CBA5"
+   ],
+   "design_row": 32,
+   "importer": {
+    "live_run_v1": {
+     "from": "snapshot",
+     "each": "production.stockpile",
+     "key": "archetype",
+     "entity": "archetype",
+     "field": "fielded_short",
+     "agg": "one"
+    }
+   }
+  },
+  {
+   "id": "eq.losses",
+   "version": 1,
+   "domain": "equipment",
+   "definition": "equipment lost per archetype",
+   "unit": "units/day",
+   "kind": "flow",
+   "entity": "archetype",
+   "visibility": "OWN",
+   "status": "no_source",
+   "evidence": "no_source",
+   "sources": [],
+   "sampling": "daily",
+   "builds": [],
+   "design_row": 33
+  },
+  {
+   "id": "res.produced",
+   "version": 1,
+   "domain": "resources",
+   "definition": "resource produced",
+   "unit": "units",
+   "kind": "stock",
+   "entity": "resource",
+   "visibility": "OWN",
+   "status": "active",
+   "evidence": "live-recorded live1206b",
+   "sources": [
+    {
+     "type": "snapshot",
+     "path": "economy.resources.<name>.produced"
+    }
+   ],
+   "sampling": "snapshot",
+   "builds": [
+    "B8BF4554-DC8D-3381-B277-9F4E6230CBA5"
+   ],
+   "design_row": 34,
+   "importer": {
+    "live_run_v1": {
+     "from": "snapshot",
+     "each": "economy.resources",
+     "key": "@key",
+     "entity": "resource",
+     "field": "produced",
+     "agg": "one"
+    }
+   }
+  },
+  {
+   "id": "res.needed",
+   "version": 1,
+   "domain": "resources",
+   "definition": "resource needed",
+   "unit": "units",
+   "kind": "stock",
+   "entity": "resource",
+   "visibility": "OWN",
+   "status": "active",
+   "evidence": "live-recorded live1206b",
+   "sources": [
+    {
+     "type": "snapshot",
+     "path": "economy.resources.<name>.needed"
+    }
+   ],
+   "sampling": "snapshot",
+   "builds": [
+    "B8BF4554-DC8D-3381-B277-9F4E6230CBA5"
+   ],
+   "design_row": 35,
+   "importer": {
+    "live_run_v1": {
+     "from": "snapshot",
+     "each": "economy.resources",
+     "key": "@key",
+     "entity": "resource",
+     "field": "needed",
+     "agg": "one"
+    }
+   }
+  },
+  {
+   "id": "res.balance",
+   "version": 1,
+   "domain": "resources",
+   "definition": "resource balance",
+   "unit": "units",
+   "kind": "stock",
+   "entity": "resource",
+   "visibility": "OWN",
+   "status": "active",
+   "evidence": "live-recorded live1206b",
+   "sources": [
+    {
+     "type": "snapshot",
+     "path": "economy.resources.<name>.balance"
+    }
+   ],
+   "sampling": "snapshot",
+   "builds": [
+    "B8BF4554-DC8D-3381-B277-9F4E6230CBA5"
+   ],
+   "design_row": 36,
+   "importer": {
+    "live_run_v1": {
+     "from": "snapshot",
+     "each": "economy.resources",
+     "key": "@key",
+     "entity": "resource",
+     "field": "balance",
+     "agg": "one"
+    }
+   }
+  },
+  {
+   "id": "res.imported",
+   "version": 1,
+   "domain": "resources",
+   "definition": "resource imported (derived from the trade law's export share)",
+   "unit": "units",
+   "kind": "stock",
+   "entity": "resource",
+   "visibility": "OWN",
+   "status": "estimated",
+   "evidence": "live-recorded live1206b (estimate)",
+   "sources": [
+    {
+     "type": "snapshot",
+     "path": "economy.resources.<name>.imported"
+    }
+   ],
+   "sampling": "snapshot",
+   "builds": [
+    "B8BF4554-DC8D-3381-B277-9F4E6230CBA5"
+   ],
+   "design_row": 37,
+   "importer": {
+    "live_run_v1": {
+     "from": "snapshot",
+     "each": "economy.resources",
+     "key": "@key",
+     "entity": "resource",
+     "field": "imported",
+     "agg": "one"
+    }
+   }
+  },
+  {
+   "id": "res.exported",
+   "version": 1,
+   "domain": "resources",
+   "definition": "resource exported (derived from the trade law's export share)",
+   "unit": "units",
+   "kind": "stock",
+   "entity": "resource",
+   "visibility": "OWN",
+   "status": "estimated",
+   "evidence": "live-recorded live1206b (estimate)",
+   "sources": [
+    {
+     "type": "snapshot",
+     "path": "economy.resources.<name>.exported"
+    }
+   ],
+   "sampling": "snapshot",
+   "builds": [
+    "B8BF4554-DC8D-3381-B277-9F4E6230CBA5"
+   ],
+   "design_row": 38,
+   "importer": {
+    "live_run_v1": {
+     "from": "snapshot",
+     "each": "economy.resources",
+     "key": "@key",
+     "entity": "resource",
+     "field": "exported",
+     "agg": "one"
+    }
+   }
+  },
+  {
+   "id": "res.shortages",
+   "version": 1,
+   "domain": "resources",
+   "definition": "production lines short of a resource",
+   "unit": "count",
+   "kind": "stock",
+   "entity": "country",
+   "visibility": "OWN",
+   "status": "active",
+   "evidence": "live-recorded live1206b",
+   "sources": [
+    {
+     "type": "snapshot",
+     "path": "production.resource_shortages"
+    }
+   ],
+   "sampling": "snapshot",
+   "builds": [
+    "B8BF4554-DC8D-3381-B277-9F4E6230CBA5"
+   ],
+   "design_row": 39,
+   "importer": {
+    "live_run_v1": {
+     "from": "snapshot",
+     "path": "production.resource_shortages",
+     "op": "len"
+    }
+   }
+  },
+  {
+   "id": "fuel.stock",
+   "version": 1,
+   "domain": "resources",
+   "definition": "fuel in stock",
+   "unit": "units",
+   "kind": "stock",
+   "entity": "country",
+   "visibility": "OWN",
+   "status": "active",
+   "evidence": "live-recorded live1206b",
+   "sources": [
+    {
+     "type": "snapshot",
+     "path": "economy.fuel.stock"
+    }
+   ],
+   "sampling": "snapshot",
+   "builds": [
+    "B8BF4554-DC8D-3381-B277-9F4E6230CBA5"
+   ],
+   "design_row": 40,
+   "importer": {
+    "live_run_v1": {
+     "from": "snapshot",
+     "path": "economy.fuel.stock"
+    }
+   }
+  },
+  {
+   "id": "fuel.capacity",
+   "version": 1,
+   "domain": "resources",
+   "definition": "fuel capacity",
+   "unit": "units",
+   "kind": "stock",
+   "entity": "country",
+   "visibility": "OWN",
+   "status": "active",
+   "evidence": "live-recorded live1206b",
+   "sources": [
+    {
+     "type": "snapshot",
+     "path": "economy.fuel.capacity"
+    }
+   ],
+   "sampling": "snapshot",
+   "builds": [
+    "B8BF4554-DC8D-3381-B277-9F4E6230CBA5"
+   ],
+   "design_row": 41,
+   "importer": {
+    "live_run_v1": {
+     "from": "snapshot",
+     "path": "economy.fuel.capacity"
+    }
+   }
+  },
+  {
+   "id": "trade.deals",
+   "version": 1,
+   "domain": "resources",
+   "definition": "trade deals per resource and partner",
+   "unit": "list",
+   "kind": "state",
+   "entity": "country",
+   "visibility": "OWN",
+   "status": "no_source",
+   "evidence": "no_source",
+   "sources": [],
+   "sampling": "snapshot",
+   "builds": [],
+   "design_row": 42
+  },
+  {
+   "id": "convoys.total",
+   "version": 1,
+   "domain": "navy",
+   "definition": "convoys",
+   "unit": "count",
+   "kind": "stock",
+   "entity": "country",
+   "visibility": "OWN",
+   "status": "active",
+   "evidence": "live-recorded live1206b",
+   "sources": [
+    {
+     "type": "snapshot",
+     "path": "navy.convoys.total"
+    }
+   ],
+   "sampling": "snapshot",
+   "builds": [
+    "B8BF4554-DC8D-3381-B277-9F4E6230CBA5"
+   ],
+   "design_row": 43,
+   "importer": {
+    "live_run_v1": {
+     "from": "snapshot",
+     "path": "navy.convoys.total"
+    }
+   }
+  },
+  {
+   "id": "convoys.in_use",
+   "version": 1,
+   "domain": "navy",
+   "definition": "convoys in use",
+   "unit": "count",
+   "kind": "stock",
+   "entity": "country",
+   "visibility": "OWN",
+   "status": "active",
+   "evidence": "live-recorded live1206b",
+   "sources": [
+    {
+     "type": "snapshot",
+     "path": "navy.convoys.in_use"
+    }
+   ],
+   "sampling": "snapshot",
+   "builds": [
+    "B8BF4554-DC8D-3381-B277-9F4E6230CBA5"
+   ],
+   "design_row": 44,
+   "importer": {
+    "live_run_v1": {
+     "from": "snapshot",
+     "path": "navy.convoys.in_use"
+    }
+   }
+  },
+  {
+   "id": "convoys.lost",
+   "version": 1,
+   "domain": "navy",
+   "definition": "convoys sunk",
+   "unit": "count",
+   "kind": "counter",
+   "entity": "country",
+   "visibility": "OWN",
+   "status": "no_source",
+   "evidence": "no_source",
+   "sources": [],
+   "sampling": "snapshot",
+   "builds": [],
+   "design_row": 45
+  },
+  {
+   "id": "mp.available",
+   "version": 1,
+   "domain": "manpower",
+   "definition": "manpower pool",
+   "unit": "people",
+   "kind": "stock",
+   "entity": "country",
+   "visibility": "OWN",
+   "status": "active",
+   "evidence": "live-recorded live1206b",
+   "sources": [
+    {
+     "type": "snapshot",
+     "path": "politics.manpower"
+    }
+   ],
+   "sampling": "snapshot",
+   "builds": [
+    "B8BF4554-DC8D-3381-B277-9F4E6230CBA5"
+   ],
+   "design_row": 46,
+   "importer": {
+    "live_run_v1": {
+     "from": "snapshot",
+     "path": "politics.manpower"
+    }
+   }
+  },
+  {
+   "id": "mp.population",
+   "version": 1,
+   "domain": "manpower",
+   "definition": "population",
+   "unit": "people",
+   "kind": "stock",
+   "entity": "country",
+   "visibility": "OWN",
+   "status": "no_source",
+   "evidence": "no_source",
+   "sources": [],
+   "sampling": "snapshot",
+   "builds": [],
+   "design_row": 47
+  },
+  {
+   "id": "law.conscription",
+   "version": 1,
+   "domain": "politics",
+   "definition": "conscription law",
+   "unit": "key",
+   "kind": "state",
+   "entity": "country",
+   "visibility": "OWN",
+   "status": "active",
+   "evidence": "live-recorded live1206b",
+   "sources": [
+    {
+     "type": "snapshot",
+     "path": "politics.laws.conscription"
+    }
+   ],
+   "sampling": "snapshot",
+   "builds": [
+    "B8BF4554-DC8D-3381-B277-9F4E6230CBA5"
+   ],
+   "design_row": 48
+  },
+  {
+   "id": "law.economy",
+   "version": 1,
+   "domain": "politics",
+   "definition": "economy law",
+   "unit": "key",
+   "kind": "state",
+   "entity": "country",
+   "visibility": "OWN",
+   "status": "active",
+   "evidence": "live-recorded live1206b",
+   "sources": [
+    {
+     "type": "snapshot",
+     "path": "politics.laws.economy"
+    }
+   ],
+   "sampling": "snapshot",
+   "builds": [
+    "B8BF4554-DC8D-3381-B277-9F4E6230CBA5"
+   ],
+   "design_row": 49
+  },
+  {
+   "id": "law.trade",
+   "version": 1,
+   "domain": "politics",
+   "definition": "trade law",
+   "unit": "key",
+   "kind": "state",
+   "entity": "country",
+   "visibility": "OWN",
+   "status": "active",
+   "evidence": "live-recorded live1206b",
+   "sources": [
+    {
+     "type": "snapshot",
+     "path": "politics.laws.trade"
+    }
+   ],
+   "sampling": "snapshot",
+   "builds": [
+    "B8BF4554-DC8D-3381-B277-9F4E6230CBA5"
+   ],
+   "design_row": 50
+  },
+  {
+   "id": "land.divisions",
+   "version": 1,
+   "domain": "land",
+   "definition": "divisions",
+   "unit": "count",
+   "kind": "stock",
+   "entity": "country",
+   "visibility": "OWN",
+   "status": "active",
+   "evidence": "live-recorded live1206b",
+   "sources": [
+    {
+     "type": "snapshot",
+     "path": "land.division_count"
+    }
+   ],
+   "sampling": "snapshot",
+   "builds": [
+    "B8BF4554-DC8D-3381-B277-9F4E6230CBA5"
+   ],
+   "design_row": 51,
+   "importer": {
+    "live_run_v1": {
+     "from": "snapshot",
+     "path": "land.division_count"
+    }
+   }
+  },
+  {
+   "id": "div.strength",
+   "version": 1,
+   "domain": "land",
+   "definition": "division strength",
+   "unit": "0..1",
+   "kind": "stock",
+   "entity": "division",
+   "visibility": "OWN",
+   "status": "active",
+   "evidence": "live-recorded live1206b",
+   "sources": [
+    {
+     "type": "snapshot",
+     "path": "land.divisions[].strength"
+    }
+   ],
+   "sampling": "snapshot",
+   "builds": [
+    "B8BF4554-DC8D-3381-B277-9F4E6230CBA5"
+   ],
+   "design_row": 52,
+   "importer": {
+    "live_run_v1": {
+     "from": "snapshot",
+     "each": "land.divisions",
+     "key": "id",
+     "entity": "division",
+     "field": "strength",
+     "agg": "one"
+    }
+   }
+  },
+  {
+   "id": "div.org",
+   "version": 1,
+   "domain": "land",
+   "definition": "division organisation",
+   "unit": "points",
+   "kind": "stock",
+   "entity": "division",
+   "visibility": "OWN",
+   "status": "active",
+   "evidence": "live-recorded live1206b",
+   "sources": [
+    {
+     "type": "snapshot",
+     "path": "land.divisions[].organisation"
+    }
+   ],
+   "sampling": "snapshot",
+   "builds": [
+    "B8BF4554-DC8D-3381-B277-9F4E6230CBA5"
+   ],
+   "design_row": 53,
+   "importer": {
+    "live_run_v1": {
+     "from": "snapshot",
+     "each": "land.divisions",
+     "key": "id",
+     "entity": "division",
+     "field": "organisation",
+     "agg": "one"
+    }
+   }
+  },
+  {
+   "id": "div.supply",
+   "version": 1,
+   "domain": "land",
+   "definition": "division supply",
+   "unit": "%",
+   "kind": "stock",
+   "entity": "division",
+   "visibility": "OWN",
+   "status": "active",
+   "evidence": "live-recorded live1206b",
+   "sources": [
+    {
+     "type": "snapshot",
+     "path": "land.divisions[].supply"
+    }
+   ],
+   "sampling": "snapshot",
+   "builds": [
+    "B8BF4554-DC8D-3381-B277-9F4E6230CBA5"
+   ],
+   "design_row": 54,
+   "importer": {
+    "live_run_v1": {
+     "from": "snapshot",
+     "each": "land.divisions",
+     "key": "id",
+     "entity": "division",
+     "field": "supply",
+     "agg": "one"
+    }
+   }
+  },
+  {
+   "id": "div.equipment_fill",
+   "version": 1,
+   "domain": "land",
+   "definition": "division equipment fill",
+   "unit": "0..1",
+   "kind": "stock",
+   "entity": "division",
+   "visibility": "OWN",
+   "status": "active",
+   "evidence": "live-recorded live1206b",
+   "sources": [
+    {
+     "type": "snapshot",
+     "path": "land.divisions[].equipment_fill"
+    }
+   ],
+   "sampling": "snapshot",
+   "builds": [
+    "B8BF4554-DC8D-3381-B277-9F4E6230CBA5"
+   ],
+   "design_row": 55,
+   "importer": {
+    "live_run_v1": {
+     "from": "snapshot",
+     "each": "land.divisions",
+     "key": "id",
+     "entity": "division",
+     "field": "equipment_fill",
+     "agg": "one"
+    }
+   }
+  },
+  {
+   "id": "div.experience",
+   "version": 1,
+   "domain": "land",
+   "definition": "division experience, entrenchment, own planning",
+   "unit": "mixed",
+   "kind": "stock",
+   "entity": "division",
+   "visibility": "OWN",
+   "status": "no_source",
+   "evidence": "no_source",
+   "sources": [],
+   "sampling": "snapshot",
+   "builds": [],
+   "design_row": 56
+  },
+  {
+   "id": "army.divisions",
+   "version": 1,
+   "domain": "land",
+   "definition": "divisions per army",
+   "unit": "count",
+   "kind": "stock",
+   "entity": "army",
+   "visibility": "OWN",
+   "status": "active",
+   "evidence": "live-recorded live1206b",
+   "sources": [
+    {
+     "type": "snapshot",
+     "path": "land.armies[].divisions"
+    }
+   ],
+   "sampling": "snapshot",
+   "builds": [
+    "B8BF4554-DC8D-3381-B277-9F4E6230CBA5"
+   ],
+   "design_row": 57,
+   "importer": {
+    "live_run_v1": {
+     "from": "snapshot",
+     "each": "land.armies",
+     "key": "army",
+     "entity": "army",
+     "field": "divisions",
+     "agg": "one"
+    }
+   }
+  },
+  {
+   "id": "army.org_mean",
+   "version": 1,
+   "domain": "land",
+   "definition": "mean organisation of an army",
+   "unit": "points",
+   "kind": "stock",
+   "entity": "army",
+   "visibility": "OWN",
+   "status": "active",
+   "evidence": "live-recorded live1206b",
+   "sources": [
+    {
+     "type": "snapshot",
+     "path": "land.armies[].organisation_mean"
+    }
+   ],
+   "sampling": "snapshot",
+   "builds": [
+    "B8BF4554-DC8D-3381-B277-9F4E6230CBA5"
+   ],
+   "design_row": 58,
+   "importer": {
+    "live_run_v1": {
+     "from": "snapshot",
+     "each": "land.armies",
+     "key": "army",
+     "entity": "army",
+     "field": "organisation_mean",
+     "agg": "one"
+    }
+   }
+  },
+  {
+   "id": "army.supply_mean",
+   "version": 1,
+   "domain": "land",
+   "definition": "mean supply of an army's divisions",
+   "unit": "%",
+   "kind": "stock",
+   "entity": "army",
+   "visibility": "OWN",
+   "status": "active",
+   "evidence": "live-recorded live1206b",
+   "sources": [
+    {
+     "type": "snapshot",
+     "path": "land.armies[].supply_mean"
+    }
+   ],
+   "sampling": "snapshot",
+   "builds": [
+    "B8BF4554-DC8D-3381-B277-9F4E6230CBA5"
+   ],
+   "design_row": 59,
+   "importer": {
+    "live_run_v1": {
+     "from": "snapshot",
+     "each": "land.armies",
+     "key": "army",
+     "entity": "army",
+     "field": "supply_mean",
+     "agg": "one"
+    }
+   }
+  },
+  {
+   "id": "army.supply_lowest",
+   "version": 1,
+   "domain": "land",
+   "definition": "lowest supply of an army's divisions",
+   "unit": "%",
+   "kind": "stock",
+   "entity": "army",
+   "visibility": "OWN",
+   "status": "active",
+   "evidence": "live-recorded live1206b",
+   "sources": [
+    {
+     "type": "snapshot",
+     "path": "land.armies[].supply_lowest"
+    }
+   ],
+   "sampling": "snapshot",
+   "builds": [
+    "B8BF4554-DC8D-3381-B277-9F4E6230CBA5"
+   ],
+   "design_row": 59,
+   "importer": {
+    "live_run_v1": {
+     "from": "snapshot",
+     "each": "land.armies",
+     "key": "army",
+     "entity": "army",
+     "field": "supply_lowest",
+     "agg": "one"
+    }
+   }
+  },
+  {
+   "id": "army.planning",
+   "version": 1,
+   "domain": "land",
+   "definition": "battle plan planning min/mean/max",
+   "unit": "%",
+   "kind": "stock",
+   "entity": "army",
+   "visibility": "OWN",
+   "status": "active",
+   "evidence": "live-recorded live1206b",
+   "sources": [
+    {
+     "type": "snapshot",
+     "path": "land.armies[].planning"
+    }
+   ],
+   "sampling": "snapshot",
+   "builds": [
+    "B8BF4554-DC8D-3381-B277-9F4E6230CBA5"
+   ],
+   "design_row": 60
+  },
+  {
+   "id": "army.executing",
+   "version": 1,
+   "domain": "land",
+   "definition": "battle plan executing",
+   "unit": "bool",
+   "kind": "state",
+   "entity": "army",
+   "visibility": "OWN",
+   "status": "active",
+   "evidence": "live-recorded live1206b",
+   "sources": [
+    {
+     "type": "snapshot",
+     "path": "land.armies[].executing"
+    }
+   ],
+   "sampling": "snapshot",
+   "builds": [
+    "B8BF4554-DC8D-3381-B277-9F4E6230CBA5"
+   ],
+   "design_row": 61
+  },
+  {
+   "id": "templates.count",
+   "version": 1,
+   "domain": "land",
+   "definition": "division templates",
+   "unit": "count",
+   "kind": "stock",
+   "entity": "country",
+   "visibility": "OWN",
+   "status": "active",
+   "evidence": "live-recorded live1206b",
+   "sources": [
+    {
+     "type": "snapshot",
+     "path": "templates"
+    }
+   ],
+   "sampling": "snapshot",
+   "builds": [
+    "B8BF4554-DC8D-3381-B277-9F4E6230CBA5"
+   ],
+   "design_row": 62,
+   "importer": {
+    "live_run_v1": {
+     "from": "snapshot",
+     "path": "templates",
+     "op": "len"
+    }
+   }
+  },
+  {
+   "id": "template.composition",
+   "version": 1,
+   "domain": "land",
+   "definition": "battalions per template",
+   "unit": "list",
+   "kind": "state",
+   "entity": "country",
+   "visibility": "OWN",
+   "status": "active",
+   "evidence": "written",
+   "sources": [
+    {
+     "type": "tool",
+     "path": "hoi4_template_get"
+    }
+   ],
+   "sampling": "per_call",
+   "builds": [
+    "B8BF4554-DC8D-3381-B277-9F4E6230CBA5"
+   ],
+   "design_row": 63
+  },
+  {
+   "id": "cmd.commanders",
+   "version": 1,
+   "domain": "land",
+   "definition": "commanders, skill, traits",
+   "unit": "list",
+   "kind": "state",
+   "entity": "country",
+   "visibility": "OWN",
+   "status": "active",
+   "evidence": "live-recorded live1206b",
+   "sources": [
+    {
+     "type": "snapshot",
+     "path": "leaders.commanders[]"
+    }
+   ],
+   "sampling": "snapshot",
+   "builds": [
+    "B8BF4554-DC8D-3381-B277-9F4E6230CBA5"
+   ],
+   "design_row": 64
+  },
+  {
+   "id": "cmd.unled_armies",
+   "version": 1,
+   "domain": "land",
+   "definition": "armies without commander",
+   "unit": "count",
+   "kind": "stock",
+   "entity": "country",
+   "visibility": "OWN",
+   "status": "active",
+   "evidence": "live-recorded live1206b",
+   "sources": [
+    {
+     "type": "snapshot",
+     "path": "leaders.without_commander"
+    }
+   ],
+   "sampling": "snapshot",
+   "builds": [
+    "B8BF4554-DC8D-3381-B277-9F4E6230CBA5"
+   ],
+   "design_row": 65
+  },
+  {
+   "id": "xp.army",
+   "version": 1,
+   "domain": "doctrine",
+   "definition": "army experience",
+   "unit": "xp",
+   "kind": "stock",
+   "entity": "country",
+   "visibility": "OWN",
+   "status": "active",
+   "evidence": "live-recorded live1206b",
+   "sources": [
+    {
+     "type": "snapshot",
+     "path": "doctrines.experience.army"
+    }
+   ],
+   "sampling": "snapshot",
+   "builds": [
+    "B8BF4554-DC8D-3381-B277-9F4E6230CBA5"
+   ],
+   "design_row": 66,
+   "importer": {
+    "live_run_v1": {
+     "from": "snapshot",
+     "path": "doctrines.experience.army"
+    }
+   }
+  },
+  {
+   "id": "xp.air",
+   "version": 1,
+   "domain": "doctrine",
+   "definition": "air experience",
+   "unit": "xp",
+   "kind": "stock",
+   "entity": "country",
+   "visibility": "OWN",
+   "status": "active",
+   "evidence": "live-recorded live1206b",
+   "sources": [
+    {
+     "type": "snapshot",
+     "path": "doctrines.experience.air"
+    }
+   ],
+   "sampling": "snapshot",
+   "builds": [
+    "B8BF4554-DC8D-3381-B277-9F4E6230CBA5"
+   ],
+   "design_row": 67,
+   "importer": {
+    "live_run_v1": {
+     "from": "snapshot",
+     "path": "doctrines.experience.air"
+    }
+   }
+  },
+  {
+   "id": "xp.navy",
+   "version": 1,
+   "domain": "doctrine",
+   "definition": "navy experience",
+   "unit": "xp",
+   "kind": "stock",
+   "entity": "country",
+   "visibility": "OWN",
+   "status": "active",
+   "evidence": "live-recorded live1206b",
+   "sources": [
+    {
+     "type": "snapshot",
+     "path": "doctrines.experience.navy"
+    }
+   ],
+   "sampling": "snapshot",
+   "builds": [
+    "B8BF4554-DC8D-3381-B277-9F4E6230CBA5"
+   ],
+   "design_row": 68,
+   "importer": {
+    "live_run_v1": {
+     "from": "snapshot",
+     "path": "doctrines.experience.navy"
+    }
+   }
+  },
+  {
+   "id": "pol.command_power",
+   "version": 1,
+   "domain": "politics",
+   "definition": "command power",
+   "unit": "points",
+   "kind": "stock",
+   "entity": "country",
+   "visibility": "OWN",
+   "status": "active",
+   "evidence": "live-recorded live1206b",
+   "sources": [
+    {
+     "type": "snapshot",
+     "path": "politics.command_power"
+    }
+   ],
+   "sampling": "snapshot",
+   "builds": [
+    "B8BF4554-DC8D-3381-B277-9F4E6230CBA5"
+   ],
+   "design_row": 69,
+   "importer": {
+    "live_run_v1": {
+     "from": "snapshot",
+     "path": "politics.command_power"
+    }
+   }
+  },
+  {
+   "id": "air.aircraft",
+   "version": 1,
+   "domain": "air",
+   "definition": "aircraft in wings",
+   "unit": "count",
+   "kind": "stock",
+   "entity": "country",
+   "visibility": "OWN",
+   "status": "active",
+   "evidence": "live-recorded live1206b",
+   "sources": [
+    {
+     "type": "snapshot",
+     "path": "air.aircraft_total"
+    }
+   ],
+   "sampling": "snapshot",
+   "builds": [
+    "B8BF4554-DC8D-3381-B277-9F4E6230CBA5"
+   ],
+   "design_row": 70,
+   "importer": {
+    "live_run_v1": {
+     "from": "snapshot",
+     "path": "air.aircraft_total"
+    }
+   }
+  },
+  {
+   "id": "wing.aircraft",
+   "version": 1,
+   "domain": "air",
+   "definition": "aircraft per wing",
+   "unit": "count",
+   "kind": "stock",
+   "entity": "wing",
+   "visibility": "OWN",
+   "status": "active",
+   "evidence": "live-recorded live1206b",
+   "sources": [
+    {
+     "type": "snapshot",
+     "path": "air.wings[].aircraft"
+    }
+   ],
+   "sampling": "snapshot",
+   "builds": [
+    "B8BF4554-DC8D-3381-B277-9F4E6230CBA5"
+   ],
+   "design_row": 71,
+   "importer": {
+    "live_run_v1": {
+     "from": "snapshot",
+     "each": "air.wings",
+     "key": "wing",
+     "entity": "wing",
+     "field": "aircraft",
+     "agg": "one"
+    }
+   }
+  },
+  {
+   "id": "air.region.aircraft",
+   "version": 1,
+   "domain": "air",
+   "definition": "own aircraft per strategic region, by mission",
+   "unit": "count",
+   "kind": "stock",
+   "entity": "region",
+   "visibility": "OWN",
+   "status": "active",
+   "evidence": "live-recorded live1206b",
+   "sources": [
+    {
+     "type": "snapshot",
+     "path": "air.regions{}.aircraft"
+    }
+   ],
+   "sampling": "snapshot",
+   "builds": [
+    "B8BF4554-DC8D-3381-B277-9F4E6230CBA5"
+   ],
+   "design_row": 72
+  },
+  {
+   "id": "air.idle_wings",
+   "version": 1,
+   "domain": "air",
+   "definition": "wings without mission or region",
+   "unit": "count",
+   "kind": "stock",
+   "entity": "country",
+   "visibility": "OWN",
+   "status": "active",
+   "evidence": "live-recorded live1206b",
+   "sources": [
+    {
+     "type": "snapshot",
+     "path": "air.wings_without_mission"
+    }
+   ],
+   "sampling": "snapshot",
+   "builds": [
+    "B8BF4554-DC8D-3381-B277-9F4E6230CBA5"
+   ],
+   "design_row": 73
+  },
+  {
+   "id": "air.superiority",
+   "version": 1,
+   "domain": "air",
+   "definition": "air superiority per region (own, enemy)",
+   "unit": "%",
+   "kind": "stock",
+   "entity": "region",
+   "visibility": "SEEN",
+   "status": "no_source",
+   "evidence": "no_source",
+   "sources": [],
+   "sampling": "snapshot",
+   "builds": [],
+   "design_row": 74
+  },
+  {
+   "id": "air.losses",
+   "version": 1,
+   "domain": "air",
+   "definition": "aircraft lost",
+   "unit": "count",
+   "kind": "counter",
+   "entity": "country",
+   "visibility": "OWN",
+   "status": "no_source",
+   "evidence": "no_source",
+   "sources": [],
+   "sampling": "snapshot",
+   "builds": [],
+   "design_row": 75
+  },
+  {
+   "id": "navy.ships",
+   "version": 1,
+   "domain": "navy",
+   "definition": "ships",
+   "unit": "count",
+   "kind": "stock",
+   "entity": "country",
+   "visibility": "OWN",
+   "status": "active",
+   "evidence": "live-recorded live1206b",
+   "sources": [
+    {
+     "type": "snapshot",
+     "path": "navy.ships"
+    }
+   ],
+   "sampling": "snapshot",
+   "builds": [
+    "B8BF4554-DC8D-3381-B277-9F4E6230CBA5"
+   ],
+   "design_row": 76,
+   "importer": {
+    "live_run_v1": {
+     "from": "snapshot",
+     "path": "navy.ships"
+    }
+   }
+  },
+  {
+   "id": "navy.tf_ships",
+   "version": 1,
+   "domain": "navy",
+   "definition": "ships per task force, mission",
+   "unit": "count",
+   "kind": "stock",
+   "entity": "fleet",
+   "visibility": "OWN",
+   "status": "active",
+   "evidence": "live-recorded live1206b",
+   "sources": [
+    {
+     "type": "snapshot",
+     "path": "navy.fleets[].task_forces[]"
+    }
+   ],
+   "sampling": "snapshot",
+   "builds": [
+    "B8BF4554-DC8D-3381-B277-9F4E6230CBA5"
+   ],
+   "design_row": 77
+  },
+  {
+   "id": "navy.dominance",
+   "version": 1,
+   "domain": "navy",
+   "definition": "naval dominance per sea region",
+   "unit": "%",
+   "kind": "stock",
+   "entity": "region",
+   "visibility": "SEEN",
+   "status": "no_source",
+   "evidence": "no_source",
+   "sources": [],
+   "sampling": "snapshot",
+   "builds": [],
+   "design_row": 78
+  },
+  {
+   "id": "navy.losses",
+   "version": 1,
+   "domain": "navy",
+   "definition": "ships lost",
+   "unit": "count",
+   "kind": "counter",
+   "entity": "country",
+   "visibility": "OWN",
+   "status": "no_source",
+   "evidence": "no_source",
+   "sources": [],
+   "sampling": "snapshot",
+   "builds": [],
+   "design_row": 79
+  },
+  {
+   "id": "bat.count",
+   "version": 1,
+   "domain": "war",
+   "definition": "battles the player fights",
+   "unit": "count",
+   "kind": "stock",
+   "entity": "country",
+   "visibility": "OWN",
+   "status": "active",
+   "evidence": "live-recorded live1206b",
+   "sources": [
+    {
+     "type": "snapshot",
+     "path": "battles.count"
+    }
+   ],
+   "sampling": "snapshot",
+   "builds": [
+    "B8BF4554-DC8D-3381-B277-9F4E6230CBA5"
+   ],
+   "design_row": 80,
+   "importer": {
+    "live_run_v1": {
+     "from": "snapshot",
+     "path": "battles.count"
+    }
+   }
+  },
+  {
+   "id": "bat.engaged",
+   "version": 1,
+   "domain": "war",
+   "definition": "own divisions engaged / in reserve",
+   "unit": "count",
+   "kind": "stock",
+   "entity": "country",
+   "visibility": "OWN",
+   "status": "active",
+   "evidence": "live-recorded live1206b",
+   "sources": [
+    {
+     "type": "snapshot",
+     "path": "battles.summary"
+    }
+   ],
+   "sampling": "snapshot",
+   "builds": [
+    "B8BF4554-DC8D-3381-B277-9F4E6230CBA5"
+   ],
+   "design_row": 81
+  },
+  {
+   "id": "bat.org_both",
+   "version": 1,
+   "domain": "war",
+   "definition": "organisation of both sides per battle (the battle view shows both; verify)",
+   "unit": "points",
+   "kind": "stock",
+   "entity": "battle",
+   "visibility": "SEEN",
+   "status": "active",
+   "evidence": "live-recorded live1206b",
+   "sources": [
+    {
+     "type": "snapshot",
+     "path": "battles.list[].our_org,their_org"
+    }
+   ],
+   "sampling": "snapshot",
+   "builds": [
+    "B8BF4554-DC8D-3381-B277-9F4E6230CBA5"
+   ],
+   "design_row": 82
+  },
+  {
+   "id": "war.enemies",
+   "version": 1,
+   "domain": "war",
+   "definition": "countries at war with the player",
+   "unit": "count",
+   "kind": "stock",
+   "entity": "country",
+   "visibility": "OWN",
+   "status": "active",
+   "evidence": "live-recorded live1206b",
+   "sources": [
+    {
+     "type": "snapshot",
+     "path": "wars.enemies"
+    }
+   ],
+   "sampling": "snapshot",
+   "builds": [
+    "B8BF4554-DC8D-3381-B277-9F4E6230CBA5"
+   ],
+   "design_row": 83,
+   "importer": {
+    "live_run_v1": {
+     "from": "snapshot",
+     "path": "wars.enemies",
+     "op": "len"
+    }
+   }
+  },
+  {
+   "id": "war.casualties_own",
+   "version": 1,
+   "domain": "war",
+   "definition": "own casualties in the war with one enemy",
+   "unit": "people",
+   "kind": "cumulative",
+   "entity": "country",
+   "visibility": "OWN",
+   "status": "active",
+   "evidence": "live-recorded live1206b",
+   "sources": [
+    {
+     "type": "snapshot",
+     "path": "wars.per_enemy{}.casualties_own"
+    }
+   ],
+   "sampling": "snapshot",
+   "builds": [
+    "B8BF4554-DC8D-3381-B277-9F4E6230CBA5"
+   ],
+   "design_row": 84,
+   "importer": {
+    "live_run_v1": {
+     "from": "snapshot",
+     "each": "wars.per_enemy",
+     "key": "@key",
+     "entity": "country",
+     "field": "casualties_own",
+     "agg": "one"
+    }
+   }
+  },
+  {
+   "id": "war.casualties_enemy",
+   "version": 1,
+   "domain": "war",
+   "definition": "enemy casualties in the war with one enemy",
+   "unit": "people",
+   "kind": "cumulative",
+   "entity": "country",
+   "visibility": "SEEN",
+   "status": "active",
+   "evidence": "live-recorded live1206b; open: fog check that the war overview shows the same number",
+   "sources": [
+    {
+     "type": "snapshot",
+     "path": "wars.per_enemy{}.casualties_enemy"
+    }
+   ],
+   "sampling": "snapshot",
+   "builds": [
+    "B8BF4554-DC8D-3381-B277-9F4E6230CBA5"
+   ],
+   "design_row": 85,
+   "importer": {
+    "live_run_v1": {
+     "from": "snapshot",
+     "each": "wars.per_enemy",
+     "key": "@key",
+     "entity": "country",
+     "field": "casualties_enemy",
+     "agg": "one"
+    }
+   }
+  },
+  {
+   "id": "war.states_controlled",
+   "version": 1,
+   "domain": "war",
+   "definition": "states the player controls",
+   "unit": "count",
+   "kind": "stock",
+   "entity": "country",
+   "visibility": "OWN",
+   "status": "active",
+   "evidence": "live-recorded live1206b",
+   "sources": [
+    {
+     "type": "snapshot",
+     "path": "wars.states_controlled"
+    }
+   ],
+   "sampling": "snapshot",
+   "builds": [
+    "B8BF4554-DC8D-3381-B277-9F4E6230CBA5"
+   ],
+   "design_row": 86,
+   "importer": {
+    "live_run_v1": {
+     "from": "snapshot",
+     "path": "wars.states_controlled",
+     "op": "len"
+    }
+   }
+  },
+  {
+   "id": "war.own_states_lost",
+   "version": 1,
+   "domain": "war",
+   "definition": "own states controlled by others",
+   "unit": "count",
+   "kind": "stock",
+   "entity": "country",
+   "visibility": "OWN",
+   "status": "active",
+   "evidence": "live-recorded live1206b",
+   "sources": [
+    {
+     "type": "snapshot",
+     "path": "wars.own_states_lost"
+    }
+   ],
+   "sampling": "snapshot",
+   "builds": [
+    "B8BF4554-DC8D-3381-B277-9F4E6230CBA5"
+   ],
+   "design_row": 87,
+   "importer": {
+    "live_run_v1": {
+     "from": "snapshot",
+     "path": "wars.own_states_lost",
+     "op": "len"
+    }
+   }
+  },
+  {
+   "id": "war.province_lost",
+   "version": 1,
+   "domain": "war",
+   "definition": "own province lost",
+   "unit": "event",
+   "kind": "event",
+   "entity": "country",
+   "visibility": "OWN",
+   "status": "active",
+   "evidence": "live-recorded live1206b",
+   "sources": [
+    {
+     "type": "event_log",
+     "path": "decisions.jsonl kind own_province_lost"
+    }
+   ],
+   "sampling": "event",
+   "builds": [
+    "B8BF4554-DC8D-3381-B277-9F4E6230CBA5"
+   ],
+   "design_row": 88
+  },
+  {
+   "id": "war.capitulations",
+   "version": 1,
+   "domain": "war",
+   "definition": "enemies capitulated",
+   "unit": "list",
+   "kind": "event",
+   "entity": "country",
+   "visibility": "OWN",
+   "status": "active",
+   "evidence": "live-recorded live1206b",
+   "sources": [
+    {
+     "type": "snapshot",
+     "path": "wars.capitulated"
+    }
+   ],
+   "sampling": "event",
+   "builds": [
+    "B8BF4554-DC8D-3381-B277-9F4E6230CBA5"
+   ],
+   "design_row": 89
+  },
+  {
+   "id": "war.surrender",
+   "version": 1,
+   "domain": "war",
+   "definition": "surrender progress, own and per enemy; war score",
+   "unit": "%",
+   "kind": "stock",
+   "entity": "country",
+   "visibility": "SEEN",
+   "status": "no_source",
+   "evidence": "no_source",
+   "sources": [
+    {
+     "type": "telemetry_mod",
+     "path": "war lines"
+    }
+   ],
+   "sampling": "snapshot",
+   "builds": [],
+   "design_row": 90
+  },
+  {
+   "id": "war.border_divisions",
+   "version": 1,
+   "domain": "war",
+   "definition": "hostile divisions in border states (OMNI until shown fog-safe)",
+   "unit": "count",
+   "kind": "stock",
+   "entity": "country",
+   "visibility": "OMNI",
+   "status": "active",
+   "evidence": "live-recorded live1206b",
+   "sources": [
+    {
+     "type": "tool",
+     "path": "hoi4_wars borders[].hostile_divisions_in_border_states"
+    }
+   ],
+   "sampling": "per_call",
+   "builds": [
+    "B8BF4554-DC8D-3381-B277-9F4E6230CBA5"
+   ],
+   "design_row": 91
+  },
+  {
+   "id": "encircle.events",
+   "version": 1,
+   "domain": "war",
+   "definition": "divisions encircled (own, enemy)",
+   "unit": "count",
+   "kind": "event",
+   "entity": "country",
+   "visibility": "SEEN",
+   "status": "no_source",
+   "evidence": "no_source",
+   "sources": [],
+   "sampling": "event",
+   "builds": [],
+   "design_row": 92
+  },
+  {
+   "id": "sup.mean",
+   "version": 1,
+   "domain": "supply",
+   "definition": "mean province supply",
+   "unit": "%",
+   "kind": "stock",
+   "entity": "country",
+   "visibility": "OWN",
+   "status": "active",
+   "evidence": "live-recorded live1206b",
+   "sources": [
+    {
+     "type": "snapshot",
+     "path": "stacking.supply_mean"
+    }
+   ],
+   "sampling": "snapshot",
+   "builds": [
+    "B8BF4554-DC8D-3381-B277-9F4E6230CBA5"
+   ],
+   "design_row": 93,
+   "importer": {
+    "live_run_v1": {
+     "from": "snapshot",
+     "path": "stacking.supply_mean"
+    }
+   }
+  },
+  {
+   "id": "sup.lowest",
+   "version": 1,
+   "domain": "supply",
+   "definition": "lowest province supply",
+   "unit": "%",
+   "kind": "stock",
+   "entity": "country",
+   "visibility": "OWN",
+   "status": "active",
+   "evidence": "live-recorded live1206b",
+   "sources": [
+    {
+     "type": "snapshot",
+     "path": "stacking.supply_lowest"
+    }
+   ],
+   "sampling": "snapshot",
+   "builds": [
+    "B8BF4554-DC8D-3381-B277-9F4E6230CBA5"
+   ],
+   "design_row": 93,
+   "importer": {
+    "live_run_v1": {
+     "from": "snapshot",
+     "path": "stacking.supply_lowest"
+    }
+   }
+  },
+  {
+   "id": "sup.bands",
+   "version": 1,
+   "domain": "supply",
+   "definition": "provinces per supply band",
+   "unit": "count",
+   "kind": "stock",
+   "entity": "country",
+   "visibility": "OWN",
+   "status": "active",
+   "evidence": "live-recorded live1206b",
+   "sources": [
+    {
+     "type": "snapshot",
+     "path": "stacking.bands"
+    }
+   ],
+   "sampling": "snapshot",
+   "builds": [
+    "B8BF4554-DC8D-3381-B277-9F4E6230CBA5"
+   ],
+   "design_row": 94
+  },
+  {
+   "id": "sup.hub_capacity",
+   "version": 1,
+   "domain": "supply",
+   "definition": "hub capacity, rail throughput, trucks",
+   "unit": "mixed",
+   "kind": "stock",
+   "entity": "country",
+   "visibility": "OWN",
+   "status": "no_source",
+   "evidence": "no_source",
+   "sources": [],
+   "sampling": "snapshot",
+   "builds": [],
+   "design_row": 95
+  },
+  {
+   "id": "rs.slots_busy",
+   "version": 1,
+   "domain": "research",
+   "definition": "research slots busy",
+   "unit": "count",
+   "kind": "stock",
+   "entity": "country",
+   "visibility": "OWN",
+   "status": "active",
+   "evidence": "live-recorded live1206b",
+   "sources": [
+    {
+     "type": "snapshot",
+     "path": "research.slots"
+    }
+   ],
+   "sampling": "snapshot",
+   "builds": [
+    "B8BF4554-DC8D-3381-B277-9F4E6230CBA5"
+   ],
+   "design_row": 96
+  },
+  {
+   "id": "rs.idle_slots",
+   "version": 1,
+   "domain": "research",
+   "definition": "research slots idle",
+   "unit": "count",
+   "kind": "stock",
+   "entity": "country",
+   "visibility": "OWN",
+   "status": "active",
+   "evidence": "live-recorded live1206b",
+   "sources": [
+    {
+     "type": "snapshot",
+     "path": "research.idle_slots"
+    }
+   ],
+   "sampling": "snapshot",
+   "builds": [
+    "B8BF4554-DC8D-3381-B277-9F4E6230CBA5"
+   ],
+   "design_row": 96,
+   "importer": {
+    "live_run_v1": {
+     "from": "snapshot",
+     "path": "research.idle_slots"
+    }
+   }
+  },
+  {
+   "id": "rs.techs",
+   "version": 1,
+   "domain": "research",
+   "definition": "technologies researched",
+   "unit": "count",
+   "kind": "stock",
+   "entity": "country",
+   "visibility": "OWN",
+   "status": "active",
+   "evidence": "live-claim hoi4_live/telemetry/modgen.py",
+   "sources": [
+    {
+     "type": "telemetry_mod",
+     "path": "kt"
+    }
+   ],
+   "sampling": "snapshot",
+   "builds": [
+    "B8BF4554-DC8D-3381-B277-9F4E6230CBA5"
+   ],
+   "design_row": 97
+  },
+  {
+   "id": "doc.adopted",
+   "version": 1,
+   "domain": "doctrine",
+   "definition": "grand doctrine and sub-doctrines per folder",
+   "unit": "keys",
+   "kind": "state",
+   "entity": "country",
+   "visibility": "OWN",
+   "status": "active",
+   "evidence": "live-recorded live1206b",
+   "sources": [
+    {
+     "type": "snapshot",
+     "path": "doctrines.folders"
+    }
+   ],
+   "sampling": "snapshot",
+   "builds": [
+    "B8BF4554-DC8D-3381-B277-9F4E6230CBA5"
+   ],
+   "design_row": 98
+  },
+  {
+   "id": "focus.current",
+   "version": 1,
+   "domain": "research",
+   "definition": "current national focus",
+   "unit": "key",
+   "kind": "state",
+   "entity": "country",
+   "visibility": "OWN",
+   "status": "active",
+   "evidence": "live-recorded live1206b",
+   "sources": [
+    {
+     "type": "snapshot",
+     "path": "research.focus"
+    }
+   ],
+   "sampling": "snapshot",
+   "builds": [
+    "B8BF4554-DC8D-3381-B277-9F4E6230CBA5"
+   ],
+   "design_row": 99
+  },
+  {
+   "id": "focus.completed",
+   "version": 1,
+   "domain": "research",
+   "definition": "national focus completions",
+   "unit": "event",
+   "kind": "event",
+   "entity": "country",
+   "visibility": "OWN",
+   "status": "active",
+   "evidence": "written",
+   "sources": [
+    {
+     "type": "tool",
+     "path": "hoi4_focus_completed"
+    }
+   ],
+   "sampling": "event",
+   "builds": [
+    "B8BF4554-DC8D-3381-B277-9F4E6230CBA5"
+   ],
+   "design_row": 99
+  },
+  {
+   "id": "sp.projects",
+   "version": 1,
+   "domain": "research",
+   "definition": "special projects, facilities, free scientists",
+   "unit": "count",
+   "kind": "stock",
+   "entity": "country",
+   "visibility": "OWN",
+   "status": "active",
+   "evidence": "live-recorded live1206b",
+   "sources": [
+    {
+     "type": "snapshot",
+     "path": "special_projects"
+    }
+   ],
+   "sampling": "snapshot",
+   "builds": [
+    "B8BF4554-DC8D-3381-B277-9F4E6230CBA5"
+   ],
+   "design_row": 100
+  },
+  {
+   "id": "mio.count",
+   "version": 1,
+   "domain": "industry",
+   "definition": "MIOs listed",
+   "unit": "count",
+   "kind": "stock",
+   "entity": "country",
+   "visibility": "OWN",
+   "status": "active",
+   "evidence": "live-recorded live1206b",
+   "sources": [
+    {
+     "type": "snapshot",
+     "path": "mios.listed"
+    }
+   ],
+   "sampling": "snapshot",
+   "builds": [
+    "B8BF4554-DC8D-3381-B277-9F4E6230CBA5"
+   ],
+   "design_row": 101
+  },
+  {
+   "id": "pol.pp",
+   "version": 1,
+   "domain": "politics",
+   "definition": "political power",
+   "unit": "points",
+   "kind": "stock",
+   "entity": "country",
+   "visibility": "OWN",
+   "status": "active",
+   "evidence": "live-recorded live1206b",
+   "sources": [
+    {
+     "type": "snapshot",
+     "path": "politics.political_power"
+    }
+   ],
+   "sampling": "snapshot",
+   "builds": [
+    "B8BF4554-DC8D-3381-B277-9F4E6230CBA5"
+   ],
+   "design_row": 102,
+   "importer": {
+    "live_run_v1": {
+     "from": "snapshot",
+     "path": "politics.political_power"
+    }
+   }
+  },
+  {
+   "id": "pol.stability",
+   "version": 1,
+   "domain": "politics",
+   "definition": "stability",
+   "unit": "0..1",
+   "kind": "stock",
+   "entity": "country",
+   "visibility": "OWN",
+   "status": "active",
+   "evidence": "live-recorded live1206b",
+   "sources": [
+    {
+     "type": "snapshot",
+     "path": "politics.stability"
+    }
+   ],
+   "sampling": "snapshot",
+   "builds": [
+    "B8BF4554-DC8D-3381-B277-9F4E6230CBA5"
+   ],
+   "design_row": 103,
+   "importer": {
+    "live_run_v1": {
+     "from": "snapshot",
+     "path": "politics.stability"
+    }
+   }
+  },
+  {
+   "id": "pol.war_support",
+   "version": 1,
+   "domain": "politics",
+   "definition": "war support",
+   "unit": "0..1",
+   "kind": "stock",
+   "entity": "country",
+   "visibility": "OWN",
+   "status": "active",
+   "evidence": "live-recorded live1206b",
+   "sources": [
+    {
+     "type": "snapshot",
+     "path": "politics.war_support"
+    }
+   ],
+   "sampling": "snapshot",
+   "builds": [
+    "B8BF4554-DC8D-3381-B277-9F4E6230CBA5"
+   ],
+   "design_row": 104,
+   "importer": {
+    "live_run_v1": {
+     "from": "snapshot",
+     "path": "politics.war_support"
+    }
+   }
+  },
+  {
+   "id": "pol.world_tension",
+   "version": 1,
+   "domain": "politics",
+   "definition": "world tension",
+   "unit": "0..1",
+   "kind": "stock",
+   "entity": "world",
+   "visibility": "SEEN",
+   "status": "active",
+   "evidence": "live-recorded live1206b",
+   "sources": [
+    {
+     "type": "snapshot",
+     "path": "politics.world_tension"
+    }
+   ],
+   "sampling": "snapshot",
+   "builds": [
+    "B8BF4554-DC8D-3381-B277-9F4E6230CBA5"
+   ],
+   "design_row": 105,
+   "importer": {
+    "live_run_v1": {
+     "from": "snapshot",
+     "path": "politics.world_tension",
+     "entity": "world"
+    }
+   }
+  },
+  {
+   "id": "pol.ideas",
+   "version": 1,
+   "domain": "politics",
+   "definition": "national spirits and advisers",
+   "unit": "keys",
+   "kind": "state",
+   "entity": "country",
+   "visibility": "OWN",
+   "status": "active",
+   "evidence": "live-recorded live1206b",
+   "sources": [
+    {
+     "type": "snapshot",
+     "path": "politics.ideas"
+    }
+   ],
+   "sampling": "snapshot",
+   "builds": [
+    "B8BF4554-DC8D-3381-B277-9F4E6230CBA5"
+   ],
+   "design_row": 106
+  },
+  {
+   "id": "pol.pp_gain",
+   "version": 1,
+   "domain": "politics",
+   "definition": "daily political power gain",
+   "unit": "points/day",
+   "kind": "flow",
+   "entity": "country",
+   "visibility": "OWN",
+   "status": "no_source",
+   "evidence": "no_source",
+   "sources": [],
+   "sampling": "daily",
+   "builds": [],
+   "design_row": 107
+  },
+  {
+   "id": "pol.party",
+   "version": 1,
+   "domain": "politics",
+   "definition": "ruling party and popularity",
+   "unit": "%",
+   "kind": "stock",
+   "entity": "country",
+   "visibility": "OWN",
+   "status": "active",
+   "evidence": "live-claim hoi4_live/telemetry/modgen.py",
+   "sources": [
+    {
+     "type": "telemetry_mod",
+     "path": "pol"
+    }
+   ],
+   "sampling": "snapshot",
+   "builds": [
+    "B8BF4554-DC8D-3381-B277-9F4E6230CBA5"
+   ],
+   "design_row": 108
+  },
+  {
+   "id": "dec.taken",
+   "version": 1,
+   "domain": "politics",
+   "definition": "own decisions taken through the executor",
+   "unit": "event",
+   "kind": "event",
+   "entity": "country",
+   "visibility": "OWN",
+   "status": "active",
+   "evidence": "live-recorded live1206b",
+   "sources": [
+    {
+     "type": "event_log",
+     "path": "game-actions.jsonl"
+    }
+   ],
+   "sampling": "event",
+   "builds": [
+    "B8BF4554-DC8D-3381-B277-9F4E6230CBA5"
+   ],
+   "design_row": 109
+  },
+  {
+   "id": "dip.faction",
+   "version": 1,
+   "domain": "diplomacy",
+   "definition": "faction and membership over time",
+   "unit": "keys",
+   "kind": "state",
+   "entity": "country",
+   "visibility": "SEEN",
+   "status": "active",
+   "evidence": "written",
+   "sources": [
+    {
+     "type": "tool",
+     "path": "hoi4_faction_*"
+    },
+    {
+     "type": "telemetry_mod",
+     "path": "fac"
+    }
+   ],
+   "sampling": "snapshot",
+   "builds": [
+    "B8BF4554-DC8D-3381-B277-9F4E6230CBA5"
+   ],
+   "design_row": 110
+  },
+  {
+   "id": "dip.peace_open",
+   "version": 1,
+   "domain": "diplomacy",
+   "definition": "peace conference open",
+   "unit": "bool",
+   "kind": "state",
+   "entity": "country",
+   "visibility": "OWN",
+   "status": "active",
+   "evidence": "live-recorded live1206b",
+   "sources": [
+    {
+     "type": "snapshot",
+     "path": "peace_conference_open"
+    }
+   ],
+   "sampling": "snapshot",
+   "builds": [
+    "B8BF4554-DC8D-3381-B277-9F4E6230CBA5"
+   ],
+   "design_row": 111
+  },
+  {
+   "id": "occ.resistance",
+   "version": 1,
+   "domain": "occupation",
+   "definition": "resistance in an occupied or contested state",
+   "unit": "%",
+   "kind": "stock",
+   "entity": "state",
+   "visibility": "OWN",
+   "status": "active",
+   "evidence": "live-recorded live1206b",
+   "sources": [
+    {
+     "type": "snapshot",
+     "path": "occupation.states[].resistance"
+    }
+   ],
+   "sampling": "snapshot",
+   "builds": [
+    "B8BF4554-DC8D-3381-B277-9F4E6230CBA5"
+   ],
+   "design_row": 112,
+   "importer": {
+    "live_run_v1": {
+     "from": "snapshot",
+     "each": "occupation.states",
+     "key": "state",
+     "entity": "state",
+     "field": "resistance",
+     "agg": "one"
+    }
+   }
+  },
+  {
+   "id": "occ.compliance",
+   "version": 1,
+   "domain": "occupation",
+   "definition": "compliance in an occupied or contested state",
+   "unit": "%",
+   "kind": "stock",
+   "entity": "state",
+   "visibility": "OWN",
+   "status": "active",
+   "evidence": "live-recorded live1206b",
+   "sources": [
+    {
+     "type": "snapshot",
+     "path": "occupation.states[].compliance"
+    }
+   ],
+   "sampling": "snapshot",
+   "builds": [
+    "B8BF4554-DC8D-3381-B277-9F4E6230CBA5"
+   ],
+   "design_row": 112,
+   "importer": {
+    "live_run_v1": {
+     "from": "snapshot",
+     "each": "occupation.states",
+     "key": "state",
+     "entity": "state",
+     "field": "compliance",
+     "agg": "one"
+    }
+   }
+  },
+  {
+   "id": "intel.operatives",
+   "version": 1,
+   "domain": "intelligence",
+   "definition": "operatives and missions",
+   "unit": "count",
+   "kind": "stock",
+   "entity": "country",
+   "visibility": "OWN",
+   "status": "active",
+   "evidence": "live-recorded live1206b",
+   "sources": [
+    {
+     "type": "snapshot",
+     "path": "intelligence.operatives"
+    }
+   ],
+   "sampling": "snapshot",
+   "builds": [
+    "B8BF4554-DC8D-3381-B277-9F4E6230CBA5"
+   ],
+   "design_row": 113
+  },
+  {
+   "id": "mod.var",
+   "version": 1,
+   "domain": "mod",
+   "definition": "a mod's script variable or flag, registered by name",
+   "unit": "any",
+   "kind": "stock",
+   "entity": "country",
+   "visibility": "OWN",
+   "status": "active",
+   "evidence": "live-claim hoi4_live/telemetry/modgen.py",
+   "sources": [
+    {
+     "type": "telemetry_mod",
+     "path": "watch"
+    }
+   ],
+   "sampling": "snapshot",
+   "builds": [
+    "B8BF4554-DC8D-3381-B277-9F4E6230CBA5"
+   ],
+   "design_row": 114
+  },
+  {
+   "id": "world.ic.mil",
+   "version": 1,
+   "domain": "world",
+   "definition": "another country's ind.ic.mil",
+   "unit": "IC/day",
+   "kind": "flow",
+   "entity": "country",
+   "visibility": "OMNI",
+   "status": "needs_binding",
+   "evidence": "no_source",
+   "sources": [
+    {
+     "type": "native",
+     "path": "country walk + line +0x30"
+    }
+   ],
+   "sampling": "daily",
+   "builds": [],
+   "design_row": 115
+  },
+  {
+   "id": "world.factories",
+   "version": 1,
+   "domain": "world",
+   "definition": "another country's factories",
+   "unit": "count",
+   "kind": "stock",
+   "entity": "country",
+   "visibility": "OMNI",
+   "status": "active",
+   "evidence": "live-claim hoi4_live/telemetry/modgen.py",
+   "sources": [
+    {
+     "type": "telemetry_mod",
+     "path": "wc"
+    }
+   ],
+   "sampling": "snapshot",
+   "builds": [
+    "B8BF4554-DC8D-3381-B277-9F4E6230CBA5"
+   ],
+   "design_row": 116
+  },
+  {
+   "id": "world.divisions",
+   "version": 1,
+   "domain": "world",
+   "definition": "another country's divisions",
+   "unit": "count",
+   "kind": "stock",
+   "entity": "country",
+   "visibility": "OMNI",
+   "status": "active",
+   "evidence": "live-claim hoi4_live/telemetry/modgen.py",
+   "sources": [
+    {
+     "type": "telemetry_mod",
+     "path": "wc"
+    }
+   ],
+   "sampling": "snapshot",
+   "builds": [
+    "B8BF4554-DC8D-3381-B277-9F4E6230CBA5"
+   ],
+   "design_row": 117
+  },
+  {
+   "id": "ops.speed",
+   "version": 1,
+   "domain": "ops",
+   "definition": "game days per real minute; paused share",
+   "unit": "days/min",
+   "kind": "flow",
+   "entity": "run",
+   "visibility": "OPS",
+   "status": "active",
+   "evidence": "live-recorded live1206b",
+   "sources": [
+    {
+     "type": "run_file",
+     "path": "clock.jsonl"
+    }
+   ],
+   "sampling": "snapshot",
+   "builds": [
+    "B8BF4554-DC8D-3381-B277-9F4E6230CBA5"
+   ],
+   "design_row": 118
+  },
+  {
+   "id": "ops.tool_ms",
+   "version": 1,
+   "domain": "ops",
+   "definition": "tool latency per tool",
+   "unit": "ms",
+   "kind": "flow",
+   "entity": "run",
+   "visibility": "OPS",
+   "status": "active",
+   "evidence": "live-recorded live1206b",
+   "sources": [
+    {
+     "type": "run_file",
+     "path": "calls.jsonl ms"
+    }
+   ],
+   "sampling": "per_call",
+   "builds": [
+    "B8BF4554-DC8D-3381-B277-9F4E6230CBA5"
+   ],
+   "design_row": 119
+  },
+  {
+   "id": "ops.read_ms",
+   "version": 1,
+   "domain": "ops",
+   "definition": "snapshot read time (sum of the per-section read times)",
+   "unit": "ms",
+   "kind": "flow",
+   "entity": "run",
+   "visibility": "OPS",
+   "status": "active",
+   "evidence": "live-recorded live1206b",
+   "sources": [
+    {
+     "type": "snapshot",
+     "path": "read_ms"
+    }
+   ],
+   "sampling": "snapshot",
+   "builds": [
+    "B8BF4554-DC8D-3381-B277-9F4E6230CBA5"
+   ],
+   "design_row": 120,
+   "importer": {
+    "live_run_v1": {
+     "from": "snapshot",
+     "path": "read_ms",
+     "op": "sum_values",
+     "entity": "run"
+    }
+   }
+  },
+  {
+   "id": "ops.torn_reads",
+   "version": 1,
+   "domain": "ops",
+   "definition": "discarded torn snapshots",
+   "unit": "count",
+   "kind": "counter",
+   "entity": "run",
+   "visibility": "OPS",
+   "status": "active",
+   "evidence": "live-recorded live1206b",
+   "sources": [
+    {
+     "type": "snapshot",
+     "path": "read_errors"
+    }
+   ],
+   "sampling": "snapshot",
+   "builds": [
+    "B8BF4554-DC8D-3381-B277-9F4E6230CBA5"
+   ],
+   "design_row": 121
+  },
+  {
+   "id": "ops.exec_status",
+   "version": 1,
+   "domain": "ops",
+   "definition": "executor actions by status",
+   "unit": "count",
+   "kind": "counter",
+   "entity": "run",
+   "visibility": "OPS",
+   "status": "active",
+   "evidence": "live-recorded live1206b",
+   "sources": [
+    {
+     "type": "event_log",
+     "path": "game-actions.jsonl status"
+    }
+   ],
+   "sampling": "event",
+   "builds": [
+    "B8BF4554-DC8D-3381-B277-9F4E6230CBA5"
+   ],
+   "design_row": 122
+  },
+  {
+   "id": "ops.issues",
+   "version": 1,
+   "domain": "ops",
+   "definition": "issues opened, resolved, escalated",
+   "unit": "count",
+   "kind": "counter",
+   "entity": "run",
+   "visibility": "OPS",
+   "status": "active",
+   "evidence": "live-recorded live1206b",
+   "sources": [
+    {
+     "type": "event_log",
+     "path": "issues.jsonl event"
+    }
+   ],
+   "sampling": "event",
+   "builds": [
+    "B8BF4554-DC8D-3381-B277-9F4E6230CBA5"
+   ],
+   "design_row": 123
+  },
+  {
+   "id": "ops.model_cost",
+   "version": 1,
+   "domain": "ops",
+   "definition": "model calls, tokens, cost",
+   "unit": "tokens",
+   "kind": "counter",
+   "entity": "run",
+   "visibility": "OPS",
+   "status": "active",
+   "evidence": "live-recorded live1206b",
+   "sources": [
+    {
+     "type": "run_file",
+     "path": "COSTS.md"
+    }
+   ],
+   "sampling": "snapshot",
+   "builds": [
+    "B8BF4554-DC8D-3381-B277-9F4E6230CBA5"
+   ],
+   "design_row": 124
+  },
+  {
+   "id": "ops.game_rss",
+   "version": 1,
+   "domain": "ops",
+   "definition": "game memory",
+   "unit": "MB",
+   "kind": "stock",
+   "entity": "run",
+   "visibility": "OPS",
+   "status": "no_source",
+   "evidence": "no_source",
+   "sources": [],
+   "sampling": "snapshot",
+   "builds": [],
+   "design_row": 125
+  },
+  {
+   "id": "ops.game_cpu",
+   "version": 1,
+   "domain": "ops",
+   "definition": "game CPU",
+   "unit": "%",
+   "kind": "stock",
+   "entity": "run",
+   "visibility": "OPS",
+   "status": "no_source",
+   "evidence": "no_source",
+   "sources": [],
+   "sampling": "snapshot",
+   "builds": [],
+   "design_row": 125
+  },
+  {
+   "id": "ops.error_log",
+   "version": 1,
+   "domain": "ops",
+   "definition": "game error.log lines",
+   "unit": "count",
+   "kind": "counter",
+   "entity": "run",
+   "visibility": "OPS",
+   "status": "active",
+   "evidence": "written",
+   "sources": [
+    {
+     "type": "tool",
+     "path": "hoi4_logs"
+    }
+   ],
+   "sampling": "snapshot",
+   "builds": [
+    "B8BF4554-DC8D-3381-B277-9F4E6230CBA5"
+   ],
+   "design_row": 126
+  }
+ ]
+}
