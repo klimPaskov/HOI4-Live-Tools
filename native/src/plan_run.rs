@@ -5316,7 +5316,20 @@ fn obliged_step(
     if duty.class.starts_with(plan_oblige::SOIL_CLASS) {
         state.oblige.soil_until = Some(now + plan_oblige::OBLIGED_HOLD);
     }
-    let (outcome, line) = if let Some(lane) = duty.responder.strip_prefix("lane:") {
+    let soil = duty.responder == "lane:war"
+        && plan_oblige::SOIL_CLASSES
+            .iter()
+            .any(|c| duty.class.starts_with(c));
+    // own soil (c8): the duty gives the land orders for its state itself, whatever `war.first`
+    // and `war.land_orders` say; with no army or state to act on, the war lane (if any) answers
+    let soil_line = if soil {
+        soil_step(state, tools, plan, lease, now, duty)?
+    } else {
+        None
+    };
+    let (outcome, line) = if let Some(l) = soil_line {
+        (format!("acted: {l}"), Some(l))
+    } else if let Some(lane) = duty.responder.strip_prefix("lane:") {
         match lanes.iter().find(|(n, _)| *n == lane) {
             // the lane runs now: its holds (opening, war hold, once a day) do not apply
             Some(&(name, step)) if !state.sched.tick_turned.contains(name) => {
@@ -5355,16 +5368,38 @@ fn obliged_step(
             None,
         )
     } else if duty.responder == "stop_attack" {
-        if let Some(army) = plan_oblige::army_of(&duty.evidence) {
-            if !state.oblige.stop.contains(&army) {
-                state.oblige.stop.push(army.clone());
+        // the own army attacking in that battle, read from the battles and the roster (c8: the
+        // key's tail is a tag or a province, never an army)
+        let battles = tools
+            .call("hoi4_battles", &json!({}))
+            .unwrap_or(Value::Null);
+        let roster = tools
+            .call("hoi4_armies", &json!({"threat": false}))
+            .unwrap_or(Value::Null);
+        match plan_oblige::army_of(&duty.evidence, &battles, &roster) {
+            Some(army) => {
+                // an operation's army stops too: released from it for the hold
+                release_from_operation(state, &army, now);
+                let (ok, w) = state.act(
+                    tools,
+                    lease,
+                    "hoi4_army_plan",
+                    json!({"army": army, "execute": false}),
+                    "os",
+                )?;
+                state
+                    .war_cool
+                    .insert(army.clone(), now + plan_oblige::OBLIGED_HOLD);
+                let l = format!(
+                    "obliged stop {army}: its losing attack stopped (lines kept): {ok} {w}"
+                );
+                (format!("acted: {l}"), Some(l))
             }
+            None => (
+                "no own army attacks in that battle: nothing to stop".to_string(),
+                None,
+            ),
         }
-        wake(
-            state,
-            format!("{why}: the attack is to stop; hold or fall back"),
-        );
-        ("attack marked to stop, player woken".to_string(), None)
     } else {
         wake(state, why.clone());
         ("player woken".to_string(), None)
@@ -5376,6 +5411,172 @@ fn obliged_step(
         true,
         line.map(|l| format!("{l} (obliged: {} {})", duty.class, duty.id)),
     ))
+}
+
+/// An army a duty orders leaves its operation for OBLIGED_HOLD (the operation keeps the rest and
+/// takes it back when the hold ends); a volunteer force or a landing army is never released.
+fn release_from_operation(state: &mut State, army: &str, now: GameHour) {
+    if state
+        .op_owned
+        .get(army)
+        .is_some_and(|op| !op.starts_with("volunteers:"))
+    {
+        state.op_owned.remove(army);
+        state
+            .oblige
+            .released
+            .insert(army.to_string(), now + plan_oblige::OBLIGED_HOLD);
+    }
+}
+
+/// OWN SOIL (c8, GATE T1-T3; live1206b: Memel and Königsberg lost to a landing while every army
+/// was op_poland's and the plan war-first with `land_orders: false`, 18 of 35 lost states never
+/// ordered on): the duty on `own_state_enemy_held:<state>` / `threatened_state_undefended:<state>`
+/// gives the nearest army a front and an execute on the enemy-held state (a move into the
+/// threatened one), releasing it from its operation when one owns it, and sends the standing-by
+/// fighters (air superiority) and CAS over the state. Any country, any mod: the state comes from
+/// the issue, the armies from hoi4_armies, positions from hoi4_states, neighbours from hoi4_wars.
+/// None when there is no state or no army to send (the war lane, if any, answers instead).
+fn soil_step(
+    state: &mut State,
+    tools: &dyn Tools,
+    plan: &Value,
+    lease: &str,
+    now: GameHour,
+    duty: &plan_oblige::Duty,
+) -> Result<Option<String>> {
+    let Some(target) = plan_oblige::target_state(&duty.evidence) else {
+        return Ok(None);
+    };
+    let held = duty.class.starts_with(plan_oblige::SOIL_CLASS);
+    let me = match plan["war"]["me"].as_str() {
+        Some(t) => t.to_string(),
+        None => text(&tools.call("hoi4_overview", &json!({}))?["player"]).to_string(),
+    };
+    let roster = tools.call("hoi4_armies", &json!({"threat": false}))?;
+    let wars = tools.call("hoi4_wars", &json!({})).unwrap_or(Value::Null);
+    let mut pos: HashMap<i64, (f64, f64)> = HashMap::new();
+    let own = tools
+        .call("hoi4_states", &json!({"query": me}))
+        .unwrap_or(Value::Null);
+    for row in list(&own, "states") {
+        if let (Some(id), Some(x), Some(z)) = (
+            row["state_id"].as_i64(),
+            row["x"].as_f64(),
+            row["z"].as_f64(),
+        ) {
+            pos.insert(id, (x, z));
+        }
+    }
+    if let std::collections::hash_map::Entry::Vacant(e) = pos.entry(target) {
+        let row = tools
+            .call("hoi4_states", &json!({"query": target.to_string()}))
+            .ok()
+            .and_then(|r| list(&r, "states").first().cloned());
+        if let Some((x, z)) = row.and_then(|r| Some((r["x"].as_f64()?, r["z"].as_f64()?))) {
+            e.insert((x, z));
+        }
+    }
+    // the states beside the target the game names (an enemy-held own state's own neighbours)
+    let beside: Vec<i64> = list(&wars, "enemy_held_adjacent_states")
+        .iter()
+        .chain(list(&wars, "occupied_own_states").iter())
+        .filter(|r| r["state_id"].as_i64() == Some(target))
+        .flat_map(|r| {
+            r["adjacent_own_states"]
+                .as_array()
+                .cloned()
+                .unwrap_or_default()
+        })
+        .filter_map(|v| v.as_i64())
+        .collect();
+    let reserve = strings(&plan["war"], "reserve");
+    let skip = |name: &str| -> bool {
+        reserve.iter().any(|r| r == name)
+            || state.inv_owned.contains_key(name)
+            || state
+                .op_owned
+                .get(name)
+                .is_some_and(|op| op.starts_with("volunteers:"))
+            || state
+                .oblige
+                .committed
+                .get(name)
+                .is_some_and(|(s, until)| *s != target && now < *until)
+            // an army an obliged stop holds (or another duty's order cools) is not sent again
+            || (state.war_cool.get(name).is_some_and(|until| now < *until)
+                && !state.oblige.committed.get(name).is_some_and(|(s, _)| *s == target))
+    };
+    let Some((army, _)) = plan_oblige::nearest_army(&roster, &pos, target, &beside, &skip) else {
+        return Ok(None);
+    };
+    let released = state.op_owned.get(&army).cloned();
+    release_from_operation(state, &army, now);
+    state
+        .oblige
+        .committed
+        .insert(army.clone(), (target, now + plan_oblige::OBLIGED_HOLD));
+    let mut said: Vec<String> = Vec::new();
+    if held {
+        let (ok, w) = state.act(
+            tools,
+            lease,
+            "hoi4_army_front",
+            json!({"army": army, "state_id": target}),
+            "of",
+        )?;
+        said.push(format!("front {army} -> {target}: {ok} {w}"));
+        if ok {
+            let (ok, w) = state.act(
+                tools,
+                lease,
+                "hoi4_army_plan",
+                json!({"army": army, "execute": true}),
+                "ox",
+            )?;
+            said.push(format!("execute {army}: {ok} {w}"));
+        }
+    } else {
+        let (ok, w) = state.act(
+            tools,
+            lease,
+            "hoi4_army_move",
+            json!({"army": army, "state_id": target}),
+            "om",
+        )?;
+        said.push(format!("move {army} -> {target}: {ok} {w}"));
+    }
+    state
+        .war_cool
+        .insert(army.clone(), now + plan_oblige::OBLIGED_HOLD);
+    // the air over the state: the wings standing by
+    if let Ok(air) = tools.call("hoi4_air", &json!({})) {
+        let (fighters, cas) = plan_oblige::soil_wings(&air, 4);
+        for (mission, wings) in [("air_superiority", fighters), ("cas", cas)] {
+            if wings.is_empty() {
+                continue;
+            }
+            let (ok, w) = state.act(
+                tools,
+                lease,
+                "hoi4_air_mission",
+                json!({"wings": wings, "mission": mission, "state_id": target}),
+                "oa",
+            )?;
+            said.push(format!(
+                "{mission} over {target} ({} wings): {ok} {w}",
+                wings.len()
+            ));
+        }
+    }
+    let from = released
+        .filter(|op| !op.starts_with("volunteers:"))
+        .map(|op| format!(" (released from {op})"))
+        .unwrap_or_default();
+    Ok(Some(format!(
+        "own soil {target}: {army}{from}: {}",
+        said.join("; ")
+    )))
 }
 
 /// idle_capacity: usable capacity the game state shows unused (the monitor's `idling` issues:
@@ -5395,7 +5596,7 @@ fn idle_capacity(
 ) -> Result<Option<String>> {
     let idle: Vec<&Value> = open
         .iter()
-        .filter(|i| i["state"] != json!("resolved") && plan_oblige::is_idle(i))
+        .filter(|i| i["state"] != json!("resolved") && plan_oblige::is_idle(i, state.oblige.at_war))
         .collect();
     state
         .oblige
@@ -5458,22 +5659,24 @@ fn issue_lanes(
 ) -> Result<Option<String>> {
     state.issues.refresh();
     let open = state.issues.open.clone();
-    if let Some(line) = idle_capacity(state, tools, plan, lease, now, lanes, &open)? {
-        return Ok(Some(line));
-    }
+    state.oblige.at_war = state.war_active;
     // M1: a real problem past its deadline runs the next responder of its class, whatever the
-    // lane answered before (plan_oblige.rs); idle capacity is never obliged
-
+    // lane answered before (plan_oblige.rs); idle capacity is never obliged. Real problems go
+    // before idle capacity (c8: with some forty idle issues open in live1206b, idle capacity took
+    // every tick of the replayed window and no own-soil duty was reached).
     // D2 (c8): a duty's step is taken only when its responder ran; the duties after the one
     // that acted stay due at their step for the next tick
     for duty in state.oblige.due(plan, &open, now) {
         let (ran, line) = obliged_step(state, tools, plan, lease, now, lanes, &duty)?;
         if ran {
-            state.oblige.ran(&duty.id);
+            state.oblige.ran(&duty.id, now);
         }
         if let Some(line) = line {
             return Ok(Some(line));
         }
+    }
+    if let Some(line) = idle_capacity(state, tools, plan, lease, now, lanes, &open)? {
+        return Ok(Some(line));
     }
     for (lane, id) in state.issues.due_lanes() {
         let Some(&(name, step)) = lanes.iter().find(|(n, _)| *n == lane) else {
@@ -29395,7 +29598,7 @@ mod tests {
         assert!(due.is_empty(), "{due:?}");
         let later: Vec<(String, usize, String)> = state
             .oblige
-            .due(&plan, &state.issues.open.clone(), START + 4 * DAY)
+            .due(&plan, &state.issues.open.clone(), t + 1 + 2 * DAY)
             .into_iter()
             .map(|d| (d.id, d.step, d.responder))
             .collect();

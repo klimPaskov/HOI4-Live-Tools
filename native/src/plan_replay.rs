@@ -190,14 +190,12 @@ pub(super) fn load(date: &str) -> Moment {
     .expect("issues_open.json");
     state.issues.set_run_dir(&run_dir);
     state.issues.refresh();
-    // an obliged issue's deadline runs from when the monitor first saw it
+    // an obliged issue's deadline runs from when the monitor first saw it: one already past its
+    // deadline at the moment is due now
     let open = state.issues.open.clone();
     for issue in &open {
-        if let (Some(id), Some(seen)) = (
-            issue["id"].as_str(),
-            issue["first_seen"].as_str().and_then(seen_hour),
-        ) {
-            state.oblige.first_seen(id, seen.min(now));
+        if let Some(seen) = issue["first_seen"].as_str().and_then(seen_hour) {
+            state.oblige.first_seen(&plan, issue, seen.min(now));
         }
     }
     let tools = ReplayTools {
@@ -395,7 +393,6 @@ mod gate {
     /// land order targets 763 (a front or a move, by a free army or one op_poland releases) and
     /// an air mission covers it. On 032ee3e7: a player wake only.
     #[test]
-    #[ignore = "gate: fails on 032ee3e7, see c8"]
     fn t1_a_threatened_undefended_own_state_gets_a_land_order_and_air_within_two_days() {
         let mut m = load("1939.09.09.14");
         let (lines, _) = m.run(WINDOW, EVERY);
@@ -419,7 +416,6 @@ mod gate {
     /// and an execute go to each within two game days; the obliged answer is an executor act,
     /// not a player wake.
     #[test]
-    #[ignore = "gate: fails on 032ee3e7, see c8"]
     fn t2_enemy_held_own_states_get_a_front_and_an_execute() {
         let mut m = load("1939.09.18.04");
         let (lines, _) = m.run(WINDOW, EVERY);
@@ -457,7 +453,6 @@ mod gate {
     /// Ost to the west) while 188 and 763 are held. No prepare order moves the eastern group
     /// west in the window (the operation yields to the duty) and own soil gets a land order.
     #[test]
-    #[ignore = "gate: fails on 032ee3e7, see c8"]
     fn t3_a_preparing_operation_yields_to_enemy_held_own_soil() {
         let mut m = load("1939.10.09.10");
         let east: Vec<String> = list(&m.plan, "army_group")
@@ -523,7 +518,6 @@ mod gate {
     /// (state 64, province 6487) runs: the stop goes to the own army fighting there, read from
     /// the battle, not to "FRA".
     #[test]
-    #[ignore = "gate: fails on 032ee3e7, see c8"]
     fn t6_a_losing_exchange_stops_the_army_attacking_in_the_battle() {
         let mut m = load("1940.03.14.21");
         let in_64 = armies_in(&m.snap, &[64]);

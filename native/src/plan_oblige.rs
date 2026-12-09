@@ -9,11 +9,20 @@
 //!                 the lane decides from the game state what to do (war: every controller of an
 //!                 own state is an enemy to fight, the nearest uncommitted formation answers;
 //!                 formations: the nearest uncommitted divisions)
+//!   lane:war on own soil (own_state_enemy_held, threatened_state_undefended; c8): the duty is
+//!                 the permission to give land orders for that state, whatever `war.first` and
+//!                 `war.land_orders` say: the nearest army (an operation's too, released from it
+//!                 for OBLIGED_HOLD) gets a front and an execute on an enemy-held state, a move
+//!                 into a threatened undefended one, and the standing-by fighters and CAS fly
+//!                 over it (`soil_step` in plan_run.rs); preparing operations yield meanwhile
 //!   revise        a stage request through continuous planning (plan_stage::ask)
 //!   player        a wake_player row with the issue's packet
-//!   stop_attack:  (losing exchange) the attacking army's offensive is cleared through the war
-//!                 lane's fallback order; the lane is told by `State::oblige.stop` (read by the
-//!                 war step before any offensive)
+//!   stop_attack   (losing exchange, a battle being lost) the own army attacking in that battle,
+//!                 read from the battles and the roster (`army_of`), stops executing its plan
+//!                 (hoi4_army_plan execute false), released from its operation for the hold
+//!
+//! A severe chain ends in an executor action that repeats, never in a repeated player wake
+//! (D1, c8): the player is told when planning is off, the executor keeps acting.
 //!
 //! Idle capacity is not obliged here: an issue the monitor classes `idling` (unspent pools,
 //! ready divisions, wings and fleets without a mission, ...) is answered the moment it is seen
@@ -32,31 +41,57 @@ use std::collections::HashMap;
 /// Default chains, the most specific prefix first. A class not listed gets
 /// ["lane:<its own lane>", "revise", "player"].
 const DEFAULT_CHAINS: &[(&str, &[&str])] = &[
-    // enemy on own soil: the war step answers with the nearest uncommitted formation
-    ("own_state_enemy_held", &["lane:war", "revise", "player"]),
+    // losing exchange: stop that attack first (one order; it keeps the divisions)
     (
-        "threatened_state_undefended",
-        &["lane:war", "lane:formations", "player"],
+        "losing_exchange",
+        &["stop_attack", "lane:war", "stop_attack"],
     ),
     (
-        "front_without_divisions",
-        &["lane:war", "lane:formations", "player"],
+        "battle_being_lost",
+        &["stop_attack", "lane:war", "stop_attack"],
     ),
-    // losing exchange: stop that attack first
-    ("losing_exchange", &["stop_attack", "lane:war", "player"]),
-    ("battle_being_lost", &["stop_attack", "lane:war", "player"]),
     (
         "attacking_exhausted",
-        &["stop_attack", "lane:war", "player"],
+        &["stop_attack", "lane:war", "stop_attack"],
+    ),
+    // enemy on own soil: the nearest army retakes it (soil_step); the last step repeats it
+    ("own_state_enemy_held", &["lane:war", "revise", "lane:war"]),
+    (
+        "threatened_state_undefended",
+        &["lane:war", "lane:formations", "lane:war"],
+    ),
+    // a front without divisions at war (gameplay then, not idling): the divisions to it
+    (
+        "front_without_divisions",
+        &["lane:formations", "lane:war", "lane:formations"],
     ),
 ];
+
+/// The classes whose `lane:war` is the own-soil responder.
+pub(super) const SOIL_CLASSES: [&str; 2] = ["own_state_enemy_held", "threatened_state_undefended"];
+
+/// A duty's rank among the duties due in one tick: by severity, then the default table's order
+/// (a losing attack's stop, own soil, an empty front), then the other classes.
+fn rank(class: &str, severity: &str) -> (u8, usize) {
+    let table = DEFAULT_CHAINS
+        .iter()
+        .position(|(k, _)| class.starts_with(k))
+        .unwrap_or(DEFAULT_CHAINS.len());
+    let sev = match severity {
+        "high" => 0,
+        "medium" => 1,
+        _ => 2,
+    };
+    (sev, table)
+}
 const DEFAULT_HIGH_DAYS: i64 = 2;
 const DEFAULT_MEDIUM_DAYS: i64 = 7;
 
 #[derive(Default)]
 pub(super) struct Oblige {
-    /// issue id -> (game hour first seen open, responders already run)
-    seen: HashMap<String, (GameHour, usize)>,
+    /// issue id -> (game hour first seen open, responders already run, the game hour the next
+    /// responder is due, the deadline period)
+    seen: HashMap<String, (GameHour, usize, GameHour, GameHour)>,
     /// armies whose offensive an obliged stop_attack stops (read by the war step)
     pub(super) stop: Vec<String>,
     /// enemy on own soil obliged: until then the war step retakes own land even in a defend
@@ -65,6 +100,12 @@ pub(super) struct Oblige {
     /// idle capacity answered: issue id -> the monitor state it was answered in (an issue that
     /// comes back `recurring` after the answer is a new appearance)
     pub(super) idle_seen: HashMap<String, String>,
+    /// at war (set each tick): a front without divisions is then a real problem, not idling
+    pub(super) at_war: bool,
+    /// armies an own-soil duty or a stop released from their operation: army -> until
+    pub(super) released: HashMap<String, GameHour>,
+    /// armies an own-soil duty sent: army -> (state, until); another duty takes another army
+    pub(super) committed: HashMap<String, (i64, GameHour)>,
 }
 
 /// The finding class whose responder obliges the war step to retake own land.
@@ -76,6 +117,10 @@ impl Oblige {
     /// An enemy on own soil was obliged recently: retakes go ahead whatever the posture.
     pub(super) fn soil(&self, now: GameHour) -> bool {
         self.soil_until.is_some_and(|u| now < u)
+    }
+    /// `army` was released from its operation by a duty and the hold still runs.
+    pub(super) fn released(&self, army: &str, now: GameHour) -> bool {
+        self.released.get(army).is_some_and(|u| now < *u)
     }
 }
 
@@ -155,19 +200,22 @@ pub(super) fn deadline(plan: &Value, severity: &str) -> Option<GameHour> {
 }
 
 impl Oblige {
-    /// The obliged steps due now over the monitor's open issues. An issue is due once per
-    /// deadline period after it was first seen; each period runs the next responder (the last
-    /// repeats). Resolved or vanished issues are forgotten. Nothing advances here: a duty's step
-    /// moves on only through [`Oblige::ran`], when its responder ran (D2, c8: the tick returns
-    /// after the first duty that acts, and the other duties due that tick kept a step they never
-    /// executed); a duty not reached stays due at the same step.
+    /// The obliged steps due now over the monitor's open issues. A real problem of the default
+    /// table (own soil, a losing attack) runs its first responder when it is first seen, any
+    /// other class one deadline period after; each later responder one deadline period after the
+    /// previous one ran (the last repeats). Resolved or vanished issues are forgotten. Nothing
+    /// advances here: a duty's step moves on only through [`Oblige::ran`], when its responder ran
+    /// (D2, c8: the tick returns after the first duty that acts, and the other duties due that
+    /// tick kept a step they never executed); a duty not reached stays due at the same step. An
+    /// issue first seen long ago (a restart, a replay) runs one step, not a burst of catch-ups.
     pub(super) fn due(&mut self, plan: &Value, open: &[Value], now: GameHour) -> Vec<Duty> {
         if plan["obliged"]["off"] == json!(true) {
             return Vec::new();
         }
+        let at_war = self.at_war;
         let live: Vec<&Value> = open
             .iter()
-            .filter(|i| i["state"] != json!("resolved") && !is_idle(i))
+            .filter(|i| i["state"] != json!("resolved") && !is_idle(i, at_war))
             .collect();
         self.seen
             .retain(|id, _| live.iter().any(|i| i["id"].as_str() == Some(id.as_str())));
@@ -179,13 +227,19 @@ impl Oblige {
             let Some(limit) = deadline(plan, issue["severity"].as_str().unwrap_or("low")) else {
                 continue;
             };
-            let entry = self.seen.entry(id.to_string()).or_insert((now, 0));
-            let (since, done) = *entry;
-            // step k is due once k+1 deadline periods have passed since first seen
-            if now < since + limit * (done as GameHour + 1) {
+            let class = class_of(issue);
+            let at_once = DEFAULT_CHAINS.iter().any(|(k, _)| class.starts_with(k));
+            let entry = self.seen.entry(id.to_string()).or_insert((
+                now,
+                0,
+                if at_once { now } else { now + limit },
+                limit,
+            ));
+            entry.3 = limit;
+            let (_, done, next, _) = *entry;
+            if now < next {
                 continue;
             }
-            let class = class_of(issue);
             let responders = chain(plan, &class, issue["lane"].as_str());
             let Some(last) = responders.len().checked_sub(1) else {
                 continue;
@@ -200,6 +254,8 @@ impl Oblige {
                     "lane": issue["lane"], "text": issue["text"], "packet": issue["packet"]}),
             });
         }
+        // the most severe first; among them a losing attack's stop, own soil, an empty front
+        out.sort_by_key(|d| rank(&d.class, d.evidence["severity"].as_str().unwrap_or("low")));
         out
     }
 }
@@ -208,22 +264,45 @@ impl Oblige {
     /// Issue `id` was first seen open at `at` (a restart or a replay that knows the monitor's
     /// `first_seen`): its deadlines run from then. A known issue keeps its own.
     #[cfg(test)]
-    pub(super) fn first_seen(&mut self, id: &str, at: GameHour) {
-        self.seen.entry(id.to_string()).or_insert((at, 0));
+    pub(super) fn first_seen(&mut self, plan: &Value, issue: &Value, at: GameHour) {
+        let (Some(id), Some(limit)) = (
+            issue["id"].as_str(),
+            deadline(plan, issue["severity"].as_str().unwrap_or("low")),
+        ) else {
+            return;
+        };
+        let class = class_of(issue);
+        let at_once = DEFAULT_CHAINS.iter().any(|(k, _)| class.starts_with(k));
+        self.seen.entry(id.to_string()).or_insert((
+            at,
+            0,
+            if at_once { at } else { at + limit },
+            limit,
+        ));
     }
 
-    /// The responder of issue `id`'s due step ran (or was attempted and recorded): its next
-    /// step falls due one deadline period later.
-    pub(super) fn ran(&mut self, id: &str) {
+    /// The responder of issue `id`'s due step ran at `now` (or was attempted and recorded): its
+    /// next step falls due one deadline period later.
+    pub(super) fn ran(&mut self, id: &str, now: GameHour) {
         if let Some(e) = self.seen.get_mut(id) {
             e.1 += 1;
+            e.2 = now + e.3;
         }
     }
 }
 
-/// Idle capacity (the monitor's class `idling`): used at once by its lane, never obliged.
-pub(super) fn is_idle(issue: &Value) -> bool {
+/// Idle capacity (the monitor's class `idling`): used at once by its lane, never obliged. At war
+/// a front without divisions is a real problem whatever the monitor's class (c8: live1206b
+/// I0125 classed it idling, so no chain ever ran).
+pub(super) fn is_idle(issue: &Value, at_war: bool) -> bool {
     issue["class"] == json!("idling")
+        && !(at_war && class_of(issue).starts_with("front_without_divisions"))
+}
+
+/// The own state a duty names (the issue key's instance: `own_state_enemy_held:763`).
+pub(super) fn target_state(evidence: &Value) -> Option<i64> {
+    let key = evidence["key"].as_str()?;
+    key.rsplit(':').next()?.trim().parse().ok()
 }
 
 /// Where ready training lines deploy (the training lane): the own state nearest the danger the game
@@ -242,16 +321,149 @@ pub(super) fn deploy_state(wars: &Value) -> Option<i64> {
         .or_else(|| wars["capital_land"]["capital_state"].as_i64())
 }
 
-/// The army a losing-exchange / battle finding names (evidence fields the monitor writes), if any.
-pub(super) fn army_of(evidence: &Value) -> Option<String> {
+/// The own army a losing-exchange / battle finding is about: the army the packet names, the
+/// issue key's instance when it is an army of the roster, else the own army attacking in the
+/// battles the key names (a province: that battle; a tag: our attacks on that enemy), read from
+/// `battles` (hoi4_battles / the snapshot: province, state, we, enemy) and the roster's armies
+/// per state (hoi4_armies `states`): the one executing its plan first, then the one with the
+/// most divisions in the battle's state. Never a tag or a province (c8, live1206b I0397
+/// `losing_exchange:FRA`, I0223 `battle_being_lost:3324`). None when no own attack is in it.
+pub(super) fn army_of(evidence: &Value, battles: &Value, roster: &Value) -> Option<String> {
     for path in [["packet", "army"], ["packet", "attacker"]] {
         if let Some(a) = evidence[path[0]][path[1]].as_str() {
             return Some(a.to_string());
         }
     }
+    let armies = roster["armies"]
+        .as_array()
+        .map(Vec::as_slice)
+        .unwrap_or(&[]);
     let key = evidence["key"].as_str()?;
-    let instance = key.rsplit(':').next()?;
-    (instance != key && !instance.is_empty()).then(|| instance.to_string())
+    let instance = key.rsplit(':').next()?.trim();
+    if instance == key || instance.is_empty() {
+        return None;
+    }
+    if armies.iter().any(|a| a["army"].as_str() == Some(instance)) {
+        return Some(instance.to_string());
+    }
+    let province = instance.parse::<i64>().ok();
+    let rows = battles["list"]
+        .as_array()
+        .or_else(|| battles.as_array())
+        .map(Vec::as_slice)
+        .unwrap_or(&[]);
+    let states: Vec<i64> = rows
+        .iter()
+        .filter(|b| b["we"] == json!("attacker"))
+        .filter(|b| match province {
+            Some(p) => b["province"].as_i64() == Some(p),
+            None => b["enemy"]
+                .as_array()
+                .is_some_and(|e| e.iter().any(|t| t.as_str() == Some(instance))),
+        })
+        .filter_map(|b| b["state"].as_i64())
+        .collect();
+    armies
+        .iter()
+        .filter_map(|a| {
+            let here: i64 = states
+                .iter()
+                .filter_map(|s| a["states"][s.to_string()].as_i64())
+                .sum();
+            (here > 0).then(|| {
+                (
+                    a["plan_executing"] == json!(true),
+                    here,
+                    a["army"].as_str().unwrap_or_default().to_string(),
+                )
+            })
+        })
+        .max_by(|x, y| (x.0, x.1).cmp(&(y.0, y.1)))
+        .map(|(_, _, name)| name)
+        .filter(|n| !n.is_empty())
+}
+
+/// The nearest army for an own-soil duty on `target`: (army, distance) over the roster's armies
+/// (hoi4_armies: `states` {state: divisions}, `main_state`), by the nearest state the army has
+/// divisions in (`pos`: state -> map position; a state beside the target, `beside`, counts as
+/// distance zero). `skip` names the armies that may not answer. Pure.
+pub(super) fn nearest_army(
+    roster: &Value,
+    pos: &HashMap<i64, (f64, f64)>,
+    target: i64,
+    beside: &[i64],
+    skip: &dyn Fn(&str) -> bool,
+) -> Option<(String, f64)> {
+    let at = pos.get(&target).copied();
+    let dist = |s: i64| -> Option<f64> {
+        if s == target || beside.contains(&s) {
+            return Some(0.0);
+        }
+        let (x, z) = pos.get(&s).copied()?;
+        let (tx, tz) = at?;
+        Some(((x - tx).powi(2) + (z - tz).powi(2)).sqrt())
+    };
+    roster["armies"]
+        .as_array()?
+        .iter()
+        .filter(|a| a["division_count"].as_i64().unwrap_or(0) > 0)
+        .filter_map(|a| {
+            let name = a["army"].as_str()?;
+            if skip(name) {
+                return None;
+            }
+            let mut states: Vec<i64> = a["states"]
+                .as_object()
+                .map(|m| {
+                    m.iter()
+                        .filter(|(_, n)| n.as_i64().unwrap_or(0) > 0)
+                        .filter_map(|(k, _)| k.parse().ok())
+                        .collect()
+                })
+                .unwrap_or_default();
+            if let Some(m) = a["main_state"].as_i64() {
+                states.push(m);
+            }
+            let d = states
+                .into_iter()
+                .filter_map(dist)
+                .fold(f64::INFINITY, f64::min);
+            d.is_finite().then(|| {
+                (
+                    name.to_string(),
+                    d,
+                    a["division_count"].as_i64().unwrap_or(0),
+                )
+            })
+        })
+        .min_by(|x, y| x.1.total_cmp(&y.1).then(y.2.cmp(&x.2)))
+        .map(|(n, d, _)| (n, d))
+}
+
+/// The wings an own-soil duty sends over its state (hoi4_air `wings`): (fighters for air
+/// superiority, CAS) among the wings standing by, at most `max` of each. Pure.
+pub(super) fn soil_wings(air: &Value, max: usize) -> (Vec<String>, Vec<String>) {
+    let mut fighters = Vec::new();
+    let mut cas = Vec::new();
+    for w in air["wings"].as_array().map(Vec::as_slice).unwrap_or(&[]) {
+        if w["standing_by"] != json!(true) {
+            continue;
+        }
+        let kind = w["aircraft_type"].as_str().unwrap_or_default();
+        let Some(name) = w["wing"].as_str() else {
+            continue;
+        };
+        if kind.contains("cas") {
+            if cas.len() < max {
+                cas.push(name.to_string());
+            }
+        } else if (kind.starts_with("small_plane_airframe") || kind.contains("fighter"))
+            && fighters.len() < max
+        {
+            fighters.push(name.to_string());
+        }
+    }
+    (fighters, cas)
 }
 
 #[cfg(test)]
@@ -296,17 +508,18 @@ mod tests {
         let plan = json!({});
         let open = vec![issue("I9", "own_state_enemy_held:64", "war", "high")];
         let mut o = Oblige::default();
-        assert!(o.due(&plan, &open, 1000).is_empty());
         let step = |o: &mut Oblige, at: GameHour| {
             let d = o.due(&plan, &open, at).remove(0);
-            o.ran(&d.id);
+            o.ran(&d.id, at);
             d.responder
         };
-        assert_eq!(step(&mut o, 1000 + 2 * DAY), "lane:war");
-        assert!(o.due(&plan, &open, 1000 + 3 * DAY).is_empty());
-        assert_eq!(step(&mut o, 1000 + 4 * DAY), "revise");
-        assert_eq!(step(&mut o, 1000 + 6 * DAY), "player");
-        assert_eq!(step(&mut o, 1000 + 8 * DAY), "player");
+        // own soil is answered when first seen (c8), each later step a deadline after the last
+        assert_eq!(step(&mut o, 1000), "lane:war");
+        assert!(o.due(&plan, &open, 1000 + DAY).is_empty());
+        assert_eq!(step(&mut o, 1000 + 2 * DAY), "revise");
+        // D1 (c8): the chain ends in the executor's action, repeated, never a player wake
+        assert_eq!(step(&mut o, 1000 + 4 * DAY), "lane:war");
+        assert_eq!(step(&mut o, 1000 + 6 * DAY), "lane:war");
     }
 
     #[test]
@@ -332,7 +545,7 @@ mod tests {
             .due(&plan, &open, 2 * DAY)
             .into_iter()
             .map(|d| {
-                o.ran(&d.id);
+                o.ran(&d.id, 2 * DAY);
                 (d.id, d.responder)
             })
             .collect();
@@ -359,7 +572,7 @@ mod tests {
         o.due(&plan, &open, 0);
         let both = o.due(&plan, &open, 2 * DAY);
         assert_eq!(both.len(), 2);
-        o.ran(&both[0].id);
+        o.ran(&both[0].id, 2 * DAY);
         // B was not reached: still due at step 0, the same responder
         let next = o.due(&plan, &open, 2 * DAY + 1);
         assert_eq!(next.len(), 1);
@@ -394,9 +607,79 @@ mod tests {
     }
 
     #[test]
-    fn the_attacking_army_is_read_from_the_evidence() {
-        let d = json!({"key": "losing_exchange:Armee 4", "packet": {}});
-        assert_eq!(army_of(&d).as_deref(), Some("Armee 4"));
-        assert_eq!(army_of(&json!({"key": "losing_exchange"})), None);
+    fn the_attacking_army_is_read_from_the_battle_never_the_tag() {
+        // live1206b/state/1940.03.14.21.json: we attack France in Brandenburg (64, province
+        // 6487) and defend elsewhere; Army 2 executes there, Panzergruppe Nord stands there too
+        let battles = json!({"list": [
+            {"province": 11444, "state": 64, "we": "defender", "enemy": ["FRA"]},
+            {"province": 6487, "state": 64, "we": "attacker", "enemy": ["FRA"]},
+            {"province": 3326, "state": 59, "we": "defender", "enemy": ["FRA"]}]});
+        let roster = json!({"armies": [
+            {"army": "Army 2", "plan_executing": true, "states": {"64": 1}},
+            {"army": "Panzergruppe Nord", "plan_executing": false, "states": {"64": 2, "88": 5}},
+            {"army": "Armee 4", "plan_executing": false, "states": {"59": 7}}]});
+        let fra = json!({"key": "losing_exchange:FRA", "packet": {}});
+        assert_eq!(army_of(&fra, &battles, &roster).as_deref(), Some("Army 2"));
+        let province = json!({"key": "battle_being_lost:6487"});
+        assert_eq!(
+            army_of(&province, &battles, &roster).as_deref(),
+            Some("Army 2")
+        );
+        // only defending there: nothing of ours to stop
+        let defended = json!({"key": "battle_being_lost:3326"});
+        assert_eq!(army_of(&defended, &battles, &roster), None);
+        // live1206b 1939.11.30.10: losing to France with no attack of ours: no army, never "FRA"
+        assert_eq!(army_of(&fra, &json!({"list": []}), &roster), None);
+        // an army the key names
+        let named = json!({"key": "losing_exchange:Armee 4", "packet": {}});
+        assert_eq!(
+            army_of(&named, &battles, &roster).as_deref(),
+            Some("Armee 4")
+        );
+        assert_eq!(
+            army_of(&json!({"key": "losing_exchange"}), &battles, &roster),
+            None
+        );
+    }
+
+    #[test]
+    fn the_nearest_army_answers_own_soil_and_a_front_without_divisions_is_real_at_war() {
+        // live1206b 1939.09.09.14: Königsberg (763) threatened; Armee Nord stands in 5 and 97
+        let pos: HashMap<i64, (f64, f64)> = [
+            (5, (3130.0, 1598.0)),
+            (763, (3139.0, 1616.0)),
+            (64, (3005.0, 1567.0)),
+        ]
+        .into();
+        let roster = json!({"armies": [
+            {"army": "Armee West Nord", "division_count": 26, "main_state": 42, "states": {"42": 10}},
+            {"army": "Army 2", "division_count": 1, "main_state": 64, "states": {"64": 1}},
+            {"army": "Armee Nord", "division_count": 24, "main_state": 5, "states": {"5": 16, "97": 8}}]});
+        let none = |_: &str| false;
+        assert_eq!(
+            nearest_army(&roster, &pos, 763, &[], &none)
+                .map(|a| a.0)
+                .as_deref(),
+            Some("Armee Nord")
+        );
+        let not_nord = |a: &str| a == "Armee Nord";
+        assert_eq!(
+            nearest_army(&roster, &pos, 763, &[], &not_nord)
+                .map(|a| a.0)
+                .as_deref(),
+            Some("Army 2")
+        );
+        assert_eq!(
+            target_state(&json!({"key": "own_state_enemy_held:763"})),
+            Some(763)
+        );
+        assert_eq!(
+            target_state(&json!({"key": "front_without_divisions:Armee Süd"})),
+            None
+        );
+        let front = json!({"id": "I0125", "key": "front_without_divisions:Armee Pommern",
+            "class": "idling", "severity": "high", "state": "open"});
+        assert!(is_idle(&front, false));
+        assert!(!is_idle(&front, true));
     }
 }

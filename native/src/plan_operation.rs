@@ -406,7 +406,8 @@ pub(super) fn refresh(state: &mut State, tools: &dyn Tools, plan: &Value, now: G
     state.inv_owned = super::plan_military::landing_owned(state, plan);
     for (id, op) in active {
         for name in owned_names(state, plan, op, &roster) {
-            if !state.inv_owned.contains_key(&name) {
+            // an army an own-soil duty or an obliged stop released stays out for the hold (c8)
+            if !state.inv_owned.contains_key(&name) && !state.oblige.released(&name, now) {
                 owned.entry(name).or_insert_with(|| id.clone());
             }
         }
@@ -969,7 +970,8 @@ fn units(state: &State, id: &str, op: &Value, roster: &Value) -> (Vec<Unit>, Opt
     let (_, op_line) = current_line(state, id, op);
     for f in list(op, "formations") {
         let name = name_of(state, roster, text(&f["army"]));
-        if name.is_empty() {
+        // released by an obliged duty (c8): not the operation's for the hold
+        if name.is_empty() || state.oblige.released(&name, state.clock) {
             continue;
         }
         let role = match text(&f["role"]) {
@@ -3447,6 +3449,18 @@ pub(super) fn step(
         return Ok(Some(line));
     }
     for (id, op) in &active {
+        // AN OPERATION THAT PREPARES YIELDS TO OWN SOIL (c8, GATE T3; live1206b 1939.10.15-19:
+        // op_lowlands marched Heeresgruppe Ost west while Memel and Königsberg were held): while
+        // an obliged own-soil duty holds, no prepare order goes out; it resumes when the hold
+        // ends. An executing operation goes on with the armies the duty did not release.
+        if state.oblige.soil(now) && !state.done.contains_key(&key(id, "exec")) {
+            state.op_notes.insert(
+                format!("{id}:yield"),
+                format!("operation {id}: prepare suspended while own soil is held (obliged)"),
+            );
+            continue;
+        }
+        state.op_notes.remove(&format!("{id}:yield"));
         state.op_acting = true;
         let out = one(state, tools, plan, id, op, &roster, &wars, lease, now);
         state.op_acting = false;
