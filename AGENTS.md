@@ -39,6 +39,9 @@ HOI4 Live Tools is an MCP server that lets an AI agent play and test Hearts of I
   ([docs/dev/LIVE_VALIDATION_QUEUE.md](docs/dev/LIVE_VALIDATION_QUEUE.md)).
 - **Portability.** Python 3.9+, stdio MCP, stdout is protocol JSON only (logs to stderr or files). Native APIs stay
   behind `hoi4_live/platform/`; no eager Windows-only imports in portable code.
+- **Live testing.** HOI4 Live Tools is the live game testing tool. Test live game behaviour with its own tools and
+  runtime; never install, run, vendor or recommend another live-testing MCP server as an integration, a fallback or a
+  base to migrate to.
 
 ## Checks
 

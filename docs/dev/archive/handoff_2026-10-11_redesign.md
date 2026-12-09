@@ -11,9 +11,9 @@ Stopped by the coordinator on 11 Oct 2026 (about 08:15) because the work moves t
 
 - My game (pid 49756, launched 07:38, Germany 1 Jan 1936 loaded from `hoi4live_ger3_day0`) disappeared at about 07:58 with no crash dump, the same way run 3 did. At 07:58:45 a new `hoi4.exe -debug` was started by `explorer.exe` (a person, not an MCP server) and at 08:04 a new 1936 game was begun in it, in a window on a second monitor (client at x = -1938). I did not touch that instance. It is still running (pid 22000) and is not mine to close; the desktop lock is released.
 - `dlc_load.json` and `pdx_settings.txt` are byte-identical to the backups in `<videos>/hoi4_live_demo/backups/run_governor/`. `settings.txt` had been rewritten by a game run and was restored from the same folder (the rewritten copy is kept as `settings.txt.changed_by_game`). The running instance may rewrite it again on exit.
-- Scratch clone of smerss/Clausewitz-MCP (MIT, read only, nothing executed, nothing copied into the repo, so no NOTICE entry is needed yet): `<projects>/_scratch/Clausewitz-MCP`. Spike scripts and pickles: `<projects>/_scratch/spike` (copies of the scripts are in `scripts/memory_spike/`).
+- Scratch clone of an MIT-licensed reference implementation (read only, nothing executed, nothing copied into the repo, so no NOTICE entry is needed yet): `<projects>/_scratch/<reference>`. Spike scripts and pickles: `<projects>/_scratch/spike` (copies of the scripts are in `scripts/memory_spike/`).
 
-## What smerss/Clausewitz-MCP does (key files)
+## What the reference implementation does (key files)
 
 Linux only (ELF, ptrace), HOI4 1.19.2, 107 tools. Same game version as the installed one here (`1.19.2.0.a729`).
 
