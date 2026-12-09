@@ -4553,13 +4553,41 @@ pub(super) fn order_click_point(
     node: &orders::OrderNode,
     pos: &dyn Fn(i32) -> Option<(f64, f64)>,
 ) -> Option<OrderPoint> {
+    // live F17 (9 Dec, fs/s7-del.json): the click went to the middle province's unit position, where the army's own
+    // division counters stand on a short arrow, and the order stayed. The point is now halfway along the arrow's
+    // path by length (between two provinces on a short arrow: on the arrow's body, off any counter); the province is
+    // the one the point lies nearer to.
     let pick = |provinces: &[i32]| -> Option<OrderPoint> {
         let pts: Vec<(i32, (f64, f64))> = provinces
             .iter()
             .filter_map(|p| pos(*p).map(|xz| (*p, xz)))
             .collect();
-        let (p, mid) = *pts.get(pts.len() / 2)?;
-        Some((mid, p, pts.first()?.1, pts.last()?.1))
+        let (first, last) = (pts.first()?.1, pts.last()?.1);
+        let seg = |k: usize| {
+            let (a, b) = (pts[k].1, pts[k + 1].1);
+            (b.0 - a.0).hypot(b.1 - a.1)
+        };
+        let total: f64 = (0..pts.len().saturating_sub(1)).map(seg).sum();
+        if pts.len() < 2 || total <= 0.0 {
+            return Some((pts[0].1, pts[0].0, first, last));
+        }
+        let mut left = total / 2.0;
+        for k in 0..pts.len() - 1 {
+            let len = seg(k);
+            if left <= len || k == pts.len() - 2 {
+                let t = if len > 0.0 {
+                    (left / len).min(1.0)
+                } else {
+                    0.0
+                };
+                let (a, b) = (pts[k].1, pts[k + 1].1);
+                let at = (a.0 + (b.0 - a.0) * t, a.1 + (b.1 - a.1) * t);
+                let province = if t <= 0.5 { pts[k].0 } else { pts[k + 1].0 };
+                return Some((at, province, first, last));
+            }
+            left -= len;
+        }
+        None
     };
     pick(&node.provinces).or_else(|| {
         node.children
@@ -6475,10 +6503,18 @@ mod tests {
             children: vec![line(vec![20, 21, 22])],
             ..Default::default()
         };
-        // the provinces with a map position: 10 11 12 13, the middle one 12
+        // the provinces with a map position: 10 11 12 13; halfway along the path by length lies between 11 and 12
+        // (live F17: not on a province's unit position, where the army's counters stand)
         let (at, province, a, b) = order_click_point(&arrow, &pos).unwrap();
-        assert_eq!((at, province), ((12.0, 24.0), 12));
+        assert_eq!(at, (11.5, 23.0));
+        assert!(province == 11 || province == 12);
         assert_eq!((a, b), ((10.0, 20.0), (13.0, 26.0)));
+        // a two-province arrow: the middle of the stretch between them, never the front's own province
+        let short = orders::OrderNode {
+            provinces: vec![10, 20],
+            ..arrow.clone()
+        };
+        assert_eq!(order_click_point(&short, &pos).unwrap().0, (15.0, 30.0));
         // an arrow with no province on the map: the middle of its target line
         let bare = orders::OrderNode {
             provinces: vec![99],
