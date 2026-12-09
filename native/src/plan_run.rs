@@ -5378,6 +5378,18 @@ fn obliged_step(
                 let l = l.filter(|l| said.as_ref() != Some(l));
                 if let Some(l) = &l {
                     state.oblige.note_outcome(&duty.id, &duty.responder, l, now);
+                    // Round 5 step 6: a new offer wakes the player (once: its own reason, D4)
+                    if let Some((_, offer)) = state.oblige.offered.get(&duty.id) {
+                        let mut evidence = duty.evidence.clone();
+                        evidence["offer"] = offer.clone();
+                        state
+                            .gave_up
+                            .push(json!({"code": "wake_player", "rule": "offer",
+                            "reason": format!("obliged:offer:{}", duty.id),
+                            "message": format!("{l}: choose with hoi4_plan set obliged.choices \
+                                (the options' `choose`), or the default runs at its hour"),
+                            "evidence": evidence}));
+                    }
                 }
                 return Ok((false, l));
             }
@@ -5557,6 +5569,7 @@ fn soil_step(
         .filter(|(at, _)| *at == now)
         .cloned()
     {
+        state.oblige.offered.remove(&duty.id);
         return Ok(Soil::Acted(format!("own soil {target}: in {line}")));
     }
     // B: a state found unreachable by land (`no_border`) stays due without land orders for a
@@ -5573,7 +5586,16 @@ fn soil_step(
     // nothing to read or send until a choice arrives or the window closes. D (c9r-l0b F13): the
     // window is cut to what the deadline leaves once the due states' orders are counted at the
     // game's measured pace (a 12-hour window lasted a few wall seconds live and no reader met it)
-    let choice = plan_oblige::soil_choice(plan, duty);
+    // Round 5 step 6: a choice already carried out for an earlier appearance of this key is
+    // spent (the plan keeps its line; this appearance gets its own choice)
+    let spent_key = |c: &str| format!("{}={c}", text(&duty.evidence["key"]));
+    let choice = plan_oblige::soil_choice(plan, duty).filter(|c| {
+        state
+            .oblige
+            .spent
+            .get(&spent_key(c))
+            .is_none_or(|id| *id == duty.id)
+    });
     let per_sequence = state
         .oblige
         .hours_per_sequence(plan_speed::day_ms_now(state, plan));
@@ -5886,6 +5908,12 @@ fn soil_step(
         answered = send(state, "hoi4_army_area_defense", area, &mut said)?.0;
     }
     state.oblige.note_sequence(began.elapsed().as_secs_f64());
+    // Round 5 step 6: the offer is answered (the player's choice or the default at its time):
+    // it leaves the plan state and the wake; a choice carried out is spent
+    state.oblige.offered.remove(&duty.id);
+    if choice.as_deref() == Some(army.as_str()) {
+        state.oblige.spent.insert(spent_key(&army), duty.id.clone());
+    }
     let from = released
         .filter(|op| !op.starts_with("volunteers:"))
         .map(|op| format!(" (released from {op})"))

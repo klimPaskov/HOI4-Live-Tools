@@ -191,6 +191,10 @@ pub(super) struct Oblige {
     pub(super) seq_secs: f64,
     /// B: own state -> until when it is held unreachable by land (the front tool's `no_border`)
     pub(super) unreachable: HashMap<i64, GameHour>,
+    /// Round 5 step 6: a player's choice that was carried out ("<issue key>=<army>") -> the issue
+    /// id it answered: the plan's standing `obliged.choices` entry is spent, and a later
+    /// appearance of the same key gets its own offer and choice
+    pub(super) spent: HashMap<String, String>,
 }
 
 /// B: the own states a `front_not_offered` refusal names as facing the state ("own states facing
@@ -973,6 +977,10 @@ impl Oblige {
             "soil_until": self.soil_until.filter(|u| *u > now),
             "idle_seen": self.idle_seen, "offered": offered, "pending": pending,
             "last": last, "measured": measured, "failed_with": failed_with,
+            "spent_choices": self.spent,
+            "unreachable": self.unreachable.iter().filter(|(_, u)| **u > now)
+                .map(|(s, u)| (s.to_string(), json!(u)))
+                .collect::<serde_json::Map<String, Value>>(),
             "woke": self.woke.iter().map(|(k, (r, m))| (k.clone(), json!([r, m])))
                 .collect::<serde_json::Map<String, Value>>()})
     }
@@ -998,6 +1006,24 @@ impl Oblige {
                     self.seen
                         .entry(id.clone())
                         .or_insert((first, done, next, period));
+                }
+            }
+        }
+        if let Some(spent) = saved["spent_choices"].as_object() {
+            for (k, id) in spent {
+                if let Some(id) = id.as_str() {
+                    self.spent
+                        .entry(k.clone())
+                        .or_insert_with(|| id.to_string());
+                }
+            }
+        }
+        if let Some(rows) = saved["unreachable"].as_object() {
+            for (state, until) in rows {
+                if let (Ok(state), Some(until)) = (state.parse::<i64>(), until.as_i64()) {
+                    if until > now {
+                        self.unreachable.entry(state).or_insert(until);
+                    }
                 }
             }
         }
