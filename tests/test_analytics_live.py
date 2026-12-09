@@ -63,6 +63,15 @@ class RecordSnapshot(unittest.TestCase):
                          (1, "live_run_v1"))
         ref.close()
 
+    def test_a_snapshot_on_another_drive_is_recorded_by_its_file_name(self):
+        # Windows: relpath raises when the file and the run are on different drives
+        (p, doc) = snapshots()[0]
+        with mock.patch("hoi4_live.analytics.live.os.path.relpath", side_effect=ValueError("other mount")):
+            out = record_snapshot(self.conn, doc, {"unix": doc["utc"], "date": doc["date"]}, run_dir=self.run, path=p)
+        self.assertTrue(out["ok"], out)
+        self.assertEqual(self.conn.execute("SELECT path FROM source WHERE kind='snapshot'").fetchall(),
+                         [("state/%s" % os.path.basename(p),)])
+
     def test_per_line_ic_and_reload(self):
         (_p1, a), (_p2, b), (_p3, c) = snapshots()
         b = copy.deepcopy(b)
