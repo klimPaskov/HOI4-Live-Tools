@@ -6423,7 +6423,7 @@ impl MacClock {
                 // events read, the option by its shown place; the module checks the rest with the game's code
                 events_reply = module_in_process(&mut events_route, |ch| {
                     Ok(match events::window_of(process, event)? {
-                        Some((window, count)) => inproc_events::answer(ch, window, option, count),
+                        Some((window, count)) => inproc_events::answer(ch, window, option, count)?,
                         None => inproc::Routed::Gui,
                     })
                 })?;

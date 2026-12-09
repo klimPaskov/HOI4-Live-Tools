@@ -812,7 +812,8 @@ static int fill_list(char *obj, uint32_t off, const void *src, int n, int esize)
  * auth slot's cast to CEvent) and has a pending record of the window's id in the game state (the record holds that
  * event). The option: vals[0] = its place among the shown options, vals[1] = how many the window shows; the module
  * walks the event's options with the game's own option test (the window's own per-frame test) and refuses (GUI path)
- * when its count differs from the shown count. Returns NULL when ready; *unavailable = 1 when the game's test says no. */
+ * when its count differs from the shown count. Returns NULL when ready; *unavailable = 1 when the game's test says no,
+ * 2 when the window is another country's. */
 static const char *events_prep(job2_t *j, uint64_t gs, int *unavailable) {
     const events_facts *e = &g_t.st2.events;
     uint64_t w = j->obj[0], ev = 0, h = 0, lk = j->ct->lookup_fn + (uint64_t)g_slide, arr = 0;
@@ -840,7 +841,12 @@ static const char *events_prep(job2_t *j, uint64_t gs, int *unavailable) {
             sread(rec + e->pend_from_off, &record_from, 4)) found = 1;
     }
     if (!found) return "no pending record of this event (already answered?)";
-    if (policy_event_owner(recipient, j->ev_country, record_from, j->player_tag, j->reason, sizeof j->reason)) return j->reason;
+    if (policy_event_owner(recipient, j->ev_country, record_from, j->player_tag, j->reason, sizeof j->reason)) {
+        /* live F14 (9 Dec): another country's window is answered by nobody here: R_NOT_OWN, which the MCP never
+         * hands to the mouse (a count mismatch or a state-scoped event still may go there) */
+        if (recipient > 0 && j->player_tag > 0 && recipient != j->player_tag) *unavailable = 2;
+        return j->reason;
+    }
     if (!sread(ev + e->ev_nopts_off, &nopt, 4) || nopt < 1 || nopt > 64 || !sq(ev + e->ev_opts_off, &arr) || !plausible(arr))
         return "the event's options are unreadable";
     uint64_t tf = e->avail_fn + (uint64_t)g_slide;
@@ -1709,7 +1715,7 @@ static void run_job2(void *ctx) {
             int unavailable = 0;
             const char *why = events_prep(j, gs, &unavailable);
             if (why) {
-                j->res[i] = unavailable ? R_INVALID : R_BAD_OBJ2; j->refused++;
+                j->res[i] = unavailable == 1 ? R_INVALID : unavailable == 2 ? R_NOT_OWN : R_BAD_OBJ2; j->refused++;
                 if (why != j->reason) snprintf(j->reason, sizeof j->reason, "%s", why);
                 continue;
             }
