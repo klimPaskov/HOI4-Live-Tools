@@ -19247,7 +19247,15 @@ pub fn run(
     // the digest uses the plan as the ticks did: with the active phase's overrides (alarms too)
     let plan = strategy_overrides(state, &plan).unwrap_or(plan);
     let mut alarms = observe_alarms(tools, &plan);
-    alarms.extend(std::mem::take(&mut state.gave_up));
+    // D4: the executor's own wakes go out on onset, a severity rise or a worsening only
+    for mut alarm in std::mem::take(&mut state.gave_up) {
+        if alarm["code"] != json!("wake_player") {
+            alarms.push(alarm);
+        } else if let Some(why) = state.oblige.admit_wake(&alarm) {
+            alarm["wake_why"] = json!(why);
+            alarms.push(alarm);
+        }
+    }
     alarms.extend(plan_manage::take_alarms(state));
     alarms.extend(plan_military::take_alarms(state));
     alarms.extend(plan_affairs::take_alarms(state));

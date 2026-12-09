@@ -174,6 +174,19 @@ pub(super) struct Oblige {
     /// D3: own state -> the armies whose own-soil orders there were measured with no effect: a
     /// later own-soil step on it sends another army (never the same order again unchanged)
     pub(super) failed_with: HashMap<i64, Vec<String>>,
+    /// D4: wake key -> (the severity rank it last woke at, the game hour of the measure it last
+    /// woke on): see [`Oblige::admit_wake`]
+    pub(super) woke: HashMap<String, (u8, GameHour)>,
+}
+
+/// D4: the rank of a severity word (none 0, low 1, medium 2, high 3).
+fn severity_rank(v: &Value) -> u8 {
+    match v.as_str() {
+        Some("high") | Some("critical") => 3,
+        Some("medium") => 2,
+        Some("low") => 1,
+        _ => 0,
+    }
 }
 
 /// D3: a step that ran, waiting for its measured effect.
@@ -423,6 +436,50 @@ impl Oblige {
 }
 
 impl Oblige {
+    /// D4 ON THE EXECUTOR SIDE (c9 round 5): a `wake_player` alarm raised from plan_* code goes
+    /// out on its first appearance, when its severity rises, when the issue it names was measured
+    /// worse since it last woke (a measured `after` below `before`, D3), or when its responder's
+    /// outcome says `worse`; a standing condition does not wake again. Its key is the alarm's
+    /// `reason` (one per issue id for the obliged wakes, so an issue that ends and comes back is
+    /// a new appearance). Obligations still run on their deadlines: only the wake is gated.
+    /// Returns why it goes out, or None.
+    pub(super) fn admit_wake(&mut self, alarm: &Value) -> Option<&'static str> {
+        let key = alarm["reason"]
+            .as_str()
+            .map(str::to_string)
+            .unwrap_or_else(|| {
+                format!(
+                    "{}:{}:{}",
+                    alarm["code"].as_str().unwrap_or_default(),
+                    alarm["rule"],
+                    alarm["message"].as_str().unwrap_or_default()
+                )
+            });
+        let rank =
+            severity_rank(&alarm["evidence"]["severity"]).max(severity_rank(&alarm["severity"]));
+        let worse = alarm["worse"] == json!(true)
+            || alarm["evidence"]["worse"] == json!(true)
+            || alarm["evidence"]["outcome"]
+                .as_str()
+                .is_some_and(|o| o.contains("worse"));
+        let id = key.rsplit(':').next().unwrap_or_default();
+        let measure = self.measured.get(id).and_then(|r| {
+            let (b, a) = (r["before"].as_f64()?, r["after"].as_f64()?);
+            (a < b).then(|| r["hour"].as_i64()).flatten()
+        });
+        let why = match self.woke.get(&key) {
+            None => "first appearance",
+            Some((r, _)) if rank > *r => "severity rose",
+            Some((_, m)) if measure.is_some_and(|h| h > *m) => "measured worse",
+            Some(_) if worse => "responder outcome worse",
+            Some(_) => return None,
+        };
+        let last = self.woke.get(&key).map_or(0, |(_, m)| *m);
+        self.woke
+            .insert(key, (rank, measure.unwrap_or(last).max(last)));
+        Some(why)
+    }
+
     /// How many steps of issue `id`'s chain have run (0 for an issue not obliged yet).
     pub(super) fn steps_run(&self, id: &str) -> usize {
         self.seen.get(id).map_or(0, |e| e.1)
@@ -637,7 +694,9 @@ impl Oblige {
         json!({"seen": seen, "released": released, "committed": committed,
             "soil_until": self.soil_until.filter(|u| *u > now),
             "idle_seen": self.idle_seen, "offered": offered, "pending": pending,
-            "last": last, "measured": measured, "failed_with": failed_with})
+            "last": last, "measured": measured, "failed_with": failed_with,
+            "woke": self.woke.iter().map(|(k, (r, m))| (k.clone(), json!([r, m])))
+                .collect::<serde_json::Map<String, Value>>()})
     }
 
     /// Take back [`Oblige::memory`]. A missing key (an older plan_state.json) leaves the
@@ -733,6 +792,13 @@ impl Oblige {
         }
         for (id, row) in rows("measured") {
             self.measured.entry(id).or_insert(row);
+        }
+        for (key, row) in rows("woke") {
+            if let (Some(r), Some(m)) = (row[0].as_u64(), row[1].as_i64()) {
+                self.woke
+                    .entry(key)
+                    .or_insert((u8::try_from(r).unwrap_or(0), m));
+            }
         }
         for (state, armies) in rows("failed_with") {
             let (Ok(state), Some(armies)) = (state.parse::<i64>(), armies.as_array()) else {
@@ -1536,6 +1602,35 @@ mod tests {
             measure("plan_row_no_line", "x", None, &Value::Null),
             (None, Some(ENDED_UNKNOWN))
         );
+    }
+
+    /// D4: onset, a severity rise, a measured worsening and a `worse` outcome wake; the same
+    /// standing condition does not.
+    #[test]
+    fn a_wake_goes_out_on_onset_rise_or_worsening_only() {
+        let mut o = Oblige::default();
+        let a = |sev: &str| {
+            json!({"code": "wake_player", "reason": "obliged:x:I7",
+            "evidence": {"severity": sev}})
+        };
+        assert_eq!(o.admit_wake(&a("medium")), Some("first appearance"));
+        assert_eq!(o.admit_wake(&a("medium")), None);
+        assert_eq!(o.admit_wake(&a("low")), None);
+        assert_eq!(o.admit_wake(&a("high")), Some("severity rose"));
+        assert_eq!(o.admit_wake(&a("high")), None);
+        o.measured.insert(
+            "I7".into(),
+            json!({"before": 2.0, "after": 1.0, "hour": 50}),
+        );
+        assert_eq!(o.admit_wake(&a("high")), Some("measured worse"));
+        assert_eq!(o.admit_wake(&a("high")), None);
+        let mut w = a("high");
+        w["worse"] = json!(true);
+        assert_eq!(o.admit_wake(&w), Some("responder outcome worse"));
+        // kept across a restart
+        let mut r = Oblige::default();
+        r.restore(&o.memory(60), 60, false);
+        assert_eq!(r.admit_wake(&a("high")), None);
     }
 
     #[test]

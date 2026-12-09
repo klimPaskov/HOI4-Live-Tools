@@ -1485,6 +1485,65 @@ mod gate {
         assert!(r["failed"]["operations"].is_array());
     }
 
+    /// T19 (round 5, D4 on the executor side): over consecutive recorded moments (1939.11.30 to
+    /// 1940.03.22, five days of ticks each, the executor's memory carried over as a restart keeps
+    /// it), the executor's own `wake_player` alarms go out on a first appearance, a severity
+    /// rise or a worsening only; a standing condition does not wake again, and no first sighting
+    /// is dropped. Before round 5 every raise woke the player (failed first: as many wakes out
+    /// as raised).
+    #[test]
+    fn t19_a_standing_condition_does_not_wake_again() {
+        let moments = [
+            "1939.11.30.10",
+            "1939.12.08.13",
+            "1940.03.07.12",
+            "1940.03.14.21",
+            "1940.03.22.05",
+        ];
+        let mut memory = Value::Null;
+        let (mut raised, mut out) = (0, 0);
+        let mut first_raised: Vec<String> = Vec::new();
+        let mut first_out: Vec<String> = Vec::new();
+        for date in moments {
+            let mut m = load(date);
+            if !memory.is_null() {
+                m.state.oblige.restore(&memory, m.now, false);
+            }
+            for k in 0..(5 * DAY / EVERY) {
+                let at = m.now + k * EVERY;
+                let start = m.now;
+                m.now = at;
+                m.run(0, EVERY);
+                m.now = start;
+                for alarm in std::mem::take(&mut m.state.gave_up) {
+                    if alarm["code"] != json!("wake_player") {
+                        continue;
+                    }
+                    raised += 1;
+                    let key = text(&alarm["reason"]).to_string();
+                    if !first_raised.contains(&key) {
+                        first_raised.push(key.clone());
+                    }
+                    if m.state.oblige.admit_wake(&alarm).is_some() {
+                        out += 1;
+                        if !first_out.contains(&key) {
+                            first_out.push(key);
+                        }
+                    }
+                }
+            }
+            memory = m.state.oblige.memory(m.now + 5 * DAY);
+        }
+        eprintln!(
+            "D4: {raised} wakes raised, {out} out; {} distinct first sightings, {} of them out",
+            first_raised.len(),
+            first_out.len()
+        );
+        assert!(raised > 0);
+        assert_eq!(first_out, first_raised, "a first sighting was dropped");
+        assert!(out < raised, "{out} of {raised}");
+    }
+
     /// T13 (round 4): the war's idle rows in a war-first plan have an owner. live1206b filed
     /// `army_without_order:<army>`, `war_orders_silent` and `war_day_without_turn` under the lane
     /// `war`, which a war-first pass does not have; no lane answered them (Army 3 stood without
