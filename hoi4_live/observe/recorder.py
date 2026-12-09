@@ -29,6 +29,7 @@ from .reads import READS, SNAPSHOT_TOOL, STATES_TOOL
 # one page of hoi4_production_lines (the server's limit)
 LINES_PAGE = 128
 from .snapshot import build, days_between, g
+from ..analytics.live import record_snapshot
 
 MAX_STATE_TAGS = 16
 TRIGGER_KINDS = {"war_started", "war_ended", "own_state_lost", "peace_conference_opened"}
@@ -226,6 +227,7 @@ class Recorder:
             path = os.path.join(self.state_dir, f"{name}-{k}.json")
             k += 1
         write_atomic(path, json.dumps(snap, ensure_ascii=False, separators=(",", ":")))
+        record_snapshot(None, snap, {"unix": snap.get("utc"), "date": snap["date"]}, run_dir=self.run_dir, path=path)
         write_atomic(os.path.join(self.run_dir, "SITREP.txt"),
                      sitrep.render(snap, self.prev, self.run_name))
         self.prev.append(snap)
