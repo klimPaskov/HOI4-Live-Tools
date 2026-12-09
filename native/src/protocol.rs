@@ -145,6 +145,15 @@ fn session_kind(commands: Option<&dyn Commands>) -> crate::session_mode::Kind {
     kind
 }
 
+/// The session kind as the overview names it.
+fn session_label(kind: crate::session_mode::Kind) -> &'static str {
+    match kind {
+        crate::session_mode::Kind::Play => "play",
+        crate::session_mode::Kind::Testing => "testing",
+        crate::session_mode::Kind::Campaign => "campaign",
+    }
+}
+
 fn testing_session(commands: Option<&dyn Commands>) -> bool {
     type Seen = (std::path::PathBuf, u64, Option<std::time::SystemTime>, bool);
     static SEEN: std::sync::Mutex<Option<Seen>> = std::sync::Mutex::new(None);
@@ -675,7 +684,13 @@ impl Server {
                 let dir = plan.as_deref().and_then(std::path::Path::parent);
                 Ok(crate::session_mode::status(dir, plan.as_deref()))
             }
-            "hoi4_overview" if object.is_empty() => self.overview(),
+            "hoi4_overview" if object.is_empty() => {
+                // the snapshot knows only the default (play); the session itself comes from the plan file and the
+                // test-mode switch (session_mode.rs), as hoi4_session reports it
+                let mut out = self.overview()?;
+                out["session_mode"] = json!(session_label(session_kind(commands)));
+                Ok(out)
+            }
             "hoi4_autopilot" => {
                 let known = [
                     "enabled",
@@ -2084,6 +2099,14 @@ mod tests {
         assert!(server
             .call("hoi4_state_snapshot", &json!({"since": -1}), None)
             .is_err());
+    }
+
+    #[test]
+    fn the_overview_names_play_as_default_and_each_session_kind() {
+        assert_eq!(session_label(crate::session_mode::Kind::Play), "play");
+        assert_eq!(session_label(crate::session_mode::Kind::Testing), "testing");
+        assert_eq!(session_label(crate::session_mode::Kind::Campaign), "campaign");
+        assert!(!include_str!("game.rs").contains(concat!("\"default_mode\":", "\"testing\"")));
     }
 
     #[test]
