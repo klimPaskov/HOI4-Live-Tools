@@ -29,7 +29,10 @@ Map format 1 (keys other than ``name`` and ``rules`` are optional)::
       "ignore": ["month", "phase"],      # fields read but not stored as series (no unknown-field event)
       "event_kinds": ["start", "victory"]}],   # kinds expected as events (others are counted as unknown kinds)
    "milestones": [{"name": "...", "class": "required|conditional|optional|recorded", "condition": COND,
-                   "when": COND, "window": {"from": "Y.M.D", "to": "Y.M.D"}, "not_before": "Y.M.D"}],
+                   "when": COND, "window": {"from": "Y.M.D", "to": "Y.M.D"}, "not_before": "Y.M.D",
+                   "outcome": {"field": "resolved", "values": {"1": "met", "2": "diverged", "3": "skipped"}},
+                   "stalled": COND,           # true while `when` is not: the milestone counts as skipped
+                   "untested": ["a part of the contract the log cannot show"]}],
    "end": COND,                          # the run's end condition (terminal); none = never terminal
    "classification": [{"label": "victory", "when": COND}], "default_label": "unfinished",
    "tests": [{"name": "close_run", "when": COND}],
@@ -38,10 +41,20 @@ Map format 1 (keys other than ``name`` and ``rules`` are optional)::
 COND (evaluated on the surviving history: the last timeline plus the parts of earlier ones before each reload):
   {"event": {"rule": R, "kind": K, "where": {field: value | [values]}}, "from": date, "before": date}
   {"threshold": {"metric": ID, "entity": KEY, "op": ">=", "value": N}, "from": date, "before": date}
+  {"threshold": {...}, "at": "Y.M" | "Y.M.D"}   # the value of the first point dated in that month or day
   {"all": {"metric": ID, "entities": [KEY...] (default: every entity), "op": ">=", "value": N}}
   {"milestone": NAME, "status": "met"}  {"not": COND}  {"any": [COND...]}  {"every": [COND...]}
-Each gives (true/false, first game hour). Milestone status: met, outside_window, too_early, missing (required or an
-applicable conditional), not_applicable (conditional whose condition is false), not_recorded (optional/recorded).
+Each gives (true/false, first game hour). A condition is settled when no later line can change it: the run is
+terminal, or its date bound (``before``, the end of an ``at`` period, a milestone's window) has passed in the log.
+Milestone status: met; diverged and skipped (an ``outcome`` field of the line that resolved it, or ``stalled``),
+reported apart from met; outside_window; too_early; missing (required or an applicable conditional, settled);
+pending (not settled yet: a non-terminal log that has not reached the deadline, or a condition not yet settled);
+not_applicable (conditional whose condition is settled false); not_recorded (optional/recorded). ``untested``
+texts are carried into the output unchanged.
+
+A log without an end line is non-terminal. Its cause is not read from the log (a crash usually leaves no line):
+it comes from the harness record given with the log (``harness``: a JSON object, its ``cause``/``end`` key, stored
+whole); crash markers in the log are kept as evidence.
 
 Nothing is dropped silently: a line of a non-series kind is an event ``modlog.<rule>.<kind>`` with all its fields;
 fields no series, entity or ignore entry names are an ``unknown_fields`` event; unreadable lines and values are
@@ -69,6 +82,8 @@ DEFAULT_CRASH = (r"(?i)\bcrash(ed)?\b", r"(?i)unhandled exception", r"(?i)assert
 OPS = {">=": lambda a, b: a >= b, "<=": lambda a, b: a <= b, ">": lambda a, b: a > b, "<": lambda a, b: a < b,
        "==": lambda a, b: a == b, "!=": lambda a, b: a != b}
 CLASSES = ("required", "conditional", "optional", "recorded")
+OUTCOMES = ("met", "diverged", "skipped")
+STATUSES = OUTCOMES + ("outside_window", "too_early", "missing", "pending", "not_applicable", "not_recorded")
 METRIC_ID = re.compile(r"^mod\.[a-z0-9_]+(\.[a-z0-9_]+)*$")
 RAW_CAP = 500
 
@@ -105,6 +120,23 @@ def date_hour(text):
         return None
 
 
+def _period(text):
+    """``Y.M`` (a month) or ``Y.M.D`` (a day) -> (first hour, last hour), or None."""
+    parts = str(text).split(".")
+    try:
+        if len(parts) == 2:
+            y, mo = int(parts[0]), int(parts[1])
+            lo = gamehour.hour("%d.%d.1.1" % (y, mo))
+            hi = gamehour.hour("%d.%d.1.1" % (y + (mo == 12), mo % 12 + 1)) - 1
+            return lo, hi
+        if len(parts) == 3:
+            lo = date_hour(str(text))
+            return (lo, lo + 23) if lo is not None else None
+    except ValueError:
+        return None
+    return None
+
+
 def _day_end(text):
     h = date_hour(text)
     if h is None:
@@ -115,7 +147,8 @@ def _day_end(text):
 # ---------------------------------------------------------------- the map
 
 def _check_cond(c, where, errors, milestones=()):
-    if not isinstance(c, dict) or len([k for k in c if k not in ("from", "before")]) != 1:
+    if not isinstance(c, dict) or len([k for k in c if k not in ("from", "before", "at")
+                                       and not (k == "status" and "milestone" in c)]) != 1:
         errors.append("%s: a condition has one of event, threshold, all, milestone, not, any, every" % where)
         return
     if ("from" in c or "before" in c) and not ("event" in c or "threshold" in c or "all" in c):
@@ -123,6 +156,11 @@ def _check_cond(c, where, errors, milestones=()):
     for k in ("from", "before"):
         if k in c and date_hour(str(c[k])) is None:
             errors.append("%s.%s: not a game date" % (where, k))
+    if "at" in c:
+        if "threshold" not in c or "from" in c or "before" in c:
+            errors.append("%s.at: belongs on a threshold condition, without from/before" % where)
+        elif _period(c["at"]) is None:
+            errors.append("%s.at: Y.M or Y.M.D" % where)
     if "event" in c:
         e = c["event"]
         if not isinstance(e, dict) or not e.get("rule"):
@@ -138,6 +176,8 @@ def _check_cond(c, where, errors, milestones=()):
     elif "milestone" in c:
         if c["milestone"] not in milestones:
             errors.append("%s: unknown milestone %r" % (where, c["milestone"]))
+        if c.get("status", "met") not in STATUSES:
+            errors.append("%s.status: one of %s" % (where, ", ".join(STATUSES)))
     elif "not" in c:
         _check_cond(c["not"], where + ".not", errors, milestones)
     elif "any" in c or "every" in c:
@@ -248,9 +288,22 @@ def compile_map(doc):
         _check_cond(ms.get("when"), w + ".when", errors, names)
         if ms.get("class") == "conditional":
             _check_cond(ms.get("condition"), w + ".condition", errors, names)
+        if ms.get("stalled") is not None:
+            _check_cond(ms.get("stalled"), w + ".stalled", errors, names)
+        out_spec = ms.get("outcome")
+        if out_spec is not None:
+            if not (isinstance(out_spec, dict) and out_spec.get("field") and isinstance(out_spec.get("values"), dict)
+                    and set(out_spec["values"].values()) <= set(OUTCOMES)):
+                errors.append("%s.outcome: {field, values: {text: %s}}" % (w, "|".join(OUTCOMES)))
+            elif not _event_like(ms.get("when")):
+                errors.append("%s.outcome: needs an event condition (or any of events) in when" % w)
+        untested = ms.get("untested") or []
+        if not isinstance(untested, list) or not all(isinstance(x, str) for x in untested):
+            errors.append("%s.untested: a list of texts" % w)
         item = {"name": ms["name"], "class": ms.get("class", "required"), "when": ms.get("when"),
                 "condition": ms.get("condition"), "label": ms.get("label") or ms["name"],
-                "window": None, "not_before": None}
+                "window": None, "not_before": None, "stalled": ms.get("stalled"), "outcome": out_spec,
+                "untested": list(untested) if isinstance(untested, list) else []}
         try:
             win = ms.get("window")
             if win:
@@ -422,10 +475,12 @@ def surviving(items, recs):
 class Facts(object):
     """What conditions are evaluated on: records and series points of the surviving history."""
 
-    def __init__(self, records, points, milestone_status=None):
+    def __init__(self, records, points, milestone_status=None, last_hour=None, terminal=False):
         self.records = records                 # [{rule, kind, fields, hour, line}]
         self.points = points                   # {(metric, entity): [(hour, value)] sorted}
         self.milestones = milestone_status or {}
+        self.last_hour = last_hour             # the latest game hour the surviving history reached
+        self.terminal = terminal               # the end condition holds: nothing more will be written
 
     def entities(self, metric):
         return sorted(e for (mid, e) in self.points if mid == metric)
@@ -441,27 +496,50 @@ def _in_range(h, c):
     return True
 
 
+def _event_like(c):
+    return isinstance(c, dict) and ("event" in c or (isinstance(c.get("any"), list) and c["any"]
+                                                     and all(isinstance(x, dict) and "event" in x for x in c["any"])))
+
+
+def _resolving_record(c, facts):
+    """The earliest record that makes an event condition (or an any of events) true."""
+    recs = [r for r in (_first_event(x, facts) for x in (c["any"] if "any" in c else [c])) if r is not None]
+    return min(recs, key=lambda r: (r["hour"], r["line"])) if recs else None
+
+
+def _first_event(c, facts):
+    """The first record an event condition matches (or None)."""
+    e = c["event"]
+    for r in facts.records:
+        if r["rule"]["name"] != e["rule"] or (e.get("kind") is not None and r["kind"] != e["kind"]):
+            continue
+        ok = True
+        for k, want in (e.get("where") or {}).items():
+            have = r["fields"].get(k)
+            if isinstance(want, list):
+                ok = ok and have in [str(x) for x in want]
+            elif want == "*":
+                ok = ok and have not in (None, "")
+            else:
+                ok = ok and have == str(want)
+        if ok and _in_range(r["hour"], c):
+            return r
+    return None
+
+
 def evaluate(c, facts):
     """-> (bool, first hour or None)."""
     if "event" in c:
-        e = c["event"]
-        for r in facts.records:
-            if r["rule"]["name"] != e["rule"] or (e.get("kind") is not None and r["kind"] != e["kind"]):
-                continue
-            ok = True
-            for k, want in (e.get("where") or {}).items():
-                have = r["fields"].get(k)
-                if isinstance(want, list):
-                    ok = ok and have in [str(x) for x in want]
-                elif want == "*":
-                    ok = ok and have not in (None, "")
-                else:
-                    ok = ok and have == str(want)
-            if ok and _in_range(r["hour"], c):
-                return True, r["hour"]
-        return False, None
+        r = _first_event(c, facts)
+        return (True, r["hour"]) if r is not None else (False, None)
     if "threshold" in c:
         t = c["threshold"]
+        if "at" in c:
+            lo, hi = _period(c["at"])
+            for h, v in facts.points.get((t["metric"], t["entity"]), []):
+                if lo <= h <= hi:
+                    return bool(OPS[t["op"]](v, float(t["value"]))), h
+            return False, None
         for h, v in facts.points.get((t["metric"], t["entity"]), []):
             if OPS[t["op"]](v, float(t["value"])) and _in_range(h, c):
                 return True, h
@@ -495,6 +573,33 @@ def evaluate(c, facts):
     raise MapError("unknown condition %r" % (c,))
 
 
+def _passed(bound, facts):
+    return bound is not None and facts.last_hour is not None and facts.last_hour > bound
+
+
+def settled(c, facts):
+    """True when no later line of this log can change the condition's value."""
+    if facts.terminal:
+        return True
+    if "event" in c or "threshold" in c or "all" in c:
+        if "at" in c:
+            lo, hi = _period(c["at"])
+            return evaluate(c, facts)[1] is not None or _passed(hi, facts)
+        if evaluate(c, facts)[0]:
+            return True                                    # seen; a later line cannot unsee it
+        return "before" in c and _passed(date_hour(str(c["before"])) - 1, facts)
+    if "milestone" in c:
+        st = facts.milestones.get(c["milestone"]) or {}
+        return st.get("status") not in (None, "pending")
+    if "not" in c:
+        return settled(c["not"], facts)
+    kids = c.get("any") if "any" in c else c.get("every")
+    stop = "any" in c                                      # any: one settled true decides; every: one settled false
+    if any(evaluate(x, facts)[0] == stop and settled(x, facts) for x in kids):
+        return True
+    return all(settled(x, facts) for x in kids)
+
+
 def milestone_statuses(m, facts):
     """Evaluate the map's milestones in order (later ones may refer to earlier ones) -> list of dicts."""
     out = []
@@ -502,25 +607,45 @@ def milestone_statuses(m, facts):
         applicable = True
         if ms["class"] == "conditional":
             applicable, _h = evaluate(ms["condition"], facts)
+            if not settled(ms["condition"], facts):
+                applicable = "pending"
         ok, h = evaluate(ms["when"], facts)
-        status = "met" if ok else None
-        if ok and h is not None and ms["window"]:
-            lo, hi = ms["window"]
-            if lo is not None and h < lo or hi is not None and h > hi:
-                status = "outside_window"
-        if ok and h is not None and ms["not_before"] is not None and h < ms["not_before"]:
-            status = "too_early"
-        if not ok:
-            if ms["class"] == "required" or (ms["class"] == "conditional" and applicable):
-                status = "missing"
-            elif ms["class"] == "conditional":
-                status = "not_applicable"
-            else:
+        status, reason, resolved = None, None, None
+        if ok:
+            status = "met"
+            if ms["outcome"]:
+                rec = _resolving_record(ms["when"], facts)
+                resolved = rec["fields"].get(ms["outcome"]["field"]) if rec else None
+                status = ms["outcome"]["values"].get(str(resolved), "met") if resolved is not None else "met"
+            if status == "met" and h is not None and ms["window"]:
+                lo, hi = ms["window"]
+                if lo is not None and h < lo or hi is not None and h > hi:
+                    status = "outside_window"
+            if status == "met" and h is not None and ms["not_before"] is not None and h < ms["not_before"]:
+                status = "too_early"
+        elif ms["stalled"] is not None and evaluate(ms["stalled"], facts)[0]:
+            status, reason, h = "skipped", "stalled", evaluate(ms["stalled"], facts)[1]
+        else:
+            hi = ms["window"][1] if ms["window"] else None
+            open_ = not facts.terminal and not settled(ms["when"], facts) and not _passed(hi, facts)
+            if ms["class"] in ("optional", "recorded"):
                 status = "not_recorded"
+            elif applicable == "pending" or (open_ and applicable):
+                status = "pending"
+            elif ms["class"] == "required" or applicable:
+                status = "missing"
+            else:
+                status = "not_applicable"
         row = {"name": ms["name"], "label": ms["label"], "class": ms["class"], "applicable": applicable,
                "status": status, "hour": h, "date": gamehour.text(h) if h is not None else None,
                "window": [gamehour.text(x) if x is not None else None for x in ms["window"]] if ms["window"]
                else None}
+        if reason:
+            row["reason"] = reason
+        if resolved is not None:
+            row["resolved"] = resolved
+        if ms["untested"]:
+            row["untested"] = list(ms["untested"])
         facts.milestones[ms["name"]] = row
         out.append(row)
     return out
@@ -564,8 +689,23 @@ def _series_values(rule, rec):
     return out
 
 
-def import_game_log(conn, log_path, mapping, run_name=None, label=None):
-    """Import one game.log through a map (path, dict or compiled map) into ``conn``. One transaction."""
+def load_harness(harness):
+    """The harness record of a run (dict, JSON file path or None) -> dict or None."""
+    if harness is None or isinstance(harness, dict):
+        return harness
+    with open(harness, "r", encoding="utf-8") as f:
+        doc = json.load(f)
+    if not isinstance(doc, dict):
+        raise ValueError("a harness record is a JSON object")
+    return doc
+
+
+def import_game_log(conn, log_path, mapping, run_name=None, label=None, harness=None):
+    """Import one game.log through a map (path, dict or compiled map) into ``conn``. One transaction.
+
+    ``harness``: the record the run harness wrote about the run's exit (dict or JSON path); its ``cause`` (or
+    ``end``) names why a non-terminal log stopped."""
+    harness = load_harness(harness)
     t0 = time.time()
     m = mapping if isinstance(mapping, dict) and "rules" in mapping and "source" in mapping else load_map(mapping)
     want = target_partition(m)
@@ -681,15 +821,28 @@ def import_game_log(conn, log_path, mapping, run_name=None, label=None):
         for r in alive:
             for mid, ent, v in r.get("values", []):
                 pts.setdefault((mid, ent), {})[r["hour"]] = v
-        facts = Facts(alive, {k: sorted(v.items()) for k, v in pts.items()})
-        rep["milestones"] = milestone_statuses(m, facts)
+        facts = Facts(alive, {k: sorted(v.items()) for k, v in pts.items()},
+                      last_hour=max((r["hour"] for r in alive), default=None))
+        milestone_statuses(m, facts)                           # a first pass: the end may name milestones
         terminal, end_h = evaluate(m["end"], facts) if m["end"] else (False, None)
+        facts.terminal, facts.milestones = terminal, {}
+        rep["milestones"] = milestone_statuses(m, facts)
         label_ = m["default_label"]
         for c in m["classification"]:
             if evaluate(c["when"], facts)[0]:
                 label_ = c["label"]
                 break
-        rep["tests"] = [{"name": t["name"], "passed": evaluate(t["when"], facts)[0]} for t in m["tests"]]
+        rep["tests"] = []
+        for t in m["tests"]:
+            row = {"name": t["name"], "passed": evaluate(t["when"], facts)[0], "settled": settled(t["when"], facts)}
+            if t.get("untested"):
+                row["untested"] = list(t["untested"])
+            rep["tests"].append(row)
+        cause = None
+        if not terminal:
+            cause = (harness or {}).get("cause") or (harness or {}).get("end") or \
+                ("crash_marker_in_log" if sc["crash_lines"] else ("no_harness_record" if harness is None
+                                                                    else "unknown"))
         crash = [c for c in sc["crash_lines"]]
         end = "clean_end" if terminal else ("crash" if crash else "non_terminal")
         hours = [h for _l, h, _w in sc["dated"]]
@@ -703,7 +856,8 @@ def import_game_log(conn, log_path, mapping, run_name=None, label=None):
             "real_seconds": real, "midnight_wraps": sc["wraps"],
             "game_days_per_real_hour": round(game_days / (real / 3600.0), 3) if real else None,
             "end": end, "terminal": terminal, "end_date": gamehour.text(end_h) if end_h is not None else None,
-            "classification": label_, "crash_lines": crash[:20], "truncated_line": sc["truncated_line"],
+            "classification": label_, "cause": cause, "harness": harness,
+            "crash_lines": crash[:20], "truncated_line": sc["truncated_line"],
             "timelines": len(items), "reloads": [gamehour.text(it["branch"]) for it in items[1:]],
             "lines": sc["lines"], "matched": sc["matched"]}
         for ms in rep["milestones"]:

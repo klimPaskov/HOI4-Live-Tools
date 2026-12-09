@@ -15,6 +15,7 @@ from .export import export_csv, number
 from .importers import game_log
 
 STATUS_COLOR = {"met": "#059669", "missing": "#dc2626", "outside_window": "#d97706", "too_early": "#d97706",
+                "diverged": "#d97706", "skipped": "#dc2626", "pending": "#2563eb",
                 "not_applicable": "#6b7280", "not_recorded": "#6b7280"}
 
 
@@ -67,6 +68,7 @@ def section(conn, session, gl, out_dir, svg_chart, values_table, palette):
              % (_esc(gl["map"]), _esc(gl.get("map_sha256", "")[:16]))]
     rows = [("first date", s["first_date"]), ("last date", s["last_date"]), ("latest date", s["max_date"]),
             ("end", s["end"] + (" at %s" % s["end_date"] if s.get("end_date") else "")),
+            ("cause (harness record)", s.get("cause") or ("-" if s.get("terminal") else "none")),
             ("classification", s["classification"]),
             ("game days per real hour", s["game_days_per_real_hour"]),
             ("real time", "%.2f h" % (s["real_seconds"] / 3600.0) if s["real_seconds"] else None),
@@ -82,18 +84,26 @@ def section(conn, session, gl, out_dir, svg_chart, values_table, palette):
     parts.append("<h3>run</h3><table>%s</table>" % "".join(
         "<tr><td>%s</td><td>%s</td></tr>" % (_esc(k), _esc(v)) for k, v in rows))
     if gl.get("tests"):
-        parts.append("<h3>tests</h3><table><tr><th>test</th><th>result</th></tr>%s</table>" % "".join(
-            "<tr><td>%s</td><td>%s</td></tr>" % (_esc(t["name"]), "pass" if t["passed"] else "FAIL")
-            for t in gl["tests"]))
+        parts.append("<h3>tests</h3><table><tr><th>test</th><th>result</th><th>untested</th></tr>%s</table>"
+                     % "".join("<tr><td>%s</td><td>%s</td><td>%s</td></tr>"
+                               % (_esc(t["name"]), ("pass" if t["passed"] else "FAIL")
+                                  + ("" if t.get("settled", True) else " (pending)"),
+                                  _esc("; ".join(t.get("untested") or []))) for t in gl["tests"]))
     ms = gl.get("milestones") or []
     if ms:
-        parts.append("<h3>milestones</h3><table><tr><th>milestone</th><th>class</th><th>status</th><th>date</th>"
-                     "<th>window</th></tr>")
+        counts = {}
         for r in ms:
-            parts.append("<tr><td>%s</td><td>%s</td><td style='color:%s'>%s</td><td>%s</td><td>%s</td></tr>"
-                         % (_esc(r["label"]), _esc(r["class"]), STATUS_COLOR.get(r["status"], "inherit"),
-                            _esc(r["status"]), _esc(r["date"] or ""),
-                            _esc(" .. ".join(x or "" for x in r["window"]) if r["window"] else "")))
+            counts[r["status"]] = counts.get(r["status"], 0) + 1
+        parts.append("<h3>milestones</h3><p>%s</p><table><tr><th>milestone</th><th>class</th><th>status</th>"
+                     "<th>date</th><th>window</th><th>untested</th></tr>"
+                     % _esc(", ".join("%s %d" % kv for kv in sorted(counts.items()))))
+        for r in ms:
+            st = r["status"] + (" (%s)" % r["reason"] if r.get("reason") else "")
+            parts.append("<tr><td>%s</td><td>%s</td><td style='color:%s'>%s</td><td>%s</td><td>%s</td><td>%s</td>"
+                         "</tr>" % (_esc(r["label"]), _esc(r["class"]), STATUS_COLOR.get(r["status"], "inherit"),
+                                    _esc(st), _esc(r["date"] or ""),
+                                    _esc(" .. ".join(x or "" for x in r["window"]) if r["window"] else ""),
+                                    _esc("; ".join(r.get("untested") or []))))
         parts.append("</table>")
     parts.append("<div class='grid'>")
     for m in compare:
@@ -154,12 +164,14 @@ def section(conn, session, gl, out_dir, svg_chart, values_table, palette):
         path = os.path.join(out_dir, "milestones.csv")
         with open(path, "w", encoding="utf-8", newline="") as f:
             w = csv.writer(f, lineterminator="\n")
-            w.writerow(["milestone", "label", "class", "applicable", "status", "date", "hour", "window_from",
-                        "window_to"])
+            w.writerow(["milestone", "label", "class", "applicable", "status", "reason", "resolved", "date", "hour",
+                        "window_from", "window_to", "untested"])
             for r in ms:
                 win = r["window"] or [None, None]
-                w.writerow([r["name"], r["label"], r["class"], int(bool(r["applicable"])), r["status"],
-                            r["date"] or "", "" if r["hour"] is None else r["hour"], win[0] or "", win[1] or ""])
+                app = r["applicable"] if r["applicable"] == "pending" else int(bool(r["applicable"]))
+                w.writerow([r["name"], r["label"], r["class"], app, r["status"], r.get("reason") or "",
+                            r.get("resolved") or "", r["date"] or "", "" if r["hour"] is None else r["hour"],
+                            win[0] or "", win[1] or "", "; ".join(r.get("untested") or [])])
         files.append(path)
     return parts, files, metrics
 
