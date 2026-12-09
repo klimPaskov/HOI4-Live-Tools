@@ -30,7 +30,9 @@ enum { VT_ARMY = 0x1034b0eb0, VT_GROUP = 0x10351b520, VT_ORDER = 0x103519000, TA
 
 static uint64_t group(const char *name, uint32_t h, uint64_t parent, int32_t tag, const char *leader) {
     uint64_t g = alloc(0x300);
-    w64(g, VT_GROUP); w32(g + 0x18, 0x10); w32(g + 0x1c, h); w32(g + 0x3c, (uint32_t)tag); wstr(g + 0x160, name);
+    /* live F18 (9 Dec): the group's handle is at +0x8 (the MCP's army cards match on it); +0x18 holds an embedded
+     * vtable pointer, identical for every group, which collapsed 9 armies into one */
+    w64(g, VT_GROUP); w32(g + 0x8, 0x10); w32(g + 0xc, h); w64(g + 0x18, 0x10351b5c0); w32(g + 0x3c, (uint32_t)tag); wstr(g + 0x160, name);
     w64(g + 0x1b0, parent);
     if (leader) { uint64_t l = alloc(0x80); wstr(l + 0x38, leader); w64(g + 0x88, l); }
     return g;
@@ -50,7 +52,7 @@ int main(void) {
     f.str_off = 0x418; f.org_off = 0x420; f.stats_off = 0x138; f.str_max_off = 0x270; f.org_max_off = 0x268;
     f.group_off = 0xc0; f.prov_id_off = 0x9c; f.group_tag_off = 0x3c;
     f.country_divs_off = 0x250; f.div_handle_off = 0x18; f.div_tag_off = 0x1d8; f.div_loc_off = 0x1f0; f.div_tmpl_off = 0x3b0;
-    f.tmpl_name_off = 0x20; f.grp_handle_off = 0x18; f.grp_name_off = 0x160; f.grp_leader_off = 0x88; f.grp_parent_off = 0x1b0;
+    f.tmpl_name_off = 0x20; f.grp_handle_off = 0x8; f.grp_name_off = 0x160; f.grp_leader_off = 0x88; f.grp_parent_off = 0x1b0;
     f.leader_name_off = 0x38;
     orders_facts of = {0};
     of.ok = 1; of.id_off = 0x214; of.list_off[0] = 0x98; of.list_off[1] = 0xb0; of.list_off[2] = 0xc8;
@@ -86,6 +88,7 @@ int main(void) {
     check("a foreign division in the list is skipped and counted", r.skipped_foreign >= 2);
     check("a wrong vtable is skipped and counted", r.skipped_type >= 1);
     check("two own groups (army + army group), no foreign group", r.ng == 2);
+    check("each group keeps its own handle (live F18)", r.ng == 2 && r.g[0].h1 != r.g[1].h1);
     armies_track_reset(&t, 0xabc, TAG);
     uint32_t g1 = armies_track_update(&t, &r);
     int w = armies_json(&f, &t, &r, 0, -1, out, sizeof out);

@@ -33,7 +33,7 @@ static int slot_fn(const scan_image *im, uint64_t vt, unsigned slot, const uint8
 
 /* The builds whose field identity the layout migration verified (native/layouts/macos-<uuid>.json). The offsets are
  * the same on both: country +0x250; CArmy handle +0x18, tag +0x1d8, province +0x1f0, template +0x3b0; template name
- * +0x20 (the template's data object +0x18, its name +0x8); COrdersGroup handle +0x18, commander +0x88, name +0x160,
+ * +0x20 (the template's data object +0x18, its name +0x8); COrdersGroup handle +0x8 (live F18; +0x18 is an embedded vtable), commander +0x88, name +0x160,
  * army group +0x1b0; CArmyLeader name +0x38. */
 static const struct { const char *uuid, *name; } LAYOUT_BUILDS[] = {
     {"ED135FE5-CDA8-38E8-8835-3F7381B79974", "1.20.0.0 ED135FE5"},
@@ -86,7 +86,7 @@ int scan_army_facts(const scan_image *im, const orders_facts *of, const fronts_f
     snprintf(f->layout_build, sizeof f->layout_build, "%s", lb);
     f->country_divs_off = 0x250; f->div_handle_off = 0x18; f->div_tag_off = 0x1d8; f->div_loc_off = 0x1f0;
     f->div_tmpl_off = 0x3b0; f->tmpl_name_off = 0x20;
-    f->grp_handle_off = 0x18; f->grp_name_off = 0x160; f->grp_leader_off = 0x88; f->grp_parent_off = 0x1b0; f->leader_name_off = 0x38;
+    f->grp_handle_off = 0x8; /* live F18: +0x18 is an embedded vtable, the same for every group */ f->grp_name_off = 0x160; f->grp_leader_off = 0x88; f->grp_parent_off = 0x1b0; f->leader_name_off = 0x38;
     snprintf(f->evidence, sizeof f->evidence, "scan: CArmy 0x%llx, triples at slots 0x%x/0x%x, army ptr +0x%x; layout %s",
              (unsigned long long)f->vt_army, f->str_slot, f->org_slot, f->group_off, lb);
     f->ok = 1;

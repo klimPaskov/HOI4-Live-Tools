@@ -96,6 +96,17 @@ impl Snapshot {
         // country's): every division's army must be one of the player's own groups this answer or the kept structure
         // lists, and the module must say it filtered (its skipped counters present). A row under any other group is
         // another country's (or a stale address): the whole answer is refused, nothing of it kept.
+        // live F18 (9 Dec): a wrong group handle gave all nine armies one id and the map kept one of them, so every
+        // division landed in "Legion Condor II". Ids and addresses of an answer's groups must be distinct.
+        let ids: std::collections::BTreeSet<&str> =
+            groups.iter().map(|(id, _)| id.as_str()).collect();
+        let addrs: std::collections::BTreeSet<&str> = groups
+            .iter()
+            .filter_map(|(_, g)| g["addr"].as_str())
+            .collect();
+        if ids.len() != groups.len() || addrs.len() != groups.len() {
+            return Err(bad("two of the player's groups share an id or an address"));
+        }
         if reply["skipped_foreign"].as_i64().is_none() {
             return Err(bad("the module did not report its own-rows filter"));
         }
@@ -129,6 +140,28 @@ impl Snapshot {
         self.player = player;
         self.facts = reply["facts"].clone();
         Ok(())
+    }
+
+    /// A cheap sanity check before the read replaces the memory reads (live F18): with two or more armies (groups
+    /// no other group names as its parent) and at least 10 divisions in armies, not every one of them in one army.
+    pub(super) fn plausible(&self) -> bool {
+        let parents: std::collections::BTreeSet<&str> = self
+            .groups
+            .values()
+            .filter_map(|g| g["parent"].as_str())
+            .collect();
+        let armies = self
+            .groups
+            .keys()
+            .filter(|id| !parents.contains(id.as_str()))
+            .count();
+        let held: Vec<&str> = self
+            .divisions
+            .values()
+            .filter_map(|d| d["army"].as_str())
+            .collect();
+        let one = held.first().is_some_and(|a| held.iter().all(|h| h == a));
+        !(armies >= 2 && held.len() >= 10 && one)
     }
 
     /// division id -> its army's address (0 = in no army), as `armies::membership` reads it
@@ -189,7 +222,7 @@ pub(super) fn current(ch: &mut Channel) -> Result<Snapshot> {
 /// any refusal.
 pub(super) fn prefetch() -> Option<Snapshot> {
     let mut ch = route()?;
-    current(&mut ch).ok()
+    current(&mut ch).ok().filter(Snapshot::plausible)
 }
 
 /// `hoi4_army_state`: the module's answer itself (a delta when the caller names the epoch and generation it saw).
@@ -308,6 +341,31 @@ mod tests {
             .apply(&json!({"ok":false,"reason":"army facts unresolved on this build"}))
             .unwrap_err();
         assert!(e.message.contains("army facts unresolved"));
+    }
+
+    #[test]
+    fn groups_that_share_an_id_or_every_division_in_one_army_are_not_used() {
+        // live F18 (9 Dec, w8/a1_army_state.json): nine groups all "0351b5c0:00000001", 164 divisions under it
+        let mut s = Snapshot::default();
+        let same = json!([{"id":"0351b5c0:00000001","addr":"0x7fd0c9d543d0","name":"Panzergruppe Nord"},
+                          {"id":"0351b5c0:00000001","addr":"0x7fd137186ef0","name":"Armee Pommern"}]);
+        assert!(s
+            .apply(&reply(true, 1, json!([]), same, json!([])))
+            .is_err());
+        // distinct groups, but every division in one of two armies: the memory reads decide
+        let divs: Vec<Value> = (0..12)
+            .map(|i| json!({"id":format!("00000020:{i:08x}"),"army":"00000010:00000001","province":1}))
+            .collect();
+        let groups = json!([{"id":"00000010:00000001","addr":"0x7f0000001000","name":"A"},
+                            {"id":"00000010:00000002","addr":"0x7f0000002000","name":"B"}]);
+        s.apply(&reply(true, 2, json!(divs), groups.clone(), json!([])))
+            .unwrap();
+        assert!(!s.plausible());
+        let mut spread = divs.clone();
+        spread[0]["army"] = json!("00000010:00000002");
+        s.apply(&reply(true, 3, json!(spread), groups, json!([])))
+            .unwrap();
+        assert!(s.plausible());
     }
 
     #[test]
