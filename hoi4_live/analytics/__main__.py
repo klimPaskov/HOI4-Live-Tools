@@ -12,6 +12,9 @@
     python -m hoi4_live.analytics anomalies --store DB [--session N] [--metric ID ...] [--entity PREFIX] [--top N]
     python -m hoi4_live.analytics report --store DB --out DIR [--session N]
     python -m hoi4_live.analytics manifest FILE         (validate an experiment manifest)
+    python -m hoi4_live.analytics modlog --log GAME_LOG --map MAP.json --out DIR [--saves FOLDER] [--run-name N]
+                                         (mod metric lines -> store, save evidence, report.html and CSVs in DIR)
+    python -m hoi4_live.analytics saves --store DB --session N --folder FOLDER [--omni]
 
 The role comes from HOI4_ANALYTICS_ROLE (default analyst)."""
 
@@ -21,9 +24,9 @@ import sys
 
 from . import anomalies, compare as compare_mod, experiment, gamehour, registry, report
 from .export import export_csv
-from .importers import import_run
+from .importers import game_log, import_run, saves as saves_mod
 from .query import AGGS, STEPS, get_series, list_metrics, query_events
-from .store import open_store
+from .store import open_omni, open_store
 
 
 def _hour(text):
@@ -99,7 +102,46 @@ def build_parser():
 
     m2 = sub.add_parser("manifest", help="validate an experiment manifest")
     m2.add_argument("file")
+
+    g = sub.add_parser("modlog", help="mod metric lines of a game.log: import, save evidence and report")
+    g.add_argument("--log", required=True)
+    g.add_argument("--map", required=True)
+    g.add_argument("--out", required=True)
+    g.add_argument("--saves", help="folder of save copies (*.hoi4): game date, size and sha256 of each")
+    g.add_argument("--store", help="library store (default OUT/library.sqlite; OMNI maps use omni.sqlite beside)")
+    g.add_argument("--run-name")
+    g.add_argument("--label")
+
+    v = sub.add_parser("saves", help="record a folder of save copies for a session")
+    v.add_argument("--store", required=True)
+    v.add_argument("--session", type=int, required=True)
+    v.add_argument("--folder", required=True)
+    v.add_argument("--omni", action="store_true", help="the session is in the omni partition beside --store")
     return p
+
+
+def modlog(args):
+    import os
+    os.makedirs(args.out, exist_ok=True)
+    m = game_log.load_map(args.map)
+    lib = args.store or os.path.join(args.out, "library.sqlite")
+    conn = game_log.open_target(lib, m)
+    try:
+        rep = game_log.import_game_log(conn, args.log, m, run_name=args.run_name, label=args.label)
+        out = {"session": rep["session_id"], "store": conn.path, "summary": rep["summary"],
+               "milestones": {r["name"]: r["status"] for r in rep["milestones"]}, "tests": rep["tests"],
+               "points": rep["points"], "series": rep["series"], "unknown_fields": rep["unknown_fields"],
+               "unknown_kinds": rep["unknown_kinds"]}
+        if args.saves:
+            out["saves"] = saves_mod.record_saves(conn, rep["session_id"], args.saves)
+        built = report.build(conn, args.out, session=rep["session_id"])
+        out["html"] = built["html"]
+        out["files"] = [os.path.basename(p) for p in built["mod_files"]]
+        with open(os.path.join(args.out, "summary.json"), "w", encoding="utf-8") as f:
+            json.dump(out, f, indent=1, sort_keys=True)
+        return out
+    finally:
+        conn.close()
 
 
 def _side(text):
@@ -111,7 +153,9 @@ def run(argv=None):
     args = build_parser().parse_args(argv)
     if args.cmd == "manifest":
         return experiment.validate_file(args.file)
-    conn = open_store(args.store)
+    if args.cmd == "modlog":
+        return modlog(args)
+    conn = open_omni(args.store) if getattr(args, "omni", False) else open_store(args.store)
     try:
         if args.cmd == "import":
             rep = import_run(conn, args.run_dir, label=args.label)
@@ -136,6 +180,8 @@ def run(argv=None):
                                   top=args.top)
         if args.cmd == "report":
             return report.build(conn, args.out, session=args.session)
+        if args.cmd == "saves":
+            return saves_mod.record_saves(conn, args.session, args.folder)
         if args.cmd == "export-csv":
             out = export_csv(conn, args.out, args.metric, entity_keys=args.entity, session=args.session)
             out["path"] = args.out
@@ -148,7 +194,7 @@ def run(argv=None):
 def main(argv=None):
     try:
         result = run(argv)
-    except (KeyError, ValueError, PermissionError, RuntimeError) as exc:
+    except (KeyError, ValueError, OSError, RuntimeError) as exc:
         sys.stdout.write(json.dumps({"error": type(exc).__name__, "message": str(exc)}) + "\n")
         return 1
     sys.stdout.write(json.dumps(result, sort_keys=True) + "\n")

@@ -9,7 +9,7 @@ import html
 import json
 import os
 
-from . import anomalies, gamehour, registry as registry_mod
+from . import anomalies, gamehour, registry as registry_mod, report_mod
 from .export import export_csv, number
 
 W, H = 640, 190
@@ -151,7 +151,9 @@ def build(conn, out_dir, session=None, registry=None, top_flags=40):
     have = conn.execute(
         "SELECT DISTINCT m.key, e.key FROM series s JOIN metric m ON s.metric_id=m.id JOIN entity e ON "
         "s.entity_id=e.id JOIN timeline t ON s.timeline_id=t.id WHERE t.session_id=?", (session,)).fetchall()
-    scalar = sorted({m for m, e in have if e in (player, "world")}, key=lambda m: (reg.get(m, {}).get("domain", "~"), m))
+    gl = report_mod.report_for(conn, session)
+    scalar = sorted({m for m, e in have if e in (player, "world") and not m.startswith("mod.")},
+                    key=lambda m: (reg.get(m, {}).get("domain", "~"), m))
     # flags of the charted own-country and world series (per-division/entity flags: anomalies.scan directly)
     own = anomalies.scan(conn, session=session, top=top_flags, entity_prefix=player)
     world = anomalies.scan(conn, session=session, top=top_flags, entity_prefix="world")
@@ -168,16 +170,24 @@ def build(conn, out_dir, session=None, registry=None, top_flags=40):
              "<meta name='viewport' content='width=device-width,initial-scale=1'>",
              "<title>Campaign report: %s %s</title><style>%s</style></head><body>" % (_esc(tag), _esc(run), CSS),
              "<h1>%s campaign report: %s</h1>" % (_esc(tag), _esc(run)),
-             "<p class='muted'>%s to %s &middot; %s, %s, AI %s &middot; session %s, %s, %s &middot; build %s %s</p>"
-             % (gamehour.text(first) if first else "?", gamehour.text(last) if last else "?", _esc(mode), _esc(diff),
-                _esc(ai), session, _esc(status), "clean" if clean else "NOT clean evidence", _esc(platform),
-                _esc(build_id)),
-             "<p class='muted'>Offline report from the analytics store (%s). Own-country data as the player's "
-             "UI shows it (visibility OWN/SEEN/OPS); no omniscient data. A gap in a line is a missing sample, "
-             "never a zero. Hover a point for its exact value; open a chart's values for the table. Red rings "
-             "mark anomaly flags.</p>" % _esc(importer)]
+             "<p class='muted'>%s to %s &middot; %s &middot; session %s, %s, %s%s</p>"
+             % (gamehour.text(first) if first else "?", gamehour.text(last) if last else "?",
+                _esc(", ".join(x for x in (mode, diff, ("AI %s" % ai) if ai else None) if x)), session,
+                _esc(status), "clean" if clean else "NOT clean evidence",
+                (" &middot; build %s %s" % (_esc(platform), _esc(build_id))) if platform else ""),
+             "<p class='muted'>Offline report from the analytics store (%s). %s A gap in a line is a missing "
+             "sample, never a zero. Hover a point for its exact value; open a chart's values for the table. Red "
+             "rings mark anomaly flags.</p>"
+             % (_esc(importer), "Observer/test data from the omniscient partition: never shown to a player."
+                if getattr(conn, "partition", "library") == "omni" else
+                "Own-country data as the player's UI shows it (visibility OWN/SEEN/OPS); no omniscient data.")]
     if goal:
         parts.append("<details><summary>goal</summary><p>%s</p></details>" % _esc(goal))
+    mod_files = []
+    if gl:
+        mod_parts, mod_files, _mod_metrics = report_mod.section(conn, session, gl, out_dir, svg_chart,
+                                                                 _values_table, PALETTE)
+        parts += mod_parts
     charted = []
     current = None
     for m in scalar:
@@ -199,7 +209,7 @@ def build(conn, out_dir, session=None, registry=None, top_flags=40):
         charted.append(m)
     if current is not None:
         parts.append("</div>")
-    parts.append("<h2 id='groups'>groups</h2><div class='grid'>")
+    group_parts = []
     for metric, prefix, limit in GROUPS:
         ents = sorted({e for m, e in have if m == metric and e.startswith(prefix)})
         series = [(e.split(":", 1)[1], _points(conn, metric, e, session)) for e in ents]
@@ -211,10 +221,11 @@ def build(conn, out_dir, session=None, registry=None, top_flags=40):
         title = "%s by %s (top %d of %d)" % (metric, prefix.rstrip(":"), len(series), len(ents))
         legend = "".join("<span><i class='sw' style='background:%s'></i>%s</span>" % (PALETTE[i % 8], _esc(l))
                          for i, (l, _p) in enumerate(series))
-        parts.append("<div class='card'><h3>%s</h3><div class='legend'>%s</div>%s%s</div>"
-                     % (_esc(title), legend, svg_chart(series, first, last, e.get("unit", ""), title),
-                        _values_table(series, e.get("unit", ""))))
-    parts.append("</div>")
+        group_parts.append("<div class='card'><h3>%s</h3><div class='legend'>%s</div>%s%s</div>"
+                           % (_esc(title), legend, svg_chart(series, first, last, e.get("unit", ""), title),
+                              _values_table(series, e.get("unit", ""))))
+    if group_parts:
+        parts += ["<h2 id='groups'>groups</h2><div class='grid'>"] + group_parts + ["</div>"]
     parts.append("<h2 id='flags'>anomaly flags</h2><p class='muted'>%d series scanned; %s; strongest %d shown.</p>"
                  % (flags["series_scanned"], ", ".join("%s %d" % kv for kv in sorted(flags["counts"].items())) or
                     "none", len(flags["items"])))
@@ -245,4 +256,4 @@ def build(conn, out_dir, session=None, registry=None, top_flags=40):
     csv_path = os.path.join(out_dir, "series.csv")
     csv_out = export_csv(conn, csv_path, charted, entity_keys=[player, "world"], session=session)
     return {"html": html_path, "csv": csv_path, "charts": len(charted) + len(GROUPS), "csv_rows": csv_out["rows"],
-            "flags": flags["counts"], "html_bytes": os.path.getsize(html_path)}
+            "flags": flags["counts"], "html_bytes": os.path.getsize(html_path), "mod_files": mod_files}
