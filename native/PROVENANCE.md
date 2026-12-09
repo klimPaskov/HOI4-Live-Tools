@@ -661,13 +661,14 @@ local hidden state. These checks do not prove global modal clearance or hit
 routing. Optional geometry reuses this project's typed renderer/hierarchy
 readers. Static analysis and generated fixtures are not live action evidence.
 
-## Upstream foundation
+## MIT-licensed derived code
 
 This port derives typed process reads, the own-country tag-index chain, focus and
 research object semantics, and the 365-day calendar from smerss/Clausewitz-MCP
 commit `97c85437081904d5ad07bae1623ec58d1c0a5b9e`, specifically
 `calling/{mem,process/linux,api,game}.py`. Copyright (c) 2026 smerss.
-The original MIT license is retained in `LICENSE.clausewitz`.
+The original MIT license is retained in `LICENSE.clausewitz`. No source of that
+project is vendored in this repository; only the derived files listed here remain.
 
 Rust modules `memory.rs`, `game.rs`, `calendar.rs`, `technology.rs`, `research.rs`, `research_ui.rs`, `technology_nodes.rs`, `own_focus.rs` and `platform/linux.rs` carry
 source comments identifying this derivation. Other modules are new project code.
@@ -741,7 +742,7 @@ do not establish eligibility or input authorization.
 
 `gui_registry.rs` consolidates the existing Linux paired name lookups for
 research, politics and construction. Its GNU string semantics follow the
-derived `memory.rs` reader (the smerss MIT notice remains in the file); the
+derived `memory.rs` reader (MIT notice in `LICENSE.clausewitz`); the
 batching and registry join are new project code. It batches the GNU string
 headers and inline bytes, reads bounded external payloads through the same
 witnessed reader, and rechecks the name metadata. Pointer-array ownership,

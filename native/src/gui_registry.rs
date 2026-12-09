@@ -4,8 +4,8 @@
 //! collection and owning container. This helper only joins its parallel GNU
 //! string array; it does not treat a text registry as a generic widget tree.
 //! No global fallback, persistent cache, geometry or input authority is supplied.
-// GNU string semantics follow memory.rs / Clausewitz-MCP calling/mem.py.
-// Copyright (c) 2026 smerss, MIT; see ../LICENSE.clausewitz.
+// GNU string semantics follow the derived memory.rs reader.
+// MIT notice in ../LICENSE.clausewitz, origin in ../PROVENANCE.md.
 use crate::{
     error::{Error, Result},
     memory::{Reader, StringAbi},

@@ -1,7 +1,6 @@
-//! Independent bounded public-topology algorithms. Consulted components and
-//! multi-source BFS ideas in smerss/Clausewitz-MCP 97c85437081904d5ad07bae1623ec58d1c0a5b9e,
-//! calling/doctrine.py and calling/ragemicro.py (MIT; LICENSE.clausewitz).
-//! No upstream code copied. Graph disconnection is not supply/action evidence.
+//! Independent bounded public-topology algorithms. Components and multi-source
+//! BFS ideas consulted from MIT-licensed code; see ../PROVENANCE.md.
+//! No outside code copied. Graph disconnection is not supply/action evidence.
 use crate::error::{Error, Result};
 use std::collections::{BTreeMap, BTreeSet};
 pub type Node = u32;

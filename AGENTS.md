@@ -39,6 +39,9 @@ HOI4 Live Tools is an MCP server that lets an AI agent play and test Hearts of I
   ([docs/dev/LIVE_VALIDATION_QUEUE.md](docs/dev/LIVE_VALIDATION_QUEUE.md)).
 - **Portability.** Python 3.9+, stdio MCP, stdout is protocol JSON only (logs to stderr or files). Native APIs stay
   behind `hoi4_live/platform/`; no eager Windows-only imports in portable code.
+- **Live testing.** HOI4 Live Tools is the live game testing tool. Test live game behaviour with its own tools and
+  runtime; never install, run, vendor or recommend another live-testing MCP server as an integration, a fallback or a
+  base to migrate to.
 
 ## Checks
 
@@ -62,6 +65,8 @@ reference (`python3 scripts/gen_tool_reference.py > docs/TOOL_REFERENCE.md`).
   notes.
 - Keep game files, saves, recordings, call logs, journals, dumps, credentials, private mod data and personal paths
   out of Git. Audit the full reachable history of anything pushed; never push `--all`, `--mirror` or unrelated tags.
-- Third-party code keeps its licence, its NOTICE entry and the headers of files derived from it.
+- Third-party code keeps its licence, its NOTICE entry and the headers of files derived from it. A derived file's
+  header points to its licence file and to `native/PROVENANCE.md`; the licence files, NOTICE and PROVENANCE.md hold
+  the attribution.
 - Releases: [docs/dev/RELEASING.md](docs/dev/RELEASING.md). The release workflow only creates drafts; a maintainer
   publishes.

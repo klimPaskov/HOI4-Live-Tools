@@ -203,7 +203,6 @@ The current paused component tests provide no real-time-per-year measurement.
 ## Evidence and history
 
 [Validation record](CLAUSEWITZ_VALIDATION.md),
-[Clausewitz comparison](CLAUSEWITZ_COMPARISON.md),
 [Mac controller](MAC_CONTROLLER.md),
 [Linux launcher](../OWNED_LINUX_LAUNCHER.md),
 [Windows handoff](WINDOWS_HANDOFF.md),

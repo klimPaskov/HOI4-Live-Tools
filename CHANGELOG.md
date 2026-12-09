@@ -1781,7 +1781,7 @@ Launch environment for every launcher (Python `hoi4_launch` and the native Linux
   the final pause timeout and quarantine. No clean campaign acceptance is claimed.
 - Measure Rust and guarded Python over the same persistent SSH path: 7.5 ms
   versus 294.9 ms median for 20 live overview samples each.
-- Retain Clausewitz-MCP MIT provenance; add Rust tests and a three-OS CI matrix.
+- Retain the MIT provenance of derived code; add Rust tests and a three-OS CI matrix.
 - Add durable action receipts with restart/replay quarantine and a Linux X11
   keyboard fallback building block. Recovery and isolated Xvfb transport fixtures
   pass; live command tools and governor integration remain disabled.

@@ -1,6 +1,6 @@
 //! Independently recovered Linux current-node observation. No input authority.
-// Canonical own technology joins follow research.rs/Clausewitz-MCP calling/game.py.
-// Copyright (c) 2026 smerss, MIT; see ../LICENSE.clausewitz.
+// Canonical own technology joins follow the research.rs semantics.
+// MIT notice in ../LICENSE.clausewitz, origin in ../PROVENANCE.md.
 use crate::{
     error::{Error, Result},
     memory::Reader,

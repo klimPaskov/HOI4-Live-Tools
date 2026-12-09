@@ -995,8 +995,8 @@ python3 native/tests/run_x11_fixture.py
 
 ## Live evidence and remaining work
 
-Upstream Luna play verified Focus, four research assignments and unpause. Its
-final native posting request timed out; that adapter remains quarantined.
+An earlier reference run verified Focus, four research assignments and unpause.
+Its final native posting request timed out; no such posting adapter is used.
 Later Rust Luna runs verified ordinary clock controls, canonical research and
 Focus assignments, both panel transitions, explicit target waits and durable
 restart behavior. Run049 completed three assignments in 23.668 seconds under
@@ -1032,9 +1032,8 @@ Ordinary typing and Tab require the separate action adapter's focus/routing
 checks; Enter remains unavailable. Run057's offscreen-node failure motivated
 this prerequisite for ordinary navigation.
 No clean two-year Luna run or full campaign has passed. Follow the
-[acceptance gates](LINUX_RUST_HANDOFF.md),
-[complete live evidence](CLAUSEWITZ_VALIDATION.md) and
-[measured comparison](CLAUSEWITZ_COMPARISON.md).
+[acceptance gates](LINUX_RUST_HANDOFF.md) and
+[complete live evidence](CLAUSEWITZ_VALIDATION.md).
 
 Core assignment history retains each new terminal NotQueued reason in the
 durable plan journal even after the entry later completes. Assignment summaries

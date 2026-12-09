@@ -1,6 +1,6 @@
 use crate::xlayout::UNMAPPED;
-// Own-country object semantics derived from Clausewitz-MCP calling/{api,game}.py.
-// Copyright (c) 2026 smerss, MIT; ../LICENSE.clausewitz retains full notice.
+// Own-country object semantics derived from MIT-licensed code.
+// MIT notice in ../LICENSE.clausewitz, origin in ../PROVENANCE.md.
 // Offsets below belong only to the independently inspected current Linux ELF.
 use crate::{
     calendar,
