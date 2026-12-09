@@ -27,10 +27,11 @@ CLOSED = (RESOLVED, FAILED, ENDED_UNKNOWN)
 
 # causes whose close is `resolved`; those in FIX_CAUSES are the condition answered (a lesson may
 # say "worked" when a matching order came before); the others are good for us but nobody's fix
-FIX_CAUSES = ("defended", "retaken", "answered", "used", "passed", "reorganised")
+FIX_CAUSES = ("defended", "retaken", "answered", "used", "passed", "reorganised", "supplied", "spread", "halted")
 GOOD_CAUSES = FIX_CAUSES + ("threat_gone", "won")
 # causes whose close is `failed`: the subject was lost
-LOSS_CAUSES = ("lost", "army_gone", "group_gone", "battle_lost")
+LOSS_CAUSES = ("lost", "army_gone", "group_gone", "battle_lost", "sunk", "shot_down", "ran_out", "need_lost",
+               "destroyed", "starved_out")
 
 
 def outcome_of(cause):
@@ -54,6 +55,11 @@ TARGET_FIELDS = {
     "group": ("army", "group", "armies"),
     "province": ("province_id", "province", "provinces"),
     "enemy": ("country", "tag", "target_country"),
+    "fleet": ("fleet", "task_force", "task_forces", "subject", "to_fleet", "fleets"),
+    "wing": ("wing", "wings", "air_wing", "air_wings"),
+    "equipment": ("equipment", "archetype", "equipment_type"),
+    "stack": ("province_id", "province", "provinces", "from_province"),
+    "supply": ("army", "armies", "source"),
 }
 
 
@@ -82,30 +88,69 @@ def targets(action, kind):
 def matches(issue, action, lane_kind_match):
     """Is `action` about `issue`? `lane_kind_match`: the action's kind belongs to the issue's lane.
 
-    - pool subjects: the lane's order kind is the match (the order spends that capacity);
-    - declared subjects (state, army, group, province, enemy): the order names the subject;
+    - pool subjects, and aggregate findings of a unit kind that name no unit: the lane's order kind
+      is the match (the order spends that capacity);
+    - declared subjects (state, army, group, province, enemy, fleet, wing, equipment, stack, supply):
+      the order names the subject or one of the finding's named members;
     - undeclared classes: an order that names the issue's subject in any target field, else none.
     """
     from . import issue_rules as R
     if not lane_kind_match:
         return False
     kind = R.subject_kind(issue.get("code") or "")
-    subject = issue.get("subject")
     if kind == "pool":
         return True
-    if subject is None or subject == "":
-        return False
-    subject = str(subject)
+    names = set(members(issue))
+    if not names:
+        # an aggregate finding of a unit kind names nothing: like a pool, the lane's order kind
+        return kind in AGGREGATE_KINDS
     if kind in TARGET_FIELDS:
-        return subject in targets(action, kind)
-    return any(subject in targets(action, k) for k in TARGET_FIELDS)
+        return bool(names & targets(action, kind))
+    return any(names & targets(action, k) for k in TARGET_FIELDS)
 
 
-# our own orders that make an army or group name disappear without a loss
-REORG_KINDS = ("army_merge", "army_rename", "army_group_create", "division_disband")
+# our own orders that make a unit's name disappear without a loss (whoever sent them: the
+# executor, a player tool or a hand order the roster shows)
+REORG_KINDS = ("army_merge", "army_rename", "army_group_create", "division_disband", "fleet_merge",
+               "fleet_rename", "fleet_split", "air_wing_merge", "air_merge")
+
+
+def is_reorg(kind):
+    return str(kind or "").startswith(REORG_KINDS)
+
+
+# the fields of such an order that name a unit that may vanish by it (a merge's source, a rename's
+# old name, the army a disband empties, the task forces merged into a fleet); never the target
+VANISH_FIELDS = ("source", "sources", "army", "group", "task_forces", "task_force", "wing", "wings", "from")
+
+
+def reorg_names(action):
+    """The unit names an order of ours reorganises (the names that may vanish because of it)."""
+    out = set()
+    if isinstance(action, dict):
+        for f in VANISH_FIELDS:
+            out.update(_flat(action.get(f)))
+    return out
 
 
 # --- readers: why did the condition end? -------------------------------------------------------
+
+
+def members(issue):
+    """The named units, states or items an issue is about: the names its finding listed
+    (numbers.members: an aggregate finding such as "3 task forces on hold", or the wings flying over
+    a region), else its subject."""
+    m = (issue.get("numbers") or {}).get("members")
+    if isinstance(m, (list, tuple)) and m:
+        return [str(x) for x in m]
+    s = issue.get("subject")
+    return [str(s)] if s not in (None, "") else []
+
+
+def _before(prev):
+    """The newest earlier snapshot: the last one in which the condition was still seen."""
+    prev = list(prev or [])
+    return prev[-1] if prev else None
 
 
 def _wars(snap):
@@ -163,32 +208,6 @@ def read_state(issue, snap, prev):
     return "threat_gone"
 
 
-def _names(rows, field):
-    return {str(r.get(field)) for r in rows or [] if isinstance(r, dict) and r.get(field) is not None}
-
-
-def read_army(issue, snap, prev):
-    land = (snap or {}).get("land")
-    if not isinstance(land, dict) or not isinstance(land.get("armies"), list):
-        return "unreadable"
-    if str(issue.get("subject")) in _names(land["armies"], "army"):
-        return "answered"
-    if issue.get("reorganised"):
-        return "reorganised"   # our own verified order merged, renamed or disbanded it
-    return "army_gone"
-
-
-def read_group(issue, snap, prev):
-    land = (snap or {}).get("land")
-    if not isinstance(land, dict) or not isinstance(land.get("groups"), list):
-        return "unreadable"
-    if str(issue.get("subject")) in _names(land["groups"], "group"):
-        return "answered"
-    if issue.get("reorganised"):
-        return "reorganised"
-    return "group_gone"
-
-
 def _battle_rows(snap):
     b = (snap or {}).get("battles")
     if not isinstance(b, dict) or b.get("readable") is False or not isinstance(b.get("list"), list):
@@ -239,12 +258,304 @@ def read_enemy(issue, snap, prev):
     return "war_over"
 
 
+# --- units: armies, army groups, fleets (task forces), air wings ---------------------------------
+# One rule for every unit kind. The unit is still in the roster: its condition was answered. It is
+# gone: our own order (recorded, any sender) or the roster (its divisions, armies, ships or planes
+# still there under another name) says reorganised; otherwise it was lost.
+
+
+def _rows(snap, *path):
+    v = snap or {}
+    for p in path:
+        v = v.get(p) if isinstance(v, dict) else None
+    return v if isinstance(v, list) else None
+
+
+def _roster_army(snap):
+    rows = _rows(snap, "land", "armies")
+    return None if rows is None else {str(r.get("army")): r for r in rows if isinstance(r, dict)}
+
+
+def _roster_group(snap):
+    rows = _rows(snap, "land", "groups")
+    return None if rows is None else {str(r.get("group")): r for r in rows if isinstance(r, dict)}
+
+
+def _roster_fleet(snap):
+    rows = _rows(snap, "navy", "fleets")
+    if rows is None:
+        return None
+    out = {}
+    for f in rows:
+        if not isinstance(f, dict):
+            continue
+        tfs = [t for t in f.get("task_forces") or [] if isinstance(t, dict)]
+        if f.get("fleet") is not None:
+            out[str(f["fleet"]).strip()] = {"strength": sum(t.get("ships") or 0 for t in tfs)}
+        for t in tfs:
+            out[str(t.get("name")).strip()] = {"strength": t.get("ships") or 0}
+    return out
+
+
+def _roster_wing(snap):
+    rows = _rows(snap, "air", "wings")
+    if rows is None:
+        return None
+    return {str(w.get("wing")).strip(): {"strength": w.get("aircraft") or 0} for w in rows if isinstance(w, dict)}
+
+
+ROSTERS = {"army": _roster_army, "group": _roster_group, "fleet": _roster_fleet, "wing": _roster_wing}
+UNIT_LOSS = {"army": "army_gone", "group": "group_gone", "fleet": "sunk", "wing": "shot_down"}
+
+
+def _division_ids(snap, armies=None):
+    rows = _rows(snap, "land", "divisions")
+    if rows is None:
+        return None
+    return {str(d.get("id")) for d in rows if isinstance(d, dict) and d.get("id") is not None
+            and (armies is None or str(d.get("army")) in armies)}
+
+
+def _total(roster):
+    return sum((r or {}).get("strength") or 0 for r in roster.values())
+
+
+def roster_kept(kind, gone, snap, before):
+    """Does the roster show the gone units' contents still ours under other names (a merge, a rename,
+    a regrouping, whoever ordered it)? True / False, or None when it cannot tell."""
+    if before is None:
+        return None
+    gone = set(gone)
+    if kind == "army":
+        ids = _division_ids(before, gone)
+        now = _division_ids(snap)
+        if ids and now is not None:
+            return len(ids & now) * 2 >= len(ids)
+        return None
+    if kind == "group":
+        was = _roster_group(before) or {}
+        armies = {str(a) for g in gone for a in (was.get(g) or {}).get("armies") or []}
+        now = _roster_army(snap)
+        if armies and now is not None:
+            return len(armies & set(now)) * 2 >= len(armies)
+        return None
+    if kind in ("fleet", "wing"):
+        was, now = ROSTERS[kind](before), ROSTERS[kind](snap)
+        if not was or now is None:
+            return None
+        if kind == "fleet":   # task forces only: a fleet's total repeats its task forces
+            was_tf = {n: r for n, r in was.items() if n not in _fleet_names(before)}
+            now_tf = {n: r for n, r in now.items() if n not in _fleet_names(snap)}
+        else:
+            was_tf, now_tf = was, now
+        lost_strength = sum((was.get(g) or {}).get("strength") or 0 for g in gone)
+        if not lost_strength:
+            return None
+        return _total(was_tf) - _total(now_tf) < lost_strength / 2.0
+    return None
+
+
+def _fleet_names(snap):
+    return {str(f.get("fleet")).strip() for f in _rows(snap, "navy", "fleets") or [] if isinstance(f, dict)}
+
+
+def _divisions_in_battle(snap, divs):
+    """Were any of these divisions (id -> province) in a battle province?"""
+    rows = (snap or {}).get("battles")
+    if not isinstance(rows, dict) or not isinstance(rows.get("list"), list):
+        return None
+    provs = {str(b.get("province")) for b in rows["list"] if isinstance(b, dict)}
+    return any(str(p) in provs for p in divs.values())
+
+
+def read_unit(kind):
+    def reader(issue, snap, prev):
+        roster = ROSTERS[kind](snap)
+        if roster is None:
+            return "unreadable"
+        names = members(issue)
+        if not names:
+            return _read_unit_pool(kind, roster, snap, _before(prev))
+        names = [n.strip() for n in names]
+        if any(n in roster for n in names):
+            return "answered"
+        if issue.get("reorganised"):
+            return "reorganised"   # our own recorded order merged, renamed or disbanded it
+        before = _before(prev)
+        kept = roster_kept(kind, names, snap, before)
+        if kept:
+            return "reorganised"   # its contents are still ours under another name
+        if kind == "army" and kept is False:
+            # its divisions are gone: lost in battle, or disbanded by a hand order nobody recorded
+            divs = {str(d.get("id")): d.get("province") for d in _rows(before, "land", "divisions") or []
+                    if isinstance(d, dict) and str(d.get("army")) in set(names)}
+            if _divisions_in_battle(before, divs) is False and not _state_lost_under(snap, before, names):
+                return "vanished"
+        return UNIT_LOSS[kind]
+    reader.__name__ = "read_" + kind
+    return reader
+
+
+def _state_lost_under(snap, before, names):
+    w = _wars(snap)
+    if w is None:
+        return False
+    lost = _state_sets(w)[0] | _enemy_held(w)
+    states = {str(d.get("state")) for d in _rows(before, "land", "divisions") or []
+              if isinstance(d, dict) and str(d.get("army")) in set(names)}
+    return bool(states & lost)
+
+
+def _read_unit_pool(kind, roster, snap, before):
+    """An aggregate unit finding with no names ("3 task forces on hold"): the condition ended with as
+    many units of the kind as before: they were used; with fewer the snapshot cannot tell used from
+    lost."""
+    was = ROSTERS[kind](before) if before is not None else None
+    if was is None:
+        return "unreadable"
+    return "used" if len(roster) >= len(was) else "fewer_units"
+
+
+read_army, read_group = read_unit("army"), read_unit("group")
+read_fleet, read_wing = read_unit("fleet"), read_unit("wing")
+
+
+# --- equipment of the divisions ------------------------------------------------------------------
+
+
+def _stock_rows(snap):
+    rows = _rows(snap, "production", "stockpile")
+    return None if rows is None else {str(r.get("archetype")): r for r in rows if isinstance(r, dict)}
+
+
+def _division_count(snap):
+    land = (snap or {}).get("land")
+    if not isinstance(land, dict):
+        return None
+    n = land.get("division_count")
+    if isinstance(n, (int, float)):
+        return n
+    rows = land.get("divisions")
+    return len(rows) if isinstance(rows, list) else None
+
+
+def read_equipment(issue, snap, prev):
+    """An equipment archetype the divisions lack or burn (subject: the archetype; none for the game's
+    aggregate alert). Its stock covers the field again with the field as large as before: supplied.
+    The stock ran dry: ran_out. The shortfall closed with an empty stock because the field shrank:
+    the divisions that needed it were lost (need_lost)."""
+    rows = _stock_rows(snap)
+    if rows is None:
+        return "unreadable"
+    names = members(issue)
+    picked = [rows[n] for n in names if n in rows] if names else list(rows.values())
+    if not picked:
+        return "unreadable"
+    short = sum(r.get("fielded_short") or 0 for r in picked)
+    stock = sum(r.get("stockpile") or 0 for r in picked)
+    if short > 0 and stock <= 0 and names:
+        return "ran_out"
+    if short > 0 and not names:
+        return "unreadable"
+    was, now = _division_count(_before(prev)), _division_count(snap)
+    if stock <= 0 and was is not None and now is not None and now < was:
+        return "need_lost"
+    return "supplied"
+
+
+# --- overstacked provinces -----------------------------------------------------------------------
+
+
+def _division_rows(snap):
+    rows = _rows(snap, "land", "divisions")
+    return None if rows is None else [d for d in rows if isinstance(d, dict)]
+
+
+def read_stack(issue, snap, prev):
+    """A province with more divisions than it supplies (subject: the province). Its state fell: lost.
+    The divisions that stood there are mostly still ours: spread (they moved, or the supply rose).
+    Most of them are gone: destroyed."""
+    st = (snap or {}).get("stacking")
+    if not isinstance(st, dict) or not isinstance(st.get("provinces"), list):
+        return "unreadable"
+    subject = str(issue.get("subject"))
+    before = _before(prev)
+    row = next((p for p in (_rows(before, "stacking", "provinces") or []) if str(p.get("province")) == subject), None)
+    w = _wars(snap)
+    if row is not None and row.get("state") is not None and w is not None:
+        if str(row["state"]) in (_state_sets(w)[0] | _enemy_held(w)):
+            return "lost"
+    was = [str(d.get("id")) for d in _division_rows(before) or [] if str(d.get("province")) == subject
+           and d.get("id") is not None]
+    now = _division_rows(snap)
+    if was and now is not None:
+        here = {str(d.get("id")) for d in now}
+        return "spread" if len(set(was) & here) * 2 >= len(was) else "destroyed"
+    n_was, n_now = _division_count(before), _division_count(snap)
+    if n_was is not None and n_now is not None and row is not None:
+        # no division ids: the field may shrink by at most the province's excess at a spread
+        return "spread" if n_was - n_now < (row.get("divisions") or 0) / 2.0 else "destroyed"
+    return "unreadable"
+
+
+# --- supply --------------------------------------------------------------------------------------
+
+
+def _supply_of(snap, army):
+    if army:
+        r = (_roster_army(snap) or {}).get(army)
+        return None if r is None else r.get("supply_mean")
+    st = (snap or {}).get("stacking")
+    return st.get("supply_mean") if isinstance(st, dict) else None
+
+
+def read_supply(issue, snap, prev):
+    """Supply of an army (subject: its name) or of the whole field (no subject). The army is gone: as
+    for any army. Some of its divisions are gone and the survivors are no better supplied than
+    before: the read rose only because the starving divisions were lost (starved_out). Otherwise the
+    supply recovered (supplied), or it did not and the condition ended because the attack that
+    starved it stopped (halted)."""
+    army = str(issue.get("subject")) if issue.get("subject") not in (None, "") else None
+    if army:
+        roster = _roster_army(snap)
+        if roster is None:
+            return "unreadable"
+        if army not in roster:
+            c = read_army(issue, snap, prev)
+            return c if c != "answered" else "unreadable"
+    before = _before(prev)
+    divs = [d for d in _division_rows(before) or [] if d.get("id") is not None and d.get("supply") is not None
+            and (army is None or str(d.get("army")) == army)]
+    now = _division_rows(snap)
+    if divs and now is not None:
+        sup_now = {str(d.get("id")): d.get("supply") for d in now}
+        gone = [d for d in divs if str(d["id"]) not in sup_now]
+        kept = [d for d in divs if str(d["id"]) in sup_now and sup_now[str(d["id"])] is not None]
+        if gone:
+            # the survivors are no better supplied than before: the read rose only because the
+            # starving divisions are gone
+            was = sum(d["supply"] for d in kept) / len(kept) if kept else None
+            is_ = sum(sup_now[str(d["id"])] for d in kept) / len(kept) if kept else None
+            if was is None or is_ <= was:
+                return "starved_out"
+            return "supplied"
+    s_was, s_now = _supply_of(before, army), _supply_of(snap, army)
+    if s_was is None or s_now is None:
+        return "unreadable"
+    if s_now > s_was:
+        return "supplied"
+    return "halted"
+
+
 def read_pool(issue, snap, prev):
     return "used"
 
 
 READERS = {"state": read_state, "army": read_army, "group": read_group, "province": read_battle,
-           "enemy": read_enemy, "pool": read_pool}
+           "enemy": read_enemy, "pool": read_pool, "fleet": read_fleet, "wing": read_wing,
+           "equipment": read_equipment, "stack": read_stack, "supply": read_supply}
+# kinds whose reader also judges a finding that names no subject (an aggregate count)
+AGGREGATE_KINDS = ("pool", "fleet", "wing", "equipment", "supply")
 
 
 def judge(issue, snap, prev=()):
@@ -254,7 +565,7 @@ def judge(issue, snap, prev=()):
     reader = READERS.get(kind)
     if reader is None:
         return ENDED_UNKNOWN, "undeclared"
-    if kind != "pool" and not issue.get("subject"):
+    if kind not in AGGREGATE_KINDS and not issue.get("subject"):
         return ENDED_UNKNOWN, "no_subject"
     try:
         cause = reader(issue, snap, prev)

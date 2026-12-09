@@ -242,8 +242,13 @@ RULES = {
 #   army      an army (subject: its name); group: an army group
 #   province  a battle (subject: its province)
 #   enemy     a country we fight (subject: its tag)
-# A code not listed here closes as ended_unknown and never teaches "worked". Units that can be
-# destroyed (fleets, wings, divisions) are left undeclared until a reader tells sunk from used.
+#   fleet     task forces (subject or numbers.members: their names); wing: air wings, the same
+#   equipment an equipment archetype the divisions lack or burn (subject; none: the whole stockpile)
+#   stack     an overstacked province (subject: the province id; the divisions that stood in it)
+#   supply    the supply of an army (subject: its name) or of the whole field (no subject)
+# Units that can be destroyed (armies, groups, fleets, wings) share one rule: still in the roster
+# is answered, gone by our own order or with their contents under another name is reorganised,
+# otherwise lost. A code not listed here closes as ended_unknown and never teaches "worked".
 _POOL = (
     "research_slot_idle", "military_factories_unassigned", "free_military_factories", "civilian_factories_idle",
     "free_civilian_factories", "dockyards_unassigned", "free_dockyards", "command_power_at_cap",
@@ -272,6 +277,12 @@ SUBJECT_KIND = dict({c: "pool" for c in _POOL}, **{
     "battle_reserve_waiting": "province", "battle_across_river": "province", "battle_being_lost": "province",
     "battle_low_organisation": "province",
     "losing_exchange": "enemy", "victory_points_flat": "enemy",
+    "naval_task_force_idle": "fleet", "fleet_training_at_war": "fleet", "reserve_fleet_ships": "fleet",
+    "admiral_assignable": "fleet",
+    "air_wings_without_mission": "wing", "air_away_from_front": "wing",
+    "division_no_equipment": "equipment", "equipment_short": "equipment", "equipment_depleting": "equipment",
+    "province_overstacked": "stack",
+    "supply_collapsing": "supply", "starving_hubs_low": "supply",
 })
 
 

@@ -35,11 +35,11 @@ class ClosureRule(unittest.TestCase):
     def test_an_unreadable_end_and_an_undeclared_class_close_as_ended_unknown(self):
         det = Detector(self.tmp, write=False)
         det.snapshot(self._snap("1940.01.01.00", [{"code": CODE, "subject": "7", "text": "x"},
-                                                  {"code": "supply_collapsing", "text": "z"}]))
+                                                  {"code": "resistance_above_target", "text": "z"}]))
         det.snapshot({"date": "1940.01.02.00", "utc": 0, "findings": []})
         self.assertEqual(det.issues[CODE + ":7"]["state"], "ended_unknown")
-        self.assertEqual(det.issues["supply_collapsing"]["state"], "ended_unknown")
-        self.assertEqual(det.issues["supply_collapsing"]["cause"], "undeclared")
+        self.assertEqual(det.issues["resistance_above_target"]["state"], "ended_unknown")
+        self.assertEqual(det.issues["resistance_above_target"]["cause"], "undeclared")
 
     def test_an_army_that_vanished_is_failed_unless_our_order_merged_it(self):
         det = Detector(self.tmp, write=False)
@@ -102,6 +102,140 @@ class ClosureRule(unittest.TestCase):
             {"code": "issue:never_seen_parent", "text": "echo 3", "owner": "server omissions"}]))
         self.assertEqual(sorted(det.issues), ["research_slot_idle"])
         self.assertEqual(det.issues["research_slot_idle"]["echoes"], 2)
+
+
+def _div(i, army, province=1, state=1, supply=80.0):
+    return {"id": f"D{i}", "army": army, "province": province, "state": state, "supply": supply}
+
+
+class UnitKinds(unittest.TestCase):
+    """Fleets, air wings, division equipment, overstacked provinces and supply under the one closing
+    rule (closure.judge): the kind's reader names the cause, the cause gives the outcome."""
+
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp()
+
+    def tearDown(self):
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def _run(self, first, second, findings, actions=()):
+        det = Detector(self.tmp, write=False)
+        det.snapshot(dict(first, date="1940.01.01.00", utc=0, findings=findings), [])
+        for a in actions:
+            det.action(a)
+        det.snapshot(dict(second, date="1940.01.02.00", utc=0, findings=[]), [dict(first, date="1940.01.01.00")])
+        return det
+
+    @staticmethod
+    def _navy(*tfs):
+        return {"navy": {"fleets": [{"fleet": "F", "task_forces": [{"name": n, "ships": s, "mission": m}
+                                                                    for n, s, m in tfs]}]}}
+
+    def _end(self, det, key):
+        it = det.issues[key]
+        return it["state"], it["cause"]
+
+    def test_fleets_used_sunk_and_merged(self):
+        f = [{"code": "naval_task_force_idle", "text": "x", "numbers": {"members": ["TF1"]}},
+             {"code": "fleet_training_at_war", "text": "y", "numbers": {"members": ["TF2"]}},
+             {"code": "reserve_fleet_ships", "text": "z", "numbers": {"members": ["R1"]}}]
+        det = self._run(self._navy(("TF1", 5, "hold"), ("TF2", 6, "training"), ("R1", 3, "reserve")),
+                        self._navy(("TF1", 5, "patrol"), ("F2", 3, "patrol")), f,
+                        [{"id": "m", "status": "Verified",
+                          "action": {"kind": "fleet_merge", "subject": "F2", "task_forces": ["R1"]}}])
+        self.assertEqual(self._end(det, "naval_task_force_idle"), ("resolved", "answered"))
+        self.assertEqual(self._end(det, "fleet_training_at_war"), ("failed", "sunk"))
+        self.assertEqual(self._end(det, "reserve_fleet_ships"), ("resolved", "reorganised"))
+
+    def test_a_task_force_whose_ships_are_still_ours_under_another_name_is_not_sunk(self):
+        f = [{"code": "naval_task_force_idle", "text": "x", "numbers": {"members": ["TF1"]}}]
+        det = self._run(self._navy(("TF1", 5, "hold"), ("TF2", 6, "patrol")),
+                        self._navy(("TF2", 11, "patrol")), f)
+        self.assertEqual(self._end(det, "naval_task_force_idle"), ("resolved", "reorganised"))
+
+    def test_air_wings_used_and_shot_down(self):
+        air = {"air": {"wings": [{"wing": "W1", "aircraft": 100}, {"wing": "W2", "aircraft": 100}]}}
+        det = self._run(air, {"air": {"wings": [{"wing": "W1", "aircraft": 100}]}},
+                        [{"code": "air_wings_without_mission", "text": "x", "numbers": {"members": ["W1"]}},
+                         {"code": "air_away_from_front", "subject": "6", "text": "y", "numbers": {"members": ["W2"]}}])
+        self.assertEqual(self._end(det, "air_wings_without_mission"), ("resolved", "answered"))
+        self.assertEqual(self._end(det, "air_away_from_front:6"), ("failed", "shot_down"))
+
+    def test_an_unnamed_aggregate_is_used_only_with_as_many_units_as_before(self):
+        air = {"air": {"wings": [{"wing": "W1", "aircraft": 100}, {"wing": "W2", "aircraft": 100}]}}
+        det = self._run(air, air, [{"code": "air_wings_without_mission", "text": "x"}])
+        self.assertEqual(self._end(det, "air_wings_without_mission"), ("resolved", "used"))
+        det = self._run(air, {"air": {"wings": [{"wing": "W1", "aircraft": 100}]}},
+                        [{"code": "air_wings_without_mission", "text": "x"}])
+        self.assertEqual(self._end(det, "air_wings_without_mission"), ("ended_unknown", "fewer_units"))
+
+    def test_division_equipment_supplied_ran_out_and_need_lost(self):
+        def stock(rows, n):
+            return {"production": {"stockpile": [dict(archetype=a, stockpile=s, fielded_short=sh) for a, s, sh in rows]},
+                    "land": {"division_count": n}}
+        f = [{"code": "equipment_short", "subject": "art", "text": "a"},
+             {"code": "equipment_depleting", "subject": "inf", "text": "b"},
+             {"code": "equipment_short", "subject": "sup", "text": "c"}]
+        first = stock([("art", 0, 50), ("inf", 100, 0), ("sup", 0, 20)], 40)
+        det = self._run(first, stock([("art", 30, 0), ("inf", 0, 10), ("sup", 0, 0)], 40), f)
+        self.assertEqual(self._end(det, "equipment_short:art"), ("resolved", "supplied"))
+        self.assertEqual(self._end(det, "equipment_depleting:inf"), ("failed", "ran_out"))
+        self.assertEqual(self._end(det, "equipment_short:sup"), ("resolved", "supplied"))
+        det = self._run(first, stock([("art", 30, 0), ("inf", 100, 0), ("sup", 0, 0)], 31), f)
+        self.assertEqual(self._end(det, "equipment_short:sup"), ("failed", "need_lost"))
+
+    def test_an_overstacked_province_spread_destroyed_or_lost(self):
+        f = [{"code": "province_overstacked", "subject": "100", "text": "x"},
+             {"code": "province_overstacked", "subject": "200", "text": "y"},
+             {"code": "province_overstacked", "subject": "300", "text": "z"}]
+        first = {"stacking": {"provinces": [{"province": 100, "state": 1, "divisions": 2},
+                                            {"province": 200, "state": 2, "divisions": 2},
+                                            {"province": 300, "state": 3, "divisions": 1}]},
+                 "land": {"divisions": [_div(1, "A", 100), _div(2, "A", 100), _div(3, "B", 200), _div(4, "B", 200),
+                                        _div(5, "C", 300, 3)]},
+                 "wars": {"at_war": True, "states_controlled": [1, 2, 3]}}
+        second = {"stacking": {"provinces": []},
+                  "land": {"divisions": [_div(1, "A", 101), _div(2, "A", 102), _div(5, "C", 301, 4)]},
+                  "wars": {"at_war": True, "states_controlled": [1, 2], "own_states_lost": [{"state": 3}]}}
+        det = self._run(first, second, f)
+        self.assertEqual(self._end(det, "province_overstacked:100"), ("resolved", "spread"))
+        self.assertEqual(self._end(det, "province_overstacked:200"), ("failed", "destroyed"))
+        self.assertEqual(self._end(det, "province_overstacked:300"), ("failed", "lost"))
+
+    def test_supply_recovered_halted_or_starved_out(self):
+        def land(divs, mean):
+            armies = {}
+            for d in divs:
+                armies.setdefault(d["army"], []).append(d["supply"])
+            return {"land": {"divisions": divs, "armies": [{"army": a, "supply_mean": sum(v) / len(v)}
+                                                           for a, v in armies.items()]},
+                    "stacking": {"supply_mean": mean}}
+        first = land([_div(1, "A", supply=20), _div(2, "A", supply=30), _div(3, "B", supply=10),
+                      _div(4, "B", supply=80), _div(5, "C", supply=40)], 36)
+        second = land([_div(1, "A", supply=70), _div(2, "A", supply=70), _div(4, "B", supply=80),
+                       _div(5, "C", supply=40)], 65)
+        f = [{"code": "starving_hubs_low", "subject": "A", "text": "a"},
+             {"code": "starving_hubs_low", "subject": "B", "text": "b"},
+             {"code": "starving_hubs_low", "subject": "C", "text": "c"}]
+        det = self._run(first, second, f)
+        self.assertEqual(self._end(det, "starving_hubs_low:A"), ("resolved", "supplied"))
+        self.assertEqual(self._end(det, "starving_hubs_low:B"), ("failed", "starved_out"))
+        self.assertEqual(self._end(det, "starving_hubs_low:C"), ("resolved", "halted"))
+        det = self._run(first, second, [{"code": "supply_collapsing", "text": "s"}])
+        self.assertEqual(self._end(det, "supply_collapsing"), ("resolved", "supplied"))  # survivors better
+        third = land([_div(1, "A", supply=20), _div(2, "A", supply=30), _div(4, "B", supply=80),
+                      _div(5, "C", supply=40)], 42)
+        det = self._run(first, third, [{"code": "supply_collapsing", "text": "s"}])
+        self.assertEqual(self._end(det, "supply_collapsing"), ("failed", "starved_out"))
+
+    def test_an_order_naming_a_member_is_credited(self):
+        det = Detector(self.tmp, write=False)
+        det.snapshot({"date": "1940.01.01.00", "utc": 0, "findings": [
+            {"code": "naval_task_force_idle", "text": "x", "numbers": {"members": ["TF1"]}}]})
+        det.action({"id": "a", "status": "Verified", "action": {"kind": "fleet_mission", "task_force": "TF9"}})
+        self.assertEqual(det.issues["naval_task_force_idle"]["acts"], 0)
+        det.action({"id": "b", "status": "Verified", "action": {"kind": "fleet_mission", "task_force": "TF1"}})
+        self.assertEqual(det.issues["naval_task_force_idle"]["acts"], 1)
 
 
 class Relearn(unittest.TestCase):
