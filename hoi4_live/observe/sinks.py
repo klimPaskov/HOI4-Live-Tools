@@ -140,7 +140,7 @@ def manpower(snap, prev):
         return []
     stock = g(snap, "production", "stockpile", default=[]) or []
     # equipment a new division needs that the field already lacks more of than the stock holds
-    binding = [f"{r['archetype']} (stock {r.get('stockpile', 0):.0f}, field short {r['fielded_short']:.0f})"
+    binding = [f"{r['archetype']} (stock {r.get('stockpile') or 0:.0f}, field short {r['fielded_short']:.0f})"
                for r in stock if (r.get("fielded_short") or 0) > (r.get("stockpile") or 0)]
     law = (pol.get("laws") or {}).get("conscription")
     if binding:

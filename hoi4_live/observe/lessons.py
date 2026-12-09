@@ -307,7 +307,7 @@ def lessons_from_issue(store, issue, event, run_name, plan_name=None, country=No
       pass unchanged (executor: do not resend it unchanged; tell the player).
     Generic tool-use and duplicate issues write no lesson: the seeded ones cover the known forms.
     """
-    from .closure import FIX_CAUSES
+    from .closure import FIX_CAUSES, fix_matches
     from .issue_rules import error_kind
     code = issue.get("code") or ""
     tried = "; ".join(issue.get("tried") or [])[:300]
@@ -316,7 +316,7 @@ def lessons_from_issue(store, issue, event, run_name, plan_name=None, country=No
     if issue["class"] in ("idling", "gameplay") and not code.startswith(("frame_", "game_alert")) \
             and issue.get("origin") != "log":
         if event == "resolved" and issue.get("cause") in FIX_CAUSES and issue.get("acts") and \
-                (issue.get("overdue") or issue.get("recurrences")):
+                fix_matches(issue) and (issue.get("overdue") or issue.get("recurrences")):
             ev = (f"{run_name} {issue.get('first_seen')}..{issue.get('resolved_at')}: {issue['text'][:160]}; "
                   f"{issue.get('cause')} after {issue['acts']} order(s) naming it, lane {issue.get('lane')}")
             return store.learn({"code": code, "when": "any"},

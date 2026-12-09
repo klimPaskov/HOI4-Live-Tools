@@ -1,5 +1,8 @@
 """Offline generation/configuration fixtures only; never touch a real HOI4 install."""
 
+import needs  # noqa: E402
+needs.require_cv2()  # the tool registry and the screen readers import cv2
+
 import json
 from pathlib import Path
 import re

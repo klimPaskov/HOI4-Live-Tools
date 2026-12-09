@@ -1,6 +1,9 @@
 """The launch failures seen on 1.19.4.1 (2 November 2026): a -debug MAP_ERROR dialog, a missed START click, a mod's own
 country screen and a console hidden behind a panel. Everything runs on fakes and synthetic screenshots."""
 
+import needs  # noqa: E402
+needs.require_cv2()  # the tool registry and the screen readers import cv2
+
 import os
 import tempfile
 import unittest

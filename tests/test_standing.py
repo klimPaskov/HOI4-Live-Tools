@@ -1,5 +1,8 @@
 """Standing orders (state/standing.py, hoi4_standing): validation, queues, failures and their effect on the clock."""
 
+import needs  # noqa: E402
+needs.require_cv2()  # the tool registry and the screen readers import cv2
+
 import unittest
 from unittest import mock
 

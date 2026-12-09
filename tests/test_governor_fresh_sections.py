@@ -1,5 +1,8 @@
 """Offline own-country observation coverage; no game input or launch."""
 
+import needs  # noqa: E402
+needs.require_cv2()  # the tool registry and the screen readers import cv2
+
 import json
 import tempfile
 import unittest

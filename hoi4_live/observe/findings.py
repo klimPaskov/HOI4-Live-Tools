@@ -353,7 +353,8 @@ def land(snap, prev):
         carry = int(n * sup / dem) if dem else None
         sup_txt = f": their supply is {mean:.0f}%" if mean is not None else ""
         out.append(F("province_overstacked", "high" if (mean or 100) < 50 else "medium",
-                     f"province {p['province']} (state {p.get('state')}): {n} divisions draw {dem:.1f} supply "
+                     f"province {p['province']} (state {p.get('state')}): {n} divisions draw "
+                     f"{format(dem, '.1f') if dem is not None else 'more'} supply "
                      f"where the province gives {sup:.1f}{sup_txt}; it carries about {carry} at full supply: "
                      f"spread the rest along the line or into the second line",
                      subject=str(p["province"]), divisions=n, supply=sup, demand=dem, division_supply=mean))
@@ -498,7 +499,8 @@ def supply_and_stock(snap):
         elif e.get("depleting") and e.get("days_of_cover") is not None and e["days_of_cover"] < 30:
             out.append(F("equipment_depleting", "medium",
                          f"{e['archetype']} stockpile runs out in {e['days_of_cover']:.0f} days at "
-                         f"{e.get('net_per_day'):+.1f}/day", subject=e["archetype"]))
+                         + (f"{e['net_per_day']:+.1f}/day" if e.get("net_per_day") is not None
+                            else "a rate not read"), subject=e["archetype"]))
     rs = g(snap, "production", "resource_shortages", default=[])
     if rs:
         kinds = sorted({r for x in rs for r in x.get("short") or []})

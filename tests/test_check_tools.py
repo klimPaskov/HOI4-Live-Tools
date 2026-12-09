@@ -5,6 +5,9 @@ answers, and appends the log line the `log` effect writes (the recorded format o
 telemetry/parser.py) to a real game.log in a temporary folder. The tools read it back exactly as they would.
 """
 
+import needs  # noqa: E402
+needs.require_cv2()  # the tool registry and the screen readers import cv2
+
 import os
 import re
 import tempfile

@@ -260,7 +260,7 @@ _POOL = (
     "conscription_above_need", "officer_corps_slot_empty", "plan_row_no_line", "train_line_missing",
     "special_project_facility_idle", "no_national_focus", "import_above_need", "air_reserve_unused",
     "no_crypto_is_being_decrypted", "resource_deficit", "insufficient_resources", "unfulfilled_import_requests",
-    "events_open", "events_or_decisions_timeout", "doctrine_done_not_held", "checkpoint_missed",
+    "events_open", "events_or_decisions_timeout", "doctrine_done_not_held",
     "lane_due_idle", "lane_wait_outlived", "lane_silent", "read_errors",
     # a lane's own silence: any order of the lane is its answer
     "war_orders_silent", "executor_silent",
@@ -281,7 +281,7 @@ SUBJECT_KIND = dict({c: "pool" for c in _POOL}, **{
     "admiral_assignable": "fleet",
     "air_wings_without_mission": "wing", "air_away_from_front": "wing",
     "division_no_equipment": "equipment", "equipment_short": "equipment", "equipment_depleting": "equipment",
-    "province_overstacked": "stack",
+    "province_overstacked": "stack", "checkpoint_missed": "checkpoint",
     "supply_collapsing": "supply", "starving_hubs_low": "supply",
 })
 
