@@ -142,7 +142,10 @@ def _record(conn, doc, clock_row, run_dir, path):
     data = json.dumps(doc, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
     rel = "state/%s" % os.path.basename(path) if path else "state/%s.json" % doc["date"]
     if run_dir and path:
-        inside = os.path.relpath(os.path.abspath(path), os.path.abspath(run_dir))
+        try:
+            inside = os.path.relpath(os.path.abspath(path), os.path.abspath(run_dir))
+        except ValueError:                         # Windows: another drive is outside the run
+            inside = ".."
         if not inside.startswith(".."):
             rel = inside.replace(os.sep, "/")      # never a path outside the run (no personal paths)
     player = doc.get("player") or "UNKNOWN"
