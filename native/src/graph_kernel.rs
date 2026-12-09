@@ -1,6 +1,5 @@
-//! Independent bounded public-topology algorithms. Components and multi-source
-//! BFS ideas consulted from MIT-licensed code; see ../PROVENANCE.md.
-//! No outside code copied. Graph disconnection is not supply/action evidence.
+//! Bounded public-topology algorithms: connected components and multi-source
+//! breadth-first search. Graph disconnection is not supply/action evidence.
 use crate::error::{Error, Result};
 use std::collections::{BTreeMap, BTreeSet};
 pub type Node = u32;

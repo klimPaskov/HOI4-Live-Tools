@@ -279,9 +279,8 @@ of speed or correctness.
 
 ## Evidence at the direction change
 
-- Upstream is already cloned; preserved baseline commit:
-  `97c85437081904d5ad07bae1623ec58d1c0a5b9e`.
-- Unmodified reference source was then vendored for provenance (since removed; see NOTICE).
+- Upstream is already cloned at a preserved baseline commit.
+- Unmodified reference source was then vendored for provenance (since removed).
   Shared typed reads were integrated, but the full engine migration is unfinished.
 - Upstream tables target Linux HOI4 1.19.2. The currently installed Mac game is
   1.19.3 and is not an interchangeable validation target.

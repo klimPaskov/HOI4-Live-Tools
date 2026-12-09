@@ -1,5 +1,4 @@
 //! Base equipment types referenced by authenticated own production lines only.
-//! Base-equipment naming semantics consulted from MIT-licensed code; see ../../PROVENANCE.md.
 //! Current Linux layout independently recovered in production-variants-v2,
 //! ELF a4971c9e8ac9a6f2487dea109e01f9839ee59db7. No variant design/owner payload.
 use crate::{

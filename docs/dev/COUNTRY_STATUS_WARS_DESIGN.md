@@ -82,7 +82,7 @@ factory output modifier, conscription law and war-goal timers are **not** in the
 
 ### 1.3 Earlier reference offsets (Linux 1.19.2, not this build)
 
-MIT-licensed reference code consulted earlier (see NOTICE) listed:
+An earlier Linux 1.19.2 offset table listed:
 `CO_STABILITY_BASE 0x10A8`, `CO_WARSUPPORT_BASE 0x10B0`, `CO_MANPOWER_SUB 0x328`
 (`GetManpower(country+0x328)`), `CO_FUEL 0x1520` (object, int64 at `+0x08`),
 `CO_RESOURCES 0x11C0` (7 records of 16 bytes from `+0x60`), `CO_DIPLOMACY 0xF60`

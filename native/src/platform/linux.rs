@@ -1,5 +1,4 @@
-// Process read semantics derived from MIT-licensed code: MIT notice in ../../LICENSE.clausewitz, origin in ../../PROVENANCE.md.
-// Ownership/build guards are new project code.
+// Linux process reads: /proc maps, process_vm_readv, executable and ownership guards.
 use super::*;
 use crate::game::{BUILD_ID, SHA256};
 use sha2::{Digest, Sha256};

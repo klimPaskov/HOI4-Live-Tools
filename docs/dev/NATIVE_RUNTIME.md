@@ -1059,6 +1059,5 @@ minimum; execution is explicitly unsupported until the composite adapter passes.
 
 ## Provenance
 
-[PROVENANCE.md](../../native/PROVENANCE.md) identifies derived files and independently recovered
-layouts. Third-party license notices are retained in [LICENSE.clausewitz](../../native/LICENSE.clausewitz)
-and [NOTICE](../../NOTICE).
+[PROVENANCE.md](../../native/PROVENANCE.md) records how each layout was independently recovered.
+Third-party notices are in [NOTICE](../../NOTICE).

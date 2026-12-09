@@ -65,8 +65,6 @@ reference (`python3 scripts/gen_tool_reference.py > docs/TOOL_REFERENCE.md`).
   notes.
 - Keep game files, saves, recordings, call logs, journals, dumps, credentials, private mod data and personal paths
   out of Git. Audit the full reachable history of anything pushed; never push `--all`, `--mirror` or unrelated tags.
-- Third-party code keeps its licence, its NOTICE entry and the headers of files derived from it. A derived file's
-  header points to its licence file and to `native/PROVENANCE.md`; the licence files, NOTICE and PROVENANCE.md hold
-  the attribution.
+- Third-party code keeps its licence, its NOTICE entry and the headers of files derived from it.
 - Releases: [docs/dev/RELEASING.md](docs/dev/RELEASING.md). The release workflow only creates drafts; a maintainer
   publishes.

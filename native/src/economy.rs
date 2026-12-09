@@ -1,5 +1,4 @@
 //! Own economy read semantics independently recovered from current Linux ELF.
-//! Own-country API concept consulted from MIT-licensed code; see ../PROVENANCE.md.
 use crate::{
     error::{Error, Result},
     game,

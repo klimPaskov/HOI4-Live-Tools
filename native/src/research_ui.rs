@@ -1,8 +1,6 @@
 //! Bounded own research panel diagnostics, independently recovered for the
 //! verified Linux build. Descriptors never authorize input or claim hit routing.
-// Own canonical technology joins derive from the research.rs semantics.
-// MIT notice in ../LICENSE.clausewitz, origin in ../PROVENANCE.md.
-// UI layouts are independently recovered.
+// Own canonical technology joins come from research.rs. UI layouts are independently recovered.
 use crate::{
     error::{Error, Result},
     game,
