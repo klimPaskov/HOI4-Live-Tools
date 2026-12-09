@@ -2514,7 +2514,7 @@ mod gate {
             .gave_up
             .iter()
             .filter_map(|a| text(&a["reason"]).strip_prefix("obliged:force:"))
-            .filter_map(|s| s.parse().ok())
+            .filter_map(|s| s.split(':').next()?.parse().ok())
             .collect();
         let in_time = |s: &i64| attacked.get(s).is_some_and(|at| *at <= start + two_days);
         let missed: Vec<&Vec<i64>> = groups
@@ -2615,10 +2615,15 @@ mod gate {
         let path = m.run_dir.join("issues_open.json");
         let mut v: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
         // the rows the run's monitor marked overdue the hour after the moment
-        let later = read_json(&fixture(
-            "live-c9r-l0d/1940.09.01.01",
-            "overdue_next_hour.json",
-        ));
+        let later = std::fs::read_to_string(m.run_dir.join("overdue_next_hour.json"))
+            .ok()
+            .and_then(|t| serde_json::from_str::<Value>(&t).ok())
+            .unwrap_or_else(|| {
+                read_json(&fixture(
+                    "live-c9r-l0d/1940.09.01.01",
+                    "overdue_next_hour.json",
+                ))
+            });
         let overdue: Vec<String> = strings(&later, "ids");
         if let Some(rows) = v["issues"].as_array_mut() {
             for r in rows.iter_mut() {
@@ -3398,5 +3403,74 @@ mod gate {
             "rows of the ordered states {ordered:?}: {} rows; wrong text {wrong:?}",
             rows.len()
         );
+    }
+
+
+    /// The w16 beds (c9 live, 10 Dec 2026, coordinator 00:40) as the run's executor met them:
+    /// the province graph, the monitor's cut of its file (the first 60 open issues), and for
+    /// each lost group the hour of its first attacking order (a move, front or offensive into
+    /// one of its states) or of a force wake on it, None for neither.
+    fn w16_first_orders(date: &str, hours: GameHour) -> (Moment, Vec<(Vec<i64>, Option<GameHour>)>) {
+        let (m, _, _) = ticks_filled(
+            date,
+            &|m: &mut Moment| {
+                l0d_setup(m);
+                let _ = std::fs::write(m.run_dir.join("overdue_next_hour.json"), r#"{"ids":[]}"#);
+                monitor_cut(m);
+                if std::env::var("W16_COLD").is_ok() {
+                    m.state.war_active = false;
+                }
+            },
+            hours,
+            LIVE_L0D_EVERY,
+        );
+        let held = held_states(&m);
+        let groups = held_groups(&synthetic_graph(&m), &held);
+        let acts = acts_at(&m);
+        let out = groups
+            .into_iter()
+            .map(|g| {
+                let order = acts
+                    .iter()
+                    .filter(|(_, n, a)| {
+                        matches!(
+                            n.as_str(),
+                            "hoi4_army_move" | "hoi4_army_front" | "hoi4_army_offensive"
+                        ) && a["state_id"].as_i64().is_some_and(|s| g.contains(&s))
+                    })
+                    .map(|x| x.0)
+                    .min();
+                (g, order)
+            })
+            .collect();
+        (m, out)
+    }
+
+    /// D11 DEFAULT-FIRST (coordinator 00:40; F28: on the 1940 bed w16b no own-soil order went
+    /// out until day 9.6, the duties waited as player offers; F32: the landing on 763 was first
+    /// answered at day 2.9): on every w16 bed each lost group gets its first attacking order
+    /// in the first tick that acts on own soil, the executor's default at once (the player is
+    /// woken with what it did and may override afterwards); no offer that waits.
+    #[test]
+    fn d11_every_lost_group_gets_its_default_order_at_the_first_tick() {
+        let mut report = Vec::new();
+        let mut late = Vec::new();
+        for date in [
+            "live-w16a/1939.05.09.12",
+            "live-w16b/1940.09.01.03",
+            "live-w16c/1939.05.20.22",
+        ] {
+            let (m, firsts) = w16_first_orders(date, 2 * DAY);
+            let start = m.marks.first().map_or(m.now, |x| x.0);
+            for (g, at) in &firsts {
+                report.push(format!("{date} {g:?}: {:?}", at.map(|h| h - start)));
+                // the first tick, or the next when the first tick's input went to another duty
+                if at.is_none_or(|h| h > start + LIVE_L0D_EVERY) {
+                    late.push(format!("{date} {g:?}"));
+                }
+            }
+        }
+        eprintln!("w16 first orders (game hours after the moment):\n{}", report.join("\n"));
+        assert!(late.is_empty(), "late or no first order: {late:?}\n{}", report.join("\n"));
     }
 }

@@ -6944,14 +6944,11 @@ fn issue_lanes_from(
     // C (l0d F21): the game's own list of enemy-held own states joins the monitor's rows (its
     // file carries the first 60 open issues only); B/D: the attacks are judged and every
     // enemy-held own state is measured at its time from the same read
-    let soil_wars = if state.war_active
-        || !state.oblige.soil_watch.is_empty()
-        || !state.oblige.attacks.is_empty()
-    {
-        tools.call("hoi4_wars", &json!({})).unwrap_or(Value::Null)
-    } else {
-        Value::Null
-    };
+    // F28 (w16b): read every tick, never behind the plan's war flag: the war step sets
+    // `war_active` from the plan's enemies, and on the 1940 bed it stayed false, so no game row
+    // joined the cut list and no own-soil duty ran for 9.6 game days. Enemy-held own soil is a
+    // game fact, whatever the plan names (one bounded read, about 50-170 ms live).
+    let soil_wars = tools.call("hoi4_wars", &json!({})).unwrap_or(Value::Null);
     state
         .issues
         .open
