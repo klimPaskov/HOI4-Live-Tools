@@ -9,10 +9,17 @@
 //! - `bodies.jsonl`: the recorded read replies near the moment (tool, args, body)
 //! - `states.json`: the own states with their positions (hoi4_states of the own tag)
 //! - `memory.json`: the run's plan_state.json, work dated at or before the moment
+//! - `routes.json`: how the run's tool layer carried each order tool (by the game's own command
+//!   or through the input), from the run's successful order replies
 //!
-//! [`ReplayTools`] answers reads from those bodies and records every order (answered Verified,
-//! as the test fakes do). What it cannot prove: that an order executes in the game, how the game
-//! answers it, input contention, timing, and what the player chooses.
+//! [`ReplayTools`] answers reads from those bodies and records every order, answered Verified
+//! with the run's own route for that tool (`backend: "inprocess"` or `"gui"`; a tool the run
+//! never carried needs the input). The replay runs through the live cost meter ([`Metered`]),
+//! so the live table of which order needs the exclusive input (`tool_last_input`, the input
+//! count the tick rations) is filled by the live code from those replies, not from a list here.
+//! What it cannot prove: that an order executes in the game, how the game answers it, the wall
+//! time an input order takes (the tick's wall budgets never cut a replay tick), and what the
+//! player chooses.
 use super::*;
 use std::cell::RefCell;
 use std::path::PathBuf;
@@ -39,6 +46,10 @@ pub(super) struct ReplayTools {
     snap: Value,
     /// every order sent (tool, args without the lease and request id), in order
     pub(super) acts: RefCell<Vec<(String, Value)>>,
+    /// tool -> whether the run's tool layer carried its orders in process (routes.json)
+    routes: HashMap<String, bool>,
+    /// per order of `acts`: whether its route needed the input
+    pub(super) input: RefCell<Vec<bool>>,
     /// reads with no recorded or synthesized answer (answered `replay_unrecorded`)
     pub(super) unrecorded: RefCell<Vec<String>>,
     /// recorded refusals: tool -> the errors its next orders get, in order (the run's own
@@ -89,6 +100,8 @@ impl Tools for ReplayTools {
                 o.remove("request_id");
             }
             self.acts.borrow_mut().push((name.to_string(), a.clone()));
+            let in_process = self.routes.get(name).copied().unwrap_or(false);
+            self.input.borrow_mut().push(!in_process);
             if let Some(queue) = self.refuse.borrow_mut().get_mut(name) {
                 if !queue.is_empty() {
                     return Err(queue.remove(0));
@@ -99,7 +112,8 @@ impl Tools for ReplayTools {
                     .borrow_mut()
                     .push(text(&a["event"]).to_string());
             }
-            return Ok(json!({"receipt": {"status": "Verified"}}));
+            return Ok(json!({"receipt": {"status": "Verified"},
+                "backend": if in_process { "inprocess" } else { "gui" }}));
         }
         if name == "hoi4_events" {
             let answered = self.answered.borrow();
@@ -149,6 +163,9 @@ pub(super) struct Moment {
     pub(super) now: GameHour,
     pub(super) snap: Value,
     pub(super) run_dir: PathBuf,
+    /// per tick of [`Moment::run`]: (game hour, the first order of the tick, the first order
+    /// after its issue lanes) as indexes into `tools.acts`
+    pub(super) marks: Vec<(GameHour, usize, usize)>,
 }
 
 impl Drop for Moment {
@@ -196,6 +213,14 @@ pub(super) fn load(date: &str) -> Moment {
             )
         })
         .collect();
+    let routes: HashMap<String, bool> = read_json(&fixture(date, "routes.json"))
+        .as_object()
+        .map(|o| {
+            o.iter()
+                .map(|(k, v)| (k.clone(), v["backend"] == json!("inprocess")))
+                .collect()
+        })
+        .unwrap_or_default();
     let mut state = State::default();
     state.restore(&read_json(&fixture(date, "memory.json")), now);
     if let Some(phase) = snap["phase"].as_str() {
@@ -232,6 +257,8 @@ pub(super) fn load(date: &str) -> Moment {
         states,
         snap: snap.clone(),
         acts: RefCell::new(Vec::new()),
+        routes,
+        input: RefCell::new(Vec::new()),
         unrecorded: RefCell::new(Vec::new()),
         refuse: RefCell::new(HashMap::new()),
         answered: RefCell::new(Vec::new()),
@@ -243,6 +270,7 @@ pub(super) fn load(date: &str) -> Moment {
         now,
         snap,
         run_dir,
+        marks: Vec::new(),
     }
 }
 
@@ -265,17 +293,20 @@ impl Moment {
         let mut lines = Vec::new();
         let mut errors = Vec::new();
         let owners = issue_owners(&self.plan, true);
+        let metered = Metered { inner: &self.tools };
         let mut at = self.now;
         while at <= self.now + hours {
             self.state.clock = at;
             self.state.sched.tick_turned.clear();
-            plan_operation::refresh(&mut self.state, &self.tools, &self.plan, at);
-            match issue_lanes(&mut self.state, &self.tools, &self.plan, "l", at, &owners) {
+            plan_operation::refresh(&mut self.state, &metered, &self.plan, at);
+            let first = self.tools.acts.borrow().len();
+            match issue_lanes(&mut self.state, &metered, &self.plan, "l", at, &owners) {
                 Ok(Some(l)) => lines.push(format!("{at} issue: {l}")),
                 Ok(None) => {}
                 Err(e) => errors.push(format!("{at} issue: {}: {}", e.code, e.message)),
             }
-            match war_first_steps(&mut self.state, &self.tools, &self.plan, "l", at) {
+            self.marks.push((at, first, self.tools.acts.borrow().len()));
+            match war_first_steps(&mut self.state, &metered, &self.plan, "l", at) {
                 Ok(Some(l)) => lines.push(format!("{at} war: {l}")),
                 Ok(None) => {}
                 Err(e) => errors.push(format!("{at} war: {}: {}", e.code, e.message)),
@@ -299,6 +330,25 @@ impl Moment {
             at += every.max(1);
         }
         (lines, errors)
+    }
+
+    /// Per tick of [`Moment::run`], the orders the obliged duties and the idle capacity sent
+    /// that needed the input (their route): (game hour, [(tool, args)]).
+    pub(super) fn input_orders(&self) -> Vec<(GameHour, Vec<(String, Value)>)> {
+        let acts = self.tools.acts.borrow();
+        let input = self.tools.input.borrow();
+        self.marks
+            .iter()
+            .map(|&(at, from, to)| {
+                (
+                    at,
+                    (from..to)
+                        .filter(|i| input[*i])
+                        .map(|i| acts[i].clone())
+                        .collect(),
+                )
+            })
+            .collect()
     }
 
     /// RUN/issue_outcomes.jsonl rows written so far.
@@ -650,6 +700,36 @@ mod gate {
                 m.acts_said()
             );
         }
+        let order = rationed(&m);
+        // the held states have the input one a tick, those on or beside the capital's land (66,
+        // 68) before the East Prussian enclave (188, 763, 5: no own neighbour on the capital's
+        // land in hoi4_wars), all five within the window
+        let held: Vec<i64> = order.iter().map(|(_, s)| *s).collect();
+        assert_eq!(held, [68, 66, 188, 763, 5], "input order");
+        assert!(order.windows(2).all(|w| w[0].0 < w[1].0), "{order:?}");
+    }
+
+    /// Under the run's routing (an order needs the input unless the run's tool layer carried it
+    /// in process) the duties of one tick send the orders of ONE duty through the input (one
+    /// army, one input sequence) and the rest by the game's own command. Returns, per tick that
+    /// used the input, (game hour, the state its land order named).
+    fn rationed(m: &Moment) -> Vec<(GameHour, i64)> {
+        let mut out = Vec::new();
+        for (at, orders) in m.input_orders() {
+            let armies: std::collections::BTreeSet<&str> = orders
+                .iter()
+                .filter(|(n, _)| n.starts_with("hoi4_army_"))
+                .map(|(_, a)| text(&a["army"]))
+                .collect();
+            assert!(
+                armies.len() <= 1,
+                "{at}: input orders to {armies:?} in one tick: {orders:?}"
+            );
+            if let Some(s) = orders.iter().find_map(|(_, a)| a["state_id"].as_i64()) {
+                out.push((at, s));
+            }
+        }
+        out
     }
 
     /// T5, 1940.03.07.12: Brandenburg (64) held by Poland while op_eastprussia executes and owns
@@ -687,6 +767,14 @@ mod gate {
         }
         let refused = owned_refusals(&m, &lines, &errors);
         assert!(refused.is_empty(), "{refused:#?}");
+        // the capital's own state (64, seen last of ten held states) has the first input sequence
+        let order = rationed(&m);
+        assert_eq!(
+            order.first().map(|o| o.1),
+            Some(64),
+            "input order {order:?}"
+        );
+        assert_eq!(order.first().map(|o| o.0), Some(m.now));
     }
 
     /// T9, 1940.08.02.05 and 1940.10.08.24: the idle-capacity table (plan_run's

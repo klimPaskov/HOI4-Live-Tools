@@ -84,6 +84,58 @@ fn rank(class: &str, severity: &str) -> (u8, usize) {
     };
     (sev, table)
 }
+/// How much an own-soil duty's state weighs among duties of the same class and severity, by
+/// what the game says about it (hoi4_wars): 0 the capital's state, 1 a state on the capital's
+/// land (`capital_land.states`) or touching it (an enemy-held state whose own neighbours are on
+/// it), 2 the rest (an enclave overseas). Any other duty: 1. Pure.
+pub(super) fn subject_rank(duty: &Duty, wars: &Value) -> u8 {
+    if !SOIL_CLASSES.iter().any(|c| duty.class.starts_with(c)) {
+        return 1;
+    }
+    let Some(target) = target_state(&duty.evidence) else {
+        return 1;
+    };
+    let land = &wars["capital_land"];
+    if land["capital_state"].as_i64() == Some(target) {
+        return 0;
+    }
+    let on_land: Vec<i64> = land["states"]
+        .as_array()
+        .map(|a| a.iter().filter_map(Value::as_i64).collect())
+        .unwrap_or_default();
+    if on_land.is_empty() {
+        return 1;
+    }
+    let touches = on_land.contains(&target)
+        || ["enemy_held_adjacent_states", "occupied_own_states"]
+            .iter()
+            .flat_map(|k| wars[*k].as_array().map(Vec::as_slice).unwrap_or(&[]))
+            .filter(|r| r["state_id"].as_i64() == Some(target))
+            .flat_map(|r| {
+                r["adjacent_own_states"]
+                    .as_array()
+                    .map(Vec::as_slice)
+                    .unwrap_or(&[])
+            })
+            .filter_map(Value::as_i64)
+            .any(|s| on_land.contains(&s));
+    if touches {
+        1
+    } else {
+        2
+    }
+}
+
+/// The duties due in one tick in the order they get the input: by severity, the default
+/// table's order, then the weight of their subject ([`subject_rank`]); the monitor's order
+/// (first seen first) among equals. Pure.
+pub(super) fn by_urgency(duties: &mut [Duty], wars: &Value) {
+    duties.sort_by_key(|d| {
+        let (sev, table) = rank(&d.class, d.evidence["severity"].as_str().unwrap_or("low"));
+        (sev, table, subject_rank(d, wars))
+    });
+}
+
 const DEFAULT_HIGH_DAYS: i64 = 2;
 const DEFAULT_MEDIUM_DAYS: i64 = 7;
 
@@ -726,6 +778,37 @@ mod tests {
         let mut rewound = Oblige::default();
         rewound.restore(&saved, t0, true);
         assert!(rewound.seen.is_empty() && rewound.released.is_empty());
+    }
+
+    #[test]
+    fn the_capital_then_the_capitals_land_then_enclaves_then_other_classes() {
+        // live1206b hoi4_wars at 1940.03.07.12: the capital's state 64 held, Mecklenburg (61)
+        // beside the capital's land, Königsberg (763) cut off; all high
+        let wars = json!({"capital_land": {"capital_state": 64, "states": [58, 59, 64]},
+            "enemy_held_adjacent_states": [{"state_id": 61, "adjacent_own_states": [58, 59, 64]}],
+            "occupied_own_states": [{"state_id": 763}]});
+        let plan = json!({});
+        let open = vec![
+            issue("A", "own_state_enemy_held:763", "war", "high"),
+            issue("B", "front_without_divisions:Army 2", "war", "high"),
+            issue("C", "own_state_enemy_held:61", "war", "high"),
+            issue("D", "threatened_state_undefended:59", "war", "high"),
+            issue("E", "own_state_enemy_held:64", "war", "high"),
+            issue("F", "own_state_enemy_held:9", "war", "medium"),
+        ];
+        let mut o = Oblige {
+            at_war: true,
+            ..Default::default()
+        };
+        let mut due = o.due(&plan, &open, 0);
+        by_urgency(&mut due, &wars);
+        let ids: Vec<&str> = due.iter().map(|d| d.id.as_str()).collect();
+        assert_eq!(ids, ["E", "C", "A", "D", "B", "F"]);
+        // no capital land read: the monitor's order among equals
+        let mut due = o.due(&plan, &open, 0);
+        by_urgency(&mut due, &Value::Null);
+        let ids: Vec<&str> = due.iter().map(|d| d.id.as_str()).collect();
+        assert_eq!(ids, ["A", "C", "E", "D", "B", "F"]);
     }
 
     #[test]

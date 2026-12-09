@@ -5313,6 +5313,7 @@ fn obliged_step(
             "reason": format!("obliged:{}:{}", duty.class, duty.id), "message": message,
             "evidence": duty.evidence}));
     };
+    let yielded = state.sched.yielded;
     if duty.class.starts_with(plan_oblige::SOIL_CLASS) {
         state.oblige.soil_until = Some(now + plan_oblige::OBLIGED_HOLD);
     }
@@ -5323,7 +5324,13 @@ fn obliged_step(
     // own soil (c8): the duty gives the land orders for its state itself, whatever `war.first`
     // and `war.land_orders` say; with no army or state to act on, the war lane (if any) answers
     let soil_line = if soil {
-        soil_step(state, tools, plan, lease, now, duty)?
+        match soil_step(state, tools, plan, lease, now, duty)? {
+            // its land order needs the input another duty has in this tick: it stays due at
+            // its step and has the input in a later tick (nothing was sent or committed)
+            Soil::Waits => return Ok((false, None)),
+            Soil::Acted(l) => Some(l),
+            Soil::Nothing => None,
+        }
     } else {
         None
     };
@@ -5404,6 +5411,13 @@ fn obliged_step(
         wake(state, why.clone());
         ("player woken".to_string(), None)
     };
+    // an order of the responder waited for the input another duty had: the duty keeps its step
+    // (see `issue_lanes`), and its outcome says so
+    let outcome = if state.sched.yielded != yielded {
+        format!("waits for the input: {outcome}")
+    } else {
+        outcome
+    };
     state
         .issues
         .record_obliged(&duty.id, &duty.responder, &outcome, now);
@@ -5444,11 +5458,21 @@ fn soil_step(
     lease: &str,
     now: GameHour,
     duty: &plan_oblige::Duty,
-) -> Result<Option<String>> {
+) -> Result<Soil> {
     let Some(target) = plan_oblige::target_state(&duty.evidence) else {
-        return Ok(None);
+        return Ok(Soil::Nothing);
     };
     let held = duty.class.starts_with(plan_oblige::SOIL_CLASS);
+    // the input of this tick went to a more urgent duty: a land order that needs it waits whole
+    // (no army committed, no air sent without it) for its own input turn
+    let land_tool = if held {
+        "hoi4_army_front"
+    } else {
+        "hoi4_army_move"
+    };
+    if waits_for_input(state, land_tool) {
+        return Ok(Soil::Waits);
+    }
     let me = match plan["war"]["me"].as_str() {
         Some(t) => t.to_string(),
         None => text(&tools.call("hoi4_overview", &json!({}))?["player"]).to_string(),
@@ -5508,7 +5532,7 @@ fn soil_step(
                 && !state.oblige.committed.get(name).is_some_and(|(s, _)| *s == target))
     };
     let Some((army, _)) = plan_oblige::nearest_army(&roster, &pos, target, &beside, &skip) else {
-        return Ok(None);
+        return Ok(Soil::Nothing);
     };
     let released = state.op_owned.get(&army).cloned();
     release_from_operation(state, &army, now);
@@ -5573,10 +5597,28 @@ fn soil_step(
         .filter(|op| !op.starts_with("volunteers:"))
         .map(|op| format!(" (released from {op})"))
         .unwrap_or_default();
-    Ok(Some(format!(
+    Ok(Soil::Acted(format!(
         "own soil {target}: {army}{from}: {}",
         said.join("; ")
     )))
+}
+
+/// What an own-soil duty did (see [`soil_step`]).
+enum Soil {
+    /// its orders went: the line
+    Acted(String),
+    /// its land order needs the input another duty has in this tick
+    Waits,
+    /// no state or no army to act on (the war lane, if any, answers instead)
+    Nothing,
+}
+
+/// While the tick's input belongs to another duty (`Sched::input_yield`), whether an order of
+/// `tool` would be deferred: the live table of what each tool's last order needed
+/// (`tool_last_input`, filled by the meter), a tool not seen yet counted as needing it while
+/// probing (`Sched::input_probe`). The same rule `State::act` defers by.
+fn waits_for_input(state: &State, tool: &str) -> bool {
+    state.sched.input_yield && tool_last_input(tool).unwrap_or(state.sched.input_probe)
 }
 
 /// idle_capacity: usable capacity the game state shows unused (the monitor's `idling` issues:
@@ -5691,15 +5733,41 @@ fn issue_lanes(
     // nine threatened undefended states and five held ones at 1939.12.08.13, one duty a tick,
     // so five states had no army within two game days); a duty whose orders needed the input
     // ends them (one input sequence a tick), and so does the tick's time budget
-    let started = std::time::Instant::now();
+    // ONE INPUT SEQUENCE, THE MOST URGENT FIRST, THE REST BY COMMAND (c9 round 4, gate T4/T5
+    // with the run's real routing: a front and an execute by mouse are one duty's input, so one
+    // duty a tick had the mouse and the others waited whole; at 1940.03.07.12 ten own states
+    // were held and the capital's, seen last, came tenth). The duties go by urgency (severity,
+    // the table, the weight of the state: the capital's, the capital's land, an enclave); the
+    // first whose orders need the input takes it; every later duty still runs in the tick with
+    // its orders by the game's own command, and one whose orders need the input waits whole for
+    // a later tick at the same step (`Sched::input_yield`). The orders by command share the
+    // tick's time budget, counted without the input sequence's own seconds.
+    let mut duties = state.oblige.due(plan, &open, now);
+    if !duties.is_empty() {
+        let wars = tools.call("hoi4_wars", &json!({})).unwrap_or(Value::Null);
+        plan_oblige::by_urgency(&mut duties, &wars);
+    }
+    let mut cheap = Duration::ZERO;
+    let mut input_used = false;
+    let outer = (state.sched.input_yield, state.sched.input_probe);
     let mut acted: Vec<String> = Vec::new();
-    for duty in state.oblige.due(plan, &open, now) {
+    for duty in duties {
         let before = input_calls();
+        let yielded = state.sched.yielded;
+        let started = std::time::Instant::now();
+        if input_used {
+            state.sched.input_yield = true;
+            state.sched.input_probe = true;
+        }
         // a responder that fails (a read refused) is that duty's outcome and its step was
         // attempted (its next comes a deadline later); the duties after it and the orders already
         // given in this tick are kept (c9: one failed read dropped the whole tick's answers, and
         // a responder failing every tick kept its lane from every other duty of that lane)
-        let (ran, line) = match obliged_step(state, tools, plan, lease, now, lanes, &duty) {
+        let result = obliged_step(state, tools, plan, lease, now, lanes, &duty);
+        (state.sched.input_yield, state.sched.input_probe) = outer;
+        // an order of its responder waited for the input: the duty keeps its step
+        let waited = state.sched.yielded != yielded;
+        let (ran, line) = match result {
             Ok(r) => r,
             Err(e) => {
                 state.issues.record_obliged(
@@ -5711,14 +5779,19 @@ fn issue_lanes(
                 (true, None)
             }
         };
-        if ran {
+        if ran && !waited {
             state.oblige.ran(&duty.id, now);
+        }
+        if input_calls() != before {
+            input_used = true;
+        } else {
+            cheap += started.elapsed();
         }
         if let Some(line) = line {
             acted.push(line);
-            if input_calls() != before || started.elapsed() >= TICK_BUDGET {
-                break;
-            }
+        }
+        if cheap >= TICK_BUDGET {
+            break;
         }
     }
     if !acted.is_empty() {
