@@ -5610,8 +5610,8 @@ fn idle_capacity(
         if state.oblige.idle_seen.get(id) == Some(&mark) {
             continue;
         }
-        let lane = plan_issues::executor_lane(issue["lane"].as_str().unwrap_or_default());
-        let Some(&(name, step)) = lanes.iter().find(|(n, _)| *n == lane) else {
+        let Some((name, step)) = idle_lane(issue, open, lanes) else {
+            let lane = plan_issues::executor_lane(issue["lane"].as_str().unwrap_or_default());
             state.oblige.idle_seen.insert(id.to_string(), mark);
             state.issues.record_answer(
                 id,
@@ -5648,6 +5648,27 @@ fn idle_capacity(
     Ok(None)
 }
 
+/// The executor lane that uses an idle issue's capacity: the lane the monitor names; for a row
+/// whose lane is no executor lane (the game-alert echoes `issue:<item>` the monitor files under
+/// `alerts`), the lane of the row it echoes when that is open, else the step that owns the
+/// alert (plan_manage `route`). None: no lane acts on it (the player decides). c9, live1206b
+/// 1940.08.02.05: ten idle rows under `alerts` (decisions, officer corps, doctrines, oil imports,
+/// ready divisions, MIO traits, ...) were answered "no executor lane" every time.
+fn idle_lane(issue: &Value, open: &[Value], lanes: &[Lane]) -> Option<Lane> {
+    let find = |lane: &str| {
+        let lane = plan_issues::executor_lane(lane);
+        lanes.iter().find(|(n, _)| *n == lane).copied()
+    };
+    if let Some(lane) = find(issue["lane"].as_str().unwrap_or_default()) {
+        return Some(lane);
+    }
+    let inner = plan_oblige::inner_key(issue);
+    open.iter()
+        .filter(|o| o["key"].as_str() == Some(inner) && o["id"] != issue["id"])
+        .find_map(|o| find(o["lane"].as_str().unwrap_or_default()))
+        .or_else(|| plan_manage::alert_step(&plan_oblige::class_of(issue)).and_then(find))
+}
+
 /// The lanes the run monitor's open issues name, offered ahead of the pass (see `plan_issues`).
 fn issue_lanes(
     state: &mut State,
@@ -5666,14 +5687,42 @@ fn issue_lanes(
     // every tick of the replayed window and no own-soil duty was reached).
     // D2 (c8): a duty's step is taken only when its responder ran; the duties after the one
     // that acted stay due at their step for the next tick
+    // EVERY DUE DUTY IN THE TICK while their orders go by the game's own command (c9, gate T4:
+    // nine threatened undefended states and five held ones at 1939.12.08.13, one duty a tick,
+    // so five states had no army within two game days); a duty whose orders needed the input
+    // ends them (one input sequence a tick), and so does the tick's time budget
+    let started = std::time::Instant::now();
+    let mut acted: Vec<String> = Vec::new();
     for duty in state.oblige.due(plan, &open, now) {
-        let (ran, line) = obliged_step(state, tools, plan, lease, now, lanes, &duty)?;
+        let before = input_calls();
+        // a responder that fails (a read refused) is that duty's outcome and its step was
+        // attempted (its next comes a deadline later); the duties after it and the orders already
+        // given in this tick are kept (c9: one failed read dropped the whole tick's answers, and
+        // a responder failing every tick kept its lane from every other duty of that lane)
+        let (ran, line) = match obliged_step(state, tools, plan, lease, now, lanes, &duty) {
+            Ok(r) => r,
+            Err(e) => {
+                state.issues.record_obliged(
+                    &duty.id,
+                    &duty.responder,
+                    &format!("failed: {}: {}", e.code, e.message),
+                    now,
+                );
+                (true, None)
+            }
+        };
         if ran {
             state.oblige.ran(&duty.id, now);
         }
         if let Some(line) = line {
-            return Ok(Some(line));
+            acted.push(line);
+            if input_calls() != before || started.elapsed() >= TICK_BUDGET {
+                break;
+            }
         }
+    }
+    if !acted.is_empty() {
+        return Ok(Some(acted.join("; ")));
     }
     if let Some(line) = idle_capacity(state, tools, plan, lease, now, lanes, &open)? {
         return Ok(Some(line));
@@ -18176,20 +18225,28 @@ fn model_deadline(patience: GameHour, reply_secs: f64, hours_per_sec: f64) -> Ga
 }
 
 fn planned_option(plan: &Value, key: &str, top: &Value) -> Option<u64> {
-    plan["event_options"][key].as_u64().or_else(|| {
-        plan["event_prefix_options"]
-            .as_object()?
-            .iter()
-            .find_map(|(prefix, v)| {
-                key.starts_with(prefix.as_str()).then(|| {
-                    if v == "last" {
-                        list(top, "options").len().saturating_sub(1) as u64
-                    } else {
-                        v.as_u64().unwrap_or(0)
-                    }
+    // an index the open event does not have is no choice (c9, live1206b: the host set
+    // news.234 to option 2 on a window of one option; sent as given it could only be refused):
+    // the plan's other choices, else the game's own (the caller's fallback)
+    let listed = list(top, "options").len();
+    let valid = |i: u64| listed == 0 || (i as usize) < listed;
+    plan["event_options"][key]
+        .as_u64()
+        .filter(|i| valid(*i))
+        .or_else(|| {
+            plan["event_prefix_options"]
+                .as_object()?
+                .iter()
+                .find_map(|(prefix, v)| {
+                    key.starts_with(prefix.as_str()).then(|| {
+                        if v == "last" {
+                            listed.saturating_sub(1) as u64
+                        } else {
+                            v.as_u64().filter(|i| valid(*i)).unwrap_or(0)
+                        }
+                    })
                 })
-            })
-    })
+        })
 }
 
 /// Save rounds of `end_save`: each refused round answers the events then open (an answer can open

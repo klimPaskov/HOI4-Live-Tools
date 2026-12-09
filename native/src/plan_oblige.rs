@@ -150,6 +150,19 @@ pub(super) fn class_of(issue: &Value) -> String {
     issue["code"].as_str().unwrap_or_default().to_string()
 }
 
+/// An issue's key without the monitor's wrappers (`issue:`, `lane_wait_outlived:`), instance
+/// kept: the key of the row the wrapper echoes (`issue:import_above_need:oil` ->
+/// `import_above_need:oil`).
+pub(super) fn inner_key(issue: &Value) -> &str {
+    let mut key = issue["key"].as_str().unwrap_or_default();
+    for wrapper in ["lane_wait_outlived:", "issue:"] {
+        while let Some(rest) = key.strip_prefix(wrapper) {
+            key = rest;
+        }
+    }
+    key
+}
+
 /// The responder chain of a class: the plan's `obliged.classes` (longest matching prefix), the
 /// defaults, else the issue's own lane, a revision, the player.
 pub(super) fn chain(plan: &Value, class: &str, lane: Option<&str>) -> Vec<String> {
