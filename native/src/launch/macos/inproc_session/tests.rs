@@ -89,7 +89,10 @@ fn serve(c: std::os::unix::net::UnixStream, seen: &Seen) {
         seen.order.lock().unwrap().push(format!(
             "{}{}",
             req["op"].as_str().unwrap(),
-            req["rid"].as_str().map(|r| format!(":{r}")).unwrap_or_default()
+            req["rid"]
+                .as_str()
+                .map(|r| format!(":{r}"))
+                .unwrap_or_default()
         ));
         if req["op"] == "post" && seen.drop_next_post.swap(false, Ordering::SeqCst) {
             return; // the module ended the connection before answering (superseded, or a restart)
@@ -200,7 +203,16 @@ fn a_post_without_a_request_id_is_never_resent() {
         .unwrap_err();
     assert_eq!(e.code, "inproc_channel");
     assert_eq!(s.stats.reconnects.load(Ordering::Relaxed), 0);
-    assert_eq!(f.seen.order.lock().unwrap().iter().filter(|o| o.starts_with("post")).count(), 1);
+    assert_eq!(
+        f.seen
+            .order
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|o| o.starts_with("post"))
+            .count(),
+        1
+    );
 }
 
 #[test]
@@ -229,7 +241,11 @@ fn the_queue_is_bounded_and_a_full_queue_refuses_with_its_reason() {
         assert_eq!(w.join().unwrap(), Ok(()));
     }
     assert_eq!(s.stats.queue_full.load(Ordering::Relaxed), 1);
-    assert_eq!(f.seen.accepted.load(Ordering::SeqCst), 1, "the waiters shared the one connection");
+    assert_eq!(
+        f.seen.accepted.load(Ordering::SeqCst),
+        1,
+        "the waiters shared the one connection"
+    );
 }
 
 #[test]
@@ -291,11 +307,26 @@ fn request_ids_follow_the_call() {
 
 #[test]
 fn stages_map_to_the_settled_results_without_losing_the_module_stage() {
-    assert_eq!(settled_stage(Some("queued"), Some("Verified")), Some("verified"));
-    assert_eq!(settled_stage(Some("queued"), Some("Diverged")), Some("executed"));
-    assert_eq!(settled_stage(Some("executed"), Some("NotApplied")), Some("executed"));
-    assert_eq!(settled_stage(Some("queued"), Some("NotApplied")), Some("queued"));
-    assert_eq!(settled_stage(Some("constructed"), None), Some("constructed"));
+    assert_eq!(
+        settled_stage(Some("queued"), Some("Verified")),
+        Some("verified")
+    );
+    assert_eq!(
+        settled_stage(Some("queued"), Some("Diverged")),
+        Some("executed")
+    );
+    assert_eq!(
+        settled_stage(Some("executed"), Some("NotApplied")),
+        Some("executed")
+    );
+    assert_eq!(
+        settled_stage(Some("queued"), Some("NotApplied")),
+        Some("queued")
+    );
+    assert_eq!(
+        settled_stage(Some("constructed"), None),
+        Some("constructed")
+    );
     assert_eq!(settled_stage(None, Some("Verified")), Some("verified"));
     assert_eq!(settled_stage(None, Some("NotApplied")), None);
     assert_eq!(settled_stage(Some("bogus"), None), None);
@@ -305,11 +336,18 @@ fn stages_map_to_the_settled_results_without_losing_the_module_stage() {
     );
     let mut out = json!({"receipt":{"status":"Verified"},"in_process":{"stage":"queued"}});
     annotate(&mut out);
-    assert_eq!((out["stage"].as_str(), out["module_stage"].as_str()), (Some("verified"), Some("queued")));
-    let mut refused = json!({"receipt":{"status":"NotApplied"},"in_process":{"stage":"constructed"}});
+    assert_eq!(
+        (out["stage"].as_str(), out["module_stage"].as_str()),
+        (Some("verified"), Some("queued"))
+    );
+    let mut refused =
+        json!({"receipt":{"status":"NotApplied"},"in_process":{"stage":"constructed"}});
     annotate(&mut refused);
     assert_eq!(refused["stage"], "constructed");
     let mut gui = json!({"receipt":{"status":"Verified"}});
     annotate(&mut gui);
-    assert!(gui.get("stage").is_none(), "no in-process reply, no stage claim");
+    assert!(
+        gui.get("stage").is_none(),
+        "no in-process reply, no stage claim"
+    );
 }
