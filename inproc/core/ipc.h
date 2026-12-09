@@ -45,6 +45,9 @@ typedef struct {
     int (*diplomacy_actions)(char *out, size_t n);
     int (*killed)(void);
     void (*log)(const char *json_members);
+    /* bridge c9 slice 4: the player's own armies as one structure (core/armies.h), read between two frames: every row
+     * (since < 0, or another epoch) or only the rows changed after generation `since` of tracker `epoch` (hex) */
+    int (*armies)(const char *epoch, int64_t since, char *out, size_t n);
 } ipc_backend;
 
 #define IPC_MAX_FAMILIES 48 /* engineer 159: 35 families with railway */
@@ -93,6 +96,10 @@ extern const char *const IPC_STAGE_NAMES[];
  * with "replayed":true and posts nothing; the same rid with a different request is refused (rid_conflict). A request
  * refused before the game path (policy, rate limit, main thread not run) is not kept: its retry may post. */
 #define IPC_RID_MAX 64
+/* bridge c9 slice 4: one answer's fragment. The armies read answers every own division in one line (about 190 bytes a
+ * division, 1500 at most; the worst case, every name and number at its longest, is 543 KB: tools/armies_test.c checks
+ * it fits); 64 KiB held about 340 divisions, fewer than a 1941 Germany has. */
+#define IPC_FRAG_MAX (768 * 1024)
 #define IPC_RID_KEEP 64
 int ipc_rid_valid(const char *rid);
 

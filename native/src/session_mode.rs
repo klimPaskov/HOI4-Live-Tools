@@ -127,13 +127,19 @@ fn log_once(source: &'static str, directory: Option<&Path>) {
     }
 }
 
-/// The plan's declared mode, read the way fair_guard and the plan lint read it.
+/// The plan's declared mode: THE one reading (session kind, fair_guard and, by the same order, the plan lint).
+/// The first non-empty of `_validator.mode`, `_meta.mode`, `run_spec.mode`, `_run_spec.mode`; only when none of
+/// them is set, the top-level `mode` (live F11, 9 Dec: a plan with only a top-level `"mode": "test"` was read as a
+/// campaign). A top-level mode never overrides a nested one: a plan whose `_validator.mode` is "fair" stays a FAIR
+/// campaign whatever its top-level key says (a stray key never lifts the rules).
 pub fn plan_mode(plan: &Value) -> Option<String> {
     ["_validator", "_meta", "run_spec", "_run_spec"]
         .iter()
-        .find_map(|k| plan[*k]["mode"].as_str())
+        .map(|k| &plan[*k]["mode"])
+        .chain(std::iter::once(&plan["mode"]))
+        .filter_map(Value::as_str)
         .map(|m| m.trim().to_ascii_lowercase())
-        .filter(|m| !m.is_empty())
+        .find(|m| !m.is_empty())
 }
 
 /// Whether a declared mode is the testing mode (a plan run only to exercise the executor).
@@ -381,6 +387,24 @@ pub fn tool() -> Value {
 mod tests {
     use super::*;
 
+    #[test]
+    fn the_plan_mode_has_one_reading_with_the_top_level_key_last() {
+        // live F11 (9 Dec): a top-level "mode": "test" alone was not read (the session stayed CAMPAIGN)
+        let top = serde_json::json!({"mode": "test", "steps": []});
+        assert_eq!(plan_mode(&top).as_deref(), Some("test"));
+        assert_eq!(of_plan(Some(&top)).0, Kind::Testing);
+        assert!(!crate::fair_guard::Run::from_plan(&top).fair);
+        // a nested mode wins: a stray top-level key never lifts a FAIR campaign
+        let both = serde_json::json!({"mode": "test", "_validator": {"mode": "fair"}});
+        assert_eq!(of_plan(Some(&both)), (Kind::Campaign, Some("fair")));
+        assert!(crate::fair_guard::Run::from_plan(&both).fair);
+        // an empty nested mode is skipped, as fair_guard skipped it
+        let empty = serde_json::json!({"_validator": {"mode": " "}, "_meta": {"mode": "META"}});
+        assert_eq!(of_plan(Some(&empty)), (Kind::Campaign, Some("meta")));
+        assert!(!crate::fair_guard::Run::from_plan(&empty).fair);
+        assert_eq!(plan_mode(&serde_json::json!({})), None);
+    }
+
     fn dir(tag: &str) -> PathBuf {
         let d = std::env::temp_dir().join(format!("session_mode_{tag}_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&d);
@@ -399,8 +423,12 @@ mod tests {
         assert_eq!(of(Some(&plan)).kind, Kind::Play);
         std::fs::write(d.join(SESSION_CONFIG), r#"{"test_mode": true}"#).unwrap();
         let t = of(Some(&plan));
-        assert_eq!((t.kind, t.test_source), (Kind::Testing, Some("config session.json test_mode")));
-        assert!(std::fs::read_to_string(d.join("session_mode.jsonl")).is_ok_and(|l| l.contains("test_mode_on")));
+        assert_eq!(
+            (t.kind, t.test_source),
+            (Kind::Testing, Some("config session.json test_mode"))
+        );
+        assert!(std::fs::read_to_string(d.join("session_mode.jsonl"))
+            .is_ok_and(|l| l.contains("test_mode_on")));
         std::fs::remove_file(d.join(SESSION_CONFIG)).unwrap();
         std::fs::write(&plan, r#"{"_meta":{"tag":"GER"}}"#).unwrap();
         let s = of(Some(&plan));
@@ -409,7 +437,10 @@ mod tests {
         assert_eq!(of(Some(&plan)).rules, Some("meta"));
         std::fs::write(&plan, r#"{"run_spec":{"mode":"test"}}"#).unwrap();
         let t = of(Some(&plan));
-        assert_eq!((t.kind, t.test_source), (Kind::Testing, Some("plan mode test")));
+        assert_eq!(
+            (t.kind, t.test_source),
+            (Kind::Testing, Some("plan mode test"))
+        );
         // the opt-in never turns a campaign into a test session
         std::fs::write(d.join(SESSION_CONFIG), r#"{"test_mode": true}"#).unwrap();
         std::fs::write(&plan, r#"{"_meta":{"tag":"GER"}}"#).unwrap();
@@ -482,14 +513,17 @@ mod tests {
         assert_eq!(refused.unwrap_err().code, "test_tool_not_for_automation");
         assert!(!in_automation());
         assert_eq!(
-            guard_test_tool("hoi4_console", &json!({}), &d, None, None).unwrap_err().code,
+            guard_test_tool("hoi4_console", &json!({}), &d, None, None)
+                .unwrap_err()
+                .code,
             "test_mode_required"
         );
         std::fs::write(d.join(SESSION_CONFIG), r#"{"test_mode": true}"#).unwrap();
         let plan = d.join("plan.json");
         assert!(guard_test_tool("hoi4_console", &json!({}), &d, Some(&plan), None).is_ok());
         // test mode on does not open a test tool to automation
-        let still = automation(|| guard_test_tool("hoi4_console", &json!({}), &d, Some(&plan), None));
+        let still =
+            automation(|| guard_test_tool("hoi4_console", &json!({}), &d, Some(&plan), None));
         assert_eq!(still.unwrap_err().code, "test_tool_not_for_automation");
     }
 
@@ -507,6 +541,9 @@ mod tests {
             Some("config session.json test_mode")
         );
         assert_eq!(test_opt_in(None, Some(&json!({"test_mode": "true"}))), None);
-        assert_eq!(test_opt_in(Some("0"), Some(&json!({"test_mode": true}))), Some("config session.json test_mode"));
+        assert_eq!(
+            test_opt_in(Some("0"), Some(&json!({"test_mode": true}))),
+            Some("config session.json test_mode")
+        );
     }
 }

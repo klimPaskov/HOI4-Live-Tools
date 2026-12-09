@@ -887,6 +887,14 @@ pub(super) fn army_name(r: &Reader<'_>, group: u64) -> Result<String> {
 }
 /// Own armies with their division ids, plus unassigned division ids.
 pub(super) fn armies(process: &dyn Process) -> Result<Value> {
+    armies_with(process, None)
+}
+/// bridge c9 slice 4: `pre` = the in-process module's one-read snapshot of the own divisions (membership and
+/// provinces); None = the memory reads below.
+pub(super) fn armies_with(
+    process: &dyn Process,
+    pre: Option<&super::inproc_armies::Snapshot>,
+) -> Result<Value> {
     let limits = super::command_limit::limits(process);
     read(process, |r, image| {
         // each commander's traits for the command limits (divisions an army commander and armies a
@@ -906,7 +914,10 @@ pub(super) fn armies(process: &dyn Process) -> Result<Value> {
                 l.divisions(&t)
             })
         };
-        let members = membership(r, image)?;
+        let members = match pre {
+            Some(p) => p.membership(),
+            None => membership(r, image)?,
+        };
         let mut groups: BTreeMap<u64, Vec<String>> = BTreeMap::new();
         let mut unassigned = Vec::new();
         for (id, group) in members {
@@ -918,7 +929,10 @@ pub(super) fn armies(process: &dyn Process) -> Result<Value> {
         }
         let places = division_states(r, image)?;
         let planning = planning(r, image).unwrap_or_default();
-        let provinces = division_provinces(r, image).unwrap_or_default();
+        let provinces = match pre {
+            Some(p) => p.provinces(),
+            None => division_provinces(r, image).unwrap_or_default(),
+        };
         // the fuel each division's held equipment burns (exercises skip armies that burn fuel
         // while the stock is under the plan's floor)
         let fuel = super::units::fuel_use(r, image).ok();
@@ -1019,7 +1033,11 @@ pub(super) fn armies(process: &dyn Process) -> Result<Value> {
         // Which armies stand in the same province as an unassigned division: a click or a box on
         // such a stack takes that army's divisions too, so only that army can receive it.
         let mut groups_at: BTreeMap<i32, BTreeSet<u64>> = BTreeMap::new();
-        for (id, group) in membership(r, image)? {
+        let members_again = match pre {
+            Some(p) => p.membership(),
+            None => membership(r, image)?,
+        };
+        for (id, group) in members_again {
             if group != 0 {
                 if let Some(Some(p)) = provinces.get(&id) {
                     groups_at.entry(*p).or_default().insert(group);
@@ -3843,7 +3861,9 @@ pub(super) fn front(
             "This state is own and own-controlled; choose a state the enemy owns or occupies",
         ));
     }
-    let before = read(process, |r, i| orders(r, i, army))?;
+    // live F10 (9 Dec): placed = a top order id that was not there (a front can take the place of the army's area
+    // defence, so the count alone stays the same)
+    let before = read(process, |r, i| top_order_ids(r, i, army))?;
     // The highlighted fronts are drawn for the army whose panel has opened: keep the panel wait
     // (with the quick selection no front was ever highlighted, live 8 Nov 2026).
     let card = select_army(process, keys, army)?;
@@ -4142,7 +4162,7 @@ pub(super) fn front(
             }
             let deadline = std::time::Instant::now() + std::time::Duration::from_millis(800);
             while std::time::Instant::now() < deadline {
-                if read(process, |r, i| orders(r, i, army))? > before {
+                if new_order(&before, &read(process, |r, i| top_order_ids(r, i, army))?) {
                     let _ = keys.press(Key::Escape);
                     return Ok(());
                 }
@@ -4164,6 +4184,7 @@ pub(super) fn front(
         Ok(army_groups(r, i)?.contains(&group_named(r, i, army)?))
     })
     .unwrap_or(false);
+    let clicked = candidates.len();
     for (x, y) in candidates {
         if group_front {
             keys.shift_click(GAME, x, y)?;
@@ -4172,7 +4193,7 @@ pub(super) fn front(
         }
         let deadline = std::time::Instant::now() + std::time::Duration::from_millis(600);
         while std::time::Instant::now() < deadline {
-            if read(process, |r, i| orders(r, i, army))? > before {
+            if new_order(&before, &read(process, |r, i| top_order_ids(r, i, army))?) {
                 return Ok(());
             }
             crate::phase::sleep(std::time::Duration::from_millis(40));
@@ -4180,11 +4201,55 @@ pub(super) fn front(
     }
     // Leave front-line drawing without touching the map.
     let _ = keys.press(Key::Escape);
-    Err(Error::new(
-        "input_readback_failed",
-        "No front line was placed: no highlighted front toward this country near the state \
-         (the border may already be fully covered by other fronts)",
-    ))
+    Err(front_not_placed(process, state, clicked))
+}
+
+/// live F10 (9 Dec): why no front was placed toward `state`, from the map and visible control, in words and fields an
+/// executor can act on (an own state held by the enemy came back "no highlighted front" with nothing to do next).
+fn front_not_placed(process: &dyn Process, state: i32, clicked: usize) -> Error {
+    let facts = process
+        .identity()
+        .and_then(|id| super::mapdata::game_dir(&id.exe).ok())
+        .and_then(|dir| super::front_plan::facing_facts(process, &dir, state).ok());
+    match facts {
+        Some((controller, player, own)) => front_reason(state, &controller, &player, &own, clicked),
+        None => front_reason(state, "", "", &[], clicked),
+    }
+}
+
+/// The reason of `front_not_placed` (pure). no_border: no land the player controls touches the state, so no front
+/// can face it. front_not_offered: the border exists and the front tool drew no line there for this army that a
+/// click took (a border another army's front already holds, or an army that cannot reach it); the own states
+/// facing it are named for an area defence or a move instead.
+pub(super) fn front_reason(
+    state: i32,
+    controller: &str,
+    player: &str,
+    own_facing: &[i32],
+    clicked: usize,
+) -> Error {
+    if !controller.is_empty() && own_facing.is_empty() {
+        return Error::new(
+            "no_border",
+            format!(
+                "No front line was placed: state {state} (held by {controller}) touches no state {player} controls, \
+                 so no front can face it; move into it by sea or air, or hold the states around it"
+            ),
+        );
+    }
+    let held = if controller.is_empty() {
+        String::new()
+    } else {
+        format!(" (held by {controller})")
+    };
+    Error::new(
+        "front_not_offered",
+        format!(
+            "No front line was placed toward state {state}{held}: the front tool offered no line there that a click \
+             took ({clicked} highlighted points clicked; the border may be held by another army's front); own states \
+             facing it: {own_facing:?} (area defence of those states, or a move into state {state}, holds it instead)"
+        ),
+    )
 }
 
 /// Whether the army's battle plan is executing (the card's execute animation). builder 241: an
@@ -4410,6 +4475,20 @@ pub(super) fn orders_left(r: &Reader<'_>, image: u64, army: &str) -> Result<Stri
 }
 
 /// Every order id of `army` (fronts, their arrows and targets, defensive lists).
+/// The ids of the army's top battle-plan orders (fronts, area defences).
+pub(super) fn top_order_ids(r: &Reader<'_>, image: u64, army: &str) -> Result<Vec<i32>> {
+    let group = group_named(r, image, army)?;
+    Ok(orders::group_orders(r, image, group)?
+        .into_iter()
+        .map(|(_, n)| n.id)
+        .collect())
+}
+
+/// Whether `now` holds an order id `before` did not (pure).
+pub(super) fn new_order(before: &[i32], now: &[i32]) -> bool {
+    now.iter().any(|id| !before.contains(id))
+}
+
 pub(super) fn order_ids(r: &Reader<'_>, image: u64, army: &str) -> Result<Vec<i32>> {
     let group = group_named(r, image, army)?;
     let mut out = Vec::new();
@@ -4474,13 +4553,41 @@ pub(super) fn order_click_point(
     node: &orders::OrderNode,
     pos: &dyn Fn(i32) -> Option<(f64, f64)>,
 ) -> Option<OrderPoint> {
+    // live F17 (9 Dec, fs/s7-del.json): the click went to the middle province's unit position, where the army's own
+    // division counters stand on a short arrow, and the order stayed. The point is now halfway along the arrow's
+    // path by length (between two provinces on a short arrow: on the arrow's body, off any counter); the province is
+    // the one the point lies nearer to.
     let pick = |provinces: &[i32]| -> Option<OrderPoint> {
         let pts: Vec<(i32, (f64, f64))> = provinces
             .iter()
             .filter_map(|p| pos(*p).map(|xz| (*p, xz)))
             .collect();
-        let (p, mid) = *pts.get(pts.len() / 2)?;
-        Some((mid, p, pts.first()?.1, pts.last()?.1))
+        let (first, last) = (pts.first()?.1, pts.last()?.1);
+        let seg = |k: usize| {
+            let (a, b) = (pts[k].1, pts[k + 1].1);
+            (b.0 - a.0).hypot(b.1 - a.1)
+        };
+        let total: f64 = (0..pts.len().saturating_sub(1)).map(seg).sum();
+        if pts.len() < 2 || total <= 0.0 {
+            return Some((pts[0].1, pts[0].0, first, last));
+        }
+        let mut left = total / 2.0;
+        for k in 0..pts.len() - 1 {
+            let len = seg(k);
+            if left <= len || k == pts.len() - 2 {
+                let t = if len > 0.0 {
+                    (left / len).min(1.0)
+                } else {
+                    0.0
+                };
+                let (a, b) = (pts[k].1, pts[k + 1].1);
+                let at = (a.0 + (b.0 - a.0) * t, a.1 + (b.1 - a.1) * t);
+                let province = if t <= 0.5 { pts[k].0 } else { pts[k + 1].0 };
+                return Some((at, province, first, last));
+            }
+            left -= len;
+        }
+        None
     };
     pick(&node.provinces).or_else(|| {
         node.children
@@ -6165,6 +6272,22 @@ pub(super) fn split(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_front_not_placed_names_a_reason_the_executor_can_act_on() {
+        // live F10 (9 Dec): own states 51, 5, 763 held by the enemy answered "no highlighted front" twice
+        let e = super::front_reason(763, "POL", "GER", &[3, 764], 3);
+        assert_eq!(e.code, "front_not_offered");
+        assert!(e.message.contains("held by POL") && e.message.contains("[3, 764]"));
+        let e = super::front_reason(51, "ENG", "GER", &[], 0);
+        assert_eq!(e.code, "no_border");
+        assert!(e.message.contains("touches no state GER controls"));
+        // unreadable control: still the actionable code, no invented facts
+        assert_eq!(
+            super::front_reason(5, "", "", &[], 2).code,
+            "front_not_offered"
+        );
+        assert!(super::new_order(&[40], &[52]) && !super::new_order(&[40, 52], &[40]));
+    }
 
     #[test]
     fn a_card_click_that_selected_nothing_reached_the_map() {
@@ -6380,10 +6503,18 @@ mod tests {
             children: vec![line(vec![20, 21, 22])],
             ..Default::default()
         };
-        // the provinces with a map position: 10 11 12 13, the middle one 12
+        // the provinces with a map position: 10 11 12 13; halfway along the path by length lies between 11 and 12
+        // (live F17: not on a province's unit position, where the army's counters stand)
         let (at, province, a, b) = order_click_point(&arrow, &pos).unwrap();
-        assert_eq!((at, province), ((12.0, 24.0), 12));
+        assert_eq!(at, (11.5, 23.0));
+        assert!(province == 11 || province == 12);
         assert_eq!((a, b), ((10.0, 20.0), (13.0, 26.0)));
+        // a two-province arrow: the middle of the stretch between them, never the front's own province
+        let short = orders::OrderNode {
+            provinces: vec![10, 20],
+            ..arrow.clone()
+        };
+        assert_eq!(order_click_point(&short, &pos).unwrap().0, (15.0, 30.0));
         // an arrow with no province on the map: the middle of its target line
         let bare = orders::OrderNode {
             provinces: vec![99],

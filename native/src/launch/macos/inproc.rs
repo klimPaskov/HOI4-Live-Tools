@@ -161,6 +161,7 @@ impl Channel {
             if attempt == 0 && rate_limited(&reply) {
                 continue;
             }
+            super::inproc_session::note_post(&reply);
             return Ok(reply);
         }
         unreachable!()
@@ -182,6 +183,7 @@ impl Channel {
             if attempt == 0 && rate_limited(&reply) {
                 continue;
             }
+            super::inproc_session::note_post(&reply);
             return Ok(reply);
         }
         unreachable!()

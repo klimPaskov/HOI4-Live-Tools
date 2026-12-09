@@ -131,7 +131,11 @@ pub(crate) fn focus_content(
 /// The session kind for the visibility rule, read at most once a second (the plan file and the
 /// test-mode switch; session_mode.rs).
 fn session_kind(commands: Option<&dyn Commands>) -> crate::session_mode::Kind {
-    type Seen = (Option<std::path::PathBuf>, Instant, crate::session_mode::Kind);
+    type Seen = (
+        Option<std::path::PathBuf>,
+        Instant,
+        crate::session_mode::Kind,
+    );
     static SEEN: std::sync::Mutex<Option<Seen>> = std::sync::Mutex::new(None);
     let path = commands.and_then(|c| c.plan_path());
     let mut seen = SEEN.lock().unwrap_or_else(|p| p.into_inner());
@@ -143,6 +147,15 @@ fn session_kind(commands: Option<&dyn Commands>) -> crate::session_mode::Kind {
     let kind = crate::session_mode::of(path.as_deref()).kind;
     *seen = Some((path, Instant::now(), kind));
     kind
+}
+
+/// The session kind as the overview names it.
+fn session_label(kind: crate::session_mode::Kind) -> &'static str {
+    match kind {
+        crate::session_mode::Kind::Play => "play",
+        crate::session_mode::Kind::Testing => "testing",
+        crate::session_mode::Kind::Campaign => "campaign",
+    }
 }
 
 fn testing_session(commands: Option<&dyn Commands>) -> bool {
@@ -269,6 +282,12 @@ fn tools(commands: Option<&dyn Commands>) -> Value {
         .as_array_mut()
         .unwrap()
         .push(production_lines::control_snapshot::tool());
+    // analytics-1209 patch A: the analytics reads, only when the runtime was given the interpreter
+    if let Some(extra) = crate::analytics_bridge::tool_list() {
+        if let Some(list) = value["tools"].as_array_mut() {
+            list.extend(extra);
+        }
+    }
     if let Some(commands) = commands {
         value["tools"]
             .as_array_mut()
@@ -652,7 +671,12 @@ impl Server {
         crate::visibility::reduce(name, &mut out, player.as_deref())?;
         Ok(out)
     }
-    fn call_unscoped(&self, name: &str, args: &Value, commands: Option<&dyn Commands>) -> Result<Value> {
+    fn call_unscoped(
+        &self,
+        name: &str,
+        args: &Value,
+        commands: Option<&dyn Commands>,
+    ) -> Result<Value> {
         // the date gate follows the session: a testing session reads the loaded game's own
         // calendar, a campaign keeps the verified window (calendar.rs); plan file only, no
         // process access here
@@ -675,7 +699,13 @@ impl Server {
                 let dir = plan.as_deref().and_then(std::path::Path::parent);
                 Ok(crate::session_mode::status(dir, plan.as_deref()))
             }
-            "hoi4_overview" if object.is_empty() => self.overview(),
+            "hoi4_overview" if object.is_empty() => {
+                // the snapshot knows only the default (play); the session itself comes from the plan file and the
+                // test-mode switch (session_mode.rs), as hoi4_session reports it
+                let mut out = self.overview()?;
+                out["session_mode"] = json!(session_label(session_kind(commands)));
+                Ok(out)
+            }
             "hoi4_autopilot" => {
                 let known = [
                     "enabled",
@@ -867,8 +897,7 @@ impl Server {
                 let mut report = crate::focus_rules::live::report(&catalog, &facts, &focuses, wars);
                 // bridge c9 slice 2: the game's own "can start" and its reason, asked through the in-process module
                 // (nothing posted), is the go/no-go where it answers; the script reading stays the fallback
-                let answers =
-                    crate::launch::macos::focus_game_answers(self.process()?, &focuses);
+                let answers = crate::launch::macos::focus_game_answers(self.process()?, &focuses);
                 crate::launch::macos::merge_focus_answers(&mut report, answers);
                 Ok(report)
             }
@@ -1960,6 +1989,21 @@ impl Server {
             "tools/list" => Ok(tools(commands)),
             "tools/call" => {
                 let name = msg["params"]["name"].as_str().unwrap_or("");
+                // analytics-1209 patch A: answered by the Python package, no game access; the role from the
+                // session (only a testing session may be other than player), never from an argument
+                if crate::analytics_bridge::is_analytics(name)
+                    && crate::analytics_bridge::tool_list().is_some()
+                {
+                    let player_only = session_kind(commands) != crate::session_mode::Kind::Testing;
+                    let plan = commands.and_then(|c| c.plan_path());
+                    let v = crate::analytics_bridge::call(
+                        name,
+                        msg["params"].get("arguments").unwrap_or(&json!({})),
+                        player_only,
+                        plan.as_deref().and_then(std::path::Path::parent),
+                    );
+                    return Some(json!({"jsonrpc":"2.0","id":id,"result":v}));
+                }
                 let empty = json!({});
                 let mut args = msg["params"].get("arguments").unwrap_or(&empty).clone();
                 // the executor's own orders never come this way (they call Server::call): a
@@ -2084,6 +2128,17 @@ mod tests {
         assert!(server
             .call("hoi4_state_snapshot", &json!({"since": -1}), None)
             .is_err());
+    }
+
+    #[test]
+    fn the_overview_names_play_as_default_and_each_session_kind() {
+        assert_eq!(session_label(crate::session_mode::Kind::Play), "play");
+        assert_eq!(session_label(crate::session_mode::Kind::Testing), "testing");
+        assert_eq!(
+            session_label(crate::session_mode::Kind::Campaign),
+            "campaign"
+        );
+        assert!(!include_str!("game.rs").contains(concat!("\"default_mode\":", "\"testing\"")));
     }
 
     #[test]

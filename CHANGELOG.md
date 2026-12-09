@@ -2,6 +2,24 @@
 
 ## Unreleased
 
+### Changed (breaking, native runtime): play mode is the default; test mode is switched on explicitly
+
+- **A session with no campaign plan is now a play session, not a testing session.** Ordinary player actions work as
+  before. The test tools (`hoi4_console`, `hoi4_eval_effect`, `hoi4_fire_event`, `hoi4_check_trigger`) refuse with
+  `test_mode_required` and type nothing, and observation returns only what the player's own screens show (another
+  country's hidden state is refused or removed with the reason `hidden_by_fog`). Campaigns (FAIR or META) keep their
+  rules and get the same observation limits.
+- **To test a mod or a scenario, switch test mode on**, by any one of: `HOI4_TEST_MODE=1` in the MCP server's
+  environment; `{"test_mode": true}` in `<run folder>/session.json`; or a standing plan whose mode is `"test"`
+  (`_validator.mode`, `_meta.mode`, `run_spec.mode` or `_run_spec.mode`; a top-level `"mode"` only when none of those
+  is set). Test mode is exactly the old default: every tool and every observation open.
+- `hoi4_overview` reports `default_mode: "play"` and the current `session_mode`; `hoi4_session` names the session
+  kind and where test mode came from.
+- The Python (Windows) server is unchanged in this release: it still starts in test mode
+  ([mod testing](docs/MOD_TESTING.md)).
+
+### Changed (code provenance)
+
 - The vendored copy of an outside live-testing project and its licence files are removed. The few native and Python
   read helpers that had followed its code (typed scalar reads, the libstdc++ string decoder, the calendar arithmetic)
   were rewritten as independent project code with the same behaviour and tests.

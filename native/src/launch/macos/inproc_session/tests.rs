@@ -89,7 +89,10 @@ fn serve(c: std::os::unix::net::UnixStream, seen: &Seen) {
         seen.order.lock().unwrap().push(format!(
             "{}{}",
             req["op"].as_str().unwrap(),
-            req["rid"].as_str().map(|r| format!(":{r}")).unwrap_or_default()
+            req["rid"]
+                .as_str()
+                .map(|r| format!(":{r}"))
+                .unwrap_or_default()
         ));
         if req["op"] == "post" && seen.drop_next_post.swap(false, Ordering::SeqCst) {
             return; // the module ended the connection before answering (superseded, or a restart)
@@ -200,7 +203,16 @@ fn a_post_without_a_request_id_is_never_resent() {
         .unwrap_err();
     assert_eq!(e.code, "inproc_channel");
     assert_eq!(s.stats.reconnects.load(Ordering::Relaxed), 0);
-    assert_eq!(f.seen.order.lock().unwrap().iter().filter(|o| o.starts_with("post")).count(), 1);
+    assert_eq!(
+        f.seen
+            .order
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|o| o.starts_with("post"))
+            .count(),
+        1
+    );
 }
 
 #[test]
@@ -229,7 +241,11 @@ fn the_queue_is_bounded_and_a_full_queue_refuses_with_its_reason() {
         assert_eq!(w.join().unwrap(), Ok(()));
     }
     assert_eq!(s.stats.queue_full.load(Ordering::Relaxed), 1);
-    assert_eq!(f.seen.accepted.load(Ordering::SeqCst), 1, "the waiters shared the one connection");
+    assert_eq!(
+        f.seen.accepted.load(Ordering::SeqCst),
+        1,
+        "the waiters shared the one connection"
+    );
 }
 
 #[test]
@@ -291,11 +307,26 @@ fn request_ids_follow_the_call() {
 
 #[test]
 fn stages_map_to_the_settled_results_without_losing_the_module_stage() {
-    assert_eq!(settled_stage(Some("queued"), Some("Verified")), Some("verified"));
-    assert_eq!(settled_stage(Some("queued"), Some("Diverged")), Some("executed"));
-    assert_eq!(settled_stage(Some("executed"), Some("NotApplied")), Some("executed"));
-    assert_eq!(settled_stage(Some("queued"), Some("NotApplied")), Some("queued"));
-    assert_eq!(settled_stage(Some("constructed"), None), Some("constructed"));
+    assert_eq!(
+        settled_stage(Some("queued"), Some("Verified")),
+        Some("verified")
+    );
+    assert_eq!(
+        settled_stage(Some("queued"), Some("Diverged")),
+        Some("executed")
+    );
+    assert_eq!(
+        settled_stage(Some("executed"), Some("NotApplied")),
+        Some("executed")
+    );
+    assert_eq!(
+        settled_stage(Some("queued"), Some("NotApplied")),
+        Some("queued")
+    );
+    assert_eq!(
+        settled_stage(Some("constructed"), None),
+        Some("constructed")
+    );
     assert_eq!(settled_stage(None, Some("Verified")), Some("verified"));
     assert_eq!(settled_stage(None, Some("NotApplied")), None);
     assert_eq!(settled_stage(Some("bogus"), None), None);
@@ -305,11 +336,71 @@ fn stages_map_to_the_settled_results_without_losing_the_module_stage() {
     );
     let mut out = json!({"receipt":{"status":"Verified"},"in_process":{"stage":"queued"}});
     annotate(&mut out);
-    assert_eq!((out["stage"].as_str(), out["module_stage"].as_str()), (Some("verified"), Some("queued")));
-    let mut refused = json!({"receipt":{"status":"NotApplied"},"in_process":{"stage":"constructed"}});
+    assert_eq!(
+        (out["stage"].as_str(), out["module_stage"].as_str()),
+        (Some("verified"), Some("queued"))
+    );
+    let mut refused =
+        json!({"receipt":{"status":"NotApplied"},"in_process":{"stage":"constructed"}});
     annotate(&mut refused);
     assert_eq!(refused["stage"], "constructed");
     let mut gui = json!({"receipt":{"status":"Verified"}});
     annotate(&mut gui);
-    assert!(gui.get("stage").is_none(), "no in-process reply, no stage claim");
+    assert!(
+        gui.get("stage").is_none(),
+        "no in-process reply, no stage claim"
+    );
+}
+
+#[test]
+fn the_module_stage_is_read_where_the_tool_answer_nests_it() {
+    // live F3 (9 Dec, b0/play-rename1.json): in_process = {backend, module: {stage: "queued", ...}}
+    let mut out = json!({"receipt":{"status":"Verified"},
+        "in_process":{"backend":"inprocess","module":{"op":"units.rename","stage":"queued"}}});
+    annotate(&mut out);
+    assert_eq!(out["stage"], "verified");
+    assert_eq!(out["module_stage"], "queued");
+    let mut many = json!({"receipt":{"status":"NotApplied"},
+        "in_process":{"replies":[{"stage":"accepted"},{"stage":"executed"}]}});
+    annotate(&mut many);
+    assert_eq!(many["module_stage"], "executed");
+}
+
+#[test]
+fn a_replayed_request_says_so_and_names_its_settled_stage() {
+    // live F4 (9 Dec, b0/play-rename2.json): the stored receipt alone came back
+    let mut out = json!({"receipt":{"status":"Verified"}});
+    mark_replay(&mut out, "Verified");
+    assert_eq!(out["replayed"], true);
+    assert_eq!(out["stage"], "verified");
+    let mut kept = json!({"stage":"executed"});
+    mark_replay(&mut kept, "Diverged");
+    assert_eq!(kept["stage"], "executed");
+}
+
+#[test]
+fn an_answer_that_dropped_its_module_reply_gets_the_posts_of_its_call() {
+    // live F15 (9 Dec, fs/s1.json): orders2.new_root posted (stage queued), receipt Verified, no in_process
+    let (mut out, posts) = with_request_posts(Some("s1-85"), || {
+        note_post(
+            &json!({"op":"orders2.new_root","rid":"x.1","stage":"queued","result":"posted","posted":1,"per_object":[1]}),
+        );
+        json!({"receipt":{"status":"Verified"}})
+    });
+    assert_eq!(posts.len(), 1);
+    assert!(posts[0].get("per_object").is_none());
+    attach_posts(&mut out, posts);
+    annotate(&mut out);
+    assert_eq!(out["in_process"]["posts"][0]["op"], "orders2.new_root");
+    assert_eq!(
+        (out["stage"].as_str(), out["module_stage"].as_str()),
+        (Some("verified"), Some("queued"))
+    );
+    // an answer with its own reply keeps it; outside a call nothing is collected
+    let mut own = json!({"in_process":{"stage":"executed"}});
+    attach_posts(&mut own, vec![json!({"stage":"queued"})]);
+    assert_eq!(own["in_process"]["stage"], "executed");
+    note_post(&json!({"stage":"queued"}));
+    let ((), none) = with_request_posts(None, || ());
+    assert!(none.is_empty());
 }

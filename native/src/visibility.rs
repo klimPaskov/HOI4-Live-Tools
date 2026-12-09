@@ -32,6 +32,9 @@
 //!   category, region, victory points, provinces, resources and the start values from the install's
 //!   history files; its live building levels, factories and slots are removed; a query of another
 //!   country loses its live factory totals.
+//! - `hoi4_country_status`: only the player's own balances of power (`own: true`); the others are
+//!   counted in `balances_of_power_hidden` (live 9 Dec: foreign ones were returned in PLAY; whether a
+//!   foreign balance of power shows on a screen the player can open is the open live check).
 //! - `hoi4_occupation`: `scope:"all"` (every occupied state in the world) is refused; the default
 //!   (the player's own and its own states held by others) stays.
 use crate::error::{Error, Result};
@@ -51,50 +54,178 @@ pub enum Class {
 /// The policy table: every declared tool, its class and why.
 pub const POLICY: &[(&str, Class, &str)] = &[
     // restricted: the rules in the module comment
-    ("hoi4_battles", Class::Restricted, "own battles only; the other side's planning and supply removed"),
+    (
+        "hoi4_battles",
+        Class::Restricted,
+        "own battles only; the other side's planning and supply removed",
+    ),
     ("hoi4_war_stats", Class::Restricted, "own wars only"),
-    ("hoi4_states", Class::Restricted, "foreign states without live buildings, factories or slots"),
+    (
+        "hoi4_states",
+        Class::Restricted,
+        "foreign states without live buildings, factories or slots",
+    ),
     ("hoi4_occupation", Class::Restricted, "own occupation only"),
     // composite
-    ("hoi4_state_snapshot", Class::Composite, "the read tools with their default arguments, each through this rule"),
-    ("hoi4_observe", Class::Composite, "the watcher's own-country and map changes"),
+    (
+        "hoi4_state_snapshot",
+        Class::Composite,
+        "the read tools with their default arguments, each through this rule",
+    ),
+    (
+        "hoi4_observe",
+        Class::Composite,
+        "the watcher's own-country and map changes",
+    ),
     ("hoi4_wait_change", Class::Composite, "waits on the watcher"),
-    ("hoi4_wait_for", Class::Composite, "waits on own-country predicates"),
-    ("hoi4_plan", Class::Composite, "the standing plan; its runner's reads pass this rule"),
-    ("hoi4_plan_run", Class::Composite, "the plan runner; its reads pass this rule"),
-    ("hoi4_autopilot", Class::Composite, "the autopilot; its reads pass this rule"),
-    ("hoi4_daily_governor", Class::Composite, "own-country daily steps"),
-    ("hoi4_skill_run", Class::Composite, "learned steps, each an ordinary tool call"),
+    (
+        "hoi4_wait_for",
+        Class::Composite,
+        "waits on own-country predicates",
+    ),
+    (
+        "hoi4_plan",
+        Class::Composite,
+        "the standing plan; its runner's reads pass this rule",
+    ),
+    (
+        "hoi4_plan_run",
+        Class::Composite,
+        "the plan runner; its reads pass this rule",
+    ),
+    (
+        "hoi4_autopilot",
+        Class::Composite,
+        "the autopilot; its reads pass this rule",
+    ),
+    (
+        "hoi4_daily_governor",
+        Class::Composite,
+        "own-country daily steps",
+    ),
+    (
+        "hoi4_skill_run",
+        Class::Composite,
+        "learned steps, each an ordinary tool call",
+    ),
     // test tools
-    ("hoi4_console", Class::Test, "test mode only (session_mode.rs)"),
-    ("hoi4_eval_effect", Class::Test, "test mode only (session_mode.rs)"),
-    ("hoi4_fire_event", Class::Test, "test mode only (session_mode.rs)"),
-    ("hoi4_check_trigger", Class::Test, "test mode only (session_mode.rs)"),
-    ("hoi4_logs", Class::Test, "the game's own log files on the player's disk"),
+    (
+        "hoi4_console",
+        Class::Test,
+        "test mode only (session_mode.rs)",
+    ),
+    (
+        "hoi4_eval_effect",
+        Class::Test,
+        "test mode only (session_mode.rs)",
+    ),
+    (
+        "hoi4_fire_event",
+        Class::Test,
+        "test mode only (session_mode.rs)",
+    ),
+    (
+        "hoi4_check_trigger",
+        Class::Test,
+        "test mode only (session_mode.rs)",
+    ),
+    (
+        "hoi4_logs",
+        Class::Test,
+        "the game's own log files on the player's disk",
+    ),
     ("hoi4_screenshot", Class::Test, "the player's own screen"),
     // public: map, diplomacy screens, install files, the world clock
-    ("hoi4_capabilities", Class::Public, "the server's own description"),
+    (
+        "hoi4_capabilities",
+        Class::Public,
+        "the server's own description",
+    ),
     ("hoi4_session", Class::Public, "the session's own kind"),
-    ("hoi4_time", Class::Public, "the date and speed in the top bar"),
-    ("hoi4_diplomacy_countries", Class::Public, "what the diplomacy screen shows about every country"),
-    ("hoi4_diplomacy", Class::Public, "the diplomacy view of one country"),
-    ("hoi4_war_risk", Class::Public, "factions, guarantees, overlords and subjects: diplomacy screens"),
-    ("hoi4_war_goal_targets", Class::Public, "state ownership, victory points and the install's state files"),
-    ("hoi4_encirclement_candidates", Class::Public, "state control on the map and the own armies"),
-    ("hoi4_front_plan", Class::Public, "state control on the map and the own armies"),
-    ("hoi4_province_graph", Class::Public, "the install's map files"),
+    (
+        "hoi4_time",
+        Class::Public,
+        "the date and speed in the top bar",
+    ),
+    (
+        "hoi4_diplomacy_countries",
+        Class::Public,
+        "what the diplomacy screen shows about every country",
+    ),
+    (
+        "hoi4_diplomacy",
+        Class::Public,
+        "the diplomacy view of one country",
+    ),
+    (
+        "hoi4_war_risk",
+        Class::Public,
+        "factions, guarantees, overlords and subjects: diplomacy screens",
+    ),
+    (
+        "hoi4_war_goal_targets",
+        Class::Public,
+        "state ownership, victory points and the install's state files",
+    ),
+    (
+        "hoi4_encirclement_candidates",
+        Class::Public,
+        "state control on the map and the own armies",
+    ),
+    (
+        "hoi4_front_plan",
+        Class::Public,
+        "state control on the map and the own armies",
+    ),
+    (
+        "hoi4_province_graph",
+        Class::Public,
+        "the install's map files",
+    ),
     ("hoi4_weather", Class::Public, "the weather on the map"),
-    ("hoi4_mios", Class::Public, "the own organisations; another tag's catalogue from the install's files"),
-    ("hoi4_technology_list", Class::Public, "the install's technology files"),
-    ("hoi4_research_folders", Class::Public, "the install's research folders"),
-    ("hoi4_peace_status", Class::Public, "the peace conference window shown to its participants"),
-    ("hoi4_peace_options", Class::Public, "the peace conference window shown to its participants"),
-    ("hoi4_legibility", Class::Public, "map label legibility rules"),
-    ("hoi4_input_geometry", Class::Public, "the window's own geometry"),
+    (
+        "hoi4_mios",
+        Class::Public,
+        "the own organisations; another tag's catalogue from the install's files",
+    ),
+    (
+        "hoi4_technology_list",
+        Class::Public,
+        "the install's technology files",
+    ),
+    (
+        "hoi4_research_folders",
+        Class::Public,
+        "the install's research folders",
+    ),
+    (
+        "hoi4_peace_status",
+        Class::Public,
+        "the peace conference window shown to its participants",
+    ),
+    (
+        "hoi4_peace_options",
+        Class::Public,
+        "the peace conference window shown to its participants",
+    ),
+    (
+        "hoi4_legibility",
+        Class::Public,
+        "map label legibility rules",
+    ),
+    (
+        "hoi4_input_geometry",
+        Class::Public,
+        "the window's own geometry",
+    ),
     ("hoi4_alerts", Class::Own, "the own top bar's alert icons"),
     // own reads
     ("hoi4_overview", Class::Own, "own country"),
-    ("hoi4_country_status", Class::Own, "own top bar"),
+    (
+        "hoi4_country_status",
+        Class::Restricted,
+        "own top bar; only the player's own balances of power",
+    ),
     ("hoi4_economy", Class::Own, "own country"),
     ("hoi4_economy_detail", Class::Own, "own country"),
     ("hoi4_resources", Class::Own, "own country"),
@@ -104,7 +235,11 @@ pub const POLICY: &[(&str, Class, &str)] = &[
     ("hoi4_production_shortages", Class::Own, "own country"),
     ("hoi4_naval_production_options", Class::Own, "own country"),
     ("hoi4_construction_queue", Class::Own, "own country"),
-    ("hoi4_state_slots", Class::Own, "own states only (refuses others)"),
+    (
+        "hoi4_state_slots",
+        Class::Own,
+        "own states only (refuses others)",
+    ),
     ("hoi4_research", Class::Own, "own country"),
     ("hoi4_research_extras", Class::Own, "own country"),
     ("hoi4_research_ui", Class::Own, "own interface"),
@@ -124,13 +259,30 @@ pub const POLICY: &[(&str, Class, &str)] = &[
     ("hoi4_politics_options", Class::Own, "own country"),
     ("hoi4_decisions_list", Class::Own, "own country"),
     ("hoi4_events", Class::Own, "own event windows"),
-    ("hoi4_diplomacy_state", Class::Own, "own diplomatic situation"),
-    ("hoi4_diplomacy_incoming", Class::Own, "own incoming requests"),
+    (
+        "hoi4_diplomacy_state",
+        Class::Own,
+        "own diplomatic situation",
+    ),
+    (
+        "hoi4_diplomacy_incoming",
+        Class::Own,
+        "own incoming requests",
+    ),
     ("hoi4_wars", Class::Own, "own wars, borders and states"),
     ("hoi4_armies", Class::Own, "own armies"),
+    (
+        "hoi4_army_state",
+        Class::Own,
+        "own armies (in-process module, own division list only)",
+    ),
     ("hoi4_army", Class::Own, "own divisions"),
     ("hoi4_commanders", Class::Own, "own commanders"),
-    ("hoi4_supply", Class::Own, "own divisions and their provinces"),
+    (
+        "hoi4_supply",
+        Class::Own,
+        "own divisions and their provinces",
+    ),
     ("hoi4_deploy_locations", Class::Own, "own deployment"),
     ("hoi4_division_templates", Class::Own, "own templates"),
     ("hoi4_template_get", Class::Own, "own templates"),
@@ -140,12 +292,20 @@ pub const POLICY: &[(&str, Class, &str)] = &[
     ("hoi4_air", Class::Own, "own air"),
     ("hoi4_air_wings", Class::Own, "own air"),
     ("hoi4_air_regions", Class::Own, "own wings by region"),
-    ("hoi4_air_region_probe", Class::Own, "the air map mode the player opens"),
+    (
+        "hoi4_air_region_probe",
+        Class::Own,
+        "the air map mode the player opens",
+    ),
     ("hoi4_fleets", Class::Own, "own navy"),
     ("hoi4_convoys", Class::Own, "own convoys"),
     ("hoi4_navy_ui", Class::Own, "own interface"),
     ("hoi4_intelligence", Class::Own, "own agency"),
-    ("hoi4_operations", Class::Own, "own agency and the install's operations"),
+    (
+        "hoi4_operations",
+        Class::Own,
+        "own agency and the install's operations",
+    ),
     ("hoi4_special_projects", Class::Own, "own projects"),
     ("hoi4_special_projects_panel", Class::Own, "own interface"),
     ("hoi4_trade", Class::Own, "own trade view"),
@@ -173,8 +333,16 @@ pub const POLICY: &[(&str, Class, &str)] = &[
     ("hoi4_construction_select", Class::Act, "ordinary action"),
     ("hoi4_construction_place", Class::Act, "ordinary action"),
     ("hoi4_construction_find_open", Class::Act, "ordinary action"),
-    ("hoi4_construction_find_state", Class::Act, "ordinary action"),
-    ("hoi4_construction_clear_selection", Class::Act, "ordinary action"),
+    (
+        "hoi4_construction_find_state",
+        Class::Act,
+        "ordinary action",
+    ),
+    (
+        "hoi4_construction_clear_selection",
+        Class::Act,
+        "ordinary action",
+    ),
     ("hoi4_railway_build", Class::Act, "ordinary action"),
     ("hoi4_research_start", Class::Act, "ordinary action"),
     ("hoi4_research_attempt", Class::Act, "ordinary action"),
@@ -209,7 +377,11 @@ pub const POLICY: &[(&str, Class, &str)] = &[
     ("hoi4_army_group_create", Class::Act, "ordinary action"),
     ("hoi4_army_create", Class::Act, "ordinary action"),
     ("hoi4_army_assign", Class::Act, "ordinary action"),
-    ("hoi4_army_assign_plan", Class::Act, "a plan over own armies and map control"),
+    (
+        "hoi4_army_assign_plan",
+        Class::Act,
+        "a plan over own armies and map control",
+    ),
     ("hoi4_army_gather", Class::Act, "ordinary action"),
     ("hoi4_army_motorization", Class::Act, "ordinary action"),
     ("hoi4_army_exercise", Class::Act, "ordinary action"),
@@ -250,8 +422,16 @@ pub const POLICY: &[(&str, Class, &str)] = &[
     ("hoi4_operation_start", Class::Act, "ordinary action"),
     ("hoi4_special_project_assign", Class::Act, "ordinary action"),
     ("hoi4_special_project_stop", Class::Act, "ordinary action"),
-    ("hoi4_special_project_unassign", Class::Act, "ordinary action"),
-    ("hoi4_special_project_recruit", Class::Act, "ordinary action"),
+    (
+        "hoi4_special_project_unassign",
+        Class::Act,
+        "ordinary action",
+    ),
+    (
+        "hoi4_special_project_recruit",
+        Class::Act,
+        "ordinary action",
+    ),
     ("hoi4_occupation_law", Class::Act, "ordinary action"),
     ("hoi4_occupation_garrison", Class::Act, "ordinary action"),
     ("hoi4_trade_set", Class::Act, "ordinary action"),
@@ -259,7 +439,10 @@ pub const POLICY: &[(&str, Class, &str)] = &[
 ];
 
 pub fn class_of(tool: &str) -> Option<Class> {
-    POLICY.iter().find(|(t, _, _)| *t == tool).map(|(_, c, _)| *c)
+    POLICY
+        .iter()
+        .find(|(t, _, _)| *t == tool)
+        .map(|(_, c, _)| *c)
 }
 
 /// Whether the rule applies in this session: everywhere but TESTING.
@@ -303,12 +486,35 @@ pub fn reduce(tool: &str, out: &mut Value, player: Option<&str>) -> Result<()> {
         "hoi4_battles" => reduce_battles(out),
         "hoi4_states" => {
             let Some(me) = player.filter(|p| !p.is_empty()) else {
-                return Err(hidden(tool, "state details (the player's tag could not be read)"));
+                return Err(hidden(
+                    tool,
+                    "state details (the player's tag could not be read)",
+                ));
             };
             reduce_states(out, me);
             Ok(())
         }
+        "hoi4_country_status" => {
+            reduce_balances(out);
+            Ok(())
+        }
         _ => Ok(()),
+    }
+}
+
+/// live check (9 Dec, RESULTS.md: hoi4_country_status in PLAY listed DEN, FIN, SWI, ITA ... balances of power): the
+/// player's political screen shows its own balance of power; whether a foreign one is on any screen the player opens
+/// is not yet read live, so until then only the rows the player owns stay and the others are counted.
+fn reduce_balances(out: &mut Value) {
+    let Some(list) = out["balances_of_power"].as_array_mut() else {
+        return;
+    };
+    let before = list.len();
+    list.retain(|b| b["own"] == true);
+    let hidden = before - list.len();
+    if hidden > 0 {
+        out["balances_of_power_hidden"] =
+            json!({"count": hidden, "reason": "hidden_by_fog: another country's balance of power"});
     }
 }
 
