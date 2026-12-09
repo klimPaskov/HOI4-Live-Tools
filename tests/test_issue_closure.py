@@ -70,10 +70,13 @@ class ClosureRule(unittest.TestCase):
     def test_worked_needs_a_fix_cause_and_a_matching_order(self):
         store = LessonStore(os.path.join(self.tmp, "learned"))
         base = {"code": CODE, "key": CODE + ":7", "class": "gameplay", "origin": "snapshot", "lane": "war",
-                "text": "x", "acts": 2, "overdue": True, "tried": ["ok {}"], "subject": "7",
+                "text": "x", "acts": 2, "overdue": True, "tried": ["ok {}"], "subject": "7", "fix_kinds": ["army_move"],
                 "first_seen": "1940.01.01.00", "resolved_at": "1940.01.05.00"}
         self.assertIsNone(lessons_from_issue(store, dict(base, cause="threat_gone"), "resolved", "r"))
         self.assertIsNone(lessons_from_issue(store, dict(base, cause="defended", acts=0), "resolved", "r"))
+        # an order naming the state that cannot defend it (an air rebase) is credit, not a fix
+        self.assertIsNone(lessons_from_issue(store, dict(base, cause="defended", fix_kinds=["air_rebase"]),
+                                             "resolved", "r"))
         le = lessons_from_issue(store, dict(base, cause="defended"), "resolved", "r")
         self.assertEqual(le["outcome"], "worked")
         fail = lessons_from_issue(store, dict(base, cause="lost", acts=0, tried=[]), "failed", "r2")
@@ -87,6 +90,7 @@ class ClosureRule(unittest.TestCase):
         store = LessonStore(os.path.join(self.tmp, "learned"))
         it = {"code": CODE, "key": CODE + ":7", "class": "gameplay", "origin": "snapshot", "lane": "war",
               "text": "x", "acts": 1, "overdue": True, "tried": [], "subject": "7", "cause": "defended",
+              "fix_kinds": ["army_move"],
               "first_seen": "1940.01.01.00", "resolved_at": "1940.01.05.00"}
         bed = {"name": "bed1", "preconditions": ["at_war_with:X", "own_state_threatened"]}
         le = lessons_from_issue(store, it, "resolved", "bed1", bed=bed)

@@ -80,7 +80,7 @@ class Monitor:
             rec = self.esc.consider(event, issue, self.det.date, self.det.at_war)
             if rec:
                 self.det._emit("escalated", issue, tier=rec.get("tier", 1), why=rec.get("why"))
-        if event in LESSON_EVENTS:
+        if event in LESSON_EVENTS and not issue.get("hand"):
             le = lessons_from_issue(self.lessons, issue, event, self.name, self.plan_name, self.country,
                                     bed=self.bed)
             if le:
@@ -105,6 +105,7 @@ class Monitor:
         return rows
 
     def feed(self, rows):
+        self.det.player_model = os.path.exists(os.path.join(self.run, "player.json"))
         for utc, _, kind, rec in rows:
             if kind == "call":
                 d = body_date(rec.get("body"))

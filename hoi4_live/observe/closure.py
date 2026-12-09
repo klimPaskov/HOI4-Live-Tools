@@ -28,10 +28,23 @@ CLOSED = (RESOLVED, FAILED, ENDED_UNKNOWN)
 # causes whose close is `resolved`; those in FIX_CAUSES are the condition answered (a lesson may
 # say "worked" when a matching order came before); the others are good for us but nobody's fix
 FIX_CAUSES = ("defended", "retaken", "answered", "used", "passed", "reorganised", "supplied", "spread", "halted")
-GOOD_CAUSES = FIX_CAUSES + ("threat_gone", "won")
+GOOD_CAUSES = FIX_CAUSES + ("threat_gone", "won", "met_late")
 # causes whose close is `failed`: the subject was lost
 LOSS_CAUSES = ("lost", "army_gone", "group_gone", "battle_lost", "sunk", "shot_down", "ran_out", "need_lost",
                "destroyed", "starved_out")
+
+
+# the order kinds that can bring a cause about: a state is retaken or defended only by land forces
+# (an air rebase naming the state is credit, not the fix: bed c9r-b0b I0043)
+CAUSE_ORDERS = {"retaken": ("army",), "defended": ("army",)}
+
+
+def fix_matches(issue):
+    """Did an order able to bring the issue's cause about pass? (a worked lesson needs one)."""
+    need = CAUSE_ORDERS.get(issue.get("cause"))
+    if need is None:
+        return True
+    return any(str(k).startswith(need) for k in issue.get("fix_kinds") or [])
 
 
 def outcome_of(cause):
@@ -60,6 +73,7 @@ TARGET_FIELDS = {
     "equipment": ("equipment", "archetype", "equipment_type"),
     "stack": ("province_id", "province", "provinces", "from_province"),
     "supply": ("army", "armies", "source"),
+    "checkpoint": ("checkpoint", "checkpoint_id"),
 }
 
 
@@ -579,13 +593,22 @@ def read_supply(issue, snap, prev):
     return "supply_flat"
 
 
+def read_checkpoint(issue, snap, prev):
+    """A dated plan checkpoint past and not met (subject: its id). It is no capacity to be used: it
+    ends well only when the executor settles it met (late: good, nobody's fix); otherwise the plan
+    dropped or changed it (unknown). Bed c9r-b0b I0105: a 1937 factory checkpoint closed `used` and
+    taught "worked" at 0.999 after an unrelated railway order."""
+    return "met_late" if issue.get("met") else "dropped"
+
+
 def read_pool(issue, snap, prev):
     return "used"
 
 
 READERS = {"state": read_state, "army": read_army, "group": read_group, "province": read_battle,
            "enemy": read_enemy, "pool": read_pool, "fleet": read_fleet, "wing": read_wing,
-           "equipment": read_equipment, "stack": read_stack, "supply": read_supply}
+           "equipment": read_equipment, "stack": read_stack, "supply": read_supply,
+           "checkpoint": read_checkpoint}
 # kinds whose reader also judges a finding that names no subject (an aggregate count)
 AGGREGATE_KINDS = ("pool", "army", "group", "fleet", "wing", "equipment", "supply")
 

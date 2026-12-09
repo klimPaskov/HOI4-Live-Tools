@@ -116,6 +116,10 @@ class Detector:
         self.exec_last_army_days = None
         self.exec_acts = 0
         self.reorg = {}                       # unit name -> game days of our verified merge/rename/disband
+        # no player model in the run (RUN/player.json absent): calls marked "player" are an engineer's
+        # hand calls (a bed's tool tests); their issues are kept but teach no lesson (bed c9r-b0b)
+        self.player_model = True
+        self._hand = False
         self.unpaused_since = None            # (date, utc) the clock was last seen moving
         self.ops_executing = False
         self.overhead_ms = []                 # per snapshot
@@ -152,6 +156,8 @@ class Detector:
                   "deadline_reason": f"{days} game day(s): {why}", "state": "open", "acts": 0,
                   "tried": [], "recurrences": 0, "overdue": False, "escalate": escalate,
                   "first_days": self.days, "exec_acts_at_open": self.exec_acts}
+            if self._hand:
+                it["hand"] = True
             self.issues[key] = it
             self._lesson(it)
             self._emit("open", it)
@@ -256,6 +262,8 @@ class Detector:
             if not closure.matches(it, action, any(kind.startswith(k) for k in kinds if k)):
                 continue
             it["acts"] += 1
+            if ok and kind not in it.setdefault("fix_kinds", []):
+                it["fix_kinds"].append(kind)
             if len(it["tried"]) < 8:
                 it["tried"].append(f"{'ok' if ok else 'refused'} {key[:120]}")
             # "acted" means an order about it passed, not that the lane had a turn
@@ -336,6 +344,8 @@ class Detector:
                 continue
             if it["origin"] == "omission" or (not light and it["origin"] == "snapshot"):
                 self._mark_reorganised(it)
+                if it["code"] == "checkpoint_missed":
+                    it["met"] = self._checkpoint_met(str(it.get("subject")))
                 # gone from the read: the class's subject reader says why (closure.judge)
                 outcome, cause = closure.judge(it, snap, list(prev))
                 self.close(it, outcome, cause, "no longer in the " + ("wake read" if light else "snapshot"))
@@ -449,20 +459,23 @@ class Detector:
             out.append(key)
         return out
 
+    def _checkpoint_met(self, cp_id, hour=None):
+        """The executor settled the checkpoint met (plan_state strategy.checkpoints: [hour, true])."""
+        done = ((self.plan_state.get("strategy") or {}).get("checkpoints") or {})
+        settled = done.get(cp_id)
+        return isinstance(settled, list) and len(settled) > 1 and settled[1] is True and \
+            (hour is None or settled[0] <= hour)
+
     def _plan_rules(self, snap):
         out = []
         hour = (snap.get("executor") or {}).get("game_hour")
-        done = ((self.plan_state.get("strategy") or {}).get("checkpoints") or {})
         for cp in self.plan.get("checkpoints") or []:
             if not isinstance(cp, dict) or not cp.get("id") or not cp.get("by"):
                 continue
             by = game_days(cp["by"])
             if by is None or self.days is None or self.days <= by:
                 continue
-            settled = done.get(cp["id"])
-            met = isinstance(settled, list) and len(settled) > 1 and settled[1] is True and \
-                (hour is None or settled[0] <= hour)
-            if not met:
+            if not self._checkpoint_met(cp["id"], hour):
                 key = f"checkpoint_missed:{cp['id']}"
                 self.raise_issue(key, "checkpoint_missed",
                                  f"checkpoint {cp['id']} (by {cp['by']}: {', '.join(map(str, cp.get('must') or []))[:120]}) "
@@ -488,8 +501,15 @@ class Detector:
 
     def call(self, c):
         """One calls.jsonl record (a call through the run's broker)."""
-        tool, args, body = c.get("tool") or "", c.get("args") or {}, c.get("body")
         actor = c.get("source") or "player"
+        self._hand = actor == "player" and not self.player_model
+        try:
+            self._call(c, actor)
+        finally:
+            self._hand = False
+
+    def _call(self, c, actor):
+        tool, args, body = c.get("tool") or "", c.get("args") or {}, c.get("body")
         code = _err_code(body) if c.get("isError") or _err_code(body) else None
         st = self.tool_stats[tool]
         if code:
