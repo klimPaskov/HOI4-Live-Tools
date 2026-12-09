@@ -208,12 +208,10 @@ pub(super) struct Oblige {
     /// F26: the detachments' divisions that garrison a lost group's states until the whole
     /// group is ours again (division id -> the group); no other own-soil order takes them
     pub(super) garrison: HashMap<String, Vec<i64>>,
+    /// D11: the options of an own-soil duty whose default went out this tick, for the wake that
+    /// says what was done and what else the player may choose
+    pub(super) acted_offer: HashMap<String, Value>,
 }
-
-/// D (c9r-l0b F13): the wall seconds an executor tick with one own-soil input sequence lasts
-/// before one was measured: live L0, the median of the executor's 11 steps was 9.7 s (5.5-31 s;
-/// a front by the mouse alone took 4.6 s and its execute about 1 s).
-pub(super) const SEQ_SECS_PRIOR: f64 = 10.0;
 
 impl Oblige {
     /// D: a tick at `now` looked at the duties; the game hours since the last one are learned.
@@ -249,50 +247,6 @@ impl Oblige {
         } else {
             secs
         };
-    }
-
-    /// D: the game hours one own-soil input sequence costs at the game's pace: the measured gap
-    /// between ticks, and never less than the sequence's own wall seconds at the measured
-    /// length of a game day (`day_ms`, plan_speed). Live L0: about 16 game hours a tick.
-    pub(super) fn hours_per_sequence(&self, day_ms: f64) -> f64 {
-        let secs = if self.seq_secs > 0.0 {
-            self.seq_secs
-        } else {
-            SEQ_SECS_PRIOR
-        };
-        let by_wall = secs * 24_000.0 / day_ms.max(1.0);
-        self.tick_hours.max(by_wall)
-    }
-
-    /// D: the choice window an own-soil offer of duty `id` keeps open at `now`: the plan's
-    /// window, cut to the slack the deadline leaves once the due states' group orders are
-    /// counted at the game's pace (`per_sequence` game hours each, GROUP_STATES states each).
-    /// A reader is woken with the offer either way; it may still choose while the orders run.
-    pub(super) fn soil_window(
-        &self,
-        plan: &Value,
-        id: &str,
-        now: GameHour,
-        per_sequence: f64,
-    ) -> GameHour {
-        let window = choice_hours(plan);
-        if deadline(plan, "high").is_none() {
-            return window;
-        }
-        let (first, limit) = (
-            self.seen.get(id).map_or(now, |e| e.0),
-            self.due_by(plan, id, now),
-        );
-        let limit = limit - first;
-        let left = self
-            .soil_due
-            .iter()
-            .filter(|(i, _)| !self.covered.contains_key(i))
-            .count()
-            .max(1);
-        let sequences = left.div_ceil(group_states(plan)) as f64;
-        let slack = (first + limit) as f64 - now as f64 - sequences * per_sequence;
-        window.min(slack.max(0.0).floor() as GameHour)
     }
 }
 
@@ -1712,6 +1666,35 @@ impl Oblige {
         out
     }
 
+    /// D13: the enemy count of every running attack's states is read again each tick (the
+    /// `hoi4_wars` rows' `enemy_divisions`); an attack whose count changed ends now and its
+    /// states are returned (`{"states": [...]}` rows for `due_again`) to be decided again with
+    /// the new count, not at the end of its window. A state the read gives no count for keeps
+    /// its last one.
+    pub(super) fn recount(&mut self, wars: &Value) -> Vec<Value> {
+        if wars["occupied_own_states"].as_array().is_none() {
+            return Vec::new();
+        }
+        let changed: Vec<i64> = self
+            .attacks
+            .iter()
+            .filter(|(_, a)| {
+                let known: Vec<f64> = a
+                    .states
+                    .iter()
+                    .filter_map(|s| enemy_counted(wars, *s))
+                    .collect();
+                !known.is_empty() && (known.iter().sum::<f64>() - a.counted).abs() >= 1.0
+            })
+            .map(|(k, _)| *k)
+            .collect();
+        changed
+            .into_iter()
+            .filter_map(|k| self.attacks.remove(&k))
+            .map(|a| json!({"states": a.states}))
+            .collect()
+    }
+
     /// B: the duties of the states an attack failed on act again at once (the step that sent it):
     /// a failed attack is answered by more force now, not a deadline later.
     pub(super) fn due_again(&mut self, open: &[Value], failed: &[Value], now: GameHour) {
@@ -1939,6 +1922,8 @@ pub(super) struct Attack {
     pub ours: f64,
     pub enemy: f64,
     pub level: u32,
+    /// D13: the enemy divisions the game counted in its states when it went out
+    pub counted: f64,
 }
 
 /// Every army that may answer an own-soil duty on `target` (fielded, not skipped by the order
@@ -2051,16 +2036,6 @@ pub(super) fn state_spacing(pos: &HashMap<i64, (f64, f64)>) -> f64 {
 
 /// How many armies an own-soil duty offers the player (D8).
 pub(super) const SOIL_OPTIONS: usize = 3;
-/// D8: how long (game hours) an own-soil duty waits for the player's choice among its options
-/// before the executor runs its default (the plan's `obliged.choice_hours`; 0 = at once).
-pub(super) const CHOICE_HOURS: GameHour = 12;
-
-pub(super) fn choice_hours(plan: &Value) -> GameHour {
-    plan["obliged"]["choice_hours"]
-        .as_i64()
-        .map_or(CHOICE_HOURS, |h| h.max(0))
-}
-
 /// D8: the player's choice for a duty: the plan's `obliged.choices` keyed by the issue's key
 /// (`own_state_enemy_held:66`) or id, an army name (`"Army 3"`) or `{"army": name}`.
 pub(super) fn soil_choice(plan: &Value, duty: &Duty) -> Option<String> {
