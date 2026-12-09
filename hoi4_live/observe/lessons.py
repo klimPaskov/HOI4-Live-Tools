@@ -404,6 +404,35 @@ def lessons_from_issue(store, issue, event, run_name, plan_name=None, country=No
     return None
 
 
+def refusal_cause(issue, event):
+    """Why a close (resolved / failed / ended_unknown) of an issue teaches no lesson, or None when
+    lessons_from_issue's gates admit it: the mirror of those gates, for the post-mortem."""
+    from .closure import CAUSE_ORDERS, FIX_CAUSES, fix_matches
+    code = issue.get("code") or ""
+    if issue.get("hand"):
+        return "hand calls in a run without a player model: nobody's play to learn from"
+    if issue.get("class") not in ("idling", "gameplay") or code.startswith(("frame_", "game_alert")) \
+            or issue.get("origin") == "log":
+        return f"class {issue.get('class')} ({code.split(':')[0]}) writes no state lesson"
+    if event == "failed":
+        return None
+    if event == "ended_unknown":
+        return f"ended_unknown ({issue.get('cause')}): the subject's end was not read"
+    if event != "resolved":
+        return f"{event} is not a close"
+    if issue.get("cause") not in FIX_CAUSES:
+        return f"closed {issue.get('cause')}: nobody's fix"
+    if not issue.get("acts"):
+        return "no order named it"
+    if not fix_matches(issue):
+        need = CAUSE_ORDERS.get(issue.get("cause")) or ("an order of its lane",)
+        return (f"the verified orders ({', '.join(issue.get('fix_kinds') or []) or 'none'}) are not a fix for "
+                f"{issue.get('cause')} (needs {', '.join(need)})")
+    if not (issue.get("overdue") or issue.get("recurrences")):
+        return "cleared within its deadline: ordinary work, not a lesson"
+    return None
+
+
 # tools whose orders are war orders: a technical refusal of one rests days, not weeks
 WAR_TOOL_PREFIXES = ("hoi4_army_", "hoi4_air_", "hoi4_fleet_", "hoi4_naval_")
 

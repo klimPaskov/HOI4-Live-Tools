@@ -15,7 +15,7 @@ from collections import deque
 from . import answer, budget, cleanliness, costs, gamerules
 from .escalation import ESCALATIONS_PER_YEAR, Escalator, gate_kind, gate_packet
 from .issues import Detector, _atomic
-from .lessons import LESSON_EVENTS, LessonStore, lessons_from_issue, store_dir
+from .lessons import LESSON_EVENTS, LessonStore, lessons_from_issue, refusal_cause, store_dir
 from .runlogs import RunLogs, body_date, now_snapshot
 
 
@@ -97,9 +97,21 @@ class Monitor:
             rec = self.esc.consider(event, issue, self.det.date, self.det.at_war) if news else None
             if rec:
                 self.det._emit("escalated", issue, tier=rec.get("tier", 1), why=rec.get("why"), news=news)
+        le = None
         if event in LESSON_EVENTS and not issue.get("hand"):
             le = lessons_from_issue(self.lessons, issue, event, self.name, self.plan_name, self.country,
                                     bed=self.bed, replayable=self._replayable())
+        if event in ("resolved", "failed", "ended_unknown") and not le:
+            # the post-mortem's refused lessons: each close that taught nothing, with its cause
+            why = refusal_cause(issue, event) or "the store did not take it"
+            try:
+                with open(os.path.join(self.out, "lessons_refused.jsonl"), "a", encoding="utf-8") as f:
+                    f.write(json.dumps({"date": self.det.date, "id": issue["id"], "key": issue["key"],
+                                        "event": event, "cause": issue.get("cause"), "why": why},
+                                       ensure_ascii=False) + "\n")
+            except OSError:
+                pass
+        if event in LESSON_EVENTS and not issue.get("hand"):
             if le:
                 self.lesson_events += 1
                 self.det.pending.append({"t": round(time.time(), 1), "date": self.det.date, "event": "lesson",
