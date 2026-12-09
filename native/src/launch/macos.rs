@@ -1531,6 +1531,9 @@ impl Commands for MacClock {
 }
 impl MacClock {
     fn call_resolved(&self, process: &dyn Process, name: &str, arguments: &Value) -> Result<Value> {
+        // D12: the argument rules the replay gate applies offline (crate::arg_check), applied here first, so the
+        // server's answer and the gate's are the same
+        crate::arg_check::check(name, arguments)?;
         // live probe 13+ (9 Dec): the bare `hoi4_time {}` was refused ("Supply a clock target"); a read of date, pause
         // and speed needs no target, no request id and no input backend
         if name == "hoi4_time" && time_is_read(arguments) {
@@ -10228,8 +10231,14 @@ impl MacClock {
             let mut settle = || {
                 let now = state()?;
                 let unexecuted = if now == run { idle()? } else { Vec::new() };
-                let detail = json!({"army":army,"executing":now,
+                // live F30: an order holding no divisions is started by no button: it does not hold the execute back;
+                // it is named (plan_order_without_divisions) so the executor can assign or drop it
+                let (unexecuted, empty) = split_unexecuted(unexecuted);
+                let mut detail = json!({"army":army,"executing":now,
                     "unexecuted":unexecuted.iter().map(|(o, d)| json!({"order":o,"divisions":d})).collect::<Vec<_>>()});
+                if !empty.is_empty() {
+                    detail["plan_order_without_divisions"] = json!({"orders": empty});
+                }
                 Ok(if now == run && unexecuted.is_empty() {
                     journal::Outcome::Reached(detail)
                 } else if retry {
@@ -11854,6 +11863,12 @@ fn plan_line_ids(plan: &Value) -> Vec<i32> {
         .collect()
 }
 
+/// live F30 (pure): unexecuted orders with divisions, and the ids of those holding none.
+fn split_unexecuted(all: Vec<(i32, usize)>) -> (Vec<(i32, usize)>, Vec<i32>) {
+    let (held, empty): (Vec<_>, Vec<_>) = all.into_iter().partition(|(_, d)| *d > 0);
+    (held, empty.into_iter().map(|(o, _)| o).collect())
+}
+
 /// live F25 (pure): with two or more front parts in the plan read back, the front whose line province lies nearest the
 /// objective line (None with one front or none: the module's single top order decides, as before).
 fn nearest_front(
@@ -12794,6 +12809,26 @@ mod bridge_slice3_tests {
         );
         let b = json!({"own_states":[54],"from_state":3});
         assert!(narrow_segment(b.as_object().unwrap()).is_err());
+    }
+
+    #[test]
+    fn an_execute_is_not_held_back_by_orders_without_divisions_and_restarts_a_running_card() {
+        // live F30 (10 Dec, w16b): Army 8 executing, orders 385 (4 divisions) and 382 (0) unexecuted -> NotApplied
+        use armies::{execute_step, ExecuteStep};
+        assert_eq!(
+            execute_step(true, true, &[(385, 4), (382, 0)]),
+            ExecuteStep::Restart
+        );
+        assert_eq!(
+            execute_step(true, true, &[(382, 0)]),
+            ExecuteStep::NoDivisions(vec![(382, 0)])
+        );
+        assert_eq!(execute_step(false, true, &[(385, 4)]), ExecuteStep::Press);
+        assert_eq!(execute_step(true, true, &[]), ExecuteStep::Done);
+        assert_eq!(
+            split_unexecuted(vec![(385, 4), (382, 0)]),
+            (vec![(385, 4)], vec![382])
+        );
     }
 
     #[test]
