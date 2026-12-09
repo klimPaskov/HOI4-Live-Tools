@@ -48,6 +48,24 @@ def load_accepted(path):
     out = {}
     if path.endswith(".json"):
         d = _load(path)
+        if "stage2" in d and "capabilities" in d:  # the in-process module's own live scan (inproc-caps-*.json)
+            caps = {c["name"]: c for c in d["capabilities"]}
+            for name, ident in (("command_post", "cap.command_post"), ("queue_root", "cap.queue_root_global"),
+                                ("gamestate_vtable", "cap.gamestate_vtable"), ("idler_vtable", "cap.idler_vtable"),
+                                ("research_factory", "cap.research_factory"), ("forbid_tlv", "cap.forbid_tlv"),
+                                ("research_vtable", "cap.research_vtable")):
+                c = caps.get(name)
+                if c and c.get("ok") and c.get("value") not in (None, "0x0"):
+                    out[ident] = int(c["value"], 16)
+            ev = d["stage2"].get("events") or {}
+            for k, ident in (("vt_window", "ev.window_vtable"), ("avail", "ev.option_test"), ("thunk", "ev.thunk")):
+                if ev.get(k) not in (None, "0x0"):
+                    out[ident] = int(ev[k], 16)
+            for t in d["stage2"].get("types", []):
+                for k in ("ctor", "resolver", "owner"):
+                    if t.get(k) not in (None, "0x0"):
+                        out["cmd.%s.%s" % (t["op"], k)] = int(t[k], 16)
+            return out
         for i, r in d.get("bindings", {}).items():
             if r.get("value") is not None and r.get("verdict") == "pinned":
                 out[i] = int(r["value"], 0)

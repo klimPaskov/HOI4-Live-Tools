@@ -273,6 +273,20 @@ class RepositoryIds(unittest.TestCase):
                     self.assertIsInstance(a["slot"], str, b["id"])
                     self.assertTrue(a["slot"].startswith("slot."), b["id"])
 
+    def test_schema_lists_every_kind_and_each_is_implemented(self):
+        schema = _load(os.path.join(ROOT, "native", "bindings", "schema.json"))
+        akinds = set(schema["definitions"]["anchor"]["properties"]["kind"]["enum"])
+        pkinds = set(schema["definitions"]["pin"]["properties"]["kind"]["enum"])
+        for k in akinds:
+            self.assertTrue(hasattr(anchors.Resolver, "a_" + k), k)
+        for k in pkinds:
+            self.assertTrue(hasattr(anchors.Resolver, "p_" + k), k)
+        for b in engine.load_bindings(os.path.join(ROOT, "native", "bindings")):
+            for a in b["anchors"]:
+                self.assertIn(a["kind"], akinds, b["id"])
+            for p in b["pins"]:
+                self.assertIn(p["kind"], pkinds, b["id"])
+
     def test_committed_results_cover_every_id(self):
         bs = {b["id"] for b in engine.load_bindings(os.path.join(ROOT, "native", "bindings"))}
         d = os.path.join(ROOT, "native", "bindings", "builds")
