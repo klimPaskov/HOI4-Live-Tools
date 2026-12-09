@@ -442,9 +442,17 @@ def gate_packet(kind, snap, detector, since_seq, costs_line="", cleanliness="", 
     opened = [i for i in detector.issues.values() if int(i["id"][1:]) > since_seq]
     closed = [i for i in detector.issues.values() if i["state"] == "resolved" and i.get("resolved_at")
               and int(i["id"][1:]) <= since_seq]
+    # a close is resolved only for a good cause; the subject lost is failed, an end nobody can
+    # explain is ended_unknown (closure.py)
+    failed = [i for i in detector.issues.values() if i["state"] == "failed" and int(i["id"][1:]) <= since_seq]
+    unknown = [i for i in detector.issues.values() if i["state"] == "ended_unknown" and int(i["id"][1:]) <= since_seq]
     over = [i for i in detector.open_issues() if i["overdue"]]
-    lines += ["", f"Issues opened since the last gate: {len(opened)}; earlier ones resolved: {len(closed)}; "
+    lines += ["", f"Issues opened since the last gate: {len(opened)}; earlier ones resolved: {len(closed)}, "
+                  f"failed (subject lost): {len(failed)}, ended for no known cause: {len(unknown)}; "
                   f"open now: {len(detector.open_issues())}; overdue: {len(over)}"]
+    for i in failed[:6]:
+        lines.append(f"- FAILED {i['id']} {i['class']} {i['code']} {i.get('subject') or ''} ({i.get('cause')}) "
+                     f"at {i.get('resolved_at')}: {i['text'][:120]}")
     for i in over[:10]:
         lines.append(f"- OVERDUE {i['id']} {i['class']} {i['code']} since {i['first_seen']}: {i['text'][:150]}")
     for i in [i for i in opened if i["severity"] == "high" and not i["overdue"]][:8]:
@@ -470,7 +478,8 @@ def gate_packet(kind, snap, detector, since_seq, costs_line="", cleanliness="", 
     if year in counts:
         cl = counts[year]
         lines.append("Counters this year: " + "; ".join(
-            f"{c} opened {int(cl[c].get('open', 0))}, resolved {int(cl[c].get('resolved', 0))}, overdue "
+            f"{c} opened {int(cl[c].get('open', 0))}, resolved {int(cl[c].get('resolved', 0))}, failed "
+            f"{int(cl[c].get('failed', 0))}, overdue "
             f"{int(cl[c].get('overdue', 0))}" for c in R.CLASSES if c in cl))
     idle = getattr(detector, "idle", None)
     if idle is not None:

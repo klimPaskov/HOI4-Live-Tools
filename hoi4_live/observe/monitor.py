@@ -15,7 +15,7 @@ from collections import deque
 from . import answer, budget, cleanliness, costs, gamerules
 from .escalation import ESCALATIONS_PER_YEAR, Escalator, gate_kind, gate_packet
 from .issues import Detector, _atomic
-from .lessons import LessonStore, lessons_from_issue, store_dir
+from .lessons import LESSON_EVENTS, LessonStore, lessons_from_issue, store_dir
 from .runlogs import RunLogs, body_date, now_snapshot
 
 
@@ -29,11 +29,14 @@ def _load(path, default=None):
 
 class Monitor:
     def __init__(self, run_dir, out_dir=None, replay=False, store=None, game_version=None, per_year=None,
-                 history=None):
+                 history=None, bed=None):
         self.run = run_dir
         self.out = out_dir or run_dir
         os.makedirs(self.out, exist_ok=True)
         self.name = os.path.basename(os.path.abspath(run_dir))
+        # a test bed's stated preconditions ({"name", "preconditions"}), given by the bed harness:
+        # every lesson this run writes carries them
+        self.bed = bed
         self.replaying = replay
         self.plan = _load(os.path.join(run_dir, "plan.json"), {}) or {}
         if not os.environ.get("HOI4_GAME_DIR") and not gamerules.DEFAULT_DIR:
@@ -77,8 +80,9 @@ class Monitor:
             rec = self.esc.consider(event, issue, self.det.date, self.det.at_war)
             if rec:
                 self.det._emit("escalated", issue, tier=rec.get("tier", 1), why=rec.get("why"))
-        if event in ("resolved", "recurred", "overdue", "repeated"):
-            le = lessons_from_issue(self.lessons, issue, event, self.name, self.plan_name, self.country)
+        if event in LESSON_EVENTS:
+            le = lessons_from_issue(self.lessons, issue, event, self.name, self.plan_name, self.country,
+                                    bed=self.bed)
             if le:
                 self.lesson_events += 1
                 self.det.pending.append({"t": round(time.time(), 1), "date": self.det.date, "event": "lesson",

@@ -375,7 +375,7 @@ def air(snap, prev, state_regions=None):
     if w:
         out.append(F("air_wings_without_mission", "medium",
                      f"{len(w)} air wing(s) have no mission ({', '.join(w[:3])}): planes on the ground do "
-                     f"nothing", wings=len(w)))
+                     f"nothing", wings=len(w), members=list(w[:12])))
     if not g(snap, "wars", "at_war"):
         return out
     state_regions = state_regions or {}
@@ -405,10 +405,12 @@ def air(snap, prev, state_regions=None):
         share = f" ({100 * combat / total:.0f}% of the air force)" if total else ""
         dur = f", for {weeks} snapshot(s) before this one" if weeks else ""
         names = sorted(front_regions)
+        flying = [str(x.get("wing")) for x in a.get("wings") or []
+                  if str(x.get("region")) == str(rid) and set(x.get("missions") or []) & LAND_AIR_MISSIONS]
         out.append(F("air_away_from_front", "high",
                      f"{combat} planes{share} fly land missions over {r.get('name') or 'region ' + rid}, "
                      f"where no front of ours lies{dur}; the fronts are in region(s) {', '.join(names)}",
-                     subject=rid, aircraft=combat, snapshots=weeks))
+                     subject=rid, aircraft=combat, snapshots=weeks, **({"members": flying[:12]} if flying else {})))
     return out
 
 
@@ -511,7 +513,8 @@ def supply_and_stock(snap):
                if t.get("mission") in (None, "hold")]
     if idle_tf and "naval_task_force_idle" not in _omission_items(snap):
         out.append(F("naval_task_force_idle", "low",
-                     f"{len(idle_tf)} naval task force(s) on hold with no mission", task_forces=len(idle_tf)))
+                     f"{len(idle_tf)} naval task force(s) on hold with no mission", task_forces=len(idle_tf),
+                     members=list(idle_tf[:12])))
     return out
 
 
