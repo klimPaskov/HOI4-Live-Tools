@@ -886,6 +886,9 @@ pub struct State {
     /// sent again after 3 failures in 10 game days (w24: the same selection and research orders
     /// failed again and again).
     failures: HashMap<String, Vec<GameHour>>,
+    /// A division move the game took -> the game hour it took it (see `act`: not sent again
+    /// unchanged in that hour).
+    took: HashMap<String, GameHour>,
     /// Wall-clock second of each order's last failure (not persisted: a restart starts afresh).
     failed_wall: HashMap<String, u64>,
     /// Seconds the last failed try of each order held the input (not persisted).
@@ -1951,6 +1954,7 @@ impl Default for State {
             stop_on_failure: false,
             clock: 0,
             failures: HashMap::new(),
+            took: HashMap::new(),
             failed_wall: HashMap::new(),
             failed_cost: HashMap::new(),
             failed_run: HashMap::new(),
@@ -2230,6 +2234,11 @@ fn never_yields(tool: &str, args: &Value) -> bool {
         "hoi4_diplomacy_act" => args["action"].as_str() == Some("declare_war"),
         _ => false,
     }
+}
+
+/// The orders that move divisions between armies: sent twice unchanged, the second moves nothing.
+fn moves_divisions(tool: &str) -> bool {
+    matches!(tool, "hoi4_army_detach" | "hoi4_army_merge")
 }
 
 fn war_order(tool: &str) -> bool {
@@ -2802,6 +2811,22 @@ impl State {
                 return Ok((false, why));
             }
         }
+        // ONE REQUEST PER INTENDED ORDER (F6, c9r-l0b 9 Dec 2026: each of op_poland's three
+        // assembly detaches went out twice under consecutive ids, both Verified: the division
+        // list read after the first had not caught up, and the next step chose the same order
+        // again). A division move the game took (a detach or a merge: the same one again moves
+        // nothing) is not sent again unchanged in the same game hour: its effect is read first,
+        // in a later hour. Orders that draw (a front, an offensive) are redrawn by design when
+        // the game drops them, and stay out of this.
+        if moves_divisions(name) && self.took.get(&signature) == Some(&self.clock) {
+            self.sched.deferred = true;
+            self.last_ok = Some(false);
+            return Ok((
+                false,
+                "deferred: the game took the same order this game hour; its effect is read first"
+                    .to_string(),
+            ));
+        }
         // One lane per object in a tick: an object another lane ordered in this tick waits for
         // the next tick (it reads that order's effect then), so two lanes never act on the same
         // army, wing, line or slot in one tick. Not a failure: the ledger does not count it.
@@ -2904,6 +2929,10 @@ impl State {
             self.round.order_took(began.elapsed().as_secs_f64());
         }
         if self.last_ok == Some(true) {
+            if moves_divisions(name) {
+                self.took.retain(|_, at| *at == clock);
+                self.took.insert(signature.clone(), clock);
+            }
             // the last order of this tool the game took: a lane's due rows count their idle
             // days from it (plan_omissions `lanes_due`)
             self.done
