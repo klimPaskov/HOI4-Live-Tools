@@ -523,6 +523,32 @@ pub(super) fn division_states(r: &Reader<'_>, image: u64) -> Result<BTreeMap<Str
 }
 /// division id -> state id of another country's divisions (the same CCountry division list the
 /// own read walks; the caller passes a country pointer of the game state's country table).
+/// live F26 (10 Dec): (state, province) of each division of `country` (None when moving or unreadable): the same walk
+/// as `division_states_of`, with the province id the location object carries.
+pub(super) fn division_places_of(
+    r: &Reader<'_>,
+    image: u64,
+    country: u64,
+) -> Result<Vec<(i32, i32)>> {
+    let u = ui(r)?;
+    let l = crate::construction::layout(r);
+    let (_, data, count) = r.array_header(country + u.country_divisions)?;
+    let mut out = Vec::new();
+    for index in 0..count.min(4096) as u64 {
+        let division = r.u64(data + index * 8)?;
+        let location = r.u64(division + u.division_location)?;
+        if location == 0 || r.u64(location)? != image + l.province_vtable {
+            continue;
+        }
+        let state = r.u64(location + l.province_state)?;
+        if state == 0 || r.u64(state)? != image + l.state_vtable {
+            continue;
+        }
+        out.push((r.i32(state + l.state_id)?, r.i32(location + l.province_id)?));
+    }
+    Ok(out)
+}
+
 pub(super) fn division_states_of(
     r: &Reader<'_>,
     image: u64,
