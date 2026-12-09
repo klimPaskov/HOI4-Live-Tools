@@ -203,6 +203,16 @@ int main(int argc, char **argv) {
         else if (!strcmp(argv[a], "pend_arr_off")) got = t.st2.events.pend_arr_off;
         else if (!strcmp(argv[a], "pend_from_off")) got = t.st2.events.pend_from_off; /* bridge c9 */
         else if (!strcmp(argv[a], "win_recipient_off")) got = t.st2.events.win_recipient_off; /* bridge c9 */
+        /* bridge c9 slice 2: the focus's "can start" taken apart (focus_facts) */
+        else if (!strcmp(argv[a], "focus_ok")) { got = (uint64_t)t.st2.focus.ok; fprintf(stderr, "focus: %s\n", t.st2.focus.evidence); }
+        else if (!strcmp(argv[a], "focus_can_start")) got = t.st2.focus.can_start;
+        else if (!strcmp(argv[a], "focus_offs")) got = ((uint64_t)t.st2.focus.tree_off << 48) | ((uint64_t)t.st2.focus.country_tree_off << 32) |
+                                                     ((uint64_t)t.st2.focus.progress_off << 16) | t.st2.focus.trigger_off;
+        else if (!strcmp(argv[a], "focus_groups")) got = ((uint64_t)t.st2.focus.prereq_arr_off << 48) | ((uint64_t)t.st2.focus.prereq_cnt_off << 32) |
+                                                       ((uint64_t)t.st2.focus.mutex_arr_off << 16) | t.st2.focus.mutex_cnt_off;
+        else if (!strcmp(argv[a], "focus_done")) got = ((uint64_t)t.st2.focus.done_data_off << 32) | ((uint64_t)t.st2.focus.done_mask_off << 16) |
+                                                     ((uint64_t)t.st2.focus.done_probe_off << 8) | t.st2.focus.cur_off;
+        else if (!strcmp(argv[a], "focus_cap")) got = ((uint64_t)t.st2.focus.cap_ok_off << 32) | ((uint64_t)t.st2.focus.cap_obj_off << 16) | t.st2.focus.cap_flag_off;
         else if (!strncmp(argv[a], "ctor:", 5) || !strncmp(argv[a], "on:", 3) || !strncmp(argv[a], "type:", 5) ||
                  !strncmp(argv[a], "conf:", 5)) {
             /* per stage-2 op (engineer 71): ctor:OP = the UI constructor found, on:OP = 1 when every check resolved,

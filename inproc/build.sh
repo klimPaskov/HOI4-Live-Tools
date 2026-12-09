@@ -7,9 +7,10 @@ mkdir -p build
 CF=(-arch x86_64 -mmacosx-version-min=11.0 -O2 -Wall -Wextra -Wno-missing-field-initializers -std=c11) # spec rows leave trailing fields zero on purpose
 xcrun clang $CF -o build/scan_file tools/scan_file.c core/scan.c core/caps.c core/cmd.c core/cmd2.c core/orders.c core/mio.c
 xcrun clang $CF -dynamiclib -fvisibility=hidden -install_name @rpath/libhoi4live_inproc.dylib \
-  -o build/libhoi4live_inproc.dylib macos/module.c core/scan.c core/caps.c core/cmd.c core/cmd2.c core/orders.c core/mio.c core/ipc.c core/policy.c
+  -o build/libhoi4live_inproc.dylib macos/module.c core/scan.c core/caps.c core/cmd.c core/cmd2.c core/orders.c core/mio.c core/ipc.c core/policy.c core/focus.c
 xcrun clang $CF -o build/orders_test tools/orders_test.c core/orders.c core/scan.c core/cmd.c
 xcrun clang $CF -o build/mio_test tools/mio_test.c core/mio.c
+xcrun clang $CF -o build/focus_test tools/focus_test.c core/focus.c # bridge c9 slice 2
 xcrun clang $CF -o build/fake_host tools/fake_host.c
 xcrun clang $CF -o build/ipc_selftest tools/ipc_selftest.c core/ipc.c
 xcrun clang $CF -o build/gate_test tools/gate_test.c core/policy.c core/ipc.c core/scan.c core/caps.c core/cmd.c core/cmd2.c core/orders.c core/mio.c
