@@ -382,7 +382,18 @@ fn rank(stage: &str) -> Option<usize> {
 pub(super) fn module_stage(reply: &Value) -> Option<&'static str> {
     match reply {
         Value::Array(a) => a.iter().filter_map(module_stage).max_by_key(|s| rank(s)),
-        Value::Object(_) => reply["stage"].as_str().and_then(rank).map(|i| STAGES[i]),
+        // live F3 (9 Dec): the tool answer's in_process holds the receipt one level down (`module`), a list of them
+        // (`replies`) or the reply itself
+        Value::Object(_) => reply["stage"]
+            .as_str()
+            .and_then(rank)
+            .map(|i| STAGES[i])
+            .or_else(|| {
+                ["module", "reply", "replies", "posts"]
+                    .iter()
+                    .filter_map(|k| reply.get(*k).and_then(module_stage))
+                    .max_by_key(|s| rank(s))
+            }),
         _ => None,
     }
 }
@@ -414,6 +425,15 @@ pub(crate) fn annotate(out: &mut Value) {
     if let Some(stage) = settled_stage(module, status.as_deref()) {
         out["stage"] = json!(stage);
         out["module_stage"] = json!(module);
+    }
+}
+
+/// bridge c9 (live F4): a call whose request id already has a settled receipt dispatched nothing: say so, and the
+/// stage its receipt settled at (the module's stage of the first call is in that call's answer).
+pub(crate) fn mark_replay(out: &mut Value, status: &str) {
+    out["replayed"] = json!(true);
+    if out.get("stage").is_none() {
+        out["stage"] = json!(settled_stage(None, Some(status)));
     }
 }
 

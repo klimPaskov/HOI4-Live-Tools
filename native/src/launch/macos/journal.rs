@@ -313,6 +313,14 @@ impl GameJournal {
     pub fn receipt_exists(&self, id: &str) -> bool {
         self.receipts.contains_key(id)
     }
+    /// bridge c9 (live F4): the status of a settled receipt of this id (not Dispatching): a call with this id again
+    /// is a replay that dispatches nothing.
+    pub fn settled_status(&self, id: &str) -> Option<Status> {
+        self.receipts
+            .get(id)
+            .map(|r| r.status)
+            .filter(|s| *s != Status::Dispatching)
+    }
     /// Whether a Verified receipt of this campaign carries an action of this kind whose `field` equals `value`
     /// (letter case ignored): what this server itself made happen and saw verified, under any request id.
     pub(super) fn verified_in_campaign(

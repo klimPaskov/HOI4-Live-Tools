@@ -351,3 +351,29 @@ fn stages_map_to_the_settled_results_without_losing_the_module_stage() {
         "no in-process reply, no stage claim"
     );
 }
+
+#[test]
+fn the_module_stage_is_read_where_the_tool_answer_nests_it() {
+    // live F3 (9 Dec, b0/play-rename1.json): in_process = {backend, module: {stage: "queued", ...}}
+    let mut out = json!({"receipt":{"status":"Verified"},
+        "in_process":{"backend":"inprocess","module":{"op":"units.rename","stage":"queued"}}});
+    annotate(&mut out);
+    assert_eq!(out["stage"], "verified");
+    assert_eq!(out["module_stage"], "queued");
+    let mut many = json!({"receipt":{"status":"NotApplied"},
+        "in_process":{"replies":[{"stage":"accepted"},{"stage":"executed"}]}});
+    annotate(&mut many);
+    assert_eq!(many["module_stage"], "executed");
+}
+
+#[test]
+fn a_replayed_request_says_so_and_names_its_settled_stage() {
+    // live F4 (9 Dec, b0/play-rename2.json): the stored receipt alone came back
+    let mut out = json!({"receipt":{"status":"Verified"}});
+    mark_replay(&mut out, "Verified");
+    assert_eq!(out["replayed"], true);
+    assert_eq!(out["stage"], "verified");
+    let mut kept = json!({"stage":"executed"});
+    mark_replay(&mut kept, "Diverged");
+    assert_eq!(kept["stage"], "executed");
+}

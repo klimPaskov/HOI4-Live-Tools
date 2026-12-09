@@ -1437,12 +1437,19 @@ impl Commands for MacClock {
             .then(crate::phase::begin);
         // bridge c9: the call's request id travels with each of its in-process posts (inproc_session.rs), and the
         // answer names the stage the request reached (the module's receipt plus this tool's own read-back)
+        let replay = arguments
+            .get("request_id")
+            .and_then(Value::as_str)
+            .and_then(|id| self.state.lock().ok()?.actions.settled_status(id));
         let mut result = inproc_session::with_request(
             arguments.get("request_id").and_then(Value::as_str),
             || self.call_resolved(process, name, arguments),
         );
         if let Ok(v) = result.as_mut() {
             inproc_session::annotate(v);
+            if let Some(status) = replay {
+                inproc_session::mark_replay(v, &format!("{status:?}"));
+            }
         }
         if let Some(parts) = order.and_then(crate::phase::Order::finish) {
             eprintln!(
