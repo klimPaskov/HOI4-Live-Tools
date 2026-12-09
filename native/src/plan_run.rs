@@ -5421,6 +5421,9 @@ fn obliged_step(
     state
         .issues
         .record_obliged(&duty.id, &duty.responder, &outcome, now);
+    state
+        .oblige
+        .note_outcome(&duty.id, &duty.responder, &outcome, now);
     Ok((
         true,
         line.map(|l| format!("{l} (obliged: {} {})", duty.class, duty.id)),
@@ -5601,6 +5604,24 @@ fn soil_step(
         "own soil {target}: {army}{from}: {}",
         said.join("; ")
     )))
+}
+
+/// C3 (c9 round 4): THE PLAYER'S WAKE LIST, the feed's `now.omissions` that every
+/// hoi4_wait_change / hoi4_observe reply carries: the gameplay duties first as structured rows
+/// (plan_oblige `duty_rows`: class, subject, severity, deadline, what the executor has done,
+/// what it does by default at the deadline), then the idle items the alert pass composed
+/// (plan_manage `alerts`: the game's open alerts, the derived omissions, the monitor rows no
+/// lane acts on), under WAKE_CAP_BYTES, idle items dropped first (plan_oblige `compose_wake`).
+/// live1206b: 647 player wakes, none carrying an own-soil packet; the monitor's issue rows came
+/// after the idle items, longest open first.
+fn wake_list(state: &State, tools: &dyn Tools, plan: &Value, now: GameHour) -> Vec<Value> {
+    let wars = tools.call("hoi4_wars", &json!({})).unwrap_or(Value::Null);
+    let duties = state.oblige.duty_rows(plan, &state.issues.open, now, &wars);
+    plan_oblige::compose_wake(
+        duties,
+        state.oblige.idle_rows.clone(),
+        plan_oblige::WAKE_CAP_BYTES,
+    )
 }
 
 /// What an own-soil duty did (see [`soil_step`]).
@@ -5790,12 +5811,13 @@ fn issue_lanes(
         let (ran, line) = match result {
             Ok(r) => r,
             Err(e) => {
-                state.issues.record_obliged(
-                    &duty.id,
-                    &duty.responder,
-                    &format!("failed: {}: {}", e.code, e.message),
-                    now,
-                );
+                let outcome = format!("failed: {}: {}", e.code, e.message);
+                state
+                    .issues
+                    .record_obliged(&duty.id, &duty.responder, &outcome, now);
+                state
+                    .oblige
+                    .note_outcome(&duty.id, &duty.responder, &outcome, now);
                 (true, None)
             }
         };
@@ -5813,6 +5835,10 @@ fn issue_lanes(
         if cheap >= TICK_BUDGET {
             break;
         }
+    }
+    // the duties as they stand now ride first in the player's wake (C3), not a day later
+    if !acted.is_empty() {
+        crate::watch::feed().set_omissions(Value::Array(wake_list(state, tools, plan, now)));
     }
     // IDLE CAPACITY IN THE SAME TICK (c9 round 4, gate T13: with own soil held the duties acted
     // in every tick of the window and no idle row was ever reached): after the duties, the idle
@@ -18998,6 +19024,11 @@ pub fn run(
         let last_hour = state.last_hour;
         plan_stage::apply_pending(state, plan_path, last_hour);
         let plan = read_plan(plan_path)?;
+        // the responder table the ticks run, as data in the run folder (responders.json): written
+        // at the run's start and again when the plan's `obliged` key changes it
+        if let Some(dir) = plan_path.parent() {
+            plan_oblige::write_responders(dir, &plan);
+        }
         let now = game_hour(state, tools);
         if !state.persist.restored && now > 0 {
             restore_memory(state, tools, &plan, plan_path, now);

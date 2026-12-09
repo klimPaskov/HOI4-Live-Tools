@@ -976,6 +976,144 @@ mod gate {
             .all(|op| op.starts_with("volunteers:")));
     }
 
+    /// The moment's idle issues as the alert pass lists them for the player (item, days open,
+    /// todo, owner), longest open first: the idle half of the wake.
+    fn idle_rows(m: &Moment) -> Vec<Value> {
+        let mut rows: Vec<Value> = m
+            .state
+            .issues
+            .open
+            .iter()
+            .filter(|i| plan_oblige::is_idle(i, true))
+            .map(|i| {
+                let days = i["first_seen"]
+                    .as_str()
+                    .and_then(seen_hour)
+                    .map_or(0, |f| (m.now - f) / DAY);
+                json!({"item": format!("issue:{}", text(&i["key"])), "days_open": days,
+                    "todo": i["text"], "owner": text(&i["lane"]), "source": "monitor"})
+            })
+            .collect();
+        rows.sort_by_key(|r| -r["days_open"].as_i64().unwrap_or(0));
+        rows
+    }
+
+    /// T7 (round 4, C3): on a war moment the player's wake lists the gameplay duties first, as
+    /// structured rows (class, subject, severity, deadline, what the executor did, what it does
+    /// by default at the deadline), then the idle items; under the size cap the idle items go
+    /// and every duty stays. 1939.12.08.13: five own states held, nine threatened, 40-odd idle
+    /// rows. Before round 4 the wake carried the monitor's rows no executor lane owns, longest
+    /// open first: no own-soil duty at all (the war lane owns them), so none reached a reader.
+    #[test]
+    fn t7_the_wake_carries_the_duties_first_and_they_survive_the_cap() {
+        let mut m = load("1939.12.08.13");
+        // the old composer's monitor rows: no own-soil duty in them
+        let names = issue_owner_names(&m.plan);
+        let old = m.state.issues.wake_rows(&names, Some(m.now));
+        assert!(
+            !old.iter()
+                .any(|r| text(&r["item"]).contains("own_state_enemy_held")
+                    || text(&r["item"]).contains("threatened_state_undefended")),
+            "{old:?}"
+        );
+        m.run(EVERY, EVERY);
+        let idle = idle_rows(&m);
+        assert!(idle.len() > 20, "{}", idle.len());
+        m.state.oblige.idle_rows = idle.clone();
+        let wake = wake_list(&m.state, &m.tools, &m.plan, m.now + EVERY);
+        let size: usize = wake.iter().map(|r| r.to_string().len() + 1).sum::<usize>() + 2;
+        let highs = wake
+            .iter()
+            .filter(|r| r["kind"] == json!("duty") && r["severity"] == json!("high"))
+            .count();
+        // within the cap, unless the high-severity duties alone pass it (they are never cut)
+        assert!(
+            size <= plan_oblige::WAKE_CAP_BYTES || wake.len() == highs + 1,
+            "{size} bytes"
+        );
+        let all_highs = m
+            .state
+            .oblige
+            .duty_rows(&m.plan, &m.state.issues.open, m.now + EVERY, &Value::Null)
+            .iter()
+            .filter(|r| r["severity"] == json!("high"))
+            .count();
+        assert_eq!(highs, all_highs, "a high-severity duty was cut");
+        let kinds: Vec<&str> = wake
+            .iter()
+            .map(|r| r["kind"].as_str().unwrap_or("idle"))
+            .collect();
+        let first_idle = kinds
+            .iter()
+            .position(|k| *k != "duty")
+            .unwrap_or(kinds.len());
+        assert!(
+            kinds[first_idle..].iter().all(|k| *k != "duty"),
+            "a duty after an idle item: {kinds:?}"
+        );
+        // every own-soil duty of the moment is in it, structured
+        let soil: Vec<&Value> = m
+            .state
+            .issues
+            .open
+            .iter()
+            .filter(|i| {
+                plan_oblige::SOIL_CLASSES
+                    .iter()
+                    .any(|c| text(&i["key"]).starts_with(c))
+            })
+            .collect();
+        assert_eq!(soil.len(), 14, "five held, nine threatened");
+        for i in &soil {
+            let row = wake
+                .iter()
+                .find(|r| r["kind"] == json!("duty") && r["id"] == i["id"])
+                .unwrap_or_else(|| panic!("{} not in the wake: {kinds:?}", i["key"]));
+            for field in ["class", "subject", "severity", "deadline", "default"] {
+                assert!(!row[field].is_null(), "{field} missing: {row}");
+            }
+            // the default at the deadline is the executor's or the planner's, never a wait on
+            // the player (D1)
+            assert_ne!(row["default"]["runs"], json!("player"), "{row}");
+        }
+        // what the executor already did rides with the duty it did it for
+        let held66 = wake
+            .iter()
+            .find(|r| r["kind"] == json!("duty") && r["subject"] == json!("66"))
+            .unwrap();
+        assert!(
+            text(&held66["done"]["outcome"]).starts_with("acted: own soil 66")
+                || text(&held66["done"]["outcome"]).starts_with("waits"),
+            "{held66}"
+        );
+        // after its first step the default at the deadline is the chain's next step
+        assert_eq!(held66["step"], json!(1), "{held66}");
+        assert_eq!(held66["default"]["responder"], json!("revise"), "{held66}");
+        // a held state not yet answered (the input went elsewhere) still shows its front default
+        assert!(wake.iter().any(|r| r["kind"] == json!("duty")
+            && r["class"] == json!("own_state_enemy_held")
+            && r["step"] == json!(0)
+            && text(&r["default"]["does"]).contains("front")));
+        // the cap took the idle items first, every one of them before any duty
+        let cut = wake.last().filter(|r| r["kind"] == json!("cut"));
+        assert!(
+            cut.is_some_and(|c| c["idle_left_out"].as_u64() == Some(idle.len() as u64)
+                || c["duties_left_out"] == json!(0)),
+            "{:?}",
+            wake.last()
+        );
+        // with room for everything nothing is cut and the idle items follow in their order
+        let all = plan_oblige::compose_wake(
+            m.state
+                .oblige
+                .duty_rows(&m.plan, &m.state.issues.open, m.now, &Value::Null),
+            idle.clone(),
+            usize::MAX,
+        );
+        assert!(all.iter().all(|r| r["kind"] != json!("cut")));
+        assert_eq!(all.last(), idle.last());
+    }
+
     /// T13 (round 4): the war's idle rows in a war-first plan have an owner. live1206b filed
     /// `army_without_order:<army>`, `war_orders_silent` and `war_day_without_turn` under the lane
     /// `war`, which a war-first pass does not have; no lane answered them (Army 3 stood without

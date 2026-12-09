@@ -158,6 +158,11 @@ pub(super) struct Oblige {
     pub(super) released: HashMap<String, GameHour>,
     /// armies an own-soil duty sent: army -> (state, until); another duty takes another army
     pub(super) committed: HashMap<String, (i64, GameHour)>,
+    /// issue id -> (responder, outcome, game hour) of its last obliged step: what the executor
+    /// has already done (the wake's duty rows)
+    pub(super) last: HashMap<String, (String, String, GameHour)>,
+    /// the wake's idle items as the alert pass last composed them (see [`compose_wake`])
+    pub(super) idle_rows: Vec<Value>,
 }
 
 /// The finding class whose responder obliges the war step to retake own land.
@@ -177,7 +182,7 @@ impl Oblige {
 }
 
 /// One obliged step due now.
-#[derive(Debug, PartialEq)]
+#[derive(Debug, PartialEq, Clone)]
 pub(super) struct Duty {
     pub id: String,
     pub class: String,
@@ -445,6 +450,275 @@ impl Oblige {
             }
         }
     }
+}
+
+/// Who runs a responder and what it does, in words a player brief can quote: ("executor" |
+/// "planner" | "player", what). The one description of every responder (the wake's duty rows
+/// and the responder table, `responder_table`, read it). Pure.
+pub(super) fn describe(responder: &str, class: &str) -> (&'static str, String) {
+    let soil = SOIL_CLASSES.iter().any(|c| class.starts_with(c));
+    match responder {
+        "lane:war" if soil && class.starts_with(SOIL_CLASS) => (
+            "executor",
+            "nearest army (released from its operation): front and execute on the state; \
+             fighters and CAS over it"
+                .to_string(),
+        ),
+        "lane:war" if soil => (
+            "executor",
+            "nearest army (released from its operation) moves in; fighters and CAS over it"
+                .to_string(),
+        ),
+        "stop_attack" => (
+            "executor",
+            "the own army attacking there stops executing (lines kept)".to_string(),
+        ),
+        "revise" => (
+            "planner",
+            "stage revision asked (the player decides when planning is off)".to_string(),
+        ),
+        "player" => ("player", "the player is woken".to_string()),
+        r => match r.strip_prefix("lane:") {
+            Some(lane) => ("executor", format!("lane {lane} runs now")),
+            None => ("executor", format!("responder {r}")),
+        },
+    }
+}
+
+/// The file in the run directory that carries [`responder_table`] (written at a run's start
+/// and whenever the table changes; player briefs are generated from it).
+pub(super) const RESPONDERS_FILE: &str = "responders.json";
+
+/// THE RESPONDER TABLE AS DATA (c9 round 4): for every obliged class, its chain as the tick runs
+/// it, read from the same functions the tick calls ([`chain`], [`deadline`], the at-once rule of
+/// [`Oblige::due`]): each step with who runs it, what it does and when it falls due, and the
+/// executor's default at the end (the last step, which repeats). The plan's `obliged.classes`
+/// rows come first, then the default table; `other` is the chain of any class no row names
+/// (its own lane, a revision, the player). Pure.
+///
+/// Shape: {"version": 1, "obliged_off": bool,
+///   "deadline_days": {"high": n, "medium": n}, "low": "never obliged",
+///   "classes": [{"class", "source": "plan"|"default", "first_step": "at_first_sight"|
+///     "one_deadline_after_first_sight", "steps": [{"step", "responder", "runs", "does",
+///     "due": "at_first_sight"|"one_deadline_after_first_sight"|"one_deadline_after_previous"}],
+///     "repeats_last": true, "end_default": {"responder", "runs", "does"}}],
+///   "other": {"steps": [...], "end_default": {...}},
+///   "idle": "..."}
+pub(super) fn responder_table(plan: &Value) -> Value {
+    let mut classes: Vec<(String, &str)> = Vec::new();
+    if let Some(map) = plan["obliged"]["classes"].as_object() {
+        for k in map.keys() {
+            classes.push((k.clone(), "plan"));
+        }
+    }
+    for (k, _) in DEFAULT_CHAINS {
+        if !classes.iter().any(|(c, _)| c == k) {
+            classes.push((k.to_string(), "default"));
+        }
+    }
+    let rows = |class: &str, responders: Vec<String>| -> (Value, Value) {
+        let at_once = DEFAULT_CHAINS.iter().any(|(k, _)| class.starts_with(k));
+        let first = if at_once {
+            "at_first_sight"
+        } else {
+            "one_deadline_after_first_sight"
+        };
+        let steps: Vec<Value> = responders
+            .iter()
+            .enumerate()
+            .map(|(i, r)| {
+                let (runs, does) = describe(r, class);
+                json!({"step": i, "responder": r, "runs": runs, "does": does,
+                    "due": if i == 0 { first } else { "one_deadline_after_previous" }})
+            })
+            .collect();
+        let end = responders.last().map_or(Value::Null, |r| {
+            let (runs, does) = describe(r, class);
+            json!({"responder": r, "runs": runs, "does": does})
+        });
+        (json!(steps), end)
+    };
+    let out: Vec<Value> = classes
+        .iter()
+        .map(|(class, source)| {
+            let (steps, end) = rows(class, chain(plan, class, None));
+            let at_once = DEFAULT_CHAINS.iter().any(|(k, _)| class.starts_with(k));
+            json!({"class": class, "source": source,
+                "first_step": if at_once { "at_first_sight" } else { "one_deadline_after_first_sight" },
+                "steps": steps, "repeats_last": true, "end_default": end})
+        })
+        .collect();
+    let (steps, end) = rows("", chain(plan, "", Some("<its lane>")));
+    json!({
+        "version": 1,
+        "obliged_off": plan["obliged"]["off"] == json!(true),
+        "deadline_days": {
+            "high": deadline(plan, "high").map(|h| h / DAY),
+            "medium": deadline(plan, "medium").map(|h| h / DAY),
+        },
+        "low": "never obliged",
+        "classes": out,
+        "other": {"first_step": "one_deadline_after_first_sight", "steps": steps,
+            "repeats_last": true, "end_default": end},
+        "idle": "idle capacity (the monitor's class idling; at war a front without divisions is \
+                 not idle) is answered at once by its lane, never obliged",
+    })
+}
+
+/// Writes [`responder_table`] of `plan` to `dir`/responders.json when the file is missing or
+/// says otherwise (a plan's `obliged` key changed). Returns whether it wrote.
+pub(super) fn write_responders(dir: &std::path::Path, plan: &Value) -> bool {
+    let path = dir.join(RESPONDERS_FILE);
+    let Ok(text) = serde_json::to_string_pretty(&responder_table(plan)) else {
+        return false;
+    };
+    if std::fs::read_to_string(&path).is_ok_and(|t| t == text) {
+        return false;
+    }
+    std::fs::write(&path, text).is_ok()
+}
+
+/// How many bytes of the wake list the player reads at most (see [`compose_wake`]).
+pub(super) const WAKE_CAP_BYTES: usize = 12000;
+
+impl Oblige {
+    /// Issue `id`'s obliged step ran with `outcome` (the wake's "done").
+    pub(super) fn note_outcome(&mut self, id: &str, responder: &str, outcome: &str, now: GameHour) {
+        self.last.insert(
+            id.to_string(),
+            (responder.to_string(), outcome.to_string(), now),
+        );
+    }
+
+    /// C3 (c9 round 4): the gameplay duties open now as structured rows for the player's wake,
+    /// most urgent first ([`by_urgency`]): the class, the subject (the issue's instance), the
+    /// severity, the deadline (the game hour the next step runs by itself), what the executor
+    /// has already done (its last step's outcome) and what it does by default at the deadline
+    /// (the chain's next responder, described). Each row keeps the wake list's own fields
+    /// (`item`, `days_open`, `todo`) so a reader of the old rows reads
+    /// these too. Idle capacity and low severity are no duty. Does not advance anything.
+    pub(super) fn duty_rows(
+        &self,
+        plan: &Value,
+        open: &[Value],
+        now: GameHour,
+        wars: &Value,
+    ) -> Vec<Value> {
+        if plan["obliged"]["off"] == json!(true) {
+            return Vec::new();
+        }
+        let mut duties: Vec<(Duty, GameHour, GameHour)> = Vec::new();
+        // gameplay duties (the monitor's class `gameplay`, or a row with no class); a tool fault
+        // or a duplicate is no duty for the player's reading
+        for issue in open.iter().filter(|i| {
+            i["state"] != json!("resolved")
+                && !is_idle(i, self.at_war)
+                && i["class"]
+                    .as_str()
+                    .is_none_or(|c| c == "gameplay" || c == "idling")
+        }) {
+            let Some(id) = issue["id"].as_str() else {
+                continue;
+            };
+            let Some(limit) = deadline(plan, issue["severity"].as_str().unwrap_or("low")) else {
+                continue;
+            };
+            let class = class_of(issue);
+            let at_once = DEFAULT_CHAINS.iter().any(|(k, _)| class.starts_with(k));
+            let (first, done, next) = self.seen.get(id).map_or(
+                (now, 0, if at_once { now } else { now + limit }),
+                |(f, d, n, _)| (*f, *d, *n),
+            );
+            let responders = chain(plan, &class, issue["lane"].as_str());
+            let Some(last) = responders.len().checked_sub(1) else {
+                continue;
+            };
+            duties.push((
+                Duty {
+                    id: id.to_string(),
+                    class,
+                    responder: responders[done.min(last)].clone(),
+                    step: done,
+                    evidence: json!({"key": issue["key"], "severity": issue["severity"],
+                        "lane": issue["lane"], "text": issue["text"]}),
+                },
+                first,
+                next,
+            ));
+        }
+        let mut order: Vec<Duty> = duties.iter().map(|(d, _, _)| d.clone()).collect();
+        by_urgency(&mut order, wars);
+        order
+            .iter()
+            .filter_map(|d| duties.iter().find(|(x, _, _)| x.id == d.id))
+            .map(|(d, first, next)| {
+                let key = d.evidence["key"].as_str().unwrap_or_default();
+                let subject = key
+                    .split_once(':')
+                    .map_or(key, |(_, rest)| rest)
+                    .to_string();
+                let (runs, does) = describe(&d.responder, &d.class);
+                let done = self.last.get(&d.id).map(|(r, o, at)| {
+                    json!({"responder": r, "outcome": o.chars().take(120).collect::<String>(),
+                        "hour": at})
+                });
+                let todo: String = d.evidence["text"]
+                    .as_str()
+                    .unwrap_or(&subject)
+                    .chars()
+                    .take(100)
+                    .collect();
+                json!({
+                    "kind": "duty",
+                    "id": d.id,
+                    "class": d.class,
+                    "subject": subject,
+                    "severity": d.evidence["severity"],
+                    "deadline": next,
+                    "step": d.step,
+                    "done": done,
+                    "default": {"responder": d.responder, "runs": runs, "does": does},
+                    "item": format!("duty:{key}"),
+                    "days_open": (now - first).max(0) / DAY,
+                    "todo": todo,
+                })
+            })
+            .collect()
+    }
+}
+
+/// C3 (c9 round 4): the player's wake list: the gameplay duties first (structured, most urgent
+/// first), then the idle items, under `cap` bytes of JSON. Over the cap the idle items go first,
+/// from the last (the least long open); then the duties below high severity, the least urgent
+/// first; a high-severity duty is never cut. A row `{"kind": "cut", ...}` at the end says how
+/// many of each were left out. Pure.
+pub(super) fn compose_wake(duties: Vec<Value>, idle: Vec<Value>, cap: usize) -> Vec<Value> {
+    let size = |rows: &[Value]| -> usize {
+        rows.iter().map(|r| r.to_string().len() + 1).sum::<usize>() + 2
+    };
+    let mut duties = duties;
+    let mut idle = idle;
+    let (mut cut_duties, mut cut_idle) = (0, 0);
+    // room for the cut row itself
+    let room = cap.saturating_sub(120);
+    while !idle.is_empty() && size(&duties) + size(&idle) > room {
+        idle.pop();
+        cut_idle += 1;
+    }
+    while size(&duties) > room {
+        let Some(at) = duties.iter().rposition(|d| d["severity"] != json!("high")) else {
+            break;
+        };
+        duties.remove(at);
+        cut_duties += 1;
+    }
+    let mut out = duties;
+    out.extend(idle);
+    if cut_duties + cut_idle > 0 {
+        out.push(json!({"kind": "cut", "item": "cut",
+            "duties_left_out": cut_duties, "idle_left_out": cut_idle}));
+    }
+    out
 }
 
 /// Idle capacity (the monitor's class `idling`): used at once by its lane, never obliged. At war
@@ -809,6 +1083,79 @@ mod tests {
         by_urgency(&mut due, &Value::Null);
         let ids: Vec<&str> = due.iter().map(|d| d.id.as_str()).collect();
         assert_eq!(ids, ["A", "C", "E", "D", "B", "F"]);
+    }
+
+    /// responders.json (c9 round 4) is what the tick runs: for every class it lists, an issue of
+    /// that class runs exactly those responders through `Oblige::due` / `ran`, step by step,
+    /// the first at the time the file says and the last repeating; the plan's own rows too.
+    #[test]
+    fn the_responders_file_is_the_chain_the_tick_runs() {
+        for plan in [
+            json!({}),
+            json!({"obliged": {"deadline_days": {"high": 1, "medium": 3},
+                "classes": {"own_state": ["lane:war", "player"], "plan_row_no_line": ["lane:production"]}}}),
+        ] {
+            let dir = std::env::temp_dir().join(format!(
+                "hoi4-responders-{}-{}",
+                std::process::id(),
+                plan.to_string().len()
+            ));
+            std::fs::create_dir_all(&dir).unwrap();
+            assert!(write_responders(&dir, &plan));
+            // unchanged: not written again
+            assert!(!write_responders(&dir, &plan));
+            let file: Value =
+                serde_json::from_str(&std::fs::read_to_string(dir.join(RESPONDERS_FILE)).unwrap())
+                    .unwrap();
+            std::fs::remove_dir_all(&dir).ok();
+            let period = deadline(&plan, "high").unwrap();
+            assert_eq!(file["deadline_days"]["high"], json!(period / DAY));
+            let rows = file["classes"].as_array().unwrap();
+            assert!(rows.len() >= DEFAULT_CHAINS.len());
+            for row in rows {
+                let class = row["class"].as_str().unwrap();
+                let steps: Vec<&str> = row["steps"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|s| s["responder"].as_str().unwrap())
+                    .collect();
+                let open = vec![issue("X", &format!("{class}:7"), "war", "high")];
+                let mut o = Oblige::default();
+                let t0 = 1000;
+                let first = if row["first_step"] == json!("at_first_sight") {
+                    t0
+                } else {
+                    assert!(o.due(&plan, &open, t0).is_empty(), "{class}");
+                    t0 + period
+                };
+                let mut at = first;
+                for want in steps.iter().chain(steps.last()) {
+                    let d = o.due(&plan, &open, at);
+                    assert_eq!(d.len(), 1, "{class} at {at}");
+                    assert_eq!(d[0].responder, *want, "{class}");
+                    o.ran(&d[0].id, at);
+                    assert!(o.due(&plan, &open, at + period - 1).is_empty(), "{class}");
+                    at += period;
+                }
+                let end = &row["end_default"];
+                assert_eq!(end["responder"], json!(steps.last().unwrap()));
+                let (runs, does) = describe(steps.last().unwrap(), class);
+                assert_eq!((&end["runs"], &end["does"]), (&json!(runs), &json!(does)));
+            }
+            // a class no row names: its own lane, a revision, the player
+            let other: Vec<&str> = file["other"]["steps"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|s| s["responder"].as_str().unwrap())
+                .collect();
+            assert_eq!(other[1..], ["revise", "player"]);
+            let mut o = Oblige::default();
+            let open = vec![issue("Y", "decisions_available", "decisions", "high")];
+            o.due(&plan, &open, 0);
+            assert_eq!(o.due(&plan, &open, period)[0].responder, "lane:decisions");
+        }
     }
 
     #[test]
