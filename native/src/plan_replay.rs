@@ -178,10 +178,13 @@ static RUN_DIRS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize
 
 /// Loads the moment `date` (a folder under tests/replay).
 pub(super) fn load(date: &str) -> Moment {
+    // a moment of another run lives in its own folder (`live-<run>/<date>`) with its own base plan
+    let base = date.rsplit_once('/').map_or("", |(dir, _)| dir);
     let mut plan = read_json(
         &PathBuf::from(env!("CARGO_MANIFEST_DIR"))
             .join("tests")
             .join("replay")
+            .join(base)
             .join("plan_base.json"),
     );
     let diff = read_json(&fixture(date, "plan.json"));
@@ -743,6 +746,14 @@ mod gate {
         let mut m = load("1940.03.07.12");
         // the ration and the urgency at the hour the duties act (the choice window is T14's)
         m.plan["obliged"]["choice_hours"] = json!(0);
+        // the operation keeps its armies (the plan holds it): since round 5 the abort rule
+        // releases an unheld one whose home states stay held (T17); this test is the release
+        // through the duty itself
+        for op in m.plan["operations"].as_array_mut().unwrap() {
+            if op["id"] == json!("op_eastprussia") {
+                op["hold"] = json!(true);
+            }
+        }
         let now = m.now;
         plan_operation::refresh(&mut m.state, &m.tools, &m.plan, now);
         let owned: Vec<String> = m
@@ -1316,6 +1327,343 @@ mod gate {
                 assert_eq!(unique.len(), armies.len(), "{orders:?}");
             }
         }
+    }
+
+    /// T16 (round 5, step 1): the executor's memory survives a restart. 1939.12.08.13: the
+    /// own-soil offer for Ostmark (68) is made, the server restarts six hours later from
+    /// plan_state.json; the default still runs at the original deadline (offer + window), not
+    /// a window after the restart. An army excluded for an order without effect stays excluded
+    /// for its state, a pending measure is still judged, the last outcome is still shown.
+    /// Before round 5 the restart forgot the offer (failed first: the default came a window
+    /// after the restart).
+    #[test]
+    fn t16_the_executors_memory_survives_a_restart() {
+        let window = plan_oblige::CHOICE_HOURS;
+        let mut m = load("1939.12.08.13");
+        m.run(0, EVERY);
+        let offered: Vec<String> = m.state.oblige.offered.keys().cloned().collect();
+        assert!(!offered.is_empty());
+        m.state
+            .oblige
+            .failed_with
+            .insert(68, vec!["Army 2".to_string()]);
+        let restart = m.now + EVERY;
+        let saved = m.state.memory(restart);
+        let mut r = load("1939.12.08.13");
+        r.state.restore(&saved, restart);
+        for id in &offered {
+            assert!(r.state.oblige.offered.contains_key(id), "offer {id} lost");
+            assert!(r.state.oblige.last.contains_key(id), "last of {id} lost");
+        }
+        assert_eq!(
+            r.state.oblige.failed_with.get(&68),
+            Some(&vec!["Army 2".to_string()])
+        );
+        let start = r.now;
+        r.now = restart;
+        r.run(window, EVERY);
+        let orders = duty_land_orders(&r, 68);
+        assert!(!orders.is_empty(), "no default on 68 after the restart");
+        assert_eq!(orders[0].0, start + window, "{orders:?}");
+        assert!(orders.iter().all(|(_, a)| a != "Army 2"), "{orders:?}");
+        // a rewind restores none of it
+        let mut w = load("1939.12.08.13");
+        let mut rewound = saved.clone();
+        rewound["game_hour"] = json!(restart + 30 * DAY);
+        w.state.restore(&rewound, restart);
+        assert!(w.state.oblige.offered.is_empty() && w.state.oblige.failed_with.is_empty());
+    }
+
+    /// T17 (round 5, D5, class C2): an operation is aborted BY RULE when its own core states
+    /// (the own states it attacks from: its front's and its formations' `own_states`) stay
+    /// enemy-held past the high deadline, unless the plan holds it; its armies are released, the
+    /// first alternative whose `when` holds starts without a model, and the aborted operation
+    /// is not entered again for its `patience` unless a revision says `reenter`. 1940.03.07.12:
+    /// op_eastprussia kept ten armies while Pomerania-side home state 62 had been held by POL
+    /// since 1939.12 (live1206b faults rows 18-21: its armies answered no own-soil order).
+    /// Before round 5 it kept them (failed first: no abort, the armies still owned).
+    #[test]
+    fn t17_an_operation_whose_home_states_stay_held_is_aborted_by_rule() {
+        let id = "op_eastprussia";
+        let ops_with = |m: &mut Moment, f: &dyn Fn(&mut Value)| {
+            for op in m.plan["operations"].as_array_mut().unwrap() {
+                if op["id"] == json!(id) {
+                    f(op);
+                }
+            }
+        };
+        let mut m = load("1940.03.07.12");
+        ops_with(&mut m, &|op| {
+            op["alternatives"] = json!([
+                {"operation": "op_greece", "when": "date >= 1950.1.1"},
+                {"operation": "op_balkans", "when": "date >= 1939.1.1"}
+            ]);
+        });
+        let owned_before = m.state.op_owned.values().filter(|o| *o == id).count();
+        m.run(WINDOW, EVERY);
+        assert!(
+            m.state.done.contains_key(&format!("op:{id}:aborted")),
+            "not aborted: {:?}",
+            m.state.op_notes.get(id)
+        );
+        assert!(text(&json!(m.state.op_notes.get(id))).contains("by rule"));
+        assert!(
+            !m.state.op_owned.values().any(|o| o == id),
+            "{owned_before} owned before; still: {:?}",
+            m.state.op_owned
+        );
+        // the first alternative whose `when` holds starts; the other does not
+        assert!(m.state.done.contains_key("op:op_balkans:prep"));
+        assert!(!m.state.done.contains_key("op:op_greece:prep"));
+        // no re-entry within its patience: a plan that drops and re-adds it does not prepare it
+        m.state
+            .done
+            .retain(|k, _| !k.starts_with(&format!("op:{id}:")));
+        let at = m.now + 3 * DAY;
+        plan_operation::refresh(&mut m.state, &m.tools, &m.plan, at);
+        assert!(!m.state.done.contains_key(&format!("op:{id}:prep")));
+        // a revision that says so lets it in again
+        ops_with(&mut m, &|op| op["reenter"] = json!(true));
+        plan_operation::refresh(&mut m.state, &m.tools, &m.plan, at + 1);
+        assert!(m.state.done.contains_key(&format!("op:{id}:prep")));
+        // a held operation is never aborted by the rule
+        let mut h = load("1940.03.07.12");
+        ops_with(&mut h, &|op| op["hold"] = json!(true));
+        h.run(WINDOW, EVERY);
+        assert!(!h.state.done.contains_key(&format!("op:{id}:aborted")));
+    }
+
+    /// T18 (round 5, D10): at the first recorded moment with lost home states (1939.10.09.10:
+    /// Memel 188 and Königsberg 763 held by the enemy, 2 of 55 own states) a stage request is
+    /// raised once, not at every judgement, and its packet lists what failed (the own states
+    /// lost, the operations failing or aborted with the executor's note, the goal rows that do
+    /// not hold, the measured outcomes). The next loss asks again; the same loss does not. Before
+    /// round 5 the stage was due only when goal rows were done (failed first: no request).
+    #[test]
+    fn t18_lost_home_states_ask_for_a_stage_once_with_what_failed() {
+        let mut m = load("1939.10.09.10");
+        m.plan["continuous"] = json!({"enabled": true});
+        let dir = std::env::temp_dir().join(format!("hoi4-t18-{}", std::process::id()));
+        std::fs::remove_dir_all(&dir).ok();
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("plan.json");
+        std::fs::write(&path, m.plan.to_string()).unwrap();
+        m.state.stage.path = Some(path);
+        m.state.oblige.measured.insert(
+            "I0001".into(),
+            json!({"id": "I0001", "effect": "not_improved", "hour": m.now}),
+        );
+        for k in 0..8 {
+            super::super::plan_stage::step(
+                &mut m.state,
+                &m.tools,
+                &m.plan,
+                m.now + k * super::super::STRATEGY_EVERY,
+            );
+        }
+        let requests: Vec<Value> = std::fs::read_dir(dir.join("stage"))
+            .map(|d| {
+                d.filter_map(|e| e.ok())
+                    .filter(|e| e.file_name().to_string_lossy().starts_with("request-"))
+                    .filter_map(|e| serde_json::from_slice(&std::fs::read(e.path()).ok()?).ok())
+                    .collect()
+            })
+            .unwrap_or_default();
+        std::fs::remove_dir_all(&dir).ok();
+        assert_eq!(requests.len(), 1, "{requests:#?}");
+        let r = &requests[0];
+        assert!(
+            text(&r["reason"]).starts_with("own_states_lost"),
+            "{}",
+            r["reason"]
+        );
+        let mut lost: Vec<i64> = list(&r["failed"], "own_states_lost")
+            .iter()
+            .filter_map(Value::as_i64)
+            .collect();
+        lost.sort();
+        assert_eq!(lost, [188, 763]);
+        assert_eq!(list(&r["failed"], "measured").len(), 1);
+        assert!(r["failed"]["goals_not_done"].is_array());
+        assert!(r["failed"]["operations"].is_array());
+    }
+
+    /// T19 (round 5, D4 on the executor side): over consecutive recorded moments (1939.11.30 to
+    /// 1940.03.22, five days of ticks each, the executor's memory carried over as a restart keeps
+    /// it), the executor's own `wake_player` alarms go out on a first appearance, a severity
+    /// rise or a worsening only; a standing condition does not wake again, and no first sighting
+    /// is dropped. Before round 5 every raise woke the player (failed first: as many wakes out
+    /// as raised).
+    #[test]
+    fn t19_a_standing_condition_does_not_wake_again() {
+        let moments = [
+            "1939.11.30.10",
+            "1939.12.08.13",
+            "1940.03.07.12",
+            "1940.03.14.21",
+            "1940.03.22.05",
+        ];
+        let mut memory = Value::Null;
+        let (mut raised, mut out) = (0, 0);
+        let mut first_raised: Vec<String> = Vec::new();
+        let mut first_out: Vec<String> = Vec::new();
+        for date in moments {
+            let mut m = load(date);
+            if !memory.is_null() {
+                m.state.oblige.restore(&memory, m.now, false);
+            }
+            for k in 0..(5 * DAY / EVERY) {
+                let at = m.now + k * EVERY;
+                let start = m.now;
+                m.now = at;
+                m.run(0, EVERY);
+                m.now = start;
+                for alarm in std::mem::take(&mut m.state.gave_up) {
+                    if alarm["code"] != json!("wake_player") {
+                        continue;
+                    }
+                    raised += 1;
+                    let key = text(&alarm["reason"]).to_string();
+                    if !first_raised.contains(&key) {
+                        first_raised.push(key.clone());
+                    }
+                    if m.state.oblige.admit_wake(&alarm).is_some() {
+                        out += 1;
+                        if !first_out.contains(&key) {
+                            first_out.push(key);
+                        }
+                    }
+                }
+            }
+            memory = m.state.oblige.memory(m.now + 5 * DAY);
+        }
+        eprintln!(
+            "D4: {raised} wakes raised, {out} out; {} distinct first sightings, {} of them out",
+            first_raised.len(),
+            first_out.len()
+        );
+        assert!(raised > 0);
+        assert_eq!(first_out, first_raised, "a first sighting was dropped");
+        assert!(out < raised, "{out} of {raised}");
+    }
+
+    /// T20 (round 5, measures for more classes): every class of responders.json says how its
+    /// effect is measured (the number, where it is read, which way is better) or that it cannot
+    /// be measured and why; an obliged step on an army class reads the army back (1939.12.08.13:
+    /// the front without divisions of Panzergruppe Ost, its division count), and an idle pool the
+    /// idle capacity answered is measured from the monitor's own numbers (1940.03.07.12). Before
+    /// round 5 only own soil, threatened states and the exchange had a number (failed first:
+    /// the front's measure was 0 for an open issue, the idle answers had none).
+    #[test]
+    #[ignore = "round 5 step 5 work in progress (paused for the L0 fix)"]
+    fn t20_more_classes_have_a_measured_effect() {
+        let table = plan_oblige::responder_table(&json!({}));
+        for row in list(&table, "classes") {
+            let m = &row["measured"];
+            assert!(
+                (m["by"].is_string() && m["read"].is_string())
+                    || (m["measured"] == json!("none") && m["why"].is_string()),
+                "{row}"
+            );
+        }
+        let gauged = |class: &str| {
+            list(&table, "classes")
+                .iter()
+                .any(|r| r["class"] == json!(class) && r["measured"]["by"].is_string())
+        };
+        assert!(gauged("front_without_divisions") && !gauged("battle_being_lost"));
+        let rows_of = |m: &mut Moment, days: GameHour| -> Vec<Value> {
+            let dir =
+                std::env::temp_dir().join(format!("hoi4-t20-{}-{}", std::process::id(), m.now));
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::remove_file(dir.join("issue_outcomes.jsonl")).ok();
+            m.state.issues.set_run_dir(&dir);
+            m.run(days, EVERY);
+            let rows: Vec<Value> = std::fs::read_to_string(dir.join("issue_outcomes.jsonl"))
+                .unwrap_or_default()
+                .lines()
+                .filter_map(|l| serde_json::from_str(l).ok())
+                .filter(|r: &Value| r["outcome"] == json!("measured"))
+                .collect();
+            std::fs::remove_dir_all(&dir).ok();
+            rows
+        };
+        let mut m = load("1939.12.08.13");
+        m.plan["obliged"]["choice_hours"] = json!(0);
+        let rows = rows_of(&mut m, 3 * DAY);
+        let front = rows
+            .iter()
+            .find(|r| r["class"] == json!("front_without_divisions"))
+            .unwrap_or_else(|| panic!("no front measure: {rows:#?}"));
+        assert!(front["before"].as_f64().is_some_and(|b| b > 0.0), "{front}");
+        let mut m = load("1940.03.07.12");
+        let period = plan_oblige::deadline(&m.plan, "medium").unwrap();
+        let rows = rows_of(&mut m, period + DAY);
+        let idle: Vec<&Value> = rows
+            .iter()
+            .filter(|r| text(&r["responder"]).starts_with("idle_capacity:"))
+            .collect();
+        assert!(!idle.is_empty(), "no idle measure: {rows:#?}");
+        assert!(
+            idle.iter()
+                .any(|r| r["before"].is_number() && r["after"].is_number()),
+            "{idle:#?}"
+        );
+    }
+
+    /// L0 (c9r-b0b, the first live bed): the own-soil duties through the LIVE route, the whole
+    /// tick (`tick`: events, strategy, the war's turn, then the lanes), not the replay's shortcut
+    /// that calls the issue lanes first. At war with an operation executing, the war's turn acts
+    /// in every tick and returns; the lanes tick, where the obliged duties ran, never came: no
+    /// duty was ever seen (plan_state.json oblige.seen {}), 17 held own states past deadline.
+    #[test]
+    fn l0_own_soil_duties_run_through_the_whole_tick() {
+        // the whole tick reads what the shortcut never asked; a read the moment did not record
+        // answers empty (an empty list is what a quiet game returns), found by running it
+        let mut filled: Vec<String> = Vec::new();
+        let (m, lines, errors) = loop {
+            let mut m = load("live-c9r-b0b/1940.09.04.05");
+            m.plan["obliged"]["choice_hours"] = json!(0);
+            for t in &filled {
+                m.tools.reads.push((t.clone(), json!({}), json!({})));
+            }
+            let (lines, errors) = m.ticks(DAY, EVERY);
+            let missing = errors.iter().find_map(|e| {
+                e.split("replay_unrecorded: ")
+                    .nth(1)
+                    .and_then(|r| r.split(':').next())
+                    .map(str::to_string)
+            });
+            match missing {
+                Some(t) if !filled.contains(&t) && filled.len() < 20 => filled.push(t),
+                _ => break (m, lines, errors),
+            }
+        };
+        let soil: Vec<&String> = lines.iter().filter(|l| l.contains("own soil")).collect();
+        let held: Vec<String> = m
+            .state
+            .issues
+            .open
+            .iter()
+            .filter(|i| text(&i["key"]).starts_with(plan_oblige::SOIL_CLASS))
+            .map(|i| text(&i["id"]).to_string())
+            .collect();
+        assert!(held.len() >= 17, "{held:?}");
+        let answered = held
+            .iter()
+            .filter(|id| m.state.oblige.steps_run(id) > 0)
+            .count();
+        assert!(
+            answered > 0 && !soil.is_empty(),
+            "{answered} of {} held own states answered in a day of whole ticks:\n{}\n{}",
+            held.len(),
+            lines
+                .iter()
+                .map(|l| l.chars().take(140).collect::<String>())
+                .collect::<Vec<_>>()
+                .join("\n"),
+            errors.join("\n")
+        );
     }
 
     /// T13 (round 4): the war's idle rows in a war-first plan have an owner. live1206b filed

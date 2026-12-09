@@ -4920,6 +4920,20 @@ fn lanes_tick_inner(
     // (0.7-0.8 game days) the lanes were owed after every input tick, and the war had at best every
     // other tick (w101b/w101c/p101b, 28 Nov 2026: 0.27-0.43 acting war ticks a war day, gaps of
     // 187-353 game hours).
+    // the obliged duties due go ahead of the war's turn (see `obliged_turn`)
+    if plan["scheduler"]["issues_due"] != json!(false) {
+        if let Some(line) = obliged_turn(
+            state,
+            tools,
+            plan,
+            lease,
+            now,
+            &issue_owners(plan, war_first),
+        )? {
+            trace_lanes(now, "obliged duties");
+            return Ok(Tick::Acted(format!("obliged: {line}")));
+        }
+    }
     let owed = state.round.lanes_owed(now);
     let peace_turn = war_first && !op_war && !declaring && peace_turn_due(&state.round, now);
     let war_turn = war_first
@@ -5690,6 +5704,22 @@ fn soil_step(
     )))
 }
 
+/// The army list when a duty due or a step waiting for its measure reads it (round 5).
+fn roster_for_measures(state: &State, tools: &dyn Tools, duties: &[plan_oblige::Duty]) -> Value {
+    let needed = duties
+        .iter()
+        .map(|d| d.class.as_str())
+        .chain(state.oblige.pending.values().map(|p| p.class.as_str()))
+        .any(plan_oblige::needs_roster);
+    if needed {
+        tools
+            .call("hoi4_armies", &json!({"threat": false}))
+            .unwrap_or(Value::Null)
+    } else {
+        Value::Null
+    }
+}
+
 /// C3 (c9 round 4): THE PLAYER'S WAKE LIST, the feed's `now.omissions` that every
 /// hoi4_wait_change / hoi4_observe reply carries: the gameplay duties first as structured rows
 /// (plan_oblige `duty_rows`: class, subject, severity, deadline, what the executor has done,
@@ -5807,6 +5837,30 @@ fn idle_capacity(
         state
             .issues
             .record_answer(id, &format!("idle_capacity:{name}"), &reason, now);
+        // round 5: the capacity used is measured (the class's number before, judged when the
+        // row ends or one medium deadline on)
+        if result.is_some() {
+            let key = text(&issue["key"]);
+            let class = key.split(':').next().unwrap_or(key);
+            let roster = if plan_oblige::needs_roster(class) {
+                tools
+                    .call("hoi4_armies", &json!({"threat": false}))
+                    .unwrap_or(Value::Null)
+            } else {
+                Value::Null
+            };
+            let (before, _) = plan_oblige::measure(
+                class,
+                plan_oblige::subject_of(key),
+                Some(issue),
+                &Value::Null,
+                &roster,
+            );
+            let period = plan_oblige::deadline(plan, "medium").unwrap_or(7 * DAY);
+            state
+                .oblige
+                .start_idle_measure(id, key, name, before, now, now + period);
+        }
         if let Some(line) = result {
             state.round.lane_acted(now);
             return Ok(Some(format!("{line} (idle capacity {id})")));
@@ -5847,6 +5901,37 @@ fn issue_lanes(
     now: GameHour,
     lanes: &[Lane],
 ) -> Result<Option<String>> {
+    issue_lanes_from(state, tools, plan, lease, now, lanes, false)
+}
+
+/// THE OBLIGED DUTIES AHEAD OF EVERY TURN (c9r-b0b, the first live bed): the duties due run at
+/// the head of the tick, before the war's turn, the operations and the lanes. In the live tick
+/// the issue lanes (where the duties ran) come only on a lanes tick, and with an operation
+/// executing the war's turn acted in every tick and returned first: in ten game days with 17
+/// own states held past their deadline no duty was ever seen (plan_state.json oblige.seen {}).
+/// The replay gate called the issue lanes directly and never saw it (gate L0 now enters
+/// through `tick`). A duty runs once per deadline step, so this costs a tick only when one is
+/// due; idle capacity and the issue lanes keep their place in the lanes tick.
+fn obliged_turn(
+    state: &mut State,
+    tools: &dyn Tools,
+    plan: &Value,
+    lease: &str,
+    now: GameHour,
+    lanes: &[Lane],
+) -> Result<Option<String>> {
+    issue_lanes_from(state, tools, plan, lease, now, lanes, true)
+}
+
+fn issue_lanes_from(
+    state: &mut State,
+    tools: &dyn Tools,
+    plan: &Value,
+    lease: &str,
+    now: GameHour,
+    lanes: &[Lane],
+    duties_only: bool,
+) -> Result<Option<String>> {
     state.issues.refresh();
     let open = state.issues.open.clone();
     state.oblige.at_war = state.war_active;
@@ -5878,7 +5963,10 @@ fn issue_lanes(
     // D3: the steps that ran are judged (their issue closed, or their next step is due now); a
     // subject that improved holds its chain a period, one that did not lets the next step run
     if !state.oblige.pending.is_empty() {
-        let (records, held) = state.oblige.judge(plan, &open, &wars, &duties, now);
+        let roster = roster_for_measures(state, tools, &duties);
+        let (records, held) = state
+            .oblige
+            .judge(plan, &open, &wars, &roster, &duties, now);
         for r in &records {
             state.issues.record_measure(r);
             state
@@ -5931,8 +6019,20 @@ fn issue_lanes(
                 .iter()
                 .find(|i| i["id"].as_str() == Some(duty.id.as_str()));
             let key = text(&duty.evidence["key"]);
-            let (before, _) =
-                plan_oblige::measure(&duty.class, plan_oblige::subject_of(key), issue, &wars);
+            let roster = if plan_oblige::needs_roster(&duty.class) {
+                tools
+                    .call("hoi4_armies", &json!({"threat": false}))
+                    .unwrap_or(Value::Null)
+            } else {
+                Value::Null
+            };
+            let (before, _) = plan_oblige::measure(
+                &duty.class,
+                plan_oblige::subject_of(key),
+                issue,
+                &wars,
+                &roster,
+            );
             state.oblige.start_measure(&duty, before, now);
         }
         if input_calls() != before {
@@ -5950,6 +6050,9 @@ fn issue_lanes(
     // the duties as they stand now ride first in the player's wake (C3), not a day later
     if !acted.is_empty() {
         crate::watch::feed().set_omissions(Value::Array(wake_list(state, tools, plan, now)));
+    }
+    if duties_only {
+        return Ok((!acted.is_empty()).then(|| acted.join("; ")));
     }
     // IDLE CAPACITY IN THE SAME TICK (c9 round 4, gate T13: with own soil held the duties acted
     // in every tick of the window and no idle row was ever reached): after the duties, the idle
@@ -19247,7 +19350,15 @@ pub fn run(
     // the digest uses the plan as the ticks did: with the active phase's overrides (alarms too)
     let plan = strategy_overrides(state, &plan).unwrap_or(plan);
     let mut alarms = observe_alarms(tools, &plan);
-    alarms.extend(std::mem::take(&mut state.gave_up));
+    // D4: the executor's own wakes go out on onset, a severity rise or a worsening only
+    for mut alarm in std::mem::take(&mut state.gave_up) {
+        if alarm["code"] != json!("wake_player") {
+            alarms.push(alarm);
+        } else if let Some(why) = state.oblige.admit_wake(&alarm) {
+            alarm["wake_why"] = json!(why);
+            alarms.push(alarm);
+        }
+    }
     alarms.extend(plan_manage::take_alarms(state));
     alarms.extend(plan_military::take_alarms(state));
     alarms.extend(plan_affairs::take_alarms(state));

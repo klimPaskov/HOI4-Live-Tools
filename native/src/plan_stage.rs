@@ -53,6 +53,93 @@ pub(super) struct Stage {
     asked_for: Option<String>,
     /// the digest's `continuous` block
     pub(super) summary: Value,
+    /// D10: the own states lost when the last emergency request went out (a request again only
+    /// when more are lost), and the failing or aborted operations already asked for
+    lost_asked: usize,
+    ops_asked: Vec<String>,
+}
+
+/// D10: the share of the own states (lost and held) whose loss asks for a new stage: the plan's
+/// `continuous.lost_share`, else computed from the country's size: more than one state lost.
+pub(super) fn lost_share(plan: &Value, owned: usize) -> f64 {
+    plan["continuous"]["lost_share"]
+        .as_f64()
+        .unwrap_or(1.0 / owned.max(1) as f64)
+}
+
+/// D10: the emergency triggers (c9 round 5): (reason, operations newly failing or aborted, own
+/// states lost) when the loss of own states passes [`lost_share`] beyond the last request, or an
+/// operation is failing past its first responder (a monitor `operation_failing` issue whose
+/// obliged chain ran its first step) or was aborted by rule (plan_operation, D5).
+fn emergency(state: &State, plan: &Value, wars: &Value) -> Option<(String, Vec<String>, Vec<i64>)> {
+    let lost: Vec<i64> = list(wars, "occupied_own_states")
+        .iter()
+        .filter_map(|r| r["state_id"].as_i64())
+        .collect();
+    let held = wars["capital_land"]["states"]
+        .as_array()
+        .map_or(0, Vec::len);
+    let owned = held + lost.len();
+    let mut ops: Vec<String> = state
+        .issues
+        .open
+        .iter()
+        .filter(|i| {
+            i["key"]
+                .as_str()
+                .is_some_and(|k| k.starts_with("operation_failing"))
+                && i["id"]
+                    .as_str()
+                    .is_some_and(|id| state.oblige.steps_run(id) >= 1)
+        })
+        .filter_map(|i| i["key"].as_str().map(|k| k.to_string()))
+        .collect();
+    for k in state.done.keys().filter(|k| k.starts_with("opabort:")) {
+        ops.push(format!("aborted:{}", &k["opabort:".len()..]));
+    }
+    ops.retain(|o| !state.stage.ops_asked.contains(o));
+    ops.sort();
+    let share = lost_share(plan, owned);
+    let over = owned > 0
+        && lost.len() > state.stage.lost_asked
+        && lost.len() as f64 / owned as f64 > share;
+    let reason = if over {
+        format!(
+            "own_states_lost: {} of {owned} own states held by the enemy (share {:.3} over {share:.3})",
+            lost.len(),
+            lost.len() as f64 / owned as f64
+        )
+    } else if !ops.is_empty() {
+        format!("operations_failing: {}", ops.join(", "))
+    } else {
+        return None;
+    };
+    Some((reason, ops, lost))
+}
+
+/// D10: what failed, for the stage writer: the operations failing or aborted (with the
+/// executor's note), the goal rows that do not hold, the own states lost and the measured
+/// outcomes of the executor's obliged steps (round 4, D3).
+fn failures(state: &State, plan: &Value, goals: &[Value], lost: &[i64]) -> Value {
+    let mut ops = Vec::new();
+    for (i, op) in list(plan, "operations").iter().enumerate() {
+        let id = item_id(op).unwrap_or_else(|| format!("operations[{i}]"));
+        let aborted = state.done.get(&format!("opabort:{id}")).copied();
+        let raised = state.done.get(&format!("op:{id}:judge:raised")).copied();
+        if aborted.is_none() && raised.is_none() {
+            continue;
+        }
+        ops.push(json!({"id": id,
+            "outcome": if aborted.is_some() { "aborted" } else { "failing" },
+            "aborted_at": aborted, "failing_since": raised,
+            "judge": state.op_notes.get(&format!("judge:{id}")),
+            "note": state.op_notes.get(&id)}));
+    }
+    let mut measured: Vec<Value> = state.oblige.measured.values().cloned().collect();
+    measured.sort_by_key(|r| r["hour"].as_i64().unwrap_or(0));
+    json!({"operations": ops,
+        "goals_not_done": goals.iter().filter(|g| g["holds"] != json!("true")).cloned().collect::<Vec<_>>(),
+        "own_states_lost": lost, "measured": measured})
 }
 
 struct Config {
@@ -247,9 +334,15 @@ pub(super) fn step(state: &mut State, tools: &dyn Tools, plan: &Value, now: Game
         rows.push((id, truth));
     }
     let goal_reached = state.strategy.goal.as_deref() == Some("reached");
+    // D10: the emergency triggers read the war each judgement (one read)
+    let wars = tools.call("hoi4_wars", &json!({})).unwrap_or(Value::Null);
+    let urgent = emergency(state, plan, &wars);
     let reason = match &asked {
         Some(why) => Some(format!("player_request: {why}")),
-        None => due(&rows, goal_reached).map(str::to_string),
+        None => urgent
+            .as_ref()
+            .map(|(r, _, _)| r.clone())
+            .or_else(|| due(&rows, goal_reached).map(str::to_string)),
     };
     let shown: Vec<Value> = rows
         .iter()
@@ -272,7 +365,7 @@ pub(super) fn step(state: &mut State, tools: &dyn Tools, plan: &Value, now: Game
             .join(","),
         goal_reached
     );
-    if asked.is_none() {
+    if asked.is_none() && urgent.is_none() {
         if state.stage.rest_until.is_some_and(|r| now < r) {
             return;
         }
@@ -288,7 +381,6 @@ pub(super) fn step(state: &mut State, tools: &dyn Tools, plan: &Value, now: Game
     let mut reads = Map::new();
     for (name, args) in [
         ("hoi4_overview", json!({})),
-        ("hoi4_wars", json!({})),
         ("hoi4_diplomacy_countries", json!({"limit": 200})),
     ] {
         let read = tools
@@ -296,10 +388,16 @@ pub(super) fn step(state: &mut State, tools: &dyn Tools, plan: &Value, now: Game
             .unwrap_or_else(|e| json!({"error": e.to_string()}));
         reads.insert(name.to_string(), read);
     }
+    reads.insert("hoi4_wars".to_string(), wars.clone());
+    let lost: Vec<i64> = list(&wars, "occupied_own_states")
+        .iter()
+        .filter_map(|r| r["state_id"].as_i64())
+        .collect();
+    let failed = failures(state, plan, &shown, &lost);
     let n = newest(&dir) + 1;
     let request = json!({"seq": n, "kind": STAGE_DUE, "reason": reason.clone(), "game_hour": now,
         "plan_sha256": plan_sha, "end_goal": cfg.end_goal, "goals": shown,
-        "state": Value::Object(reads)});
+        "failed": failed, "state": Value::Object(reads)});
     if write_json(&file(&dir, "request", n), &request).is_err() {
         return;
     }
@@ -307,6 +405,10 @@ pub(super) fn step(state: &mut State, tools: &dyn Tools, plan: &Value, now: Game
     state.stage.open_since = Some(now);
     state.stage.rest_until = None;
     state.stage.asked_for = Some(signature);
+    if let Some((_, ops, lost)) = urgent {
+        state.stage.lost_asked = state.stage.lost_asked.max(lost.len());
+        state.stage.ops_asked.extend(ops);
+    }
     crate::watch::feed().note(
         STAGE_DUE,
         false,

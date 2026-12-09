@@ -251,6 +251,152 @@ pub(super) fn started(state: &State, id: &str) -> bool {
     state.done.contains_key(&key(id, "prep")) && !state.done.contains_key(&key(id, "end"))
 }
 
+/// D5: how often (game hours) the abort rule reads the operations' home states.
+const ABORT_RULE_HOURS: GameHour = 6;
+
+/// D5: the done key that remembers an abort by rule (outside `op:<id>:`, so an operation the
+/// plan drops and adds again still finds it).
+pub(super) fn abort_key(id: &str) -> String {
+    format!("opabort:{id}")
+}
+
+/// D5 (c): how long (game hours) an operation aborted by rule stays out: the operation's own
+/// `patience` (days), else the plan's `war.abort_patience_days`, else its own `stall_days` (the
+/// time the plan gives its line to move), else the hold an obliged own-soil order keeps (the
+/// armies the abort freed answer the home states that long).
+fn patience(plan: &Value, op: &Value) -> GameHour {
+    let days = op["patience"]
+        .as_i64()
+        .or_else(|| plan["war"]["abort_patience_days"].as_i64())
+        .or_else(|| op["stall_days"].as_i64());
+    days.map_or_else(
+        || {
+            super::plan_oblige::deadline(plan, "high")
+                .unwrap_or(0)
+                .max(super::plan_oblige::OBLIGED_HOLD)
+        },
+        |d| d.max(0) * DAY,
+    )
+}
+
+/// D5: the own states an operation stands on: its front's and its formations' `own_states`.
+pub(super) fn core_states(op: &Value) -> Vec<i64> {
+    let mut out = ints(&op["front"]["own_states"]);
+    for f in list(op, "formations") {
+        for s in ints(&f["front"]["own_states"]) {
+            if !out.contains(&s) {
+                out.push(s);
+            }
+        }
+    }
+    out
+}
+
+/// D5 (a, b), THE ABORT RULE (c9 round 5, class C2; live1206b: operations kept their armies until
+/// the enemy's capitulation while home states were held, faults rows 18-21). A started operation
+/// the plan does not `hold` is aborted when the judge read it failing past its point of no return
+/// at `judge::ABORT_CHECKS` checks running, or when one of its core states ([`core_states`]) has
+/// been enemy-held (`hoi4_wars` occupied_own_states, since the monitor first saw it or this rule
+/// did) for longer than the high obliged deadline. The abort runs the operation's own finish
+/// path (orders cleared, echelons merged back, the armies released); the first of its
+/// `alternatives` rows ({operation, when}) whose `when` holds is started (prepares) at once.
+fn abort_by_rule(
+    state: &mut State,
+    tools: &dyn Tools,
+    plan: &Value,
+    active: &[(String, Value)],
+    wars: &Value,
+    now: GameHour,
+) -> Vec<String> {
+    let high = super::plan_oblige::deadline(plan, "high").unwrap_or(2 * DAY);
+    let occupied: Vec<(i64, String)> = list(wars, "occupied_own_states")
+        .iter()
+        .filter_map(|r| Some((r["state_id"].as_i64()?, text(&r["controller"]).to_string())))
+        .collect();
+    let mut out = Vec::new();
+    for (id, op) in active {
+        if op["hold"] == json!(true) || state.done.contains_key(&key(id, "aborted")) {
+            continue;
+        }
+        let mut why: Option<String> = None;
+        for s in core_states(op) {
+            let k = key(id, &format!("coreheld:{s}"));
+            let Some((_, by)) = occupied.iter().find(|(o, _)| *o == s) else {
+                state.done.remove(&k);
+                continue;
+            };
+            let seen = state
+                .issues
+                .open
+                .iter()
+                .filter(|i| {
+                    i["key"].as_str() == Some(&format!("{}:{s}", super::plan_oblige::SOIL_CLASS))
+                })
+                .filter_map(|i| {
+                    let d = i["first_seen"].as_str()?;
+                    let hour = d
+                        .split('.')
+                        .nth(3)
+                        .and_then(|h| h.parse().ok())
+                        .unwrap_or(0);
+                    crate::plan_predicate::date_hour(d).map(|h| h + hour)
+                })
+                .min();
+            let since = *state.done.entry(k).or_insert(now);
+            let since = seen.map_or(since, |h| h.min(since));
+            if why.is_none() && now - since > high {
+                why = Some(format!(
+                    "its own state {s} has been held by {by} for {} days, past the high deadline",
+                    (now - since) / DAY
+                ));
+            }
+        }
+        let run = state
+            .done
+            .get(&format!("op:{id}:judge:pnr"))
+            .copied()
+            .unwrap_or(0);
+        if why.is_none() && run >= judge::ABORT_CHECKS {
+            why = Some(format!(
+                "the judge read it failing past its point of no return at {run} checks running"
+            ));
+        }
+        let Some(why) = why else {
+            continue;
+        };
+        state.done.insert(key(id, "aborted"), now);
+        state.done.insert(abort_key(id), now);
+        let mut line = format!("operation {id}: aborted by rule: {why}");
+        // (b) the first alternative whose `when` holds starts without a model
+        for alt in list(op, "alternatives") {
+            let Some(next) = alt["operation"].as_str() else {
+                continue;
+            };
+            let known = list(plan, "operations")
+                .iter()
+                .any(|o| o["id"].as_str() == Some(next));
+            let out_yet = state
+                .done
+                .get(&abort_key(next))
+                .is_some_and(|at| now < at + patience(plan, alt));
+            if !known
+                || out_yet
+                || state.done.contains_key(&key(next, "end"))
+                || !holds(state, tools, &alt["when"], now)
+            {
+                continue;
+            }
+            state.done.entry(key(next, "prep")).or_insert(now);
+            line.push_str(&format!("; alternative {next} prepares"));
+            break;
+        }
+        state.op_notes.insert(id.clone(), line.clone());
+        eprintln!("[operation] {line}");
+        out.push(line);
+    }
+    out
+}
+
 /// An operation the plan no longer holds leaves no executor state (C2, c9): its steps
 /// (`op:<id>:<step>` in the done-memory, so plan_state.json too) are forgotten, so it neither
 /// reads as executing or preparing (holding lanes and reads on the war's scale) nor owns an
@@ -310,6 +456,22 @@ pub(super) fn refresh(state: &mut State, tools: &dyn Tools, plan: &Value, now: G
         publish(&state.op_owned);
         return;
     }
+    // D5: an operation that cannot win any more, or whose home states stay lost, gives its
+    // armies back by rule (no model), checked every few game hours whatever else runs (the
+    // refresh runs every tick; the operation step may not be reached in a tick)
+    let active: Vec<(String, Value)> = ops
+        .iter()
+        .enumerate()
+        .map(|(i, op)| (op_id(op, i), op.clone()))
+        .filter(|(id, _)| started(state, id))
+        .collect();
+    if !active.is_empty() && !state.skipped(now, "opabort", "rule") {
+        state.skip(now, "opabort", "rule", ABORT_RULE_HOURS);
+        let wars = tools.call("hoi4_wars", &json!({})).unwrap_or(Value::Null);
+        if !abort_by_rule(state, tools, plan, &active, &wars, now).is_empty() {
+            state.op_owned_at = None;
+        }
+    }
     // s7m (24 Nov 2026): the paused setup stays in one game hour; Panzergruppe Nord formed after
     // the first read, was not counted as the operation's, and the idle-hold step sent it back to
     // its old state with an area-defence order: its march never ended and the operation never
@@ -330,6 +492,13 @@ pub(super) fn refresh(state: &mut State, tools: &dyn Tools, plan: &Value, now: G
         let id = op_id(op, i);
         if state.done.contains_key(&key(&id, "prep")) || state.done.contains_key(&key(&id, "end")) {
             continue;
+        }
+        // D5 (c), no flip-flop: an operation aborted by rule is not entered again for its
+        // patience, unless a stage revision marks it `reenter`
+        if let Some(&at) = state.done.get(&abort_key(&id)) {
+            if now < at + patience(plan, op) && op["reenter"] != json!(true) {
+                continue;
+            }
         }
         // M3 abort before it started: the operation never prepares and owns nothing
         if !op["abort"].is_null()
@@ -420,12 +589,13 @@ pub(super) fn refresh(state: &mut State, tools: &dyn Tools, plan: &Value, now: G
         state.done.insert(key(&id, "prep"), now);
     }
     // the operation that started first keeps an army both name (a free start takes only what no
-    // running operation holds)
+    // running operation holds); an aborted one owns nothing from the abort on (D5: its finish
+    // path clears its orders when its step comes, the armies are free at once)
     let mut active: Vec<(String, &Value)> = ops
         .iter()
         .enumerate()
         .map(|(i, op)| (op_id(op, i), op))
-        .filter(|(id, _)| started(state, id))
+        .filter(|(id, _)| started(state, id) && !state.done.contains_key(&key(id, "aborted")))
         .collect();
     active.sort_by_key(|(id, _)| state.done.get(&key(id, "prep")).copied().unwrap_or(0));
     let mut owned: HashMap<String, String> = HashMap::new();
@@ -11634,7 +11804,13 @@ fn advance(
         if aborted {
             state.done.insert(key(id, "end"), now);
             state.op_owned_at = None;
-            let line = format!("operation {id}: aborted, its armies released");
+            let rule = state
+                .op_notes
+                .get(id)
+                .filter(|n| n.contains("aborted by rule"))
+                .map(|n| format!(" ({n})"))
+                .unwrap_or_default();
+            let line = format!("operation {id}: aborted, its armies released{rule}");
             state.op_notes.insert(id.to_string(), line.clone());
             return Ok(Some(line));
         }
