@@ -29,6 +29,9 @@ import time
 
 MIN_EXECUTOR_CONFIDENCE = 0.5
 TREATS = ("transient", "permanent", "wait")
+# the detector events the lesson writer is offered (monitor.py): a close for a good cause, a close
+# because the subject was lost, a recurrence, a passed deadline, a repeated refusal
+LESSON_EVENTS = ("resolved", "failed", "recurred", "overdue", "repeated")
 
 
 def store_dir(run_dir):
@@ -164,9 +167,11 @@ class LessonStore:
     # --- learning ----------------------------------------------------------------------------------
 
     def learn(self, situation, statement, outcome, evidence, scope, tried=None, executor=None, source="detector",
-              confidence=0.4):
+              confidence=0.4, bed=None):
         """Write a lesson, or confirm the one with the same situation and statement; a lesson whose
-        situation matches with the opposite outcome is contradicted."""
+        situation matches with the opposite outcome is contradicted. `bed`: the test bed the run was
+        ({"name", "preconditions"} as the bed harness states them), kept on the lesson so that a
+        lesson learned under a bed's preconditions is read with them."""
         sig = ""
         if situation.get("args") is not None:
             sig = "_" + hashlib.sha1(json.dumps(situation["args"], sort_keys=True).encode()).hexdigest()[:8]
@@ -186,9 +191,12 @@ class LessonStore:
                 if other["confidence"] < 0.15:
                     other["status"], other["status_reason"] = "retired", "contradicted by later runs"
                 self.save(other)
+        bed_row = {"run": run, "preconditions": (bed or {}).get("preconditions")} if bed else None
         if same and any(str(e).split(" ", 1)[0] == run for e in same.get("evidence") or []):
             return same  # one run confirms a lesson once: a flickering issue is not more evidence
         if same:
+            if bed_row and bed_row not in (same.get("beds") or []):
+                same.setdefault("beds", []).append(bed_row)
             same["confirmations"] = same.get("confirmations", 0) + 1
             same["confidence"] = _confirm(same.get("confidence", confidence))
             ev = same.setdefault("evidence", [])
@@ -207,6 +215,8 @@ class LessonStore:
         }
         if executor:
             lesson["executor"] = executor
+        if bed_row:
+            lesson["beds"] = [bed_row]
         return self.save(lesson)
 
     def seed(self, seed_path, overwrite=False):
@@ -280,11 +290,16 @@ def _matches(value, pl):
     return value is not None
 
 
-def lessons_from_issue(store, issue, event, run_name, plan_name=None, country=None):
+def lessons_from_issue(store, issue, event, run_name, plan_name=None, country=None, bed=None):
     """The detector's lesson writer.
 
-    - A state issue (idling, gameplay) that went past its deadline and then cleared after its lane
-      acted: what was done worked (scope run; confirmed by later runs it rises).
+    - A state issue (idling, gameplay) that went past its deadline and then closed `resolved` for a
+      fix cause (closure.FIX_CAUSES: defended, retaken, used, answered ...) after an order naming
+      its subject passed: what was done worked (scope run; confirmed by later runs it rises). A
+      close for a good cause nobody fixed (the threat moved away, the enemy was beaten) and an
+      `ended_unknown` close teach nothing.
+    - A state issue closed `failed` (its subject was lost): what was tried did not save it; the
+      failure contradicts a "worked" lesson of the same situation.
     - A state issue back a second time after it was cleared: the remedy tried does not hold.
     - An order refused with a typed cause (not a GUI or read-back failure) that later passed
       unchanged: that cause is transient for that tool (executor: retry soon, never give up).
@@ -292,6 +307,7 @@ def lessons_from_issue(store, issue, event, run_name, plan_name=None, country=No
       pass unchanged (executor: do not resend it unchanged; tell the player).
     Generic tool-use and duplicate issues write no lesson: the seeded ones cover the known forms.
     """
+    from .closure import FIX_CAUSES
     from .issue_rules import error_kind
     code = issue.get("code") or ""
     tried = "; ".join(issue.get("tried") or [])[:300]
@@ -299,17 +315,28 @@ def lessons_from_issue(store, issue, event, run_name, plan_name=None, country=No
         return repeat_lesson(store, issue, run_name)
     if issue["class"] in ("idling", "gameplay") and not code.startswith(("frame_", "game_alert")) \
             and issue.get("origin") != "log":
-        if event == "resolved" and issue.get("acts") and (issue.get("overdue") or issue.get("recurrences")):
+        if event == "resolved" and issue.get("cause") in FIX_CAUSES and issue.get("acts") and \
+                (issue.get("overdue") or issue.get("recurrences")):
             ev = (f"{run_name} {issue.get('first_seen')}..{issue.get('resolved_at')}: {issue['text'][:160]}; "
-                  f"cleared after {issue['acts']} action(s) of lane {issue.get('lane')}")
+                  f"{issue.get('cause')} after {issue['acts']} order(s) naming it, lane {issue.get('lane')}")
             return store.learn({"code": code, "when": "any"},
-                               f"{code}: cleared after the {issue.get('lane')} lane acted (see tried)",
-                               "worked", ev, f"run:{run_name}", tried=tried)
+                               f"{code}: {issue.get('cause')} after the {issue.get('lane')} lane's orders on "
+                               f"it (see tried)", "worked", ev, f"run:{run_name}", tried=tried, bed=bed)
+        if event == "failed":
+            ev = (f"{run_name} {issue.get('first_seen')}..{issue.get('resolved_at')}: {issue['text'][:160]}; "
+                  f"subject {issue.get('subject')} {issue.get('cause')} after {issue.get('acts') or 0} order(s) "
+                  f"naming it")
+            return store.learn({"code": code, "when": "any"},
+                               f"{code}: the subject was {issue.get('cause')} with this response "
+                               f"({tried[:120] or 'no order named it'}): do not prefer it again",
+                               "failed", ev, f"run:{run_name}", tried=tried or "no order named the subject",
+                               bed=bed)
         if event == "recurred" and issue.get("recurrences", 0) >= 2:
             ev = f"{run_name} {issue.get('last_seen')}: {code} back {issue['recurrences']} times: {issue['text'][:160]}"
             return store.learn({"code": code, "when": "any"},
                                f"{code} keeps coming back after it is cleared: the remedy tried does not hold "
-                               f"({tried[:120] or 'nothing logged'})", "failed", ev, f"run:{run_name}", tried=tried)
+                               f"({tried[:120] or 'nothing logged'})", "failed", ev, f"run:{run_name}", tried=tried,
+                               bed=bed)
         return None
     if code != "refusal_retried_unchanged":
         return None

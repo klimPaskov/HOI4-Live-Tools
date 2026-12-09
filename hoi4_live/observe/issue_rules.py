@@ -234,6 +234,55 @@ RULES = {
                         "the executor acted on nothing for a month while things stayed open"),
 }
 
+# What each class's subject is, so that the end of its condition has a cause (closure.py): the
+# snapshot reader of the kind says whether it was answered, lost or cannot be told.
+#   pool      a capacity of our own (a slot, factories, points, a plan row): it cannot be lost, so
+#             its condition ending means it was used
+#   state     an own state (subject: the state id)
+#   army      an army (subject: its name); group: an army group
+#   province  a battle (subject: its province)
+#   enemy     a country we fight (subject: its tag)
+# A code not listed here closes as ended_unknown and never teaches "worked". Units that can be
+# destroyed (fleets, wings, divisions) are left undeclared until a reader tells sunk from used.
+_POOL = (
+    "research_slot_idle", "military_factories_unassigned", "free_military_factories", "civilian_factories_idle",
+    "free_civilian_factories", "dockyards_unassigned", "free_dockyards", "command_power_at_cap",
+    "political_power_unspent", "decisions_available", "doctrine_affordable", "doctrines_available",
+    "special_project_idle", "special_project_available", "scientist_unassigned", "mio_traits",
+    "modify_officer_corps", "intel_no_network_abroad", "outdated_equipment_in_production",
+    "missing_equipment_production", "experience_unspent", "doctrine_track_complete", "manpower_idle",
+    "manpower_surplus", "operatives_home_only", "decryption_idle", "special_project_kind_without_facility",
+    "conscription_above_need", "officer_corps_slot_empty", "plan_row_no_line", "train_line_missing",
+    "special_project_facility_idle", "no_national_focus", "import_above_need", "air_reserve_unused",
+    "no_crypto_is_being_decrypted", "resource_deficit", "insufficient_resources", "unfulfilled_import_requests",
+    "events_open", "events_or_decisions_timeout", "doctrine_done_not_held", "checkpoint_missed",
+    "lane_due_idle", "lane_wait_outlived", "lane_silent", "read_errors",
+    # game alerts named by their own rule
+    "operative_recruitable", "no_divisions_in_training", "research_slot_available", "can_assign_field_marshal",
+)
+SUBJECT_KIND = dict({c: "pool" for c in _POOL}, **{
+    "threatened_state_undefended": "state", "own_state_enemy_held": "state",
+    "army_without_general": "army", "army_without_order": "army", "front_without_divisions": "army",
+    "offensive_at_own_state": "army", "offensive_off_line": "army", "planning_near_zero": "army",
+    "order_not_executing": "army", "army_outside_group_front": "army", "army_over_limit": "army",
+    "arrow_not_executing": "army",
+    "army_group_without_field_marshal": "group", "group_over_limit": "group",
+    "battle_reserve_waiting": "province", "battle_across_river": "province", "battle_being_lost": "province",
+    "battle_low_organisation": "province",
+    "losing_exchange": "enemy", "victory_points_flat": "enemy",
+})
+
+
+def subject_kind(code):
+    """The declared subject kind of an issue code (`game_alert:<name>` by the alert's own rule), or
+    None when the class declares none."""
+    code = str(code or "")
+    name = alert_name(code)
+    if name:
+        return SUBJECT_KIND.get(name) or SUBJECT_KIND.get(family(name))
+    return SUBJECT_KIND.get(code) or SUBJECT_KIND.get(code.split(":", 1)[0])
+
+
 # unknown codes (a game alert, a mod's alert): idling, owned by the alerts lane
 DEFAULT_RULE = ("idling", "alerts", 14, 30, "the game flags it; two weeks of a flag no rule clears is an omission")
 

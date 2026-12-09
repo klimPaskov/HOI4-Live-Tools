@@ -10,13 +10,18 @@ game dates it was first and last seen, its numbers, the executor lane or the too
 deadline (game date) with the reason for it, and a state:
 
   open       seen, nothing done about it yet
-  acted      the owning lane acted since it opened, and it is still there
-  resolved   gone (a newer read of its source no longer shows it, or a log issue stayed quiet)
-  recurring  back after it was resolved
+  acted      an order naming the issue's subject passed since it opened, and it is still there
+  resolved   gone for a good cause (closure.py: defended, retaken, used, answered, passed ...)
+  failed     gone because its subject was lost (the state fell, the army is gone, the battle lost)
+  ended_unknown  gone and the snapshot cannot tell why (or the class declares no subject)
+  recurring  back after it closed
+
+An order is credited ("acted", "tried") only when it names the issue's subject (closure.matches);
+echo rows (`issue:<key>`, a lane wait on one) fold into their parent issue.
 
 Files (in the output directory, normally the run directory):
-  issues.jsonl       append-only: one line per transition (open, acted, overdue, resolved, recurred,
-                     escalated, lesson)
+  issues.jsonl       append-only: one line per transition (open, acted, overdue, resolved, failed,
+                     ended_unknown, recurred, escalated, lesson); a close carries its `cause`
   ISSUES.md          the open issues, overdue first, one line each
   issues_open.json   the open issues for the executor (lanes to act on, rows for the player)
   issues_counts.json counters per game year and class
@@ -28,6 +33,7 @@ import os
 import time
 from collections import defaultdict, deque
 
+from . import closure
 from . import findings as findings_mod
 from . import idle_days as idle_mod
 from . import sinks as sinks_mod
@@ -159,8 +165,9 @@ class Detector:
                        tried=it["tried"][-3:])
         it["severity"] = severity if SEV_ORDER.get(severity, 3) < SEV_ORDER.get(it["severity"], 3) else it["severity"]
         it["seen"] += 1
-        if it["state"] == "resolved":
+        if closure.is_closed(it):
             it["state"], it["recurrences"], it["overdue"] = "recurring", it["recurrences"] + 1, False
+            it["cause"] = None
             days, why = R.deadline_days(code, self.at_war)
             it["first_days"], it["exec_acts_at_open"], it["stale"] = self.days, self.exec_acts, False
             it["deadline"] = date_of_days(self.days + days) if self.days is not None else None
@@ -187,11 +194,17 @@ class Detector:
             it["lesson"] = {"id": le["id"], "confidence": round(le.get("confidence", 0), 2),
                             "treat_as": ex.get("treat_as"), "advice": ex.get("advice") or le.get("statement", "")[:240]}
 
-    def resolve(self, it, why):
-        if it["state"] == "resolved":
+    def resolve(self, it, why, cause="answered"):
+        """Close an issue for a cause the caller knows (an order passed, a save was written)."""
+        self.close(it, closure.outcome_of(cause), cause, why)
+
+    def close(self, it, outcome, cause, why):
+        """Close an issue with its outcome (resolved / failed / ended_unknown) and cause; the event
+        is named after the outcome."""
+        if closure.is_closed(it):
             return
-        it["state"], it["resolved_at"] = "resolved", self.date
-        self._emit("resolved", it, why=why, acted=it["acts"] > 0, tried=it["tried"][-3:])
+        it["state"], it["cause"], it["resolved_at"] = outcome, cause, self.date
+        self._emit(outcome, it, why=why, cause=cause, acted=it["acts"] > 0, tried=it["tried"][-3:])
 
     def _set_date(self, date):
         d = game_days(date)
@@ -201,7 +214,7 @@ class Detector:
             step = d - self.days
             year = (self.date or "?")[:4]
             for it in self.issues.values():
-                if it["state"] != "resolved":
+                if not closure.is_closed(it):
                     self.counts[year][it["class"]]["open_days"] += step
             self.date, self.days = date, d
             self.idle.step(self.issues.values(), step)
@@ -211,11 +224,12 @@ class Detector:
 
     def _deadlines(self):
         for it in list(self.issues.values()):
-            if it["state"] == "resolved":
+            if closure.is_closed(it):
                 continue
             if it["origin"] == "log" and it.get("last_days", it["first_days"]) is not None and \
                     self.days - (it.get("last_days") or it["first_days"] or self.days) > QUIET_DAYS:
-                self.resolve(it, f"not seen for {QUIET_DAYS} game days")
+                # quiet is not a cause: the tool may have stopped failing or stopped being called
+                self.close(it, closure.ENDED_UNKNOWN, "quiet", f"not seen for {QUIET_DAYS} game days")
                 continue
             dl = game_days(it["deadline"]) if it.get("deadline") else None
             if dl is not None and self.days > dl and not it["overdue"]:
@@ -227,22 +241,30 @@ class Detector:
                 it["stale"] = True
                 self._emit("stale", it, acted=it["acts"] > 0)
 
-    def _acted(self, kind, key, ok):
-        kind = str(kind or "")
+    def _acted(self, action, key, ok):
+        """Credit an order to the open issues it is about: its kind belongs to the issue's lane and
+        it names the issue's subject (a pool issue names none: the lane's kind is the match). An
+        unrelated order of the same lane during the issue's life is not credit (live1206b I0215: an
+        air rebase to another state was counted as acting on a threatened state)."""
+        action = action if isinstance(action, dict) else {"kind": action}
+        kind = str(action.get("kind") or "")
         for it in self.issues.values():
-            if it["state"] == "resolved" or not it.get("lane"):
+            if closure.is_closed(it) or not it.get("lane"):
                 continue
             kinds = R.LANE_KINDS.get(it["lane"], ())
-            if any(kind.startswith(k) for k in kinds if k):
-                it["acts"] += 1
-                if len(it["tried"]) < 8:
-                    it["tried"].append(f"{'ok' if ok else 'refused'} {key[:120]}")
-                # "acted" means an order of the lane passed, not that the lane had a turn
-                if ok:
-                    it["acted_days"] = self.days
-                if ok and it["state"] == "open":
-                    it["state"] = "acted"
-                    self._emit("acted", it, action=key[:160])
+            if not closure.matches(it, action, any(kind.startswith(k) for k in kinds if k)):
+                continue
+            if ok and kind.startswith(closure.REORG_KINDS):
+                it["reorganised"] = True  # our own order made the subject's name go
+            it["acts"] += 1
+            if len(it["tried"]) < 8:
+                it["tried"].append(f"{'ok' if ok else 'refused'} {key[:120]}")
+            # "acted" means an order about it passed, not that the lane had a turn
+            if ok:
+                it["acted_days"] = self.days
+            if ok and it["state"] == "open":
+                it["state"] = "acted"
+                self._emit("acted", it, action=key[:160])
 
     # --- snapshots ------------------------------------------------------------------------
 
@@ -270,6 +292,15 @@ class Detector:
             code = str(f.get("code") or "finding")
             origin = "omission" if f.get("owner") in ("server omissions",) else "snapshot"
             if light and origin != "omission":
+                continue
+            parent = closure.echo_parent(code, f.get("subject"))
+            if parent is not None:
+                # the executor's wake row for an open issue (or a lane wait on it) coming back: the
+                # parent seen again, never a fault of its own; an echo of an issue this detector
+                # does not hold open is dropped
+                p = self.issues.get(parent)
+                if p is not None and not closure.is_closed(p):
+                    p["echoes"] = p.get("echoes", 0) + 1
                 continue
             key = f"{code}:{f.get('subject')}" if f.get("subject") else code
             sev = f.get("severity") or "medium"
@@ -302,10 +333,12 @@ class Detector:
                                  "medium", origin="snapshot", subject=k)
                 present.add(key)
         for it in list(self.issues.values()):
-            if it["state"] == "resolved" or it["key"] in present:
+            if closure.is_closed(it) or it["key"] in present:
                 continue
             if it["origin"] == "omission" or (not light and it["origin"] == "snapshot"):
-                self.resolve(it, "no longer in the " + ("wake read" if light else "snapshot"))
+                # gone from the read: the class's subject reader says why (closure.judge)
+                outcome, cause = closure.judge(it, snap, list(prev))
+                self.close(it, outcome, cause, "no longer in the " + ("wake read" if light else "snapshot"))
         if not light:
             self.overhead_ms.append(round((time.perf_counter() - t0) * 1000, 2))
 
@@ -505,9 +538,9 @@ class Detector:
         if kind.startswith("army"):
             self.exec_last_army_days = self.days
             ws = self.issues.get("war_orders_silent")
-            if ws and ws["state"] != "resolved" and status == "Verified":
+            if ws and not closure.is_closed(ws) and status == "Verified":
                 self.resolve(ws, "an army order went out")
-        self._acted(kind, key, status == "Verified")
+        self._acted(action, key, status == "Verified")
         if status == "Verified":
             self._verified("executor", "hoi4_" + kind, key)
             self._clear_refusal("executor", key)
@@ -521,7 +554,7 @@ class Detector:
         """One line of RUN/issue_outcomes.jsonl: what the executor lane did with an issue it was
         offered (acted / refused / waiting / cannot, with the lane's own reason)."""
         for it in self.issues.values():
-            if it["id"] == rec.get("id") and it["state"] != "resolved":
+            if it["id"] == rec.get("id") and not closure.is_closed(it):
                 it["lane_outcome"] = {k: rec.get(k) for k in ("outcome", "reason", "lane", "hour")}
                 if rec.get("reason"):
                     it["lane_reason"] = str(rec["reason"])[:300]
@@ -556,7 +589,7 @@ class Detector:
             return
         if self.unpaused_since is None or self.unpaused_since[0] != date:
             self.unpaused_since = (date, utc)
-            if key in self.issues and self.issues[key]["state"] != "resolved":
+            if key in self.issues and not closure.is_closed(self.issues[key]):
                 self.resolve(self.issues[key], "the date moves again")
             return
         if utc is not None and self.unpaused_since[1] is not None and utc - self.unpaused_since[1] >= 180:
@@ -592,7 +625,7 @@ class Detector:
             for k in [k for k in self.fail_streak if k[0] == actor and k[1] == tool]:
                 del self.fail_streak[k]
             fk = f"tool_failing:{tool}"
-            if fk in self.issues and self.issues[fk]["state"] != "resolved":
+            if fk in self.issues and not closure.is_closed(self.issues[fk]):
                 self.resolve(self.issues[fk], f"{tool} succeeded")
             return
         kind = R.error_kind(code)
@@ -639,14 +672,14 @@ class Detector:
     def _clear_refusal(self, actor, key):
         r = self.refusals.pop((actor, key), None)
         k = f"refusal_retried_unchanged:{actor}:{key}"
-        if r and k in self.issues and self.issues[k]["state"] != "resolved":
+        if r and k in self.issues and not closure.is_closed(self.issues[k]):
             self.issues[k]["passed_after"] = r[1]
-            self.resolve(self.issues[k], f"the order passed after {r[1]} refusals ({r[0]})")
+            self.resolve(self.issues[k], f"the order passed after {r[1]} refusals ({r[0]})", cause="passed")
 
     def _readback(self, actor, tool, key):
         k = f"readback_no_change:{tool}"
         it = self.issues.get(k)
-        n = (it["numbers"].get("times", 0) if it and it["state"] != "resolved" else 0) + 1
+        n = (it["numbers"].get("times", 0) if it and not closure.is_closed(it) else 0) + 1
         self._log_issue(k, "readback_no_change",
                         f"{tool} ({actor}) read back without the change asked ({n} time(s); last {key[:120]})",
                         "medium", {"times": n}, tool, actor=actor)
@@ -676,7 +709,7 @@ class Detector:
                             "hoi4_save", lane="saves")
         else:
             self.fail_streak[("any", "hoi4_save", "")] = 0
-            if key in self.issues and self.issues[key]["state"] != "resolved":
+            if key in self.issues and not closure.is_closed(self.issues[key]):
                 self.resolve(self.issues[key], "a save was written")
 
     def _below_history(self, tool):
@@ -691,25 +724,25 @@ class Detector:
             self._log_issue(key, "tool_below_history",
                             f"{tool} succeeds {100 * now:.0f}% in this run ({ok}/{ok + fail}) against "
                             f"{100 * hist:.0f}% in earlier runs", "medium", {"now": now, "history": hist}, tool)
-        elif key in self.issues and self.issues[key]["state"] != "resolved" and now >= hist - 0.1:
+        elif key in self.issues and not closure.is_closed(self.issues[key]) and now >= hist - 0.1:
             self.resolve(self.issues[key], "back to its usual rate")
 
     def executor_silent_check(self):
         if self.days is None or self.exec_last_days is None:
             return
-        open_idle = [i for i in self.issues.values() if i["state"] != "resolved" and i["class"] == "idling"]
+        open_idle = [i for i in self.issues.values() if not closure.is_closed(i) and i["class"] == "idling"]
         key = "executor_silent"
         if self.days - self.exec_last_days >= 30 and open_idle:
             self.raise_issue(key, "executor_silent",
                              f"the executor's last order was {self.days - self.exec_last_days:.0f} game days ago "
                              f"while {len(open_idle)} idling issue(s) stay open", "high", origin="clock")
-        elif key in self.issues and self.issues[key]["state"] != "resolved" and self.days - self.exec_last_days < 1:
+        elif key in self.issues and not closure.is_closed(self.issues[key]) and self.days - self.exec_last_days < 1:
             self.resolve(self.issues[key], "the executor acts again")
 
     # --- outputs ---------------------------------------------------------------------------------
 
     def open_issues(self):
-        rows = [i for i in self.issues.values() if i["state"] != "resolved"]
+        rows = [i for i in self.issues.values() if not closure.is_closed(i)]
         rows.sort(key=lambda i: (not i["overdue"], SEV_ORDER.get(i["severity"], 3), i["first_seen"] or ""))
         return rows
 

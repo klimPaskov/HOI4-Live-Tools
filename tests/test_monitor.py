@@ -162,11 +162,16 @@ class MonitorTest(unittest.TestCase):
         det.snapshot(snap("1940.05.15.06", [f]))
         it = det.issues["battle_reserve_waiting:Neufchateau"]
         assert it["state"] == "open" and it["seen"] == 2 and it["lane"] == "war"
-        det.snapshot(snap("1940.05.16.06", []))
-        assert it["state"] == "resolved"
+        # the battle goes on with the reserve spread: answered
+        det.snapshot(snap("1940.05.16.06", [], battles={"readable": True, "list": [{"province": "Neufchateau"}]}))
+        assert it["state"] == "resolved" and it["cause"] == "answered"
         det.flush()
         kinds = [e["event"] for e in events(str(tmp_path))]
         assert kinds == ["open", "resolved"]
+        # gone with the battle and no read of how it ended: the end has no known cause
+        det.snapshot(snap("1940.05.17.06", [f]))
+        det.snapshot(snap("1940.05.18.06", []))
+        assert it["state"] == "ended_unknown" and it["cause"] == "unreadable"
 
 
     def test_idle_dockyards_from_a_real_snapshot_go_overdue_after_a_week_at_peace(self):
