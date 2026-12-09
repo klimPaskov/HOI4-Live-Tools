@@ -166,6 +166,92 @@ pub(super) struct Oblige {
     /// D8: issue id -> (game hour the options were first offered, the options): the own-soil
     /// choices the wake carries; the default (the first) runs `choice_hours` after the offer
     pub(super) offered: HashMap<String, (GameHour, Value)>,
+    /// D3: issue id -> the step that ran and its subject's measure then, judged when the issue
+    /// closes or its next step falls due (see [`Oblige::judge`])
+    pub(super) pending: HashMap<String, Pending>,
+    /// D3: issue id -> its last measured effect (the wake's duty rows)
+    pub(super) measured: HashMap<String, Value>,
+    /// D3: own state -> the armies whose own-soil orders there were measured with no effect: a
+    /// later own-soil step on it sends another army (never the same order again unchanged)
+    pub(super) failed_with: HashMap<i64, Vec<String>>,
+}
+
+/// D3: a step that ran, waiting for its measured effect.
+#[derive(Debug, Clone)]
+pub(super) struct Pending {
+    pub(super) class: String,
+    pub(super) subject: String,
+    pub(super) step: usize,
+    pub(super) responder: String,
+    pub(super) before: Option<f64>,
+    pub(super) at: GameHour,
+}
+
+/// The closing words the executor and the monitor share (c9): the subject came good, the
+/// subject was lost, the issue ended for a cause not read.
+pub(super) const RESOLVED: &str = "resolved";
+pub(super) const FAILED: &str = "failed";
+pub(super) const ENDED_UNKNOWN: &str = "ended_unknown";
+
+/// D3: the measure of a duty's subject from the reads (higher is better) and, when the reads
+/// say the subject's matter is over, its closing word. An own state the enemy holds: 0 held, 1
+/// back in own hands (resolved). A threatened own state: the own divisions in it (resolved when
+/// it is defended or no longer threatened; failed when the enemy holds it). A losing exchange:
+/// dealt / lost of the monitor's numbers. Any other class: 0 while its issue is open. An issue
+/// gone from the open rows with no read saying why ended unknown. Pure.
+pub(super) fn measure(
+    class: &str,
+    subject: &str,
+    issue: Option<&Value>,
+    wars: &Value,
+) -> (Option<f64>, Option<&'static str>) {
+    let state: Option<i64> = subject.parse().ok();
+    let rows = |k: &str| wars[k].as_array().cloned().unwrap_or_default();
+    let held = |sid: i64| {
+        rows("occupied_own_states")
+            .iter()
+            .any(|r| r["state_id"].as_i64() == Some(sid))
+    };
+    let read = !wars["occupied_own_states"].is_null();
+    match (class, state) {
+        (SOIL_CLASS, Some(sid)) if read => {
+            if held(sid) {
+                (Some(0.0), None)
+            } else {
+                (Some(1.0), Some(RESOLVED))
+            }
+        }
+        ("threatened_state_undefended", Some(sid)) if read => {
+            if held(sid) {
+                return (Some(0.0), Some(FAILED));
+            }
+            let threats = rows("threatened_own_states");
+            match threats.iter().find(|r| r["state_id"].as_i64() == Some(sid)) {
+                Some(r) => (
+                    r["own_divisions"].as_f64(),
+                    (r["defended"] == json!(true)).then_some(RESOLVED),
+                ),
+                None => (None, Some(RESOLVED)),
+            }
+        }
+        _ => match issue {
+            None => (None, Some(ENDED_UNKNOWN)),
+            Some(i) if class == "losing_exchange" => {
+                let n = &i["numbers"];
+                let ratio = match (n["dealt"].as_f64(), n["lost"].as_f64()) {
+                    (Some(d), Some(l)) if l > 0.0 => Some(d / l),
+                    _ => None,
+                };
+                (ratio, None)
+            }
+            Some(_) => (Some(0.0), None),
+        },
+    }
+}
+
+/// The subject of an issue key (`own_state_enemy_held:66` -> `66`).
+pub(super) fn subject_of(key: &str) -> &str {
+    key.split_once(':').map_or(key, |(_, rest)| rest)
 }
 
 /// The finding class whose responder obliges the war step to retake own land.
@@ -294,6 +380,7 @@ impl Oblige {
             .retain(|id, _| live.iter().any(|i| i["id"].as_str() == Some(id.as_str())));
         let seen = &self.seen;
         self.offered.retain(|id, _| seen.contains_key(id));
+        self.measured.retain(|id, _| seen.contains_key(id));
         let mut out = Vec::new();
         for issue in live {
             let Some(id) = issue["id"].as_str() else {
@@ -336,6 +423,111 @@ impl Oblige {
 }
 
 impl Oblige {
+    /// D3: the step `duty` ran at `now`; its subject measured `before` then.
+    pub(super) fn start_measure(&mut self, duty: &Duty, before: Option<f64>, now: GameHour) {
+        let key = duty.evidence["key"].as_str().unwrap_or_default();
+        self.pending.insert(
+            duty.id.clone(),
+            Pending {
+                class: duty.class.clone(),
+                subject: subject_of(key).to_string(),
+                step: duty.step,
+                responder: duty.responder.clone(),
+                before,
+                at: now,
+            },
+        );
+    }
+
+    /// D3, MEASURED EFFECT: every step that ran is judged when its issue closes or its next step
+    /// falls due (`due`, this tick's). The record: the measure before and after, the effect
+    /// (`improved`, `not_improved`, `unknown`), the closing word when the reads say the matter is
+    /// over (resolved, failed, ended_unknown; the monitor's words) and what follows. At the
+    /// deadline a step whose subject improved holds the chain one more period (the next step
+    /// waits; the improvement is judged again then); one that did not improve lets the next step
+    /// of the chain run: never the same step again unchanged (a chain's last step is the
+    /// exception, and the record says it repeats). Returns the records and the ids held now
+    /// (their duties do not run in this tick).
+    pub(super) fn judge(
+        &mut self,
+        plan: &Value,
+        open: &[Value],
+        wars: &Value,
+        due: &[Duty],
+        now: GameHour,
+    ) -> (Vec<Value>, Vec<String>) {
+        let mut records = Vec::new();
+        let mut held = Vec::new();
+        let ids: Vec<String> = self.pending.keys().cloned().collect();
+        for id in ids {
+            let p = self.pending[&id].clone();
+            let issue = open
+                .iter()
+                .find(|i| i["id"].as_str() == Some(id.as_str()) && i["state"] != json!("resolved"));
+            let (after, word) = measure(&p.class, &p.subject, issue, wars);
+            let at_deadline = due.iter().any(|d| d.id == id);
+            // judged at the deadline, or at once when the issue is gone or the subject lost; a
+            // subject the reads call resolved while the monitor's row is still open waits for
+            // the deadline and holds the chain there
+            if !(at_deadline || issue.is_none() || word == Some(FAILED)) {
+                continue;
+            }
+            let effect = match (p.before, after) {
+                _ if word == Some(RESOLVED) => "improved",
+                _ if word == Some(FAILED) => "not_improved",
+                (Some(b), Some(a)) if a > b => "improved",
+                (Some(_), Some(_)) => "not_improved",
+                _ => "unknown",
+            };
+            let chain_len = chain(plan, &p.class, issue.and_then(|i| i["lane"].as_str())).len();
+            // an own-soil order without effect: its armies are not sent there again
+            let soil = SOIL_CLASSES.iter().any(|c| p.class.starts_with(c));
+            if soil && effect == "not_improved" && p.responder == "lane:war" {
+                if let Ok(sid) = p.subject.parse::<i64>() {
+                    let armies: Vec<String> = self
+                        .committed
+                        .iter()
+                        .filter(|(_, (s, _))| *s == sid)
+                        .map(|(a, _)| a.clone())
+                        .collect();
+                    let failed = self.failed_with.entry(sid).or_default();
+                    for a in armies {
+                        if !failed.contains(&a) {
+                            failed.push(a);
+                        }
+                    }
+                }
+            }
+            let still_open = issue.is_some() && word == Some(RESOLVED);
+            let next = if word.is_some() && !still_open {
+                "closed".to_string()
+            } else if effect == "improved" {
+                held.push(id.clone());
+                if let Some(e) = self.seen.get_mut(&id) {
+                    e.2 = now + e.3;
+                }
+                "held: the next step waits a period, the improvement judged again".to_string()
+            } else if p.step + 1 >= chain_len {
+                "the chain's last step repeats".to_string()
+            } else {
+                format!("step {} runs", p.step + 1)
+            };
+            records.push(json!({"id": id, "class": p.class, "subject": p.subject,
+                "step": p.step, "responder": p.responder, "ran_at": p.at,
+                "before": p.before, "after": after, "effect": effect, "outcome": word,
+                "next": next, "hour": now}));
+            if effect == "improved" && (word.is_none() || still_open) {
+                // judged again at the held deadline, from the measure now
+                let e = self.pending.get_mut(&id).expect("pending");
+                e.before = after;
+                e.at = now;
+            } else {
+                self.pending.remove(&id);
+            }
+        }
+        (records, held)
+    }
+
     /// Issue `id` was first seen open at `at` (a restart or a replay that knows the monitor's
     /// `first_seen`): its deadlines run from then. A known issue keeps its own.
     #[cfg(test)]
@@ -684,6 +876,8 @@ impl Oblige {
                     "done": done,
                     "default": {"responder": d.responder, "runs": runs, "does": does},
                     "options": self.offered.get(&d.id).map(|(_, o)| o.clone()),
+                    "measured": self.measured.get(&d.id).map(|r| json!({"effect": r["effect"],
+                        "before": r["before"], "after": r["after"], "next": r["next"]})),
                     "item": format!("duty:{key}"),
                     "days_open": (now - first).max(0) / DAY,
                     "todo": todo,
@@ -1208,6 +1402,41 @@ mod tests {
             o.due(&plan, &open, 0);
             assert_eq!(o.due(&plan, &open, period)[0].responder, "lane:decisions");
         }
+    }
+
+    /// D3's measure speaks the monitor's closing words: a state back in own hands is resolved,
+    /// a threatened state the enemy took failed, an issue gone with no read ended unknown.
+    #[test]
+    fn the_measure_reads_the_subject_and_closes_with_the_monitors_words() {
+        let wars = json!({"occupied_own_states": [{"state_id": 5}],
+            "threatened_own_states": [{"state_id": 7, "own_divisions": 2, "defended": false},
+                {"state_id": 8, "own_divisions": 9, "defended": true}]});
+        let open = issue("A", "x:1", "war", "high");
+        assert_eq!(
+            measure(SOIL_CLASS, "5", Some(&open), &wars),
+            (Some(0.0), None)
+        );
+        assert_eq!(
+            measure(SOIL_CLASS, "6", Some(&open), &wars),
+            (Some(1.0), Some(RESOLVED))
+        );
+        let t = "threatened_state_undefended";
+        assert_eq!(
+            measure(t, "5", Some(&open), &wars),
+            (Some(0.0), Some(FAILED))
+        );
+        assert_eq!(measure(t, "7", Some(&open), &wars), (Some(2.0), None));
+        assert_eq!(measure(t, "8", Some(&open), &wars).1, Some(RESOLVED));
+        let mut losing = issue("B", "losing_exchange:FRA", "war", "high");
+        losing["numbers"] = json!({"dealt": 50, "lost": 100});
+        assert_eq!(
+            measure("losing_exchange", "FRA", Some(&losing), &Value::Null),
+            (Some(0.5), None)
+        );
+        assert_eq!(
+            measure("plan_row_no_line", "x", None, &Value::Null),
+            (None, Some(ENDED_UNKNOWN))
+        );
     }
 
     #[test]

@@ -1215,6 +1215,109 @@ mod gate {
         );
     }
 
+    /// The run folder's issue_outcomes.jsonl rows for issue `id`, in order.
+    fn outcomes(dir: &std::path::Path, id: &str) -> Vec<Value> {
+        std::fs::read_to_string(dir.join("issue_outcomes.jsonl"))
+            .unwrap_or_default()
+            .lines()
+            .filter_map(|l| serde_json::from_str::<Value>(l).ok())
+            .filter(|r| r["id"] == json!(id))
+            .collect()
+    }
+
+    /// T15 (round 4, D3): after a step runs, its effect is measured from the next reads and
+    /// recorded with the outcome in issue_outcomes.jsonl; at the step's deadline a subject that
+    /// did not improve lets the chain's next step run. 1939.12.08.13, Ostmark (68) held:
+    /// the recorded reads keep it held, so the retake front is measured `not_improved` (0 -> 0)
+    /// and the revision (step 1) runs, never the front again. With reads where the state is
+    /// back in own hands the same step is measured `improved`, closed `resolved` (the monitor's
+    /// word), and no further step runs. Before round 4 no effect was measured or recorded and
+    /// the next step ran whatever the reads said (failed first: no `measured` row).
+    #[test]
+    fn t15_a_step_that_did_not_improve_its_subject_lets_the_next_step_run() {
+        let period = plan_oblige::deadline(&json!({}), "high").unwrap();
+        for retaken in [false, true] {
+            let mut m = load("1939.12.08.13");
+            m.plan["obliged"]["choice_hours"] = json!(0);
+            let dir =
+                std::env::temp_dir().join(format!("hoi4-t15-{}-{retaken}", std::process::id()));
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::remove_file(dir.join("issue_outcomes.jsonl")).ok();
+            m.state.issues.set_run_dir(&dir);
+            let id = text(
+                &m.state
+                    .issues
+                    .open
+                    .iter()
+                    .find(|i| i["key"] == json!("own_state_enemy_held:68"))
+                    .unwrap()["id"],
+            )
+            .to_string();
+            // the front on 66 goes in the first day
+            m.run(DAY, EVERY);
+            assert!(!duty_land_orders(&m, 68).is_empty(), "no front on 68");
+            if retaken {
+                for (tool, _, body) in m.tools.reads.iter_mut() {
+                    if tool == "hoi4_wars" {
+                        if let Some(rows) = body["occupied_own_states"].as_array_mut() {
+                            rows.retain(|r| r["state_id"] != json!(68));
+                        }
+                    }
+                }
+            }
+            // on to past the step's deadline
+            let start = m.now;
+            m.now = start + DAY + EVERY;
+            m.run(period + DAY, EVERY);
+            let rows = outcomes(&dir, &id);
+            std::fs::remove_dir_all(&dir).ok();
+            let measured: Vec<&Value> = rows
+                .iter()
+                .filter(|r| r["outcome"] == json!("measured"))
+                .collect();
+            assert!(!measured.is_empty(), "no measured row: {rows:#?}");
+            let first = measured[0];
+            assert_eq!(first["step"], json!(0), "{first}");
+            assert_eq!(first["responder"], json!("lane:war"), "{first}");
+            assert_eq!(first["before"], json!(0.0), "{first}");
+            let steps: Vec<&str> = rows
+                .iter()
+                .filter_map(|r| r["outcome"].as_str())
+                .filter(|o| o.starts_with("obliged:"))
+                .collect();
+            if retaken {
+                assert_eq!(first["effect"], json!("improved"), "{first}");
+                assert_eq!(first["closed"], json!("resolved"), "{first}");
+                // the monitor's row stays open in the replay: the chain holds, no revision
+                assert!(
+                    first["next"].as_str().unwrap().starts_with("held"),
+                    "{first}"
+                );
+                assert_eq!(steps, ["obliged:lane:war"], "{rows:#?}");
+            } else {
+                assert_eq!(first["effect"], json!("not_improved"), "{first}");
+                assert_eq!(first["after"], json!(0.0), "{first}");
+                assert!(first["closed"].is_null(), "{first}");
+                assert_eq!(first["next"], json!("step 1 runs"));
+                // the measure came at the deadline, then the revision, and no second front
+                let at = first["hour"].as_i64().unwrap();
+                assert!(at >= first["ran_at"].as_i64().unwrap() + period, "{first}");
+                assert_eq!(
+                    steps[..2],
+                    ["obliged:lane:war", "obliged:revise"],
+                    "{rows:#?}"
+                );
+                // a later own-soil step there sends another army: never the same order again
+                let orders = duty_land_orders(&m, 68);
+                let armies: Vec<&str> = orders.iter().map(|(_, a)| a.as_str()).collect();
+                let mut unique = armies.clone();
+                unique.sort();
+                unique.dedup();
+                assert_eq!(unique.len(), armies.len(), "{orders:?}");
+            }
+        }
+    }
+
     /// T13 (round 4): the war's idle rows in a war-first plan have an owner. live1206b filed
     /// `army_without_order:<army>`, `war_orders_silent` and `war_day_without_turn` under the lane
     /// `war`, which a war-first pass does not have; no lane answered them (Army 3 stood without

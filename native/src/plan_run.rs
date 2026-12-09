@@ -5550,6 +5550,12 @@ fn soil_step(
                 .committed
                 .get(name)
                 .is_some_and(|(s, until)| *s != target && now < *until)
+            // D3: an army whose order here was measured without effect is not sent here again
+            || state
+                .oblige
+                .failed_with
+                .get(&target)
+                .is_some_and(|f| f.iter().any(|a| a == name))
             // an army an obliged stop holds (or another duty's order cools) is not sent again
             || (state.war_cool.get(name).is_some_and(|until| now < *until)
                 && !state.oblige.committed.get(name).is_some_and(|(s, _)| *s == target))
@@ -5864,8 +5870,25 @@ fn issue_lanes(
     // a later tick at the same step (`Sched::input_yield`). The orders by command share the
     // tick's time budget, counted without the input sequence's own seconds.
     let mut duties = state.oblige.due(plan, &open, now);
+    let wars = if duties.is_empty() && state.oblige.pending.is_empty() {
+        Value::Null
+    } else {
+        tools.call("hoi4_wars", &json!({})).unwrap_or(Value::Null)
+    };
+    // D3: the steps that ran are judged (their issue closed, or their next step is due now); a
+    // subject that improved holds its chain a period, one that did not lets the next step run
+    if !state.oblige.pending.is_empty() {
+        let (records, held) = state.oblige.judge(plan, &open, &wars, &duties, now);
+        for r in &records {
+            state.issues.record_measure(r);
+            state
+                .oblige
+                .measured
+                .insert(text(&r["id"]).to_string(), r.clone());
+        }
+        duties.retain(|d| !held.contains(&d.id));
+    }
     if !duties.is_empty() {
-        let wars = tools.call("hoi4_wars", &json!({})).unwrap_or(Value::Null);
         plan_oblige::by_urgency(&mut duties, &wars);
     }
     let mut cheap = Duration::ZERO;
@@ -5903,6 +5926,14 @@ fn issue_lanes(
         };
         if ran && !waited {
             state.oblige.ran(&duty.id, now);
+            // D3: the subject's measure as the step ran, judged at its next deadline
+            let issue = open
+                .iter()
+                .find(|i| i["id"].as_str() == Some(duty.id.as_str()));
+            let key = text(&duty.evidence["key"]);
+            let (before, _) =
+                plan_oblige::measure(&duty.class, plan_oblige::subject_of(key), issue, &wars);
+            state.oblige.start_measure(&duty, before, now);
         }
         if input_calls() != before {
             input_used = true;
