@@ -198,6 +198,105 @@ pub(super) struct Pending {
     pub(super) responder: String,
     pub(super) before: Option<f64>,
     pub(super) at: GameHour,
+    /// when it is judged if no obliged step falls due first (idle capacity has no chain)
+    pub(super) due_at: Option<GameHour>,
+}
+
+/// Where a class's measured effect is read (round 5): a number of the monitor's own row (it
+/// reads the game again each poll), a ratio of two of them, or fields of the army the issue
+/// names in `hoi4_armies`.
+#[derive(Debug, Clone, Copy)]
+pub(super) enum Source {
+    Issue(&'static str),
+    Ratio(&'static str, &'static str),
+    Army(&'static [&'static str]),
+}
+
+/// The classes measured beyond own soil and the exchange: (class, where, higher is better).
+pub(super) const GAUGES: &[(&str, Source, bool)] = &[
+    (
+        "front_without_divisions",
+        Source::Army(&["division_count"]),
+        true,
+    ),
+    (
+        "army_without_order",
+        Source::Army(&["battle_plan_orders", "defensive_orders"]),
+        true,
+    ),
+    (
+        "province_overstacked",
+        Source::Ratio("supply", "demand"),
+        true,
+    ),
+    ("attacking_exhausted", Source::Issue("lost_worn"), false),
+    ("air_wings_without_mission", Source::Issue("wings"), false),
+    ("armies_idle_at_war", Source::Issue("divisions"), false),
+    ("special_project_idle", Source::Issue("facilities"), false),
+    ("naval_task_force_idle", Source::Issue("task_forces"), false),
+    ("dockyards_unassigned", Source::Issue("free"), false),
+    ("manpower_idle", Source::Issue("free"), false),
+    (
+        "special_project_kind_without_facility",
+        Source::Issue("free_scientists"),
+        false,
+    ),
+    ("equipment_short", Source::Issue("short"), false),
+    ("resistance_above_target", Source::Issue("states"), false),
+    ("victory_points_flat", Source::Issue("held"), true),
+];
+
+/// The classes with no number the executor's reads (and the replay's) can show: why.
+pub(super) const UNMEASURED: &[(&str, &str)] = &[
+    (
+        "battle_being_lost",
+        "the monitor's row carries no number and only the monitor reads hoi4_battles: the \
+         measure is whether its issue stays open (it ends with the battle)",
+    ),
+    (
+        "starving_hubs_low",
+        "the supply of an army is read from hoi4_supply, which the replay's moments do not \
+         hold: the measure is whether the row stays",
+    ),
+];
+
+/// Whether measuring `class` reads `hoi4_armies`.
+pub(super) fn needs_roster(class: &str) -> bool {
+    GAUGES
+        .iter()
+        .any(|(c, src, _)| class.starts_with(c) && matches!(src, Source::Army(_)))
+}
+
+/// How a class is measured, for responders.json: {"by", "read", "better"} or {"measured":
+/// "none", "why"}.
+pub(super) fn measure_note(class: &str) -> Value {
+    if class.starts_with(SOIL_CLASS) {
+        return json!({"by": "the state's controller", "read": "hoi4_wars occupied_own_states",
+            "better": "back in own hands (1 from 0)"});
+    }
+    if class.starts_with("threatened_state_undefended") {
+        return json!({"by": "own divisions in the state", "read": "hoi4_wars threatened_own_states",
+            "better": "higher; resolved when defended, failed when the enemy holds it"});
+    }
+    if class.starts_with("losing_exchange") {
+        return json!({"by": "dealt / lost", "read": "the monitor's row numbers", "better": "higher"});
+    }
+    if let Some((_, src, up)) = GAUGES.iter().find(|(c, _, _)| class.starts_with(c)) {
+        let (by, read) = match src {
+            Source::Issue(f) => (f.to_string(), "the monitor's row numbers"),
+            Source::Ratio(a, b) => (format!("{a} / {b}"), "the monitor's row numbers"),
+            Source::Army(fs) => (fs.join(" + "), "hoi4_armies, the army the issue names"),
+        };
+        return json!({"by": by, "read": read, "better": if *up { "higher" } else { "lower" }});
+    }
+    let why = UNMEASURED
+        .iter()
+        .find(|(c, _)| class.starts_with(c))
+        .map_or(
+            "no number for it in the executor's reads: the measure is whether its issue is open",
+            |(_, w)| w,
+        );
+    json!({"measured": "none", "why": why})
 }
 
 /// The closing words the executor and the monitor share (c9): the subject came good, the
@@ -217,7 +316,26 @@ pub(super) fn measure(
     subject: &str,
     issue: Option<&Value>,
     wars: &Value,
+    roster: &Value,
 ) -> (Option<f64>, Option<&'static str>) {
+    if let Some((_, src, up)) = GAUGES.iter().find(|(c, _, _)| class.starts_with(c)) {
+        let Some(i) = issue else {
+            return (None, Some(ENDED_UNKNOWN));
+        };
+        let n = &i["numbers"];
+        let v = match src {
+            Source::Issue(f) => n[*f].as_f64(),
+            Source::Ratio(a, b) => match (n[*a].as_f64(), n[*b].as_f64()) {
+                (Some(x), Some(y)) if y > 0.0 => Some(x / y),
+                _ => None,
+            },
+            Source::Army(fs) => roster["armies"].as_array().and_then(|rows| {
+                let row = rows.iter().find(|r| r["army"].as_str() == Some(subject))?;
+                Some(fs.iter().filter_map(|f| row[*f].as_f64()).sum())
+            }),
+        };
+        return (v.map(|v| if *up { v } else { -v }), None);
+    }
     let state: Option<i64> = subject.parse().ok();
     let rows = |k: &str| wars[k].as_array().cloned().unwrap_or_default();
     let held = |sid: i64| {
@@ -497,6 +615,32 @@ impl Oblige {
                 responder: duty.responder.clone(),
                 before,
                 at: now,
+                due_at: None,
+            },
+        );
+    }
+
+    /// Round 5: an idle issue's capacity was answered by `lane` at `now`; its measure is judged
+    /// when the issue closes or at `due_at`.
+    pub(super) fn start_idle_measure(
+        &mut self,
+        id: &str,
+        key: &str,
+        lane: &str,
+        before: Option<f64>,
+        now: GameHour,
+        due_at: GameHour,
+    ) {
+        self.pending.insert(
+            id.to_string(),
+            Pending {
+                class: key.split(':').next().unwrap_or(key).to_string(),
+                subject: subject_of(key).to_string(),
+                step: 0,
+                responder: format!("idle_capacity:{lane}"),
+                before,
+                at: now,
+                due_at: Some(due_at),
             },
         );
     }
@@ -515,6 +659,7 @@ impl Oblige {
         plan: &Value,
         open: &[Value],
         wars: &Value,
+        roster: &Value,
         due: &[Duty],
         now: GameHour,
     ) -> (Vec<Value>, Vec<String>) {
@@ -526,8 +671,8 @@ impl Oblige {
             let issue = open
                 .iter()
                 .find(|i| i["id"].as_str() == Some(id.as_str()) && i["state"] != json!("resolved"));
-            let (after, word) = measure(&p.class, &p.subject, issue, wars);
-            let at_deadline = due.iter().any(|d| d.id == id);
+            let (after, word) = measure(&p.class, &p.subject, issue, wars, roster);
+            let at_deadline = due.iter().any(|d| d.id == id) || p.due_at.is_some_and(|d| now >= d);
             // judged at the deadline, or at once when the issue is gone or the subject lost; a
             // subject the reads call resolved while the monitor's row is still open waits for
             // the deadline and holds the chain there
@@ -563,6 +708,8 @@ impl Oblige {
             let still_open = issue.is_some() && word == Some(RESOLVED);
             let next = if word.is_some() && !still_open {
                 "closed".to_string()
+            } else if p.due_at.is_some() {
+                "idle capacity: judged once".to_string()
             } else if effect == "improved" {
                 held.push(id.clone());
                 if let Some(e) = self.seen.get_mut(&id) {
@@ -578,7 +725,7 @@ impl Oblige {
                 "step": p.step, "responder": p.responder, "ran_at": p.at,
                 "before": p.before, "after": after, "effect": effect, "outcome": word,
                 "next": next, "hour": now}));
-            if effect == "improved" && (word.is_none() || still_open) {
+            if p.due_at.is_none() && effect == "improved" && (word.is_none() || still_open) {
                 // judged again at the held deadline, from the measure now
                 let e = self.pending.get_mut(&id).expect("pending");
                 e.before = after;
@@ -665,7 +812,8 @@ impl Oblige {
                 (
                     id.clone(),
                     json!({"class": p.class, "subject": p.subject, "step": p.step,
-                        "responder": p.responder, "before": p.before, "at": p.at}),
+                        "responder": p.responder, "before": p.before, "at": p.at,
+                        "due_at": p.due_at}),
                 )
             })
             .collect();
@@ -777,6 +925,7 @@ impl Oblige {
                 responder: responder.to_string(),
                 before: row["before"].as_f64(),
                 at,
+                due_at: row["due_at"].as_i64(),
             });
         }
         for (id, row) in rows("last") {
@@ -905,7 +1054,7 @@ pub(super) fn responder_table(plan: &Value) -> Value {
         .map(|(class, source)| {
             let (steps, end) = rows(class, chain(plan, class, None));
             let at_once = DEFAULT_CHAINS.iter().any(|(k, _)| class.starts_with(k));
-            json!({"class": class, "source": source,
+            json!({"class": class, "source": source, "measured": measure_note(class),
                 "first_step": if at_once { "at_first_sight" } else { "one_deadline_after_first_sight" },
                 "steps": steps, "repeats_last": true, "end_default": end})
         })
@@ -1578,28 +1727,40 @@ mod tests {
                 {"state_id": 8, "own_divisions": 9, "defended": true}]});
         let open = issue("A", "x:1", "war", "high");
         assert_eq!(
-            measure(SOIL_CLASS, "5", Some(&open), &wars),
+            measure(SOIL_CLASS, "5", Some(&open), &wars, &Value::Null),
             (Some(0.0), None)
         );
         assert_eq!(
-            measure(SOIL_CLASS, "6", Some(&open), &wars),
+            measure(SOIL_CLASS, "6", Some(&open), &wars, &Value::Null),
             (Some(1.0), Some(RESOLVED))
         );
         let t = "threatened_state_undefended";
         assert_eq!(
-            measure(t, "5", Some(&open), &wars),
+            measure(t, "5", Some(&open), &wars, &Value::Null),
             (Some(0.0), Some(FAILED))
         );
-        assert_eq!(measure(t, "7", Some(&open), &wars), (Some(2.0), None));
-        assert_eq!(measure(t, "8", Some(&open), &wars).1, Some(RESOLVED));
+        assert_eq!(
+            measure(t, "7", Some(&open), &wars, &Value::Null),
+            (Some(2.0), None)
+        );
+        assert_eq!(
+            measure(t, "8", Some(&open), &wars, &Value::Null).1,
+            Some(RESOLVED)
+        );
         let mut losing = issue("B", "losing_exchange:FRA", "war", "high");
         losing["numbers"] = json!({"dealt": 50, "lost": 100});
         assert_eq!(
-            measure("losing_exchange", "FRA", Some(&losing), &Value::Null),
+            measure(
+                "losing_exchange",
+                "FRA",
+                Some(&losing),
+                &Value::Null,
+                &Value::Null
+            ),
             (Some(0.5), None)
         );
         assert_eq!(
-            measure("plan_row_no_line", "x", None, &Value::Null),
+            measure("plan_row_no_line", "x", None, &Value::Null, &Value::Null),
             (None, Some(ENDED_UNKNOWN))
         );
     }

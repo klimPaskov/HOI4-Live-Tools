@@ -1544,6 +1544,71 @@ mod gate {
         assert!(out < raised, "{out} of {raised}");
     }
 
+    /// T20 (round 5, measures for more classes): every class of responders.json says how its
+    /// effect is measured (the number, where it is read, which way is better) or that it cannot
+    /// be measured and why; an obliged step on an army class reads the army back (1939.12.08.13:
+    /// the front without divisions of Panzergruppe Ost, its division count), and an idle pool the
+    /// idle capacity answered is measured from the monitor's own numbers (1940.03.07.12). Before
+    /// round 5 only own soil, threatened states and the exchange had a number (failed first:
+    /// the front's measure was 0 for an open issue, the idle answers had none).
+    #[test]
+    fn t20_more_classes_have_a_measured_effect() {
+        let table = plan_oblige::responder_table(&json!({}));
+        for row in list(&table, "classes") {
+            let m = &row["measured"];
+            assert!(
+                (m["by"].is_string() && m["read"].is_string())
+                    || (m["measured"] == json!("none") && m["why"].is_string()),
+                "{row}"
+            );
+        }
+        let gauged = |class: &str| {
+            list(&table, "classes")
+                .iter()
+                .any(|r| r["class"] == json!(class) && r["measured"]["by"].is_string())
+        };
+        assert!(gauged("front_without_divisions") && gauged("battle_being_lost") == false);
+        let rows_of = |m: &mut Moment, days: GameHour| -> Vec<Value> {
+            let dir = std::env::temp_dir().join(format!(
+                "hoi4-t20-{}-{}",
+                std::process::id(),
+                m.now
+            ));
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::remove_file(dir.join("issue_outcomes.jsonl")).ok();
+            m.state.issues.set_run_dir(&dir);
+            m.run(days, EVERY);
+            let rows: Vec<Value> = std::fs::read_to_string(dir.join("issue_outcomes.jsonl"))
+                .unwrap_or_default()
+                .lines()
+                .filter_map(|l| serde_json::from_str(l).ok())
+                .filter(|r: &Value| r["outcome"] == json!("measured"))
+                .collect();
+            std::fs::remove_dir_all(&dir).ok();
+            rows
+        };
+        let mut m = load("1939.12.08.13");
+        m.plan["obliged"]["choice_hours"] = json!(0);
+        let rows = rows_of(&mut m, 3 * DAY);
+        let front = rows
+            .iter()
+            .find(|r| r["class"] == json!("front_without_divisions"))
+            .unwrap_or_else(|| panic!("no front measure: {rows:#?}"));
+        assert!(front["before"].as_f64().is_some_and(|b| b > 0.0), "{front}");
+        let mut m = load("1940.03.07.12");
+        let period = plan_oblige::deadline(&m.plan, "medium").unwrap();
+        let rows = rows_of(&mut m, period + DAY);
+        let idle: Vec<&Value> = rows
+            .iter()
+            .filter(|r| text(&r["responder"]).starts_with("idle_capacity:"))
+            .collect();
+        assert!(!idle.is_empty(), "no idle measure: {rows:#?}");
+        assert!(
+            idle.iter().any(|r| r["before"].is_number() && r["after"].is_number()),
+            "{idle:#?}"
+        );
+    }
+
     /// T13 (round 4): the war's idle rows in a war-first plan have an owner. live1206b filed
     /// `army_without_order:<army>`, `war_orders_silent` and `war_day_without_turn` under the lane
     /// `war`, which a war-first pass does not have; no lane answered them (Army 3 stood without
