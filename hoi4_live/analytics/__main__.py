@@ -12,7 +12,7 @@
     python -m hoi4_live.analytics anomalies --store DB [--session N] [--metric ID ...] [--entity PREFIX] [--top N]
     python -m hoi4_live.analytics report --store DB --out DIR [--session N]
     python -m hoi4_live.analytics manifest FILE         (validate an experiment manifest)
-    python -m hoi4_live.analytics modlog --log GAME_LOG --map MAP.json --out DIR [--saves FOLDER] [--run-name N]
+    python -m hoi4_live.analytics modlog --log GAME_LOG --map MAP.json --out DIR [--saves FOLDER] [--run-name N] [--harness RECORD.json]
                                          (mod metric lines -> store, save evidence, report.html and CSVs in DIR)
     python -m hoi4_live.analytics saves --store DB --session N --folder FOLDER [--omni]
 
@@ -111,6 +111,7 @@ def build_parser():
     g.add_argument("--store", help="library store (default OUT/library.sqlite; OMNI maps use omni.sqlite beside)")
     g.add_argument("--run-name")
     g.add_argument("--label")
+    g.add_argument("--harness", help="the run harness's JSON record of the run's exit (cause of a non-terminal log)")
 
     v = sub.add_parser("saves", help="record a folder of save copies for a session")
     v.add_argument("--store", required=True)
@@ -127,7 +128,8 @@ def modlog(args):
     lib = args.store or os.path.join(args.out, "library.sqlite")
     conn = game_log.open_target(lib, m)
     try:
-        rep = game_log.import_game_log(conn, args.log, m, run_name=args.run_name, label=args.label)
+        rep = game_log.import_game_log(conn, args.log, m, run_name=args.run_name, label=args.label,
+                                       harness=args.harness)
         out = {"session": rep["session_id"], "store": conn.path, "summary": rep["summary"],
                "milestones": {r["name"]: r["status"] for r in rep["milestones"]}, "tests": rep["tests"],
                "points": rep["points"], "series": rep["series"], "unknown_fields": rep["unknown_fields"],

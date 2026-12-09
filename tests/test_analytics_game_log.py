@@ -217,7 +217,7 @@ class Import(unittest.TestCase):
         self.assertEqual(st["cp22"][0], "not_recorded")
         s = self.rep["summary"]
         self.assertEqual((s["end"], s["classification"], s["terminal"]), ("clean_end", "victory", True))
-        self.assertEqual(self.rep["tests"], [{"name": "close_run", "passed": True}])
+        self.assertEqual(self.rep["tests"], [{"name": "close_run", "passed": True, "settled": True}])
         self.assertEqual(self.conn.execute("SELECT status, clean FROM session").fetchone(), ("complete", 0))
 
     def test_reimport_is_idempotent(self):
@@ -309,6 +309,166 @@ class Outputs(unittest.TestCase):
             self.assertEqual(sum(1 for r in rows[1:] if r.split(",")[3] == "0"), 4)   # months 12-15 undone
         finally:
             shutil.rmtree(d, ignore_errors=True)
+
+
+def _cp(cp):
+    return {"event": {"rule": "road", "kind": "checkpoint", "where": {"cp": cp}}}
+
+
+OUT = {"field": "resolved", "values": {"1": "met", "2": "diverged", "3": "skipped"}}
+
+CONTRACT_MAP = {
+    "format": 1, "name": "qrv_contract", "player_tag": "OBSERVER",
+    "rules": [
+        {"name": "race", "match": {"prefix": "QRV race:"}, "kind_field": "kind",
+         "series": [{"kinds": ["month"], "pattern": "^glow_(?P<entity>[a-z]+)$", "id": "mod.qrv.glow",
+                     "entity_kind": "contender", "unit": "%"}],
+         "ignore": ["month"], "event_kinds": ["victory", "gone", "resist"]},
+        {"name": "road", "match": {"prefix": "QRV road:"}, "kind_field": "kind",
+         "event_kinds": ["checkpoint", "checkpoint_stalled"]}],
+    "milestones": [
+        {"name": "cp05", "class": "required", "when": _cp("05"), "outcome": OUT},
+        {"name": "cp07", "class": "required", "when": _cp("07"), "outcome": OUT},
+        {"name": "cp08", "class": "required", "when": _cp("08"), "outcome": OUT},
+        {"name": "cp09", "class": "required", "when": _cp("09"), "outcome": OUT,
+         "stalled": {"event": {"rule": "road", "kind": "checkpoint_stalled", "where": {"cp": "09"}}}},
+        {"name": "cp06", "class": "conditional", "when": _cp("06"), "outcome": OUT,
+         "condition": {"milestone": "cp05", "status": "met"}},
+        {"name": "cp17", "class": "conditional", "when": _cp("17"), "outcome": OUT,
+         "condition": {"milestone": "cp07", "status": "met"}},
+        {"name": "cp10", "class": "conditional", "when": _cp("10"), "outcome": OUT,
+         "window": {"from": "1801.6.1", "to": "1802.3.1"},
+         "condition": {"every": [
+             {"not": {"event": {"rule": "road", "kind": "checkpoint", "where": {"cp": "05"}}, "before": "1802.3.1"}},
+             {"not": {"event": {"rule": "race", "kind": "gone", "where": {"who": "p"}}, "before": "1802.3.1"}}]}},
+        {"name": "cp19", "class": "conditional", "when": _cp("19"), "outcome": OUT,
+         "condition": {"not": {"event": {"rule": "race", "kind": "gone", "where": {"who": "q"}},
+                               "before": "1805.6.1"}}},
+        {"name": "glow_at", "class": "required", "untested": ["six subjects: not logged"],
+         "when": {"threshold": {"metric": "mod.qrv.glow", "entity": "contender:p", "op": ">=", "value": 50},
+                  "at": "1802.1"}},
+        {"name": "glow_later", "class": "required",
+         "when": {"threshold": {"metric": "mod.qrv.glow", "entity": "contender:p", "op": ">=", "value": 50},
+                  "at": "1806.1"}},
+        {"name": "front_a", "class": "required", "window": {"from": "1801.3.1", "to": "1802.3.1"},
+         "when": {"event": {"rule": "road", "kind": "front", "where": {"key": "a"}}}},
+        {"name": "front_b", "class": "required", "window": {"from": "1802.6.1", "to": "1803.12.1"},
+         "when": {"event": {"rule": "road", "kind": "front", "where": {"key": "b"}}}},
+        {"name": "resist", "class": "required", "untested": ["becomes a subject: not logged"],
+         "when": {"event": {"rule": "race", "kind": "resist"}, "before": "1806.1.1"}},
+        {"name": "late", "class": "required", "when": _cp("30")},
+        {"name": "cp11", "class": "required", "outcome": OUT,
+         "when": {"any": [_cp("11"), {"event": {"rule": "road", "kind": "front", "where": {"key": "c"}}}]}}],
+    "end": {"event": {"rule": "race", "kind": "victory"}},
+    "tests": [{"name": "no_early_victory", "untested": ["a part"],
+               "when": {"not": {"event": {"rule": "race", "kind": "victory"}, "before": "1807.1.1"}}}],
+}
+
+
+def contract_log(path, end=False):
+    """Months 1801.01 .. 1803.03 (no end line unless end)."""
+    log = Log()
+    for m in range(27):
+        y, mo = 1801 + m // 12, m % 12 + 1
+        d = "%d.%02d.01.12" % (y, mo)
+        log.add(d, "QRV race: kind=month month=%d glow_p=%d" % (m, 30 + m))
+        if m == 3:
+            log.add(d, "QRV road: kind=front key=a")
+        if m == 2:
+            log.add(d, "QRV road: kind=checkpoint cp=07 resolved=2")
+            log.add(d, "QRV road: kind=checkpoint cp=08 resolved=3")
+        if m == 4:
+            log.add(d, "QRV race: kind=gone who=p month=4")
+        if m == 6:
+            log.add(d, "QRV road: kind=checkpoint_stalled cp=09")
+            log.add(d, "QRV road: kind=checkpoint cp=11 resolved=2")
+        if m == 7:
+            log.add(d, "QRV road: kind=front key=c")
+        if m == 14:
+            log.add(d, "QRV road: kind=checkpoint cp=05 resolved=1")
+        if m == 16:
+            log.add(d, "QRV road: kind=checkpoint cp=06 resolved=1")
+            log.add(d, "QRV race: kind=resist step=refuse")
+    if end:
+        log.add("1803.03.02.12", "QRV race: kind=victory winner=p")
+    return _write(path, log.text())
+
+
+class Contract(unittest.TestCase):
+    """Outcomes, stalls, conditions on other milestones and on absent lines, values at a date, pending parts of a
+    non-terminal log, untested parts, and the harness record as the cause of a non-terminal log."""
+
+    def setUp(self):
+        self.dir = tempfile.mkdtemp()
+        self.conn = open_omni(os.path.join(self.dir, "library.sqlite"), role="analyst")
+
+    def tearDown(self):
+        self.conn.close()
+        shutil.rmtree(self.dir, ignore_errors=True)
+
+    def _run(self, end=False, harness=None, name="run"):
+        path = contract_log(os.path.join(self.dir, name, "game.log"), end=end)
+        rep = game_log.import_game_log(self.conn, path, CONTRACT_MAP, harness=harness)
+        return rep, {r["name"]: r for r in rep["milestones"]}
+
+    def test_outcomes_are_reported_apart_from_met(self):
+        _rep, st = self._run()
+        self.assertEqual([st[n]["status"] for n in ("cp05", "cp07", "cp08")], ["met", "diverged", "skipped"])
+        self.assertEqual((st["cp07"]["resolved"], st["cp08"]["resolved"]), ("2", "3"))
+        self.assertEqual(st["cp11"]["status"], "diverged")       # the earliest line of an any decides
+        self.assertEqual((st["cp09"]["status"], st["cp09"]["reason"], st["cp09"]["date"]),
+                         ("skipped", "stalled", "1801.07.01.12"))
+
+    def test_conditions_on_other_milestones_and_on_absent_lines(self):
+        _rep, st = self._run()
+        self.assertEqual((st["cp06"]["applicable"], st["cp06"]["status"]), (True, "met"))   # cp05 met
+        self.assertEqual((st["cp17"]["applicable"], st["cp17"]["status"]), (False, "not_applicable"))  # diverged
+        self.assertEqual((st["cp10"]["applicable"], st["cp10"]["status"]), (False, "not_applicable"))  # p gone
+        # no q gone line yet, and the log has not reached 1805.6.1: the condition is not settled
+        self.assertEqual((st["cp19"]["applicable"], st["cp19"]["status"]), ("pending", "pending"))
+
+    def test_value_at_a_dated_line(self):
+        _rep, st = self._run()
+        self.assertEqual((st["glow_at"]["status"], st["glow_at"]["date"]), ("missing", "1802.01.01.12"))  # 42 < 50
+        self.assertEqual(st["glow_at"]["untested"], ["six subjects: not logged"])
+        self.assertEqual(st["glow_later"]["status"], "pending")      # 1806.01 not reached yet
+
+    def test_windows_and_pending_parts_of_a_non_terminal_log(self):
+        rep, st = self._run(harness={"cause": "hang", "minutes": 30})
+        self.assertEqual(st["front_a"]["status"], "met")
+        self.assertEqual(st["front_b"]["status"], "pending")          # window to 1803.12.1 not reached
+        self.assertEqual(st["late"]["status"], "pending")
+        self.assertEqual(st["resist"]["status"], "met")
+        s = rep["summary"]
+        self.assertEqual((s["end"], s["terminal"], s["cause"]), ("non_terminal", False, "hang"))
+        self.assertEqual(s["harness"], {"cause": "hang", "minutes": 30})
+        self.assertEqual(rep["tests"], [{"name": "no_early_victory", "passed": True, "settled": False,
+                                         "untested": ["a part"]}])
+        rep2, _st = self._run(name="run2")
+        self.assertEqual(rep2["summary"]["cause"], "no_harness_record")
+
+    def test_a_terminal_log_settles_everything(self):
+        rep, st = self._run(end=True)
+        self.assertEqual((rep["summary"]["end"], rep["summary"]["cause"]), ("clean_end", None))
+        self.assertEqual([st[n]["status"] for n in ("front_b", "late", "glow_later")], ["missing"] * 3)
+        self.assertEqual((st["cp19"]["applicable"], st["cp19"]["status"]), (True, "missing"))
+        self.assertEqual(self.conn.execute("SELECT status FROM session").fetchone()[0], "complete")
+
+    def test_map_checks(self):
+        bad = json.loads(json.dumps(CONTRACT_MAP))
+        bad["milestones"][0]["outcome"] = {"field": "resolved", "values": {"1": "won"}}
+        bad["milestones"][8]["when"]["before"] = "1802.1.1"
+        bad["milestones"][9]["when"]["at"] = "1806"
+        bad["milestones"][10]["outcome"] = OUT
+        bad["milestones"][11]["when"] = {"not": _cp("40")}
+        bad["milestones"][11]["outcome"] = OUT
+        with self.assertRaises(game_log.MapError) as cm:
+            game_log.compile_map(bad)
+        msg = str(cm.exception)
+        for part in ("milestones[0].outcome", "milestones[8].when.at", "milestones[9].when.at",
+                     "milestones[11].outcome: needs an event"):
+            self.assertIn(part, msg)
+
 
 
 if __name__ == "__main__":
