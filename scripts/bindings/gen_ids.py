@@ -16,6 +16,16 @@ import os
 import re
 import sys
 
+
+def _dump(obj, path, **kw):
+    with open(path, "w") as f:
+        json.dump(obj, f, **kw)
+
+
+def _load(path):
+    with open(path) as f:
+        return json.load(f)
+
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 import anchors as A  # noqa: E402
@@ -82,8 +92,8 @@ def main():
     ix = I.ImageIndex(img)
     R = A.Resolver(img, ix)
     acc = load_accepted(args.accepted)
-    cov = json.load(open(os.path.join(args.root, COVERAGE)))
-    lay = json.load(open(os.path.join(args.root, LAYOUT)))["image"]
+    cov = _load(os.path.join(args.root, COVERAGE))
+    lay = _load(os.path.join(args.root, LAYOUT))["image"]
     base = img.base
     problems = []
 
@@ -108,7 +118,8 @@ def main():
                     "row": "img.%s.vt.%s" % (key, name)})
 
     # -- command classes and operations --------------------------------------------------------------------------
-    src = open(os.path.join(args.root, "inproc/core/cmd2.c")).read()
+    with open(os.path.join(args.root, "inproc/core/cmd2.c")) as f:
+        src = f.read()
     op_class = dict(re.findall(r'\{"[a-z0-9_]+", "([a-z0-9_.]+)", "([CN][A-Za-z0-9_]+)"', src))
     classes = {}
     for rid, (val, _v, ev) in acc.items():
@@ -173,20 +184,20 @@ def main():
         ops.append(rec)
     for c in classes.values():
         c["tools"] = ["command:" + o for o in sorted(c["ops"])] or ["command-class:" + c["class"]]
-    json.dump({"schema": "hoi4-bindings-members/1", "family": "image_vtable",
+    _dump({"schema": "hoi4-bindings-members/1", "family": "image_vtable",
                "generated_from": "native/layouts coverage + reference build", "members": vts},
-              open(os.path.join(out, "image_vtables.json"), "w"), indent=1)
-    json.dump({"schema": "hoi4-bindings-members/1", "family": "command_class",
+              os.path.join(out, "image_vtables.json"), indent=1)
+    _dump({"schema": "hoi4-bindings-members/1", "family": "command_class",
                "members": sorted(classes.values(), key=lambda c: c["class"])},
-              open(os.path.join(out, "command_classes.json"), "w"), indent=1)
-    json.dump({"schema": "hoi4-bindings-members/1", "family": "command_op", "members": ops},
-              open(os.path.join(out, "command_ops.json"), "w"), indent=1)
+              os.path.join(out, "command_classes.json"), indent=1)
+    _dump({"schema": "hoi4-bindings-members/1", "family": "command_op", "members": ops},
+              os.path.join(out, "command_ops.json"), indent=1)
     lt = {}
     for key, e in cov["image"].items():
         lt[key] = sorted(set(t for t in (tool_of(u) for u in e.get("used", [])) if t))
-    json.dump({"schema": "hoi4-bindings-members/1", "family": "layout_tools",
+    _dump({"schema": "hoi4-bindings-members/1", "family": "layout_tools",
                "what": "layout key -> runtime source files that read it (from the layout coverage)", "members": lt},
-              open(os.path.join(out, "layout_tools.json"), "w"), indent=1, sort_keys=True)
+              os.path.join(out, "layout_tools.json"), indent=1, sort_keys=True)
     print("image vtables %d, command classes %d, command ops %d" % (len(vts), len(classes), len(ops)))
     for p in problems:
         print("PROBLEM", p)

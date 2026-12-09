@@ -14,6 +14,7 @@ columns are a legacy row id and an address); a disagreement is reported, never w
 Writes <out>/bindings-<build id>.json and <out>/report-<build id>.md. Exit 0 when every id is pinned, 2 otherwise.
 """
 import argparse
+import fnmatch
 import json
 import os
 import shlex
@@ -21,6 +22,16 @@ import subprocess
 import sys
 import tempfile
 import time
+
+
+def _dump(obj, path, **kw):
+    with open(path, "w") as f:
+        json.dump(obj, f, **kw)
+
+
+def _load(path):
+    with open(path) as f:
+        return json.load(f)
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
@@ -36,12 +47,14 @@ def load_accepted(path):
     """legacy row id or binding id -> int value"""
     out = {}
     if path.endswith(".json"):
-        d = json.load(open(path))
+        d = _load(path)
         for i, r in d.get("bindings", {}).items():
             if r.get("value") is not None and r.get("verdict") == "pinned":
                 out[i] = int(r["value"], 0)
         return out
-    for line in open(path):
+    with open(path) as f:
+        lines = f.read().splitlines()
+    for line in lines:
         if line.startswith("#"):
             continue
         r = line.rstrip("\n").split("\t")
@@ -81,8 +94,9 @@ def compare(bindings, results, accepted):
             "accepted_rows_not_bound": rows_not_bound}
 
 
-def run_stage2(cmd, binary, bindings, results, out_dir, build):
-    pending = [b for b in bindings if results[b["id"]]["verdict"] != "pinned"]
+def run_stage2(cmd, binary, bindings, results, out_dir, build, ask=()):
+    pending = [b for b in bindings if results[b["id"]]["verdict"] != "pinned"
+               or any(fnmatch.fnmatch(b["id"], p) for p in ask)]
     if not pending:
         return {}, "nothing pending"
     req = {"binary": os.path.abspath(binary), "build_id": build,
@@ -91,13 +105,13 @@ def run_stage2(cmd, binary, bindings, results, out_dir, build):
            "resolved": {i: r["value"] for i, r in results.items() if r.get("verdict") == "pinned"}}
     with tempfile.TemporaryDirectory() as td:
         rq, an = os.path.join(td, "request.json"), os.path.join(td, "answer.json")
-        json.dump(req, open(rq, "w"), indent=1)
+        _dump(req, rq, indent=1)
         t = time.time()
         p = subprocess.run(shlex.split(cmd) + [rq, an], stdout=sys.stderr, stderr=sys.stderr)
         took = time.time() - t
         if p.returncode != 0 or not os.path.exists(an):
             return {}, "stage 2 hook failed (exit %d, %.0f s)" % (p.returncode, took)
-        ans = json.load(open(an))
+        ans = _load(an)
     return ans.get("candidates", {}), "stage 2 hook answered %d of %d ids in %.0f s" % (
         len(ans.get("candidates", {})), len(pending), took)
 
@@ -109,6 +123,9 @@ def main(argv=None):
     ap.add_argument("--bindings", default=os.path.join(ROOT, "native", "bindings"))
     ap.add_argument("--accepted", action="append", default=[])
     ap.add_argument("--stage2", default=os.environ.get("HOI4_BINDINGS_STAGE2"))
+    ap.add_argument("--stage2-ask", action="append", default=[], metavar="PATTERN",
+                    help="also send pinned ids matching this pattern to stage 2 (a cross-check: answers that disagree "
+                         "with stage 1 make the id ambiguous)")
     ap.add_argument("--label", default=None, help="game version label for the report, e.g. 1.20.1.0")
     args = ap.parse_args(argv)
     t0 = time.time()
@@ -129,7 +146,8 @@ def main(argv=None):
     build = img.uuid or img.sha256()[:16]
     stage2_note = "not run (no hook given)"
     if args.stage2:
-        answers, stage2_note = run_stage2(args.stage2, args.binary, bindings, results, args.out, build)
+        answers, stage2_note = run_stage2(args.stage2, args.binary, bindings, results, args.out, build,
+                                           args.stage2_ask)
         if answers:
             results = engine.resolve_all(bindings, img, ix, answers)
     t2 = time.time()

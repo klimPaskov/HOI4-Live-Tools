@@ -14,6 +14,11 @@ import re
 
 from anchors import Missing, Resolver, STAGE2, h
 
+
+def _load(path):
+    with open(path) as f:
+        return json.load(f)
+
 SCHEMA_IDS = "hoi4-bindings-ids/1"
 SCHEMA_FAMILY = "hoi4-bindings-family/1"
 KINDS = ("vtable", "function", "global", "slot", "field", "type_id")
@@ -76,7 +81,7 @@ def load_bindings(root):
     ids_dir = os.path.join(root, "ids")
     for fn in sorted(os.listdir(ids_dir)):
         if fn.endswith(".json"):
-            d = json.load(open(os.path.join(ids_dir, fn)))
+            d = _load(os.path.join(ids_dir, fn))
             assert d.get("schema") == SCHEMA_IDS, fn
             for b in d["bindings"]:
                 b = dict(b)
@@ -85,15 +90,15 @@ def load_bindings(root):
     fam_dir = os.path.join(root, "families")
     for fn in sorted(os.listdir(fam_dir)):
         if fn.endswith(".json"):
-            fam = json.load(open(os.path.join(fam_dir, fn)))
+            fam = _load(os.path.join(fam_dir, fn))
             assert fam.get("schema") == SCHEMA_FAMILY, fn
-            mem = json.load(open(os.path.join(root, fam["members"])))["members"]
+            mem = _load(os.path.join(root, fam["members"]))["members"]
             for b in expand_family(fam, mem):
                 b["group"] = fam["family"]
                 out.append(b)
     lt_path = os.path.join(root, "members", "layout_tools.json")
     if os.path.exists(lt_path):
-        lt = json.load(open(lt_path))["members"]
+        lt = _load(lt_path)["members"]
         for b in out:
             key = (b.get("legacy") or {}).get("layout_key")
             if key and key in lt:
