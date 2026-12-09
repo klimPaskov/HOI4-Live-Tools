@@ -5328,6 +5328,16 @@ fn obliged_step(
             // its land order needs the input another duty has in this tick: it stays due at
             // its step and has the input in a later tick (nothing was sent or committed)
             Soil::Waits => return Ok((false, None)),
+            // D8: the options are offered and the choice window is open: the duty keeps its
+            // step (nothing was sent); a first offer or a refused choice is said once
+            Soil::Offered(l) => {
+                let said = state.oblige.last.get(&duty.id).map(|(_, o, _)| o.clone());
+                let l = l.filter(|l| said.as_ref() != Some(l));
+                if let Some(l) = &l {
+                    state.oblige.note_outcome(&duty.id, &duty.responder, l, now);
+                }
+                return Ok((false, l));
+            }
             Soil::Acted(l) => Some(l),
             Soil::Nothing => None,
         }
@@ -5466,6 +5476,19 @@ fn soil_step(
         return Ok(Soil::Nothing);
     };
     let held = duty.class.starts_with(plan_oblige::SOIL_CLASS);
+    // D8: the options were offered and the player's choice window is still open with no choice:
+    // nothing to read or send until a choice arrives or the window closes
+    let choice = plan_oblige::soil_choice(plan, duty);
+    let window = plan_oblige::choice_hours(plan);
+    if choice.is_none()
+        && state
+            .oblige
+            .offered
+            .get(&duty.id)
+            .is_some_and(|(at, _)| now < at + window)
+    {
+        return Ok(Soil::Offered(None));
+    }
     // the input of this tick went to a more urgent duty: a land order that needs it waits whole
     // (no army committed, no air sent without it) for its own input turn
     let land_tool = if held {
@@ -5473,9 +5496,6 @@ fn soil_step(
     } else {
         "hoi4_army_move"
     };
-    if waits_for_input(state, land_tool) {
-        return Ok(Soil::Waits);
-    }
     let me = match plan["war"]["me"].as_str() {
         Some(t) => t.to_string(),
         None => text(&tools.call("hoi4_overview", &json!({}))?["player"]).to_string(),
@@ -5534,9 +5554,62 @@ fn soil_step(
             || (state.war_cool.get(name).is_some_and(|until| now < *until)
                 && !state.oblige.committed.get(name).is_some_and(|(s, _)| *s == target))
     };
-    let Some((army, _)) = plan_oblige::nearest_army(&roster, &pos, target, &beside, &skip) else {
+    // D8: the options are the armies the order invariants allow (`skip`), nearest first; the
+    // executor's default is the first. A choice the invariants refuse is no choice.
+    let ranked = plan_oblige::ranked_armies(&roster, &pos, target, &beside, &skip);
+    let Some((default, _)) = ranked.first().cloned() else {
         return Ok(Soil::Nothing);
     };
+    let first_offer = !state.oblige.offered.contains_key(&duty.id);
+    let offered_at = state
+        .oblige
+        .offered
+        .get(&duty.id)
+        .map_or(now, |(at, _)| *at);
+    let does = if held { "front and execute" } else { "move in" };
+    let options: Vec<Value> = ranked
+        .iter()
+        .take(plan_oblige::SOIL_OPTIONS)
+        .map(|(a, d)| {
+            json!({"army": a, "does": does, "distance": d.round(),
+            "choose": {"obliged": {"choices": {text(&duty.evidence["key"]): a}}}})
+        })
+        .collect();
+    let wings = tools
+        .call("hoi4_air", &json!({}))
+        .map(|air| plan_oblige::soil_wings(&air, 4))
+        .unwrap_or_default();
+    let offer = json!({"armies": options, "air": {"air_superiority": wings.0, "cas": wings.1},
+        "default": default, "default_at": offered_at + window});
+    state
+        .oblige
+        .offered
+        .insert(duty.id.clone(), (offered_at, offer));
+    let refused = choice
+        .as_ref()
+        .filter(|c| !ranked.iter().any(|(a, _)| a == *c));
+    let army = match &choice {
+        Some(c) if refused.is_none() => c.clone(),
+        _ if now < offered_at + window => {
+            return Ok(Soil::Offered(Some(match refused {
+                Some(c) => format!(
+                    "own soil {target}: choice {c} refused by the order invariants; \
+                     default {default} at hour {}",
+                    offered_at + window
+                ),
+                None if first_offer => format!(
+                    "own soil {target}: {} options offered, default {default} at hour {}",
+                    ranked.len().min(plan_oblige::SOIL_OPTIONS),
+                    offered_at + window
+                ),
+                None => return Ok(Soil::Offered(None)),
+            })));
+        }
+        _ => default,
+    };
+    if waits_for_input(state, land_tool) {
+        return Ok(Soil::Waits);
+    }
     let released = state.op_owned.get(&army).cloned();
     release_from_operation(state, &army, now);
     state
@@ -5576,9 +5649,9 @@ fn soil_step(
     state
         .war_cool
         .insert(army.clone(), now + plan_oblige::OBLIGED_HOLD);
-    // the air over the state: the wings standing by
-    if let Ok(air) = tools.call("hoi4_air", &json!({})) {
-        let (fighters, cas) = plan_oblige::soil_wings(&air, 4);
+    // the air over the state: the wings standing by (the offer's)
+    {
+        let (fighters, cas) = wings;
         for (mission, wings) in [("air_superiority", fighters), ("cas", cas)] {
             if wings.is_empty() {
                 continue;
@@ -5600,8 +5673,13 @@ fn soil_step(
         .filter(|op| !op.starts_with("volunteers:"))
         .map(|op| format!(" (released from {op})"))
         .unwrap_or_default();
+    let by = if choice.as_deref() == Some(army.as_str()) {
+        " (the player's choice)"
+    } else {
+        " (default)"
+    };
     Ok(Soil::Acted(format!(
-        "own soil {target}: {army}{from}: {}",
+        "own soil {target}: {army}{from}{by}: {}",
         said.join("; ")
     )))
 }
@@ -5632,6 +5710,8 @@ enum Soil {
     Waits,
     /// no state or no army to act on (the war lane, if any, answers instead)
     Nothing,
+    /// D8: options offered, the player's choice window open; the line to say, if new
+    Offered(Option<String>),
 }
 
 /// While the tick's input belongs to another duty (`Sched::input_yield`), whether an order of

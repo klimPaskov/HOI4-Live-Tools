@@ -163,6 +163,9 @@ pub(super) struct Oblige {
     pub(super) last: HashMap<String, (String, String, GameHour)>,
     /// the wake's idle items as the alert pass last composed them (see [`compose_wake`])
     pub(super) idle_rows: Vec<Value>,
+    /// D8: issue id -> (game hour the options were first offered, the options): the own-soil
+    /// choices the wake carries; the default (the first) runs `choice_hours` after the offer
+    pub(super) offered: HashMap<String, (GameHour, Value)>,
 }
 
 /// The finding class whose responder obliges the war step to retake own land.
@@ -289,6 +292,8 @@ impl Oblige {
             .collect();
         self.seen
             .retain(|id, _| live.iter().any(|i| i["id"].as_str() == Some(id.as_str())));
+        let seen = &self.seen;
+        self.offered.retain(|id, _| seen.contains_key(id));
         let mut out = Vec::new();
         for issue in live {
             let Some(id) = issue["id"].as_str() else {
@@ -678,6 +683,7 @@ impl Oblige {
                     "step": d.step,
                     "done": done,
                     "default": {"responder": d.responder, "runs": runs, "does": does},
+                    "options": self.offered.get(&d.id).map(|(_, o)| o.clone()),
                     "item": format!("duty:{key}"),
                     "days_open": (now - first).max(0) / DAY,
                     "todo": todo,
@@ -817,6 +823,7 @@ pub(super) fn army_of(evidence: &Value, battles: &Value, roster: &Value) -> Opti
 /// (hoi4_armies: `states` {state: divisions}, `main_state`), by the nearest state the army has
 /// divisions in (`pos`: state -> map position; a state beside the target, `beside`, counts as
 /// distance zero). `skip` names the armies that may not answer. Pure.
+#[cfg(test)]
 pub(super) fn nearest_army(
     roster: &Value,
     pos: &HashMap<i64, (f64, f64)>,
@@ -824,6 +831,21 @@ pub(super) fn nearest_army(
     beside: &[i64],
     skip: &dyn Fn(&str) -> bool,
 ) -> Option<(String, f64)> {
+    ranked_armies(roster, pos, target, beside, skip)
+        .into_iter()
+        .next()
+}
+
+/// Every army that may answer an own-soil duty on `target` (fielded, not skipped by the order
+/// invariants `skip` encodes), nearest first, the larger first at equal distance: the options
+/// of D8 and, first, the executor's default. Pure.
+pub(super) fn ranked_armies(
+    roster: &Value,
+    pos: &HashMap<i64, (f64, f64)>,
+    target: i64,
+    beside: &[i64],
+    skip: &dyn Fn(&str) -> bool,
+) -> Vec<(String, f64)> {
     let at = pos.get(&target).copied();
     let dist = |s: i64| -> Option<f64> {
         if s == target || beside.contains(&s) {
@@ -833,8 +855,10 @@ pub(super) fn nearest_army(
         let (tx, tz) = at?;
         Some(((x - tx).powi(2) + (z - tz).powi(2)).sqrt())
     };
-    roster["armies"]
-        .as_array()?
+    let mut out: Vec<(String, f64, i64)> = roster["armies"]
+        .as_array()
+        .map(Vec::as_slice)
+        .unwrap_or(&[])
         .iter()
         .filter(|a| a["division_count"].as_i64().unwrap_or(0) > 0)
         .filter_map(|a| {
@@ -866,8 +890,36 @@ pub(super) fn nearest_army(
                 )
             })
         })
-        .min_by(|x, y| x.1.total_cmp(&y.1).then(y.2.cmp(&x.2)))
-        .map(|(n, d, _)| (n, d))
+        .collect();
+    out.sort_by(|x, y| x.1.total_cmp(&y.1).then(y.2.cmp(&x.2)));
+    out.into_iter().map(|(n, d, _)| (n, d)).collect()
+}
+
+/// How many armies an own-soil duty offers the player (D8).
+pub(super) const SOIL_OPTIONS: usize = 3;
+/// D8: how long (game hours) an own-soil duty waits for the player's choice among its options
+/// before the executor runs its default (the plan's `obliged.choice_hours`; 0 = at once).
+pub(super) const CHOICE_HOURS: GameHour = 12;
+
+pub(super) fn choice_hours(plan: &Value) -> GameHour {
+    plan["obliged"]["choice_hours"]
+        .as_i64()
+        .map_or(CHOICE_HOURS, |h| h.max(0))
+}
+
+/// D8: the player's choice for a duty: the plan's `obliged.choices` keyed by the issue's key
+/// (`own_state_enemy_held:66`) or id, an army name (`"Army 3"`) or `{"army": name}`.
+pub(super) fn soil_choice(plan: &Value, duty: &Duty) -> Option<String> {
+    let choices = &plan["obliged"]["choices"];
+    let key = duty.evidence["key"].as_str().unwrap_or_default();
+    let c = if choices[key].is_null() {
+        &choices[duty.id.as_str()]
+    } else {
+        &choices[key]
+    };
+    c.as_str()
+        .or_else(|| c["army"].as_str())
+        .map(str::to_string)
 }
 
 /// The wings an own-soil duty sends over its state (hoi4_air `wings`): (fighters for air

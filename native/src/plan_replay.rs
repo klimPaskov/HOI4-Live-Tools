@@ -664,6 +664,8 @@ mod gate {
     #[test]
     fn t4_every_threatened_undefended_state_is_covered_and_held_states_get_retake_fronts() {
         let mut m = load("1939.12.08.13");
+        // the ration and the urgency at the hour the duties act (the choice window is T14's)
+        m.plan["obliged"]["choice_hours"] = json!(0);
         let open = undefended(&m.snap);
         assert_eq!(open.len(), 9, "{open:?}");
         let (lines, errors) = m.run(WINDOW, EVERY);
@@ -739,6 +741,8 @@ mod gate {
     #[test]
     fn t5_own_soil_is_answered_by_free_or_released_armies_never_by_owned_ones() {
         let mut m = load("1940.03.07.12");
+        // the ration and the urgency at the hour the duties act (the choice window is T14's)
+        m.plan["obliged"]["choice_hours"] = json!(0);
         let now = m.now;
         plan_operation::refresh(&mut m.state, &m.tools, &m.plan, now);
         let owned: Vec<String> = m
@@ -1081,19 +1085,18 @@ mod gate {
             .iter()
             .find(|r| r["kind"] == json!("duty") && r["subject"] == json!("66"))
             .unwrap();
+        // D8: in the choice window the duty offers its options (armies the invariants allow,
+        // nearest first, the default first; the wings) and says when its default runs
+        assert_eq!(held66["step"], json!(0), "{held66}");
         assert!(
-            text(&held66["done"]["outcome"]).starts_with("acted: own soil 66")
-                || text(&held66["done"]["outcome"]).starts_with("waits"),
+            text(&held66["done"]["outcome"]).contains("options offered"),
             "{held66}"
         );
-        // after its first step the default at the deadline is the chain's next step
-        assert_eq!(held66["step"], json!(1), "{held66}");
-        assert_eq!(held66["default"]["responder"], json!("revise"), "{held66}");
-        // a held state not yet answered (the input went elsewhere) still shows its front default
-        assert!(wake.iter().any(|r| r["kind"] == json!("duty")
-            && r["class"] == json!("own_state_enemy_held")
-            && r["step"] == json!(0)
-            && text(&r["default"]["does"]).contains("front")));
+        let options = &held66["options"];
+        assert!(!list(options, "armies").is_empty(), "{held66}");
+        assert_eq!(options["default"], options["armies"][0]["army"]);
+        assert!(options["default_at"].as_i64().is_some_and(|h| h > m.now));
+        assert!(text(&held66["default"]["does"]).contains("front"));
         // the cap took the idle items first, every one of them before any duty
         let cut = wake.last().filter(|r| r["kind"] == json!("cut"));
         assert!(
@@ -1112,6 +1115,104 @@ mod gate {
         );
         assert!(all.iter().all(|r| r["kind"] != json!("cut")));
         assert_eq!(all.last(), idle.last());
+    }
+
+    /// The duties' land orders on `state_id` by tick: (game hour, army).
+    fn duty_land_orders(m: &Moment, state_id: i64) -> Vec<(GameHour, String)> {
+        let acts = m.tools.acts.borrow();
+        m.marks
+            .iter()
+            .flat_map(|&(at, from, to)| {
+                acts[from..to]
+                    .iter()
+                    .filter(|(n, a)| {
+                        matches!(n.as_str(), "hoi4_army_front" | "hoi4_army_move")
+                            && a["state_id"].as_i64() == Some(state_id)
+                    })
+                    .map(move |(_, a)| (at, text(&a["army"]).to_string()))
+                    .collect::<Vec<_>>()
+            })
+            .collect()
+    }
+
+    /// T14 (round 4, D8): an own-soil duty offers its options (the armies the order invariants
+    /// allow, nearest first, the first its default) and waits `obliged.choice_hours` for the
+    /// player's choice. 1939.12.08.13, Lower Silesia (66) held: with no answer the default army
+    /// gets the retake front when the window closes, not before; with a recorded choice the
+    /// chosen army gets it at once and is the only army given a land order there; a choice the
+    /// invariants refuse is said and the default runs at the deadline. Before round 4 the
+    /// executor sent the nearest army at first sight and no choice existed (failed first: no
+    /// `options` in the wake, the order at the moment itself).
+    #[test]
+    fn t14_own_soil_offers_options_and_runs_its_default_at_the_deadline() {
+        let window = plan_oblige::CHOICE_HOURS;
+        // no answer: the default at the deadline
+        let mut m = load("1939.12.08.13");
+        m.run(window + EVERY, EVERY);
+        let offer = m
+            .state
+            .oblige
+            .offered
+            .values()
+            .find(|(_, o)| {
+                !text(&o["armies"][0]["choose"]["obliged"]["choices"]["own_state_enemy_held:66"])
+                    .is_empty()
+            })
+            .map(|(at, o)| (*at, o.clone()))
+            .expect("no offer for 66");
+        let (offered_at, offer) = offer;
+        assert_eq!(offered_at, m.now);
+        let default = text(&offer["default"]).to_string();
+        let armies: Vec<String> = list(&offer, "armies")
+            .iter()
+            .map(|a| text(&a["army"]).to_string())
+            .collect();
+        assert!(armies.len() >= 2, "{offer}");
+        let orders = duty_land_orders(&m, 66);
+        assert!(!orders.is_empty(), "no default order on 66");
+        assert!(
+            orders.iter().all(|(at, _)| *at >= offered_at + window),
+            "{orders:?}"
+        );
+        assert_eq!(orders[0].1, default, "{orders:?}");
+        // a recorded choice (not the default): it runs at once and is the only land order there
+        let chosen = armies[1].clone();
+        let mut m = load("1939.12.08.13");
+        m.plan["obliged"]["choices"] = json!({"own_state_enemy_held:66": chosen});
+        m.run(window + EVERY, EVERY);
+        let orders = duty_land_orders(&m, 66);
+        assert_eq!(orders.first().map(|o| o.0), Some(m.now), "{orders:?}");
+        let on_66 = land_order_on(&m, 66);
+        assert!(!on_66.is_empty());
+        assert!(
+            on_66.iter().all(|(_, a)| text(&a["army"]) == chosen),
+            "{on_66:?}"
+        );
+        assert!(m.acts_said().contains("the player's choice") || m
+            .state
+            .oblige
+            .last
+            .values()
+            .any(|(_, o, _)| o.contains("own soil 66") && o.contains("the player's choice")));
+        // a choice the invariants refuse: said, and the default at the deadline
+        let mut m = load("1939.12.08.13");
+        m.plan["obliged"]["choices"] = json!({"own_state_enemy_held:66": "No Such Army"});
+        m.run(window + EVERY, EVERY);
+        assert!(m
+            .state
+            .oblige
+            .last
+            .values()
+            .any(|(_, o, _)| o.contains("choice No Such Army refused")
+                || (o.contains("own soil 66") && o.contains("(default)"))));
+        let orders = duty_land_orders(&m, 66);
+        assert!(!orders.is_empty());
+        assert!(
+            orders
+                .iter()
+                .all(|(at, a)| *at >= m.now + window && *a == default),
+            "{orders:?}"
+        );
     }
 
     /// T13 (round 4): the war's idle rows in a war-first plan have an owner. live1206b filed
