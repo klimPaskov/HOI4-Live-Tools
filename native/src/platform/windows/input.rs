@@ -6,9 +6,9 @@
 //! acknowledged by the transport; callers verify the game state through memory, as on macOS
 //! and Linux.
 //!
-//! Nothing here activates, raises, moves or resizes a window: a window that is not already the
-//! foreground window refuses with `input_target_not_frontmost` (the macOS code), and
-//! `SetForegroundWindow` is never called.
+//! Nothing here raises, moves or resizes a window, and no action activates one: a window that is
+//! not already the foreground window refuses with `input_target_not_frontmost` (the macOS code), and
+//! `SetForegroundWindow` is called only by the explicit `activate` step (bind time or on request).
 //!
 //! Keys. The platform-neutral [`vk`] codes are mapped to a Windows virtual-key code and a US
 //! layout set-1 scan code. Events go out with `KEYEVENTF_SCANCODE` (plus
@@ -647,6 +647,9 @@ unsafe extern "system" {
     fn GetClientRect(window: Hwnd, rect: *mut Rect32) -> i32;
     fn ClientToScreen(window: Hwnd, point: *mut Point32) -> i32;
     fn GetForegroundWindow() -> Hwnd;
+    fn SetForegroundWindow(window: Hwnd) -> i32;
+    fn AttachThreadInput(from: u32, to: u32, attach: i32) -> i32;
+    fn keybd_event(vk: u8, scan: u8, flags: u32, extra: usize);
     fn WindowFromPoint(point: Point32) -> Hwnd;
     fn GetDpiForWindow(window: Hwnd) -> u32;
     fn GetAsyncKeyState(key: i32) -> i16;
@@ -1035,7 +1038,46 @@ impl WinInput<'static> {
     }
 }
 
+#[link(name = "kernel32")]
+unsafe extern "system" {
+    fn GetCurrentThreadId() -> u32;
+}
+
 impl WinInput<'_> {
+    /// One explicit activation of the owned window, after the full ownership census. The
+    /// launcher is a background process that never had user input, so Windows lets the game
+    /// open behind the current window and refuses a plain `SetForegroundWindow`. This uses the
+    /// documented workaround: attach to the foreground thread's input queue, tap Alt once (a
+    /// synthetic key unlocks the foreground lock), call `SetForegroundWindow`, detach. It is
+    /// called at bind time and on an explicit `activate`, never per event and never retried
+    /// silently. Returns whether the owned window is the foreground window afterwards.
+    pub(crate) fn activate(&self) -> Result<bool> {
+        self.bound()?;
+        let window = self.shared.window;
+        // SAFETY: plain window and thread queries; the Alt tap carries no extra data.
+        unsafe {
+            if GetForegroundWindow() == window {
+                return Ok(true);
+            }
+            let front = GetForegroundWindow();
+            let front_thread = if front == 0 {
+                0
+            } else {
+                GetWindowThreadProcessId(front, std::ptr::null_mut())
+            };
+            let this_thread = GetCurrentThreadId();
+            let attached = front_thread != 0
+                && front_thread != this_thread
+                && AttachThreadInput(this_thread, front_thread, 1) != 0;
+            keybd_event(0x12, 0x38, 0, 0);
+            keybd_event(0x12, 0x38, 2, 0);
+            SetForegroundWindow(window);
+            if attached {
+                AttachThreadInput(this_thread, front_thread, 0);
+            }
+            Ok(GetForegroundWindow() == window)
+        }
+    }
     /// Ownership and window state, without the foreground requirement. The full ownership
     /// census runs here.
     fn bound(&self) -> Result<()> {

@@ -6,6 +6,8 @@
 //! (who owns the run directory and the game) writes the requests. Operations:
 //! - `{"op":"bind"}`: bind the owned game's largest visible top-level window at its current
 //!   client size, and report the origin, size and DPI awareness.
+//! - `{"op":"activate"}`: one explicit foreground activation of the bound window (attach, one
+//!   Alt tap, `SetForegroundWindow`, detach); reports `foreground`.
 //! - `{"op":"capture","name":"x"}`: capture the client area into `x.bgra` (top-down BGRA) and
 //!   report the size and how much of it is not black.
 //! - `{"op":"click","x":..,"y":..,"button":"left|right","modifier":"shift|ctrl"}`
@@ -165,8 +167,10 @@ fn run_op(
                 GetDpiForWindow(window),
             )
         };
+        let foreground = input.activate()?;
         *bound = Some(Bound { input, client });
         return Ok(json!({
+            "foreground": foreground,
             "client": [client.0, client.1],
             "origin": [origin.x, origin.y],
             "dpi_awareness": awareness,
@@ -180,6 +184,10 @@ fn run_op(
     let modifier = op["modifier"].as_str();
     let right = op["button"].as_str() == Some("right");
     match kind {
+        "activate" => {
+            let ok = b.input.activate()?;
+            Ok(json!({ "foreground": ok }))
+        }
         "capture" => {
             let name = op["name"].as_str().unwrap_or("capture");
             if !name
