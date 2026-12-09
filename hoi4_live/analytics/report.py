@@ -154,14 +154,21 @@ def build(conn, out_dir, session=None, registry=None, top_flags=40):
     gl = report_mod.report_for(conn, session)
     scalar = sorted({m for m, e in have if e in (player, "world") and not m.startswith("mod.")},
                     key=lambda m: (reg.get(m, {}).get("domain", "~"), m))
-    # flags of the charted own-country and world series (per-division/entity flags: anomalies.scan directly)
-    own = anomalies.scan(conn, session=session, top=top_flags, entity_prefix=player)
-    world = anomalies.scan(conn, session=session, top=top_flags, entity_prefix="world")
-    items = sorted(own["items"] + world["items"], key=lambda it: -it["score"])[:top_flags]
-    counts = dict(own["counts"])
-    for k, v in world["counts"].items():
-        counts[k] = counts.get(k, 0) + v
-    flags = {"items": items, "counts": counts, "series_scanned": own["series_scanned"] + world["series_scanned"]}
+    # flags of the charted own-country and world series (per-division/entity flags: anomalies.scan directly);
+    # each carries its likely ordinary cause: the main list holds the unexplained ones, the rest are folded
+    scans = [anomalies.scan(conn, session=session, top=anomalies.MAX_TOP, entity_prefix=pre)
+             for pre in (player, "world")]
+    every = sorted([it for sc in scans for it in sc["items"]], key=lambda it: -it["score"])
+    counts, causes = {}, {}
+    for sc in scans:
+        for k, v in sc["counts"].items():
+            counts[k] = counts.get(k, 0) + v
+        for k, v in sc["causes"].items():
+            causes[k] = causes.get(k, 0) + v
+    flags = {"items": [it for it in every if it["cause"]["class"] == "unexplained"][:top_flags],
+             "explained": [it for it in every if it["cause"]["class"] != "unexplained"],
+             "counts": counts, "causes": causes, "series_scanned": sum(sc["series_scanned"] for sc in scans),
+             "truncated": any(sc["truncated"] for sc in scans)}
     flag_hours = {}
     for it in flags["items"]:
         flag_hours.setdefault((it["metric"], it["entity"]), []).extend(it["evidence"]["hours"])
@@ -226,19 +233,43 @@ def build(conn, out_dir, session=None, registry=None, top_flags=40):
                               _values_table(series, e.get("unit", ""))))
     if group_parts:
         parts += ["<h2 id='groups'>groups</h2><div class='grid'>"] + group_parts + ["</div>"]
-    parts.append("<h2 id='flags'>anomaly flags</h2><p class='muted'>%d series scanned; %s; strongest %d shown.</p>"
-                 % (flags["series_scanned"], ", ".join("%s %d" % kv for kv in sorted(flags["counts"].items())) or
-                    "none", len(flags["items"])))
-    if flags["items"]:
-        parts.append("<table><tr><th>flag</th><th>metric</th><th>entity</th><th>dates</th><th>score</th>"
-                     "<th>detail</th><th>evidence</th></tr>")
-        for it in flags["items"]:
+    total = sum(flags["counts"].values())
+    parts.append("<h2 id='flags'>anomaly flags</h2><p class='muted'>%d series scanned; %d flags (%s); %d "
+                 "unexplained, %d with a likely ordinary cause the store shows (%s)%s. Red rings mark the "
+                 "unexplained ones.</p>"
+                 % (flags["series_scanned"], total, ", ".join("%s %d" % kv for kv in sorted(flags["counts"].items()))
+                    or "none", flags["causes"].get("unexplained", 0), total - flags["causes"].get("unexplained", 0),
+                    ", ".join("%s %d" % kv for kv in sorted(flags["causes"].items()) if kv[0] != "unexplained")
+                    or "none", "; only the strongest %d of each partition were classified" % anomalies.MAX_TOP
+                    if flags["truncated"] else ""))
+
+    def flag_rows(items, with_cause):
+        out = ["<table><tr><th>flag</th><th>metric</th><th>entity</th><th>dates</th><th>score</th><th>detail</th>"
+               + ("<th>cause</th><th>cause evidence</th>" if with_cause else "") + "<th>evidence</th></tr>"]
+        for it in items:
             ev = it["evidence"]
             docs = ", ".join(d["path"] for d in ev.get("raw_docs", [])) or (ev["source"] or {}).get("path", "")
-            parts.append("<tr><td>%s</td><td>%s</td><td>%s</td><td>%s</td><td>%s</td><td>%s</td><td>%s</td></tr>"
-                         % (_esc(it["flag"]), _esc(it["metric"]), _esc(it["entity"]), _esc(" .. ".join(ev["dates"])),
-                            _esc(it["score"]), _esc(json.dumps(it["detail"])), _esc(docs)))
-        parts.append("</table>")
+            cause = ""
+            if with_cause:
+                ce = it["cause"]["evidence"]
+                bits = ["%s %s" % (e.get("kind"), e.get("summary", "")[:60]) for e in ce.get("events", [])]
+                if ce.get("other_lines_changed"):
+                    bits.insert(0, "lines: " + ", ".join(ce["other_lines_changed"]))
+                if ce.get("interval_days"):
+                    bits.append("interval %s d, median %s d" % (ce["interval_days"], ce["median_interval_days"]))
+                cause = "<td>%s</td><td>%s</td>" % (_esc(it["cause"]["class"]), _esc("; ".join(bits)))
+            out.append("<tr><td>%s</td><td>%s</td><td>%s</td><td>%s</td><td>%s</td><td>%s</td>%s<td>%s</td></tr>"
+                       % (_esc(it["flag"]), _esc(it["metric"]), _esc(it["entity"]), _esc(" .. ".join(ev["dates"])),
+                          _esc(it["score"]), _esc(json.dumps(it["detail"])), cause, _esc(docs)))
+        out.append("</table>")
+        return out
+
+    if flags["items"]:
+        parts += flag_rows(flags["items"], False)
+    if flags["explained"]:
+        parts.append("<details><summary>%d flags with a likely ordinary cause</summary>" % len(flags["explained"]))
+        parts += flag_rows(flags["explained"], True)
+        parts.append("</details>")
     ev_rows = conn.execute("SELECT ev.kind, count(*) FROM event ev JOIN source so ON ev.source_id=so.id "
                            "WHERE so.session_id=? GROUP BY ev.kind ORDER BY count(*) DESC", (session,)).fetchall()
     parts.append("<h2>events</h2><table><tr><th>kind</th><th>count</th></tr>%s</table>"
@@ -256,4 +287,4 @@ def build(conn, out_dir, session=None, registry=None, top_flags=40):
     csv_path = os.path.join(out_dir, "series.csv")
     csv_out = export_csv(conn, csv_path, charted, entity_keys=[player, "world"], session=session)
     return {"html": html_path, "csv": csv_path, "charts": len(charted) + len(GROUPS), "csv_rows": csv_out["rows"],
-            "flags": flags["counts"], "html_bytes": os.path.getsize(html_path), "mod_files": mod_files}
+            "flags": flags["counts"], "flag_causes": flags["causes"], "html_bytes": os.path.getsize(html_path), "mod_files": mod_files}

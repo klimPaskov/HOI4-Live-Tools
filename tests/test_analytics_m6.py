@@ -181,5 +181,75 @@ class Report(Store):
         self.assertTrue(os.path.isfile(os.path.join(out_dir, "report.html")))
 
 
+class Causes(unittest.TestCase):
+    """Flags classed by a likely ordinary cause the store shows; the rest stay unexplained."""
+
+    def setUp(self):
+        from hoi4_live.analytics import store as st
+        self.dir = tempfile.mkdtemp()
+        c = self.conn = open_store(os.path.join(self.dir, "c.sqlite"), role="analyst")
+        c.execute("BEGIN")
+        camp = st.get_or_create_campaign(c, None, "AAA")
+        sess = c.execute("INSERT INTO session(campaign_id, run_name, status, clean, imported_utc, importer) "
+                         "VALUES(?,?,?,?,?,?)", (camp, "r", "complete", 1, 0, "t")).lastrowid
+        tl = c.execute("INSERT INTO timeline(session_id, reason) VALUES(?, 'start')", (sess,)).lastrowid
+        self.src = c.execute("INSERT INTO source(session_id, kind, path, sha256, bytes) VALUES(?,?,?,?,?)",
+                             (sess, "snapshot_set", "state/", "0" * 64, 0)).lastrowid
+        self.ev_src = c.execute("INSERT INTO source(session_id, kind, path, sha256, bytes) VALUES(?,?,?,?,?)",
+                                (sess, "event_log", "decisions.jsonl", "0" * 64, 0)).lastrowid
+        self.tl, self.st, self.week = tl, st, 168
+        c.execute("COMMIT")
+
+    def tearDown(self):
+        self.conn.close()
+        shutil.rmtree(self.dir, ignore_errors=True)
+
+    def series(self, metric, entity, values, kind="stock", hours=None):
+        st, c = self.st, self.conn
+        c.execute("BEGIN")
+        mid = st.get_or_create_metric(c, {"id": metric, "version": 1, "unit": "u", "kind": kind,
+                                          "visibility": "OWN"}, "x" * 64)
+        sid = st.get_or_create_series(c, mid, st.get_or_create_entity(c, entity), self.tl, self.src)
+        hours = hours or [i * self.week for i in range(len(values))]
+        st.put_points(c, sid, [(h, v, 0) for h, v in zip(hours, values)])
+        c.execute("COMMIT")
+
+    def event(self, hour, kind, summary=""):
+        self.conn.execute("INSERT INTO event(timeline_id, source_id, hour, kind, summary, detail) VALUES(?,?,?,?,?,?)",
+                          (self.tl, self.ev_src, hour, kind, summary, "{}"))
+
+    def causes(self, **kw):
+        out = anomalies.scan(self.conn, session=1, top=100, **kw)
+        return [(it["metric"], it["cause"]["class"]) for it in out["items"]], out
+
+    def test_classes(self):
+        base = [10, 11, 10, 12, 11, 10, 11]
+        self.series("xp.army", "country:AAA", [v * 10 for v in base] + [1, 2, 3])  # fell: spent
+        self.series("pol.pp", "country:AAA", base + [80, 81, 80])                 # a war started in the window
+        self.event(7 * self.week - 5, "decision.war_started", "war with BBB")
+        self.series("mp.available", "country:AAA", base + [10, 90, 91])           # nothing in the store explains it
+        self.series("line.ic", "equipment:gun", base + [70, 71, 70])
+        self.series("line.ic", "equipment:tank", [50, 50, 50, 50, 50, 50, 50, 5, 5, 5])   # moved at the same time
+        self.series("eq.produced", "archetype:boat", [0.0] * 10, kind="flow")
+        got = dict(self.causes(entity_prefix="country:")[0])
+        self.assertEqual(got, {"xp.army": "experience_spent", "pol.pp": "known_event",
+                               "mp.available": "unexplained"})
+        got, out = self.causes(metrics=["line.ic", "eq.produced"])
+        self.assertIn(("line.ic", "lines_reassigned"), got)
+        self.assertIn(("eq.produced", "zero_throughout"), got)
+        lines = [it for it in out["items"] if it["cause"]["class"] == "lines_reassigned"][0]
+        self.assertTrue(lines["cause"]["evidence"]["other_lines_changed"])
+        only, out = self.causes(entity_prefix="country:", only=("unexplained",))
+        self.assertEqual(only, [("mp.available", "unexplained")])
+        self.assertEqual(out["causes"]["unexplained"], 1)
+
+    def test_gaps(self):
+        hours = [i * self.week for i in range(8)] + [30 * self.week, 31 * self.week]
+        self.series("ind.factories.mil", "country:AAA", [10, 11, 10, 12, 11, 10, 11, 10, 60, 61], hours=hours)
+        got, out = self.causes()
+        self.assertIn(("ind.factories.mil", "recording_gap"), got)    # no series of the source sampled inside
+        self.assertIn(("ind.factories.mil", "sample_gap"), got)       # the jump spans that gap
+
+
 if __name__ == "__main__":
     unittest.main()
