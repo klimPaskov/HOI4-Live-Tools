@@ -4228,6 +4228,10 @@ pub(super) fn front_reason(
     own_facing: &[i32],
     clicked: usize,
 ) -> Error {
+    let data = serde_json::json!({"state": state,
+        "controller": (!controller.is_empty()).then_some(controller),
+        "player": (!player.is_empty()).then_some(player),
+        "own_facing_states": own_facing, "highlighted_points_clicked": clicked});
     if !controller.is_empty() && own_facing.is_empty() {
         return Error::new(
             "no_border",
@@ -4235,7 +4239,8 @@ pub(super) fn front_reason(
                 "No front line was placed: state {state} (held by {controller}) touches no state {player} controls, \
                  so no front can face it; move into it by sea or air, or hold the states around it"
             ),
-        );
+        )
+        .with_data(data);
     }
     let held = if controller.is_empty() {
         String::new()
@@ -4250,6 +4255,7 @@ pub(super) fn front_reason(
              facing it: {own_facing:?} (area defence of those states, or a move into state {state}, holds it instead)"
         ),
     )
+    .with_data(data)
 }
 
 /// Whether the army's battle plan is executing (the card's execute animation). builder 241: an
@@ -6278,6 +6284,17 @@ mod tests {
         let e = super::front_reason(763, "POL", "GER", &[3, 764], 3);
         assert_eq!(e.code, "front_not_offered");
         assert!(e.message.contains("held by POL") && e.message.contains("[3, 764]"));
+        let d = e.data.unwrap();
+        assert_eq!(d["own_facing_states"], serde_json::json!([3, 764]));
+        assert_eq!(
+            (d["state"].as_i64(), d["controller"].as_str()),
+            (Some(763), Some("POL"))
+        );
+        assert_eq!(
+            serde_json::to_value(super::front_reason(5, "", "", &[], 2)).unwrap()["data"]
+                ["controller"],
+            serde_json::Value::Null
+        );
         let e = super::front_reason(51, "ENG", "GER", &[], 0);
         assert_eq!(e.code, "no_border");
         assert!(e.message.contains("touches no state GER controls"));

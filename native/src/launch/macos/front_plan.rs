@@ -1873,7 +1873,8 @@ pub(super) fn border_front_provinces(
         return Err(Error::new(
             "no_border",
             format!("No border of {side} against {against} in the given states"),
-        ));
+        )
+        .with_data(json!({"side": side, "against": against, "own_states": own_states, "facing_state": facing})));
     }
     Ok(chains)
 }
