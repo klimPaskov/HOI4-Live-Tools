@@ -41,6 +41,12 @@ pub(super) struct ReplayTools {
     pub(super) acts: RefCell<Vec<(String, Value)>>,
     /// reads with no recorded or synthesized answer (answered `replay_unrecorded`)
     pub(super) unrecorded: RefCell<Vec<String>>,
+    /// recorded refusals: tool -> the errors its next orders get, in order (the run's own
+    /// refusals, so a test sees what the executor does after one); an order past them is Verified
+    pub(super) refuse: RefCell<HashMap<String, Vec<Error>>>,
+    /// events an order answered Verified: closed in later `hoi4_events` reads (the one game
+    /// reaction the replay models: an answered event window is gone)
+    pub(super) answered: RefCell<Vec<String>>,
 }
 
 impl ReplayTools {
@@ -82,8 +88,31 @@ impl Tools for ReplayTools {
             if let Some(o) = a.as_object_mut() {
                 o.remove("request_id");
             }
-            self.acts.borrow_mut().push((name.to_string(), a));
+            self.acts.borrow_mut().push((name.to_string(), a.clone()));
+            if let Some(queue) = self.refuse.borrow_mut().get_mut(name) {
+                if !queue.is_empty() {
+                    return Err(queue.remove(0));
+                }
+            }
+            if name == "hoi4_event_choose" {
+                self.answered
+                    .borrow_mut()
+                    .push(text(&a["event"]).to_string());
+            }
             return Ok(json!({"receipt": {"status": "Verified"}}));
+        }
+        if name == "hoi4_events" {
+            let answered = self.answered.borrow();
+            let mut body = self
+                .reads
+                .iter()
+                .rev()
+                .find(|(t, _, _)| t == name)
+                .map_or_else(|| json!({"events": []}), |(_, _, b)| b.clone());
+            if let Some(rows) = body["events"].as_array_mut() {
+                rows.retain(|e| !answered.iter().any(|k| k == text(&e["event"])));
+            }
+            return Ok(body);
         }
         if name == "hoi4_states" {
             return Ok(self.states_query(&a));
@@ -101,7 +130,6 @@ impl Tools for ReplayTools {
                 "summary": self.snap["battles"]["summary"],
                 "battles": self.snap["battles"]["count"]})),
             "hoi4_overview" => Ok(json!({"player": self.tag, "country": self.tag})),
-            "hoi4_events" => Ok(json!({"events": []})),
             _ => {
                 self.unrecorded.borrow_mut().push(name.to_string());
                 Err(Error::new(
@@ -205,6 +233,8 @@ pub(super) fn load(date: &str) -> Moment {
         snap: snap.clone(),
         acts: RefCell::new(Vec::new()),
         unrecorded: RefCell::new(Vec::new()),
+        refuse: RefCell::new(HashMap::new()),
+        answered: RefCell::new(Vec::new()),
     };
     Moment {
         state,
@@ -249,6 +279,22 @@ impl Moment {
                 Ok(Some(l)) => lines.push(format!("{at} war: {l}")),
                 Ok(None) => {}
                 Err(e) => errors.push(format!("{at} war: {}: {}", e.code, e.message)),
+            }
+            at += every.max(1);
+        }
+        (lines, errors)
+    }
+
+    /// The whole tick (events first, then the strategy, the war and the lanes) over `hours` game
+    /// hours from the moment, one every `every` hours. Returns what each tick said and the errors.
+    pub(super) fn ticks(&mut self, hours: GameHour, every: GameHour) -> (Vec<String>, Vec<String>) {
+        let mut lines = Vec::new();
+        let mut errors = Vec::new();
+        let mut at = self.now;
+        while at <= self.now + hours {
+            match tick(&mut self.state, &self.tools, &self.plan, "l", at) {
+                Ok(t) => lines.push(format!("{at} {t:?}")),
+                Err(e) => errors.push(format!("{at}: {}: {}", e.code, e.message)),
             }
             at += every.max(1);
         }
@@ -538,5 +584,416 @@ mod gate {
             m.acts_said()
         );
         assert!(stops.iter().all(|a| a["army"] != json!("FRA")));
+    }
+
+    /// The orders sent to an army or naming a state, as "tool args" lines; and every refusal the
+    /// executor met for an order an operation owns (`owned_by_operation`), wherever it said it.
+    fn owned_refusals(m: &Moment, lines: &[String], errors: &[String]) -> Vec<String> {
+        lines
+            .iter()
+            .chain(errors.iter())
+            .cloned()
+            .chain(m.outcomes().iter().map(|o| text(&o["reason"]).to_string()))
+            .chain(m.state.sched.more.iter().cloned())
+            .filter(|l| l.contains("owned_by_operation"))
+            .collect()
+    }
+
+    /// The own states the snapshot lists as threatened and undefended (hoi4_wars).
+    fn undefended(snap: &Value) -> Vec<i64> {
+        list(&snap["wars"], "threatened")
+            .iter()
+            .filter(|r| r["defended"] == json!(false))
+            .filter_map(|r| r["state"].as_i64())
+            .collect()
+    }
+
+    /// T4, 1939.12.08.13: nine own states threatened and undefended (9 threatened_state_undefended
+    /// issues), five held by the enemy (5, 66, 68 by POL; 188, 763 overseas). Within two game days
+    /// each of the nine gets a land order (a covering army) and 5, 66 and 68 get a retake front.
+    #[test]
+    fn t4_every_threatened_undefended_state_is_covered_and_held_states_get_retake_fronts() {
+        let mut m = load("1939.12.08.13");
+        let open = undefended(&m.snap);
+        assert_eq!(open.len(), 9, "{open:?}");
+        let (lines, errors) = m.run(WINDOW, EVERY);
+        let uncovered: Vec<i64> = open
+            .iter()
+            .copied()
+            .filter(|s| land_order_on(&m, *s).is_empty())
+            .collect();
+        assert!(
+            uncovered.is_empty(),
+            "no covering army for {uncovered:?}:\n{}\n{}\n{}",
+            lines.join("\n"),
+            errors.join("\n"),
+            m.acts_said()
+        );
+        // every covered state has its own army (one army is not counted twice)
+        let mut armies: Vec<String> = open
+            .iter()
+            .filter_map(|s| {
+                land_order_on(&m, *s)
+                    .first()
+                    .map(|(_, a)| text(&a["army"]).to_string())
+            })
+            .collect();
+        armies.sort();
+        armies.dedup();
+        assert_eq!(armies.len(), open.len(), "{armies:?}");
+        let fronts = m.tools.sent("hoi4_army_front");
+        for state_id in [5_i64, 66, 68] {
+            assert!(
+                fronts.iter().any(|a| a["state_id"] == json!(state_id)),
+                "no retake front on {state_id}:\n{}\n{}",
+                lines.join("\n"),
+                m.acts_said()
+            );
+        }
+    }
+
+    /// T5, 1940.03.07.12: Brandenburg (64) held by Poland while op_eastprussia executes and owns
+    /// its armies. The answer for 64 comes from an army outside the operation, or from one the
+    /// duty released from it; no order goes to an army the operation still owns (none is refused
+    /// as owned_by_operation).
+    #[test]
+    fn t5_own_soil_is_answered_by_free_or_released_armies_never_by_owned_ones() {
+        let mut m = load("1940.03.07.12");
+        let now = m.now;
+        plan_operation::refresh(&mut m.state, &m.tools, &m.plan, now);
+        let owned: Vec<String> = m
+            .state
+            .op_owned
+            .iter()
+            .filter(|(_, op)| op.as_str() == "op_eastprussia")
+            .map(|(a, _)| a.clone())
+            .collect();
+        assert!(!owned.is_empty(), "op_eastprussia owns no army");
+        let (lines, errors) = m.run(WINDOW, EVERY);
+        let on_64 = land_order_on(&m, 64);
+        assert!(
+            !on_64.is_empty(),
+            "no land order on 64 (owned by the operation: {owned:?}):\n{}\n{}\n{}",
+            lines.join("\n"),
+            errors.join("\n"),
+            m.acts_said()
+        );
+        for (_, a) in &on_64 {
+            let army = text(&a["army"]);
+            assert!(
+                !owned.iter().any(|o| o == army) || m.state.oblige.released.contains_key(army),
+                "{army}: owned by op_eastprussia and not released"
+            );
+        }
+        let refused = owned_refusals(&m, &lines, &errors);
+        assert!(refused.is_empty(), "{refused:#?}");
+    }
+
+    /// T9, 1940.08.02.05 and 1940.10.08.24: the idle-capacity table (plan_run's
+    /// idle_capacity_is_used_at_once_by_its_own_lane) over the moment's own issue rows and the
+    /// run's own plan, with the war-first lanes the run had (`lanes(plan, true)`): each row is
+    /// answered at once by its lane, never "no lane", never obliged.
+    #[test]
+    fn t9_idle_capacity_finds_its_lane_among_the_runs_war_first_lanes() {
+        fn spend(
+            _: &mut State,
+            _: &dyn Tools,
+            _: &Value,
+            _: &str,
+            _: GameHour,
+        ) -> Result<Option<String>> {
+            Ok(Some("spent".into()))
+        }
+        let table: [(&str, &str, &str); 13] = [
+            ("1940.08.02.05", "experience_unspent:air", "officer_corps"),
+            ("1940.08.02.05", "political_power_unspent", "politics"),
+            ("1940.08.02.05", "command_power_at_cap", "seams"),
+            ("1940.08.02.05", "doctrine_affordable", "extras"),
+            (
+                "1940.08.02.05",
+                "lane_wait_outlived:air_wings_without_mission",
+                "air_plan",
+            ),
+            ("1940.08.02.05", "deployment_ready", "training"),
+            ("1940.08.02.05", "mio_traits", "mio"),
+            ("1940.10.08.24", "decisions_available", "decisions"),
+            (
+                "1940.10.08.24",
+                "outdated_equipment_in_production",
+                "naval_queue",
+            ),
+            ("1940.10.08.24", "import_above_need:oil", "trade"),
+            (
+                "1940.10.08.24",
+                "no_crypto_is_being_decrypted",
+                "intelligence",
+            ),
+            (
+                "1940.10.08.24",
+                "missing_equipment_production",
+                "production",
+            ),
+            (
+                "1940.10.08.24",
+                "lane_wait_outlived:political_power_unspent",
+                "politics",
+            ),
+        ];
+        let mut missing_rows = Vec::new();
+        for date in ["1940.08.02.05", "1940.10.08.24"] {
+            let m = load(date);
+            assert!(
+                m.plan["war"]["first"].is_null() && m.state.war_active,
+                "{date}"
+            );
+            let real = lanes(&m.plan, true);
+            let stubs: Vec<Lane> = real.iter().map(|(n, _)| (*n, spend as Step)).collect();
+            // every idling row of the moment: a lane of the run's war-first pass answers it
+            let idle: Vec<Value> = m
+                .state
+                .issues
+                .open
+                .iter()
+                .filter(|i| plan_oblige::is_idle(i, true))
+                .cloned()
+                .collect();
+            for (snap, key, want) in table.iter().filter(|(d, _, _)| *d == date) {
+                assert!(
+                    real.iter().any(|(n, _)| n == want),
+                    "{snap} {key}: no lane {want}"
+                );
+                // the moment's own row, else the other moment's, else (open in the run's issues
+                // at neither moment) the table's row as the unit test builds it
+                let other = if date == "1940.08.02.05" {
+                    "1940.10.08.24"
+                } else {
+                    "1940.08.02.05"
+                };
+                let found = idle
+                    .iter()
+                    .find(|i| i["key"] == json!(key))
+                    .cloned()
+                    .or_else(|| {
+                        load(other)
+                            .state
+                            .issues
+                            .open
+                            .iter()
+                            .find(|i| i["key"] == json!(key) && plan_oblige::is_idle(i, true))
+                            .cloned()
+                    });
+                let issue = &found.unwrap_or_else(|| {
+                    missing_rows.push(format!("{snap} {key}"));
+                    json!({"id": "T", "key": key, "lane": table_lane(key), "severity": "high",
+                        "class": "idling", "state": "open"})
+                });
+                assert_eq!(
+                    plan_issues::executor_lane(text(&issue["lane"])),
+                    *want,
+                    "{snap} {key}"
+                );
+                let mut state = State {
+                    war_active: true,
+                    ..Default::default()
+                };
+                state.oblige.at_war = true;
+                let line = idle_capacity(
+                    &mut state,
+                    &m.tools,
+                    &m.plan,
+                    "l",
+                    m.now,
+                    &stubs,
+                    std::slice::from_ref(issue),
+                )
+                .map_err(|e| e.to_string())
+                .unwrap();
+                assert!(line.is_some(), "{snap} {key}: not answered");
+                assert!(state
+                    .oblige
+                    .due(&m.plan, std::slice::from_ref(issue), m.now + 30 * DAY)
+                    .is_empty());
+            }
+            // no idling row of the moment is left without a lane of the run's war-first tick,
+            // except an alert the executor itself hands to the player (no step owns it)
+            let owners = issue_owners(&m.plan, true);
+            let lost: Vec<String> = idle
+                .iter()
+                .filter(|i| idle_lane(i, &m.state.issues.open, &owners).is_none())
+                .filter(|i| {
+                    let lane = plan_issues::executor_lane(text(&i["lane"]));
+                    // the war lane of a war-first plan is the war block, run every tick ahead
+                    // of the lanes (war_first_steps), not a lane of the pass
+                    lane != "war"
+                        && (lane != "alerts"
+                            || plan_manage::alert_step(&plan_oblige::class_of(i)).is_some())
+                })
+                .map(|i| format!("{} ({})", text(&i["key"]), text(&i["lane"])))
+                .collect();
+            assert!(
+                lost.is_empty(),
+                "{date}: idle rows without a lane: {lost:#?}"
+            );
+        }
+        // the one row the fold of the run's issues has open at neither moment (it ran as the
+        // table's own row above)
+        assert_eq!(
+            missing_rows,
+            ["1940.08.02.05 lane_wait_outlived:air_wings_without_mission"],
+            "table rows not open in the run's issues"
+        );
+    }
+
+    /// The monitor lane of a table row not open in the run's issues (the unit test's column).
+    fn table_lane(key: &str) -> &'static str {
+        if key.contains("air_wings") {
+            "air"
+        } else {
+            "politics"
+        }
+    }
+
+    /// T10: news.234 (one option, news.234.c) was refused twice by its read-back in the run
+    /// (I0466, input_readback_failed) and sent unchanged five times (I0475). GATE names
+    /// 1940.03.14.21, where the event is not yet open in any recorded read; the nearest moment
+    /// with it open is 1940.03.22.05. With the run's two refusals replayed, the answer is a valid
+    /// option, never sent twice in one game hour, and once it takes it is not sent again. With the
+    /// host's later `event_options` {"news.234": 2} (an index the event does not have) the answer
+    /// is still a valid option.
+    #[test]
+    fn t10_a_one_option_news_event_is_answered_once_with_a_valid_option() {
+        for planned in [None, Some(2_u64)] {
+            let mut m = load("1940.03.22.05");
+            let options = m
+                .tools
+                .call("hoi4_events", &json!({}))
+                .ok()
+                .and_then(|e| {
+                    list(&e, "events")
+                        .iter()
+                        .find(|x| x["event"] == json!("news.234"))
+                        .map(|x| list(x, "options").len())
+                })
+                .expect("news.234 open at 1940.03.22.05");
+            if let Some(i) = planned {
+                m.plan["event_options"]["news.234"] = json!(i);
+            }
+            let refusal = || {
+                Error::new(
+                    "input_readback_failed",
+                    "event answered: expected game change not observed",
+                )
+            };
+            m.tools
+                .refuse
+                .borrow_mut()
+                .insert("hoi4_event_choose".into(), vec![refusal(), refusal()]);
+            let (lines, errors) = m.ticks(WINDOW, 2);
+            let sent: Vec<Value> = m
+                .tools
+                .sent("hoi4_event_choose")
+                .into_iter()
+                .filter(|a| a["event"] == json!("news.234"))
+                .collect();
+            assert!(
+                !sent.is_empty(),
+                "{planned:?}: news.234 never answered:\n{}\n{}",
+                lines.join("\n"),
+                errors.join("\n")
+            );
+            for a in &sent {
+                let ok = a["option"].as_u64().is_some_and(|i| (i as usize) < options)
+                    || a["option"] == json!("news.234.c");
+                assert!(ok, "{planned:?}: invalid option {a} of {options}");
+            }
+            // two refusals and the answer that took: three sends at most, never after it took
+            assert!(
+                sent.len() <= 3,
+                "{planned:?}: sent {} times: {sent:?}",
+                sent.len()
+            );
+            assert!(m.tools.refuse.borrow()["hoi4_event_choose"].is_empty() || sent.len() < 3);
+        }
+    }
+
+    /// T11: a front without divisions at war is a real problem the obliged chain answers, not
+    /// idling. GATE names 1939.09.09.14, where no front_without_divisions issue is open in the
+    /// run's issues (none between 1939.07.08 and 1939.11.05); the moment used is 1940.03.07.12,
+    /// at war, with I0452 (Army 2) and I0128 (Panzergruppe Nord) open, classed idling by the
+    /// monitor.
+    #[test]
+    fn t11_a_front_without_divisions_at_war_is_obliged() {
+        let mut m = load("1940.03.07.12");
+        let ids: Vec<String> = m
+            .state
+            .issues
+            .open
+            .iter()
+            .filter(|i| text(&i["key"]).starts_with("front_without_divisions"))
+            .map(|i| text(&i["id"]).to_string())
+            .collect();
+        assert!(ids.len() >= 2, "{ids:?}");
+        let (lines, errors) = m.run(WINDOW, EVERY);
+        let outcomes = m.outcomes();
+        for id in &ids {
+            let rows: Vec<&Value> = outcomes.iter().filter(|o| o["id"] == json!(id)).collect();
+            assert!(
+                rows.iter()
+                    .any(|o| text(&o["outcome"]).starts_with("obliged:")),
+                "{id} not obliged: {rows:?}\n{}\n{}",
+                lines.join("\n"),
+                errors.join("\n")
+            );
+            assert!(
+                !rows
+                    .iter()
+                    .any(|o| text(&o["outcome"]).starts_with("idle_capacity")),
+                "{id} answered as idle capacity: {rows:?}"
+            );
+        }
+    }
+
+    /// T12, 1940.08.02.05: op_eastprussia, op_france and op_lowlands are no longer in the plan
+    /// (the host removed them), yet the run's plan_state.json still carried their steps, so the
+    /// snapshot's executor.operations listed op_eastprussia as executing. After a tick the
+    /// executor's memory names no operation the plan does not hold, and no removed operation
+    /// counts as executing or preparing.
+    #[test]
+    fn t12_an_operation_absent_from_the_plan_leaves_no_executor_state() {
+        let mut m = load("1940.08.02.05");
+        let ids: Vec<String> = list(&m.plan, "operations")
+            .iter()
+            .filter_map(|o| o["id"].as_str().map(String::from))
+            .collect();
+        let absent: Vec<String> = m.snap["executor"]["operations"]
+            .as_object()
+            .map(|o| o.keys().cloned().collect::<Vec<_>>())
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|k| k.starts_with("op_") && !ids.contains(k))
+            .collect();
+        assert!(absent.contains(&"op_eastprussia".to_string()), "{absent:?}");
+        // the run's steps of the removed operations, as its plan_state.json held them (memory.json)
+        assert!(m.state.done.contains_key("op:op_eastprussia:exec"));
+        m.run(EVERY, EVERY);
+        let memory = m.state.memory(m.now + EVERY);
+        let left: Vec<&String> = memory["done"]
+            .as_object()
+            .map(|d| d.keys().collect::<Vec<_>>())
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|k| {
+                k.split(':')
+                    .nth(1)
+                    .is_some_and(|id| absent.iter().any(|a| a == id))
+                    && k.split(':').count() >= 3
+            })
+            .collect();
+        assert!(
+            left.is_empty(),
+            "executor state of removed operations: {left:?}"
+        );
+        assert!(!plan_operation::executing_any(&m.state));
+        assert!(!plan_operation::preparing(&m.state));
     }
 }

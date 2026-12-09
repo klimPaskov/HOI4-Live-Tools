@@ -1,0 +1,23 @@
+{
+ "tag": "GER",
+ "start_date": "1936.1.1",
+ "goal": "Germany FAIR showcase: Anschluss and Czechoslovakia, defeat and capitulate Poland, the Low Countries and France, a successful invasion of Britain and its capitulation, form the Greater Germanic Reich if this install offers it, capitulate the USSR, and end the war with the Allies defeated",
+ "goal_clarifications": [
+  "FAIR rules: war no earlier than July 1939, Poland before the Low Countries and France, no tank-infantry mixed divisions (skills/hoi4-campaign-playbook/references/germany-fair.md and rules-and-modes.md). The goals are in order; the opening plan details the first horizon (the peacetime build-up to the Polish war) and the later horizons carry intent and targets for the rolling planner.",
+  "Owner (18 Nov, via the coordinator): FAIR is not a handicap; the FAIR plan achieves every goal in full (Britain invaded and capitulated, the USSR, the Allies). You should be steamrolling the AI: the game's AI is a sanity floor, economy and force well beyond it from the country's best build; wars decisive and short (Poland in weeks, France quickly, the Soviet Union completely obliterated). FAIR = the historical timeline (no early Anschluss, no early wars) plus the multiplayer rules; everything else optimised. Where the numbers show more is needed (ships, naval strike planes, divisions, factories), the plan provides it by the date by the strongest legitimate route.",
+  "1117d revises 1117c: the navy as an arm (force_design.sea for the Channel and Gibraltar landings with the means that win them), bombers where the wars use them, armour sized to the breakthrough against the enemy's real strength on the war's day (the USSR in June 1941), designed tanks and planes costed with their modules, and each war planned decisive with its duration and reasons.",
+  "e111 (28 Nov): owner's answers: Barbarossa 1941.6.22 (FAIR), Sea Lion during/after Barbarossa with the USA in the Allies, Vichy, Soviet collaboration allowed in single-player FAIR, the Molotov-Ribbentrop partition, Grand Battleplan; rule precedence multiplayer > roleplay > FAIR. Variant: fair."
+ ],
+ "mode": "fair",
+ "difficulty": "normal",
+ "ai": "historical",
+ "speed": 3,
+ "horizon": "1946.1.1",
+ "dlcs": "auto",
+ "mods": "auto",
+ "player": {
+  "provider": "claude",
+  "role": "player"
+ },
+ "lessons": "skills/hoi4-campaign-playbook/references/lessons.jsonl"
+}

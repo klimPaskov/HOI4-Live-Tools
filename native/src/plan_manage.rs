@@ -1358,6 +1358,14 @@ fn route(alert: &str) -> Route {
     }
 }
 
+/// The step that owns an alert of `hoi4_alerts` (None: information, or the player decides).
+pub(super) fn alert_step(alert: &str) -> Option<&'static str> {
+    match route(alert) {
+        Route::Step(step, _, _) => Some(step),
+        _ => None,
+    }
+}
+
 /// "; <key>: <note>" for an alert: a note kept under the alert's own name, else the owning
 /// step's, wherever that step keeps it (manage, affairs or military rules: g17a, 17 Nov 2026,
 /// the navy and special-project wakes carried no reason because only manage notes were read).

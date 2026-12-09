@@ -150,6 +150,19 @@ pub(super) fn class_of(issue: &Value) -> String {
     issue["code"].as_str().unwrap_or_default().to_string()
 }
 
+/// An issue's key without the monitor's wrappers (`issue:`, `lane_wait_outlived:`), instance
+/// kept: the key of the row the wrapper echoes (`issue:import_above_need:oil` ->
+/// `import_above_need:oil`).
+pub(super) fn inner_key(issue: &Value) -> &str {
+    let mut key = issue["key"].as_str().unwrap_or_default();
+    for wrapper in ["lane_wait_outlived:", "issue:"] {
+        while let Some(rest) = key.strip_prefix(wrapper) {
+            key = rest;
+        }
+    }
+    key
+}
+
 /// The responder chain of a class: the plan's `obliged.classes` (longest matching prefix), the
 /// defaults, else the issue's own lane, a revision, the player.
 pub(super) fn chain(plan: &Value, class: &str, lane: Option<&str>) -> Vec<String> {
@@ -287,6 +300,97 @@ impl Oblige {
         if let Some(e) = self.seen.get_mut(id) {
             e.1 += 1;
             e.2 = now + e.3;
+        }
+    }
+}
+
+impl Oblige {
+    /// What survives a server restart (plan_state.json `oblige`, D2): every duty's first sight,
+    /// steps run, next due hour and period; the armies released from their operation and the
+    /// armies committed to a state, each with its hold end; the own-soil hold; the idle
+    /// answers given. Holds already over are not written.
+    pub(super) fn memory(&self, now: GameHour) -> Value {
+        let seen: serde_json::Map<String, Value> = self
+            .seen
+            .iter()
+            .map(|(id, (first, done, next, period))| {
+                (
+                    id.clone(),
+                    json!({"first": first, "steps": done, "next": next, "period": period}),
+                )
+            })
+            .collect();
+        let released: serde_json::Map<String, Value> = self
+            .released
+            .iter()
+            .filter(|(_, until)| **until > now)
+            .map(|(army, until)| (army.clone(), json!(until)))
+            .collect();
+        let committed: serde_json::Map<String, Value> = self
+            .committed
+            .iter()
+            .filter(|(_, (_, until))| *until > now)
+            .map(|(army, (target, until))| (army.clone(), json!({"state": target, "until": until})))
+            .collect();
+        json!({"seen": seen, "released": released, "committed": committed,
+            "soil_until": self.soil_until.filter(|u| *u > now),
+            "idle_seen": self.idle_seen})
+    }
+
+    /// Take back [`Oblige::memory`]. A missing key (an older plan_state.json) leaves the
+    /// default; a known entry keeps its own; a hold already over is not restored. After a
+    /// rewind (an earlier save loaded) nothing is restored: those steps did not happen in it.
+    pub(super) fn restore(&mut self, saved: &Value, now: GameHour, rewound: bool) {
+        if rewound {
+            return;
+        }
+        if let Some(seen) = saved["seen"].as_object() {
+            for (id, row) in seen {
+                let (Some(first), Some(done), Some(next), Some(period)) = (
+                    row["first"].as_i64(),
+                    row["steps"].as_u64().and_then(|s| usize::try_from(s).ok()),
+                    row["next"].as_i64(),
+                    row["period"].as_i64(),
+                ) else {
+                    continue;
+                };
+                if first <= now {
+                    self.seen
+                        .entry(id.clone())
+                        .or_insert((first, done, next, period));
+                }
+            }
+        }
+        if let Some(released) = saved["released"].as_object() {
+            for (army, until) in released {
+                if let Some(until) = until.as_i64().filter(|u| *u > now) {
+                    self.released.entry(army.clone()).or_insert(until);
+                }
+            }
+        }
+        if let Some(committed) = saved["committed"].as_object() {
+            for (army, row) in committed {
+                if let (Some(target), Some(until)) = (row["state"].as_i64(), row["until"].as_i64())
+                {
+                    if until > now {
+                        self.committed
+                            .entry(army.clone())
+                            .or_insert((target, until));
+                    }
+                }
+            }
+        }
+        if let Some(until) = saved["soil_until"].as_i64().filter(|u| *u > now) {
+            self.soil_until = Some(self.soil_until.map_or(until, |u| u.max(until)));
+        }
+        if let Some(idle) = saved["idle_seen"].as_object() {
+            for (id, mark) in idle {
+                if let Some(mark) = mark.as_str() {
+                    self.idle_seen
+                        .entry(id.clone())
+                        .or_insert_with(|| mark.to_string());
+                }
+            }
         }
     }
 }
@@ -578,6 +682,50 @@ mod tests {
         assert_eq!(next.len(), 1);
         assert_eq!((next[0].id.as_str(), next[0].step), ("B", 0));
         assert_eq!(next[0].responder, "lane:war");
+    }
+
+    #[test]
+    fn a_duty_and_its_released_army_survive_a_restart_and_an_old_memory_still_loads() {
+        // D2 (c8 round 3): a server restart must not restart every deadline from zero
+        let plan = json!({});
+        let open = vec![issue("A", "own_state_enemy_held:9", "war", "high")];
+        let mut o = Oblige::default();
+        let t0 = 1000;
+        for at in [t0, t0 + 2 * DAY] {
+            let d = o.due(&plan, &open, at).remove(0);
+            o.ran(&d.id, at);
+        }
+        let hold = t0 + 2 * DAY + OBLIGED_HOLD;
+        o.released.insert("Army 1".into(), hold);
+        o.released.insert("Army 0".into(), t0); // a hold already over
+        o.committed.insert("Army 1".into(), (9, hold));
+        o.soil_until = Some(hold);
+        let now = t0 + 3 * DAY;
+        // through the file's bytes, as plan_state.json carries it
+        let bytes = serde_json::to_vec(&o.memory(now)).unwrap();
+        let saved: Value = serde_json::from_slice(&bytes).unwrap();
+        let mut again = Oblige::default();
+        again.restore(&saved, now, false);
+        // still at step 2, due at the same hour, not earlier
+        assert!(again.due(&plan, &open, now).is_empty());
+        let d = again.due(&plan, &open, t0 + 4 * DAY);
+        assert_eq!((d[0].step, d[0].responder.as_str()), (2, "lane:war"));
+        // the army stays released until the same hour, the other's hold is gone
+        assert!(again.released("Army 1", hold - 1));
+        assert!(!again.released("Army 1", hold));
+        assert!(!again.released.contains_key("Army 0"));
+        assert_eq!(again.committed.get("Army 1"), Some(&(9, hold)));
+        assert!(again.soil(hold - 1) && !again.soil(hold));
+        // an old plan_state.json without the key: the defaults, nothing fails
+        let mut old = Oblige::default();
+        old.restore(&Value::Null, now, false);
+        old.restore(&json!({"seen": {"A": {"first": "x"}}}), now, false);
+        assert!(old.seen.is_empty() && old.released.is_empty() && old.soil_until.is_none());
+        assert_eq!(old.due(&plan, &open, now)[0].step, 0);
+        // an earlier save loaded: none of it happened there
+        let mut rewound = Oblige::default();
+        rewound.restore(&saved, t0, true);
+        assert!(rewound.seen.is_empty() && rewound.released.is_empty());
     }
 
     #[test]

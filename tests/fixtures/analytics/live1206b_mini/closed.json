@@ -1,0 +1,14 @@
+{
+ "game_returncode": 0,
+ "display_returncode": -15,
+ "default_settings_unchanged": true,
+ "after": {
+  "settings.txt": "dc576a79f401580cf547d0d578ce5ba971b82af3a6f18c3af949e16cba2beddf",
+  "pdx_settings.txt": "ab38e87ed65865a31c27e2937f1608829c7cfa1ff677709ab4e3ba0576a31ec8",
+  "dlc_load.json": "339111add744efa2c66669f11783b5544993790523b4a379c1fdeeba5fff0662",
+  "dlc_signature": "716722ed5e371a125136eea0a0cdbcf738100578b53b28a283ceb0e323d643f6",
+  "gameplaysettings.txt": "3c12834852a762f89bd073faf0b074f1109caca8e582af0b034f80acc64d19cd",
+  "continue_game.json": "8c6f0f240a31a159482bd8f3d4028bc776abb4feb759e723008b04cd15c9f61f"
+ },
+ "no_campaign": true
+}
