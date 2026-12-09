@@ -255,15 +255,36 @@ pub(super) fn started(state: &State, id: &str) -> bool {
 /// (`op:<id>:<step>` in the done-memory, so plan_state.json too) are forgotten, so it neither
 /// reads as executing or preparing (holding lanes and reads on the war's scale) nor owns an
 /// army. live1206b 1940.08.02.05: op_eastprussia, op_france and op_lowlands had left the plan
-/// and op_eastprussia still read "executing". Put back in the plan, it starts afresh. Only a
-/// plan with an `operations` list (empty or not) removes them: a plan without the key leaves
-/// the memory as it is.
+/// and op_eastprussia still read "executing". Put back in the plan, it starts afresh. A plan
+/// without the `operations` key holds no operation, so it keeps none (c9 round 4: the rule held
+/// only for a plan with the list, and a plan that dropped the key kept every operation's state).
 fn forget_removed(state: &mut State, ops: &[Value]) {
     let ids: HashSet<String> = ops.iter().enumerate().map(|(i, op)| op_id(op, i)).collect();
+    // an operation's memory is the one with a step of its life (due, prepared, ready, executing,
+    // ended); the order kinds outside any operation keep their ledger (`op:station:ledger:..`)
+    let removed: HashSet<String> = state
+        .done
+        .keys()
+        .filter_map(|k| {
+            let mut parts = k.splitn(3, ':');
+            match (parts.next(), parts.next(), parts.next()) {
+                (Some("op"), Some(id), Some(step))
+                    if !ids.contains(id)
+                        && matches!(step, "due" | "prep" | "ready" | "exec" | "end") =>
+                {
+                    Some(id.to_string())
+                }
+                _ => None,
+            }
+        })
+        .collect();
+    if removed.is_empty() {
+        return;
+    }
     state.done.retain(|k, _| {
         let mut parts = k.splitn(3, ':');
         match (parts.next(), parts.next(), parts.next()) {
-            (Some("op"), Some(id), Some(_)) => ids.contains(id),
+            (Some("op"), Some(id), Some(_)) => !removed.contains(id),
             _ => true,
         }
     });
@@ -282,9 +303,7 @@ fn holds(state: &mut State, tools: &dyn Tools, when: &Value, now: GameHour) -> b
 /// and army group to its operation (`State::op_owned`). Reads only.
 pub(super) fn refresh(state: &mut State, tools: &dyn Tools, plan: &Value, now: GameHour) {
     let ops = list(plan, "operations");
-    if plan["operations"].is_array() {
-        forget_removed(state, ops);
-    }
+    forget_removed(state, ops);
     if ops.is_empty() || layout_pending(state, plan, now).is_some() {
         state.op_owned.clear();
         super::plan_volunteers::own(state, plan);

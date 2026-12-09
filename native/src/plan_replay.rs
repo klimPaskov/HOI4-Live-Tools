@@ -929,6 +929,53 @@ mod gate {
         );
     }
 
+    /// T12 for a plan without the `operations` key (round 4): the run's operation steps of the
+    /// moment are forgotten after a tick, none reads as executing or preparing, and no army is
+    /// owned by an operation.
+    #[test]
+    fn t12_a_plan_without_operations_keeps_no_operation_state() {
+        let mut m = load("1940.08.02.05");
+        if let Some(p) = m.plan.as_object_mut() {
+            p.remove("operations");
+        }
+        let held: Vec<String> = m
+            .state
+            .done
+            .keys()
+            .filter(|k| k.starts_with("op:") && k.split(':').count() >= 3)
+            .cloned()
+            .collect();
+        assert!(!held.is_empty());
+        m.run(EVERY, EVERY);
+        let memory = m.state.memory(m.now + EVERY);
+        let left: Vec<&String> = memory["done"]
+            .as_object()
+            .map(|d| d.keys().collect::<Vec<_>>())
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|k| k.starts_with("op:") && k.split(':').count() >= 3)
+            .collect();
+        // the order kinds outside any operation (the stations' ledger) are no operation's
+        let left: Vec<&&String> = left
+            .iter()
+            .filter(|k| !k.starts_with("op:station:"))
+            .collect();
+        assert!(left.is_empty(), "operation state kept: {left:?}");
+        assert!(held.iter().any(|k| k.starts_with("op:station:")));
+        assert!(m
+            .state
+            .done
+            .keys()
+            .any(|k| k.starts_with("op:station:ledger:")));
+        assert!(!plan_operation::executing_any(&m.state));
+        assert!(!plan_operation::preparing(&m.state));
+        assert!(m
+            .state
+            .op_owned
+            .values()
+            .all(|op| op.starts_with("volunteers:")));
+    }
+
     /// T13 (round 4): the war's idle rows in a war-first plan have an owner. live1206b filed
     /// `army_without_order:<army>`, `war_orders_silent` and `war_day_without_turn` under the lane
     /// `war`, which a war-first pass does not have; no lane answered them (Army 3 stood without
