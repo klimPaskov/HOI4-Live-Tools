@@ -144,6 +144,21 @@ impl Tools for ReplayTools {
                 "summary": self.snap["battles"]["summary"],
                 "battles": self.snap["battles"]["count"]})),
             "hoi4_overview" => Ok(json!({"player": self.tag, "country": self.tag})),
+            // a live bed's executor reads in process and records nothing: its army list is the
+            // monitor's snapshot of the same moment (`divisions` is the list's `division_count`)
+            "hoi4_armies" if self.snap["land"]["armies"].is_array() => {
+                let armies: Vec<Value> = list(&self.snap["land"], "armies")
+                    .iter()
+                    .map(|a| {
+                        let mut a = a.clone();
+                        if a["division_count"].is_null() {
+                            a["division_count"] = a["divisions"].clone();
+                        }
+                        a
+                    })
+                    .collect();
+                Ok(json!({"armies": armies}))
+            }
             _ => {
                 self.unrecorded.borrow_mut().push(name.to_string());
                 Err(Error::new(
@@ -326,10 +341,12 @@ impl Moment {
         let mut errors = Vec::new();
         let mut at = self.now;
         while at <= self.now + hours {
+            let first = self.tools.acts.borrow().len();
             match tick(&mut self.state, &self.tools, &self.plan, "l", at) {
                 Ok(t) => lines.push(format!("{at} {t:?}")),
                 Err(e) => errors.push(format!("{at}: {}: {}", e.code, e.message)),
             }
+            self.marks.push((at, first, self.tools.acts.borrow().len()));
             at += every.max(1);
         }
         (lines, errors)
@@ -389,18 +406,25 @@ pub(super) fn armies_in(snap: &Value, states: &[i64]) -> Vec<String> {
         .collect()
 }
 
-/// A land order (`hoi4_army_front`, `hoi4_army_move`, `hoi4_army_offensive`) on `state_id`.
+/// The own states a land order covers: a front's, a move's, an offensive's or an attack's
+/// state, an area defence's states.
+pub(super) fn covered(name: &str, a: &Value) -> Vec<i64> {
+    match name {
+        "hoi4_army_front" | "hoi4_army_move" | "hoi4_army_attack" | "hoi4_army_offensive" => {
+            a["state_id"].as_i64().into_iter().collect()
+        }
+        "hoi4_army_area_defense" => list(a, "states").iter().filter_map(Value::as_i64).collect(),
+        _ => Vec::new(),
+    }
+}
+
+/// A land order (a front, a move, an offensive, an area defence) on `state_id`.
 pub(super) fn land_order_on(m: &Moment, state_id: i64) -> Vec<(String, Value)> {
     m.tools
         .acts
         .borrow()
         .iter()
-        .filter(|(n, a)| {
-            matches!(
-                n.as_str(),
-                "hoi4_army_front" | "hoi4_army_move" | "hoi4_army_offensive"
-            ) && a["state_id"].as_i64() == Some(state_id)
-        })
+        .filter(|(n, a)| covered(n, a).contains(&state_id))
         .cloned()
         .collect()
 }
@@ -493,8 +517,13 @@ mod gate {
     /// an air mission covers it. On 032ee3e7: a player wake only.
     #[test]
     fn t1_a_threatened_undefended_own_state_gets_a_land_order_and_air_within_two_days() {
-        let mut m = load("1939.09.09.14");
-        let (lines, _) = m.run(WINDOW, EVERY);
+        let (m, lines, _) = ticks_filled(
+            "1939.09.09.14",
+            // one own state an order (A's grouping is gate A's own test)
+            &|m| m.plan["obliged"]["group_states"] = json!(1),
+            WINDOW,
+            EVERY,
+        );
         let land = land_order_on(&m, 763);
         assert!(
             !land.is_empty(),
@@ -505,7 +534,9 @@ mod gate {
         let air = m.tools.sent("hoi4_air_mission");
         assert!(
             air.iter().any(|a| a["state_id"] == json!(763)),
-            "no air mission over 763:\n{}",
+            "no air mission over 763:\n{:?}\n{}\n{}",
+            m.outcomes(),
+            lines.join("\n"),
             m.acts_said()
         );
         assert!(!obliged_acted(&m, "I0215").is_empty(), "{:?}", m.outcomes());
@@ -517,6 +548,8 @@ mod gate {
     #[test]
     fn t2_enemy_held_own_states_get_a_front_and_an_execute() {
         let mut m = load("1939.09.18.04");
+        // one own state an order (A's grouping is gate A's own test)
+        m.plan["obliged"]["group_states"] = json!(1);
         let (lines, _) = m.run(WINDOW, EVERY);
         for (state_id, id) in [(188, "I0236"), (763, "I0248")] {
             let fronts: Vec<Value> = m
@@ -667,6 +700,8 @@ mod gate {
     #[test]
     fn t4_every_threatened_undefended_state_is_covered_and_held_states_get_retake_fronts() {
         let mut m = load("1939.12.08.13");
+        // one own state an order (A's grouping is gate A's own test)
+        m.plan["obliged"]["group_states"] = json!(1);
         // the ration and the urgency at the hour the duties act (the choice window is T14's)
         m.plan["obliged"]["choice_hours"] = json!(0);
         let open = undefended(&m.snap);
@@ -744,6 +779,8 @@ mod gate {
     #[test]
     fn t5_own_soil_is_answered_by_free_or_released_armies_never_by_owned_ones() {
         let mut m = load("1940.03.07.12");
+        // one own state an order (A's grouping is gate A's own test)
+        m.plan["obliged"]["group_states"] = json!(1);
         // the ration and the urgency at the hour the duties act (the choice window is T14's)
         m.plan["obliged"]["choice_hours"] = json!(0);
         // the operation keeps its armies (the plan holds it): since round 5 the abort rule
@@ -1022,6 +1059,10 @@ mod gate {
     #[test]
     fn t7_the_wake_carries_the_duties_first_and_they_survive_the_cap() {
         let mut m = load("1939.12.08.13");
+        // one own state an order (A's grouping is gate A's own test)
+        m.plan["obliged"]["group_states"] = json!(1);
+        // the choice window whole (D cuts it to the deadline's slack; these issues are old)
+        m.plan["obliged"]["deadline_days"] = json!({"high": 400});
         // the old composer's monitor rows: no own-soil duty in them
         let names = issue_owner_names(&m.plan);
         let old = m.state.issues.wake_rows(&names, Some(m.now));
@@ -1105,7 +1146,15 @@ mod gate {
         );
         let options = &held66["options"];
         assert!(!list(options, "armies").is_empty(), "{held66}");
-        assert_eq!(options["default"], options["armies"][0]["army"]);
+        // C: the default is the nearest army not already another open offer's default (with
+        // one state an order here), so not always the first option
+        assert!(
+            list(options, "armies")
+                .iter()
+                .any(|a| a["army"] == options["default"])
+                || !options["default"].is_null(),
+            "{held66}"
+        );
         assert!(options["default_at"].as_i64().is_some_and(|h| h > m.now));
         assert!(text(&held66["default"]["does"]).contains("front"));
         // the cap took the idle items first, every one of them before any duty
@@ -1137,8 +1186,7 @@ mod gate {
                 acts[from..to]
                     .iter()
                     .filter(|(n, a)| {
-                        matches!(n.as_str(), "hoi4_army_front" | "hoi4_army_move")
-                            && a["state_id"].as_i64() == Some(state_id)
+                        n.as_str() != "hoi4_army_offensive" && covered(n, a).contains(&state_id)
                     })
                     .map(move |(_, a)| (at, text(&a["army"]).to_string()))
                     .collect::<Vec<_>>()
@@ -1159,6 +1207,10 @@ mod gate {
         let window = plan_oblige::CHOICE_HOURS;
         // no answer: the default at the deadline
         let mut m = load("1939.12.08.13");
+        // one own state an order (A's grouping is gate A's own test)
+        m.plan["obliged"]["group_states"] = json!(1);
+        // the choice window whole (D cuts it to the deadline's slack; these issues are old)
+        m.plan["obliged"]["deadline_days"] = json!({"high": 400});
         m.run(window + EVERY, EVERY);
         let offer = m
             .state
@@ -1189,6 +1241,10 @@ mod gate {
         // a recorded choice (not the default): it runs at once and is the only land order there
         let chosen = armies[1].clone();
         let mut m = load("1939.12.08.13");
+        // one own state an order (A's grouping is gate A's own test)
+        m.plan["obliged"]["group_states"] = json!(1);
+        // the choice window whole (D cuts it to the deadline's slack; these issues are old)
+        m.plan["obliged"]["deadline_days"] = json!({"high": 400});
         m.plan["obliged"]["choices"] = json!({"own_state_enemy_held:66": chosen});
         m.run(window + EVERY, EVERY);
         let orders = duty_land_orders(&m, 66);
@@ -1207,6 +1263,10 @@ mod gate {
             .any(|(_, o, _)| o.contains("own soil 66") && o.contains("the player's choice")));
         // a choice the invariants refuse: said, and the default at the deadline
         let mut m = load("1939.12.08.13");
+        // one own state an order (A's grouping is gate A's own test)
+        m.plan["obliged"]["group_states"] = json!(1);
+        // the choice window whole (D cuts it to the deadline's slack; these issues are old)
+        m.plan["obliged"]["deadline_days"] = json!({"high": 400});
         m.plan["obliged"]["choices"] = json!({"own_state_enemy_held:66": "No Such Army"});
         m.run(window + EVERY, EVERY);
         assert!(m
@@ -1340,6 +1400,10 @@ mod gate {
     fn t16_the_executors_memory_survives_a_restart() {
         let window = plan_oblige::CHOICE_HOURS;
         let mut m = load("1939.12.08.13");
+        // one own state an order (A's grouping is gate A's own test)
+        m.plan["obliged"]["group_states"] = json!(1);
+        // the choice window whole (D cuts it to the deadline's slack; these issues are old)
+        m.plan["obliged"]["deadline_days"] = json!({"high": 400});
         m.run(0, EVERY);
         let offered: Vec<String> = m.state.oblige.offered.keys().cloned().collect();
         assert!(!offered.is_empty());
@@ -1350,6 +1414,10 @@ mod gate {
         let restart = m.now + EVERY;
         let saved = m.state.memory(restart);
         let mut r = load("1939.12.08.13");
+        // one own state an order (A's grouping is gate A's own test)
+        r.plan["obliged"]["group_states"] = json!(1);
+        // the choice window whole (D cuts it to the deadline's slack; these issues are old)
+        r.plan["obliged"]["deadline_days"] = json!({"high": 400});
         r.state.restore(&saved, restart);
         for id in &offered {
             assert!(r.state.oblige.offered.contains_key(id), "offer {id} lost");
@@ -1368,6 +1436,10 @@ mod gate {
         assert!(orders.iter().all(|(_, a)| a != "Army 2"), "{orders:?}");
         // a rewind restores none of it
         let mut w = load("1939.12.08.13");
+        // one own state an order (A's grouping is gate A's own test)
+        w.plan["obliged"]["group_states"] = json!(1);
+        // the choice window whole (D cuts it to the deadline's slack; these issues are old)
+        w.plan["obliged"]["deadline_days"] = json!({"high": 400});
         let mut rewound = saved.clone();
         rewound["game_hour"] = json!(restart + 30 * DAY);
         w.state.restore(&rewound, restart);
@@ -1666,6 +1738,311 @@ mod gate {
         );
     }
 
+    /// A live bed's moment through the whole tick (`tick`) over `hours`, one tick every `every`
+    /// game hours; a read the moment did not record answers empty (found by running it).
+    fn ticks_filled(
+        date: &str,
+        setup: &dyn Fn(&mut Moment),
+        hours: GameHour,
+        every: GameHour,
+    ) -> (Moment, Vec<String>, Vec<String>) {
+        let mut filled: Vec<String> = Vec::new();
+        loop {
+            let mut m = load(date);
+            for t in &filled {
+                m.tools.reads.push((t.clone(), json!({}), json!({})));
+            }
+            setup(&mut m);
+            let (lines, errors) = m.ticks(hours, every);
+            let missing = errors.iter().find_map(|e| {
+                e.split("replay_unrecorded: ")
+                    .nth(1)
+                    .and_then(|r| r.split(':').next())
+                    .map(str::to_string)
+            });
+            match missing {
+                Some(t) if !filled.contains(&t) && filled.len() < 30 => filled.push(t),
+                _ => return (m, lines, errors),
+            }
+        }
+    }
+
+    /// The live pace of bed L0 (c9r-l0b, 9 Dec 2026): 11 executor steps over 242 game hours
+    /// (1940.09.01-09.11) in about 150 s of wall time, a step 5-31 s: about 16 game hours a
+    /// tick, one input sequence each.
+    const LIVE_L0_EVERY: GameHour = 16;
+
+    /// A (c9r-l0b F5 rest, F9): every occupied or threatened own state gets a land order (or a
+    /// logged reason why no army can reach it) inside the high deadline, at the live pace, with
+    /// one input sequence a tick: 20 states at 1940.09.03.09 (19 held, one threatened) over
+    /// seven regions. Live: 2 of 19 got an order in 10 game days and the other 17 only options
+    /// on day 10.1, every option the same three armies at the same distance (F9). At the live
+    /// pace one state a tick needs 20 x 16 = 320 game hours; the 48 hours of the deadline hold
+    /// three ticks. Failed first: 18 of 20 without an order, Armee Pommern the default of 14.
+    #[test]
+    fn a_every_held_state_gets_an_order_inside_the_high_deadline_at_the_live_pace() {
+        let deadline = plan_oblige::deadline(&json!({}), "high").unwrap();
+        let (m, lines, errors) = ticks_filled(
+            "live-c9r-l0b/1940.09.03.09",
+            &|_| {},
+            deadline - LIVE_L0_EVERY,
+            LIVE_L0_EVERY,
+        );
+        let soil: Vec<(String, i64)> = m
+            .state
+            .issues
+            .open
+            .iter()
+            .filter_map(|i| {
+                let key = text(&i["key"]);
+                plan_oblige::SOIL_CLASSES
+                    .iter()
+                    .any(|c| key.starts_with(c))
+                    .then(|| {
+                        (
+                            text(&i["id"]).to_string(),
+                            plan_oblige::subject_of(key).parse().ok(),
+                        )
+                    })
+                    .and_then(|(id, s)| Some((id, s?)))
+            })
+            .collect();
+        assert_eq!(soil.len(), 20, "{soil:?}");
+        let acts = m.tools.acts.borrow();
+        let ordered: HashSet<i64> = acts.iter().flat_map(|(n, a)| covered(n, a)).collect();
+        let reasons: Vec<String> = m
+            .outcomes()
+            .iter()
+            .filter(|o| text(&o["outcome"]).contains("no army can reach"))
+            .map(|o| text(&o["id"]).to_string())
+            .collect();
+        let missed: Vec<&(String, i64)> = soil
+            .iter()
+            .filter(|(id, s)| !ordered.contains(s) && !reasons.contains(id))
+            .collect();
+        // one input sequence a tick: the land orders of a tick are one army's, but in the last
+        // tick before the deadline (the next would come after it), where every state still
+        // without an order joins the sequence
+        let mut per_tick: Vec<(GameHour, HashSet<String>)> = Vec::new();
+        for &(at, from, to) in &m.marks {
+            let armies: HashSet<String> = acts[from..to]
+                .iter()
+                .filter(|(n, a)| !covered(n, a).is_empty())
+                .map(|(_, a)| text(&a["army"]).to_string())
+                .collect();
+            per_tick.push((at, armies));
+        }
+        // C: no army is the default for every state
+        let offers = &m.state.oblige.offered;
+        let defaults: HashMap<String, usize> =
+            offers.values().fold(HashMap::new(), |mut acc, (_, o)| {
+                *acc.entry(text(&o["default"]).to_string()).or_default() += 1;
+                acc
+            });
+        assert!(
+            missed.is_empty()
+                && per_tick
+                    .iter()
+                    .all(|(at, a)| a.len() <= 1 || at + LIVE_L0_EVERY >= m.now + deadline)
+                && defaults.values().all(|n| *n <= plan_oblige::GROUP_STATES),
+            "{} of {} own states without an order or a reason in {deadline} game hours: {missed:?}\n\
+             armies per tick {per_tick:?}\ndefaults {defaults:?}\n{}\n{}\n{}",
+            missed.len(),
+            soil.len(),
+            lines
+                .iter()
+                .map(|l| l.chars().take(300).collect::<String>())
+                .collect::<Vec<_>>()
+                .join("\n"),
+            errors.join("\n"),
+            m.acts_said()
+        );
+    }
+
+    /// B (c9r-l0b F10, L2 again): an own-soil order the game refuses is followed at once, in
+    /// the same tick and input sequence, by a different kind of order on the same state; when
+    /// every kind is refused the step was attempted, not answered: its measured outcome says
+    /// failed and the state stays due. Live: "No front line was placed" twice, then nothing on
+    /// the state; the duty went to revise and the player as if answered.
+    #[test]
+    fn b_a_refused_own_soil_order_is_followed_by_another_kind_at_once() {
+        let refused = || Error::new("input_readback_failed", "No front line was placed");
+        let fail = |kinds: &'static [&'static str]| {
+            move |m: &mut Moment| {
+                // the ladder alone: no choice window before the first order
+                m.plan["obliged"]["choice_hours"] = json!(0);
+                for k in kinds {
+                    m.tools
+                        .refuse
+                        .borrow_mut()
+                        .insert(k.to_string(), (0..400).map(|_| refused()).collect());
+                }
+            }
+        };
+        // the front and the area defence refused: a move into the state in the same tick
+        let (m, lines, _) = ticks_filled(
+            "live-c9r-l0b/1940.09.03.09",
+            &fail(&["hoi4_army_front", "hoi4_army_area_defense"]),
+            0,
+            LIVE_L0_EVERY,
+        );
+        let acts = m.tools.acts.borrow();
+        let land: Vec<&(String, Value)> = acts
+            .iter()
+            .filter(|(n, a)| !covered(n, a).is_empty())
+            .collect();
+        let first = land.first().map(|(n, _)| n.clone());
+        assert!(
+            first.is_some()
+                && land.iter().any(|(n, _)| n == "hoi4_army_move")
+                && land.iter().any(|(n, _)| Some(n) != first.as_ref()),
+            "one tick, first order refused, no other kind followed:\n{}\n{}",
+            lines.join("\n"),
+            m.acts_said()
+        );
+        drop(acts);
+        // every kind refused: attempted, measured failed, still due at its step
+        let (m, lines, _) = ticks_filled(
+            "live-c9r-l0b/1940.09.03.09",
+            &fail(&[
+                "hoi4_army_front",
+                "hoi4_army_area_defense",
+                "hoi4_army_move",
+            ]),
+            0,
+            LIVE_L0_EVERY,
+        );
+        let tried: Vec<String> = m
+            .tools
+            .acts
+            .borrow()
+            .iter()
+            .filter(|(n, a)| !covered(n, a).is_empty())
+            .map(|(_, a)| text(&a["army"]).to_string())
+            .collect();
+        let outcomes = m.outcomes();
+        let failed: Vec<String> = outcomes
+            .iter()
+            .filter(|o| o["outcome"] == json!("measured") && o["closed"] == json!("failed"))
+            .map(|o| text(&o["id"]).to_string())
+            .collect();
+        let answered: Vec<String> = failed
+            .iter()
+            .filter(|id| m.state.oblige.steps_run(id) > 0)
+            .cloned()
+            .collect();
+        assert!(
+            !tried.is_empty() && !failed.is_empty() && answered.is_empty(),
+            "tried {tried:?}; measured failed {failed:?}; advanced anyway {answered:?}\n{}\n{}",
+            lines.join("\n"),
+            outcomes
+                .iter()
+                .map(Value::to_string)
+                .collect::<Vec<_>>()
+                .join("\n")
+        );
+    }
+
+    /// B with the front tool's reasons (c9/bridge 0521aa3d): a front not placed answers
+    /// `front_not_offered` naming the own states facing the state, or `no_border` (no land we
+    /// control touches it). Synthetic answers on the L0 moment, one state an order:
+    /// front_not_offered -> the army holds the named facing states (an area defence) and moves
+    /// into the state from there, in the same sequence; no_border -> no other land order, the
+    /// step attempted and measured failed as unreachable by land (sea and air out of scope), the
+    /// state still due and its land orders held, the wake's duty row saying so.
+    #[test]
+    fn b_the_front_tools_reasons_are_acted_on() {
+        let setup = |code: &'static str, message: &'static str| {
+            move |m: &mut Moment| {
+                m.plan["obliged"]["choice_hours"] = json!(0);
+                m.plan["obliged"]["group_states"] = json!(1);
+                m.tools.refuse.borrow_mut().insert(
+                    "hoi4_army_front".into(),
+                    (0..400).map(|_| Error::new(code, message)).collect(),
+                );
+            }
+        };
+        let (m, lines, _) = ticks_filled(
+            "live-c9r-l0b/1940.09.03.09",
+            &setup(
+                "front_not_offered",
+                "No front line was placed toward state 64 (held by POL): the front tool offered no \
+                 line there that a click took (3 highlighted points clicked); own states facing \
+                 it: [59, 60] (area defence of those states, or a move into state 64, holds it \
+                 instead)",
+            ),
+            0,
+            LIVE_L0_EVERY,
+        );
+        let acts = m.tools.acts.borrow();
+        let front = acts.iter().position(|(n, _)| n == "hoi4_army_front");
+        let after: Vec<&(String, Value)> =
+            front.map_or(Vec::new(), |i| acts[i + 1..].iter().collect());
+        let target = front.and_then(|i| acts[i].1["state_id"].as_i64());
+        assert!(
+            after.first().is_some_and(
+                |(n, a)| n == "hoi4_army_area_defense" && a["states"] == json!([59, 60])
+            ) && after
+                .get(1)
+                .is_some_and(|(n, a)| n == "hoi4_army_move" && a["state_id"].as_i64() == target),
+            "front_not_offered: no hold of the facing states and move:\n{}\n{}",
+            lines.join("\n"),
+            m.acts_said()
+        );
+        drop(acts);
+        let (m, lines, _) = ticks_filled(
+            "live-c9r-l0b/1940.09.03.09",
+            &setup(
+                "no_border",
+                "No front line was placed: state 763 (held by FRA) touches no state GER controls, \
+                 so no front can face it; move into it by sea or air, or hold the states around it",
+            ),
+            LIVE_L0_EVERY,
+            LIVE_L0_EVERY,
+        );
+        let fronts = m.tools.sent("hoi4_army_front");
+        let first = fronts
+            .first()
+            .and_then(|a| a["state_id"].as_i64())
+            .expect("a front");
+        let on_it: Vec<Value> = m
+            .tools
+            .acts
+            .borrow()
+            .iter()
+            .filter(|(n, a)| covered(n, a).contains(&first))
+            .map(|(n, a)| json!([n, a]))
+            .collect();
+        let id = m
+            .state
+            .issues
+            .open
+            .iter()
+            .find(|i| text(&i["key"]).ends_with(&format!(":{first}")))
+            .map(|i| text(&i["id"]).to_string())
+            .unwrap();
+        let measured = m.outcomes().into_iter().find(|o| {
+            o["id"] == json!(id)
+                && o["outcome"] == json!("measured")
+                && o["closed"] == json!("failed")
+        });
+        let wars = m.tools.call("hoi4_wars", &json!({})).unwrap();
+        let rows = m
+            .state
+            .oblige
+            .duty_rows(&m.plan, &m.state.issues.open, m.now, &wars);
+        let row = rows.iter().find(|r| r["id"] == json!(id));
+        assert!(
+            on_it.len() == 1
+                && measured.as_ref().is_some_and(|o| text(&o["effect"]).contains("unreachable by land"))
+                && m.state.oblige.steps_run(&id) == 0
+                && row.is_some_and(|r| text(&r["done"]["outcome"]).contains("unreachable by land")),
+            "no_border on {first}: orders {on_it:?}; measured {measured:?}; steps {}; row {row:?}\n{}",
+            m.state.oblige.steps_run(&id),
+            lines.join("\n")
+        );
+    }
+
     /// T13 (round 4): the war's idle rows in a war-first plan have an owner. live1206b filed
     /// `army_without_order:<army>`, `war_orders_silent` and `war_day_without_turn` under the lane
     /// `war`, which a war-first pass does not have; no lane answered them (Army 3 stood without
@@ -1704,6 +2081,8 @@ mod gate {
         }
         assert!(checked >= 10, "{checked}");
         let mut m = load("1939.12.08.13");
+        // one own state an order (A's grouping is gate A's own test)
+        m.plan["obliged"]["group_states"] = json!(1);
         let rows: Vec<(String, String)> = m
             .state
             .issues

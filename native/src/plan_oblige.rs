@@ -177,6 +177,121 @@ pub(super) struct Oblige {
     /// D4: wake key -> (the severity rank it last woke at, the game hour of the measure it last
     /// woke on): see [`Oblige::admit_wake`]
     pub(super) woke: HashMap<String, (u8, GameHour)>,
+    /// A (c9r-l0b): the own-soil duties due this tick, most urgent first: issue id -> own state
+    /// (set by the issue lanes before the duties run; a group order picks its states from it)
+    pub(super) soil_due: Vec<(String, i64)>,
+    /// A: issue id -> (game hour, the line) of the group order that covered its state this
+    /// game hour (another duty's army order over several states)
+    pub(super) covered: HashMap<String, (GameHour, String)>,
+    /// D: the game hour of the last tick the duties were looked at, and the game hours between
+    /// two such ticks (a moving mean; 0 until measured)
+    pub(super) tick_at: Option<GameHour>,
+    pub(super) tick_hours: f64,
+    /// D: the wall seconds one own-soil input sequence took (a moving mean; 0 until measured)
+    pub(super) seq_secs: f64,
+    /// B: own state -> until when it is held unreachable by land (the front tool's `no_border`)
+    pub(super) unreachable: HashMap<i64, GameHour>,
+}
+
+/// B: the own states a `front_not_offered` refusal names as facing the state ("own states facing
+/// it: [59, 60]"), in order. Pure.
+pub(super) fn facing_states(refusal: &str) -> Vec<i64> {
+    refusal
+        .split("facing it: [")
+        .nth(1)
+        .and_then(|r| r.split(']').next())
+        .map(|list| {
+            list.split(',')
+                .filter_map(|n| n.trim().parse().ok())
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// D (c9r-l0b F13): the wall seconds an executor tick with one own-soil input sequence lasts
+/// before one was measured: live L0, the median of the executor's 11 steps was 9.7 s (5.5-31 s;
+/// a front by the mouse alone took 4.6 s and its execute about 1 s).
+pub(super) const SEQ_SECS_PRIOR: f64 = 10.0;
+
+impl Oblige {
+    /// D: a tick at `now` looked at the duties; the game hours since the last one are learned.
+    pub(super) fn note_tick(&mut self, now: GameHour) {
+        if let Some(at) = self.tick_at.filter(|at| now > *at) {
+            let gap = (now - at) as f64;
+            self.tick_hours = if self.tick_hours > 0.0 {
+                0.75 * self.tick_hours + 0.25 * gap
+            } else {
+                gap
+            };
+        }
+        if self.tick_at.is_none_or(|at| now > at) {
+            self.tick_at = Some(now);
+        }
+    }
+
+    /// A: the game hour by which issue `id` (high severity) must have its order: first seen plus
+    /// the high deadline.
+    pub(super) fn due_by(&self, plan: &Value, id: &str, now: GameHour) -> GameHour {
+        // the issue's own deadline as `due` took it (the monitor row's), else the high one
+        match self.seen.get(id) {
+            Some(e) if e.3 > 0 => e.0 + e.3,
+            Some(e) => e.0 + deadline(plan, "high").unwrap_or(DEFAULT_HIGH_DAYS * DAY),
+            None => now + deadline(plan, "high").unwrap_or(DEFAULT_HIGH_DAYS * DAY),
+        }
+    }
+
+    /// D: one own-soil input sequence took `secs` of wall time.
+    pub(super) fn note_sequence(&mut self, secs: f64) {
+        self.seq_secs = if self.seq_secs > 0.0 {
+            0.75 * self.seq_secs + 0.25 * secs
+        } else {
+            secs
+        };
+    }
+
+    /// D: the game hours one own-soil input sequence costs at the game's pace: the measured gap
+    /// between ticks, and never less than the sequence's own wall seconds at the measured
+    /// length of a game day (`day_ms`, plan_speed). Live L0: about 16 game hours a tick.
+    pub(super) fn hours_per_sequence(&self, day_ms: f64) -> f64 {
+        let secs = if self.seq_secs > 0.0 {
+            self.seq_secs
+        } else {
+            SEQ_SECS_PRIOR
+        };
+        let by_wall = secs * 24_000.0 / day_ms.max(1.0);
+        self.tick_hours.max(by_wall)
+    }
+
+    /// D: the choice window an own-soil offer of duty `id` keeps open at `now`: the plan's
+    /// window, cut to the slack the deadline leaves once the due states' group orders are
+    /// counted at the game's pace (`per_sequence` game hours each, GROUP_STATES states each).
+    /// A reader is woken with the offer either way; it may still choose while the orders run.
+    pub(super) fn soil_window(
+        &self,
+        plan: &Value,
+        id: &str,
+        now: GameHour,
+        per_sequence: f64,
+    ) -> GameHour {
+        let window = choice_hours(plan);
+        if deadline(plan, "high").is_none() {
+            return window;
+        }
+        let (first, limit) = (
+            self.seen.get(id).map_or(now, |e| e.0),
+            self.due_by(plan, id, now),
+        );
+        let limit = limit - first;
+        let left = self
+            .soil_due
+            .iter()
+            .filter(|(i, _)| !self.covered.contains_key(i))
+            .count()
+            .max(1);
+        let sequences = left.div_ceil(group_states(plan)) as f64;
+        let slack = (first + limit) as f64 - now as f64 - sequences * per_sequence;
+        window.min(slack.max(0.0).floor() as GameHour)
+    }
 }
 
 /// D4: the rank of a severity word (none 0, low 1, medium 2, high 3).
@@ -489,6 +604,24 @@ pub(super) fn deadline(plan: &Value, severity: &str) -> Option<GameHour> {
     Some(d.max(0) * DAY)
 }
 
+/// The deadline of one monitor issue in game hours (None: low severity is never obliged): the
+/// plan's `obliged.deadline_days` for its severity when the plan sets one, else the row's own
+/// `deadline_days` (the monitor's class table, hoi4_live/observe/issue_rules.py, is the source
+/// of truth since c9 monitor 69c50e07), else the severity table here.
+pub(super) fn issue_deadline(plan: &Value, issue: &Value) -> Option<GameHour> {
+    let severity = issue["severity"].as_str().unwrap_or("low");
+    let table = deadline(plan, severity)?;
+    if plan["obliged"]["deadline_days"][severity].is_i64() {
+        return Some(table);
+    }
+    Some(
+        issue["deadline_days"]
+            .as_f64()
+            .filter(|d| d.is_finite() && *d >= 0.0)
+            .map_or(table, |d| (d * DAY as f64).round() as GameHour),
+    )
+}
+
 impl Oblige {
     /// The obliged steps due now over the monitor's open issues. A real problem of the default
     /// table (own soil, a losing attack) runs its first responder when it is first seen, any
@@ -517,7 +650,7 @@ impl Oblige {
             let Some(id) = issue["id"].as_str() else {
                 continue;
             };
-            let Some(limit) = deadline(plan, issue["severity"].as_str().unwrap_or("low")) else {
+            let Some(limit) = issue_deadline(plan, issue) else {
                 continue;
             };
             let class = class_of(issue);
@@ -741,10 +874,7 @@ impl Oblige {
     /// `first_seen`): its deadlines run from then. A known issue keeps its own.
     #[cfg(test)]
     pub(super) fn first_seen(&mut self, plan: &Value, issue: &Value, at: GameHour) {
-        let (Some(id), Some(limit)) = (
-            issue["id"].as_str(),
-            deadline(plan, issue["severity"].as_str().unwrap_or("low")),
-        ) else {
+        let (Some(id), Some(limit)) = (issue["id"].as_str(), issue_deadline(plan, issue)) else {
             return;
         };
         let class = class_of(issue);
@@ -1131,7 +1261,7 @@ impl Oblige {
             let Some(id) = issue["id"].as_str() else {
                 continue;
             };
-            let Some(limit) = deadline(plan, issue["severity"].as_str().unwrap_or("low")) else {
+            let Some(limit) = issue_deadline(plan, issue) else {
                 continue;
             };
             let class = class_of(issue);
@@ -1374,22 +1504,34 @@ pub(super) fn ranked_armies(
             if skip(name) {
                 return None;
             }
-            let mut states: Vec<i64> = a["states"]
+            // C (c9r-l0b F9): where the army's divisions stand, weighed by how many stand there
+            // (its mass), not its one nearest division: armies spread over a dozen states each
+            // read 0-88 from every state and the same three were offered for all nineteen
+            let mut states: Vec<(i64, f64)> = a["states"]
                 .as_object()
                 .map(|m| {
                     m.iter()
-                        .filter(|(_, n)| n.as_i64().unwrap_or(0) > 0)
-                        .filter_map(|(k, _)| k.parse().ok())
+                        .filter_map(|(k, n)| {
+                            let n = n.as_i64().unwrap_or(0);
+                            (n > 0).then(|| Some((k.parse().ok()?, n as f64))).flatten()
+                        })
                         .collect()
                 })
                 .unwrap_or_default();
-            if let Some(m) = a["main_state"].as_i64() {
-                states.push(m);
+            if states.is_empty() {
+                if let Some(m) = a["main_state"].as_i64() {
+                    states.push((m, 1.0));
+                }
             }
-            let d = states
+            let (sum, weight) = states
                 .into_iter()
-                .filter_map(dist)
-                .fold(f64::INFINITY, f64::min);
+                .filter_map(|(s, n)| dist(s).map(|d| (d * n, n)))
+                .fold((0.0, 0.0), |(d, w), (dn, n)| (d + dn, w + n));
+            let d = if weight > 0.0 {
+                sum / weight
+            } else {
+                f64::INFINITY
+            };
             d.is_finite().then(|| {
                 (
                     name.to_string(),
@@ -1401,6 +1543,43 @@ pub(super) fn ranked_armies(
         .collect();
     out.sort_by(|x, y| x.1.total_cmp(&y.1).then(y.2.cmp(&x.2)));
     out.into_iter().map(|(n, d, _)| (n, d)).collect()
+}
+
+/// The most own states one army's own-soil order covers (A: hoi4_army_area_defense takes up to
+/// eight states; one army is never the default for more).
+pub(super) const GROUP_STATES: usize = 8;
+
+/// A: the most states one army's own-soil order covers: the plan's `obliged.group_states`
+/// (1 = one state an order), else GROUP_STATES.
+pub(super) fn group_states(plan: &Value) -> usize {
+    plan["obliged"]["group_states"]
+        .as_u64()
+        .map_or(GROUP_STATES, |n| (n as usize).clamp(1, GROUP_STATES))
+}
+
+/// A: a group's states lie within this many state spacings of its first state (its region).
+pub(super) const GROUP_SPACINGS: f64 = 3.0;
+
+/// The map's typical distance between neighbouring own states: the median over the states of
+/// the distance to the nearest other one (`pos`: state -> centre). Pure.
+pub(super) fn state_spacing(pos: &HashMap<i64, (f64, f64)>) -> f64 {
+    let at: Vec<(f64, f64)> = pos.values().copied().collect();
+    let mut near: Vec<f64> = at
+        .iter()
+        .enumerate()
+        .filter_map(|(i, (x, z))| {
+            at.iter()
+                .enumerate()
+                .filter(|(j, _)| *j != i)
+                .map(|(_, (ox, oz))| (x - ox).hypot(z - oz))
+                .min_by(f64::total_cmp)
+        })
+        .collect();
+    if near.is_empty() {
+        return 0.0;
+    }
+    near.sort_by(f64::total_cmp);
+    near[near.len() / 2]
 }
 
 /// How many armies an own-soil duty offers the player (D8).
@@ -1464,6 +1643,40 @@ mod tests {
 
     fn issue(id: &str, key: &str, lane: &str, severity: &str) -> Value {
         json!({"id": id, "key": key, "lane": lane, "severity": severity, "state": "open"})
+    }
+
+    /// c9 monitor 69c50e07: the class table in hoi4_live/observe/issue_rules.py is the source of
+    /// the deadlines; every issues_open.json row carries `deadline_days` (own soil at war: 7).
+    /// The row's deadline spaces the duty's steps; the plan's own `obliged.deadline_days` still
+    /// overrides it; a row without one keeps the severity table. Failed first: the next step came
+    /// two days after the first, the table's high deadline.
+    #[test]
+    fn the_monitor_rows_deadline_spaces_the_steps() {
+        let mut row = issue("I1", "own_state_enemy_held:64", "war", "high");
+        row["deadline_days"] = json!(7);
+        let plan = json!({});
+        let mut o = Oblige::default();
+        assert_eq!(o.due(&plan, std::slice::from_ref(&row), 0).len(), 1);
+        o.ran("I1", 0);
+        assert!(o.due(&plan, std::slice::from_ref(&row), 3 * DAY).is_empty());
+        assert_eq!(o.due_by(&plan, "I1", 3 * DAY), 7 * DAY);
+        assert_eq!(o.due(&plan, std::slice::from_ref(&row), 7 * DAY).len(), 1);
+        // the plan's own deadline overrides the row
+        let plan = json!({"obliged": {"deadline_days": {"high": 2}}});
+        let mut o = Oblige::default();
+        o.due(&plan, std::slice::from_ref(&row), 0);
+        o.ran("I1", 0);
+        assert_eq!(o.due(&plan, std::slice::from_ref(&row), 2 * DAY).len(), 1);
+        // a row without one: the severity table (high, 2 days)
+        let bare = issue("I2", "own_state_enemy_held:65", "war", "high");
+        let mut o = Oblige::default();
+        o.due(&json!({}), std::slice::from_ref(&bare), 0);
+        o.ran("I2", 0);
+        assert_eq!(
+            o.due(&json!({}), std::slice::from_ref(&bare), 2 * DAY)
+                .len(),
+            1
+        );
     }
 
     #[test]
