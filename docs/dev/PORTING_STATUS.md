@@ -24,7 +24,7 @@ a table keyed otherwise). The tool catalogue has 189 `hoi4_*` names (about
 | Tools in the build | all | all (the same modules) | all compiled and unit-tested; none reachable (no Windows game attachment or input yet) |
 | Compiles in CI | yes | yes (x86_64 and aarch64) | yes (the code compiled there) |
 | Memory layout | 1.19.4.1, native (the canonical values) | 1.20.1.0: 96 of 97 image keys, 558 of 620 field keys the sources use (the generated table joined with the 1.20.0.0 table moved by matched code, with its live entries) | 1.20.0.0: vtables by RTTI (181 of 182); core game and army layouts read live; no other globals or fields |
-| Input | CGEvent | X11 XTEST | none in the native runtime |
+| Input | CGEvent | X11 XTEST | `SendInput` backend written and unit-tested, not bound or live-tested |
 | Last proven live | continuously | 5 November 2026: 104 tools verified, 11 refusal-only, 8 not reached | native: never; the separate Python runtime: November 2026 on 1.19.4.2 |
 
 ## Linux
@@ -108,7 +108,9 @@ Two runtimes exist:
   production members are not measured yet and fail with `read_bound`. The full ownership census
   (tens of milliseconds) runs at the snapshot boundaries, and between them each read checks only the
   held handles (the zero-timeout wait, PID and creation time), so a snapshot of a running game no
-  longer tears on the moving clock (an overview takes about 50 ms). It sends no input: a
+  longer tears on the moving clock (an overview takes about 50 ms). Its input backend (step 4)
+  is bound to no tool yet; development builds expose it to a file-driven probe for live checks
+  (`native/src/launch/windows_probe.rs`). A
   development build (`--features dev-table`) reads a table from `HOI4_LIVE_DEV_TABLE` and accepts
   the executable named by `HOI4_LIVE_DEV_WINDOWS_SHA256`; release builds attach to nothing.
   The management tools are compiled and unit-tested on Windows, but nothing binds them there yet.
@@ -122,8 +124,27 @@ Steps to finish, in order:
    instead of POSIX modes.
 3. Done (not yet run against the game): a `Process` for an owned Windows game and a launcher that
    starts it without Steam variables in a private user folder, like the Linux launcher.
-4. A `GameInput` for Windows (`SendInput` to the owned, foreground window; client geometry, DPI,
-   keyboard layout), with the modifier timing the Linux backend needed.
+4. Written, not live-tested: `WinInput` (`native/src/platform/windows/input.rs`), the Windows
+   `GameInput`. It binds a top-level window that belongs to the owned game PID, is visible, not
+   minimised, at 100% scaling and has exactly the bound client size. Scaling: `GetDpiForWindow`
+   must be 96, and for a DPI-unaware window (for which that call always says 96) the monitor's
+   effective DPI must be 96 too, read as a per-monitor-aware thread. Each action runs the full
+   ownership census once, then re-checks the window state, the client origin
+   (`input_geometry_changed` if the window moved after the action was planned) and "is the
+   foreground window" before every event with only the cheap handle check (the zero-timeout wait
+   plus PID and creation time), so a path drag does not pay a census per move
+   (`input_target_not_frontmost` otherwise; it never calls `SetForegroundWindow`). Before a press, `WindowFromPoint` at the target must be the owned window
+   (`input_point_occluded`), and no key or button may be held (`input_busy`). Input is `SendInput`:
+   absolute moves normalised over the virtual desktop to the pixel centre, buttons, wheel (one
+   notch of 120 per 120 pixels), and keys as scan codes (`KEYEVENTF_SCANCODE`, US layout, `wVk`
+   filled too) as the Python runtime drove the game. Modifiers are held 150 ms around a key or
+   click and presses last 60 ms, as on Linux; Ctrl+click, path drags and Alt (`press_option`, no
+   dead keys on Windows) are built, Command+click refuses, and shell chords (Alt+F4, Alt+Tab,
+   Alt+Space, Alt+Escape, Alt+Return, Ctrl+Escape) are refused. A key or button stays held until
+   an up is delivered, so a failed up is sent again by the cleanup. A zero scroll sends nothing.
+   Capture is `PrintWindow(PW_CLIENTONLY | PW_RENDERFULLCONTENT)`, then `BitBlt` when
+   `PrintWindow` fails or returns a black frame; a black frame from both is refused. The key table, coordinate maths and event sequences are unit-tested as data; nothing
+   has sent input to the game, and no launcher binds it yet.
 5. A layout table for the Windows build. Started: `scripts/pe_rtti_map.py MACHO PE` maps every
    vtable key the sources use (the `Class` tags, the `img()` vtables and the `*vtable*` values of
    the hand-written core layouts) to the PE by RTTI name: the Itanium typeinfo name of the macOS
