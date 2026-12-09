@@ -5,6 +5,30 @@
   "description": "plan.json for the standing-plan executor (native/src/plan_run.rs) and the player. Every top-level key carries x-owner: executor (the executor reads it today) or player (the player acts on it from the brief). Inside an executor-owned key every key has one reader too: executor (inherited when unmarked), lint (only the planning tools read it: it shapes estimates, the executor does not act on it), text (for people; why and note are text unmarked) or, with x-executor-planned, a key whose executor step is still to come. scripts/hoi4facts/plan_keys.py check fails when a key has no reader. x-executor-planned names the build item (coverage audit section 6, W1-n / W2-n) whose executor step takes a player key over; the owner flips to executor when that step lands (x-planned-owner is the older marker). Unknown top-level keys are errors except _-prefixed ones. tests/test_plan_schema.py keeps this file in step with plan_run.rs.",
   "type": "object",
   "properties": {
+    "_waiting_family": {
+      "type": "object",
+      "x-owner": "executor",
+      "description": "plan keys parked until a condition holds (native/src/plan_affairs.rs parked): a key named in rows is never derived by its step while it is parked (p10a: intelligence.decrypt and .activate)",
+      "properties": {
+        "rows": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "key": {"type": "string", "description": "the parked plan key path, e.g. intelligence.decrypt"},
+              "resume_when": {"type": "string", "description": "when the key resumes (for people and the step's note)"},
+              "why": {"type": "string", "description": "why it is parked"}
+            }
+          }
+        }
+      }
+    },
+    "camera": {
+      "type": "boolean",
+      "default": true,
+      "x-owner": "executor",
+      "description": "false switches off the spectator camera's step after every tick (plan_run.rs spectator_step; also HOI4_SPECTATOR_CAMERA=off)"
+    },
     "_rules": {
       "x-owner": "executor",
       "type": "object",
@@ -60,6 +84,7 @@
           },
           "aim": {
             "type": "string",
+            "x-owner": "text",
             "description": "the goal in words"
           },
           "done": {
@@ -547,6 +572,21 @@
           "minimum": 0,
           "default": 45,
           "description": "the game's BASE_UNIT_WEIGHT_IN_TRANSPORT_PLANES of the game and mod in use"
+        },
+        "templates": {
+          "type": "array",
+          "items": {"type": "string"},
+          "description": "division templates the airborne army is formed from (plan_airborne.rs), before army_layout rows of the army's name hint"
+        },
+        "transport_type": {
+          "type": "string",
+          "default": "transport",
+          "description": "the substring of a wing's aircraft type that marks a transport wing"
+        },
+        "transport_aircraft": {
+          "type": "string",
+          "default": "transport",
+          "description": "the aircraft a new transport wing is created with (hoi4_air_wing_create)"
         }
       },
       "additionalProperties": false
@@ -1724,6 +1764,12 @@
           "default": false,
           "description": "true gives the war-first block every tick while it has an order (the lanes act only when it has none); default false: war, lane, war, lane, so no lane waits behind the war"
         },
+        "input_rounds": {"type": "boolean", "default": true, "description": "false keeps one input order a tick (plan_run.rs input_rounds_off)"},
+        "due_first": {"type": "boolean", "default": true, "description": "false skips evaluating which lanes' plan rows fell due before the tick's rounds (plan_run.rs due_eval)"},
+        "sweep_probe": {"type": "boolean", "default": true, "description": "false stops a lane that never turned from joining the sweep by command at once"},
+        "quiet_rest": {"type": "boolean", "default": true, "description": "false: a lane whose last input turns found nothing does not rest (plan_run.rs quiet_rests)"},
+        "war_floor": {"type": "boolean", "default": true, "description": "false: at war a lane past the fairness's promise gets no input turn of its own in a tick the fairness did not serve"},
+        "sweep_while_declaring": {"type": "boolean", "default": true, "description": "false holds the sweep's command orders while a declaration waits"},
         "why": {
           "type": "string",
           "description": "Free text for people and the player; never read by the executor."
@@ -4905,8 +4951,8 @@
     },
     "force_design": {
       "type": "object",
-      "x-owner": "player",
-      "description": "The force the plan's wars need, by date (procedure item 6a; lint_force.py). wars: each planned war and what the force must do in it; land / air / navy: the force table (cumulative counts that must exist by `ready`, each tied to a war); budget: the military factories' split between land, air and navy by date with the reason. The executor does not read it: training, templates, production, air_plan and navy carry it out, and the lint holds them to it (force.readiness, force.breakthrough, force.air, force.invasion, force.template_late, force.unused_line).",
+      "x-owner": "executor",
+      "description": "The force the plan's wars need, by date (procedure item 6a; lint_force.py). wars: each planned war and what the force must do in it; land / air / navy: the force table (cumulative counts that must exist by `ready`, each tied to a war); budget: the military factories' split between land, air and navy by date with the reason. The executor reads only land (training and the balance meet each row's count by its `ready`: plan_manage.rs ready_goal, force_rows_ahead); the rest is the lint's: training, templates, production, air_plan and navy carry it out, and the lint holds them to it (force.readiness, force.breakthrough, force.air, force.invasion, force.template_late, force.unused_line).",
       "properties": {
         "wars": {
           "type": "array",
@@ -4940,6 +4986,7 @@
                 "description": "strike axes the plan attacks on (the lint counts the army_layout strike entries whose axis lies in the targets' land)"
               },
               "duration_days": {
+                "x-owner": "lint",
                 "type": "integer",
                 "minimum": 1,
                 "description": "days the plan gives the war from its first day to the enemy's capitulation (force.decisive)"
@@ -4949,6 +4996,7 @@
                 "description": "why the war is won fast: the force ratio on the axes, the air, the supply (force.decisive)"
               },
               "attack_ratio": {
+                "x-owner": "lint",
                 "type": "number",
                 "minimum": 0,
                 "description": "divisions of the formations on the war's axes per enemy division on the front, on its first day (lint war.attack_force; default 1.0)"
@@ -5259,6 +5307,7 @@
                 "description": "whose fleets contest it (absent: the war's enemy side; capitulated ones drop out on the date)"
               },
               "means": {
+                "x-owner": "lint",
                 "type": "array",
                 "items": {
                   "type": "string",
@@ -5375,19 +5424,23 @@
           "description": "the army a save of this plan fields on a date: for a plan continued from a save, the lint's army forecast (force.readiness, war.attack_force, force.decisive) is reset to it on that date. The executor does not read it"
         },
         "dominance_margin": {
+          "x-owner": "text",
           "type": "number",
           "minimum": 0,
           "description": "lint force.dominance: how far above the game's own AI's marks (baselines) the plan must stand on each land war day (attack templates' soft attack and breakthrough, air staged over the operation, military factories, divisions); default 0.10"
         },
         "bomber_why": {
+          "x-owner": "text",
           "type": "string",
           "description": "why a war the force design asks bombers for flies none (answers force.bombers)"
         },
         "air_why": {
+        "x-owner": "text",
         "type": "string",
         "description": "why the plan has no air arm in a war whose air it cannot pay for (answers force.air_none); a small fighter and support arm it can afford and fuel is the default"
       },
       "single_template_why": {
+          "x-owner": "text",
           "type": "string",
           "description": "why one template is nearly the whole army (answers the force.single_template warning of a plan with no offensive war)"
         },
@@ -5750,7 +5803,7 @@
         "fleet_training_fuel": {"type": ["number", "null"], "default": null, "minimum": 0, "maximum": 1, "description": "fuel / capacity below which a task force on training is put on hold (one order) and no task force is sent to train (plan_military.rs navy step). null: air_training_fuel, one training floor for wings and ships. The plan computes it (the stock its first war days need over the capacity: evaluate.py fuel), not a guess."},
         "fleet_training_resume": {"type": ["number", "null"], "default": null, "minimum": 0, "maximum": 1, "description": "fuel / capacity at which held task forces train again; null: fleet_training_fuel. A level above the floor keeps a task force from going on and off training while the stock sits near the floor."},
         "air_training_burn": {"type": ["number", "null"], "default": null, "x-rule": "air_idle", "exclusiveMinimum": 0, "description": "Fuel one training plane burns a game day, used by the training fuel budget until the run has measured its own (two training loads): with it the executor starts every idle wing the stock carries over air_training_days in the first pass instead of one wing to measure. The plan measures it (a run's fuel stock over a training load) or computes it from the game's files (MISSION_FUEL_COSTS training x FUEL_COST_MULT x the airframe's fuel use), not a guess. Absent: learned only."},
-        "air_training_burn_why": {"type": "string", "default": "", "description": "Where air_training_burn comes from."},
+        "air_training_burn_why": {"type": "string", "default": "", "x-owner": "text", "description": "Where air_training_burn comes from."},
         "air_training_days": {"type": ["number", "null"], "default": null, "x-rule": "air_idle", "exclusiveMinimum": 0, "description": "Days a wing trains before training stops giving experience: the game's AIR_WING_XP_TRAINING_MAX / AIR_WING_XP_TRAINING_MISSION_GAIN_DAILY (facts.py air-training); the wing trains again once new aircraft joined it. Absent: no limit."},
         "fuel_days_floor": {
           "type": "number",
@@ -5785,6 +5838,11 @@
           "minimum": 0,
           "maximum": 1,
           "x-rule": "fuel"
+        },
+        "balance_dated": {
+          "type": "boolean",
+          "default": true,
+          "description": "false counts the whole training cap and the reserve as needed now when the balance moves factories (plan_manage.rs); default: a need further out than the donor horizon is met by a later move"
         },
         "balance_reserve": {
           "type": "number",
@@ -6180,6 +6238,11 @@
             "blue_water"
           ],
           "description": "none switches the navy step off; coastal and blue_water are for people and the lint"
+        },
+        "idle_training": {
+          "type": "boolean",
+          "default": true,
+          "description": "false keeps task forces with no planned mission in port; default: they train in the first sea region the plan names for their fleet (plan_military.rs)"
         },
         "reason": {
           "type": "string",
