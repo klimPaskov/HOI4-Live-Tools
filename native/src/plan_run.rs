@@ -4920,6 +4920,20 @@ fn lanes_tick_inner(
     // (0.7-0.8 game days) the lanes were owed after every input tick, and the war had at best every
     // other tick (w101b/w101c/p101b, 28 Nov 2026: 0.27-0.43 acting war ticks a war day, gaps of
     // 187-353 game hours).
+    // the obliged duties due go ahead of the war's turn (see `obliged_turn`)
+    if plan["scheduler"]["issues_due"] != json!(false) {
+        if let Some(line) = obliged_turn(
+            state,
+            tools,
+            plan,
+            lease,
+            now,
+            &issue_owners(plan, war_first),
+        )? {
+            trace_lanes(now, "obliged duties");
+            return Ok(Tick::Acted(format!("obliged: {line}")));
+        }
+    }
     let owed = state.round.lanes_owed(now);
     let peace_turn = war_first && !op_war && !declaring && peace_turn_due(&state.round, now);
     let war_turn = war_first
@@ -5887,6 +5901,37 @@ fn issue_lanes(
     now: GameHour,
     lanes: &[Lane],
 ) -> Result<Option<String>> {
+    issue_lanes_from(state, tools, plan, lease, now, lanes, false)
+}
+
+/// THE OBLIGED DUTIES AHEAD OF EVERY TURN (c9r-b0b, the first live bed): the duties due run at
+/// the head of the tick, before the war's turn, the operations and the lanes. In the live tick
+/// the issue lanes (where the duties ran) come only on a lanes tick, and with an operation
+/// executing the war's turn acted in every tick and returned first: in ten game days with 17
+/// own states held past their deadline no duty was ever seen (plan_state.json oblige.seen {}).
+/// The replay gate called the issue lanes directly and never saw it (gate L0 now enters
+/// through `tick`). A duty runs once per deadline step, so this costs a tick only when one is
+/// due; idle capacity and the issue lanes keep their place in the lanes tick.
+fn obliged_turn(
+    state: &mut State,
+    tools: &dyn Tools,
+    plan: &Value,
+    lease: &str,
+    now: GameHour,
+    lanes: &[Lane],
+) -> Result<Option<String>> {
+    issue_lanes_from(state, tools, plan, lease, now, lanes, true)
+}
+
+fn issue_lanes_from(
+    state: &mut State,
+    tools: &dyn Tools,
+    plan: &Value,
+    lease: &str,
+    now: GameHour,
+    lanes: &[Lane],
+    duties_only: bool,
+) -> Result<Option<String>> {
     state.issues.refresh();
     let open = state.issues.open.clone();
     state.oblige.at_war = state.war_active;
@@ -6005,6 +6050,9 @@ fn issue_lanes(
     // the duties as they stand now ride first in the player's wake (C3), not a day later
     if !acted.is_empty() {
         crate::watch::feed().set_omissions(Value::Array(wake_list(state, tools, plan, now)));
+    }
+    if duties_only {
+        return Ok((!acted.is_empty()).then(|| acted.join("; ")));
     }
     // IDLE CAPACITY IN THE SAME TICK (c9 round 4, gate T13: with own soil held the duties acted
     // in every tick of the window and no idle row was ever reached): after the duties, the idle

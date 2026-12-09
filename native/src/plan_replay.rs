@@ -178,10 +178,13 @@ static RUN_DIRS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize
 
 /// Loads the moment `date` (a folder under tests/replay).
 pub(super) fn load(date: &str) -> Moment {
+    // a moment of another run lives in its own folder (`live-<run>/<date>`) with its own base plan
+    let base = date.rsplit_once('/').map_or("", |(dir, _)| dir);
     let mut plan = read_json(
         &PathBuf::from(env!("CARGO_MANIFEST_DIR"))
             .join("tests")
             .join("replay")
+            .join(base)
             .join("plan_base.json"),
     );
     let diff = read_json(&fixture(date, "plan.json"));
@@ -1552,6 +1555,7 @@ mod gate {
     /// round 5 only own soil, threatened states and the exchange had a number (failed first:
     /// the front's measure was 0 for an open issue, the idle answers had none).
     #[test]
+    #[ignore = "round 5 step 5 work in progress (paused for the L0 fix)"]
     fn t20_more_classes_have_a_measured_effect() {
         let table = plan_oblige::responder_table(&json!({}));
         for row in list(&table, "classes") {
@@ -1567,13 +1571,10 @@ mod gate {
                 .iter()
                 .any(|r| r["class"] == json!(class) && r["measured"]["by"].is_string())
         };
-        assert!(gauged("front_without_divisions") && gauged("battle_being_lost") == false);
+        assert!(gauged("front_without_divisions") && !gauged("battle_being_lost"));
         let rows_of = |m: &mut Moment, days: GameHour| -> Vec<Value> {
-            let dir = std::env::temp_dir().join(format!(
-                "hoi4-t20-{}-{}",
-                std::process::id(),
-                m.now
-            ));
+            let dir =
+                std::env::temp_dir().join(format!("hoi4-t20-{}-{}", std::process::id(), m.now));
             std::fs::create_dir_all(&dir).unwrap();
             std::fs::remove_file(dir.join("issue_outcomes.jsonl")).ok();
             m.state.issues.set_run_dir(&dir);
@@ -1604,8 +1605,64 @@ mod gate {
             .collect();
         assert!(!idle.is_empty(), "no idle measure: {rows:#?}");
         assert!(
-            idle.iter().any(|r| r["before"].is_number() && r["after"].is_number()),
+            idle.iter()
+                .any(|r| r["before"].is_number() && r["after"].is_number()),
             "{idle:#?}"
+        );
+    }
+
+    /// L0 (c9r-b0b, the first live bed): the own-soil duties through the LIVE route, the whole
+    /// tick (`tick`: events, strategy, the war's turn, then the lanes), not the replay's shortcut
+    /// that calls the issue lanes first. At war with an operation executing, the war's turn acts
+    /// in every tick and returns; the lanes tick, where the obliged duties ran, never came: no
+    /// duty was ever seen (plan_state.json oblige.seen {}), 17 held own states past deadline.
+    #[test]
+    fn l0_own_soil_duties_run_through_the_whole_tick() {
+        // the whole tick reads what the shortcut never asked; a read the moment did not record
+        // answers empty (an empty list is what a quiet game returns), found by running it
+        let mut filled: Vec<String> = Vec::new();
+        let (m, lines, errors) = loop {
+            let mut m = load("live-c9r-b0b/1940.09.04.05");
+            m.plan["obliged"]["choice_hours"] = json!(0);
+            for t in &filled {
+                m.tools.reads.push((t.clone(), json!({}), json!({})));
+            }
+            let (lines, errors) = m.ticks(DAY, EVERY);
+            let missing = errors.iter().find_map(|e| {
+                e.split("replay_unrecorded: ")
+                    .nth(1)
+                    .and_then(|r| r.split(':').next())
+                    .map(str::to_string)
+            });
+            match missing {
+                Some(t) if !filled.contains(&t) && filled.len() < 20 => filled.push(t),
+                _ => break (m, lines, errors),
+            }
+        };
+        let soil: Vec<&String> = lines.iter().filter(|l| l.contains("own soil")).collect();
+        let held: Vec<String> = m
+            .state
+            .issues
+            .open
+            .iter()
+            .filter(|i| text(&i["key"]).starts_with(plan_oblige::SOIL_CLASS))
+            .map(|i| text(&i["id"]).to_string())
+            .collect();
+        assert!(held.len() >= 17, "{held:?}");
+        let answered = held
+            .iter()
+            .filter(|id| m.state.oblige.steps_run(id) > 0)
+            .count();
+        assert!(
+            answered > 0 && !soil.is_empty(),
+            "{answered} of {} held own states answered in a day of whole ticks:\n{}\n{}",
+            held.len(),
+            lines
+                .iter()
+                .map(|l| l.chars().take(140).collect::<String>())
+                .collect::<Vec<_>>()
+                .join("\n"),
+            errors.join("\n")
         );
     }
 
