@@ -641,9 +641,70 @@ fn window_pick(open: &[Open], id: &str) -> Option<(u64, usize)> {
     }
     Some((first.window, first.options.len()))
 }
+/// live F19 (9 Dec): the open windows that are another country's (id, recipient tag index): the game refuses its Save
+/// while they are open, and the owner rule answers them neither by command nor by click.
+pub(super) fn foreign_open(process: &dyn Process) -> Result<Vec<(String, i32)>> {
+    read(process, |r, image| {
+        let player = super::peace::player_tag_id(r, image)?;
+        let mut out = Vec::new();
+        for e in open_events(r, image)? {
+            let recipient = r.i32(e.window + WINDOW_RECIPIENT).unwrap_or(0);
+            if owner_refusal(recipient, player).is_some() {
+                out.push((e.id, recipient));
+            }
+        }
+        Ok(out)
+    })
+}
+
+/// The error for open windows when some are another country's (pure): `foreign_event_open` names them, else None.
+pub(super) fn foreign_blocker(open: &[String], foreign: &[(String, i32)]) -> Option<Error> {
+    // own windows open too: those are answered first (events_open), then only the foreign ones are left
+    if foreign.is_empty() || open.iter().any(|id| !foreign.iter().any(|(f, _)| f == id)) {
+        return None;
+    }
+    let names: Vec<String> = foreign
+        .iter()
+        .map(|(id, r)| format!("{id} (recipient tag index {r})"))
+        .collect();
+    let own: Vec<&String> = open
+        .iter()
+        .filter(|id| !foreign.iter().any(|(f, _)| f == *id))
+        .collect();
+    Some(
+        Error::new(
+            "foreign_event_open",
+            format!(
+                "Another country's event window is open: {}. The game refuses Save and the clicks behind it while it \
+                 is open; it is not the player's to answer (owner rule) and its window has no close control (only \
+                 minimize). It appears when the console fires an event for another tag (event <id> <TAG>); in a test, \
+                 fire such events for the player's own tag.",
+                names.join(", ")
+            ),
+        )
+        .with_data(serde_json::json!({"foreign": foreign.iter().map(|(id, r)| serde_json::json!({"event": id, "recipient": r})).collect::<Vec<_>>(), "own_open": own})),
+    )
+}
+
 /// Whether event `id` is open.
 pub(super) fn is_open(process: &dyn Process, id: &str) -> Result<bool> {
     Ok(read(process, open_events)?.iter().any(|e| e.id == id))
+}
+
+/// The event window's scope country (the recipient) as a tag index.
+const WINDOW_RECIPIENT: u64 = 0x78;
+
+/// The owner rule for a click (pure): another country's window is refused; a state-scoped one (recipient 0) or an
+/// unreadable player is left to the click as before.
+pub(super) fn owner_refusal(recipient: i32, player: i32) -> Option<Error> {
+    (recipient > 0 && player > 0 && recipient != player).then(|| {
+        Error::new(
+            "not_own_event",
+            format!(
+                "this event window is another country's (recipient {recipient}, player {player}); it is not answered, by command or by click"
+            ),
+        )
+    })
 }
 
 /// Choose option `option` (0-based) of the open event `id`.
@@ -671,6 +732,18 @@ pub(super) fn choose(
         ));
     };
     let top = &open[at];
+    // live F14 under auto (9 Dec, w8/f14_choose_auto.json): another country's window (news.24 fired for ENG) was
+    // answered by the click. The owner rule of the module applies here too, before any input: the window's scope
+    // country (+0x78, GHIDRA-SLICE1 Q3; the module scans the same offset on 1.19.4.1, 1.20.0.0, 1.20.1.0).
+    let owners = read(process, |r, image| {
+        Ok((
+            r.i32(top.window + WINDOW_RECIPIENT)?,
+            super::peace::player_tag_id(r, image)?,
+        ))
+    })?;
+    if let Some(e) = owner_refusal(owners.0, owners.1) {
+        return Err(e);
+    }
     // NO UNCHANGED RESEND (seat 304, live1206 6 Dec 2026: news.32 refused 5 times and NSB_news.200
     // 8 times, each the same click resent every few seconds while the window stayed open 240 h):
     // after two refused clicks a window of one option, with only one-option windows open, is
@@ -1172,6 +1245,30 @@ fn same_spot(a: (f64, f64), b: (f64, f64)) -> bool {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_foreign_window_that_blocks_the_save_is_named_as_such() {
+        // live F19 (9 Dec, w8/l1_save.json): news.24 of ENG kept the save refused as "answer the open events"
+        let open = vec!["news.24".to_string(), "germany_mefo_bills.1".to_string()];
+        // own events open too: answer them first (events_open), nothing foreign said yet
+        assert!(super::foreign_blocker(&open, &[("news.24".into(), 2)]).is_none());
+        let left = vec!["news.24".to_string()];
+        let e = super::foreign_blocker(&left, &[("news.24".into(), 2)]).unwrap();
+        assert_eq!(e.code, "foreign_event_open");
+        let d = e.data.unwrap();
+        assert_eq!(d["foreign"][0]["event"], "news.24");
+        assert_eq!(d["own_open"], serde_json::json!([]));
+        assert!(super::foreign_blocker(&left, &[]).is_none());
+    }
+
+    #[test]
+    fn another_countrys_window_is_never_clicked() {
+        // live F14 under auto (9 Dec): news.24 for ENG (recipient 2, player 1) answered by the click
+        assert_eq!(super::owner_refusal(2, 1).unwrap().code, "not_own_event");
+        assert!(super::owner_refusal(1, 1).is_none());
+        assert!(super::owner_refusal(0, 1).is_none());
+        assert!(super::owner_refusal(2, 0).is_none());
+    }
+
     use super::*;
     use crate::memory::StringAbi;
 

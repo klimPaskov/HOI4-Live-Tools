@@ -316,6 +316,14 @@ fn clear_notices_inner(process: &dyn Process, keys: &dyn GameInput) -> Result<us
             }
             return Ok(cleared);
         }
+        // live F19: another country's window is not the player's to answer: say so (the executor's event step and
+        // the end save stop asking for an answer that never comes)
+        if let Some(e) = super::events::foreign_open(process)
+            .ok()
+            .and_then(|f| super::events::foreign_blocker(&open, &f))
+        {
+            return Err(e);
+        }
         return Err(Error::new(
             "events_open",
             format!("Answer the open event(s) first: {}", open.join(", ")),
