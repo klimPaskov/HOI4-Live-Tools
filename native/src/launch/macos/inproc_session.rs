@@ -321,6 +321,49 @@ thread_local! {
 }
 static ANON: AtomicU64 = AtomicU64::new(0);
 
+thread_local! {
+    /// live F15 (9 Dec): the module's replies to the posts of the call being served, so its answer names the stage
+    /// even when the tool's own path dropped the reply (a dispatch that failed after its post, a receipt-only answer).
+    static POSTS: RefCell<Option<Vec<Value>>> = const { RefCell::new(None) };
+}
+
+/// Note a module reply to a post of this thread's call (kept short: what the stage and the outcome need).
+pub(super) fn note_post(reply: &Value) {
+    POSTS.with(|p| {
+        if let Some(list) = p.borrow_mut().as_mut() {
+            if list.len() < 64 {
+                let mut short = serde_json::Map::new();
+                for k in [
+                    "op", "rid", "stage", "result", "posted", "refused", "reason", "replayed",
+                ] {
+                    if let Some(v) = reply.get(k) {
+                        short.insert(k.into(), v.clone());
+                    }
+                }
+                list.push(Value::Object(short));
+            }
+        }
+    });
+}
+
+/// `with_request`, also returning the module's replies to every post the call made.
+pub(crate) fn with_request_posts<T>(
+    request_id: Option<&str>,
+    f: impl FnOnce() -> T,
+) -> (T, Vec<Value>) {
+    let previous = POSTS.with(|p| p.replace(Some(Vec::new())));
+    let out = with_request(request_id, f);
+    let posts = POSTS.with(|p| p.replace(previous)).unwrap_or_default();
+    (out, posts)
+}
+
+/// An answer without an in-process reply of its own gets the posts the call made (then `annotate` names the stage).
+pub(crate) fn attach_posts(out: &mut Value, posts: Vec<Value>) {
+    if !posts.is_empty() && out.is_object() && out.get("in_process").is_none_or(Value::is_null) {
+        out["in_process"] = json!({"posts": posts});
+    }
+}
+
 /// Run `f` with the call's request id bound to the thread (nested calls restore the outer binding).
 pub(crate) fn with_request<T>(request_id: Option<&str>, f: impl FnOnce() -> T) -> T {
     use sha2::{Digest, Sha256};
@@ -414,7 +457,7 @@ pub(super) fn settled_stage(module: Option<&str>, status: Option<&str>) -> Optio
 /// Add `stage` (and `module_stage`) to a tool answer that carries an in-process reply, from the module's receipt
 /// and the tool's own settled receipt. Answers without an in-process reply are unchanged.
 pub(crate) fn annotate(out: &mut Value) {
-    let Some(ip) = out.get("in_process") else {
+    let Some(ip) = out.get("in_process").filter(|v| !v.is_null()) else {
         return;
     };
     let module = module_stage(ip);

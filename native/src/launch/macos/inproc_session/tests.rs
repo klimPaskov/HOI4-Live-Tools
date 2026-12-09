@@ -377,3 +377,30 @@ fn a_replayed_request_says_so_and_names_its_settled_stage() {
     mark_replay(&mut kept, "Diverged");
     assert_eq!(kept["stage"], "executed");
 }
+
+#[test]
+fn an_answer_that_dropped_its_module_reply_gets_the_posts_of_its_call() {
+    // live F15 (9 Dec, fs/s1.json): orders2.new_root posted (stage queued), receipt Verified, no in_process
+    let (mut out, posts) = with_request_posts(Some("s1-85"), || {
+        note_post(
+            &json!({"op":"orders2.new_root","rid":"x.1","stage":"queued","result":"posted","posted":1,"per_object":[1]}),
+        );
+        json!({"receipt":{"status":"Verified"}})
+    });
+    assert_eq!(posts.len(), 1);
+    assert!(posts[0].get("per_object").is_none());
+    attach_posts(&mut out, posts);
+    annotate(&mut out);
+    assert_eq!(out["in_process"]["posts"][0]["op"], "orders2.new_root");
+    assert_eq!(
+        (out["stage"].as_str(), out["module_stage"].as_str()),
+        (Some("verified"), Some("queued"))
+    );
+    // an answer with its own reply keeps it; outside a call nothing is collected
+    let mut own = json!({"in_process":{"stage":"executed"}});
+    attach_posts(&mut own, vec![json!({"stage":"queued"})]);
+    assert_eq!(own["in_process"]["stage"], "executed");
+    note_post(&json!({"stage":"queued"}));
+    let ((), none) = with_request_posts(None, || ());
+    assert!(none.is_empty());
+}

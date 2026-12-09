@@ -1891,6 +1891,29 @@ pub(super) fn state_controller(
         .map(|c| (c.clone(), g.player.clone())))
 }
 
+/// live F10 (9 Dec): the facts of a front toward `state` the front tool did not offer: (the state's controller, the
+/// player, the states next to it the player controls). Visible control only.
+pub(super) fn facing_facts(
+    process: &dyn Process,
+    dir: &Path,
+    state: i32,
+) -> Result<(String, String, Vec<i32>)> {
+    let g = live_graph(process, dir, BTreeSet::new())?;
+    let controller = g.controller.get(&state).cloned().unwrap_or_default();
+    let mut own: Vec<i32> = g
+        .map
+        .adj
+        .get(&state)
+        .into_iter()
+        .flatten()
+        .copied()
+        .filter(|n| g.controller.get(n).is_some_and(|c| *c == g.player))
+        .collect();
+    own.sort_unstable();
+    own.dedup();
+    Ok((controller, g.player.clone(), own))
+}
+
 /// Explicit front provinces must lie in states the player controls (the UI's front tool only offers those; the game's
 /// command check counts provinces but its execution silently drops foreign ones). Returns the first foreign or
 /// unknown province.

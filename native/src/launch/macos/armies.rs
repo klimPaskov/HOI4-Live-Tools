@@ -3861,7 +3861,9 @@ pub(super) fn front(
             "This state is own and own-controlled; choose a state the enemy owns or occupies",
         ));
     }
-    let before = read(process, |r, i| orders(r, i, army))?;
+    // live F10 (9 Dec): placed = a top order id that was not there (a front can take the place of the army's area
+    // defence, so the count alone stays the same)
+    let before = read(process, |r, i| top_order_ids(r, i, army))?;
     // The highlighted fronts are drawn for the army whose panel has opened: keep the panel wait
     // (with the quick selection no front was ever highlighted, live 8 Nov 2026).
     let card = select_army(process, keys, army)?;
@@ -4160,7 +4162,7 @@ pub(super) fn front(
             }
             let deadline = std::time::Instant::now() + std::time::Duration::from_millis(800);
             while std::time::Instant::now() < deadline {
-                if read(process, |r, i| orders(r, i, army))? > before {
+                if new_order(&before, &read(process, |r, i| top_order_ids(r, i, army))?) {
                     let _ = keys.press(Key::Escape);
                     return Ok(());
                 }
@@ -4182,6 +4184,7 @@ pub(super) fn front(
         Ok(army_groups(r, i)?.contains(&group_named(r, i, army)?))
     })
     .unwrap_or(false);
+    let clicked = candidates.len();
     for (x, y) in candidates {
         if group_front {
             keys.shift_click(GAME, x, y)?;
@@ -4190,7 +4193,7 @@ pub(super) fn front(
         }
         let deadline = std::time::Instant::now() + std::time::Duration::from_millis(600);
         while std::time::Instant::now() < deadline {
-            if read(process, |r, i| orders(r, i, army))? > before {
+            if new_order(&before, &read(process, |r, i| top_order_ids(r, i, army))?) {
                 return Ok(());
             }
             crate::phase::sleep(std::time::Duration::from_millis(40));
@@ -4198,11 +4201,55 @@ pub(super) fn front(
     }
     // Leave front-line drawing without touching the map.
     let _ = keys.press(Key::Escape);
-    Err(Error::new(
-        "input_readback_failed",
-        "No front line was placed: no highlighted front toward this country near the state \
-         (the border may already be fully covered by other fronts)",
-    ))
+    Err(front_not_placed(process, state, clicked))
+}
+
+/// live F10 (9 Dec): why no front was placed toward `state`, from the map and visible control, in words and fields an
+/// executor can act on (an own state held by the enemy came back "no highlighted front" with nothing to do next).
+fn front_not_placed(process: &dyn Process, state: i32, clicked: usize) -> Error {
+    let facts = process
+        .identity()
+        .and_then(|id| super::mapdata::game_dir(&id.exe).ok())
+        .and_then(|dir| super::front_plan::facing_facts(process, &dir, state).ok());
+    match facts {
+        Some((controller, player, own)) => front_reason(state, &controller, &player, &own, clicked),
+        None => front_reason(state, "", "", &[], clicked),
+    }
+}
+
+/// The reason of `front_not_placed` (pure). no_border: no land the player controls touches the state, so no front
+/// can face it. front_not_offered: the border exists and the front tool drew no line there for this army that a
+/// click took (a border another army's front already holds, or an army that cannot reach it); the own states
+/// facing it are named for an area defence or a move instead.
+pub(super) fn front_reason(
+    state: i32,
+    controller: &str,
+    player: &str,
+    own_facing: &[i32],
+    clicked: usize,
+) -> Error {
+    if !controller.is_empty() && own_facing.is_empty() {
+        return Error::new(
+            "no_border",
+            format!(
+                "No front line was placed: state {state} (held by {controller}) touches no state {player} controls, \
+                 so no front can face it; move into it by sea or air, or hold the states around it"
+            ),
+        );
+    }
+    let held = if controller.is_empty() {
+        String::new()
+    } else {
+        format!(" (held by {controller})")
+    };
+    Error::new(
+        "front_not_offered",
+        format!(
+            "No front line was placed toward state {state}{held}: the front tool offered no line there that a click \
+             took ({clicked} highlighted points clicked; the border may be held by another army's front); own states \
+             facing it: {own_facing:?} (area defence of those states, or a move into state {state}, holds it instead)"
+        ),
+    )
 }
 
 /// Whether the army's battle plan is executing (the card's execute animation). builder 241: an
@@ -4428,6 +4475,20 @@ pub(super) fn orders_left(r: &Reader<'_>, image: u64, army: &str) -> Result<Stri
 }
 
 /// Every order id of `army` (fronts, their arrows and targets, defensive lists).
+/// The ids of the army's top battle-plan orders (fronts, area defences).
+pub(super) fn top_order_ids(r: &Reader<'_>, image: u64, army: &str) -> Result<Vec<i32>> {
+    let group = group_named(r, image, army)?;
+    Ok(orders::group_orders(r, image, group)?
+        .into_iter()
+        .map(|(_, n)| n.id)
+        .collect())
+}
+
+/// Whether `now` holds an order id `before` did not (pure).
+pub(super) fn new_order(before: &[i32], now: &[i32]) -> bool {
+    now.iter().any(|id| !before.contains(id))
+}
+
 pub(super) fn order_ids(r: &Reader<'_>, image: u64, army: &str) -> Result<Vec<i32>> {
     let group = group_named(r, image, army)?;
     let mut out = Vec::new();
@@ -6183,6 +6244,22 @@ pub(super) fn split(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_front_not_placed_names_a_reason_the_executor_can_act_on() {
+        // live F10 (9 Dec): own states 51, 5, 763 held by the enemy answered "no highlighted front" twice
+        let e = super::front_reason(763, "POL", "GER", &[3, 764], 3);
+        assert_eq!(e.code, "front_not_offered");
+        assert!(e.message.contains("held by POL") && e.message.contains("[3, 764]"));
+        let e = super::front_reason(51, "ENG", "GER", &[], 0);
+        assert_eq!(e.code, "no_border");
+        assert!(e.message.contains("touches no state GER controls"));
+        // unreadable control: still the actionable code, no invented facts
+        assert_eq!(
+            super::front_reason(5, "", "", &[], 2).code,
+            "front_not_offered"
+        );
+        assert!(super::new_order(&[40], &[52]) && !super::new_order(&[40, 52], &[40]));
+    }
 
     #[test]
     fn a_card_click_that_selected_nothing_reached_the_map() {
