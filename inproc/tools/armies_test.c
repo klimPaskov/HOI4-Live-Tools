@@ -95,9 +95,9 @@ int main(void) {
     check("the deepest order holds a division", strstr(out, "\"id\":\"00000020:00000066\",\"army\":\"00000010:00000002\"") && strstr(out, "\"order\":77}"));
     check("an own division under a foreign group has no army", strstr(out, "{\"id\":\"00000020:00000068\",\"army\":null") != NULL);
     check("army -> army group, commander, top orders",
-          strstr(out, "{\"id\":\"00000010:00000002\",\"name\":\"1. Armee\",\"parent\":\"00000010:00000001\",\"commander\":null,\"orders\":[77]}") != NULL);
+          strstr(out, "\"name\":\"1. Armee\",\"parent\":\"00000010:00000001\",\"commander\":null,\"orders\":[77]}") != NULL);
     check("the army group's theatre parent is dropped",
-          strstr(out, "{\"id\":\"00000010:00000001\",\"name\":\"Heeresgruppe Nord\",\"parent\":null,\"commander\":\"von Bock\",\"orders\":[]}") != NULL);
+          strstr(out, "\"name\":\"Heeresgruppe Nord\",\"parent\":null,\"commander\":\"von Bock\",\"orders\":[]}") != NULL);
 
     armies_read(&f, &of, rd, vt, country, TAG, &r);
     check("an unchanged read keeps the generation", armies_track_update(&t, &r) == g1);

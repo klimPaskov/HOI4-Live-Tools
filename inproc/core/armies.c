@@ -311,7 +311,8 @@ int armies_json(const army_facts *f, const armies_track *t, const army_read *r, 
         if (!full && gen_of(t, key, 1) <= (uint32_t)since) continue;
         const army_group *p = NULL;
         for (int k = 0; k < r->ng; k++) if (r->g[k].addr == g->parent) p = &r->g[k];
-        PUT("%s{\"id\":\"%08x:%08x\",\"name\":\"%s\",\"parent\":", first ? "" : ",", g->h0, g->h1, g->name);
+        PUT("%s{\"id\":\"%08x:%08x\",\"addr\":\"0x%llx\",\"name\":\"%s\",\"parent\":", first ? "" : ",", g->h0, g->h1,
+            (unsigned long long)g->addr, g->name);
         if (p) PUT("\"%08x:%08x\"", p->h0, p->h1); else PUT("null");
         PUT(",\"commander\":");
         if (g->leader_name[0]) PUT("\"%s\"", g->leader_name); else PUT("null");
