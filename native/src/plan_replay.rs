@@ -1660,7 +1660,6 @@ mod gate {
     /// round 5 only own soil, threatened states and the exchange had a number (failed first:
     /// the front's measure was 0 for an open issue, the idle answers had none).
     #[test]
-    #[ignore = "round 5 step 5 work in progress (paused for the L0 fix)"]
     fn t20_more_classes_have_a_measured_effect() {
         let table = plan_oblige::responder_table(&json!({}));
         for row in list(&table, "classes") {
@@ -1677,13 +1676,21 @@ mod gate {
                 .any(|r| r["class"] == json!(class) && r["measured"]["by"].is_string())
         };
         assert!(gauged("front_without_divisions") && !gauged("battle_being_lost"));
-        let rows_of = |m: &mut Moment, days: GameHour| -> Vec<Value> {
+        // `whole`: through the whole tick; else the issue lanes' shortcut (`Moment::run`): over a
+        // week of recorded reads that never change, every other lane finds the same work each
+        // tick (a focus, a merge) and the idle answers' lane turn is never reached in the whole
+        // tick, which says nothing about the measure
+        let rows_of = |m: &mut Moment, days: GameHour, whole: bool| -> Vec<Value> {
             let dir =
                 std::env::temp_dir().join(format!("hoi4-t20-{}-{}", std::process::id(), m.now));
             std::fs::create_dir_all(&dir).unwrap();
             std::fs::remove_file(dir.join("issue_outcomes.jsonl")).ok();
             m.state.issues.set_run_dir(&dir);
-            m.run(days, EVERY);
+            if whole {
+                m.ticks(days, EVERY);
+            } else {
+                m.run(days, EVERY);
+            }
             let rows: Vec<Value> = std::fs::read_to_string(dir.join("issue_outcomes.jsonl"))
                 .unwrap_or_default()
                 .lines()
@@ -1695,7 +1702,7 @@ mod gate {
         };
         let mut m = load("1939.12.08.13");
         m.plan["obliged"]["choice_hours"] = json!(0);
-        let rows = rows_of(&mut m, 3 * DAY);
+        let rows = rows_of(&mut m, 3 * DAY, true);
         let front = rows
             .iter()
             .find(|r| r["class"] == json!("front_without_divisions"))
@@ -1703,12 +1710,21 @@ mod gate {
         assert!(front["before"].as_f64().is_some_and(|b| b > 0.0), "{front}");
         let mut m = load("1940.03.07.12");
         let period = plan_oblige::deadline(&m.plan, "medium").unwrap();
-        let rows = rows_of(&mut m, period + DAY);
+        let rows = rows_of(&mut m, period + 3 * DAY, false);
         let idle: Vec<&Value> = rows
             .iter()
             .filter(|r| text(&r["responder"]).starts_with("idle_capacity:"))
             .collect();
-        assert!(!idle.is_empty(), "no idle measure: {rows:#?}");
+        assert!(
+            !idle.is_empty(),
+            "no idle measure: {rows:#?}\npending {:?}",
+            m.state
+                .oblige
+                .pending
+                .iter()
+                .map(|(k, p)| format!("{k} {} {:?}", p.responder, p.due_at))
+                .collect::<Vec<_>>()
+        );
         assert!(
             idle.iter()
                 .any(|r| r["before"].is_number() && r["after"].is_number()),
