@@ -351,24 +351,14 @@ Port its ownership/supervisor/disk checks rather than discarding them. See
 
 ## Reference research and attribution
 
-Clone [smerss/Clausewitz-MCP](https://github.com/smerss/Clausewitz-MCP) into scratch:
-
-```sh
-git clone https://github.com/smerss/Clausewitz-MCP.git ~/Projects/_scratch/Clausewitz-MCP
-```
-
-It is MIT licensed, targets Linux/ELF/ptrace and uses the Itanium C++ ABI. Study
-`research/FINDINGS.md`, `calling/{fieldmap,commands,turnloop,ragemicro,combat}.py`
-and its offset/constructor tables. The macOS C++ build also uses the Itanium
-ABI, so RTTI and serializer-offset discovery should map more directly than
+Live game testing uses HOI4 Live Tools itself; no outside live-testing server is
+installed or run. The Linux build uses the Itanium C++ ABI, and the macOS C++
+build also uses the Itanium ABI, so RTTI and serializer-offset discovery should map more directly than
 Windows MSVC RTTI. That is an architectural inference, not binary compatibility:
 Mach-O sections, dyld/ASLR, libc++ string/container layout, x86_64/arm64 and
 version-specific fields/calling conventions still need independent discovery.
-The reference's native calls are not verified on Mac. Preserve its MIT notice
-for any copied code; record file-level provenance. [NOTICE](../../NOTICE) attributes
-the design/safety lessons already consulted; no upstream source was copied in
-this publication work. Keep reference code out of the release unless explicitly
-ported with its license intact.
+Preserve the licence notice of any outside code that is copied; record
+file-level provenance in [NOTICE](../../NOTICE) and `native/PROVENANCE.md`.
 
 ## Cross-platform architecture and complete dependency inventory
 
@@ -472,7 +462,7 @@ This handoff publication did not change those downstream pins.
 ```text
 Work autonomously; never ask questions. You are the gpt-6-astra builder for the public HOI4 Live Tools repo https://github.com/klimPaskov/HOI4-Live-Tools. Read AGENTS.md and docs/dev/HANDOFF_MAC.md first (especially "Live speed" and "Two play modes"), then docs/dev/archive/handoff_2026-10-11_campaign_run3.md, docs/dev/archive/handoff_2026-10-11_redesign.md and the WIP static-layout evidence. Inspect git status, branches and history; preserve unrelated work. Create feat/macos-governor from origin/wip/governor-memory. The Windows game is reserved for other mod testing: develop and test on this Mac only.
 
-Study the reference MCP https://github.com/smerss/Clausewitz-MCP closely (MIT; clone it into a scratch folder): how it reads live game state from process memory without pausing (RTTI walk, serializer field maps, offset tables), how it posts ordinary player commands through the game's own command queue (CCommandQueue::Post, same legality checks as clicks, batched per attach, read-only guard), its hoi4_wait_for event-driven waiting, per-day micro engine, combat planner and encirclement search. The macOS build uses the Itanium C++ ABI like that project's Linux target, so its discovery approach maps closely to the Mac; still discover Mac Mach-O layouts independently and never assume Linux or Windows offsets. Reuse ideas or code with MIT attribution in NOTICE.
+Study how live game state can be read from process memory without pausing (RTTI walk, serializer field maps, offset tables) and how ordinary player commands go through the game's own command queue with the same legality checks as clicks. The macOS build uses the Itanium C++ ABI like the Linux build; still discover Mac Mach-O layouts independently and never assume Linux or Windows offsets. Record the attribution of any outside code in NOTICE.
 
 Keep Python 3.9+ and stdio MCP, and support BOTH Windows and macOS. Finish the platform boundary for paths, process identity, window, capture, input/clipboard, OCR, launcher, read-only memory, command posting and recording. Remove eager Windows imports, add explicit capability/permission errors, OS-specific test markers and a Windows/macOS CI matrix. Set up the venv, MCP registration, observational telemetry and ffmpeg recording using the handoff. Do not disable SIP, re-sign the game or run the agent as root; use telemetry/UI if task access is denied.
 

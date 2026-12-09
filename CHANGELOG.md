@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- The vendored copy of an outside live-testing project and its licence files are removed. The few native and Python
+  read helpers that had followed its code (typed scalar reads, the libstdc++ string decoder, the calendar arithmetic)
+  were rewritten as independent project code with the same behaviour and tests.
+
 ## 1.5.0-beta.1 (pre-release) - 2026-11-29
 
 The first public pre-release since 1.4.2. **Under active development**: not a final release, and no campaign has been
@@ -1693,7 +1699,7 @@ Launch environment for every launcher (Python `hoi4_launch` and the native Linux
   the final pause timeout and quarantine. No clean campaign acceptance is claimed.
 - Measure Rust and guarded Python over the same persistent SSH path: 7.5 ms
   versus 294.9 ms median for 20 live overview samples each.
-- Retain Clausewitz-MCP MIT provenance; add Rust tests and a three-OS CI matrix.
+- Add Rust tests and a three-OS CI matrix.
 - Add durable action receipts with restart/replay quarantine and a Linux X11
   keyboard fallback building block. Recovery and isolated Xvfb transport fixtures
   pass; live command tools and governor integration remain disabled.
