@@ -1537,6 +1537,12 @@ static int scan_events_facts(const scan_image *im, uint64_t gs_global, uint64_t 
     o->pend_cnt_off = c[0]; o->pend_arr_off = c[1]; o->pend_size = c[2];
     if (pfind_at(im, a, 0x280, "48 3b 47 B 74", c, 8, &n) < 0 || n != 1 || c[0] + 8 > o->pend_size) { snprintf(e, en, "auth: record's event"); return 0; }
     o->pend_event_off = c[0];
+    /* bridge c9: the record's FROM, compared with the command's country (the country the click takes from the window) */
+    if (pfind_at(im, a, 0x100, "4c 8d 67 B", c, 8, &n) < 0 || n != 1 || c[0] != o->cmd_country_off) { snprintf(e, en, "auth: command country"); return 0; }
+    if (pfind_at(im, a, 0x300, "41 8b 04 24 8b 77 B 39 f0", c, 8, &n) < 0 || n != 1 || c[0] + 4 > o->pend_size || c[0] == o->pend_event_off) {
+        snprintf(e, en, "auth: record's FROM"); return 0;
+    }
+    o->pend_from_off = c[0];
     /* 2. the "can do": 0 <= option < count, the same count offset */
     if (pfind_at(im, ev->valid_fn, 0x300, "41 8b 86 D 85 c0 78 ?? 41 3b 84 24 D", c, 8, &n) < 0 || n != 1 || c[1] != o->ev_nopts_off) {
         snprintf(e, en, "can-do: option range"); return 0;
@@ -1576,6 +1582,7 @@ static int scan_events_facts(const scan_image *im, uint64_t gs_global, uint64_t 
         o->win_id_off = w[0]; o->win_event_off = w[1]; o->win_country_off = w[2]; o->win_scope_off = w[3]; o->opt_index_off = w[4];
         o->win_open_off = gate; good++;
     }
+    o->win_recipient_off = o->win_scope_off + 8; /* the scope's country (GHIDRA-SLICE1 Q3: window +0x70 scope, +0x78 its country) */
     if (good < 1 || sites > 8) { snprintf(e, en, "constructor thunk: %u callers, %u option clicks", sites, good); return 0; }
     /* 4. the window's per-frame update, a virtual of CEventWindow: the event's options, the window flag, the option test
      *    called with the window's scope (the click's scope offset) for each option */
@@ -1593,10 +1600,10 @@ static int scan_events_facts(const scan_image *im, uint64_t gs_global, uint64_t 
     if (!o->avail_fn) { snprintf(e, en, "window update (option test) not found in CEventWindow's vtable"); return 0; }
     o->ok = 1;
     snprintf(e, en, "window id +0x%x event +0x%x country +0x%x scope +0x%x open +0x%x flag +0x%x; options +0x%x/+0x%x index "
-             "+0x%x; pending gs+0x%x/+0x%x size 0x%x event +0x%x; test 0x%llx",
+             "+0x%x; pending gs+0x%x/+0x%x size 0x%x event +0x%x from +0x%x; recipient +0x%x; test 0x%llx",
              o->win_id_off, o->win_event_off, o->win_country_off, o->win_scope_off, o->win_open_off, o->win_flag_off,
              o->ev_opts_off, o->ev_nopts_off, o->opt_index_off, o->pend_arr_off, o->pend_cnt_off, o->pend_size,
-             o->pend_event_off, (unsigned long long)o->avail_fn);
+             o->pend_event_off, o->pend_from_off, o->win_recipient_off, (unsigned long long)o->avail_fn);
     return 1;
 }
 

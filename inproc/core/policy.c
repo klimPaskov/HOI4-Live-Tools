@@ -59,3 +59,12 @@ void policy_init(ipc_policy *p, const caps_table *t, const char *uuid, const cha
                  "a command type of the family did not resolve on this build");
     }
 }
+
+const char *policy_event_owner(int32_t recipient, int32_t from, int32_t record_from, int32_t player, char *why, size_t n) {
+    if (player <= 0) snprintf(why, n, "the player's country is unreadable");
+    else if (recipient == 0) snprintf(why, n, "a state-scoped event (recipient 0): not answered in process (its state owner is not read)");
+    else if (recipient != player) snprintf(why, n, "the event is not the player's country's (recipient %d, player %d)", recipient, player);
+    else if (from <= 0 || from != record_from) snprintf(why, n, "the window's FROM %d differs from its pending record's %d", from, record_from);
+    else return NULL;
+    return why;
+}

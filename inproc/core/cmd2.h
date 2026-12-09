@@ -269,6 +269,11 @@ typedef struct {
     uint32_t ev_handle_off, ev_opts_off, ev_nopts_off, opt_index_off;
     uint32_t pend_arr_off, pend_cnt_off, pend_size, pend_event_off;
     uint32_t cmd_id_off, cmd_country_off, cmd_option_off;
+    /* bridge c9 (9 Dec, seat G's GHIDRA-SLICE1.md Q3): the record's FROM tag (the auth slot compares the command's country
+     * with it: mov eax,[r12]; mov esi,[rdi+FROM]; cmp eax,esi, r12 = lea [cmd+COUNTRY]) and the window's recipient, the
+     * country of the window's scope (scope + 8; decompiler-inferred, ghidra-static). The window's country field is FROM,
+     * not the player, for news and for events another country fires */
+    uint32_t pend_from_off, win_recipient_off;
     char evidence[300];
 } events_facts;
 

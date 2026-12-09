@@ -816,13 +816,11 @@ static const char *events_prep(job2_t *j, uint64_t gs, int *unavailable) {
     if (!sread(w + e->win_open_off, &open, 1) || !open) return "the event window does not accept a click now";
     if (!sread(w + e->win_id_off, &j->ev_id, 4) || !sq(w + e->win_event_off, &ev) || !plausible(ev) ||
         !sread(w + e->win_country_off, &j->ev_country, 4) || !sread(w + e->win_flag_off, &flag, 1)) return "the window is unreadable";
-    if (j->ev_country != j->player_tag) {
-        /* s6v (24 Nov): a news event (news.184) was refused here: the values go into the reason for the next look */
-        static char why[128];
-        snprintf(why, sizeof why, "the event is not the player's country's (window +0x%x: %d, player %d, id %d)",
-                 (unsigned)e->win_country_off, j->ev_country, j->player_tag, j->ev_id);
-        return why;
-    }
+    /* bridge c9 (GHIDRA-SLICE1.md Q3): the window's country field is FROM (the firing country: another country for news
+     * and for events others fire), the recipient is the country of the window's scope. s6v (24 Nov) refused news.184
+     * here because the old rule compared FROM with the player. Now: recipient == player, FROM == the record's FROM */
+    int32_t recipient = 0, record_from = 0;
+    if (!sread(w + e->win_recipient_off, &recipient, 4)) return "the window's recipient is unreadable";
     if (!g_dyncast) g_dyncast = (dyncast_fn)dlsym(RTLD_DEFAULT, "__dynamic_cast");
     if (!g_dyncast || !code_ptr(lk) || !sq(ev + g_t.st2.common.cref_handle_off, &h) || !h || (uint64_t)(uintptr_t)((resolve_fn2)(uintptr_t)lk)(&h) != ev ||
         (uint64_t)(uintptr_t)g_dyncast((void *)(uintptr_t)ev, (void *)(uintptr_t)(e->ti_reference + (uint64_t)g_slide),
@@ -833,9 +831,11 @@ static const char *events_prep(job2_t *j, uint64_t gs, int *unavailable) {
     int found = 0;
     for (int32_t i = 0; i < cnt && !found; i++) {
         int32_t id = 0; uint64_t pe = 0, rec = arr + (uint64_t)i * e->pend_size;
-        if (sread(rec, &id, 4) && id == j->ev_id && sq(rec + e->pend_event_off, &pe) && pe == ev) found = 1;
+        if (sread(rec, &id, 4) && id == j->ev_id && sq(rec + e->pend_event_off, &pe) && pe == ev &&
+            sread(rec + e->pend_from_off, &record_from, 4)) found = 1;
     }
     if (!found) return "no pending record of this event (already answered?)";
+    if (policy_event_owner(recipient, j->ev_country, record_from, j->player_tag, j->reason, sizeof j->reason)) return j->reason;
     if (!sread(ev + e->ev_nopts_off, &nopt, 4) || nopt < 1 || nopt > 64 || !sq(ev + e->ev_opts_off, &arr) || !plausible(arr))
         return "the event's options are unreadable";
     uint64_t tf = e->avail_fn + (uint64_t)g_slide;
@@ -1804,7 +1804,7 @@ static void run_job2(void *ctx) {
                 ok = sq((uint64_t)(uintptr_t)cmd, &cvp) && cvp == ct->vtable + (uint64_t)g_slide &&
                      sread((uint64_t)(uintptr_t)cmd + e->cmd_id_off, &a, 4) && a == j->ev_id &&
                      sq((uint64_t)(uintptr_t)cmd + e->ev_handle_off, &hv) && hv == j->ev_handle &&
-                     sread((uint64_t)(uintptr_t)cmd + e->cmd_country_off, &b, 4) && b == j->player_tag &&
+                     sread((uint64_t)(uintptr_t)cmd + e->cmd_country_off, &b, 4) && b == j->ev_country && /* FROM, as the click */
                      sread((uint64_t)(uintptr_t)cmd + e->cmd_option_off, &d, 4) && d == j->ev_option;
                 if (!ok) { j->res[i] = R_UNEXPECTED; j->unexplained = 1; snprintf(j->reason, sizeof j->reason, "the constructor built an unexpected payload"); break; }
             } else if (ok && (ct->spec->ctor == CTOR_IDEA_ADD || ct->spec->ctor == CTOR_IDEA_REPLACE)) { /* engineer 79 */
@@ -1908,7 +1908,11 @@ static void run_job2(void *ctx) {
         if (r) { for (int e = first; e <= last; e++) { j->res[e] = R_POSTED; j->posted++; } }
         if (r && ct->spec->auth_kind == AUTH_EVENT) {
             /* engineer 142: the option click clears the window's gate byte right after its Post (the scan proved that
-             * store at the click site); the window's next update then closes it. Same main-thread moment as the click. */
+             * store at the click site); the window's next update then closes it. Same main-thread moment as the click.
+             * bridge c9 (GHIDRA-SLICE1.md Q2, route B): the game's own answering code makes this store in both places it
+             * answers a window (the click 1.20 0x101a91d60 and the timeout answer in the update 0x101a94bb0, each right
+             * after its Post); it fakes no result: executed is still read back from the pending record. Route A (call
+             * the click handler itself) waits for a live bed (BED-events.md). */
             *(volatile uint8_t *)(uintptr_t)(j->obj[i] + g_t.st2.events.win_open_off) = 0;
             j->ev_closed = 1;
         }
@@ -2791,7 +2795,7 @@ static int be_post2(const char *op, const char *objs, const char *vals, const ch
             }
             if (pending) usleep(2000);
         }
-        if (!pending) { executed = j->posted; rb_us = mono_us() - t0; snprintf(rbx, sizeof rbx, ",\"pending_id\":%d,\"option_index\":%d,\"window_gate_cleared\":%s", j->ev_id, j->ev_option, j->ev_closed ? "true" : "false"); }
+        if (!pending) { executed = j->posted; rb_us = mono_us() - t0; snprintf(rbx, sizeof rbx, ",\"pending_id\":%d,\"option_index\":%d,\"from\":%d,\"window_gate_cleared\":%s,\"gate_store\":\"the game's own answer step (click after Post; timeout answer after Post)\"", j->ev_id, j->ev_option, j->ev_country, j->ev_closed ? "true" : "false"); }
         else {
             reads_t r; do_reads(&r);
             if (!(r.ok && r.has_date && r.paused)) snprintf(j->reason, sizeof j->reason, "posted; the event is still pending after 3 s in a running game");

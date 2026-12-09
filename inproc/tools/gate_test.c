@@ -54,6 +54,20 @@ int main(int argc, char **argv) {
     gate("synthetic", &t, "B8BF4554-DC8D-3381-B277-9F4E6230CBA5", 1);
     gate("synthetic", &t, "B8BF4554-DC8D-3381-B277-9F4E6230CBA6", 0);
     gate("synthetic", &t, "", 0);
+    /* bridge c9 (GHIDRA-SLICE1.md Q3): whose event window may be answered. GER = 10, POL = 20 */
+    char ew[200];
+    check("events: the player's own event (recipient = FROM = player) is answerable", !policy_event_owner(10, 10, 10, 10, ew, sizeof ew));
+    check("events: a news window fired by another country (recipient player, FROM = the record's FROM) is answerable",
+          !policy_event_owner(10, 20, 20, 10, ew, sizeof ew));
+    check("events: another country's window is refused", policy_event_owner(20, 20, 20, 10, ew, sizeof ew) && strstr(ew, "not the player's"));
+    check("events: FROM differing from the pending record's is refused", policy_event_owner(10, 20, 30, 10, ew, sizeof ew) && strstr(ew, "FROM"));
+    check("events: FROM 0 is refused", policy_event_owner(10, 0, 0, 10, ew, sizeof ew) != NULL);
+    check("events: a state-scoped event (recipient 0) is refused", policy_event_owner(0, 20, 20, 10, ew, sizeof ew) && strstr(ew, "state-scoped"));
+    check("events: an unreadable player is refused", policy_event_owner(10, 10, 10, 0, ew, sizeof ew) != NULL);
+    /* the family stays OFF in auto: events is not live-passed (S8R-EVENTS not run) */
+    int ev = -1;
+    for (int i = 0; i < IPC_ALLOWED_COUNT; i++) if (!strcmp(IPC_ALLOWED[i], "events")) ev = i;
+    check("events: not live-passed, so OFF under auto", ev > 0 && IPC_LIVE_PASSED[ev] == 0);
     if (argc > 1) {
         int fd = open(argv[1], O_RDONLY); struct stat st;
         if (fd < 0 || fstat(fd, &st)) { perror(argv[1]); return 2; }
