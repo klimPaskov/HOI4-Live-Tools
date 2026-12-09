@@ -464,16 +464,32 @@ struct Input<'a> {
     seen_at: Value,
 }
 
-/// live F26 (pure): seen enemy divisions per state from their (state, province) places.
+/// live F26 (pure): seen enemy divisions per state from their (division, state, province) places: a division counts
+/// once (live 10 Dec, l1bed: 763 read 10 where 6 were created) and for the state of the province it stands in.
 fn seen_per_state(
-    places: &[(i32, i32)],
+    places: &[(u64, i32, i32)],
     controls: &dyn Fn(i32) -> bool,
     neighbours: &HashMap<i32, Vec<i32>>,
 ) -> BTreeMap<i32, usize> {
-    let mut out = BTreeMap::new();
-    for &(state, province) in places {
-        if crate::visibility::enemy_division_seen(province, controls, neighbours) {
-            *out.entry(state).or_insert(0) += 1;
+    seen_where(places, controls, neighbours)
+        .into_iter()
+        .map(|(s, m)| (s, m.values().sum()))
+        .collect()
+}
+
+/// The seen divisions per state and province (what a bed compares with the map).
+fn seen_where(
+    places: &[(u64, i32, i32)],
+    controls: &dyn Fn(i32) -> bool,
+    neighbours: &HashMap<i32, Vec<i32>>,
+) -> BTreeMap<i32, BTreeMap<i32, usize>> {
+    let mut out: BTreeMap<i32, BTreeMap<i32, usize>> = BTreeMap::new();
+    let mut counted = BTreeSet::new();
+    for &(division, state, province) in places {
+        if counted.insert(division)
+            && crate::visibility::enemy_division_seen(province, controls, neighbours)
+        {
+            *out.entry(state).or_default().entry(province).or_insert(0) += 1;
         }
     }
     out
@@ -941,7 +957,7 @@ pub(super) fn wars(process: &dyn Process, dir: &Path, args: &Map<String, Value>)
     .and_then(|places| {
         let neighbours = province_neighbours(dir)?;
         let mut ask: BTreeSet<i32> = BTreeSet::new();
-        for &(_, p) in &places {
+        for &(_, _, p) in &places {
             ask.insert(p);
             ask.extend(neighbours.get(&p).into_iter().flatten().copied());
         }
@@ -953,7 +969,11 @@ pub(super) fn wars(process: &dyn Process, dir: &Path, args: &Map<String, Value>)
         .filter(|(_, c)| *c == snap.player)
         .map(|(p, _)| p)
         .collect();
-        Ok(seen_per_state(&places, &|p| ours.contains(&p), &neighbours))
+        let controls = |p: i32| ours.contains(&p);
+        Ok((
+            seen_per_state(&places, &controls, &neighbours),
+            seen_where(&places, &controls, &neighbours),
+        ))
     })
     .map_err(|e| format!("{}: {}", e.code, e.message));
     let seen_at = crate::game::snapshot(process)
@@ -972,7 +992,7 @@ pub(super) fn wars(process: &dyn Process, dir: &Path, args: &Map<String, Value>)
         wars: wars_value,
         max_states,
         foreign: foreign.as_ref().map_err(Clone::clone),
-        seen: seen.as_ref().map_err(Clone::clone),
+        seen: seen.as_ref().map(|(m, _)| m).map_err(Clone::clone),
         seen_at,
     });
     match &graph {
@@ -984,6 +1004,17 @@ pub(super) fn wars(process: &dyn Process, dir: &Path, args: &Map<String, Value>)
             out["capital_land"] = Value::Null;
             out["capital_land_reason"] = json!(format!("{}: {}", e.code, e.message));
         }
+    }
+    // per state: the provinces the seen enemy divisions stand in (what the bed compares with the map)
+    if let Ok((_, at)) = &seen {
+        out["enemy_divisions_by_province"] = json!(at
+            .iter()
+            .map(|(s, m)| {
+                let per: Map<String, Value> =
+                    m.iter().map(|(p, n)| (p.to_string(), json!(n))).collect();
+                (s.to_string(), Value::Object(per))
+            })
+            .collect::<Map<String, Value>>());
     }
     out["observation_paused_game"] = json!(false);
     out["input_authorized"] = json!(false);
@@ -999,9 +1030,13 @@ mod tests {
         let n: HashMap<i32, Vec<i32>> = [(281, vec![100]), (348, vec![281]), (900, vec![901])]
             .into_iter()
             .collect();
-        let places: Vec<(i32, i32)> = vec![(763, 281); 6].into_iter().chain([(85, 900)]).collect();
+        let mut places: Vec<(u64, i32, i32)> = (0..6).map(|d| (d, 763, 281)).collect();
+        places.push((9, 85, 900));
+        // the same division listed twice counts once
+        places.push((0, 763, 281));
         let m = seen_per_state(&places, &|p| p == 100, &n);
         assert_eq!(m.get(&763), Some(&6));
+        assert_eq!(seen_where(&places, &|p| p == 100, &n)[&763][&281], 6);
         assert_eq!(m.get(&85), None); // behind the fog line: not counted
     }
 
