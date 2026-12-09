@@ -216,3 +216,12 @@ fn country_status_keeps_only_the_players_own_balances_of_power() {
     reduce("hoi4_country_status", &mut err, None).unwrap();
     assert!(err.get("balances_of_power_hidden").is_none());
 }
+
+#[test]
+fn the_armies_read_is_own_data_in_every_session() {
+    // slice 4: the one-structure read returns only the player's own armies (the module filters, inproc_armies
+    // refuses rows under groups that are not the player's); the rule passes it unchanged in PLAY and CAMPAIGN
+    assert_eq!(class_of("hoi4_army_state"), Some(Class::Own));
+    assert_eq!(class_of("hoi4_armies"), Some(Class::Own));
+    assert!(check("hoi4_army_state", &json!({})).is_ok());
+}

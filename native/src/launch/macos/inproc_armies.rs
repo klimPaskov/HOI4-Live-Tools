@@ -92,6 +92,24 @@ impl Snapshot {
                 "a delta for another tracker, player or an older generation",
             ));
         }
+        // own data only, checked here too (round 3: PLAY and CAMPAIGN show the player's own armies, never another
+        // country's): every division's army must be one of the player's own groups this answer or the kept structure
+        // lists, and the module must say it filtered (its skipped counters present). A row under any other group is
+        // another country's (or a stale address): the whole answer is refused, nothing of it kept.
+        if reply["skipped_foreign"].as_i64().is_none() {
+            return Err(bad("the module did not report its own-rows filter"));
+        }
+        let known = |g: &str| {
+            groups.iter().any(|(id, _)| id == g) || (!full && self.groups.contains_key(g))
+        };
+        if let Some((id, _)) = divs.iter().find(|(_, d)| match d["army"].as_str() {
+            Some(g) => !known(g),
+            None => !d["army"].is_null(),
+        }) {
+            return Err(bad(&format!(
+                "division {id} names an army that is not one of the player's own groups"
+            )));
+        }
         if full {
             self.divisions.clear();
             self.groups.clear();
@@ -203,7 +221,7 @@ mod tests {
     use super::*;
 
     fn reply(full: bool, gen: u64, divs: Value, groups: Value, gone: Value) -> Value {
-        json!({"ok":true,"epoch":"abc","gen":gen,"full":full,"player_tag_id":7,"truncated":false,"facts":{"ok":true},
+        json!({"ok":true,"epoch":"abc","gen":gen,"full":full,"player_tag_id":7,"truncated":false,"facts":{"ok":true},"skipped_foreign":0,
                "divisions":divs,"groups":groups,"gone":gone})
     }
 
@@ -267,6 +285,20 @@ mod tests {
             ))
             .is_err());
         assert_eq!(s, before);
+        // own data only (round 3): a division under a group the answer does not list as the player's is refused
+        let mut foreign = reply(
+            true,
+            6,
+            json!([{"id":"00000020:00000067","army":"00000010:00000003","province":1}]),
+            json!([{"id":"00000010:00000002","addr":"0x7f0000001000","name":"1. Armee"}]),
+            json!([]),
+        );
+        assert!(s.apply(&foreign).is_err());
+        assert_eq!(s, before);
+        // a module that does not report its filter is not trusted
+        foreign["divisions"] = json!([]);
+        foreign.as_object_mut().unwrap().remove("skipped_foreign");
+        assert!(s.apply(&foreign).is_err());
         // truncated lists are never used
         let mut t = reply(true, 5, json!([]), json!([]), json!([]));
         t["truncated"] = json!(true);
