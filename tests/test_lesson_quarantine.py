@@ -70,6 +70,21 @@ class Quarantine(unittest.TestCase):
         with self.assertRaises(SystemExit):
             quarantine.main(self._args("--apply"))
 
+    def test_a_beds_lessons_move_when_the_bed_is_their_only_evidence(self):
+        bed = os.path.join(self.tmp, "bedrun")
+        os.makedirs(bed)
+        with open(os.path.join(bed, "launch.json"), "w") as f:
+            f.write("{}")
+        old = os.path.getmtime(os.path.join(bed, "launch.json")) - 10
+        for fn in os.listdir(os.path.join(self.store, "lessons")):
+            os.utime(os.path.join(self.store, "lessons", fn), (old, old))
+        for lid, ev in (("hand_failed", ["bedrun 1940: x"]), ("mixed_worked", ["runa 1939: y", "bedrun 1940: z"])):
+            with open(os.path.join(self.store, "lessons", lid + ".json"), "w", encoding="utf-8") as f:
+                json.dump({"id": lid, "evidence": ev}, f)
+        p = quarantine.plan(self.store, self.audit, "runb", self.dest, self.side, bed=bed)
+        self.assertEqual(sorted(m["id"] for m in p["move"]), ["bad_worked", "hand_failed"])
+        self.assertIn("mixed_worked", [u["id"] for u in p["unverified"]])
+
 
 if __name__ == "__main__":
     unittest.main()
