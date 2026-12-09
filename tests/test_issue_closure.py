@@ -102,3 +102,42 @@ class ClosureRule(unittest.TestCase):
             {"code": "issue:never_seen_parent", "text": "echo 3", "owner": "server omissions"}]))
         self.assertEqual(sorted(det.issues), ["research_slot_idle"])
         self.assertEqual(det.issues["research_slot_idle"]["echoes"], 2)
+
+
+class Relearn(unittest.TestCase):
+    def test_a_stored_worked_lesson_from_a_lost_state_is_not_admitted_and_the_old_store_is_untouched(self):
+        import json
+        from hoi4_live.observe.relearn import audit
+        tmp = tempfile.mkdtemp()
+        try:
+            old = os.path.join(tmp, "learned")
+            LessonStore(old).learn({"code": CODE, "when": "any"}, "cleared after the war lane acted", "worked",
+                                   "runx 1940.01.01.00..1940.01.09.00: x", "run:runx", tried="ok {}")
+            path = os.path.join(old, "lessons", CODE + "_worked.json")
+
+            def text():
+                with open(path, encoding="utf-8") as f:
+                    return f.read()
+            before = text()
+            run = os.path.join(tmp, "runs", "runx")
+            os.makedirs(os.path.join(run, "state"))
+            for name in ("calls.jsonl", "game-actions.jsonl"):
+                open(os.path.join(run, name), "w").close()
+            # the state is threatened for ten days past its deadline, an unrelated war order
+            # passes, then the state falls
+            for i, (date, wars) in enumerate([
+                    ("1940.01.01.00", {"states_controlled": [7, 9], "threatened": [{"state": 7, "defended": False}]}),
+                    ("1940.01.06.00", {"states_controlled": [7, 9], "threatened": [{"state": 7, "defended": False}]}),
+                    ("1940.01.09.00", {"states_controlled": [9], "own_states_lost": [{"state": 7}]})]):
+                snap = {"date": date, "utc": 1000 + i * 100, "wars": dict({"at_war": True}, **wars)}
+                with open(os.path.join(run, "state", date + ".json"), "w", encoding="utf-8") as f:
+                    json.dump(snap, f)
+            with open(os.path.join(run, "game-actions.jsonl"), "w", encoding="utf-8") as f:
+                f.write(json.dumps({"id": "a1", "status": "Verified", "unix_ms": 1150000,
+                                    "action": {"kind": "air_rebase", "wing": "W", "state_id": 9}}) + "\n")
+            s = audit(old, os.path.join(tmp, "learned-new"), [run])
+            self.assertEqual(s["per_run"]["runx"]["not_admitted"], [CODE + "_worked"])
+            self.assertEqual(s["runs_rederived"]["runx"]["closes"], {"failed": 1})
+            self.assertEqual(text(), before)
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)

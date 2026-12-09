@@ -257,6 +257,8 @@ _POOL = (
     "no_crypto_is_being_decrypted", "resource_deficit", "insufficient_resources", "unfulfilled_import_requests",
     "events_open", "events_or_decisions_timeout", "doctrine_done_not_held", "checkpoint_missed",
     "lane_due_idle", "lane_wait_outlived", "lane_silent", "read_errors",
+    # a lane's own silence: any order of the lane is its answer
+    "war_orders_silent", "executor_silent",
     # game alerts named by their own rule
     "operative_recruitable", "no_divisions_in_training", "research_slot_available", "can_assign_field_marshal",
 )
