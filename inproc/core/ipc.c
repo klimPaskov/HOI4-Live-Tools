@@ -333,17 +333,25 @@ static int rate_ok(rate_state *r, const ipc_policy *p, char *why, size_t n) {
     return 1;
 }
 
-static void handle(int fd, const ipc_backend *b, ipc_policy *p, rate_state *rs, rid_table *rt, const char *token) {
+static void handle(int fd, int lfd, const ipc_backend *b, ipc_policy *p, rate_state *rs, rid_table *rt, const char *token) {
     static char line[20000]; size_t at = 0; int authed = 0; /* one request at a time per connection (one client) */
     static char frag[65536], out[66000];
     static ipc_member m[12];
     for (;;) {
         if (b->killed()) return;
-        struct pollfd pf = {fd, POLLIN, 0};
-        int pr = poll(&pf, 1, 1000);
+        struct pollfd pf[2] = {{fd, POLLIN, 0}, {lfd, POLLIN, 0}};
+        int pr = poll(pf, lfd >= 0 ? 2 : 1, 1000);
         if (pr < 0 && errno == EINTR) continue;
         if (pr < 0) return;
         if (pr == 0) continue;
+        /* bridge c9: clients keep one connection per session. Another client knocking while this one is idle (no
+         * request half read, none in work) ends this one, so a second client never waits on an idle first; the first
+         * reconnects with a clean hello on its next request (its posts carry request ids: nothing is doubled). */
+        if (!(pf[0].revents & (POLLIN | POLLHUP | POLLERR)) && (pf[1].revents & POLLIN) && at == 0) {
+            b->log("\"event\":\"ipc_superseded\",\"reason\":\"another client connected while this one was idle\"");
+            return;
+        }
+        if (!(pf[0].revents & (POLLIN | POLLHUP | POLLERR))) continue;
         ssize_t r = recv(fd, line + at, sizeof line - 1 - at, 0);
         if (r <= 0) return;
         at += (size_t)r; line[at] = 0;
@@ -551,7 +559,7 @@ int ipc_serve(const char *sock, const ipc_backend *b, ipc_policy *p) {
 #endif
         if (!peer_is_us(c)) { b->log("\"event\":\"ipc_reject\",\"reason\":\"peer is another user\""); close(c); continue; }
         b->log("\"event\":\"ipc_client\"");
-        handle(c, b, p, &rs, &rt, token);
+        handle(c, fd, b, p, &rs, &rt, token);
         close(c);
     }
     close(fd); unlink(sock);

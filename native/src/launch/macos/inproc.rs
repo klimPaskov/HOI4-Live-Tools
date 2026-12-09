@@ -13,11 +13,10 @@
 //! comes from `HOI4_INPROC_SOCK`; without it the backend is off.
 use crate::error::{Error, Result};
 use serde_json::{json, Value};
-use std::io::{BufRead, BufReader, Write};
 #[cfg(unix)]
-use std::os::unix::net::UnixStream;
+pub(super) use std::os::unix::net::UnixStream;
 #[cfg(not(unix))]
-use transport::UnixStream;
+pub(super) use transport::UnixStream;
 
 /// Why no in-process route exists on this system, when the reason is the system itself: the module is a macOS
 /// dylib reached over a Unix socket; elsewhere every tool takes its mouse path (and a by-command-only call names this).
@@ -100,52 +99,45 @@ pub(super) fn family_usable(hello: &Value, family: &str, mode: Mode) -> bool {
     }
 }
 
+/// The channel for one tool call: a lease of the session's one connection (inproc_session.rs, bridge c9). Before,
+/// every call opened its own connection and said hello; now the connection and its hello are reused, a broken one
+/// is reopened with a clean hello, and every post carries the call's request id.
 pub(super) struct Channel {
-    reader: BufReader<UnixStream>,
-    writer: UnixStream,
-    next_id: i64,
+    lease: super::inproc_session::Lease,
     pub hello: Value,
 }
 
 impl Channel {
-    /// Connect and authenticate; None when no channel is configured or the module is not serving (the GUI path runs).
+    /// Lease the session connection; None when no channel is configured, the module is not serving, or the bounded
+    /// queue refused (the GUI path runs; a queue refusal is logged with its reason).
     pub(super) fn connect() -> Option<Channel> {
         let path = std::env::var("HOI4_INPROC_SOCK").ok()?;
-        let token = std::fs::read_to_string(format!("{path}.token")).ok()?;
-        let stream = UnixStream::connect(&path).ok()?;
-        stream.set_read_timeout(Some(Duration::from_secs(5))).ok()?;
-        let writer = stream.try_clone().ok()?;
-        let mut ch = Channel {
-            reader: BufReader::new(stream),
-            writer,
-            next_id: 1,
-            hello: Value::Null,
-        };
-        let hello = ch.call(json!({"op":"hello","token":token.trim()})).ok()?;
-        if hello["ok"].as_bool() != Some(true) {
-            return None;
-        }
-        ch.hello = hello;
-        Some(ch)
+        Self::connect_at(&super::inproc_session::SESSION, &path)
     }
 
-    fn call(&mut self, mut req: Value) -> Result<Value> {
-        let id = self.next_id;
-        self.next_id += 1;
-        req["v"] = json!(1);
-        req["id"] = json!(id);
-        let line = request_line(&req)?;
-        self.writer
-            .write_all(line.as_bytes())
-            .map_err(|e| Error::new("inproc_channel", format!("write: {e}")))?;
-        let mut reply = String::new();
-        self.reader
-            .read_line(&mut reply)
-            .map_err(|e| Error::new("inproc_channel", format!("read: {e}")))?;
-        let v: Value = serde_json::from_str(reply.trim())
-            .map_err(|e| Error::new("inproc_channel", format!("reply: {e}")))?;
-        if v["id"].as_i64() != Some(id) {
-            return Err(Error::new("inproc_channel", "reply id mismatch"));
+    pub(super) fn connect_at(
+        session: &'static super::inproc_session::Session,
+        path: &str,
+    ) -> Option<Channel> {
+        match session.lease(path) {
+            Ok(lease) => {
+                let hello = lease.hello().clone();
+                (hello["ok"].as_bool() == Some(true)).then_some(Channel { lease, hello })
+            }
+            Err(e) => {
+                if e.code.starts_with("inproc_queue") {
+                    eprintln!("[inproc] {}: {}", e.code, e.message);
+                }
+                None
+            }
+        }
+    }
+
+    fn call(&mut self, req: Value) -> Result<Value> {
+        let v = self.lease.call(req)?;
+        let hello = self.lease.hello();
+        if !hello.is_null() && *hello != self.hello {
+            self.hello = hello.clone();
         }
         Ok(v)
     }
@@ -161,7 +153,8 @@ impl Channel {
         obj2: Option<u64>,
         flag: Option<i64>,
     ) -> Result<Value> {
-        let req = post_request(op, objs, vals, obj2, flag)?;
+        // bridge c9: the request id is chosen once, so the rate-limit retry and a resend after a re-hello carry the same
+        let req = super::inproc_session::with_rid(post_request(op, objs, vals, obj2, flag)?);
         for attempt in 0..2 {
             space_posts();
             let reply = self.call(req.clone())?;
@@ -182,6 +175,7 @@ impl Channel {
 
     /// A stage-2 post built by the caller, spaced and retried once on a rate limit like `post`.
     pub(super) fn post_raw(&mut self, req: Value) -> Result<Value> {
+        let req = super::inproc_session::with_rid(req);
         for attempt in 0..2 {
             space_posts();
             let reply = self.call(req.clone())?;
@@ -255,7 +249,7 @@ pub(super) fn post_request(
     Ok(req)
 }
 
-fn request_line(req: &Value) -> Result<String> {
+pub(super) fn request_line(req: &Value) -> Result<String> {
     let line =
         serde_json::to_string(req).map_err(|e| Error::new("inproc_channel", e.to_string()))? + "\n";
     // the module reads lines up to about 9 KB (engineer 73: a front's province list); older modules 1 KiB, but they

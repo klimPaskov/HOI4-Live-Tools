@@ -108,6 +108,22 @@ res = json.load(open(os.path.join(d, 'stage1-result.json')))
 check('stage-1 procedure passes end to end against the mock (40 repetitions, read-backs, undo)', rc == 0 and res['pass_'] and len(res['repetitions']) == 40)
 open(sock + '.off', 'w').close(); p.wait(timeout=5)
 check('kill switch closes the channel and removes the socket', p.returncode == 0 and not os.path.exists(sock))
+# bridge c9: one connection per session; an idle connection makes way for another client (no client waits on an idle one)
+if os.path.exists(sock + '.off'): os.unlink(sock + '.off')
+p = subprocess.Popen([os.path.join(build, 'ipc_selftest'), sock], stdout=subprocess.DEVNULL, stderr=open(os.path.join(d, 'log4'), 'w'))
+for _ in range(50):
+    if os.path.exists(sock) and os.path.exists(sock + '.token'): break
+    time.sleep(0.05)
+time.sleep(0.1)
+first = Channel(sock)
+r = first.call('read'); check('session: the first client is served', r['ok'])
+t0 = time.time(); second = Channel(sock, timeout=3.0); r = second.call('read')
+check('session: a second client is served while the first sits idle (%.0f ms)' % ((time.time() - t0) * 1000), r['ok'] and time.time() - t0 < 2.0)
+try: gone = first.s.recv(10) == b''
+except OSError: gone = True
+check('session: the idle first connection was ended (it reconnects with a clean hello)', gone)
+first.s.close(); second.s.close()
+open(sock + '.off', 'w').close(); p.wait(timeout=5)
 # bridge c9: the module's own build gate: a build without verified bindings refuses every post, whatever the opt-in
 if os.path.exists(sock + '.off'): os.unlink(sock + '.off')
 p = subprocess.Popen([os.path.join(build, 'ipc_selftest'), sock], stdout=subprocess.DEVNULL, stderr=open(os.path.join(d, 'log3'), 'w'),
