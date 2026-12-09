@@ -9,6 +9,9 @@ Read [the current campaign playbook](../hoi4-campaign-playbook/SKILL.md) before
 starting a campaign. It supersedes this skill's historical save-and-poll loop,
 test-mode setup, two-day pause chunks and skipped-failure queues.
 
+Play and test the live game only through HOI4 Live Tools' own tools; no other
+live-testing server is used alongside it.
+
 Campaigns start in FAIR mode by default. Test mode is a separate QA session and
 must never prepare or rescue a showcase. Germany and Nationalist China use FAIR;
 the third showcase, Poland, uses META. Both modes prohibit console/debug/eval,

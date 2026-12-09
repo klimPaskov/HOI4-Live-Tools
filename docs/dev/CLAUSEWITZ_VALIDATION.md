@@ -1,4 +1,4 @@
-# Clausewitz-MCP validation
+# Native runtime live validation
 
 ## FEX bounded animation diagnostic — 24 October 2026
 
@@ -2514,9 +2514,8 @@ run sections for failures, timings and evidence limits.
 
 ## Reference and test environment
 
-The reference is [smerss/Clausewitz-MCP at
-97c8543](https://github.com/smerss/Clausewitz-MCP/tree/97c85437081904d5ad07bae1623ec58d1c0a5b9e).
-Its offset table targets Linux HOI4 **1.19.2**, ELF build ID
+The MIT-licensed reference code consulted during the port had an offset table
+for Linux HOI4 **1.19.2**, ELF build ID
 `2a79e51358b8b71c09cfb5ddefa0c03649067a4b`. These are upstream's declared
 identifiers; they have not been matched to an installed Linux game here.
 
@@ -2753,13 +2752,13 @@ branch contains two commits; it has not been pushed to upstream:
 The timeout test covers a recoverable stopped child. It does not prove recovery
 from target exit, a failed interrupt, arbitrary game-function side effects or
 every injector exception. Those remain separate acceptance cases. The vendored
-upstream source in this repository is still unchanged, with its MIT license and
-file hashes retained. Any live run using the validation branch must record both
+reference source was later removed from this repository; NOTICE keeps the MIT
+attribution of the derived files. Any live run using the validation branch must record both
 the original pin and these local patches.
 
-## Changes required before FAIR player access
+## Historical review of the reference play/debug split
 
-The upstream architecture supplies structured game objects, ordinary command
+This review is history, not an integration plan. The reference architecture supplied structured game objects, ordinary command
 posting, turn waits and province-graph automation. Its advertised play/debug
 split is not by itself our campaign policy boundary. Source inspection found:
 
@@ -3172,8 +3171,7 @@ structural associations remained verified. Prefix filters, five full-model
 pages and closed-tree refusal passed. Default-page logical reads fell from
 34,276 to 26,686 and bytes from 512,416 to 299,776. Five RPC samples ranged from
 344.3 to 423.8 ms, median 383.2 ms; the preceding single sample was 409.2 ms.
-Different fresh processes and host load limit the latency comparison. See the
-[measured comparison](CLAUSEWITZ_COMPARISON.md#current-node-query-comparison--13-october-2026).
+Different fresh processes and host load limit the latency comparison.
 
 The final campaign stayed paused at 1936.01.01.12 with no focus or research
 assignments. One Escape closed the research tree; the node query then refused
@@ -3502,10 +3500,8 @@ remain unfinished.
 
 ## Attribution
 
-The findings above refer to upstream `calling/{mem,process/linux,api,game,
-commands,combat,ragemicro,turnloop}.py` and `mcp/server.py` at the pinned commit.
-Clausewitz-MCP is Copyright (c) 2026 smerss, MIT licensed. See [NOTICE](../../NOTICE)
-and [the retained provenance](../../third_party/clausewitz_mcp/UPSTREAM.json).
+The findings above refer to MIT-licensed reference code consulted during the
+port. See [NOTICE](../../NOTICE) and [the native provenance](../../native/PROVENANCE.md).
 
 
 ## Bounded pointer transport and renderer widths
@@ -5050,7 +5046,7 @@ The independent Rust graph kernel validates complete symmetric adjacency over
 explicit supplied node IDs, computes ordered connected components and performs
 multi-source breadth-first search with deterministic smallest-source ties.
 Unknown nodes, malformed edges and work/count bounds refuse; depth truncation is
-explicit. It consults Clausewitz-MCP's graph ideas with retained attribution,
+explicit. It consults MIT-licensed graph ideas with retained attribution,
 without importing its hidden-enemy payload producers or executor.
 
 Combined checks passed614 Rust 1.86 host tests,711 reported actual Linux checks

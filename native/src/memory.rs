@@ -1,5 +1,5 @@
-// Derived typed/SSO/array semantics: Clausewitz-MCP calling/{mem,game}.py.
-// Copyright (c) 2026 smerss, MIT; see ../LICENSE.clausewitz.
+// Typed/SSO/array read semantics derived from MIT-licensed code.
+// MIT notice in ../LICENSE.clausewitz, origin in ../PROVENANCE.md.
 use crate::error::{Error, Result};
 use std::cell::Cell;
 pub const READ_BATCH_COUNT: usize = 65_536;

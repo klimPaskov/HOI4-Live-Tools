@@ -1,4 +1,4 @@
-# Reference review: smerss/Clausewitz-MCP
+# Reference review: MIT-licensed reference implementation
 
 Reviewed 2026-10-11 from the repository page, its `research/` and `mcp/` listings and `research/FINDINGS.md` (MIT licence, Python, Linux only).
 It lets an agent play Hearts of Iron IV by reading process memory and posting commands to the game's own command queue.

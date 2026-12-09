@@ -1,4 +1,4 @@
-// Derived from Clausewitz-MCP calling/api.py, Copyright (c) 2026 smerss (MIT).
+// 365-day calendar derived from MIT-licensed code: MIT notice in ../LICENSE.clausewitz, origin in ../PROVENANCE.md.
 // Current-build epoch and text-hour convention independently recovered.
 use crate::error::{Error, Result};
 use serde::Serialize;

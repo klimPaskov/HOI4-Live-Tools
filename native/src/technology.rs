@@ -1,5 +1,5 @@
-// Technology catalog semantics derived from Clausewitz-MCP calling/game.py.
-// Copyright (c) 2026 smerss, MIT; ../LICENSE.clausewitz retains full notice.
+// Technology catalog semantics derived from MIT-licensed code.
+// MIT notice in ../LICENSE.clausewitz, origin in ../PROVENANCE.md.
 // The canonical current-build database/index layout was recovered independently.
 use crate::{
     error::{Error, Result},

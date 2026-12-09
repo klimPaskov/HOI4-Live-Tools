@@ -1,5 +1,5 @@
-// Process read semantics derived from Clausewitz-MCP calling/process/linux.py.
-// Copyright (c) 2026 smerss (MIT). Ownership/build guards are new project code.
+// Process read semantics derived from MIT-licensed code: MIT notice in ../../LICENSE.clausewitz, origin in ../../PROVENANCE.md.
+// Ownership/build guards are new project code.
 use super::*;
 use crate::game::{BUILD_ID, SHA256};
 use sha2::{Digest, Sha256};

@@ -1,5 +1,5 @@
 //! Own economy read semantics independently recovered from current Linux ELF.
-//! Consulted smerss/Clausewitz-MCP calling/api.py, MIT; ../LICENSE.clausewitz.
+//! Own-country API concept consulted from MIT-licensed code; see ../PROVENANCE.md.
 use crate::{
     error::{Error, Result},
     game,

@@ -1,7 +1,7 @@
 //! Bounded read-only own focus model for the verified Linux build.
 //! UI/catalog layouts independently recovered; see native/PROVENANCE.md.
-//! Typed/string/array ideas consulted: smerss/Clausewitz-MCP, MIT,
-//! Copyright (c) 2026 smerss. See ../LICENSE.clausewitz.
+//! Typed/string/array ideas derived from MIT-licensed code.
+//! MIT notice in ../LICENSE.clausewitz, origin in ../PROVENANCE.md.
 use crate::xlayout::UNMAPPED;
 use crate::{
     error::{Error, Result},

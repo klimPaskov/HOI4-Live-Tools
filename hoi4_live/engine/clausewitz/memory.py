@@ -1,9 +1,8 @@
-"""Portable typed reads derived from smerss/Clausewitz-MCP calling/mem.py.
+"""Portable typed reads, derived from MIT-licensed code.
 
-Upstream commit: 97c85437081904d5ad07bae1623ec58d1c0a5b9e.
-Copyright (c) 2026 smerss. MIT license: see the adjacent LICENSE file.
+The MIT notice is in the adjacent LICENSE file; NOTICE and native/PROVENANCE.md record the origin.
 
-Local adaptation: extract typed primitives from Proc. Platforms implement exact,
+Platforms subclass ReadPrimitives and implement an exact,
 bounded, ownership-checked read(); this layer neither discovers processes nor
 opens native handles. No write, injector or ABI-specific string decoder is exposed.
 """

@@ -23,7 +23,7 @@ Large screenshots, research binaries/environments and old release archives were
 relocated to an external scratch evidence directory. A log held open by another
 process was left alone; it is ignored and not part of the public history.
 
-LICENSE is Apache-2.0. NOTICE credits smerss/Clausewitz-MCP (MIT) for consulted
+LICENSE is Apache-2.0. NOTICE credits the MIT-licensed reference code for consulted
 design/research lessons. No upstream source was copied during publication.
 
 Validation on Windows/Python 3.9: stopped WIP 457 tests, 15 skipped; sanitized

@@ -22,8 +22,7 @@ intelligence.
   - `X`: not validated on macOS (other platform, other build, or pure hypothesis).
   - `?`: unknown.
 - Fixed point: Clausewitz stores most economy and political numbers as int64 with scale
-  100000 (`FIXED = 100000` in `native/src/economy.rs`; `O.FIXED` in the pinned upstream
-  `third_party/clausewitz_mcp/calling/offsets.py`). Political power is
+  100000 (`FIXED = 100000` in `native/src/economy.rs`). Political power is
   `raw_signed / 100000`. Factory counts are `raw / 100000` (`economy.rs`, `mil`, `naval`,
   `civ`). Fractions (stability, war support, world tension) are 0..1 internally and shown as
   percent. `defines/00_defines.lua` (NCountry): `MIN_STABILITY 0.0`, `MAX_STABILITY 1.0`,
@@ -81,9 +80,9 @@ touching them); `lost`; `wld` (threat, year, countries at war). In campaign mode
 to `PUBLIC_WAR`/`PUBLIC_COUNTRY` in `hoi4_live/state/visibility.py`. Consumer goods share,
 factory output modifier, conscription law and war-goal timers are **not** in the mod.
 
-### 1.3 Pinned upstream reference (Linux 1.19.2, not this build)
+### 1.3 Earlier reference offsets (Linux 1.19.2, not this build)
 
-`third_party/clausewitz_mcp/calling/{offsets,game,combat,armyops}.py` (smerss, MIT):
+MIT-licensed reference code consulted earlier (see NOTICE) listed:
 `CO_STABILITY_BASE 0x10A8`, `CO_WARSUPPORT_BASE 0x10B0`, `CO_MANPOWER_SUB 0x328`
 (`GetManpower(country+0x328)`), `CO_FUEL 0x1520` (object, int64 at `+0x08`),
 `CO_RESOURCES 0x11C0` (7 records of 16 bytes from `+0x60`), `CO_DIPLOMACY 0xF60`
