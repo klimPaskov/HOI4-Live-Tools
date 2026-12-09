@@ -102,7 +102,7 @@ S2N=(regions_arr=0x2a8 regions_cnt=0x2b4 on:airwing.split=1 on:airwing.merge=1 o
      type:units.from_army_group=14471 type:units.delete_group=12366 unit_theatre_off=0x298 group_parent_ptr_off=0x1b0
      on:picks.focus=1 type:picks.focus=13245
      on:events.answer=1 type:events.answer=10645 events_ok=1 win_event_off=0x60 win_open_off=0x330 win_flag_off=0xff4
-     ev_opts_off=0x310 opt_index_off=0x1c0 pend_arr_off=0x518 on:decisions.take=1 type:decisions.take=14345
+     ev_opts_off=0x310 opt_index_off=0x1c0 pend_arr_off=0x518 pend_from_off=0x18 win_recipient_off=0x78 on:decisions.take=1 type:decisions.take=14345
      on:diplomacy.guarantee=1 on:diplomacy.military_access=1 on:diplomacy.offer_military_access=1 on:diplomacy.non_aggression=1
      on:diplomacy.improve_relations=1 on:diplomacy.declare_war=1 type:diplomacy.declare_war=10545 diplo_ok=1 diplo_war_ok=1
      diplo_date_off=0x428 diplo_act_date_off=0x40 wg_holder_off=0xd30 wg_list_off=0x68 wg_count_off=0x74 wg_target_off=0x3c
@@ -203,6 +203,10 @@ echo "== load test: another program name (module must stay silent)"
 cp build/fake_host $T/other; HOI4_INPROC_LOG=$T/other.log DYLD_INSERT_LIBRARIES=$PWD/build/libhoi4live_inproc.dylib $T/other 0 >/dev/null
 [ -e $T/other.log ] && { echo "FAIL: module acted in a non-game process"; fail=1; } || echo "silent: ok"
 rm -rf $T
+echo "== the module's own build gate (bridge c9): a wrong identity refuses every post even when the scans resolve"
+for X in "$V1201" "$V120" "$NEW"; do [ -f "$X" ] && { ./build/gate_test "$X" | grep -E "FAIL|GATE ALL PASS|GATE FAILED" || fail=1; [ ${pipestatus[1]} = 0 ] || fail=1; break; }; done
+./build/gate_test | grep -E "FAIL|GATE ALL PASS|GATE FAILED" || fail=1
+[ ${pipestatus[1]} = 0 ] || fail=1
 echo "== the channel and the posting policy against a mock game (stage 1)"
 python3 -I tools/ipc_test.py build | grep -E "FAIL|ALL PASS|FAILED" || fail=1
 [ ${pipestatus[1]} = 0 ] || fail=1

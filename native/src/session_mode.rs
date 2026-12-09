@@ -1,9 +1,18 @@
-//! The two session kinds (the owner, 4 Dec 2026): TESTING is the default, CAMPAIGN only when a
-//! campaign was started.
+//! The session kinds. BREAKING CHANGE (bridge c9, 9 Dec 2026; the owner's directive: "Keep broad
+//! diagnostic access limited to explicitly enabled, owned single-player test sessions"): TESTING is
+//! no longer the default. A session with no standing plan is PLAY unless test mode is switched on.
+//! Roll back to the old default with the one switch below (bridge-1209/BREAKING-test-mode.md).
 //!
-//! TESTING: every session starts here. Every tool is open, the test tools included (console,
-//! effects, events, logs, screenshots); no FAIR/META guard is consulted and no plan is needed:
-//! attach to a running game, read and act.
+//! PLAY (the default without a plan): the player's own view. Observation is limited to what the
+//! player's interface shows (visibility.rs), the console-style test tools refuse
+//! (`test_mode_required`), no FAIR/META rule is checked (no plan names one), ordinary actions work.
+//!
+//! TESTING (explicit opt-in): every tool is open, the test tools included (console, effects,
+//! events, logs, screenshots), every observation unrestricted; no FAIR/META guard. On only by one
+//! of: the environment variable `HOI4_TEST_MODE` (1, true, on, yes), the key `"test_mode": true` in
+//! `<run dir>/session.json`, or a standing plan that declares `mode: "test"`. The switch is logged
+//! once per process (stderr `[session_mode]` and `<run dir>/session_mode.jsonl`) and shown by
+//! `hoi4_session`.
 //!
 //! CAMPAIGN: a standing plan exists in the run directory (`Commands::plan_path`; written by
 //! `hoi4_plan` or `hoi4-live play`) and does not declare `mode: "test"`. Its mode picks the rules
@@ -37,6 +46,9 @@ pub const MARK_FILE: &str = "test_marks.jsonl";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Kind {
+    /// No plan, no test opt-in: the player's own view (the default since bridge c9).
+    Play,
+    /// Explicitly switched on: everything open.
     Testing,
     Campaign,
 }
@@ -44,9 +56,75 @@ pub enum Kind {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Session {
     pub kind: Kind,
-    /// "fair" or "meta" in a campaign; None in testing.
+    /// "fair" or "meta" in a campaign; None otherwise.
     pub rules: Option<&'static str>,
     pub plan: Option<PathBuf>,
+    /// Where test mode came from (TESTING only): "env HOI4_TEST_MODE", "config session.json test_mode",
+    /// "plan mode test".
+    pub test_source: Option<&'static str>,
+}
+
+/// The environment switch for test mode.
+pub const TEST_MODE_ENV: &str = "HOI4_TEST_MODE";
+/// The run directory's session config file and its key.
+pub const SESSION_CONFIG: &str = "session.json";
+pub const TEST_MODE_KEY: &str = "test_mode";
+
+fn truthy(v: &str) -> bool {
+    matches!(
+        v.trim().to_ascii_lowercase().as_str(),
+        "1" | "true" | "on" | "yes"
+    )
+}
+
+/// Where test mode is switched on, from the environment value and the run directory's config
+/// (pure: the caller reads both). None = not switched on.
+pub fn test_opt_in(env: Option<&str>, config: Option<&Value>) -> Option<&'static str> {
+    if env.is_some_and(truthy) {
+        return Some("env HOI4_TEST_MODE");
+    }
+    if config.is_some_and(|c| c[TEST_MODE_KEY].as_bool() == Some(true)) {
+        return Some("config session.json test_mode");
+    }
+    None
+}
+
+/// The opt-in of this process: the environment, then `<directory>/session.json`.
+fn opt_in_here(directory: Option<&Path>) -> Option<&'static str> {
+    let env = std::env::var(TEST_MODE_ENV).ok();
+    let config = directory
+        .and_then(|d| std::fs::read(d.join(SESSION_CONFIG)).ok())
+        .and_then(|b| serde_json::from_slice::<Value>(&b).ok());
+    let source = test_opt_in(env.as_deref(), config.as_ref());
+    if let Some(src) = source {
+        log_once(src, directory);
+    }
+    source
+}
+
+/// Log the test-mode switch once per process, source and run directory.
+fn log_once(source: &'static str, directory: Option<&Path>) {
+    type Seen = Vec<(&'static str, Option<PathBuf>)>;
+    static LOGGED: std::sync::Mutex<Seen> = std::sync::Mutex::new(Vec::new());
+    let mut seen = LOGGED.lock().unwrap_or_else(|p| p.into_inner());
+    let key = (source, directory.map(Path::to_path_buf));
+    if seen.contains(&key) {
+        return;
+    }
+    seen.push(key);
+    let line = json!({"event":"test_mode_on","source":source,"unix_ms":std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0)});
+    eprintln!("[session_mode] {line}");
+    if let Some(d) = directory {
+        use std::io::Write;
+        if let Ok(mut f) = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(d.join("session_mode.jsonl"))
+        {
+            let _ = writeln!(f, "{line}");
+        }
+    }
 }
 
 /// The plan's declared mode, read the way fair_guard and the plan lint read it.
@@ -66,10 +144,11 @@ pub fn is_test_mode(mode: &str) -> bool {
     )
 }
 
-/// The session kind from the plan alone (pure).
+/// The session kind from the plan alone (pure): a plan's campaign or test mode; None without a plan
+/// (then the test opt-in decides between TESTING and PLAY).
 pub fn of_plan(plan: Option<&Value>) -> (Kind, Option<&'static str>) {
     let Some(plan) = plan.filter(|p| p.is_object()) else {
-        return (Kind::Testing, None);
+        return (Kind::Play, None);
     };
     match plan_mode(plan) {
         Some(m) if is_test_mode(&m) => (Kind::Testing, None),
@@ -80,21 +159,27 @@ pub fn of_plan(plan: Option<&Value>) -> (Kind, Option<&'static str>) {
 
 /// The session of a run: CAMPAIGN only when the standing plan file exists, is a JSON object and
 /// does not declare the testing mode. An unreadable plan file counts as a campaign (FAIR): a
-/// half-written plan never lifts the rules.
+/// half-written plan never lifts the rules. Without a plan: TESTING when test mode is switched on
+/// (environment or `<run dir>/session.json`, the run dir being the plan path's folder), else PLAY.
 pub fn of(plan_path: Option<&Path>) -> Session {
-    let Some(path) = plan_path else {
-        return Session {
-            kind: Kind::Testing,
+    let no_plan = |path: Option<&Path>| {
+        let source = opt_in_here(path.and_then(Path::parent));
+        Session {
+            kind: if source.is_some() {
+                Kind::Testing
+            } else {
+                Kind::Play
+            },
             rules: None,
             plan: None,
-        };
+            test_source: source,
+        }
+    };
+    let Some(path) = plan_path else {
+        return no_plan(None);
     };
     if !path.is_file() {
-        return Session {
-            kind: Kind::Testing,
-            rules: None,
-            plan: None,
-        };
+        return no_plan(Some(path));
     }
     let parsed = std::fs::read(path)
         .ok()
@@ -103,10 +188,15 @@ pub fn of(plan_path: Option<&Path>) -> Session {
         Some(plan) if plan.is_object() => of_plan(Some(plan)),
         _ => (Kind::Campaign, Some("fair")),
     };
+    let test_source = (kind == Kind::Testing).then_some("plan mode test");
+    if let Some(src) = test_source {
+        log_once(src, path.parent());
+    }
     Session {
         kind,
         rules,
         plan: Some(path.to_path_buf()),
+        test_source,
     }
 }
 
@@ -157,6 +247,16 @@ pub fn guard_test_tool(
         return Ok(None);
     }
     let session = of(plan_path);
+    if session.kind == Kind::Play {
+        return Err(Error::new(
+            "test_mode_required",
+            format!(
+                "{name} is a test tool and this session is PLAY (no standing plan, test mode off); \
+                 switch test mode on with {TEST_MODE_ENV}=1 or \"{TEST_MODE_KEY}\": true in the run \
+                 directory's {SESSION_CONFIG}; nothing was sent"
+            ),
+        ));
+    }
     if session.kind != Kind::Campaign {
         return Ok(None);
     }
@@ -226,6 +326,7 @@ pub fn status(directory: Option<&Path>, plan_path: Option<&Path>) -> Value {
     let session = of(plan_path);
     let marks = directory.map(marks).unwrap_or_default();
     let kind = match session.kind {
+        Kind::Play => "play",
         Kind::Testing => "testing",
         Kind::Campaign => "campaign",
     };
@@ -233,13 +334,19 @@ pub fn status(directory: Option<&Path>, plan_path: Option<&Path>) -> Value {
         "session": kind,
         "rules": session.rules,
         "plan": session.plan.as_ref().map(|p| p.display().to_string()),
-        "guard": if session.kind == Kind::Campaign { "the FAIR/META guard applies to direct calls and the executor" } else { "none: testing mode, every tool open, no FAIR/META refusal" },
+        "guard": match session.kind {
+            Kind::Campaign => "the FAIR/META guard applies to direct calls and the executor; observation shows only what the player's interface shows",
+            Kind::Testing => "none: test mode, every tool and every observation open, no FAIR/META refusal",
+            Kind::Play => "no FAIR/META rule (no plan); observation shows only what the player's interface shows; test tools refused (test_mode_required)",
+        },
+        "test_mode": {"on": session.kind == Kind::Testing, "source": session.test_source,
+            "switch": {"env": TEST_MODE_ENV, "config": format!("<run dir>/{SESSION_CONFIG} {{\"{TEST_MODE_KEY}\": true}}"), "plan": "mode \"test\""}},
         "test_tools": {"marking": MARKING_TOOLS, "reading": READING_TOOLS},
         // a clean FAIR/META run is a campaign's property: null (not applicable) in testing
         "clean_run": (session.kind == Kind::Campaign).then_some(marks.is_empty()),
         "marked": !marks.is_empty(),
         "marks": marks,
-        "how_a_campaign_starts": "a standing plan in the run directory (hoi4_plan or hoi4-live play); a plan with mode \"test\" stays a testing session",
+        "how_a_campaign_starts": "a standing plan in the run directory (hoi4_plan or hoi4-live play); a plan with mode \"test\" is a testing session",
     })
 }
 
@@ -267,7 +374,7 @@ pub fn probe_automation() -> Value {
 }
 
 pub fn tool() -> Value {
-    json!({"name":"hoi4_session","description":"Which kind of session this is. TESTING (the default: no standing plan, or a plan with mode \"test\"): every tool is open, the console and the other test tools included, and no FAIR/META rule is checked. CAMPAIGN (a standing plan exists: hoi4_plan or hoi4-live play): the plan's rules (FAIR unless it says meta) are checked on every action; the test tools stay allowed on your explicit request but each use marks the run (test_marks.jsonl in the run directory: tool, time, game date, command) and a marked run is never a clean FAIR/META run. Returns session, rules, plan, clean_run (null outside a campaign) and the marks. probe_automation:true instead runs the test-tool guard inside the automation scope the executor uses and returns its refusal (test_tool_not_for_automation): proof that campaign automation cannot reach a test tool; it changes nothing. Pure read.","inputSchema":{"type":"object","properties":{"probe_automation":{"type":"boolean"}},"additionalProperties":false},"annotations":{"readOnlyHint":true}})
+    json!({"name":"hoi4_session","description":"Which kind of session this is. PLAY (the default: no standing plan and test mode off): ordinary actions work, observation shows only what the player's own interface shows (other countries' hidden state is refused or reduced with reason hidden_by_fog), the console-style test tools refuse (test_mode_required), no FAIR/META rule is checked. TESTING (switched on explicitly: HOI4_TEST_MODE=1, \"test_mode\": true in the run directory's session.json, or a plan with mode \"test\"): every tool and every observation is open, the console and the other test tools included, and no FAIR/META rule is checked. CAMPAIGN (a standing plan exists: hoi4_plan or hoi4-live play): the plan's rules (FAIR unless it says meta) are checked on every action; the test tools stay allowed on your explicit request but each use marks the run (test_marks.jsonl in the run directory: tool, time, game date, command) and a marked run is never a clean FAIR/META run. Returns session, rules, plan, test_mode (on, source, the switches), clean_run (null outside a campaign) and the marks. probe_automation:true instead runs the test-tool guard inside the automation scope the executor uses and returns its refusal (test_tool_not_for_automation): proof that campaign automation cannot reach a test tool; it changes nothing. Pure read.","inputSchema":{"type":"object","properties":{"probe_automation":{"type":"boolean"}},"additionalProperties":false},"annotations":{"readOnlyHint":true}})
 }
 
 #[cfg(test)]
@@ -282,18 +389,31 @@ mod tests {
     }
 
     #[test]
-    fn no_plan_is_testing_and_a_plan_is_a_campaign() {
-        assert_eq!(of(None).kind, Kind::Testing);
+    fn no_plan_is_play_test_mode_is_explicit_and_a_plan_is_a_campaign() {
+        // bridge c9: no plan and no switch is PLAY, no longer TESTING
+        assert_eq!(of(None).kind, Kind::Play);
         let d = dir("kind");
         let plan = d.join("plan.json");
-        assert_eq!(of(Some(&plan)).kind, Kind::Testing);
+        assert_eq!(of(Some(&plan)).kind, Kind::Play);
+        std::fs::write(d.join(SESSION_CONFIG), r#"{"test_mode": false}"#).unwrap();
+        assert_eq!(of(Some(&plan)).kind, Kind::Play);
+        std::fs::write(d.join(SESSION_CONFIG), r#"{"test_mode": true}"#).unwrap();
+        let t = of(Some(&plan));
+        assert_eq!((t.kind, t.test_source), (Kind::Testing, Some("config session.json test_mode")));
+        assert!(std::fs::read_to_string(d.join("session_mode.jsonl")).is_ok_and(|l| l.contains("test_mode_on")));
+        std::fs::remove_file(d.join(SESSION_CONFIG)).unwrap();
         std::fs::write(&plan, r#"{"_meta":{"tag":"GER"}}"#).unwrap();
         let s = of(Some(&plan));
         assert_eq!((s.kind, s.rules), (Kind::Campaign, Some("fair")));
         std::fs::write(&plan, r#"{"_meta":{"mode":"META"}}"#).unwrap();
         assert_eq!(of(Some(&plan)).rules, Some("meta"));
         std::fs::write(&plan, r#"{"run_spec":{"mode":"test"}}"#).unwrap();
-        assert_eq!(of(Some(&plan)).kind, Kind::Testing);
+        let t = of(Some(&plan));
+        assert_eq!((t.kind, t.test_source), (Kind::Testing, Some("plan mode test")));
+        // the opt-in never turns a campaign into a test session
+        std::fs::write(d.join(SESSION_CONFIG), r#"{"test_mode": true}"#).unwrap();
+        std::fs::write(&plan, r#"{"_meta":{"tag":"GER"}}"#).unwrap();
+        assert_eq!(of(Some(&plan)).kind, Kind::Campaign);
         std::fs::write(&plan, "{half").unwrap();
         assert_eq!(of(Some(&plan)).kind, Kind::Campaign);
     }
@@ -303,6 +423,13 @@ mod tests {
         let d = dir("mark");
         let plan = d.join("plan.json");
         let args = json!({"commands":["tag"],"lease_token":"secret"});
+        // PLAY: refused before anything is typed, and nothing is marked
+        let e = guard_test_tool("hoi4_console", &args, &d, Some(&plan), None).unwrap_err();
+        assert_eq!(e.code, "test_mode_required");
+        assert!(guard_test_tool("hoi4_logs", &json!({}), &d, Some(&plan), None).is_ok());
+        assert!(status(Some(&d), Some(&plan))["clean_run"].is_null());
+        assert_eq!(status(Some(&d), Some(&plan))["session"], "play");
+        std::fs::write(d.join(SESSION_CONFIG), r#"{"test_mode": true}"#).unwrap();
         assert!(
             guard_test_tool("hoi4_console", &args, &d, Some(&plan), None)
                 .unwrap()
@@ -333,8 +460,10 @@ mod tests {
         assert_eq!(s["session"], "campaign");
         assert_eq!(s["clean_run"], false);
         // testing: no claim about a clean run either way
-        let t = status(Some(&d), None);
+        std::fs::remove_file(&plan).unwrap();
+        let t = status(Some(&d), Some(&plan));
         assert_eq!(t["session"], "testing");
+        assert_eq!(t["test_mode"]["source"], "config session.json test_mode");
         assert!(t["clean_run"].is_null());
     }
 
@@ -352,6 +481,32 @@ mod tests {
         let refused = automation(|| guard_test_tool("hoi4_console", &json!({}), &d, None, None));
         assert_eq!(refused.unwrap_err().code, "test_tool_not_for_automation");
         assert!(!in_automation());
-        assert!(guard_test_tool("hoi4_console", &json!({}), &d, None, None).is_ok());
+        assert_eq!(
+            guard_test_tool("hoi4_console", &json!({}), &d, None, None).unwrap_err().code,
+            "test_mode_required"
+        );
+        std::fs::write(d.join(SESSION_CONFIG), r#"{"test_mode": true}"#).unwrap();
+        let plan = d.join("plan.json");
+        assert!(guard_test_tool("hoi4_console", &json!({}), &d, Some(&plan), None).is_ok());
+        // test mode on does not open a test tool to automation
+        let still = automation(|| guard_test_tool("hoi4_console", &json!({}), &d, Some(&plan), None));
+        assert_eq!(still.unwrap_err().code, "test_tool_not_for_automation");
+    }
+
+    #[test]
+    fn the_switch_reads_the_environment_value_and_the_config_key() {
+        assert_eq!(test_opt_in(None, None), None);
+        for on in ["1", "true", "ON", " yes "] {
+            assert_eq!(test_opt_in(Some(on), None), Some("env HOI4_TEST_MODE"));
+        }
+        for off in ["0", "false", "", "test"] {
+            assert_eq!(test_opt_in(Some(off), None), None);
+        }
+        assert_eq!(
+            test_opt_in(None, Some(&json!({"test_mode": true}))),
+            Some("config session.json test_mode")
+        );
+        assert_eq!(test_opt_in(None, Some(&json!({"test_mode": "true"}))), None);
+        assert_eq!(test_opt_in(Some("0"), Some(&json!({"test_mode": true}))), Some("config session.json test_mode"));
     }
 }

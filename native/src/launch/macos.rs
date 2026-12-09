@@ -42,6 +42,7 @@ mod inproc_picks;
 mod inproc_politics;
 mod inproc_projects;
 mod inproc_research;
+mod inproc_session;
 mod inproc_training;
 mod inproc_units;
 mod legibility_tool;
@@ -1382,7 +1383,7 @@ impl Commands for MacClock {
         Some(self.daily.date_stop_status())
     }
     fn capabilities(&self) -> Value {
-        json!({"transport":"ordinary macOS CGEvent keys to the front-most owned window","actions":["set_paused","set_speed","research_start","focus_start","production_add","production_set","construction_add","politics_options","politics_choose","decisions_list","decision_take","train","deploy_locations","army_create","army_assign","army_front","army_plan","army_offensive","event_choose","diplomacy","diplomacy_act","army_commander","army_group_create","army_split","template_create","template_edit","template_rename","template_delete","template_options","design_options","design_create","design_obsolete","design_set_production","state_slots","air_wings","air_mission","plan_run"],"lease":"exclusive configured controller","input_profile":{"name":"macos_cocoa_absolute_1920x1080_v1","checked_at_bind":true,"rechecked_before_each_input":true,"diagnostic_alone_authorizes_input":false},"construction_panel":{"enabled":self.construction_panel,"qualification_only":true,"ordinary_key":"t","live_delivery_verified":false,"input_retry":false},"construction_selection":{"enabled":self.construction_selection,"qualification_only":true,"ordinary_clicks_max":1,"input_retry":false,"placement":false},"construction_placement":{"enabled":self.construction_placement,"qualification_only":true,"ordinary_clicks_max":1,"full_picker_verified":false,"atomic_event_verified":false},"construction_cancellation":{"enabled":self.construction_cancellation,"qualification_only":true,"ordinary_key":"escape","ordinary_key_presses_max":1,"input_retry":false,"worker":false},"construction_find_open":{"enabled":self.construction_find_open,"qualification_only":true,"transport":"ordinary_left_click","ordinary_clicks_max":1,"cursor_moves_max":1,"ordinary_key_presses":0,"input_retry":false,"worker":false},"construction_navigation":{"enabled":self.construction_navigation,"qualification_only":true,"already_open_only":true,"input_retry":false,"placement":false},"daily_governor":self.daily.capabilities(),"native_posting":false,"full_campaign_acceptance":false})
+        json!({"transport":"ordinary macOS CGEvent keys to the front-most owned window","actions":["set_paused","set_speed","research_start","focus_start","production_add","production_set","construction_add","politics_options","politics_choose","decisions_list","decision_take","train","deploy_locations","army_create","army_assign","army_front","army_plan","army_offensive","event_choose","diplomacy","diplomacy_act","army_commander","army_group_create","army_split","template_create","template_edit","template_rename","template_delete","template_options","design_options","design_create","design_obsolete","design_set_production","state_slots","air_wings","air_mission","plan_run"],"lease":"exclusive configured controller","input_profile":{"name":"macos_cocoa_absolute_1920x1080_v1","checked_at_bind":true,"rechecked_before_each_input":true,"diagnostic_alone_authorizes_input":false},"construction_panel":{"enabled":self.construction_panel,"qualification_only":true,"ordinary_key":"t","live_delivery_verified":false,"input_retry":false},"construction_selection":{"enabled":self.construction_selection,"qualification_only":true,"ordinary_clicks_max":1,"input_retry":false,"placement":false},"construction_placement":{"enabled":self.construction_placement,"qualification_only":true,"ordinary_clicks_max":1,"full_picker_verified":false,"atomic_event_verified":false},"construction_cancellation":{"enabled":self.construction_cancellation,"qualification_only":true,"ordinary_key":"escape","ordinary_key_presses_max":1,"input_retry":false,"worker":false},"construction_find_open":{"enabled":self.construction_find_open,"qualification_only":true,"transport":"ordinary_left_click","ordinary_clicks_max":1,"cursor_moves_max":1,"ordinary_key_presses":0,"input_retry":false,"worker":false},"construction_navigation":{"enabled":self.construction_navigation,"qualification_only":true,"already_open_only":true,"input_retry":false,"placement":false},"daily_governor":self.daily.capabilities(),"native_posting":false,"full_campaign_acceptance":false,"inproc_session":inproc_session::stats()})
     }
     fn call(&self, process: &dyn Process, name: &str, arguments: &Value) -> Result<Value> {
         // A learned skill runs its steps through this same entry, one ordinary tool call each.
@@ -1405,7 +1406,15 @@ impl Commands for MacClock {
             .get("request_id")
             .is_some()
             .then(crate::phase::begin);
-        let result = self.call_resolved(process, name, arguments);
+        // bridge c9: the call's request id travels with each of its in-process posts (inproc_session.rs), and the
+        // answer names the stage the request reached (the module's receipt plus this tool's own read-back)
+        let mut result = inproc_session::with_request(
+            arguments.get("request_id").and_then(Value::as_str),
+            || self.call_resolved(process, name, arguments),
+        );
+        if let Ok(v) = result.as_mut() {
+            inproc_session::annotate(v);
+        }
         if let Some(parts) = order.and_then(crate::phase::Order::finish) {
             eprintln!(
                 "[order] {}",
@@ -2961,9 +2970,10 @@ impl MacClock {
                     allowed(args, &["op", "holder", "seconds"])?;
                     let token = nonce()?;
                     let holder = string(args, "holder")?;
-                    // a testing session takes any client name; a campaign keeps its controller
+                    // a session outside a campaign (testing or play) takes any client name; a
+                    // campaign keeps its controller
                     if crate::session_mode::of(self.plan_path().as_deref()).kind
-                        == crate::session_mode::Kind::Testing
+                        != crate::session_mode::Kind::Campaign
                     {
                         authority.adopt_holder(holder, std::time::Instant::now())?;
                     }

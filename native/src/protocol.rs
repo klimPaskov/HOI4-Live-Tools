@@ -128,6 +128,23 @@ pub(crate) fn focus_content(
 /// Whether this call runs in a testing session (session_mode.rs), the plan file's verdict cached
 /// by its path, length and modification time (the plan runner calls the server many times a
 /// tick; the plan is parsed again only when it changed).
+/// The session kind for the visibility rule, read at most once a second (the plan file and the
+/// test-mode switch; session_mode.rs).
+fn session_kind(commands: Option<&dyn Commands>) -> crate::session_mode::Kind {
+    type Seen = (Option<std::path::PathBuf>, Instant, crate::session_mode::Kind);
+    static SEEN: std::sync::Mutex<Option<Seen>> = std::sync::Mutex::new(None);
+    let path = commands.and_then(|c| c.plan_path());
+    let mut seen = SEEN.lock().unwrap_or_else(|p| p.into_inner());
+    if let Some((p, at, kind)) = seen.as_ref() {
+        if *p == path && at.elapsed() < Duration::from_secs(1) {
+            return *kind;
+        }
+    }
+    let kind = crate::session_mode::of(path.as_deref()).kind;
+    *seen = Some((path, Instant::now(), kind));
+    kind
+}
+
 fn testing_session(commands: Option<&dyn Commands>) -> bool {
     type Seen = (std::path::PathBuf, u64, Option<std::time::SystemTime>, bool);
     static SEEN: std::sync::Mutex<Option<Seen>> = std::sync::Mutex::new(None);
@@ -144,7 +161,8 @@ fn testing_session(commands: Option<&dyn Commands>) -> bool {
             return *testing;
         }
     }
-    let testing = crate::session_mode::of(Some(&path)).kind == crate::session_mode::Kind::Testing;
+    // the loaded game's calendar applies outside a campaign (PLAY and TESTING; bridge c9)
+    let testing = crate::session_mode::of(Some(&path)).kind != crate::session_mode::Kind::Campaign;
     *seen = Some((path, len, modified, testing));
     testing
 }
@@ -611,7 +629,30 @@ impl Server {
             current_received = Instant::now();
         }
     }
+    /// Every tool call: the visibility rule of the session (visibility.rs, bridge c9) around the call.
+    /// In a campaign or a play session, arguments that ask for hidden state are refused before any read
+    /// and answers are reduced to what the player's interface shows; test mode is unrestricted.
     fn call(&self, name: &str, args: &Value, commands: Option<&dyn Commands>) -> Result<Value> {
+        if crate::visibility::class_of(name) != Some(crate::visibility::Class::Restricted) {
+            return self.call_unscoped(name, args, commands);
+        }
+        if !crate::visibility::applies(session_kind(commands)) {
+            return self.call_unscoped(name, args, commands);
+        }
+        crate::visibility::check(name, args)?;
+        let mut out = self.call_unscoped(name, args, commands)?;
+        let player = if crate::visibility::needs_player(name) {
+            self.process
+                .as_ref()
+                .and_then(|p| crate::game::snapshot(p.as_ref()).ok())
+                .and_then(|v| v["player"].as_str().map(str::to_string))
+        } else {
+            None
+        };
+        crate::visibility::reduce(name, &mut out, player.as_deref())?;
+        Ok(out)
+    }
+    fn call_unscoped(&self, name: &str, args: &Value, commands: Option<&dyn Commands>) -> Result<Value> {
         // the date gate follows the session: a testing session reads the loaded game's own
         // calendar, a campaign keeps the verified window (calendar.rs); plan file only, no
         // process access here
@@ -621,7 +662,7 @@ impl Server {
             .ok_or_else(|| Error::new("invalid_arguments", "Tool arguments must be an object"))?;
         match name {
             "hoi4_capabilities" if object.is_empty() => Ok(
-                json!({"runtime":"rust","platform":std::env::consts::OS,"owned_session_bound":self.process.is_some(),"unavailable":self.unavailable,"observations":["own_production_controls","own_construction_controls","own_construction_queue","own_equipment_production_lines","public_research_folder_catalog","own_research_category_associations","own_research_slot_callback_diagnostics","own_division_snapshot_identifiers","own_economy_trigger_counts","own_focus","own_research","clock","bounded_wait","technology_definitions","gui_input_diagnostics","own_research_ui_diagnostics","own_current_research_nodes","own_research_node_detail_diagnostics","own_focus_catalog_ui","own_focus_selected_detail","own_focus_completion_membership","own_focus_search_selection"],"commands":commands.map(|c| c.capabilities()).unwrap_or_else(|| json!("unavailable: no verified input binding")),"unverified_observations":["own_production_controls","own_construction_controls","own_construction_queue","own_equipment_production_lines","own_research_category_associations"],"bounded_observation_validation":{"own_construction_queue":"run071: one dockyard identity and produced-work advancement; run072: state56 and stored UI label, late-lease deviation. Selection, province, railway and precise numeric UI comparison unverified","own_focus_completion_membership":"run052: actual Rhineland completion on the supported Linux build","own_focus_search_selection":"run068: exact query, six canonical matches, three ordinary Tab steps and View"},"native_transactions":"unavailable: failed posting path quarantined","default_mode":"testing","session_kinds":"testing (default: every tool, no FAIR/META guard) and campaign (a standing plan; test tools allowed on request and marked); see hoi4_session","mod_qa":"testing session: hoi4_console, hoi4_eval_effect, hoi4_fire_event, hoi4_logs (macOS command adapter)","windows_macos":"unverified native adapters"}),
+                json!({"runtime":"rust","platform":std::env::consts::OS,"owned_session_bound":self.process.is_some(),"unavailable":self.unavailable,"observations":["own_production_controls","own_construction_controls","own_construction_queue","own_equipment_production_lines","public_research_folder_catalog","own_research_category_associations","own_research_slot_callback_diagnostics","own_division_snapshot_identifiers","own_economy_trigger_counts","own_focus","own_research","clock","bounded_wait","technology_definitions","gui_input_diagnostics","own_research_ui_diagnostics","own_current_research_nodes","own_research_node_detail_diagnostics","own_focus_catalog_ui","own_focus_selected_detail","own_focus_completion_membership","own_focus_search_selection"],"commands":commands.map(|c| c.capabilities()).unwrap_or_else(|| json!("unavailable: no verified input binding")),"unverified_observations":["own_production_controls","own_construction_controls","own_construction_queue","own_equipment_production_lines","own_research_category_associations"],"bounded_observation_validation":{"own_construction_queue":"run071: one dockyard identity and produced-work advancement; run072: state56 and stored UI label, late-lease deviation. Selection, province, railway and precise numeric UI comparison unverified","own_focus_completion_membership":"run052: actual Rhineland completion on the supported Linux build","own_focus_search_selection":"run068: exact query, six canonical matches, three ordinary Tab steps and View"},"native_transactions":"unavailable: failed posting path quarantined","default_mode":"play","session_kinds":"play (default without a plan: the player's own view, test tools refused), testing (explicit: HOI4_TEST_MODE=1, session.json test_mode, or a plan with mode test; every tool and observation) and campaign (a standing plan; test tools allowed on request and marked); see hoi4_session","mod_qa":"testing session (switch it on: HOI4_TEST_MODE=1 or \"test_mode\": true in the run directory's session.json): hoi4_console, hoi4_eval_effect, hoi4_fire_event, hoi4_logs (macOS command adapter)","windows_macos":"unverified native adapters"}),
             ),
             "hoi4_state_snapshot" => self.state_snapshot(object, commands),
             "hoi4_session"

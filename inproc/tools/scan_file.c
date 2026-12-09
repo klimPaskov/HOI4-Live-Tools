@@ -201,6 +201,8 @@ int main(int argc, char **argv) {
         else if (!strcmp(argv[a], "ev_opts_off")) got = t.st2.events.ev_opts_off;
         else if (!strcmp(argv[a], "opt_index_off")) got = t.st2.events.opt_index_off;
         else if (!strcmp(argv[a], "pend_arr_off")) got = t.st2.events.pend_arr_off;
+        else if (!strcmp(argv[a], "pend_from_off")) got = t.st2.events.pend_from_off; /* bridge c9 */
+        else if (!strcmp(argv[a], "win_recipient_off")) got = t.st2.events.win_recipient_off; /* bridge c9 */
         else if (!strncmp(argv[a], "ctor:", 5) || !strncmp(argv[a], "on:", 3) || !strncmp(argv[a], "type:", 5) ||
                  !strncmp(argv[a], "conf:", 5)) {
             /* per stage-2 op (engineer 71): ctor:OP = the UI constructor found, on:OP = 1 when every check resolved,
