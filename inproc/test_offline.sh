@@ -203,6 +203,10 @@ echo "== load test: another program name (module must stay silent)"
 cp build/fake_host $T/other; HOI4_INPROC_LOG=$T/other.log DYLD_INSERT_LIBRARIES=$PWD/build/libhoi4live_inproc.dylib $T/other 0 >/dev/null
 [ -e $T/other.log ] && { echo "FAIL: module acted in a non-game process"; fail=1; } || echo "silent: ok"
 rm -rf $T
+echo "== the module's own build gate (bridge c9): a wrong identity refuses every post even when the scans resolve"
+for X in "$V1201" "$V120" "$NEW"; do [ -f "$X" ] && { ./build/gate_test "$X" | grep -E "FAIL|GATE ALL PASS|GATE FAILED" || fail=1; [ ${pipestatus[1]} = 0 ] || fail=1; break; }; done
+./build/gate_test | grep -E "FAIL|GATE ALL PASS|GATE FAILED" || fail=1
+[ ${pipestatus[1]} = 0 ] || fail=1
 echo "== the channel and the posting policy against a mock game (stage 1)"
 python3 -I tools/ipc_test.py build | grep -E "FAIL|ALL PASS|FAILED" || fail=1
 [ ${pipestatus[1]} = 0 ] || fail=1

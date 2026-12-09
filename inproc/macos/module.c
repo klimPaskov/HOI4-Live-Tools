@@ -22,6 +22,7 @@
  * the channel closes) within about 2 s. */
 #include "../core/caps.h"
 #include "../core/ipc.h"
+#include "../core/policy.h"
 #include "../core/mio.h"
 #include <dispatch/dispatch.h>
 #include <dlfcn.h>
@@ -326,6 +327,10 @@ static int be_probe(char *out, size_t n) {
 }
 
 static int be_post_speed(int64_t value, long id, char *out, size_t n, int *unexplained) {
+    if (!g_policy.build_verified) { /* bridge c9: never reached through the channel's gate; kept so no caller can skip it */
+        snprintf(out, n, "\"result\":\"refused_by_policy\",\"stage\":\"none\",\"reason\":\"unsupported_build\"");
+        return 0;
+    }
     long long t0 = mono_us();
     job_t *j = run_on_main(0, (int32_t)value, id);
     if (!j) return 0;
@@ -1947,6 +1952,10 @@ static int parse_list_i32(const char *s, int32_t *out, int max) {
 
 static int be_post2(const char *op, const char *objs, const char *vals, const char *obj2, const char *provs, const char *divs,
                     int64_t flag, long id, char *out, size_t n, int *unexplained) {
+    if (!g_policy.build_verified) { /* bridge c9: never reached through the channel's gate; kept so no caller can skip it */
+        snprintf(out, n, "\"op\":\"%s\",\"result\":\"refused_by_policy\",\"stage\":\"none\",\"reason\":\"unsupported_build\"", op);
+        return 0;
+    }
     const cmd_type *ct = stage2_find(&g_t.st2, op);
     if (!ct || !ct->ok) { snprintf(out, n, "\"op\":\"%s\",\"result\":\"refused\",\"reason\":\"type not resolved on this build\"", op); logj("\"event\":\"post2\",\"id\":%ld,%s", id, out); return 0; }
     job2_t *j = (job2_t *)calloc(1, sizeof *j);
@@ -3060,30 +3069,10 @@ static void *worker(void *arg) {
     }
     /* STAGE 1 policy: posting needs the launcher's explicit opt-in AND every stage-1 capability on this build */
     const char *sock = g_sock_env[0] ? g_sock_env : NULL, *optin = g_post_env[0] ? g_post_env : NULL;
-    g_policy.speed_max = t->speed.range_max; g_policy.min_interval_ms = 200; g_policy.max_per_minute = 60;
-    if (!ipc_optin_valid(optin, g_policy.post_off_reason, sizeof g_policy.post_off_reason)) g_policy.post_enabled = 0;
-    else if (!(t->cap[CAP_POST].ok && t->cap[CAP_QUEUE_ROOT].ok && t->cap[CAP_POST_LAYOUT].ok && t->cap[CAP_SPEED_CMD].ok &&
-               t->cap[CAP_FORBID_TLV].ok && t->cap[CAP_GAMESTATE_VTABLE].ok && t->cap[CAP_IDLER_VTABLE].ok)) {
-        g_policy.post_enabled = 0;
-        snprintf(g_policy.post_off_reason, sizeof g_policy.post_off_reason, "a stage-1 capability did not resolve on this build");
-    } else if (t->cap[CAP_QUEUE_ROOT].extra % 8 || t->cap[CAP_QUEUE_ROOT].extra > 0x800) {
-        g_policy.post_enabled = 0;
-        snprintf(g_policy.post_off_reason, sizeof g_policy.post_off_reason, "queue getter slot implausible");
-    } else {
-        g_policy.post_enabled = 1;
-        snprintf(g_policy.post_off_reason, sizeof g_policy.post_off_reason, "on: %s", optin);
-    }
-    /* stage 1 (speed) and the stage-2 families: each needs its name in the launcher's opt-in and its scans */
-    g_policy.fam_on[0] = g_policy.post_enabled && ipc_optin_has(optin, "set_game_speed");
-    g_policy.stage2_jobs_per_minute = 600; g_policy.stage2_cmds_per_minute = 2400;
-    for (int i = 1; i < IPC_ALLOWED_COUNT && i < IPC_MAX_FAMILIES; i++) {
-        int named = ipc_optin_has(optin, IPC_ALLOWED[i]), resolved = stage2_family_on(&t->st2, IPC_ALLOWED[i]);
-        g_policy.fam_on[i] = g_policy.post_enabled && named && resolved && t->cap[CAP_STAGE2_COMMON].ok;
-        snprintf(g_policy.fam_reason[i], sizeof g_policy.fam_reason[i], "%s", g_policy.fam_on[i] ? "on" : !g_policy.post_enabled ? "posting off" :
-                 !named ? "not named in the launcher's opt-in" : "a command type of the family did not resolve on this build");
-    }
-    logj("\"event\":\"post_policy\",\"enabled\":%s,\"reason\":\"%s\",\"speed\":%s,\"production\":\"%s\",\"air\":\"%s\",\"min_interval_ms\":%ld,\"max_per_minute\":%d",
-         g_policy.post_enabled ? "true" : "false", g_policy.post_off_reason, g_policy.fam_on[0] ? "true" : "false",
+    /* bridge c9: the build gate, the opt-in and the stage-1 capabilities decide posting, in that order (core/policy.c) */
+    policy_init(&g_policy, t, g_im.uuid, optin);
+    logj("\"event\":\"post_policy\",\"build_verified\":%s,\"build\":\"%s\",\"enabled\":%s,\"reason\":\"%s\",\"speed\":%s,\"production\":\"%s\",\"air\":\"%s\",\"min_interval_ms\":%ld,\"max_per_minute\":%d",
+         g_policy.build_verified ? "true" : "false", g_policy.build, g_policy.post_enabled ? "true" : "false", g_policy.post_off_reason, g_policy.fam_on[0] ? "true" : "false",
          g_policy.fam_reason[1], g_policy.fam_reason[2], g_policy.min_interval_ms, g_policy.max_per_minute);
 
     uint64_t *cand; unsigned *refs;

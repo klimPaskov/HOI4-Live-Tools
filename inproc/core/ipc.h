@@ -49,7 +49,11 @@ typedef struct {
 
 #define IPC_MAX_FAMILIES 48 /* engineer 159: 35 families with railway */
 typedef struct {
-    int post_enabled;           /* opt-in given AND every capability resolved */
+    /* bridge c9: the running image's build identity is one this module has verified bindings for (policy.c
+     * POST_BUILDS). Checked again on every post by the channel: 0 refuses every post with "unsupported_build". */
+    int build_verified;
+    char build[64];
+    int post_enabled;           /* build verified AND opt-in given AND every capability resolved */
     /* stage 2: per family (IPC_ALLOWED[1..]), opted in by the launcher AND every command type of it resolved */
     int fam_on[IPC_MAX_FAMILIES];
     char fam_reason[IPC_MAX_FAMILIES][120];

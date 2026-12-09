@@ -90,5 +90,20 @@ res = json.load(open(os.path.join(d, 'stage1-result.json')))
 check('stage-1 procedure passes end to end against the mock (40 repetitions, read-backs, undo)', rc == 0 and res['pass_'] and len(res['repetitions']) == 40)
 open(sock + '.off', 'w').close(); p.wait(timeout=5)
 check('kill switch closes the channel and removes the socket', p.returncode == 0 and not os.path.exists(sock))
+# bridge c9: the module's own build gate: a build without verified bindings refuses every post, whatever the opt-in
+if os.path.exists(sock + '.off'): os.unlink(sock + '.off')
+p = subprocess.Popen([os.path.join(build, 'ipc_selftest'), sock], stdout=subprocess.DEVNULL, stderr=open(os.path.join(d, 'log3'), 'w'),
+                     env=dict(os.environ, IPC_SELFTEST_UNVERIFIED_BUILD='1'))
+for _ in range(50):
+    if os.path.exists(sock) and os.path.exists(sock + '.token'): break
+    time.sleep(0.05)
+time.sleep(0.1)
+ch = Channel(sock)
+check('hello names the build as not verified', ch.hello['build'] == {'verified': False, 'version': 'unverified'})
+r = ch.call('post', cmd='production.add_factories', objs='0x1', vals='1'); check('unverified build: a stage-2 post refused unsupported_build', r['ok'] is False and r.get('error', '').startswith('unsupported_build'))
+r = ch.call('post', cmd='set_game_speed', speed=2); check('unverified build: a stage-1 post refused unsupported_build', r['ok'] is False and r.get('error', '').startswith('unsupported_build'))
+r = ch.call('read'); check('unverified build: reads still answer', r['ok'])
+ch.s.close()
+open(sock + '.off', 'w').close(); p.wait(timeout=5)
 print('IPC ALL PASS' if not fails else 'IPC FAILED: %s' % fails)
 sys.exit(1 if fails else 0)

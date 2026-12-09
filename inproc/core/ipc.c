@@ -328,10 +328,10 @@ static void handle(int fd, const ipc_backend *b, ipc_policy *p, rate_state *rs, 
                         fa += (size_t)n;
                     }
                     snprintf(frag, sizeof frag,
-                             "\"protocol\":%d,%s,\"post\":{\"enabled\":%s,\"reason\":\"%s\",\"allow\":[%s],"
+                             "\"protocol\":%d,%s,\"build\":{\"verified\":%s,\"version\":\"%s\"},\"post\":{\"enabled\":%s,\"reason\":\"%s\",\"allow\":[%s],"
                              "\"min_interval_ms\":%ld,\"max_per_minute\":%d},\"families\":{%s},"
                              "\"stage2_limits\":{\"max_objects\":32,\"requests_per_minute\":%d,\"commands_per_minute\":%d}",
-                             IPC_PROTOCOL, h, p->post_enabled ? "true" : "false", p->post_off_reason, allow,
+                             IPC_PROTOCOL, h, p->build_verified ? "true" : "false", p->build, p->post_enabled ? "true" : "false", p->post_off_reason, allow,
                              p->min_interval_ms, p->max_per_minute, fams, p->stage2_jobs_per_minute, p->stage2_cmds_per_minute);
                     ok = 1;
                 }
@@ -354,7 +354,11 @@ static void handle(int fd, const ipc_backend *b, ipc_policy *p, rate_state *rs, 
                 const ipc_member *c = get(m, nm, "cmd"), *sp = get(m, nm, "speed");
                 int allowed = 0, fam = c && !c->is_num ? ipc_family_of(c->str) : -1;
                 for (int i = 0; c && !c->is_num && i < 1; i++) if (!strcmp(c->str, IPC_ALLOWED[i])) allowed = 1;
-                if (fam > 0) { /* STAGE 2: a family command */
+                if (!p->build_verified) { /* bridge c9: the module's own build gate, before any other rule */
+                    snprintf(why, sizeof why, "%s%.190s", strncmp(p->post_off_reason, "unsupported_build", 17) ? "unsupported_build: " : "",
+                             p->post_off_reason);
+                    err = why;
+                } else if (fam > 0) { /* STAGE 2: a family command */
                     const ipc_member *ob = get(m, nm, "objs"), *va = get(m, nm, "vals"), *o2 = get(m, nm, "obj2"), *fl = get(m, nm, "flag"),
                                      *pv = get(m, nm, "provs"), *dv = get(m, nm, "divs");
                     int nobj = 0;
