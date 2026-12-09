@@ -211,6 +211,82 @@ pub(super) struct Oblige {
     /// D11: the options of an own-soil duty whose default went out this tick, for the wake that
     /// says what was done and what else the player may choose
     pub(super) acted_offer: HashMap<String, Value>,
+    /// F33: the divisions an own-soil order sent away from their army (a detachment into a lost
+    /// group or a threatened state): division id -> (army, the state it was sent to, the states
+    /// it holds or heads for, until when it is held there). An army-wide order on that army
+    /// that does not cover them would take them back (`State::act` refuses it).
+    pub(super) detached: HashMap<String, (String, i64, Vec<i64>, GameHour)>,
+    /// F33 (b): the orders whose expected effect is read back on the following ticks.
+    pub(super) expects: Vec<Expect>,
+}
+
+/// F33 (a) (w17a: two named divisions of Armee Nord sent into empty 763, then 12 s later the
+/// idle-army step gave Armee Nord an area defence over [5], which takes every division of the
+/// army there; 763 read no enemy until H+108 and stayed Polish): an army-wide land order on an
+/// army with divisions out on an own-soil order is refused unless it covers them: an area
+/// defence whose states hold every such division's state, a front on a state of the group they
+/// hold (the attack on that group), a whole-army move into their state. A division is out
+/// while `detached` keeps it (`judge_attacks` lets it go). Pure.
+pub(super) fn takes_back(
+    detached: &HashMap<String, (String, i64, Vec<i64>, GameHour)>,
+    name: &str,
+    args: &Value,
+) -> Option<String> {
+    let army = args["army"].as_str()?;
+    let whole_move = name == "hoi4_army_move" && args["divisions"].is_null();
+    if !(whole_move || name == "hoi4_army_area_defense" || name == "hoi4_army_front") {
+        return None;
+    }
+    let states: Vec<i64> = match name {
+        "hoi4_army_area_defense" => args["states"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_i64)
+            .collect(),
+        _ => args["state_id"].as_i64().into_iter().collect(),
+    };
+    let mut out: Vec<(&str, i64)> = detached
+        .iter()
+        .filter(|(_, d)| d.0 == army)
+        .filter(|(_, d)| match name {
+            "hoi4_army_front" => !states.iter().any(|s| d.2.contains(s)),
+            _ => !states.contains(&d.1),
+        })
+        .map(|(id, d)| (id.as_str(), d.1))
+        .collect();
+    if out.is_empty() {
+        return None;
+    }
+    out.sort_unstable();
+    Some(format!(
+        "detachment_in_force: {} division(s) of {army} are out on own-soil orders ({out:?}); \
+         this army-wide {} on {states:?} would take them back",
+        out.len(),
+        name.trim_start_matches("hoi4_army_")
+    ))
+}
+
+/// F33 (b) EFFECT CHECK: an own-soil order and the effect it must show on the following ticks
+/// (a receipt alone never ends the duty). A detachment: its divisions stand in, or come nearer
+/// to, the state they were sent to. An offensive: the army executes its plan and has divisions
+/// on the line (the group's states and the own states facing them).
+#[derive(Debug, Clone)]
+pub(super) struct Expect {
+    /// "detachment" or "offensive"
+    pub kind: String,
+    pub army: String,
+    /// the order(s) as sent, sent again once when the effect is absent
+    pub orders: Vec<(String, Value)>,
+    /// detachment: the divisions and the state each stood in when sent
+    pub divisions: Vec<(String, i64)>,
+    /// the state sent to (detachment) or the group's states (offensive)
+    pub states: Vec<i64>,
+    /// offensive: the own states facing the group
+    pub line: Vec<i64>,
+    pub at: GameHour,
+    /// the cause of the re-issue, once re-issued
+    pub reissued: Option<String>,
 }
 
 impl Oblige {
@@ -938,6 +1014,9 @@ impl Oblige {
             "issued": self.issued.iter().map(|(s, t)| (s.to_string(), json!(t)))
                 .collect::<serde_json::Map<String, Value>>(),
             "garrison": self.garrison,
+            "detached": self.detached.iter().filter(|(_, d)| d.3 > now)
+                .map(|(id, d)| (id.clone(), json!([d.0, d.1, d.2, d.3])))
+                .collect::<serde_json::Map<String, Value>>(),
             "woke": self.woke.iter().map(|(k, (r, m))| (k.clone(), json!([r, m])))
                 .collect::<serde_json::Map<String, Value>>()})
     }
@@ -991,6 +1070,23 @@ impl Oblige {
                     .filter_map(Value::as_i64)
                     .collect();
                 self.garrison.entry(id.clone()).or_insert(g);
+            }
+        }
+        if let Some(rows) = saved["detached"].as_object() {
+            for (id, d) in rows {
+                if let (Some(army), Some(to), Some(until)) =
+                    (d[0].as_str(), d[1].as_i64(), d[3].as_i64())
+                {
+                    let held: Vec<i64> = d[2]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .filter_map(Value::as_i64)
+                        .collect();
+                    self.detached
+                        .entry(id.clone())
+                        .or_insert((army.to_string(), to, held, until));
+                }
             }
         }
         if let Some(rows) = saved["escalation"].as_object() {
@@ -1634,21 +1730,43 @@ impl Oblige {
         // F26: a detachment garrisons its group until every state of it is ours again
         self.garrison
             .retain(|_, g| g.iter().any(|s| lost.contains(s)));
+        // F33: a detachment stays its own until its group is ours again (a lost group's) or its
+        // hold ends (a threatened state's)
+        let garrison = &self.garrison;
+        self.detached
+            .retain(|id, d| garrison.contains_key(id) || now < d.3);
         let window = attack_window(plan);
         let mut ended: Vec<i64> = self
             .attacks
             .iter()
-            .filter(|(_, a)| now >= a.at + window)
+            .filter(|(_, a)| a.running() && now >= a.at + window)
             .map(|(k, _)| *k)
             .collect();
         ended.sort_unstable();
         let mut out = Vec::new();
         for k in ended {
-            let Some(a) = self.attacks.remove(&k) else {
+            // F34: a group wholly ours again ends its operation; otherwise the operation (its
+            // record and its committed armies) is decided again as a whole, with a new window
+            if self.attacks[&k].states.iter().all(|s| !lost.contains(s)) {
+                self.attacks.remove(&k);
+                continue;
+            }
+            let Some(a) = self.attacks.get_mut(&k) else {
                 continue;
             };
             let took = a.states.iter().any(|s| !lost.contains(s));
-            if took || a.kind == "hold" {
+            let failed = !took && a.kind != "hold";
+            a.states.retain(|s| lost.contains(s));
+            a.redecide = true;
+            let hours = now - a.at;
+            a.at = now;
+            let a = a.clone();
+            if !failed {
+                out.push(json!({"id": format!("attack:{k}"), "class": SOIL_CLASS,
+                    "subject": k.to_string(), "hour": now, "step": a.level,
+                    "responder": "lane:war", "outcome": "decided_again", "states": a.states,
+                    "effect": format!("{} by {:?} on {:?}: window ended ({}), decided again",
+                        a.kind, a.armies, a.states, if took { "ground taken" } else { "a hold" })}));
                 continue;
             }
             for s in &a.states {
@@ -1659,9 +1777,10 @@ impl Oblige {
                 "responder": "lane:war", "outcome": FAILED,
                 "effect": format!("{} by {:?} on {:?} took no ground in {} game hours ({:.0} of \
                     our divisions against {:.1} seen): the next attack there commits more force",
-                    a.kind, a.armies, a.states, now - a.at, a.ours, a.enemy),
+                    a.kind, a.armies, a.states, hours, a.ours, a.enemy),
                 "before": a.states.len(), "after": a.states.iter().filter(|s| lost.contains(s)).count(),
-                "states": a.states}));
+                "states": a.states, "armies": a.armies, "line": a.line, "ours": a.ours,
+                "enemy": a.enemy, "kind": a.kind}));
         }
         out
     }
@@ -1671,28 +1790,41 @@ impl Oblige {
     /// states are returned (`{"states": [...]}` rows for `due_again`) to be decided again with
     /// the new count, not at the end of its window. A state the read gives no count for keeps
     /// its last one.
-    pub(super) fn recount(&mut self, wars: &Value) -> Vec<Value> {
+    /// F34 (w17c: the count on 763 went 10 -> 9 -> 5 -> 7 -> 6 and each change ended the attack
+    /// and sent the next free army, four armies one per tick, then a hold judged on the last
+    /// one alone): the operation is decided as a whole. An offensive whose committed force still
+    /// meets the base need against the new count runs on (its count is updated); one that
+    /// falls below it, or a move (sent into a state without a count), is decided again in this
+    /// tick with its record and committed armies kept.
+    pub(super) fn recount(&mut self, plan: &Value, wars: &Value) -> Vec<Value> {
         if wars["occupied_own_states"].as_array().is_none() {
             return Vec::new();
         }
-        let changed: Vec<i64> = self
-            .attacks
-            .iter()
-            .filter(|(_, a)| {
-                let known: Vec<f64> = a
-                    .states
-                    .iter()
-                    .filter_map(|s| enemy_counted(wars, *s))
-                    .collect();
-                !known.is_empty() && (known.iter().sum::<f64>() - a.counted).abs() >= 1.0
-            })
-            .map(|(k, _)| *k)
-            .collect();
-        changed
-            .into_iter()
-            .filter_map(|k| self.attacks.remove(&k))
-            .map(|a| json!({"states": a.states}))
-            .collect()
+        let mut out = Vec::new();
+        let mut keys: Vec<i64> = self.attacks.keys().copied().collect();
+        keys.sort_unstable();
+        for k in keys {
+            let Some(a) = self.attacks.get_mut(&k).filter(|a| a.running()) else {
+                continue;
+            };
+            let known: Vec<f64> = a
+                .states
+                .iter()
+                .filter_map(|s| enemy_counted(wars, *s))
+                .collect();
+            let count = known.iter().sum::<f64>() + 0.0;
+            if known.is_empty() || (count - a.counted).abs() < 1.0 {
+                continue;
+            }
+            let carries = a.kind == "offensive" && a.ours >= force_needed(plan, count, 0);
+            a.counted = count;
+            a.enemy = count;
+            if !carries {
+                a.redecide = true;
+                out.push(json!({"states": a.states}));
+            }
+        }
+        out
     }
 
     /// B: the duties of the states an attack failed on act again at once (the step that sent it):
@@ -1924,6 +2056,20 @@ pub(super) struct Attack {
     pub level: u32,
     /// D13: the enemy divisions the game counted in its states when it went out
     pub counted: f64,
+    /// F34: the own states facing the group (where the operation's fronts stand)
+    pub line: Vec<i64>,
+    /// F34: the operation's first order (`at` starts each measure window)
+    pub start: GameHour,
+    /// F34: the operation is decided again as a whole (its count outgrew the committed force,
+    /// or a window ended): the record and its committed armies stay, new force joins it
+    pub redecide: bool,
+}
+
+impl Attack {
+    /// F34: a running operation the soil step leaves alone (not to be decided again now).
+    pub(super) fn running(&self) -> bool {
+        !self.redecide
+    }
 }
 
 /// Every army that may answer an own-soil duty on `target` (fielded, not skipped by the order
