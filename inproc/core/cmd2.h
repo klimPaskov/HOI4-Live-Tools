@@ -365,6 +365,41 @@ typedef struct {
     char evidence[400];
 } mio_facts;
 
+/* bridge c9 slice 2 (hoi4-ghidra discoveries/slice2-focus-reason.md): why the game says no to a national focus, from the
+ * code that decides it. The command's "can do" (CSetNationalFocusCommand, slot valid_slot) builds a 0x18-byte cache
+ * {sentinel pointer, 0, 0 byte, load factor} on its stack, resolves the country from the tag (country_of) and calls the
+ * focus's virtual "can start" (slot start_slot) with (focus, country, &cache, 0); it frees the cache's table with the
+ * libc++ delete[] stub when the table left the sentinel. "Can start" (read whole, ghidra-static, checked in the
+ * disassembly) answers no, in this order, when:
+ *   tree     focus +tree_off is set and differs from country +country_tree_off;
+ *   done     the focus is in the completed set: progress = country +progress_off (the getter's own load); a robin-hood
+ *            table {data +done_data_off, mask +done_mask_off, extra probes byte +done_probe_off}, entries 16 bytes:
+ *            distance byte +4 (0 empty), key +8; FNV-1a of the pointer's 8 bytes; the miss slot's byte +4 is 0xff;
+ *   prereq   any group of focus +prereq_arr_off (count +prereq_cnt_off) for which prereq_fn(group, progress, scope,
+ *            &cache) is false (a group: focus list data +grp_arr_off, count +grp_cnt_off; passes when an allowed member
+ *            is completed);
+ *   mutex    any group of focus +mutex_arr_off (count +mutex_cnt_off) for which mutex_fn(...) is true;
+ *   capit.   focus byte +cap_ok_off is 0 and country +cap_obj_off -> byte +cap_flag_off is set (debug override aside);
+ *   allowed  allowed_fn(focus, scope, &cache) false (the branch's allow_branch triggers, the focus's and its ancestors');
+ *   avail.   trigger_fn(focus + trigger_off, scope) false (the focus's available trigger).
+ * The scope is the game's own: scope_ctor(scope), scope_set(scope, &country +8 (its tag), 1), scope_dtor(scope); can
+ * start keeps it in 0xb0 bytes of its frame. The UI's start button (its tooltip routine) asks, before "can start":
+ * progress +cur_off is the focus (FOCUS_IN_PROGRESS) or another one (FOCUS_OTHER_IN_PROGRESS); the focus is done
+ * (FOCUS_ALREADY_COMPLETE); then "can start" (FOCUS_CAN_START / FOCUS_CANNOT_START(_CAPITULATED)). The command's
+ * execution (exec -> the setter) REPLACES a focus in progress, which the start button never offers: cur_off and cf_off
+ * (the continuous focus the setter clears) come from that setter. A focus's name: the command's serializer writes it
+ * from focus +name_off (a libc++ std::string). */
+typedef struct {
+    int ok;
+    uint64_t can_start, country_of, progress_get, scope_ctor, scope_set, scope_dtor;
+    uint64_t prereq_fn, mutex_fn, allowed_fn, trigger_fn, del_arr, sentinel_got, exec_fn, setter_fn;
+    uint32_t start_slot, cache_lf, tag_off;
+    uint32_t tree_off, country_tree_off, progress_off, done_data_off, done_mask_off, done_probe_off;
+    uint32_t prereq_arr_off, prereq_cnt_off, mutex_arr_off, mutex_cnt_off, grp_arr_off, grp_cnt_off;
+    uint32_t cap_ok_off, cap_obj_off, cap_flag_off, trigger_off, cur_off, cf_off, name_off;
+    char evidence[400];
+} focus_facts;
+
 #define CMD2_MAX 160
 /* engineer 122: every diplomatic action class the game has (the RTTI subclasses of CDiplomaticAction, two levels), with
  * the shape its player constructor has. A buildable shape becomes one row of the table, family `diplomacy2`, op
@@ -392,6 +427,7 @@ typedef struct {
     construction_facts build; /* engineer 82: the building reference */
     training_facts train;     /* engineer 82: the Train click's "can train" */
     mio_facts mio;            /* engineer 84: the organisations */
+    focus_facts focus;        /* bridge c9 slice 2: why a national focus cannot start */
     /* engineer 127: the leader trait database (CLearnTraitCommand's reader): the GOT slot holding the database pointer's
      * address, the trait list (data, count; entry 0 is the lookup's fallback) and a trait's token */
     uint64_t trait_got;

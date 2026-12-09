@@ -273,6 +273,17 @@ pub(super) fn route(family: &str) -> Option<Channel> {
     family_usable(&ch.hello, family, m).then_some(ch)
 }
 
+/// bridge c9 slices 2-3: a route whose commands passed live but whose new use has not (a front named by a state, a
+/// battle-plan order deleted by command): only under an explicit in-process backend, never under `auto`, until its
+/// own bed passes (BED-front-by-state.md).
+pub(super) fn route_unproven(family: &str) -> Option<Channel> {
+    if mode() != Mode::InProcess || os_unavailable().is_some() {
+        return None;
+    }
+    let ch = Channel::connect()?;
+    family_usable(&ch.hello, family, Mode::InProcess).then_some(ch)
+}
+
 /// What one in-process route decided: every command posted, the game's own check refused the change (the answer:
 /// the GUI would send the same refused order, so it is not tried), or hand the call to the GUI path.
 #[derive(Debug)]

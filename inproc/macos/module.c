@@ -24,6 +24,7 @@
 #include "../core/ipc.h"
 #include "../core/policy.h"
 #include "../core/mio.h"
+#include "../core/focus.h"
 #include <dispatch/dispatch.h>
 #include <dlfcn.h>
 #include <fcntl.h>
@@ -468,6 +469,10 @@ typedef struct {
      * flag 3: the acceptance the view shows (total, the parts' values and their texts) */
     int vol_places, vol_sent;
     int acc_done, acc_n; int32_t acc_total, acc_val[16]; char acc_txt[16][64];
+    /* bridge c9 slice 2: picks.focus: the start button's own answer and the reason the game gives (a JSON object for
+     * the receipt), the button's own refusal (1 this focus in progress, 2 another, 3 completed), the player's country
+     * and its focus progress */
+    char fwhy[640]; int fblock; uint64_t fcountry, fprogress;
     long long ran_us, post_us;
     char reason[200], queue_type[64], server_type[64];
     dispatch_semaphore_t done;
@@ -1349,6 +1354,120 @@ static const char *navy_task_forces(job2_t *j) {
     return NULL;
 }
 
+/* bridge c9 slice 2 (hoi4-ghidra discoveries/slice2-focus-reason.md, focus_facts in core/cmd2.h): why the game says no to
+ * a national focus. Everything here only evaluates: the module reads, and calls the game's own predicates (the scope's
+ * constructor / setter / destructor on the module's own buffer, the prerequisite and exclusivity group tests, the
+ * allow-branch test and the available trigger's evaluation) with a cache the module owns and frees the way the
+ * command's own check does. None of them writes game state (read whole in the binary; the trigger evaluators are the
+ * ones the focus tree's UI calls every frame). */
+typedef void (*scope_ctor_fn)(void *);
+typedef void (*scope_set_fn)(void *, const void *, int32_t);
+typedef unsigned char (*focus_grp_fn)(void *, void *, void *, void *);
+typedef unsigned char (*focus_allowed_fn)(void *, void *, void *);
+typedef unsigned char (*focus_trig_fn)(void *, void *);
+typedef void (*del_arr_fn)(void *);
+
+static int focus_key(uint64_t focus, char *out, size_t n) { return focus_key_read(&g_t.st2.focus, sread, focus, out, n); }
+static int focus_done(uint64_t progress, uint64_t focus) { return focus_done_probe(&g_t.st2.focus, sread, progress, focus); }
+
+/* a group's focuses as keys, JSON array members (at most 6) */
+static void focus_group_keys(uint64_t grp, int only_done, uint64_t progress, char *out, size_t n) {
+    const focus_facts *ff = &g_t.st2.focus;
+    uint64_t arr = 0; int32_t cnt = 0; size_t at = 0; int shown = 0;
+    out[0] = 0;
+    if (!sq(grp + ff->grp_arr_off, &arr) || !sread(grp + ff->grp_cnt_off, &cnt, 4) || cnt < 0 || cnt > 64) return;
+    for (int32_t i = 0; i < cnt && shown < 6 && at + 2 < n; i++) {
+        uint64_t f = 0; char k[128];
+        if (!sq(arr + 8 * (uint64_t)i, &f) || !plausible(f)) continue;
+        if (only_done && focus_done(progress, f) != 1) continue;
+        if (!focus_key(f, k, sizeof k)) continue;
+        at += (size_t)snprintf(out + at, n - at, "%s\"%s\"", shown ? "," : "", k);
+        shown++;
+    }
+}
+
+/* the start button's own rules before "can start" (its tooltip routine's order): a focus in progress (this one or
+ * another), the focus completed. Sets j->fblock; NULL, or why the module could not read it (nothing is guessed). */
+static const char *focus_pre(job2_t *j, uint64_t focus) {
+    const focus_facts *ff = &g_t.st2.focus;
+    uint64_t cf = ff->country_of + (uint64_t)g_slide, cur = 0;
+    if (!ff->ok || !code_ptr(cf)) return "the focus facts are unresolved on this build";
+    void *pcn = ((country_of_fn)(uintptr_t)cf)(&j->player_tag);
+    j->fcountry = (uint64_t)(uintptr_t)pcn;
+    if (!pcn || !sq(j->fcountry + ff->progress_off, &j->fprogress) || !plausible(j->fprogress) ||
+        !sq(j->fprogress + ff->cur_off, &cur)) return "the player's focus progress is unreadable";
+    char other[128] = "";
+    int done = focus_done(j->fprogress, focus);
+    if (done < 0) return "the completed focuses are unreadable";
+    if (cur == focus) j->fblock = 1;
+    else if (cur) { j->fblock = 2; if (!focus_key(cur, other, sizeof other)) snprintf(other, sizeof other, "?"); }
+    else if (done) j->fblock = 3;
+    if (j->fblock)
+        snprintf(j->fwhy, sizeof j->fwhy, "{\"key\":\"%s\"%s%s%s}",
+                 j->fblock == 1 ? "FOCUS_IN_PROGRESS" : j->fblock == 2 ? "FOCUS_OTHER_IN_PROGRESS" : "FOCUS_ALREADY_COMPLETE",
+                 j->fblock == 2 ? ",\"other\":\"" : "", j->fblock == 2 ? other : "", j->fblock == 2 ? "\"" : "");
+    return NULL;
+}
+
+/* "can start" taken apart, in its own order, when the game's check said no (or a check-only request asks): the first
+ * part that fails is the reason. Fills j->fwhy (unless the button's own rule already did) */
+static void focus_parts(job2_t *j, uint64_t focus, int valid) {
+    const focus_facts *ff = &g_t.st2.focus;
+    const uint64_t sl = (uint64_t)g_slide;
+    if (j->fblock) { /* the button's own answer comes first; add the game's check */
+        size_t at = strlen(j->fwhy);
+        if (at > 1) snprintf(j->fwhy + at - 1, sizeof j->fwhy - at + 1, ",\"game_check\":%s}", valid ? "true" : "false");
+        return;
+    }
+    if (valid) { snprintf(j->fwhy, sizeof j->fwhy, "{\"key\":\"FOCUS_CAN_START\",\"game_check\":true}"); return; }
+    uint64_t tree = 0, ctree = 0, capobj = 0; uint8_t capok = 1, capped = 0;
+    const char *part = NULL; char detail[400] = "";
+    if (sq(focus + ff->tree_off, &tree) && tree && sq(j->fcountry + ff->country_tree_off, &ctree) && ctree != tree) part = "not_in_tree";
+    sread(focus + ff->cap_ok_off, &capok, 1);
+    if (sq(j->fcountry + ff->cap_obj_off, &capobj) && plausible(capobj)) sread(capobj + ff->cap_flag_off, &capped, 1);
+    int capitulated = !capok && capped;
+    if (!part) {
+        /* the game's scope of the player's country and a cache of the module's own, as the command's check builds them */
+        uint64_t *scope = (uint64_t *)calloc(1, 0x400), *cache = (uint64_t *)calloc(1, 0x40), sentinel = 0;
+        uint32_t lf = ff->cache_lf;
+        if (!scope || !cache || !sq(ff->sentinel_got + sl, &sentinel)) { free(scope); free(cache); snprintf(j->fwhy, sizeof j->fwhy, "{\"key\":\"FOCUS_CANNOT_START\",\"game_check\":false,\"part\":\"unread\"}"); return; }
+        cache[0] = sentinel; memcpy((char *)cache + 0x14, &lf, 4);
+        ((scope_ctor_fn)(uintptr_t)(ff->scope_ctor + sl))(scope);
+        ((scope_set_fn)(uintptr_t)(ff->scope_set + sl))(scope, (const void *)(uintptr_t)(j->fcountry + 8), 1);
+        uint64_t garr = 0; int32_t gcnt = 0;
+        if (!part && sq(focus + ff->prereq_arr_off, &garr) && sread(focus + ff->prereq_cnt_off, &gcnt, 4) && gcnt >= 0 && gcnt <= 64)
+            for (int32_t g = 0; g < gcnt && !part; g++) {
+                uint64_t grp = 0;
+                if (!sq(garr + 8 * (uint64_t)g, &grp) || !plausible(grp)) continue;
+                if (!((focus_grp_fn)(uintptr_t)(ff->prereq_fn + sl))((void *)(uintptr_t)grp, (void *)(uintptr_t)j->fprogress, scope, cache)) {
+                    char keys[300]; focus_group_keys(grp, 0, j->fprogress, keys, sizeof keys);
+                    part = "prerequisites"; snprintf(detail, sizeof detail, ",\"group\":%d,\"needs_one_of\":[%s]", g, keys);
+                }
+            }
+        if (!part && sq(focus + ff->mutex_arr_off, &garr) && sread(focus + ff->mutex_cnt_off, &gcnt, 4) && gcnt >= 0 && gcnt <= 64)
+            for (int32_t g = 0; g < gcnt && !part; g++) {
+                uint64_t grp = 0;
+                if (!sq(garr + 8 * (uint64_t)g, &grp) || !plausible(grp)) continue;
+                if (((focus_grp_fn)(uintptr_t)(ff->mutex_fn + sl))((void *)(uintptr_t)grp, (void *)(uintptr_t)j->fprogress, scope, cache)) {
+                    char keys[300]; focus_group_keys(grp, 1, j->fprogress, keys, sizeof keys);
+                    part = "mutually_exclusive"; snprintf(detail, sizeof detail, ",\"group\":%d,\"completed\":[%s]", g, keys);
+                }
+            }
+        if (!part && capitulated) part = "capitulated";
+        if (!part && !((focus_allowed_fn)(uintptr_t)(ff->allowed_fn + sl))((void *)(uintptr_t)focus, scope, cache)) part = "branch_not_allowed";
+        if (!part && !((focus_trig_fn)(uintptr_t)(ff->trigger_fn + sl))((void *)(uintptr_t)(focus + ff->trigger_off), scope)) part = "not_available";
+        if (!part) part = "unexplained_by_parts"; /* the check said no and every part said yes: reported, never guessed */
+        ((scope_ctor_fn)(uintptr_t)(ff->scope_dtor + sl))(scope);
+        if (cache[0] && cache[0] != sentinel) ((del_arr_fn)(uintptr_t)(ff->del_arr + sl))((void *)(uintptr_t)cache[0]);
+        free(scope); free(cache);
+    }
+    snprintf(j->fwhy, sizeof j->fwhy, "{\"key\":\"%s\",\"game_check\":false,\"part\":\"%s\"%s}",
+             capitulated ? "FOCUS_CANNOT_START_CAPITULATED" : "FOCUS_CANNOT_START", part, detail);
+}
+
+/* the reason text of a refused focus: the key and the part, for the receipt's reason */
+static void focus_reason(job2_t *j) { focus_reason_text(j->fwhy, j->reason, sizeof j->reason); }
+
 static void run_job2(void *ctx) {
     job2_t *j = (job2_t *)ctx;
     const stage2_common *c = &g_t.st2.common;
@@ -1569,6 +1688,13 @@ static void run_job2(void *ctx) {
             if (!((can_train_fn2)(uintptr_t)(tf->can_train + (uint64_t)g_slide))((void *)(uintptr_t)j->deploy,
                                                                                (const void *)(uintptr_t)(j->obj[i] + tf->tmpl_body_off), 1, 0)) {
                 j->res[i] = R_INVALID; j->refused++; continue;
+            }
+        }
+        if (!strcmp(op, "picks.focus")) { /* bridge c9 slice 2: the start button's own rules first */
+            const char *why = focus_pre(j, j->obj[i]);
+            if (why) { j->res[i] = R_BAD_OBJ2; j->refused++; snprintf(j->reason, sizeof j->reason, "%s", why); continue; }
+            if (j->fblock && j->flag == 0) { /* the button never posts here: a focus in progress or completed */
+                j->res[i] = R_INVALID; j->refused++; focus_reason(j); continue;
             }
         }
         if (!strcmp(op, "units.transfer")) { /* the divisions (in an army or in none), then the order the UI would name */
@@ -1894,6 +2020,15 @@ static void run_job2(void *ctx) {
         void **vt = *(void ***)cmd;
         unsigned char valid = ((valid_fn2)vt[c->valid_slot / 8])(cmd, 0); /* the game's own "can do" check, as the UI */
         int first = ct->spec->one_cmd ? 0 : i, last = ct->spec->one_cmd ? j->n - 1 : i;
+        if (!strcmp(op, "picks.focus")) { /* bridge c9 slice 2: the reason the game gives; a check posts nothing */
+            focus_parts(j, j->obj[i], valid);
+            if (!valid || j->fblock) focus_reason(j);
+            if (j->flag == 2) {
+                ((delete_fn2)vt[c->delete_slot / 8])(cmd);
+                if (valid && !j->fblock) { j->res[i] = R_CAN_DO; j->checked++; } else { j->res[i] = R_INVALID; j->refused++; }
+                continue;
+            }
+        }
         if (!valid) { ((delete_fn2)vt[c->delete_slot / 8])(cmd); for (int e = first; e <= last; e++) { j->res[e] = R_INVALID; j->refused++; } continue; }
         /* engineer 144: faction.goal check only (flag 2, live 141 S32): the game's own answer for each goal is the list's
          * "available"; the command is freed by its own destructor, nothing is posted */
@@ -2551,6 +2686,7 @@ static int be_post2(const char *op, const char *objs, const char *vals, const ch
         if (nv) why = "this op takes no vals";
         else if (j->n != 1) why = "picks.focus: exactly one focus";
         else if (obj2 && *obj2) why = "this op takes no obj2";
+        else if (flag != 0 && flag != 2) why = "picks.focus takes flag 0 (post) or 2 (check only: the game's answer and reason, nothing posted)";
     } else if (!strncmp(op, "decisions.", 10)) {
         /* engineer 76: objs = ONE CDecision (exact vtable; the game's own "can do" with the player's country decides) */
         if (nv) why = "this op takes no vals";
@@ -2890,6 +3026,10 @@ static int be_post2(const char *op, const char *objs, const char *vals, const ch
         }
     }
     *unexplained = j->unexplained;
+    if (!strcmp(op, "picks.focus") && j->fwhy[0]) { /* bridge c9 slice 2: the game's own answer and reason */
+        size_t r0 = strlen(rbx);
+        if (r0 < sizeof rbx) snprintf(rbx + r0, sizeof rbx - r0, ",\"why\":%s", j->fwhy);
+    }
     if (ct->spec->auth_kind == AUTH_DIPLO) { /* engineer 134: a volunteer send's group, the acceptance parts */
         size_t r0 = strlen(rbx);
         if (j->vol_places && r0 < sizeof rbx)
@@ -2916,6 +3056,7 @@ static int be_post2(const char *op, const char *objs, const char *vals, const ch
     logj("\"event\":\"post2\",\"id\":%ld,%s", id, out);
     int ok = j->ran && !j->unexplained && j->refused == 0 && j->posted == j->n && (pending == 0);
     if ((j->flag == 2 || j->flag == 3) && ct->spec->auth_kind == AUTH_DIPLO) ok = j->ran && !j->unexplained; /* a check's answer, either way */
+    if (j->flag == 2 && !strcmp(op, "picks.focus")) ok = j->ran && !j->unexplained && j->fwhy[0]; /* bridge c9 slice 2 */
     job2_release(j);
     return ok;
 }

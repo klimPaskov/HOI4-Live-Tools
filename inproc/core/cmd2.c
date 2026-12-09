@@ -1608,6 +1608,142 @@ static int scan_events_facts(const scan_image *im, uint64_t gs_global, uint64_t 
 }
 
 
+/* bridge c9 slice 2: the national focus's "can start" taken apart (see focus_facts in cmd2.h). Every fact is read from
+ * the code that uses it: the command's "can do", the focus class's "can start" (its vtable slot, by RTTI), the getters
+ * and predicates it calls, the command's execution and serializer. Any pattern that does not match exactly once leaves
+ * the facts off (and picks.focus off with them): nothing is guessed. */
+static uint64_t rel_at(uint64_t at, size_t end, uint32_t d) { return at + end + (int64_t)(int32_t)d; }
+/* inside the __TEXT segment (the libc++ stubs sit outside __text) */
+static int in_text_seg(const scan_image *im, uint64_t a) {
+    for (int i = 0; i < im->nsegs; i++)
+        if (!strcmp(im->segs[i].name, "__TEXT") && a >= im->segs[i].vmaddr && a < im->segs[i].vmaddr + im->segs[i].vmsize) return 1;
+    return 0;
+}
+static int scan_focus_facts(const scan_image *im, const cmd_type *ft, focus_facts *o) {
+    memset(o, 0, sizeof *o);
+    char *e = o->evidence; size_t en = sizeof o->evidence;
+    uint32_t c[8]; unsigned n; long k;
+    if (!ft || !(ft->conf & C_AUTH) || !ft->vt_obj || !ft->valid_fn || !ft->write_fn) { snprintf(e, en, "focus command unresolved"); return 0; }
+    /* 1. the command's "can do": cache, tag, country_of, the focus's "can start" slot, the delete[] stub */
+    uint64_t v = ft->valid_fn;
+    k = pfind_at(im, v, 0x60, "48 8b 5f B 48 85 db 74 ?? 48 8b 05 D 48 89 45 e0 48 c7 45 e8 00 00 00 00 c6 45 f0 00 c7 45 f4 D "
+                              "48 83 c7 B e8 D 4c 8b 03 48 8d 55 e0 48 89 df 48 89 c6 31 c9 41 ff 50 B", c, 8, &n);
+    if (k < 0 || n != 1) { snprintf(e, en, "can-do: the cache and the can-start call"); return 0; }
+    {
+        uint64_t at = v + (uint64_t)k;
+        if (c[0] != ft->spec->f[1].off || c[3] != ft->spec->f[0].off) { snprintf(e, en, "can-do: focus/tag offsets differ from the serializer's"); return 0; }
+        o->sentinel_got = rel_at(at, 16, c[1]); o->cache_lf = c[2]; o->tag_off = c[3];
+        o->country_of = rel_at(at, 48, c[4]); o->start_slot = c[5];
+        uint32_t d[8];
+        const uint8_t *fb = scan_ptr(im, at + 67, 25);
+        if (!fb || !cmd_pmatch(fb, 25, "89 c3 48 8b 7d e0 48 3b 3d D 74 ?? 48 85 ff 74 ?? e8 D", d, 8) ||
+            rel_at(at + 67, 13, d[0]) != o->sentinel_got) { snprintf(e, en, "can-do: the cache's free"); return 0; }
+        o->del_arr = rel_at(at + 67, 25, d[1]);
+        if (o->cache_lf != 0x3f666666 || o->start_slot % 8 || o->start_slot > 0x400 || !in_text(im, o->country_of)) { snprintf(e, en, "can-do: values"); return 0; }
+    }
+    if (!scan_q(im, ft->vt_obj + o->start_slot, &o->can_start) || !in_text(im, o->can_start)) { snprintf(e, en, "CNationalFocus slot 0x%x", o->start_slot); return 0; }
+    uint64_t f = o->can_start;
+    /* 2. can start, in its own order */
+    k = pfind_at(im, f, 0x60, "48 8b 87 D 48 85 c0 74 ?? 49 39 87 D 0f 85 D", c, 8, &n);
+    if (k < 0 || n != 1) { snprintf(e, en, "can-start: tree"); return 0; }
+    o->tree_off = c[0]; o->country_tree_off = c[1];
+    k = pfind_at(im, f, 0x80, "4c 89 ff e8 D 49 89 c4 48 85 c0 0f 84", c, 8, &n);
+    if (k < 0 || n != 1) { snprintf(e, en, "can-start: progress getter call"); return 0; }
+    o->progress_get = rel_at(f + (uint64_t)k, 8, c[0]);
+    { const uint8_t *g = scan_ptr(im, o->progress_get, 13);
+      if (!g || !cmd_pmatch(g, 13, "55 48 89 e5 48 8b 87 D 5d c3", c, 8) || c[0] > 0x4000) { snprintf(e, en, "progress getter body"); return 0; }
+      o->progress_off = c[0]; }
+    if (pfind_at(im, f, 0x120, "41 8b 4c 24 B 21 ca 49 8b 44 24 B 48 63 d2 48 c1 e2 04 80 7c 10 04 00", c, 8, &n) < 0 || n != 1) { snprintf(e, en, "can-start: done table"); return 0; }
+    o->done_mask_off = c[0]; o->done_data_off = c[1];
+    if (pfind_at(im, f, 0x140, "48 39 5a 08 74", c, 8, &n) < 0 || n != 1 ||
+        pfind_at(im, f, 0x140, "41 0f b6 54 24 B 01 d1 ff c1", c, 8, &n) < 0 || n != 1) { snprintf(e, en, "can-start: done probe"); return 0; }
+    o->done_probe_off = c[0];
+    if (pfind_at(im, f, 0x140, "80 7a 04 ff 0f 85", c, 8, &n) < 0 || n != 1) { snprintf(e, en, "can-start: done miss byte"); return 0; }
+    k = pfind_at(im, f, 0x180, "4c 8d ad D 4c 89 ef e8 D", c, 8, &n);
+    if (k < 0 || n != 1) { snprintf(e, en, "can-start: scope constructor"); return 0; }
+    o->scope_ctor = rel_at(f + (uint64_t)k, 15, c[1]);
+    uint32_t scope_frame = c[0];
+    k = pfind_at(im, f, 0x180, "49 8d 77 08 4c 89 ef ba 01 00 00 00 e8 D", c, 8, &n);
+    if (k < 0 || n != 1) { snprintf(e, en, "can-start: scope set"); return 0; }
+    o->scope_set = rel_at(f + (uint64_t)k, 17, c[0]);
+    /* the two group loops: prerequisites (jz out when a group fails), mutually exclusive (jnz out when one holds) */
+    {
+        const char *cnt = "44 8b bb D 45 85 ff 7e";
+        const char *call = "48 8b 83 D 4a 8b 3c f0 4c 89 e6 4c 89 ea 48 8b 4d ?? e8 D 84 c0 0f B";
+        const uint8_t *b = scan_ptr(im, f, 0x200);
+        uint32_t cnts[2], arrs[2], jcc[2]; uint64_t fns[2]; int nc = 0, na = 0;
+        for (size_t i = 0; b && i < 0x200; i++) {
+            if (cmd_pmatch(b + i, 0x200 - i, cnt, c, 8)) { if (nc < 2) cnts[nc] = c[0]; nc++; }
+            if (cmd_pmatch(b + i, 0x200 - i, call, c, 8)) { if (na < 2) { arrs[na] = c[0]; fns[na] = rel_at(f + i, 26, c[1]); jcc[na] = c[2]; } na++; }
+        }
+        if (nc != 2 || na != 2 || jcc[0] != 0x84 || jcc[1] != 0x85 || cnts[0] != arrs[0] + 0xc || cnts[1] != arrs[1] + 0xc ||
+            !in_text(im, fns[0]) || !in_text(im, fns[1])) { snprintf(e, en, "can-start: group loops (%d/%d)", nc, na); return 0; }
+        o->prereq_arr_off = arrs[0]; o->prereq_cnt_off = cnts[0]; o->prereq_fn = fns[0];
+        o->mutex_arr_off = arrs[1]; o->mutex_cnt_off = cnts[1]; o->mutex_fn = fns[1];
+    }
+    /* a group's focus list, as the prerequisite predicate reads it (movsxd r13,[rbx+CNT] ... mov rax,[rbx+ARR]) and the
+     * exclusive one (movsxd r14,[r12+CNT]) */
+    if (pfind_at(im, o->prereq_fn, 0xa0, "4c 63 6b B 4d 85 ed 0f 84 D 4c 89 b5 D 48 8b 43 B", c, 8, &n) < 0 || n != 1) { snprintf(e, en, "prerequisite group list"); return 0; }
+    o->grp_cnt_off = c[0]; o->grp_arr_off = c[3];
+    if (pfind_at(im, o->mutex_fn, 0xa0, "4d 63 74 24 B 4d 85 f6", c, 8, &n) < 0 || n != 1 || c[0] != o->grp_cnt_off) { snprintf(e, en, "exclusive group list"); return 0; }
+    if (pfind_at(im, f, 0x2c0, "80 bb D 00 74", c, 8, &n) < 0 || n != 1) { snprintf(e, en, "can-start: capitulation byte"); return 0; }
+    o->cap_ok_off = c[0];
+    if (pfind_at(im, f, 0x300, "48 8b 80 D 80 b8 D 00 74", c, 8, &n) < 0 || n != 1) { snprintf(e, en, "can-start: capitulated"); return 0; }
+    o->cap_obj_off = c[0]; o->cap_flag_off = c[1];
+    k = pfind_at(im, f, 0x300, "48 8d b5 D 48 89 df 48 8b 55 ?? e8 D 44 8b 75 ?? 84 c0", c, 8, &n);
+    if (k < 0 || n != 1) { snprintf(e, en, "can-start: allowed"); return 0; }
+    o->allowed_fn = rel_at(f + (uint64_t)k, 19, c[1]);
+    k = pfind_at(im, f, 0x300, "48 81 c3 D 48 8d b5 D 48 89 df e8 D", c, 8, &n);
+    if (k < 0 || n != 1) { snprintf(e, en, "can-start: available trigger"); return 0; }
+    o->trigger_off = c[0]; o->trigger_fn = rel_at(f + (uint64_t)k, 22, c[2]);
+    {   /* the scope's destructor: every "lea rdi,[rbp+SCOPE]; call D" after the trigger agrees */
+        const uint8_t *b = scan_ptr(im, f, 0x2c0); unsigned agree = 0, other = 0;
+        for (size_t i = 0; b && i + 12 <= 0x2c0; i++)
+            if (cmd_pmatch(b + i, 12, "48 8d bd D e8 D", c, 8) && c[0] == scope_frame) {
+                uint64_t d = rel_at(f + i, 12, c[1]);
+                if (d == o->scope_ctor || d == o->scope_set) continue;
+                if (!o->scope_dtor) o->scope_dtor = d;
+                if (d == o->scope_dtor) agree++; else other++;
+            }
+        if (!o->scope_dtor || agree < 2 || other) { snprintf(e, en, "can-start: scope destructor (%u/%u)", agree, other); return 0; }
+    }
+    if (!in_text(im, o->allowed_fn) || !in_text(im, o->trigger_fn) || !in_text(im, o->scope_ctor) || !in_text(im, o->scope_set) ||
+        !in_text(im, o->scope_dtor) || !in_text_seg(im, o->del_arr)) { snprintf(e, en, "can-start: targets"); return 0; }
+    /* 3. the execution (one vtable slot of the command): SetFocus(country_of(tag), focus) -> the progress setter (the
+     *    current focus, and the continuous focus it clears) */
+    {
+        uint64_t ex = 0; unsigned hits = 0;
+        for (uint32_t sl = 0; sl <= 0x100; sl += 8) {
+            uint64_t x = 0; const uint8_t *b;
+            if (!scan_q(im, ft->vtable + sl, &x) || !in_text(im, x) || !(b = scan_ptr(im, x, 0x30))) continue;
+            if (cmd_pmatch(b, 0x30, "55 48 89 e5 53 50 48 89 fb 48 83 c7 B e8 D 48 8b 73 B 48 89 c7 48 83 c4 08 5b 5d e9 D", c, 8) &&
+                c[0] == o->tag_off && c[2] == ft->spec->f[1].off) { ex = rel_at(x, 36, c[3]); o->exec_fn = x; hits++; }
+        }
+        if (!ex || hits != 1) { snprintf(e, en, "execution slot (%u)", hits); return 0; }
+        k = pfind_at(im, ex, 0x100, "49 8b be D 48 83 7f B 00 74 ?? 4c 89 f7 31 f6 e8 D 49 8b be D 48 89 de e8 D", c, 8, &n);
+        if (k < 0 || n != 1 || c[0] != o->progress_off || c[3] != o->progress_off) { snprintf(e, en, "execution: progress setter call"); return 0; }
+        o->cf_off = c[1]; o->setter_fn = rel_at(ex + (uint64_t)k, 39, c[4]);
+        if (pfind_at(im, o->setter_fn, 0x20, "48 89 fb 48 89 77 B 48 c7 47 B 00 00 00 00", c, 8, &n) < 0 || n != 1 || c[1] != o->cf_off) {
+            snprintf(e, en, "progress setter"); return 0;
+        }
+        o->cur_off = c[0];
+    }
+    /* 4. the name the serializer writes for the focus field (mov rdx,[r14+FOCUS]; add rdx,NAME; ...; mov esi,id) */
+    if (pfind_at(im, ft->write_fn, 0x60, "49 8b 56 B 48 83 c2 B 48 89 df be D", c, 8, &n) < 0 || n != 1 ||
+        c[0] != ft->spec->f[1].off || c[2] != ft->spec->f[1].field_id) { snprintf(e, en, "serializer: focus name"); return 0; }
+    o->name_off = c[1];
+    o->ok = 1;
+    snprintf(e, en, "can_start 0x%llx (slot 0x%x); tree +0x%x/+0x%x progress +0x%x done +0x%x/+0x%x/+0x%x; prereq +0x%x/+0x%x "
+             "0x%llx mutex +0x%x/+0x%x 0x%llx group +0x%x/+0x%x; cap +0x%x +0x%x/+0x%x; allowed 0x%llx trigger +0x%x 0x%llx; "
+             "cur +0x%x cf +0x%x name +0x%x",
+             (unsigned long long)o->can_start, o->start_slot, o->tree_off, o->country_tree_off, o->progress_off, o->done_data_off,
+             o->done_mask_off, o->done_probe_off, o->prereq_arr_off, o->prereq_cnt_off, (unsigned long long)o->prereq_fn,
+             o->mutex_arr_off, o->mutex_cnt_off, (unsigned long long)o->mutex_fn, o->grp_arr_off, o->grp_cnt_off, o->cap_ok_off,
+             o->cap_obj_off, o->cap_flag_off, (unsigned long long)o->allowed_fn, o->trigger_off, (unsigned long long)o->trigger_fn,
+             o->cur_off, o->cf_off, o->name_off);
+    return 1;
+}
+
 /* engineer 78: the facts every diplomatic action needs (see diplo_facts in cmd2.h), each from the code that uses it */
 static void scan_diplo_facts(const scan_image *im, const stage2_table *t, diplo_facts *o) {
     memset(o, 0, sizeof *o);
@@ -1916,6 +2052,7 @@ int scan_stage2(const scan_image *im, const post_layout *pl, uint64_t gs_global,
     scan_construction_facts(im, stage2_find(t, "construction.add"), &t->build); /* engineer 82 */
     scan_training_facts(im, stage2_find(t, "training.add_lines"), &t->diplo, &t->train); /* engineer 82 */
     scan_mio_facts(im, t, &t->mio); /* engineer 84 */
+    scan_focus_facts(im, stage2_find(t, "picks.focus"), &t->focus); /* bridge c9 slice 2 */
     on -= scan_trait_db(im, pl, (cmd_type *)stage2_find(t, "leader.learn_trait"), t); /* engineer 127 */
     on -= scan_faction_goals(im, pl, (cmd_type *)stage2_find(t, "faction.goal"), t); /* engineer 131 */
     on -= scan_cfocus_db(im, pl, (cmd_type *)stage2_find(t, "cfocus.set"), t); /* engineer 133 */
@@ -1990,6 +2127,9 @@ int scan_stage2(const scan_image *im, const post_layout *pl, uint64_t gs_global,
         if (!strcmp(fam, "events") && !t->events.ok && t->t[i].ok) { t->t[i].ok = 0; on--; }
         /* holds: the area order's facts, the order tree (the order named by id), the array allocator is the ctor's own */
         if (!strcmp(fam, "holds") && t->t[i].ok && (!t->holds.ok || !t->orders.ok)) { t->t[i].ok = 0; on--; }
+        /* bridge c9 slice 2: a focus is started only with the start button's own rules at hand (the focus in progress,
+         * the reason the game gives): without them picks.focus stays off */
+        if (!strcmp(t->t[i].spec->op, "picks.focus") && t->t[i].ok && !t->focus.ok) { t->t[i].ok = 0; on--; }
         /* construction: the building reference (add) */
         if (!strcmp(t->t[i].spec->op, "construction.add") && t->t[i].ok && !t->build.ok) { t->t[i].ok = 0; on--; }
         /* training: create needs the Train button's own "can train" call */

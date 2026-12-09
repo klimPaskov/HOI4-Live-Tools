@@ -1878,6 +1878,17 @@ pub(super) fn border_front_provinces(
     Ok(chains)
 }
 
+/// bridge c9 slice 3: who controls `state` on the player's map, and the player: (controller, player). None when the
+/// state is unknown. Visible control only (no hidden enemy information).
+pub(super) fn state_controller(
+    process: &dyn Process,
+    dir: &Path,
+    state: i32,
+) -> Result<Option<(String, String)>> {
+    let g = live_graph(process, dir, BTreeSet::new())?;
+    Ok(g.controller.get(&state).map(|c| (c.clone(), g.player.clone())))
+}
+
 /// Explicit front provinces must lie in states the player controls (the UI's front tool only offers those; the game's
 /// command check counts provinces but its execution silently drops foreign ones). Returns the first foreign or
 /// unknown province.
