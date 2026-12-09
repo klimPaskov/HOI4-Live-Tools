@@ -197,3 +197,22 @@ fn own_public_act_and_composite_tools_pass_untouched() {
         assert_eq!(v, json!({"a":1}), "{tool}");
     }
 }
+
+#[test]
+fn country_status_keeps_only_the_players_own_balances_of_power() {
+    // live 9 Dec (RESULTS.md): DEN, FIN, SWI, ITA ... returned in PLAY
+    assert_eq!(class_of("hoi4_country_status"), Some(Class::Restricted));
+    let mut out = json!({"balances_of_power":[
+        {"id":"GER_bop","owners":["GER"],"own":true,"value":0.1},
+        {"id":"ITA_bop","owners":["ITA"],"own":false,"value":-0.3},
+        {"id":"SWI_bop","owners":["SWI"],"own":false,"value":0.0}],
+        "convoys":{"total":121}});
+    reduce("hoi4_country_status", &mut out, None).unwrap();
+    assert_eq!(out["balances_of_power"].as_array().unwrap().len(), 1);
+    assert_eq!(out["balances_of_power"][0]["id"], "GER_bop");
+    assert_eq!(out["balances_of_power_hidden"]["count"], 2);
+    assert_eq!(out["convoys"]["total"], 121);
+    let mut err = json!({"balances_of_power":null,"balances_of_power_error":{"code":"x"}});
+    reduce("hoi4_country_status", &mut err, None).unwrap();
+    assert!(err.get("balances_of_power_hidden").is_none());
+}

@@ -32,6 +32,9 @@
 //!   category, region, victory points, provinces, resources and the start values from the install's
 //!   history files; its live building levels, factories and slots are removed; a query of another
 //!   country loses its live factory totals.
+//! - `hoi4_country_status`: only the player's own balances of power (`own: true`); the others are
+//!   counted in `balances_of_power_hidden` (live 9 Dec: foreign ones were returned in PLAY; whether a
+//!   foreign balance of power shows on a screen the player can open is the open live check).
 //! - `hoi4_occupation`: `scope:"all"` (every occupied state in the world) is refused; the default
 //!   (the player's own and its own states held by others) stays.
 use crate::error::{Error, Result};
@@ -218,7 +221,11 @@ pub const POLICY: &[(&str, Class, &str)] = &[
     ("hoi4_alerts", Class::Own, "the own top bar's alert icons"),
     // own reads
     ("hoi4_overview", Class::Own, "own country"),
-    ("hoi4_country_status", Class::Own, "own top bar"),
+    (
+        "hoi4_country_status",
+        Class::Restricted,
+        "own top bar; only the player's own balances of power",
+    ),
     ("hoi4_economy", Class::Own, "own country"),
     ("hoi4_economy_detail", Class::Own, "own country"),
     ("hoi4_resources", Class::Own, "own country"),
@@ -487,7 +494,27 @@ pub fn reduce(tool: &str, out: &mut Value, player: Option<&str>) -> Result<()> {
             reduce_states(out, me);
             Ok(())
         }
+        "hoi4_country_status" => {
+            reduce_balances(out);
+            Ok(())
+        }
         _ => Ok(()),
+    }
+}
+
+/// live check (9 Dec, RESULTS.md: hoi4_country_status in PLAY listed DEN, FIN, SWI, ITA ... balances of power): the
+/// player's political screen shows its own balance of power; whether a foreign one is on any screen the player opens
+/// is not yet read live, so until then only the rows the player owns stay and the others are counted.
+fn reduce_balances(out: &mut Value) {
+    let Some(list) = out["balances_of_power"].as_array_mut() else {
+        return;
+    };
+    let before = list.len();
+    list.retain(|b| b["own"] == true);
+    let hidden = before - list.len();
+    if hidden > 0 {
+        out["balances_of_power_hidden"] =
+            json!({"count": hidden, "reason": "hidden_by_fog: another country's balance of power"});
     }
 }
 
