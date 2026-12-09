@@ -887,6 +887,14 @@ pub(super) fn army_name(r: &Reader<'_>, group: u64) -> Result<String> {
 }
 /// Own armies with their division ids, plus unassigned division ids.
 pub(super) fn armies(process: &dyn Process) -> Result<Value> {
+    armies_with(process, None)
+}
+/// bridge c9 slice 4: `pre` = the in-process module's one-read snapshot of the own divisions (membership and
+/// provinces); None = the memory reads below.
+pub(super) fn armies_with(
+    process: &dyn Process,
+    pre: Option<&super::inproc_armies::Snapshot>,
+) -> Result<Value> {
     let limits = super::command_limit::limits(process);
     read(process, |r, image| {
         // each commander's traits for the command limits (divisions an army commander and armies a
@@ -906,7 +914,10 @@ pub(super) fn armies(process: &dyn Process) -> Result<Value> {
                 l.divisions(&t)
             })
         };
-        let members = membership(r, image)?;
+        let members = match pre {
+            Some(p) => p.membership(),
+            None => membership(r, image)?,
+        };
         let mut groups: BTreeMap<u64, Vec<String>> = BTreeMap::new();
         let mut unassigned = Vec::new();
         for (id, group) in members {
@@ -918,7 +929,10 @@ pub(super) fn armies(process: &dyn Process) -> Result<Value> {
         }
         let places = division_states(r, image)?;
         let planning = planning(r, image).unwrap_or_default();
-        let provinces = division_provinces(r, image).unwrap_or_default();
+        let provinces = match pre {
+            Some(p) => p.provinces(),
+            None => division_provinces(r, image).unwrap_or_default(),
+        };
         // the fuel each division's held equipment burns (exercises skip armies that burn fuel
         // while the stock is under the plan's floor)
         let fuel = super::units::fuel_use(r, image).ok();
@@ -1019,7 +1033,11 @@ pub(super) fn armies(process: &dyn Process) -> Result<Value> {
         // Which armies stand in the same province as an unassigned division: a click or a box on
         // such a stack takes that army's divisions too, so only that army can receive it.
         let mut groups_at: BTreeMap<i32, BTreeSet<u64>> = BTreeMap::new();
-        for (id, group) in membership(r, image)? {
+        let members_again = match pre {
+            Some(p) => p.membership(),
+            None => membership(r, image)?,
+        };
+        for (id, group) in members_again {
             if group != 0 {
                 if let Some(Some(p)) = provinces.get(&id) {
                     groups_at.entry(*p).or_default().insert(group);

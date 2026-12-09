@@ -1,0 +1,291 @@
+//! bridge c9 slice 4: the player's own armies as one structure through the in-process module (`armies` read,
+//! inproc/core/armies.h). One main-thread read between two frames gives every own division (id, army, province,
+//! strength and organisation with their maxima, template, the plan order holding it) and every own army and army
+//! group (id, name, army group, commander, top plan orders). The module's change tracker numbers the reads: a caller
+//! that sends the tracker's epoch and the last generation it saw gets only the rows changed since then and the ids
+//! gone. Every answer carries `facts`: which structure each field comes from and which build verified it.
+//!
+//! Own data only: the module reads only the player's own division list and skips (and counts) any division or group
+//! of another country; this side sends no country, refuses a reply whose rows do not look like own rows, and
+//! starts over when the player changes. Used only under an explicit in-process backend (never under `auto`) until
+//! BED-armies.md passes; the memory reads stay the fallback.
+use super::inproc::{self, Channel, Mode};
+use crate::error::{Error, Result};
+use serde_json::{json, Value};
+use std::collections::BTreeMap;
+use std::sync::Mutex;
+
+/// The channel for the armies read: an explicit in-process backend and a module whose army facts resolved.
+pub(super) fn route() -> Option<Channel> {
+    if inproc::mode() != Mode::InProcess || inproc::os_unavailable().is_some() {
+        return None;
+    }
+    let ch = Channel::connect()?;
+    (ch.hello["armies_read"].as_bool() == Some(true)).then_some(ch)
+}
+
+/// The module's request: every row, or the rows changed since `since` of tracker `epoch`.
+pub(super) fn request(epoch: Option<&str>, since: Option<u64>) -> Value {
+    let mut req = json!({"op":"armies"});
+    if let (Some(e), Some(s)) = (epoch, since) {
+        req["epoch"] = json!(e);
+        req["since"] = json!(s);
+    }
+    req
+}
+
+fn valid_id(id: &str) -> bool {
+    id.len() == 17
+        && id.as_bytes()[8] == b':'
+        && id
+            .bytes()
+            .enumerate()
+            .all(|(i, b)| i == 8 || b.is_ascii_hexdigit())
+}
+
+/// The own armies as the module last answered, kept between calls.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(super) struct Snapshot {
+    pub epoch: String,
+    pub gen: u64,
+    pub player: i64,
+    pub divisions: BTreeMap<String, Value>,
+    pub groups: BTreeMap<String, Value>,
+    pub facts: Value,
+}
+
+impl Snapshot {
+    /// Fold one module answer in: a full answer replaces everything, a delta updates its rows and drops the gone ids.
+    /// A reply of another player, or a delta for another epoch or an older generation, is refused (the caller asks
+    /// again for every row).
+    pub(super) fn apply(&mut self, reply: &Value) -> Result<()> {
+        let bad = |why: &str| Error::new("inproc_refused", format!("armies read: {why}"));
+        if reply["ok"].as_bool() != Some(true) {
+            return Err(bad(reply["reason"]
+                .as_str()
+                .or(reply["error"].as_str())
+                .unwrap_or("refused")));
+        }
+        let epoch = reply["epoch"].as_str().ok_or_else(|| bad("no epoch"))?;
+        let gen = reply["gen"].as_u64().ok_or_else(|| bad("no generation"))?;
+        let player = reply["player_tag_id"]
+            .as_i64()
+            .ok_or_else(|| bad("no player"))?;
+        let full = reply["full"].as_bool().ok_or_else(|| bad("no full flag"))?;
+        if reply["truncated"].as_bool() != Some(false) {
+            return Err(bad("the module's lists were truncated"));
+        }
+        let rows = |k: &str| -> Result<Vec<(String, Value)>> {
+            reply[k]
+                .as_array()
+                .ok_or_else(|| bad("rows missing"))?
+                .iter()
+                .map(|r| match r["id"].as_str() {
+                    Some(id) if valid_id(id) => Ok((id.to_string(), r.clone())),
+                    _ => Err(bad("a row without a game id")),
+                })
+                .collect()
+        };
+        let (divs, groups) = (rows("divisions")?, rows("groups")?);
+        if !full && (epoch != self.epoch || player != self.player || gen < self.gen) {
+            return Err(bad(
+                "a delta for another tracker, player or an older generation",
+            ));
+        }
+        if full {
+            self.divisions.clear();
+            self.groups.clear();
+        } else {
+            for g in reply["gone"].as_array().into_iter().flatten() {
+                let id = g["id"].as_str().unwrap_or("");
+                match g["kind"].as_str() {
+                    Some("group") => self.groups.remove(id),
+                    _ => self.divisions.remove(id),
+                };
+            }
+        }
+        self.divisions.extend(divs);
+        self.groups.extend(groups);
+        self.epoch = epoch.to_string();
+        self.gen = gen;
+        self.player = player;
+        self.facts = reply["facts"].clone();
+        Ok(())
+    }
+
+    /// division id -> its army's address (0 = in no army), as `armies::membership` reads it
+    pub(super) fn membership(&self) -> BTreeMap<String, u64> {
+        let addr: BTreeMap<&str, u64> = self
+            .groups
+            .iter()
+            .filter_map(|(id, g)| {
+                let a = g["addr"].as_str()?.strip_prefix("0x")?;
+                Some((id.as_str(), u64::from_str_radix(a, 16).ok()?))
+            })
+            .collect();
+        self.divisions
+            .iter()
+            .map(|(id, d)| {
+                let g = d["army"].as_str().and_then(|a| addr.get(a)).copied();
+                (id.clone(), g.unwrap_or(0))
+            })
+            .collect()
+    }
+
+    /// division id -> its province (None while it has none), as `armies::division_provinces` reads it
+    pub(super) fn provinces(&self) -> BTreeMap<String, Option<i32>> {
+        self.divisions
+            .iter()
+            .map(|(id, d)| {
+                let p = d["province"]
+                    .as_i64()
+                    .filter(|p| *p > 0)
+                    .and_then(|p| i32::try_from(p).ok());
+                (id.clone(), p)
+            })
+            .collect()
+    }
+}
+
+static CACHE: Mutex<Option<Snapshot>> = Mutex::new(None);
+
+/// The current own armies: a delta on the kept snapshot (a full read the first time, after a refusal or a restart).
+pub(super) fn current(ch: &mut Channel) -> Result<Snapshot> {
+    let mut cache = CACHE.lock().unwrap_or_else(|p| p.into_inner());
+    let mut snap = cache.take().unwrap_or_default();
+    let req = if snap.epoch.is_empty() {
+        request(None, None)
+    } else {
+        request(Some(&snap.epoch), Some(snap.gen))
+    };
+    let reply = ch.call_raw(req)?;
+    if snap.apply(&reply).is_err() {
+        snap = Snapshot::default();
+        snap.apply(&ch.call_raw(request(None, None))?)?;
+    }
+    *cache = Some(snap.clone());
+    Ok(snap)
+}
+
+/// What `hoi4_armies` takes from the module when it is used: None (the memory reads run) without the route or on
+/// any refusal.
+pub(super) fn prefetch() -> Option<Snapshot> {
+    let mut ch = route()?;
+    current(&mut ch).ok()
+}
+
+/// `hoi4_army_state`: the module's answer itself (a delta when the caller names the epoch and generation it saw).
+pub(super) fn state(epoch: Option<&str>, since: Option<u64>) -> Result<Value> {
+    let mut ch = route().ok_or_else(|| {
+        Error::new(
+            "capability_unavailable",
+            "the in-process armies read needs HOI4_BACKEND=inprocess and a module whose army facts resolved",
+        )
+    })?;
+    let reply = ch.call_raw(request(epoch, since))?;
+    // the same checks as the kept snapshot (own-row shape, truncation), on a scratch copy
+    let mut probe = Snapshot::default();
+    let mut as_full = reply.clone();
+    as_full["full"] = json!(true);
+    probe.apply(&as_full)?;
+    let mut out = reply;
+    if let Some(o) = out.as_object_mut() {
+        o.remove("ok");
+    }
+    out["source"] = json!(
+        "in-process module: one read between two frames of the player's own divisions and groups"
+    );
+    Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn reply(full: bool, gen: u64, divs: Value, groups: Value, gone: Value) -> Value {
+        json!({"ok":true,"epoch":"abc","gen":gen,"full":full,"player_tag_id":7,"truncated":false,"facts":{"ok":true},
+               "divisions":divs,"groups":groups,"gone":gone})
+    }
+
+    #[test]
+    fn a_full_read_then_deltas_keep_one_structure() {
+        let mut s = Snapshot::default();
+        s.apply(&reply(
+            true,
+            1,
+            json!([{"id":"00000020:00000065","army":"00000010:00000002","province":6521},
+                   {"id":"00000020:00000066","army":null,"province":-1}]),
+            json!([{"id":"00000010:00000002","addr":"0x7f0000001000","name":"1. Armee"}]),
+            json!([]),
+        ))
+        .unwrap();
+        assert_eq!(s.divisions.len(), 2);
+        assert_eq!(s.membership()["00000020:00000065"], 0x7f00_0000_1000);
+        assert_eq!(s.membership()["00000020:00000066"], 0);
+        assert_eq!(s.provinces()["00000020:00000065"], Some(6521));
+        assert_eq!(s.provinces()["00000020:00000066"], None);
+        // a delta: one division moved, one gone
+        s.apply(&reply(
+            false,
+            2,
+            json!([{"id":"00000020:00000065","army":"00000010:00000002","province":6522}]),
+            json!([]),
+            json!([{"id":"00000020:00000066","kind":"division"}]),
+        ))
+        .unwrap();
+        assert_eq!(s.divisions.len(), 1);
+        assert_eq!(s.groups.len(), 1);
+        assert_eq!(s.provinces()["00000020:00000065"], Some(6522));
+        assert_eq!(s.gen, 2);
+    }
+
+    #[test]
+    fn a_reply_that_is_not_own_rows_or_not_this_tracker_is_refused() {
+        let mut s = Snapshot::default();
+        s.apply(&reply(true, 3, json!([]), json!([]), json!([])))
+            .unwrap();
+        // a delta of another player (the player changed, or a reply not meant for this session)
+        let mut other = reply(false, 4, json!([]), json!([]), json!([]));
+        other["player_tag_id"] = json!(9);
+        assert!(s.apply(&other).is_err());
+        // a delta of another epoch, or an older generation
+        let mut e = reply(false, 4, json!([]), json!([]), json!([]));
+        e["epoch"] = json!("def");
+        assert!(s.apply(&e).is_err());
+        assert!(s
+            .apply(&reply(false, 2, json!([]), json!([]), json!([])))
+            .is_err());
+        // a row without the game's own id form (another reader's row, a name) is refused, nothing kept from it
+        let before = s.clone();
+        assert!(s
+            .apply(&reply(
+                true,
+                5,
+                json!([{"id":"GER infantry"}]),
+                json!([]),
+                json!([])
+            ))
+            .is_err());
+        assert_eq!(s, before);
+        // truncated lists are never used
+        let mut t = reply(true, 5, json!([]), json!([]), json!([]));
+        t["truncated"] = json!(true);
+        assert!(s.apply(&t).is_err());
+        // the module's refusal names its reason
+        let e = s
+            .apply(&json!({"ok":false,"reason":"army facts unresolved on this build"}))
+            .unwrap_err();
+        assert!(e.message.contains("army facts unresolved"));
+    }
+
+    #[test]
+    fn requests_name_the_tracker_only_with_a_generation() {
+        assert_eq!(request(None, None), json!({"op":"armies"}));
+        assert_eq!(
+            request(Some("abc"), Some(4)),
+            json!({"op":"armies","epoch":"abc","since":4})
+        );
+        assert!(valid_id("00000020:00000065"));
+        assert!(!valid_id("00000020-00000065") && !valid_id("0x20:65"));
+    }
+}
