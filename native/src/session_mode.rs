@@ -68,6 +68,11 @@ pub struct Session {
 pub const TEST_MODE_ENV: &str = "HOI4_TEST_MODE";
 /// The run directory's session config file and its key.
 pub const SESSION_CONFIG: &str = "session.json";
+/// live window 9b (9 Dec): `<run dir>/session.json` is also the owned-session file the server opens with
+/// `--session`; writing `{"test_mode": true}` over it made the next start fail ("missing field `game`", "--mac-input
+/// requires an open owned session", "native server exited (1)"). Test mode has its own file; a `test_mode` key added
+/// to session.json (never a replaced file) is still read.
+pub const TEST_MODE_FILE: &str = "test_mode.json";
 pub const TEST_MODE_KEY: &str = "test_mode";
 
 fn truthy(v: &str) -> bool {
@@ -89,13 +94,27 @@ pub fn test_opt_in(env: Option<&str>, config: Option<&Value>) -> Option<&'static
     None
 }
 
+/// The run directory's test-mode switch files (pure): `test_mode.json` first, then a `test_mode` key in session.json.
+pub fn file_opt_in(
+    test_mode_file: Option<&Value>,
+    session: Option<&Value>,
+) -> Option<&'static str> {
+    if test_mode_file.is_some_and(|c| c[TEST_MODE_KEY].as_bool() == Some(true)) {
+        return Some("config test_mode.json");
+    }
+    test_opt_in(None, session)
+}
+
 /// The opt-in of this process: the environment, then `<directory>/session.json`.
 fn opt_in_here(directory: Option<&Path>) -> Option<&'static str> {
     let env = std::env::var(TEST_MODE_ENV).ok();
-    let config = directory
-        .and_then(|d| std::fs::read(d.join(SESSION_CONFIG)).ok())
-        .and_then(|b| serde_json::from_slice::<Value>(&b).ok());
-    let source = test_opt_in(env.as_deref(), config.as_ref());
+    let file = |name: &str| {
+        directory
+            .and_then(|d| std::fs::read(d.join(name)).ok())
+            .and_then(|b| serde_json::from_slice::<Value>(&b).ok())
+    };
+    let source = test_opt_in(env.as_deref(), None)
+        .or_else(|| file_opt_in(file(TEST_MODE_FILE).as_ref(), file(SESSION_CONFIG).as_ref()));
     if let Some(src) = source {
         log_once(src, directory);
     }
@@ -386,6 +405,23 @@ pub fn tool() -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn test_mode_has_its_own_file_beside_the_owned_session() {
+        // live window 9b (9 Dec): {"test_mode": true} written over session.json broke the next server start
+        let on = serde_json::json!({"test_mode": true});
+        assert_eq!(file_opt_in(Some(&on), None), Some("config test_mode.json"));
+        let owned = serde_json::json!({"game": {"pid": 1}, "test_mode": true});
+        assert_eq!(
+            file_opt_in(None, Some(&owned)),
+            Some("config session.json test_mode")
+        );
+        assert_eq!(file_opt_in(None, None), None);
+        let d = dir("tmfile");
+        std::fs::write(d.join(TEST_MODE_FILE), b"{\"test_mode\": true}").unwrap();
+        assert_eq!(opt_in_here(Some(&d)), Some("config test_mode.json"));
+        assert!(!d.join(SESSION_CONFIG).exists());
+    }
 
     #[test]
     fn the_plan_mode_has_one_reading_with_the_top_level_key_last() {
