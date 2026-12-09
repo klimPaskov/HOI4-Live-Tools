@@ -1,0 +1,60 @@
+{
+ "schema": "hoi4-bindings-family/1",
+ "family": "command_op",
+ "what": "Per command operation: the constructor the module calls, the typed resolver and the owner getter the authorisation check calls.",
+ "members": "members/command_ops.json",
+ "templates": [
+  {
+   "when": "ctor.mode=own",
+   "id": "cmd.{op}.ctor",
+   "kind": "function",
+   "what": "constructor of {class} used by {op}: one of the functions storing the class vtable that are not its own slots, by address order",
+   "anchors": [{"kind": "referrers", "target": "cmd.{class}.vtable", "exclude_slots_of": "cmd.{class}.vtable",
+                "pick": {"index": "{=ctor.index}", "count": "{=ctor.count}"}}],
+   "pins": [{"kind": "function_start"}, {"kind": "references", "target": "cmd.{class}.vtable"}],
+   "tools": ["command:{op}"],
+   "legacy": {"rows": ["cmd.{op}.ctor"]}
+  },
+  {
+   "when": "ctor.mode=action",
+   "id": "vt.action.{op}",
+   "kind": "vtable",
+   "what": "vtable of the diplomatic action {ctor.action_rtti} that {op} builds",
+   "anchors": [{"kind": "rtti", "name": "{ctor.action_rtti}"}],
+   "pins": [{"kind": "rtti_at", "name": "{ctor.action_rtti}"}, {"kind": "typeinfo_symbol", "name": "{ctor.action_rtti}"}],
+   "tools": ["command:{op}"]
+  },
+  {
+   "when": "ctor.mode=action",
+   "id": "cmd.{op}.ctor",
+   "kind": "function",
+   "what": "constructor of the action {ctor.action_rtti} used by {op}, by address order among the functions storing its vtable",
+   "anchors": [{"kind": "referrers", "target": "vt.action.{op}", "exclude_slots_of": "vt.action.{op}",
+                "pick": {"index": "{=ctor.index}", "count": "{=ctor.count}"}}],
+   "pins": [{"kind": "function_start"}, {"kind": "references_rtti_contains", "text": "Action"}],
+   "tools": ["command:{op}"],
+   "legacy": {"rows": ["cmd.{op}.ctor"]}
+  },
+  {
+   "when": "resolver",
+   "id": "cmd.{op}.resolver",
+   "kind": "function",
+   "what": "typed object resolver the authorisation check of {class} calls (call {resolver.nth})",
+   "anchors": [{"kind": "callee", "function": "cmd.{class}.auth", "calls": ["call", "jmp"], "nth": "{=resolver.nth}"}],
+   "pins": [{"kind": "function_start"}, {"kind": "max_size", "bytes": 1024}],
+   "pins_if": {"resolver.typed": [{"kind": "references_typeinfo", "name": "16CReferenceObject"}]},
+   "tools": ["command:{op}"],
+   "legacy": {"rows": ["cmd.{op}.resolver"]}
+  },
+  {
+   "when": "owner",
+   "id": "cmd.{op}.owner",
+   "kind": "function",
+   "what": "owner getter called right after the resolver in the authorisation check of {class}",
+   "anchors": [{"kind": "callee", "function": "cmd.{class}.auth", "calls": ["call", "jmp"], "after": "cmd.{op}.resolver", "nth": 0}],
+   "pins": [{"kind": "function_start"}, {"kind": "max_size", "bytes": "{=owner.size_max}"}],
+   "tools": ["command:{op}"],
+   "legacy": {"rows": ["cmd.{op}.owner"]}
+  }
+ ]
+}

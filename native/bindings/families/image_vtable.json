@@ -1,0 +1,21 @@
+{
+ "schema": "hoi4-bindings-family/1",
+ "family": "image_vtable",
+ "what": "Vtables the runtime reads by layout key: the class's primary vtable, or a sub-object vtable at a stated offset-to-top.",
+ "members": "members/image_vtables.json",
+ "templates": [
+  {
+   "id": "{id}",
+   "kind": "vtable",
+   "what": "vtable of {rtti} (offset-to-top {offset_to_top})",
+   "anchors": [{"kind": "rtti", "name": "{rtti}", "offset_to_top": "{=offset_to_top}"}],
+   "pins": [
+    {"kind": "rtti_at", "name": "{rtti}", "offset_to_top": "{=offset_to_top}"},
+    {"kind": "typeinfo_symbol", "name": "{rtti}"}
+   ],
+   "tools": "{=tools}",
+   "legacy": {"layout_key": "{layout_key}", "rows": ["{row}"]},
+   "evidence": {"level": "static-confirmed", "build": "B8BF4554-DC8D-3381-B277-9F4E6230CBA5"}
+  }
+ ]
+}
