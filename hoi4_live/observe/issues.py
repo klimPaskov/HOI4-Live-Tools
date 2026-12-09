@@ -115,6 +115,7 @@ class Detector:
         self.exec_last_days = None
         self.exec_last_army_days = None
         self.exec_acts = 0
+        self.reorg = {}                       # unit name -> game days of our verified merge/rename/disband
         self.unpaused_since = None            # (date, utc) the clock was last seen moving
         self.ops_executing = False
         self.overhead_ms = []                 # per snapshot
@@ -254,8 +255,6 @@ class Detector:
             kinds = R.LANE_KINDS.get(it["lane"], ())
             if not closure.matches(it, action, any(kind.startswith(k) for k in kinds if k)):
                 continue
-            if ok and kind.startswith(closure.REORG_KINDS):
-                it["reorganised"] = True  # our own order made the subject's name go
             it["acts"] += 1
             if len(it["tried"]) < 8:
                 it["tried"].append(f"{'ok' if ok else 'refused'} {key[:120]}")
@@ -336,11 +335,29 @@ class Detector:
             if closure.is_closed(it) or it["key"] in present:
                 continue
             if it["origin"] == "omission" or (not light and it["origin"] == "snapshot"):
+                self._mark_reorganised(it)
                 # gone from the read: the class's subject reader says why (closure.judge)
                 outcome, cause = closure.judge(it, snap, list(prev))
                 self.close(it, outcome, cause, "no longer in the " + ("wake read" if light else "snapshot"))
         if not light:
             self.overhead_ms.append(round((time.perf_counter() - t0) * 1000, 2))
+
+    def _note_reorg(self, kind, action):
+        """A verified order of ours that merges, renames or disbands units, whoever sent it (the
+        executor's ledger, a player tool's call): the names it may make vanish."""
+        if not closure.is_reorg(kind):
+            return
+        for name in closure.reorg_names(action):
+            self.reorg[name.strip()] = self.days
+
+    def _mark_reorganised(self, it):
+        """An issue about a unit our own recorded order reorganised during the issue's life."""
+        since = it.get("first_days")
+        for name in closure.members(it):
+            d = self.reorg.get(name.strip(), "none")
+            if d != "none" and (since is None or d is None or d >= since - 1):
+                it["reorganised"] = True
+                return
 
     def _trends(self, snap, prev):
         """Gameplay rules beyond the sitrep's findings; returns the keys raised."""
@@ -485,6 +502,7 @@ class Detector:
             self._readback(actor, tool, _key_args(args))
         if not code and is_act and _receipt_status(body) == "Verified":
             self._verified(actor, tool, _key_args(args))
+            self._note_reorg(tool[5:] if tool.startswith("hoi4_") else tool, args)
         self._below_history(tool)
 
     def server_action(self, a):
@@ -542,6 +560,7 @@ class Detector:
                 self.resolve(ws, "an army order went out")
         self._acted(action, key, status == "Verified")
         if status == "Verified":
+            self._note_reorg(kind, action)
             self._verified("executor", "hoi4_" + kind, key)
             self._clear_refusal("executor", key)
         elif status == "Diverged":

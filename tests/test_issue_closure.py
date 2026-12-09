@@ -238,6 +238,61 @@ class UnitKinds(unittest.TestCase):
         self.assertEqual(det.issues["naval_task_force_idle"]["acts"], 1)
 
 
+class OwnReorganisation(unittest.TestCase):
+    """An army that vanishes because of our own merge, rename or disband is not a loss, whoever gave
+    the order: the recorded orders (executor ledger or a player tool's call) or the roster say so."""
+
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp()
+
+    def tearDown(self):
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def _first(self, det, code="army_without_general"):
+        land = {"armies": [{"army": "A1"}, {"army": "A2"}],
+                "divisions": [_div(1, "A1"), _div(2, "A1"), _div(3, "A2")]}
+        snap = {"date": "1940.01.01.00", "utc": 0, "land": land, "wars": {"at_war": True},
+                "battles": {"readable": True, "list": [{"province": 1}]},
+                "findings": [{"code": code, "subject": "A1", "text": "x"}]}
+        det.snapshot(snap, [])
+        return snap
+
+    def test_a_merge_by_a_player_tool_call_outside_the_issues_lane(self):
+        det = Detector(self.tmp, write=False)
+        first = self._first(det)   # lane command: an army_merge is not its order kind
+        det.call({"tool": "hoi4_army_merge", "source": "player", "utc": 1,
+                  "args": {"source": "A1", "target": "A2", "request_id": "r1"},
+                  "body": {"receipt": {"status": "Verified"}}})
+        det.snapshot({"date": "1940.01.02.00", "utc": 0, "land": {"armies": [{"army": "A2"}]}, "findings": []},
+                     [first])
+        it = det.issues["army_without_general:A1"]
+        self.assertEqual((it["state"], it["cause"]), ("resolved", "reorganised"))
+
+    def test_a_rename_by_hand_read_from_the_roster(self):
+        det = Detector(self.tmp, write=False)
+        first = self._first(det)
+        land = {"armies": [{"army": "Heer"}, {"army": "A2"}],
+                "divisions": [_div(1, "Heer"), _div(2, "Heer"), _div(3, "A2")]}
+        det.snapshot({"date": "1940.01.02.00", "utc": 0, "land": land, "findings": []}, [first])
+        it = det.issues["army_without_general:A1"]
+        self.assertEqual((it["state"], it["cause"]), ("resolved", "reorganised"))
+
+    def test_a_disband_in_the_executor_ledger_and_a_destroyed_army(self):
+        det = Detector(self.tmp, write=False)
+        first = self._first(det)
+        det.action({"id": "d", "status": "Verified",
+                    "action": {"kind": "division_disband", "army": "A1", "divisions": ["D1", "D2"]}})
+        det.snapshot({"date": "1940.01.02.00", "utc": 0, "findings": [],
+                      "land": {"armies": [{"army": "A2"}], "divisions": [_div(3, "A2")]}}, [first])
+        self.assertEqual(det.issues["army_without_general:A1"]["cause"], "reorganised")
+        det = Detector(self.tmp, write=False)
+        first = self._first(det)
+        det.snapshot({"date": "1940.01.02.00", "utc": 0, "findings": [],
+                      "land": {"armies": [{"army": "A2"}], "divisions": [_div(3, "A2")]}}, [first])
+        it = det.issues["army_without_general:A1"]
+        self.assertEqual((it["state"], it["cause"]), ("failed", "army_gone"))  # its divisions were in battle
+
+
 class Relearn(unittest.TestCase):
     def test_a_stored_worked_lesson_from_a_lost_state_is_not_admitted_and_the_old_store_is_untouched(self):
         import json
