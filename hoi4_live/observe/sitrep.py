@@ -59,7 +59,7 @@ def render(snap, prev=None, run=None, findings=None):
     L.append(f"  resources short: {', '.join(short) or 'none'}; fuel {pct(fuel.get('ratio'))} of capacity")
     lines = sorted(prod.get("lines") or [], key=lambda x: -(x.get("factories") or 0))
     if lines:
-        L.append("  lines: " + "; ".join(f"{x['equipment']} x{x['factories']:.0f} "
+        L.append("  lines: " + "; ".join(f"{x['equipment']} x{x.get('factories') or 0:.0f} "
                                          f"{n(x.get('efficiency'))}%" for x in lines[:8]))
     stock = [e for e in prod.get("stockpile") or [] if e.get("fielded_short")]
     if stock:
