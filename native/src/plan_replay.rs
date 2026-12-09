@@ -61,6 +61,9 @@ pub(super) struct ReplayTools {
     /// events an order answered Verified: closed in later `hoi4_events` reads (the one game
     /// reaction the replay models: an answered event window is gone)
     pub(super) answered: RefCell<Vec<String>>,
+    /// synthetic order answers: tool -> the bodies its next orders get, in order (shaped as the
+    /// tool's documented answers); an order past them is a plain Verified
+    pub(super) answers: RefCell<HashMap<String, Vec<Value>>>,
 }
 
 impl ReplayTools {
@@ -108,6 +111,11 @@ impl Tools for ReplayTools {
             if let Some(queue) = self.refuse.borrow_mut().get_mut(name) {
                 if !queue.is_empty() {
                     return Err(queue.remove(0));
+                }
+            }
+            if let Some(queue) = self.answers.borrow_mut().get_mut(name) {
+                if !queue.is_empty() {
+                    return Ok(queue.remove(0));
                 }
             }
             if name == "hoi4_event_choose" {
@@ -287,6 +295,7 @@ pub(super) fn load(date: &str) -> Moment {
         fill: std::cell::Cell::new(false),
         refuse: RefCell::new(HashMap::new()),
         answered: RefCell::new(Vec::new()),
+        answers: RefCell::new(HashMap::new()),
     };
     Moment {
         state,
@@ -358,25 +367,6 @@ impl Moment {
             at += every.max(1);
         }
         (lines, errors)
-    }
-
-    /// Per tick of [`Moment::run`], the orders the obliged duties and the idle capacity sent
-    /// that needed the input (their route): (game hour, [(tool, args)]).
-    pub(super) fn input_orders(&self) -> Vec<(GameHour, Vec<(String, Value)>)> {
-        let acts = self.tools.acts.borrow();
-        let input = self.tools.input.borrow();
-        self.marks
-            .iter()
-            .map(|&(at, from, to)| {
-                (
-                    at,
-                    (from..to)
-                        .filter(|i| input[*i])
-                        .map(|i| acts[i].clone())
-                        .collect(),
-                )
-            })
-            .collect()
     }
 
     /// RUN/issue_outcomes.jsonl rows written so far.
@@ -550,37 +540,46 @@ mod gate {
         assert!(!obliged_acted(&m, "I0215").is_empty(), "{:?}", m.outcomes());
     }
 
-    /// T2, 1939.09.18.04: Memel (188, I0236) and Königsberg (763, I0248) held by France. A front
-    /// and an execute go to each within two game days; the obliged answer is an executor act,
-    /// not a player wake.
+    /// T2, 1939.09.18.04: Memel (188, I0236) and Königsberg (763, I0248) held by France. An
+    /// ATTACKING order goes to each within two game days (redesign A, coordinator 23:00: a
+    /// detachment's move into it, or a front, an offensive into it and the execute; never a
+    /// front and an execute alone, F22); the obliged answer is an executor act, not a player
+    /// wake.
     #[test]
-    fn t2_enemy_held_own_states_get_a_front_and_an_execute() {
+    fn t2_enemy_held_own_states_get_an_attacking_order() {
         let mut m = load("1939.09.18.04");
         // one own state an order (A's grouping is gate A's own test)
         m.plan["obliged"]["group_states"] = json!(1);
         let (lines, _) = m.ticks(WINDOW, EVERY);
         for (state_id, id) in [(188, "I0236"), (763, "I0248")] {
-            let fronts: Vec<Value> = m
+            let moves = m
                 .tools
-                .sent("hoi4_army_front")
+                .sent("hoi4_army_move")
+                .into_iter()
+                .filter(|a| a["state_id"] == json!(state_id))
+                .count();
+            let offensives: Vec<Value> = m
+                .tools
+                .sent("hoi4_army_offensive")
                 .into_iter()
                 .filter(|a| a["state_id"] == json!(state_id))
                 .collect();
             assert!(
-                !fronts.is_empty(),
-                "no front on {state_id}:\n{}\n{}",
+                moves + offensives.len() > 0,
+                "no attacking order on {state_id}:\n{}\n{}",
                 lines.join("\n"),
                 m.acts_said()
             );
-            let armies: Vec<&str> = fronts.iter().map(|a| text(&a["army"])).collect();
-            assert!(
-                m.tools
-                    .sent("hoi4_army_plan")
-                    .iter()
-                    .any(|a| a["execute"] == json!(true) && armies.contains(&text(&a["army"]))),
-                "no execute for {armies:?}:\n{}",
-                m.acts_said()
-            );
+            for o in &offensives {
+                assert!(
+                    m.tools
+                        .sent("hoi4_army_plan")
+                        .iter()
+                        .any(|a| a["execute"] == json!(true) && a["army"] == o["army"]),
+                    "no execute after the offensive {o}:\n{}",
+                    m.acts_said()
+                );
+            }
             let acted = obliged_acted(&m, id);
             assert!(!acted.is_empty(), "{id}: {:?}", m.outcomes());
             assert!(acted
@@ -704,9 +703,9 @@ mod gate {
 
     /// T4, 1939.12.08.13: nine own states threatened and undefended (9 threatened_state_undefended
     /// issues), five held by the enemy (5, 66, 68 by POL; 188, 763 overseas). Within two game days
-    /// each of the nine gets a land order (a covering army) and 5, 66 and 68 get a retake front.
+    /// each of the nine gets a land order (a covering army) and 5, 66 and 68 an attacking order.
     #[test]
-    fn t4_every_threatened_undefended_state_is_covered_and_held_states_get_retake_fronts() {
+    fn t4_every_threatened_undefended_state_is_covered_and_held_states_get_attacking_orders() {
         let mut m = load("1939.12.08.13");
         // one own state an order (A's grouping is gate A's own test)
         m.plan["obliged"]["group_states"] = json!(1);
@@ -739,65 +738,31 @@ mod gate {
         armies.sort();
         armies.dedup();
         assert_eq!(armies.len(), open.len(), "{armies:?}");
-        let fronts = m.tools.sent("hoi4_army_front");
-        for state_id in [5_i64, 66, 68] {
-            assert!(
-                fronts.iter().any(|a| a["state_id"] == json!(state_id)),
-                "no retake front on {state_id}:\n{}\n{}",
-                lines.join("\n"),
-                m.acts_said()
-            );
-        }
-        let order = rationed(&m);
-        // the held states have the input one a tick, those on or beside the capital's land (66,
-        // 68) before the East Prussian enclave (188, 763, 5: no own neighbour on the capital's
-        // land in hoi4_wars), all five within the window
-        let held: Vec<i64> = order.iter().map(|(_, s)| *s).collect();
-        assert_eq!(held, [68, 66, 188, 763, 5], "input order");
-        assert!(order.windows(2).all(|w| w[0].0 < w[1].0), "{order:?}");
-    }
-
-    /// Under the run's routing (an order needs the input unless the run's tool layer carried it
-    /// in process) the duties of one tick send the orders of ONE duty through the input (one
-    /// army, one input sequence) and the rest by the game's own command. Returns, per tick that
-    /// used the input, (game hour, the state its land order named).
-    fn rationed(m: &Moment) -> Vec<(GameHour, i64)> {
-        // the duties' land orders: those on an own state of the moment's own-soil issues (the
-        // whole tick's other lanes send their own orders in the same tick)
-        let soil: Vec<i64> = m
-            .state
-            .issues
-            .open
+        // the held states: an attacking order each (redesign A: a move into it, or an
+        // offensive into it after a front), those on or beside the capital's land (66, 68)
+        // before the East Prussian enclave (188, 763, 5: no own neighbour on the capital's land
+        // in hoi4_wars); all own-soil orders of a tick are one input sequence (coordinator
+        // 23:00: several states in one sequence)
+        let acts = m.tools.acts.borrow();
+        let first: Vec<(usize, i64)> = [68_i64, 66, 188, 763, 5]
             .iter()
-            .filter_map(|i| {
-                let key = text(&i["key"]);
-                plan_oblige::SOIL_CLASSES
-                    .iter()
-                    .any(|c| key.starts_with(c))
-                    .then(|| plan_oblige::subject_of(key).parse().ok())
-                    .flatten()
+            .map(|s| {
+                let at = acts.iter().position(|(n, a)| {
+                    (n == "hoi4_army_move" || n == "hoi4_army_offensive")
+                        && a["state_id"] == json!(s)
+                });
+                (at.unwrap_or(usize::MAX), *s)
             })
             .collect();
-        let mut out = Vec::new();
-        for (at, orders) in m.input_orders() {
-            let orders: Vec<(String, Value)> = orders
-                .into_iter()
-                .filter(|(n, a)| covered(n, a).iter().any(|s| soil.contains(s)))
-                .collect();
-            let armies: std::collections::BTreeSet<&str> = orders
-                .iter()
-                .filter(|(n, _)| n.starts_with("hoi4_army_"))
-                .map(|(_, a)| text(&a["army"]))
-                .collect();
-            assert!(
-                armies.len() <= 1,
-                "{at}: input orders to {armies:?} in one tick: {orders:?}"
-            );
-            if let Some(s) = orders.iter().find_map(|(_, a)| a["state_id"].as_i64()) {
-                out.push((at, s));
-            }
-        }
-        out
+        assert!(
+            first.iter().all(|(i, _)| *i < usize::MAX)
+                && first[..2]
+                    .iter()
+                    .all(|(i, _)| first[2..].iter().all(|(j, _)| i < j)),
+            "attacking orders (index, state) {first:?}:\n{}\n{}",
+            lines.join("\n"),
+            m.acts_said()
+        );
     }
 
     /// T5, 1940.03.07.12: Brandenburg (64) held by Poland while op_eastprussia executes and owns
@@ -830,7 +795,24 @@ mod gate {
             .collect();
         assert!(!owned.is_empty(), "op_eastprussia owns no army");
         let (lines, errors) = m.ticks(WINDOW, EVERY);
-        let on_64 = land_order_on(&m, 64);
+        // the duty's own orders, as its outcome names them ("<kind> <army> -> 64: ..."; the
+        // operation's own offensive through 64 with its own army is its attack, not the duty's)
+        let duty_armies: HashSet<String> = m
+            .outcomes()
+            .iter()
+            .filter_map(|o| o["reason"].as_str())
+            .flat_map(|r| r.split("; ").map(str::to_string).collect::<Vec<_>>())
+            .filter_map(|part| {
+                let (head, _) = part.split_once(" -> 64:")?;
+                let army = head.rsplit_once(": ").map_or(head, |(_, a)| a);
+                let army = army.split_once(' ').map(|(_, a)| a)?;
+                Some(army.to_string())
+            })
+            .collect();
+        let on_64: Vec<(String, Value)> = land_order_on(&m, 64)
+            .into_iter()
+            .filter(|(_, a)| duty_armies.contains(text(&a["army"])))
+            .collect();
         assert!(
             !on_64.is_empty(),
             "no land order on 64 (owned by the operation: {owned:?}):\n{}\n{}\n{}",
@@ -838,23 +820,36 @@ mod gate {
             errors.join("\n"),
             m.acts_said()
         );
-        for (_, a) in &on_64 {
+        for (n, a) in &on_64 {
             let army = text(&a["army"]);
             assert!(
                 !owned.iter().any(|o| o == army) || m.state.oblige.released.contains_key(army),
-                "{army}: owned by op_eastprussia and not released"
+                "{army}: owned by op_eastprussia and not released ({n} {a})\n{}\n{}",
+                lines.join("\n"),
+                m.acts_said()
             );
         }
         let refused = owned_refusals(&m, &lines, &errors);
         assert!(refused.is_empty(), "{refused:#?}");
-        // the capital's own state (64, seen last of ten held states) has the first input sequence
-        let order = rationed(&m);
-        assert_eq!(
-            order.first().map(|o| o.1),
-            Some(64),
-            "input order {order:?}"
-        );
-        assert_eq!(order.first().map(|o| o.0), Some(m.now));
+        // the capital's own state (64, seen last of ten held states) has the first own-soil
+        // order of the first tick (by the input or by the game's own command: its detachment's
+        // move went in process in the run)
+        let first = m.marks.first().copied().expect("a tick");
+        let acts = m.tools.acts.borrow();
+        let held: Vec<i64> = m
+            .state
+            .issues
+            .open
+            .iter()
+            .filter_map(|i| text(&i["key"]).strip_prefix("own_state_enemy_held:"))
+            .filter_map(|s| s.parse().ok())
+            .collect();
+        let soil_first = acts[first.1..first.2]
+            .iter()
+            .find(|(n, a)| covered(n, a).iter().any(|s| held.contains(s)))
+            .and_then(|(_, a)| a["state_id"].as_i64());
+        assert_eq!(soil_first, Some(64), "{}", m.acts_said());
+        assert_eq!(first.0, m.now);
     }
 
     /// T9, 1940.08.02.05 and 1940.10.08.24: the idle-capacity table (plan_run's
@@ -1828,12 +1823,14 @@ mod gate {
     /// on day 10.1, every option the same three armies at the same distance (F9). At the live
     /// pace one state a tick needs 20 x 16 = 320 game hours; the 48 hours of the deadline hold
     /// three ticks. Failed first: 18 of 20 without an order, Armee Pommern the default of 14.
+    /// Redesign (coordinator 23:00): an enemy-held state counts as ordered when an attacking
+    /// order went into its lost group; the own-soil orders of a tick are one input sequence.
     #[test]
     fn a_every_held_state_gets_an_order_inside_the_high_deadline_at_the_live_pace() {
         let deadline = plan_oblige::deadline(&json!({}), "high").unwrap();
         let (m, lines, errors) = ticks_filled(
             "live-c9r-l0b/1940.09.03.09",
-            &|_| {},
+            &l0d_setup,
             deadline - LIVE_L0_EVERY,
             LIVE_L0_EVERY,
         );
@@ -1858,29 +1855,27 @@ mod gate {
             .collect();
         assert_eq!(soil.len(), 20, "{soil:?}");
         let acts = m.tools.acts.borrow();
-        let ordered: HashSet<i64> = acts.iter().flat_map(|(n, a)| covered(n, a)).collect();
+        // an enemy-held state is ordered when an attacking order went into it or into its lost
+        // group (one group, one arrow: redesign A)
+        let mut ordered: HashSet<i64> = acts.iter().flat_map(|(n, a)| covered(n, a)).collect();
+        for g in held_groups(&synthetic_graph(&m), &held_states(&m)) {
+            if g.iter().any(|s| ordered.contains(s)) {
+                ordered.extend(g);
+            }
+        }
         let reasons: Vec<String> = m
             .outcomes()
             .iter()
-            .filter(|o| text(&o["outcome"]).contains("no army can reach"))
+            .filter(|o| {
+                let t = format!("{} {}", text(&o["outcome"]), text(&o["reason"]));
+                t.contains("no army can reach") || t.contains("no army free to attack")
+            })
             .map(|o| text(&o["id"]).to_string())
             .collect();
         let missed: Vec<&(String, i64)> = soil
             .iter()
             .filter(|(id, s)| !ordered.contains(s) && !reasons.contains(id))
             .collect();
-        // one input sequence a tick: the land orders of a tick are one army's, but in the last
-        // tick before the deadline (the next would come after it), where every state still
-        // without an order joins the sequence
-        let mut per_tick: Vec<(GameHour, HashSet<String>)> = Vec::new();
-        for &(at, from, to) in &m.marks {
-            let armies: HashSet<String> = acts[from..to]
-                .iter()
-                .filter(|(n, a)| !covered(n, a).is_empty())
-                .map(|(_, a)| text(&a["army"]).to_string())
-                .collect();
-            per_tick.push((at, armies));
-        }
         // C: no army is the default for every state
         let offers = &m.state.oblige.offered;
         let defaults: HashMap<String, usize> =
@@ -1889,13 +1884,9 @@ mod gate {
                 acc
             });
         assert!(
-            missed.is_empty()
-                && per_tick
-                    .iter()
-                    .all(|(at, a)| a.len() <= 1 || at + LIVE_L0_EVERY >= m.now + deadline)
-                && defaults.values().all(|n| *n <= plan_oblige::GROUP_STATES),
+            missed.is_empty() && defaults.values().all(|n| *n <= plan_oblige::GROUP_STATES),
             "{} of {} own states without an order or a reason in {deadline} game hours: {missed:?}\n\
-             armies per tick {per_tick:?}\ndefaults {defaults:?}\n{}\n{}\n{}",
+             defaults {defaults:?}\n{}\n{}\n{}",
             missed.len(),
             soil.len(),
             lines
@@ -1989,106 +1980,6 @@ mod gate {
                 .map(Value::to_string)
                 .collect::<Vec<_>>()
                 .join("\n")
-        );
-    }
-
-    /// B with the front tool's reasons (c9/bridge 0521aa3d): a front not placed answers
-    /// `front_not_offered` naming the own states facing the state, or `no_border` (no land we
-    /// control touches it). Synthetic answers on the L0 moment, one state an order:
-    /// front_not_offered -> the army holds the named facing states (an area defence) and moves
-    /// into the state from there, in the same sequence; no_border -> no other land order, the
-    /// step attempted and measured failed as unreachable by land (sea and air out of scope), the
-    /// state still due and its land orders held, the wake's duty row saying so.
-    #[test]
-    fn b_the_front_tools_reasons_are_acted_on() {
-        let setup = |code: &'static str, message: &'static str| {
-            move |m: &mut Moment| {
-                m.plan["obliged"]["choice_hours"] = json!(0);
-                m.plan["obliged"]["group_states"] = json!(1);
-                m.tools.refuse.borrow_mut().insert(
-                    "hoi4_army_front".into(),
-                    (0..400).map(|_| Error::new(code, message)).collect(),
-                );
-            }
-        };
-        let (m, lines, _) = ticks_filled(
-            "live-c9r-l0b/1940.09.03.09",
-            &setup(
-                "front_not_offered",
-                "No front line was placed toward state 64 (held by POL): the front tool offered no \
-                 line there that a click took (3 highlighted points clicked); own states facing \
-                 it: [59, 60] (area defence of those states, or a move into state 64, holds it \
-                 instead)",
-            ),
-            0,
-            LIVE_L0_EVERY,
-        );
-        let acts = m.tools.acts.borrow();
-        let front = acts.iter().position(|(n, _)| n == "hoi4_army_front");
-        let after: Vec<&(String, Value)> =
-            front.map_or(Vec::new(), |i| acts[i + 1..].iter().collect());
-        let target = front.and_then(|i| acts[i].1["state_id"].as_i64());
-        assert!(
-            after.first().is_some_and(
-                |(n, a)| n == "hoi4_army_area_defense" && a["states"] == json!([59, 60])
-            ) && after
-                .get(1)
-                .is_some_and(|(n, a)| n == "hoi4_army_move" && a["state_id"].as_i64() == target),
-            "front_not_offered: no hold of the facing states and move:\n{}\n{}",
-            lines.join("\n"),
-            m.acts_said()
-        );
-        drop(acts);
-        let (m, lines, _) = ticks_filled(
-            "live-c9r-l0b/1940.09.03.09",
-            &setup(
-                "no_border",
-                "No front line was placed: state 763 (held by FRA) touches no state GER controls, \
-                 so no front can face it; move into it by sea or air, or hold the states around it",
-            ),
-            LIVE_L0_EVERY,
-            LIVE_L0_EVERY,
-        );
-        let fronts = m.tools.sent("hoi4_army_front");
-        let first = fronts
-            .first()
-            .and_then(|a| a["state_id"].as_i64())
-            .expect("a front");
-        let on_it: Vec<Value> = m
-            .tools
-            .acts
-            .borrow()
-            .iter()
-            .filter(|(n, a)| covered(n, a).contains(&first))
-            .map(|(n, a)| json!([n, a]))
-            .collect();
-        let id = m
-            .state
-            .issues
-            .open
-            .iter()
-            .find(|i| text(&i["key"]).ends_with(&format!(":{first}")))
-            .map(|i| text(&i["id"]).to_string())
-            .unwrap();
-        let measured = m.outcomes().into_iter().find(|o| {
-            o["id"] == json!(id)
-                && o["outcome"] == json!("measured")
-                && o["closed"] == json!("failed")
-        });
-        let wars = m.tools.call("hoi4_wars", &json!({})).unwrap();
-        let rows = m
-            .state
-            .oblige
-            .duty_rows(&m.plan, &m.state.issues.open, m.now, &wars);
-        let row = rows.iter().find(|r| r["id"] == json!(id));
-        assert!(
-            on_it.len() == 1
-                && measured.as_ref().is_some_and(|o| text(&o["effect"]).contains("unreachable by land"))
-                && m.state.oblige.steps_run(&id) == 0
-                && row.is_some_and(|r| text(&r["done"]["outcome"]).contains("unreachable by land")),
-            "no_border on {first}: orders {on_it:?}; measured {measured:?}; steps {}; row {row:?}\n{}",
-            m.state.oblige.steps_run(&id),
-            lines.join("\n")
         );
     }
 
@@ -2254,12 +2145,23 @@ mod gate {
         assert!(rows.len() >= 2, "{rows:?}");
         let (lines, errors) = m.run(WINDOW, EVERY);
         let outcomes = m.outcomes();
+        // an army the own-soil duties already sent (a detachment's move, redesign A) has its
+        // order: the idle row is answered by it
+        let by_duty: HashSet<String> = m
+            .tools
+            .acts
+            .borrow()
+            .iter()
+            .filter(|(n, a)| !covered(n, a).is_empty())
+            .map(|(_, a)| text(&a["army"]).to_string())
+            .collect();
         let answered: Vec<&(String, String)> = rows
             .iter()
-            .filter(|(id, _)| {
-                outcomes.iter().any(|o| {
-                    o["id"] == json!(id) && o["outcome"] == json!("idle_capacity:idle_armies")
-                })
+            .filter(|(id, army)| {
+                by_duty.contains(army)
+                    || outcomes.iter().any(|o| {
+                        o["id"] == json!(id) && o["outcome"] == json!("idle_capacity:idle_armies")
+                    })
             })
             .collect();
         assert!(
@@ -2281,7 +2183,9 @@ mod gate {
             .acts
             .borrow()
             .iter()
-            .filter(|(n, _)| n == "hoi4_army_area_defense" || n == "hoi4_army_front")
+            .filter(|(n, _)| {
+                n == "hoi4_army_area_defense" || n == "hoi4_army_front" || n == "hoi4_army_move"
+            })
             .map(|(_, a)| text(&a["army"]).to_string())
             .filter(|a| rows.iter().any(|(_, army)| army == a))
             .collect();
@@ -2443,5 +2347,645 @@ mod gate {
         );
         assert!(!plan_operation::executing_any(&m.state));
         assert!(!plan_operation::preparing(&m.state));
+    }
+
+    /// Bed L0D (c9r-l0d, 9 Dec 2026, binary -v, backend auto): 18 executor ticks over 240 game
+    /// hours (1940.09.01.01-09.11.08), about 13 game hours a tick.
+    const LIVE_L0D_EVERY: GameHour = 13;
+
+    /// A province graph shaped as `hoi4_province_graph` answers it (`provinces` rows with
+    /// `province`, `state_id`, `borders[].province`), synthesized from the fixture's state
+    /// positions: one province per state (id state*10+1), bordering the provinces of the states
+    /// nearer than 1.5 median nearest-neighbour spacings. The live beds recorded no graph read.
+    fn synthetic_graph(m: &Moment) -> Value {
+        let pos: Vec<(i64, f64, f64)> = list(&m.tools.states, "states")
+            .iter()
+            .filter_map(|r| Some((r["state_id"].as_i64()?, r["x"].as_f64()?, r["z"].as_f64()?)))
+            .collect();
+        let d = |a: &(i64, f64, f64), b: &(i64, f64, f64)| (a.1 - b.1).hypot(a.2 - b.2);
+        let mut nearest: Vec<f64> = pos
+            .iter()
+            .map(|a| {
+                pos.iter()
+                    .filter(|b| b.0 != a.0)
+                    .map(|b| d(a, b))
+                    .fold(f64::MAX, f64::min)
+            })
+            .collect();
+        nearest.sort_by(f64::total_cmp);
+        let reach = 1.5 * nearest[nearest.len() / 2];
+        let rows: Vec<Value> = pos
+            .iter()
+            .map(|a| {
+                let borders: Vec<Value> = pos
+                    .iter()
+                    .filter(|b| b.0 != a.0 && d(a, b) <= reach)
+                    .map(|b| json!({"province": b.0 * 10 + 1, "river_share": 0.0, "special": []}))
+                    .collect();
+                json!({"province": a.0 * 10 + 1, "state_id": a.0, "terrain": "plains",
+                    "borders": borders})
+            })
+            .collect();
+        json!({"provinces": rows})
+    }
+
+    /// The enemy-held own states of the moment's hoi4_wars read.
+    fn held_states(m: &Moment) -> Vec<i64> {
+        m.tools
+            .reads
+            .iter()
+            .find(|(t, _, _)| t == "hoi4_wars")
+            .map(|(_, _, b)| {
+                list(b, "occupied_own_states")
+                    .iter()
+                    .filter_map(|r| r["state_id"].as_i64())
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    /// The groups of adjacent states among `held` in a graph read (connected parts).
+    fn held_groups(graph: &Value, held: &[i64]) -> Vec<Vec<i64>> {
+        let adj = plan_oblige::state_adjacency(graph);
+        plan_oblige::lost_groups(held, &adj)
+    }
+
+    /// C (c9 coordinator 23:00, l0d F21): every group of enemy-held own states gets its first
+    /// ATTACKING order (a move into one of its states, or an offensive whose target is one of
+    /// them) inside two game days at the bed's live pace, entering through the whole tick on the
+    /// l0d fixture. Live: offers for 18 of 19 at day 8.5, one order at day 10. The check the
+    /// coordinator asked for is printed: how many of the 19 states get an attacking order (their
+    /// own, or their group's offensive) inside two game days.
+    #[test]
+    fn c_every_lost_group_gets_an_attacking_order_inside_two_game_days_at_the_l0d_pace() {
+        let two_days = 2 * DAY;
+        let (m, lines, errors) = ticks_filled(
+            "live-c9r-l0d/1940.09.01.01",
+            &|m: &mut Moment| {
+                l0d_setup(m);
+                monitor_cut(m);
+            },
+            two_days,
+            LIVE_L0D_EVERY,
+        );
+        let held = held_states(&m);
+        assert_eq!(held.len(), 19, "{held:?}");
+        let groups = held_groups(&synthetic_graph(&m), &held);
+        let acts = m.tools.acts.borrow();
+        let mut attacked: HashMap<i64, GameHour> = HashMap::new();
+        for &(at, from, to) in &m.marks {
+            for (n, a) in &acts[from..to] {
+                let Some(s) = a["state_id"].as_i64().filter(|s| held.contains(s)) else {
+                    continue;
+                };
+                if n == "hoi4_army_move" || n == "hoi4_army_offensive" {
+                    attacked.entry(s).or_insert(at);
+                }
+            }
+        }
+        let start = m.marks.first().map_or(m.now, |x| x.0);
+        // B: a group no free force can attack is held and put to the player as a decision (which
+        // front to strip), with the numbers: decided, not forgotten
+        let decided: HashSet<i64> = m
+            .state
+            .gave_up
+            .iter()
+            .filter_map(|a| text(&a["reason"]).strip_prefix("obliged:force:"))
+            .filter_map(|s| s.parse().ok())
+            .collect();
+        let in_time = |s: &i64| attacked.get(s).is_some_and(|at| *at <= start + two_days);
+        let missed: Vec<&Vec<i64>> = groups
+            .iter()
+            .filter(|g| !g.iter().any(in_time) && !g.iter().any(|s| decided.contains(s)))
+            .collect();
+        let held_for_force: Vec<&Vec<i64>> = groups
+            .iter()
+            .filter(|g| !g.iter().any(in_time) && g.iter().any(|s| decided.contains(s)))
+            .collect();
+        let states_in_time = groups
+            .iter()
+            .filter(|g| g.iter().any(in_time))
+            .map(|g| g.len())
+            .sum::<usize>();
+        // never an area defence over an enemy-held state (F20)
+        let area_on_held: Vec<&Value> = acts
+            .iter()
+            .filter(|(n, a)| {
+                n == "hoi4_army_area_defense" && ints(&a["states"]).iter().any(|s| held.contains(s))
+            })
+            .map(|(_, a)| a)
+            .collect();
+        eprintln!(
+            "l0d check: {states_in_time} of {} enemy-held states get an attacking order (their own \
+             or their group's) inside two game days; held for want of force and put to the \
+             player: {held_for_force:?}; groups {groups:?}; first attack hours {attacked:?}",
+            held.len()
+        );
+        assert!(
+            missed.is_empty() && area_on_held.is_empty(),
+            "groups with no attacking order inside two game days: {missed:?}; area defences on \
+             enemy-held states: {area_on_held:?}\n{}\n{}\n{}\n{}",
+            m.outcomes()
+                .iter()
+                .map(|o| format!(
+                    "{} {} {}",
+                    o["hour"],
+                    text(&o["id"]),
+                    o["reason"]
+                        .as_str()
+                        .or(o["effect"].as_str())
+                        .unwrap_or_default()
+                        .chars()
+                        .take(160)
+                        .collect::<String>()
+                ))
+                .collect::<Vec<_>>()
+                .join("\n"),
+            lines
+                .iter()
+                .map(|l| l.chars().take(300).collect::<String>())
+                .collect::<Vec<_>>()
+                .join("\n"),
+            errors.join("\n"),
+            m.acts_said()
+        );
+    }
+
+    /// The l0d moment's synthetic reads: the province graph (`synthetic_graph`) and the
+    /// division list (`hoi4_supply {"summary": false}` rows `id`, `army`, `state_id`, one per
+    /// division of each army where the snapshot puts it).
+    fn l0d_setup(m: &mut Moment) {
+        let g = synthetic_graph(m);
+        m.tools
+            .reads
+            .push(("hoi4_province_graph".into(), json!({}), g));
+        let mut rows = Vec::new();
+        for a in list(&m.snap["land"], "armies") {
+            let name = text(&a["army"]);
+            let mut k = 0;
+            for (st, n) in a["states"].as_object().into_iter().flatten() {
+                for _ in 0..n.as_i64().unwrap_or(0) {
+                    k += 1;
+                    rows.push(json!({"id": format!("{name}#{k}"), "army": name,
+                        "state_id": st.parse::<i64>().unwrap_or(0), "template": "inf"}));
+                }
+            }
+        }
+        m.tools.reads.push((
+            "hoi4_supply".into(),
+            json!({"summary": false}),
+            json!({"divisions": rows}),
+        ));
+    }
+
+    /// The monitor's own cut of issues_open.json (hoi4_live/observe/issues.py `flush`: the
+    /// open issues sorted overdue first, then by severity and first sight, the first 60 only),
+    /// applied to the moment's file as the run's executor read it after its first tick.
+    fn monitor_cut(m: &mut Moment) {
+        let path = m.run_dir.join("issues_open.json");
+        let mut v: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        // the rows the run's monitor marked overdue the hour after the moment
+        let later = read_json(&fixture(
+            "live-c9r-l0d/1940.09.01.01",
+            "overdue_next_hour.json",
+        ));
+        let overdue: Vec<String> = strings(&later, "ids");
+        if let Some(rows) = v["issues"].as_array_mut() {
+            for r in rows.iter_mut() {
+                if overdue.iter().any(|i| i == text(&r["id"])) {
+                    r["overdue"] = json!(true);
+                }
+            }
+        }
+        let sev = |i: &Value| match text(&i["severity"]) {
+            "high" => 0,
+            "medium" => 1,
+            "low" => 2,
+            _ => 3,
+        };
+        if let Some(rows) = v["issues"].as_array_mut() {
+            rows.sort_by_key(|i| {
+                (
+                    i["overdue"] != json!(true),
+                    sev(i),
+                    text(&i["first_seen"]).to_string(),
+                )
+            });
+            rows.truncate(60);
+        }
+        std::fs::write(&path, v.to_string()).unwrap();
+        m.state.issues.open = v["issues"].as_array().cloned().unwrap_or_default();
+    }
+
+    /// The orders a run sent, with the hour of the tick that sent each.
+    fn acts_at(m: &Moment) -> Vec<(GameHour, String, Value)> {
+        let acts = m.tools.acts.borrow();
+        let mut out = Vec::new();
+        for &(at, from, to) in &m.marks {
+            for (n, a) in &acts[from..to] {
+                out.push((at, n.clone(), a.clone()));
+            }
+        }
+        out
+    }
+
+    /// REDESIGN A(i) (probe A1): a lost group where our country sees no enemy division (l0d:
+    /// East Prussia's 5, 188, 763, held by ENG and FRA with no division on any border row) gets
+    /// a detachment of at most two divisions moved into a province of each of its states, in
+    /// one tick; never a front, an area defence or an execute on it.
+    #[test]
+    fn a_a_lost_group_without_enemy_units_gets_detachments_moved_into_its_provinces() {
+        let (m, lines, errors) = ticks_filled(
+            "live-c9r-l0d/1940.09.01.01",
+            &l0d_setup,
+            2 * DAY,
+            LIVE_L0D_EVERY,
+        );
+        let held = held_states(&m);
+        let graph = synthetic_graph(&m);
+        let wars = m
+            .tools
+            .reads
+            .iter()
+            .find(|(t, _, _)| t == "hoi4_wars")
+            .map(|r| r.2.clone())
+            .unwrap();
+        let quiet: Vec<Vec<i64>> = held_groups(&graph, &held)
+            .into_iter()
+            .filter(|g| {
+                g.iter()
+                    .all(|s| plan_oblige::enemy_in_state(&wars, *s) <= 0.0)
+            })
+            .collect();
+        assert!(!quiet.is_empty(), "no quiet group in the fixture");
+        let acts = acts_at(&m);
+        for g in &quiet {
+            let moves: Vec<&(GameHour, String, Value)> = acts
+                .iter()
+                .filter(|(_, n, a)| {
+                    n == "hoi4_army_move" && a["state_id"].as_i64().is_some_and(|s| g.contains(&s))
+                })
+                .collect();
+            let other: Vec<&(GameHour, String, Value)> = acts
+                .iter()
+                .filter(|(_, n, a)| {
+                    n != "hoi4_army_move"
+                        && (a["state_id"].as_i64().is_some_and(|s| g.contains(&s))
+                            || ints(&a["states"]).iter().any(|s| g.contains(s)))
+                })
+                .collect();
+            let into: HashSet<i64> = moves
+                .iter()
+                .filter_map(|x| x.2["state_id"].as_i64())
+                .collect();
+            let ticks: HashSet<GameHour> = moves.iter().map(|x| x.0).collect();
+            assert!(
+                g.iter().all(|s| into.contains(s))
+                    && ticks.len() == 1
+                    && moves.iter().all(|(_, _, a)| {
+                        let n = a["divisions"].as_array().map_or(0, Vec::len);
+                        (1..=2).contains(&n)
+                            && a["province_id"].as_i64()
+                                == a["state_id"].as_i64().map(|s| s * 10 + 1)
+                    })
+                    && other.is_empty(),
+                "group {g:?}: moves {moves:?}, other orders {other:?}\n{}\n{}\n{}",
+                lines.join("\n"),
+                errors.join("\n"),
+                m.acts_said()
+            );
+        }
+    }
+
+    /// REDESIGN A(ii) (probes A3, B; F22): a lost group where enemy divisions are seen gets, from
+    /// every army committed to it, a front on the contact, ONE offensive whose target is the
+    /// group's deepest state (all armies the same target) and then the execute; an execute
+    /// never follows a front without an offensive.
+    #[test]
+    fn a_a_defended_lost_group_gets_fronts_one_offensive_into_its_deepest_state_and_execute() {
+        let (m, lines, errors) = ticks_filled(
+            "live-c9r-l0d/1940.09.01.01",
+            &l0d_setup,
+            2 * DAY,
+            LIVE_L0D_EVERY,
+        );
+        let held = held_states(&m);
+        let graph = synthetic_graph(&m);
+        let adj = plan_oblige::state_adjacency(&graph);
+        let acts = acts_at(&m);
+        let offensives: Vec<&(GameHour, String, Value)> = acts
+            .iter()
+            .filter(|(_, n, _)| n == "hoi4_army_offensive")
+            .collect();
+        assert!(
+            !offensives.is_empty(),
+            "no offensive:\n{}\n{}",
+            lines.join("\n"),
+            m.acts_said()
+        );
+        for (_, _, o) in &offensives {
+            let s = o["state_id"].as_i64().unwrap();
+            let g = held_groups(&graph, &held)
+                .into_iter()
+                .find(|g| g.contains(&s))
+                .expect("an offensive into a lost group");
+            let own: HashSet<i64> = list(&m.tools.states, "states")
+                .iter()
+                .filter(|r| text(&r["controller"]) == "GER")
+                .filter_map(|r| r["state_id"].as_i64())
+                .collect();
+            let contact = plan_oblige::contact_states(&g, &adj, &own);
+            assert_eq!(
+                Some(s),
+                plan_oblige::deepest_state(&g, &adj, &contact),
+                "offensive {o} not into the deepest state of {g:?}"
+            );
+        }
+        // per army: front, offensive, execute in that order; no execute without an offensive
+        let armies: HashSet<String> = offensives
+            .iter()
+            .map(|x| text(&x.2["army"]).to_string())
+            .collect();
+        for a in &armies {
+            let seq: Vec<&str> = acts
+                .iter()
+                .filter(|(_, n, x)| text(&x["army"]) == a && n.starts_with("hoi4_army_"))
+                .map(|(_, n, x)| match n.as_str() {
+                    "hoi4_army_plan" if x["execute"] == json!(true) => "execute",
+                    n => n.trim_start_matches("hoi4_army_"),
+                })
+                .collect();
+            let f = seq.iter().position(|n| *n == "front");
+            let o = seq.iter().position(|n| *n == "offensive");
+            let x = seq.iter().position(|n| *n == "execute");
+            assert!(
+                matches!((f, o, x), (Some(f), Some(o), Some(x)) if f < o && o < x),
+                "{a}: {seq:?}\n{}\n{}",
+                errors.join("\n"),
+                m.acts_said()
+            );
+        }
+        // an army given a front on a lost state and an execute had an offensive first
+        for (_, _, f) in acts.iter().filter(|(_, n, a)| {
+            n == "hoi4_army_front" && a["state_id"].as_i64().is_some_and(|s| held.contains(&s))
+        }) {
+            let a = text(&f["army"]);
+            let executed = acts.iter().any(|(_, n, x)| {
+                n == "hoi4_army_plan" && x["execute"] == json!(true) && text(&x["army"]) == a
+            });
+            assert!(
+                !executed || armies.contains(a),
+                "{a}: front and execute without an offensive (F22)\n{}",
+                m.acts_said()
+            );
+        }
+    }
+
+    /// The quiet lost group of the l0d moment (no enemy division seen in any of its states).
+    fn quiet_group(m: &Moment) -> Vec<i64> {
+        let wars = m
+            .tools
+            .reads
+            .iter()
+            .find(|(t, _, _)| t == "hoi4_wars")
+            .map(|r| r.2.clone())
+            .unwrap();
+        held_groups(&synthetic_graph(m), &held_states(m))
+            .into_iter()
+            .find(|g| {
+                g.iter()
+                    .all(|s| plan_oblige::enemy_in_state(&wars, *s) <= 0.0)
+            })
+            .expect("a quiet group")
+    }
+
+    /// REDESIGN B: an attack that takes no ground in its window is measured `failed` and is not
+    /// repeated unchanged (the recorded game never changes: nothing is retaken): the quiet
+    /// group's detachments are followed by fronts with an offensive (more force), never by the
+    /// same moves again. Too little force anywhere (a ratio no army list meets): the contact is
+    /// held by a front without an offensive and the player is woken with the numbers.
+    #[test]
+    fn b_an_attack_without_ground_escalates_and_too_little_force_holds_and_wakes() {
+        let window = DAY;
+        let (m, lines, errors) = ticks_filled(
+            "live-c9r-l0d/1940.09.01.01",
+            &|m: &mut Moment| {
+                l0d_setup(m);
+                m.plan["obliged"]["attack_window_days"] = json!(1);
+            },
+            3 * window,
+            LIVE_L0D_EVERY,
+        );
+        let quiet = quiet_group(&m);
+        let acts = acts_at(&m);
+        let on_quiet = |a: &Value| a["state_id"].as_i64().is_some_and(|s| quiet.contains(&s));
+        let first = acts
+            .iter()
+            .find(|(_, n, a)| n == "hoi4_army_move" && on_quiet(a))
+            .map(|x| x.0)
+            .expect("the detachments");
+        let later: Vec<&(GameHour, String, Value)> = acts
+            .iter()
+            .filter(|(at, _, a)| *at >= first + window && on_quiet(a))
+            .collect();
+        // escalated: fronts with an offensive, or (no army free for the force now needed) the
+        // player woken to decide which front to strip
+        let woke_for_force = m.state.gave_up.iter().any(|a| {
+            text(&a["reason"])
+                .strip_prefix("obliged:force:")
+                .and_then(|s| s.parse::<i64>().ok())
+                .is_some_and(|s| quiet.contains(&s))
+        });
+        let failed = m.outcomes().iter().any(|o| {
+            text(&o["id"]).starts_with("attack:") && text(&o["closed"]) == plan_oblige::FAILED
+        });
+        assert!(
+            failed
+                && later
+                    .iter()
+                    .all(|(_, n, a)| !(n == "hoi4_army_move" && a["divisions"].is_array()))
+                && (later.iter().any(|(_, n, _)| n == "hoi4_army_front") || woke_for_force),
+            "failed row {failed}; force wake {woke_for_force}; orders on {quiet:?} after the \
+             window: {later:?}\n{}\n{}",
+            lines.join("\n"),
+            errors.join("\n")
+        );
+        let (m, _, _) = ticks_filled(
+            "live-c9r-l0d/1940.09.01.01",
+            &|m: &mut Moment| {
+                l0d_setup(m);
+                m.plan["obliged"]["attack_ratio"] = json!(1000);
+            },
+            2 * DAY,
+            LIVE_L0D_EVERY,
+        );
+        let held = held_states(&m);
+        let acts = acts_at(&m);
+        let fronts = acts
+            .iter()
+            .filter(|(_, n, a)| {
+                n == "hoi4_army_front" && a["state_id"].as_i64().is_some_and(|s| held.contains(&s))
+            })
+            .count();
+        let offensives = acts
+            .iter()
+            .filter(|(_, n, _)| n == "hoi4_army_offensive")
+            .count();
+        let wakes: Vec<&Value> = m
+            .state
+            .gave_up
+            .iter()
+            .filter(|a| text(&a["reason"]).starts_with("obliged:force:"))
+            .collect();
+        assert!(
+            fronts > 0
+                && offensives == 0
+                && !wakes.is_empty()
+                && wakes
+                    .iter()
+                    .all(|w| w["evidence"]["needed"].as_f64() > w["evidence"]["ours"].as_f64()),
+            "fronts {fronts}, offensives {offensives}, wakes {wakes:?}\n{}",
+            m.acts_said()
+        );
+    }
+
+    /// REDESIGN D: every enemy-held own state gets one measured row at its measure time (its
+    /// deadline after first sight), whether or not an order went out, from the state's control:
+    /// here nothing changes in the recorded game, so every one of the 19 reads `still held`.
+    #[test]
+    fn d_every_enemy_held_state_is_measured_at_its_time() {
+        let (m, _, _) = ticks_filled(
+            "live-c9r-l0d/1940.09.01.01",
+            &|m: &mut Moment| {
+                l0d_setup(m);
+                m.plan["obliged"]["deadline_days"] = json!({"high": 1});
+            },
+            DAY + LIVE_L0D_EVERY,
+            LIVE_L0D_EVERY,
+        );
+        let held = held_states(&m);
+        let rows: Vec<Value> = m
+            .outcomes()
+            .into_iter()
+            .filter(|o| text(&o["id"]).starts_with("soil:"))
+            .collect();
+        let measured: HashSet<i64> = rows
+            .iter()
+            .filter(|o| text(&o["closed"]) == "still held")
+            .filter_map(|o| text(&o["subject"]).parse().ok())
+            .collect();
+        let missing: Vec<&i64> = held.iter().filter(|s| !measured.contains(s)).collect();
+        assert!(
+            missing.is_empty(),
+            "no measured row for {missing:?}: {rows:?}"
+        );
+    }
+
+    /// REDESIGN E (FRONT-ANSWERS.md, c9/bridge a0003111): the front tool's answers are acted on
+    /// by their codes and fields: a front placed wider than asked (`Diverged` with
+    /// `detail.front_cut`, or `Verified` with `detail.wider_than_asked`) carries the offensive;
+    /// `front_not_offered` holds `data.own_facing_states` and moves in; `no_border` makes the
+    /// state unreachable by land (no move, no offensive for it).
+    #[test]
+    fn e_the_front_tools_answers_are_acted_on_by_code_and_field() {
+        let wide = |status: &str| {
+            let mut d = json!({"army": "x", "orders": 2, "order_ids": [348, 52],
+                "front_cut": {"asked": 9, "on_roots": 6, "uncovered": [101, 102, 103]}});
+            if status == "Verified" {
+                d["wider_than_asked"] = json!({"orders": [348], "span_states": [9, 53, 54, 64],
+                    "span": 27, "why": "bound to the theatre front section"});
+            }
+            json!({"receipt": {"id": "r", "status": status, "version": 1,
+                "action": {"kind": "army_front", "army": "x", "state_id": 64, "from_state": null},
+                "detail": d}, "stage": "verified"})
+        };
+        for status in ["Diverged", "Verified"] {
+            let (m, _, _) = ticks_filled(
+                "live-c9r-l0d/1940.09.01.01",
+                &|m: &mut Moment| {
+                    l0d_setup(m);
+                    m.tools.answers.borrow_mut().insert(
+                        "hoi4_army_front".into(),
+                        (0..40).map(|_| wide(status)).collect(),
+                    );
+                },
+                2 * DAY,
+                LIVE_L0D_EVERY,
+            );
+            assert!(
+                !m.tools.sent("hoi4_army_offensive").is_empty(),
+                "{status} wider front: no offensive\n{}",
+                m.acts_said()
+            );
+        }
+        let refusal = |code: &'static str, facing: Value| {
+            move |m: &mut Moment| {
+                l0d_setup(m);
+                let held = held_states(m);
+                m.tools.refuse.borrow_mut().insert(
+                    "hoi4_army_front".into(),
+                    (0..400)
+                        .map(|_| {
+                            Error::new(code, "for people only").with_data(json!({"state": held[0],
+                                "controller": "POL", "player": "GER",
+                                "own_facing_states": facing.clone(),
+                                "highlighted_points_clicked": 3}))
+                        })
+                        .collect(),
+                );
+            }
+        };
+        let (m, _, _) = ticks_filled(
+            "live-c9r-l0d/1940.09.01.01",
+            &refusal("front_not_offered", json!([59, 60])),
+            2 * DAY,
+            LIVE_L0D_EVERY,
+        );
+        let acts = m.tools.acts.borrow();
+        let front = acts
+            .iter()
+            .position(|(n, _)| n == "hoi4_army_front")
+            .expect("a front");
+        let after = &acts[front + 1..];
+        assert!(
+            after.first().is_some_and(
+                |(n, a)| n == "hoi4_army_area_defense" && a["states"] == json!([59, 60])
+            ) && after.get(1).is_some_and(
+                |(n, a)| n == "hoi4_army_move" && a["state_id"] == acts[front].1["state_id"]
+            ),
+            "front_not_offered:\n{}",
+            m.acts_said()
+        );
+        drop(acts);
+        let (m, _, _) = ticks_filled(
+            "live-c9r-l0d/1940.09.01.01",
+            &refusal("no_border", json!([])),
+            2 * DAY,
+            LIVE_L0D_EVERY,
+        );
+        let fronts = m.tools.sent("hoi4_army_front");
+        let first = fronts[0]["state_id"].as_i64().unwrap();
+        let unreachable = m
+            .state
+            .oblige
+            .unreachable
+            .keys()
+            .copied()
+            .collect::<Vec<_>>();
+        let attacked_after = m
+            .tools
+            .acts
+            .borrow()
+            .iter()
+            .filter(|(n, a)| {
+                (n == "hoi4_army_move" || n == "hoi4_army_offensive")
+                    && a["state_id"].as_i64() == Some(first)
+            })
+            .count();
+        assert!(
+            !unreachable.is_empty() && attacked_after == 0,
+            "no_border: unreachable {unreachable:?}, attacks on {first}: {attacked_after}\n{}",
+            m.acts_said()
+        );
     }
 }
