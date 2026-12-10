@@ -16,6 +16,11 @@
   the loaded game's own (its `START_DATE` define and bookmarks, the game first and the enabled mods after it), so
   reads no longer fail with 'Outside verified campaign calendar'; diplomacy dates and the focus journal follow it.
   A campaign keeps the verified campaign window. Found on a mod in the game; the fix is unit-tested.
+- The run monitor closes an issue only with a cause (a lost own state closes failed and teaches nothing), keeps
+  lessons without a cause or outcome in quarantine, and closes an own state's issue when the game reads the state
+  as ours again. `python -m hoi4_live.observe.postmortem RUN OUT` writes a post-mortem of a finished run (how it
+  ended, then the findings: own states lost and whether they were held again, undersized strikes, the executor's
+  findings); `scripts/postmortem_at_end.py` runs it once when a run ends. Used offline on recorded runs.
 - Popups of a mod that draws its own event window are found (#616). The paper colours and the option-button edges
   of the event windows now come from the playset's own interface files: the event windows' `.gui`, their sprite
   definitions and the sprite images, the game first and the enabled mods after it in load order. Only what a mod

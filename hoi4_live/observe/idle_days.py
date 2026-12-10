@@ -22,6 +22,7 @@ owner sees the choice and can overrule the plan.
 """
 from __future__ import annotations
 
+from . import closure
 from . import issue_rules as R
 
 # sink -> issue codes (the sitrep's, the sinks', the executor's rows and the game's alerts)
@@ -185,7 +186,7 @@ class IdleDays:
         idle = {}
         left = {}
         for it in issues:
-            if it.get("state") == "resolved":
+            if closure.is_closed(it):
                 continue
             sinks = []
             s = sink_of(it)

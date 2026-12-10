@@ -140,7 +140,7 @@ def manpower(snap, prev):
         return []
     stock = g(snap, "production", "stockpile", default=[]) or []
     # equipment a new division needs that the field already lacks more of than the stock holds
-    binding = [f"{r['archetype']} (stock {r.get('stockpile', 0):.0f}, field short {r['fielded_short']:.0f})"
+    binding = [f"{r['archetype']} (stock {r.get('stockpile') or 0:.0f}, field short {r['fielded_short']:.0f})"
                for r in stock if (r.get("fielded_short") or 0) > (r.get("stockpile") or 0)]
     law = (pol.get("laws") or {}).get("conscription")
     if binding:
@@ -160,23 +160,26 @@ def manpower(snap, prev):
 def navy(snap):
     out = []
     at_war = _at_war(snap)
-    training, reserve = [], 0
+    training, reserve, names, reserve_names = [], 0, [], []
     for f in g(snap, "navy", "fleets", default=[]) or []:
         for tf in f.get("task_forces") or []:
             if tf.get("mission") == "training" and at_war:
                 training.append(f"{tf.get('name')} ({tf.get('ships')} ships, {f.get('fleet', '').strip()})")
+                names.append(str(tf.get("name")))
             if tf.get("mission") == "reserve":
                 reserve += tf.get("ships") or 0
+                reserve_names.append(str(tf.get("name")))
     if training:
         out.append(F("fleet_training_at_war", "high",
                      f"at war, {len(training)} task force(s) on training: {'; '.join(training[:4])}: exercise brings "
                      f"crews to the training cap and costs fuel; raiding, patrol or escort is what the war asks "
-                     f"(the plan's war mission and its sea region)", task_forces=len(training)))
+                     f"(the plan's war mission and its sea region)", task_forces=len(training),
+                     members=names[:12]))
     if reserve:
         out.append(F("reserve_fleet_ships", "medium",
                      f"{reserve} ship(s) in a reserve fleet: a reserve fleet takes no admiral and no mission; give "
                      f"the ships a fleet by their role (submarines to the raiders, screens to escort or patrol)",
-                     ships=reserve))
+                     ships=reserve, members=reserve_names[:12]))
     return out
 
 
