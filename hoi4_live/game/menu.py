@@ -288,7 +288,8 @@ def pregame_stage(texts):
         return "select_scenario"
     if has(_rx("setup", "start", r"^\W*start\W*$", anchored=True)) and has(back):
         return "ready"
-    if has(_rx("setup", "select_country", COUNTRY_HEADING_RX)) or             (has(back) and has(r"^\W*" + STRONG_FORWARD_RX + r"\W*$")):
+    if has(_rx("setup", "select_country", COUNTRY_HEADING_RX)) or \
+            (has(back) and has(r"^\W*" + STRONG_FORWARD_RX + r"\W*$")):
         return "custom_country"
     return None
 

@@ -229,11 +229,11 @@ class CountryScreenTests(unittest.TestCase):
     def test_a_renamed_country_heading_from_the_profile_is_a_country_screen(self):
         from hoi4_live.perception import uiprofile
         p = uiprofile.Profile()
-        p.add_label("setup", "select_country", "Pick Realm", "test")
+        p.add_label("setup", "select_country", "Choose Domain", "test")
         uiprofile.activate(p)
         self.addCleanup(uiprofile.reset)
-        self.assertEqual(menu.pregame_stage(["Pick Realm", "Back to menu"]), "custom_country")
-        self.assertIsNone(menu.pregame_stage(["Realm records", "Back to menu"]))
+        self.assertEqual(menu.pregame_stage(["Choose Domain", "Back to menu"]), "custom_country")
+        self.assertIsNone(menu.pregame_stage(["Domain records", "Back to menu"]))
 
     def test_new_game_from_the_menu_skips_the_scenario_step_when_the_game_does(self):
         session = mock.Mock()
@@ -248,12 +248,12 @@ class CountryScreenTests(unittest.TestCase):
     def test_a_renamed_scenario_screen_from_the_profile_is_found_and_driven(self):
         from hoi4_live.perception import uiprofile
         p = uiprofile.Profile()
-        p.add_label("setup", "select_scenario", "Choose Era", "test")
-        p.add_label("setup", "select_country", "Pick Realm", "test")
+        p.add_label("setup", "select_scenario", "Open Chronicle", "test")
+        p.add_label("setup", "select_country", "Choose Domain", "test")
         uiprofile.activate(p)
         self.addCleanup(uiprofile.reset)
-        self.assertEqual(menu.pregame_stage(["Choose Era", "Back to menu"]), "select_scenario")
-        self.assertIsNone(menu.pregame_stage(["Choose a new Era", "Back to menu"]))
+        self.assertEqual(menu.pregame_stage(["Open Chronicle", "Back to menu"]), "select_scenario")
+        self.assertIsNone(menu.pregame_stage(["Open a new Chronicle", "Back to menu"]))
         # vanilla heading without the mod label's cue still needs its own cue
         session = mock.Mock()
         clicked = []
