@@ -2962,6 +2962,27 @@ pub(super) fn debug_rows(process: &dyn Process, army: &str) -> Result<Value> {
             .collect::<Vec<_>>()))
     })
 }
+/// An order's address with (id, executing, divisions assigned).
+pub(super) type KindOrder = (u64, (i32, bool, usize));
+/// round 31 (`hoi4_invasion_gates`): every own order of `kind` (3 = naval invasion) of every own army and army group,
+/// once.
+pub(super) fn own_orders_of_kind(r: &Reader<'_>, image: u64, kind: i32) -> Result<Vec<KindOrder>> {
+    let mut groups: BTreeSet<u64> = membership(r, image)?
+        .into_values()
+        .filter(|g| *g != 0)
+        .collect();
+    groups.extend(army_groups(r, image)?);
+    let mut seen = BTreeSet::new();
+    let mut out = Vec::new();
+    for g in groups {
+        for (order, id, executing, divisions) in orders::orders_of_kind(r, image, g, kind)? {
+            if seen.insert(order) {
+                out.push((order, (id, executing, divisions)));
+            }
+        }
+    }
+    Ok(out)
+}
 /// Own army groups (from the own armies).
 fn army_groups(r: &Reader<'_>, image: u64) -> Result<BTreeSet<u64>> {
     let u = ui(r)?;

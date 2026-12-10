@@ -1,6 +1,7 @@
 //! Weather and ground by strategic region, an EVALUATOR from the map's own weather tables (engineer 110, 28 Nov
-//! 2026). Nothing here reads game memory: the live weather of a province is not read yet; this is what the game's
-//! files make likely for a region on a day of the year, for any map or mod that ships the same files.
+//! 2026): what the game's files make likely for a region on a day of the year, for any map or mod that ships the same
+//! files. Round 31 adds the live weather of today from the game's weather manager (`live`, `live_provinces`; see the
+//! live section below); the outlook for the coming days stays this estimate.
 //!
 //! The game's rules (1.20.1.0):
 //! * `map/strategicregions/*.txt` `weather = { period = { between = { D.M D.M } temperature = { lo hi }
@@ -502,14 +503,246 @@ pub(super) fn call(
         .and_then(Value::as_u64)
         .unwrap_or(30)
         .min(120) as usize;
-    Ok(answer(&w, &regions, day, horizon))
+    let mut out = answer(&w, &regions, day, horizon);
+    // round 31: the live weather of the same regions (and the provinces asked), as the province tooltip shows it
+    let pr = super::mapdata::province_regions(&dir).ok();
+    let mut wanted: Vec<i32> = provinces.iter().map(|p| *p as i32).collect();
+    if let Some(pr) = pr.as_ref() {
+        wanted.extend(
+            pr.iter()
+                .filter(|(_, r)| regions.contains(r))
+                .map(|(p, _)| *p),
+        );
+    }
+    wanted.sort_unstable();
+    wanted.dedup();
+    wanted.truncate(LIVE_PROVINCES_MAX);
+    let live = super::ui::read(process, |r, image| live_read(r, image, &regions, &wanted));
+    attach_live(&mut out, live, pr.as_deref(), &provinces);
+    Ok(out)
+}
+
+// ---- live weather (round 31) ----------------------------------------------------------------------
+// research-1210 POCKETS-AND-WEATHER (B), checked by seat H2 against 1.20.1 (B8BF4554) on 10 Dec: the province
+// tooltip's weather lines (0x100b9c440) take the CWeatherManager (gs +0x628) and read the region record at
+// *(mgr +0x40) + index x 0x148 (index = the strategic region's +0x40, the file id hoi4_air_regions uses; count +0x4c):
+// bools rain_light +0xf0, rain_heavy +0xf8, snow +0x100, blizzard +0x108, sandstorm +0x110; and the province record at
+// *(mgr +0x10) + province id x 0x168 (the accessor 0x100b99a30, count +0x1c): mud +0x118, temperature +0x100 (degrees
+// C x 1e5), province id +0x08. Each record's class is checked by its type name and the province id must match.
+const GS_WEATHER: u64 = 0x628;
+const W_PROVINCES: u64 = 0x10;
+const W_PROVINCE_COUNT: u64 = 0x1c;
+const W_REGIONS: u64 = 0x40;
+const W_REGION_COUNT: u64 = 0x4c;
+const W_PROVINCE_STRIDE: u64 = 0x168;
+const W_REGION_STRIDE: u64 = 0x148;
+const WP_ID: usize = 0x08;
+const WP_TEMPERATURE: usize = 0x100;
+const WP_MUD: usize = 0x118;
+/// The region bools in the tooltip's order (offset, phenomenon).
+const WR_PHENOMENA: [(usize, &str); 5] = [
+    (0xf0, "rain_light"),
+    (0xf8, "rain_heavy"),
+    (0x100, "snow"),
+    (0x108, "blizzard"),
+    (0x110, "sandstorm"),
+];
+const MANAGER_TYPE: &str = "15CWeatherManager";
+const PROVINCE_TYPE: &str = "19SWeatherPerProvince";
+const REGION_TYPE: &str = "17SWeatherPerRegion";
+const LIVE_PROVINCES_MAX: usize = 4096;
+
+/// One region's live phenomenon from its record bytes (pure): the set bool, none when all are clear; two set or a byte
+/// other than 0/1 is not the mapped record.
+pub(super) fn region_phenomenon(b: &[u8]) -> Result<&'static str> {
+    let mut found = None;
+    for (at, name) in WR_PHENOMENA {
+        match b.get(at) {
+            Some(0) => {}
+            Some(1) if found.is_none() => found = Some(name),
+            _ => {
+                return Err(Error::new(
+                    "torn_read",
+                    "weather region record outside the mapped shape",
+                ))
+            }
+        }
+    }
+    Ok(found.unwrap_or("none"))
+}
+
+/// One province's live (temperature C, mud) from its record bytes (pure); the id must be the province asked.
+pub(super) fn province_weather(b: &[u8], id: i32) -> Result<(f64, bool)> {
+    let le = |at: usize, n: usize| {
+        b.get(at..at + n)
+            .ok_or_else(|| Error::new("torn_read", "short weather record"))
+    };
+    let got = i32::from_le_bytes(le(WP_ID, 4)?.try_into().unwrap());
+    if got != id {
+        return Err(Error::new(
+            "invalid_index",
+            format!("weather record of province {got}, asked {id}"),
+        ));
+    }
+    let t = i64::from_le_bytes(le(WP_TEMPERATURE, 8)?.try_into().unwrap()) as f64 / 100_000.0;
+    let mud = match le(WP_MUD, 1)?[0] {
+        0 => false,
+        1 => true,
+        _ => return Err(Error::new("torn_read", "mud byte outside 0/1")),
+    };
+    if !(-100.0..=100.0).contains(&t) {
+        return Err(Error::new(
+            "torn_read",
+            format!("temperature {t} outside -100..100"),
+        ));
+    }
+    Ok((t, mud))
+}
+
+/// Live region phenomena by region and (temperature C, mud) by province.
+pub(super) type Live = (BTreeMap<i32, &'static str>, BTreeMap<i32, (f64, bool)>);
+/// Live region phenomena and province weather (1.20 code; macOS only).
+fn live_read(
+    r: &crate::memory::Reader<'_>,
+    image: u64,
+    regions: &[i32],
+    provinces: &[i32],
+) -> Result<Live> {
+    if r.string_abi() != crate::memory::StringAbi::LibCxx
+        || !crate::builds::current().is_some_and(|b| b.game_version.starts_with("1.20."))
+    {
+        return Err(Error::new(
+            "not_mapped",
+            "the live weather is mapped on the macOS 1.20 code only",
+        ));
+    }
+    let gs = r.u64(image + crate::game::layout(r).gs_global)?;
+    let mgr = super::mgmt::pointer(r, gs + GS_WEATHER)?;
+    super::mgmt::expect_type(r, mgr, MANAGER_TYPE)?;
+    let rdata = super::mgmt::pointer(r, mgr + W_REGIONS)?;
+    let rcount = r.i32(mgr + W_REGION_COUNT)?;
+    let pdata = super::mgmt::pointer(r, mgr + W_PROVINCES)?;
+    let pcount = r.i32(mgr + W_PROVINCE_COUNT)?;
+    let mut reg = BTreeMap::new();
+    for id in regions {
+        if *id < 0 || *id >= rcount {
+            continue;
+        }
+        let at = rdata + *id as u64 * W_REGION_STRIDE;
+        super::mgmt::expect_type(r, at, REGION_TYPE)?;
+        reg.insert(
+            *id,
+            region_phenomenon(&r.read(at, W_REGION_STRIDE as usize)?)?,
+        );
+    }
+    let mut prov = BTreeMap::new();
+    for (n, id) in provinces.iter().enumerate() {
+        if *id < 0 || *id >= pcount {
+            continue;
+        }
+        let at = pdata + *id as u64 * W_PROVINCE_STRIDE;
+        if n == 0 {
+            super::mgmt::expect_type(r, at, PROVINCE_TYPE)?;
+        }
+        prov.insert(
+            *id,
+            province_weather(&r.read(at, W_PROVINCE_STRIDE as usize)?, *id)?,
+        );
+    }
+    Ok((reg, prov))
+}
+
+/// The live read into the answer (pure): each region row gets `live` {phenomenon, mud_share of its provinces,
+/// temperature range}; the provinces asked get `live_provinces`; a failed read says why in `live_error`.
+pub(super) fn attach_live(
+    out: &mut Value,
+    live: Result<Live>,
+    province_region: Option<&super::mapdata::RegionMap>,
+    asked: &[i64],
+) {
+    let (reg, prov) = match live {
+        Ok(x) => x,
+        Err(e) => {
+            out["live_error"] = json!({"code": e.code, "message": e.message});
+            return;
+        }
+    };
+    if let Some(rows) = out["regions"].as_array_mut() {
+        for row in rows {
+            let Some(id) = row["region"].as_i64().map(|v| v as i32) else {
+                continue;
+            };
+            let mine: Vec<(f64, bool)> = province_region
+                .map(|pr| {
+                    pr.iter()
+                        .filter(|(_, r)| **r == id)
+                        .filter_map(|(p, _)| prov.get(p).copied())
+                        .collect()
+                })
+                .unwrap_or_default();
+            let mud = mine.iter().filter(|(_, m)| *m).count();
+            let lo = mine.iter().map(|(t, _)| *t).fold(f64::INFINITY, f64::min);
+            let hi = mine
+                .iter()
+                .map(|(t, _)| *t)
+                .fold(f64::NEG_INFINITY, f64::max);
+            row["live"] = json!({"phenomenon": reg.get(&id),
+                "provinces_read": mine.len(),
+                "mud_share": (!mine.is_empty()).then(|| (mud as f64 / mine.len() as f64 * 100.0).round() / 100.0),
+                "temperature_c": (!mine.is_empty()).then(|| json!([(lo * 10.0).round() / 10.0, (hi * 10.0).round() / 10.0]))});
+        }
+    }
+    out["live_provinces"] = json!(asked
+        .iter()
+        .filter_map(|p| prov.get(&(*p as i32)).map(
+            |(t, m)| json!({"province": p, "temperature_c": (t * 10.0).round() / 10.0, "mud": m})
+        ))
+        .collect::<Vec<_>>());
+    out["live_source"] = json!("the game's weather manager as the province tooltip reads it (binary-read 1.20.1, research-1210; live comparison pending, bed 14); the outlook stays the estimate for the coming days");
 }
 pub(super) fn tool() -> Value {
-    json!({"name": "hoi4_weather", "description": "Read-only, no input (the game's files; the date from memory unless given): the weather and ground an offensive or an air mission meets, per strategic region, as the map's own weather tables make it likely on a day of the year (an estimate, not the live weather of a province). Name `regions` (strategic region ids, as hoi4_air_regions lists them), `states` or `provinces` (mapped to their region); optional `date` (Y.M.D) or `day_of_year`, and `days` (horizon, default 30). Per region: mud chance, ground snow (none/medium/high), phenomenon chances, temperature bands, the expected modifiers (army_attack_factor, army_speed_factor, army_attack_speed_factor, breakthrough_factor, supply_factor, attrition, winter_attrition, air_mission_efficiency ...), the worst attack factor in the horizon, and when bad ground (mud more likely than not, or medium/high ground snow) clears or starts. Every number comes from map/strategicregions, common/weather.txt and the weather_* static modifiers of the running game (a mod's files win).", "inputSchema": {"type": "object", "properties": {"regions": {"type": "array", "items": {"type": "integer"}, "maxItems": 64}, "states": {"type": "array", "items": {"type": "integer"}, "maxItems": 64}, "provinces": {"type": "array", "items": {"type": "integer"}, "maxItems": 64}, "date": {"type": "string", "maxLength": 12}, "day_of_year": {"type": "integer", "minimum": 0, "maximum": 364}, "days": {"type": "integer", "minimum": 0, "maximum": 120}}, "additionalProperties": false}})
+    json!({"name": "hoi4_weather", "description": "Read-only, no input (the game's files; the date from memory unless given): the weather and ground an offensive or an air mission meets, per strategic region, as the map's own weather tables make it likely on a day of the year (an estimate, not the live weather of a province). Name `regions` (strategic region ids, as hoi4_air_regions lists them), `states` or `provinces` (mapped to their region); optional `date` (Y.M.D) or `day_of_year`, and `days` (horizon, default 30). Per region: mud chance, ground snow (none/medium/high), phenomenon chances, temperature bands, the expected modifiers (army_attack_factor, army_speed_factor, army_attack_speed_factor, breakthrough_factor, supply_factor, attrition, winter_attrition, air_mission_efficiency ...), the worst attack factor in the horizon, and when bad ground (mud more likely than not, or medium/high ground snow) clears or starts. Every number comes from map/strategicregions, common/weather.txt and the weather_* static modifiers of the running game (a mod's files win). Today's live weather (macOS 1.20): each region row's `live` {phenomenon (none, rain_light, rain_heavy, snow, blizzard, sandstorm), mud_share of its provinces, temperature_c [min, max]} and `live_provinces` for the provinces named, read from the game's weather manager as the province tooltip shows it; `live_error` says why when it cannot be read.", "inputSchema": {"type": "object", "properties": {"regions": {"type": "array", "items": {"type": "integer"}, "maxItems": 64}, "states": {"type": "array", "items": {"type": "integer"}, "maxItems": 64}, "provinces": {"type": "array", "items": {"type": "integer"}, "maxItems": 64}, "date": {"type": "string", "maxLength": 12}, "day_of_year": {"type": "integer", "minimum": 0, "maximum": 364}, "days": {"type": "integer", "minimum": 0, "maximum": 120}}, "additionalProperties": false}})
 }
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn live_weather_records_are_read_as_the_tooltip_reads_them() {
+        let mut r = vec![0u8; 0x148];
+        assert_eq!(region_phenomenon(&r).unwrap(), "none");
+        r[0x108] = 1;
+        assert_eq!(region_phenomenon(&r).unwrap(), "blizzard");
+        r[0xf0] = 1;
+        assert_eq!(region_phenomenon(&r).unwrap_err().code, "torn_read");
+        let mut p = vec![0u8; 0x168];
+        p[8..12].copy_from_slice(&281i32.to_le_bytes());
+        p[0x100..0x108].copy_from_slice(&(-350_000i64).to_le_bytes());
+        p[0x118] = 1;
+        assert_eq!(province_weather(&p, 281).unwrap(), (-3.5, true));
+        assert_eq!(province_weather(&p, 282).unwrap_err().code, "invalid_index");
+        p[0x118] = 9;
+        assert_eq!(province_weather(&p, 281).unwrap_err().code, "torn_read");
+    }
+
+    #[test]
+    fn live_weather_attaches_per_region_with_its_mud_share() {
+        let mut out = json!({"regions": [{"region": 37}]});
+        let pr: super::super::mapdata::RegionMap =
+            [(1, 37), (2, 37), (3, 38)].into_iter().collect();
+        let reg = [(37, "snow")].into_iter().collect();
+        let prov = [(1, (-2.0, true)), (2, (1.0, false)), (3, (5.0, true))]
+            .into_iter()
+            .collect();
+        attach_live(&mut out, Ok((reg, prov)), Some(&pr), &[3]);
+        assert_eq!(out["regions"][0]["live"]["phenomenon"], "snow");
+        assert_eq!(out["regions"][0]["live"]["mud_share"], 0.5);
+        assert_eq!(out["live_provinces"][0]["mud"], true);
+        let mut bad = json!({"regions": []});
+        attach_live(&mut bad, Err(Error::new("not_mapped", "x")), None, &[]);
+        assert_eq!(bad["live_error"]["code"], "not_mapped");
+    }
+
     use super::*;
 
     const REGION: &str = "strategic_region={ id=131 name=\"STRATEGICREGION_131\" provinces={ 1 2 3 }

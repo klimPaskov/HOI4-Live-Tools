@@ -251,6 +251,9 @@
   ]
  },
  "image": {
+  "0x3717c28": [
+   "launch//macos//invasion_gates.rs"
+  ],
   "0x372bec0": [
    "production_lines//output.rs"
   ]

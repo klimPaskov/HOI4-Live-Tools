@@ -283,6 +283,51 @@ pub(crate) fn group_orders(
     Ok(out)
 }
 
+/// round 31: every order of `kind` in the group at `group` (its lists and their children, depth 3) as (address, id,
+/// executing, divisions); each order's class is checked as `node` checks it.
+pub(crate) fn orders_of_kind(
+    r: &Reader<'_>,
+    image: u64,
+    group: u64,
+    kind: i32,
+) -> Result<Vec<(u64, i32, bool, usize)>> {
+    let u = ui(r)?;
+    let abi = r.string_abi();
+    let f = |mac: u64| fld(abi, &ORDER, mac);
+    let mut out = Vec::new();
+    let mut stack: Vec<(u64, usize)> = Vec::new();
+    let lists = std::iter::once(Some(u.group_orders)).chain(u.group_fallback_lists);
+    for at in lists.flatten() {
+        let (_, data, count) = r.array_header(group + at)?;
+        for index in 0..count.min(64) as u64 {
+            stack.push((r.u64(data + index * 8)?, 0));
+        }
+    }
+    while let Some((order, depth)) = stack.pop() {
+        if r.u64(order)? != image + u.order_vtable {
+            return Err(Error::new(
+                "invalid_army_type",
+                "Exact battle-plan order required",
+            ));
+        }
+        if r.i32(order + f(KIND)?)? == kind {
+            out.push((
+                order,
+                r.i32(order + f(ID)?)?,
+                r.read(order + f(EXECUTING)?, 1)?[0] != 0,
+                r.array_header(order + f(DIVISIONS)?)?.2,
+            ));
+        }
+        if depth < 3 {
+            let (_, data, count) = r.array_header(order + f(CHILDREN)?)?;
+            for index in 0..count.min(32) as u64 {
+                stack.push((r.u64(data + index * 8)?, depth + 1));
+            }
+        }
+    }
+    Ok(out)
+}
+
 /// Province id -> state id, from the game's province table.
 pub(crate) fn state_of_province(r: &Reader<'_>, image: u64, province: i32) -> Option<i32> {
     let g = crate::game::layout(r);

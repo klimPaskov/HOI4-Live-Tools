@@ -103,6 +103,7 @@ mod input_gate;
 mod intel_live;
 mod intelligence;
 mod invasion;
+mod invasion_gates;
 mod journal;
 mod kit;
 mod leader_act;
@@ -130,6 +131,7 @@ mod navalact;
 mod navalui;
 mod occupation;
 mod panelkit;
+mod pockets;
 mod politics;
 mod production;
 mod research;
@@ -1314,6 +1316,8 @@ pub fn mac_tool_list() -> Vec<Value> {
     .chain(learn_tools::tools())
     .chain(std::iter::once(doctrine_act::officer_tool()))
     .chain(std::iter::once(army_hq::tool()))
+    .chain(std::iter::once(invasion_gates::tool()))
+    .chain(std::iter::once(pockets::tool()))
     .collect()
 }
 
@@ -1338,6 +1342,8 @@ impl Commands for MacClock {
             || name == invasion::TOOL
             || name == weather::TOOL
             || name == army_hq::TOOL
+            || name == invasion_gates::TOOL
+            || name == pockets::TOOL
             || name == abilities::TOOL
             || matches!(
                 name,
@@ -2431,6 +2437,12 @@ impl MacClock {
         }
         if name == weather::TOOL {
             return weather::call(process, args);
+        }
+        if name == pockets::TOOL {
+            return pockets::call(process, args);
+        }
+        if name == invasion_gates::TOOL {
+            return invasion_gates::call(process, args);
         }
         if name == army_hq::TOOL {
             return army_hq::call(process, args);
