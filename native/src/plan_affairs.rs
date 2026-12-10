@@ -2140,11 +2140,7 @@ fn declare_wait_window(
     members.push(target.to_string());
     let named = list(plan, "operations")
         .iter()
-        .filter(|op| {
-            strings(op, "enemies")
-                .iter()
-                .any(|e| members.contains(e))
-        })
+        .filter(|op| strings(op, "enemies").iter().any(|e| members.contains(e)))
         .filter_map(|op| {
             let days = op["planning_gate"]["max_wait_days"]
                 .as_i64()
@@ -2153,8 +2149,14 @@ fn declare_wait_window(
         })
         .min();
     let (mut end, mut by) = match named {
-        Some((wait, op)) => (start + wait, format!("the plan's bound: {op} waits {} days", wait / DAY)),
-        None => (start + OP_DECLARE_WAIT, format!("at most {} days", OP_DECLARE_WAIT / DAY)),
+        Some((wait, op)) => (
+            start + wait,
+            format!("the plan's bound: {op} waits {} days", wait / DAY),
+        ),
+        None => (
+            start + OP_DECLARE_WAIT,
+            format!("at most {} days", OP_DECLARE_WAIT / DAY),
+        ),
     };
     let want = format!("at_war_with:{target}");
     for c in list(plan, "checkpoints") {
