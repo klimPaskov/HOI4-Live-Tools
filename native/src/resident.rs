@@ -31,6 +31,20 @@ pub const WATCH_PERIOD: std::time::Duration = std::time::Duration::from_millis(3
 #[derive(Default)]
 pub struct Watcher {
     tick: u64,
+    /// Periods passed over while an executor step ran (see [`watch_due`]).
+    held: u64,
+}
+
+/// While an executor step runs, the watcher samples once in this many periods (about 3 s): its
+/// reads go through the same game lock as the step's, and the step is the feed's consumer.
+pub const IN_STEP_EVERY: u64 = 10;
+
+/// Whether the watcher samples now: always outside an executor step, once in IN_STEP_EVERY
+/// periods during one. J2e (11 Dec 2026): the watcher's 4-8 reads every 300 ms ran beside a
+/// 61-second step whose own reads waited behind them (hoi4_supply 390 ms a call in the step's
+/// timing against 50-90 ms on the server; 35 of them, 13.7 s). Pure.
+pub fn watch_due(in_step: bool, held: u64) -> bool {
+    !in_step || held + 1 >= IN_STEP_EVERY
 }
 impl Watcher {
     /// One sample of the own situation into the change feed: cheap reads every sample,
@@ -38,6 +52,11 @@ impl Watcher {
     pub fn sample(&mut self, server: &Server, commands: &dyn crate::protocol::Commands) {
         use crate::watch::{feed, Compact, Limits, Reads};
         use serde_json::json;
+        if !watch_due(crate::autopilot::autopilot().in_step(), self.held) {
+            self.held += 1;
+            return;
+        }
+        self.held = 0;
         let tick = self.tick;
         let read = |name: &str, args: serde_json::Value| read_tool(server, commands, name, args);
         // Army threats and own-province control every 10th sample (about 3 s): they read the
@@ -308,5 +327,24 @@ mod autopilot_stop_tests {
         ] {
             assert!(super::autopilot_stops_on(code), "{code}");
         }
+    }
+}
+
+#[cfg(test)]
+mod watch_tests {
+    use super::*;
+
+    #[test]
+    fn j2e_the_watcher_gives_way_to_an_executor_step() {
+        assert!(watch_due(false, 0));
+        let sampled = (0..30u64)
+            .scan(0u64, |held, _| {
+                let due = watch_due(true, *held);
+                *held = if due { 0 } else { *held + 1 };
+                Some(due)
+            })
+            .filter(|d| *d)
+            .count();
+        assert_eq!(sampled, 3, "once in {IN_STEP_EVERY} periods during a step");
     }
 }

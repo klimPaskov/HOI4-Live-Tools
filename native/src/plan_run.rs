@@ -656,7 +656,9 @@ fn tick_read_fresh(name: &str) -> Duration {
 /// The land reads that cost the most, shared as long as the economy's in a tick (a land order still
 /// forgets them, see [`read_survives`]): J2c (10 Dec 2026) read hoi4_wars 199 times in 22 runs at
 /// 375 ms each, 75 of the executor's 274 wall seconds, about 9 times a tick.
-const SLOW_LAND_READS: [&str; 1] = ["hoi4_wars"];
+/// J2e (11 Dec 2026): one 61-second tick read hoi4_supply 35 times (13.7 s) and hoi4_states 54
+/// times (11.9 s): shared for TICK_SLOW_FRESH too.
+const SLOW_LAND_READS: [&str; 3] = ["hoi4_wars", "hoi4_supply", "hoi4_states"];
 /// Reads that are never shared: the change feed and the date stop's state.
 const TICK_UNSHARED_READS: [&str; 3] = ["hoi4_observe", "hoi4_wait_change", "hoi4_date_stop"];
 /// Memory reads an order cannot move, whatever it is: the map's province graph.
@@ -27072,6 +27074,10 @@ fn save_memory(state: &mut State, path: &Path, now: GameHour) {
     }
 }
 
+/// A tick that kept the executor this long is slow: the spectator camera waits for a quick one
+/// (a camera move back costs 5-15 s of game time; resident.rs SLOW_STEP logs such steps).
+const CAMERA_AFTER_TICK: Duration = Duration::from_secs(5);
+
 /// Run the plan for up to `seconds`, returning early when an event needs the
 /// model's choice or the runner must stop (peace conference). The plan file is
 /// read before every tick, so changes apply at once.
@@ -27142,10 +27148,14 @@ pub fn run(
             inner: tools,
             seen: Default::default(),
         };
+        let tick_began = std::time::Instant::now();
         let step = tick(state, &shared, &plan, lease, now);
         // the camera returns once a burst of acting ticks is over (or the run yields), never
-        // between two orders of the burst
-        if !matches!(step, Ok(Tick::Acted(_))) {
+        // between two orders of the burst, and never after a slow tick (J2e, 11 Dec 2026: a
+        // 46-second tick formed an army by mouse, which moved the view, and the camera's way back
+        // took another 15 s of game time at speed 3): it waits for a quick tick
+        let camera_ok = tick_began.elapsed() < CAMERA_AFTER_TICK;
+        if !matches!(step, Ok(Tick::Acted(_))) && camera_ok {
             spectator_step(tools, &plan, lease, now);
         }
         if state.persist.restored {
@@ -27198,7 +27208,9 @@ pub fn run(
                 // (w17: plan runs held the broker 63% of the wall time, 4 s sleeps included).
                 // After 3 s of work the run returns so the next caller gets the input.
                 if start.elapsed() >= RUN_YIELD {
-                    spectator_step(tools, &plan, lease, now);
+                    if camera_ok {
+                        spectator_step(tools, &plan, lease, now);
+                    }
                     break json!("yield");
                 }
                 Duration::ZERO

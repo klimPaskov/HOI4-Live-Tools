@@ -381,7 +381,12 @@ const DECLARE_TAIL: GameHour = 30 * 24;
 /// speed 3 on 04.03 (the date 04.09 six days off), the next step ran 61 s, 11 game days at speed
 /// 3, and the next tick found Denmark and Norway due on 04.15.
 pub(super) fn declare_lead(state: &State) -> GameHour {
-    let longest = state
+    step_span(state, 3).clamp(DECLARE_LEAD, DECLARE_LEAD_MAX)
+}
+
+/// The real seconds of the executor's longest action of the last week (`Round::work_days`).
+fn longest_step_secs(state: &State) -> f64 {
+    state
         .round
         .work_days
         .iter()
@@ -389,10 +394,59 @@ pub(super) fn declare_lead(state: &State) -> GameHour {
         .take(7)
         .map(|(_, s)| *s)
         .filter(|s| s.is_finite())
-        .fold(0.0_f64, f64::max);
-    let span = (longest * 1000.0 / day_ms(state, 3) * 24.0).ceil() as GameHour;
-    span.clamp(DECLARE_LEAD, DECLARE_LEAD_MAX)
+        .fold(0.0_f64, f64::max)
 }
+
+/// The game hours the longest recent action spans at game speed `speed` (1-5).
+pub(super) fn step_span(state: &State, speed: i64) -> GameHour {
+    (longest_step_secs(state) * 1000.0 / day_ms(state, speed) * 24.0).ceil() as GameHour
+}
+
+/// THE STEP'S SPAN BOUNDS THE SPEED (coordinator 9, 11 Dec 2026, after J2e: one 61-second step
+/// ran 04.02 to 04.14 at speed 3): every dated piece of work (a declaration, a pocket, own soil)
+/// is seen once a step, so a step may span at most a game day. The highest speed at or under
+/// `game` at which the longest recent step spans a game day or less, never under the plan's
+/// `speed.floor` (default 2); with the reason when it lowers.
+pub(super) fn span_bound(
+    state: &State,
+    plan: &Value,
+    game: i64,
+    phase: &str,
+    now: GameHour,
+) -> (i64, Option<String>) {
+    // the wait and far phases run minor picks through 4 and 5 by design (owner, 4 Dec 2026);
+    // dated work is war and peace work
+    if !matches!(phase, "war" | "peace") {
+        return (game, None);
+    }
+    let recent = state
+        .round
+        .work_days
+        .iter()
+        .filter(|(d, s)| *d >= now / 24 - SPAN_DAYS && s.is_finite())
+        .map(|(_, s)| *s)
+        .fold(0.0_f64, f64::max);
+    let span = |speed: i64| (recent * 1000.0 / day_ms(state, speed) * 24.0).ceil() as GameHour;
+    let floor = plan["speed"]["floor"]
+        .as_i64()
+        .filter(|f| (1..=5).contains(f))
+        .unwrap_or(2);
+    let mut speed = game;
+    while speed > floor && span(speed) > 24 {
+        speed -= 1;
+    }
+    (speed < game)
+        .then(|| {
+            format!(
+            "; one step of {recent:.0} s spans {} game hours at speed {game}: speed {speed} ({} game hours a step)",
+            span(game),
+            span(speed)
+        )
+        })
+        .map_or((game, None), |why| (speed, Some(why)))
+}
+/// The game days of steps `span_bound` weighs.
+const SPAN_DAYS: GameHour = 3;
 /// The longest lead `declare_lead` gives (game hours).
 const DECLARE_LEAD_MAX: GameHour = 14 * 24;
 
@@ -676,7 +730,7 @@ pub(super) fn step(
             state.done.insert("spdw:changed_real".into(), real);
         }
     }
-    let game = wanted(plan, phase);
+    let (game, slowed) = span_bound(state, plan, wanted(plan, phase), phase, now);
     let want = game - 1;
     let set = phase_set(state);
     let human = state.done.contains_key("spd:human");
@@ -704,6 +758,7 @@ pub(super) fn step(
             }
         ),
     };
+    let against = against + slowed.as_deref().unwrap_or("");
     let mut decision = decide(current, paused, want, set, human, before);
     // the run's own player set this speed through the server (an unpause at its brief's speed):
     // an agent of the system, not a human at the keyboard; the rule's speed again (t1939m,
@@ -835,6 +890,30 @@ mod tests {
         // never past the cap
         state.round.work_day(start + 24, 1000.0);
         assert_eq!(declare_lead(&state), DECLARE_LEAD_MAX);
+    }
+
+    /// J2e (11 Dec 2026): the step of 04.02.13 kept the executor 61 s, 11 game days at speed 3
+    /// (spdw:dayms:3 5485): the rule asks for the lower speed and says why; a 2-second step
+    /// leaves the phase's speed.
+    #[test]
+    fn j2e_a_step_spanning_more_than_a_game_day_lowers_the_speed() {
+        let mut state = State::default();
+        state.done.insert("spdw:dayms:3".into(), 5485);
+        let start = super::super::date_hour("1940.4.2").unwrap();
+        state.round.work_day(start, 2.0);
+        let at = start + 11;
+        assert_eq!(span_bound(&state, &json!({}), 3, "peace", at), (3, None));
+        state.round.work_day(start, 61.4);
+        let (speed, why) = span_bound(&state, &json!({}), 3, "peace", at);
+        assert_eq!(speed, 2);
+        assert!(why.unwrap().contains("spans 269 game hours at speed 3"));
+        // the plan's floor; the wait phase's minor picks; a step older than SPAN_DAYS
+        assert_eq!(
+            span_bound(&state, &json!({"speed": {"floor": 3}}), 3, "peace", at).0,
+            3
+        );
+        assert_eq!(span_bound(&state, &json!({}), 4, "wait", at).0, 4);
+        assert_eq!(span_bound(&state, &json!({}), 3, "peace", at + 5 * 24).0, 3);
     }
 
     fn wars(enemies: &[&str], borders: &[&str]) -> Value {

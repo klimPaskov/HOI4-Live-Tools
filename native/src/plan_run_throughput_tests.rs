@@ -316,6 +316,9 @@ fn the_snapshot_is_shared_and_an_order_forgets_only_what_its_family_moves() {
     // J2c: the wars read, 375 ms and about 9 times a tick, is shared as long (a land order still
     // forgets it)
     assert_eq!(tick_read_fresh("hoi4_wars"), TICK_SLOW_FRESH);
+    // J2e: hoi4_supply x35 and hoi4_states x54 in one tick
+    assert_eq!(tick_read_fresh("hoi4_supply"), TICK_SLOW_FRESH);
+    assert_eq!(tick_read_fresh("hoi4_states"), TICK_SLOW_FRESH);
     assert_eq!(tick_read_fresh("hoi4_events"), TICK_READ_FRESH);
 }
 

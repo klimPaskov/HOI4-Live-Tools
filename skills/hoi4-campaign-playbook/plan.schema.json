@@ -1203,6 +1203,7 @@
             "war": {"type": "integer", "minimum": 1, "maximum": 3},
             "wait": {"type": "integer", "minimum": 1, "maximum": 4},
             "far": {"type": "integer", "minimum": 1, "maximum": 5},
+            "floor": {"type": "integer", "minimum": 1, "maximum": 5, "description": "the lowest speed the step-span bound may ask for (default 2): in the war and peace phases, while the executor's longest step of the last 3 game days spans more than a game day at the phase's speed, the rule asks for the highest speed at or above the floor at which it spans a day or less, and says so (plan_speed.rs span_bound)"},
             "alone": {"type": "boolean", "description": "no human is in the game (an unattended harness): only then may the rule set speed 5; default false (a human may be present: only the human chooses 5)"}
           }
         }
