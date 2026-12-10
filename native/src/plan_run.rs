@@ -7447,7 +7447,8 @@ fn stage_step(
                     let take = mine.len().min(main_left);
                     main_left -= take;
                     let mut batches: BTreeMap<i64, Vec<String>> = BTreeMap::new();
-                    batches.insert(s.vp, mine[..take].to_vec());
+                    let aim = s.aim.get(a).copied().unwrap_or(s.vp);
+                    batches.insert(aim, mine[..take].to_vec());
                     for id in &mine[take..] {
                         let p = if s.secondary.is_empty() {
                             s.vp
@@ -7531,7 +7532,7 @@ fn stage_step(
                         .map(|(_, d)| d.clone())
                         .collect();
                     let args = json!({"army": a, "state_id": target, "divisions": batch,
-                        "province_id": s.vp});
+                        "province_id": s.aim.get(a).copied().unwrap_or(s.vp)});
                     let (ok, w) = state.act(tools, lease, "hoi4_army_move", args.clone(), "om")?;
                     if ok {
                         for id in &batch {
@@ -7612,7 +7613,9 @@ fn in_battle(
     let mut theirs = 0.0;
     for b in list(&read, "list") {
         let p = b["province"].as_i64();
-        if !p.is_some_and(|p| p == s.vp || s.secondary.contains(&p)) {
+        if !p.is_some_and(|p| {
+            p == s.vp || s.secondary.contains(&p) || s.aim.values().any(|x| *x == p)
+        }) {
             continue;
         }
         let (mine, other) = if text(&b["our_side"]) == "defender" {
@@ -8121,6 +8124,7 @@ fn strike_on(
             group: vec![next],
             entries: Vec::new(),
             secondary: Vec::new(),
+            aim: HashMap::new(),
             divisions: Vec::new(),
             need,
             counted,
@@ -9517,6 +9521,100 @@ fn retake(
                 // all at once: the divisions stage there first (`stage_step` sends the attack)
                 let (entries, secondary, prov_state) =
                     strike_ground(tools, r, &graph, &reach_read, target, vp);
+                // F50 (w24e1/e2: Armee West Nord staged on 9388, which it reaches only through
+                // 61, and attacked 321 piecemeal): each giving army attacks from its own
+                // direction: from where its divisions stand, over ground the enemy does not
+                // hold (the province graph of their states, the target's and the lost
+                // group's), the nearest own provinces touching the target's enemy-held ones;
+                // it attacks the one of those nearest the target province from each of them.
+                // An army reaching none does not give: a finding, not a march through the enemy
+                let directions: HashMap<String, Option<(i64, Vec<i64>)>> = {
+                    let at: HashMap<&str, (i64, i64)> = list(&supply, "divisions")
+                        .iter()
+                        .filter_map(|d| {
+                            let p = d["province_id"].as_i64()?;
+                            Some((d["id"].as_str()?, (p, d["state_id"].as_i64()?)))
+                        })
+                        .collect();
+                    let mut states: Vec<i64> = gives
+                        .values()
+                        .flatten()
+                        .filter_map(|id| at.get(id.as_str()).map(|x| x.1))
+                        .chain(entries.iter().filter_map(|p| prov_state.get(p).copied()))
+                        .chain(group.iter().copied())
+                        .collect();
+                    states.sort_unstable();
+                    states.dedup();
+                    let walk = if entries.is_empty() {
+                        Value::Null
+                    } else {
+                        tools
+                            .call("hoi4_province_graph", &json!({"states": states}))
+                            .unwrap_or(Value::Null)
+                    };
+                    // the enemy-held ground: the lost group's provinces others control and
+                    // every province of a hostile country's bordering states
+                    let hostile: HashSet<i64> = list(r.wars, "borders")
+                        .iter()
+                        .filter(|b| b["hostile"] == json!(true))
+                        .flat_map(|b| ints(&b["neighbour_states"]))
+                        .collect();
+                    let enemy: HashSet<i64> = match aims.get(&target).cloned().flatten() {
+                        Some(v) if !v.is_empty() => v.into_iter().collect(),
+                        _ => secondary.iter().copied().chain([vp]).collect(),
+                    };
+                    let mut blocked: HashSet<i64> = group
+                        .iter()
+                        .filter_map(|s| aims.get(s).cloned().flatten())
+                        .flatten()
+                        .chain(enemy.iter().copied())
+                        .collect();
+                    blocked.extend(list(&walk, "provinces").iter().filter_map(|x| {
+                        let st = x["state_id"].as_i64()?;
+                        hostile
+                            .contains(&st)
+                            .then(|| x["province"].as_i64())
+                            .flatten()
+                    }));
+                    if list(&walk, "provinces").is_empty() {
+                        HashMap::new()
+                    } else {
+                        gives
+                            .iter()
+                            .map(|(a, ids)| {
+                                // where its divisions stand, and the own provinces of its
+                                // reach row's path when that path crosses no enemy ground
+                                // (the walked graph holds only the states named above)
+                                let route = list(&reach_read, "armies")
+                                    .iter()
+                                    .find(|x| text(&x["army"]) == a.as_str())
+                                    .filter(|x| {
+                                        x["land_route"] != json!(false)
+                                            && list(&x["path"], "crosses").is_empty()
+                                    })
+                                    .map(|x| ints(&x["path"]["provinces"]));
+                                let unknown = route.as_ref().is_some_and(|p| p.is_empty());
+                                let path = route.unwrap_or_default();
+                                let starts: Vec<i64> = ids
+                                    .iter()
+                                    .filter_map(|id| at.get(id.as_str()).map(|x| x.0))
+                                    .chain(path.into_iter().filter(|p| !blocked.contains(p)))
+                                    .collect();
+                                (
+                                    a.clone(),
+                                    plan_oblige::army_direction(
+                                        &walk, &starts, &blocked, &enemy, vp,
+                                    ),
+                                    unknown,
+                                )
+                            })
+                            // a reach row naming an own-ground route without its provinces
+                            // is not judged here (the strike's entries stand)
+                            .filter(|(_, d, unknown)| d.is_some() || !unknown)
+                            .map(|(a, d, _)| (a, d))
+                            .collect()
+                    }
+                };
                 // F43 (coordinator 9, 04:45) STAGE ONLY WHEN IT PAYS: the hours until the sized
                 // share stands on the entry provinces, from the divisions' measured march pace
                 // (province changes seen in the last game day; unmeasured: the plan's hours a
@@ -9618,6 +9716,27 @@ fn retake(
                     if ids.is_empty() {
                         continue;
                     }
+                    let (aim, mine) = match directions.get(&a) {
+                        None => (vp, Vec::new()),
+                        Some(None) => {
+                            said.push(format!(
+                                "finding: {a} reaches no province touching the enemy in \
+                                 {target} over own ground: it does not give to this strike"
+                            ));
+                            continue;
+                        }
+                        Some(Some((aim, from))) => (*aim, from.clone()),
+                    };
+                    let from = if mine.is_empty() {
+                        String::new()
+                    } else {
+                        format!(" from {mine:?}")
+                    };
+                    let mine = if mine.is_empty() {
+                        entries.clone()
+                    } else {
+                        mine
+                    };
                     release_from_operation(state, &a, now);
                     if stage {
                         let (moved, line, deferred) = stage_moves(
@@ -9626,11 +9745,11 @@ fn retake(
                             lease,
                             &a,
                             &ids,
-                            &entries,
+                            &mine,
                             &prov_state,
                             &supply,
                         )?;
-                        said.push(line);
+                        said.push(format!("{a} attacks {aim}{from}: {line}"));
                         if !moved.is_empty() {
                             for id in &moved {
                                 state.oblige.garrison.insert(id.clone(), sg.clone());
@@ -9657,6 +9776,7 @@ fn retake(
                                     group: sg.clone(),
                                     entries: entries.clone(),
                                     secondary: secondary.clone(),
+                                    aim: HashMap::new(),
                                     divisions: Vec::new(),
                                     need,
                                     counted,
@@ -9674,6 +9794,7 @@ fn retake(
                                     air_retried: false,
                                 }
                             });
+                            s.aim.insert(a.clone(), aim);
                             s.need = need;
                             s.counted = counted;
                             s.divisions
@@ -9688,12 +9809,12 @@ fn retake(
                         }
                         continue;
                     }
-                    let args =
-                        json!({"army": a, "state_id": target, "divisions": ids, "province_id": vp});
+                    let args = json!({"army": a, "state_id": target, "divisions": ids,
+                        "province_id": aim});
                     let (ok, w) = state.act(tools, lease, "hoi4_army_move", args.clone(), "om")?;
                     let after = move_followup(state, tools, lease, &args, &supply)?;
                     said.push(format!(
-                        "strike {a} -> {vp} ({} divisions): {ok} {w}{}",
+                        "strike {a} -> {aim}{from} ({} divisions): {ok} {w}{}",
                         ids.len(),
                         if after.is_empty() {
                             String::new()
@@ -9923,7 +10044,7 @@ fn retake(
                 state
                     .oblige
                     .issued
-                    .insert(*s, line.chars().take(400).collect());
+                    .insert(*s, line.chars().take(480).collect());
             }
             if let Some((_, o)) = state.oblige.offered.remove(&duty.id) {
                 state.oblige.acted_offer.insert(duty.id.clone(), o);

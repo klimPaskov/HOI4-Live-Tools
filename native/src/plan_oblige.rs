@@ -151,6 +151,101 @@ pub(super) struct SentTo {
     pub(super) reported: bool,
 }
 
+/// F50: an army's direction onto a strike's target state. From the provinces its divisions stand
+/// on, walked over provinces not `blocked` (the enemy-held ones), the nearest of them touching an
+/// `enemy` province (and those one step farther) are its front; it attacks the enemy province
+/// they touch with the fewest steps to `vp` (`vp` itself first, then the one most of them touch),
+/// from each front province touching it. None: it reaches no enemy province over own ground.
+/// Pure.
+pub(super) fn army_direction(
+    graph: &Value,
+    starts: &[i64],
+    blocked: &std::collections::HashSet<i64>,
+    enemy: &std::collections::HashSet<i64>,
+    vp: i64,
+) -> Option<(i64, Vec<i64>)> {
+    let mut nb: HashMap<i64, Vec<i64>> = HashMap::new();
+    for r in graph["provinces"].as_array().into_iter().flatten() {
+        let Some(p) = r["province"].as_i64() else {
+            continue;
+        };
+        for b in r["borders"].as_array().into_iter().flatten() {
+            if b["special"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .any(|x| x["kind"] == json!("impassable"))
+            {
+                continue;
+            }
+            if let Some(q) = b["province"].as_i64() {
+                nb.entry(p).or_default().push(q);
+                nb.entry(q).or_default().push(p);
+            }
+        }
+    }
+    let mut dist: HashMap<i64, usize> = HashMap::new();
+    let mut queue: std::collections::VecDeque<i64> = std::collections::VecDeque::new();
+    for s in starts {
+        if !blocked.contains(s) && dist.insert(*s, 0).is_none() {
+            queue.push_back(*s);
+        }
+    }
+    while let Some(p) = queue.pop_front() {
+        let d = dist[&p];
+        for q in nb.get(&p).into_iter().flatten() {
+            if !blocked.contains(q) && !dist.contains_key(q) {
+                dist.insert(*q, d + 1);
+                queue.push_back(*q);
+            }
+        }
+    }
+    let touches = |p: i64| -> Vec<i64> {
+        let mut t: Vec<i64> = nb
+            .get(&p)
+            .into_iter()
+            .flatten()
+            .copied()
+            .filter(|q| enemy.contains(q))
+            .collect();
+        t.sort_unstable();
+        t.dedup();
+        t
+    };
+    let near = dist
+        .iter()
+        .filter(|(p, _)| !touches(**p).is_empty())
+        .map(|(_, d)| *d)
+        .min()?;
+    let front: Vec<i64> = dist
+        .iter()
+        .filter(|(p, d)| **d <= near + 1 && !touches(**p).is_empty())
+        .map(|(p, _)| *p)
+        .collect();
+    let to_vp = province_steps(graph, vp, 64);
+    let mut aims: Vec<i64> = front.iter().flat_map(|p| touches(*p)).collect();
+    aims.sort_unstable();
+    aims.dedup();
+    let count = |e: i64| front.iter().filter(|p| touches(**p).contains(&e)).count();
+    let aim = aims.into_iter().min_by_key(|e| {
+        (
+            if *e == vp {
+                0
+            } else {
+                to_vp.get(e).copied().unwrap_or(usize::MAX)
+            },
+            usize::MAX - count(*e),
+            *e,
+        )
+    })?;
+    let mut from: Vec<i64> = front
+        .into_iter()
+        .filter(|p| touches(*p).contains(&aim))
+        .collect();
+    from.sort_unstable();
+    Some((aim, from))
+}
+
 /// Province steps from `from` to every province of the graph read (borders, impassable left
 /// out), at most `limit` steps. Pure.
 pub(super) fn province_steps(graph: &Value, from: i64, limit: usize) -> HashMap<i64, usize> {
@@ -326,6 +421,8 @@ pub(super) struct Staging {
     pub entries: Vec<i64>,
     /// the state's other enemy-held provinces touching our ground (the width)
     pub secondary: Vec<i64>,
+    /// F50: each army's own attack province (its direction), else `vp`
+    pub aim: HashMap<String, i64>,
     /// (army, division id)
     pub divisions: Vec<(String, String)>,
     pub need: f64,

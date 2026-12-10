@@ -4134,6 +4134,85 @@ mod gate {
         }
     }
 
+    /// F50 (coordinator 9, 06:23; w24e1/e2: Armee West Nord staged on 9388, which it reaches
+    /// only through 61): each giving army attacks from its own direction over own ground. On L3
+    /// Armee West Nord, standing on 11331, attacks 11305 from 9320 and 11331 (not 321 from
+    /// 9388); standing in 62 it attacks 321 from 9388; standing on enemy-held 293 it reaches no
+    /// province touching the enemy over own ground: a finding, and it does not give.
+    #[test]
+    fn f50_each_army_attacks_from_its_own_direction_over_own_ground() {
+        let run = |at: Option<(i64, i64)>| {
+            let (m, _, _) = ticks_filled(
+                W18B,
+                &move |m: &mut Moment| {
+                    w23l3_bed(m);
+                    if let Some((p, st)) = at {
+                        // the reach read of the moment: its way from 293, all enemy-held
+                        for (t, _, body) in m.tools.reads.iter_mut() {
+                            if t != "hoi4_reach" || p != 293 {
+                                continue;
+                            }
+                            for s in body["states"].as_array_mut().into_iter().flatten() {
+                                for r in s["armies"].as_array_mut().into_iter().flatten() {
+                                    if r["army"] == json!("Armee West Nord") {
+                                        r["path"]["provinces"] = json!([293, 321]);
+                                    }
+                                }
+                            }
+                        }
+                        set_rows(m, &|d| {
+                            if d["army"] == json!("Armee West Nord") {
+                                d["province_id"] = json!(p);
+                                d["state_id"] = json!(st);
+                            }
+                        });
+                    }
+                },
+                0,
+                LIVE_L0D_EVERY,
+            );
+            let onto: Vec<(String, i64)> = m
+                .tools
+                .sent("hoi4_army_move")
+                .iter()
+                .filter(|a| a["state_id"] == json!(61))
+                .map(|a| {
+                    (
+                        text(&a["army"]).to_string(),
+                        a["province_id"].as_i64().unwrap_or(0),
+                    )
+                })
+                .collect();
+            let line: String = m
+                .outcomes()
+                .iter()
+                .map(|r| text(&r["reason"]).to_string())
+                .filter(|r| r.contains("own soil 61: strike"))
+                .collect();
+            (onto, line)
+        };
+        let (onto, line) = run(None);
+        assert!(
+            onto == vec![("Armee West Nord".to_string(), 11305)]
+                && line.contains("Armee West Nord -> 11305 from [9320, 11331]"),
+            "{onto:?}\n{line}"
+        );
+        let (onto, line) = run(Some((3340, 62)));
+        assert!(
+            onto.iter()
+                .any(|x| *x == ("Armee West Nord".to_string(), 321))
+                && line.contains("Armee West Nord -> 321 from [9388]"),
+            "{onto:?}\n{line}"
+        );
+        let (onto, line) = run(Some((293, 61)));
+        assert!(
+            !onto.iter().any(|(a, _)| a == "Armee West Nord")
+                && line.contains("finding: Armee West Nord reaches no province touching the enemy")
+                && !onto.is_empty(),
+            "{onto:?}\n{line}"
+        );
+    }
+
     /// D15a (coordinator 9, 05:26; bed L3: two enemy divisions walked from 61 into empty 62,
     /// which was then lost): in the strike decision's tick each own state bordering the lost
     /// group that holds no division of ours (59 and 62) gets a screen sent onto its province
