@@ -187,6 +187,58 @@ class Behaviour(unittest.TestCase):
         self.assertEqual(rep["metrics"]["pol.pp"]["nulls"], 2)
         self.assertEqual(rep["metrics"]["pol.stability"]["nulls"], 1)
 
+    def test_a_run_without_watcher_takes_its_tag_from_input_json(self):
+        # a run driven by a script has no snapshots and no run_spec: the broker's input.json names the player
+        shutil.rmtree(os.path.join(self.run, "state"))
+        if os.path.exists(os.path.join(self.run, "run_spec.json")):
+            os.remove(os.path.join(self.run, "run_spec.json"))
+        with self.assertRaises(Exception):
+            import_run(self.conn, self.run)
+        with open(os.path.join(self.run, "input.json"), "w") as f:
+            json.dump({"controller": "invented", "player": "QRV"}, f)
+        rep = import_run(self.conn, self.run)
+        self.assertEqual((rep["player"], rep["snapshots"], rep["clean"]), ("QRV", 0, False))
+
+    def test_origin_save_runtime_and_call_errors(self):
+        saves = os.path.join(self.run, "userdata", "save games")
+        os.makedirs(saves)
+        with open(os.path.join(saves, "QRV_bed.hoi4"), "wb") as f:
+            f.write(b"HOI4txt\ninvented=1\n")
+        with open(os.path.join(self.run, "userdata", "continue_game.json"), "w") as f:
+            f.write('{\n\t"title":\t"bed",\n\t"filename":\t"QRV_bed.hoi4"\n}')
+        with open(os.path.join(self.run, "hoi4-live-native"), "wb") as f:
+            f.write(b"invented runtime")
+        with open(os.path.join(self.run, "calls.jsonl"), "a") as f:
+            f.write(json.dumps({"utc": 1.0, "tool": "hoi4_army_move", "isError": True, "source": "player",
+                                "body": {"error": {"code": "province_unreachable", "message": "x"}}}) + "\n")
+            f.write(json.dumps({"utc": 2.0, "tool": "hoi4_army_move", "isError": True, "body": "not json"}) + "\n")
+            f.write(json.dumps({"utc": 3.0, "tool": "hoi4_overview", "isError": False, "body": {}}) + "\n")
+        rep = import_run(self.conn, self.run)
+        sha = __import__("hashlib").sha256(b"HOI4txt\ninvented=1\n").hexdigest()
+        self.assertEqual(rep["origin_save"]["sha256"], sha)
+        self.assertFalse(rep["origin_save"]["edited"])
+        self.assertEqual(self.conn.execute("SELECT origin_save_sha256 FROM session").fetchone()[0], sha)
+        kinds = dict(self.conn.execute("SELECT kind, path FROM source WHERE kind IN ('origin_save','runtime')"))
+        self.assertEqual(kinds, {"origin_save": "origin:QRV_bed.hoi4", "runtime": "hoi4-live-native"})
+        self.assertEqual(rep["call_errors"], {"province_unreachable": 1, "unknown": 1})
+        self.assertEqual(sorted(r[0] for r in self.conn.execute("SELECT summary FROM event WHERE kind='call.error'")),
+                         ["hoi4_army_move province_unreachable", "hoi4_army_move unknown"])
+
+    def test_an_edited_origin_save_makes_the_run_unclean(self):
+        saves = os.path.join(self.run, "userdata", "save games")
+        os.makedirs(saves)
+        with open(os.path.join(saves, "EDITED_QRV_bed_1.hoi4"), "wb") as f:
+            f.write(b"HOI4txt\ninvented=1\n# hoi4_live save_edit v1 {}\n")
+        with open(os.path.join(self.run, "userdata", "continue_game.json"), "w") as f:
+            json.dump({"filename": "EDITED_QRV_bed_1.hoi4"}, f)
+        rep = import_run(self.conn, self.run)
+        self.assertTrue(rep["origin_save"]["edited"])
+        self.assertEqual((rep["clean"], rep["edited_saves"]), (False, ["EDITED_QRV_bed_1.hoi4"]))
+        # an unreadable continue_game.json is no origin and no failure
+        with open(os.path.join(self.run, "userdata", "continue_game.json"), "w") as f:
+            f.write("{broken")
+        self.assertNotIn("origin_save", import_run(self.conn, self.run))
+
     def test_failed_import_writes_nothing(self):
         with mock.patch.object(store, "put_points", side_effect=RuntimeError("disk full")):
             with self.assertRaises(RuntimeError):
