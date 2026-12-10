@@ -139,6 +139,15 @@ pub(super) fn by_urgency(duties: &mut [Duty], wars: &Value) {
 const DEFAULT_HIGH_DAYS: i64 = 2;
 const DEFAULT_MEDIUM_DAYS: i64 = 7;
 
+/// D17: a lost group's temporary army (the containment's divisions detached from armies whose
+/// area defence would take them back).
+#[derive(Clone, Debug, Default)]
+pub(super) struct TempArmy {
+    pub(super) name: String,
+    pub(super) home: std::collections::BTreeMap<String, Vec<String>>,
+    pub(super) fronted: bool,
+}
+
 /// D15b: where an own-soil order sent a named division and how near it came.
 #[derive(Clone, Debug, Default)]
 pub(super) struct SentTo {
@@ -382,6 +391,17 @@ pub(super) struct Oblige {
     /// (the operation's current step), the battle's engaged and reserve of ours, and the game
     /// hour that row was last said (once a game day)
     pub(super) fighting_for: HashMap<i64, (i64, usize, usize, GameHour)>,
+    /// F58 (c): each strike state's holding rule as said at the strike decision (whole)
+    pub(super) holding: HashMap<i64, String>,
+    /// F59: each running strike's state whose unreadiness woke the player, and when (one wake a
+    /// strike; a new strike on the state wakes again)
+    pub(super) unready_woke: HashMap<i64, GameHour>,
+    /// L1 air (coordinator 9, 06:53): each (target state, mission) whose mission answer's
+    /// reach said no named wing reaches it and no base would: the finding said, and when
+    pub(super) air_no_base: HashMap<(i64, String), GameHour>,
+    /// D17: each lost group's temporary army (by its lost state): its name and, per home army,
+    /// the divisions detached into it (returned when the state is ours again)
+    pub(super) temp_armies: HashMap<i64, TempArmy>,
     /// F53: each lost state whose strike's readiness was last judged, and when
     pub(super) ready_said: HashMap<i64, GameHour>,
     /// L1 sequel: each strike state that is ours again and its strike's (army, division), for
@@ -389,6 +409,9 @@ pub(super) struct Oblige {
     pub(super) flipped: Vec<(i64, Vec<(String, String)>)>,
     /// F54: each army whose own front was refused, and why (not asked again)
     pub(super) front_refused: HashMap<String, String>,
+    /// F57: each (army, tool) an operation order was refused for: (the typed code, the army's
+    /// orders then, the game hour); not sent again unchanged within a game day
+    pub(super) op_refused: HashMap<(String, String), (String, String, GameHour)>,
     /// D15b: each division a hold took off its standing order: (army, order id)
     pub(super) unassigned: HashMap<String, (String, i64)>,
     /// F54: each army's front_states as the server named them (army_group_not_army)
@@ -634,6 +657,11 @@ pub(super) fn takes_back(
     args: &Value,
 ) -> Option<String> {
     let army = args["army"].as_str()?;
+    // F58 (b) (coordinator 9, 07:00; bridge f14c459d): a front for named divisions takes only
+    // those off their order, the rest of the army keeps its own: not army-wide
+    if name == "hoi4_army_front" && args["divisions"].as_array().is_some_and(|d| !d.is_empty()) {
+        return None;
+    }
     // F40 (b) (w20b: at day 7.2, with the strike on 763 running, a front on 763, an offensive
     // on 188 and an execute went to Armee Nord and took its strike divisions): an army whose
     // divisions strike takes no army-wide order of any kind, its own state's included
@@ -2553,6 +2581,9 @@ pub(super) fn busy_divisions(supply: &Value, roster: &Value) -> std::collections
         .flatten()
         .flat_map(|a| a["plan"].as_array().into_iter().flatten())
         .flat_map(|p| p["offensives"].as_array().into_iter().flatten())
+        // only an executing offensive holds its divisions; a standing order (area defence,
+        // front) or an offensive drawn but not executing does not
+        .filter(|o| o["executing"] != json!(false))
         .filter_map(|o| o["id"].as_i64())
         .collect();
     supply["divisions"]

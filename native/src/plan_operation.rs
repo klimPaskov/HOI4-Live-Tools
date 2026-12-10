@@ -3358,6 +3358,34 @@ fn army_order(
     // state there (the operation's target when it borders them, else the one most of its
     // states touch); the offensive then goes from it toward the target. A front refused once
     // is not asked again for that army (one typed finding).
+    // F57 (w26a: the armies' own fronts were refused detachment_in_force by the own-soil guard,
+    // their divisions being out on a strike or screen): an army with divisions out gets its
+    // front for the divisions it has free (`hoi4_army_front divisions`, at most 48), which
+    // leaves those out where they are
+    let scoped = |state: &State, a: &mut Value| -> Option<String> {
+        let army = text(&a["army"]).to_string();
+        if !state.oblige.detached.values().any(|d| d.0 == army) {
+            return None;
+        }
+        let supply = tools
+            .call("hoi4_supply", &json!({"summary": false}))
+            .unwrap_or(Value::Null);
+        let free: Vec<String> = list(&supply, "divisions")
+            .iter()
+            .filter(|d| text(&d["army"]) == army.as_str())
+            .filter_map(|d| d["id"].as_str())
+            .filter(|d| !state.oblige.detached.contains_key(*d))
+            .take(48)
+            .map(str::to_string)
+            .collect();
+        if free.is_empty() {
+            return Some(format!(
+                "army_all_detached: every division of {army} is out on own-soil orders; no front of its own until they are back"
+            ));
+        }
+        a["divisions"] = json!(free);
+        None
+    };
     let front = |state: &mut State| -> Result<(bool, String)> {
         let army = text(&args["army"]).to_string();
         if let Some(why) = state.oblige.front_refused.get(&army) {
@@ -3377,6 +3405,9 @@ fn army_order(
                 let mut a = json!({"army": army, "state_id": f["state_id"]});
                 if let Some(o) = f["borders"].as_i64() {
                     a["from_states"] = json!([o]);
+                }
+                if let Some(why) = scoped(state, &mut a) {
+                    return Ok((false, why));
                 }
                 let (ok, w) = state.act(tools, lease, "hoi4_army_front", a, "of")?;
                 if !ok && !w.starts_with("deferred") {
@@ -3438,7 +3469,10 @@ fn army_order(
         let mut from = across[&across_state].clone();
         from.sort_unstable();
         from.dedup();
-        let f = json!({"army": army, "state_id": across_state, "from_states": from});
+        let mut f = json!({"army": army, "state_id": across_state, "from_states": from});
+        if let Some(why) = scoped(state, &mut f) {
+            return Ok((false, why));
+        }
         let (ok, w) = state.act(tools, lease, "hoi4_army_front", f, "of")?;
         if !ok && !w.starts_with("deferred") {
             state.oblige.front_refused.insert(army, w.clone());
@@ -3446,6 +3480,42 @@ fn army_order(
         Ok((ok, w))
     };
     let mut said = Vec::new();
+    let army = text(&args["army"]).to_string();
+    // F57 (w26a: Armee Mitte, Armee Sued and Panzergruppe Ost refused army_has_no_front 13 times
+    // in about 60 s; their own fronts never went): after a typed refusal the next call for that
+    // army and tool differs or waits: it is not sent again while the army's orders read as they
+    // did (a game day at most); an order of ours that took for the army clears it
+    let orders_now = |state: &State| -> String {
+        let roster = tools
+            .call("hoi4_armies", &json!({"threat": false}))
+            .unwrap_or(Value::Null);
+        let mut ids: Vec<i64> = army_row(&roster, &army)
+            .map(|r| {
+                list(r, "plan")
+                    .iter()
+                    .filter_map(|o| o["id"].as_i64())
+                    .collect()
+            })
+            .unwrap_or_default();
+        ids.sort_unstable();
+        let out = state
+            .oblige
+            .detached
+            .values()
+            .filter(|d| d.0 == army)
+            .count();
+        format!("{ids:?}/{out}")
+    };
+    let key = (army.clone(), tool.to_string());
+    if let Some((code, was, at)) = state.oblige.op_refused.get(&key).cloned() {
+        // (the refusal's own answer, e.g. its front for army_has_no_front, went with it)
+        if was == orders_now(state) && state.last_hour.saturating_sub(at) < DAY {
+            return Ok((
+                false,
+                format!("waits: {tool} for {army} was refused {code} and nothing changed since"),
+            ));
+        }
+    }
     if front_first && tool == "hoi4_army_offensive" {
         let (k, w) = front(state)?;
         said.push(format!("its own front first: {k} {w}"));
@@ -3462,6 +3532,16 @@ fn army_order(
             state.ledger_forget(tool, &args);
             (ok, why) = state.act(tools, lease, tool, args, "op")?;
         }
+    }
+    let code = text(&state.last_answer["code"]).to_string();
+    if ok {
+        state.oblige.op_refused.remove(&key);
+    } else if !code.is_empty() && !why.starts_with("deferred") {
+        let fp = orders_now(state);
+        state
+            .oblige
+            .op_refused
+            .insert(key, (code, fp, state.last_hour));
     }
     if said.is_empty() {
         Ok((ok, why))
