@@ -182,10 +182,12 @@ pub(super) fn request2(
     }
     let range = |a: i64, b: i64| (0..=100_000).contains(&a) && (0..=100_000).contains(&b) && a < b;
     match op {
-        "orders2.new_root"
-            if !(vals[0] >= 0 && range(vals[1], vals[2]) && (vals[3] == 0 || vals[3] == 1)) =>
-        {
-            return bad("new_root: section, from < to in 0..100000, split 0/1")
+        "orders2.new_root" if !(vals[0] >= 0 && range(vals[1], vals[2]) && vals[3] == 0) => {
+            // F56 (w25g probe 4): a split-1 root took no divisions and made no army fronts in 9 game hours; the
+            // tools post split 0 only until a split-1 root is proven (the module's raw op stays for the probe)
+            return bad(
+                "new_root: section, from < to in 0..100000, split 0 (split 1 unproven, F56)",
+            );
         }
         "orders2.edit_root" if !range(vals[1], vals[2]) => {
             return bad("edit_root: from < to in 0..100000")
@@ -900,6 +902,18 @@ mod tests {
             )
             .is_err(),
             "front needed"
+        );
+        assert!(
+            request2(
+                "orders2.new_root",
+                0x10,
+                &[7, 0, 100_000, 1],
+                &[],
+                &[],
+                Some(0x99)
+            )
+            .is_err(),
+            "F56: split 1 unproven"
         );
         assert!(
             request2("orders2.fallback", 0x10, &[], &[3, 3], &[], None).is_err(),

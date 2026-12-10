@@ -371,6 +371,7 @@ fn order_sample(name: &str) -> Option<Value> {
         ),
         "hoi4_army_offensive.army_group_not_army" => error(armies::army_group_refusal(
             "Heeresgruppe Nord",
+            "group_front_split_1",
             &[78],
             &[
                 ("Armee Nord".to_string(), vec![69]),

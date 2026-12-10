@@ -3260,8 +3260,92 @@ pub(super) fn plan_probe(r: &Reader<'_>, image: u64, name: &str) -> Result<Value
 /// executed" x3), so the offensive goes per army. `group_fronts` are the group's own front orders, `armies` each army
 /// with its own front ids: an army without one needs hoi4_army_front first (w21a: 9 offensives to armies without a
 /// front, NotApplied).
+/// round 24 (pure): whether an offensive for an army group posts (None) or why it is refused. w25g probe step 3: under
+/// Army Group 1's split-0 front the module's NewFront made an offensive child with all 48 divisions (attach byte 0,
+/// no attach ids: the root attaches itself); F56: a split-1 root took no divisions and made no army fronts.
+pub(super) fn group_offensive_refusal_why(splits: &[(i32, u8)]) -> Option<&'static str> {
+    if splits.is_empty() {
+        Some("group_without_front")
+    } else if splits.iter().any(|s| s.1 == 0) {
+        None
+    } else {
+        Some("group_front_split_1")
+    }
+}
+
+/// round 24 (pure): the offensive a group post made, read back: a new offensive under one of the group's fronts that
+/// carries divisions, as {offensive, front, divisions}; None while there is none.
+pub(super) fn group_attached(before: &Value, after: &Value) -> Option<Value> {
+    let ids = |plan: &Value| -> BTreeSet<i64> {
+        plan.as_array()
+            .into_iter()
+            .flatten()
+            .flat_map(|r| r["offensives"].as_array().into_iter().flatten())
+            .filter_map(|o| o["id"].as_i64())
+            .collect()
+    };
+    let old = ids(before);
+    after.as_array()?.iter().find_map(|row| {
+        row["offensives"].as_array()?.iter().find_map(|o| {
+            let id = o["id"].as_i64()?;
+            let n = o["divisions"].as_i64().unwrap_or(0);
+            (!old.contains(&id) && n > 0)
+                .then(|| json!({"offensive": id, "front": row["id"], "divisions": n}))
+        })
+    })
+}
+
+/// round 24 (pure, w25g: drawing Army Group 1's front emptied Armee Pommern's own front and removed Armee Mitte's
+/// area defence): per army of a group, the orders a group front took away (gone) or emptied (divisions before >
+/// 0, after 0), from each army's plan rows before and after.
+pub(super) fn front_replaced(before: &[(String, Value)], after: &[(String, Value)]) -> Value {
+    let rows = |plan: &Value| -> BTreeMap<i64, (String, i64)> {
+        plan.as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|r| {
+                Some((
+                    r["id"].as_i64()?,
+                    (
+                        r["kind"].as_str().unwrap_or("?").to_string(),
+                        r["divisions"].as_i64().unwrap_or(0),
+                    ),
+                ))
+            })
+            .collect()
+    };
+    let out: Vec<Value> = before
+        .iter()
+        .filter_map(|(army, plan)| {
+            let was = rows(plan);
+            let is = after
+                .iter()
+                .find(|(a, _)| a == army)
+                .map(|(_, p)| rows(p))
+                .unwrap_or_default();
+            let removed: Vec<Value> = was
+                .iter()
+                .filter(|(id, _)| !is.contains_key(id))
+                .map(|(id, (k, n))| json!({"order": id, "kind": k, "divisions": n}))
+                .collect();
+            let emptied: Vec<Value> = was
+                .iter()
+                .filter_map(|(id, (k, n))| {
+                    let now = is.get(id)?.1;
+                    (*n > 0 && now == 0)
+                        .then(|| json!({"order": id, "kind": k, "divisions_before": n}))
+                })
+                .collect();
+            (!removed.is_empty() || !emptied.is_empty())
+                .then(|| json!({"army": army, "removed": removed, "emptied": emptied}))
+        })
+        .collect();
+    Value::from(out)
+}
+
 pub(super) fn army_group_refusal(
     group: &str,
+    why: &str,
     group_fronts: &[i64],
     armies: &[(String, Vec<i64>)],
     front_states: &BTreeMap<String, Vec<Value>>,
@@ -3289,16 +3373,13 @@ pub(super) fn army_group_refusal(
             s
         })
         .collect();
-    let why = if group_fronts.is_empty() {
-        "group_without_front"
-    } else {
-        "group_front_not_attachable"
-    };
     Error::new(
         "army_group_not_army",
         format!(
-            "{group} is an army group ({why}); an offensive goes to one of its armies ({}), each on a front of its own \
-             (hoi4_army_front for an army without one, then hoi4_army_offensive); nothing was sent",
+            "{group} is an army group ({why}: a group offensive attaches only under a split-0 group front, and a split-1 \
+             front is unproven, F56); an offensive goes to one of its armies ({}), each on a front of its own \
+             (hoi4_army_front for an army without one, then hoi4_army_offensive), or draw the group's front first; \
+             nothing was sent",
             names.join(", ")
         ),
     )
@@ -6477,6 +6558,7 @@ mod tests {
         // its armies had no front of their own, so the refusal names the front step for those
         let e = army_group_refusal(
             "Army Group 2",
+            "group_front_split_1",
             &[78],
             &[
                 ("Armee Nord".into(), vec![69]),
@@ -6498,7 +6580,7 @@ mod tests {
             d["armies"],
             json!(["Armee Nord", "Armee Pommern", "Armee Ost"])
         );
-        assert_eq!(d["why"], "group_front_not_attachable");
+        assert_eq!(d["why"], "group_front_split_1");
         // coordinator 9, 05:58: the front step names the state to draw it on (runs as given)
         assert_eq!(
             d["alternative"],
@@ -6511,8 +6593,64 @@ mod tests {
                 {"tool":"hoi4_army_offensive","army":"Armee Ost"}])
         );
         assert_eq!(d["army_fronts"][1]["front_states"][0]["state_id"], 85);
-        let bare = army_group_refusal("AG", &[], &[], &BTreeMap::new());
+        let bare = army_group_refusal("AG", "group_without_front", &[], &[], &BTreeMap::new());
         assert_eq!(bare.data.unwrap()["why"], "group_without_front");
+        // round 24: a split-0 group front posts; split 1 only is refused (F56); none is refused
+        assert_eq!(group_offensive_refusal_why(&[(78, 0)]), None);
+        assert_eq!(group_offensive_refusal_why(&[(71, 1), (78, 0)]), None);
+        assert_eq!(
+            group_offensive_refusal_why(&[(71, 1)]),
+            Some("group_front_split_1")
+        );
+        assert_eq!(
+            group_offensive_refusal_why(&[]),
+            Some("group_without_front")
+        );
+        // the read-back: a new offensive with divisions under the group's root (w25g: 48)
+        let before = json!([{"id": 70, "kind": "front", "divisions": 48, "offensives": null}]);
+        let empty = json!([{"id": 70, "kind": "front", "divisions": 48,
+            "offensives": [{"id": 72, "divisions": 0}]}]);
+        assert_eq!(group_attached(&before, &empty), None);
+        let after = json!([{"id": 70, "kind": "front", "divisions": 48,
+            "offensives": [{"id": 72, "divisions": 48}]}]);
+        assert_eq!(
+            group_attached(&before, &after),
+            Some(json!({"offensive": 72, "front": 70, "divisions": 48}))
+        );
+        assert_eq!(group_attached(&after, &after), None);
+        // w25g: the group front emptied Armee Pommern's front and removed Armee Mitte's area defence
+        let was = vec![
+            (
+                "Armee Pommern".to_string(),
+                json!([{"id": 61, "kind": "front", "divisions": 12}]),
+            ),
+            (
+                "Armee Mitte".to_string(),
+                json!([{"id": 40, "kind": "area_defense", "divisions": 20}]),
+            ),
+            (
+                "Armee Nord".to_string(),
+                json!([{"id": 62, "kind": "front", "divisions": 9}]),
+            ),
+        ];
+        let is = vec![
+            (
+                "Armee Pommern".to_string(),
+                json!([{"id": 61, "kind": "front", "divisions": 0}]),
+            ),
+            ("Armee Mitte".to_string(), json!([])),
+            (
+                "Armee Nord".to_string(),
+                json!([{"id": 62, "kind": "front", "divisions": 9}]),
+            ),
+        ];
+        assert_eq!(
+            front_replaced(&was, &is),
+            json!([{"army": "Armee Pommern", "removed": [],
+                    "emptied": [{"order": 61, "kind": "front", "divisions_before": 12}]},
+                   {"army": "Armee Mitte", "removed": [{"order": 40, "kind": "area_defense", "divisions": 20}],
+                    "emptied": []}])
+        );
         let plan = json!([{"id":78,"kind":"front"},{"id":80,"kind":"offensive"},{"id":81,"kind":"area_defense"}]);
         assert_eq!(front_ids(&plan), vec![78]);
         assert!(front_ids(&json!([])).is_empty());
