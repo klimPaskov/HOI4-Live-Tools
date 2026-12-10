@@ -120,6 +120,12 @@
    "launch//macos//deployment.rs",
    "launch//macos//design_ui.rs"
   ],
+  "CStrategicAir+0xe0": [
+   "launch//macos//airread.rs"
+  ],
+  "CStrategicRegion+0x58": [
+   "launch//macos//airread.rs"
+  ],
   "CTechnology.template+0x8": [
    "launch//macos//research.rs"
   ],
