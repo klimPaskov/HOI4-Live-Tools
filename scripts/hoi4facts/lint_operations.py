@@ -263,6 +263,9 @@ class Ops:
             err(f"war {o.get('war')!r} is no force_design.wars id")
         groups = {g.get("id"): g for g in lint.list_of("army_group")}
         layout = {e.get("name_hint"): e for e in lint.list_of("army_layout") if not e.get("task_of")}
+        # a plan from a save: the armies standing in it exist already (the start snapshot's armies)
+        standing = {a.get("name") for a in (getattr(lint, "snapshot", None) or {}).get("armies") or []
+                    if isinstance(a, dict)}
         templates = set(self.tl.forecast()["by_template"][-1]) if self.tl.forecast()["by_template"] else set()
         templates |= {t.get("name") for t in lint.list_of("templates")}
         g = groups.get(o.get("group"))
@@ -280,7 +283,9 @@ class Ops:
             if a in seen:
                 err(f"army {a!r} is placed twice ({seen[a]} and {part}): an army is in one place on the war day")
             seen[a] = part
-            if a not in layout:
+            if a not in layout and a in standing:
+                pass                      # the save's own army, under the name the plan uses
+            elif a not in layout:
                 err(f"{part}: army {a!r} is no army_layout formation (name_hint), so nothing creates it")
             elif not (layout[a].get("general") or f.get("commander")):
                 lint.add("warning", "war.operation_refs", where, f"{part}: army {a!r} has no general "
