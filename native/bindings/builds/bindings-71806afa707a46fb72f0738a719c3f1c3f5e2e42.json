@@ -12,7 +12,7 @@
   "label": "linux-1.20.0.0"
  },
  "timing_seconds": {
-  "stage1": 3.5,
+  "stage1": 3.2,
   "stage2": 0.0
  },
  "stage2": "not run (no hook given)",
@@ -6675,6 +6675,2008 @@
   "0x36cc528": "0x44f51d8",
   "0x36cca80": "0x44f5730",
   "0x36cee08": "0x44f7818"
+ },
+ "function_ranges": {
+  "ev.answer_factory": {
+   "start": "0x1ff01c0",
+   "end": "0x1ff0253",
+   "how": "fde"
+  },
+  "ev.can_do": {
+   "start": "0x2ce0880",
+   "end": "0x2ce0c7e",
+   "how": "fde"
+  },
+  "ev.auth_country": {
+   "start": "0x2ce0c80",
+   "end": "0x2ce0fdf",
+   "how": "fde"
+  },
+  "ev.answer_valid": {
+   "start": "0x2ce0880",
+   "end": "0x2ce0c7e",
+   "how": "fde"
+  },
+  "ev.answer_auth": {
+   "start": "0x2ce0c80",
+   "end": "0x2ce0fdf",
+   "how": "fde"
+  },
+  "ev.window_ctor": {
+   "start": "0x28aa0e0",
+   "end": "0x28aa8f5",
+   "how": "fde"
+  },
+  "ev.window_layout": {
+   "start": "0x28aac10",
+   "end": "0x28abe01",
+   "how": "fde"
+  },
+  "ev.layout_assert": {
+   "start": "0x28aac10",
+   "end": "0x28abe01",
+   "how": "fde"
+  },
+  "ev.ai_answer_fire": {
+   "start": "0x1fed5e0",
+   "end": "0x1fee93d",
+   "how": "fde"
+  },
+  "ev.analytics": {
+   "start": "0x2161d10",
+   "end": "0x2161df0",
+   "how": "fde"
+  },
+  "ev.click": {
+   "start": "0x28aa900",
+   "end": "0x28aaa13",
+   "how": "fde"
+  },
+  "ev.option_test": {
+   "start": "0x1ff0e70",
+   "end": "0x1ff0e96",
+   "how": "fde"
+  },
+  "ev.thunk": {
+   "start": "0x2cdf8a0",
+   "end": "0x2cdfb4c",
+   "how": "fde"
+  },
+  "ev.update": {
+   "start": "0x28ae0e0",
+   "end": "0x28ae696",
+   "how": "fde"
+  },
+  "ev.close_test": {
+   "start": "0x28aea40",
+   "end": "0x28aeae9",
+   "how": "fde"
+  },
+  "trigger.casualties.eval": {
+   "start": "0xa53890",
+   "end": "0xa53936",
+   "how": "fde"
+  },
+  "war.relation.combat": {
+   "start": "0xacc0e0",
+   "end": "0xacc195",
+   "how": "fde"
+  },
+  "war.relation.extra": {
+   "start": "0xacc1a0",
+   "end": "0xacc255",
+   "how": "fde"
+  },
+  "cap.command_post": {
+   "start": "0x2f26f00",
+   "end": "0x2f274a1",
+   "how": "fde"
+  },
+  "cap.research_factory": {
+   "start": "0x1d15110",
+   "end": "0x1d151f7",
+   "how": "fde"
+  },
+  "cap.queue_getter": {
+   "start": "0x21960a0",
+   "end": "0x21960b5",
+   "how": "fde"
+  },
+  "cmd.CActivateActiveDecryptionBonuses.factory": {
+   "start": "0x22dec10",
+   "end": "0x22dec59",
+   "how": "fde"
+  },
+  "cmd.CActivateActiveDecryptionBonuses.valid": {
+   "start": "0x22d6c00",
+   "end": "0x22d6f36",
+   "how": "fde"
+  },
+  "cmd.CActivateActiveDecryptionBonuses.auth": {
+   "start": "0x22d6f40",
+   "end": "0x22d6f51",
+   "how": "fde"
+  },
+  "cmd.CAddConstructionCommand.valid": {
+   "start": "0x1ce2470",
+   "end": "0x1ce28c8",
+   "how": "fde"
+  },
+  "cmd.CAddConstructionCommand.auth": {
+   "start": "0x1ce28d0",
+   "end": "0x1ce28e1",
+   "how": "fde"
+  },
+  "cmd.CAddConveyorLineCommand.factory": {
+   "start": "0x220d4b0",
+   "end": "0x220d506",
+   "how": "fde"
+  },
+  "cmd.CAddConveyorLineCommand.valid": {
+   "start": "0x220ad30",
+   "end": "0x220adef",
+   "how": "fde"
+  },
+  "cmd.CAddConveyorLineCommand.auth": {
+   "start": "0x220adf0",
+   "end": "0x220ae2d",
+   "how": "fde"
+  },
+  "cmd.CAddIdeaCommand.factory": {
+   "start": "0x1d154d0",
+   "end": "0x1d155a6",
+   "how": "fde"
+  },
+  "cmd.CAddIdeaCommand.valid": {
+   "start": "0x1ced780",
+   "end": "0x1ced85b",
+   "how": "fde"
+  },
+  "cmd.CAddIdeaCommand.auth": {
+   "start": "0x1ced860",
+   "end": "0x1ced871",
+   "how": "fde"
+  },
+  "cmd.CAddIndustrialOrgTraitToQueueCommand.factory": {
+   "start": "0x7dda10",
+   "end": "0x7dda80",
+   "how": "fde"
+  },
+  "cmd.CAddIndustrialOrgTraitToQueueCommand.valid": {
+   "start": "0xf5b570",
+   "end": "0xf5b68a",
+   "how": "fde"
+  },
+  "cmd.CAddIndustrialOrgTraitToQueueCommand.auth": {
+   "start": "0xf5b690",
+   "end": "0xf5b6a1",
+   "how": "fde"
+  },
+  "cmd.CAddNavalInvasionTargetCommand.factory": {
+   "start": "0x2345740",
+   "end": "0x2345797",
+   "how": "fde"
+  },
+  "cmd.CAddNavalInvasionTargetCommand.valid": {
+   "start": "0x2338410",
+   "end": "0x233849f",
+   "how": "fde"
+  },
+  "cmd.CAddNavalInvasionTargetCommand.auth": {
+   "start": "0x23384a0",
+   "end": "0x23384dd",
+   "how": "fde"
+  },
+  "cmd.CAddProductionLineCommand.factory": {
+   "start": "0x1d13f10",
+   "end": "0x1d13f91",
+   "how": "fde"
+  },
+  "cmd.CAddProductionLineCommand.valid": {
+   "start": "0x1cd8870",
+   "end": "0x1cd8a89",
+   "how": "fde"
+  },
+  "cmd.CAddProductionLineCommand.auth": {
+   "start": "0x1cd8a90",
+   "end": "0x1cd8aa1",
+   "how": "fde"
+  },
+  "cmd.CAddProductionLineFactoriesCommand.factory": {
+   "start": "0x1d15050",
+   "end": "0x1d150a6",
+   "how": "fde"
+  },
+  "cmd.CAddProductionLineFactoriesCommand.valid": {
+   "start": "0x1ce7040",
+   "end": "0x1ce70e4",
+   "how": "fde"
+  },
+  "cmd.CAddProductionLineFactoriesCommand.auth": {
+   "start": "0x1ce70f0",
+   "end": "0x1ce712d",
+   "how": "fde"
+  },
+  "cmd.CArmyGroupCommand.valid": {
+   "start": "0x231adc0",
+   "end": "0x231b122",
+   "how": "fde"
+  },
+  "cmd.CArmyGroupCommand.auth": {
+   "start": "0x231b130",
+   "end": "0x231b2f8",
+   "how": "fde"
+  },
+  "cmd.CAssignAdmiralToNavyHeadquarter.factory": {
+   "start": "0x2345cd0",
+   "end": "0x2345d23",
+   "how": "fde"
+  },
+  "cmd.CAssignAdmiralToNavyHeadquarter.valid": {
+   "start": "0x233cf20",
+   "end": "0x233d016",
+   "how": "fde"
+  },
+  "cmd.CAssignAdmiralToNavyHeadquarter.auth": {
+   "start": "0x233d020",
+   "end": "0x233d05d",
+   "how": "fde"
+  },
+  "cmd.CAssignToArmyGroupCommand.factory": {
+   "start": "0x2342210",
+   "end": "0x2342278",
+   "how": "fde"
+  },
+  "cmd.CAssignToArmyGroupCommand.valid": {
+   "start": "0x231bd40",
+   "end": "0x231be76",
+   "how": "fde"
+  },
+  "cmd.CAssignToArmyGroupCommand.auth": {
+   "start": "0x231be80",
+   "end": "0x231bf45",
+   "how": "fde"
+  },
+  "cmd.CAttachAirWingToArmyCommand.factory": {
+   "start": "0x242d230",
+   "end": "0x242d291",
+   "how": "fde"
+  },
+  "cmd.CAttachAirWingToArmyCommand.valid": {
+   "start": "0x2423660",
+   "end": "0x2423808",
+   "how": "fde"
+  },
+  "cmd.CAttachAirWingToArmyCommand.auth": {
+   "start": "0x2423810",
+   "end": "0x24238d5",
+   "how": "fde"
+  },
+  "cmd.CAttachPolicyToIndustrialOrgCommand.factory": {
+   "start": "0x7dd9a0",
+   "end": "0x7dda01",
+   "how": "fde"
+  },
+  "cmd.CAttachPolicyToIndustrialOrgCommand.valid": {
+   "start": "0xf5b3c0",
+   "end": "0xf5b426",
+   "how": "fde"
+  },
+  "cmd.CAttachPolicyToIndustrialOrgCommand.auth": {
+   "start": "0xf5b430",
+   "end": "0xf5b441",
+   "how": "fde"
+  },
+  "cmd.CAttachScientistCommand.factory": {
+   "start": "0x279b000",
+   "end": "0x279b057",
+   "how": "fde"
+  },
+  "cmd.CAttachScientistCommand.valid": {
+   "start": "0x2798bb0",
+   "end": "0x2798e31",
+   "how": "fde"
+  },
+  "cmd.CAttachScientistCommand.auth": {
+   "start": "0x2798e40",
+   "end": "0x2798ea8",
+   "how": "fde"
+  },
+  "cmd.CBecomeSpyMasterCommand.factory": {
+   "start": "0x22de720",
+   "end": "0x22de768",
+   "how": "fde"
+  },
+  "cmd.CBecomeSpyMasterCommand.valid": {
+   "start": "0x22d48a0",
+   "end": "0x22d4917",
+   "how": "fde"
+  },
+  "cmd.CBecomeSpyMasterCommand.auth": {
+   "start": "0x22d4920",
+   "end": "0x22d4931",
+   "how": "fde"
+  },
+  "cmd.CBuildRailwayCommand.factory": {
+   "start": "0x1d17d20",
+   "end": "0x1d17d85",
+   "how": "fde"
+  },
+  "cmd.CBuildRailwayCommand.valid": {
+   "start": "0x1d077e0",
+   "end": "0x1d077ff",
+   "how": "fde"
+  },
+  "cmd.CBuildRailwayCommand.auth": {
+   "start": "0x1d07800",
+   "end": "0x1d07811",
+   "how": "fde"
+  },
+  "cmd.CChangeProductionLinePriorityCommand.factory": {
+   "start": "0x1d14d80",
+   "end": "0x1d14dd6",
+   "how": "fde"
+  },
+  "cmd.CChangeProductionLinePriorityCommand.valid": {
+   "start": "0x1ce5650",
+   "end": "0x1ce56bc",
+   "how": "fde"
+  },
+  "cmd.CChangeProductionLinePriorityCommand.auth": {
+   "start": "0x1ce56c0",
+   "end": "0x1ce56fd",
+   "how": "fde"
+  },
+  "cmd.CCreateConveyorCommand.factory": {
+   "start": "0x220d120",
+   "end": "0x220d176",
+   "how": "fde"
+  },
+  "cmd.CCreateConveyorCommand.valid": {
+   "start": "0x22087c0",
+   "end": "0x2208826",
+   "how": "fde"
+  },
+  "cmd.CCreateConveyorCommand.auth": {
+   "start": "0x2208830",
+   "end": "0x220886d",
+   "how": "fde"
+  },
+  "cmd.CDeleteAirWingCommand.factory": {
+   "start": "0x242d080",
+   "end": "0x242d0da",
+   "how": "fde"
+  },
+  "cmd.CDeleteAirWingCommand.valid": {
+   "start": "0x24220b0",
+   "end": "0x24221e8",
+   "how": "fde"
+  },
+  "cmd.CDeleteAirWingCommand.auth": {
+   "start": "0x24221f0",
+   "end": "0x24222a1",
+   "how": "fde"
+  },
+  "cmd.CDeleteOrderGroupCommand.factory": {
+   "start": "0x2341c80",
+   "end": "0x2341ccf",
+   "how": "fde"
+  },
+  "cmd.CDeleteOrderGroupCommand.valid": {
+   "start": "0x2319c00",
+   "end": "0x2319cc0",
+   "how": "fde"
+  },
+  "cmd.CDeleteOrderGroupCommand.auth": {
+   "start": "0x2319cc0",
+   "end": "0x2319cfd",
+   "how": "fde"
+  },
+  "cmd.CDeployConveyorCommand.factory": {
+   "start": "0x220d510",
+   "end": "0x220d55f",
+   "how": "fde"
+  },
+  "cmd.CDeployConveyorCommand.valid": {
+   "start": "0x220b080",
+   "end": "0x220b0e6",
+   "how": "fde"
+  },
+  "cmd.CDeployConveyorCommand.auth": {
+   "start": "0x220b0f0",
+   "end": "0x220b12d",
+   "how": "fde"
+  },
+  "cmd.CDetachAirWingFromArmyCommand.factory": {
+   "start": "0x242d2a0",
+   "end": "0x242d2f3",
+   "how": "fde"
+  },
+  "cmd.CDetachAirWingFromArmyCommand.valid": {
+   "start": "0x2423f50",
+   "end": "0x2423f98",
+   "how": "fde"
+  },
+  "cmd.CDetachAirWingFromArmyCommand.auth": {
+   "start": "0x2423fa0",
+   "end": "0x2424047",
+   "how": "fde"
+  },
+  "cmd.CDiplomaticActionCommand.valid": {
+   "start": "0xa6b870",
+   "end": "0xa6bd51",
+   "how": "fde"
+  },
+  "cmd.CDiplomaticActionCommand.auth": {
+   "start": "0xa6bd60",
+   "end": "0xa6c30e",
+   "how": "fde"
+  },
+  "cmd.CDropContinuousFocusCommand.factory": {
+   "start": "0x1d16480",
+   "end": "0x1d164c8",
+   "how": "fde"
+  },
+  "cmd.CDropContinuousFocusCommand.valid": {
+   "start": "0x1cfadf0",
+   "end": "0x1cfae22",
+   "how": "fde"
+  },
+  "cmd.CDropContinuousFocusCommand.auth": {
+   "start": "0x1cfae30",
+   "end": "0x1cfae41",
+   "how": "fde"
+  },
+  "cmd.CEditAreaDefenseStateCommand.factory": {
+   "start": "0x23457a0",
+   "end": "0x2345815",
+   "how": "fde"
+  },
+  "cmd.CEditAreaDefenseStateCommand.valid": {
+   "start": "0x2338c10",
+   "end": "0x2338cbd",
+   "how": "fde"
+  },
+  "cmd.CEditAreaDefenseStateCommand.auth": {
+   "start": "0x2338cc0",
+   "end": "0x2338cfd",
+   "how": "fde"
+  },
+  "cmd.CLearnTraitCommand.factory": {
+   "start": "0x2345a70",
+   "end": "0x2345ac7",
+   "how": "fde"
+  },
+  "cmd.CLearnTraitCommand.valid": {
+   "start": "0x233b640",
+   "end": "0x233baea",
+   "how": "fde"
+  },
+  "cmd.CLearnTraitCommand.auth": {
+   "start": "0x233baf0",
+   "end": "0x233bb2d",
+   "how": "fde"
+  },
+  "cmd.CMergeNaviesCommand.factory": {
+   "start": "0x2550f90",
+   "end": "0x2550fe7",
+   "how": "fde"
+  },
+  "cmd.CMergeNaviesCommand.valid": {
+   "start": "0x254a430",
+   "end": "0x254a88d",
+   "how": "fde"
+  },
+  "cmd.CMergeNaviesCommand.auth": {
+   "start": "0x254a890",
+   "end": "0x254a937",
+   "how": "fde"
+  },
+  "cmd.CMoveCommand.factory": {
+   "start": "0x254fc40",
+   "end": "0x254fca9",
+   "how": "fde"
+  },
+  "cmd.CMoveCommand.valid": {
+   "start": "0x253e140",
+   "end": "0x253e14e",
+   "how": "fde"
+  },
+  "cmd.CMoveCommand.auth": {
+   "start": "0x253e150",
+   "end": "0x253e18d",
+   "how": "fde"
+  },
+  "cmd.CNavalMissionAddRegionCommand.factory": {
+   "start": "0x2273e00",
+   "end": "0x2273e56",
+   "how": "fde"
+  },
+  "cmd.CNavalMissionAddRegionCommand.valid": {
+   "start": "0x2258dc0",
+   "end": "0x2258e4c",
+   "how": "fde"
+  },
+  "cmd.CNavalMissionAddRegionCommand.auth": {
+   "start": "0x2258e50",
+   "end": "0x2258e8d",
+   "how": "fde"
+  },
+  "cmd.CNavalMissionRemoveRegionCommand.factory": {
+   "start": "0x2273e60",
+   "end": "0x2273ec1",
+   "how": "fde"
+  },
+  "cmd.CNavalMissionRemoveRegionCommand.valid": {
+   "start": "0x2259540",
+   "end": "0x225975f",
+   "how": "fde"
+  },
+  "cmd.CNavalMissionRemoveRegionCommand.auth": {
+   "start": "0x2259760",
+   "end": "0x225979d",
+   "how": "fde"
+  },
+  "cmd.CNavalMissionSetTypeCommand.factory": {
+   "start": "0x2273cb0",
+   "end": "0x2273d10",
+   "how": "fde"
+  },
+  "cmd.CNavalMissionSetTypeCommand.valid": {
+   "start": "0x2257dc0",
+   "end": "0x2257f01",
+   "how": "fde"
+  },
+  "cmd.CNavalMissionSetTypeCommand.auth": {
+   "start": "0x2257f10",
+   "end": "0x2257fb7",
+   "how": "fde"
+  },
+  "cmd.COrderAssignCommand.valid": {
+   "start": "0x2322cd0",
+   "end": "0x23231d1",
+   "how": "fde"
+  },
+  "cmd.COrderAssignCommand.auth": {
+   "start": "0x23231e0",
+   "end": "0x23232b7",
+   "how": "fde"
+  },
+  "cmd.COrderDeleteCommand.factory": {
+   "start": "0x2342460",
+   "end": "0x23424b6",
+   "how": "fde"
+  },
+  "cmd.COrderDeleteCommand.valid": {
+   "start": "0x231e080",
+   "end": "0x231e121",
+   "how": "fde"
+  },
+  "cmd.COrderDeleteCommand.auth": {
+   "start": "0x2320760",
+   "end": "0x232079d",
+   "how": "fde"
+  },
+  "cmd.COrderEditRootCommand.factory": {
+   "start": "0x2343850",
+   "end": "0x23438b7",
+   "how": "fde"
+  },
+  "cmd.COrderEditRootCommand.valid": {
+   "start": "0x232c600",
+   "end": "0x232c6a1",
+   "how": "fde"
+  },
+  "cmd.COrderEditRootCommand.auth": {
+   "start": "0x232c6b0",
+   "end": "0x232c6ed",
+   "how": "fde"
+  },
+  "cmd.COrderExecuteCommand.factory": {
+   "start": "0x23454d0",
+   "end": "0x234552c",
+   "how": "fde"
+  },
+  "cmd.COrderExecuteCommand.valid": {
+   "start": "0x2335ec0",
+   "end": "0x2335f95",
+   "how": "fde"
+  },
+  "cmd.COrderExecuteCommand.auth": {
+   "start": "0x2335fa0",
+   "end": "0x2335fdd",
+   "how": "fde"
+  },
+  "cmd.COrderGroupCommand.factory": {
+   "start": "0x2341a90",
+   "end": "0x2341afd",
+   "how": "fde"
+  },
+  "cmd.COrderGroupCommand.valid": {
+   "start": "0x2319280",
+   "end": "0x231962d",
+   "how": "fde"
+  },
+  "cmd.COrderGroupCommand.auth": {
+   "start": "0x2319630",
+   "end": "0x231976b",
+   "how": "fde"
+  },
+  "cmd.COrderNewFallbackCommand.factory": {
+   "start": "0x2343410",
+   "end": "0x2343479",
+   "how": "fde"
+  },
+  "cmd.COrderNewFallbackCommand.valid": {
+   "start": "0x23286d0",
+   "end": "0x2328749",
+   "how": "fde"
+  },
+  "cmd.COrderNewFallbackCommand.auth": {
+   "start": "0x2328750",
+   "end": "0x232883b",
+   "how": "fde"
+  },
+  "cmd.COrderNewFrontCommand.factory": {
+   "start": "0x2344d20",
+   "end": "0x2344d9b",
+   "how": "fde"
+  },
+  "cmd.COrderNewFrontCommand.valid": {
+   "start": "0x2331bd0",
+   "end": "0x2331d05",
+   "how": "fde"
+  },
+  "cmd.COrderNewFrontCommand.auth": {
+   "start": "0x2331d10",
+   "end": "0x2331e2b",
+   "how": "fde"
+  },
+  "cmd.COrderNewRootCommand.valid": {
+   "start": "0x232a190",
+   "end": "0x232a219",
+   "how": "fde"
+  },
+  "cmd.COrderNewRootCommand.auth": {
+   "start": "0x232a220",
+   "end": "0x232a331",
+   "how": "fde"
+  },
+  "cmd.COrderSetParadropSourceCommand.factory": {
+   "start": "0x23458f0",
+   "end": "0x2345959",
+   "how": "fde"
+  },
+  "cmd.COrderSetParadropSourceCommand.valid": {
+   "start": "0x2339df0",
+   "end": "0x233a0e1",
+   "how": "fde"
+  },
+  "cmd.COrderSetParadropSourceCommand.auth": {
+   "start": "0x233a0f0",
+   "end": "0x233a1db",
+   "how": "fde"
+  },
+  "cmd.COrderSetParadropTargetCommand.factory": {
+   "start": "0x2345960",
+   "end": "0x23459b7",
+   "how": "fde"
+  },
+  "cmd.COrderSetParadropTargetCommand.valid": {
+   "start": "0x233a660",
+   "end": "0x233a953",
+   "how": "fde"
+  },
+  "cmd.COrderSetParadropTargetCommand.auth": {
+   "start": "0x233a960",
+   "end": "0x233a99d",
+   "how": "fde"
+  },
+  "cmd.COrderSetPathCommand.factory": {
+   "start": "0x23433a0",
+   "end": "0x234340c",
+   "how": "fde"
+  },
+  "cmd.COrderSetPathCommand.valid": {
+   "start": "0x2327d00",
+   "end": "0x2327dc1",
+   "how": "fde"
+  },
+  "cmd.COrderSetPathCommand.auth": {
+   "start": "0x2327dd0",
+   "end": "0x2327e0d",
+   "how": "fde"
+  },
+  "cmd.COrderSetTrainingCommand.factory": {
+   "start": "0x23459c0",
+   "end": "0x2345a15",
+   "how": "fde"
+  },
+  "cmd.COrderSetTrainingCommand.valid": {
+   "start": "0x233ace0",
+   "end": "0x233b048",
+   "how": "fde"
+  },
+  "cmd.COrderSetTrainingCommand.auth": {
+   "start": "0x233b050",
+   "end": "0x233b08d",
+   "how": "fde"
+  },
+  "cmd.COrderUnassignCommand.factory": {
+   "start": "0x2342bd0",
+   "end": "0x2342c37",
+   "how": "fde"
+  },
+  "cmd.COrderUnassignCommand.valid": {
+   "start": "0x2324040",
+   "end": "0x23240c1",
+   "how": "fde"
+  },
+  "cmd.COrderUnassignCommand.auth": {
+   "start": "0x23240d0",
+   "end": "0x23241bb",
+   "how": "fde"
+  },
+  "cmd.CPromoteUnitLeaderCommand.factory": {
+   "start": "0x2550ff0",
+   "end": "0x255103f",
+   "how": "fde"
+  },
+  "cmd.CPromoteUnitLeaderCommand.valid": {
+   "start": "0x254ad50",
+   "end": "0x254aec7",
+   "how": "fde"
+  },
+  "cmd.CPromoteUnitLeaderCommand.auth": {
+   "start": "0x254aed0",
+   "end": "0x254af0d",
+   "how": "fde"
+  },
+  "cmd.CRemoveConstructionCommand.factory": {
+   "start": "0x1d14a90",
+   "end": "0x1d14ae6",
+   "how": "fde"
+  },
+  "cmd.CRemoveConstructionCommand.valid": {
+   "start": "0x1ce2f70",
+   "end": "0x1ce2fd6",
+   "how": "fde"
+  },
+  "cmd.CRemoveConstructionCommand.auth": {
+   "start": "0x1ce2fe0",
+   "end": "0x1ce301d",
+   "how": "fde"
+  },
+  "cmd.CRemoveConveyorCommand.factory": {
+   "start": "0x220d610",
+   "end": "0x220d65f",
+   "how": "fde"
+  },
+  "cmd.CRemoveConveyorCommand.valid": {
+   "start": "0x220b9c0",
+   "end": "0x220ba26",
+   "how": "fde"
+  },
+  "cmd.CRemoveConveyorCommand.auth": {
+   "start": "0x220ba30",
+   "end": "0x220ba6d",
+   "how": "fde"
+  },
+  "cmd.CRemoveFromArmyGroupCommand.factory": {
+   "start": "0x2342280",
+   "end": "0x23422d3",
+   "how": "fde"
+  },
+  "cmd.CRemoveFromArmyGroupCommand.valid": {
+   "start": "0x231c470",
+   "end": "0x231c536",
+   "how": "fde"
+  },
+  "cmd.CRemoveFromArmyGroupCommand.auth": {
+   "start": "0x231c540",
+   "end": "0x231c5e7",
+   "how": "fde"
+  },
+  "cmd.CRemoveProductionLineCommand.factory": {
+   "start": "0x1d14340",
+   "end": "0x1d1438f",
+   "how": "fde"
+  },
+  "cmd.CRemoveProductionLineCommand.valid": {
+   "start": "0x1cdc690",
+   "end": "0x1cdc6f6",
+   "how": "fde"
+  },
+  "cmd.CRemoveProductionLineCommand.auth": {
+   "start": "0x1cdc700",
+   "end": "0x1cdc73d",
+   "how": "fde"
+  },
+  "cmd.CReplaceIdeaCommand.valid": {
+   "start": "0x1cf0710",
+   "end": "0x1cf0832",
+   "how": "fde"
+  },
+  "cmd.CReplaceIdeaCommand.auth": {
+   "start": "0x1cf0840",
+   "end": "0x1cf0851",
+   "how": "fde"
+  },
+  "cmd.CSelectDecisionCommand.factory": {
+   "start": "0x1d16560",
+   "end": "0x1d165d3",
+   "how": "fde"
+  },
+  "cmd.CSelectDecisionCommand.valid": {
+   "start": "0x1cfb920",
+   "end": "0x1cfbb65",
+   "how": "fde"
+  },
+  "cmd.CSelectDecisionCommand.auth": {
+   "start": "0x1cfbb70",
+   "end": "0x1cfbb81",
+   "how": "fde"
+  },
+  "cmd.CSelectEventOptionCommand.factory": {
+   "start": "0x1ff01c0",
+   "end": "0x1ff0253",
+   "how": "fde"
+  },
+  "cmd.CSelectEventOptionCommand.valid": {
+   "start": "0x2ce0880",
+   "end": "0x2ce0c7e",
+   "how": "fde"
+  },
+  "cmd.CSelectEventOptionCommand.auth": {
+   "start": "0x2ce0c80",
+   "end": "0x2ce0fdf",
+   "how": "fde"
+  },
+  "cmd.CSetArmyLeaderCommand.factory": {
+   "start": "0x2345530",
+   "end": "0x2345587",
+   "how": "fde"
+  },
+  "cmd.CSetArmyLeaderCommand.valid": {
+   "start": "0x2336590",
+   "end": "0x233675b",
+   "how": "fde"
+  },
+  "cmd.CSetArmyLeaderCommand.auth": {
+   "start": "0x2336760",
+   "end": "0x23367c8",
+   "how": "fde"
+  },
+  "cmd.CSetContinuousFocusCommand.factory": {
+   "start": "0x1d16430",
+   "end": "0x1d16480",
+   "how": "fde"
+  },
+  "cmd.CSetContinuousFocusCommand.valid": {
+   "start": "0x1cfaa90",
+   "end": "0x1cfaac2",
+   "how": "fde"
+  },
+  "cmd.CSetContinuousFocusCommand.auth": {
+   "start": "0x1cfaad0",
+   "end": "0x1cfaae1",
+   "how": "fde"
+  },
+  "cmd.CSetConveyorLocationCommand.factory": {
+   "start": "0x220d2d0",
+   "end": "0x220d326",
+   "how": "fde"
+  },
+  "cmd.CSetConveyorLocationCommand.valid": {
+   "start": "0x2209430",
+   "end": "0x2209c04",
+   "how": "fde"
+  },
+  "cmd.CSetConveyorLocationCommand.auth": {
+   "start": "0x2209c10",
+   "end": "0x2209c4d",
+   "how": "fde"
+  },
+  "cmd.CSetConveyorSeriesCommand.factory": {
+   "start": "0x220d450",
+   "end": "0x220d4a6",
+   "how": "fde"
+  },
+  "cmd.CSetConveyorSeriesCommand.valid": {
+   "start": "0x220a9f0",
+   "end": "0x220aa5f",
+   "how": "fde"
+  },
+  "cmd.CSetConveyorSeriesCommand.auth": {
+   "start": "0x220aa60",
+   "end": "0x220aa9d",
+   "how": "fde"
+  },
+  "cmd.CSetFleetCommand.factory": {
+   "start": "0x2274280",
+   "end": "0x22742e1",
+   "how": "fde"
+  },
+  "cmd.CSetFleetCommand.valid": {
+   "start": "0x22616e0",
+   "end": "0x22617fd",
+   "how": "fde"
+  },
+  "cmd.CSetFleetCommand.auth": {
+   "start": "0x2261800",
+   "end": "0x22618d7",
+   "how": "fde"
+  },
+  "cmd.CSetFleetLeaderCommand.factory": {
+   "start": "0x2345590",
+   "end": "0x23455e3",
+   "how": "fde"
+  },
+  "cmd.CSetFleetLeaderCommand.valid": {
+   "start": "0x2336e50",
+   "end": "0x2336f2f",
+   "how": "fde"
+  },
+  "cmd.CSetFleetLeaderCommand.auth": {
+   "start": "0x2336f30",
+   "end": "0x2336f98",
+   "how": "fde"
+  },
+  "cmd.CSetGameSpeedCommand.factory": {
+   "start": "0x252ffd0",
+   "end": "0x2530018",
+   "how": "fde"
+  },
+  "cmd.CSetGameSpeedCommand.valid": {
+   "start": "0x252ee60",
+   "end": "0x252ee6d",
+   "how": "fde"
+  },
+  "cmd.CSetGameSpeedCommand.auth": {
+   "start": "0x252ed30",
+   "end": "0x252ee52",
+   "how": "fde"
+  },
+  "cmd.CSetIndustrialManufacturerCommand.factory": {
+   "start": "0xf5d190",
+   "end": "0xf5d1ea",
+   "how": "fde"
+  },
+  "cmd.CSetIndustrialManufacturerCommand.valid": {
+   "start": "0xf59a60",
+   "end": "0xf59b81",
+   "how": "fde"
+  },
+  "cmd.CSetIndustrialManufacturerCommand.auth": {
+   "start": "0xf59b90",
+   "end": "0xf59be1",
+   "how": "fde"
+  },
+  "cmd.CSetNationalFocusCommand.factory": {
+   "start": "0x1d16340",
+   "end": "0x1d16390",
+   "how": "fde"
+  },
+  "cmd.CSetNationalFocusCommand.valid": {
+   "start": "0x1cf9fe0",
+   "end": "0x1cfa070",
+   "how": "fde"
+  },
+  "cmd.CSetNationalFocusCommand.auth": {
+   "start": "0x1cfa070",
+   "end": "0x1cfa081",
+   "how": "fde"
+  },
+  "cmd.CSetOrderGroupNameCommand.factory": {
+   "start": "0x23417c0",
+   "end": "0x2341823",
+   "how": "fde"
+  },
+  "cmd.CSetOrderGroupNameCommand.valid": {
+   "start": "0x2316cc0",
+   "end": "0x2316d26",
+   "how": "fde"
+  },
+  "cmd.CSetOrderGroupNameCommand.auth": {
+   "start": "0x2316d30",
+   "end": "0x2316d6d",
+   "how": "fde"
+  },
+  "cmd.CSetProductionLinePlacementCommand.factory": {
+   "start": "0x1d14de0",
+   "end": "0x1d14e3a",
+   "how": "fde"
+  },
+  "cmd.CSetProductionLinePlacementCommand.valid": {
+   "start": "0x1ce5a80",
+   "end": "0x1ce5c84",
+   "how": "fde"
+  },
+  "cmd.CSetProductionLinePlacementCommand.auth": {
+   "start": "0x1ce5c90",
+   "end": "0x1ce5ccd",
+   "how": "fde"
+  },
+  "cmd.CSetResearchCommand.factory": {
+   "start": "0x1d15110",
+   "end": "0x1d151f7",
+   "how": "fde"
+  },
+  "cmd.CSetResearchCommand.valid": {
+   "start": "0x1ce7b60",
+   "end": "0x1ce7c11",
+   "how": "fde"
+  },
+  "cmd.CSetResearchCommand.auth": {
+   "start": "0x1ce7c20",
+   "end": "0x1ce7c31",
+   "how": "fde"
+  },
+  "cmd.CSetStateOverrideOccupationPolicyCommand.factory": {
+   "start": "0x1d15d00",
+   "end": "0x1d15d5c",
+   "how": "fde"
+  },
+  "cmd.CSetStateOverrideOccupationPolicyCommand.valid": {
+   "start": "0x1cf2470",
+   "end": "0x1cf268d",
+   "how": "fde"
+  },
+  "cmd.CSetStateOverrideOccupationPolicyCommand.auth": {
+   "start": "0x1cf2690",
+   "end": "0x1cf26a1",
+   "how": "fde"
+  },
+  "cmd.CStartProjectCommand.factory": {
+   "start": "0x279b0c0",
+   "end": "0x279b113",
+   "how": "fde"
+  },
+  "cmd.CStartProjectCommand.valid": {
+   "start": "0x2799700",
+   "end": "0x2799acc",
+   "how": "fde"
+  },
+  "cmd.CStartProjectCommand.auth": {
+   "start": "0x2799ad0",
+   "end": "0x2799b38",
+   "how": "fde"
+  },
+  "cmd.CStartStopDecryptionCommand.factory": {
+   "start": "0x22debc0",
+   "end": "0x22dec09",
+   "how": "fde"
+  },
+  "cmd.CStartStopDecryptionCommand.valid": {
+   "start": "0x22d6460",
+   "end": "0x22d6947",
+   "how": "fde"
+  },
+  "cmd.CStartStopDecryptionCommand.auth": {
+   "start": "0x22d6950",
+   "end": "0x22d6961",
+   "how": "fde"
+  },
+  "cmd.CStopProjectCommand.factory": {
+   "start": "0x279b1a0",
+   "end": "0x279b1ef",
+   "how": "fde"
+  },
+  "cmd.CStopProjectCommand.valid": {
+   "start": "0x2799d40",
+   "end": "0x2799eac",
+   "how": "fde"
+  },
+  "cmd.CStopProjectCommand.auth": {
+   "start": "0x2799eb0",
+   "end": "0x2799eed",
+   "how": "fde"
+  },
+  "cmd.CStratAirConsolidateCommand.factory": {
+   "start": "0x242cd30",
+   "end": "0x242cd83",
+   "how": "fde"
+  },
+  "cmd.CStratAirConsolidateCommand.valid": {
+   "start": "0x241f7f0",
+   "end": "0x241f888",
+   "how": "fde"
+  },
+  "cmd.CStratAirConsolidateCommand.auth": {
+   "start": "0x241f890",
+   "end": "0x241f937",
+   "how": "fde"
+  },
+  "cmd.CStratAirEnableMissionCommand.factory": {
+   "start": "0x242cb20",
+   "end": "0x242cb86",
+   "how": "fde"
+  },
+  "cmd.CStratAirEnableMissionCommand.valid": {
+   "start": "0x241ca10",
+   "end": "0x241cd8c",
+   "how": "fde"
+  },
+  "cmd.CStratAirEnableMissionCommand.auth": {
+   "start": "0x241cd90",
+   "end": "0x241cec7",
+   "how": "fde"
+  },
+  "cmd.CStratAirSetMissionCommand.factory": {
+   "start": "0x242cb90",
+   "end": "0x242cbf1",
+   "how": "fde"
+  },
+  "cmd.CStratAirSetMissionCommand.valid": {
+   "start": "0x241d4a0",
+   "end": "0x241e4db",
+   "how": "fde"
+  },
+  "cmd.CStratAirSetMissionCommand.auth": {
+   "start": "0x241e4e0",
+   "end": "0x241e587",
+   "how": "fde"
+  },
+  "cmd.CStratAirSplitCommand.factory": {
+   "start": "0x242ccd0",
+   "end": "0x242cd26",
+   "how": "fde"
+  },
+  "cmd.CStratAirSplitCommand.valid": {
+   "start": "0x241f2f0",
+   "end": "0x241f37a",
+   "how": "fde"
+  },
+  "cmd.CStratAirSplitCommand.auth": {
+   "start": "0x241f380",
+   "end": "0x241f3bd",
+   "how": "fde"
+  },
+  "cmd.CStratAirTransferCommand.factory": {
+   "start": "0x242cc00",
+   "end": "0x242cc61",
+   "how": "fde"
+  },
+  "cmd.CStratAirTransferCommand.valid": {
+   "start": "0x241ebb0",
+   "end": "0x241ed08",
+   "how": "fde"
+  },
+  "cmd.CStratAirTransferCommand.auth": {
+   "start": "0x241ed10",
+   "end": "0x241ed4d",
+   "how": "fde"
+  },
+  "cmd.CTriggerAbilityCommand.factory": {
+   "start": "0x1d16760",
+   "end": "0x1d16800",
+   "how": "fde"
+  },
+  "cmd.CTriggerAbilityCommand.valid": {
+   "start": "0x1d00140",
+   "end": "0x1d00882",
+   "how": "fde"
+  },
+  "cmd.CTriggerAbilityCommand.auth": {
+   "start": "0x1d00890",
+   "end": "0x1d00947",
+   "how": "fde"
+  },
+  "cmd.CUnattachScientistCommand.factory": {
+   "start": "0x279b060",
+   "end": "0x279b0b3",
+   "how": "fde"
+  },
+  "cmd.CUnattachScientistCommand.valid": {
+   "start": "0x2799190",
+   "end": "0x2799411",
+   "how": "fde"
+  },
+  "cmd.CUnattachScientistCommand.auth": {
+   "start": "0x2799420",
+   "end": "0x279945d",
+   "how": "fde"
+  },
+  "cmd.CUnlockIndustrialOrganisationTrait.factory": {
+   "start": "0x7dd930",
+   "end": "0x7dd9a0",
+   "how": "fde"
+  },
+  "cmd.CUnlockIndustrialOrganisationTrait.valid": {
+   "start": "0xf5a890",
+   "end": "0xf5b113",
+   "how": "fde"
+  },
+  "cmd.CUnlockIndustrialOrganisationTrait.auth": {
+   "start": "0xf5b120",
+   "end": "0xf5b131",
+   "how": "fde"
+  },
+  "cmd.N10NDoctrines25CUnlockSubDoctrineCommandE.factory": {
+   "start": "0xb28010",
+   "end": "0xb28058",
+   "how": "fde"
+  },
+  "cmd.N10NDoctrines25CUnlockSubDoctrineCommandE.valid": {
+   "start": "0xb275b0",
+   "end": "0xb27c5e",
+   "how": "fde"
+  },
+  "cmd.N10NDoctrines25CUnlockSubDoctrineCommandE.auth": {
+   "start": "0xb27c60",
+   "end": "0xb27c71",
+   "how": "fde"
+  },
+  "cmd.N10NDoctrines27CUnlockGrandDoctrineCommandE.factory": {
+   "start": "0xb27fc0",
+   "end": "0xb28008",
+   "how": "fde"
+  },
+  "cmd.N10NDoctrines27CUnlockGrandDoctrineCommandE.valid": {
+   "start": "0xb267b0",
+   "end": "0xb26ad2",
+   "how": "fde"
+  },
+  "cmd.N10NDoctrines27CUnlockGrandDoctrineCommandE.auth": {
+   "start": "0xb26ae0",
+   "end": "0xb26af1",
+   "how": "fde"
+  },
+  "cmd.N6NRaids4NNet18CCancelRaidCommandE.factory": {
+   "start": "0x27412a0",
+   "end": "0x27412ef",
+   "how": "fde"
+  },
+  "cmd.N6NRaids4NNet18CCancelRaidCommandE.valid": {
+   "start": "0x273f0d0",
+   "end": "0x273f108",
+   "how": "fde"
+  },
+  "cmd.N6NRaids4NNet18CCancelRaidCommandE.auth": {
+   "start": "0x2740ec0",
+   "end": "0x2740efd",
+   "how": "fde"
+  },
+  "cmd.N6NRaids4NNet19CExecuteRaidCommandE.factory": {
+   "start": "0x2741100",
+   "end": "0x274114f",
+   "how": "fde"
+  },
+  "cmd.N6NRaids4NNet19CExecuteRaidCommandE.valid": {
+   "start": "0x273e6c0",
+   "end": "0x273e6f8",
+   "how": "fde"
+  },
+  "cmd.N6NRaids4NNet19CExecuteRaidCommandE.auth": {
+   "start": "0x2740960",
+   "end": "0x274099d",
+   "how": "fde"
+  },
+  "cmd.N9NFactions22CAddFactionGoalCommandE.factory": {
+   "start": "0xa0c4c0",
+   "end": "0xa0c50f",
+   "how": "fde"
+  },
+  "cmd.N9NFactions22CAddFactionGoalCommandE.valid": {
+   "start": "0xa09630",
+   "end": "0xa09d62",
+   "how": "fde"
+  },
+  "cmd.N9NFactions22CAddFactionGoalCommandE.auth": {
+   "start": "0xa09d70",
+   "end": "0xa09d81",
+   "how": "fde"
+  },
+  "cmd.N9NFactions25CAddFactionProgramCommandE.factory": {
+   "start": "0xa0c150",
+   "end": "0xa0c1a6",
+   "how": "fde"
+  },
+  "cmd.N9NFactions25CAddFactionProgramCommandE.valid": {
+   "start": "0xa07150",
+   "end": "0xa074b2",
+   "how": "fde"
+  },
+  "cmd.N9NFactions25CAddFactionProgramCommandE.auth": {
+   "start": "0xa074c0",
+   "end": "0xa07511",
+   "how": "fde"
+  },
+  "cmd.N9NFactions30CFactionAttachScientistCommandE.factory": {
+   "start": "0xa0c280",
+   "end": "0xa0c2d3",
+   "how": "fde"
+  },
+  "cmd.N9NFactions30CFactionAttachScientistCommandE.valid": {
+   "start": "0xa07e00",
+   "end": "0xa08298",
+   "how": "fde"
+  },
+  "cmd.N9NFactions30CFactionAttachScientistCommandE.auth": {
+   "start": "0xa082a0",
+   "end": "0xa082dd",
+   "how": "fde"
+  },
+  "cmd.N9NFactions37CUpdateIntelligenceAdvisorSlotCommandE.factory": {
+   "start": "0xa0c510",
+   "end": "0xa0c567",
+   "how": "fde"
+  },
+  "cmd.N9NFactions37CUpdateIntelligenceAdvisorSlotCommandE.valid": {
+   "start": "0xa0a1a0",
+   "end": "0xa0a60e",
+   "how": "fde"
+  },
+  "cmd.N9NFactions37CUpdateIntelligenceAdvisorSlotCommandE.auth": {
+   "start": "0xa0a610",
+   "end": "0xa0a621",
+   "how": "fde"
+  },
+  "cmd.ability.trigger.resolver": {
+   "start": "0xa0be70",
+   "end": "0xa0bee9",
+   "how": "fde"
+  },
+  "cmd.ability.trigger.owner": {
+   "start": "0x1c20290",
+   "end": "0x1c202a4",
+   "how": "fde"
+  },
+  "cmd.air.enable_mission.ctor": {
+   "start": "0x241c3a0",
+   "end": "0x241c49d",
+   "how": "fde"
+  },
+  "cmd.air.enable_mission.resolver": {
+   "start": "0x1d160a0",
+   "end": "0x1d16126",
+   "how": "fde"
+  },
+  "cmd.air.enable_mission.owner": {
+   "start": "0x1c20410",
+   "end": "0x1c20425",
+   "how": "fde"
+  },
+  "cmd.air.set_mission.resolver": {
+   "start": "0x1d160a0",
+   "end": "0x1d16126",
+   "how": "fde"
+  },
+  "cmd.air.set_mission.owner": {
+   "start": "0x1c20410",
+   "end": "0x1c20425",
+   "how": "fde"
+  },
+  "cmd.air.transfer.resolver": {
+   "start": "0x1d160a0",
+   "end": "0x1d16126",
+   "how": "fde"
+  },
+  "cmd.air.transfer.owner": {
+   "start": "0x1c20410",
+   "end": "0x1c20425",
+   "how": "fde"
+  },
+  "cmd.airwing.attach.ctor": {
+   "start": "0x2423050",
+   "end": "0x24232a7",
+   "how": "fde"
+  },
+  "cmd.airwing.attach.resolver": {
+   "start": "0x1d160a0",
+   "end": "0x1d16126",
+   "how": "fde"
+  },
+  "cmd.airwing.attach.owner": {
+   "start": "0x1c20410",
+   "end": "0x1c20425",
+   "how": "fde"
+  },
+  "cmd.airwing.detach.ctor": {
+   "start": "0x2423ac0",
+   "end": "0x2423c7b",
+   "how": "fde"
+  },
+  "cmd.airwing.detach.resolver": {
+   "start": "0x1d160a0",
+   "end": "0x1d16126",
+   "how": "fde"
+  },
+  "cmd.airwing.detach.owner": {
+   "start": "0x1c20410",
+   "end": "0x1c20425",
+   "how": "fde"
+  },
+  "cmd.airwing.disband.ctor": {
+   "start": "0x24218c0",
+   "end": "0x2421a80",
+   "how": "fde"
+  },
+  "cmd.airwing.disband.resolver": {
+   "start": "0x1d160a0",
+   "end": "0x1d16126",
+   "how": "fde"
+  },
+  "cmd.airwing.disband.owner": {
+   "start": "0x1c20410",
+   "end": "0x1c20425",
+   "how": "fde"
+  },
+  "cmd.airwing.merge.ctor": {
+   "start": "0x241f490",
+   "end": "0x241f5b2",
+   "how": "fde"
+  },
+  "cmd.airwing.merge.resolver": {
+   "start": "0x1d160a0",
+   "end": "0x1d16126",
+   "how": "fde"
+  },
+  "cmd.airwing.merge.owner": {
+   "start": "0x1c20410",
+   "end": "0x1c20425",
+   "how": "fde"
+  },
+  "cmd.airwing.region.ctor": {
+   "start": "0x241c3a0",
+   "end": "0x241c49d",
+   "how": "fde"
+  },
+  "cmd.airwing.region.resolver": {
+   "start": "0x1d160a0",
+   "end": "0x1d16126",
+   "how": "fde"
+  },
+  "cmd.airwing.region.owner": {
+   "start": "0x1c20410",
+   "end": "0x1c20425",
+   "how": "fde"
+  },
+  "cmd.airwing.split.resolver": {
+   "start": "0x1d160a0",
+   "end": "0x1d16126",
+   "how": "fde"
+  },
+  "cmd.airwing.split.owner": {
+   "start": "0x1c20410",
+   "end": "0x1c20425",
+   "how": "fde"
+  },
+  "cmd.construction.move.resolver": {
+   "start": "0x1d14af0",
+   "end": "0x1d14b69",
+   "how": "fde"
+  },
+  "cmd.construction.move.owner": {
+   "start": "0x1c203b0",
+   "end": "0x1c203cc",
+   "how": "fde"
+  },
+  "cmd.construction.remove.resolver": {
+   "start": "0x1d14af0",
+   "end": "0x1d14b69",
+   "how": "fde"
+  },
+  "cmd.construction.remove.owner": {
+   "start": "0x1c203b0",
+   "end": "0x1c203cc",
+   "how": "fde"
+  },
+  "cmd.exercise.set.resolver": {
+   "start": "0x1d166e0",
+   "end": "0x1d16759",
+   "how": "fde"
+  },
+  "cmd.exercise.set.owner": {
+   "start": "0x1c20230",
+   "end": "0x1c20241",
+   "how": "fde"
+  },
+  "cmd.faction2.attach_scientist.resolver": {
+   "start": "0xa0c2e0",
+   "end": "0xa0c359",
+   "how": "fde"
+  },
+  "cmd.faction2.attach_scientist.owner": {
+   "start": "0x1c203f0",
+   "end": "0x1c20405",
+   "how": "fde"
+  },
+  "cmd.faction2.program.resolver": {
+   "start": "0xa0c1b0",
+   "end": "0xa0c229",
+   "how": "fde"
+  },
+  "cmd.faction2.program.owner": {
+   "start": "0x1c20540",
+   "end": "0x1c20551",
+   "how": "fde"
+  },
+  "cmd.holds.area_defense.resolver": {
+   "start": "0x1d166e0",
+   "end": "0x1d16759",
+   "how": "fde"
+  },
+  "cmd.holds.area_defense.owner": {
+   "start": "0x1c20230",
+   "end": "0x1c20241",
+   "how": "fde"
+  },
+  "cmd.leader.learn_trait.resolver": {
+   "start": "0xa0be70",
+   "end": "0xa0bee9",
+   "how": "fde"
+  },
+  "cmd.leader.learn_trait.owner": {
+   "start": "0x1c20290",
+   "end": "0x1c202a4",
+   "how": "fde"
+  },
+  "cmd.mio.line.resolver": {
+   "start": "0xf5d1f0",
+   "end": "0xf5d269",
+   "how": "fde"
+  },
+  "cmd.mio.line.owner": {
+   "start": "0x1c203b0",
+   "end": "0x1c203cc",
+   "how": "fde"
+  },
+  "cmd.move.division.resolver": {
+   "start": "0x253ca60",
+   "end": "0x253ca89",
+   "how": "fde"
+  },
+  "cmd.move.division.owner": {
+   "start": "0x1c20210",
+   "end": "0x1c20224",
+   "how": "fde"
+  },
+  "cmd.navy.add_region.resolver": {
+   "start": "0x2273d80",
+   "end": "0x2273df9",
+   "how": "fde"
+  },
+  "cmd.navy.add_region.owner": {
+   "start": "0x1c20310",
+   "end": "0x1c20333",
+   "how": "fde"
+  },
+  "cmd.navy.assign.resolver": {
+   "start": "0x2273d80",
+   "end": "0x2273df9",
+   "how": "fde"
+  },
+  "cmd.navy.assign.owner": {
+   "start": "0x1c20310",
+   "end": "0x1c20333",
+   "how": "fde"
+  },
+  "cmd.navy.leader.resolver": {
+   "start": "0x2273d80",
+   "end": "0x2273df9",
+   "how": "fde"
+  },
+  "cmd.navy.leader.owner": {
+   "start": "0x1c20310",
+   "end": "0x1c20333",
+   "how": "fde"
+  },
+  "cmd.navy.merge.resolver": {
+   "start": "0x22738f0",
+   "end": "0x2273976",
+   "how": "fde"
+  },
+  "cmd.navy.merge.owner": {
+   "start": "0x1c20210",
+   "end": "0x1c20224",
+   "how": "fde"
+  },
+  "cmd.navy.mission.resolver": {
+   "start": "0x22738f0",
+   "end": "0x2273976",
+   "how": "fde"
+  },
+  "cmd.navy.mission.owner": {
+   "start": "0x1c20210",
+   "end": "0x1c20224",
+   "how": "fde"
+  },
+  "cmd.navy.remove_region.resolver": {
+   "start": "0x2273d80",
+   "end": "0x2273df9",
+   "how": "fde"
+  },
+  "cmd.navy.remove_region.owner": {
+   "start": "0x1c20310",
+   "end": "0x1c20333",
+   "how": "fde"
+  },
+  "cmd.navyhq.admiral.resolver": {
+   "start": "0xa0be70",
+   "end": "0xa0bee9",
+   "how": "fde"
+  },
+  "cmd.navyhq.admiral.owner": {
+   "start": "0x1c20290",
+   "end": "0x1c202a4",
+   "how": "fde"
+  },
+  "cmd.orders.delete.resolver": {
+   "start": "0x1d166e0",
+   "end": "0x1d16759",
+   "how": "fde"
+  },
+  "cmd.orders.delete.owner": {
+   "start": "0x1c20230",
+   "end": "0x1c20241",
+   "how": "fde"
+  },
+  "cmd.orders.execute.resolver": {
+   "start": "0x1d166e0",
+   "end": "0x1d16759",
+   "how": "fde"
+  },
+  "cmd.orders.execute.owner": {
+   "start": "0x1c20230",
+   "end": "0x1c20241",
+   "how": "fde"
+  },
+  "cmd.orders.new_front.resolver": {
+   "start": "0x1d166e0",
+   "end": "0x1d16759",
+   "how": "fde"
+  },
+  "cmd.orders.new_front.owner": {
+   "start": "0x1c20230",
+   "end": "0x1c20241",
+   "how": "fde"
+  },
+  "cmd.orders.set_path.resolver": {
+   "start": "0x1d166e0",
+   "end": "0x1d16759",
+   "how": "fde"
+  },
+  "cmd.orders.set_path.owner": {
+   "start": "0x1c20230",
+   "end": "0x1c20241",
+   "how": "fde"
+  },
+  "cmd.orders2.assign.resolver": {
+   "start": "0x1d166e0",
+   "end": "0x1d16759",
+   "how": "fde"
+  },
+  "cmd.orders2.assign.owner": {
+   "start": "0x1c20230",
+   "end": "0x1c20241",
+   "how": "fde"
+  },
+  "cmd.orders2.edit_root.resolver": {
+   "start": "0x1d166e0",
+   "end": "0x1d16759",
+   "how": "fde"
+  },
+  "cmd.orders2.edit_root.owner": {
+   "start": "0x1c20230",
+   "end": "0x1c20241",
+   "how": "fde"
+  },
+  "cmd.orders2.fallback.resolver": {
+   "start": "0x1d166e0",
+   "end": "0x1d16759",
+   "how": "fde"
+  },
+  "cmd.orders2.fallback.owner": {
+   "start": "0x1c20230",
+   "end": "0x1c20241",
+   "how": "fde"
+  },
+  "cmd.orders2.invasion_target.resolver": {
+   "start": "0x1d166e0",
+   "end": "0x1d16759",
+   "how": "fde"
+  },
+  "cmd.orders2.invasion_target.owner": {
+   "start": "0x1c20230",
+   "end": "0x1c20241",
+   "how": "fde"
+  },
+  "cmd.orders2.new_root.resolver": {
+   "start": "0x1d166e0",
+   "end": "0x1d16759",
+   "how": "fde"
+  },
+  "cmd.orders2.new_root.owner": {
+   "start": "0x1c20230",
+   "end": "0x1c20241",
+   "how": "fde"
+  },
+  "cmd.orders2.paradrop_source.resolver": {
+   "start": "0x1d166e0",
+   "end": "0x1d16759",
+   "how": "fde"
+  },
+  "cmd.orders2.paradrop_source.owner": {
+   "start": "0x1c20230",
+   "end": "0x1c20241",
+   "how": "fde"
+  },
+  "cmd.orders2.paradrop_target.resolver": {
+   "start": "0x1d166e0",
+   "end": "0x1d16759",
+   "how": "fde"
+  },
+  "cmd.orders2.paradrop_target.owner": {
+   "start": "0x1c20230",
+   "end": "0x1c20241",
+   "how": "fde"
+  },
+  "cmd.orders2.spearhead.resolver": {
+   "start": "0x1d166e0",
+   "end": "0x1d16759",
+   "how": "fde"
+  },
+  "cmd.orders2.spearhead.owner": {
+   "start": "0x1c20230",
+   "end": "0x1c20241",
+   "how": "fde"
+  },
+  "cmd.orders2.unassign.resolver": {
+   "start": "0x1d166e0",
+   "end": "0x1d16759",
+   "how": "fde"
+  },
+  "cmd.orders2.unassign.owner": {
+   "start": "0x1c20230",
+   "end": "0x1c20241",
+   "how": "fde"
+  },
+  "cmd.production.add_factories.resolver": {
+   "start": "0xf5d1f0",
+   "end": "0xf5d269",
+   "how": "fde"
+  },
+  "cmd.production.add_factories.owner": {
+   "start": "0x1c203b0",
+   "end": "0x1c203cc",
+   "how": "fde"
+  },
+  "cmd.production.remove_line.resolver": {
+   "start": "0xf5d1f0",
+   "end": "0xf5d269",
+   "how": "fde"
+  },
+  "cmd.production.remove_line.owner": {
+   "start": "0x1c203b0",
+   "end": "0x1c203cc",
+   "how": "fde"
+  },
+  "cmd.production2.priority.resolver": {
+   "start": "0x1d14840",
+   "end": "0x1d148b9",
+   "how": "fde"
+  },
+  "cmd.production2.priority.owner": {
+   "start": "0x1c203b0",
+   "end": "0x1c203cc",
+   "how": "fde"
+  },
+  "cmd.projects.attach.resolver": {
+   "start": "0xa0c1b0",
+   "end": "0xa0c229",
+   "how": "fde"
+  },
+  "cmd.projects.attach.owner": {
+   "start": "0x1c20540",
+   "end": "0x1c20551",
+   "how": "fde"
+  },
+  "cmd.projects.start.resolver": {
+   "start": "0xa0c1b0",
+   "end": "0xa0c229",
+   "how": "fde"
+  },
+  "cmd.projects.start.owner": {
+   "start": "0x1c20540",
+   "end": "0x1c20551",
+   "how": "fde"
+  },
+  "cmd.projects.stop.resolver": {
+   "start": "0x279b120",
+   "end": "0x279b199",
+   "how": "fde"
+  },
+  "cmd.projects.stop.owner": {
+   "start": "0x1c20560",
+   "end": "0x1c20571",
+   "how": "fde"
+  },
+  "cmd.projects.unattach.resolver": {
+   "start": "0xa0c2e0",
+   "end": "0xa0c359",
+   "how": "fde"
+  },
+  "cmd.projects.unattach.owner": {
+   "start": "0x1c203f0",
+   "end": "0x1c20405",
+   "how": "fde"
+  },
+  "cmd.promote.leader.resolver": {
+   "start": "0xa0be70",
+   "end": "0xa0bee9",
+   "how": "fde"
+  },
+  "cmd.promote.leader.owner": {
+   "start": "0x1c20290",
+   "end": "0x1c202a4",
+   "how": "fde"
+  },
+  "cmd.raids.cancel.resolver": {
+   "start": "0x2741340",
+   "end": "0x27413b9",
+   "how": "fde"
+  },
+  "cmd.raids.cancel.owner": {
+   "start": "0x1c20580",
+   "end": "0x1c20593",
+   "how": "fde"
+  },
+  "cmd.raids.execute.resolver": {
+   "start": "0x2741340",
+   "end": "0x27413b9",
+   "how": "fde"
+  },
+  "cmd.raids.execute.owner": {
+   "start": "0x1c20580",
+   "end": "0x1c20593",
+   "how": "fde"
+  },
+  "cmd.training.add_lines.resolver": {
+   "start": "0x220d250",
+   "end": "0x220d2c9",
+   "how": "fde"
+  },
+  "cmd.training.add_lines.owner": {
+   "start": "0x1c202b0",
+   "end": "0x1c202c5",
+   "how": "fde"
+  },
+  "cmd.training.create.resolver": {
+   "start": "0x1d15dc0",
+   "end": "0x1d15e39",
+   "how": "fde"
+  },
+  "cmd.training.create.owner": {
+   "start": "0x1c202f0",
+   "end": "0x1c20309",
+   "how": "fde"
+  },
+  "cmd.training.deploy.resolver": {
+   "start": "0x220d250",
+   "end": "0x220d2c9",
+   "how": "fde"
+  },
+  "cmd.training.deploy.owner": {
+   "start": "0x1c202b0",
+   "end": "0x1c202c5",
+   "how": "fde"
+  },
+  "cmd.training.location.resolver": {
+   "start": "0x220d250",
+   "end": "0x220d2c9",
+   "how": "fde"
+  },
+  "cmd.training.location.owner": {
+   "start": "0x1c202b0",
+   "end": "0x1c202c5",
+   "how": "fde"
+  },
+  "cmd.training.remove.resolver": {
+   "start": "0x220d250",
+   "end": "0x220d2c9",
+   "how": "fde"
+  },
+  "cmd.training.remove.owner": {
+   "start": "0x1c202b0",
+   "end": "0x1c202c5",
+   "how": "fde"
+  },
+  "cmd.training.series.resolver": {
+   "start": "0x220d250",
+   "end": "0x220d2c9",
+   "how": "fde"
+  },
+  "cmd.training.series.owner": {
+   "start": "0x1c202b0",
+   "end": "0x1c202c5",
+   "how": "fde"
+  },
+  "cmd.units.army_group_new.ctor": {
+   "start": "0x2319fe0",
+   "end": "0x231a1f2",
+   "how": "fde"
+  },
+  "cmd.units.army_group_new.resolver": {
+   "start": "0x2341b00",
+   "end": "0x2341b79",
+   "how": "fde"
+  },
+  "cmd.units.army_group_new.owner": {
+   "start": "0x1c20270",
+   "end": "0x1c20281",
+   "how": "fde"
+  },
+  "cmd.units.delete_group.resolver": {
+   "start": "0x1d166e0",
+   "end": "0x1d16759",
+   "how": "fde"
+  },
+  "cmd.units.delete_group.owner": {
+   "start": "0x1c20230",
+   "end": "0x1c20241",
+   "how": "fde"
+  },
+  "cmd.units.from_army_group.resolver": {
+   "start": "0x1d166e0",
+   "end": "0x1d16759",
+   "how": "fde"
+  },
+  "cmd.units.from_army_group.owner": {
+   "start": "0x1c20230",
+   "end": "0x1c20241",
+   "how": "fde"
+  },
+  "cmd.units.leader.resolver": {
+   "start": "0x1d166e0",
+   "end": "0x1d16759",
+   "how": "fde"
+  },
+  "cmd.units.leader.owner": {
+   "start": "0x1c20230",
+   "end": "0x1c20241",
+   "how": "fde"
+  },
+  "cmd.units.new_army.resolver": {
+   "start": "0x2341b00",
+   "end": "0x2341b79",
+   "how": "fde"
+  },
+  "cmd.units.new_army.owner": {
+   "start": "0x1c20270",
+   "end": "0x1c20281",
+   "how": "fde"
+  },
+  "cmd.units.rename.resolver": {
+   "start": "0x1d166e0",
+   "end": "0x1d16759",
+   "how": "fde"
+  },
+  "cmd.units.rename.owner": {
+   "start": "0x1c20230",
+   "end": "0x1c20241",
+   "how": "fde"
+  },
+  "cmd.units.to_army_group.resolver": {
+   "start": "0x1d166e0",
+   "end": "0x1d16759",
+   "how": "fde"
+  },
+  "cmd.units.to_army_group.owner": {
+   "start": "0x1c20230",
+   "end": "0x1c20241",
+   "how": "fde"
+  },
+  "cmd.units.transfer.resolver": {
+   "start": "0x1d166e0",
+   "end": "0x1d16759",
+   "how": "fde"
+  },
+  "cmd.units.transfer.owner": {
+   "start": "0x1c20230",
+   "end": "0x1c20241",
+   "how": "fde"
+  }
  },
  "tools": {
   "command-class:CActivateActiveDecryptionBonuses": {

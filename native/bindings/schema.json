@@ -76,7 +76,8 @@
                      "value": {"type": "string"}, "offset": {"type": "string"}, "evidence": {"type": "string"},
                      "waits": {"const": "stage2"}, "kind": {"type": "string"}, "layout_key": {"type": "string"}}}},
     "tools": {"type": "object"},
-    "layout_image": {"type": "object", "description": "canonical layout key -> image-relative offset, pinned ids only"}
+    "layout_image": {"type": "object", "description": "canonical layout key -> image-relative offset, pinned ids only"},
+    "function_ranges": {"type": "object", "description": "pinned function id -> {start, end, how}: image-relative [start, end); how is fde (ELF unwind record, exact) or next_start (Mach-O, up to the next function start)"}
    }
   }
  },

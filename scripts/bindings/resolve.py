@@ -101,6 +101,24 @@ def load_accepted(path, build=None):
     return out
 
 
+def function_ranges(bindings, results, img, ix):
+    """Pinned function ids -> image-relative [start, end) and how the end is known: "fde" (ELF unwind record,
+    the exact length), "next_start" (the next function start, Mach-O LC_FUNCTION_STARTS; may include padding)."""
+    out = {}
+    fde = getattr(img, "fde_ranges", {})
+    for b in bindings:
+        r = results[b["id"]]
+        if b["kind"] != "function" or r["verdict"] != "pinned":
+            continue
+        start = int(r["value"], 16)
+        if start in fde:
+            end, how = start + fde[start], "fde"
+        else:
+            end, how = ix.function_end(start), "next_start"
+        out[b["id"]] = {"start": "0x%x" % (start - img.base), "end": "0x%x" % (end - img.base), "how": how}
+    return out
+
+
 def compare(bindings, results, accepted):
     agree, disagree, unresolved, absent = [], [], [], []
     used = set()
@@ -213,6 +231,7 @@ def main(argv=None):
         "layout_image": {b["legacy"]["layout_key"]: results[b["id"]]["offset"]
                          for b in bindings if (b.get("legacy") or {}).get("layout_key")
                          and results[b["id"]]["verdict"] == "pinned"},
+        "function_ranges": function_ranges(bindings, results, img, ix),
         "tools": tools,
     }
     if cmp_ is not None:
