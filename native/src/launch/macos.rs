@@ -9858,12 +9858,13 @@ impl MacClock {
                 // place when the move ends; hold takes the named divisions off their orders first, as the plan
                 // bar's unassign does (orders2.unassign, the UI's flags: not out of the army, the army group's
                 // orders too), read back: plan_order 0
-                let unassigned = if hold && !retry {
-                    authority.authorize(token, &epoch)?;
-                    Some(unassign_divisions(process, army, ids)?)
-                } else {
-                    None
-                };
+                // review 1210 S2-4: the unassign is part of the action: it runs in dispatch, after the intent record
+                let unassigned: std::cell::RefCell<Option<Value>> = std::cell::RefCell::new(None);
+                let still_held = hold
+                    && !retry
+                    && ui::read(process, armies::division_orders)
+                        .map(|o| !held_by_order(ids, &o).is_empty())
+                        .unwrap_or(true);
                 let mut action = json!({"kind":"army_move","army":army,"state_id":state,
                     "province_id":p,"divisions":ids});
                 if hold {
@@ -9874,16 +9875,17 @@ impl MacClock {
                 let had_route = move_route.is_some();
                 if !retry {
                     let (on_way, there) = count().unwrap_or((0, 0));
-                    if on_way + there >= ids.len() {
+                    if on_way + there >= ids.len() && !still_held {
                         // live F38 (w19b): a re-send to divisions already marching there is a no-op, said so
                         let headings =
                             ui::read(process, armies::division_headings).unwrap_or_default();
-                        let mut answer =
-                            already_ordered(action, army, ids, (on_way, there), &headings);
-                        if let Some(u) = &unassigned {
-                            answer["unassigned"] = u.clone();
-                        }
-                        return Ok(answer);
+                        return Ok(already_ordered(
+                            action,
+                            army,
+                            ids,
+                            (on_way, there),
+                            &headings,
+                        ));
                     }
                     if !had_route {
                         self.keys.preflight()?;
@@ -9922,6 +9924,9 @@ impl MacClock {
                 let mut move_reply = None;
                 let mut dispatch = || {
                     authority.authorize(token, &epoch)?;
+                    if still_held {
+                        *unassigned.borrow_mut() = Some(unassign_divisions(process, army, ids)?);
+                    }
                     let at = ui::read(process, armies::division_provinces).unwrap_or_default();
                     let away = ui::read(process, armies::division_headings).unwrap_or_default();
                     let pending: Vec<String> = ids
@@ -9958,7 +9963,7 @@ impl MacClock {
                 };
                 let receipt = actions.execute(id, &epoch, action, &mut settle, &mut dispatch)?;
                 let mut answer = with_inproc(receipt, move_reply);
-                if let Some(u) = unassigned {
+                if let Some(u) = unassigned.into_inner() {
                     answer["unassigned"] = u;
                 }
                 return Ok(answer);
@@ -12508,9 +12513,10 @@ fn unassign_divisions(process: &dyn Process, army: &str, ids: &[String]) -> Resu
             || start.elapsed() > std::time::Duration::from_secs(3)
         {
             if !report["still_held"].as_array().is_some_and(Vec::is_empty) {
+                // review 1210 S2-4: posted, not yet seen: the unassign may still run on a later frame
                 return Err(Error::new(
-                    "unassign_not_applied",
-                    "the unassign was posted but an order still holds divisions after 3 s; nothing was moved",
+                    "unassign_not_seen",
+                    "the unassign was posted and an order still holds divisions after 3 s (it may still run); no move was sent",
                 )
                 .with_data(report));
             }
