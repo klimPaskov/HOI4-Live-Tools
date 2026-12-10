@@ -3476,6 +3476,10 @@ class Lint:
         priced = [x for x in (t.get("xp"), ref.get("cost")) if isinstance(x, (int, float)) and not isinstance(x, bool)]
         price = max(priced) if priced else None
         support = [u for u in t.get("support") or [] if isinstance(u, str)]
+        held = layouts.get(name) if isinstance(name, str) else None
+        if held is not None and Counter(u for c in held[0] for u in c) == Counter(u for c in cols for u in c) \
+                and set(held[1]) == set(support):
+            return  # the template already stands with these battalions and companies (the start's or an earlier row's)
         before = layouts.get(base) if isinstance(base, str) else None
         if before is None:
             charge = template_create_cost(cols, len(support))

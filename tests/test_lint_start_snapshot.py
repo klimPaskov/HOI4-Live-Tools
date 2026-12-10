@@ -326,6 +326,21 @@ class EnemyStrengthTest(unittest.TestCase):
         self.assertEqual(len(rows), 1)
         self.assertIn("divisions of ETH", rows[0]["message"])
 
+    def test_a_template_row_the_save_already_holds_costs_nothing(self):
+        cols = [["infantry", "infantry", "infantry"], ["infantry", "infantry", "infantry"]]
+        snap = invented(divisions=[{"id": "1", "template": "Fanteria Nuova", "state": 2, "location": 5000}],
+                        templates={"Fanteria Nuova": {"regiments": cols, "support": ["engineer"]}})
+        plan = copy.deepcopy(self.plan)
+        plan["templates"] = [{"id": "t_new", "name": "Fanteria Nuova", "base": "No Such Template",
+                              "regiments": cols, "support": ["engineer"], "role": "line", "xp": 0}]
+        priced = [f for f in lint_plan.lint(plan, self.game, snapshot=snap)["findings"]
+                  if f["rule"] == "templates.xp_cost"]
+        self.assertEqual(priced, [])
+        plan["templates"][0]["regiments"] = cols + [["infantry"]]
+        priced = [f for f in lint_plan.lint(plan, self.game, snapshot=snap)["findings"]
+                  if f["rule"] == "templates.xp_cost"]
+        self.assertEqual(len(priced), 1)
+
     def test_fleets_read_by_role_count_by_their_hulls(self):
         lt = lint_plan.Lint(copy.deepcopy(self.plan), self.game,
                             snapshot=invented(navy={"fleets": [{"name": "F", "ships": {"destroyer": 2,
