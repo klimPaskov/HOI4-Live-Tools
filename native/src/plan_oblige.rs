@@ -2017,6 +2017,16 @@ pub(super) fn contact_provinces(graph: &Value, group: &[i64]) -> std::collection
                 out.insert(q);
             }
         }
+        // D14: without its terrain files the server gives `neighbours` only (no `borders`)
+        if !r["borders"].is_array() {
+            out.extend(
+                r["neighbours"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(Value::as_i64),
+            );
+        }
     }
     out
 }
@@ -2064,6 +2074,94 @@ pub(super) fn reachable(
         }
     }
     out
+}
+
+/// D14 (the server's shapes, `answer_shapes`): the tags of `hoi4_wars` hostile_tags, rows
+/// `{tag, basis}` (a plain tag string is read too). Pure.
+pub(super) fn hostile_tag_list(wars: &Value) -> Vec<String> {
+    wars["hostile_tags"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|t| t.as_str().or_else(|| t["tag"].as_str()).map(str::to_string))
+        .collect()
+}
+
+/// D14: the controllers a `hoi4_reach` path crosses (`crosses[{controller, provinces}]`; a
+/// plain tag string is read too). Pure.
+pub(super) fn crossed_tags(path: &Value) -> Vec<String> {
+    path["crosses"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|t| {
+            t.as_str()
+                .or_else(|| t["controller"].as_str())
+                .map(str::to_string)
+        })
+        .collect()
+}
+
+/// D14: `hoi4_wars` enemy_divisions_by_province per province: the server keys it by state,
+/// then province (`{"763": {"6332": 2}}`); a flat province map is read too. Pure.
+pub(super) fn enemy_by_province(wars: &Value) -> HashMap<i64, f64> {
+    let mut out = HashMap::new();
+    for (k, v) in wars["enemy_divisions_by_province"]
+        .as_object()
+        .into_iter()
+        .flatten()
+    {
+        match (v.as_object(), v.as_f64(), k.parse::<i64>()) {
+            (Some(m), _, _) => {
+                for (p, n) in m {
+                    if let (Ok(p), Some(n)) = (p.parse::<i64>(), n.as_f64()) {
+                        *out.entry(p).or_default() += n;
+                    }
+                }
+            }
+            (None, Some(n), Ok(p)) => {
+                *out.entry(p).or_default() += n;
+            }
+            _ => {}
+        }
+    }
+    out
+}
+
+/// D14: the states an offensive row of `hoi4_armies` aims at: `target.states`, else its
+/// `path_states` (the server gives `target` null for an arrow without a named target). Pure.
+pub(super) fn offensive_states(o: &Value) -> Vec<i64> {
+    let t: Vec<i64> = o["target"]["states"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_i64)
+        .collect();
+    if !t.is_empty() {
+        return t;
+    }
+    o["path_states"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_i64)
+        .collect()
+}
+
+/// F39/D14: what a strike's divisions read in the division rows: how many march onto one of
+/// `theirs` (`moving_to`), how many fight (`in_combat`), and the provinces they march onto. Pure.
+pub(super) fn march_read(rows: &[&Value], theirs: &[i64]) -> (usize, usize, Vec<i64>) {
+    let onto = |r: &Value| r["moving_to"].as_i64().filter(|p| theirs.contains(p));
+    let mut to: Vec<i64> = rows.iter().filter_map(|r| onto(r)).collect();
+    to.sort_unstable();
+    to.dedup();
+    (
+        rows.iter().filter(|r| onto(r).is_some()).count(),
+        rows.iter()
+            .filter(|r| r["in_combat"] == json!(true))
+            .count(),
+        to,
+    )
 }
 
 /// F36: the row of state `target` in a `hoi4_reach` answer (`states[]` by `state_id`; an answer

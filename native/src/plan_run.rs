@@ -6414,28 +6414,15 @@ fn check_effects(
                 let theirs = plan_oblige::retake_provinces(&row, &me);
                 // marching onto an enemy province of it, or fighting (`in_combat`): the attack
                 // runs
-                let onto = |r: &Value| {
-                    r["moving_to"]
-                        .as_i64()
-                        .is_some_and(|p| theirs.as_ref().is_some_and(|t| t.contains(&p)))
-                };
                 let rows: Vec<&Value> = e
                     .divisions
                     .iter()
                     .filter_map(|(id, _)| row_of.get(id.as_str()).copied())
                     .collect();
-                let moving = rows.iter().filter(|r| onto(r)).count();
-                let fighting = rows
-                    .iter()
-                    .filter(|r| r["in_combat"] == json!(true))
-                    .count();
+                let (moving, fighting, to_p) =
+                    plan_oblige::march_read(&rows, theirs.as_deref().unwrap_or(&[]));
                 let marching = moving + fighting > 0;
                 if marching {
-                    let to_p: std::collections::BTreeSet<i64> = rows
-                        .iter()
-                        .filter(|r| onto(r))
-                        .filter_map(|r| r["moving_to"].as_i64())
-                        .collect();
                     running = Some(json!({"moving_to": moving, "in_combat": fighting,
                         "divisions": e.divisions.len(), "provinces": to_p}));
                 }
@@ -6500,7 +6487,7 @@ fn check_effects(
                         .iter()
                         .flat_map(|p| list(p, "offensives").to_vec())
                         .filter(|o| {
-                            ints(&o["target"]["states"])
+                            plan_oblige::offensive_states(o)
                                 .iter()
                                 .any(|s| e.states.contains(s))
                         })
@@ -6854,8 +6841,8 @@ fn relieve(
         }
     }
     // (2) relief: overland across enemy ground at war with us, else by sea to a port we hold
-    let hostile = strings(r.wars, "hostile_tags");
-    let by_province = &r.wars["enemy_divisions_by_province"];
+    let hostile = plan_oblige::hostile_tag_list(r.wars);
+    let by_province = plan_oblige::enemy_by_province(r.wars);
     let size = |a: &str| -> f64 {
         list(r.roster, "armies")
             .iter()
@@ -6872,19 +6859,20 @@ fn relieve(
         for row in list(reach, "armies") {
             let a = text(&row["army"]).to_string();
             let path = &row["path"];
-            let crosses = strings(path, "crosses");
+            let crosses = plan_oblige::crossed_tags(path);
             if !candidates.contains(&a) || !path.is_object() || crosses.is_empty() {
                 continue;
             }
             if !crosses.iter().all(|t| hostile.contains(t)) {
                 continue;
             }
-            let corridor: Option<f64> = by_province.as_object().map(|m| {
-                ints(&path["provinces"])
-                    .iter()
-                    .filter_map(|p| m.get(&p.to_string()).and_then(Value::as_f64))
-                    .sum::<f64>()
-            });
+            let corridor: Option<f64> =
+                r.wars["enemy_divisions_by_province"].is_object().then(|| {
+                    ints(&path["provinces"])
+                        .iter()
+                        .filter_map(|p| by_province.get(p))
+                        .sum::<f64>()
+                });
             if let Some(c) = corridor {
                 overland.push((size(&a), a, ints(&path["states"]), c));
             }
