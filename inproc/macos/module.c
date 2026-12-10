@@ -3399,7 +3399,7 @@ static int be_typed_read(const char *cmd, const char *objs, char *out, size_t n)
 #define LR_TACTICS 96
 #define LR_AB 8
 typedef struct { int refs, ok, n, kind; char reason[160]; const cmd_type *ct; uint64_t obj[LR_MAX]; int got[LR_MAX];
-                 int nab[LR_MAX]; uint64_t ab[LR_MAX][LR_AB]; int nall; uint64_t all[LR_TACTICS][2];
+                 int nab[LR_MAX]; uint64_t ab[LR_MAX][LR_AB]; int nall; uint64_t all[LR_TACTICS][2]; int tnull;
                  int64_t val[LR_MAX]; uint64_t ptr[LR_MAX]; char name[LR_MAX][64]; int nt; uint64_t tp[LR_TACTICS];
                  char tn[LR_TACTICS][64]; dispatch_semaphore_t done; } jobl_t;
 static void jobl_release(jobl_t *j) {
@@ -3490,6 +3490,11 @@ static void run_jobl(void *ctx) {
                     if (!sq(data + 8ULL * (uint64_t)k, &e) || !plausible(e) || !sq(e, &v) || v != vt) continue;
                     j->tp[j->nt] = e; land_name(e, j->tn[j->nt], 64); j->nt++;
                 }
+                /* the null tactic (no preferred tactic: what clears the country's), named by its own name field */
+                uint64_t nul = 0;
+                if (f->null_glob && j->nt < LR_TACTICS && sq(f->null_glob + (uint64_t)g_slide, &nul) && plausible(nul)) {
+                    j->tp[j->nt] = nul; land_name(nul, j->tn[j->nt], 64); if (j->tn[j->nt][0]) j->tnull = ++j->nt;
+                }
                 j->ok = 1;
             }
         }
@@ -3528,7 +3533,8 @@ static int be_land_read(const char *cmd, const char *objs, char *out, size_t n) 
         size_t at = (size_t)snprintf(out, n, "\"cmd\":\"%s\",\"values\":[", cmd);
         if (kind == 3)
             for (int i = 0; i < j->nt && at < n; i++)
-                at += (size_t)snprintf(out + at, n - at, "%s{\"name\":\"%s\",\"addr\":\"0x%llx\"}", i ? "," : "", j->tn[i], (unsigned long long)j->tp[i]);
+                at += (size_t)snprintf(out + at, n - at, "%s{\"name\":\"%s\",\"addr\":\"0x%llx\"%s}", i ? "," : "", j->tn[i], (unsigned long long)j->tp[i],
+                                       i + 1 == j->tnull ? ",\"none\":true" : "");
         else
             for (int i = 0; i < j->n && at < n; i++) {
                 if (!j->got[i]) at += (size_t)snprintf(out + at, n - at, "%snull", i ? "," : "");

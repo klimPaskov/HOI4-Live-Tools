@@ -27,6 +27,7 @@ typedef struct {
     uint32_t leader_tactic_off;      /* a general's preferred tactic */
     uint64_t db_glob;                /* unslid: the global holding the tactic database pointer */
     uint32_t db_data_off, db_cnt_off;
+    uint64_t null_glob;              /* unslid: the global holding the null tactic ("no preferred tactic"); 0 = unproven */
     /* the country's running commander abilities (an array of 0x58-byte entries: the ability +0, the leader +0x10) */
     int ab_ok;
     uint32_t ab_data_off, ab_cnt_off;

@@ -88,6 +88,13 @@ void scan_land_facts(const scan_image *im, uint64_t sc_exec, uint64_t tc_exec, u
             cmd_pmatch(bb, 0x14, "55 48 89 e5 85 f6 78 ?? 39 77 B 7e ?? 48 8b 47 B", b2, 3)) {
             o->db_glob = rel(get + 14, g[0]); o->db_cnt_off = b2[0]; o->db_data_off = b2[1];
             o->db_ok = o->db_cnt_off == o->db_data_off + 0xc && o->name_off;
+            /* the null tactic: the by-index lookup's out-of-range tail call (pop rbp; jmp NULLGET) is the lazily made
+             * "nullCombatTactic" singleton (mov rbx,[rip+G]; test rbx,rbx): what the country holds with no preferred
+             * tactic, and what clears it */
+            long t = find1(im, byi, 0x30, "5d e9 D", c, 8);
+            uint64_t ng = t >= 0 ? rel(byi + (uint64_t)t + 6, c[0]) : 0;
+            long u = in_text(im, ng) ? find1(im, ng, 0x20, "48 8b 1d D 48 85 db", c, 8) : -1;
+            if (o->db_ok && u >= 0) o->null_glob = rel(ng + (uint64_t)u + 7, c[0]);
         }
     }
     snprintf(o->evidence, sizeof o->evidence, "t2c 0x%llx/0x%llx scorched %d +0x%x/+0x%x tactic %d +0x%x name +0x%x leader %d +0x%x db %d",

@@ -1727,7 +1727,7 @@ _read_. Read-only: our task forces' and air wings' settings that hoi4_navair_set
 
 ### `hoi4_naval_invasion`
 
-_action, not live-tested_. Order ONE naval invasion of an enemy coastal state for land units: the army's card selects it (or a box selection takes exactly the named `divisions` standing in one state), the battle plan toolbar's naval invasion button (with_harbor:true picks the harbour variant), a left click on the source state's centre, a right ...
+_action, not live-tested_. Order ONE naval invasion of an enemy coastal state for land units: the army's card selects it, the battle plan toolbar's naval invasion button (with_harbor:true picks the harbour variant), a left click on the source state's centre, a right click on the destination state's centre, Return.
 
 | argument | type | required |
 | --- | --- | --- |
@@ -1955,13 +1955,9 @@ _action_. Act on a land special with the game's own command (the button's), thro
 
 | argument | type | required |
 | --- | --- | --- |
-| `action` | scorched_earth \| tactic \| general_tactic \| redeploy \| railway_gun_order \| railway_gun_assign | yes |
-| `army` | string |  |
-| `divisions` | array of string |  |
+| `action` | scorched_earth \| tactic \| general_tactic | yes |
 | `general` | string |  |
-| `guns` | array of string |  |
 | `on` | boolean |  |
-| `province` | integer |  |
 | `state` | integer |  |
 | `tactic` | string |  |
 
@@ -1974,7 +1970,7 @@ _read_. Read-only: land specials and strategic weapons as the player sees them. 
 | `army` | string |  |
 | `from_state` | integer |  |
 | `generals` | array of string |  |
-| `section` | paradrop \| scorched_earth \| tactics \| railway_guns |  |
+| `section` | paradrop \| scorched_earth \| tactics |  |
 | `states` | array of integer |  |
 | `target_province` | integer |  |
 

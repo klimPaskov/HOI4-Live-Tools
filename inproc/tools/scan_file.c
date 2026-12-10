@@ -228,6 +228,7 @@ int main(int argc, char **argv) {
         else if (!strcmp(argv[a], "land_offs")) got = ((uint64_t)t.st2.land.sc_data_off << 48) | ((uint64_t)t.st2.land.tactic_off << 32) |
                                                      ((uint64_t)t.st2.land.leader_tactic_off << 16) | t.st2.land.name_off;
         else if (!strcmp(argv[a], "land_db")) got = t.st2.land.db_glob;
+        else if (!strcmp(argv[a], "land_null")) got = t.st2.land.null_glob;
         /* ---- seat T2 */
         else if (!strncmp(argv[a], "navair_rb:", 10)) { const typed_rb *r = navair_find(&t.st2.navair, argv[a] + 10); got = r && r->ok ? ((uint64_t)r->width << 16) | r->disp : 0; } /* seat T2 */
         /* ---- end of the seat keys */
