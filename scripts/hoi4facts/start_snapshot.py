@@ -75,15 +75,15 @@ FIELDS = {
     "research.completed": ("hoi4_research", "completed technology ids", "read"),
     "research.slots": ("hoi4_overview", "research[]: slot and researching", "read"),
     "laws": ("hoi4_economy_detail", "economy, trade and conscription law ids", "read"),
-    "ideas": ("bridge", "national spirits and the full active idea list: no read tool returns them", "bridge"),
-    "advisors": ("hoi4_politics_options", "category government / research_production / military_staff: the "
-                 "slot windows show the holder (an action tool: opens the window and closes it, changes "
-                 "nothing); no pure read of the hired advisors and staff seats exists: bridge for a pure read",
-                 "action"),
+    "ideas": ("hoi4_economy_detail", "active_ideas: every active idea id (laws, national spirits, advisor tokens)",
+              "read"),
+    "advisors": ("hoi4_economy_detail", "active_ideas with idea_slots: the ideas whose slot row has advisor true "
+                 "(advisors and high-command seats, slot and character named); hoi4_politics_options shows the windows",
+                 "read"),
     "wars": ("hoi4_wars", "wars.enemies (hoi4_diplomacy_state wars as well)", "read"),
     "faction": ("hoi4_diplomacy_state", "faction name and members", "read"),
-    "capitulated": ("bridge", "no read tool reports which countries have capitulated; hoi4_wars lists the "
-                    "enemies still at war (a capitulated enemy stays at war) without the flag", "bridge"),
+    "capitulated": ("hoi4_diplomacy_countries", "countries[].capitulated: the game's own flag per country",
+                    "read"),
     "states": ("hoi4_states", "query <TAG>: owner and controller of every own state", "read"),
     "political_power": ("hoi4_economy", "political_power.exact_rational", "read"),
     "stability": ("hoi4_country_status", "stability (UI-rounded, validated:false)", "partial"),
