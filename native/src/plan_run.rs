@@ -17886,6 +17886,30 @@ fn held_back(why: &str) -> bool {
     why.starts_with("skipped:") && !why.starts_with("skipped: held:")
 }
 
+/// The war step's held back: the ledger's, and the executor's own holds (`own_hold`).
+fn war_held_back(why: &str) -> bool {
+    held_back(why) || own_hold(why)
+}
+
+/// WAR-LANE REVIEW H3 (coordinator 9, 10 Dec): a refusal the executor raised itself before any
+/// input (State::act's guards: the move budget, an owner's claim, a landing, a detachment, a
+/// deferral, combat, a recall, an empty order). Nothing reached the game: the lane's next army
+/// may act this turn (before, these ended the war step and its main armies got no order).
+fn own_hold(why: &str) -> bool {
+    const OWN: [&str; 9] = [
+        "move_held:",
+        "owned_by_",
+        "held_by_landing",
+        "[detachment_held]",
+        "detachment_held",
+        "deferred:",
+        "in_combat:",
+        "recalled:",
+        "no_divisions:",
+    ];
+    OWN.iter().any(|p| why.starts_with(p))
+}
+
 /// Count one failure of layout item `key`; true when it reached LAYOUT_TRIES (and is reset).
 fn layout_failed(state: &mut State, key: &str) -> bool {
     let n = state.layout_fails.entry(key.to_string()).or_default();
@@ -21556,7 +21580,7 @@ fn war_step_in(
             state
                 .war_cool
                 .insert(army.clone(), now + if ok { cooldown * 2 } else { cooldown });
-            if !held_back(&why) {
+            if !war_held_back(&why) {
                 return Ok(Some(format!(
                     "war defender front {army} -> state {target}: {ok} {why}"
                 )));
@@ -21588,6 +21612,15 @@ fn war_step_in(
         let here = army["main_state"].as_i64().map(|s| s as i32);
         let key = format!("guard:{name}");
         let stage = state.war_stage.get(&key).copied().unwrap_or(0);
+        // WAR-LANE REVIEW H3: a guard whose march was taken walks on; the same move goes again
+        // only after the stall window (as a driven army's war_move), not every turn
+        let sent = format!("guard_move:{name}:{post}");
+        if here != Some(post)
+            && stage < 2
+            && state.done.get(&sent).is_some_and(|at| now - *at < stall)
+        {
+            continue;
+        }
         let (tool, args, label, next) = if here != Some(post) && stage < 2 {
             (
                 "hoi4_army_move",
@@ -21624,12 +21657,15 @@ fn war_step_in(
         if ok && next == 2 {
             state.war_stage.insert(key, 2);
         }
+        if ok && next == 1 {
+            state.done.insert(sent, now);
+        }
         state
             .war_cool
             .insert(name.clone(), now + if ok { cooldown * 2 } else { cooldown });
         // An order the ledger holds back was not sent: the other armies still get theirs (a
         // held guard front kept every driven army without orders for three game weeks).
-        if held_back(&why) {
+        if war_held_back(&why) {
             continue;
         }
         return Ok(Some(format!(
@@ -21811,7 +21847,7 @@ fn war_step_in(
             state.war_stage.remove(&name);
             state.war_move.remove(&name);
             match plan_encircle::hold(state, tools, lease, army, facing)? {
-                Some((ok, why, line)) if !held_back(&why) => {
+                Some((ok, why, line)) if !war_held_back(&why) => {
                     state.war_cool.insert(
                         name.clone(),
                         now + if ok { WAR_STAGE_PAUSE } else { cooldown },
@@ -22313,7 +22349,7 @@ fn war_step_in(
                         offensive_order.clone(),
                         "wl",
                     )?;
-                    if !held_back(&why) {
+                    if !war_held_back(&why) {
                         if ok {
                             plan_war::line_redrawn(state, &name, target, p, executing, now);
                             // a new objective: the stall clock starts again
@@ -22400,7 +22436,7 @@ fn war_step_in(
                 json!({"army": name, "execute": true}),
                 "wr",
             )?;
-            if !held_back(&why) {
+            if !war_held_back(&why) {
                 plan_war::redraw_settled(state, &name);
                 if ok {
                     state.war_stage.insert(name.clone(), 3);
@@ -22671,7 +22707,7 @@ fn war_step_in(
         };
         let one_province = args.get("province_id").is_some();
         let (ok, why) = state.act(tools, lease, tool, args, "wr")?;
-        if !ok && held_back(&why) {
+        if !ok && war_held_back(&why) {
             // not sent: this army waits, the next one gets its order
             state.war_cool.insert(name.clone(), now + cooldown);
             continue;
@@ -22699,7 +22735,7 @@ fn war_step_in(
                 )));
             }
             state.war_cool.insert(name.clone(), now + cooldown);
-            if held_back(&why2) {
+            if war_held_back(&why2) {
                 return Ok(Some(format!("war front {name} -> state {target}: ok")));
             }
             return Ok(Some(format!(
@@ -34497,6 +34533,63 @@ mod tests {
         // a front only, toward the nearest state on the contact line: no move, no offensive
         assert!(sent.iter().all(|(n, _)| n == "hoi4_army_front"), "{sent:?}");
         assert!(sent.iter().all(|(_, a)| a["state_id"] == 18), "{sent:?}");
+    }
+
+    /// The War game with a second army (Army 2, standing in 42 like Army 1).
+    struct WarGuard(War);
+    impl Tools for WarGuard {
+        fn call(&self, name: &str, args: &Value) -> Result<Value> {
+            let mut out = self.0.call(name, args)?;
+            if name == "hoi4_armies" {
+                if let Some(rows) = out["armies"].as_array_mut() {
+                    rows.push(
+                        json!({"army": "Army 2", "division_count": 4, "main_state": 42,
+                        "battle_plan_orders": 0, "plan_executing": false, "commander": "Y"}),
+                    );
+                }
+            }
+            Ok(out)
+        }
+    }
+
+    /// WAR-LANE REVIEW H3 (coordinator 9, 10 Dec; REVIEW-WAR-LANE-1210 H3): a guard on its march
+    /// is not sent the same move again each day, and the executor's own holds do not use up the
+    /// war step's order. Before, the guard's move went out every 24 hours while it walked; after
+    /// three moves the move budget answered move_held, which is not held back, and the war step
+    /// ended on that refusal every turn: the driven army got no orders until the guard arrived.
+    #[test]
+    fn wl_h3_a_marching_guard_is_not_resent_and_its_hold_does_not_stop_the_war_step() {
+        let w = WarGuard(War {
+            liberate: false,
+            front_ok: true,
+            calls: RefCell::new(vec![]),
+        });
+        let mut state = State::default();
+        let plan = json!({"war": {"enemies": ["FRA"], "guards": {"Army 2": 5}}});
+        let mut lines = Vec::new();
+        for h in 0..16 {
+            if let Ok(Tick::Acted(s)) = tick(&mut state, &w, &plan, "l", START + h * 12) {
+                lines.push(s);
+            }
+        }
+        let calls = w.0.calls.borrow();
+        let guard_moves = calls
+            .iter()
+            .filter(|(n, a)| n == "hoi4_army_move" && a["army"] == "Army 2")
+            .count();
+        let refused_turns = lines
+            .iter()
+            .filter(|l| l.starts_with("war guard") && l.contains("false"))
+            .count();
+        let driven = calls
+            .iter()
+            .filter(|(n, a)| n.starts_with("hoi4_army_") && a["army"] == "Army 1")
+            .count();
+        assert!(
+            guard_moves == 1 && refused_turns == 0 && driven > 0,
+            "guard moves {guard_moves}, turns ended on a refused guard order {refused_turns}, \
+             orders to Army 1 {driven}\n{lines:#?}"
+        );
     }
 
     #[test]
