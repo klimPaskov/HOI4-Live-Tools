@@ -180,3 +180,35 @@ class SyntheticElf(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+class ExternalRelocationTest(unittest.TestCase):
+    """The 1.20.3 open beta binds through classic external relocations: a pointer to a symbol defined in the image
+    holds only its addend on disk; the reader sees symbol + addend, an import stays, the file hash stays."""
+
+    def image(self):
+        data_vm, data_off = 0x100004000, 0x1000
+        # __DATA (writable, initprot 3): slot 0 -> defined symbol + 8, slot 1 -> import (left alone)
+        seg = struct.pack('<II16sQQQQiiII', 0x19, 72, b'__DATA', data_vm, 0x1000, data_off, 0x1000, 3, 3, 0, 0)
+        symtab_off, str_off, rel_off = 0x2000, 0x2100, 0x2200
+        symtab = struct.pack('<IIIIII', 0x2, 24, symtab_off, 2, str_off, 0x20)
+        dysym = struct.pack('<II18I', 0xB, 80, *([0] * 14 + [rel_off, 2] + [0, 0]))
+        cmds = seg + symtab + dysym
+        hdr = struct.pack('<IiiIIIII', 0xFEEDFACF, 0x01000007, 3, 2, 3, len(cmds), 0, 0)
+        d = bytearray(0x2300)
+        d[:len(hdr) + len(cmds)] = hdr + cmds
+        struct.pack_into('<Q', d, data_off, 8)          # addend only
+        struct.pack_into('<Q', d, data_off + 8, 0)
+        struct.pack_into('<IBBhQ', d, symtab_off, 1, 0x0F, 1, 0, 0x100002000)  # defined (N_SECT|N_EXT)
+        struct.pack_into('<IBBhQ', d, symtab_off + 16, 1, 0x01, 0, 0, 0)       # undefined import
+        for k, sym in enumerate((0, 1)):
+            struct.pack_into('<iI', d, rel_off + 8 * k, 8 * k, sym | (3 << 25) | (1 << 27))
+        return bytes(d)
+
+    def test_defined_symbols_get_their_value_imports_stay(self):
+        raw = self.image()
+        out, n = xmap.apply_external_relocations(raw)
+        self.assertEqual(n, 1)
+        self.assertEqual(struct.unpack_from('<Q', out, 0x1000)[0], 0x100002008)
+        self.assertEqual(struct.unpack_from('<Q', out, 0x1008)[0], 0)
+        self.assertEqual(xmap.apply_external_relocations(b'\x7fELF' + b'\0' * 60), (b'\x7fELF' + b'\0' * 60, 0))
