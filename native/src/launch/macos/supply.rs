@@ -58,6 +58,8 @@ struct SupplyRead {
     nodes: Vec<Node>,
     /// Why the hub/port list is empty when its read failed (never a silent empty list).
     nodes_error: Option<(String, String)>,
+    /// 1.20: nodes of the graph that are neither a hub nor a port (railway junctions).
+    rail_nodes: usize,
 }
 type Soft<T> = std::result::Result<T, (String, String)>;
 /// Errors that a fresh bracket may cure are passed on; everything else turns
@@ -122,6 +124,9 @@ fn collect(
         if let Entry::Vacant(v) = out.rails.entry(n.province) {
             v.insert(supplymem::province_rail(r, image, &sys, n.province)?);
         }
+    }
+    if supplymem::node_layout_120() {
+        out.rail_nodes = supplymem::keep_hubs_with_buildings(&mut out.nodes, &out.rails);
     }
     if let Some(p) = supplymem::nodes_disagree(&out.nodes, &out.rails) {
         out.nodes.clear();
@@ -575,6 +580,7 @@ pub(super) fn assemble(f: &Facts<'_>) -> Value {
         "states":state_rows,
         "provinces":province_rows,
         "supply_nodes":node_rows,
+        "railway_nodes":sup.as_ref().map(|s| s.rail_nodes),
         "supply_nodes_error":sup.as_ref().and_then(|s| s.nodes_error.as_ref()).map(|(code, message)| json!({"code":code,"message":message})),
         "overdrawn_provinces":overdrawn,
         "summary":summary,

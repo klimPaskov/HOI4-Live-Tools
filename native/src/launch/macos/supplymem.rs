@@ -508,7 +508,7 @@ const NODE_KIND_FOREIGN_120: u32 = 5;
 const NODE_LIMIT_120: usize = 4096;
 
 /// The running runtime reads a 1.20 build (its node graph, not the 1.19.4.1 pool).
-fn node_layout_120() -> bool {
+pub(super) fn node_layout_120() -> bool {
     crate::builds::current()
         .is_some_and(|b| b.system == "macos" && b.game_version.starts_with("1.20."))
 }
@@ -564,6 +564,21 @@ pub(super) fn parse_nodes_120(b: &[u8], count: usize) -> Result<Vec<Node>> {
         });
     }
     Ok(nodes)
+}
+
+/// live F69 (-zq): the 1.20 node graph also holds railway nodes (Essen 6469, a junction with neither hub nor port, in
+/// the generic node kind the tooltip calls a supply node). On 1.20 a non-port node counts as a hub only where a
+/// supply_node building stands; the others are railway nodes (counted, not listed). Ports (kind 3) are still checked
+/// against their naval base, so a wrong kind or province offset is still caught (pure).
+pub(super) fn keep_hubs_with_buildings(
+    nodes: &mut Vec<Node>,
+    rails: &BTreeMap<i32, Option<ProvinceRail>>,
+) -> usize {
+    let before = nodes.len();
+    nodes.retain(|n| {
+        n.kind == NodeKind::Port || matches!(rails.get(&n.province), Some(Some(x)) if x.supply_hub)
+    });
+    before - nodes.len()
 }
 
 /// A node list that disagrees with the province buildings (pure): a hub whose province has no supply_node
@@ -646,6 +661,47 @@ pub(super) fn settling(provinces: &BTreeMap<i32, ProvinceSupply>) -> bool {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn railway_nodes_are_not_hubs_on_1_20() {
+        let rail = |hub: bool, naval: u32| {
+            Some(ProvinceRail {
+                rail_level: 1,
+                supply_hub: hub,
+                naval_base_level: naval,
+            })
+        };
+        let rails: BTreeMap<i32, Option<ProvinceRail>> = [
+            (281, rail(true, 0)),
+            (6469, rail(false, 0)),
+            (3366, rail(false, 2)),
+        ]
+        .into_iter()
+        .collect();
+        let mut n = vec![
+            Node {
+                id: 1,
+                province: 281,
+                kind: NodeKind::Hub,
+            },
+            Node {
+                id: 2,
+                province: 6469,
+                kind: NodeKind::Hub,
+            },
+            Node {
+                id: 3,
+                province: 3366,
+                kind: NodeKind::Port,
+            },
+        ];
+        assert_eq!(keep_hubs_with_buildings(&mut n, &rails), 1);
+        assert_eq!(
+            n.iter().map(|x| x.province).collect::<Vec<_>>(),
+            vec![281, 3366]
+        );
+        assert_eq!(nodes_disagree(&n, &rails), None);
+    }
+
     #[test]
     fn nodes_120_follow_the_tooltip_record() {
         // research-1210 L-A5: 0xe8 records, +0x04 province, +0x08 kind (3 port, 5 foreign), +0x0c capital
