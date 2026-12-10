@@ -62,6 +62,8 @@ pub struct Element {
     pub text_key: Option<String>,
     /// The key the .gui binds to this button (`shortcut = "q"`), as the game writes it.
     pub shortcut: Option<String>,
+    /// `size = { x = .. y = .. }` in the file (an edit box's box size), when given.
+    pub size: Option<(i32, i32)>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -144,6 +146,13 @@ impl GuiIndex {
             tooltip_key: text(fields, "pdx_tooltip").or_else(|| text(fields, "tooltip")),
             text_key: text(fields, "text").or_else(|| text(fields, "buttonText")),
             shortcut: text(fields, "shortcut"),
+            size: match fields.find_val("size") {
+                Some(Val::Block(b)) => match (b.number("x"), b.number("y")) {
+                    (Some(x), Some(y)) if x > 0.0 && y > 0.0 => Some((x as i32, y as i32)),
+                    _ => None,
+                },
+                _ => None,
+            },
         };
         let root_name = root.unwrap_or(&name).to_string();
         self.by_window
