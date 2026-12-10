@@ -75,6 +75,26 @@ pub(super) fn setting(
 
 /// Which pure verdict each tool's settle uses and the test that replays a disagreeing readback through it
 /// (scripts/readback_matrix.py reads this table for its test column; the test below checks every name exists).
+/// hoi4_production_set on an existing line: the line's factories as asked = Reached (a line gone when 0 was asked =
+/// Reached); the factories as before = Unchanged (Unknown inside the in-process settle window); another count =
+/// Diverged; the line gone otherwise = Unknown (read again until the window ends).
+pub(super) fn line_factories(
+    now: Option<i32>,
+    wanted: i32,
+    before: i32,
+    early: bool,
+    detail: Value,
+) -> Outcome {
+    match now {
+        Some(n) if n == wanted => Outcome::Reached(detail),
+        Some(n) if n == before && early => Outcome::Unknown,
+        Some(n) if n == before => Outcome::Unchanged(detail),
+        Some(_) => Outcome::Diverged(detail),
+        None if wanted == 0 => Outcome::Reached(detail),
+        None => Outcome::Unknown,
+    }
+}
+
 #[cfg(test)]
 pub(super) const REPLAYED: &[(&str, &str)] = &[
     (
@@ -99,6 +119,32 @@ pub(super) const REPLAYED: &[(&str, &str)] = &[
         "the_card_decides_whether_the_order_was_carried_out",
     ),
     ("hoi4_general_trait", "effect_maps_the_observed_flag"),
+    ("hoi4_fleet_assign", "reserve_delete_assign_settlement"),
+    ("hoi4_fleet_reserve", "reserve_delete_assign_settlement"),
+    ("hoi4_fleet_delete", "reserve_delete_assign_settlement"),
+    ("hoi4_fleet_merge", "merge_split_balance_settlement"),
+    ("hoi4_fleet_split", "merge_split_balance_settlement"),
+    ("hoi4_fleet_balance", "merge_split_balance_settlement"),
+    (
+        "hoi4_doctrine_adopt",
+        "settle_compares_only_the_written_slot",
+    ),
+    ("hoi4_faction_create", "create_and_leave_settlement"),
+    ("hoi4_faction_leave", "create_and_leave_settlement"),
+    ("hoi4_faction_invite_accept", "answer_settlement"),
+    ("hoi4_air_mission", "disband_hold_and_mission_settlement"),
+    ("hoi4_air_hold", "disband_hold_and_mission_settlement"),
+    (
+        "hoi4_air_wing_disband",
+        "disband_hold_and_mission_settlement",
+    ),
+    (
+        "hoi4_air_rebase",
+        "rebase_settlement_compares_only_base_and_destination",
+    ),
+    ("hoi4_air_wing_create", "create_plans_and_settlement"),
+    ("hoi4_air_wing_split", "split_and_merge_plans"),
+    ("hoi4_air_wing_merge", "split_and_merge_plans"),
 ];
 
 #[cfg(test)]
@@ -221,11 +267,38 @@ mod tests {
             include_str!("readback.rs"),
             include_str!("ui_action.rs"),
             include_str!("armies/exercise.rs"),
+            include_str!("fleetops.rs"),
+            include_str!("doctrine_act.rs"),
+            include_str!("faction.rs"),
+            include_str!("airact.rs"),
         ]
         .concat();
         for (tool, test) in REPLAYED {
             assert!(tool.starts_with("hoi4_"), "{tool}");
             assert!(src.contains(&format!("fn {test}()")), "{tool}: {test}");
         }
+    }
+
+    #[test]
+    fn c12_a_line_whose_factories_did_not_change_is_not_applied() {
+        let d = || json!({});
+        assert!(matches!(
+            line_factories(Some(5), 10, 5, false, d()),
+            Outcome::Unchanged(_)
+        ));
+        assert!(matches!(
+            line_factories(Some(5), 10, 5, true, d()),
+            Outcome::Unknown
+        ));
+        assert!(matches!(
+            line_factories(Some(7), 10, 5, false, d()),
+            Outcome::Diverged(_)
+        ));
+        assert!(matches!(
+            line_factories(None, 10, 5, false, d()),
+            Outcome::Unknown
+        ));
+        assert!(verified(&line_factories(Some(10), 10, 5, false, d())));
+        assert!(verified(&line_factories(None, 0, 5, false, d())));
     }
 }

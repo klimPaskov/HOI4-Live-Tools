@@ -4488,21 +4488,15 @@ impl MacClock {
                     }
                     Some(index) => {
                         let line = &before[index];
-                        match now.iter().find(|l| l.handle == line.handle) {
-                            Some(l) if l.requested == factories => {
-                                journal::Outcome::Reached(detail)
-                            }
-                            Some(l) if l.requested == line.requested && ipc_early() => {
-                                journal::Outcome::Unknown
-                            }
-                            Some(l) if l.requested == line.requested => {
-                                journal::Outcome::Unchanged(detail)
-                            }
-                            Some(_) => journal::Outcome::Diverged(detail),
-                            // factories 0 removes the line.
-                            None if factories == 0 => journal::Outcome::Reached(detail),
-                            None => journal::Outcome::Unknown,
-                        }
+                        readback::line_factories(
+                            now.iter()
+                                .find(|l| l.handle == line.handle)
+                                .map(|l| l.requested),
+                            factories,
+                            line.requested,
+                            ipc_early(),
+                            detail,
+                        )
                     }
                 })
             };
