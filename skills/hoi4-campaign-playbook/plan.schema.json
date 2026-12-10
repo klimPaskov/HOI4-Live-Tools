@@ -8083,6 +8083,7 @@
     "war": {
       "type": "object",
       "properties": {
+        "why": {"type": "string", "description": "why the war is fought this way (the lint asks for it when strike or land_orders depart from the default); text for people, never read by the executor"},
         "abort_patience_days": {
           "type": "integer",
           "minimum": 1,
@@ -8878,6 +8879,7 @@
       "items": {
         "type": "object",
         "properties": {
+          "closes_pocket": {"type": "string", "x-owner": "lint", "description": "the pocket this target closes (its neck: the ring is cut when it falls), in words, e.g. the enemy armies that entered the Low Countries. The lint prices a victory point by its route and supply; the value of a pocket is not in that price, so a row that names its pocket is not ranked against a cheaper skipped point (conquest.vp_selection reports it as info)"},
           "id": {
             "$ref": "#/definitions/id"
           },

@@ -134,6 +134,11 @@ def _entries(plan, good, key):
 
 def start_tech_set(game, meta):
     have = set(meta.get("completed_techs", []))
+    snap = meta.get("_snapshot")
+    if snap and isinstance((snap.get("research") or {}).get("completed"), list):
+        # a plan from a save: the save's researched list is the start; the history file's techs are the
+        # scenario's (a 1939 history holds techs the save has not researched)
+        return have
     ctx = ctx_of(meta, game)
     if ctx:
         have |= game.history_effects(meta.get("history_file", ""), ctx, start_of(meta))["techs"]
@@ -2096,10 +2101,38 @@ def resolve_meta(plan, game, rep):
     return meta
 
 
-def validate(plan, game, schema=None):
-    """(Report, counts). schema: the plan schema dict (default: plan.schema.json in the repo)."""
+def load_snapshot(plan, plan_path=None):
+    """(snapshot or None, error or None): the start snapshot _validator.start_snapshot names, relative to the plan
+    file (plan_path) or the working folder."""
+    from . import start_snapshot
+    v = plan.get("_validator") if isinstance(plan.get("_validator"), dict) else {}
+    value = v.get("start_snapshot")
+    if not value:
+        return None, None
+    path = start_snapshot.resolve_path(plan_path, value) if plan_path else value
+    try:
+        return start_snapshot.load(path), None
+    except (OSError, ValueError) as exc:
+        return None, f"_validator.start_snapshot: cannot read {path}: {exc}"
+
+
+def validate(plan, game, schema=None, snapshot=None, plan_path=None):
+    """(Report, counts). schema: the plan schema dict (default: plan.schema.json in the repo). A plan from a save
+    (_validator.start_snapshot, or `snapshot`) is checked against the save's readings, as the lint is: its
+    templates, divisions and their states, fleets, researched techs and completed focuses are the start, not the
+    history file's (which describes the 1936 or 1939 bookmark)."""
     rep = Report()
+    if snapshot is None:
+        snapshot, err = load_snapshot(plan, plan_path)
+        if err:
+            rep.error(err)
     meta = resolve_meta(plan, game, rep)
+    if snapshot:
+        from . import start_snapshot
+        if snapshot["tag"] != meta.get("tag"):
+            rep.error(f"_validator.start_snapshot is of {snapshot['tag']}, the plan of {meta.get('tag')}")
+        start_snapshot.merge_meta(meta, snapshot)
+        game = start_snapshot.SnapshotGame(game, snapshot)
     good = check_schema(plan, rep, schema)
     counts = {"research": check_research(game, plan, meta, rep)}
     check_focus(game, plan, meta, rep)

@@ -192,7 +192,7 @@ class CollectorTest(unittest.TestCase):
         self.assertEqual(snap["faction"], {"name": None, "members": []})
         self.assertEqual(snap["political_power"], 123.45)
         self.assertEqual(snap["convoys"], {"total": 50, "free": 20})
-        self.assertEqual(snap["read"]["missing"], ["advisors", "capitulated", "enemies", "ideas"])
+        self.assertEqual(snap["read"]["missing"], ["advisors", "capitulated", "enemies", "experience", "ideas"])
 
     def test_without_army_state_divisions_carry_no_template(self):
         reads = copy.deepcopy(self.READS)

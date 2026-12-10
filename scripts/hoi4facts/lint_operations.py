@@ -349,7 +349,15 @@ class Ops:
                      f"execute_on dates to {_fmt(ex)}, but {w['id']} starts {_fmt(day)}: the plans execute on the "
                      "declaration (at_war_with:<target>)")
         pr = fm.predicate_day(lint, self.tl, o.get("prepare_from"), self.s.wars)
-        if pr is None or pr > day - PREPARE_DAYS:
+        # The lead is clamped to the plan's first day: a plan that starts fewer than PREPARE_DAYS before the war
+        # (from a save) cannot prepare earlier than its start, so preparing from the start is the most it can do.
+        earliest = max(day - PREPARE_DAYS, self.tl.start)
+        if pr is not None and self.tl.start > day - PREPARE_DAYS and pr <= earliest:
+            lint.add("info", "war.operation_timing", where,
+                     f"prepare_from {_fmt(pr)} is the plan's first day, {day - self.tl.start} days before the war "
+                     f"day {_fmt(day)} (the full planning bonus wants {PREPARE_DAYS}): the plan starts too late for "
+                     "more; the battle plans drawn in the save keep their planning")
+        elif pr is None or pr > earliest:
             lint.add("error", "war.operation_timing", where,
                      f"prepare_from dates to {_fmt(pr)}, less than {PREPARE_DAYS} days before the war day {_fmt(day)}: "
                      "the fronts and lines are drawn in peace early enough for the full planning bonus")
