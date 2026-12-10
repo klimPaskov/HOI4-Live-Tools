@@ -10466,6 +10466,10 @@ fn overdrawn_rule(
                 area_held.contains(a)
                     || super::plan_military::holding(state, a)
                     || super::plan_military::invading(state, plan, a)
+                    // WAR-LANE REVIEW M1: an army an operation owns, or a temporary army of
+                    // the own-soil chain, is not this rule's to move
+                    || state.op_owned.contains_key(a)
+                    || state.oblige.temp_armies.values().any(|t| t.name == a)
             },
         ) else {
             lines.push(format!("province {pid}: no army whose divisions may leave"));
@@ -10511,6 +10515,9 @@ fn overdrawn_rule(
                 province: to_province,
                 since: now,
             });
+        } else if super::own_hold(&why) {
+            // (WAR-LANE REVIEW M1: the executor's own refusal says nothing of the province)
+            state.skip(now, "spread", &pid.to_string(), DAY);
         } else {
             // The order to that province did not take (g17b: "No division of the army took a
             // march order to province 241", four times, with other groups standing on it):
@@ -19338,6 +19345,28 @@ mod tests {
         ]);
         let out = step(&mut State::default(), &tools, &plan, "l", START).unwrap();
         assert!(out.is_some_and(|s| s.contains("3 of A's divisions")));
+    }
+
+    /// WAR-LANE REVIEW M1 (coordinator 9, 10 Dec; REVIEW-WAR-LANE-1210 M1): the overdrawn
+    /// rule leaves an army an operation owns (or a temporary army of the own-soil chain) alone:
+    /// no order of it reaches the tools, and no destination province is put out of use for the
+    /// other armies by the executor's own refusal. Before, the move was refused
+    /// owned_by_operation every game day and blacklisted a good province each time.
+    #[test]
+    fn wl_m1_an_owned_army_is_not_spread_and_blacklists_nothing() {
+        let tools = fake(vec![("hoi4_supply", overdrawn_read(20.0, 2.0))]);
+        let plan = json!({"manage": {}});
+        let mut state = State::default();
+        state.op_owned.insert("A".into(), "op".into());
+        let _ = step(&mut state, &tools, &plan, "l", START).unwrap();
+        let moved = actions(&tools)
+            .iter()
+            .any(|(n, a)| n == "hoi4_army_move" && a["army"] == "A");
+        assert!(
+            !moved && !state.skipped(START + 1, "spreadto", "200"),
+            "moved {moved}; 200 out of use {}",
+            state.skipped(START + 1, "spreadto", "200")
+        );
     }
 
     #[test]
