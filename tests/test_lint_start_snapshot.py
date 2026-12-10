@@ -192,7 +192,7 @@ class CollectorTest(unittest.TestCase):
         self.assertEqual(snap["faction"], {"name": None, "members": []})
         self.assertEqual(snap["political_power"], 123.45)
         self.assertEqual(snap["convoys"], {"total": 50, "free": 20})
-        self.assertEqual(snap["read"]["missing"], ["advisors", "capitulated", "ideas"])
+        self.assertEqual(snap["read"]["missing"], ["advisors", "capitulated", "enemies", "ideas"])
 
     def test_without_army_state_divisions_carry_no_template(self):
         reads = copy.deepcopy(self.READS)
@@ -230,6 +230,123 @@ class CollectorTest(unittest.TestCase):
             self.assertNotIn("hoi4_army_move", reads)
             reads, _ = collector.read_calls(path, before_utc=1)
             self.assertEqual(reads["hoi4_economy"]["n"], 1)
+
+    def test_enemies_are_what_the_map_shows_and_marshals_come_from_commanders(self):
+        reads = copy.deepcopy(self.READS)
+        reads["hoi4_wars"]["enemy_held_adjacent_states"] = [
+            {"state_id": 5, "controller": "ETH", "owner": "ETH", "enemy_divisions": 4, "enemy_seen_at": "1938.04.01"},
+            {"state_id": 6, "controller": "ETH", "owner": "ETH", "enemy_divisions": 3, "enemy_seen_at": "1938.04.02"},
+            {"state_id": 8, "controller": "XXB", "owner": "XXB", "enemy_divisions": None}]
+        reads["hoi4_commanders"] = {"commanders": [{"name": "Z", "assigned_to": {"kind": "army_group",
+                                                                                "name": "Gruppo"}}]}
+        snap = collector.build(reads)
+        self.assertEqual(snap["enemies"], {"ETH": {"divisions_seen": 7, "states": [5, 6], "seen_at": "1938.04.02",
+                                                   "source": "hoi4_wars"}})
+        self.assertEqual(snap["read"]["sources"]["enemies"], "hoi4_wars")
+        self.assertEqual(snap["army_groups"], [{"name": "Gruppo", "commander": "Z"}])
+
+    def test_reads_pass_the_plan_enemies_and_go_through_a_broker_socket(self):
+        import socket
+        import threading
+        with tempfile.TemporaryDirectory(dir="/tmp") as d:
+            path = os.path.join(d, "s.sock")
+            srv = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+            srv.bind(path)
+            srv.listen(4)
+            seen = []
+
+            def serve():
+                while True:
+                    try:
+                        conn, _ = srv.accept()
+                    except OSError:
+                        return
+                    req = json.loads(conn.makefile(encoding="utf-8").readline())
+                    seen.append(req)
+                    if req["tool"] == "hoi4_stockpile":
+                        out = {"isError": True, "body": {"error": {"code": "not_allowed"}}}
+                    else:
+                        out = {"isError": False, "body": self.READS.get(req["tool"], {})}
+                    conn.sendall((json.dumps(out) + "\n").encode())
+                    conn.close()
+
+            t = threading.Thread(target=serve, daemon=True)
+            t.start()
+            try:
+                reads, errors = collector.read_with(collector.socket_call(path, timeout=5), None, ["ETH", "XXB"])
+            finally:
+                srv.close()
+        self.assertEqual({r["source"] for r in seen}, {"recorder"})
+        self.assertEqual([r["tool"] for r in seen], [t for t, _ in collector.READS])
+        self.assertEqual(next(r for r in seen if r["tool"] == "hoi4_wars")["args"], {"enemies": ["ETH", "XXB"]})
+        self.assertEqual(next(r for r in seen if r["tool"] == "hoi4_states")["args"], {"query": "ITA"})
+        self.assertIn("hoi4_stockpile", errors)
+        self.assertEqual(reads["hoi4_economy"]["player"], "ITA")
+
+    def test_without_enemies_the_wars_read_takes_no_enemies_argument(self):
+        calls = []
+        collector.read_with(lambda tool, args: calls.append((tool, args)) or {}, "ITA", ())
+        self.assertEqual(dict(calls)["hoi4_wars"], {})
+
+
+@unittest.skipUnless(HAVE_GAME, f"game files not found at {GAME_DIR}")
+class EnemyStrengthTest(unittest.TestCase):
+    """Another country's strength: the scenario's at a scenario start, what the player sees from a save."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.game = game()
+        cls.plan = italy_plan()
+
+    def agg(self, snapshot):
+        from hoi4facts import force
+        lt = lint_plan.Lint(copy.deepcopy(self.plan), self.game, snapshot=snapshot)
+        return lt, force.enemy_aggregate(lt, "ETH")
+
+    def test_a_scenario_start_counts_the_history_order_of_battle_and_says_so(self):
+        lt, a = self.agg(None)
+        self.assertGreater(a["divisions"], 0)
+        self.assertEqual(lt.facts["enemy_strength"]["ETH"]["source"],
+                         "scenario start: the install's history order of battle")
+
+    def test_from_a_save_only_the_divisions_seen_count(self):
+        _, hist = self.agg(None)
+        lt, a = self.agg(invented(enemies={"ETH": {"divisions_seen": 3, "seen_at": "1936.01.01", "source": "hoi4_wars"}}))
+        self.assertEqual(a["divisions"], 3)
+        self.assertAlmostEqual(a["width"], round(hist["width"] / hist["divisions"] * 3, 1))
+        self.assertEqual(a["planes"], {})
+        f = lt.facts["enemy_strength"]["ETH"]
+        self.assertTrue(f["source"].startswith("seen by the player: 3 divisions"))
+        self.assertEqual(f["unread"], ["planes", "surface", "submarines"])
+
+    def test_from_a_save_without_a_read_nothing_is_counted_and_one_warning_says_so(self):
+        out = lint_plan.lint(copy.deepcopy(self.plan), self.game, snapshot=invented())
+        self.assertEqual(out["facts"]["enemy_strength"]["ETH"]["divisions"], 0)
+        rows = [f for f in out["findings"] if f["rule"] == "force.enemy_unread"]
+        self.assertEqual(len(rows), 1)
+        self.assertIn("divisions of ETH", rows[0]["message"])
+
+    def test_a_template_row_the_save_already_holds_costs_nothing(self):
+        cols = [["infantry", "infantry", "infantry"], ["infantry", "infantry", "infantry"]]
+        snap = invented(divisions=[{"id": "1", "template": "Fanteria Nuova", "state": 2, "location": 5000}],
+                        templates={"Fanteria Nuova": {"regiments": cols, "support": ["engineer"]}})
+        plan = copy.deepcopy(self.plan)
+        plan["templates"] = [{"id": "t_new", "name": "Fanteria Nuova", "base": "No Such Template",
+                              "regiments": cols, "support": ["engineer"], "role": "line", "xp": 0}]
+        priced = [f for f in lint_plan.lint(plan, self.game, snapshot=snap)["findings"]
+                  if f["rule"] == "templates.xp_cost"]
+        self.assertEqual(priced, [])
+        plan["templates"][0]["regiments"] = cols + [["infantry"]]
+        priced = [f for f in lint_plan.lint(plan, self.game, snapshot=snap)["findings"]
+                  if f["rule"] == "templates.xp_cost"]
+        self.assertEqual(len(priced), 1)
+
+    def test_fleets_read_by_role_count_by_their_hulls(self):
+        lt = lint_plan.Lint(copy.deepcopy(self.plan), self.game,
+                            snapshot=invented(navy={"fleets": [{"name": "F", "ships": {"destroyer": 2,
+                                                                                      "submarine": 5}}]}))
+        ships = lt.world.oob("ITA")["fleets"][0]["ships"]
+        self.assertEqual(ships, {"ship_hull_light": 2, "ship_hull_submarine": 5})
 
 
 @unittest.skipUnless(HAVE_GAME, f"game files not found at {GAME_DIR}")
