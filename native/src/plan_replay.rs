@@ -4820,18 +4820,31 @@ mod gate {
                 r["closed"] == json!("strike_unready") && r["subject"] == json!("strike:763")
             })
             .collect();
-        let woke = m
+        // F59 (coordinator 9, 06:53): the first of a strike wakes, with its own key per strike
+        // (an earlier wake on the state, here one admitted before, does not swallow it); later
+        // rows are rows only
+        let woke: Vec<Value> = m
             .state
             .gave_up
             .iter()
-            .any(|w| w["reason"] == json!("obliged:strike_unready:763"));
+            .filter(|w| text(&w["reason"]).starts_with("obliged:strike_unready:763:"))
+            .cloned()
+            .collect();
+        // w26l1's plan state: a wake on the state's old key was admitted before
+        m.state
+            .oblige
+            .woke
+            .insert("obliged:strike_unready:763".into(), (0, 0));
+        let admitted = woke.first().map(|w| m.state.oblige.admit_wake(w));
         assert!(
             rows.len() >= 3
                 && rows
                     .iter()
                     .all(|r| r["supply"].as_f64().is_some_and(|s| s < 0.25))
-                && woke,
-            "{rows:?}"
+                && woke.len() == 1
+                && admitted.flatten().is_some()
+                && rows.iter().filter(|r| r["wake"] == json!(true)).count() <= 1,
+            "{rows:?}\nwoke {woke:?}"
         );
     }
 

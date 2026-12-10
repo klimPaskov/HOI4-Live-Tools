@@ -384,6 +384,9 @@ pub(super) struct Oblige {
     pub(super) fighting_for: HashMap<i64, (i64, usize, usize, GameHour)>,
     /// F58 (c): each strike state's holding rule as said at the strike decision (whole)
     pub(super) holding: HashMap<i64, String>,
+    /// F59: each running strike's state whose unreadiness woke the player, and when (one wake a
+    /// strike; a new strike on the state wakes again)
+    pub(super) unready_woke: HashMap<i64, GameHour>,
     /// F53: each lost state whose strike's readiness was last judged, and when
     pub(super) ready_said: HashMap<i64, GameHour>,
     /// L1 sequel: each strike state that is ours again and its strike's (army, division), for

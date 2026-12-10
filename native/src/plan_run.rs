@@ -6588,6 +6588,8 @@ fn watch_readiness(
     for (d, t) in &state.oblige.strikers {
         by.entry(*t).or_default().push(d.clone());
     }
+    // F59: a strike that ended frees its state for the next strike's wake
+    state.oblige.unready_woke.retain(|t, _| by.contains_key(t));
     by.retain(|t, _| {
         state
             .oblige
@@ -6651,16 +6653,26 @@ fn watch_readiness(
             ids.len(),
             why.join("; ")
         );
-        state.gave_up.push(
-            json!({"code": "wake_player", "rule": "own_soil_strike_unready",
-            "reason": format!("obliged:strike_unready:{t}"), "message": text_.clone(),
-            "evidence": {"state": t, "organisation": org, "supply": sup, "divisions": ids.len(),
-                "min_organisation": min_org, "min_supply": min_sup, "hour": now}}),
-        );
+        // F59 (coordinator 9, 06:53; w26: the daily rows carried no wake): the first of a
+        // strike wakes the player with the numbers and what would change them (its own key per
+        // strike, so an earlier strike's wake on the state does not swallow it); later ones are
+        // daily rows only
+        let first = !state.oblige.unready_woke.contains_key(&t);
+        if first {
+            state.oblige.unready_woke.insert(t, now);
+            state.gave_up.push(
+                json!({"code": "wake_player", "rule": "own_soil_strike_unready",
+                "reason": format!("obliged:strike_unready:{t}:{now}"), "message": text_.clone(),
+                "evidence": {"state": t, "organisation": org, "supply": sup,
+                    "divisions": ids.len(), "min_organisation": min_org, "min_supply": min_sup,
+                    "would_change": why, "hour": now}}),
+            );
+        }
         out.push(
             json!({"id": format!("effect:strike:{t}"), "class": plan_oblige::SOIL_CLASS,
             "subject": format!("strike:{t}"), "hour": now, "step": 0, "responder": "lane:war",
-            "outcome": "strike_unready", "organisation": org, "supply": sup, "effect": text_}),
+            "outcome": "strike_unready", "organisation": org, "supply": sup, "wake": first,
+            "effect": text_}),
         );
     }
     out
@@ -10234,8 +10246,15 @@ fn retake(
                         "divisions": strike_divs.len(), "hour": now}}));
                 }
             }
-            if let Some(w) = unready {
-                state.gave_up.push(w);
+            if let Some(mut w) = unready {
+                // F59: the strike's one unready wake (the daily rows after it are rows only)
+                if let std::collections::hash_map::Entry::Vacant(e) =
+                    state.oblige.unready_woke.entry(target)
+                {
+                    e.insert(now);
+                    w["reason"] = json!(format!("obliged:strike_unready:{target}:{now}"));
+                    state.gave_up.push(w);
+                }
             }
             let line =
                 format!(
