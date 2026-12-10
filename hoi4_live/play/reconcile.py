@@ -237,16 +237,183 @@ def _distance(a, b):
 
 
 
-def run(folder, call, dry_run=False):
+# ------------------------------------------------------------------ cut to a later start
+DATE = re.compile(r"(\d{4})\.(\d{1,2})\.(\d{1,2})")
+
+
+def _date(text):
+    """(y, m, d) of the first date in a text ("1940.5.1", "date >= 1939.9.1"), else None."""
+    m = DATE.search(str(text or ""))
+    return tuple(int(x) for x in m.groups()) if m else None
+
+
+def live_snapshot(call):
+    """The few snapshot fields the cut needs, from pure reads: date, completed focuses and technologies, laws."""
+    def paged(tool, key):
+        body = call(tool, {"limit": 100}) or {}
+        rows = list(body.get(key) or [])
+        while body.get("next_offset") is not None:
+            body = call(tool, {"limit": 100, "offset": body["next_offset"]}) or {}
+            rows += list(body.get(key) or [])
+        return rows
+    ov = call("hoi4_overview", {}) or {}
+    d = ov.get("date") or {}
+    snap = {"date": "%d.%d.%d" % (d["year"], d["month"], d["day"]) if isinstance(d, dict) and d.get("year") else None,
+            "focus": {"completed": paged("hoi4_focus_completed", "completed")},
+            "research": {"completed": [t.get("id") if isinstance(t, dict) else t for t in paged("hoi4_research",
+                                                                                             "researched")]}}
+    laws = (call("hoi4_economy_detail", {}) or {}).get("laws") or {}
+    snap["laws"] = {k: (v or {}).get("id") for k, v in laws.items() if isinstance(v, dict) and v.get("id")}
+    return snap
+
+
+def plan_start(plan, folder=None):
+    spec = {}
+    if folder:
+        try:
+            with open(os.path.join(folder, "run_spec.json"), encoding="utf-8") as f:
+                spec = json.load(f)
+        except (OSError, ValueError):
+            spec = {}
+    for text in (plan.get("start_date"), (plan.get("_meta") or {}).get("start_date"), spec.get("start_date"),
+                 min((h.get("from") for h in plan.get("horizons") or [] if isinstance(h, dict) and _date(h.get("from"))),
+                     key=_date, default=None)):
+        if _date(text):
+            return _date(text)
+    return None
+
+
+def _holds(cond, snap):
+    """True / False for the conditions a snapshot can answer (focus_completed, tech_researched), else None."""
+    kind, _, arg = str(cond).partition(":")
+    if kind == "focus_completed":
+        return arg in set((snap.get("focus") or {}).get("completed") or [])
+    if kind == "tech_researched":
+        return arg in set((snap.get("research") or {}).get("completed") or [])
+    return None
+
+
+def cut_to(plan, snap):
+    """Cut `plan` in place to the snapshot's date: every entry dated before it is resolved against the snapshot:
+    done (the snapshot shows it happened: removed), obsolete (its date passed and it did not or cannot happen:
+    removed) or carried (still to do: kept). Returns {"from", "resolved": [{path, status, why}], "counts"}."""
+    at = _date(snap.get("date"))
+    if not at:
+        return {"error": "the snapshot has no date"}
+    focus = set((snap.get("focus") or {}).get("completed") or [])
+    techs = set((snap.get("research") or {}).get("completed") or [])
+    laws = set((snap.get("laws") or {}).values())
+    out = []
+
+    def note(path, status, why):
+        out.append({"path": path, "status": status, "why": why})
+
+    if isinstance(plan.get("focus_path"), list):
+        keep = []
+        for f in plan["focus_path"]:
+            if isinstance(f, str) and f in focus:
+                note("focus_path[%s]" % f, "done", "completed by %s" % snap["date"])
+            else:
+                keep.append(f)
+        plan["focus_path"] = keep
+    if isinstance(plan.get("research_path"), list):
+        keep = []
+        for i, row in enumerate(plan["research_path"]):
+            if not isinstance(row, dict) or not isinstance(row.get("techs"), list):
+                keep.append(row)
+                continue
+            left = [t for t in row["techs"] if t not in techs]
+            if not left:
+                note("research_path[%d]" % i, "done", "all researched by %s" % snap["date"])
+                continue
+            if len(left) < len(row["techs"]):
+                note("research_path[%d]" % i, "carried", "researched already: %s" % sorted(set(row["techs"]) - set(left)))
+                row["techs"] = left
+            keep.append(row)
+        plan["research_path"] = keep
+    if isinstance(plan.get("checkpoints"), list):
+        keep = []
+        for cp in plan["checkpoints"]:
+            by = _date(cp.get("by")) if isinstance(cp, dict) else None
+            if not by or by >= at:
+                keep.append(cp)
+                continue
+            held = [_holds(c, snap) for c in cp.get("must") or []]
+            if held and all(h is True for h in held):
+                note("checkpoints[%s]" % cp.get("id"), "done", "its conditions hold in the snapshot")
+            else:
+                note("checkpoints[%s]" % cp.get("id"), "obsolete",
+                     "due %s, before the start %s; the snapshot does not show it met" % (cp.get("by"), snap["date"]))
+        plan["checkpoints"] = keep
+    for key in ("horizons", "phases"):
+        if not isinstance(plan.get(key), list):
+            continue
+        keep = []
+        for h in plan[key]:
+            end = _date(h.get("until") or h.get("exit")) if isinstance(h, dict) else None
+            if end and end <= at:
+                note("%s[%s]" % (key, h.get("id")), "obsolete", "ended %s, before the start %s" % (
+                    h.get("until") or h.get("exit"), snap["date"]))
+                continue
+            beg = _date(h.get("from") or h.get("enter")) if isinstance(h, dict) else None
+            if beg and beg < at:
+                note("%s[%s]" % (key, h.get("id")), "carried", "running at the start %s" % snap["date"])
+            keep.append(h)
+        plan[key] = keep
+    if isinstance(plan.get("politics"), list) and laws:
+        keep = []
+        for p in plan["politics"]:
+            if isinstance(p, dict) and p.get("idea") in laws:
+                note("politics[%s]" % p.get("id"), "done", "law %s in force" % p.get("idea"))
+            else:
+                keep.append(p)
+        plan["politics"] = keep
+    counts = {}
+    for r in out:
+        counts[r["status"]] = counts.get(r["status"], 0) + 1
+    plan["_cut"] = {"from": snap["date"], "counts": counts}
+    return {"from": snap["date"], "resolved": out, "counts": counts}
+
+
+def _load_snapshot(snapshot, folder):
+    if isinstance(snapshot, dict):
+        return snapshot
+    path = snapshot or os.path.join(folder, "snapshot.json")
+    try:
+        with open(path, encoding="utf-8") as f:
+            return json.load(f)
+    except (OSError, ValueError):
+        return None
+
+
+def run(folder, call, dry_run=False, snapshot=None, cut=None, names=None):
     """Reconcile RUN/plan.json against the live game through `call(tool, args) -> body` (raises on a failed
-    read). Writes reconcile.json; patches plan.json unless dry_run. Returns the report."""
+    read). Writes reconcile.json; patches plan.json unless dry_run. Returns the report.
+
+    The cut to a later start: with `snapshot` (a path or dict; else RUN/snapshot.json when present) or, with
+    cut=True and no stored snapshot, from live reads, entries dated before the snapshot's date are resolved
+    (cut_to()). By default it applies only when the plan starts before the snapshot's date, has not been cut yet
+    and no executor ran on it (no RUN/plan_state.json): a restart in a running campaign is never cut."""
     plan_path = os.path.join(folder, "plan.json")
     with open(plan_path, encoding="utf-8") as f:
         plan = json.load(f)
-    names, info = live_names(call)
+    want_cut = cut
+    cut_rep = None
+    fresh = not os.path.exists(os.path.join(folder, "plan_state.json")) and "_cut" not in plan
+    if want_cut is not False and (want_cut or fresh):
+        snap = _load_snapshot(snapshot, folder)
+        if snap is None and want_cut:
+            snap = live_snapshot(call)
+        start = plan_start(plan, folder)
+        if snap and _date(snap.get("date")) and (want_cut or (start and start < _date(snap.get("date")))):
+            cut_rep = cut_to(plan, snap)
+    if names is None:
+        names, info = live_names(call)
+    else:
+        info = {}
     names["equipment_in_files"] = file_equipment(game_dir_of(folder))
     patched, unresolved, research = reconcile(plan, names)
-    if patched and not dry_run:
+    if (patched or (cut_rep and cut_rep.get("resolved"))) and not dry_run:
         backup = os.path.join(folder, "plan.pre-reconcile.json")
         if not os.path.exists(backup):
             shutil.copy2(plan_path, backup)
@@ -256,7 +423,7 @@ def run(folder, call, dry_run=False):
             f.write("\n")
         os.replace(tmp, plan_path)
     report = {"ok": not unresolved, "patched": patched, "unresolved": unresolved, "research": research,
-              "info": info, "dry_run": dry_run}
+              "info": info, "dry_run": dry_run, "cut": cut_rep}
     with open(os.path.join(folder, "reconcile.json"), "w", encoding="utf-8") as f:
         json.dump(report, f, indent=1, ensure_ascii=False)
     return report
