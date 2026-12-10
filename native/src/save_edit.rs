@@ -41,6 +41,10 @@ const TAIL_BYTES: u64 = 8192;
 const MAX_COPIES: u32 = 999;
 /// At most this many values in one copy.
 const MAX_EDITS: usize = 16;
+/// At most this long: one new value, one path (review 1210 finding 9).
+const MAX_VALUE: usize = 256;
+/// At most this long: the mark line at the end of a copy (well inside TAIL_BYTES).
+const MAX_TAIL: usize = 1024;
 
 fn err(code: &'static str, msg: impl Into<String>) -> Error {
     Error::new(code, msg.into())
@@ -478,6 +482,12 @@ pub fn edit_copy_many(
         }
         let old = &data[item.start..item.end];
         let new = render(old, value)?;
+        if new.len() > MAX_VALUE || path.len() > MAX_VALUE {
+            return Err(err(
+                "invalid_arguments",
+                format!("{path}: a value or path longer than {MAX_VALUE} bytes"),
+            ));
+        }
         let report = json!({
             "path": path,
             "old": String::from_utf8_lossy(old),
@@ -493,13 +503,30 @@ pub fn edit_copy_many(
         .map(|d| d.as_millis() as u64)
         .unwrap_or(0);
     let reports: Vec<Value> = planned.iter().map(|p| p.3.clone()).collect();
+    // review 1210 finding 9: the tail stays small and of fixed shape (the edits' count and the hash of their list;
+    // the full list is in the sidecar and the registry), so it always falls inside the TAIL_BYTES window
+    let edits_list = json!(reports
+        .iter()
+        .map(|r| json!({"path": r["path"], "new": r["new"]}))
+        .collect::<Vec<_>>());
     let tail = json!({
         "original": save,
         "original_sha256": sha_before,
-        "edits": reports.iter().map(|r| json!({"path": r["path"], "new": r["new"]})).collect::<Vec<_>>(),
+        "edits": reports.len(),
+        "edits_sha256": hex(&Sha256::digest(edits_list.to_string().as_bytes())),
         "unix_ms": unix_ms,
         "evidence": "never clean campaign evidence",
     });
+    let tail_line = format!("{TAIL_MARK}{tail}\n");
+    if tail_line.len() > MAX_TAIL {
+        return Err(err(
+            "invalid_arguments",
+            format!(
+                "the mark line would be {} bytes (at most {MAX_TAIL})",
+                tail_line.len()
+            ),
+        ));
+    }
     let mut out = Vec::with_capacity(data.len() + 1024);
     let mut at = 0;
     for (start, end, new, _) in &planned {
@@ -511,7 +538,7 @@ pub fn edit_copy_many(
     if out.last() != Some(&b'\n') {
         out.push(b'\n');
     }
-    out.extend_from_slice(format!("{TAIL_MARK}{tail}\n").as_bytes());
+    out.extend_from_slice(tail_line.as_bytes());
     drop(data);
     // the first free name; create_new never replaces a file
     let (copy_path, mut file) = (1..=MAX_COPIES)

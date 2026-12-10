@@ -254,10 +254,7 @@ fn a_country_value_and_a_state_value_go_on_one_copy_in_one_call() {
         .replace("controller=QRV", "controller=XYZ");
     assert!(text.starts_with(&body));
     assert_eq!(
-        tail_mark(&d.join("EDITED_QRV_1936_1.hoi4")).unwrap()["edits"]
-            .as_array()
-            .unwrap()
-            .len(),
+        tail_mark(&d.join("EDITED_QRV_1936_1.hoi4")).unwrap()["edits"],
         3
     );
     // one bad edit: nothing written at all
@@ -482,4 +479,33 @@ fn the_body_hash_ignores_only_a_trailing_mark_line() {
         a,
         body_sha256(format!("HOI4txt\nx=1\n{TAIL_MARK}{{}}\ny=2\n").as_bytes())
     );
+}
+
+#[test]
+fn review_finding9_the_mark_line_stays_small_and_long_values_are_refused() {
+    let d = folder("f9");
+    let e = edit_copy(
+        &d,
+        "QRV_1936.hoi4",
+        "countries/QRV/name",
+        &json!("x".repeat(9000)),
+        "",
+    )
+    .unwrap_err();
+    assert_eq!(e.code, "invalid_arguments");
+    assert!(!d.join("EDITED_QRV_1936_1.hoi4").exists());
+    let v = edit_copy(
+        &d,
+        "QRV_1936.hoi4",
+        "countries/QRV/name",
+        &json!("y".repeat(200)),
+        "",
+    )
+    .unwrap();
+    let text = std::fs::read_to_string(d.join(v["copy"].as_str().unwrap())).unwrap();
+    let line = text.lines().last().unwrap();
+    assert!(line.starts_with(TAIL_MARK));
+    assert!(line.len() < MAX_TAIL, "{}", line.len());
+    assert!(!line.contains(&"y".repeat(200)));
+    let _ = std::fs::remove_dir_all(&d);
 }
