@@ -271,9 +271,9 @@ def lessons(store, eff, tag, run_names=(), mon=None, subjects=None):
     wins, the older is superseded (mark_superseded writes that to the store)."""
     by_cls = by_class(eff, mon)
     subj = {}
-    for source in ("monitor", "executor"):
+    for source in ("monitor", "executor", "analytics"):
         for k, v in ((subjects or {}).get(source) or {}).items():
-            if source == "executor" or k[0] not in {c for (c, _s) in (subjects or {}).get("executor") or {}}:
+            if source != "monitor" or k[0] not in {c for (c, _s) in (subjects or {}).get("executor") or {}}:
                 subj[k] = v
     runs = set(run_names)
     adm, quarantined = [], 0
@@ -291,7 +291,7 @@ def lessons(store, eff, tag, run_names=(), mon=None, subjects=None):
         imp, n, source = by_cls.get(cls, (0, 0, None))
         if subject:
             imp, n, _newest = _subject_measure(subj, cls, subject)
-            source = by_cls.get(cls, (0, 0, None))[2]
+            source = by_cls.get(cls, (0, 0, None))[2] or ("analytics" if cls == BEHIND_CLASS else None)
         claim = str(le.get("outcome") or "")
         ok = (n > 0 and le.get("status") not in ("retired", "quarantined", "superseded")
               and le.get("source") != "detector-repeat"
@@ -313,7 +313,9 @@ def lessons(store, eff, tag, run_names=(), mon=None, subjects=None):
         keep = rows[-1]
         superseded += [le["id"] for le in rows if le["outcome"] != keep["outcome"]]
     adm = [le for le in adm if le["id"] not in superseded]
-    adm.sort(key=lambda le: (-le["measured"][1], -float(le.get("confidence") or 0), le.get("id") or ""))
+    # planning lessons (measured on the runs' own series) first: they answer the strategist's own choices
+    adm.sort(key=lambda le: (le["measured_by"] != "analytics", -le["measured"][1], -float(le.get("confidence") or 0),
+                             le.get("id") or ""))
     return adm, quarantined, sorted(superseded)
 
 
@@ -394,7 +396,9 @@ def build(tag, roots, store=None, at_war=None, enemies=(), run=None, limit=LIMIT
     if pms:
         secs["game"].append("- run ends: " + ", ".join(f"{k} {n}" for k, n in sorted(ends.items())))
 
-    secs["behind"], series_read = behind_lines(pms)
+    behinds = behind_records(runs, pms, store)
+    secs["behind"], series_read = behind_lines([(n, {"behind": b}, {}) for n, b in behinds])
+    subjects["analytics"] = analytics_measured(behinds, last_hour)
 
     fault = Counter()
     for _n, _f, faults in pms:
@@ -425,6 +429,38 @@ def build(tag, roots, store=None, at_war=None, enemies=(), run=None, limit=LIMIT
     text = render(meta, secs, limit, war_first=bool(at_war))
     return {"meta": meta, "sections": secs, "text": text,
             "digest": hashlib.sha256(text.encode("utf-8")).hexdigest()}
+
+
+BEHIND_DIR = "analytics-behind"
+BEHIND_CLASS = "economy_behind"
+
+
+def behind_records(runs, pms, store=None):
+    """[(run name, behind)] of the runs measured against their checkpoints and the AI baseline: the post-mortem's
+    "behind" (FINDINGS.json), else <store>/analytics-behind/<run>.json (the same report made later from a held
+    run's snapshots by hoi4_live.analytics.checkpoints, for runs whose post-mortem predates it)."""
+    have = {n: (f.get("behind") or {}) for n, f, _x in pms if "lines" in (f.get("behind") or {})}
+    out = []
+    for name, _run in runs:
+        b = have.get(name) or (_json(os.path.join(store, BEHIND_DIR, name + ".json")) if store else None)
+        if isinstance(b, dict) and "lines" in b:
+            out.append((name, b))
+    return out
+
+
+def analytics_measured(behinds, last_hour=None):
+    """{(economy_behind, "<metric>|plan" or "<metric>|ai_baseline"): [met runs, measured runs, newest]}: per run and
+    measure, "improved" when every target of it that fell due in the run was met, else "not_improved". The
+    measure a lesson about a planning choice (the construction switch date, the factory checkpoints) is
+    admitted on (lessons(), measured_by analytics)."""
+    out = {}
+    for name, b in behinds:
+        behind = {"%s|%s" % (r["metric"], "plan" if r["source"] == "plan" else "ai_baseline")
+                  for r in b.get("behind") or []}
+        for key in sorted(set(b.get("due") or {}) | behind):
+            _subject_row(out, BEHIND_CLASS, key, "not_improved" if key in behind else "improved",
+                         ((last_hour or {}).get(name, 0), name))
+    return out
 
 
 def behind_lines(pms):
