@@ -24,7 +24,7 @@ a table keyed otherwise). The tool catalogue has 189 `hoi4_*` names (about
 | Tools in the build | all | all (the same modules) | all compiled and unit-tested; none reachable (no Windows game attachment or input yet) |
 | Compiles in CI | yes | yes (x86_64 and aarch64) | yes (the code compiled there) |
 | Memory layout | 1.19.4.1, native (the canonical values) | 1.20.1.0: 96 of 97 image keys, 558 of 620 field keys the sources use (the generated table joined with the 1.20.0.0 table moved by matched code, with its live entries) | 1.20.0.0: vtables by RTTI (181 of 182); core game and army layouts read live; no other globals or fields |
-| Input | CGEvent | X11 XTEST | `SendInput` backend written and unit-tested, not bound or live-tested |
+| Input | CGEvent | X11 XTEST | `SendInput` backend written and unit-tested; a file-driven probe (development builds only, `dev-table`) bound, activated, clicked, typed and scrolled in the live game, left drag partly, right drag not shown; not wired into the product tools |
 | Last proven live | continuously | 5 November 2026: 104 tools verified, 11 refusal-only, 8 not reached | native: never; the separate Python runtime: November 2026 on 1.19.4.2 |
 
 ## Linux
@@ -124,7 +124,7 @@ Steps to finish, in order:
    instead of POSIX modes.
 3. Done (not yet run against the game): a `Process` for an owned Windows game and a launcher that
    starts it without Steam variables in a private user folder, like the Linux launcher.
-4. Written, not live-tested: `WinInput` (`native/src/platform/windows/input.rs`), the Windows
+4. Written; probed live for bind, activate, click, key and scroll (left drag partly, right drag not shown), development builds only: `WinInput` (`native/src/platform/windows/input.rs`), the Windows
    `GameInput`. It binds a top-level window that belongs to the owned game PID, is visible, not
    minimised, at 100% scaling and has exactly the bound client size. Scaling: `GetDpiForWindow`
    must be 96, and for a DPI-unaware window (for which that call always says 96) the monitor's
@@ -133,7 +133,7 @@ Steps to finish, in order:
    (`input_geometry_changed` if the window moved after the action was planned) and "is the
    foreground window" before every event with only the cheap handle check (the zero-timeout wait
    plus PID and creation time), so a path drag does not pay a census per move
-   (`input_target_not_frontmost` otherwise; it never calls `SetForegroundWindow`). Before a press, `WindowFromPoint` at the target must be the owned window
+   (`input_target_not_frontmost` otherwise; it never calls `SetForegroundWindow`; the separate `activate()` does, and only the development probe calls it). Before a press, `WindowFromPoint` at the target must be the owned window
    (`input_point_occluded`), and no key or button may be held (`input_busy`). Input is `SendInput`:
    absolute moves normalised over the virtual desktop to the pixel centre, buttons, wheel (one
    notch of 120 per 120 pixels), and keys as scan codes (`KEYEVENTF_SCANCODE`, US layout, `wVk`
