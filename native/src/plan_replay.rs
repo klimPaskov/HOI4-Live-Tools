@@ -4217,6 +4217,55 @@ mod gate {
         );
     }
 
+    /// D15b with the bridge's hold (13597159): every strike, sequel and screen move of named
+    /// divisions carries `hold: true`; what the answer's `unassigned` took off standing order 40
+    /// goes back on it with `hoi4_army_plan assign` once 61 is ours again.
+    #[test]
+    fn d15b_held_divisions_go_back_on_their_standing_order_when_the_chain_ends() {
+        let two = ["00001269:00001321", "00001269:000016c1"];
+        let (mut m, _, _) = ticks_filled(
+            W18B,
+            &|m: &mut Moment| {
+                w23l3_bed(m);
+                let mut body = crate::answer_shapes::sample("hoi4_army_move.hold").unwrap();
+                body["unassigned"] = json!({"orders": [{"order": 40, "divisions": two}],
+                    "count": 2, "still_held": [], "reassign": "hoi4_army_plan assign"});
+                m.tools
+                    .answers
+                    .borrow_mut()
+                    .insert("hoi4_army_move".into(), vec![body]);
+            },
+            0,
+            LIVE_L0D_EVERY,
+        );
+        let moves = m.tools.sent("hoi4_army_move");
+        let held = moves.iter().all(|a| a["hold"] == json!(true));
+        for (t, _, body) in m.tools.reads.iter_mut() {
+            if t == "hoi4_wars" {
+                if let Some(rows) = body["occupied_own_states"].as_array_mut() {
+                    rows.retain(|r| r["state_id"] != json!(61));
+                }
+            }
+        }
+        m.now += LIVE_L0D_EVERY;
+        m.ticks(0, LIVE_L0D_EVERY);
+        let back: Vec<Value> = m
+            .tools
+            .sent("hoi4_army_plan")
+            .into_iter()
+            .filter(|a| a["assign"].is_object())
+            .collect();
+        assert!(
+            !moves.is_empty()
+                && held
+                && back.len() == 1
+                && back[0]["army"] == json!("Armee West Nord")
+                && back[0]["assign"] == json!({"order": 40, "divisions": two}),
+            "held {held}; back {back:?}\n{}",
+            m.acts_said()
+        );
+    }
+
     /// F49 (w24e1, w24e2: 62 lost to a breakout at H+120 behind an area defence over [64, 62,
     /// 59]; the reference stood 2 divisions on 62's provinces touching 61): from the first tick
     /// 62 gets named divisions ON its provinces touching 61, as many as the enemy counted on

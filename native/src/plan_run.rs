@@ -2817,6 +2817,14 @@ impl State {
             })
             .flatten()
             .filter(|m| !m.1.is_empty());
+        // D15b (bridge 13597159): an own-soil move of named divisions (strike, sequel, screen,
+        // containment) takes them off their standing order with the game's own unassign
+        // (`hold: true`); they go back on it when the chain ends (`reassign_held`)
+        if named_move.is_some() && tag == "om" {
+            if let Some(o) = args.as_object_mut() {
+                o.insert("hold".into(), json!(true));
+            }
+        }
         if let Some((_, ids, p, _)) = &named_move {
             let spent: Vec<&String> = ids
                 .iter()
@@ -3058,6 +3066,17 @@ impl State {
             if moves_divisions(name) {
                 self.took.retain(|_, at| *at == clock);
                 self.took.insert(signature.clone(), clock);
+            }
+            // D15b: what the move's hold took off which standing order, per division
+            if let Some((army, _, _, _)) = &named_move {
+                for o in list(&self.last_answer["unassigned"], "orders") {
+                    let Some(order) = o["order"].as_i64() else {
+                        continue;
+                    };
+                    for d in strings(o, "divisions") {
+                        self.oblige.unassigned.insert(d, (army.clone(), order));
+                    }
+                }
             }
             // D15b: where each named division was sent (its effect watched by `watch_recalls`)
             if let Some((army, ids, p, st)) = &named_move {
@@ -3537,7 +3556,7 @@ impl State {
         let result = tools.call(name, &args);
         self.last_answer = match &result {
             Err(e) => json!({"code": e.code, "data": e.data}),
-            Ok(body) => json!({"receipt": body["receipt"]}),
+            Ok(body) => json!({"receipt": body["receipt"], "unassigned": body["unassigned"]}),
         };
         match result {
             Err(e) if e.code == "action_uncertain" => Err(e),
@@ -6494,6 +6513,44 @@ fn track_marches(state: &mut State, tools: &dyn Tools, now: GameHour) {
     state.oblige.march_paces.retain(|(at, _)| now - at <= 48);
 }
 
+/// D15b (bridge 13597159): the divisions a strike's, sequel's or screen's move took off their
+/// standing order (`hold: true`, the answer's `unassigned`) go back on that order with
+/// `hoi4_army_plan assign {order, divisions}` once their chain ended (no strike, screen or
+/// garrison holds them any more), one order per army and order. Returns the rows.
+fn reassign_held(
+    state: &mut State,
+    tools: &dyn Tools,
+    lease: &str,
+    now: GameHour,
+) -> Result<Vec<Value>> {
+    let mut back: BTreeMap<(String, i64), Vec<String>> = BTreeMap::new();
+    for (d, (army, order)) in &state.oblige.unassigned {
+        let held = state.oblige.strikers.contains_key(d)
+            || state.oblige.screens.contains_key(d)
+            || state.oblige.garrison.contains_key(d);
+        if !held {
+            back.entry((army.clone(), *order))
+                .or_default()
+                .push(d.clone());
+        }
+    }
+    let mut out = Vec::new();
+    for ((army, order), mut ids) in back {
+        ids.sort();
+        let args = json!({"army": army, "assign": {"order": order, "divisions": ids}});
+        let (ok, w) = state.act(tools, lease, "hoi4_army_plan", args, "ox")?;
+        for d in &ids {
+            state.oblige.unassigned.remove(d);
+        }
+        out.push(json!({"id": format!("effect:reassign:{army}:{order}"),
+            "class": plan_oblige::SOIL_CLASS, "subject": format!("reassign:{army}"),
+            "hour": now, "step": 0, "responder": "lane:war", "outcome": "reassigned",
+            "order": order, "divisions": ids,
+            "effect": format!("{} division(s) of {army} back on standing order {order} (their own-soil chain ended): {ok} {w}", ids.len())}));
+    }
+    Ok(out)
+}
+
 /// F53 (w24l1: the strike stood at 11 to 13 % supply for ten days and no finding or wake was
 /// written: the readiness was judged only in the tick that committed divisions, inside a line
 /// cut at 400 characters): once a game day while a strike runs, its divisions' mean
@@ -7748,7 +7805,12 @@ fn strike_air(
         let transient = matches!(
             code.as_str(),
             "events_open" | "event_open" | "game_paused" | "paused" | "busy" | "window_busy"
-        ) || w.contains("events_open");
+        ) || w.contains("events_open")
+            || state.last_answer["data"]["transient"] == json!(true);
+        if code == "events_open" {
+            // (the plan's event rules answer it first, on the next tick's event pass)
+            state.op_events_now = true;
+        }
         out.push((
             if transient { "air_retry" } else { "finding" },
             format!(
@@ -10795,6 +10857,8 @@ fn issue_lanes_from(
             )?);
         }
     }
+    // D15b: divisions a hold took off their standing order go back on it when their chain ended
+    rows.extend(reassign_held(state, tools, lease, now)?);
     state.oblige.due_again(&open, &rows, now);
     state.oblige.due_again(&open, &recounted, now);
     // F34 (f): an attack of 2:1 or better that took no ground is a finding with the data

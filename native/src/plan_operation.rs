@@ -3366,6 +3366,25 @@ fn army_order(
                 format!("own_front_refused_before: {why}; not asked again"),
             ));
         }
+        let target = args["state_id"].as_i64();
+        // the server's own front_states first (the operation's target when it is one of them)
+        if let Some(fs) = state.oblige.front_states.get(&army).cloned() {
+            let pick = fs
+                .iter()
+                .find(|f| f["state_id"].as_i64().is_some() && f["state_id"].as_i64() == target)
+                .or_else(|| fs.iter().find(|f| f["state_id"].as_i64().is_some()));
+            if let Some(f) = pick {
+                let mut a = json!({"army": army, "state_id": f["state_id"]});
+                if let Some(o) = f["borders"].as_i64() {
+                    a["from_states"] = json!([o]);
+                }
+                let (ok, w) = state.act(tools, lease, "hoi4_army_front", a, "of")?;
+                if !ok && !w.starts_with("deferred") {
+                    state.oblige.front_refused.insert(army, w.clone());
+                }
+                return Ok((ok, w));
+            }
+        }
         let roster = tools
             .call("hoi4_armies", &json!({"threat": false}))
             .unwrap_or(Value::Null);
@@ -3403,7 +3422,6 @@ fn army_order(
                 }
             }
         }
-        let target = args["state_id"].as_i64();
         let pick = target.filter(|t| across.contains_key(t)).or_else(|| {
             across
                 .iter()
@@ -3504,6 +3522,16 @@ fn order(
         let data = state.last_answer["data"].clone();
         let armies: Vec<String> = strings(&data, "armies");
         // F47 (bridge 61c3354c): an army whose only front is its group's gets its own first
+        // (bridge 13597159: each army's front_states name the state to draw its front on)
+        for r in list(&data, "army_fronts") {
+            let fs = list(r, "front_states");
+            if !fs.is_empty() {
+                state
+                    .oblige
+                    .front_states
+                    .insert(text(&r["army"]).to_string(), fs.to_vec());
+            }
+        }
         let frontless: Vec<String> = list(&data, "army_fronts")
             .iter()
             .filter(|r| r["fronts"].as_array().is_some_and(Vec::is_empty))

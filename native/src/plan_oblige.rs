@@ -290,6 +290,10 @@ pub(super) struct Oblige {
     pub(super) flipped: Vec<(i64, Vec<(String, String)>)>,
     /// F54: each army whose own front was refused, and why (not asked again)
     pub(super) front_refused: HashMap<String, String>,
+    /// D15b: each division a hold took off its standing order: (army, order id)
+    pub(super) unassigned: HashMap<String, (String, i64)>,
+    /// F54: each army's front_states as the server named them (army_group_not_army)
+    pub(super) front_states: HashMap<String, Vec<Value>>,
     pub(super) march_paces: Vec<(GameHour, GameHour)>,
     /// F40 (a): the strikes staging on their entry provinces, by target state.
     pub(super) staged: HashMap<i64, Staging>,

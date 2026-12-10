@@ -11810,6 +11810,21 @@ fn an_army_without_its_own_front_gets_one_before_its_offensive() {
             )
         })
         .collect();
+    // (bridge 13597159: the refusal's front_states name 3. Armee's state across: 85 from 64)
+    let third: Vec<Value> = tools
+        .0
+        .borrow()
+        .iter()
+        .filter(|(n, a)| n == "hoi4_army_front" && a["army"] == json!("3. Armee"))
+        .map(|(_, a)| a.clone())
+        .collect();
+    assert!(
+        !third.is_empty()
+            && third
+                .iter()
+                .all(|a| a["state_id"] == json!(85) && a["from_states"] == json!([64])),
+        "{third:?}"
+    );
     assert_eq!(
         sent,
         [
