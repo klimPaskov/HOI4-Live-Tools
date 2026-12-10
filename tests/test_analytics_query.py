@@ -17,13 +17,13 @@ from hoi4_live.analytics import (STORE_SCHEMA, export_csv, gamehour, get_series,
                                  open_store, query_events, registry, store)
 from hoi4_live.analytics.export import HEADER, number  # noqa: E402
 
-FIXTURE = os.path.join(ROOT, "tests", "fixtures", "analytics", "live1206b_mini")
+FIXTURE = os.path.join(ROOT, "tests", "fixtures", "analytics", "synthetic_mini")
 
 GOLDEN = (
     "date,series,metric,daily,cumulative,hour,unit,quality,session\n"
-    "1939-05-10,country:GER,ind.factories.mil,83,,60788753,count,0,1\n"
-    "1939-12-07,country:GER,ind.factories.mil,92,,60793814,count,0,1\n"
-    "1940-11-17,country:GER,ind.factories.mil,3,,60802089,count,0,1\n"
+    "1939-05-10,country:GER,ind.factories.mil,61,,60788753,count,0,1\n"
+    "1939-12-07,country:GER,ind.factories.mil,74,,60793814,count,0,1\n"
+    "1940-11-17,country:GER,ind.factories.mil,88,,60802089,count,0,1\n"
 )
 
 
@@ -90,21 +90,21 @@ class Queries(unittest.TestCase):
         self.assertEqual((s["metric"], s["unit"], s["visibility"]), ("ind.factories.mil", "count", "OWN"))
         self.assertFalse(s["downsampled"] or s["truncated"])
         pts = s["series"][0]["points"]
-        self.assertEqual(pts[0], [60788753, "1939.05.10.18", 83.0, 0])
-        self.assertEqual(s["provenance"]["build_id"], "B8BF4554-DC8D-3381-B277-9F4E6230CBA5")
+        self.assertEqual(pts[0], [60788753, "1939.05.10.18", 61.0, 0])
+        self.assertEqual(s["provenance"]["build_id"], "0F1E2D3C-4B5A-4697-8877-665544332211")
         self.assertEqual(s["provenance"]["sources"], 1)
 
     def test_month_step_leaves_empty_months_empty(self):
         s = get_series(self.conn, "ind.factories.mil", step="month")
         pts = s["series"][0]["points"]
         self.assertEqual([p[1] for p in pts], ["1939.05.01.01", "1939.12.01.01", "1940.11.01.01"])
-        self.assertEqual([p[2] for p in pts], [83.0, 92.0, 3.0])
+        self.assertEqual([p[2] for p in pts], [61.0, 74.0, 88.0])
 
     def test_aggregates_over_present_samples(self):
         mil = get_series(self.conn, "ind.ic.mil", step="month", agg="mean")["series"][0]["points"]
         by_month = {p[1][:7]: p[2] for p in mil}
-        self.assertEqual(sorted(by_month), ["1939.05", "1939.07", "1939.10", "1939.12", "1940.10"])
-        self.assertAlmostEqual(by_month["1939.05"], 437.5)
+        self.assertEqual(sorted(by_month), ["1939.05", "1939.07", "1939.10", "1939.11", "1940.10"])
+        self.assertAlmostEqual(by_month["1939.05"], 333.7)
         week = get_series(self.conn, "ind.ic.mil", step="week", agg="max")["series"][0]["points"]
         self.assertEqual(len(week), 5)
         total = get_series(self.conn, "ind.ic.mil", step="month", agg="sum")["series"][0]["points"]
@@ -134,7 +134,7 @@ class Queries(unittest.TestCase):
     def test_time_window_and_rounding(self):
         s = get_series(self.conn, "pol.pp", from_hour=gamehour.hour("1939.06.01.01"))
         self.assertEqual([p[0] for p in s["series"][0]["points"]], [60793814, 60802089])
-        self.assertEqual(s["series"][0]["points"][-1][2], 375.9)  # 375.92 shown with 4 significant digits
+        self.assertEqual(s["series"][0]["points"][-1][2], 140.1)  # 140.06 shown with 4 significant digits
 
     def test_bad_arguments(self):
         with self.assertRaises(KeyError):
@@ -171,8 +171,8 @@ class Queries(unittest.TestCase):
         h0 = gamehour.hour("1939.05.10.01")
         r = query_events(self.conn, from_hour=h0, to_hour=h0 + 48, limit=100)
         self.assertTrue(r["events"] and all(h0 <= e["hour"] <= h0 + 48 for e in r["events"]))
-        r = query_events(self.conn, text="danzig", limit=100)
-        self.assertTrue(r["events"] and all("danzig" in e["summary"].lower() for e in r["events"]))
+        r = query_events(self.conn, text="synthetic issue 1", limit=100)
+        self.assertTrue(r["events"] and all("synthetic issue 1" in e["summary"].lower() for e in r["events"]))
         self.assertEqual(query_events(self.conn, kind_prefix="decision%", limit=5)["events"], [])
 
     # ---- export
@@ -193,7 +193,7 @@ class Queries(unittest.TestCase):
         self.assertEqual({r["series"] for r in rows}, {"country:GER", "equipment:convoy_1"})
         # flows sampled sparser than daily get no cumulative column
         self.assertTrue(all(r["cumulative"] == "" for r in rows))
-        self.assertEqual(rows[0]["daily"], "437.455")
+        self.assertEqual(rows[0]["daily"], "333.654")
         self.assertEqual(rows[0]["quality"], "2")
 
     def test_number_format(self):

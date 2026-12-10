@@ -107,6 +107,30 @@ pub(super) fn userdir(exe: &str) -> Option<PathBuf> {
     linux.is_dir().then_some(linux)
 }
 
+/// The enabled mods in load order: (descriptor `name`, folder), for hoi4_test.
+pub(super) fn enabled_mods(exe: &str) -> Vec<(String, PathBuf)> {
+    let Some(user) = userdir(exe) else {
+        return Vec::new();
+    };
+    let Ok(text) = std::fs::read_to_string(user.join("dlc_load.json")) else {
+        return Vec::new();
+    };
+    parse_enabled_mods(&text)
+        .iter()
+        .filter_map(|d| {
+            let text = std::fs::read_to_string(user.join(d)).ok()?;
+            let m = parse_descriptor(&text, &user)?;
+            let name = text
+                .lines()
+                .filter_map(|l| l.split_once('='))
+                .find(|(k, _)| k.trim() == "name")
+                .map(|(_, v)| v.trim().trim_matches('"').to_string())
+                .unwrap_or_default();
+            m.path.is_dir().then_some((name, m.path))
+        })
+        .collect()
+}
+
 /// `disabled_dlcs` of a `dlc_load.json` (descriptor paths), or None when the text is not that file.
 pub(super) fn parse_disabled_dlcs(json: &str) -> Option<Vec<String>> {
     let value = serde_json::from_str::<serde_json::Value>(json).ok()?;

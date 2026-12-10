@@ -94,7 +94,7 @@ dependencies = [
 
 [[package]]
 name = "hoi4-live-native"
-version = "1.5.0-beta.1"
+version = "1.5.0-beta.2"
 dependencies = [
  "fs2",
  "libc",
