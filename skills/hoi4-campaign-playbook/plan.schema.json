@@ -3747,10 +3747,16 @@
               },
               "superiority": {
                 "x-owner": "text",
-                "type": "boolean"
+                "type": "boolean",
+                "description": "true: the operation's start (its ready mark, and its execute at war) waits while the enemy fighters last seen over one of `regions` out-size ours there by air_situation.fighter_ratio (1.5), for at most max_wait_days (plan_operation/air_gate.rs)"
               },
               "cas": {
                 "type": "boolean"
+              },
+              "max_wait_days": {
+                "type": "integer",
+                "minimum": 0,
+                "description": "the sky gate's bound from the operation's date (default: planning_gate's, else weather_gate's, else the operation's patience); past it the attack starts under the sky it has"
               }
             },
             "additionalProperties": false,

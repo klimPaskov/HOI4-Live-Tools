@@ -12018,3 +12018,130 @@ fn an_armys_front_goes_for_its_free_divisions_and_a_refusal_is_not_met_twice_unc
         "fronts {fronts:?}; offensives {offensives}"
     );
 }
+
+#[test]
+fn an_operation_that_wants_the_sky_starts_only_under_it_or_past_its_bound() {
+    // coordinator order, 11 Dec 2026: the plans state `air.superiority: true` per operation and
+    // nothing read it; the start now waits while the enemy's fighters out-size ours there
+    let game = Game::new();
+    let mut plan = plan();
+    let mut state = State::default();
+    burst(&mut state, &game, &plan, START);
+    assert!(
+        state.done.contains_key(&key("op_pol", "ready")),
+        "the base plan reads ready"
+    );
+    plan["operations"][0]["air"] =
+        json!({"regions": [5], "superiority": true, "cas": false, "max_wait_days": 4});
+    let game = Game::new();
+    let mut state = State::default();
+    state.military.air_seen.insert(5, (300.0, START));
+    burst(&mut state, &game, &plan, START);
+    assert!(!state.done.contains_key(&key("op_pol", "ready")));
+    assert!(
+        state.op_notes["op_pol:sky"].contains("the start waits"),
+        "{:?}",
+        state.op_notes
+    );
+    // our fighters hold the region by the ratio a day later: the start goes on
+    state.military.air_seen.insert(5, (0.0, START + DAY));
+    burst(&mut state, &game, &plan, START + DAY);
+    assert!(state.done.contains_key(&key("op_pol", "ready")));
+    assert!(!state.op_notes.contains_key("op_pol:sky"));
+    // the plan's bound: a lost sky past max_wait_days from the date holds no longer
+    let mut state = State::default();
+    mark_due(&mut state, "op_pol", START);
+    state.military.air_seen.insert(5, (300.0, START + 4 * DAY));
+    burst(&mut state, &game, &plan, START + 4 * DAY);
+    assert!(state.done.contains_key(&key("op_pol", "ready")));
+    assert!(state.op_notes["op_pol:sky"].contains("the attack starts"));
+}
+
+/// The game with a pockets read (hoi4_pockets' answer shape, launch/macos/pockets.rs `answer`).
+struct WithPockets<'a>(&'a Game, Value);
+impl Tools for WithPockets<'_> {
+    fn call(&self, name: &str, args: &Value) -> Result<Value> {
+        if name == "hoi4_pockets" {
+            self.0
+                .calls
+                .borrow_mut()
+                .push((name.to_string(), args.clone()));
+            return Ok(self.1.clone());
+        }
+        self.0.call(name, args)
+    }
+}
+
+#[test]
+fn a_pocket_the_map_shows_is_attacked_by_the_divisions_waiting_beside_it() {
+    // READINESS F8/B11 (10 Dec 2026): operations had no reduce step and no executor file called
+    // hoi4_pockets; J2c read 0 pockets, so this is the read's own answer shape on the shed bed:
+    // 6583 (state 8) cut off, 14 divisions waiting in the reserve of a full battle beside it
+    let game = Game::new();
+    let reserve: Vec<Value> = (0..14)
+        .map(|i| json!({"id": format!("r{i}"), "province": 11435, "width": 10.0}))
+        .collect();
+    let engaged: Vec<Value> = (0..7)
+        .map(|i| json!({"id": format!("e{i}"), "province": 11436, "width": 10.0}))
+        .collect();
+    *game.battles.borrow_mut() = Some(json!({"list": [
+        {"province": 3488, "state": 980, "hours": 30, "our_side": "attacker", "winning": "attacker",
+         "width": {"attacker_max": 70.0, "attacker_engaged": 70.0, "full": true},
+         "attacker": {"engaged": 7, "reserve": 14, "engaged_divisions": engaged,
+                      "reserve_divisions": reserve},
+         "defender": {"engaged": 2, "reserve": 0}}]}));
+    let mut divs: Vec<Value> = (0..14)
+        .map(|i| {
+            json!({"id": format!("r{i}"), "army": "West", "template": "Inf", "province_id": 11435,
+                        "organisation": 40.0 + i as f64})
+        })
+        .collect();
+    divs.extend((0..7).map(|i| {
+        json!({"id": format!("e{i}"), "army": "West", "template": "Inf",
+                                      "province_id": 11436, "organisation": 30.0})
+    }));
+    *game.supply.borrow_mut() = Some(json!({"divisions": divs}));
+    *game.graph.borrow_mut() = Some(json!({"provinces": [
+        graph_row(3488, 980, "forest", &[(11435, 0.0), (11436, 0.0), (3500, 0.0)]),
+        graph_row(3500, 980, "plains", &[(11435, 0.0), (3488, 0.0)]),
+        graph_row(6583, 8, "forest", &[(11435, 0.0)]),
+        graph_row(11435, 42, "forest", &[(3488, 0.0), (3500, 0.0), (6583, 0.0)]),
+        graph_row(11436, 42, "plains", &[(3488, 0.0)])]}));
+    let wars = json!({"wars": {"enemies": ["BEL"]}, "borders": [
+        {"neighbour_tag": "BEL", "own_border_states": [42], "neighbour_states": [980]}]});
+    let units = vec![unit("West".into(), Role::Wing, &Value::Null, &Value::Null)];
+    let roster = game.roster.borrow().clone();
+    let read = json!({"enemy_side": ["BEL"], "supplied_areas": 1, "pockets": [
+        {"provinces": 1, "province_ids": [6583], "states": [8], "touches_port": false}]});
+    let tools = WithPockets(&game, read);
+    let op = json!({"id": "op", "enemies": ["BEL"]});
+    let mut state = State::default();
+    let line = stuck_push_step(
+        &mut state, &tools, "op", &op, &units, &roster, &wars, "l", START,
+    )
+    .unwrap()
+    .expect("the pocket is attacked");
+    assert!(line.contains("reduce:"), "{line}");
+    let mv = game
+        .orders()
+        .into_iter()
+        .find(|(n, _)| n == "hoi4_army_move")
+        .unwrap();
+    assert_eq!(mv.1["province_id"], json!(6583));
+    assert_eq!(mv.1["divisions"], json!(["r13", "r12", "r11"]));
+    assert_eq!(state.done[&key("op", "reduce_orders")], 1);
+    // `pockets: false` leaves the pocket to the group's plan
+    let game2 = Game::new();
+    *game2.battles.borrow_mut() = game.battles.borrow().clone();
+    *game2.supply.borrow_mut() = game.supply.borrow().clone();
+    *game2.graph.borrow_mut() = game.graph.borrow().clone();
+    let tools2 = WithPockets(&game2, tools.1.clone());
+    let off = json!({"id": "op", "enemies": ["BEL"], "pockets": false});
+    let mut state = State::default();
+    assert!(
+        stuck_push_step(&mut state, &tools2, "op", &off, &units, &roster, &wars, "l", START)
+            .unwrap()
+            .is_none()
+    );
+    assert!(game2.orders().iter().all(|(n, _)| n != "hoi4_army_move"));
+}

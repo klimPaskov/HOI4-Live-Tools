@@ -168,7 +168,7 @@ pub(super) fn opportunities(
 }
 
 /// Why the sky over a region is the enemy's (its fighters out-size ours by the ratio), or None.
-fn sky_lost(s: &Sight, ratio: f64) -> Option<String> {
+pub(super) fn sky_lost(s: &Sight, ratio: f64) -> Option<String> {
     let e = s.enemy_fighters?;
     (e > 0.0 && e * ratio > s.our_fighters).then(|| {
         format!(
