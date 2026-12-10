@@ -54,6 +54,53 @@ pub(super) fn officer_corps(seen: Option<Value>) -> Outcome {
     }
 }
 
+/// A setting read back as a name (an occupation law, an army's name or commander): the wanted value = Reached; the
+/// value as before the action = Unchanged (NotApplied); anything else = Diverged. `retry`: with no baseline (a retried
+/// request) a value that is not the wanted one is Diverged, never Unchanged.
+pub(super) fn setting(
+    now: Option<&str>,
+    wanted: &str,
+    before: Option<&str>,
+    retry: bool,
+    detail: Value,
+) -> Outcome {
+    if now.is_some_and(|n| n.eq_ignore_ascii_case(wanted)) {
+        Outcome::Reached(detail)
+    } else if !retry && now == before {
+        Outcome::Unchanged(detail)
+    } else {
+        Outcome::Diverged(detail)
+    }
+}
+
+/// Which pure verdict each tool's settle uses and the test that replays a disagreeing readback through it
+/// (scripts/readback_matrix.py reads this table for its test column; the test below checks every name exists).
+#[cfg(test)]
+pub(super) const REPLAYED: &[(&str, &str)] = &[
+    (
+        "hoi4_politics_choose",
+        "c12_replay_recorded_politics_readbacks_are_never_verified",
+    ),
+    (
+        "hoi4_officer_corps",
+        "c12_replay_recorded_officer_corps_readbacks_are_never_verified",
+    ),
+    (
+        "hoi4_occupation_law",
+        "c12_replay_recorded_setting_readbacks_are_never_verified",
+    ),
+    (
+        "hoi4_army_commander",
+        "c12_replay_recorded_setting_readbacks_are_never_verified",
+    ),
+    // shared verdicts tested where they live
+    (
+        "hoi4_army_exercise",
+        "the_card_decides_whether_the_order_was_carried_out",
+    ),
+    ("hoi4_general_trait", "effect_maps_the_observed_flag"),
+];
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -121,5 +168,64 @@ mod tests {
         assert!(matches!(officer_corps(None), Outcome::Unobservable));
         let picked = json!({"slot": "army:1", "taken_before": false, "taken_after": true});
         assert!(verified(&officer_corps(Some(picked))));
+    }
+
+    #[test]
+    fn c12_replay_recorded_setting_readbacks_are_never_verified() {
+        // live c9: occupation_law military_governor_occupation asked, secret_police_oversight read (13 NotApplied)
+        let d = || json!({});
+        let o = setting(
+            Some("secret_police_oversight"),
+            "military_governor_occupation",
+            Some("secret_police_oversight"),
+            false,
+            d(),
+        );
+        assert!(matches!(o, Outcome::Unchanged(_)));
+        let o = setting(
+            Some("x_law"),
+            "military_governor_occupation",
+            Some("secret_police_oversight"),
+            false,
+            d(),
+        );
+        assert!(matches!(o, Outcome::Diverged(_)));
+        // live c9: army_commander Gerd von Rundstedt on Army Group 2, commander null (2 NotApplied)
+        let o = setting(None, "Gerd von Rundstedt", None, false, d());
+        assert!(matches!(o, Outcome::Unchanged(_)));
+        assert!(matches!(
+            setting(None, "Gerd von Rundstedt", None, true, d()),
+            Outcome::Diverged(_)
+        ));
+        assert!(verified(&setting(
+            Some("gerd von rundstedt"),
+            "Gerd von Rundstedt",
+            None,
+            false,
+            d()
+        )));
+        // army_rename: the old name still standing = not applied
+        let o = setting(
+            Some("Armee Mitte"),
+            "Armee Nord",
+            Some("Armee Mitte"),
+            false,
+            d(),
+        );
+        assert!(matches!(o, Outcome::Unchanged(_)));
+    }
+
+    #[test]
+    fn every_replayed_tool_names_a_test_that_exists() {
+        let src = [
+            include_str!("readback.rs"),
+            include_str!("ui_action.rs"),
+            include_str!("armies/exercise.rs"),
+        ]
+        .concat();
+        for (tool, test) in REPLAYED {
+            assert!(tool.starts_with("hoi4_"), "{tool}");
+            assert!(src.contains(&format!("fn {test}()")), "{tool}: {test}");
+        }
     }
 }

@@ -120,6 +120,13 @@ for t,f,ln,tags in out:
     neg=[n for n,x in tests[t] if x]
     rows.append(dict(tool=t,kind=k,handler=f'{f}:{ln}',readback=tags,tests=neg[:3],ntests=len(tests[t]),live=dict(lv),used=sum(lv.values())))
 
+# the explicit replay registry (launch/macos/readback.rs REPLAYED) and the shared ui_action verdict
+rb = open(os.path.join(R, 'native/src/launch/macos/readback.rs')).read()
+replayed = collections.defaultdict(list)
+for t, n in re.findall(r'\("(hoi4_[a-z0-9_]+)", "([a-z0-9_]+)"\)', rb):
+    replayed[t].append(n)
+for r in rows:
+    r['tests'] = replayed.get(r['tool'], []) + [x for x in r['tests'] if x not in replayed.get(r['tool'], [])]
 # pure Verdict settles in their modules (fleetops::settle, faction::settle_*, doctrine_act::settle_slot, ...)
 PURE = re.compile(r'fn settle[a-z_]*\([^)]*\)\s*->\s*Verdict|Verdict::Unchanged')
 for r in rows:

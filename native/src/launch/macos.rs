@@ -8024,13 +8024,13 @@ impl MacClock {
             let mut settle = || {
                 let (now, _) = read_now()?;
                 let detail = json!({"law":now,"wanted":law});
-                Ok(if now.as_deref() == Some(law) {
-                    journal::Outcome::Reached(detail)
-                } else if now == before {
-                    journal::Outcome::Unchanged(detail)
-                } else {
-                    journal::Outcome::Diverged(detail)
-                })
+                Ok(readback::setting(
+                    now.as_deref(),
+                    law,
+                    before.as_deref(),
+                    false,
+                    detail,
+                ))
             };
             let mut dispatch = || {
                 authority.authorize(token, &epoch)?;
@@ -8696,18 +8696,15 @@ impl MacClock {
             let mut settle = || {
                 let now = ui::read(process, |r, i| armies::commander(r, i, army))?;
                 let detail = json!({"army":army,"commander":now});
-                Ok(
-                    if now
-                        .as_deref()
-                        .is_some_and(|c| c.eq_ignore_ascii_case(general))
-                    {
-                        journal::Outcome::Reached(detail)
-                    } else if retry {
-                        journal::Outcome::Diverged(detail)
-                    } else {
-                        journal::Outcome::Unchanged(detail)
-                    },
-                )
+                // C12: the commander before is not kept here; a non-retry that is not the general reads as not
+                // applied (the old rule), so `before` is the value read now
+                Ok(readback::setting(
+                    now.as_deref(),
+                    general,
+                    now.as_deref(),
+                    retry,
+                    detail,
+                ))
             };
             let mut units_reply = None;
             let mut dispatch = || {
