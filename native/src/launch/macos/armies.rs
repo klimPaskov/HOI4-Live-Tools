@@ -3191,6 +3191,46 @@ fn group_named(r: &Reader<'_>, image: u64, army: &str) -> Result<u64> {
     }
     found.ok_or_else(|| Error::new("invalid_target", "No own army with this name"))
 }
+/// live F39 (w19a): when `name` is an own army group (not an army), the names of its armies, sorted; None for an
+/// army or an unknown name.
+pub(super) fn group_armies(r: &Reader<'_>, image: u64, name: &str) -> Result<Option<Vec<String>>> {
+    let u = ui(r)?;
+    let mut armies: BTreeMap<u64, Vec<u64>> = BTreeMap::new();
+    for g in membership(r, image)?.into_values().filter(|g| *g != 0) {
+        let parent = r.u64(g + u.army_group)?;
+        if parent != 0 {
+            let list = armies.entry(parent).or_default();
+            if !list.contains(&g) {
+                list.push(g);
+            }
+        }
+    }
+    for (group, list) in armies {
+        if army_name(r, group)? == name {
+            let mut names = list
+                .into_iter()
+                .map(|a| army_name(r, a))
+                .collect::<Result<Vec<_>>>()?;
+            names.sort();
+            return Ok(Some(names));
+        }
+    }
+    Ok(None)
+}
+
+/// live F39 (pure): the refusal of an offensive addressed to an army group: the game runs a group's offensive only
+/// through its armies' orders (w19a: posted 4 times, never executed), so it goes per army.
+pub(super) fn army_group_refusal(group: &str, armies: &[String]) -> Error {
+    Error::new(
+        "army_group_not_army",
+        format!(
+            "{group} is an army group; an offensive goes to one of its armies ({}); nothing was sent",
+            armies.join(", ")
+        ),
+    )
+    .with_data(json!({"army_group": group, "armies": armies}))
+}
+
 /// Battle-plan orders assigned to an army.
 pub(super) fn orders(r: &Reader<'_>, image: u64, army: &str) -> Result<usize> {
     let group = group_named(r, image, army)?;
@@ -6340,6 +6380,20 @@ pub(super) fn split(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn an_offensive_for_an_army_group_is_refused_naming_its_armies() {
+        // live F39 (w19a): "Army Group 2" took four offensives, each NotApplied with zeroed division ids
+        let e = army_group_refusal(
+            "Army Group 2",
+            &["Armee Nord".into(), "Armee Pommern".into()],
+        );
+        assert_eq!(e.code, "army_group_not_army");
+        assert_eq!(
+            e.data.unwrap()["armies"],
+            json!(["Armee Nord", "Armee Pommern"])
+        );
+    }
+
     #[test]
     fn a_division_says_where_it_marches_and_which_order_holds_it() {
         // live c9 READ 1 (10 Dec): "moving to" could only be guessed from position

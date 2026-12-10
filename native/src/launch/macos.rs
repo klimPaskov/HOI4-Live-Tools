@@ -9334,6 +9334,11 @@ impl MacClock {
             let observed = guard.observe(process)?;
             let epoch = observed.epoch;
             authority.authorize(token, &epoch)?;
+            // live F39 (w19a): an army group's offensive was posted and never executed (NotApplied x4): refused
+            // before input, naming the armies an offensive goes to
+            if let Ok(Some(list)) = ui::read(process, |r, i| armies::group_armies(r, i, army)) {
+                return Err(armies::army_group_refusal(army, &list));
+            }
             let game_dir = mapdata::game_dir(&epoch.game.exe)?;
             let nodes = || ui::read(process, |r, i| armies::plan_nodes(r, i, army));
             let before = nodes()?;
@@ -9694,9 +9699,13 @@ impl MacClock {
                 if !retry {
                     let (on_way, there) = count().unwrap_or((0, 0));
                     if on_way + there >= ids.len() {
+                        // live F38 (w19b): a re-send to divisions already marching there is a no-op, said so
+                        let headings =
+                            ui::read(process, armies::division_headings).unwrap_or_default();
                         return Ok(json!({"receipt": {"status": "Verified", "action": action,
                             "detail": {"army": army, "divisions": ids.len(), "divisions_heading": on_way,
-                                "divisions_there": there,
+                                "divisions_there": there, "already_ordered": true,
+                                "moving_to": ids.iter().map(|d| (d.clone(), json!(headings.get(d).copied().filter(|h| *h > 0)))).collect::<serde_json::Map<_, _>>(),
                                 "note": "already heading or standing there: nothing was sent"}}}));
                     }
                     if !had_route {
@@ -9706,8 +9715,16 @@ impl MacClock {
                 let keys = &self.keys;
                 let mut settle = || {
                     let (on_way, there) = count()?;
-                    let detail = json!({"army":army,"state_id":state,"province_id":p,
+                    let mut detail = json!({"army":army,"state_id":state,"province_id":p,
                         "divisions":ids.len(),"divisions_heading":on_way,"divisions_there":there});
+                    // live F38 (w19b): a move that did not take names each division left behind and why
+                    if (on_way + there) < ids.len() {
+                        let headings =
+                            ui::read(process, armies::division_headings).unwrap_or_default();
+                        let at = ui::read(process, armies::division_provinces).unwrap_or_default();
+                        let orders = ui::read(process, armies::division_orders).ok();
+                        detail["not_moved"] = not_moved(ids, p, &headings, &at, orders.as_ref());
+                    }
                     // Most of them on the way counts: a division that takes no order is reported
                     // in the counts and does not hold the others back.
                     Ok(if (on_way + there) * 2 >= ids.len() && on_way + there > 0 {
@@ -11916,6 +11933,41 @@ fn split_unexecuted(all: Vec<(i32, usize)>) -> (Vec<(i32, usize)>, Vec<i32>) {
     (held, empty.into_iter().map(|(o, _)| o).collect())
 }
 
+/// live F38 (pure): the divisions of a named move that neither march on `p` nor stand in it, each with why: unplaced
+/// (no province read), in_combat (held in a battle), heading_elsewhere (marching on another province), not_ordered
+/// (standing, no march: the selection or the order missed it).
+fn not_moved(
+    ids: &[String],
+    p: i32,
+    headings: &std::collections::BTreeMap<String, i32>,
+    at: &std::collections::BTreeMap<String, Option<i32>>,
+    orders: Option<&std::collections::BTreeMap<String, Value>>,
+) -> Value {
+    json!(ids
+        .iter()
+        .filter_map(|d| {
+            let here = at.get(d).copied().flatten();
+            let heading = headings.get(d).copied().filter(|h| *h > 0);
+            if heading == Some(p) || (here == Some(p) && heading.is_none_or(|h| h == p)) {
+                return None;
+            }
+            let fighting = orders
+                .and_then(|m| m.get(d))
+                .and_then(|o| o["in_combat"].as_bool());
+            let why = if here.is_none() {
+                "unplaced"
+            } else if fighting == Some(true) {
+                "in_combat"
+            } else if heading.is_some() {
+                "heading_elsewhere"
+            } else {
+                "not_ordered"
+            };
+            Some(json!({"id": d, "province": here, "moving_to": heading, "why": why}))
+        })
+        .collect::<Vec<_>>())
+}
+
 /// D14 (pure): what `hoi4_armies` adds to the armies view: the source of membership and the division orders.
 fn armies_extras(
     view: &mut Value,
@@ -13318,6 +13370,47 @@ mod bridge_slice3_tests {
         assert_eq!(
             split_unexecuted(vec![(385, 4), (382, 0)]),
             (vec![(385, 4)], vec![382])
+        );
+    }
+
+    #[test]
+    fn a_named_move_that_did_not_take_says_which_divisions_and_why() {
+        // live F38 (w19b): the strike's re-send failed with an empty reason
+        let ids: Vec<String> = ["a", "b", "c", "d", "e"]
+            .iter()
+            .map(|s| s.to_string())
+            .collect();
+        let headings: std::collections::BTreeMap<String, i32> =
+            [("a".to_string(), 6332), ("b".to_string(), 7000)]
+                .into_iter()
+                .collect();
+        let at: std::collections::BTreeMap<String, Option<i32>> = [
+            ("a".to_string(), Some(6402)),
+            ("b".to_string(), Some(6402)),
+            ("c".to_string(), Some(6402)),
+            ("d".to_string(), None),
+            ("e".to_string(), Some(6332)),
+        ]
+        .into_iter()
+        .collect();
+        let orders: std::collections::BTreeMap<String, Value> =
+            [("c".to_string(), json!({"in_combat": true}))]
+                .into_iter()
+                .collect();
+        let v = not_moved(&ids, 6332, &headings, &at, Some(&orders));
+        let why: Vec<(&str, &str)> = v
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|r| (r["id"].as_str().unwrap(), r["why"].as_str().unwrap()))
+            .collect();
+        assert_eq!(
+            why,
+            vec![
+                ("b", "heading_elsewhere"),
+                ("c", "in_combat"),
+                ("d", "unplaced")
+            ]
         );
     }
 
