@@ -93,6 +93,8 @@ FIELDS = {
     "manpower": ("hoi4_country_status", "manpower (free, UI-rounded)", "partial"),
     "fuel": ("hoi4_economy_detail", "fuel stock", "read"),
     "convoys": ("hoi4_convoys", "total, in_use, free", "read"),
+    "experience": ("bridge", "the army, navy and air experience pools {army, navy, air}: no read tool returns them "
+                   "(the lint cannot price a template or design edit against the pool from a save)", "bridge"),
     "enemies": ("hoi4_wars", "enemy_held_adjacent_states[].enemy_divisions by controller: the divisions of another "
                 "country the player's map shows (ENEMY_READS); its whole army and its planes and ships: no pure "
                 "read (ENEMY_MISSING)", "partial"),
@@ -129,7 +131,7 @@ def problems(snap):
                       ("divisions", list), ("armies", list), ("army_groups", list), ("air_wings", list),
                       ("navy", dict), ("focus", dict), ("research", dict), ("laws", dict), ("ideas", list),
                       ("advisors", list), ("wars", list), ("faction", dict), ("capitulated", list),
-                      ("states", dict), ("convoys", dict), ("enemies", dict)):
+                      ("states", dict), ("convoys", dict), ("enemies", dict), ("experience", dict)):
         if key in snap and snap[key] is not None and not isinstance(snap[key], kind):
             out.append(f"{key} must be a {kind.__name__}")
     return out

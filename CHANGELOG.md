@@ -7,6 +7,18 @@
   and queued behind older issues. It is sent again only when its facts change (who holds the state, how many own
   states are lost, its severity), never by the calendar. Each lost state gets its own escalation; before, a second
   state lost within two weeks of the first got none.
+- A plan that starts from a save is checked against the save. Before, several checks assumed the 1936/1939
+  bookmark or a peace-time start:
+  - validate_plan reads `_validator.start_snapshot` as the lint does. The save's templates, divisions, fleets
+    and researched techs are the start, not the history file's order of battle.
+  - force.exercise and force.regular ask for the 80-day exercise lead only when the plan has those days. A save
+    with fewer days gives a warning when the plan does not exercise from its first day; the divisions'
+    experience level is not read.
+  - production.balance counts stock beyond the divisions' shortfall against losses. Before, it was discarded.
+  - war.operation_timing accepts preparation from the plan's first day when the save leaves fewer than 30 days.
+  - conquest.vp_selection keeps a target that names the pocket it closes (`vp_targets[].closes_pocket`).
+  - army.width_terrain names the missing read: the army experience pool, a new start snapshot field.
+  - The schema has `war.why`.
 - `hoi4_launch` refuses to start (or restart) the game, on every OS, when the user folder the game would use (a
   `-userdir=` launch argument, else `gameDataPath` in `launcher-settings.json`) is not the one the server reads.
   `allow_user_dir_mismatch` launches anyway.

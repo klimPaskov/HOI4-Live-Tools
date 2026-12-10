@@ -1256,6 +1256,34 @@ class TacticsRules(unittest.TestCase):
         wrong["vp_targets"][0]["running_vp"] += 1
         self.assertTrue(any("running_vp" in f["message"] for f in self.selection(wrong)))
 
+    def test_a_target_that_closes_a_pocket_is_kept_as_info(self):
+        # a mid-war plan took two Channel ports that close a pocket and was told to take cheaper points instead:
+        # the price counts route and supply, not the armies a closed pocket destroys
+        sk = self.capitulation_plan(self.SK_TARGETS)
+        self.assertTrue(any("5097" in f["where"] for f in self.selection(sk)))
+        row = next(e for e in sk["vp_targets"] if e["province"] == 5097)
+        row["closes_pocket"] = "the enemy armies north of the road"
+        out = lint_plan.lint(sk, self.game)["findings"]
+        self.assertFalse(any("5097" in f["where"] for f in out if f["rule"] == "conquest.vp_selection"
+                             and f["severity"] == "error"))
+        self.assertTrue(any("5097" in f["where"] and "pocket it closes" in f["message"] for f in out
+                            if f["rule"] == "conquest.vp_selection" and f["severity"] == "info"))
+
+    def test_stock_beyond_the_shortfall_covers_losses(self):
+        # a save with 77,000 rifles in store was read as 107 short: the stock beyond the divisions' shortfall was
+        # discarded before the losses were counted
+        from hoi4facts import start_snapshot
+
+        def balance(stock):
+            snap = {"format": start_snapshot.FORMAT, "version": 1, "tag": "ITA", "date": "1936.1.1",
+                    "stockpile": {"infantry_equipment_1": stock}}
+            out = lint_plan.lint(copy.deepcopy(self.ita), self.game, snapshot=snap)
+            return out["facts"]["equipment_balance"]["families"]["infantry_equipment"]
+
+        low, high = balance(0), balance(200000)
+        self.assertEqual(high["end_balance"] - low["end_balance"], 200000)
+        self.assertGreater(high["start_stock_beyond_need"], 0)
+
     def test_capitulation_levers(self):
         ref = lint_plan.lint(self.capitulation_plan(self.SK_TARGETS), self.game)["facts"]["vp_selection"]["reference"]
         targets = [(r["province"], r["state"], r["path"][:-1]) for r in ref]

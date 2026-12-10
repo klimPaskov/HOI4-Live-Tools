@@ -75,6 +75,9 @@ is evaluated: focus_path/focus_fallback must belong to the focus tree that actua
 loads for the tag (error), start techs and the start OOB follow the history file's
 if/else branches, advisors in disallowed character instances are unknown, and
 construction/deploy states not owned by the tag at the start date are warned about.
+A plan for a loaded save names its start with "_validator.start_snapshot" (a path relative to the plan; see
+scripts/hoi4facts/start_snapshot.py): its templates, divisions and their states, fleets, researched techs and
+completed focuses are then the start, not the history file's bookmark.
 Without "dlcs" every branch is read (legacy behaviour). History (country and state) is applied
 at "start_date" (default 1936.1.1): dated blocks on or before it count, later ones do not.
 """
@@ -180,7 +183,7 @@ def main(argv=None):
     game = load_game(args.game_dir, args.userdir, args.mod)
     for m in game.content.mods:
         print(f"mod: {m.name} ({m.path})")
-    rep, counts = validate(plan, game)
+    rep, counts = validate(plan, game, plan_path=args.plan)
     if missing:
         rep.warnings.insert(0, missing)
     if args.lessons:
