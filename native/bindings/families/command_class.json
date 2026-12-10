@@ -18,7 +18,9 @@
    "id": "cmd.{class}.factory",
    "kind": "function",
    "what": "CCommandHelper<{class}>::CommandRegistrator::Create",
-   "anchors": [{"kind": "symbol", "name": "__ZN14CCommandHelperI{rtti}E18CommandRegistrator6CreateEv"}],
+   "anchors": [{"kind": "symbol", "name": "__ZN14CCommandHelperI{rtti}E18CommandRegistrator6CreateEv"},
+               {"kind": "referrers", "target": "cmd.{class}.vtable", "exclude_slots_of": "cmd.{class}.vtable",
+                "filter": {"address_taken_not_called": true, "max_size": 1024}}],
    "pins": [{"kind": "function_start"}, {"kind": "reaches", "target": "cmd.{class}.vtable"}],
    "tools": "{=tools}",
    "legacy": {"rows": ["cmd.{class}.factory"]}

@@ -32,7 +32,7 @@ def unique_strings(R, fn, limit=40):
     out = []
     for _s, t in R.ix.rip_targets_in(fn):
         sec = R.img.section_of(t)
-        if sec is None or sec.name != "__cstring":
+        if sec is None or sec.name not in ("__cstring", ".rodata"):
             continue
         txt = R.img.cstring(t, 200)
         if txt and len(txt) >= 6 and txt not in out and R.a_string_ref({"text": txt}) == [fn]:

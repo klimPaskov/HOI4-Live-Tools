@@ -43,11 +43,25 @@ ROOT = os.path.dirname(os.path.dirname(HERE))
 VERSION = "1"
 
 
-def load_accepted(path):
-    """legacy row id or binding id -> int value"""
+def load_accepted(path, build=None):
+    """legacy row id, binding id or "layout:<canonical key>" -> int value"""
     out = {}
     if path.endswith(".json"):
         d = _load(path)
+        if isinstance(d.get("table"), dict) and isinstance(d.get("old"), dict):  # a Linux migration table
+            side = "old" if d["old"].get("build_id") == build else "new" if d["new"].get("build_id") == build else None
+            if side is None:
+                raise SystemExit("%s is a migration between other builds than %s" % (path, build))
+            for k, r in d["table"].get("image", {}).items():
+                if r.get(side) and (side == "old" or r.get("status") == "mapped"):
+                    out["layout:" + k] = int(r[side], 16)
+            return out
+        if isinstance(d.get("image"), dict) and d.get("build_id"):  # a runtime layout table
+            if d["build_id"] != build:
+                raise SystemExit("%s is the layout of %s, not %s" % (path, d["build_id"], build))
+            for k, v in d["image"].items():
+                out["layout:" + k] = int(v, 16) if isinstance(v, str) else int(v)
+            return out
         if "stage2" in d and "capabilities" in d:  # the in-process module's own live scan (inproc-caps-*.json)
             caps = {c["name"]: c for c in d["capabilities"]}
             for name, ident in (("command_post", "cap.command_post"), ("queue_root", "cap.queue_root_global"),
@@ -91,7 +105,9 @@ def compare(bindings, results, accepted):
     agree, disagree, unresolved, absent = [], [], [], []
     used = set()
     for b in bindings:
-        keys = list(dict.fromkeys([b["id"]] + list((b.get("legacy") or {}).get("rows", []))))
+        lk = (b.get("legacy") or {}).get("layout_key")
+        keys = list(dict.fromkeys([b["id"]] + list((b.get("legacy") or {}).get("rows", [])) +
+                                  (["layout:" + lk] if lk else [])))
         acc = [(k, accepted[k]) for k in keys if k in accepted]
         if b.get("known") is not None:
             acc.append((b["id"] + " (known type id)", b["known"]))
@@ -176,7 +192,7 @@ def main(argv=None):
     waits = sorted(i for i, r in results.items() if r.get("waits") == "stage2" and r["verdict"] != "pinned")
     acc_all = {}
     for a in args.accepted:
-        acc_all.update(load_accepted(a))
+        acc_all.update(load_accepted(a, build))
     cmp_ = compare(bindings, results, acc_all) if args.accepted else None
     doc = {
         "schema": "hoi4-bindings-result/1",

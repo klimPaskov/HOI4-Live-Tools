@@ -187,14 +187,26 @@ def _fmt(kind, v):
     return h(v) if kind not in ("type_id",) else str(v)
 
 
+def applies(item, fmt):
+    """An anchor, pin or id with "formats" (macho, elf, pe) applies only to images of those formats."""
+    f = item.get("formats")
+    return not f or fmt in f
+
+
 def resolve_one(R, b, results, stage2=None):
     bid, kind = b["id"], b["kind"]
-    dep_bad = [d for d in b["depends_on"] if results.get(d, {}).get("verdict") in ("missing", "ambiguous")]
+    fmt = getattr(R.img, "format", "macho")
+    if not applies(b, fmt):
+        return {"verdict": "not_applicable", "evidence": "this id exists only on %s images" % "/".join(b["formats"])}
+    dep_bad = [d for d in b["depends_on"]
+               if results.get(d, {}).get("verdict") in ("missing", "ambiguous", "not_applicable")]
     if dep_bad:
         return {"verdict": "missing", "evidence": "dependency not resolved: " + ", ".join(dep_bad)}
     dep_weak = [d for d in b["depends_on"] if results.get(d, {}).get("verdict") == "unpinned"]
     sets, notes, waits = [], [], False
     for a in b["anchors"]:
+        if not applies(a, fmt):
+            continue
         try:
             c = R.anchor(a)
         except Missing as e:
@@ -227,6 +239,8 @@ def resolve_one(R, b, results, stage2=None):
     R.values[bid] = v
     failed, ok, na = [], [], []
     for p in b.get("pins", []):
+        if not applies(p, fmt):
+            continue
         try:
             good = R.pin(p, v)
         except Missing as e:
@@ -282,6 +296,6 @@ def tools_of(bindings, results):
             need.setdefault(t, []).append(b["id"])
     out = {}
     for t, ids in sorted(need.items()):
-        bad = [i for i in ids if results[i]["verdict"] != "pinned"]
+        bad = [i for i in ids if results[i]["verdict"] not in ("pinned", "not_applicable")]
         out[t] = {"supported": not bad, "ids": len(ids), "not_pinned": bad}
     return out

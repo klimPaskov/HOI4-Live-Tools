@@ -28,6 +28,8 @@
       "layout_key": {"type": "string", "description": "the canonical image key of native/layouts this id produces"},
       "rows": {"type": "array", "items": {"type": "string"}, "description": "row ids of earlier verification tables"}}},
     "known": {"description": "a value known from another source (e.g. a live scan), compared, never used to resolve"},
+    "formats": {"type": "array", "items": {"enum": ["macho", "elf", "pe"]},
+                "description": "the id exists only on these image formats (e.g. the Cocoa video driver); elsewhere its verdict is not_applicable and its tools do not wait for it. Anchors and pins may carry the same field: they then run only on those formats"},
     "family": {"type": "string"},
     "group": {"type": "string"}
    }
@@ -70,7 +72,7 @@
     "schema": {"const": "hoi4-bindings-result/1"},
     "binary": {"type": "object", "description": "format, arch, build_id, image_base, sha256, size, name, label"},
     "bindings": {"type": "object", "additionalProperties": {"type": "object", "required": ["verdict"],
-      "properties": {"verdict": {"enum": ["pinned", "unpinned", "ambiguous", "missing"]},
+      "properties": {"verdict": {"enum": ["pinned", "unpinned", "ambiguous", "missing", "not_applicable"]},
                      "value": {"type": "string"}, "offset": {"type": "string"}, "evidence": {"type": "string"},
                      "waits": {"const": "stage2"}, "kind": {"type": "string"}, "layout_key": {"type": "string"}}}},
     "tools": {"type": "object"},

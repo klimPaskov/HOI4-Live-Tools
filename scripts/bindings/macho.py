@@ -304,7 +304,8 @@ def load(path):
     with open(path, "rb") as f:
         data = f.read()
     if data[:4] == b"\x7fELF":
-        raise FormatError("ELF images are not supported by stage 1 yet (see BINDINGS-CROSS-OS design note)")
+        import elf
+        return elf.ELF(data, path)
     if data[:2] == b"MZ":
         raise FormatError("PE images are not supported by stage 1 yet (see BINDINGS-CROSS-OS design note)")
     m = MachO(data, path)

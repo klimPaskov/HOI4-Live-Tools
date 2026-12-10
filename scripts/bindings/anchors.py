@@ -457,6 +457,17 @@ class Resolver:
             elif k == "references_string":
                 if not self.p_references_string_contains({"text": v}, fn):
                     return False
+            elif k == "only_data_pointer":
+                # reached only through a function pointer kept in data (a registration record): never called,
+                # never loaded by code
+                refd = bool(self.ix.pointers_to(fn)) and not self.ix.callers_of(fn) and not self.ix.rip_refs_to(fn)
+                if bool(v) != refd:
+                    return False
+            elif k == "address_taken_not_called":
+                # its address is taken (by code or data) and no direct call reaches it: a callback or registered factory
+                taken = bool(self.ix.pointers_to(fn)) or bool(self.ix.rip_refs_to(fn))
+                if bool(v) != (taken and not self.ix.callers_of(fn)):
+                    return False
             else:
                 raise ValueError("unknown filter " + k)
         return True

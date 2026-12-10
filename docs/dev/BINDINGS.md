@@ -20,8 +20,9 @@ need it unsupported on that build (fail closed).
 | `scripts/bindings/diff.py` | compare two results: moved, unchanged, changed slot/field/type id (dangerous), lost |
 | `scripts/bindings/gen_ids.py` | regenerate the member lists from the layouts, `inproc/core/cmd2.c` and an accepted build |
 | `scripts/bindings/learn.py` | propose anchors for one place on an accepted build, optionally checked on a second build |
-| `scripts/bindings/{macho,index,anchors,engine}.py` | Mach-O parser, static indices, anchor and pin kinds, loader and verdicts |
-| `tests/test_bindings_resolver.py` | tests on synthetic Mach-O images built in the test |
+| `scripts/bindings/{macho,elf,index,anchors,engine}.py` | Mach-O and ELF parsers, static indices, anchor and pin kinds, loader and verdicts |
+| `scripts/bindings/to_migration_map.py` | turn a result into the migration map `scripts/macos_build_variant.py` reads (keys no id covers disable their modules) |
+| `tests/test_bindings_resolver.py`, `tests/test_bindings_elf.py` | tests on synthetic Mach-O and ELF images built in the test |
 
 Standard library only, Python 3.9+. The resolver reads the binary and never runs or changes it.
 
@@ -40,7 +41,9 @@ Fields: `id`, `kind` (vtable, function, global, slot, field, type_id), `what`, `
 `depends_on[]` (derived from the ids that anchors and pins name; may also be written), `tools[]`, `evidence`
 (level static-confirmed / static-plausible / live-verified and the build it was reached on), `legacy` (the
 canonical `native/layouts` image key it produces and row ids of earlier verification tables), `known` (a value from
-another source that is compared, never used).
+another source that is compared, never used), `formats` (the id exists only on these image formats, e.g. the Cocoa
+video driver on `macho`; elsewhere its verdict is `not_applicable`). Anchors and pins may carry `formats` too: they
+then run only on those formats (a symbol that ELF builds strip, a string whose code differs by compiler).
 
 The example above is the reason for the design: the command base class gained a virtual between 1.19.4.1 and 1.20,
 so the authorisation slot is +0x98 on one build and +0xa0 on the other. The slot is found where the event answer
@@ -58,6 +61,7 @@ that value.
 | unpinned | one value, but a pin failed, a dependency is only unpinned, or no pin applied: not trusted |
 | ambiguous | several candidates, or anchors disagree, or a `pick` population changed size |
 | missing | nothing found, a dependency is missing or ambiguous, or the id waits for stage 2 |
+| not_applicable | the id is limited by `formats` to other image formats; its tools do not wait for it |
 
 A tool (a runtime source file, a command operation `command:<op>`, or a capability such as `command-post` and
 `events`) is **supported** on a build only when every id that lists it is pinned.
@@ -85,7 +89,8 @@ A tool (a runtime source file, a command operation `command:<op>`, or a capabili
 
 Filters on `callee`, `common_*` and `referrers`: `max_size`, `max_callers`, `max_callees`, `single_tail_jump`,
 `references_section`, `calls_import`, `tail_jumps_to`, `references_typeinfo`, `references_rtti_contains`,
-`references_string`.
+`references_string`, `only_data_pointer`, `address_taken_not_called` (a registered factory or callback: its address
+is taken, no direct call reaches it).
 
 ## Pin kinds
 
@@ -134,17 +139,23 @@ reference build matched on the new build) and lives outside the repository. On t
 
 | build | ids | pinned | accepted rows compared | disagree | stage 1 time |
 |---|---|---|---|---|---|
-| 1.20.1.0 (B8BF4554) | 872 | 872 | 665 (all addresses of the accepted table) + 83 type ids | 0 | about 5 s |
-| 1.20.0.0 (ED135FE5) | 872 | 872 | 664 + 83 | 0 | about 5 s |
-| 1.19.4.1 (DFA875A5) | 872 | 872 | 558 known (470 distinct addresses) + 83 | 0 | about 5 s |
+| 1.20.1.0 (B8BF4554) | 875 | 875 | 665 (all addresses of the accepted table) + 83 type ids | 0 | about 5 s |
+| 1.20.0.0 (ED135FE5) | 875 | 875 | 664 + 83 | 0 | about 5 s |
+| 1.19.4.1 (DFA875A5) | 875 | 875 | 558 known (470 distinct addresses) + 83 | 0 | about 5 s |
+| Linux 1.20.0.0 (ELF 71806afa) | 875 | 801 (7 not applicable) | 212 layout keys of the Linux migration table + 83 type ids | 0 | about 4 s |
 
 `diff.py` from 1.19.4.1 to 1.20.1.0 names one dangerous change: `slot.command.auth` 0x98 -> 0xa0. Type ids are the
 same on all three builds.
 
 ## Limits
 
-- Stage 1 reads Mach-O x86_64 images with plain on-disk pointers (LC_DYLD_INFO). Chained-fixup images, ELF and PE
-  are refused with a clear error; see the cross-OS design note for what each needs.
+- Stage 1 reads Mach-O x86_64 images with plain on-disk pointers (LC_DYLD_INFO) and ELF64 x86-64 executables
+  (RELATIVE relocations applied in memory, function starts from `.eh_frame_hdr`, symbol and import names given the
+  Mach-O leading underscore). Chained-fixup Mach-O and PE are refused with a clear error.
+- On the Linux build 74 ids are not pinned: the in-process module's event and command-post chain (its first
+  anchors are Mach-O strings), 44 command constructors (the constructor population differs from the macOS one, so
+  `pick` fails closed), 6 command factories with several or no candidates, and one production key. The image ids
+  the Linux runtime reads are all pinned.
 - Static pins prove the place is what the id names. Whether the runtime uses it correctly is a live question: a
   newly resolved build still needs the read-only self tests before any command is posted.
 - `pick` and `nth` parameters assume a recompile keeps relative order and call sequence; when the population or

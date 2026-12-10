@@ -12,15 +12,15 @@
   "label": "1.20.0.0"
  },
  "timing_seconds": {
-  "stage1": 5.0,
+  "stage1": 3.5,
   "stage2": 0.0
  },
  "stage2": "not run (no hook given)",
  "summary": {
-  "pinned": 872,
-  "total": 872,
-  "tools_supported": 158,
-  "tools_total": 158
+  "pinned": 875,
+  "total": 875,
+  "tools_supported": 160,
+  "tools_total": 160
  },
  "waits_for_stage2": [],
  "bindings": {
@@ -90,7 +90,7 @@
   "cmd.CActivateActiveDecryptionBonuses.factory": {
    "value": "0x1008f1ed0",
    "verdict": "pinned",
-   "evidence": "symbol __ZN14CCommandHelperI32CActivateActiveDecryptionBonusesE18CommandRegistrator6CreateEv: 0x1008f1ed0; pins function_start, reaches:cmd.CActivateActiveDecryptionBonuses.vtable",
+   "evidence": "symbol __ZN14CCommandHelperI32CActivateActiveDecryptionBonusesE18CommandRegistrator6CreateEv: 0x1008f1ed0; referrers(target=cmd.CActivateActiveDecryptionBonuses.vtable): 0x1008f1ed0; pins function_start, reaches:cmd.CActivateActiveDecryptionBonuses.vtable",
    "offset": "0x8f1ed0",
    "kind": "function"
   },
@@ -124,7 +124,7 @@
   "cmd.CAddConstructionCommand.factory": {
    "value": "0x10022bba0",
    "verdict": "pinned",
-   "evidence": "symbol __ZN14CCommandHelperI23CAddConstructionCommandE18CommandRegistrator6CreateEv: 0x10022bba0; pins function_start, reaches:cmd.CAddConstructionCommand.vtable",
+   "evidence": "symbol __ZN14CCommandHelperI23CAddConstructionCommandE18CommandRegistrator6CreateEv: 0x10022bba0; referrers(target=cmd.CAddConstructionCommand.vtable): 0x100227a30,0x10022bba0,0x10022bdc0; pins function_start, reaches:cmd.CAddConstructionCommand.vtable",
    "offset": "0x22bba0",
    "kind": "function"
   },
@@ -158,7 +158,7 @@
   "cmd.CAddConveyorLineCommand.factory": {
    "value": "0x10082ba90",
    "verdict": "pinned",
-   "evidence": "symbol __ZN14CCommandHelperI23CAddConveyorLineCommandE18CommandRegistrator6CreateEv: 0x10082ba90; pins function_start, reaches:cmd.CAddConveyorLineCommand.vtable",
+   "evidence": "symbol __ZN14CCommandHelperI23CAddConveyorLineCommandE18CommandRegistrator6CreateEv: 0x10082ba90; referrers(target=cmd.CAddConveyorLineCommand.vtable): 0x10082ba90; pins function_start, reaches:cmd.CAddConveyorLineCommand.vtable",
    "offset": "0x82ba90",
    "kind": "function"
   },
@@ -192,7 +192,7 @@
   "cmd.CAddIdeaCommand.factory": {
    "value": "0x10022c750",
    "verdict": "pinned",
-   "evidence": "symbol __ZN14CCommandHelperI15CAddIdeaCommandE18CommandRegistrator6CreateEv: 0x10022c750; pins function_start, reaches:cmd.CAddIdeaCommand.vtable",
+   "evidence": "symbol __ZN14CCommandHelperI15CAddIdeaCommandE18CommandRegistrator6CreateEv: 0x10022c750; referrers(target=cmd.CAddIdeaCommand.vtable): 0x10022c750; pins function_start, reaches:cmd.CAddIdeaCommand.vtable",
    "offset": "0x22c750",
    "kind": "function"
   },
@@ -226,7 +226,7 @@
   "cmd.CAddIndustrialOrgTraitToQueueCommand.factory": {
    "value": "0x1017b7720",
    "verdict": "pinned",
-   "evidence": "symbol __ZN14CCommandHelperI36CAddIndustrialOrgTraitToQueueCommandE18CommandRegistrator6CreateEv: 0x1017b7720; pins function_start, reaches:cmd.CAddIndustrialOrgTraitToQueueCommand.vtable",
+   "evidence": "symbol __ZN14CCommandHelperI36CAddIndustrialOrgTraitToQueueCommandE18CommandRegistrator6CreateEv: 0x1017b7720; referrers(target=cmd.CAddIndustrialOrgTraitToQueueCommand.vtable): 0x1017b7720; pins function_start, reaches:cmd.CAddIndustrialOrgTraitToQueueCommand.vtable",
    "offset": "0x17b7720",
    "kind": "function"
   },
@@ -260,7 +260,7 @@
   "cmd.CAddNavalInvasionTargetCommand.factory": {
    "value": "0x100956110",
    "verdict": "pinned",
-   "evidence": "symbol __ZN14CCommandHelperI30CAddNavalInvasionTargetCommandE18CommandRegistrator6CreateEv: 0x100956110; pins function_start, reaches:cmd.CAddNavalInvasionTargetCommand.vtable",
+   "evidence": "symbol __ZN14CCommandHelperI30CAddNavalInvasionTargetCommandE18CommandRegistrator6CreateEv: 0x100956110; referrers(target=cmd.CAddNavalInvasionTargetCommand.vtable): 0x100956110; pins function_start, reaches:cmd.CAddNavalInvasionTargetCommand.vtable",
    "offset": "0x956110",
    "kind": "function"
   },
@@ -294,7 +294,7 @@
   "cmd.CAddProductionLineCommand.factory": {
    "value": "0x10022ae30",
    "verdict": "pinned",
-   "evidence": "symbol __ZN14CCommandHelperI25CAddProductionLineCommandE18CommandRegistrator6CreateEv: 0x10022ae30; pins function_start, reaches:cmd.CAddProductionLineCommand.vtable",
+   "evidence": "symbol __ZN14CCommandHelperI25CAddProductionLineCommandE18CommandRegistrator6CreateEv: 0x10022ae30; referrers(target=cmd.CAddProductionLineCommand.vtable): 0x10022ae30; pins function_start, reaches:cmd.CAddProductionLineCommand.vtable",
    "offset": "0x22ae30",
    "kind": "function"
   },
@@ -328,7 +328,7 @@
   "cmd.CAddProductionLineFactoriesCommand.factory": {
    "value": "0x10022c1f0",
    "verdict": "pinned",
-   "evidence": "symbol __ZN14CCommandHelperI34CAddProductionLineFactoriesCommandE18CommandRegistrator6CreateEv: 0x10022c1f0; pins function_start, reaches:cmd.CAddProductionLineFactoriesCommand.vtable",
+   "evidence": "symbol __ZN14CCommandHelperI34CAddProductionLineFactoriesCommandE18CommandRegistrator6CreateEv: 0x10022c1f0; referrers(target=cmd.CAddProductionLineFactoriesCommand.vtable): 0x10022c1f0; pins function_start, reaches:cmd.CAddProductionLineFactoriesCommand.vtable",
    "offset": "0x22c1f0",
    "kind": "function"
   },
@@ -362,7 +362,7 @@
   "cmd.CArmyGroupCommand.factory": {
    "value": "0x100953670",
    "verdict": "pinned",
-   "evidence": "symbol __ZN14CCommandHelperI17CArmyGroupCommandE18CommandRegistrator6CreateEv: 0x100953670; pins function_start, reaches:cmd.CArmyGroupCommand.vtable",
+   "evidence": "symbol __ZN14CCommandHelperI17CArmyGroupCommandE18CommandRegistrator6CreateEv: 0x100953670; referrers(target=cmd.CArmyGroupCommand.vtable): none; pins function_start, reaches:cmd.CArmyGroupCommand.vtable",
    "offset": "0x953670",
    "kind": "function"
   },
@@ -396,7 +396,7 @@
   "cmd.CAssignAdmiralToNavyHeadquarter.factory": {
    "value": "0x1009566a0",
    "verdict": "pinned",
-   "evidence": "symbol __ZN14CCommandHelperI31CAssignAdmiralToNavyHeadquarterE18CommandRegistrator6CreateEv: 0x1009566a0; pins function_start, reaches:cmd.CAssignAdmiralToNavyHeadquarter.vtable",
+   "evidence": "symbol __ZN14CCommandHelperI31CAssignAdmiralToNavyHeadquarterE18CommandRegistrator6CreateEv: 0x1009566a0; referrers(target=cmd.CAssignAdmiralToNavyHeadquarter.vtable): 0x1009566a0; pins function_start, reaches:cmd.CAssignAdmiralToNavyHeadquarter.vtable",
    "offset": "0x9566a0",
    "kind": "function"
   },
@@ -430,7 +430,7 @@
   "cmd.CAssignToArmyGroupCommand.factory": {
    "value": "0x100953c40",
    "verdict": "pinned",
-   "evidence": "symbol __ZN14CCommandHelperI25CAssignToArmyGroupCommandE18CommandRegistrator6CreateEv: 0x100953c40; pins function_start, reaches:cmd.CAssignToArmyGroupCommand.vtable",
+   "evidence": "symbol __ZN14CCommandHelperI25CAssignToArmyGroupCommandE18CommandRegistrator6CreateEv: 0x100953c40; referrers(target=cmd.CAssignToArmyGroupCommand.vtable): 0x100953c40; pins function_start, reaches:cmd.CAssignToArmyGroupCommand.vtable",
    "offset": "0x953c40",
    "kind": "function"
   },
@@ -464,7 +464,7 @@
   "cmd.CAttachAirWingToArmyCommand.factory": {
    "value": "0x100a32360",
    "verdict": "pinned",
-   "evidence": "symbol __ZN14CCommandHelperI27CAttachAirWingToArmyCommandE18CommandRegistrator6CreateEv: 0x100a32360; pins function_start, reaches:cmd.CAttachAirWingToArmyCommand.vtable",
+   "evidence": "symbol __ZN14CCommandHelperI27CAttachAirWingToArmyCommandE18CommandRegistrator6CreateEv: 0x100a32360; referrers(target=cmd.CAttachAirWingToArmyCommand.vtable): 0x100a32360; pins function_start, reaches:cmd.CAttachAirWingToArmyCommand.vtable",
    "offset": "0xa32360",
    "kind": "function"
   },
@@ -498,7 +498,7 @@
   "cmd.CAttachPolicyToIndustrialOrgCommand.factory": {
    "value": "0x1017b76b0",
    "verdict": "pinned",
-   "evidence": "symbol __ZN14CCommandHelperI35CAttachPolicyToIndustrialOrgCommandE18CommandRegistrator6CreateEv: 0x1017b76b0; pins function_start, reaches:cmd.CAttachPolicyToIndustrialOrgCommand.vtable",
+   "evidence": "symbol __ZN14CCommandHelperI35CAttachPolicyToIndustrialOrgCommandE18CommandRegistrator6CreateEv: 0x1017b76b0; referrers(target=cmd.CAttachPolicyToIndustrialOrgCommand.vtable): 0x1017b76b0; pins function_start, reaches:cmd.CAttachPolicyToIndustrialOrgCommand.vtable",
    "offset": "0x17b76b0",
    "kind": "function"
   },
@@ -532,7 +532,7 @@
   "cmd.CAttachScientistCommand.factory": {
    "value": "0x1016998f0",
    "verdict": "pinned",
-   "evidence": "symbol __ZN14CCommandHelperI23CAttachScientistCommandE18CommandRegistrator6CreateEv: 0x1016998f0; pins function_start, reaches:cmd.CAttachScientistCommand.vtable",
+   "evidence": "symbol __ZN14CCommandHelperI23CAttachScientistCommandE18CommandRegistrator6CreateEv: 0x1016998f0; referrers(target=cmd.CAttachScientistCommand.vtable): 0x1016998f0; pins function_start, reaches:cmd.CAttachScientistCommand.vtable",
    "offset": "0x16998f0",
    "kind": "function"
   },
@@ -566,7 +566,7 @@
   "cmd.CBecomeSpyMasterCommand.factory": {
    "value": "0x1008f1a10",
    "verdict": "pinned",
-   "evidence": "symbol __ZN14CCommandHelperI23CBecomeSpyMasterCommandE18CommandRegistrator6CreateEv: 0x1008f1a10; pins function_start, reaches:cmd.CBecomeSpyMasterCommand.vtable",
+   "evidence": "symbol __ZN14CCommandHelperI23CBecomeSpyMasterCommandE18CommandRegistrator6CreateEv: 0x1008f1a10; referrers(target=cmd.CBecomeSpyMasterCommand.vtable): 0x1008f1a10; pins function_start, reaches:cmd.CBecomeSpyMasterCommand.vtable",
    "offset": "0x8f1a10",
    "kind": "function"
   },
@@ -600,7 +600,7 @@
   "cmd.CBuildRailwayCommand.factory": {
    "value": "0x10022e870",
    "verdict": "pinned",
-   "evidence": "symbol __ZN14CCommandHelperI20CBuildRailwayCommandE18CommandRegistrator6CreateEv: 0x10022e870; pins function_start, reaches:cmd.CBuildRailwayCommand.vtable",
+   "evidence": "symbol __ZN14CCommandHelperI20CBuildRailwayCommandE18CommandRegistrator6CreateEv: 0x10022e870; referrers(target=cmd.CBuildRailwayCommand.vtable): 0x10022e870; pins function_start, reaches:cmd.CBuildRailwayCommand.vtable",
    "offset": "0x22e870",
    "kind": "function"
   },
@@ -634,7 +634,7 @@
   "cmd.CChangeProductionLinePriorityCommand.factory": {
    "value": "0x10022bf20",
    "verdict": "pinned",
-   "evidence": "symbol __ZN14CCommandHelperI36CChangeProductionLinePriorityCommandE18CommandRegistrator6CreateEv: 0x10022bf20; pins function_start, reaches:cmd.CChangeProductionLinePriorityCommand.vtable",
+   "evidence": "symbol __ZN14CCommandHelperI36CChangeProductionLinePriorityCommandE18CommandRegistrator6CreateEv: 0x10022bf20; referrers(target=cmd.CChangeProductionLinePriorityCommand.vtable): 0x10022bf20; pins function_start, reaches:cmd.CChangeProductionLinePriorityCommand.vtable",
    "offset": "0x22bf20",
    "kind": "function"
   },
@@ -668,7 +668,7 @@
   "cmd.CCreateConveyorCommand.factory": {
    "value": "0x10082b710",
    "verdict": "pinned",
-   "evidence": "symbol __ZN14CCommandHelperI22CCreateConveyorCommandE18CommandRegistrator6CreateEv: 0x10082b710; pins function_start, reaches:cmd.CCreateConveyorCommand.vtable",
+   "evidence": "symbol __ZN14CCommandHelperI22CCreateConveyorCommandE18CommandRegistrator6CreateEv: 0x10082b710; referrers(target=cmd.CCreateConveyorCommand.vtable): 0x10082b710; pins function_start, reaches:cmd.CCreateConveyorCommand.vtable",
    "offset": "0x82b710",
    "kind": "function"
   },
@@ -702,7 +702,7 @@
   "cmd.CDeleteAirWingCommand.factory": {
    "value": "0x100a321c0",
    "verdict": "pinned",
-   "evidence": "symbol __ZN14CCommandHelperI21CDeleteAirWingCommandE18CommandRegistrator6CreateEv: 0x100a321c0; pins function_start, reaches:cmd.CDeleteAirWingCommand.vtable",
+   "evidence": "symbol __ZN14CCommandHelperI21CDeleteAirWingCommandE18CommandRegistrator6CreateEv: 0x100a321c0; referrers(target=cmd.CDeleteAirWingCommand.vtable): 0x100a321c0; pins function_start, reaches:cmd.CDeleteAirWingCommand.vtable",
    "offset": "0xa321c0",
    "kind": "function"
   },
@@ -736,7 +736,7 @@
   "cmd.CDeleteOrderGroupCommand.factory": {
    "value": "0x100953620",
    "verdict": "pinned",
-   "evidence": "symbol __ZN14CCommandHelperI24CDeleteOrderGroupCommandE18CommandRegistrator6CreateEv: 0x100953620; pins function_start, reaches:cmd.CDeleteOrderGroupCommand.vtable",
+   "evidence": "symbol __ZN14CCommandHelperI24CDeleteOrderGroupCommandE18CommandRegistrator6CreateEv: 0x100953620; referrers(target=cmd.CDeleteOrderGroupCommand.vtable): 0x100953620; pins function_start, reaches:cmd.CDeleteOrderGroupCommand.vtable",
    "offset": "0x953620",
    "kind": "function"
   },
@@ -770,7 +770,7 @@
   "cmd.CDeployConveyorCommand.factory": {
    "value": "0x10082baf0",
    "verdict": "pinned",
-   "evidence": "symbol __ZN14CCommandHelperI22CDeployConveyorCommandE18CommandRegistrator6CreateEv: 0x10082baf0; pins function_start, reaches:cmd.CDeployConveyorCommand.vtable",
+   "evidence": "symbol __ZN14CCommandHelperI22CDeployConveyorCommandE18CommandRegistrator6CreateEv: 0x10082baf0; referrers(target=cmd.CDeployConveyorCommand.vtable): 0x10082baf0; pins function_start, reaches:cmd.CDeployConveyorCommand.vtable",
    "offset": "0x82baf0",
    "kind": "function"
   },
@@ -804,7 +804,7 @@
   "cmd.CDetachAirWingFromArmyCommand.factory": {
    "value": "0x100a323d0",
    "verdict": "pinned",
-   "evidence": "symbol __ZN14CCommandHelperI29CDetachAirWingFromArmyCommandE18CommandRegistrator6CreateEv: 0x100a323d0; pins function_start, reaches:cmd.CDetachAirWingFromArmyCommand.vtable",
+   "evidence": "symbol __ZN14CCommandHelperI29CDetachAirWingFromArmyCommandE18CommandRegistrator6CreateEv: 0x100a323d0; referrers(target=cmd.CDetachAirWingFromArmyCommand.vtable): 0x100a323d0; pins function_start, reaches:cmd.CDetachAirWingFromArmyCommand.vtable",
    "offset": "0xa323d0",
    "kind": "function"
   },
@@ -838,7 +838,7 @@
   "cmd.CDiplomaticActionCommand.factory": {
    "value": "0x100fd1eb0",
    "verdict": "pinned",
-   "evidence": "symbol __ZN14CCommandHelperI24CDiplomaticActionCommandE18CommandRegistrator6CreateEv: 0x100fd1eb0; pins function_start, reaches:cmd.CDiplomaticActionCommand.vtable",
+   "evidence": "symbol __ZN14CCommandHelperI24CDiplomaticActionCommandE18CommandRegistrator6CreateEv: 0x100fd1eb0; referrers(target=cmd.CDiplomaticActionCommand.vtable): 0x100fcb000,0x100fd1eb0; pins function_start, reaches:cmd.CDiplomaticActionCommand.vtable",
    "offset": "0xfd1eb0",
    "kind": "function"
   },
@@ -872,7 +872,7 @@
   "cmd.CDropContinuousFocusCommand.factory": {
    "value": "0x10022d420",
    "verdict": "pinned",
-   "evidence": "symbol __ZN14CCommandHelperI27CDropContinuousFocusCommandE18CommandRegistrator6CreateEv: 0x10022d420; pins function_start, reaches:cmd.CDropContinuousFocusCommand.vtable",
+   "evidence": "symbol __ZN14CCommandHelperI27CDropContinuousFocusCommandE18CommandRegistrator6CreateEv: 0x10022d420; referrers(target=cmd.CDropContinuousFocusCommand.vtable): 0x10022d420; pins function_start, reaches:cmd.CDropContinuousFocusCommand.vtable",
    "offset": "0x22d420",
    "kind": "function"
   },
@@ -906,7 +906,7 @@
   "cmd.CEditAreaDefenseStateCommand.factory": {
    "value": "0x100956170",
    "verdict": "pinned",
-   "evidence": "symbol __ZN14CCommandHelperI28CEditAreaDefenseStateCommandE18CommandRegistrator6CreateEv: 0x100956170; pins function_start, reaches:cmd.CEditAreaDefenseStateCommand.vtable",
+   "evidence": "symbol __ZN14CCommandHelperI28CEditAreaDefenseStateCommandE18CommandRegistrator6CreateEv: 0x100956170; referrers(target=cmd.CEditAreaDefenseStateCommand.vtable): 0x100956170; pins function_start, reaches:cmd.CEditAreaDefenseStateCommand.vtable",
    "offset": "0x956170",
    "kind": "function"
   },
@@ -940,7 +940,7 @@
   "cmd.CLearnTraitCommand.factory": {
    "value": "0x100956440",
    "verdict": "pinned",
-   "evidence": "symbol __ZN14CCommandHelperI18CLearnTraitCommandE18CommandRegistrator6CreateEv: 0x100956440; pins function_start, reaches:cmd.CLearnTraitCommand.vtable",
+   "evidence": "symbol __ZN14CCommandHelperI18CLearnTraitCommandE18CommandRegistrator6CreateEv: 0x100956440; referrers(target=cmd.CLearnTraitCommand.vtable): 0x100956440; pins function_start, reaches:cmd.CLearnTraitCommand.vtable",
    "offset": "0x956440",
    "kind": "function"
   },
@@ -974,7 +974,7 @@
   "cmd.CMergeNaviesCommand.factory": {
    "value": "0x100b417a0",
    "verdict": "pinned",
-   "evidence": "symbol __ZN14CCommandHelperI19CMergeNaviesCommandE18CommandRegistrator6CreateEv: 0x100b417a0; pins function_start, reaches:cmd.CMergeNaviesCommand.vtable",
+   "evidence": "symbol __ZN14CCommandHelperI19CMergeNaviesCommandE18CommandRegistrator6CreateEv: 0x100b417a0; referrers(target=cmd.CMergeNaviesCommand.vtable): 0x100b417a0; pins function_start, reaches:cmd.CMergeNaviesCommand.vtable",
    "offset": "0xb417a0",
    "kind": "function"
   },
@@ -1008,7 +1008,7 @@
   "cmd.CMoveCommand.factory": {
    "value": "0x100b403b0",
    "verdict": "pinned",
-   "evidence": "symbol __ZN14CCommandHelperI12CMoveCommandE18CommandRegistrator6CreateEv: 0x100b403b0; pins function_start, reaches:cmd.CMoveCommand.vtable",
+   "evidence": "symbol __ZN14CCommandHelperI12CMoveCommandE18CommandRegistrator6CreateEv: 0x100b403b0; referrers(target=cmd.CMoveCommand.vtable): 0x100b403b0; pins function_start, reaches:cmd.CMoveCommand.vtable",
    "offset": "0xb403b0",
    "kind": "function"
   },
@@ -1042,7 +1042,7 @@
   "cmd.CNavalMissionAddRegionCommand.factory": {
    "value": "0x100891980",
    "verdict": "pinned",
-   "evidence": "symbol __ZN14CCommandHelperI29CNavalMissionAddRegionCommandE18CommandRegistrator6CreateEv: 0x100891980; pins function_start, reaches:cmd.CNavalMissionAddRegionCommand.vtable",
+   "evidence": "symbol __ZN14CCommandHelperI29CNavalMissionAddRegionCommandE18CommandRegistrator6CreateEv: 0x100891980; referrers(target=cmd.CNavalMissionAddRegionCommand.vtable): 0x100891980; pins function_start, reaches:cmd.CNavalMissionAddRegionCommand.vtable",
    "offset": "0x891980",
    "kind": "function"
   },
@@ -1076,7 +1076,7 @@
   "cmd.CNavalMissionRemoveRegionCommand.factory": {
    "value": "0x1008919e0",
    "verdict": "pinned",
-   "evidence": "symbol __ZN14CCommandHelperI32CNavalMissionRemoveRegionCommandE18CommandRegistrator6CreateEv: 0x1008919e0; pins function_start, reaches:cmd.CNavalMissionRemoveRegionCommand.vtable",
+   "evidence": "symbol __ZN14CCommandHelperI32CNavalMissionRemoveRegionCommandE18CommandRegistrator6CreateEv: 0x1008919e0; referrers(target=cmd.CNavalMissionRemoveRegionCommand.vtable): 0x1008919e0; pins function_start, reaches:cmd.CNavalMissionRemoveRegionCommand.vtable",
    "offset": "0x8919e0",
    "kind": "function"
   },
@@ -1110,7 +1110,7 @@
   "cmd.CNavalMissionSetTypeCommand.factory": {
    "value": "0x1008918b0",
    "verdict": "pinned",
-   "evidence": "symbol __ZN14CCommandHelperI27CNavalMissionSetTypeCommandE18CommandRegistrator6CreateEv: 0x1008918b0; pins function_start, reaches:cmd.CNavalMissionSetTypeCommand.vtable",
+   "evidence": "symbol __ZN14CCommandHelperI27CNavalMissionSetTypeCommandE18CommandRegistrator6CreateEv: 0x1008918b0; referrers(target=cmd.CNavalMissionSetTypeCommand.vtable): 0x1008918b0; pins function_start, reaches:cmd.CNavalMissionSetTypeCommand.vtable",
    "offset": "0x8918b0",
    "kind": "function"
   },
@@ -1144,7 +1144,7 @@
   "cmd.COrderAssignCommand.factory": {
    "value": "0x100953ef0",
    "verdict": "pinned",
-   "evidence": "symbol __ZN14CCommandHelperI19COrderAssignCommandE18CommandRegistrator6CreateEv: 0x100953ef0; pins function_start, reaches:cmd.COrderAssignCommand.vtable",
+   "evidence": "symbol __ZN14CCommandHelperI19COrderAssignCommandE18CommandRegistrator6CreateEv: 0x100953ef0; referrers(target=cmd.COrderAssignCommand.vtable): 0x10093b8d0,0x100944dd0,0x100944ed0,0x100946ae0 (+3); pins function_start, reaches:cmd.COrderAssignCommand.vtable",
    "offset": "0x953ef0",
    "kind": "function"
   },
@@ -1178,7 +1178,7 @@
   "cmd.COrderDeleteCommand.factory": {
    "value": "0x100953e90",
    "verdict": "pinned",
-   "evidence": "symbol __ZN14CCommandHelperI19COrderDeleteCommandE18CommandRegistrator6CreateEv: 0x100953e90; pins function_start, reaches:cmd.COrderDeleteCommand.vtable",
+   "evidence": "symbol __ZN14CCommandHelperI19COrderDeleteCommandE18CommandRegistrator6CreateEv: 0x100953e90; referrers(target=cmd.COrderDeleteCommand.vtable): 0x100953e90; pins function_start, reaches:cmd.COrderDeleteCommand.vtable",
    "offset": "0x953e90",
    "kind": "function"
   },
@@ -1212,7 +1212,7 @@
   "cmd.COrderEditRootCommand.factory": {
    "value": "0x1009548c0",
    "verdict": "pinned",
-   "evidence": "symbol __ZN14CCommandHelperI21COrderEditRootCommandE18CommandRegistrator6CreateEv: 0x1009548c0; pins function_start, reaches:cmd.COrderEditRootCommand.vtable",
+   "evidence": "symbol __ZN14CCommandHelperI21COrderEditRootCommandE18CommandRegistrator6CreateEv: 0x1009548c0; referrers(target=cmd.COrderEditRootCommand.vtable): 0x1009548c0; pins function_start, reaches:cmd.COrderEditRootCommand.vtable",
    "offset": "0x9548c0",
    "kind": "function"
   },
@@ -1246,7 +1246,7 @@
   "cmd.COrderExecuteCommand.factory": {
    "value": "0x100955ea0",
    "verdict": "pinned",
-   "evidence": "symbol __ZN14CCommandHelperI20COrderExecuteCommandE18CommandRegistrator6CreateEv: 0x100955ea0; pins function_start, reaches:cmd.COrderExecuteCommand.vtable",
+   "evidence": "symbol __ZN14CCommandHelperI20COrderExecuteCommandE18CommandRegistrator6CreateEv: 0x100955ea0; referrers(target=cmd.COrderExecuteCommand.vtable): 0x100955ea0; pins function_start, reaches:cmd.COrderExecuteCommand.vtable",
    "offset": "0x955ea0",
    "kind": "function"
   },
@@ -1280,7 +1280,7 @@
   "cmd.COrderGroupCommand.factory": {
    "value": "0x100953430",
    "verdict": "pinned",
-   "evidence": "symbol __ZN14CCommandHelperI18COrderGroupCommandE18CommandRegistrator6CreateEv: 0x100953430; pins function_start, reaches:cmd.COrderGroupCommand.vtable",
+   "evidence": "symbol __ZN14CCommandHelperI18COrderGroupCommandE18CommandRegistrator6CreateEv: 0x100953430; referrers(target=cmd.COrderGroupCommand.vtable): 0x100953430; pins function_start, reaches:cmd.COrderGroupCommand.vtable",
    "offset": "0x953430",
    "kind": "function"
   },
@@ -1314,7 +1314,7 @@
   "cmd.COrderNewFallbackCommand.factory": {
    "value": "0x1009544d0",
    "verdict": "pinned",
-   "evidence": "symbol __ZN14CCommandHelperI24COrderNewFallbackCommandE18CommandRegistrator6CreateEv: 0x1009544d0; pins function_start, reaches:cmd.COrderNewFallbackCommand.vtable",
+   "evidence": "symbol __ZN14CCommandHelperI24COrderNewFallbackCommandE18CommandRegistrator6CreateEv: 0x1009544d0; referrers(target=cmd.COrderNewFallbackCommand.vtable): 0x1009544d0; pins function_start, reaches:cmd.COrderNewFallbackCommand.vtable",
    "offset": "0x9544d0",
    "kind": "function"
   },
@@ -1348,7 +1348,7 @@
   "cmd.COrderNewFrontCommand.factory": {
    "value": "0x100955640",
    "verdict": "pinned",
-   "evidence": "symbol __ZN14CCommandHelperI21COrderNewFrontCommandE18CommandRegistrator6CreateEv: 0x100955640; pins function_start, reaches:cmd.COrderNewFrontCommand.vtable",
+   "evidence": "symbol __ZN14CCommandHelperI21COrderNewFrontCommandE18CommandRegistrator6CreateEv: 0x100955640; referrers(target=cmd.COrderNewFrontCommand.vtable): 0x100955640; pins function_start, reaches:cmd.COrderNewFrontCommand.vtable",
    "offset": "0x955640",
    "kind": "function"
   },
@@ -1382,7 +1382,7 @@
   "cmd.COrderNewRootCommand.factory": {
    "value": "0x1009546d0",
    "verdict": "pinned",
-   "evidence": "symbol __ZN14CCommandHelperI20COrderNewRootCommandE18CommandRegistrator6CreateEv: 0x1009546d0; pins function_start, reaches:cmd.COrderNewRootCommand.vtable",
+   "evidence": "symbol __ZN14CCommandHelperI20COrderNewRootCommandE18CommandRegistrator6CreateEv: 0x1009546d0; referrers(target=cmd.COrderNewRootCommand.vtable): 0x10093c730,0x1009546d0; pins function_start, reaches:cmd.COrderNewRootCommand.vtable",
    "offset": "0x9546d0",
    "kind": "function"
   },
@@ -1416,7 +1416,7 @@
   "cmd.COrderSetParadropSourceCommand.factory": {
    "value": "0x1009562c0",
    "verdict": "pinned",
-   "evidence": "symbol __ZN14CCommandHelperI30COrderSetParadropSourceCommandE18CommandRegistrator6CreateEv: 0x1009562c0; pins function_start, reaches:cmd.COrderSetParadropSourceCommand.vtable",
+   "evidence": "symbol __ZN14CCommandHelperI30COrderSetParadropSourceCommandE18CommandRegistrator6CreateEv: 0x1009562c0; referrers(target=cmd.COrderSetParadropSourceCommand.vtable): 0x1009562c0; pins function_start, reaches:cmd.COrderSetParadropSourceCommand.vtable",
    "offset": "0x9562c0",
    "kind": "function"
   },
@@ -1450,7 +1450,7 @@
   "cmd.COrderSetParadropTargetCommand.factory": {
    "value": "0x100956330",
    "verdict": "pinned",
-   "evidence": "symbol __ZN14CCommandHelperI30COrderSetParadropTargetCommandE18CommandRegistrator6CreateEv: 0x100956330; pins function_start, reaches:cmd.COrderSetParadropTargetCommand.vtable",
+   "evidence": "symbol __ZN14CCommandHelperI30COrderSetParadropTargetCommandE18CommandRegistrator6CreateEv: 0x100956330; referrers(target=cmd.COrderSetParadropTargetCommand.vtable): 0x100956330; pins function_start, reaches:cmd.COrderSetParadropTargetCommand.vtable",
    "offset": "0x956330",
    "kind": "function"
   },
@@ -1484,7 +1484,7 @@
   "cmd.COrderSetPathCommand.factory": {
    "value": "0x100954460",
    "verdict": "pinned",
-   "evidence": "symbol __ZN14CCommandHelperI20COrderSetPathCommandE18CommandRegistrator6CreateEv: 0x100954460; pins function_start, reaches:cmd.COrderSetPathCommand.vtable",
+   "evidence": "symbol __ZN14CCommandHelperI20COrderSetPathCommandE18CommandRegistrator6CreateEv: 0x100954460; referrers(target=cmd.COrderSetPathCommand.vtable): 0x100954460; pins function_start, reaches:cmd.COrderSetPathCommand.vtable",
    "offset": "0x954460",
    "kind": "function"
   },
@@ -1518,7 +1518,7 @@
   "cmd.COrderSetTrainingCommand.factory": {
    "value": "0x100956390",
    "verdict": "pinned",
-   "evidence": "symbol __ZN14CCommandHelperI24COrderSetTrainingCommandE18CommandRegistrator6CreateEv: 0x100956390; pins function_start, reaches:cmd.COrderSetTrainingCommand.vtable",
+   "evidence": "symbol __ZN14CCommandHelperI24COrderSetTrainingCommandE18CommandRegistrator6CreateEv: 0x100956390; referrers(target=cmd.COrderSetTrainingCommand.vtable): 0x100956390; pins function_start, reaches:cmd.COrderSetTrainingCommand.vtable",
    "offset": "0x956390",
    "kind": "function"
   },
@@ -1552,7 +1552,7 @@
   "cmd.COrderUnassignCommand.factory": {
    "value": "0x100953f60",
    "verdict": "pinned",
-   "evidence": "symbol __ZN14CCommandHelperI21COrderUnassignCommandE18CommandRegistrator6CreateEv: 0x100953f60; pins function_start, reaches:cmd.COrderUnassignCommand.vtable",
+   "evidence": "symbol __ZN14CCommandHelperI21COrderUnassignCommandE18CommandRegistrator6CreateEv: 0x100953f60; referrers(target=cmd.COrderUnassignCommand.vtable): 0x100953f60; pins function_start, reaches:cmd.COrderUnassignCommand.vtable",
    "offset": "0x953f60",
    "kind": "function"
   },
@@ -1586,7 +1586,7 @@
   "cmd.CPromoteUnitLeaderCommand.factory": {
    "value": "0x100b41800",
    "verdict": "pinned",
-   "evidence": "symbol __ZN14CCommandHelperI25CPromoteUnitLeaderCommandE18CommandRegistrator6CreateEv: 0x100b41800; pins function_start, reaches:cmd.CPromoteUnitLeaderCommand.vtable",
+   "evidence": "symbol __ZN14CCommandHelperI25CPromoteUnitLeaderCommandE18CommandRegistrator6CreateEv: 0x100b41800; referrers(target=cmd.CPromoteUnitLeaderCommand.vtable): 0x100b41800; pins function_start, reaches:cmd.CPromoteUnitLeaderCommand.vtable",
    "offset": "0xb41800",
    "kind": "function"
   },
@@ -1620,7 +1620,7 @@
   "cmd.CRemoveConstructionCommand.factory": {
    "value": "0x10022bc30",
    "verdict": "pinned",
-   "evidence": "symbol __ZN14CCommandHelperI26CRemoveConstructionCommandE18CommandRegistrator6CreateEv: 0x10022bc30; pins function_start, reaches:cmd.CRemoveConstructionCommand.vtable",
+   "evidence": "symbol __ZN14CCommandHelperI26CRemoveConstructionCommandE18CommandRegistrator6CreateEv: 0x10022bc30; referrers(target=cmd.CRemoveConstructionCommand.vtable): 0x10022bc30; pins function_start, reaches:cmd.CRemoveConstructionCommand.vtable",
    "offset": "0x22bc30",
    "kind": "function"
   },
@@ -1654,7 +1654,7 @@
   "cmd.CRemoveConveyorCommand.factory": {
    "value": "0x10082bbf0",
    "verdict": "pinned",
-   "evidence": "symbol __ZN14CCommandHelperI22CRemoveConveyorCommandE18CommandRegistrator6CreateEv: 0x10082bbf0; pins function_start, reaches:cmd.CRemoveConveyorCommand.vtable",
+   "evidence": "symbol __ZN14CCommandHelperI22CRemoveConveyorCommandE18CommandRegistrator6CreateEv: 0x10082bbf0; referrers(target=cmd.CRemoveConveyorCommand.vtable): 0x10082bbf0; pins function_start, reaches:cmd.CRemoveConveyorCommand.vtable",
    "offset": "0x82bbf0",
    "kind": "function"
   },
@@ -1688,7 +1688,7 @@
   "cmd.CRemoveFromArmyGroupCommand.factory": {
    "value": "0x100953cb0",
    "verdict": "pinned",
-   "evidence": "symbol __ZN14CCommandHelperI27CRemoveFromArmyGroupCommandE18CommandRegistrator6CreateEv: 0x100953cb0; pins function_start, reaches:cmd.CRemoveFromArmyGroupCommand.vtable",
+   "evidence": "symbol __ZN14CCommandHelperI27CRemoveFromArmyGroupCommandE18CommandRegistrator6CreateEv: 0x100953cb0; referrers(target=cmd.CRemoveFromArmyGroupCommand.vtable): 0x100953cb0; pins function_start, reaches:cmd.CRemoveFromArmyGroupCommand.vtable",
    "offset": "0x953cb0",
    "kind": "function"
   },
@@ -1722,7 +1722,7 @@
   "cmd.CRemoveProductionLineCommand.factory": {
    "value": "0x10022b2e0",
    "verdict": "pinned",
-   "evidence": "symbol __ZN14CCommandHelperI28CRemoveProductionLineCommandE18CommandRegistrator6CreateEv: 0x10022b2e0; pins function_start, reaches:cmd.CRemoveProductionLineCommand.vtable",
+   "evidence": "symbol __ZN14CCommandHelperI28CRemoveProductionLineCommandE18CommandRegistrator6CreateEv: 0x10022b2e0; referrers(target=cmd.CRemoveProductionLineCommand.vtable): 0x10022b2e0; pins function_start, reaches:cmd.CRemoveProductionLineCommand.vtable",
    "offset": "0x22b2e0",
    "kind": "function"
   },
@@ -1756,7 +1756,7 @@
   "cmd.CReplaceIdeaCommand.factory": {
    "value": "0x10022cb40",
    "verdict": "pinned",
-   "evidence": "symbol __ZN14CCommandHelperI19CReplaceIdeaCommandE18CommandRegistrator6CreateEv: 0x10022cb40; pins function_start, reaches:cmd.CReplaceIdeaCommand.vtable",
+   "evidence": "symbol __ZN14CCommandHelperI19CReplaceIdeaCommandE18CommandRegistrator6CreateEv: 0x10022cb40; referrers(target=cmd.CReplaceIdeaCommand.vtable): none; pins function_start, reaches:cmd.CReplaceIdeaCommand.vtable",
    "offset": "0x22cb40",
    "kind": "function"
   },
@@ -1790,7 +1790,7 @@
   "cmd.CSelectDecisionCommand.factory": {
    "value": "0x10022d500",
    "verdict": "pinned",
-   "evidence": "symbol __ZN14CCommandHelperI22CSelectDecisionCommandE18CommandRegistrator6CreateEv: 0x10022d500; pins function_start, reaches:cmd.CSelectDecisionCommand.vtable",
+   "evidence": "symbol __ZN14CCommandHelperI22CSelectDecisionCommandE18CommandRegistrator6CreateEv: 0x10022d500; referrers(target=cmd.CSelectDecisionCommand.vtable): 0x10022d500; pins function_start, reaches:cmd.CSelectDecisionCommand.vtable",
    "offset": "0x22d500",
    "kind": "function"
   },
@@ -1824,7 +1824,7 @@
   "cmd.CSelectEventOptionCommand.factory": {
    "value": "0x101a95530",
    "verdict": "pinned",
-   "evidence": "symbol __ZN14CCommandHelperI25CSelectEventOptionCommandE18CommandRegistrator6CreateEv: 0x101a95530; pins function_start, reaches:cmd.CSelectEventOptionCommand.vtable",
+   "evidence": "symbol __ZN14CCommandHelperI25CSelectEventOptionCommandE18CommandRegistrator6CreateEv: 0x101a95530; referrers(target=cmd.CSelectEventOptionCommand.vtable): 0x101a95530; pins function_start, reaches:cmd.CSelectEventOptionCommand.vtable",
    "offset": "0x1a95530",
    "kind": "function"
   },
@@ -1858,7 +1858,7 @@
   "cmd.CSetArmyLeaderCommand.factory": {
    "value": "0x100955f00",
    "verdict": "pinned",
-   "evidence": "symbol __ZN14CCommandHelperI21CSetArmyLeaderCommandE18CommandRegistrator6CreateEv: 0x100955f00; pins function_start, reaches:cmd.CSetArmyLeaderCommand.vtable",
+   "evidence": "symbol __ZN14CCommandHelperI21CSetArmyLeaderCommandE18CommandRegistrator6CreateEv: 0x100955f00; referrers(target=cmd.CSetArmyLeaderCommand.vtable): 0x100955f00; pins function_start, reaches:cmd.CSetArmyLeaderCommand.vtable",
    "offset": "0x955f00",
    "kind": "function"
   },
@@ -1892,7 +1892,7 @@
   "cmd.CSetContinuousFocusCommand.factory": {
    "value": "0x10022d3d0",
    "verdict": "pinned",
-   "evidence": "symbol __ZN14CCommandHelperI26CSetContinuousFocusCommandE18CommandRegistrator6CreateEv: 0x10022d3d0; pins function_start, reaches:cmd.CSetContinuousFocusCommand.vtable",
+   "evidence": "symbol __ZN14CCommandHelperI26CSetContinuousFocusCommandE18CommandRegistrator6CreateEv: 0x10022d3d0; referrers(target=cmd.CSetContinuousFocusCommand.vtable): 0x10022d3d0; pins function_start, reaches:cmd.CSetContinuousFocusCommand.vtable",
    "offset": "0x22d3d0",
    "kind": "function"
   },
@@ -1926,7 +1926,7 @@
   "cmd.CSetConveyorLocationCommand.factory": {
    "value": "0x10082b8b0",
    "verdict": "pinned",
-   "evidence": "symbol __ZN14CCommandHelperI27CSetConveyorLocationCommandE18CommandRegistrator6CreateEv: 0x10082b8b0; pins function_start, reaches:cmd.CSetConveyorLocationCommand.vtable",
+   "evidence": "symbol __ZN14CCommandHelperI27CSetConveyorLocationCommandE18CommandRegistrator6CreateEv: 0x10082b8b0; referrers(target=cmd.CSetConveyorLocationCommand.vtable): 0x10082b8b0; pins function_start, reaches:cmd.CSetConveyorLocationCommand.vtable",
    "offset": "0x82b8b0",
    "kind": "function"
   },
@@ -1960,7 +1960,7 @@
   "cmd.CSetConveyorSeriesCommand.factory": {
    "value": "0x10082ba30",
    "verdict": "pinned",
-   "evidence": "symbol __ZN14CCommandHelperI25CSetConveyorSeriesCommandE18CommandRegistrator6CreateEv: 0x10082ba30; pins function_start, reaches:cmd.CSetConveyorSeriesCommand.vtable",
+   "evidence": "symbol __ZN14CCommandHelperI25CSetConveyorSeriesCommandE18CommandRegistrator6CreateEv: 0x10082ba30; referrers(target=cmd.CSetConveyorSeriesCommand.vtable): 0x10082ba30; pins function_start, reaches:cmd.CSetConveyorSeriesCommand.vtable",
    "offset": "0x82ba30",
    "kind": "function"
   },
@@ -1994,7 +1994,7 @@
   "cmd.CSetFleetCommand.factory": {
    "value": "0x100891df0",
    "verdict": "pinned",
-   "evidence": "symbol __ZN14CCommandHelperI16CSetFleetCommandE18CommandRegistrator6CreateEv: 0x100891df0; pins function_start, reaches:cmd.CSetFleetCommand.vtable",
+   "evidence": "symbol __ZN14CCommandHelperI16CSetFleetCommandE18CommandRegistrator6CreateEv: 0x100891df0; referrers(target=cmd.CSetFleetCommand.vtable): 0x100891df0; pins function_start, reaches:cmd.CSetFleetCommand.vtable",
    "offset": "0x891df0",
    "kind": "function"
   },
@@ -2028,7 +2028,7 @@
   "cmd.CSetFleetLeaderCommand.factory": {
    "value": "0x100955f60",
    "verdict": "pinned",
-   "evidence": "symbol __ZN14CCommandHelperI22CSetFleetLeaderCommandE18CommandRegistrator6CreateEv: 0x100955f60; pins function_start, reaches:cmd.CSetFleetLeaderCommand.vtable",
+   "evidence": "symbol __ZN14CCommandHelperI22CSetFleetLeaderCommandE18CommandRegistrator6CreateEv: 0x100955f60; referrers(target=cmd.CSetFleetLeaderCommand.vtable): 0x100955f60; pins function_start, reaches:cmd.CSetFleetLeaderCommand.vtable",
    "offset": "0x955f60",
    "kind": "function"
   },
@@ -2062,7 +2062,7 @@
   "cmd.CSetIndustrialManufacturerCommand.factory": {
    "value": "0x10143d110",
    "verdict": "pinned",
-   "evidence": "symbol __ZN14CCommandHelperI33CSetIndustrialManufacturerCommandE18CommandRegistrator6CreateEv: 0x10143d110; pins function_start, reaches:cmd.CSetIndustrialManufacturerCommand.vtable",
+   "evidence": "symbol __ZN14CCommandHelperI33CSetIndustrialManufacturerCommandE18CommandRegistrator6CreateEv: 0x10143d110; referrers(target=cmd.CSetIndustrialManufacturerCommand.vtable): 0x10143d110; pins function_start, reaches:cmd.CSetIndustrialManufacturerCommand.vtable",
    "offset": "0x143d110",
    "kind": "function"
   },
@@ -2096,7 +2096,7 @@
   "cmd.CSetNationalFocusCommand.factory": {
    "value": "0x10022d2e0",
    "verdict": "pinned",
-   "evidence": "symbol __ZN14CCommandHelperI24CSetNationalFocusCommandE18CommandRegistrator6CreateEv: 0x10022d2e0; pins function_start, reaches:cmd.CSetNationalFocusCommand.vtable",
+   "evidence": "symbol __ZN14CCommandHelperI24CSetNationalFocusCommandE18CommandRegistrator6CreateEv: 0x10022d2e0; referrers(target=cmd.CSetNationalFocusCommand.vtable): 0x10022d2e0; pins function_start, reaches:cmd.CSetNationalFocusCommand.vtable",
    "offset": "0x22d2e0",
    "kind": "function"
   },
@@ -2130,7 +2130,7 @@
   "cmd.CSetOrderGroupNameCommand.factory": {
    "value": "0x100953180",
    "verdict": "pinned",
-   "evidence": "symbol __ZN14CCommandHelperI25CSetOrderGroupNameCommandE18CommandRegistrator6CreateEv: 0x100953180; pins function_start, reaches:cmd.CSetOrderGroupNameCommand.vtable",
+   "evidence": "symbol __ZN14CCommandHelperI25CSetOrderGroupNameCommandE18CommandRegistrator6CreateEv: 0x100953180; referrers(target=cmd.CSetOrderGroupNameCommand.vtable): 0x100953180; pins function_start, reaches:cmd.CSetOrderGroupNameCommand.vtable",
    "offset": "0x953180",
    "kind": "function"
   },
@@ -2164,7 +2164,7 @@
   "cmd.CSetProductionLinePlacementCommand.factory": {
    "value": "0x10022bf80",
    "verdict": "pinned",
-   "evidence": "symbol __ZN14CCommandHelperI34CSetProductionLinePlacementCommandE18CommandRegistrator6CreateEv: 0x10022bf80; pins function_start, reaches:cmd.CSetProductionLinePlacementCommand.vtable",
+   "evidence": "symbol __ZN14CCommandHelperI34CSetProductionLinePlacementCommandE18CommandRegistrator6CreateEv: 0x10022bf80; referrers(target=cmd.CSetProductionLinePlacementCommand.vtable): 0x10022bf80; pins function_start, reaches:cmd.CSetProductionLinePlacementCommand.vtable",
    "offset": "0x22bf80",
    "kind": "function"
   },
@@ -2198,7 +2198,7 @@
   "cmd.CSetResearchCommand.factory": {
    "value": "0x10022c2b0",
    "verdict": "pinned",
-   "evidence": "symbol __ZN14CCommandHelperI19CSetResearchCommandE18CommandRegistrator6CreateEv: 0x10022c2b0; pins function_start, reaches:cmd.CSetResearchCommand.vtable",
+   "evidence": "symbol __ZN14CCommandHelperI19CSetResearchCommandE18CommandRegistrator6CreateEv: 0x10022c2b0; referrers(target=cmd.CSetResearchCommand.vtable): 0x10022c2b0; pins function_start, reaches:cmd.CSetResearchCommand.vtable",
    "offset": "0x22c2b0",
    "kind": "function"
   },
@@ -2232,7 +2232,7 @@
   "cmd.CSetStateOverrideOccupationPolicyCommand.factory": {
    "value": "0x10022cca0",
    "verdict": "pinned",
-   "evidence": "symbol __ZN14CCommandHelperI40CSetStateOverrideOccupationPolicyCommandE18CommandRegistrator6CreateEv: 0x10022cca0; pins function_start, reaches:cmd.CSetStateOverrideOccupationPolicyCommand.vtable",
+   "evidence": "symbol __ZN14CCommandHelperI40CSetStateOverrideOccupationPolicyCommandE18CommandRegistrator6CreateEv: 0x10022cca0; referrers(target=cmd.CSetStateOverrideOccupationPolicyCommand.vtable): 0x10022cca0; pins function_start, reaches:cmd.CSetStateOverrideOccupationPolicyCommand.vtable",
    "offset": "0x22cca0",
    "kind": "function"
   },
@@ -2266,7 +2266,7 @@
   "cmd.CStartProjectCommand.factory": {
    "value": "0x1016999b0",
    "verdict": "pinned",
-   "evidence": "symbol __ZN14CCommandHelperI20CStartProjectCommandE18CommandRegistrator6CreateEv: 0x1016999b0; pins function_start, reaches:cmd.CStartProjectCommand.vtable",
+   "evidence": "symbol __ZN14CCommandHelperI20CStartProjectCommandE18CommandRegistrator6CreateEv: 0x1016999b0; referrers(target=cmd.CStartProjectCommand.vtable): 0x1016999b0; pins function_start, reaches:cmd.CStartProjectCommand.vtable",
    "offset": "0x16999b0",
    "kind": "function"
   },
@@ -2300,7 +2300,7 @@
   "cmd.CStartStopDecryptionCommand.factory": {
    "value": "0x1008f1e80",
    "verdict": "pinned",
-   "evidence": "symbol __ZN14CCommandHelperI27CStartStopDecryptionCommandE18CommandRegistrator6CreateEv: 0x1008f1e80; pins function_start, reaches:cmd.CStartStopDecryptionCommand.vtable",
+   "evidence": "symbol __ZN14CCommandHelperI27CStartStopDecryptionCommandE18CommandRegistrator6CreateEv: 0x1008f1e80; referrers(target=cmd.CStartStopDecryptionCommand.vtable): 0x1008f1e80; pins function_start, reaches:cmd.CStartStopDecryptionCommand.vtable",
    "offset": "0x8f1e80",
    "kind": "function"
   },
@@ -2334,7 +2334,7 @@
   "cmd.CStopProjectCommand.factory": {
    "value": "0x101699a90",
    "verdict": "pinned",
-   "evidence": "symbol __ZN14CCommandHelperI19CStopProjectCommandE18CommandRegistrator6CreateEv: 0x101699a90; pins function_start, reaches:cmd.CStopProjectCommand.vtable",
+   "evidence": "symbol __ZN14CCommandHelperI19CStopProjectCommandE18CommandRegistrator6CreateEv: 0x101699a90; referrers(target=cmd.CStopProjectCommand.vtable): 0x101699a90; pins function_start, reaches:cmd.CStopProjectCommand.vtable",
    "offset": "0x1699a90",
    "kind": "function"
   },
@@ -2368,7 +2368,7 @@
   "cmd.CStratAirConsolidateCommand.factory": {
    "value": "0x100a31e70",
    "verdict": "pinned",
-   "evidence": "symbol __ZN14CCommandHelperI27CStratAirConsolidateCommandE18CommandRegistrator6CreateEv: 0x100a31e70; pins function_start, reaches:cmd.CStratAirConsolidateCommand.vtable",
+   "evidence": "symbol __ZN14CCommandHelperI27CStratAirConsolidateCommandE18CommandRegistrator6CreateEv: 0x100a31e70; referrers(target=cmd.CStratAirConsolidateCommand.vtable): 0x100a31e70; pins function_start, reaches:cmd.CStratAirConsolidateCommand.vtable",
    "offset": "0xa31e70",
    "kind": "function"
   },
@@ -2402,7 +2402,7 @@
   "cmd.CStratAirEnableMissionCommand.factory": {
    "value": "0x100a31c60",
    "verdict": "pinned",
-   "evidence": "symbol __ZN14CCommandHelperI29CStratAirEnableMissionCommandE18CommandRegistrator6CreateEv: 0x100a31c60; pins function_start, reaches:cmd.CStratAirEnableMissionCommand.vtable",
+   "evidence": "symbol __ZN14CCommandHelperI29CStratAirEnableMissionCommandE18CommandRegistrator6CreateEv: 0x100a31c60; referrers(target=cmd.CStratAirEnableMissionCommand.vtable): 0x100a31c60; pins function_start, reaches:cmd.CStratAirEnableMissionCommand.vtable",
    "offset": "0xa31c60",
    "kind": "function"
   },
@@ -2436,7 +2436,7 @@
   "cmd.CStratAirSetMissionCommand.factory": {
    "value": "0x100a31cd0",
    "verdict": "pinned",
-   "evidence": "symbol __ZN14CCommandHelperI26CStratAirSetMissionCommandE18CommandRegistrator6CreateEv: 0x100a31cd0; pins function_start, reaches:cmd.CStratAirSetMissionCommand.vtable",
+   "evidence": "symbol __ZN14CCommandHelperI26CStratAirSetMissionCommandE18CommandRegistrator6CreateEv: 0x100a31cd0; referrers(target=cmd.CStratAirSetMissionCommand.vtable): 0x100a31cd0; pins function_start, reaches:cmd.CStratAirSetMissionCommand.vtable",
    "offset": "0xa31cd0",
    "kind": "function"
   },
@@ -2470,7 +2470,7 @@
   "cmd.CStratAirSplitCommand.factory": {
    "value": "0x100a31e10",
    "verdict": "pinned",
-   "evidence": "symbol __ZN14CCommandHelperI21CStratAirSplitCommandE18CommandRegistrator6CreateEv: 0x100a31e10; pins function_start, reaches:cmd.CStratAirSplitCommand.vtable",
+   "evidence": "symbol __ZN14CCommandHelperI21CStratAirSplitCommandE18CommandRegistrator6CreateEv: 0x100a31e10; referrers(target=cmd.CStratAirSplitCommand.vtable): 0x100a31e10; pins function_start, reaches:cmd.CStratAirSplitCommand.vtable",
    "offset": "0xa31e10",
    "kind": "function"
   },
@@ -2504,7 +2504,7 @@
   "cmd.CStratAirTransferCommand.factory": {
    "value": "0x100a31d40",
    "verdict": "pinned",
-   "evidence": "symbol __ZN14CCommandHelperI24CStratAirTransferCommandE18CommandRegistrator6CreateEv: 0x100a31d40; pins function_start, reaches:cmd.CStratAirTransferCommand.vtable",
+   "evidence": "symbol __ZN14CCommandHelperI24CStratAirTransferCommandE18CommandRegistrator6CreateEv: 0x100a31d40; referrers(target=cmd.CStratAirTransferCommand.vtable): 0x100a31d40; pins function_start, reaches:cmd.CStratAirTransferCommand.vtable",
    "offset": "0xa31d40",
    "kind": "function"
   },
@@ -2538,7 +2538,7 @@
   "cmd.CTriggerAbilityCommand.factory": {
    "value": "0x10022d700",
    "verdict": "pinned",
-   "evidence": "symbol __ZN14CCommandHelperI22CTriggerAbilityCommandE18CommandRegistrator6CreateEv: 0x10022d700; pins function_start, reaches:cmd.CTriggerAbilityCommand.vtable",
+   "evidence": "symbol __ZN14CCommandHelperI22CTriggerAbilityCommandE18CommandRegistrator6CreateEv: 0x10022d700; referrers(target=cmd.CTriggerAbilityCommand.vtable): 0x10022d700; pins function_start, reaches:cmd.CTriggerAbilityCommand.vtable",
    "offset": "0x22d700",
    "kind": "function"
   },
@@ -2572,7 +2572,7 @@
   "cmd.CUnattachScientistCommand.factory": {
    "value": "0x101699950",
    "verdict": "pinned",
-   "evidence": "symbol __ZN14CCommandHelperI25CUnattachScientistCommandE18CommandRegistrator6CreateEv: 0x101699950; pins function_start, reaches:cmd.CUnattachScientistCommand.vtable",
+   "evidence": "symbol __ZN14CCommandHelperI25CUnattachScientistCommandE18CommandRegistrator6CreateEv: 0x101699950; referrers(target=cmd.CUnattachScientistCommand.vtable): 0x101699950; pins function_start, reaches:cmd.CUnattachScientistCommand.vtable",
    "offset": "0x1699950",
    "kind": "function"
   },
@@ -2606,7 +2606,7 @@
   "cmd.CUnlockIndustrialOrganisationTrait.factory": {
    "value": "0x1017b7640",
    "verdict": "pinned",
-   "evidence": "symbol __ZN14CCommandHelperI34CUnlockIndustrialOrganisationTraitE18CommandRegistrator6CreateEv: 0x1017b7640; pins function_start, reaches:cmd.CUnlockIndustrialOrganisationTrait.vtable",
+   "evidence": "symbol __ZN14CCommandHelperI34CUnlockIndustrialOrganisationTraitE18CommandRegistrator6CreateEv: 0x1017b7640; referrers(target=cmd.CUnlockIndustrialOrganisationTrait.vtable): 0x1017b7640; pins function_start, reaches:cmd.CUnlockIndustrialOrganisationTrait.vtable",
    "offset": "0x17b7640",
    "kind": "function"
   },
@@ -2640,7 +2640,7 @@
   "cmd.N10NDoctrines25CUnlockSubDoctrineCommandE.factory": {
    "value": "0x10103aeb0",
    "verdict": "pinned",
-   "evidence": "symbol __ZN14CCommandHelperIN10NDoctrines25CUnlockSubDoctrineCommandEE18CommandRegistrator6CreateEv: 0x10103aeb0; pins function_start, reaches:cmd.N10NDoctrines25CUnlockSubDoctrineCommandE.vtable",
+   "evidence": "symbol __ZN14CCommandHelperIN10NDoctrines25CUnlockSubDoctrineCommandEE18CommandRegistrator6CreateEv: 0x10103aeb0; referrers(target=cmd.N10NDoctrines25CUnlockSubDoctrineCommandE.vtable): 0x10103aeb0; pins function_start, reaches:cmd.N10NDoctrines25CUnlockSubDoctrineCommandE.vtable",
    "offset": "0x103aeb0",
    "kind": "function"
   },
@@ -2674,7 +2674,7 @@
   "cmd.N10NDoctrines27CUnlockGrandDoctrineCommandE.factory": {
    "value": "0x10103ae60",
    "verdict": "pinned",
-   "evidence": "symbol __ZN14CCommandHelperIN10NDoctrines27CUnlockGrandDoctrineCommandEE18CommandRegistrator6CreateEv: 0x10103ae60; pins function_start, reaches:cmd.N10NDoctrines27CUnlockGrandDoctrineCommandE.vtable",
+   "evidence": "symbol __ZN14CCommandHelperIN10NDoctrines27CUnlockGrandDoctrineCommandEE18CommandRegistrator6CreateEv: 0x10103ae60; referrers(target=cmd.N10NDoctrines27CUnlockGrandDoctrineCommandE.vtable): 0x10103ae60; pins function_start, reaches:cmd.N10NDoctrines27CUnlockGrandDoctrineCommandE.vtable",
    "offset": "0x103ae60",
    "kind": "function"
   },
@@ -2708,7 +2708,7 @@
   "cmd.N6NRaids4NNet18CCancelRaidCommandE.factory": {
    "value": "0x1014d3fa0",
    "verdict": "pinned",
-   "evidence": "symbol __ZN14CCommandHelperIN6NRaids4NNet18CCancelRaidCommandEE18CommandRegistrator6CreateEv: 0x1014d3fa0; pins function_start, reaches:cmd.N6NRaids4NNet18CCancelRaidCommandE.vtable",
+   "evidence": "symbol __ZN14CCommandHelperIN6NRaids4NNet18CCancelRaidCommandEE18CommandRegistrator6CreateEv: 0x1014d3fa0; referrers(target=cmd.N6NRaids4NNet18CCancelRaidCommandE.vtable): 0x1014d3fa0; pins function_start, reaches:cmd.N6NRaids4NNet18CCancelRaidCommandE.vtable",
    "offset": "0x14d3fa0",
    "kind": "function"
   },
@@ -2742,7 +2742,7 @@
   "cmd.N6NRaids4NNet19CExecuteRaidCommandE.factory": {
    "value": "0x1014d3e40",
    "verdict": "pinned",
-   "evidence": "symbol __ZN14CCommandHelperIN6NRaids4NNet19CExecuteRaidCommandEE18CommandRegistrator6CreateEv: 0x1014d3e40; pins function_start, reaches:cmd.N6NRaids4NNet19CExecuteRaidCommandE.vtable",
+   "evidence": "symbol __ZN14CCommandHelperIN6NRaids4NNet19CExecuteRaidCommandEE18CommandRegistrator6CreateEv: 0x1014d3e40; referrers(target=cmd.N6NRaids4NNet19CExecuteRaidCommandE.vtable): 0x1014d3e40; pins function_start, reaches:cmd.N6NRaids4NNet19CExecuteRaidCommandE.vtable",
    "offset": "0x14d3e40",
    "kind": "function"
   },
@@ -2776,7 +2776,7 @@
   "cmd.N9NFactions22CAddFactionGoalCommandE.factory": {
    "value": "0x100f32540",
    "verdict": "pinned",
-   "evidence": "symbol __ZN14CCommandHelperIN9NFactions22CAddFactionGoalCommandEE18CommandRegistrator6CreateEv: 0x100f32540; pins function_start, reaches:cmd.N9NFactions22CAddFactionGoalCommandE.vtable",
+   "evidence": "symbol __ZN14CCommandHelperIN9NFactions22CAddFactionGoalCommandEE18CommandRegistrator6CreateEv: 0x100f32540; referrers(target=cmd.N9NFactions22CAddFactionGoalCommandE.vtable): 0x100f32540; pins function_start, reaches:cmd.N9NFactions22CAddFactionGoalCommandE.vtable",
    "offset": "0xf32540",
    "kind": "function"
   },
@@ -2810,7 +2810,7 @@
   "cmd.N9NFactions25CAddFactionProgramCommandE.factory": {
    "value": "0x100f32260",
    "verdict": "pinned",
-   "evidence": "symbol __ZN14CCommandHelperIN9NFactions25CAddFactionProgramCommandEE18CommandRegistrator6CreateEv: 0x100f32260; pins function_start, reaches:cmd.N9NFactions25CAddFactionProgramCommandE.vtable",
+   "evidence": "symbol __ZN14CCommandHelperIN9NFactions25CAddFactionProgramCommandEE18CommandRegistrator6CreateEv: 0x100f32260; referrers(target=cmd.N9NFactions25CAddFactionProgramCommandE.vtable): 0x100f32260; pins function_start, reaches:cmd.N9NFactions25CAddFactionProgramCommandE.vtable",
    "offset": "0xf32260",
    "kind": "function"
   },
@@ -2844,7 +2844,7 @@
   "cmd.N9NFactions30CFactionAttachScientistCommandE.factory": {
    "value": "0x100f32390",
    "verdict": "pinned",
-   "evidence": "symbol __ZN14CCommandHelperIN9NFactions30CFactionAttachScientistCommandEE18CommandRegistrator6CreateEv: 0x100f32390; pins function_start, reaches:cmd.N9NFactions30CFactionAttachScientistCommandE.vtable",
+   "evidence": "symbol __ZN14CCommandHelperIN9NFactions30CFactionAttachScientistCommandEE18CommandRegistrator6CreateEv: 0x100f32390; referrers(target=cmd.N9NFactions30CFactionAttachScientistCommandE.vtable): 0x100f32390; pins function_start, reaches:cmd.N9NFactions30CFactionAttachScientistCommandE.vtable",
    "offset": "0xf32390",
    "kind": "function"
   },
@@ -2878,7 +2878,7 @@
   "cmd.N9NFactions37CUpdateIntelligenceAdvisorSlotCommandE.factory": {
    "value": "0x100f32590",
    "verdict": "pinned",
-   "evidence": "symbol __ZN14CCommandHelperIN9NFactions37CUpdateIntelligenceAdvisorSlotCommandEE18CommandRegistrator6CreateEv: 0x100f32590; pins function_start, reaches:cmd.N9NFactions37CUpdateIntelligenceAdvisorSlotCommandE.vtable",
+   "evidence": "symbol __ZN14CCommandHelperIN9NFactions37CUpdateIntelligenceAdvisorSlotCommandEE18CommandRegistrator6CreateEv: 0x100f32590; referrers(target=cmd.N9NFactions37CUpdateIntelligenceAdvisorSlotCommandE.vtable): 0x100f32590; pins function_start, reaches:cmd.N9NFactions37CUpdateIntelligenceAdvisorSlotCommandE.vtable",
    "offset": "0xf32590",
    "kind": "function"
   },
@@ -4149,6 +4149,22 @@
    "kind": "global",
    "layout_key": "0x3704b10"
   },
+  "db.grand_doctrines": {
+   "value": "0x103708b80",
+   "verdict": "pinned",
+   "evidence": "symbol __ZN17TGameItemDatabaseIN10NDoctrines22CGrandDoctrineDatabaseEE10_pInstanceE: 0x103708b80; pins data, aligned",
+   "offset": "0x3708b80",
+   "kind": "global",
+   "layout_key": "0x3703a00"
+  },
+  "db.ideas": {
+   "value": "0x103708ad0",
+   "verdict": "pinned",
+   "evidence": "symbol __ZN17TGameItemDatabaseI13CIdeaDatabaseE10_pInstanceE: 0x103708ad0; pins data, aligned",
+   "offset": "0x3708ad0",
+   "kind": "global",
+   "layout_key": "0x3703950"
+  },
   "db.industrial_organisations": {
    "value": "0x10370aa10",
    "verdict": "pinned",
@@ -4173,10 +4189,18 @@
    "kind": "global",
    "layout_key": "0x37058c0"
   },
+  "db.sub_doctrines": {
+   "value": "0x103708c10",
+   "verdict": "pinned",
+   "evidence": "symbol __ZN17TGameItemDatabaseIN10NDoctrines20CSubDoctrineDatabaseEE10_pInstanceE: 0x103708c10; pins data, aligned",
+   "offset": "0x3708c10",
+   "kind": "global",
+   "layout_key": "0x3703a90"
+  },
   "define.production.max_efficiency": {
    "value": "0x103722c88",
    "verdict": "pinned",
-   "evidence": "near_string 'BASE_FACTORY_MAX_EFFICIENCY_FACTOR': 0x103722c88; pins data, co_referenced_with_string:EFFICIENCY",
+   "evidence": "near_string 'Error reading \"BASE_FACTORY_MAX_EFFICIEN': 0x103722c88; near_string 'Error reading \"BASE_FACTORY_MAX_EFFICIEN': 0x103722c88; pins data, co_referenced_with_string:EFFICIENCY",
    "offset": "0x3722c88",
    "kind": "global",
    "layout_key": "0x371daf8"
@@ -4184,7 +4208,7 @@
   "define.production.start_efficiency": {
    "value": "0x103722c78",
    "verdict": "pinned",
-   "evidence": "near_string 'BASE_FACTORY_START_EFFICIENCY_FACTOR': 0x103722c78; pins data, co_referenced_with_string:EFFICIENCY",
+   "evidence": "near_string 'Error reading \"BASE_FACTORY_START_EFFICI': 0x103722c78; near_string 'Error reading \"BASE_FACTORY_START_EFFICI': 0x103722c78; pins data, co_referenced_with_string:EFFICIENCY",
    "offset": "0x3722c78",
    "kind": "global",
    "layout_key": "0x371dae8"
@@ -4336,7 +4360,7 @@
   "map_icons.manager_global": {
    "value": "0x1037316c0",
    "verdict": "pinned",
-   "evidence": "near_string 'Invalid Map Icon NUM': 0x1037316c0; near_string 'use map_icon_reload_type NUM to reload o': 0x1037316c0; pins data, co_referenced_with_string:map icon",
+   "evidence": "near_string 'use map_icon_reload_type NUM to reload o': 0x1037316c0; near_string 'LOADING_SAVEGAME_NO_NAME': 0x1037316c0; pins data, co_referenced_with_string:map icon",
    "offset": "0x37316c0",
    "kind": "global",
    "layout_key": "0x372c530"
@@ -6270,6 +6294,9 @@
   "0x371daf8": "0x3722c88",
   "0x372bec0": "0x3731050",
   "0x372c530": "0x37316c0",
+  "0x3703950": "0x3708ad0",
+  "0x3703a00": "0x3708b80",
+  "0x3703a90": "0x3708c10",
   "0x34ac5f8": "0x34b0648",
   "0x34ac6c0": "0x34b0710",
   "0x34ace60": "0x34b0eb0",
@@ -7158,6 +7185,16 @@
    "ids": 3,
    "not_pinned": []
   },
+  "launch/macos/inproc_doctrine.rs": {
+   "supported": true,
+   "ids": 2,
+   "not_pinned": []
+  },
+  "launch/macos/inproc_politics.rs": {
+   "supported": true,
+   "ids": 1,
+   "not_pinned": []
+  },
   "launch/macos/intelligence.rs": {
    "supported": true,
    "ids": 1,
@@ -7271,7 +7308,7 @@
   "agree": 747,
   "disagree": [],
   "accepted_but_not_resolved": [],
-  "no_accepted_value": 125,
+  "no_accepted_value": 128,
   "accepted_rows": 664,
   "accepted_rows_bound": 664,
   "accepted_rows_not_bound": []
