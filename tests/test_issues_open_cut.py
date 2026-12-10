@@ -20,7 +20,7 @@ class Cut(unittest.TestCase):
     def tearDown(self):
         shutil.rmtree(self.tmp, ignore_errors=True)
 
-    def test_w16b_every_high_row_is_written_and_the_cut_is_counted(self):
+    def test_a_live_run_every_high_row_is_written_and_the_cut_is_counted(self):
         with open(FIX, encoding="utf-8") as f:
             rows = json.load(f)["rows"]
         det = Detector(self.tmp)

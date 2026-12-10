@@ -360,7 +360,7 @@ class Detector:
             if held_state(it["key"]) in self.ours_again:
                 continue  # closed by _wars_read with the date the game read the state back
             if f"game_alert:{it['code']}" in present or f"duty:{it['key']}" in present or it["code"] in lit:
-                # c9r beds: the condition still seen under another name (the same alert filed as
+                # test beds: the condition still seen under another name (the same alert filed as
                 # game_alert:<name>, a condition as its duty, an alert still lit) is not gone
                 continue
             if it["origin"] == "omission" or (not light and it["origin"] == "snapshot"):

@@ -264,7 +264,7 @@ _POOL = (
     "special_project_facility_idle", "no_national_focus", "import_above_need", "air_reserve_unused",
     "no_crypto_is_being_decrypted", "resource_deficit", "insufficient_resources", "unfulfilled_import_requests",
     "events_open", "events_or_decisions_timeout", "doctrine_done_not_held",
-    "deployment_ready",   # c9r beds: trained divisions waiting to deploy; deploying them uses the pool
+    "deployment_ready",   # test beds: trained divisions waiting to deploy; deploying them uses the pool
     "lane_due_idle", "lane_wait_outlived", "lane_silent", "read_errors",
     # a lane's own silence: any order of the lane is its answer
     "war_orders_silent", "executor_silent",
