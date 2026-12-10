@@ -4083,44 +4083,14 @@ mod gate {
         out
     }
 
-    /// The divisions per army standing in contact with 763 in the moment's division list.
-    fn contact_with_763(m: &Moment) -> HashMap<String, usize> {
-        let graph = m
-            .tools
-            .reads
-            .iter()
-            .find(|(t, _, _)| t == "hoi4_province_graph")
-            .map(|r| r.2.clone())
-            .unwrap();
-        let contact = contact_of(&graph, &[763]);
-        let supply = m
-            .tools
-            .reads
-            .iter()
-            .rev()
-            .find(|(t, _, _)| t == "hoi4_supply")
-            .map(|r| r.2.clone())
-            .unwrap();
-        let mut out: HashMap<String, usize> = HashMap::new();
-        for d in list(&supply, "divisions") {
-            if d["province_id"]
-                .as_i64()
-                .is_some_and(|p| contact.contains(&p))
-            {
-                *out.entry(text(&d["army"]).to_string()).or_default() += 1;
-            }
-        }
-        out
-    }
-
-    /// F36 (w18b: Armee Nord's 24 divisions were counted against the landing while its front
-    /// stood along state 5 and 0 stood in 763; 3 fought at Königsberg and slowly lost): force
-    /// counts only if it can reach: every operation's own count is at most the divisions of its
-    /// armies in contact with the group (no reach read on this bed), and a group the reachable
-    /// force cannot carry gets a force wake naming the relief choice.
+    /// F36 BRING THE SIZED FORCE INTO CONTACT (coordinator 02:22; w18b: 24 of Armee Nord in
+    /// state 5, 3 in contact with 763, 10 enemy counted): the first tick orders the sized force
+    /// (20 at 2:1, each army keeping its holding share) as named divisions onto 763's victory
+    /// point 6332, nearest first; no front, no wake. At day 1 they read neither marching onto it
+    /// nor fighting (the bed's day-1 places, no moving_to): each move is sent again once.
     #[test]
-    fn f36_force_counts_only_if_it_can_reach() {
-        let (m, _, _) = ticks_filled(
+    fn f36_the_sized_force_is_brought_into_contact() {
+        let (mut m, _, _) = ticks_filled(
             W18B,
             &|m: &mut Moment| {
                 w18_setup(m);
@@ -4129,31 +4099,40 @@ mod gate {
             0,
             LIVE_L0D_EVERY,
         );
-        let contact = contact_with_763(&m);
-        let over: Vec<String> = m
-            .state
-            .oblige
-            .attacks
-            .values()
-            .filter(|a| a.states.contains(&763))
-            .filter(|a| {
-                let reach: usize = a
-                    .armies
-                    .iter()
-                    .map(|x| contact.get(x).copied().unwrap_or(0))
-                    .sum();
-                a.ours > reach as f64
-            })
-            .map(|a| format!("{} {:?} {:.0}", a.kind, a.armies, a.ours))
+        let strikes: Vec<Value> = m
+            .tools
+            .sent("hoi4_army_move")
+            .into_iter()
+            .filter(|a| a["state_id"] == json!(763) && a["divisions"].is_array())
             .collect();
-        let relief = m.state.gave_up.iter().any(|w| {
-            text(&w["reason"]).starts_with("obliged:force:763")
-                && w["evidence"]["relief"]["choice"].is_string()
-        });
+        let n: usize = strikes.iter().map(|a| strings(a, "divisions").len()).sum();
+        let nord = strikes.iter().any(|a| a["army"] == json!("Armee Nord"));
+        let fronts =
+            m.tools.sent("hoi4_army_front").len() + m.tools.sent("hoi4_army_offensive").len();
+        let woke = m
+            .state
+            .gave_up
+            .iter()
+            .any(|w| text(&w["reason"]).starts_with("obliged:force:763"));
         assert!(
-            over.is_empty() && relief,
-            "counted beyond reach {over:?} (in contact {contact:?}); relief wake {relief}\n{}",
+            n >= 12
+                && nord
+                && strikes.iter().all(|a| a["province_id"] == json!(6332))
+                && fronts == 0
+                && !woke,
+            "strikes {n} divisions {strikes:?}; fronts/offensives {fronts}; force wake {woke}\n{}",
             m.acts_said()
+        );
+        m.now += DAY + LIVE_L0D_EVERY;
+        m.ticks(0, LIVE_L0D_EVERY);
+        let moves = m.tools.sent("hoi4_army_move");
+        let again: Vec<usize> = strikes
+            .iter()
+            .map(|a| moves.iter().filter(|x| *x == a).count())
+            .collect();
+        assert!(
+            again.iter().all(|c| *c == 2),
+            "each strike sent {again:?} times"
         );
     }
 
@@ -4168,6 +4147,8 @@ mod gate {
             &|m: &mut Moment| {
                 w18_setup(m);
                 day(m, W18B, "d1");
+                // a broad group (763 and 188): front and offensive by state
+                lose(m, 188, 1.0);
                 m.plan["obliged"]["attack_ratio"] = json!(0.05);
             },
             0,
@@ -4221,7 +4202,11 @@ mod gate {
         m.tools.reads.push(kept);
         m.now += DAY + LIVE_L0D_EVERY;
         m.ticks(0, LIVE_L0D_EVERY);
-        let rows = effect_rows(&m, &format!("{}:763", attackers[0]));
+        // (the group's lead state names the subject: 188 or 763)
+        let rows: Vec<Value> = [188, 763]
+            .iter()
+            .flat_map(|s| effect_rows(&m, &format!("{}:{s}", attackers[0])))
+            .collect();
         assert!(
             rows.iter().any(|r| r["closed"] == json!("effect_absent"))
                 && rows.iter().any(|r| r["closed"] == json!("escalated"))
