@@ -5,7 +5,8 @@ usage: gen_inproc.py [--builds native/bindings/builds] [--out inproc/core/bindin
 
 For every macOS (Mach-O) result in native/bindings/builds: the command authorisation slot (slot.command.auth) and the
 type id of every command class (cmd.<class>.type_id). Only pinned values are written; an id that is not pinned is left
-out, and the module then refuses what needs it (fail closed). --check exits 1 when the committed file differs from what
+out, and the module then refuses what needs it (fail closed); so is an id whose result carries a contract other than the
+one the module calls (the "contract" field of the id schema). --check exits 1 when the committed file differs from what
 the results give (a stale table), so a build cannot use ids that disagree with the resolver.
 """
 import argparse
@@ -15,6 +16,12 @@ import os
 import sys
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from engine import require_contract  # noqa: E402
+
+# what the module does with each consumed id: a result with another contract is refused (left out, fail closed)
+SLOT_CONTRACTS = {"vtable_slot_offset"}
+TYPE_ID_CONTRACTS = {"type_id_constant"}
 
 
 def table(builds_dir):
@@ -26,10 +33,17 @@ def table(builds_dir):
             continue
         b = d["bindings"]
         auth = b.get("slot.command.auth", {})
-        slot = int(auth["value"], 0) if auth.get("verdict") == "pinned" else 0
+        bad = require_contract(auth, SLOT_CONTRACTS)
+        if bad:
+            print("refused slot.command.auth on %s: %s" % (d["binary"]["build_id"], bad), file=sys.stderr)
+        slot = int(auth["value"], 0) if auth.get("verdict") == "pinned" and not bad else 0
         tids = []
         for k, v in b.items():
             if k.startswith("cmd.") and k.endswith(".type_id") and v.get("verdict") == "pinned":
+                bad = require_contract(v, TYPE_ID_CONTRACTS)
+                if bad:
+                    print("refused %s on %s: %s" % (k, d["binary"]["build_id"], bad), file=sys.stderr)
+                    continue
                 tids.append((k[4:-8], int(v["value"], 0)))
         out.append((d["binary"]["build_id"], d["binary"].get("label", ""), slot, sorted(tids)))
     return sorted(out, key=lambda r: r[0])

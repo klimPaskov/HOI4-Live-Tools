@@ -117,6 +117,13 @@ of the diplomatic action class it builds), the typed resolver (the nth call of t
 owner getter (the call right after the resolver). `image_vtable` gives every vtable of the layout image table.
 Templates may carry `pins_if` and `anchors_if` (conditions `var`, `!var`, `var=value`).
 
+**Contracts.** An id may carry `"contract": {"default": ..., "pe": ...}` (names in the schema): what calling or
+using the value means on each image format. The result carries the contract of its build, and consumers refuse an
+id whose contract is not the one they call (`engine.require_contract`; `gen_inproc.py` does so for the
+authorisation slot and the type ids). The command resolvers are `object_or_null` on macOS and Linux and
+`is_live_bool` on Windows; the owner getters are `owner_of_object`, the Windows control check
+`sender_controls_check`.
+
 The Windows build differs here. Its authorisation checks call a typed validity check (whether a handle is a live
 object of the class: the generic handle lookup, then the runtime cast) where macOS and Linux call a resolver returning
 the object, and a shared control check (`ref.owner_check`) where they call a per-class owner getter. So on Windows

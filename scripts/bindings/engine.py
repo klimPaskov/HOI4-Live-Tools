@@ -275,7 +275,37 @@ def resolve_one(R, b, results, stage2=None):
         r["evidence"] = "; ".join(notes) + "; pins " + ", ".join(ok)
     if kind not in VALUE_KINDS:
         r["offset"] = h(v - R.img.base)
+    c = contract_for(b, fmt)
+    if c:
+        r["contract"] = c
     return r
+
+
+CONTRACTS = {
+    "object_or_null": "function(handle) -> the object of the class, or null (a typed resolver)",
+    "is_live_bool": "function(handle) -> whether the handle is a live object of the class; returns no object",
+    "owner_of_object": "function(object) -> the owning country of the object",
+    "sender_controls_check": "function(command, reference, sender) -> whether the sender controls the referenced object",
+    "type_id_constant": "a constant command type id (number)",
+    "vtable_slot_offset": "an offset inside a vtable (number)",
+}
+
+
+def contract_for(b, fmt):
+    """The calling contract of id b on images of format fmt ("contract": {"<format>" | "default": name}), or None.
+    Consumers (the module generator, a runtime adapter) must refuse an id whose contract is not the one they call."""
+    c = b.get("contract")
+    if not c:
+        return None
+    return c.get(fmt) or c.get("default")
+
+
+def require_contract(result, accepted):
+    """None when the result is usable by a consumer that calls one of the accepted contracts, else the reason."""
+    c = result.get("contract")
+    if c is None or c in accepted:
+        return None
+    return "contract %s, consumer calls %s" % (c, "/".join(sorted(accepted)))
 
 
 def _anchor_desc(a):

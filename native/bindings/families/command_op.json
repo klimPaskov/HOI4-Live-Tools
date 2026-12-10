@@ -47,6 +47,7 @@
                                       {"kind": "callee", "function": "cmd.{class}.auth", "calls": ["call", "jmp"], "depth": 2, "nth": 0,
                                        "formats": ["pe"], "filter": {"references_typeinfos": ["16CReferenceObject", "{resolver.target}"],
                                                                      "max_size": 256}}]},
+   "contract": {"default": "object_or_null", "pe": "is_live_bool"},
    "pins": [{"kind": "function_start"}, {"kind": "max_size", "bytes": 1024}],
    "pins_if": {"resolver.typed": [{"kind": "references_typeinfo", "name": "16CReferenceObject"}],
                "resolver.target": [{"kind": "references_typeinfo", "name": "{resolver.target}"},
@@ -62,6 +63,7 @@
    "formats": ["macho", "elf"],
    "what": "owner getter called right after the resolver in the authorisation check of {class} (the Windows build has none: see cmd.{op}.owner_check)",
    "anchors": [{"kind": "callee", "function": "cmd.{class}.auth", "calls": ["call", "jmp"], "after": "cmd.{op}.resolver", "nth": 0}],
+   "contract": {"default": "owner_of_object"},
    "pins": [{"kind": "function_start"}, {"kind": "max_size", "bytes": "{=owner.size_max}"}],
    "tools": ["command:{op}"],
    "legacy": {"rows": ["cmd.{op}.owner"]}
@@ -73,6 +75,7 @@
    "formats": ["pe"],
    "what": "shared control check the authorisation check of {class} calls after looking up its object (on Windows the per-class owner getter is inlined into it)",
    "anchors": [{"kind": "callee", "function": "cmd.{class}.auth", "calls": ["call", "jmp"], "depth": 2, "filter": {"is_id": "ref.owner_check"}}],
+   "contract": {"default": "sender_controls_check"},
    "pins": [{"kind": "function_start"}, {"kind": "equals", "id": "ref.owner_check"},
             {"kind": "co_called_with", "id": "ref.lookup", "function": "cmd.{class}.auth"}],
    "tools": ["command:{op}"]

@@ -30,10 +30,16 @@
     "known": {"description": "a value known from another source (e.g. a live scan), compared, never used to resolve"},
     "formats": {"type": "array", "items": {"enum": ["macho", "elf", "pe"]},
                 "description": "the id exists only on these image formats (e.g. the Cocoa video driver); elsewhere its verdict is not_applicable and its tools do not wait for it. Anchors and pins may carry the same field: they then run only on those formats"},
+    "contract": {"type": "object", "additionalProperties": false,
+                 "properties": {"default": {"$ref": "#/definitions/contract"}, "macho": {"$ref": "#/definitions/contract"},
+                                "elf": {"$ref": "#/definitions/contract"}, "pe": {"$ref": "#/definitions/contract"}},
+                 "description": "how a consumer may use the value, per image format (default for the others). The result carries the contract of its build; a consumer refuses an id whose contract is not the one it calls (engine.require_contract), e.g. the Windows resolvers are validity checks that return no object"},
     "family": {"type": "string"},
     "group": {"type": "string"}
    }
   },
+  "contract": {"enum": ["object_or_null", "is_live_bool", "owner_of_object", "sender_controls_check", "type_id_constant",
+                        "vtable_slot_offset"]},
   "anchor": {
    "type": "object",
    "required": ["kind"],

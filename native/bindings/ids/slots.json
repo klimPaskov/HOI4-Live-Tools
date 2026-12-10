@@ -15,6 +15,7 @@
   {
    "id": "slot.command.auth",
    "kind": "slot",
+   "contract": {"default": "vtable_slot_offset"},
    "what": "command base slot of the authorisation check: where the event answer command keeps the function that reports a country the event is not pending for",
    "anchors": [{"kind": "slot_of", "vtable": "ev.answer_vtable", "function": "ev.auth_country"}],
    "pins": [{"kind": "in_vtable", "vtable": "ev.answer_vtable"}, {"kind": "slot_holds_in", "vtable": "cap.research_vtable"}],
