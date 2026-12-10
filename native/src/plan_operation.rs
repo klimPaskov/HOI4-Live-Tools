@@ -5370,6 +5370,14 @@ pub(super) fn orders_before_declaration(
             Some(line) => sent.push(line),
             None => break,
         }
+        // THE BOUND ON THE GAME'S CLOCK (J2e, 11 Dec 2026): the game runs while the orders go
+        // out; PRE_HOLD counts the hours the game has run since the first pass, read live, not the
+        // tick's start hour (four orders by mouse took 22 s, about 4 game days at speed 3, and
+        // Denmark and Norway went out after them)
+        let first = state.done.get(PREDECL_FIRST).copied().unwrap_or(now);
+        if super::game_hour(state, tools).saturating_sub(first) > PRE_HOLD {
+            break;
+        }
     }
     idle.retain(|name| {
         let says = format!("{name} has no ");

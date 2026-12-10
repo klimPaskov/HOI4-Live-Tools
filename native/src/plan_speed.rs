@@ -260,7 +260,10 @@ pub(super) fn war_reason(
     // a dated declaration from DECLARE_LEAD before its day until it is out: the opening is war
     // work (t1939l, 24 Nov 2026: the rule went 3 -> 4 "with only minor work due" eight days after
     // the Polish declaration's date while one slow step held the war's start)
-    if let Some(tag) = dated_declaration_near(plan, &at_war, now) {
+    if let Some(tag) = dated_declarations(plan, &at_war, now, declare_lead(state), DECLARE_TAIL)
+        .into_iter()
+        .next()
+    {
         return Some(format!("the declaration on {tag} is due"));
     }
     let declared: Vec<&String> = planned
@@ -371,14 +374,33 @@ pub(super) const DECLARE_LEAD: GameHour = 3 * 24;
 /// How long after its date a declaration not yet out still counts as due (game hours).
 const DECLARE_TAIL: GameHour = 30 * 24;
 
+/// The longest lead a dated declaration counts as war work: the executor's longest action of the
+/// last week (the real seconds one step kept it, `Round::work_days`) as the game hours it spans
+/// at speed 3, so the slower war speed is set before the step that could run past the date
+/// begins; never under DECLARE_LEAD nor over DECLARE_LEAD_MAX. J2e (11 Dec 2026): the rule set
+/// speed 3 on 04.03 (the date 04.09 six days off), the next step ran 61 s, 11 game days at speed
+/// 3, and the next tick found Denmark and Norway due on 04.15.
+pub(super) fn declare_lead(state: &State) -> GameHour {
+    let longest = state
+        .round
+        .work_days
+        .iter()
+        .rev()
+        .take(7)
+        .map(|(_, s)| *s)
+        .filter(|s| s.is_finite())
+        .fold(0.0_f64, f64::max);
+    let span = (longest * 1000.0 / day_ms(state, 3) * 24.0).ceil() as GameHour;
+    span.clamp(DECLARE_LEAD, DECLARE_LEAD_MAX)
+}
+/// The longest lead `declare_lead` gives (game hours).
+const DECLARE_LEAD_MAX: GameHour = 14 * 24;
+
 /// The target of a planned declaration (`diplomacy` rows with action `declare`) whose earliest
 /// date clause lies within DECLARE_LEAD ahead of `now` or up to DECLARE_TAIL behind it, while the
 /// target is not at war with us yet. Pure.
-pub(super) fn dated_declaration_near(
-    plan: &Value,
-    at_war: &[String],
-    now: GameHour,
-) -> Option<String> {
+#[cfg(test)]
+fn dated_declaration_near(plan: &Value, at_war: &[String], now: GameHour) -> Option<String> {
     dated_declarations(plan, at_war, now, DECLARE_LEAD, DECLARE_TAIL)
         .into_iter()
         .next()
@@ -783,6 +805,36 @@ mod tests {
             dated_declaration_near(&plan, &["POL".into()], may - 24).as_deref(),
             Some("HOL")
         );
+    }
+
+    /// J2e (11 Dec 2026, run c9q-J2e-leg-v3): at war with FRA and ENG since the save, the rule set
+    /// speed 3 on 1940.04.03 with Denmark's and Norway's date (04.09) six days off; the steps
+    /// before had kept the executor 46, 38 and 27 s at 5.5 s a game day (spdw:dayms:3 5485), and
+    /// the next step's 61 s ran to 04.15. The lead is the longest step's span: war work already.
+    #[test]
+    fn j2e_a_dated_declaration_is_war_work_one_longest_step_ahead() {
+        let plan = json!({"diplomacy": [{"action": "declare", "target": "DEN",
+            "when": {"all": [{"all": ["date >= 1940.4.9", "capitulated:POL"]}]}}]});
+        let start = super::super::date_hour("1940.4.1").unwrap();
+        let at = super::super::date_hour("1940.4.3").unwrap() + 7;
+        let mut state = State::default();
+        state.done.insert("spdw:dayms:3".into(), 5485);
+        let w = wars(&["FRA", "ENG"], &[]);
+        assert_eq!(
+            war_reason(&mut state, &plan, &w, None, at),
+            None,
+            "no step measured: the fixed lead"
+        );
+        state.round.work_day(start, 45.9);
+        state.round.work_day(start + 1, 37.8);
+        assert_eq!(
+            war_reason(&mut state, &plan, &w, None, at).as_deref(),
+            Some("the declaration on DEN is due")
+        );
+        assert!(declare_lead(&state) >= 8 * 24);
+        // never past the cap
+        state.round.work_day(start + 24, 1000.0);
+        assert_eq!(declare_lead(&state), DECLARE_LEAD_MAX);
     }
 
     fn wars(enemies: &[&str], borders: &[&str]) -> Value {
