@@ -3865,6 +3865,15 @@
    },
    "source": "--list-tools"
   },
+  "hoi4_invasion_gates": {
+   "description": "Read-only: each own naval invasion order (kind 3) with what the game's own readiness test reads: convoys_reserved, preparation_days_done, can_transfer (the game's cached test: every assigned division at the source province, every sea region of the path controlled by our side, no blocked strait), executing, source and landing province; convoys_needed and preparation_days_needed are null (the game computes them with modifiers; the order tooltip shows them). debug_skip_dominance_check is the console toggle that skips the dominance test: false in any campaign (hoi4_naval_invasion refuses while it is true). 1.20 builds only (not_mapped elsewhere); validated:false until compared with the tooltip live.",
+   "inputSchema": {
+    "additionalProperties": false,
+    "properties": {},
+    "type": "object"
+   },
+   "source": "--list-tools"
+  },
   "hoi4_legibility": {
    "description": "Legibility of the units on screen for viewers (pure read, no lease, no input). op=icons: every division-template SYMBOL the game and loaded mods offer (GFX_div_templ_<id>), each with what it shows and its unit-type meaning (described by eye for vanilla; a mod's undescribed pictures come back with described:false and appear in the image for you to describe) plus a contact sheet image (10 per row, in the order listed). op=find {query}: a picture by description or id (\"skull\", \"palm beach\", \"crossed swords\", \"31\"): resolved, or the equal candidates, or the nearest, with their image. op=map {styles?: {template: style}}: per own template the counter the game draws (its highest-priority battalion), its unit type, the symbol the rule gives it (meaning first, never random: the largest template of a type keeps the default type counter, others of the same type take that type's own pictures, else the name tells them apart; a picture of another type is never used; a style such as elite/shock/guards/special or the type itself may be named per template) and the armies and army groups still carrying the game's numbered default names. op=apply {template, symbol?}: the symbol for one template (by the rule, or an explicit id; a picture of another unit type is refused as symbol_wrong_type): answers symbol_command_not_mapped until the game's symbol command is mapped (names: hoi4_template_rename, hoi4_army_rename). op=show {region?}: the map plus a screenshot of the game window so you can see the result.",
    "inputSchema": {
@@ -4867,6 +4876,29 @@
     },
     "required": [
      "lease_token"
+    ],
+    "type": "object"
+   },
+   "source": "--list-tools"
+  },
+  "hoi4_pockets": {
+   "description": "Read-only, no input: enemy land cut off from its supply, from what the player sees (province controllers and the supply hubs / naval bases standing on the map; no enemy supply or division data, which the game hides). `enemy`: the tags of the enemy side (the country and those fighting with it). The side's provinces are joined over land contact and walkable straits; an area is supplied when it holds a province of an enemy capital state, a supply hub or a naval base (ports are assumed open: `port_assumed_open` counts those areas); every other area is a pocket: provinces, province_ids (up to 64), states, touches_port. Access rights and allied supply through third countries are not known to the rule.",
+   "inputSchema": {
+    "additionalProperties": false,
+    "properties": {
+     "enemy": {
+      "items": {
+       "maxLength": 3,
+       "minLength": 3,
+       "type": "string"
+      },
+      "maxItems": 32,
+      "minItems": 1,
+      "type": "array"
+     }
+    },
+    "required": [
+     "enemy"
     ],
     "type": "object"
    },
@@ -6818,7 +6850,7 @@
    "source": "--list-tools"
   },
   "hoi4_weather": {
-   "description": "Read-only, no input (the game's files; the date from memory unless given): the weather and ground an offensive or an air mission meets, per strategic region, as the map's own weather tables make it likely on a day of the year (an estimate, not the live weather of a province). Name `regions` (strategic region ids, as hoi4_air_regions lists them), `states` or `provinces` (mapped to their region); optional `date` (Y.M.D) or `day_of_year`, and `days` (horizon, default 30). Per region: mud chance, ground snow (none/medium/high), phenomenon chances, temperature bands, the expected modifiers (army_attack_factor, army_speed_factor, army_attack_speed_factor, breakthrough_factor, supply_factor, attrition, winter_attrition, air_mission_efficiency ...), the worst attack factor in the horizon, and when bad ground (mud more likely than not, or medium/high ground snow) clears or starts. Every number comes from map/strategicregions, common/weather.txt and the weather_* static modifiers of the running game (a mod's files win).",
+   "description": "Read-only, no input (the game's files; the date from memory unless given): the weather and ground an offensive or an air mission meets, per strategic region, as the map's own weather tables make it likely on a day of the year (an estimate, not the live weather of a province). Name `regions` (strategic region ids, as hoi4_air_regions lists them), `states` or `provinces` (mapped to their region); optional `date` (Y.M.D) or `day_of_year`, and `days` (horizon, default 30). Per region: mud chance, ground snow (none/medium/high), phenomenon chances, temperature bands, the expected modifiers (army_attack_factor, army_speed_factor, army_attack_speed_factor, breakthrough_factor, supply_factor, attrition, winter_attrition, air_mission_efficiency ...), the worst attack factor in the horizon, and when bad ground (mud more likely than not, or medium/high ground snow) clears or starts. Every number comes from map/strategicregions, common/weather.txt and the weather_* static modifiers of the running game (a mod's files win). Today's live weather (macOS 1.20): each region row's `live` {phenomenon (none, rain_light, rain_heavy, snow, blizzard, sandstorm), mud_share of its provinces, temperature_c [min, max]} and `live_provinces` for the provinces named, read from the game's weather manager as the province tooltip shows it; `live_error` says why when it cannot be read.",
    "inputSchema": {
     "additionalProperties": false,
     "properties": {
