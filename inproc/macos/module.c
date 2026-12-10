@@ -1811,8 +1811,9 @@ static void run_job2(void *ctx) {
         snprintf(j->reason, sizeof j->reason, "a group command is posted whole or not at all");
         j->post_us = 0; finish2(j); return;
     }
-    if ((!strcmp(ct->spec->family, "navy") || !strcmp(ct->spec->family, "ability")) && ct->spec->one_cmd &&
-        ct->spec->build == BUILD_FIELDS) {
+    /* F92b (live J3): the field families' one-command rows too (typed_navair engagement, underway, auto_reinforce
+     * posted an empty task force list, which the game's own check refuses) */
+    if (cmd2_selection_array(ct->spec)) {
         /* engineer 85: the selection's handles (each passed its resolver and owner above) are the command's list
          * (engineer 144: the leaders of a commander ability the same way) */
         for (int i = 0; i < j->n; i++) j->divh[i] = hs[i];
@@ -2095,7 +2096,12 @@ static void run_job2(void *ctx) {
                 continue;
             }
         }
-        if (!valid) { ((delete_fn2)vt[c->delete_slot / 8])(cmd); for (int e = first; e <= last; e++) { j->res[e] = R_INVALID; j->refused++; } continue; }
+        if (!valid) {
+            ((delete_fn2)vt[c->delete_slot / 8])(cmd); for (int e = first; e <= last; e++) { j->res[e] = R_INVALID; j->refused++; }
+            /* F92b: a refusal is named: whose check said no (the command class's own "can do", the UI's button test) */
+            if (!j->reason[0]) snprintf(j->reason, sizeof j->reason, "the game's own check refused: %s \"can do\" (vtable +0x%x) returned false", ct->spec->cls, (unsigned)c->valid_slot);
+            continue;
+        }
         /* engineer 144: faction.goal check only (flag 2, live 141 S32): the game's own answer for each goal is the list's
          * "available"; the command is freed by its own destructor, nothing is posted */
         if (j->flag == 2 && !strcmp(op, "faction.goal")) {

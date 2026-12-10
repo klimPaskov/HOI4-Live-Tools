@@ -490,6 +490,9 @@ extern const int CMD2_NSPECS;
  * second object. cmd2_fields_family: 1 when the row's family takes this rule. cmd2_fields_args: NULL = accepted, else the
  * reason. Both the module's post (macos/module.c be_post2) and the offline gate test call these. */
 int cmd2_fields_family(const cmd_spec *s);
+/* F92b (live J3): 1 when ONE command carries the whole selection in its handle array (FK_REF_ARRAY): the checked objects'
+ * handles fill the array (navy, ability, and the field families' one-command rows such as typed_navair.engagement) */
+int cmd2_selection_array(const cmd_spec *s);
 int cmd2_fields_nvals(const cmd_spec *s);
 const char *cmd2_fields_args(const cmd_spec *s, int n, int nv, const int64_t *val, int64_t flag, int has_obj2, int has_provs,
                              int has_divs);
