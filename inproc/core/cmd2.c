@@ -793,6 +793,14 @@ int cmd2_fields_family(const cmd_spec *s) {
     return 0;
 }
 
+int cmd2_selection_array(const cmd_spec *s) {
+    if (!s || !s->one_cmd || s->build != BUILD_FIELDS) return 0;
+    int arr = 0;
+    for (int k = 0; k < s->nf; k++) if (s->f[k].kind == FK_REF_ARRAY) arr = 1;
+    if (!arr) return 0;
+    return !strcmp(s->family, "navy") || !strcmp(s->family, "ability") || cmd2_fields_family(s);
+}
+
 static int value_kind(uint8_t k) { return k == FK_I32 || k == FK_I64 || k == FK_U8; }
 
 int cmd2_fields_nvals(const cmd_spec *s) {

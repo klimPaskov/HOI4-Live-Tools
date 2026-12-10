@@ -115,7 +115,16 @@ int main(int argc, char **argv) {
                     }
                 refusals += ok;
             }
+            /* F92b (live J3): a one-command row with a handle array carries the selection (else an empty task force list) */
+            int arrays = 0, filled = 0;
+            for (int r = 0; r < CMD2_NSPECS; r++) {
+                const cmd_spec *sp = &CMD2_SPECS[r];
+                if (strcmp(sp->family, fams[fi]) || !sp->one_cmd) continue;
+                for (int k = 0; k < sp->nf; k++) if (sp->f[k].kind == FK_REF_ARRAY) { arrays++; filled += cmd2_selection_array(sp); break; }
+            }
             char nm[200];
+            snprintf(nm, sizeof nm, "F92b %s: every one-command handle-array row (%d) carries the checked objects", fams[fi], arrays);
+            check(nm, filled == arrays);
             snprintf(nm, sizeof nm, "F92 %s: all %d acts accepted with their values by the post's field rule (%d take values)", fams[fi], rows, with_vals);
             check(nm, rows > 0 && accepted == rows && with_vals > 0);
             snprintf(nm, sizeof nm, "F92 %s: a wrong value count, flag, divs, obj2 or on/off value is refused", fams[fi]);

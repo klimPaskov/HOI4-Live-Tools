@@ -20,6 +20,12 @@ fam = body.find('cmd2_fields_family(ct->spec)')
 generic = body.find('} else if (nv) why = "this op takes no vals";')
 check('post: the field-built families reach cmd2_fields_args before the generic no-vals rule',
       fam >= 0 and generic > fam and 'cmd2_fields_args(ct->spec' in body[fam:generic])
+job = src[src.find('static void run_job2('):] if 'static void run_job2(' in src else src
+check('job: the selection array of one-command rows comes from cmd2_selection_array (F92b: typed_navair posted an empty task force list)',
+      'if (cmd2_selection_array(ct->spec)) {' in src)
+m = re.search(r'unsigned char valid = .*?if \(!valid\) \{(.*?)continue;', src, re.S)
+check('job: a refusal by the game\'s own check is named (the class and its "can do")',
+      bool(m) and 'j->reason' in m.group(1) and 'ct->spec->cls' in m.group(1))
 h0 = src.find('/* ---- seat T */', src.find('typed_reads') - 400)
 h1 = src.find('/* ---- end of the seat hello keys */', h0)
 blocks = re.split(r'/\* ---- seat T\d? \*/', src[h0:h1])[1:]
