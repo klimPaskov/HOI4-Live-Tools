@@ -1761,7 +1761,7 @@ impl MacClock {
         // line naming it; a panel open before it (a human's) is left alone
         let sweep = !journaled
             && !camera_tool
-            && name != "hoi4_time"
+            && sweeps_panels(name)
             && arguments.get("lease_token").is_some()
             && process.identity() == self.process.identity();
         let mut panels_before = sweep
@@ -1947,6 +1947,13 @@ impl MacClock {
         army_screen_prepared();
         Ok(())
     }
+}
+
+/// Whether an action's panels are swept after it: not the clock's, and not the generic route's
+/// (hoi4_ui_act and the skills made of it open windows on purpose; the agent closes them by the
+/// same route, and a sweep after them shut what the act had just opened: G1b, 10 Dec).
+fn sweeps_panels(name: &str) -> bool {
+    !matches!(name, "hoi4_time" | "hoi4_ui_act" | "hoi4_skill_run")
 }
 
 /// Panels a sweep of ours left open (its close did not take): the next action closes them first.
@@ -11922,6 +11929,21 @@ fn offensive_miss(before: &Value, now: &Value, want: &[i32], spearhead: bool) ->
             .collect::<Vec<_>>(),
         "why": "the game drew the line to other states (the wanted ones are not reachable from this front as drawn)"
     }))
+}
+
+#[cfg(test)]
+mod panel_sweep_tests {
+    /// G1b (10 Dec): hoi4_ui_act opened countrydecisionview, the act's own diff and verify saw
+    /// it, and the sweep after the call closed it ("[closed] after hoi4_ui_act"), so every read
+    /// that followed found it shut. Opening a window is the generic route's purpose: its acts
+    /// (and the skills built of them) keep what they open; the agent closes it by the route.
+    #[test]
+    fn a_window_the_generic_route_opens_stays_open() {
+        assert!(!super::sweeps_panels("hoi4_ui_act"));
+        assert!(!super::sweeps_panels("hoi4_skill_run"));
+        assert!(!super::sweeps_panels("hoi4_time"));
+        assert!(super::sweeps_panels("hoi4_build"));
+    }
 }
 
 #[cfg(test)]

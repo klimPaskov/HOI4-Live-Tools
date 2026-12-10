@@ -619,24 +619,25 @@ fn probe(process: &dyn Process, args: &Map<String, Value>, store: Option<&Path>)
     Ok(out)
 }
 
+/// Every argument hoi4_ui_inspect takes (its inputSchema's properties: a test holds them equal).
+const INSPECT_ARGS: &[&str] = &[
+    "window",
+    "all",
+    "hidden_windows",
+    "max",
+    "search",
+    "probe",
+    "names",
+    "save",
+    "reach",
+];
+
 pub(super) fn inspect(
     process: &dyn Process,
     args: &Map<String, Value>,
     store: Option<&Path>,
 ) -> Result<Value> {
-    super::allowed(
-        args,
-        &[
-            "window",
-            "all",
-            "hidden_windows",
-            "max",
-            "search",
-            "probe",
-            "names",
-            "save",
-        ],
-    )?;
+    super::allowed(args, INSPECT_ARGS)?;
     if opt_bool(args, "probe")? {
         return probe(process, args, store);
     }
@@ -1918,7 +1919,7 @@ mod tests {
             "interface/caps.gui",
         );
         index.add_scripted(
-            r#"scripted_gui = { caps = { window_name = "caps_window" effects = { buy_button_click = { add_political_power = -25 } } } }"#,
+            r#"scripted_gui = { caps = { window_name = "caps_window" effects = { buy_button_click = { add_political_power = -25 } } triggers = { buy_button_click_enabled = { has_political_power > 25 } } } }"#,
         );
         let kind = |w: &str, n: &str| index.element(w, n).map(|e| e.kind.clone());
         let (mut inner, mut budget) = (HashSet::new(), 100);
@@ -2103,6 +2104,24 @@ mod tests {
         );
         let v = winroute::report(&found, 5);
         assert_eq!(v["found"][0]["route"]["steps"][1], json!({"array": 16}));
+    }
+
+    /// G1b (10 Dec): the descriptor offered `reach` and the server refused it as an unexpected
+    /// argument (the accepted list was written apart from the schema).
+    #[test]
+    fn the_inspect_schema_and_the_accepted_arguments_are_the_same() {
+        let listed = tools();
+        let d = listed.iter().find(|t| t["name"] == INSPECT).unwrap();
+        let mut schema: Vec<&str> = d["inputSchema"]["properties"]
+            .as_object()
+            .unwrap()
+            .keys()
+            .map(String::as_str)
+            .collect();
+        let mut taken = INSPECT_ARGS.to_vec();
+        schema.sort_unstable();
+        taken.sort_unstable();
+        assert_eq!(schema, taken);
     }
 
     #[test]

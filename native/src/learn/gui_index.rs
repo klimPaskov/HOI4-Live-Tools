@@ -252,6 +252,9 @@ impl GuiIndex {
             if !b.irreversible.is_empty() {
                 out.insert("irreversible".into(), json!(b.irreversible));
             }
+            if b.enabled_trigger {
+                out.insert("enabled_trigger".into(), json!(true));
+            }
         }
         (!out.is_empty()).then_some(Value::Object(out))
     }
