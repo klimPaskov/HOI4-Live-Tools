@@ -243,7 +243,10 @@ pub(super) fn state(epoch: Option<&str>, since: Option<u64>) -> Result<Value> {
         }
         let got = (|| -> Result<Value> {
             if inproc::os_unavailable().is_some() {
-                return Err(Error::new("capability_unavailable", "no in-process module on this OS"));
+                return Err(Error::new(
+                    "capability_unavailable",
+                    "no in-process module on this OS",
+                ));
             }
             let mut ch = Channel::connect_checked()?;
             if !read_allowed(inproc::mode(), &ch.hello) {
@@ -256,7 +259,9 @@ pub(super) fn state(epoch: Option<&str>, since: Option<u64>) -> Result<Value> {
         })();
         match got {
             Ok(reply) => return state_answer(reply, attempt, causes.as_slice()),
-            Err(e) if transient(e.code) && attempt < 2 => causes.push(format!("{}: {}", e.code, e.message)),
+            Err(e) if transient(e.code) && attempt < 2 => {
+                causes.push(format!("{}: {}", e.code, e.message))
+            }
             Err(mut e) => {
                 causes.push(format!("{}: {}", e.code, e.message));
                 e.message = format!("{} (tries: {})", e.message, causes.join(" | "));
@@ -269,7 +274,8 @@ pub(super) fn state(epoch: Option<&str>, since: Option<u64>) -> Result<Value> {
 
 /// live F37 (pure): a failure worth one more try inside the call (the channel busy, a broken connection, a timeout).
 pub(super) fn transient(code: &str) -> bool {
-    code.starts_with("inproc_queue") || matches!(code, "io_error" | "inproc_channel" | "inproc_hello_failed")
+    code.starts_with("inproc_queue")
+        || matches!(code, "io_error" | "inproc_channel" | "inproc_hello_failed")
 }
 
 /// live F37 (pure): the memory reader's armies view standing in for the module's read: always a full answer (no
@@ -279,6 +285,37 @@ pub(super) fn fallback_answer(mut view: Value, cause: &Error) -> Value {
     view["source"] = json!("memory reader (the in-process read failed; fallback)");
     view["fallback_cause"] = json!({"code": cause.code, "message": cause.message});
     view
+}
+
+/// D14 READ-SHAPE: `hoi4_army_state` through `state_answer` (the module's reply as recorded live in w18a, cut to one
+/// division and one group; the reply itself is written by the module's C serializer, not callable here) and, for
+/// `fallback`, `fallback_answer` over the hoi4_armies sample. `retried`: the answer of a second try (`tries`).
+pub(super) fn shape_sample(retried: bool, fallback: Option<Value>) -> Value {
+    if let Some(view) = fallback {
+        let e = Error::new(
+            "inproc_queue_wait",
+            "the module's channel stayed busy for 3 s; nothing was sent (tries: inproc_queue_wait x3)",
+        );
+        return fallback_answer(view, &e);
+    }
+    let reply = json!({
+        "ok": true, "op": "armies", "v": 1, "id": 4, "epoch": "5f2a", "gen": 1, "full": true,
+        "player_tag_id": 7, "truncated": false, "skipped_foreign": 120, "skipped_type": 0,
+        "divisions_total": 1, "groups_total": 1, "read_ms": 1.2, "main_ms": 0.4,
+        "source": "module",
+        "facts": {"ok": true, "layout": {"province": "+0x1f0"}, "scan": {"strength": "+0x418"}},
+        "divisions": [{"army": "00000035:000004e6", "id": "00000033:00000001", "order": 14,
+                       "organisation": [4606250, 4606250], "province": 6282,
+                       "strength": [23220000, 23220000], "template": "Infanterie-Division"}],
+        "groups": [{"addr": "0x7fd2a03348b0", "commander": "Günther von Kluge", "id": "00000035:000004e6",
+                    "name": "Panzergruppe Nord", "orders": [14], "parent": null}],
+        "gone": []
+    });
+    let causes = [
+        "inproc_queue_wait: the module's channel stayed busy for 3 s; nothing was sent".to_string(),
+    ];
+    let (attempt, causes): (usize, &[String]) = if retried { (1, &causes) } else { (0, &[]) };
+    state_answer(reply, attempt, causes).unwrap_or_else(|e| json!({"sample_error": e.message}))
 }
 
 fn state_answer(reply: Value, attempt: usize, causes: &[String]) -> Result<Value> {

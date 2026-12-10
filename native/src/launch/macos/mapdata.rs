@@ -596,7 +596,9 @@ mod tests {
     use super::*;
     #[test]
     fn terrain_is_the_seventh_column_of_land_rows() {
-        let t = parse_terrain("0;0;0;0;land;false;unknown;0\n12;1;2;3;land;true;hills;1\n13;1;2;4;sea;true;ocean;0\n");
+        let t = parse_terrain(
+            "0;0;0;0;land;false;unknown;0\n12;1;2;3;land;true;hills;1\n13;1;2;4;sea;true;ocean;0\n",
+        );
         assert_eq!(t.get(&12).map(String::as_str), Some("hills"));
         assert!(!t.contains_key(&13));
     }
