@@ -3136,9 +3136,7 @@
    "functions": 15,
    "mapped": 9,
    "extra_offsets": 50,
-   "unresolved": {
-    "0x320": "no matched class/anchor/context function uses this offset on the object register"
-   }
+   "unresolved": {}
   },
   "CAirWingPool": {
    "vtable": "0x34ac6c0",
@@ -6339,10 +6337,7 @@
    "functions": 15,
    "mapped": 9,
    "extra_offsets": 47,
-   "unresolved": {
-    "0x2d8": "no matched class/anchor/context function uses this offset on the object register",
-    "0x318": "no matched class/anchor/context function uses this offset on the object register"
-   }
+   "unresolved": {}
   },
   "CEquipmentVariantPool": {
    "vtable": "0x357cef8",
@@ -8790,9 +8785,7 @@
    "functions": 20,
    "mapped": 8,
    "extra_offsets": 26,
-   "unresolved": {
-    "0x90": "no matched class/anchor/context function uses this offset on the object register"
-   }
+   "unresolved": {}
   },
   "CSpecialProjectCapturedPopUpWindow": {
    "vtable": "0x36804b8",
@@ -9236,18 +9229,7 @@
    "mapped": 5,
    "extra_offsets": 49,
    "unresolved": {
-    "0x48": "no matched class/anchor/context function uses this offset on the object register",
-    "0x88": "no matched class/anchor/context function uses this offset on the object register",
-    "0x90": "no matched class/anchor/context function uses this offset on the object register",
-    "0x98": "no matched class/anchor/context function uses this offset on the object register",
-    "0xa8": "no matched class/anchor/context function uses this offset on the object register",
-    "0xb0": "no matched class/anchor/context function uses this offset on the object register",
-    "0xb8": "no matched class/anchor/context function uses this offset on the object register",
-    "0xe0": "no matched class/anchor/context function uses this offset on the object register",
-    "0xe8": "no matched class/anchor/context function uses this offset on the object register",
-    "0x208": "no matched class/anchor/context function uses this offset on the object register",
     "0x268": "no matched class/anchor/context function uses this offset on the object register",
-    "0x270": "no matched class/anchor/context function uses this offset on the object register",
     "0x280": "no matched class/anchor/context function uses this offset on the object register",
     "0x288": "no matched class/anchor/context function uses this offset on the object register",
     "0x2a0": "no matched class/anchor/context function uses this offset on the object register"
@@ -13699,6 +13681,71 @@
     "CProductionLine+0x98",
     "CProductionLine+0xc0"
    ]
+  }
+ },
+ "disp_evidence": {
+  "method": "JV1b (11 Dec 2026), scripts/macos_disp_match.py functions with one fingerprint in both builds, votes counted only on a register that in the same function reads a field of the class the table moved, at its new offset; the beta (A7252CC4) takes the 1.20.2 values where its table agrees with 1.20.2 on every mapped field of the class",
+  "fields": {
+   "CAirWing+0x320": {
+    "new": "0x320",
+    "why": "the wing embeds a CSubUnitDefinition at +0x2c8 (both builds' CAirWing constructors construct it there and move the fields after it by 8); +0x320 is its +0x58, between its +0x48 and +0x88, which register-proved matched functions read unchanged"
+   },
+   "CEquipmentVariant+0x2d8": {
+    "new": "0x2e0",
+    "why": "register-proved matched functions: 5 of 6 read +0x2e0"
+   },
+   "CEquipmentVariant+0x318": {
+    "new": "0x320",
+    "why": "register-proved matched functions: 10 of 10 read +0x320"
+   },
+   "CShip+0x90": {
+    "new": "0x90",
+    "why": "register-proved matched functions: 17 of 17 read +0x90"
+   },
+   "CSubUnitDefinition+0x48": {
+    "new": "0x48",
+    "why": "register-proved matched functions read it unchanged (23 votes)"
+   },
+   "CSubUnitDefinition+0x88": {
+    "new": "0x88",
+    "why": "register-proved matched functions read it unchanged (27 votes)"
+   },
+   "CSubUnitDefinition+0x90": {
+    "new": "0x90",
+    "why": "register-proved matched functions read it unchanged (19 votes)"
+   },
+   "CSubUnitDefinition+0x98": {
+    "new": "0x98",
+    "why": "register-proved matched functions read it unchanged (26 votes)"
+   },
+   "CSubUnitDefinition+0xa8": {
+    "new": "0xa8",
+    "why": "register-proved matched functions read it unchanged (34 votes)"
+   },
+   "CSubUnitDefinition+0xb0": {
+    "new": "0xb0",
+    "why": "register-proved matched functions read it unchanged (26 votes)"
+   },
+   "CSubUnitDefinition+0xb8": {
+    "new": "0xb8",
+    "why": "register-proved matched functions read it unchanged (31 votes)"
+   },
+   "CSubUnitDefinition+0xe0": {
+    "new": "0xe0",
+    "why": "register-proved matched functions read it unchanged (12 votes)"
+   },
+   "CSubUnitDefinition+0xe8": {
+    "new": "0xe8",
+    "why": "register-proved matched functions read it unchanged (9 votes)"
+   },
+   "CSubUnitDefinition+0x208": {
+    "new": "0x208",
+    "why": "register-proved matched functions read it unchanged (2 votes)"
+   },
+   "CSubUnitDefinition+0x270": {
+    "new": "0x270",
+    "why": "register-proved matched functions read it unchanged (2 votes)"
+   }
   }
  }
 }
