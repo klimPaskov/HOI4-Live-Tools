@@ -112,23 +112,20 @@ class ProtocolTests(unittest.TestCase):
                                          {"jsonrpc": "2.0", "id": 2, "method": "ping"}])])
         self.assertEqual(sorted(r["id"] for r in out), [1, 2])
 
-    def test_campaign_test_tool_is_allowed_and_marks_the_run(self):
-        # the owner, 4 Dec 2026: in a campaign the console stays allowed on the agent's explicit request and the run
-        # is marked (never refused by the play policy)
-        session = make_session()
-        session.mode = "campaign"
-        out, _ = run_server([INIT, {"jsonrpc": "2.0", "id": 2, "method": "tools/call",
-                                    "params": {"name": "hoi4_console", "arguments": {"commands": ["time"]}}}],
-                            session=session)
-        res = by_id(out)[2]["result"]
-        self.assertNotEqual(res["structuredContent"].get("reason"), "test_only_tool")
-        self.assertNotEqual(res["structuredContent"].get("error"), "play_policy_refused")
-        self.assertEqual([m["tool"] for m in session.test_marks], ["hoi4_console"])
-        self.assertEqual(session.test_marks[0]["request"], {"commands": ["time"], "keep_open": False,
-                                                            "read_output": True})
-        path = os.path.join(session.artifacts_dir, "test_marks.jsonl")
-        with open(path, encoding="utf-8") as f:
-            self.assertEqual(json.loads(f.readline())["tool"], "hoi4_console")
+    def test_campaign_test_tool_is_refused_and_nothing_is_marked(self):
+        # live zs c5 (10 Dec; coordinator 9, 16:53, replacing the 4 Dec rule that allowed and marked it): in a
+        # campaign, FAIR or META, a test tool is refused before anything is sent, and the run's clean mark stays
+        for tool, args in (("hoi4_console", {"commands": ["time"]}),
+                           ("hoi4_eval_effect", {"scope": "GER", "effect": "add_political_power = 0"})):
+            session = make_session()
+            session.mode = "campaign"
+            out, _ = run_server([INIT, {"jsonrpc": "2.0", "id": 2, "method": "tools/call",
+                                        "params": {"name": tool, "arguments": args}}], session=session)
+            res = by_id(out)[2]
+            body = json.dumps(res)
+            self.assertIn("test_tool_not_in_campaign", body, tool)
+            self.assertEqual(session.test_marks, [], tool)
+            self.assertFalse(os.path.exists(os.path.join(session.artifacts_dir, "test_marks.jsonl")), tool)
 
     def test_testing_never_marks(self):
         # review 1210 finding 8: play is the default; testing (asked for by make_session) never marks

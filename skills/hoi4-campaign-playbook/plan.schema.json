@@ -5700,7 +5700,7 @@
         }
       },
       "additionalProperties": false,
-      "description": "every XP spend per branch in order: templates, doctrines, designs, officer-corps spirits, exercises (lint templates.xp). The executor runs army entries with purpose exercise (plan_seams.rs: start at peace once `when` holds with hoi4_army_exercise, stop at war; gap register training.exercises), and pays the spends in this order (plan_xp.rs): a template edit, design, officer corps spirit or doctrine waits while an entry listed before it is due (its `when` holds without its own xp clause), not done and not resting after a refusal, and leaves that entry's cost in the pool; a spend not listed comes after every listed one",
+      "description": "every XP spend per branch in order: templates, doctrines, designs, officer-corps spirits, exercises (lint templates.xp). The executor runs army entries with purpose exercise (plan_seams.rs: an entry starts its armies at peace once `when` holds with hoi4_army_exercise and stops them when a war starts; gap register training.exercises. Exercises are not a peace-only matter: the exercise lane, plan_seams.rs, keeps every division that is not in use and below the training maximum exercising in peace and at war where supply and equipment allow, and stops the armies an operation will use in time for their organisation), and pays the spends in this order (plan_xp.rs): a template edit, design, officer corps spirit or doctrine waits while an entry listed before it is due (its `when` holds without its own xp clause), not done and not resting after a refusal, and leaves that entry's cost in the pool; a spend not listed comes after every listed one",
       "x-owner": "executor"
     },
     "stockpile_targets": {
