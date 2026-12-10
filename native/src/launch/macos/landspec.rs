@@ -747,7 +747,7 @@ mod tests {
     }
 
     fn actx() -> ActCtx {
-        ActCtx { state: Some(0x5000), tactics: vec![("blitz".into(), 0x9000), ("ambush".into(), 0x9100)], general: Some(0x7000) }
+        ActCtx { state: Some(0x5000), tactics: vec![("blitz".into(), 9000), ("ambush".into(), 9100)], general: Some(0x7000) }
     }
     fn a(v: Value) -> Map<String, Value> {
         v.as_object().unwrap().clone()
@@ -759,9 +759,9 @@ mod tests {
         let s = ask(&a(json!({"action":"scorched_earth","state":64,"on":true})), &actx(), &none).unwrap();
         assert_eq!((s.op, s.obj, s.vals.clone(), s.want.clone()), ("typed_land.scorched", 0x5000, vec![1], json!(1)));
         let t = ask(&a(json!({"action":"tactic","tactic":"ambush"})), &actx(), &none).unwrap();
-        assert_eq!((t.op, t.obj, t.want.clone()), ("typed_land.tactic", 0x9100, json!("ambush")));
+        assert_eq!((t.op, t.obj, t.want.clone()), ("typed_land.tactic", 9100, json!("ambush")));
         let g = ask(&a(json!({"action":"general_tactic","general":"Rommel","tactic":"blitz"})), &actx(), &none).unwrap();
-        assert_eq!((g.op, g.obj, g.obj2), ("typed_land.leader_tactic", 0x7000, Some(0x9000)));
+        assert_eq!((g.op, g.obj, g.obj2), ("typed_land.leader_tactic", 0x7000, Some(9000)));
         assert_eq!(ask(&a(json!({"action":"tactic","tactic":"charge"})), &actx(), &none).unwrap_err().code, "target_unknown");
         let empty = ActCtx { tactics: vec![], ..actx() };
         assert_eq!(ask(&a(json!({"action":"tactic","tactic":"blitz"})), &empty, &none).unwrap_err().code, "definition_unavailable");
