@@ -2008,6 +2008,11 @@
    "confidence": "high",
    "how": "macos_build_migrate:neighbour"
   },
+  "0x3717c28": {
+   "new": "0x371cda8",
+   "confidence": "high",
+   "how": "bindings:debug.console_flags"
+  },
   "0x3717d50": {
    "new": "0x371ced0",
    "confidence": "high",

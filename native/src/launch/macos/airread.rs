@@ -168,6 +168,104 @@ fn wing(r: &Reader<'_>, image: u64, address: u64, base: &Base) -> Result<Wing> {
     })
 }
 /// Own air bases and the wings stationed at each, from `strategic`.
+// ---- air superiority per region, the player's side ------------------------------------------------
+// research-1210/AIR-SUPERIORITY.md, checked against the binary (1.20.1 B8BF4554) by seat H2 on 10 Dec: the record
+// getter 0x100a01400 is `region ? *(sa + 0xe0) + *(i32*)(region + 0x58) * 0xb0 : static zero record`; the region
+// window's bar 0x102436970 takes the PLAYER's CStrategicAir (0x1012589d0: gs +0x630, count +0x3c, table +0x30 by
+// country index), reads rec[0] (our power) and rec[1] (enemy power), shows the bar only when their sum >= 1 and fills
+// it with our / (our + enemy) capped at 1. The tooltip shows rec[2] as WE_COVERAGE. Only the player's own record:
+// exactly what the region window shows, never another country's. Not yet compared live (research section 7).
+const SA_REGION_RECORDS: u64 = 0xe0;
+const SA_REGION_MISSIONS: u64 = 0x98;
+const REGION_RECORD_STRIDE: u64 = 0xb0;
+const MISSION_LIST_STRIDE: u64 = 0x18;
+const MISSION_LIST_COUNT: u64 = 0xc;
+const REGION_INDEX: u64 = 0x58;
+const GS_STRATEGIC_REGIONS: u64 = 0x2a8;
+/// CFixedPoint: 1.0 = 100000.
+const FP_ONE: f64 = 100_000.0;
+
+/// One region's air superiority row as the region window shows it (pure): `shown` only when our + enemy power >= 1
+/// (raw), then the bar's percentage our / (our + enemy) capped at 100; else the disabled text, `no_wings` when the
+/// player has no mission in the region.
+pub(super) fn superiority_row(
+    region_id: i32,
+    our: i64,
+    enemy: i64,
+    coverage: i64,
+    own_missions: i32,
+) -> Value {
+    let sum = our.saturating_add(enemy);
+    let shown = sum >= 1;
+    let pct = shown.then(|| {
+        let v = (i128::from(our.max(0)) * 100_000 / i128::from(sum)).min(100_000);
+        (v as f64 / 100.0).round() / 10.0
+    });
+    json!({"region_id": region_id, "shown": shown, "superiority_pct": pct,
+        "our_air_power": shown.then(|| (our as f64 / FP_ONE * 10.0).round() / 10.0),
+        "enemy_air_power": shown.then(|| (enemy as f64 / FP_ONE * 10.0).round() / 10.0),
+        "our_coverage_pct": shown.then(|| (coverage.clamp(0, 100_000) as f64 / 100.0).round() / 10.0),
+        "no_wings": !shown && own_missions == 0})
+}
+
+/// The player's side's air superiority in every strategic region where the region window would show a bar (our +
+/// enemy power >= 1), from the player's own CStrategicAir per-region records.
+pub(super) fn superiority(r: &Reader<'_>, image: u64, strategic: u64) -> Result<Vec<Value>> {
+    expect(r, strategic, STRATEGIC_AIR_VTABLE, image, "Strategic air")?;
+    let abi = r.string_abi();
+    let g = crate::game::layout(r);
+    let gs = r.u64(image + g.gs_global)?;
+    let (_, regions, count) =
+        r.array_header(gs + fld(abi, &fleetmem::GAME_STATE, GS_STRATEGIC_REGIONS)?)?;
+    if count > 4096 {
+        return Err(Error::new(
+            "invalid_array",
+            "strategic regions exceed bound",
+        ));
+    }
+    let records = r.u64(strategic + fld(abi, &STRATEGIC_AIR, SA_REGION_RECORDS)?)?;
+    let (_, missions, mcount) =
+        r.array_header(strategic + fld(abi, &STRATEGIC_AIR, SA_REGION_MISSIONS)?)?;
+    if records == 0 {
+        return Err(Error::new(
+            "not_mapped",
+            "the player's air records are not allocated",
+        ));
+    }
+    let mut out = Vec::new();
+    // slot 0 is unused (the game's own loops start at 1)
+    for i in 1..count as u64 {
+        let region = r.u64(regions + 8 * i)?;
+        if region == 0 {
+            continue;
+        }
+        let index = r.i32(region + fld(abi, &fleetmem::REGION, REGION_INDEX)?)?;
+        if index < 0 || index as usize >= count {
+            return Err(Error::new(
+                "torn_read",
+                format!("region index {index} outside 0..{count}"),
+            ));
+        }
+        let rec = records + index as u64 * REGION_RECORD_STRIDE;
+        let (our, enemy, cov) = (
+            r.u64(rec)? as i64,
+            r.u64(rec + 8)? as i64,
+            r.u64(rec + 0x10)? as i64,
+        );
+        let own_missions = if (index as usize) < mcount {
+            r.i32(missions + index as u64 * MISSION_LIST_STRIDE + MISSION_LIST_COUNT)?
+        } else {
+            0
+        };
+        let id = r.i32(region + fld(abi, &fleetmem::REGION, REGION_FILE)?)?;
+        let row = superiority_row(id, our, enemy, cov, own_missions);
+        if row["shown"] == true {
+            out.push(row);
+        }
+    }
+    Ok(out)
+}
+
 pub(super) fn bases_and_wings(
     r: &Reader<'_>,
     image: u64,
@@ -483,6 +581,23 @@ pub(super) fn schema() -> Value {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn air_superiority_is_shown_as_the_region_window_shows_it() {
+        // research-1210: bar = our / (our + enemy), shown only when the sum >= 1, capped at 100
+        let r = superiority_row(37, 300_000, 100_000, 45_000, 2);
+        assert_eq!(r["shown"], true);
+        assert_eq!(r["superiority_pct"], 75.0);
+        assert_eq!(r["our_air_power"], 3.0);
+        assert_eq!(r["enemy_air_power"], 1.0);
+        assert_eq!(r["our_coverage_pct"], 45.0);
+        let none = superiority_row(38, 0, 0, 0, 0);
+        assert_eq!(none["shown"], false);
+        assert_eq!(none["superiority_pct"], Value::Null);
+        assert_eq!(none["no_wings"], true);
+        assert_eq!(superiority_row(39, 0, 0, 0, 1)["no_wings"], false);
+        assert_eq!(superiority_row(40, 5, 0, 0, 1)["superiority_pct"], 100.0);
+    }
+
     use super::super::testmem::{Mem, IMAGE};
     use super::*;
 

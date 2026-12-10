@@ -103,6 +103,7 @@ mod input_gate;
 mod intel_live;
 mod intelligence;
 mod invasion;
+mod invasion_gates;
 mod journal;
 mod kit;
 mod leader_act;
@@ -130,6 +131,7 @@ mod navalact;
 mod navalui;
 mod occupation;
 mod panelkit;
+mod pockets;
 mod politics;
 mod production;
 mod research;
@@ -1314,6 +1316,8 @@ pub fn mac_tool_list() -> Vec<Value> {
     .chain(learn_tools::tools())
     .chain(std::iter::once(doctrine_act::officer_tool()))
     .chain(std::iter::once(army_hq::tool()))
+    .chain(std::iter::once(invasion_gates::tool()))
+    .chain(std::iter::once(pockets::tool()))
     .collect()
 }
 
@@ -1338,6 +1342,8 @@ impl Commands for MacClock {
             || name == invasion::TOOL
             || name == weather::TOOL
             || name == army_hq::TOOL
+            || name == invasion_gates::TOOL
+            || name == pockets::TOOL
             || name == abilities::TOOL
             || matches!(
                 name,
@@ -2431,6 +2437,12 @@ impl MacClock {
         }
         if name == weather::TOOL {
             return weather::call(process, args);
+        }
+        if name == pockets::TOOL {
+            return pockets::call(process, args);
+        }
+        if name == invasion_gates::TOOL {
+            return invasion_gates::call(process, args);
         }
         if name == army_hq::TOOL {
             return army_hq::call(process, args);
@@ -9884,6 +9896,8 @@ impl MacClock {
                     "province_id":p,"divisions":ids});
                 if hold {
                     action["hold"] = json!(true);
+                    // live case 7 (-zp): the intent row names the unassign that dispatch will post
+                    action["unassign_first"] = json!(still_held);
                 }
                 // engineer 105: each division's move by command (family move), the mouse path the fallback
                 let mut move_route = inproc::route("move");
@@ -9919,6 +9933,10 @@ impl MacClock {
                         let at = ui::read(process, armies::division_provinces).unwrap_or_default();
                         let orders = ui::read(process, armies::division_orders).ok();
                         detail["not_moved"] = not_moved(ids, p, &headings, &at, orders.as_ref());
+                    }
+                    // live case 7 (-zp): the receipt and the outcome row carry the unassign dispatch posted
+                    if let Some(u) = unassigned.borrow().as_ref() {
+                        detail["unassigned"] = u.clone();
                     }
                     // Most of them on the way counts: a division that takes no order is reported
                     // in the counts and does not hold the others back. review 1210 S2-3: only the
@@ -13654,7 +13672,10 @@ fn group_tree(process: &dyn Process, ch: &mut inproc::Channel, group: u64) -> Re
         .ok_or_else(|| {
             Error::new(
                 "binding_unresolved",
-                "the module's hello names no stage2.common.handle_off: divisions cannot be matched on this build",
+                format!(
+                    "the module's hello names no stage2.common.handle_off: divisions cannot be matched on this build (hello lacks: {})",
+                    inproc::hello_missing(&ch.hello).join(", ")
+                ),
             )
         })?;
     let (group_divs, entry) = ui::read(process, |r, i| {

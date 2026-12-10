@@ -400,7 +400,7 @@ pub(super) fn air_base_positions(dir: &Path) -> Result<std::sync::Arc<HashMap<i3
 pub(super) fn parse_region_provinces(text: &str) -> Vec<i32> {
     parse_state_provinces(text)
 }
-type RegionMap = HashMap<i32, i32>;
+pub(super) type RegionMap = HashMap<i32, i32>;
 /// Region holding most of a state's provinces: (region id, provinces in it, provinces).
 pub(super) type StateRegions = HashMap<i32, (i32, usize, usize)>;
 /// Province -> strategic region id, read once per install (map/strategicregions/N-Name.txt).

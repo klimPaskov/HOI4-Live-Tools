@@ -200,6 +200,11 @@ pub const POLICY: &[(&str, Class, &str)] = &[
     ),
     ("hoi4_weather", Class::Public, "the weather on the map"),
     (
+        "hoi4_pockets",
+        Class::Public,
+        "province control and the buildings on the map",
+    ),
+    (
         "hoi4_mios",
         Class::Public,
         "the own organisations; another tag's catalogue from the install's files",
@@ -328,6 +333,11 @@ pub const POLICY: &[(&str, Class, &str)] = &[
     ("hoi4_air", Class::Own, "own air"),
     ("hoi4_air_wings", Class::Own, "own air"),
     ("hoi4_air_regions", Class::Own, "own wings by region"),
+    (
+        "hoi4_invasion_gates",
+        Class::Own,
+        "own invasion orders",
+    ),
     (
         "hoi4_air_region_probe",
         Class::Own,

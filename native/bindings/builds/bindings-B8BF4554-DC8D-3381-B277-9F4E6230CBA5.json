@@ -17,11 +17,11 @@
  },
  "stage2": "not run (no hook given)",
  "summary": {
-  "pinned": 880,
+  "pinned": 881,
   "not_applicable": 73,
-  "total": 953,
-  "tools_supported": 162,
-  "tools_total": 162
+  "total": 954,
+  "tools_supported": 163,
+  "tools_total": 163
  },
  "waits_for_stage2": [],
  "bindings": {
@@ -6887,6 +6887,14 @@
    "offset": "0xfdb6e0",
    "kind": "function",
    "layout_key": "0xfd8410"
+  },
+  "debug.console_flags": {
+   "value": "0x10371cda8",
+   "verdict": "pinned",
+   "evidence": "near_string 'Naval invasion order are now ignoring su': 0x10371cda8; near_string 'Naval invasion order are now validating ': 0x10371cda8; pins data, aligned",
+   "offset": "0x371cda8",
+   "kind": "global",
+   "layout_key": "0x3717c28"
   }
  },
  "layout_image": {
@@ -7108,7 +7116,8 @@
   "0x36cbb20": "0x36d0c80",
   "0x36cc528": "0x36d1688",
   "0x36cca80": "0x36d1be0",
-  "0x36cee08": "0x36d3f68"
+  "0x36cee08": "0x36d3f68",
+  "0x3717c28": "0x371cda8"
  },
  "function_ranges": {
   "ev.answer_factory": {
@@ -10196,6 +10205,11 @@
   "production_lines/output.rs": {
    "supported": true,
    "ids": 5,
+   "not_pinned": []
+  },
+  "launch/macos/invasion_gates.rs": {
+   "supported": true,
+   "ids": 1,
    "not_pinned": []
   }
  },

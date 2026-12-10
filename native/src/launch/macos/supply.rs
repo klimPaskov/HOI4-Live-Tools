@@ -56,6 +56,8 @@ struct SupplyRead {
     rails: BTreeMap<i32, Option<ProvinceRail>>,
     states: BTreeMap<i32, f64>,
     nodes: Vec<Node>,
+    /// Why the hub/port list is empty when its read failed (never a silent empty list).
+    nodes_error: Option<(String, String)>,
 }
 type Soft<T> = std::result::Result<T, (String, String)>;
 /// Errors that a fresh bracket may cure are passed on; everything else turns
@@ -111,11 +113,22 @@ fn collect(
     let index = supplymem::own_country_index(r, image)?;
     // The hub/port list is optional: its pool shape did not match on a 1936 Italy game
     // (colonial hubs); division supply does not depend on it.
-    out.nodes = supplymem::country_nodes(r, image, &sys, country, index).unwrap_or_default();
+    // round 31: a failed node read says why (live w28r2 on 1.20.1 showed [] with no reason for a week).
+    match supplymem::country_nodes(r, image, &sys, country, index) {
+        Ok(nodes) => out.nodes = nodes,
+        Err(e) => out.nodes_error = Some((e.code.to_string(), e.message)),
+    }
     for n in &out.nodes {
         if let Entry::Vacant(v) = out.rails.entry(n.province) {
             v.insert(supplymem::province_rail(r, image, &sys, n.province)?);
         }
+    }
+    if let Some(p) = supplymem::nodes_disagree(&out.nodes, &out.rails) {
+        out.nodes.clear();
+        out.nodes_error = Some((
+            "layout_mismatch".into(),
+            format!("supply node at province {p} has no matching supply hub or naval base: the node layout is not the mapped one, the list is withheld"),
+        ));
     }
     Ok(out)
 }
@@ -562,6 +575,7 @@ pub(super) fn assemble(f: &Facts<'_>) -> Value {
         "states":state_rows,
         "provinces":province_rows,
         "supply_nodes":node_rows,
+        "supply_nodes_error":sup.as_ref().and_then(|s| s.nodes_error.as_ref()).map(|(code, message)| json!({"code":code,"message":message})),
         "overdrawn_provinces":overdrawn,
         "summary":summary,
         "shortages":shortages,

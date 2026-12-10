@@ -788,6 +788,17 @@ pub(super) fn call(args: &Map<String, Value>, env: kit::Env<'_>) -> Result<Value
     };
     let id = super::string(args, "request_id")?.to_string();
     let token = super::string(args, "lease_token")?.to_string();
+    // round 31 (research-1210 NAVAL-INVASION-GATES): the console toggle that makes invasion orders skip the dominance
+    // check must read 0; set, or unreadable on a build where it is mapped, the order is refused before any input.
+    if crate::builds::current().is_some_and(|b| b.game_version.starts_with("1.20.")) {
+        let set = super::ui::read(env.process, super::invasion_gates::skip_dominance_set)?;
+        if set {
+            return Err(Error::new(
+                "debug_dominance_skip_set",
+                "The console toggle that makes naval invasions ignore the dominance check is on: no invasion is ordered while it is set (a campaign never sets it)",
+            ));
+        }
+    }
     let action = json!({"kind":"naval_invasion","state_id":target_state,"army":req.army,"divisions":req.divisions,
         "source_state_id":source_state,"with_harbor":req.harbor,"before_war":req.before_war,"target_province":req.target_province,"source_offset":req.source_offset,"landing_offset":req.landing_offset});
     kit::run(
