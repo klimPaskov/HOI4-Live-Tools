@@ -2721,6 +2721,86 @@ mod gate {
             .push(("hoi4_province_graph".into(), json!({}), g));
     }
 
+    /// ITEM 4 A LOST POSITION (coordinator 9, 07:47 and 08:24; w24c on the 1940 save: ten days
+    /// gave 0 retaken and 0 lost; 19 own states held, 505 player rows, detachments of two to
+    /// five divisions sent again and again onto 5, 188 and 763): when the enemy counted on all
+    /// lost groups needs more than every army can give past what its front keeps, or a whole
+    /// attack window retook no state, the executor says so ONCE: one finding and wake
+    /// (own_soil_position) with the numbers (states lost then and now, groups, enemy counted,
+    /// needed, can give, kept by the holding rule) and which groups the force goes to (the
+    /// capital's first); the groups beyond it get no order after it over the next game days,
+    /// and the finding is not said again while the numbers stand. Here nothing is retaken (the
+    /// replay's ground stands) over six game days.
+    #[test]
+    fn item4_a_position_beyond_restoring_is_one_finding_and_no_small_attempts() {
+        let (mut m, _, _) = ticks_filled(
+            "live-c9r-l0d/1940.09.01.01",
+            &|m: &mut Moment| {
+                l0d_setup(m);
+                counted(m);
+                monitor_cut(m);
+                m.tools.as_live.set(true);
+            },
+            0,
+            LIVE_L0D_EVERY,
+        );
+        let mut said_at = None;
+        for _ in 0..6 {
+            m.now += DAY;
+            let n = m.tools.acts.borrow().len();
+            m.ticks(0, LIVE_L0D_EVERY);
+            if said_at.is_none()
+                && m.state
+                    .gave_up
+                    .iter()
+                    .any(|w| w["rule"] == json!("own_soil_position"))
+            {
+                said_at = Some(m.tools.acts.borrow().len().max(n));
+            }
+        }
+        let wakes: Vec<&Value> = m
+            .state
+            .gave_up
+            .iter()
+            .filter(|w| w["rule"] == json!("own_soil_position"))
+            .collect();
+        let held_groups: Vec<i64> = wakes
+            .first()
+            .map(|w| {
+                w["evidence"]["held"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .flat_map(ints)
+                    .collect()
+            })
+            .unwrap_or_default();
+        let ordered_beyond: Vec<Value> = m.tools.acts.borrow()[said_at.unwrap_or(0)..]
+            .iter()
+            .filter(|(t, a)| {
+                ["hoi4_army_move", "hoi4_army_front", "hoi4_army_offensive"].contains(&t.as_str())
+                    && a["state_id"]
+                        .as_i64()
+                        .is_some_and(|s| held_groups.contains(&s))
+            })
+            .map(|(_, a)| a.clone())
+            .collect();
+        let msg = wakes
+            .first()
+            .map(|w| text(&w["message"]).to_string())
+            .unwrap_or_default();
+        assert!(
+            wakes.len() == 1
+                && !held_groups.is_empty()
+                && ordered_beyond.is_empty()
+                && msg.contains("need")
+                && msg.contains("can give")
+                && msg.contains("keep"),
+            "{} wakes; held {held_groups:?}; ordered beyond {ordered_beyond:?}\n{msg}",
+            wakes.len()
+        );
+    }
+
     /// F26: the wars reads as the bridge's `enemy_divisions` will give them: each enemy-held own
     /// state's row carries a count (here the border spread, rounded), so the group is defended
     /// by a count, not an estimate.
@@ -2984,7 +3064,8 @@ mod gate {
     /// REDESIGN B, F26: an attack that takes no ground in its window is measured `failed` and is
     /// not repeated unchanged (the recorded game never changes: nothing is retaken): the quiet
     /// group (no count of enemy divisions) gets larger detachments in the reserve order, each a
-    /// move of named divisions (never a whole army), or the player is woken. Too little force
+    /// move of named divisions (never a whole army), or the player is woken (item 4: or the
+    /// position finding holds it). Too little force
     /// anywhere for a counted defence (a ratio no army list meets): the contact is held by a
     /// front without an offensive and the player is woken with the numbers.
     #[test]
@@ -3030,11 +3111,22 @@ mod gate {
                 .and_then(|s| s.parse::<i64>().ok())
                 .is_some_and(|s| quiet.contains(&s))
         });
+        // ITEM 4: a window without a state retaken may instead hold the quiet group by the
+        // position finding (the force goes to the capital's group first)
+        let held_by_position = m.state.gave_up.iter().any(|w| {
+            w["rule"] == json!("own_soil_position")
+                && w["evidence"]["held"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .flat_map(ints)
+                    .any(|s| quiet.contains(&s))
+        });
         let failed = m.outcomes().iter().any(|o| {
             text(&o["id"]).starts_with("attack:") && text(&o["closed"]) == plan_oblige::FAILED
         });
         assert!(
-            failed && whole == 0 && (after > before || woke_for_force),
+            failed && whole == 0 && (after > before || woke_for_force || held_by_position),
             "failed row {failed}; whole-army moves {whole}; divisions sent into {quiet:?} in the \
              first window {before}, after it {after}; force wake {woke_for_force}\n{}\n{}\n{}",
             lines.join("\n"),
@@ -3609,7 +3701,9 @@ mod gate {
     /// out until day 9.6, the duties waited as player offers; F32: the landing on 763 was first
     /// answered at day 2.9): on every w16 bed each lost group gets its first attacking order
     /// in the first tick that acts on own soil, the executor's default at once (the player is
-    /// woken with what it did and may override afterwards); no offer that waits.
+    /// woken with what it did and may override afterwards); no offer that waits. A group the
+    /// position finding holds (item 4: the whole force goes to groups before it) is answered
+    /// by that finding.
     #[test]
     fn d11_every_lost_group_gets_its_default_order_at_the_first_tick() {
         let mut report = Vec::new();
@@ -3621,8 +3715,27 @@ mod gate {
         ] {
             let (m, firsts) = w16_first_orders(date, 2 * DAY);
             let start = m.marks.first().map_or(m.now, |x| x.0);
+            // ITEM 4: a group held by the position finding (the force goes elsewhere first) is
+            // answered by that finding
+            let held_by_position: Vec<i64> = m
+                .state
+                .gave_up
+                .iter()
+                .filter(|w| w["rule"] == json!("own_soil_position"))
+                .flat_map(|w| {
+                    w["evidence"]["held"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .flat_map(ints)
+                        .collect::<Vec<_>>()
+                })
+                .collect();
             for (g, at) in &firsts {
                 report.push(format!("{date} {g:?}: {:?}", at.map(|h| h - start)));
+                if g.iter().any(|s| held_by_position.contains(s)) {
+                    continue;
+                }
                 if at.is_none_or(|h| h > start) {
                     late.push(format!("{date} {g:?}"));
                 }
