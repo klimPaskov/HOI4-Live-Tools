@@ -153,6 +153,19 @@ pub(super) fn path_set(before: &[i32], now: Option<&[i32]>) -> Verdict {
     }
 }
 
+/// review 1210 S2-3: divisions moved by command: of the `sent` ones (not already there or on the way before the
+/// call), most (at least half, at least one) now on the way or there is Reached; none is Unchanged; fewer than half
+/// Diverged. A division that takes no order is named in the detail and does not hold the others back.
+pub(super) fn moved(sent: usize, moved: usize) -> Verdict {
+    if moved > 0 && moved * 2 >= sent {
+        Verdict::Reached
+    } else if moved == 0 {
+        Verdict::Unchanged
+    } else {
+        Verdict::Diverged
+    }
+}
+
 #[cfg(test)]
 pub(super) const REPLAYED: &[(&str, &str)] = &[
     (
@@ -256,10 +269,23 @@ pub(super) const REPLAYED: &[(&str, &str)] = &[
         "hoi4_army_front",
         "c12_a_front_path_that_left_the_order_unchanged_is_not_applied",
     ),
+    (
+        "hoi4_army_move",
+        "c12_a_move_half_met_by_divisions_already_marching_is_not_verified",
+    ),
 ];
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn c12_a_move_half_met_by_divisions_already_marching_is_not_verified() {
+        // two divisions, one already marching there before: only the other counts, and it did not move
+        assert_eq!(moved(1, 0), Verdict::Unchanged);
+        assert_eq!(moved(1, 1), Verdict::Reached);
+        assert_eq!(moved(4, 2), Verdict::Reached);
+        assert_eq!(moved(5, 2), Verdict::Diverged);
+    }
+
     #[test]
     fn c12_a_front_path_that_left_the_order_unchanged_is_not_applied() {
         assert_eq!(path_set(&[1, 2, 3], Some(&[1, 2, 3])), Verdict::Unchanged);

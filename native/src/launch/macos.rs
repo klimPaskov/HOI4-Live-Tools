@@ -9826,10 +9826,15 @@ impl MacClock {
                         ),
                     ));
                 }
-                let count = || -> Result<(usize, usize)> {
+                // review 1210 S2-3: per division, so the verdict counts only those not already there or on the way
+                let placed = || -> Result<(std::collections::BTreeSet<String>, std::collections::BTreeSet<String>)> {
                     let headings = ui::read(process, armies::division_headings)?;
                     let at = ui::read(process, armies::division_provinces)?;
-                    let on_way = ids.iter().filter(|d| headings.get(*d) == Some(&p)).count();
+                    let on_way = ids
+                        .iter()
+                        .filter(|d| headings.get(*d) == Some(&p))
+                        .cloned()
+                        .collect();
                     // standing there and not marching away (live 115, 28 Nov 2026)
                     let there = ids
                         .iter()
@@ -9837,9 +9842,17 @@ impl MacClock {
                             at.get(*d).copied().flatten() == Some(p)
                                 && headings.get(*d).is_none_or(|h| *h == 0 || *h == p)
                         })
-                        .count();
+                        .cloned()
+                        .collect();
                     Ok((on_way, there))
                 };
+                let count = || -> Result<(usize, usize)> {
+                    let (a, b) = placed()?;
+                    Ok((a.len(), b.len()))
+                };
+                let before_placed: std::collections::BTreeSet<String> = placed()
+                    .map(|(a, b)| a.union(&b).cloned().collect())
+                    .unwrap_or_default();
                 let retry = actions.receipt_exists(id);
                 // live round 22 (w23l3): a standing order (area defence, front) walks a division it holds back to its
                 // place when the move ends; hold takes the named divisions off their orders first, as the plan
@@ -9878,7 +9891,8 @@ impl MacClock {
                 }
                 let keys = &self.keys;
                 let mut settle = || {
-                    let (on_way, there) = count()?;
+                    let (way_ids, there_ids) = placed()?;
+                    let (on_way, there) = (way_ids.len(), there_ids.len());
                     let mut detail = json!({"army":army,"state_id":state,"province_id":p,
                         "divisions":ids.len(),"divisions_heading":on_way,"divisions_there":there});
                     // live F38 (w19b): a move that did not take names each division left behind and why
@@ -9890,13 +9904,19 @@ impl MacClock {
                         detail["not_moved"] = not_moved(ids, p, &headings, &at, orders.as_ref());
                     }
                     // Most of them on the way counts: a division that takes no order is reported
-                    // in the counts and does not hold the others back.
-                    Ok(if (on_way + there) * 2 >= ids.len() && on_way + there > 0 {
-                        journal::Outcome::Reached(detail)
-                    } else if retry {
-                        journal::Outcome::Diverged(detail)
-                    } else {
-                        journal::Outcome::Unchanged(detail)
+                    // in the counts and does not hold the others back. review 1210 S2-3: only the
+                    // divisions sent by this call count (one already marching there proves nothing).
+                    let sent = ids.iter().filter(|d| !before_placed.contains(*d));
+                    let (sent_n, moved_n) = sent.fold((0, 0), |(n, m), d| {
+                        (
+                            n + 1,
+                            m + usize::from(way_ids.contains(d) || there_ids.contains(d)),
+                        )
+                    });
+                    Ok(match readback::moved(sent_n, moved_n) {
+                        settle::Verdict::Reached => journal::Outcome::Reached(detail),
+                        _ if retry => journal::Outcome::Diverged(detail),
+                        v => v.outcome(detail),
                     })
                 };
                 let mut move_reply = None;
