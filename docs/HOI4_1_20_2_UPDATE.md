@@ -66,6 +66,44 @@ by `bridge-1209/MIGRATE-RUNBOOK.md`; no game was launched. The live check is sti
   1.20.0 and 1.20.1.
 - **In-process module:** one module serves every listed build; it carries a binding row per build.
 
+## JV1b: struct fields (11 Dec 2026)
+
+The live job JV1b (10 Dec, 23:45) failed with empty lists on 1.20.2: wings, fleets and task forces, air regions,
+supply hubs and the invasion source. The cause: the map said every field was unchanged, but the build's own layout
+table shows these moves, all +8:
+
+| Class | Fields moved |
+|---|---|
+| `CAirWing` | 24 of 59 |
+| `CShip` | 24 of 34 |
+| `CStrategicRegion` | 14 of 23 |
+| `CSubUnitDefinition` | 50 of 54 |
+| `CEquipmentType` | 40 of 48 |
+| `CEquipmentVariant` | 29 of 56 |
+
+`CEquipmentDesignerView` moved by 96. For example, the wing name moved from `+0x938` to `+0x940`; a matched
+CAirWing virtual function confirms it.
+
+The runtime now reads fields through that table. A field without evidence is named, and an empty list read through
+it answers `unsupported_field` (see GAME_VERSIONS.md, "Fields on other macOS builds"). The offline check reports
+the build as not clean (keys per module) instead of "0 problems".
+
+Fifteen keys the table had left open were settled from the binaries. The evidence is in the coverage file,
+`disp_evidence`. It comes from functions with one fingerprint in both builds, counting only a register that, in the
+same function, reads a moved field of the class at its new offset:
+
+- **`CEquipmentVariant`:** +0x2d8 → +0x2e0 and +0x318 → +0x320.
+- **Unchanged:** `CShip` +0x90 and 11 low `CSubUnitDefinition` fields.
+- **`CAirWing` +0x320** (the wing's unit type) stays. It is +0x58 of the `CSubUnitDefinition` that the wing embeds
+  at +0x2c8, below that object's moved part.
+
+`macos_build_variant.py --check` now gives:
+
+- **Problems:** 0.
+- **Field keys:** 374 verified, 24 in classes that did not move, 251 unverified and 3 refused. The refused keys are
+  `CSubUnitDefinition` +0x280, +0x288 and +0x2a0, used by `units.rs`.
+- **Result:** `NOT CLEAN`.
+
 ## Still to do
 
 The live check, run by the live engineer:

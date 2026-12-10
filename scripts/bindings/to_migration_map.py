@@ -85,8 +85,10 @@ def main(argv=None):
         "status": "generated from binding ids (scripts/bindings/to_migration_map.py); static, not proven live",
         "image": image,
         "unresolved_image": uncovered,
-        "fields_default": tpl.get("fields_default", "identity"),
-        "fields": tpl.get("fields", {}),
+        # fields come from the build's own layout table (native/layouts/macos-<build>.json), never from the
+        # template's build (JV1b, 11 Dec 2026: a carried "unchanged" field block hid the 1.20.2 moves)
+        "fields_default": "table",
+        "fields": {},
         "variant": dict(tpl.get("variant") or {}, disabled=disabled),
     }
     with open(a.out, "w") as f:

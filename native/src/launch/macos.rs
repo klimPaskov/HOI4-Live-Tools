@@ -1609,10 +1609,19 @@ impl Commands for MacClock {
             .get("request_id")
             .and_then(Value::as_str)
             .and_then(|id| self.state.lock().ok()?.actions.settled_status(id));
-        let (mut result, posts) = inproc_session::with_request_posts(
+        let ((mut result, unverified), posts) = inproc_session::with_request_posts(
             arguments.get("request_id").and_then(Value::as_str),
-            || self.call_resolved(process, name, arguments),
+            || crate::xlayout::with_field_notes(|| self.call_resolved(process, name, arguments)),
         );
+        // JV1b: a read (no request id) whose answer holds an empty list and that went through fields not
+        // validated on this game build answers unsupported_field, never [] (crate::xlayout::refuse_empty_lists).
+        if arguments.get("request_id").is_none() {
+            if let Some(e) = result.as_ref().ok().and_then(|v| {
+                crate::xlayout::refuse_empty_lists(v, &unverified, crate::builds::READER_BUILD)
+            }) {
+                result = Err(e);
+            }
+        }
         if let Ok(v) = result.as_mut() {
             inproc_session::attach_posts(v, posts);
             inproc_session::annotate(v);
