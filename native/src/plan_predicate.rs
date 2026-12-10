@@ -98,6 +98,10 @@
 //!                               field own_dominance (0..1: the player's and friends' share of the
 //!                               region's naval dominance; the region is controlled at
 //!                               NDefines.NNavy.DOMINANCE_CONTROLLED_THRESHOLD_RATIO, 0.6)
+//!   air_superiority:<region>    hoi4_air_regions air_superiority[] row of strategic region <id>,
+//!                               field superiority_pct / 100 (0..1: the player's side's share of
+//!                               the region's air power, the region window's bar); unknown while
+//!                               the bar is not shown (no air power either side) or not read
 //!   naval_intel:<TAG>           hoi4_wars wars.wars[] row of the war with TAG, field own_naval_intel
 //!                               (0..1, the navy figure of TAG's intel ledger; under
 //!                               NIntel.NAVAL_DOMINANCE_INTEL_LOW, 0.4, dominance against TAG is
@@ -272,6 +276,7 @@ const ATOMS: &[(&str, Kind, bool)] = &[
     ("bop", Kind::Number, true),
     ("mission_days", Kind::Number, true),
     ("naval_dominance", Kind::Ratio, true),
+    ("air_superiority", Kind::Ratio, true),
     ("naval_intel", Kind::Ratio, true),
     ("at_peace_conference", Kind::Flag, false),
     ("at_war_with", Kind::Flag, true),
@@ -1177,6 +1182,38 @@ fn sea_dominance(ctx: &mut Ctx, region: i64) -> Read<f64> {
     }
 }
 
+/// The player's side's air superiority over strategic region `region` (0..1), as the region
+/// window's bar shows it: hoi4_air_regions `air_superiority[]` (`superiority_pct`, shown when
+/// either side flies there).
+fn air_superiority(ctx: &mut Ctx, region: i64) -> Read<f64> {
+    let read = ctx
+        .read("hoi4_air_regions", &json!({}))
+        .ok_or("hoi4_air_regions unreadable")?;
+    air_superiority_of(read, region)
+}
+
+/// [`air_superiority`] on a read (pure; the air rule reads the same field).
+pub(crate) fn air_superiority_of(read: &Value, region: i64) -> Read<f64> {
+    let Some(rows) = read["air_superiority"].as_array() else {
+        return Err(format!(
+            "hoi4_air_regions reads no air superiority ({})",
+            read["air_superiority_error"]["message"]
+                .as_str()
+                .unwrap_or("field missing")
+        ));
+    };
+    let row = rows
+        .iter()
+        .find(|r| r["region_id"].as_i64() == Some(region))
+        .ok_or_else(|| format!("air region {region} not listed by hoi4_air_regions"))?;
+    match row["superiority_pct"].as_f64() {
+        Some(v) if row["shown"] != json!(false) => Ok((v / 100.0).clamp(0.0, 1.0)),
+        _ => Err(format!(
+            "air region {region}: no superiority bar (no air power on either side there)"
+        )),
+    }
+}
+
 /// Who holds province `p`: looked up in the victory points and the provinces held by others of
 /// the player's and the enemies' hoi4_states reads.
 fn province_controller(ctx: &mut Ctx, p: i64) -> Read<String> {
@@ -1499,6 +1536,7 @@ fn reading(atom: &Atom, ctx: &mut Ctx) -> Read<Reading> {
         }
         "mission_days" => Err("hoi4_decisions_list reports no mission timers (audit W1-18)".into()),
         "naval_dominance" => sea_dominance(ctx, id_arg(atom)?).map(Reading::Number),
+        "air_superiority" => air_superiority(ctx, id_arg(atom)?).map(Reading::Number),
         "naval_intel" => war_ratio(
             ctx,
             &tag_arg(atom)?,
@@ -2163,6 +2201,39 @@ mod tests {
             Truth::Unknown
         );
     }
+    /// THE AIR-SUPERIORITY GATE ON THE BRIDGE'S READ (coordinator 9, 10 Dec; vision item 6):
+    /// a plan gate `air_superiority:<region> >= x` (an operation phase's or a landing's `when`)
+    /// is judged from hoi4_air_regions as the bridge answers it (`air_superiority[]` rows,
+    /// attach_superiority): below the figure it holds, at it it goes, no bar is unknown.
+    #[test]
+    fn air_superiority_gates_read_the_bridges_region_bar() {
+        let mut f = game();
+        f.replies.insert(
+            "hoi4_air_regions",
+            json!({"regions": [{"region_id": 37, "air_superiority": {"region_id": 37,
+                "shown": true, "superiority_pct": 45.0}}],
+                "air_superiority": [
+                    {"region_id": 37, "shown": true, "superiority_pct": 45.0},
+                    {"region_id": 38, "shown": true, "superiority_pct": 75.0},
+                    {"region_id": 39, "shown": false, "superiority_pct": null, "no_wings": true}]}),
+        );
+        assert_eq!(eval(&f, json!("air_superiority:37 >= 0.6")), Truth::False);
+        assert_eq!(eval(&f, json!("air_superiority:38 >= 0.6")), Truth::True);
+        assert_eq!(eval(&f, json!("air_superiority:39 >= 0.6")), Truth::Unknown);
+        assert_eq!(eval(&f, json!("air_superiority:40 >= 0.6")), Truth::Unknown);
+        f.replies.insert(
+            "hoi4_air_regions",
+            json!({"regions": [], "air_superiority": null,
+                "air_superiority_error": {"code": "x", "message": "torn read"}}),
+        );
+        let mut ctx = Ctx::new(&f, date_hour("1936.05.01").unwrap());
+        assert_eq!(
+            check(&json!("air_superiority:37 >= 0.6"), &mut ctx),
+            Truth::Unknown
+        );
+        assert!(ctx.unknown()["air_superiority:37 >= 0.6"].contains("torn read"));
+    }
+
     #[test]
     fn naval_dominance_and_intel_wait_for_the_sea_region_read() {
         let mut f = game();

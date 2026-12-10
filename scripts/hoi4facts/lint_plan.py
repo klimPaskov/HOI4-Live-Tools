@@ -157,6 +157,9 @@ Rules (error unless marked; rule ids match skills/hoi4-campaign-playbook/referen
   conquest.by_order        (warning) `by` dates going backwards for one army
   conquest.skipped_near    (warning) an enemy VP province next to own land or a planned target is never
                            taken while the plan takes targets farther away
+  plan.continuous          a campaign plan (any mode but test) without continuous planning on
+                           (continuous.enabled true): the executor's revise duties then only wake the
+                           player, and a run never re-plans (live zwo1-3, 10 Dec 2026: 116 of them)
   plan.horizons            horizons out of order, overlapping or not starting at the start (lint_horizons.py)
   win.goal                 no goal.predicates
   win.deadline             goal.deadline differs from a scenario mission timer (info when the goal
@@ -3861,6 +3864,30 @@ class Lint:
                         out.append((f"{label}.alarms", ov.get("alarms")))
         return [(label, a) for label, a in out if isinstance(a, dict)]
 
+    def continuous_planning(self):
+        """A campaign plan re-plans while it runs: `continuous.enabled` true. The campaign is read as the
+        executor's session reads it (session_mode.rs plan_mode): the first nested mode of _validator, _meta,
+        run_spec, _run_spec, else the top-level mode; only test or testing is no campaign."""
+        mode = ""
+        for key in ("_validator", "_meta", "run_spec", "_run_spec"):
+            v = self.plan.get(key)
+            if isinstance(v, dict) and isinstance(v.get("mode"), str) and v["mode"].strip():
+                mode = v["mode"].strip().lower()
+                break
+        else:
+            if isinstance(self.plan.get("mode"), str):
+                mode = self.plan["mode"].strip().lower()
+        if mode in ("test", "testing"):
+            return
+        c = self.plan.get("continuous")
+        if isinstance(c, dict) and c.get("enabled") is True:
+            return
+        self.add("error", "plan.continuous", "continuous",
+                 "a campaign plan without continuous planning on (continuous: {\"enabled\": true}): every revise "
+                 "duty of the run then only wakes the player and the plan is never revised while the game runs; "
+                 "turn it on (and run the stage writer, python -m hoi4_live.planner.stage RUN --watch), or mark "
+                 "the plan as a test (_validator.mode \"test\")")
+
     def alarms_silenced(self):
         """An alarm switched off needs its reason next to it: `why` of the same alarms object names the code."""
         for label, block in self.alarm_blocks():
@@ -6388,7 +6415,7 @@ class Lint:
                  self.convoy_size, self.xp_unspent, self.hub_cost, self.supply_axis_reach, self.air_bases, self.air_deploy, self.templates, self.laws, self.incoming, self.doctrine_defaults, self.gather, self.call_allies, self.occupation, self.peace, self.manage, self.supply_overdrawn,
                  self.manage_convoys, self.manage_fuel,
                  self.template_cleanup, self.special_projects,
-                 self.alarms_silenced,
+                 self.alarms_silenced, self.continuous_planning,
                  self.production_changes, self.unreadable,
                  # tactics research rules (production.day0 reads production's factory count, pp_budget the focus
                  # timeline)

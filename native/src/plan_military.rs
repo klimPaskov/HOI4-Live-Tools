@@ -2714,11 +2714,15 @@ fn air_superiority_rule(
     let mut read: Vec<(i64, String, f64)> = list(&regions, "regions")
         .iter()
         .filter_map(|r| {
-            Some((
-                r["region_id"].as_i64()?,
-                text(&r["name"]).to_string(),
-                as_fraction(&r["enemy_air_superiority"])?,
-            ))
+            let id = r["region_id"].as_i64()?;
+            // the enemy's share is the rest of the bridge's region bar (our / (our + enemy)) when
+            // the tool gives no enemy figure of its own
+            let enemy = as_fraction(&r["enemy_air_superiority"]).or_else(|| {
+                crate::plan_predicate::air_superiority_of(&regions, id)
+                    .ok()
+                    .map(|own| 1.0 - own)
+            })?;
+            Some((id, text(&r["name"]).to_string(), enemy))
         })
         .collect();
     if read.is_empty() {
@@ -7190,6 +7194,40 @@ mod tests {
         // a week later every read is stale again: one window
         let _ = probe_front(&mut state, &tools, &json!({}), "l", START + 9 * DAY);
         assert_eq!(probes(&tools), 3);
+    }
+
+    /// The air rule on the bridge's region bar (coordinator 9, 10 Dec): enemy 70% over the CAS
+    /// wings' region (our bar 30%) sends a standing-by fighter wing there.
+    #[test]
+    fn the_air_rule_reads_the_bridges_region_bar() {
+        let mut wings = air();
+        wings["wings"] = json!([
+            {"wing": "StG 1", "missions": ["cas"], "region": {"id": 31, "name": "Western Poland"}},
+            {"wing": "JG 1", "aircraft_type": "fighter_equipment_1", "missions": [],
+             "standing_by": true}]);
+        let tools = fake(vec![
+            (
+                "hoi4_air_regions",
+                json!({"regions": [{"region_id": 31, "name": "Western Poland",
+                    "enemy_air_superiority": null,
+                    "air_superiority": {"region_id": 31, "shown": true, "superiority_pct": 30.0}}],
+                    "air_superiority": [{"region_id": 31, "shown": true, "superiority_pct": 30.0}]}),
+            ),
+            ("hoi4_air", wings),
+            (
+                "hoi4_air_mission",
+                json!({"receipt": {"status": "Verified"}}),
+            ),
+        ]);
+        let plan = json!({"manage": {"enemy_air_superiority": 0.6}});
+        let mut state = State::default();
+        let line = air_superiority_rule(&mut state, &tools, &plan, "l", START)
+            .unwrap()
+            .unwrap_or_default();
+        assert!(
+            line.contains("enemy 70%") && line.contains("JG 1"),
+            "{line}"
+        );
     }
 
     #[test]

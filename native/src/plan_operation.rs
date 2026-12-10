@@ -4456,14 +4456,19 @@ pub(super) fn idle_holds(
                 json!({"army": name, "state_id": click}),
             ),
             None => {
-                let states = if posts.is_empty() {
+                // a main state of 0 is the roster's unread state (no division placed), never an
+                // area to hold: the server refuses it (1940.03.22.05 bed: six armies sent states [0])
+                let states: Vec<i64> = if posts.is_empty() {
                     row["main_state"]
                         .as_i64()
                         .map(|s| vec![s])
                         .unwrap_or_default()
                 } else {
                     posts
-                };
+                }
+                .into_iter()
+                .filter(|s| *s > 0)
+                .collect();
                 if states.is_empty() {
                     continue;
                 }

@@ -17,6 +17,10 @@
 //!   `navyhq.admiral` row, family `navyhq`). Read back: the headquarters' admiral in the headquarters read.
 //! * `wing_priority`: an air wing's reinforcement priority (CSetWingReinforcementPriorityCommand): 0 up to the running
 //!   game's `NCountry.REINFORCEMENT_AIRBASE_PRIORITY_COUNT` (the command's own "can do" bound).
+//! * `reserve`: a whole fleet set as a reserve fleet (CSetAsReserveFleetCommand, as the fleet panel's button posts it for a
+//!   fleet). The game moves its task forces into a new reserve fleet; read back: every one of those task forces (by
+//!   address) shows the reserve mission in the fleet read. Leaving reserve is choosing another mission (the naval
+//!   mission tool).
 //! * `aggressiveness`: an air wing's mission aggressiveness (CStratAirChangeAggressivnessCommand): the index into the
 //!   running game's `NAir.AGGRESSION_THRESHOLD` (the wing keeps flying while its strength is at least that share).
 use super::inproc::{self, Channel};
@@ -25,7 +29,7 @@ use serde_json::{json, Map, Value};
 
 pub(super) const TOOL: &str = "hoi4_navair_settings";
 pub(super) const ACT: &str = "hoi4_navair_setting";
-const SETTINGS: [&str; 9] = [
+const SETTINGS: [&str; 10] = [
     "engagement",
     "underway",
     "auto_reinforce",
@@ -35,6 +39,7 @@ const SETTINGS: [&str; 9] = [
     "day_night",
     "aggressiveness",
     "wing_priority",
+    "reserve",
 ];
 /// The wing panel's period table, by index (the engine's table of these localisation keys, read from 1.19.4.1 to
 /// 1.20.1.0): the value the command carries is the position here.
@@ -56,6 +61,7 @@ fn op_of(setting: &str) -> Option<&'static str> {
         "home_base" => "typed.fleet_home",
         "hq_admiral" => "navyhq.admiral",
         "wing_priority" => "typed_navair.wing_priority",
+        "reserve" => "typed_navair.reserve",
         _ => return None,
     })
 }
@@ -63,7 +69,7 @@ fn on_task_forces(setting: &str) -> bool {
     matches!(setting, "engagement" | "underway" | "auto_reinforce")
 }
 fn on_fleets(setting: &str) -> bool {
-    matches!(setting, "auto_home" | "home_base")
+    matches!(setting, "auto_home" | "home_base" | "reserve")
 }
 /// The module family that posts the op (home_base is seat T's `typed` row).
 fn family(op: &str) -> &str {
@@ -157,6 +163,8 @@ pub(super) struct Ctx {
     pub homes: Vec<Option<i32>>,
     /// our naval bases' provinces
     pub bases: Vec<i32>,
+    /// each fleet's task forces (same order as `fleets`)
+    pub fleet_tfs: Vec<Vec<u64>>,
     /// our naval headquarters (item address, the admiral's name or None) and our admirals (address, name)
     pub hqs: Vec<(u64, Option<String>)>,
     pub admirals: Vec<(u64, String)>,
@@ -176,6 +184,8 @@ pub(super) struct Ask {
     pub vals: Vec<i64>,
     /// the command's second object (hq_admiral: the headquarters item)
     pub obj2: Option<u64>,
+    /// reserve: the fleet's task forces when asked (the read-back follows them into the new reserve fleet)
+    pub members: Vec<u64>,
     /// the value the read-back must show
     pub want: i64,
 }
@@ -289,6 +299,7 @@ pub(super) fn ask(
             obj: adm,
             vals: Vec::new(),
             obj2: Some(hq),
+            members: Vec::new(),
             want: adm as i64,
         };
         if current(&a) == Some(a.want) {
@@ -300,6 +311,15 @@ pub(super) fn ask(
         return Ok(a);
     }
     let v = match setting {
+        "reserve" => {
+            if value.and_then(Value::as_bool) != Some(true) {
+                return Err(Error::new(
+                    "invalid_arguments",
+                    "value: true (a fleet leaves reserve by taking another mission: the naval mission tool)",
+                ));
+            }
+            RESERVE_CODE
+        }
         "engagement" => {
             if ctx.engagement.is_empty() {
                 return Err(Error::new(
@@ -368,10 +388,27 @@ pub(super) fn ask(
         pick(&ctx.wings, target, "air wings")?
     };
     // home_base: the province, and the command's second payload 0 (the fleet's task forces are not sent there)
-    let vals = if setting == "home_base" {
-        vec![v, 0]
+    let vals = match setting {
+        "home_base" => vec![v, 0],
+        "reserve" => Vec::new(),
+        _ => vec![v],
+    };
+    let members = if setting == "reserve" {
+        let i = ctx
+            .fleets
+            .iter()
+            .position(|(a, _)| *a == obj)
+            .unwrap_or(usize::MAX);
+        let m = ctx.fleet_tfs.get(i).cloned().unwrap_or_default();
+        if m.is_empty() {
+            return Err(Error::new(
+                "nothing_to_change",
+                "the fleet has no task force; nothing was sent",
+            ));
+        }
+        m
     } else {
-        vec![v]
+        Vec::new()
     };
     let a = Ask {
         setting,
@@ -379,6 +416,7 @@ pub(super) fn ask(
         obj,
         vals,
         obj2: None,
+        members,
         want: v,
     };
     if current(&a) == Some(a.want) {
@@ -459,6 +497,39 @@ fn hq_now(process: &dyn crate::platform::Process, a: &Ask) -> Result<Option<i64>
     })
 }
 
+/// The reserve mission's code: the fleet read's own name for it.
+const RESERVE_CODE: i64 = 8;
+fn reserve_code_checked() -> bool {
+    super::naval::mission_name(RESERVE_CODE as i32) == Some("reserve")
+}
+
+/// reserve: RESERVE_CODE when every listed task force of ours shows the reserve mission, else the first other mission
+/// (None: one of them is no longer ours).
+fn members_now(process: &dyn crate::platform::Process, members: &[u64]) -> Result<Option<i64>> {
+    let (fleets, objs) = (
+        super::navalact::own_fleets(process)?,
+        super::inproc_navy::objects(process)?,
+    );
+    if !super::inproc_navy::same_shape(&fleets, &objs) {
+        return Ok(None);
+    }
+    let mut code = std::collections::HashMap::new();
+    for (f, (_, tfs)) in fleets.iter().zip(&objs.fleets) {
+        for (t, a) in f.task_forces.iter().zip(tfs) {
+            code.insert(*a, i64::from(t.mission_code));
+        }
+    }
+    let mut out = RESERVE_CODE;
+    for m in members {
+        match code.get(m) {
+            None => return Ok(None),
+            Some(c) if *c != RESERVE_CODE && out == RESERVE_CODE => out = *c,
+            _ => {}
+        }
+    }
+    Ok(Some(out))
+}
+
 /// The game's value of the asked setting now: the module's read-back, the fleet read for home_base, or the
 /// headquarters read for hq_admiral.
 fn value_now(
@@ -471,6 +542,9 @@ fn value_now(
     }
     if a.setting == "hq_admiral" {
         return hq_now(process, a);
+    }
+    if a.setting == "reserve" {
+        return members_now(process, &a.members);
     }
     read_now(ch, a)
 }
@@ -497,6 +571,7 @@ fn context(process: &dyn crate::platform::Process) -> Ctx {
             for (f, (fa, tfs)) in fleets.iter().zip(&objs.fleets) {
                 c.fleets.push((*fa, f.name.clone()));
                 c.homes.push(f.home_port.as_ref().map(|p| p.province));
+                c.fleet_tfs.push(tfs.clone());
                 for (t, a) in f.task_forces.iter().zip(tfs) {
                     c.task_forces.push((*a, format!("{} / {}", f.name, t.name)));
                 }
@@ -543,6 +618,7 @@ fn choices(ctx: &Ctx) -> Value {
         "aggressiveness": ctx.aggression.as_ref().map(|v| v.iter().enumerate()
             .map(|(i, t)| json!({"value": i, "flies_while_strength_at_least": t})).collect::<Vec<_>>()),
         "wing_priority": ctx.wing_priorities.map(|n| (0..n).collect::<Vec<_>>()),
+        "reserve": [true],
         "underway": [false, true], "auto_reinforce": [false, true], "auto_home": [false, true],
         "home_base": ctx.bases,
         "hq_admiral": ctx.admirals.iter().map(|(a, n)| json!({"address": hex(*a), "name": n})).collect::<Vec<_>>(),
@@ -603,8 +679,12 @@ pub(super) fn call(
         &["day_night", "aggressiveness", "wing_priority"]
     ));
     let mut fl = rows(&ctx.fleets, &["auto_home"]);
-    for (row, home) in fl.iter_mut().zip(&ctx.homes) {
+    for ((row, home), tfs) in fl.iter_mut().zip(&ctx.homes).zip(&ctx.fleet_tfs) {
         row["home_base"] = json!(home);
+        row["reserve"] = json!(members_now(process, tfs)
+            .ok()
+            .flatten()
+            .map(|c| c == RESERVE_CODE));
     }
     out["fleets"] = json!(fl);
     out["naval_headquarters"] = json!(ctx
@@ -637,6 +717,12 @@ pub(super) fn act(
         )
     })?;
     let ctx = context(process);
+    if args.get("setting").and_then(Value::as_str) == Some("reserve") && !reserve_code_checked() {
+        return Err(Error::new(
+            "definition_unavailable",
+            "the fleet read names no reserve mission; nothing was sent",
+        ));
+    }
     let cell = std::cell::RefCell::new(&mut rd);
     let before = std::cell::Cell::new(None);
     let a = ask(args, &ctx, &|a| {
@@ -695,8 +781,8 @@ pub(super) fn act(
 
 pub(super) fn tools() -> Vec<Value> {
     vec![
-        json!({"name": TOOL, "description": "Read-only: our task forces' and air wings' settings that hoi4_navair_setting changes, as the game holds them now, through the in-process module (our own objects only). task_forces: each (\"fleet / task force\", address) with engagement (rule index), underway (replenishment 1/0) and auto_reinforce (1/0); fleets: each with auto_home (automatic home base 1/0) and home_base (the home port's province); naval_headquarters: each (index, address) with hq_admiral (the admiral it holds, null = vacant); wings: each with day_night (period index), aggressiveness (index) and wing_priority (reinforcement priority). choices: the running game's options: engagement rules from its localisation (SHIP_ENGAGEMENT_BUTTON_AGGRESSIVENESS_<n>, value n-1), periods (day, night, day and night), aggressiveness levels from NAir.AGGRESSION_THRESHOLD (a wing flies while its strength is at least that share), home_base: our naval bases' provinces, hq_admiral: our admirals. A null value: no read-back on this build. unavailable says why when the module is not loaded.", "inputSchema": {"type": "object", "properties": {}, "additionalProperties": false}}),
-        json!({"name": ACT, "description": "Change one setting of OUR task force or air wing with the game's own command (the panel button's), through the in-process module's typed_navair family (HOI4_BACKEND=inprocess with typed_navair opted in until S-TYPED passes; no mouse path, otherwise not_yet_built, nothing sent). setting engagement (target a task force: name, \"fleet / task force\" or address; value the rule index; the game keeps a mission's minimum, e.g. a strike force always engages: reported raised_by_game), underway or auto_reinforce (task force; true/false), auto_home (target a fleet: name or address; true/false), home_base (fleet; value the province of one of our naval bases; posted through the typed family), hq_admiral (target a naval headquarters: index or address; value one of our admirals by name or address; posted through the navyhq family), day_night (target an air wing; value the period index), aggressiveness (air wing; value the level index), wing_priority (air wing; value 0..REINFORCEMENT_AIRBASE_PRIORITY_COUNT-1). Typed refusals before any post: target_unknown (lists ours), target_ambiguous, nothing_to_change, definition_unavailable, invalid_arguments; the game's own check decides the rest (refused_by_game_check). Journalled; verified from the game's own value after the command (the field the command's execution writes).", "inputSchema": {"type": "object", "properties": {"setting": {"type": "string", "enum": SETTINGS}, "target": {"type": "string"}, "value": {"type": ["integer", "boolean", "string"]}, "request_id": {"type": "string"}, "lease_token": {"type": "string"}}, "required": ["setting", "target", "value", "request_id", "lease_token"], "additionalProperties": false}}),
+        json!({"name": TOOL, "description": "Read-only: our task forces' and air wings' settings that hoi4_navair_setting changes, as the game holds them now, through the in-process module (our own objects only). task_forces: each (\"fleet / task force\", address) with engagement (rule index), underway (replenishment 1/0) and auto_reinforce (1/0); fleets: each with auto_home (automatic home base 1/0), home_base (the home port's province) and reserve (every task force on the reserve mission); naval_headquarters: each (index, address) with hq_admiral (the admiral it holds, null = vacant); wings: each with day_night (period index), aggressiveness (index) and wing_priority (reinforcement priority). choices: the running game's options: engagement rules from its localisation (SHIP_ENGAGEMENT_BUTTON_AGGRESSIVENESS_<n>, value n-1), periods (day, night, day and night), aggressiveness levels from NAir.AGGRESSION_THRESHOLD (a wing flies while its strength is at least that share), home_base: our naval bases' provinces, hq_admiral: our admirals. A null value: no read-back on this build. unavailable says why when the module is not loaded.", "inputSchema": {"type": "object", "properties": {}, "additionalProperties": false}}),
+        json!({"name": ACT, "description": "Change one setting of OUR task force or air wing with the game's own command (the panel button's), through the in-process module's typed_navair family (HOI4_BACKEND=inprocess with typed_navair opted in until S-TYPED passes; no mouse path, otherwise not_yet_built, nothing sent). setting engagement (target a task force: name, \"fleet / task force\" or address; value the rule index; the game keeps a mission's minimum, e.g. a strike force always engages: reported raised_by_game), underway or auto_reinforce (task force; true/false), auto_home (target a fleet: name or address; true/false), home_base (fleet; value the province of one of our naval bases; posted through the typed family), reserve (target a fleet; value true: the whole fleet becomes a reserve fleet, as the fleet panel's button; leaving reserve is another mission), hq_admiral (target a naval headquarters: index or address; value one of our admirals by name or address; posted through the navyhq family), day_night (target an air wing; value the period index), aggressiveness (air wing; value the level index), wing_priority (air wing; value 0..REINFORCEMENT_AIRBASE_PRIORITY_COUNT-1). Typed refusals before any post: target_unknown (lists ours), target_ambiguous, nothing_to_change, definition_unavailable, invalid_arguments; the game's own check decides the rest (refused_by_game_check). Journalled; verified from the game's own value after the command (the field the command's execution writes).", "inputSchema": {"type": "object", "properties": {"setting": {"type": "string", "enum": SETTINGS}, "target": {"type": "string"}, "value": {"type": ["integer", "boolean", "string"]}, "request_id": {"type": "string"}, "lease_token": {"type": "string"}}, "required": ["setting", "target", "value", "request_id", "lease_token"], "additionalProperties": false}}),
     ]
 }
 
@@ -718,6 +804,7 @@ mod tests {
             fleets: vec![(0x5000, "Hochseeflotte".into())],
             homes: vec![Some(6389)],
             bases: vec![6389, 241],
+            fleet_tfs: vec![vec![0x7000, 0x7100]],
             hqs: vec![(0x6100, None), (0x6150, Some("Raeder".into()))],
             admirals: vec![(0x900, "Raeder".into()), (0x910, "Lütjens".into())],
             engagement: (1..=5).map(|n| format!("rule {n}")).collect(),
@@ -1037,6 +1124,61 @@ mod tests {
             .unwrap_err()
             .code,
             "definition_unavailable"
+        );
+        let rs = ask(
+            &args(json!({"setting":"reserve","target":"Hochseeflotte","value":true})),
+            &ctx(),
+            &none,
+        )
+        .unwrap();
+        assert_eq!(
+            (rs.op, rs.obj, rs.vals.clone(), rs.members.clone(), rs.want),
+            (
+                "typed_navair.reserve",
+                0x5000,
+                vec![],
+                vec![0x7000, 0x7100],
+                RESERVE_CODE
+            )
+        );
+        assert_eq!(
+            ask(
+                &args(json!({"setting":"reserve","target":"Hochseeflotte","value":false})),
+                &ctx(),
+                &none
+            )
+            .unwrap_err()
+            .code,
+            "invalid_arguments"
+        );
+        let in_reserve = |_: &Ask| Some(RESERVE_CODE);
+        assert_eq!(
+            ask(
+                &args(json!({"setting":"reserve","target":"Hochseeflotte","value":true})),
+                &ctx(),
+                &in_reserve
+            )
+            .unwrap_err()
+            .code,
+            "nothing_to_change"
+        );
+        let empty = Ctx {
+            fleet_tfs: vec![vec![]],
+            ..ctx()
+        };
+        assert_eq!(
+            ask(
+                &args(json!({"setting":"reserve","target":"Hochseeflotte","value":true})),
+                &empty,
+                &none
+            )
+            .unwrap_err()
+            .code,
+            "nothing_to_change"
+        );
+        assert!(
+            reserve_code_checked(),
+            "the fleet read calls code 8 reserve"
         );
         let dup = Ctx {
             task_forces: vec![(1, "A / X".into()), (2, "B / x".into())],

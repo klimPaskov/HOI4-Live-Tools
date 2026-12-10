@@ -14441,6 +14441,32 @@ fn balance_once(
             }
         }
     }
+    // An equipment the fielded divisions lack that no line makes, no training template names and
+    // the plan's production never names is opened by its base type (hoi4_production_add takes it
+    // and picks the producible design; a refusal for want of one holds it by `mark_no_design`).
+    // Without it the dated allocation found the archetype unmakeable and gave the idle factories
+    // to the rifles while the game's missing_equipment_production alert stood lit (C8, 10 Dec
+    // 2026), the missing-line rule being off while the allocation is on. An equipment the plan's
+    // production names is the plan's to time by its rows.
+    let named: HashSet<String> = list(plan, "production")
+        .iter()
+        .map(|e| text(&e["equipment"]))
+        .filter(|e| !e.is_empty())
+        .map(|e| archetype_row(&stock, e).unwrap_or_else(|| family(e).to_string()))
+        .collect();
+    for row in list(&stock, "equipment") {
+        let a = text(&row["archetype"]);
+        if a.is_empty()
+            || named.contains(a)
+            || row["fielded_short"].as_f64().unwrap_or(0.0) <= 0.0
+            || b.lines.iter().any(|l| l.archetype == a)
+        {
+            continue;
+        }
+        b.variant
+            .entry(a.to_string())
+            .or_insert_with(|| a.to_string());
+    }
     // A production entry built in dockyards (convoys, hulls) is no military target: its line is a
     // naval line the military list never shows, so the balance saw "a target with no line" and
     // added one every pass (bu141a, 29 Nov 2026: 280 convoy_1 lines from the plan's one-dockyard
