@@ -415,6 +415,11 @@ static void handle(int fd, int lfd, const ipc_backend *b, ipc_policy *p, rate_st
                 if ((ep && ep->is_num) || (sn && !sn->is_num)) err = "armies: epoch is the tracker's hex id, since a generation";
                 else ok = b->armies ? b->armies(ep ? ep->str : "", sn ? sn->num : -1, frag, sizeof frag) : 0;
             }
+            else if (!strcmp(op->str, "surrender")) { /* surrender progress and limit per country (a pure read) */
+                const ipc_member *tg = get(m, nm, "tags");
+                if (!tg || tg->is_num || !tg->str[0]) err = "surrender: tags, comma-separated decimal tag ids";
+                else ok = b->surrender ? b->surrender(tg->str, frag, sizeof frag) : 0;
+            }
             else if (!strcmp(op->str, "dominance")) { /* naval dominance per strategic region (a pure read) */
                 const ipc_member *ob = get(m, nm, "objs");
                 if (!ob || ob->is_num || !ob->str[0]) err = "dominance: objs, comma-separated hex addresses of strategic regions";

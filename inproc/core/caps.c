@@ -19,6 +19,7 @@ int caps_resolve(const scan_image *im, caps_table *t) {
     memset(t, 0, sizeof *t);
     int ok = 0;
     scan_intel_ledger(im, &t->intel[0], &t->intel[1], &t->intel[2]);
+    scan_surrender(im, &t->surrender[0], &t->surrender[1]);
     scan_naval_dominance(im, &t->dominance[0], &t->dominance[1], &t->dominance[2]); /* F73: optional, never counted in resolved */
     ok += scan_post_function(im, &t->cap[CAP_POST]);
     ok += scan_queue_root(im, t->cap[CAP_POST].ok ? t->cap[CAP_POST].value : 0, &t->cap[CAP_QUEUE_ROOT]);

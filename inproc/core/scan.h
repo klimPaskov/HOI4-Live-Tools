@@ -73,6 +73,9 @@ int scan_intel_ledger(const scan_image *im, scan_cap *army, scan_cap *level, sca
 /* the region dominance tooltip's own functions: the player side's and the enemy side's dominance, the country record */
 int scan_naval_dominance(const scan_image *im, scan_cap *own, scan_cap *enemy, scan_cap *lookup);
 
+/* a country's surrender progress (of its limit) and its surrender limit, the war view's own functions */
+int scan_surrender(const scan_image *im, scan_cap *progress, scan_cap *limit);
+
 /* JSON text of a capability (no allocation; buf >= 512). */
 const char *scan_cap_json(const scan_cap *cap, char *buf, size_t n);
 #endif

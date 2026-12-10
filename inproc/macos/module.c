@@ -3364,6 +3364,72 @@ static int be_intel(int64_t target, char *out, size_t n) {
     return ok;
 }
 
+/* surrender progress and limit as the war view shows them (coordinator 13:29): on the main thread, per tag id, the
+ * country by the diplomacy family's own tag lookup (1.20.1 0x10127b0c0; its vtable must be the player's country's), then
+ * the game's progress P(country) (0x10123f8a0, used by SWarBlob::GetProgress: 0..100000 of the limit) and limit
+ * L(country) (0x1012639e0). Pure computations; nothing posted, nothing written. */
+typedef int64_t (*sur_fn)(uint64_t country);
+#define SUR_MAX 64
+typedef struct { int refs, ok, n; int32_t tag, tags[SUR_MAX]; int live[SUR_MAX]; int64_t prog[SUR_MAX], lim[SUR_MAX], pprog, plim; char reason[160];
+                 dispatch_semaphore_t done; } jobs_t;
+static void jobs_release(jobs_t *j) { if (__atomic_sub_fetch(&j->refs, 1, __ATOMIC_ACQ_REL) == 0) { dispatch_release(j->done); free(j); } }
+static void run_jobs(void *ctx) {
+    jobs_t *j = (jobs_t *)ctx;
+    uint64_t sl = (uint64_t)g_slide, gs = 0, vp = 0, fp = g_t.surrender[0].value + sl, fl = g_t.surrender[1].value + sl,
+             fc = g_t.st2.diplo.country_of + sl, pvt = 0;
+    void *pc = NULL;
+    if (killed()) snprintf(j->reason, sizeof j->reason, "kill switch");
+    else if (!g_t.surrender[0].ok || !code_ptr(fp) || !code_ptr(fl) || !g_t.st2.diplo.country_of || !code_ptr(fc))
+        snprintf(j->reason, sizeof j->reason, "the surrender functions are unresolved on this build: %.100s", g_t.surrender[0].evidence);
+    else if (!g_gs_glob || !sq(g_gs_glob + sl, &gs) || !sq(gs, &vp) || vp != g_vt_gs || !g_t.st2.common.ok ||
+             !sread(gs + g_t.st2.common.player_tag_off, &j->tag, 4) || j->tag <= 0 ||
+             !(pc = ((country_of_fn)(uintptr_t)fc)(&j->tag)) || !sq((uint64_t)(uintptr_t)pc, &pvt))
+        snprintf(j->reason, sizeof j->reason, "no loaded game with a player country");
+    else {
+        j->pprog = ((sur_fn)(uintptr_t)fp)((uint64_t)(uintptr_t)pc);
+        j->plim = ((sur_fn)(uintptr_t)fl)((uint64_t)(uintptr_t)pc);
+        for (int i = 0; i < j->n; i++) {
+            void *c = ((country_of_fn)(uintptr_t)fc)(&j->tags[i]);
+            uint64_t v = 0;
+            if (!c || !sq((uint64_t)(uintptr_t)c, &v) || v != pvt) continue;
+            j->live[i] = 1;
+            j->prog[i] = ((sur_fn)(uintptr_t)fp)((uint64_t)(uintptr_t)c);
+            j->lim[i] = ((sur_fn)(uintptr_t)fl)((uint64_t)(uintptr_t)c);
+        }
+        j->ok = 1;
+    }
+    dispatch_semaphore_signal(j->done);
+    jobs_release(j);
+}
+static int be_surrender(const char *tags, char *out, size_t n) {
+    jobs_t *j = (jobs_t *)calloc(1, sizeof *j);
+    if (!j) return 0;
+    for (const char *s = tags; *s && j->n < SUR_MAX;) {
+        char *e; long v = strtol(s, &e, 10);
+        if (e == s || v <= 0 || v > 100000 || (*e && *e != ',')) { free(j); snprintf(out, n, "\"reason\":\"tags: comma-separated tag ids\""); return 0; }
+        j->tags[j->n++] = (int32_t)v; s = *e == ',' ? e + 1 : e;
+    }
+    j->refs = 2; j->done = dispatch_semaphore_create(0);
+    long long t0 = mono_us();
+    dispatch_async_f(dispatch_get_main_queue(), j, run_jobs);
+    if (dispatch_semaphore_wait(j->done, dispatch_time(DISPATCH_TIME_NOW, 1500 * NSEC_PER_MSEC))) {
+        snprintf(out, n, "\"reason\":\"the main thread did not run the read within 1.5 s\"");
+        jobs_release(j); return 0;
+    }
+    int ok = j->ok;
+    if (ok) {
+        size_t w = (size_t)snprintf(out, n, "\"player_tag_id\":%d,\"player\":{\"progress\":%lld,\"limit\":%lld},\"countries\":[",
+                                    j->tag, (long long)j->pprog, (long long)j->plim);
+        for (int i = 0; i < j->n && w < n; i++)
+            w += (size_t)snprintf(out + w, n - w, "%s{\"tag_id\":%d,\"live\":%s,\"progress\":%lld,\"limit\":%lld}", i ? "," : "",
+                                  j->tags[i], j->live[i] ? "true" : "false", (long long)j->prog[i], (long long)j->lim[i]);
+        if (w < n) snprintf(out + w, n - w, "],\"read_ms\":%.2f", (mono_us() - t0) / 1000.0);
+    } else snprintf(out, n, "\"reason\":\"%s\"", j->reason);
+    logj("\"event\":\"surrender_read\",\"ok\":%s,\"n\":%d,\"ms\":%.2f", ok ? "true" : "false", j->n, (mono_us() - t0) / 1000.0);
+    jobs_release(j);
+    return ok;
+}
+
 /* naval dominance per strategic region (coordinator 12:36, Sealion's launch gate): the region tooltip's own functions on
  * the main thread, for the player: dom = *(region + 0xe0) (its back link dom + 8 must name the region, else the region is
  * skipped as not naval), own side 0x1025f1ac0(dom, &tag, 0), enemy side 0x1025f1bd0(dom, &tag) (value; flag in dl), the
@@ -3445,7 +3511,7 @@ static void be_log(const char *members) { logj("%s", members); }
 
 static void *ipc_thread(void *arg) {
     pthread_setname_np("hoi4-live-inproc-ipc");
-    static const ipc_backend be = {be_hello, be_read, be_probe, be_post_speed, be_post2, be_orders, be_fronts, be_mios, be_diplomacy_actions, killed, be_log, be_armies, be_intel, be_dominance};
+    static const ipc_backend be = {be_hello, be_read, be_probe, be_post_speed, be_post2, be_orders, be_fronts, be_mios, be_diplomacy_actions, killed, be_log, be_armies, be_intel, be_dominance, be_surrender};
     ipc_serve((const char *)arg, &be, &g_policy);
     return NULL;
 }

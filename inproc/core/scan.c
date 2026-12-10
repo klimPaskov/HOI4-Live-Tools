@@ -468,3 +468,34 @@ int scan_naval_dominance(const scan_image *im, scan_cap *own, scan_cap *enemy, s
     snprintf(lookup->evidence, sizeof lookup->evidence, "%s", ok ? "fourth call" : "unresolved");
     return ok;
 }
+
+/* bridge c9 (coordinator 13:29): a country's surrender progress and limit as the war view shows them. The diplomacy
+ * report line "DR_CONDITIONAL_SURRENDER_OWN_SURRENDER_LEVEL" (1.20.1 0x100f9c2d0) is preceded by
+ * `call P; lea rcx,[define]; movsxd rcx,[rcx]; imul rax,rcx`: P(country) is the surrender progress (0x10123f8a0, the
+ * function SWarBlob::GetProgress uses; 0..100000 of the limit); its first call after `mov r14,rdi` is the surrender
+ * limit L(country) (0x1012639e0: the limit modifiers, collaboration and the defines). Same shape on all four builds. */
+int scan_surrender(const scan_image *im, scan_cap *progress, scan_cap *limit) {
+    cap_init(progress, "surrender_progress", "scan"); cap_init(limit, "surrender_limit", "scan");
+    uint64_t s = find_string(im, im->cstr_addr, im->cstr_size, "DR_CONDITIONAL_SURRENDER_OWN_SURRENDER_LEVEL");
+    if (!s) { snprintf(progress->evidence, sizeof progress->evidence, "string absent"); return 0; }
+    const uint8_t *t = scan_ptr(im, im->text_addr, im->text_size);
+    if (!t) return 0;
+    uint64_t n = im->text_size, va = im->text_addr, ref = 0; unsigned nref = 0;
+    for (uint64_t i = 0; i + 7 <= n; i++) { uint64_t tg; if (riprel(t, i, n, va, 1, &tg) && tg == s) { ref = i; nref++; } }
+    if (nref != 1) { snprintf(progress->evidence, sizeof progress->evidence, "the string is referenced %u times (1 wanted)", nref); return 0; }
+    uint64_t P = 0; unsigned np = 0;
+    for (uint64_t i = ref > 0x120 ? ref - 0x120 : 0; i + 20 <= ref; i++)
+        if (t[i] == 0xe8 && t[i + 5] == 0x48 && t[i + 6] == 0x8d && t[i + 7] == 0x0d && t[i + 12] == 0x48 && t[i + 13] == 0x63 &&
+            t[i + 14] == 0x09 && t[i + 15] == 0x48 && t[i + 16] == 0x0f && t[i + 17] == 0xaf && t[i + 18] == 0xc1) {
+            P = va + i + 5 + (int64_t)rds32(t + i + 1); np++;
+        }
+    if (np != 1 || func_of(im, P) != P) { snprintf(progress->evidence, sizeof progress->evidence, "%u progress calls before the line (1 wanted)", np); return 0; }
+    uint64_t po = P - va, L = 0;
+    for (uint64_t i = po; i + 8 <= n && i < po + 0x40; i++)
+        if (t[i] == 0x49 && t[i + 1] == 0x89 && t[i + 2] == 0xfe && t[i + 3] == 0xe8) { L = va + i + 8 + (int64_t)rds32(t + i + 4); break; }
+    if (!L || func_of(im, L) != L) { snprintf(progress->evidence, sizeof progress->evidence, "the limit call is not found in the progress function"); return 0; }
+    progress->ok = limit->ok = 1; progress->value = P; limit->value = L;
+    snprintf(progress->evidence, sizeof progress->evidence, "progress 0x%llx before the report line at 0x%llx", (unsigned long long)P, (unsigned long long)(va + ref));
+    snprintf(limit->evidence, sizeof limit->evidence, "first call of the progress function");
+    return 1;
+}
