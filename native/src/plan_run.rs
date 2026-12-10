@@ -3102,7 +3102,11 @@ impl State {
                 }
             }
             // D15b: what the move's hold took off which standing order, per division
-            if let Some((army, _, _, _)) = &named_move {
+            // (a temporary army's move takes nothing off an order of its own: D17)
+            let temp_move = named_move
+                .as_ref()
+                .is_some_and(|m| self.oblige.temp_armies.values().any(|t| t.name == m.0));
+            if let (Some((army, _, _, _)), false) = (&named_move, temp_move) {
                 for o in list(&self.last_answer["unassigned"], "orders") {
                     let Some(order) = o["order"].as_i64() else {
                         continue;
@@ -6563,10 +6567,17 @@ fn reassign_held(
         // (a detachment sent to a lost or threatened state is held too: as live, its hold
         // move's answer unassigns it, and putting it back in the same tick undid the move, a
         // pair sent again each tick)
+        // (a division in a temporary army, D17, is not its home army's to put back on an
+        // order: it goes home by the detach that ends that army)
         let held = state.oblige.strikers.contains_key(d)
             || state.oblige.screens.contains_key(d)
             || state.oblige.garrison.contains_key(d)
-            || state.oblige.detached.contains_key(d);
+            || state.oblige.detached.contains_key(d)
+            || state
+                .oblige
+                .temp_armies
+                .values()
+                .any(|t| t.home.values().any(|h| h.contains(d)));
         if !held {
             back.entry((army.clone(), *order))
                 .or_default()
@@ -7621,6 +7632,8 @@ fn detach_to_temp(
                 if let Some(x) = state.oblige.sent_to.get_mut(id) {
                     x.army = name.clone();
                 }
+                // its home army's order is no longer its own to go back on
+                state.oblige.unassigned.remove(id);
             }
             done.extend(ids);
         }
@@ -7662,6 +7675,174 @@ fn front_temp(
         }
     ));
     Ok(())
+}
+
+/// ITEM 4 A LOST POSITION (coordinator 9, 07:47; w24c on the 1940 save: ten days, 0 retaken, 0
+/// lost, 19 own states held and detachments of two to five divisions sent again and again): the
+/// force every lost group needs (`force_needed` on its enemy counted; a group with none counted
+/// a detachment a state) against what every army can give (its divisions in no executing
+/// offensive and in no battle, less what its front keeps, `army_keeps`). When the need is the
+/// larger, the groups are funded strictly in order (the capital's group, then those on the
+/// capital's land, then the rest; the smaller need first within a rank): the first group the
+/// rest does not cover takes what is left, and a group after it is held: no order, the line
+/// returned. The finding and its wake
+/// (`own_soil_position`, with the numbers, the funded and held groups and the holding rule) are
+/// said once, again only when the states lost or the groups funded change. The same holds when
+/// the force could be given but a whole attack window (`obliged.attack_window_days`) since the
+/// position was first judged retook no state (w24c: ten days, 0 retaken): then only the first
+/// group in that order keeps attacking. None: the position can be restored (or this group is
+/// funded).
+#[allow(clippy::too_many_arguments)]
+fn judge_position(
+    state: &mut State,
+    plan: &Value,
+    r: &SoilReads<'_>,
+    held: &[i64],
+    adj: &HashMap<i64, HashSet<i64>>,
+    group: &[i64],
+    supply: &Value,
+    busy: &HashSet<String>,
+    now: GameHour,
+) -> Option<String> {
+    let groups = plan_oblige::lost_groups(held, adj);
+    // (no division rows: nothing to judge the force by)
+    if groups.len() < 2 || list(supply, "divisions").is_empty() {
+        state.oblige.position = None;
+        return None;
+    }
+    let need_of = |g: &[i64]| -> (f64, f64) {
+        let counted: f64 = g
+            .iter()
+            .filter_map(|s| plan_oblige::enemy_counted(r.wars, *s))
+            .sum::<f64>()
+            + 0.0;
+        let need = if counted > 0.0 {
+            plan_oblige::force_needed(plan, counted, 0)
+        } else {
+            (DETACHMENT * g.len()) as f64
+        };
+        (counted, need)
+    };
+    let mut give = 0usize;
+    let mut kept = 0usize;
+    let mut rules: Vec<String> = Vec::new();
+    for a in list(r.roster, "armies") {
+        let name = text(&a["army"]);
+        let free = list(supply, "divisions")
+            .iter()
+            .filter(|d| d["army"].as_str() == Some(name))
+            .filter(|d| !d["id"].as_str().is_some_and(|i| busy.contains(i)))
+            .count();
+        if free == 0 {
+            continue;
+        }
+        let (keep, rule) = plan_oblige::army_keeps(plan, r.wars, supply, name, held);
+        let keep = keep.min(free);
+        kept += keep;
+        give += free - keep;
+        if keep > 0 && rules.len() < 6 {
+            rules.push(rule);
+        }
+    }
+    let land = &r.wars["capital_land"];
+    let capital = land["capital_state"].as_i64();
+    let on_land: Vec<i64> = ints(&land["states"]);
+    let rank = |g: &[i64]| -> u8 {
+        if g.iter().any(|s| Some(*s) == capital) {
+            0
+        } else if g.iter().any(|s| on_land.contains(s)) {
+            1
+        } else {
+            2
+        }
+    };
+    let mut order: Vec<(u8, f64, f64, Vec<i64>)> = groups
+        .iter()
+        .map(|g| {
+            let (c, n) = need_of(g);
+            (rank(g), n, c, g.clone())
+        })
+        .collect();
+    let total_need: f64 = order.iter().map(|x| x.1).sum();
+    let total_counted: f64 = order.iter().map(|x| x.2).sum();
+    // the evidence: since the position was first judged (again after any state retaken), an
+    // attack window (`obliged.attack_window_days`) without one state retaken
+    let lost = held.len();
+    let first = match state.oblige.position {
+        Some((at, then)) if lost >= then => (at, then),
+        _ => (now, lost),
+    };
+    state.oblige.position = Some(first);
+    let stuck = now - first.0 >= plan_oblige::attack_window(plan);
+    let short = total_need > give as f64;
+    if !short && !stuck {
+        return None;
+    }
+    order.sort_by(|x, y| x.0.cmp(&y.0).then(x.1.total_cmp(&y.1)));
+    // strictly in order: the first group the rest does not cover takes what is left (a
+    // capital's group short of its need still has the force first) and those after it are held
+    let mut left = give as f64;
+    let mut funded: Vec<Vec<i64>> = Vec::new();
+    let mut beyond: Vec<Vec<i64>> = Vec::new();
+    let mut spent = false;
+    for (_, n, _, g) in order {
+        // (no state retaken in a whole window: only the first group keeps attacking)
+        if stuck && !funded.is_empty() {
+            spent = true;
+        }
+        if spent {
+            beyond.push(g);
+        } else {
+            if n > left {
+                spent = true;
+            }
+            left = (left - n).max(0.0);
+            funded.push(g);
+        }
+    }
+    if beyond.is_empty() {
+        return None;
+    }
+    let days = (now - first.0) as f64 / 24.0;
+    let said = format!(
+        "position beyond restoring: {lost} own states lost in {} groups ({} when first judged \
+         {days:.1} game days ago, {} retaken since); {total_counted:.0} enemy divisions counted \
+         on them need {total_need:.0} of ours{}; every army can give {give} past what its front \
+         keeps ({kept} kept: {}); the force goes to {funded:?} (the capital's first), \
+         {beyond:?} held without attacks until the force, the count or the ground changes",
+        groups.len(),
+        first.1,
+        first.1.saturating_sub(lost),
+        if short {
+            String::new()
+        } else {
+            " (it could be given, but no state was retaken in the attack window)".to_string()
+        },
+        if rules.is_empty() {
+            "no front to keep".to_string()
+        } else {
+            rules.join("; ")
+        }
+    );
+    let key = (lost, funded.len());
+    if state.oblige.position_said.is_none_or(|p| (p.0, p.1) != key) {
+        state.oblige.position_said = Some((key.0, key.1, now));
+        state
+            .gave_up
+            .push(json!({"code": "wake_player", "rule": "own_soil_position",
+            "reason": format!("obliged:position:{lost}:{}", funded.len()), "message": said.clone(),
+            "evidence": {"lost": lost, "groups": groups.len(), "counted": total_counted,
+                "needed": total_need, "can_give": give, "kept": kept, "funded": funded,
+                "held": beyond, "first_judged": first.0, "lost_then": first.1, "hour": now}}));
+    }
+    if beyond.iter().any(|g| g.iter().any(|s| group.contains(s))) {
+        Some(format!(
+            "own soil {}: held: {said}",
+            group.first().copied().unwrap_or(0)
+        ))
+    } else {
+        None
+    }
 }
 
 /// F58 (b) HOLD ROUTE (coordinator 9, 07:00): how own-soil divisions are kept where they were
@@ -9879,6 +10060,11 @@ fn retake(
     let contact_p = plan_oblige::contact_provinces(&graph, &group);
     // F41: divisions in combat or held by an offensive are taken by no detachment or strike
     let busy = plan_oblige::busy_divisions(&supply, r.roster);
+    // ITEM 4: a position the whole force cannot restore is said once, and the groups beyond
+    // what it can give get no small attempts
+    if let Some(line) = judge_position(state, plan, r, &held, &adj, &group, &supply, &busy, now) {
+        return Ok(Soil::Nothing(Some(line)));
+    }
     let in_contact = plan_oblige::reachable(&Value::Null, &supply, &contact_p, &near);
     let own_near: Vec<i64> = near
         .iter()

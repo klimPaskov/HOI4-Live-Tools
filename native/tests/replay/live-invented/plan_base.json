@@ -1,0 +1,10 @@
+{
+ "war": {
+  "me": "AAA",
+  "enemies": [
+   "BBB",
+   "CCC"
+  ]
+ },
+ "obliged": {}
+}

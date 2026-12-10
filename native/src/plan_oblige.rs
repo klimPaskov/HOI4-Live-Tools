@@ -402,6 +402,10 @@ pub(super) struct Oblige {
     /// D17: each lost group's temporary army (by its lost state): its name and, per home army,
     /// the divisions detached into it (returned when the state is ours again)
     pub(super) temp_armies: HashMap<i64, TempArmy>,
+    /// ITEM 4: a position beyond restoring: (first judged, states lost then), and the
+    /// (states lost, groups funded) last said with its hour
+    pub(super) position: Option<(GameHour, usize)>,
+    pub(super) position_said: Option<(usize, usize, GameHour)>,
     /// F53: each lost state whose strike's readiness was last judged, and when
     pub(super) ready_said: HashMap<i64, GameHour>,
     /// L1 sequel: each strike state that is ours again and its strike's (army, division), for

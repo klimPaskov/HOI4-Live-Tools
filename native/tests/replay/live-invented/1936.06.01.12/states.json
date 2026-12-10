@@ -1,0 +1,202 @@
+{
+ "tag": "AAA",
+ "states": [
+  {
+   "state_id": 4001,
+   "name": "Capital",
+   "owner": "AAA",
+   "controller": "BBB",
+   "provinces": [
+    {
+     "province": 2011,
+     "controller": "BBB",
+     "x": 20,
+     "z": 20,
+     "victory_points": 20.0
+    },
+    {
+     "province": 2012,
+     "controller": "BBB",
+     "x": 10,
+     "z": 30
+    }
+   ],
+   "provinces_held_by_others": [],
+   "region": 7,
+   "x": 15.0,
+   "z": 25.0
+  },
+  {
+   "state_id": 4002,
+   "name": "Twin Rivers",
+   "owner": "AAA",
+   "controller": "CCC",
+   "provinces": [
+    {
+     "province": 2021,
+     "controller": "BBB",
+     "x": 30,
+     "z": 0,
+     "victory_points": 10.0
+    },
+    {
+     "province": 2022,
+     "controller": "CCC",
+     "x": 40,
+     "z": -10,
+     "victory_points": 5.0
+    },
+    {
+     "province": 2023,
+     "controller": "CCC",
+     "x": 40,
+     "z": 0
+    },
+    {
+     "province": 2024,
+     "controller": "AAA",
+     "x": 40,
+     "z": 10
+    }
+   ],
+   "provinces_held_by_others": [],
+   "region": 7,
+   "x": 37.5,
+   "z": 0.0
+  },
+  {
+   "state_id": 4003,
+   "name": "Plains",
+   "owner": "AAA",
+   "controller": "CCC",
+   "provinces": [
+    {
+     "province": 2031,
+     "controller": "CCC",
+     "x": 50,
+     "z": 10
+    },
+    {
+     "province": 2032,
+     "controller": "CCC",
+     "x": 60,
+     "z": 10
+    },
+    {
+     "province": 2033,
+     "controller": "AAA",
+     "x": 60,
+     "z": 20
+    }
+   ],
+   "provinces_held_by_others": [],
+   "region": 7,
+   "x": 56.666666666666664,
+   "z": 13.333333333333334
+  },
+  {
+   "state_id": 4004,
+   "name": "Isle",
+   "owner": "AAA",
+   "controller": "CCC",
+   "provinces": [
+    {
+     "province": 2041,
+     "controller": "CCC",
+     "x": 30,
+     "z": 60,
+     "victory_points": 8.0
+    },
+    {
+     "province": 2042,
+     "controller": "AAA",
+     "x": 40,
+     "z": 60
+    }
+   ],
+   "provinces_held_by_others": [],
+   "region": 7,
+   "x": 35.0,
+   "z": 60.0
+  },
+  {
+   "state_id": 4005,
+   "name": "Home",
+   "owner": "AAA",
+   "controller": "AAA",
+   "provinces": [
+    {
+     "province": 2051,
+     "controller": "AAA",
+     "x": 0,
+     "z": 0
+    },
+    {
+     "province": 2052,
+     "controller": "AAA",
+     "x": 10,
+     "z": 0
+    },
+    {
+     "province": 2053,
+     "controller": "AAA",
+     "x": 20,
+     "z": 0
+    }
+   ],
+   "provinces_held_by_others": [],
+   "region": 7,
+   "x": 10.0,
+   "z": 0.0
+  },
+  {
+   "state_id": 4007,
+   "name": "East March",
+   "owner": "AAA",
+   "controller": "AAA",
+   "provinces": [
+    {
+     "province": 2071,
+     "controller": "AAA",
+     "x": 20,
+     "z": -10
+    },
+    {
+     "province": 2072,
+     "controller": "AAA",
+     "x": 30,
+     "z": -10
+    }
+   ],
+   "provinces_held_by_others": [],
+   "region": 7,
+   "x": 25.0,
+   "z": -10.0
+  },
+  {
+   "state_id": 4008,
+   "name": "North March",
+   "owner": "AAA",
+   "controller": "AAA",
+   "provinces": [
+    {
+     "province": 2081,
+     "controller": "AAA",
+     "x": 0,
+     "z": 10
+    },
+    {
+     "province": 2082,
+     "controller": "AAA",
+     "x": 10,
+     "z": 20
+    }
+   ],
+   "provinces_held_by_others": [],
+   "region": 7,
+   "x": 5.0,
+   "z": 15.0
+  }
+ ],
+ "note": "invented map (coordinator 9, 07:47 item 3): no real tag, state or province"
+}

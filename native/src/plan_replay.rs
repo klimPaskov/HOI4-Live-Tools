@@ -2721,6 +2721,86 @@ mod gate {
             .push(("hoi4_province_graph".into(), json!({}), g));
     }
 
+    /// ITEM 4 A LOST POSITION (coordinator 9, 07:47 and 08:24; w24c on the 1940 save: ten days
+    /// gave 0 retaken and 0 lost; 19 own states held, 505 player rows, detachments of two to
+    /// five divisions sent again and again onto 5, 188 and 763): when the enemy counted on all
+    /// lost groups needs more than every army can give past what its front keeps, or a whole
+    /// attack window retook no state, the executor says so ONCE: one finding and wake
+    /// (own_soil_position) with the numbers (states lost then and now, groups, enemy counted,
+    /// needed, can give, kept by the holding rule) and which groups the force goes to (the
+    /// capital's first); the groups beyond it get no order after it over the next game days,
+    /// and the finding is not said again while the numbers stand. Here nothing is retaken (the
+    /// replay's ground stands) over six game days.
+    #[test]
+    fn item4_a_position_beyond_restoring_is_one_finding_and_no_small_attempts() {
+        let (mut m, _, _) = ticks_filled(
+            "live-c9r-l0d/1940.09.01.01",
+            &|m: &mut Moment| {
+                l0d_setup(m);
+                counted(m);
+                monitor_cut(m);
+                m.tools.as_live.set(true);
+            },
+            0,
+            LIVE_L0D_EVERY,
+        );
+        let mut said_at = None;
+        for _ in 0..6 {
+            m.now += DAY;
+            let n = m.tools.acts.borrow().len();
+            m.ticks(0, LIVE_L0D_EVERY);
+            if said_at.is_none()
+                && m.state
+                    .gave_up
+                    .iter()
+                    .any(|w| w["rule"] == json!("own_soil_position"))
+            {
+                said_at = Some(m.tools.acts.borrow().len().max(n));
+            }
+        }
+        let wakes: Vec<&Value> = m
+            .state
+            .gave_up
+            .iter()
+            .filter(|w| w["rule"] == json!("own_soil_position"))
+            .collect();
+        let held_groups: Vec<i64> = wakes
+            .first()
+            .map(|w| {
+                w["evidence"]["held"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .flat_map(ints)
+                    .collect()
+            })
+            .unwrap_or_default();
+        let ordered_beyond: Vec<Value> = m.tools.acts.borrow()[said_at.unwrap_or(0)..]
+            .iter()
+            .filter(|(t, a)| {
+                ["hoi4_army_move", "hoi4_army_front", "hoi4_army_offensive"].contains(&t.as_str())
+                    && a["state_id"]
+                        .as_i64()
+                        .is_some_and(|s| held_groups.contains(&s))
+            })
+            .map(|(_, a)| a.clone())
+            .collect();
+        let msg = wakes
+            .first()
+            .map(|w| text(&w["message"]).to_string())
+            .unwrap_or_default();
+        assert!(
+            wakes.len() == 1
+                && !held_groups.is_empty()
+                && ordered_beyond.is_empty()
+                && msg.contains("need")
+                && msg.contains("can give")
+                && msg.contains("keep"),
+            "{} wakes; held {held_groups:?}; ordered beyond {ordered_beyond:?}\n{msg}",
+            wakes.len()
+        );
+    }
+
     /// F26: the wars reads as the bridge's `enemy_divisions` will give them: each enemy-held own
     /// state's row carries a count (here the border spread, rounded), so the group is defended
     /// by a count, not an estimate.
@@ -2984,7 +3064,8 @@ mod gate {
     /// REDESIGN B, F26: an attack that takes no ground in its window is measured `failed` and is
     /// not repeated unchanged (the recorded game never changes: nothing is retaken): the quiet
     /// group (no count of enemy divisions) gets larger detachments in the reserve order, each a
-    /// move of named divisions (never a whole army), or the player is woken. Too little force
+    /// move of named divisions (never a whole army), or the player is woken (item 4: or the
+    /// position finding holds it). Too little force
     /// anywhere for a counted defence (a ratio no army list meets): the contact is held by a
     /// front without an offensive and the player is woken with the numbers.
     #[test]
@@ -3030,11 +3111,22 @@ mod gate {
                 .and_then(|s| s.parse::<i64>().ok())
                 .is_some_and(|s| quiet.contains(&s))
         });
+        // ITEM 4: a window without a state retaken may instead hold the quiet group by the
+        // position finding (the force goes to the capital's group first)
+        let held_by_position = m.state.gave_up.iter().any(|w| {
+            w["rule"] == json!("own_soil_position")
+                && w["evidence"]["held"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .flat_map(ints)
+                    .any(|s| quiet.contains(&s))
+        });
         let failed = m.outcomes().iter().any(|o| {
             text(&o["id"]).starts_with("attack:") && text(&o["closed"]) == plan_oblige::FAILED
         });
         assert!(
-            failed && whole == 0 && (after > before || woke_for_force),
+            failed && whole == 0 && (after > before || woke_for_force || held_by_position),
             "failed row {failed}; whole-army moves {whole}; divisions sent into {quiet:?} in the \
              first window {before}, after it {after}; force wake {woke_for_force}\n{}\n{}\n{}",
             lines.join("\n"),
@@ -3609,7 +3701,9 @@ mod gate {
     /// out until day 9.6, the duties waited as player offers; F32: the landing on 763 was first
     /// answered at day 2.9): on every w16 bed each lost group gets its first attacking order
     /// in the first tick that acts on own soil, the executor's default at once (the player is
-    /// woken with what it did and may override afterwards); no offer that waits.
+    /// woken with what it did and may override afterwards); no offer that waits. A group the
+    /// position finding holds (item 4: the whole force goes to groups before it) is answered
+    /// by that finding.
     #[test]
     fn d11_every_lost_group_gets_its_default_order_at_the_first_tick() {
         let mut report = Vec::new();
@@ -3621,8 +3715,27 @@ mod gate {
         ] {
             let (m, firsts) = w16_first_orders(date, 2 * DAY);
             let start = m.marks.first().map_or(m.now, |x| x.0);
+            // ITEM 4: a group held by the position finding (the force goes elsewhere first) is
+            // answered by that finding
+            let held_by_position: Vec<i64> = m
+                .state
+                .gave_up
+                .iter()
+                .filter(|w| w["rule"] == json!("own_soil_position"))
+                .flat_map(|w| {
+                    w["evidence"]["held"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .flat_map(ints)
+                        .collect::<Vec<_>>()
+                })
+                .collect();
             for (g, at) in &firsts {
                 report.push(format!("{date} {g:?}: {:?}", at.map(|h| h - start)));
+                if g.iter().any(|s| held_by_position.contains(s)) {
+                    continue;
+                }
                 if at.is_none_or(|h| h > start) {
                     late.push(format!("{date} {g:?}"));
                 }
@@ -6696,6 +6809,8 @@ mod gate {
     /// 4003 is lost with no victory point, 4004 is an island reachable only by sea, 4005 is ours
     /// (our armies stand there, bordering BBB's 4010 and CCC's 4011), 4006 is lost with an
     /// ally's troops holding one of its provinces.
+    const INVENTED: &str = "live-invented/1936.06.01.12";
+
     fn invented() -> Value {
         json!({
             "wars": {
@@ -6742,6 +6857,511 @@ mod gate {
                     "path": null, "path_missing": "no land path from any division (another landmass: by sea)",
                     "reachable_count": 0, "unplaced": 0}]}]}
         })
+    }
+
+    /// The invented map's moment with only `lost` of its lost states (4001, 4002, 4003) still
+    /// lost: the others ours again (their provinces, the war read's rows, the monitor's issues);
+    /// orders answered as live.
+    fn inv_lost(m: &mut Moment, lost: &[i64]) {
+        m.tools.as_live.set(true);
+        let mine = m.tools.tag.clone();
+        for (t, _, body) in m.tools.reads.iter_mut() {
+            if t == "hoi4_wars" {
+                if let Some(rows) = body["occupied_own_states"].as_array_mut() {
+                    rows.retain(|r| r["state_id"].as_i64().is_some_and(|x| lost.contains(&x)));
+                }
+            }
+        }
+        for r in m.tools.states["states"]
+            .as_array_mut()
+            .into_iter()
+            .flatten()
+        {
+            let id = r["state_id"].as_i64().unwrap_or(0);
+            if [4001, 4002, 4003, 4004].contains(&id) && !lost.contains(&id) {
+                r["controller"] = json!(mine);
+                for p in r["provinces"].as_array_mut().into_iter().flatten() {
+                    p["controller"] = json!(mine);
+                }
+            }
+        }
+        m.state.issues.open.retain(|i| {
+            !text(&i["key"]).starts_with("own_state_enemy_held:")
+                || text(&i["key"])
+                    .rsplit(':')
+                    .next()
+                    .and_then(|x| x.parse::<i64>().ok())
+                    .is_some_and(|x| lost.contains(&x))
+        });
+    }
+
+    /// The orders of `acts[from..]`.
+    fn acts_from(m: &Moment, from: usize) -> Vec<(String, Value)> {
+        m.tools.acts.borrow()[from..].to_vec()
+    }
+
+    /// Every division row of `ids`: standing on `p` in `st`, out of battle, not moving.
+    fn stand(m: &mut Moment, ids: &[String], p: i64, st: i64) {
+        set_rows(m, &|d: &mut Value| {
+            if ids.contains(&text(&d["id"]).to_string()) {
+                d["province_id"] = json!(p);
+                d["state_id"] = json!(st);
+                d["moving_to"] = Value::Null;
+                d["in_combat"] = json!(false);
+            }
+        });
+    }
+
+    /// `st` of the invented map lost to `tag` with `n` enemy divisions (war read, provinces).
+    fn inv_lose(m: &mut Moment, st: i64, tag: &str, n: f64) {
+        for (t, _, body) in m.tools.reads.iter_mut() {
+            if t == "hoi4_wars" {
+                if let Some(rows) = body["occupied_own_states"].as_array_mut() {
+                    rows.retain(|r| r["state_id"] != json!(st));
+                    rows.push(
+                        json!({"state_id": st, "controller": tag, "enemy_divisions": n,
+                        "own_divisions": 0}),
+                    );
+                }
+            }
+        }
+        for r in m.tools.states["states"]
+            .as_array_mut()
+            .into_iter()
+            .flatten()
+        {
+            if r["state_id"] == json!(st) {
+                r["controller"] = json!(tag);
+                for p in r["provinces"].as_array_mut().into_iter().flatten() {
+                    p["controller"] = json!(tag);
+                }
+            }
+        }
+    }
+
+    /// `st` of the invented map ours again.
+    fn inv_regain(m: &mut Moment, st: i64) {
+        let mine = m.tools.tag.clone();
+        for (t, _, body) in m.tools.reads.iter_mut() {
+            if t == "hoi4_wars" {
+                if let Some(rows) = body["occupied_own_states"].as_array_mut() {
+                    rows.retain(|r| r["state_id"] != json!(st));
+                }
+            }
+        }
+        for r in m.tools.states["states"]
+            .as_array_mut()
+            .into_iter()
+            .flatten()
+        {
+            if r["state_id"] == json!(st) {
+                r["controller"] = json!(mine);
+                for p in r["provinces"].as_array_mut().into_iter().flatten() {
+                    p["controller"] = json!(mine);
+                }
+            }
+        }
+    }
+
+    /// ITEM 3 (coordinator 9, 07:47): the own-soil chain on the invented map (AAA; BBB and CCC
+    /// at war with us; nothing named from the German beds), 4002 alone lost (victory point
+    /// 2021): the strike commits its need from the armies whose order does not retake (First,
+    /// a front; Third, none), never from Second (an area defence) while they suffice; each
+    /// army attacks from its own direction over own ground (First from 2053); the empty own
+    /// state 4007 beside the lost ground gets a screen by move from an army that does not
+    /// retake, recorded as 4002's.
+    #[test]
+    fn invented_chain_first_tick_sources_directions_and_screen() {
+        let (m, _, errors) = ticks_filled(INVENTED, &|m| inv_lost(m, &[4002]), 0, LIVE_L0D_EVERY);
+        let line = m
+            .state
+            .oblige
+            .issued
+            .get(&4002)
+            .cloned()
+            .unwrap_or_default();
+        let struck: Vec<&String> = m
+            .state
+            .oblige
+            .strikers
+            .iter()
+            .filter(|(_, t)| **t == 4002)
+            .map(|(d, _)| d)
+            .collect();
+        let from_second = struck.iter().any(|d| d.starts_with('s'));
+        let screen = m.tools.sent("hoi4_army_move").into_iter().any(|a| {
+            a["state_id"] == json!(4007)
+                && a["army"] != json!("Second")
+                && strings(&a, "divisions")
+                    .iter()
+                    .all(|d| m.state.oblige.screens.get(d.as_str()) == Some(&4002))
+        });
+        assert!(
+            errors.is_empty()
+                && struck.len() >= 6
+                && !from_second
+                && line.contains("First attacks 2021 from [2053]")
+                && screen,
+            "{errors:?}; struck {struck:?}; screen {screen}\n{line}\n{}",
+            m.acts_said()
+        );
+    }
+
+    /// ITEM 3: the invented map with only Second (an area defence) free: its screens go by
+    /// detach into 4002's temporary army, fronted once on 4002; its strike divisions
+    /// that stand in 4002 while it is lost join that army (no second front); when 4002 is ours
+    /// again each goes back to Second by a detach into it and the temporary army ends; none is
+    /// put back on an order by an assign.
+    #[test]
+    fn invented_chain_area_defence_containment_holders_and_return() {
+        let (mut m, _, _) = ticks_filled(
+            INVENTED,
+            &|m| {
+                inv_lost(m, &[4002]);
+                busy_but(m, &["Second"]);
+            },
+            0,
+            LIVE_L0D_EVERY,
+        );
+        let temp = m
+            .state
+            .oblige
+            .temp_armies
+            .get(&4002)
+            .cloned()
+            .unwrap_or_default();
+        let into_first = m.state.oblige.screened_into.clone();
+        // (Second gives 2 past the strike: both screen the capital's state 4001, the empty own
+        // state bordering 2021 with the more victory points; 4007 is then short, a finding)
+        let screened = !into_first.is_empty()
+            && into_first.values().all(|t| *t == 4002)
+            && !temp.name.is_empty()
+            && m.tools.sent("hoi4_army_move").iter().all(|a| {
+                a["army"] != json!("Second")
+                    || !strings(a, "divisions")
+                        .iter()
+                        .any(|d| m.state.oblige.screens.contains_key(d.as_str()))
+            });
+        let struck: Vec<String> = m
+            .state
+            .oblige
+            .strikers
+            .iter()
+            .filter(|(_, t)| **t == 4002)
+            .map(|(d, _)| d.clone())
+            .collect();
+        stand(&mut m, &struck, 2024, 4002);
+        m.now += DAY;
+        m.ticks(0, LIVE_L0D_EVERY);
+        let t2 = m
+            .state
+            .oblige
+            .temp_armies
+            .get(&4002)
+            .cloned()
+            .unwrap_or_default();
+        let held = !struck.is_empty()
+            && struck
+                .iter()
+                .all(|d| t2.home.get("Second").is_some_and(|h| h.contains(d)));
+        let fronts = m
+            .tools
+            .sent("hoi4_army_front")
+            .iter()
+            .filter(|a| a["army"] == json!(temp.name))
+            .count();
+        inv_regain(&mut m, 4002);
+        let n = m.tools.acts.borrow().len();
+        m.now += DAY;
+        m.ticks(0, LIVE_L0D_EVERY);
+        let back: Vec<String> = acts_from(&m, n)
+            .iter()
+            .filter(|(t, a)| {
+                t == "hoi4_army_detach"
+                    && a["army"] == json!(temp.name)
+                    && a["into"] == json!("Second")
+            })
+            .flat_map(|(_, a)| strings(a, "divisions"))
+            .collect();
+        let returned = struck.iter().all(|d| back.contains(d))
+            && !m.state.oblige.temp_armies.contains_key(&4002);
+        // (a division of the temporary army is put back on no order: the home army's own area
+        // defence takes it when it is home; the as-live answers once sent "Army 1" an assign
+        // onto Second's order 21)
+        let assigned = m.tools.sent("hoi4_army_plan").iter().any(|a| {
+            a["assign"].is_object()
+                && strings(&a["assign"], "divisions")
+                    .iter()
+                    .any(|d| struck.contains(d))
+        });
+        assert!(
+            screened && held && fronts == 1 && returned && !assigned,
+            "assigned {assigned}; screened {screened} ({into_first:?}, {:?}); held {held} ({struck:?} in {t2:?}); fronts {fronts}; returned \
+             {returned} ({back:?})\n{}",
+            m.state.oblige.screened_into,
+            m.acts_said()
+        );
+    }
+
+    /// ITEM 3: the sequel on the invented map: Second (an area defence) strikes 4002; the
+    /// capital's state 4001 is lost meanwhile; when 4002 is ours again the strike's divisions
+    /// strike on into 4001 as the temporary army, fronted on 4001, onto its victory point 2011.
+    #[test]
+    fn invented_chain_sequel_goes_on_as_the_temporary_army() {
+        let (mut m, _, _) = ticks_filled(
+            INVENTED,
+            &|m| {
+                inv_lost(m, &[4002]);
+                busy_but(m, &["Second"]);
+            },
+            0,
+            LIVE_L0D_EVERY,
+        );
+        let struck: Vec<String> = m
+            .state
+            .oblige
+            .strikers
+            .iter()
+            .filter(|(_, t)| **t == 4002)
+            .map(|(d, _)| d.clone())
+            .collect();
+        inv_lose(&mut m, 4001, "BBB", 2.0);
+        stand(&mut m, &struck, 2021, 4002);
+        m.now += DAY;
+        m.ticks(0, LIVE_L0D_EVERY);
+        inv_regain(&mut m, 4002);
+        let n = m.tools.acts.borrow().len();
+        m.now += DAY;
+        m.ticks(0, LIVE_L0D_EVERY);
+        let later = acts_from(&m, n);
+        let temp = m
+            .state
+            .oblige
+            .temp_armies
+            .get(&4001)
+            .cloned()
+            .unwrap_or_default();
+        let on: Vec<String> = later
+            .iter()
+            .filter(|(t, a)| {
+                t == "hoi4_army_move"
+                    && a["state_id"] == json!(4001)
+                    && a["army"] == json!(temp.name)
+            })
+            .flat_map(|(_, a)| strings(a, "divisions"))
+            .collect();
+        let fronted = later.iter().any(|(t, a)| {
+            t == "hoi4_army_front" && a["army"] == json!(temp.name) && a["state_id"] == json!(4001)
+        });
+        assert!(
+            !struck.is_empty()
+                && !temp.name.is_empty()
+                && struck.iter().all(|d| on.contains(d))
+                && fronted,
+            "struck {struck:?}; temp {temp:?}; on 4001 {on:?}; fronted {fronted}\n{}",
+            m.acts_said()
+        );
+    }
+
+    /// ITEM 3: stall handling on the invented map: First's strike divisions (a front: nothing
+    /// takes them back) stand on 2053 heading for 2021, neither fighting nor coming nearer:
+    /// after a game day one re-send, after another a strike_stalled finding, then nothing.
+    #[test]
+    fn invented_chain_a_stalled_strike_is_resent_once_then_a_finding() {
+        let (mut m, _, _) = ticks_filled(
+            INVENTED,
+            &|m| {
+                inv_lost(m, &[4002]);
+                busy_but(m, &["First"]);
+                m.plan["obliged"]["staging_hours"] = json!(0);
+            },
+            0,
+            LIVE_L0D_EVERY,
+        );
+        let struck: Vec<String> = m
+            .state
+            .oblige
+            .strikers
+            .iter()
+            .filter(|(_, t)| **t == 4002)
+            .map(|(d, _)| d.clone())
+            .collect();
+        let mut again = Vec::new();
+        for _ in 0..5 {
+            set_rows(&mut m, &|d: &mut Value| {
+                if struck.contains(&text(&d["id"]).to_string()) {
+                    d["province_id"] = json!(2053);
+                    d["state_id"] = json!(4005);
+                    d["moving_to"] = json!(2021);
+                    d["in_combat"] = json!(false);
+                }
+            });
+            let n = m.tools.acts.borrow().len();
+            m.now += DAY;
+            m.ticks(0, LIVE_L0D_EVERY);
+            again.push(
+                acts_from(&m, n)
+                    .iter()
+                    .filter(|(t, a)| {
+                        t == "hoi4_army_move"
+                            && strings(a, "divisions").iter().any(|d| struck.contains(d))
+                    })
+                    .count(),
+            );
+        }
+        let stalled = m
+            .outcomes()
+            .iter()
+            .filter(|r| r["closed"] == json!("strike_stalled"))
+            .count();
+        assert!(
+            !struck.is_empty() && again.iter().sum::<usize>() == 1 && stalled == 1,
+            "struck {struck:?}; again {again:?}; stalled {stalled}\n{}",
+            m.acts_said()
+        );
+    }
+
+    /// ITEM 3: air on the invented map: the strike on 4002 borrows a wing the plan's air
+    /// section claims at a lower priority over a quiet region; an air mission whose answer's
+    /// reach shows no wing in range and no base to rebase to is the no-base finding and is not
+    /// posted again within the game day.
+    #[test]
+    fn invented_chain_air_borrowing_and_the_no_base_finding() {
+        let setup = |m: &mut Moment| {
+            inv_lost(m, &[4002]);
+            m.plan["air_plan"] = json!([{"wing": "Wing B", "mission": "cas", "region": 9}]);
+            for (t, _, body) in m.tools.reads.iter_mut() {
+                if t == "hoi4_air" {
+                    *body = json!({"wings": [{"wing": "Wing B", "aircraft_type": "cas_equipment_1",
+                        "aircraft": 40, "region": {"id": 9}, "missions": ["cas"]}]});
+                }
+            }
+        };
+        // (the strike's air goes with its staging step, the tick after the decision)
+        let (mut lent, _, _) = ticks_filled(INVENTED, &setup, 0, LIVE_L0D_EVERY);
+        lent.now += LIVE_L0D_EVERY;
+        lent.ticks(0, LIVE_L0D_EVERY);
+        let borrowed = lent.outcomes().iter().any(|r| {
+            text(&r["reason"]).contains("borrowed") && text(&r["reason"]).contains("Wing B")
+        }) || lent
+            .state
+            .oblige
+            .staged
+            .get(&4002)
+            .is_some_and(|s| s.borrowed.iter().any(|b| b.0 == "Wing B"));
+        let (mut m, _, _) = ticks_filled(
+            INVENTED,
+            &|m| {
+                setup(m);
+                m.tools.answers.borrow_mut().insert(
+                    "hoi4_air_mission".into(),
+                    vec![json!({"receipt": {"status": "Verified"},
+                        "reach": {"region_id": 9, "in_range": [], "out_of_range": ["Wing B"],
+                            "rebase_to": [], "rebase_none": "no air base of ours in range",
+                            "bases_read": 2, "nearest_bases": []}})],
+                );
+            },
+            0,
+            LIVE_L0D_EVERY,
+        );
+        m.now += LIVE_L0D_EVERY;
+        m.ticks(0, LIVE_L0D_EVERY);
+        let posted = m.tools.sent("hoi4_air_mission").len();
+        m.now += LIVE_L0D_EVERY;
+        m.ticks(0, LIVE_L0D_EVERY);
+        let again = m.tools.sent("hoi4_air_mission").len() - posted;
+        let found = m
+            .outcomes()
+            .iter()
+            .any(|r| text(&r["effect"]).contains("cas over 4002: no base in range"));
+        assert!(
+            borrowed && posted >= 1 && again == 0 && found,
+            "borrowed {borrowed}; posted {posted}; again {again}; found {found}\n{}",
+            m.acts_said()
+        );
+    }
+
+    /// ITEM 3: group addressing on the invented map: 4001, 4002 and 4003 lost as one group:
+    /// each army ordered gets one front on a state of the group, one offensive on the group's
+    /// deepest state and one execute (per-army fronts), and the area-defence army none.
+    #[test]
+    fn invented_chain_a_lost_group_is_addressed_per_army() {
+        let (m, _, _) = ticks_filled(
+            INVENTED,
+            &|m| inv_lost(m, &[4001, 4002, 4003]),
+            0,
+            LIVE_L0D_EVERY,
+        );
+        let group = [4001, 4002, 4003];
+        let mut by: BTreeMap<String, (usize, usize, usize)> = BTreeMap::new();
+        for (t, a) in m.tools.acts.borrow().iter() {
+            let e = by.entry(text(&a["army"]).to_string()).or_default();
+            let st = a["state_id"].as_i64().unwrap_or(0);
+            match t.as_str() {
+                "hoi4_army_front" if group.contains(&st) => e.0 += 1,
+                "hoi4_army_offensive" if group.contains(&st) => e.1 += 1,
+                "hoi4_army_plan" if a["execute"] == json!(true) => e.2 += 1,
+                _ => {}
+            }
+        }
+        by.retain(|_, v| *v != (0, 0, 0));
+        assert!(
+            !by.is_empty() && by.values().all(|v| *v == (1, 1, 1)) && !by.contains_key("Second"),
+            "{by:?}\n{}",
+            m.acts_said()
+        );
+    }
+
+    /// ITEM 3: a lost capital first: the capital's state 4001 and 4003 are lost as two groups
+    /// and only Third can give: the capital's strike gets Third's divisions; 4003 none of them.
+    #[test]
+    fn invented_chain_a_lost_capital_has_priority() {
+        let (m, _, _) = ticks_filled(
+            INVENTED,
+            &|m| {
+                inv_lost(m, &[4001, 4003]);
+                busy_but(m, &["Third"]);
+            },
+            0,
+            LIVE_L0D_EVERY,
+        );
+        let on = |st: i64| {
+            m.state
+                .oblige
+                .strikers
+                .iter()
+                .filter(|(d, t)| **t == st && d.starts_with('t'))
+                .count()
+        };
+        assert!(
+            on(4001) > 0 && on(4003) == 0,
+            "capital {} plains {}\n{:?}\n{}",
+            on(4001),
+            on(4003),
+            m.state.oblige.issued,
+            m.acts_said()
+        );
+    }
+
+    /// ITEM 3: sea relief on the invented map: the island 4004 is reached by no army over land
+    /// and we hold its port 2042: the largest free army is moved into the port (the game ships
+    /// it), the choice said "sea".
+    #[test]
+    fn invented_chain_an_island_is_relieved_by_sea_to_a_port_we_hold() {
+        let (m, _, _) = ticks_filled(INVENTED, &|m| inv_lost(m, &[4004]), 0, LIVE_L0D_EVERY);
+        let to_port = m
+            .tools
+            .sent("hoi4_army_move")
+            .iter()
+            .any(|a| a["province_id"] == json!(2042) && a["state_id"] == json!(4004));
+        let said = m
+            .state
+            .oblige
+            .issued
+            .get(&4004)
+            .cloned()
+            .unwrap_or_default();
+        assert!(to_port, "{said}\n{:?}\n{}", m.state.gave_up, m.acts_said());
     }
 
     /// Invented map: two victory points held by two enemies are both the enemy's, the larger
