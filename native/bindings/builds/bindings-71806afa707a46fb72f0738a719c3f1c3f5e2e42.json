@@ -12,18 +12,18 @@
   "label": "linux-1.20.0.0"
  },
  "timing_seconds": {
-  "stage1": 4.0,
+  "stage1": 2.8,
   "stage2": 0.0
  },
  "stage2": "not run (no hook given)",
  "summary": {
-  "pinned": 801,
+  "pinned": 806,
   "missing": 19,
   "ambiguous": 48,
   "not_applicable": 7,
-  "total": 875,
-  "tools_supported": 109,
-  "tools_total": 160
+  "total": 880,
+  "tools_supported": 110,
+  "tools_total": 161
  },
  "waits_for_stage2": [],
  "bindings": {
@@ -2053,6 +2053,40 @@
    "verdict": "pinned",
    "evidence": "rtti 22CSetFleetLeaderCommand: 0x4472d78; pins rtti_at:22CSetFleetLeaderCommand, vtable_size_at_least",
    "offset": "0x4472d78",
+   "kind": "vtable"
+  },
+  "cmd.CSetGameSpeedCommand.auth": {
+   "value": "0x252ed30",
+   "verdict": "pinned",
+   "evidence": "slot(vtable=cmd.CSetGameSpeedCommand.vtable,slot=slot.command.auth): 0x252ed30; pins function_start",
+   "offset": "0x252ed30",
+   "kind": "function"
+  },
+  "cmd.CSetGameSpeedCommand.factory": {
+   "value": "0x252ffd0",
+   "verdict": "pinned",
+   "evidence": "symbol __ZN14CCommandHelperI20CSetGameSpeedCommandE18CommandRegistrator6CreateEv: none; referrers(target=cmd.CSetGameSpeedCommand.vtable): 0x252ffd0; pins function_start, reaches:cmd.CSetGameSpeedCommand.vtable",
+   "offset": "0x252ffd0",
+   "kind": "function"
+  },
+  "cmd.CSetGameSpeedCommand.type_id": {
+   "value": "12098",
+   "verdict": "pinned",
+   "evidence": "const_return(vtable=cmd.CSetGameSpeedCommand.vtable,slot=slot.command.type_id): 12098; pins range",
+   "kind": "type_id"
+  },
+  "cmd.CSetGameSpeedCommand.valid": {
+   "value": "0x252ee60",
+   "verdict": "pinned",
+   "evidence": "slot(vtable=cmd.CSetGameSpeedCommand.vtable,slot=slot.command.can_do): 0x252ee60; pins function_start",
+   "offset": "0x252ee60",
+   "kind": "function"
+  },
+  "cmd.CSetGameSpeedCommand.vtable": {
+   "value": "0x447d430",
+   "verdict": "pinned",
+   "evidence": "rtti 20CSetGameSpeedCommand: 0x447d430; pins rtti_at:20CSetGameSpeedCommand, vtable_size_at_least",
+   "offset": "0x447d430",
    "kind": "vtable"
   },
   "cmd.CSetIndustrialManufacturerCommand.auth": {
@@ -7219,6 +7253,11 @@
     "cmd.research.start.ctor"
    ]
   },
+  "command:set_game_speed": {
+   "supported": true,
+   "ids": 5,
+   "not_pinned": []
+  },
   "command:training.add_lines": {
    "supported": true,
    "ids": 7,
@@ -7557,10 +7596,10 @@
   "sources": [
    "linux-71806afa-to-8e7ff8b3.json"
   ],
-  "agree": 295,
+  "agree": 296,
   "disagree": [],
   "accepted_but_not_resolved": [],
-  "no_accepted_value": 580,
+  "no_accepted_value": 584,
   "accepted_rows": 214,
   "accepted_rows_bound": 212,
   "accepted_rows_not_bound": [

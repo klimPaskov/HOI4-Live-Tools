@@ -12,15 +12,15 @@
   "label": "1.20.1.0"
  },
  "timing_seconds": {
-  "stage1": 3.4,
+  "stage1": 2.9,
   "stage2": 0.0
  },
  "stage2": "not run (no hook given)",
  "summary": {
-  "pinned": 875,
-  "total": 875,
-  "tools_supported": 160,
-  "tools_total": 160
+  "pinned": 880,
+  "total": 880,
+  "tools_supported": 161,
+  "tools_total": 161
  },
  "waits_for_stage2": [],
  "bindings": {
@@ -2050,6 +2050,40 @@
    "verdict": "pinned",
    "evidence": "rtti 22CSetFleetLeaderCommand: 0x103519850; pins rtti_at:22CSetFleetLeaderCommand, vtable_size_at_least",
    "offset": "0x3519850",
+   "kind": "vtable"
+  },
+  "cmd.CSetGameSpeedCommand.auth": {
+   "value": "0x100b1c020",
+   "verdict": "pinned",
+   "evidence": "slot(vtable=cmd.CSetGameSpeedCommand.vtable,slot=slot.command.auth): 0x100b1c020; pins function_start",
+   "offset": "0xb1c020",
+   "kind": "function"
+  },
+  "cmd.CSetGameSpeedCommand.factory": {
+   "value": "0x100b1d130",
+   "verdict": "pinned",
+   "evidence": "symbol __ZN14CCommandHelperI20CSetGameSpeedCommandE18CommandRegistrator6CreateEv: 0x100b1d130; referrers(target=cmd.CSetGameSpeedCommand.vtable): 0x100b1d130; pins function_start, reaches:cmd.CSetGameSpeedCommand.vtable",
+   "offset": "0xb1d130",
+   "kind": "function"
+  },
+  "cmd.CSetGameSpeedCommand.type_id": {
+   "value": "12098",
+   "verdict": "pinned",
+   "evidence": "const_return(vtable=cmd.CSetGameSpeedCommand.vtable,slot=slot.command.type_id): 12098; pins range",
+   "kind": "type_id"
+  },
+  "cmd.CSetGameSpeedCommand.valid": {
+   "value": "0x100b1c090",
+   "verdict": "pinned",
+   "evidence": "slot(vtable=cmd.CSetGameSpeedCommand.vtable,slot=slot.command.can_do): 0x100b1c090; pins function_start",
+   "offset": "0xb1c090",
+   "kind": "function"
+  },
+  "cmd.CSetGameSpeedCommand.vtable": {
+   "value": "0x1035264f0",
+   "verdict": "pinned",
+   "evidence": "rtti 20CSetGameSpeedCommand: 0x1035264f0; pins rtti_at:20CSetGameSpeedCommand, vtable_size_at_least",
+   "offset": "0x35264f0",
    "kind": "vtable"
   },
   "cmd.CSetIndustrialManufacturerCommand.auth": {
@@ -6995,6 +7029,11 @@
    "ids": 6,
    "not_pinned": []
   },
+  "command:set_game_speed": {
+   "supported": true,
+   "ids": 5,
+   "not_pinned": []
+  },
   "command:training.add_lines": {
    "supported": true,
    "ids": 7,
@@ -7305,10 +7344,10 @@
   "sources": [
    "GHIDRA-BINDINGS-B8BF4554.tsv"
   ],
-  "agree": 748,
+  "agree": 749,
   "disagree": [],
   "accepted_but_not_resolved": [],
-  "no_accepted_value": 127,
+  "no_accepted_value": 131,
   "accepted_rows": 665,
   "accepted_rows_bound": 665,
   "accepted_rows_not_bound": []

@@ -53,7 +53,7 @@ class VariantTest(unittest.TestCase):
         root, tmp = self.crate(extra)
         mp = tmp / 'map.json'
         mp.write_text(json.dumps(m), encoding='utf-8')
-        rc = V.main([str(mp), '--src', str(root), '--out', str(tmp / 'out'), '--report', str(tmp / 'r.json')])
+        rc = V.main([str(mp), '--src', str(root), '--out', str(tmp / 'out'), '--report', str(tmp / 'r.json'), '--no-bindings-check'])
         return rc, tmp / 'out' / 'native', json.loads((tmp / 'r.json').read_text(encoding='utf-8'))
 
     def test_rewrites_macos_literals_and_identity_only(self):
@@ -187,6 +187,44 @@ class CommittedMapTest(unittest.TestCase):
                             ('launch/macos/focus/binding.rs', '0x36b9738', '0x36be898'),
                             ('gui_tree.rs', '0x36ba978', '0x36bfad8')]:
             self.assertIn((old, new), by_file.get('native/src/' + f, set()), f)
+
+
+ROOT = pathlib.Path(__file__).resolve().parents[1]
+
+
+class BindingsCrossCheck(unittest.TestCase):
+    """Round 28: the variant build stops when the map disagrees with the resolved binding ids (committed results)."""
+
+    def committed(self):
+        return V.load_map(ROOT / 'native/layouts/migrations/macos-DFA875A5-to-B8BF4554.json')
+
+    def test_the_committed_map_agrees_with_the_ids(self):
+        ok, msgs = V.bindings_cross_check(self.committed(), ROOT / 'native')
+        self.assertTrue(ok, msgs)
+        self.assertIn('0 disagree', msgs[0])
+
+    def test_a_value_that_disagrees_stops_the_build(self):
+        m = self.committed()
+        res = json.loads((ROOT / 'native/bindings/builds/bindings-B8BF4554-DC8D-3381-B277-9F4E6230CBA5.json').read_text())
+        k = next(r['layout_key'] for r in res['bindings'].values()
+                 if r.get('layout_key') and r['verdict'] == 'pinned' and r['layout_key'] in m['image'])
+        m['image'][k]['new'] = hex(int(m['image'][k]['new'], 16) + 8)
+        ok, msgs = V.bindings_cross_check(m, ROOT / 'native')
+        self.assertFalse(ok)
+        self.assertTrue(any('DISAGREE ' + k in x for x in msgs), msgs)
+
+    def test_a_build_without_resolved_ids_stops_the_build(self):
+        m = self.committed()
+        m['to'] = dict(m['to'], build_id='B8BF4554-DC8D-3381-B277-9F4E6230CBA6')
+        ok, msgs = V.bindings_cross_check(m, ROOT / 'native')
+        self.assertFalse(ok)
+        self.assertIn('no resolved ids', msgs[0])
+
+    def test_another_executable_stops_the_build(self):
+        m = self.committed()
+        m['to'] = dict(m['to'], sha256='c' * 64)
+        ok, msgs = V.bindings_cross_check(m, ROOT / 'native')
+        self.assertFalse(ok)
 
 
 if __name__ == '__main__':
