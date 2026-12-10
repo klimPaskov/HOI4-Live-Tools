@@ -535,6 +535,19 @@ pub(super) fn translate_divisions(tree: &mut Value, matched: &BTreeMap<u64, u64>
 }
 
 /// The group's plan roots from the module's order tree (top list, kind 2), in the tree's order.
+/// review 1210 S1-3: the new root of a post: the module's own read-back (a root bound to the asked front section that
+/// was not there before) when no earlier read holds it, else the first top id that `known` (the ids before the call
+/// and the roots its earlier pieces made) does not hold; None while none has appeared.
+pub(super) fn pick_new_root(
+    module_root: Option<i32>,
+    ids: &[i32],
+    known: &BTreeSet<i32>,
+) -> Option<i32> {
+    module_root
+        .filter(|r| *r > 0 && !known.contains(r))
+        .or_else(|| ids.iter().copied().find(|id| !known.contains(id)))
+}
+
 pub(super) fn root_rows(tree: &Value) -> Vec<RootRow> {
     let mut out = Vec::new();
     for list in tree["lists"].as_array().into_iter().flatten() {
@@ -865,6 +878,24 @@ pub(super) fn pieces_off_roots(pieces: Vec<Piece>, roots: &[RootRow]) -> Vec<Pie
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn c12_a_root_of_an_earlier_piece_is_never_taken_for_a_later_one() {
+        let mut known: BTreeSet<i32> = [70, 71].into_iter().collect();
+        // piece 1 posted; its root 80 has not appeared yet
+        assert_eq!(pick_new_root(None, &[70, 71], &known), None);
+        // it appears: piece 1 takes it
+        assert_eq!(pick_new_root(None, &[70, 71, 80], &known), Some(80));
+        known.insert(80);
+        // piece 2 posted: the tree still shows only 80 as new: not piece 2's root
+        assert_eq!(pick_new_root(None, &[70, 71, 80], &known), None);
+        assert_eq!(pick_new_root(None, &[70, 71, 80, 81], &known), Some(81));
+        // the module's own root wins when no earlier read holds it, and never when one does
+        assert_eq!(pick_new_root(Some(82), &[], &known), Some(82));
+        assert_eq!(pick_new_root(Some(80), &[70, 71, 80], &known), None);
+        // a root that stood before the call is never new
+        assert_eq!(pick_new_root(Some(70), &[70, 71], &known), None);
+    }
+
     use super::*;
 
     #[test]

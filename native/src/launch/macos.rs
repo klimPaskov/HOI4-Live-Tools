@@ -13472,6 +13472,7 @@ fn construction_order_in_process(
 /// `front`, split 0. engineer 95: it carries `divisions` (its share), never the whole group: the game puts every
 /// division a root is given on that root, so a second root given all of them empties the first (ctl92a, 28 Nov 2026:
 /// Holland's root 0 divisions, Belgium's 68). Returns the new root's id (the top order not there before) and the reply.
+#[allow(clippy::too_many_arguments)]
 fn new_root_in_process(
     ch: &mut inproc::Channel,
     group: u64,
@@ -13480,11 +13481,8 @@ fn new_root_in_process(
     range: (i64, i64),
     divisions: &[u64],
     split: bool,
+    known: &mut std::collections::BTreeSet<i32>,
 ) -> Result<(i32, Value)> {
-    let before: std::collections::BTreeSet<i32> = inproc_orders::root_rows(&ch.orders_tree(group)?)
-        .iter()
-        .map(|r| r.id)
-        .collect();
     let req = inproc_orders::request2(
         "orders2.new_root",
         group,
@@ -13509,17 +13507,41 @@ fn new_root_in_process(
             ),
         ));
     }
-    let root = inproc_orders::root_rows(&ch.orders_tree(group)?)
+    // review 1210 S1-3: the game runs the root on a later frame: the module's own read-back (a root bound to this
+    // front section that was not there before) first, else the tree polled until a top id appears that no earlier
+    // read or piece of this call holds
+    let module_root = reply["root_id"].as_i64().map(|r| r as i32);
+    let start = std::time::Instant::now();
+    let root = loop {
+        let ids: Vec<i32> = if module_root.is_some_and(|r| !known.contains(&r)) {
+            Vec::new()
+        } else {
+            inproc_orders::root_rows(&ch.orders_tree(group)?)
+                .iter()
+                .map(|r| r.id)
+                .collect()
+        };
+        if let Some(r) = inproc_orders::pick_new_root(module_root, &ids, known) {
+            break r;
+        }
+        if start.elapsed() >= inproc::IPC_SETTLE {
+            return Err(Error::new(
+                "inproc_unverified",
+                "the root was posted; no new top order read back within the settle time (it may still come: read the plan before drawing again)",
+            ));
+        }
+        crate::phase::sleep(std::time::Duration::from_millis(30));
+    };
+    known.insert(root);
+    Ok((root, reply))
+}
+
+/// review 1210 S1-3: the ids of the group's top plan roots now.
+fn top_ids(ch: &mut inproc::Channel, group: u64) -> Result<std::collections::BTreeSet<i32>> {
+    Ok(inproc_orders::root_rows(&ch.orders_tree(group)?)
         .iter()
         .map(|r| r.id)
-        .find(|id| !before.contains(id))
-        .ok_or_else(|| {
-            Error::new(
-                "inproc_unverified",
-                "the root was posted but no new top order reads back",
-            )
-        })?;
-    Ok((root, reply))
+        .collect())
 }
 
 /// engineer 95: the group's divisions over `targets` (front lines as provinces) by `weights`, by place: each target
@@ -13962,7 +13984,9 @@ fn front_in_process(
                 &inproc_orders::section_provinces(&fronts, *addr, *sec),
                 provs,
             );
-            let (root, reply) = new_root_in_process(ch, group, *addr, *sec, range, only, false)?;
+            let mut known = top_ids(ch, group)?;
+            let (root, reply) =
+                new_root_in_process(ch, group, *addr, *sec, range, only, false, &mut known)?;
             replies.push(reply);
             let left: Vec<usize> = (0..pieces.len()).filter(|i| *i != k).collect();
             coverage = json!({"asked": chains.iter().map(Vec::len).sum::<usize>(), "uncovered": uncovered,
@@ -13993,6 +14017,9 @@ fn front_in_process(
         let weights: Vec<f64> = targets.iter().map(|t| (t.len() as f64).max(1.0)).collect();
         let shares = shares_by_place(process, &dir, group, &targets, &weights, &holder)?;
         let mut made = Vec::new();
+        // review 1210 S1-3: the ids before, read once for every piece (a root of piece k-1 that appears only after
+        // piece k was posted is never taken for piece k's)
+        let mut known = top_ids(ch, group)?;
         for (k, (addr, sec, provs)) in pieces.iter().enumerate() {
             let share = &shares[roots.len() + k];
             // F62 (w27b: root 67 for the border with 61 ran over 62, 64, 59, 58): the root spans the stated piece of
@@ -14001,7 +14028,22 @@ fn front_in_process(
                 &inproc_orders::section_provinces(&fronts, *addr, *sec),
                 provs,
             );
-            let (root, reply) = new_root_in_process(ch, group, *addr, *sec, range, share, split)?;
+            let (root, reply) =
+                new_root_in_process(ch, group, *addr, *sec, range, share, split, &mut known)
+                    .map_err(|e| {
+                        if made.is_empty() {
+                            e
+                        } else {
+                            // pieces already posted are named, never hidden behind a bare error
+                            Error::new(
+                                e.code,
+                                format!(
+                                    "{} (roots already made by this call: {made:?})",
+                                    e.message
+                                ),
+                            )
+                        }
+                    })?;
             made.push(
                 json!({"root":root,"section":sec,"provinces":provs.len(),"divisions":share.len()}),
             );
