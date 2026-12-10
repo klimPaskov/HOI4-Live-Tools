@@ -79,7 +79,7 @@ A tool (a runtime source file, a command operation `command:<op>`, or a capabili
 | `slot {vtable, slot}` | the function in a resolved vtable at a resolved slot id |
 | `slot_of {vtable, function}` | the slot offset where a resolved vtable holds a resolved function (how slots are resolved) |
 | `const_slot {vtable}` / `const_return` | the slot whose function returns a constant / that constant (command type ids) |
-| `callee {function, nth, after?, filter?}` | a direct call or tail jump of a resolved function, optionally after another id's call |
+| `callee {function, nth, after?, depth?, filter?}` | a direct call or tail jump of a resolved function, optionally after another id's call; `depth: 2` also counts the calls of each direct callee |
 | `common_callee`, `common_caller` | targets shared by several resolved functions or vtables / callers shared by several targets |
 | `referrers {target, exclude_slots_of?, pick {index, count}}` | functions that store a vtable (constructors), minus the vtable's own slots; `pick` chooses by address order only while the population has the learned size |
 | `data_ref`, `code_ref` | the nth data or code address a resolved function references |
@@ -90,7 +90,7 @@ A tool (a runtime source file, a command operation `command:<op>`, or a capabili
 Filters on `callee`, `common_*` and `referrers`: `max_size`, `max_callers`, `max_callees`, `single_tail_jump`,
 `references_section`, `calls_import`, `tail_jumps_to`, `references_typeinfo`, `references_rtti_contains`,
 `references_string`, `only_data_pointer`, `address_taken_not_called` (a registered factory or callback: its address
-is taken, no direct call reaches it).
+is taken, no direct call reaches it), `references_typeinfos` (all the named types), `calls_id`, `is_id`.
 
 ## Pin kinds
 
@@ -102,7 +102,8 @@ references a resolved id directly or through a callee; a vtable counts at its ad
 `references_string_contains`, `references_section`, `co_referenced_with_string`, `calls`, `called_by`,
 `calls_import`, `max_size`, `is_slot_of`, `in_vtable`, `slot_holds`, `slot_holds_in`, `equals` (two independent
 derivations must give the same value), `range`, `aligned`, `returns_constant_of`, `is_constant_return`,
-`vtable_size_at_least`.
+`vtable_size_at_least`, `co_called_with` (a resolved function calls the value and another id, directly or through a
+direct callee).
 
 ## Families
 
@@ -111,6 +112,14 @@ Repeated patterns are templates, not rows. `command_class` gives per class its v
 resolved slots) and type id. `command_op` gives per operation the constructor (`referrers` of the class vtable, or
 of the diplomatic action class it builds), the typed resolver (the nth call of the authorisation function) and the
 owner getter (the call right after the resolver). `image_vtable` gives every vtable of the layout image table.
+Templates may carry `pins_if` and `anchors_if` (conditions `var`, `!var`, `var=value`).
+
+The Windows build differs here. Its authorisation checks call a typed validity check (whether a handle is a live
+object of the class: the generic handle lookup, then the runtime cast) where macOS and Linux call a resolver returning
+the object, and a shared control check (`ref.owner_check`) where they call a per-class owner getter. So on Windows
+the resolver is found by its two cast types among the calls of the check and of its direct callees, and is pinned
+by those types and by its call of the runtime cast (`rt.dynamic_cast`); `cmd.<op>.owner` is not applicable and
+`cmd.<op>.owner_check` (the shared check, called together with `ref.lookup`) takes its place.
 
 `gen_ids.py` writes the member lists from `native/layouts` (keys, RTTI names, which source files use each key),
 `inproc/core/cmd2.c` (operation to class) and an accepted table of the reference build (private input). What it
@@ -142,8 +151,8 @@ reference build matched on the new build) and lives outside the repository. On t
 | 1.20.1.0 (B8BF4554) | 875 | 875 | 665 (all addresses of the accepted table) + 83 type ids | 0 | about 5 s |
 | 1.20.0.0 (ED135FE5) | 875 | 875 | 664 + 83 | 0 | about 5 s |
 | 1.19.4.1 (DFA875A5) | 875 | 875 | 558 known (470 distinct addresses) + 83 | 0 | about 5 s |
-| Windows 1.20.0.0 (PE 3A4878DC) | 881 | 741 (9 not applicable) | 164 keys of the Windows table + 80 type ids | 0 | about 5 s |
-| Linux 1.20.0.0 (ELF 71806afa) | 881 | 823 (8 not applicable) | 212 layout keys of the Linux migration table + 83 type ids | 0 | about 4 s |
+| Windows 1.20.0.0 (PE 3A4878DC) | 947 | 818 (72 not applicable) | 164 keys of the Windows table + 80 type ids | 0 | about 8 s |
+| Linux 1.20.0.0 (ELF 71806afa) | 947 | 823 (74 not applicable) | 212 layout keys of the Linux migration table + 83 type ids | 0 | about 4 s |
 
 `diff.py` from 1.19.4.1 to 1.20.1.0 names one dangerous change: `slot.command.auth` 0x98 -> 0xa0. Type ids are the
 same on all three builds.

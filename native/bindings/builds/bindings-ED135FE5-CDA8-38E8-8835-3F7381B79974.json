@@ -12,16 +12,16 @@
   "label": "1.20.0.0"
  },
  "timing_seconds": {
-  "stage1": 4.4,
+  "stage1": 6.2,
   "stage2": 0.0
  },
  "stage2": "not run (no hook given)",
  "summary": {
   "pinned": 880,
-  "not_applicable": 1,
-  "total": 881,
-  "tools_supported": 161,
-  "tools_total": 161
+  "not_applicable": 67,
+  "total": 947,
+  "tools_supported": 162,
+  "tools_total": 162
  },
  "waits_for_stage2": [],
  "bindings": {
@@ -2949,10 +2949,15 @@
    "offset": "0x135060",
    "kind": "function"
   },
+  "cmd.ability.trigger.owner_check": {
+   "verdict": "not_applicable",
+   "evidence": "this id exists only on pe images",
+   "kind": "function"
+  },
   "cmd.ability.trigger.resolver": {
    "value": "0x10022db60",
    "verdict": "pinned",
-   "evidence": "callee(function=cmd.CTriggerAbilityCommand.auth,nth=1): 0x10022db60; pins function_start, max_size:1024, references_typeinfo:16CReferenceObject",
+   "evidence": "callee(function=cmd.CTriggerAbilityCommand.auth,nth=1): 0x10022db60; pins function_start, max_size:1024, references_typeinfo:16CReferenceObject, references_typeinfo:11CUnitLeader, calls_import:___dynamic_cast",
    "offset": "0x22db60",
    "kind": "function"
   },
@@ -2970,10 +2975,15 @@
    "offset": "0x1351e0",
    "kind": "function"
   },
+  "cmd.air.enable_mission.owner_check": {
+   "verdict": "not_applicable",
+   "evidence": "this id exists only on pe images",
+   "kind": "function"
+  },
   "cmd.air.enable_mission.resolver": {
    "value": "0x10022d040",
    "verdict": "pinned",
-   "evidence": "callee(function=cmd.CStratAirEnableMissionCommand.auth,nth=0): 0x10022d040; pins function_start, max_size:1024, references_typeinfo:16CReferenceObject",
+   "evidence": "callee(function=cmd.CStratAirEnableMissionCommand.auth,nth=0): 0x10022d040; pins function_start, max_size:1024, references_typeinfo:16CReferenceObject, references_typeinfo:8CAirWing, calls_import:___dynamic_cast",
    "offset": "0x22d040",
    "kind": "function"
   },
@@ -2991,10 +3001,15 @@
    "offset": "0x1351e0",
    "kind": "function"
   },
+  "cmd.air.set_mission.owner_check": {
+   "verdict": "not_applicable",
+   "evidence": "this id exists only on pe images",
+   "kind": "function"
+  },
   "cmd.air.set_mission.resolver": {
    "value": "0x10022d040",
    "verdict": "pinned",
-   "evidence": "callee(function=cmd.CStratAirSetMissionCommand.auth,nth=0): 0x10022d040; pins function_start, max_size:1024, references_typeinfo:16CReferenceObject",
+   "evidence": "callee(function=cmd.CStratAirSetMissionCommand.auth,nth=0): 0x10022d040; pins function_start, max_size:1024, references_typeinfo:16CReferenceObject, references_typeinfo:8CAirWing, calls_import:___dynamic_cast",
    "offset": "0x22d040",
    "kind": "function"
   },
@@ -3005,10 +3020,15 @@
    "offset": "0x1351e0",
    "kind": "function"
   },
+  "cmd.air.transfer.owner_check": {
+   "verdict": "not_applicable",
+   "evidence": "this id exists only on pe images",
+   "kind": "function"
+  },
   "cmd.air.transfer.resolver": {
    "value": "0x10022d040",
    "verdict": "pinned",
-   "evidence": "callee(function=cmd.CStratAirTransferCommand.auth,nth=0): 0x10022d040; pins function_start, max_size:1024, references_typeinfo:16CReferenceObject",
+   "evidence": "callee(function=cmd.CStratAirTransferCommand.auth,nth=0): 0x10022d040; pins function_start, max_size:1024, references_typeinfo:16CReferenceObject, references_typeinfo:8CAirWing, calls_import:___dynamic_cast",
    "offset": "0x22d040",
    "kind": "function"
   },
@@ -3026,10 +3046,15 @@
    "offset": "0x1351e0",
    "kind": "function"
   },
+  "cmd.airwing.attach.owner_check": {
+   "verdict": "not_applicable",
+   "evidence": "this id exists only on pe images",
+   "kind": "function"
+  },
   "cmd.airwing.attach.resolver": {
    "value": "0x10022d040",
    "verdict": "pinned",
-   "evidence": "callee(function=cmd.CAttachAirWingToArmyCommand.auth,nth=0): 0x10022d040; pins function_start, max_size:1024, references_typeinfo:16CReferenceObject",
+   "evidence": "callee(function=cmd.CAttachAirWingToArmyCommand.auth,nth=0): 0x10022d040; pins function_start, max_size:1024, references_typeinfo:16CReferenceObject, references_typeinfo:8CAirWing, calls_import:___dynamic_cast",
    "offset": "0x22d040",
    "kind": "function"
   },
@@ -3047,10 +3072,15 @@
    "offset": "0x1351e0",
    "kind": "function"
   },
+  "cmd.airwing.detach.owner_check": {
+   "verdict": "not_applicable",
+   "evidence": "this id exists only on pe images",
+   "kind": "function"
+  },
   "cmd.airwing.detach.resolver": {
    "value": "0x10022d040",
    "verdict": "pinned",
-   "evidence": "callee(function=cmd.CDetachAirWingFromArmyCommand.auth,nth=0): 0x10022d040; pins function_start, max_size:1024, references_typeinfo:16CReferenceObject",
+   "evidence": "callee(function=cmd.CDetachAirWingFromArmyCommand.auth,nth=0): 0x10022d040; pins function_start, max_size:1024, references_typeinfo:16CReferenceObject, references_typeinfo:8CAirWing, calls_import:___dynamic_cast",
    "offset": "0x22d040",
    "kind": "function"
   },
@@ -3068,10 +3098,15 @@
    "offset": "0x1351e0",
    "kind": "function"
   },
+  "cmd.airwing.disband.owner_check": {
+   "verdict": "not_applicable",
+   "evidence": "this id exists only on pe images",
+   "kind": "function"
+  },
   "cmd.airwing.disband.resolver": {
    "value": "0x10022d040",
    "verdict": "pinned",
-   "evidence": "callee(function=cmd.CDeleteAirWingCommand.auth,nth=0): 0x10022d040; pins function_start, max_size:1024, references_typeinfo:16CReferenceObject",
+   "evidence": "callee(function=cmd.CDeleteAirWingCommand.auth,nth=0): 0x10022d040; pins function_start, max_size:1024, references_typeinfo:16CReferenceObject, references_typeinfo:8CAirWing, calls_import:___dynamic_cast",
    "offset": "0x22d040",
    "kind": "function"
   },
@@ -3089,10 +3124,15 @@
    "offset": "0x1351e0",
    "kind": "function"
   },
+  "cmd.airwing.merge.owner_check": {
+   "verdict": "not_applicable",
+   "evidence": "this id exists only on pe images",
+   "kind": "function"
+  },
   "cmd.airwing.merge.resolver": {
    "value": "0x10022d040",
    "verdict": "pinned",
-   "evidence": "callee(function=cmd.CStratAirConsolidateCommand.auth,nth=0): 0x10022d040; pins function_start, max_size:1024, references_typeinfo:16CReferenceObject",
+   "evidence": "callee(function=cmd.CStratAirConsolidateCommand.auth,nth=0): 0x10022d040; pins function_start, max_size:1024, references_typeinfo:16CReferenceObject, references_typeinfo:8CAirWing, calls_import:___dynamic_cast",
    "offset": "0x22d040",
    "kind": "function"
   },
@@ -3110,10 +3150,15 @@
    "offset": "0x1351e0",
    "kind": "function"
   },
+  "cmd.airwing.region.owner_check": {
+   "verdict": "not_applicable",
+   "evidence": "this id exists only on pe images",
+   "kind": "function"
+  },
   "cmd.airwing.region.resolver": {
    "value": "0x10022d040",
    "verdict": "pinned",
-   "evidence": "callee(function=cmd.CStratAirEnableMissionCommand.auth,nth=0): 0x10022d040; pins function_start, max_size:1024, references_typeinfo:16CReferenceObject",
+   "evidence": "callee(function=cmd.CStratAirEnableMissionCommand.auth,nth=0): 0x10022d040; pins function_start, max_size:1024, references_typeinfo:16CReferenceObject, references_typeinfo:8CAirWing, calls_import:___dynamic_cast",
    "offset": "0x22d040",
    "kind": "function"
   },
@@ -3124,10 +3169,15 @@
    "offset": "0x1351e0",
    "kind": "function"
   },
+  "cmd.airwing.split.owner_check": {
+   "verdict": "not_applicable",
+   "evidence": "this id exists only on pe images",
+   "kind": "function"
+  },
   "cmd.airwing.split.resolver": {
    "value": "0x10022d040",
    "verdict": "pinned",
-   "evidence": "callee(function=cmd.CStratAirSplitCommand.auth,nth=0): 0x10022d040; pins function_start, max_size:1024, references_typeinfo:16CReferenceObject",
+   "evidence": "callee(function=cmd.CStratAirSplitCommand.auth,nth=0): 0x10022d040; pins function_start, max_size:1024, references_typeinfo:16CReferenceObject, references_typeinfo:8CAirWing, calls_import:___dynamic_cast",
    "offset": "0x22d040",
    "kind": "function"
   },
@@ -3145,10 +3195,15 @@
    "offset": "0x135180",
    "kind": "function"
   },
+  "cmd.construction.move.owner_check": {
+   "verdict": "not_applicable",
+   "evidence": "this id exists only on pe images",
+   "kind": "function"
+  },
   "cmd.construction.move.resolver": {
    "value": "0x10022bc90",
    "verdict": "pinned",
-   "evidence": "callee(function=cmd.CSetProductionLinePlacementCommand.auth,nth=0): 0x10022bc90; pins function_start, max_size:1024, references_typeinfo:16CReferenceObject",
+   "evidence": "callee(function=cmd.CSetProductionLinePlacementCommand.auth,nth=0): 0x10022bc90; pins function_start, max_size:1024, references_typeinfo:16CReferenceObject, references_typeinfo:22CGeneralProductionLine, calls_import:___dynamic_cast",
    "offset": "0x22bc90",
    "kind": "function"
   },
@@ -3159,10 +3214,15 @@
    "offset": "0x135180",
    "kind": "function"
   },
+  "cmd.construction.remove.owner_check": {
+   "verdict": "not_applicable",
+   "evidence": "this id exists only on pe images",
+   "kind": "function"
+  },
   "cmd.construction.remove.resolver": {
    "value": "0x10022bc90",
    "verdict": "pinned",
-   "evidence": "callee(function=cmd.CRemoveConstructionCommand.auth,nth=0): 0x10022bc90; pins function_start, max_size:1024, references_typeinfo:16CReferenceObject",
+   "evidence": "callee(function=cmd.CRemoveConstructionCommand.auth,nth=0): 0x10022bc90; pins function_start, max_size:1024, references_typeinfo:16CReferenceObject, references_typeinfo:22CGeneralProductionLine, calls_import:___dynamic_cast",
    "offset": "0x22bc90",
    "kind": "function"
   },
@@ -3369,10 +3429,15 @@
    "offset": "0x135000",
    "kind": "function"
   },
+  "cmd.exercise.set.owner_check": {
+   "verdict": "not_applicable",
+   "evidence": "this id exists only on pe images",
+   "kind": "function"
+  },
   "cmd.exercise.set.resolver": {
    "value": "0x10022d680",
    "verdict": "pinned",
-   "evidence": "callee(function=cmd.COrderSetTrainingCommand.auth,nth=0): 0x10022d680; pins function_start, max_size:1024, references_typeinfo:16CReferenceObject",
+   "evidence": "callee(function=cmd.COrderSetTrainingCommand.auth,nth=0): 0x10022d680; pins function_start, max_size:1024, references_typeinfo:16CReferenceObject, references_typeinfo:12COrdersGroup, calls_import:___dynamic_cast",
    "offset": "0x22d680",
    "kind": "function"
   },
@@ -3383,10 +3448,15 @@
    "offset": "0x1351c0",
    "kind": "function"
   },
+  "cmd.faction2.attach_scientist.owner_check": {
+   "verdict": "not_applicable",
+   "evidence": "this id exists only on pe images",
+   "kind": "function"
+  },
   "cmd.faction2.attach_scientist.resolver": {
    "value": "0x10022c8d0",
    "verdict": "pinned",
-   "evidence": "callee(function=cmd.N9NFactions30CFactionAttachScientistCommandE.auth,nth=0): 0x10022c8d0; pins function_start, max_size:1024, references_typeinfo:16CReferenceObject",
+   "evidence": "callee(function=cmd.N9NFactions30CFactionAttachScientistCommandE.auth,nth=0): 0x10022c8d0; pins function_start, max_size:1024, references_typeinfo:16CReferenceObject, references_typeinfo:10CCharacter, calls_import:___dynamic_cast",
    "offset": "0x22c8d0",
    "kind": "function"
   },
@@ -3397,10 +3467,15 @@
    "offset": "0x135320",
    "kind": "function"
   },
+  "cmd.faction2.program.owner_check": {
+   "verdict": "not_applicable",
+   "evidence": "this id exists only on pe images",
+   "kind": "function"
+  },
   "cmd.faction2.program.resolver": {
    "value": "0x100f322c0",
    "verdict": "pinned",
-   "evidence": "callee(function=cmd.N9NFactions25CAddFactionProgramCommandE.auth,nth=1): 0x100f322c0; pins function_start, max_size:1024, references_typeinfo:16CReferenceObject",
+   "evidence": "callee(function=cmd.N9NFactions25CAddFactionProgramCommandE.auth,nth=1): 0x100f322c0; pins function_start, max_size:1024, references_typeinfo:16CReferenceObject, references_typeinfo:N8NProject8CProgramE, calls_import:___dynamic_cast",
    "offset": "0xf322c0",
    "kind": "function"
   },
@@ -3418,10 +3493,15 @@
    "offset": "0x135000",
    "kind": "function"
   },
+  "cmd.holds.area_defense.owner_check": {
+   "verdict": "not_applicable",
+   "evidence": "this id exists only on pe images",
+   "kind": "function"
+  },
   "cmd.holds.area_defense.resolver": {
    "value": "0x10022d680",
    "verdict": "pinned",
-   "evidence": "callee(function=cmd.CEditAreaDefenseStateCommand.auth,nth=0): 0x10022d680; pins function_start, max_size:1024, references_typeinfo:16CReferenceObject",
+   "evidence": "callee(function=cmd.CEditAreaDefenseStateCommand.auth,nth=0): 0x10022d680; pins function_start, max_size:1024, references_typeinfo:16CReferenceObject, references_typeinfo:12COrdersGroup, calls_import:___dynamic_cast",
    "offset": "0x22d680",
    "kind": "function"
   },
@@ -3432,10 +3512,15 @@
    "offset": "0x135060",
    "kind": "function"
   },
+  "cmd.leader.learn_trait.owner_check": {
+   "verdict": "not_applicable",
+   "evidence": "this id exists only on pe images",
+   "kind": "function"
+  },
   "cmd.leader.learn_trait.resolver": {
    "value": "0x10022db60",
    "verdict": "pinned",
-   "evidence": "callee(function=cmd.CLearnTraitCommand.auth,nth=0): 0x10022db60; pins function_start, max_size:1024, references_typeinfo:16CReferenceObject",
+   "evidence": "callee(function=cmd.CLearnTraitCommand.auth,nth=0): 0x10022db60; pins function_start, max_size:1024, references_typeinfo:16CReferenceObject, references_typeinfo:11CUnitLeader, calls_import:___dynamic_cast",
    "offset": "0x22db60",
    "kind": "function"
   },
@@ -3446,10 +3531,15 @@
    "offset": "0x135180",
    "kind": "function"
   },
+  "cmd.mio.line.owner_check": {
+   "verdict": "not_applicable",
+   "evidence": "this id exists only on pe images",
+   "kind": "function"
+  },
   "cmd.mio.line.resolver": {
    "value": "0x10022b0b0",
    "verdict": "pinned",
-   "evidence": "callee(function=cmd.CSetIndustrialManufacturerCommand.auth,nth=1): 0x10022b0b0; pins function_start, max_size:1024, references_typeinfo:16CReferenceObject",
+   "evidence": "callee(function=cmd.CSetIndustrialManufacturerCommand.auth,nth=1): 0x10022b0b0; pins function_start, max_size:1024, references_typeinfo:16CReferenceObject, references_typeinfo:24CEquipmentProductionLine, calls_import:___dynamic_cast",
    "offset": "0x22b0b0",
    "kind": "function"
   },
@@ -3467,6 +3557,11 @@
    "offset": "0x134fe0",
    "kind": "function"
   },
+  "cmd.move.division.owner_check": {
+   "verdict": "not_applicable",
+   "evidence": "this id exists only on pe images",
+   "kind": "function"
+  },
   "cmd.move.division.resolver": {
    "value": "0x100b2d720",
    "verdict": "pinned",
@@ -3481,10 +3576,15 @@
    "offset": "0x1350e0",
    "kind": "function"
   },
+  "cmd.navy.add_region.owner_check": {
+   "verdict": "not_applicable",
+   "evidence": "this id exists only on pe images",
+   "kind": "function"
+  },
   "cmd.navy.add_region.resolver": {
    "value": "0x100b415b0",
    "verdict": "pinned",
-   "evidence": "callee(function=cmd.CNavalMissionAddRegionCommand.auth,nth=0): 0x100b415b0; pins function_start, max_size:1024, references_typeinfo:16CReferenceObject",
+   "evidence": "callee(function=cmd.CNavalMissionAddRegionCommand.auth,nth=0): 0x100b415b0; pins function_start, max_size:1024, references_typeinfo:16CReferenceObject, references_typeinfo:6CFleet, calls_import:___dynamic_cast",
    "offset": "0xb415b0",
    "kind": "function"
   },
@@ -3495,10 +3595,15 @@
    "offset": "0x1350e0",
    "kind": "function"
   },
+  "cmd.navy.assign.owner_check": {
+   "verdict": "not_applicable",
+   "evidence": "this id exists only on pe images",
+   "kind": "function"
+  },
   "cmd.navy.assign.resolver": {
    "value": "0x100b415b0",
    "verdict": "pinned",
-   "evidence": "callee(function=cmd.CSetFleetCommand.auth,nth=0): 0x100b415b0; pins function_start, max_size:1024, references_typeinfo:16CReferenceObject",
+   "evidence": "callee(function=cmd.CSetFleetCommand.auth,nth=0): 0x100b415b0; pins function_start, max_size:1024, references_typeinfo:16CReferenceObject, references_typeinfo:6CFleet, calls_import:___dynamic_cast",
    "offset": "0xb415b0",
    "kind": "function"
   },
@@ -3509,10 +3614,15 @@
    "offset": "0x1350e0",
    "kind": "function"
   },
+  "cmd.navy.leader.owner_check": {
+   "verdict": "not_applicable",
+   "evidence": "this id exists only on pe images",
+   "kind": "function"
+  },
   "cmd.navy.leader.resolver": {
    "value": "0x100b415b0",
    "verdict": "pinned",
-   "evidence": "callee(function=cmd.CSetFleetLeaderCommand.auth,nth=0): 0x100b415b0; pins function_start, max_size:1024, references_typeinfo:16CReferenceObject",
+   "evidence": "callee(function=cmd.CSetFleetLeaderCommand.auth,nth=0): 0x100b415b0; pins function_start, max_size:1024, references_typeinfo:16CReferenceObject, references_typeinfo:6CFleet, calls_import:___dynamic_cast",
    "offset": "0xb415b0",
    "kind": "function"
   },
@@ -3523,10 +3633,15 @@
    "offset": "0x134fe0",
    "kind": "function"
   },
+  "cmd.navy.merge.owner_check": {
+   "verdict": "not_applicable",
+   "evidence": "this id exists only on pe images",
+   "kind": "function"
+  },
   "cmd.navy.merge.resolver": {
    "value": "0x100b41520",
    "verdict": "pinned",
-   "evidence": "callee(function=cmd.CMergeNaviesCommand.auth,nth=0): 0x100b41520; pins function_start, max_size:1024, references_typeinfo:16CReferenceObject",
+   "evidence": "callee(function=cmd.CMergeNaviesCommand.auth,nth=0): 0x100b41520; pins function_start, max_size:1024, references_typeinfo:16CReferenceObject, references_typeinfo:10CTaskForce, calls_import:___dynamic_cast",
    "offset": "0xb41520",
    "kind": "function"
   },
@@ -3537,10 +3652,15 @@
    "offset": "0x134fe0",
    "kind": "function"
   },
+  "cmd.navy.mission.owner_check": {
+   "verdict": "not_applicable",
+   "evidence": "this id exists only on pe images",
+   "kind": "function"
+  },
   "cmd.navy.mission.resolver": {
    "value": "0x100b41520",
    "verdict": "pinned",
-   "evidence": "callee(function=cmd.CNavalMissionSetTypeCommand.auth,nth=0): 0x100b41520; pins function_start, max_size:1024, references_typeinfo:16CReferenceObject",
+   "evidence": "callee(function=cmd.CNavalMissionSetTypeCommand.auth,nth=0): 0x100b41520; pins function_start, max_size:1024, references_typeinfo:16CReferenceObject, references_typeinfo:10CTaskForce, calls_import:___dynamic_cast",
    "offset": "0xb41520",
    "kind": "function"
   },
@@ -3551,10 +3671,15 @@
    "offset": "0x1350e0",
    "kind": "function"
   },
+  "cmd.navy.remove_region.owner_check": {
+   "verdict": "not_applicable",
+   "evidence": "this id exists only on pe images",
+   "kind": "function"
+  },
   "cmd.navy.remove_region.resolver": {
    "value": "0x100b415b0",
    "verdict": "pinned",
-   "evidence": "callee(function=cmd.CNavalMissionRemoveRegionCommand.auth,nth=0): 0x100b415b0; pins function_start, max_size:1024, references_typeinfo:16CReferenceObject",
+   "evidence": "callee(function=cmd.CNavalMissionRemoveRegionCommand.auth,nth=0): 0x100b415b0; pins function_start, max_size:1024, references_typeinfo:16CReferenceObject, references_typeinfo:6CFleet, calls_import:___dynamic_cast",
    "offset": "0xb415b0",
    "kind": "function"
   },
@@ -3565,10 +3690,15 @@
    "offset": "0x135060",
    "kind": "function"
   },
+  "cmd.navyhq.admiral.owner_check": {
+   "verdict": "not_applicable",
+   "evidence": "this id exists only on pe images",
+   "kind": "function"
+  },
   "cmd.navyhq.admiral.resolver": {
    "value": "0x10022db60",
    "verdict": "pinned",
-   "evidence": "callee(function=cmd.CAssignAdmiralToNavyHeadquarter.auth,nth=0): 0x10022db60; pins function_start, max_size:1024, references_typeinfo:16CReferenceObject",
+   "evidence": "callee(function=cmd.CAssignAdmiralToNavyHeadquarter.auth,nth=0): 0x10022db60; pins function_start, max_size:1024, references_typeinfo:16CReferenceObject, references_typeinfo:11CUnitLeader, calls_import:___dynamic_cast",
    "offset": "0x22db60",
    "kind": "function"
   },
@@ -3579,10 +3709,15 @@
    "offset": "0x135000",
    "kind": "function"
   },
+  "cmd.orders.delete.owner_check": {
+   "verdict": "not_applicable",
+   "evidence": "this id exists only on pe images",
+   "kind": "function"
+  },
   "cmd.orders.delete.resolver": {
    "value": "0x10022d680",
    "verdict": "pinned",
-   "evidence": "callee(function=cmd.COrderDeleteCommand.auth,nth=0): 0x10022d680; pins function_start, max_size:1024, references_typeinfo:16CReferenceObject",
+   "evidence": "callee(function=cmd.COrderDeleteCommand.auth,nth=0): 0x10022d680; pins function_start, max_size:1024, references_typeinfo:16CReferenceObject, references_typeinfo:12COrdersGroup, calls_import:___dynamic_cast",
    "offset": "0x22d680",
    "kind": "function"
   },
@@ -3593,10 +3728,15 @@
    "offset": "0x135000",
    "kind": "function"
   },
+  "cmd.orders.execute.owner_check": {
+   "verdict": "not_applicable",
+   "evidence": "this id exists only on pe images",
+   "kind": "function"
+  },
   "cmd.orders.execute.resolver": {
    "value": "0x10022d680",
    "verdict": "pinned",
-   "evidence": "callee(function=cmd.COrderExecuteCommand.auth,nth=0): 0x10022d680; pins function_start, max_size:1024, references_typeinfo:16CReferenceObject",
+   "evidence": "callee(function=cmd.COrderExecuteCommand.auth,nth=0): 0x10022d680; pins function_start, max_size:1024, references_typeinfo:16CReferenceObject, references_typeinfo:12COrdersGroup, calls_import:___dynamic_cast",
    "offset": "0x22d680",
    "kind": "function"
   },
@@ -3614,10 +3754,15 @@
    "offset": "0x135000",
    "kind": "function"
   },
+  "cmd.orders.new_front.owner_check": {
+   "verdict": "not_applicable",
+   "evidence": "this id exists only on pe images",
+   "kind": "function"
+  },
   "cmd.orders.new_front.resolver": {
    "value": "0x10022d680",
    "verdict": "pinned",
-   "evidence": "callee(function=cmd.COrderNewFrontCommand.auth,nth=0): 0x10022d680; pins function_start, max_size:1024, references_typeinfo:16CReferenceObject",
+   "evidence": "callee(function=cmd.COrderNewFrontCommand.auth,nth=0): 0x10022d680; pins function_start, max_size:1024, references_typeinfo:16CReferenceObject, references_typeinfo:12COrdersGroup, calls_import:___dynamic_cast",
    "offset": "0x22d680",
    "kind": "function"
   },
@@ -3635,10 +3780,15 @@
    "offset": "0x135000",
    "kind": "function"
   },
+  "cmd.orders.set_path.owner_check": {
+   "verdict": "not_applicable",
+   "evidence": "this id exists only on pe images",
+   "kind": "function"
+  },
   "cmd.orders.set_path.resolver": {
    "value": "0x10022d680",
    "verdict": "pinned",
-   "evidence": "callee(function=cmd.COrderSetPathCommand.auth,nth=0): 0x10022d680; pins function_start, max_size:1024, references_typeinfo:16CReferenceObject",
+   "evidence": "callee(function=cmd.COrderSetPathCommand.auth,nth=0): 0x10022d680; pins function_start, max_size:1024, references_typeinfo:16CReferenceObject, references_typeinfo:12COrdersGroup, calls_import:___dynamic_cast",
    "offset": "0x22d680",
    "kind": "function"
   },
@@ -3649,10 +3799,15 @@
    "offset": "0x135000",
    "kind": "function"
   },
+  "cmd.orders2.assign.owner_check": {
+   "verdict": "not_applicable",
+   "evidence": "this id exists only on pe images",
+   "kind": "function"
+  },
   "cmd.orders2.assign.resolver": {
    "value": "0x10022d680",
    "verdict": "pinned",
-   "evidence": "callee(function=cmd.COrderAssignCommand.auth,nth=0): 0x10022d680; pins function_start, max_size:1024, references_typeinfo:16CReferenceObject",
+   "evidence": "callee(function=cmd.COrderAssignCommand.auth,nth=0): 0x10022d680; pins function_start, max_size:1024, references_typeinfo:16CReferenceObject, references_typeinfo:12COrdersGroup, calls_import:___dynamic_cast",
    "offset": "0x22d680",
    "kind": "function"
   },
@@ -3663,10 +3818,15 @@
    "offset": "0x135000",
    "kind": "function"
   },
+  "cmd.orders2.edit_root.owner_check": {
+   "verdict": "not_applicable",
+   "evidence": "this id exists only on pe images",
+   "kind": "function"
+  },
   "cmd.orders2.edit_root.resolver": {
    "value": "0x10022d680",
    "verdict": "pinned",
-   "evidence": "callee(function=cmd.COrderEditRootCommand.auth,nth=0): 0x10022d680; pins function_start, max_size:1024, references_typeinfo:16CReferenceObject",
+   "evidence": "callee(function=cmd.COrderEditRootCommand.auth,nth=0): 0x10022d680; pins function_start, max_size:1024, references_typeinfo:16CReferenceObject, references_typeinfo:12COrdersGroup, calls_import:___dynamic_cast",
    "offset": "0x22d680",
    "kind": "function"
   },
@@ -3677,10 +3837,15 @@
    "offset": "0x135000",
    "kind": "function"
   },
+  "cmd.orders2.fallback.owner_check": {
+   "verdict": "not_applicable",
+   "evidence": "this id exists only on pe images",
+   "kind": "function"
+  },
   "cmd.orders2.fallback.resolver": {
    "value": "0x10022d680",
    "verdict": "pinned",
-   "evidence": "callee(function=cmd.COrderNewFallbackCommand.auth,nth=0): 0x10022d680; pins function_start, max_size:1024, references_typeinfo:16CReferenceObject",
+   "evidence": "callee(function=cmd.COrderNewFallbackCommand.auth,nth=0): 0x10022d680; pins function_start, max_size:1024, references_typeinfo:16CReferenceObject, references_typeinfo:12COrdersGroup, calls_import:___dynamic_cast",
    "offset": "0x22d680",
    "kind": "function"
   },
@@ -3691,10 +3856,15 @@
    "offset": "0x135000",
    "kind": "function"
   },
+  "cmd.orders2.invasion_target.owner_check": {
+   "verdict": "not_applicable",
+   "evidence": "this id exists only on pe images",
+   "kind": "function"
+  },
   "cmd.orders2.invasion_target.resolver": {
    "value": "0x10022d680",
    "verdict": "pinned",
-   "evidence": "callee(function=cmd.CAddNavalInvasionTargetCommand.auth,nth=0): 0x10022d680; pins function_start, max_size:1024, references_typeinfo:16CReferenceObject",
+   "evidence": "callee(function=cmd.CAddNavalInvasionTargetCommand.auth,nth=0): 0x10022d680; pins function_start, max_size:1024, references_typeinfo:16CReferenceObject, references_typeinfo:12COrdersGroup, calls_import:___dynamic_cast",
    "offset": "0x22d680",
    "kind": "function"
   },
@@ -3705,10 +3875,15 @@
    "offset": "0x135000",
    "kind": "function"
   },
+  "cmd.orders2.new_root.owner_check": {
+   "verdict": "not_applicable",
+   "evidence": "this id exists only on pe images",
+   "kind": "function"
+  },
   "cmd.orders2.new_root.resolver": {
    "value": "0x10022d680",
    "verdict": "pinned",
-   "evidence": "callee(function=cmd.COrderNewRootCommand.auth,nth=0): 0x10022d680; pins function_start, max_size:1024, references_typeinfo:16CReferenceObject",
+   "evidence": "callee(function=cmd.COrderNewRootCommand.auth,nth=0): 0x10022d680; pins function_start, max_size:1024, references_typeinfo:16CReferenceObject, references_typeinfo:12COrdersGroup, calls_import:___dynamic_cast",
    "offset": "0x22d680",
    "kind": "function"
   },
@@ -3719,10 +3894,15 @@
    "offset": "0x135000",
    "kind": "function"
   },
+  "cmd.orders2.paradrop_source.owner_check": {
+   "verdict": "not_applicable",
+   "evidence": "this id exists only on pe images",
+   "kind": "function"
+  },
   "cmd.orders2.paradrop_source.resolver": {
    "value": "0x10022d680",
    "verdict": "pinned",
-   "evidence": "callee(function=cmd.COrderSetParadropSourceCommand.auth,nth=0): 0x10022d680; pins function_start, max_size:1024, references_typeinfo:16CReferenceObject",
+   "evidence": "callee(function=cmd.COrderSetParadropSourceCommand.auth,nth=0): 0x10022d680; pins function_start, max_size:1024, references_typeinfo:16CReferenceObject, references_typeinfo:12COrdersGroup, calls_import:___dynamic_cast",
    "offset": "0x22d680",
    "kind": "function"
   },
@@ -3733,10 +3913,15 @@
    "offset": "0x135000",
    "kind": "function"
   },
+  "cmd.orders2.paradrop_target.owner_check": {
+   "verdict": "not_applicable",
+   "evidence": "this id exists only on pe images",
+   "kind": "function"
+  },
   "cmd.orders2.paradrop_target.resolver": {
    "value": "0x10022d680",
    "verdict": "pinned",
-   "evidence": "callee(function=cmd.COrderSetParadropTargetCommand.auth,nth=0): 0x10022d680; pins function_start, max_size:1024, references_typeinfo:16CReferenceObject",
+   "evidence": "callee(function=cmd.COrderSetParadropTargetCommand.auth,nth=0): 0x10022d680; pins function_start, max_size:1024, references_typeinfo:16CReferenceObject, references_typeinfo:12COrdersGroup, calls_import:___dynamic_cast",
    "offset": "0x22d680",
    "kind": "function"
   },
@@ -3754,10 +3939,15 @@
    "offset": "0x135000",
    "kind": "function"
   },
+  "cmd.orders2.spearhead.owner_check": {
+   "verdict": "not_applicable",
+   "evidence": "this id exists only on pe images",
+   "kind": "function"
+  },
   "cmd.orders2.spearhead.resolver": {
    "value": "0x10022d680",
    "verdict": "pinned",
-   "evidence": "callee(function=cmd.COrderNewFrontCommand.auth,nth=0): 0x10022d680; pins function_start, max_size:1024, references_typeinfo:16CReferenceObject",
+   "evidence": "callee(function=cmd.COrderNewFrontCommand.auth,nth=0): 0x10022d680; pins function_start, max_size:1024, references_typeinfo:16CReferenceObject, references_typeinfo:12COrdersGroup, calls_import:___dynamic_cast",
    "offset": "0x22d680",
    "kind": "function"
   },
@@ -3768,10 +3958,15 @@
    "offset": "0x135000",
    "kind": "function"
   },
+  "cmd.orders2.unassign.owner_check": {
+   "verdict": "not_applicable",
+   "evidence": "this id exists only on pe images",
+   "kind": "function"
+  },
   "cmd.orders2.unassign.resolver": {
    "value": "0x10022d680",
    "verdict": "pinned",
-   "evidence": "callee(function=cmd.COrderUnassignCommand.auth,nth=0): 0x10022d680; pins function_start, max_size:1024, references_typeinfo:16CReferenceObject",
+   "evidence": "callee(function=cmd.COrderUnassignCommand.auth,nth=0): 0x10022d680; pins function_start, max_size:1024, references_typeinfo:16CReferenceObject, references_typeinfo:12COrdersGroup, calls_import:___dynamic_cast",
    "offset": "0x22d680",
    "kind": "function"
   },
@@ -3796,10 +3991,15 @@
    "offset": "0x135180",
    "kind": "function"
   },
+  "cmd.production.add_factories.owner_check": {
+   "verdict": "not_applicable",
+   "evidence": "this id exists only on pe images",
+   "kind": "function"
+  },
   "cmd.production.add_factories.resolver": {
    "value": "0x10022b0b0",
    "verdict": "pinned",
-   "evidence": "callee(function=cmd.CAddProductionLineFactoriesCommand.auth,nth=0): 0x10022b0b0; pins function_start, max_size:1024, references_typeinfo:16CReferenceObject",
+   "evidence": "callee(function=cmd.CAddProductionLineFactoriesCommand.auth,nth=0): 0x10022b0b0; pins function_start, max_size:1024, references_typeinfo:16CReferenceObject, references_typeinfo:24CEquipmentProductionLine, calls_import:___dynamic_cast",
    "offset": "0x22b0b0",
    "kind": "function"
   },
@@ -3810,10 +4010,15 @@
    "offset": "0x135180",
    "kind": "function"
   },
+  "cmd.production.remove_line.owner_check": {
+   "verdict": "not_applicable",
+   "evidence": "this id exists only on pe images",
+   "kind": "function"
+  },
   "cmd.production.remove_line.resolver": {
    "value": "0x10022b0b0",
    "verdict": "pinned",
-   "evidence": "callee(function=cmd.CRemoveProductionLineCommand.auth,nth=0): 0x10022b0b0; pins function_start, max_size:1024, references_typeinfo:16CReferenceObject",
+   "evidence": "callee(function=cmd.CRemoveProductionLineCommand.auth,nth=0): 0x10022b0b0; pins function_start, max_size:1024, references_typeinfo:16CReferenceObject, references_typeinfo:24CEquipmentProductionLine, calls_import:___dynamic_cast",
    "offset": "0x22b0b0",
    "kind": "function"
   },
@@ -3831,10 +4036,15 @@
    "offset": "0x135180",
    "kind": "function"
   },
+  "cmd.production2.priority.owner_check": {
+   "verdict": "not_applicable",
+   "evidence": "this id exists only on pe images",
+   "kind": "function"
+  },
   "cmd.production2.priority.resolver": {
    "value": "0x10022b9e0",
    "verdict": "pinned",
-   "evidence": "callee(function=cmd.CChangeProductionLinePriorityCommand.auth,nth=0): 0x10022b9e0; pins function_start, max_size:1024, references_typeinfo:16CReferenceObject",
+   "evidence": "callee(function=cmd.CChangeProductionLinePriorityCommand.auth,nth=0): 0x10022b9e0; pins function_start, max_size:1024, references_typeinfo:16CReferenceObject, references_typeinfo:15CProductionLine, calls_import:___dynamic_cast",
    "offset": "0x22b9e0",
    "kind": "function"
   },
@@ -3845,10 +4055,15 @@
    "offset": "0x135320",
    "kind": "function"
   },
+  "cmd.projects.attach.owner_check": {
+   "verdict": "not_applicable",
+   "evidence": "this id exists only on pe images",
+   "kind": "function"
+  },
   "cmd.projects.attach.resolver": {
    "value": "0x100f322c0",
    "verdict": "pinned",
-   "evidence": "callee(function=cmd.CAttachScientistCommand.auth,nth=0): 0x100f322c0; pins function_start, max_size:1024, references_typeinfo:16CReferenceObject",
+   "evidence": "callee(function=cmd.CAttachScientistCommand.auth,nth=0): 0x100f322c0; pins function_start, max_size:1024, references_typeinfo:16CReferenceObject, references_typeinfo:N8NProject8CProgramE, calls_import:___dynamic_cast",
    "offset": "0xf322c0",
    "kind": "function"
   },
@@ -3859,10 +4074,15 @@
    "offset": "0x135320",
    "kind": "function"
   },
+  "cmd.projects.start.owner_check": {
+   "verdict": "not_applicable",
+   "evidence": "this id exists only on pe images",
+   "kind": "function"
+  },
   "cmd.projects.start.resolver": {
    "value": "0x100f322c0",
    "verdict": "pinned",
-   "evidence": "callee(function=cmd.CStartProjectCommand.auth,nth=0): 0x100f322c0; pins function_start, max_size:1024, references_typeinfo:16CReferenceObject",
+   "evidence": "callee(function=cmd.CStartProjectCommand.auth,nth=0): 0x100f322c0; pins function_start, max_size:1024, references_typeinfo:16CReferenceObject, references_typeinfo:N8NProject8CProgramE, calls_import:___dynamic_cast",
    "offset": "0xf322c0",
    "kind": "function"
   },
@@ -3873,10 +4093,15 @@
    "offset": "0x135340",
    "kind": "function"
   },
+  "cmd.projects.stop.owner_check": {
+   "verdict": "not_applicable",
+   "evidence": "this id exists only on pe images",
+   "kind": "function"
+  },
   "cmd.projects.stop.resolver": {
    "value": "0x101699a10",
    "verdict": "pinned",
-   "evidence": "callee(function=cmd.CStopProjectCommand.auth,nth=0): 0x101699a10; pins function_start, max_size:1024, references_typeinfo:16CReferenceObject",
+   "evidence": "callee(function=cmd.CStopProjectCommand.auth,nth=0): 0x101699a10; pins function_start, max_size:1024, references_typeinfo:16CReferenceObject, references_typeinfo:N8NProject8CProjectE, calls_import:___dynamic_cast",
    "offset": "0x1699a10",
    "kind": "function"
   },
@@ -3887,10 +4112,15 @@
    "offset": "0x1351c0",
    "kind": "function"
   },
+  "cmd.projects.unattach.owner_check": {
+   "verdict": "not_applicable",
+   "evidence": "this id exists only on pe images",
+   "kind": "function"
+  },
   "cmd.projects.unattach.resolver": {
    "value": "0x10022c8d0",
    "verdict": "pinned",
-   "evidence": "callee(function=cmd.CUnattachScientistCommand.auth,nth=0): 0x10022c8d0; pins function_start, max_size:1024, references_typeinfo:16CReferenceObject",
+   "evidence": "callee(function=cmd.CUnattachScientistCommand.auth,nth=0): 0x10022c8d0; pins function_start, max_size:1024, references_typeinfo:16CReferenceObject, references_typeinfo:10CCharacter, calls_import:___dynamic_cast",
    "offset": "0x22c8d0",
    "kind": "function"
   },
@@ -3901,10 +4131,15 @@
    "offset": "0x135060",
    "kind": "function"
   },
+  "cmd.promote.leader.owner_check": {
+   "verdict": "not_applicable",
+   "evidence": "this id exists only on pe images",
+   "kind": "function"
+  },
   "cmd.promote.leader.resolver": {
    "value": "0x10022db60",
    "verdict": "pinned",
-   "evidence": "callee(function=cmd.CPromoteUnitLeaderCommand.auth,nth=0): 0x10022db60; pins function_start, max_size:1024, references_typeinfo:16CReferenceObject",
+   "evidence": "callee(function=cmd.CPromoteUnitLeaderCommand.auth,nth=0): 0x10022db60; pins function_start, max_size:1024, references_typeinfo:16CReferenceObject, references_typeinfo:11CUnitLeader, calls_import:___dynamic_cast",
    "offset": "0x22db60",
    "kind": "function"
   },
@@ -3915,10 +4150,15 @@
    "offset": "0x135360",
    "kind": "function"
   },
+  "cmd.raids.cancel.owner_check": {
+   "verdict": "not_applicable",
+   "evidence": "this id exists only on pe images",
+   "kind": "function"
+  },
   "cmd.raids.cancel.resolver": {
    "value": "0x1014d3ff0",
    "verdict": "pinned",
-   "evidence": "callee(function=cmd.N6NRaids4NNet18CCancelRaidCommandE.auth,nth=0): 0x1014d3ff0; pins function_start, max_size:1024, references_typeinfo:16CReferenceObject",
+   "evidence": "callee(function=cmd.N6NRaids4NNet18CCancelRaidCommandE.auth,nth=0): 0x1014d3ff0; pins function_start, max_size:1024, references_typeinfo:16CReferenceObject, references_typeinfo:N6NRaids13CRaidInstanceE, calls_import:___dynamic_cast",
    "offset": "0x14d3ff0",
    "kind": "function"
   },
@@ -3929,10 +4169,15 @@
    "offset": "0x135360",
    "kind": "function"
   },
+  "cmd.raids.execute.owner_check": {
+   "verdict": "not_applicable",
+   "evidence": "this id exists only on pe images",
+   "kind": "function"
+  },
   "cmd.raids.execute.resolver": {
    "value": "0x1014d3ff0",
    "verdict": "pinned",
-   "evidence": "callee(function=cmd.N6NRaids4NNet19CExecuteRaidCommandE.auth,nth=0): 0x1014d3ff0; pins function_start, max_size:1024, references_typeinfo:16CReferenceObject",
+   "evidence": "callee(function=cmd.N6NRaids4NNet19CExecuteRaidCommandE.auth,nth=0): 0x1014d3ff0; pins function_start, max_size:1024, references_typeinfo:16CReferenceObject, references_typeinfo:N6NRaids13CRaidInstanceE, calls_import:___dynamic_cast",
    "offset": "0x14d3ff0",
    "kind": "function"
   },
@@ -3950,10 +4195,15 @@
    "offset": "0x135080",
    "kind": "function"
   },
+  "cmd.training.add_lines.owner_check": {
+   "verdict": "not_applicable",
+   "evidence": "this id exists only on pe images",
+   "kind": "function"
+  },
   "cmd.training.add_lines.resolver": {
    "value": "0x10082b830",
    "verdict": "pinned",
-   "evidence": "callee(function=cmd.CAddConveyorLineCommand.auth,nth=0): 0x10082b830; pins function_start, max_size:1024, references_typeinfo:16CReferenceObject",
+   "evidence": "callee(function=cmd.CAddConveyorLineCommand.auth,nth=0): 0x10082b830; pins function_start, max_size:1024, references_typeinfo:16CReferenceObject, references_typeinfo:27CMilitaryDeploymentConveyor, calls_import:___dynamic_cast",
    "offset": "0x82b830",
    "kind": "function"
   },
@@ -3964,10 +4214,15 @@
    "offset": "0x1350c0",
    "kind": "function"
   },
+  "cmd.training.create.owner_check": {
+   "verdict": "not_applicable",
+   "evidence": "this id exists only on pe images",
+   "kind": "function"
+  },
   "cmd.training.create.resolver": {
    "value": "0x10022cd60",
    "verdict": "pinned",
-   "evidence": "callee(function=cmd.CCreateConveyorCommand.auth,nth=0): 0x10022cd60; pins function_start, max_size:1024, references_typeinfo:16CReferenceObject",
+   "evidence": "callee(function=cmd.CCreateConveyorCommand.auth,nth=0): 0x10022cd60; pins function_start, max_size:1024, references_typeinfo:16CReferenceObject, references_typeinfo:27CReferencedDivisionTemplate, calls_import:___dynamic_cast",
    "offset": "0x22cd60",
    "kind": "function"
   },
@@ -3978,10 +4233,15 @@
    "offset": "0x135080",
    "kind": "function"
   },
+  "cmd.training.deploy.owner_check": {
+   "verdict": "not_applicable",
+   "evidence": "this id exists only on pe images",
+   "kind": "function"
+  },
   "cmd.training.deploy.resolver": {
    "value": "0x10082b830",
    "verdict": "pinned",
-   "evidence": "callee(function=cmd.CDeployConveyorCommand.auth,nth=0): 0x10082b830; pins function_start, max_size:1024, references_typeinfo:16CReferenceObject",
+   "evidence": "callee(function=cmd.CDeployConveyorCommand.auth,nth=0): 0x10082b830; pins function_start, max_size:1024, references_typeinfo:16CReferenceObject, references_typeinfo:27CMilitaryDeploymentConveyor, calls_import:___dynamic_cast",
    "offset": "0x82b830",
    "kind": "function"
   },
@@ -3992,10 +4252,15 @@
    "offset": "0x135080",
    "kind": "function"
   },
+  "cmd.training.location.owner_check": {
+   "verdict": "not_applicable",
+   "evidence": "this id exists only on pe images",
+   "kind": "function"
+  },
   "cmd.training.location.resolver": {
    "value": "0x10082b830",
    "verdict": "pinned",
-   "evidence": "callee(function=cmd.CSetConveyorLocationCommand.auth,nth=0): 0x10082b830; pins function_start, max_size:1024, references_typeinfo:16CReferenceObject",
+   "evidence": "callee(function=cmd.CSetConveyorLocationCommand.auth,nth=0): 0x10082b830; pins function_start, max_size:1024, references_typeinfo:16CReferenceObject, references_typeinfo:27CMilitaryDeploymentConveyor, calls_import:___dynamic_cast",
    "offset": "0x82b830",
    "kind": "function"
   },
@@ -4006,10 +4271,15 @@
    "offset": "0x135080",
    "kind": "function"
   },
+  "cmd.training.remove.owner_check": {
+   "verdict": "not_applicable",
+   "evidence": "this id exists only on pe images",
+   "kind": "function"
+  },
   "cmd.training.remove.resolver": {
    "value": "0x10082b830",
    "verdict": "pinned",
-   "evidence": "callee(function=cmd.CRemoveConveyorCommand.auth,nth=0): 0x10082b830; pins function_start, max_size:1024, references_typeinfo:16CReferenceObject",
+   "evidence": "callee(function=cmd.CRemoveConveyorCommand.auth,nth=0): 0x10082b830; pins function_start, max_size:1024, references_typeinfo:16CReferenceObject, references_typeinfo:27CMilitaryDeploymentConveyor, calls_import:___dynamic_cast",
    "offset": "0x82b830",
    "kind": "function"
   },
@@ -4020,10 +4290,15 @@
    "offset": "0x135080",
    "kind": "function"
   },
+  "cmd.training.series.owner_check": {
+   "verdict": "not_applicable",
+   "evidence": "this id exists only on pe images",
+   "kind": "function"
+  },
   "cmd.training.series.resolver": {
    "value": "0x10082b830",
    "verdict": "pinned",
-   "evidence": "callee(function=cmd.CSetConveyorSeriesCommand.auth,nth=0): 0x10082b830; pins function_start, max_size:1024, references_typeinfo:16CReferenceObject",
+   "evidence": "callee(function=cmd.CSetConveyorSeriesCommand.auth,nth=0): 0x10082b830; pins function_start, max_size:1024, references_typeinfo:16CReferenceObject, references_typeinfo:27CMilitaryDeploymentConveyor, calls_import:___dynamic_cast",
    "offset": "0x82b830",
    "kind": "function"
   },
@@ -4041,10 +4316,15 @@
    "offset": "0x135040",
    "kind": "function"
   },
+  "cmd.units.army_group_new.owner_check": {
+   "verdict": "not_applicable",
+   "evidence": "this id exists only on pe images",
+   "kind": "function"
+  },
   "cmd.units.army_group_new.resolver": {
    "value": "0x1009534a0",
    "verdict": "pinned",
-   "evidence": "callee(function=cmd.CArmyGroupCommand.auth,nth=0): 0x1009534a0; pins function_start, max_size:1024, references_typeinfo:16CReferenceObject",
+   "evidence": "callee(function=cmd.CArmyGroupCommand.auth,nth=0): 0x1009534a0; pins function_start, max_size:1024, references_typeinfo:16CReferenceObject, references_typeinfo:8CTheatre, calls_import:___dynamic_cast",
    "offset": "0x9534a0",
    "kind": "function"
   },
@@ -4055,10 +4335,15 @@
    "offset": "0x135000",
    "kind": "function"
   },
+  "cmd.units.delete_group.owner_check": {
+   "verdict": "not_applicable",
+   "evidence": "this id exists only on pe images",
+   "kind": "function"
+  },
   "cmd.units.delete_group.resolver": {
    "value": "0x10022d680",
    "verdict": "pinned",
-   "evidence": "callee(function=cmd.CDeleteOrderGroupCommand.auth,nth=0): 0x10022d680; pins function_start, max_size:1024, references_typeinfo:16CReferenceObject",
+   "evidence": "callee(function=cmd.CDeleteOrderGroupCommand.auth,nth=0): 0x10022d680; pins function_start, max_size:1024, references_typeinfo:16CReferenceObject, references_typeinfo:12COrdersGroup, calls_import:___dynamic_cast",
    "offset": "0x22d680",
    "kind": "function"
   },
@@ -4076,10 +4361,15 @@
    "offset": "0x135000",
    "kind": "function"
   },
+  "cmd.units.from_army_group.owner_check": {
+   "verdict": "not_applicable",
+   "evidence": "this id exists only on pe images",
+   "kind": "function"
+  },
   "cmd.units.from_army_group.resolver": {
    "value": "0x10022d680",
    "verdict": "pinned",
-   "evidence": "callee(function=cmd.CRemoveFromArmyGroupCommand.auth,nth=0): 0x10022d680; pins function_start, max_size:1024, references_typeinfo:16CReferenceObject",
+   "evidence": "callee(function=cmd.CRemoveFromArmyGroupCommand.auth,nth=0): 0x10022d680; pins function_start, max_size:1024, references_typeinfo:16CReferenceObject, references_typeinfo:12COrdersGroup, calls_import:___dynamic_cast",
    "offset": "0x22d680",
    "kind": "function"
   },
@@ -4097,10 +4387,15 @@
    "offset": "0x135000",
    "kind": "function"
   },
+  "cmd.units.leader.owner_check": {
+   "verdict": "not_applicable",
+   "evidence": "this id exists only on pe images",
+   "kind": "function"
+  },
   "cmd.units.leader.resolver": {
    "value": "0x10022d680",
    "verdict": "pinned",
-   "evidence": "callee(function=cmd.CSetArmyLeaderCommand.auth,nth=0): 0x10022d680; pins function_start, max_size:1024, references_typeinfo:16CReferenceObject",
+   "evidence": "callee(function=cmd.CSetArmyLeaderCommand.auth,nth=0): 0x10022d680; pins function_start, max_size:1024, references_typeinfo:16CReferenceObject, references_typeinfo:12COrdersGroup, calls_import:___dynamic_cast",
    "offset": "0x22d680",
    "kind": "function"
   },
@@ -4118,10 +4413,15 @@
    "offset": "0x135040",
    "kind": "function"
   },
+  "cmd.units.new_army.owner_check": {
+   "verdict": "not_applicable",
+   "evidence": "this id exists only on pe images",
+   "kind": "function"
+  },
   "cmd.units.new_army.resolver": {
    "value": "0x1009534a0",
    "verdict": "pinned",
-   "evidence": "callee(function=cmd.COrderGroupCommand.auth,nth=0): 0x1009534a0; pins function_start, max_size:1024, references_typeinfo:16CReferenceObject",
+   "evidence": "callee(function=cmd.COrderGroupCommand.auth,nth=0): 0x1009534a0; pins function_start, max_size:1024, references_typeinfo:16CReferenceObject, references_typeinfo:8CTheatre, calls_import:___dynamic_cast",
    "offset": "0x9534a0",
    "kind": "function"
   },
@@ -4139,10 +4439,15 @@
    "offset": "0x135000",
    "kind": "function"
   },
+  "cmd.units.rename.owner_check": {
+   "verdict": "not_applicable",
+   "evidence": "this id exists only on pe images",
+   "kind": "function"
+  },
   "cmd.units.rename.resolver": {
    "value": "0x10022d680",
    "verdict": "pinned",
-   "evidence": "callee(function=cmd.CSetOrderGroupNameCommand.auth,nth=0): 0x10022d680; pins function_start, max_size:1024, references_typeinfo:16CReferenceObject",
+   "evidence": "callee(function=cmd.CSetOrderGroupNameCommand.auth,nth=0): 0x10022d680; pins function_start, max_size:1024, references_typeinfo:16CReferenceObject, references_typeinfo:12COrdersGroup, calls_import:___dynamic_cast",
    "offset": "0x22d680",
    "kind": "function"
   },
@@ -4160,10 +4465,15 @@
    "offset": "0x135000",
    "kind": "function"
   },
+  "cmd.units.to_army_group.owner_check": {
+   "verdict": "not_applicable",
+   "evidence": "this id exists only on pe images",
+   "kind": "function"
+  },
   "cmd.units.to_army_group.resolver": {
    "value": "0x10022d680",
    "verdict": "pinned",
-   "evidence": "callee(function=cmd.CAssignToArmyGroupCommand.auth,nth=0): 0x10022d680; pins function_start, max_size:1024, references_typeinfo:16CReferenceObject",
+   "evidence": "callee(function=cmd.CAssignToArmyGroupCommand.auth,nth=0): 0x10022d680; pins function_start, max_size:1024, references_typeinfo:16CReferenceObject, references_typeinfo:12COrdersGroup, calls_import:___dynamic_cast",
    "offset": "0x22d680",
    "kind": "function"
   },
@@ -4174,10 +4484,15 @@
    "offset": "0x135000",
    "kind": "function"
   },
+  "cmd.units.transfer.owner_check": {
+   "verdict": "not_applicable",
+   "evidence": "this id exists only on pe images",
+   "kind": "function"
+  },
   "cmd.units.transfer.resolver": {
    "value": "0x10022d680",
    "verdict": "pinned",
-   "evidence": "callee(function=cmd.COrderAssignCommand.auth,nth=0): 0x10022d680; pins function_start, max_size:1024, references_typeinfo:16CReferenceObject",
+   "evidence": "callee(function=cmd.COrderAssignCommand.auth,nth=0): 0x10022d680; pins function_start, max_size:1024, references_typeinfo:16CReferenceObject, references_typeinfo:12COrdersGroup, calls_import:___dynamic_cast",
    "offset": "0x22d680",
    "kind": "function"
   },
@@ -4412,6 +4727,21 @@
    "offset": "0x3731050",
    "kind": "global",
    "layout_key": "0x372bec0"
+  },
+  "ref.lookup": {
+   "verdict": "not_applicable",
+   "evidence": "this id exists only on pe images",
+   "kind": "function"
+  },
+  "ref.owner_check": {
+   "verdict": "not_applicable",
+   "evidence": "this id exists only on pe images",
+   "kind": "function"
+  },
+  "rt.dynamic_cast": {
+   "verdict": "not_applicable",
+   "evidence": "this id exists only on pe images",
+   "kind": "function"
   },
   "sdl.cocoa.callback_128": {
    "value": "0x1027bfe40",
@@ -8902,54 +9232,59 @@
    "ids": 16,
    "not_pinned": []
   },
+  "command-refs": {
+   "supported": true,
+   "ids": 3,
+   "not_pinned": []
+  },
   "command:ability.trigger": {
    "supported": true,
-   "ids": 7,
+   "ids": 8,
    "not_pinned": []
   },
   "command:air.enable_mission": {
    "supported": true,
-   "ids": 8,
+   "ids": 9,
    "not_pinned": []
   },
   "command:air.set_mission": {
    "supported": true,
-   "ids": 8,
+   "ids": 9,
    "not_pinned": []
   },
   "command:air.transfer": {
    "supported": true,
-   "ids": 7,
+   "ids": 8,
    "not_pinned": []
   },
   "command:airwing.attach": {
    "supported": true,
-   "ids": 8,
+   "ids": 9,
    "not_pinned": []
   },
   "command:airwing.detach": {
    "supported": true,
-   "ids": 8,
+   "ids": 9,
    "not_pinned": []
   },
   "command:airwing.disband": {
    "supported": true,
-   "ids": 8,
+   "ids": 9,
    "not_pinned": []
   },
   "command:airwing.merge": {
    "supported": true,
-   "ids": 8,
+   "ids": 9,
    "not_pinned": []
   },
   "command:airwing.region": {
    "supported": true,
-   "ids": 8,
+   "ids": 9,
    "not_pinned": []
   },
   "command:airwing.split": {
    "supported": true,
-   "ids": 7,
+   "ids": 8,
    "not_pinned": []
   },
   "command:construction.add": {
@@ -8959,12 +9294,12 @@
   },
   "command:construction.move": {
    "supported": true,
-   "ids": 7,
+   "ids": 8,
    "not_pinned": []
   },
   "command:construction.remove": {
    "supported": true,
-   "ids": 7,
+   "ids": 8,
    "not_pinned": []
   },
   "command:diplomacy.declare_war": {
@@ -9109,137 +9444,137 @@
   },
   "command:exercise.set": {
    "supported": true,
-   "ids": 7,
+   "ids": 8,
    "not_pinned": []
   },
   "command:faction2.attach_scientist": {
    "supported": true,
-   "ids": 7,
+   "ids": 8,
    "not_pinned": []
   },
   "command:faction2.program": {
    "supported": true,
-   "ids": 7,
+   "ids": 8,
    "not_pinned": []
   },
   "command:holds.area_defense": {
    "supported": true,
-   "ids": 8,
+   "ids": 9,
    "not_pinned": []
   },
   "command:leader.learn_trait": {
    "supported": true,
-   "ids": 7,
+   "ids": 8,
    "not_pinned": []
   },
   "command:mio.line": {
    "supported": true,
-   "ids": 7,
+   "ids": 8,
    "not_pinned": []
   },
   "command:move.division": {
    "supported": true,
-   "ids": 8,
+   "ids": 9,
    "not_pinned": []
   },
   "command:navy.add_region": {
    "supported": true,
-   "ids": 7,
+   "ids": 8,
    "not_pinned": []
   },
   "command:navy.assign": {
    "supported": true,
-   "ids": 7,
+   "ids": 8,
    "not_pinned": []
   },
   "command:navy.leader": {
    "supported": true,
-   "ids": 7,
+   "ids": 8,
    "not_pinned": []
   },
   "command:navy.merge": {
    "supported": true,
-   "ids": 7,
+   "ids": 8,
    "not_pinned": []
   },
   "command:navy.mission": {
    "supported": true,
-   "ids": 7,
+   "ids": 8,
    "not_pinned": []
   },
   "command:navy.remove_region": {
    "supported": true,
-   "ids": 7,
+   "ids": 8,
    "not_pinned": []
   },
   "command:navyhq.admiral": {
    "supported": true,
-   "ids": 7,
+   "ids": 8,
    "not_pinned": []
   },
   "command:orders.delete": {
    "supported": true,
-   "ids": 7,
+   "ids": 8,
    "not_pinned": []
   },
   "command:orders.execute": {
    "supported": true,
-   "ids": 7,
+   "ids": 8,
    "not_pinned": []
   },
   "command:orders.new_front": {
    "supported": true,
-   "ids": 8,
+   "ids": 9,
    "not_pinned": []
   },
   "command:orders.set_path": {
    "supported": true,
-   "ids": 8,
+   "ids": 9,
    "not_pinned": []
   },
   "command:orders2.assign": {
    "supported": true,
-   "ids": 7,
+   "ids": 8,
    "not_pinned": []
   },
   "command:orders2.edit_root": {
    "supported": true,
-   "ids": 7,
+   "ids": 8,
    "not_pinned": []
   },
   "command:orders2.fallback": {
    "supported": true,
-   "ids": 7,
+   "ids": 8,
    "not_pinned": []
   },
   "command:orders2.invasion_target": {
    "supported": true,
-   "ids": 7,
+   "ids": 8,
    "not_pinned": []
   },
   "command:orders2.new_root": {
    "supported": true,
-   "ids": 7,
+   "ids": 8,
    "not_pinned": []
   },
   "command:orders2.paradrop_source": {
    "supported": true,
-   "ids": 7,
+   "ids": 8,
    "not_pinned": []
   },
   "command:orders2.paradrop_target": {
    "supported": true,
-   "ids": 7,
+   "ids": 8,
    "not_pinned": []
   },
   "command:orders2.spearhead": {
    "supported": true,
-   "ids": 8,
+   "ids": 9,
    "not_pinned": []
   },
   "command:orders2.unassign": {
    "supported": true,
-   "ids": 7,
+   "ids": 8,
    "not_pinned": []
   },
   "command:politics.add": {
@@ -9254,12 +9589,12 @@
   },
   "command:production.add_factories": {
    "supported": true,
-   "ids": 7,
+   "ids": 8,
    "not_pinned": []
   },
   "command:production.remove_line": {
    "supported": true,
-   "ids": 7,
+   "ids": 8,
    "not_pinned": []
   },
   "command:production2.add_line": {
@@ -9269,42 +9604,42 @@
   },
   "command:production2.priority": {
    "supported": true,
-   "ids": 7,
+   "ids": 8,
    "not_pinned": []
   },
   "command:projects.attach": {
    "supported": true,
-   "ids": 7,
+   "ids": 8,
    "not_pinned": []
   },
   "command:projects.start": {
    "supported": true,
-   "ids": 7,
+   "ids": 8,
    "not_pinned": []
   },
   "command:projects.stop": {
    "supported": true,
-   "ids": 7,
+   "ids": 8,
    "not_pinned": []
   },
   "command:projects.unattach": {
    "supported": true,
-   "ids": 7,
+   "ids": 8,
    "not_pinned": []
   },
   "command:promote.leader": {
    "supported": true,
-   "ids": 7,
+   "ids": 8,
    "not_pinned": []
   },
   "command:raids.cancel": {
    "supported": true,
-   "ids": 7,
+   "ids": 8,
    "not_pinned": []
   },
   "command:raids.execute": {
    "supported": true,
-   "ids": 7,
+   "ids": 8,
    "not_pinned": []
   },
   "command:research.start": {
@@ -9319,72 +9654,72 @@
   },
   "command:training.add_lines": {
    "supported": true,
-   "ids": 7,
+   "ids": 8,
    "not_pinned": []
   },
   "command:training.create": {
    "supported": true,
-   "ids": 7,
+   "ids": 8,
    "not_pinned": []
   },
   "command:training.deploy": {
    "supported": true,
-   "ids": 7,
+   "ids": 8,
    "not_pinned": []
   },
   "command:training.location": {
    "supported": true,
-   "ids": 7,
+   "ids": 8,
    "not_pinned": []
   },
   "command:training.remove": {
    "supported": true,
-   "ids": 7,
+   "ids": 8,
    "not_pinned": []
   },
   "command:training.series": {
    "supported": true,
-   "ids": 7,
+   "ids": 8,
    "not_pinned": []
   },
   "command:units.army_group_new": {
    "supported": true,
-   "ids": 8,
+   "ids": 9,
    "not_pinned": []
   },
   "command:units.delete_group": {
    "supported": true,
-   "ids": 7,
+   "ids": 8,
    "not_pinned": []
   },
   "command:units.from_army_group": {
    "supported": true,
-   "ids": 8,
+   "ids": 9,
    "not_pinned": []
   },
   "command:units.leader": {
    "supported": true,
-   "ids": 8,
+   "ids": 9,
    "not_pinned": []
   },
   "command:units.new_army": {
    "supported": true,
-   "ids": 8,
+   "ids": 9,
    "not_pinned": []
   },
   "command:units.rename": {
    "supported": true,
-   "ids": 8,
+   "ids": 9,
    "not_pinned": []
   },
   "command:units.to_army_group": {
    "supported": true,
-   "ids": 8,
+   "ids": 9,
    "not_pinned": []
   },
   "command:units.transfer": {
    "supported": true,
-   "ids": 7,
+   "ids": 8,
    "not_pinned": []
   },
   "events": {
@@ -9630,7 +9965,7 @@
   "agree": 748,
   "disagree": [],
   "accepted_but_not_resolved": [],
-  "no_accepted_value": 133,
+  "no_accepted_value": 199,
   "accepted_rows": 664,
   "accepted_rows_bound": 664,
   "accepted_rows_not_bound": []

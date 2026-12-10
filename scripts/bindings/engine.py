@@ -53,6 +53,8 @@ def _subst(obj, member):
 def _when(cond, member):
     if not cond:
         return True
+    if cond.startswith("!"):
+        return not _when(cond[1:], member)
     if "=" in cond:
         k, v = cond.split("=", 1)
         return str(_get(member, k)) == v
@@ -65,11 +67,12 @@ def expand_family(fam, members):
         for t in fam["templates"]:
             if not _when(t.get("when"), mem):
                 continue
-            t2 = {k: v for k, v in t.items() if k not in ("when", "pins_if")}
+            t2 = {k: v for k, v in t.items() if k not in ("when", "pins_if", "anchors_if")}
             b = _subst(t2, mem)
-            for cond, extra in (t.get("pins_if") or {}).items():
-                if _when(cond, mem):
-                    b["pins"] = b.get("pins", []) + _subst(extra, mem)
+            for key, field in (("pins_if", "pins"), ("anchors_if", "anchors")):
+                for cond, extra in (t.get(key) or {}).items():
+                    if _when(cond, mem):
+                        b[field] = b.get(field, []) + _subst(extra, mem)
             b["family"] = fam["family"]
             out.append(b)
     return out
@@ -122,7 +125,7 @@ def deps_of(b, fmt=None):
             for v in item.get(k, []) or []:
                 if isinstance(v, str) and "." in v:
                     ids.add(v)
-        for k in ("references_id", "tail_jumps_to"):
+        for k in ("references_id", "tail_jumps_to", "calls_id", "is_id"):
             v = (item.get("filter") or {}).get(k)
             if isinstance(v, str):
                 ids.add(v)

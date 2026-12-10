@@ -192,6 +192,23 @@ class ImageIndex:
                             if i >= 0:
                                 by_fn.setdefault(fn[i], []).append((site, t, kind))
                     p = buf.find(op, p + 1)
+        # calls through an import slot (call [rip+slot]: the Windows import table, ELF -fno-plt): recorded as a
+        # call of the slot address, which stub_names names
+        slots = img.stub_names
+        for s in self.code:
+            buf = data[s.offset:s.offset + s.size]
+            base = s.addr
+            p = buf.find(b"\xff\x15")
+            while p >= 0:
+                if p + 6 <= len(buf):
+                    t = base + p + 6 + struct.unpack_from("<i", buf, p + 2)[0]
+                    if t in slots:
+                        site = base + p
+                        calls.setdefault(t, []).append(site)
+                        i = bisect.bisect_right(fn, site) - 1
+                        if i >= 0:
+                            by_fn.setdefault(fn[i], []).append((site, t, "call"))
+                p = buf.find(b"\xff\x15", p + 1)
         for f, lst in by_fn.items():
             end = self.function_end(f)
             by_fn[f] = sorted((x for x in lst if x[0] < end), key=lambda x: x[0])

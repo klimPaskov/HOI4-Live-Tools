@@ -317,6 +317,13 @@ class Resolver:
         fn = self.dep(a["function"])
         kinds = tuple(a.get("calls", ["call"]))
         targets = self.ix.calls_in(fn, kinds)
+        if a.get("depth", 1) >= 2:  # also the calls of each direct callee, after that callee, in order
+            deep = []
+            for t in targets:
+                deep.append(t)
+                if t in self.ix.fn_set and not self.ix.is_stub(t):
+                    deep += self.ix.calls_in(t, kinds)
+            targets = list(dict.fromkeys(deep))
         if "after" in a:  # only the calls after the first call of another resolved id
             anchor_t = self.dep(a["after"])
             if anchor_t in targets:
@@ -591,6 +598,16 @@ class Resolver:
                 refd = bool(self.ix.pointers_to(fn)) and not self.ix.callers_of(fn) and not self.ix.rip_refs_to(fn)
                 if bool(v) != refd:
                     return False
+            elif k == "references_typeinfos":
+                names = set(self.typeinfo_name(t) for _s, t in self.ix.rip_targets_in(fn) if self.img.is_data(t))
+                if not all(n in names for n in v):
+                    return False
+            elif k == "calls_id":
+                if self.dep(v) not in self.ix.calls_in(fn, ("call", "jmp")):
+                    return False
+            elif k == "is_id":
+                if self.dep(v) != fn:
+                    return False
             elif k == "references_id":
                 # references a resolved id (a vtable at its address point or start)
                 if not any(fn in self.ix.functions_referencing(t) for t in self.ref_targets(self.dep(v))):
@@ -733,6 +750,17 @@ class Resolver:
 
     def p_calls(self, p, v):
         return self.dep(p["target"]) in self.ix.calls_in(v, ("call", "jmp"))
+
+    def p_co_called_with(self, p, v):
+        """The resolved function calls v and another resolved id, each directly or through one of its direct callees:
+        the two are used together."""
+        other = self.dep(p["id"])
+        fn = self.dep(p["function"])
+        reach = set(self.ix.calls_in(fn, ("call", "jmp")))
+        for c in list(reach):
+            if c in self.ix.fn_set and not self.ix.is_stub(c):
+                reach.update(self.ix.calls_in(c, ("call", "jmp")))
+        return v in reach and other in reach
 
     def p_max_size(self, p, v):
         return v in self.ix.fn_set and self.ix.function_end(v) - v <= p["bytes"]
