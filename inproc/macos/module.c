@@ -451,6 +451,8 @@ typedef void *(*alloc_fn)(void *, uint64_t, uint64_t);
 #define J2_VALS 64
 /* engineer 106: the order kind COrderSetParadropSourceCommand creates (1.20.0.0 exec 0x10094bba0: CreateOrder(group, 4)) */
 #define PARADROP_ORDER_KIND 4
+/* F93: the order kind COrderSetInvasionSourceCommand creates (1.20.1.0 exec 0x100948f10: CreateOrder(group, 3)) */
+#define INVASION_ORDER_KIND 3
 enum { R_NONE = 0, R_POSTED, R_INVALID, R_NOT_OWN, R_BAD_OBJ, R_BAD_OBJ2, R_DROPPED, R_UNEXPECTED, R_SKIPPED, R_CAN_DO };
 static const char *const R_NAMES[] = {"none", "posted", "refused_by_game_check", "not_own", "not_a_live_object",
                                       "second_object_invalid", "dropped_by_post", "unexpected_object", "skipped",
@@ -610,7 +612,7 @@ static const char *orders_prep(job2_t *j) {
     /* orders2 ops without an order: nothing to find here (new_root, unassign, fallback; a paradrop source with order 0
      * creates its order) */
     if (!strcmp(op, "orders2.new_root") || !strcmp(op, "orders2.unassign") || !strcmp(op, "orders2.fallback")) return NULL;
-    if (!strcmp(op, "orders2.paradrop_source") && j->order_id == 0) return NULL;
+    if ((!strcmp(op, "orders2.paradrop_source") || !strcmp(op, "orders2.invasion_source")) && j->order_id == 0) return NULL;
     uint64_t lk = of->lookup_fn + (uint64_t)g_slide;
     if (!code_ptr(lk)) return "the order lookup is not game code";
     uint64_t o = (uint64_t)(uintptr_t)((order_lookup_fn)(uintptr_t)lk)((void *)(uintptr_t)grp, j->order_id);
@@ -1809,8 +1811,9 @@ static void run_job2(void *ctx) {
         snprintf(j->reason, sizeof j->reason, "a group command is posted whole or not at all");
         j->post_us = 0; finish2(j); return;
     }
-    if ((!strcmp(ct->spec->family, "navy") || !strcmp(ct->spec->family, "ability")) && ct->spec->one_cmd &&
-        ct->spec->build == BUILD_FIELDS) {
+    /* F92b (live J3): the field families' one-command rows too (typed_navair engagement, underway, auto_reinforce
+     * posted an empty task force list, which the game's own check refuses) */
+    if (cmd2_selection_array(ct->spec)) {
         /* engineer 85: the selection's handles (each passed its resolver and owner above) are the command's list
          * (engineer 144: the leaders of a commander ability the same way) */
         for (int i = 0; i < j->n; i++) j->divh[i] = hs[i];
@@ -2093,7 +2096,12 @@ static void run_job2(void *ctx) {
                 continue;
             }
         }
-        if (!valid) { ((delete_fn2)vt[c->delete_slot / 8])(cmd); for (int e = first; e <= last; e++) { j->res[e] = R_INVALID; j->refused++; } continue; }
+        if (!valid) {
+            ((delete_fn2)vt[c->delete_slot / 8])(cmd); for (int e = first; e <= last; e++) { j->res[e] = R_INVALID; j->refused++; }
+            /* F92b: a refusal is named: whose check said no (the command class's own "can do", the UI's button test) */
+            if (!j->reason[0]) snprintf(j->reason, sizeof j->reason, "the game's own check refused: %s \"can do\" (vtable +0x%x) returned false", ct->spec->cls, (unsigned)c->valid_slot);
+            continue;
+        }
         /* engineer 144: faction.goal check only (flag 2, live 141 S32): the game's own answer for each goal is the list's
          * "available"; the command is freed by its own destructor, nothing is posted */
         if (j->flag == 2 && !strcmp(op, "faction.goal")) {
@@ -2312,15 +2320,18 @@ static int be_post2(const char *op, const char *objs, const char *vals, const ch
          *   edit_root: order id, from, to     invasion_target / paradrop_target: order id, province id
          *   paradrop_source (engineer 106): order id (0 = a new paradrop order), the departure province id; divs (1.. with
          *   order 0: the paratroopers the new order takes)
+         *   invasion_source (F93): order id (0 = a new naval invasion order), the departure province id, use a port
+         *   (0/1); divs (1.. with order 0: the divisions the invasion takes, by id, no box selection)
          *   spearhead: parent order id; provs (as orders.new_front; the parent's free divisions are handed over) */
         int64_t lim_hi = 100000;
-        int want = !strcmp(op, "orders2.new_root") ? 4 : !strcmp(op, "orders2.edit_root") ? 3 :
+        int want = !strcmp(op, "orders2.new_root") ? 4 : (!strcmp(op, "orders2.edit_root") || !strcmp(op, "orders2.invasion_source")) ? 3 :
                    (!strcmp(op, "orders2.invasion_target") || !strcmp(op, "orders2.paradrop_target") ||
                     !strcmp(op, "orders2.paradrop_source") || !strcmp(op, "orders2.unassign")) ? 2 :
                    (!strcmp(op, "orders2.assign") || !strcmp(op, "orders2.spearhead")) ? 1 : 0;
         int wants_provs = !strcmp(op, "orders2.fallback") || !strcmp(op, "orders2.spearhead");
         int wants_divs = !strcmp(op, "orders2.assign") || !strcmp(op, "orders2.unassign");
-        int source = !strcmp(op, "orders2.paradrop_source");
+        int source = !strcmp(op, "orders2.paradrop_source") || !strcmp(op, "orders2.invasion_source");
+        int invasion = !strcmp(op, "orders2.invasion_source");
         int may_divs = wants_divs || !strcmp(op, "orders2.new_root") || !strcmp(op, "orders2.fallback") || source;
         if (j->n != 1) why = "orders2: exactly one orders group per request";
         else if (nv != want) why = "vals: the wrong number of values for this op";
@@ -2328,21 +2339,22 @@ static int be_post2(const char *op, const char *objs, const char *vals, const ch
         else if (!strcmp(op, "orders2.unassign") && (j->val[0] != 0 || j->val[1] != 1))
             why = "unassign vals: 0,1 (the plan bar's flags: off the orders, still in the army; the army group's orders too)";
         else if (want >= 1 && strcmp(op, "orders2.new_root") && strcmp(op, "orders2.unassign") && (j->val[0] < (source ? 0 : 1) || j->val[0] > 100000000))
-            why = source ? "vals[0]: an order id (0 = a new paradrop order)" : "vals[0]: an order id";
+            why = source ? "vals[0]: an order id (0 = a new order)" : "vals[0]: an order id";
         else if (!strcmp(op, "orders2.new_root") && (j->val[0] < 0 || j->val[0] > 100000000 || j->val[1] < 0 || j->val[1] > lim_hi ||
                                                     j->val[2] < 0 || j->val[2] > lim_hi || j->val[1] >= j->val[2] || (j->val[3] != 0 && j->val[3] != 1)))
             why = "new_root vals: section id, from < to within 0..100000, split 0/1";
         else if (!strcmp(op, "orders2.edit_root") && (j->val[1] < 0 || j->val[1] > lim_hi || j->val[2] < 0 || j->val[2] > lim_hi || j->val[1] >= j->val[2]))
             why = "edit_root vals: order id, from < to within 0..100000";
-        else if (want == 2 && strcmp(op, "orders2.unassign") && (j->val[1] < 1 || j->val[1] > 1000000)) why = "vals[1]: a province id";
+        else if ((want == 2 || invasion) && strcmp(op, "orders2.unassign") && (j->val[1] < 1 || j->val[1] > 1000000)) why = "vals[1]: a province id";
+        else if (invasion && j->val[2] != 0 && j->val[2] != 1) why = "vals[2]: use a port, 0 or 1";
         else if (wants_provs && (j->nprov = parse_list_i32(provs ? provs : "", j->provs, J2_PROVS)) < 1)
             why = "provs: 1 to 1024 comma-separated province ids in drawing order";
         else if (!wants_provs && provs && *provs) why = "this op takes no provs";
         else if (divs && *divs && !may_divs) why = "this op takes no divs";
         else if (may_divs && divs && *divs && (j->ndiv = parse_list_u64(divs, j->divs, J2_DIVS)) < 1) why = "divs: comma-separated hex division addresses";
         else if (wants_divs && j->ndiv < 1) why = "divs: at least one division";
-        else if (source && j->val[0] == 0 && j->ndiv < 1) why = "divs: a new paradrop order needs its paratroopers";
-        else if (source && j->val[0] != 0 && j->ndiv) why = "divs: only a new paradrop order (order 0) takes divisions";
+        else if (source && j->val[0] == 0 && j->ndiv < 1) why = "divs: a new order needs its divisions";
+        else if (source && j->val[0] != 0 && j->ndiv) why = "divs: only a new order (order 0) takes divisions";
         else {
             j->order_id = want >= 1 && strcmp(op, "orders2.new_root") && strcmp(op, "orders2.unassign") ? (int32_t)j->val[0] : 0;
             j->blitz = !strcmp(op, "orders2.spearhead");
@@ -2924,13 +2936,14 @@ static int be_post2(const char *op, const char *objs, const char *vals, const ch
                     pending = !(orders_find(of, sread, vt, g, j->order_id) == j->order && sread(j->order + ff->root_range_off, rg, 16) &&
                                 rg[0] == j->val[1] && rg[1] == j->val[2]);
                     if (!pending) snprintf(rbx, sizeof rbx, ",\"range\":[%lld,%lld]", (long long)rg[0], (long long)rg[1]);
-                } else if (!strcmp(op, "orders2.paradrop_source") && j->order_id == 0) {
+                } else if ((!strcmp(op, "orders2.paradrop_source") || !strcmp(op, "orders2.invasion_source")) && j->order_id == 0) {
                     /* engineer 106: a new paradrop order: the group's top orders grew and the newest is of the paradrop
                      * kind (4 on 1.20.0.0); its id is what paradrop_target and orders.execute name next */
                     int32_t cnt = -1, kind = -1, nid = 0; uint64_t d = 0, o = 0, v = 0;
                     if (sread(g + of->list_cnt[0], &cnt, 4) && cnt > j->before_top && sq(g + of->list_off[0], &d) &&
                         sq(d + 8 * (uint64_t)(cnt - 1), &o) && sq(o, &v) && v == vt && sread(o + of->kind_off, &kind, 4) &&
-                        sread(o + of->id_off, &nid, 4) && kind == PARADROP_ORDER_KIND) {
+                        sread(o + of->id_off, &nid, 4) &&
+                        kind == (!strcmp(op, "orders2.invasion_source") ? INVASION_ORDER_KIND : PARADROP_ORDER_KIND)) {
                         pending = 0;
                         snprintf(rbx, sizeof rbx, ",\"order_id\":%d,\"order_kind\":%d,\"source_read\":\"not mapped (order +0xb8 on 1.20.0.0)\"", nid, kind);
                     }

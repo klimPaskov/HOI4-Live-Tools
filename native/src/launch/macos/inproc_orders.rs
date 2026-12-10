@@ -138,6 +138,7 @@ pub(super) fn request(
 /// CFront. The arity rules are the module's own (`be_post2`), checked here first so a bad call never reaches it.
 /// vals: new_root [section, from, to, split]; assign [order]; unassign []; fallback []; edit_root [order, from, to];
 /// invasion_target / paradrop_target [order, province]; paradrop_source [order or 0, province] (divisions with 0);
+/// invasion_source [order or 0, province, use a port 0/1] (divisions with 0; F93);
 /// spearhead [parent order].
 pub(super) fn request2(
     op: &str,
@@ -158,6 +159,7 @@ pub(super) fn request2(
         "orders2.edit_root" => (3, false, false, false),
         "orders2.invasion_target" | "orders2.paradrop_target" => (2, false, false, false),
         "orders2.paradrop_source" => (2, false, false, true),
+        "orders2.invasion_source" => (3, false, false, true),
         "orders2.spearhead" => (1, true, false, false),
         _ => return bad("unknown orders2 op"),
     };
@@ -199,12 +201,25 @@ pub(super) fn request2(
         "orders2.edit_root" if !range(vals[1], vals[2]) => {
             return bad("edit_root: from < to in 0..100000")
         }
-        "orders2.invasion_target" | "orders2.paradrop_target" | "orders2.paradrop_source"
+        "orders2.invasion_target"
+        | "orders2.paradrop_target"
+        | "orders2.paradrop_source"
+        | "orders2.invasion_source"
             if vals[1] <= 0 =>
         {
             return bad("a province id")
         }
-        "orders2.paradrop_source" if vals[0] < 0 => return bad("vals[0]: an order id or 0"),
+        "orders2.paradrop_source" | "orders2.invasion_source" if vals[0] < 0 => {
+            return bad("vals[0]: an order id or 0")
+        }
+        "orders2.invasion_source" if !(0..=1).contains(&vals[2]) => {
+            return bad("vals[2]: use a port, 0 or 1")
+        }
+        "orders2.invasion_source" if (vals[0] == 0) == divisions.is_empty() => {
+            return bad(
+                "invasion_source: divisions with order 0 (a new order), none with an order id",
+            )
+        }
         "orders2.paradrop_source" if (vals[0] == 0) == divisions.is_empty() => {
             return bad(
                 "paradrop_source: divisions with order 0 (a new order), none with an order id",
@@ -217,6 +232,7 @@ pub(super) fn request2(
     }
     if op != "orders2.new_root"
         && op != "orders2.paradrop_source"
+        && op != "orders2.invasion_source"
         && op != "orders2.unassign"
         && arity >= 1
         && vals[0] <= 0
@@ -1114,6 +1130,70 @@ mod tests {
         .is_err());
         assert!(request2("orders2.paradrop_source", 0x10, &[7, 6521], &[], &[], None).is_ok());
         assert!(request2("orders2.paradrop_source", 0x10, &[0, 0], &[], &[0x20], None).is_err());
+        // F93: the invasion source takes the divisions with order 0, the departure province and the port flag
+        assert!(request2(
+            "orders2.invasion_source",
+            0x10,
+            &[0, 6521, 0],
+            &[],
+            &[0x20],
+            None
+        )
+        .is_ok());
+        assert!(request2(
+            "orders2.invasion_source",
+            0x10,
+            &[0, 6521, 1],
+            &[],
+            &[0x20],
+            None
+        )
+        .is_ok());
+        assert!(request2(
+            "orders2.invasion_source",
+            0x10,
+            &[0, 6521, 2],
+            &[],
+            &[0x20],
+            None
+        )
+        .is_err());
+        assert!(request2(
+            "orders2.invasion_source",
+            0x10,
+            &[0, 6521, 0],
+            &[],
+            &[],
+            None
+        )
+        .is_err());
+        assert!(request2(
+            "orders2.invasion_source",
+            0x10,
+            &[7, 6521, 0],
+            &[],
+            &[0x20],
+            None
+        )
+        .is_err());
+        assert!(request2(
+            "orders2.invasion_source",
+            0x10,
+            &[0, 0, 0],
+            &[],
+            &[0x20],
+            None
+        )
+        .is_err());
+        assert!(request2(
+            "orders2.invasion_source",
+            0x10,
+            &[0, 6521],
+            &[],
+            &[0x20],
+            None
+        )
+        .is_err());
         assert!(
             request2("orders2.edit_root", 0x10, &[5, 0, 100], &[], &[0x1], None).is_err(),
             "no divisions"

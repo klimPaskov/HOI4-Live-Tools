@@ -496,6 +496,17 @@
    ]
   },
   {
+   "class": "COrderSetInvasionSourceCommand",
+   "rtti": "30COrderSetInvasionSourceCommand",
+   "type_id_known": 12643,
+   "ops": [
+    "orders2.invasion_source"
+   ],
+   "tools": [
+    "command:orders2.invasion_source"
+   ]
+  },
+  {
    "class": "COrderSetParadropSourceCommand",
    "rtti": "30COrderSetParadropSourceCommand",
    "type_id_known": 12729,

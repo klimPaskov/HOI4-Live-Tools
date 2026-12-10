@@ -44,7 +44,7 @@ static void gate(const char *label, const caps_table *t, const char *uuid, int w
 
 int main(int argc, char **argv) {
     caps_table t; all_stage1(&t);
-    check("the verified builds are the field table's builds", POST_BUILDS_COUNT == 3);
+    check("the verified builds are the field table's builds", POST_BUILDS_COUNT == 4);
     for (int i = 0; i < POST_BUILDS_COUNT; i++) {
         char why[160];
         check(POST_BUILDS[i].version, policy_build(POST_BUILDS[i].uuid, why, sizeof why) == &POST_BUILDS[i]);
@@ -115,7 +115,16 @@ int main(int argc, char **argv) {
                     }
                 refusals += ok;
             }
+            /* F92b (live J3): a one-command row with a handle array carries the selection (else an empty task force list) */
+            int arrays = 0, filled = 0;
+            for (int r = 0; r < CMD2_NSPECS; r++) {
+                const cmd_spec *sp = &CMD2_SPECS[r];
+                if (strcmp(sp->family, fams[fi]) || !sp->one_cmd) continue;
+                for (int k = 0; k < sp->nf; k++) if (sp->f[k].kind == FK_REF_ARRAY) { arrays++; filled += cmd2_selection_array(sp); break; }
+            }
             char nm[200];
+            snprintf(nm, sizeof nm, "F92b %s: every one-command handle-array row (%d) carries the checked objects", fams[fi], arrays);
+            check(nm, filled == arrays);
             snprintf(nm, sizeof nm, "F92 %s: all %d acts accepted with their values by the post's field rule (%d take values)", fams[fi], rows, with_vals);
             check(nm, rows > 0 && accepted == rows && with_vals > 0);
             snprintf(nm, sizeof nm, "F92 %s: a wrong value count, flag, divs, obj2 or on/off value is refused", fams[fi]);

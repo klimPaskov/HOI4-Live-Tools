@@ -1291,11 +1291,17 @@ pub(super) fn armies_with(
                 } else {
                     Some(r.string_bounded(leader + ui(r)?.leader_name, 128)?)
                 };
+                let mut plan = plan_of(g);
+                // F83: each group front states the game's own split-by-army byte, and a split root with no army
+                // fronts under it says so instead of leaving the key out
+                if let Ok(splits) = orders::front_splits(r, image, g) {
+                    mark_splits(&mut plan, &splits);
+                }
                 Ok(group_json(
                     &army_name(r, g)?,
                     marshal.as_deref(),
                     limit_of(marshal.as_ref(), true),
-                    plan_of(g),
+                    plan,
                 ))
             })
             .collect::<Result<Vec<_>>>()?;
@@ -1334,6 +1340,32 @@ pub(super) fn army_json(f: &ArmyFacts<'_>) -> Value {
     "divisions":f.ids,"plan":f.plan,
     "states":f.standing,"main_state":f.main_state,
     "motorization":f.motorization})
+}
+
+/// F83 (pure): on each top front of a group's plan, `split_by_army` from the game's byte (+0x340); a split root without
+/// army fronts under it carries `sub_fronts: []` and a note, so a missing split is told apart from a split not yet made.
+pub(super) fn mark_splits(plan: &mut Value, splits: &[(i32, u8)]) {
+    let rows = match plan {
+        Value::Array(a) => a,
+        Value::Object(o) => match o.get_mut("plan") {
+            Some(Value::Array(a)) => a,
+            _ => return,
+        },
+        _ => return,
+    };
+    for row in rows.iter_mut() {
+        let Some(&(_, s)) = row["id"]
+            .as_i64()
+            .and_then(|id| splits.iter().find(|(i, _)| i64::from(*i) == id))
+        else {
+            continue;
+        };
+        row["split_by_army"] = json!(s != 0);
+        if s != 0 && row.get("sub_fronts").is_none() {
+            row["sub_fronts"] = json!([]);
+            row["sub_fronts_note"] = json!("the game holds split by army on this root but has made no army front under it (the root keeps its divisions itself)");
+        }
+    }
 }
 
 pub(super) fn group_json(
@@ -3222,6 +3254,15 @@ pub(super) fn first_divisions(view: &Value, army: &str, count: usize) -> Option<
         .take(count)
         .collect();
     (ids.len() == count).then_some(ids)
+}
+
+/// F93: the orders group (army) each division belongs to (division +0xc0 on the macOS builds), in the order given.
+pub(super) fn division_groups(r: &Reader<'_>, divisions: &[u64]) -> Result<Vec<u64>> {
+    let u = ui(r)?;
+    divisions
+        .iter()
+        .map(|d| r.u64(d + u.division_group))
+        .collect()
 }
 
 /// engineer 75: the own divisions named by id (`TYPE:TOKEN`, as hoi4_armies lists them), in the order given: their
@@ -5896,35 +5937,10 @@ pub(super) fn divisions_heading_for(
     }
     Ok((heading, listed))
 }
-/// Box-select the own divisions standing in `state` (Find view, then the usual boxes) until the
-/// selection holds exactly `expected` divisions; refuses with `selection_mismatch` otherwise.
 /// Back to the default map mode (F1, mapmodes_interface.gui): in the air map mode left by the
 /// air tools the division counters are hidden and a box selection picks nothing.
 fn default_map_mode(process: &dyn Process, keys: &dyn GameInput) -> Result<()> {
     super::ui::leave_strategic_modes(process, keys).map(|_| ())
-}
-pub(super) fn box_select_exact(
-    process: &dyn Process,
-    keys: &dyn GameInput,
-    state: i32,
-    expected: usize,
-) -> Result<()> {
-    default_map_mode(process, keys)?;
-    find_state(process, keys, state)?;
-    let mut sizes = Vec::new();
-    for (from, to) in ASSIGN_BOXES {
-        keys.drag(GAME, from, to)?;
-        crate::phase::sleep(std::time::Duration::from_millis(350));
-        let size = (read(process, selection_size)? & 0xffff_ffff) as usize;
-        sizes.push(size);
-        if size == expected {
-            return Ok(());
-        }
-    }
-    Err(Error::new(
-        "selection_mismatch",
-        format!("The box selections held {sizes:?} divisions but exactly {expected} were wanted; nothing was ordered"),
-    ))
 }
 /// Order `army` to move to the centre of state `state` (select the army by
 /// its card, Find view centres the state, one right click). A plain move order
@@ -6047,7 +6063,7 @@ fn twice(points: Vec<(f64, f64)>) -> Vec<(f64, f64)> {
     points.into_iter().flat_map(|p| [p, p]).collect()
 }
 /// The province of a naval base in `state`, when the state has one.
-fn state_port(process: &dyn Process, state: i32) -> Option<i32> {
+pub(super) fn state_port(process: &dyn Process, state: i32) -> Option<i32> {
     let identity = process.identity()?;
     let dir = super::mapdata::game_dir(&identity.exe).ok()?;
     let provinces = super::mapdata::state_provinces(&dir, state).ok()?;
@@ -6864,6 +6880,19 @@ pub(super) fn railgun_armies(r: &Reader<'_>, image: u64) -> Result<BTreeMap<u64,
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_split_root_states_its_split_and_missing_army_fronts() {
+        let mut plan = serde_json::json!([{"id": 68, "kind": "front"}, {"id": 69, "kind": "front", "sub_fronts": [{"id": 72}]}, {"id": 70, "kind": "front"}]);
+        super::mark_splits(&mut plan, &[(68, 1), (69, 1), (70, 0)]);
+        assert_eq!(plan[0]["split_by_army"], true);
+        assert_eq!(plan[0]["sub_fronts"], serde_json::json!([]));
+        assert!(plan[0]["sub_fronts_note"].is_string());
+        assert_eq!(plan[1]["sub_fronts"][0]["id"], 72);
+        assert!(plan[1].get("sub_fronts_note").is_none());
+        assert_eq!(plan[2]["split_by_army"], false);
+        assert!(plan[2].get("sub_fronts").is_none());
+    }
+
     #[test]
     fn an_assign_that_moves_a_division_into_another_army_says_so() {
         // F66: the game's Assign moves a division of an army outside the order's group into the group's army

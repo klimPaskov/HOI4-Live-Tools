@@ -13,18 +13,18 @@
   "label": "windows-1.20.0.0"
  },
  "timing_seconds": {
-  "stage1": 5.8,
+  "stage1": 6.3,
   "stage2": 0.0
  },
  "stage2": "not run (no hook given)",
  "summary": {
-  "pinned": 989,
+  "pinned": 996,
   "missing": 1,
   "ambiguous": 41,
-  "not_applicable": 92,
-  "total": 1123,
-  "tools_supported": 144,
-  "tools_total": 186
+  "not_applicable": 93,
+  "total": 1131,
+  "tools_supported": 145,
+  "tools_total": 187
  },
  "waits_for_stage2": [],
  "bindings": {
@@ -1603,6 +1603,41 @@
    "verdict": "pinned",
    "evidence": "rtti 20COrderNewRootCommand: 0x142a8a440; pins rtti_at:20COrderNewRootCommand, vtable_size_at_least",
    "offset": "0x2a8a440",
+   "kind": "vtable"
+  },
+  "cmd.COrderSetInvasionSourceCommand.auth": {
+   "value": "0x1418e1110",
+   "verdict": "pinned",
+   "evidence": "slot(vtable=cmd.COrderSetInvasionSourceCommand.vtable,slot=slot.command.auth): 0x1418e1110; pins function_start",
+   "offset": "0x18e1110",
+   "kind": "function"
+  },
+  "cmd.COrderSetInvasionSourceCommand.factory": {
+   "value": "0x1418d3eb0",
+   "verdict": "pinned",
+   "evidence": "symbol __ZN14CCommandHelperI30COrderSetInvasionSourceCommandE18CommandRegistrator6CreateEv: none; referrers(target=cmd.COrderSetInvasionSourceCommand.vtable): 0x1418d3eb0; pins function_start, reaches:cmd.COrderSetInvasionSourceCommand.vtable",
+   "offset": "0x18d3eb0",
+   "kind": "function"
+  },
+  "cmd.COrderSetInvasionSourceCommand.type_id": {
+   "value": "12643",
+   "verdict": "pinned",
+   "evidence": "const_return(vtable=cmd.COrderSetInvasionSourceCommand.vtable,slot=slot.command.type_id): 12643; pins range, registered_with",
+   "contract": "type_id_constant",
+   "kind": "type_id"
+  },
+  "cmd.COrderSetInvasionSourceCommand.valid": {
+   "value": "0x1418e2eb0",
+   "verdict": "pinned",
+   "evidence": "slot(vtable=cmd.COrderSetInvasionSourceCommand.vtable,slot=slot.command.can_do): 0x1418e2eb0; pins function_start",
+   "offset": "0x18e2eb0",
+   "kind": "function"
+  },
+  "cmd.COrderSetInvasionSourceCommand.vtable": {
+   "value": "0x142a8ad40",
+   "verdict": "pinned",
+   "evidence": "rtti 30COrderSetInvasionSourceCommand: 0x142a8ad40; pins rtti_at:30COrderSetInvasionSourceCommand, vtable_size_at_least",
+   "offset": "0x2a8ad40",
    "kind": "vtable"
   },
   "cmd.COrderSetParadropSourceCommand.auth": {
@@ -4895,6 +4930,27 @@
    "value": "0x140bbcfa0",
    "verdict": "pinned",
    "evidence": "callee(function=cmd.COrderNewFallbackCommand.auth,nth=0): 0x140bbcfa0; pins function_start, max_size:1024, references_typeinfo:16CReferenceObject, references_typeinfo:12COrdersGroup, calls:rt.dynamic_cast",
+   "offset": "0xbbcfa0",
+   "contract": "is_live_bool",
+   "kind": "function"
+  },
+  "cmd.orders2.invasion_source.owner": {
+   "verdict": "not_applicable",
+   "evidence": "this id exists only on macho/elf images",
+   "kind": "function"
+  },
+  "cmd.orders2.invasion_source.owner_check": {
+   "value": "0x141aa0350",
+   "verdict": "pinned",
+   "evidence": "callee(function=cmd.COrderSetInvasionSourceCommand.auth): 0x141aa0350; pins function_start, equals:ref.owner_check, co_called_with:cmd.COrderSetInvasionSourceCommand.auth:ref.lookup",
+   "offset": "0x1aa0350",
+   "contract": "sender_controls_check",
+   "kind": "function"
+  },
+  "cmd.orders2.invasion_source.resolver": {
+   "value": "0x140bbcfa0",
+   "verdict": "pinned",
+   "evidence": "callee(function=cmd.COrderSetInvasionSourceCommand.auth,nth=0): 0x140bbcfa0; pins function_start, max_size:1024, references_typeinfo:16CReferenceObject, references_typeinfo:12COrdersGroup, calls:rt.dynamic_cast",
    "offset": "0xbbcfa0",
    "contract": "is_live_bool",
    "kind": "function"
@@ -9117,6 +9173,21 @@
    "end": "0x18e103b",
    "how": "fde"
   },
+  "cmd.COrderSetInvasionSourceCommand.factory": {
+   "start": "0x18d3eb0",
+   "end": "0x18d3f21",
+   "how": "fde"
+  },
+  "cmd.COrderSetInvasionSourceCommand.valid": {
+   "start": "0x18e2eb0",
+   "end": "0x18e30f1",
+   "how": "fde"
+  },
+  "cmd.COrderSetInvasionSourceCommand.auth": {
+   "start": "0x18e1110",
+   "end": "0x18e11a1",
+   "how": "fde"
+  },
   "cmd.COrderSetParadropSourceCommand.factory": {
    "start": "0x18d3f30",
    "end": "0x18d3f9a",
@@ -10477,6 +10548,16 @@
    "end": "0x1aa08c3",
    "how": "fde"
   },
+  "cmd.orders2.invasion_source.resolver": {
+   "start": "0xbbcfa0",
+   "end": "0xbbd022",
+   "how": "fde"
+  },
+  "cmd.orders2.invasion_source.owner_check": {
+   "start": "0x1aa0350",
+   "end": "0x1aa08c3",
+   "how": "fde"
+  },
   "cmd.orders2.paradrop_source.resolver": {
    "start": "0xbbcfa0",
    "end": "0xbbd022",
@@ -11390,6 +11471,11 @@
    "not_pinned": []
   },
   "command:orders2.fallback": {
+   "supported": true,
+   "ids": 8,
+   "not_pinned": []
+  },
+  "command:orders2.invasion_source": {
    "supported": true,
    "ids": 8,
    "not_pinned": []
