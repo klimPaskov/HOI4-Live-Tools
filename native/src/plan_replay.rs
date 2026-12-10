@@ -5833,6 +5833,241 @@ mod gate {
         );
     }
 
+    /// The temporary armies of still-lost states on the game, day by day (`days` game days
+    /// after the first tick): (day, army, state, divisions) of each that the game shows with no
+    /// order into its state: no front, no area defence over it, and none of its divisions in it,
+    /// fighting, or marching onto it or onto the province the chain sent them to strike or stage
+    /// (a screen's hold move onto its own state is no order into the lost state).
+    fn temp_armies_without_order_into(
+        m: &mut Moment,
+        days: i64,
+    ) -> (Vec<(i64, String, i64, usize)>, usize) {
+        let mut missing = Vec::new();
+        let mut seen: HashSet<String> = HashSet::new();
+        for day in 1..=days {
+            m.now += DAY;
+            m.ticks(DAY - LIVE_L0D_EVERY, LIVE_L0D_EVERY);
+            let temps = m.state.oblige.temp_armies.clone();
+            let sent: HashMap<String, i64> = m
+                .state
+                .oblige
+                .sent_to
+                .iter()
+                // (a strike's province; a screen's hold on its own state is no order into it)
+                .filter(|(d, _)| m.state.oblige.strikers.contains_key(d.as_str()))
+                .map(|(d, t)| (d.clone(), t.province))
+                .chain(m.state.oblige.staged.values().flat_map(|s| s.posts.clone()))
+                .collect();
+            let g = m.game();
+            for (target, t) in temps {
+                if g.ours(target) {
+                    continue;
+                }
+                let Some(a) = g.armies.get(&t.name) else {
+                    continue;
+                };
+                seen.insert(t.name.clone());
+                let by_plan = a.plan.iter().any(|o| {
+                    o["kind"] == json!("front")
+                        || (o["kind"] == json!("area_defense")
+                            && list(o, "states").iter().any(|s| s.as_i64() == Some(target)))
+                });
+                let inside = g.states[&target].provinces.clone();
+                let mine: Vec<(&String, &super::plan_replay_game::Div)> = g
+                    .divisions
+                    .iter()
+                    .filter(|(_, d)| d.army == t.name)
+                    .collect();
+                let by_division = mine.iter().any(|(id, d)| {
+                    g.state_of(d.province) == target
+                        || d.in_combat
+                        || d.moving_to.is_some_and(|p| {
+                            inside.contains(&p) || sent.get(id.as_str()) == Some(&p)
+                        })
+                });
+                if !by_plan && !by_division {
+                    missing.push((day, t.name.clone(), target, mine.len()));
+                }
+            }
+        }
+        (missing, seen.len())
+    }
+
+    /// F89 (HIGH; coordinator 9, 17:44; live zso2 on -zu, L3 own soil: seven Verified detaches
+    /// into Army 1 and Army 2, their front lists empty, and no daily read put them in 61: they
+    /// stood in 58, 63 and 66; F89 in FAULTS.md, zso2/zr.txt a_temporary_army_arrives_in_lost_state
+    /// "no"): on the as-live L3 bed with the responsive game, every temporary army of a state
+    /// still lost has, on every daily read for six days, an order into that state (a front, an
+    /// area defence over it, or a division of it in it, fighting or marching onto it or onto its
+    /// strike or staging post).
+    #[test]
+    fn f89_a_temporary_army_of_a_lost_state_always_has_an_order_into_it() {
+        let (mut m, _, _) = ticks_filled(
+            W18B,
+            &|m: &mut Moment| {
+                w23l3_bed(m);
+                m.game_on();
+            },
+            0,
+            LIVE_L0D_EVERY,
+        );
+        let (missing, armies) = temp_armies_without_order_into(&mut m, 6);
+        assert!(
+            armies > 0 && missing.is_empty(),
+            "temporary armies seen {armies}; without an order into their lost state (day, army, \
+             state, divisions) {missing:?}\n{}",
+            m.acts_said()
+        );
+    }
+
+    /// F89 (b) THE READ-BACK (coordinator 9, 17:44; live zso2 on -zu: the daily reads showed
+    /// Army 1 and Army 2 with an empty front list and their divisions standing in 58, 63 and 66,
+    /// none marching into 61, for days, and nothing was sent): on the as-live L3 bed with the
+    /// responsive game, after the first tick the game and the chain are put in zso2's shape (the
+    /// temporary army holds screens only, as Army 1 did from H+0 with Armee West Nord's four:
+    /// its divisions halted where they stand, no plan row, no strike or staging of theirs);
+    /// within the next game day an order into the lost state is sent and the game shows it on
+    /// every daily read for five days.
+    #[test]
+    fn f89_b_a_temporary_army_read_without_an_order_into_its_state_gets_one() {
+        let (mut m, _, _) = ticks_filled(
+            W18B,
+            &|m: &mut Moment| {
+                w23l3_bed(m);
+                m.game_on();
+            },
+            0,
+            LIVE_L0D_EVERY,
+        );
+        let names: Vec<String> = m
+            .state
+            .oblige
+            .temp_armies
+            .values()
+            .map(|t| t.name.clone())
+            .collect();
+        let held: Vec<(String, i64)> = m
+            .state
+            .oblige
+            .temp_armies
+            .iter()
+            .flat_map(|(t, a)| a.home.values().flatten().map(move |d| (d.clone(), *t)))
+            .collect();
+        for (d, t) in &held {
+            m.state.oblige.strikers.remove(d);
+            m.state.oblige.detached.remove(d);
+            m.state.oblige.screens.insert(d.clone(), *t);
+        }
+        m.state.oblige.staged.clear();
+        for t in m.state.oblige.temp_armies.values_mut() {
+            t.fronted = false;
+        }
+        {
+            let mut g = m.game();
+            for d in g.divisions.values_mut() {
+                if names.contains(&d.army) {
+                    d.moving_to = None;
+                }
+            }
+            for n in &names {
+                if let Some(a) = g.armies.get_mut(n) {
+                    a.plan.clear();
+                    a.area = None;
+                }
+            }
+        }
+        let (missing, armies) = temp_armies_without_order_into(&mut m, 5);
+        assert!(
+            !names.is_empty() && armies > 0 && missing.is_empty(),
+            "temporary armies {names:?} (seen {armies}); without an order into their lost state \
+             (day, army, state, divisions) {missing:?}; rows {:?}\n{}",
+            m.outcomes()
+                .iter()
+                .filter(|r| text(&r["id"]).starts_with("effect:temp_army"))
+                .map(|r| text(&r["effect"]).to_string())
+                .collect::<Vec<_>>(),
+            m.acts_said()
+        );
+    }
+
+    /// (c) A RETAKEN STATE IS HELD (coordinator 9, 17:44; live zso2 on -zu: 61 retaken on day
+    /// 13.6, its temporary army Army 1 returned its six divisions home at once (H+306), 68 was
+    /// lost on day 15 and 61 lost AGAIN on day 18.8, empty; RESULTS.md zso2, c_state_retaken
+    /// occupied per day): on the as-live L3 bed with the responsive game where an own state left
+    /// empty beside the enemy falls (`undefended_falls`, the zso2 record), once 61 is ours again
+    /// and 62 is lost beside it (as on zso2's day 3, 30 enemy: it stays lost), 61 is not lost
+    /// again in the eight days that follow, and its temporary army still holds it.
+    #[test]
+    fn c_a_retaken_state_is_held_while_the_enemy_stands_beside_it() {
+        let (mut m, _, _) = ticks_filled(
+            W18B,
+            &|m: &mut Moment| {
+                w23l3_bed(m);
+                m.game_on();
+                m.game().undefended_falls = true;
+                m.game().flip_hours = 24;
+                m.game().flip_ratio = 1.0;
+            },
+            0,
+            LIVE_L0D_EVERY,
+        );
+        let mut retaken = None;
+        for _ in 0..20 {
+            m.now += DAY;
+            m.ticks(DAY - LIVE_L0D_EVERY, LIVE_L0D_EVERY);
+            if m.game().ours(61) {
+                retaken = Some(m.now);
+                break;
+            }
+        }
+        let Some(at) = retaken else {
+            panic!(
+                "61 was not retaken in 20 days on the bed\n{}",
+                m.acts_said()
+            );
+        };
+        {
+            let mut g = m.game();
+            let t = at + 1;
+            g.flip_at(t, 62, "POL", 30.0);
+        }
+        for _ in 0..8 {
+            m.now += DAY;
+            m.ticks(DAY - LIVE_L0D_EVERY, LIVE_L0D_EVERY);
+        }
+        let flips: Vec<(GameHour, i64, String)> = m
+            .game()
+            .flips
+            .iter()
+            .filter(|f| f.0 > at && (f.1 == 61 || f.1 == 62))
+            .cloned()
+            .collect();
+        let lost_again = flips.iter().any(|f| f.1 == 61 && f.2 != "GER");
+        // (62 may be struck back; while it is lost, 61's temporary army does not go home)
+        let back62 = flips
+            .iter()
+            .find(|f| f.1 == 62 && f.2 == "GER")
+            .map_or(GameHour::MAX, |f| f.0);
+        let gone_early: Vec<GameHour> = m
+            .outcomes()
+            .iter()
+            .filter(|r| {
+                r["closed"] == json!("temp_army_returned")
+                    || r["outcome"] == json!("temp_army_returned")
+            })
+            .filter(|r| text(&r["subject"]) == "strike:61")
+            .filter_map(|r| r["hour"].as_i64())
+            .filter(|h| *h > at && *h < back62)
+            .collect();
+        let held = m.state.oblige.temp_armies.get(&61).map(|t| t.name.clone());
+        assert!(
+            !lost_again && m.game().ours(61) && gone_early.is_empty(),
+            "retaken at {at}; flips after {flips:?}; temporary army of 61 {held:?}; went home \
+             while 62 was lost at {gone_early:?}\n{}",
+            m.acts_said()
+        );
+    }
+
     /// The busy half of tonight's miss (coordinator 9, 08:10): the as-live L3 bed with every
     /// army that has no offensive drawn put on an EXECUTING one (its divisions busy), so the
     /// strike's size is decided by the armies whose divisions stand on offensives drawn but not
@@ -7437,6 +7672,13 @@ mod gate {
                 if let Some(rows) = body["occupied_own_states"].as_array_mut() {
                     rows.retain(|r| r["state_id"].as_i64().is_some_and(|x| lost.contains(&x)));
                 }
+                // (the enemy counted on our states that are ours again is gone with them)
+                if let Some(m) = body["enemy_divisions_by_province"].as_object_mut() {
+                    m.retain(|k, _| {
+                        k.parse::<i64>()
+                            .map_or(true, |x| !(4001..=4004).contains(&x) || lost.contains(&x))
+                    });
+                }
             }
         }
         for r in m.tools.states["states"]
@@ -7513,6 +7755,9 @@ mod gate {
             if t == "hoi4_wars" {
                 if let Some(rows) = body["occupied_own_states"].as_array_mut() {
                     rows.retain(|r| r["state_id"] != json!(st));
+                }
+                if let Some(m) = body["enemy_divisions_by_province"].as_object_mut() {
+                    m.remove(&st.to_string());
                 }
             }
         }

@@ -180,6 +180,8 @@ pub(super) struct St {
     pub(super) enemy: f64,
     pub(super) provinces: Vec<i64>,
     superior_since: Option<GameHour>,
+    /// since when an own state stands empty beside the enemy (`undefended_falls`)
+    empty_since: Option<GameHour>,
     row: Value,
 }
 
@@ -204,6 +206,9 @@ pub(super) struct Game {
     pub(super) flips: Vec<(GameHour, i64, String)>,
     /// whether a detach answers the army the divisions joined (`receipt.detail.joined`)
     pub(super) answer_joined: bool,
+    /// whether an own state left empty beside an enemy-held state with enemy counted is lost to
+    /// it after `flip_hours` (off by default: the beds that test it turn it on)
+    pub(super) undefended_falls: bool,
     /// the open events (the `hoi4_events` read's body): an event closes only when the game
     /// takes a valid answer (C11: never by the test)
     pub(super) events: Value,
@@ -283,6 +288,7 @@ impl Game {
                     enemy,
                     provinces,
                     superior_since: None,
+                    empty_since: None,
                     row: r.clone(),
                 },
             );
@@ -375,6 +381,7 @@ impl Game {
             delivered: Vec::new(),
             flips: Vec::new(),
             answer_joined: true,
+            undefended_falls: false,
             events,
             answered: Vec::new(),
             research: None,
@@ -612,6 +619,9 @@ impl Game {
                 _ => {}
             }
         }
+        if self.undefended_falls {
+            self.fall_undefended();
+        }
         for d in self.divisions.values_mut() {
             let st = self.prov_state.get(&d.province).copied().unwrap_or(0);
             d.in_combat = d.moving_to.is_none()
@@ -619,6 +629,46 @@ impl Game {
                     .states
                     .get(&st)
                     .is_some_and(|s| s.controller != self.tag && s.enemy > 0.0);
+        }
+    }
+
+    /// The rule `undefended_falls`: an own state none of ours stands in, beside a state the enemy
+    /// holds with enemy counted, is lost to that enemy after `flip_hours` (one division of it
+    /// crosses). LIVE zso2: 62 undefended from H+0 was lost on day 3.5 (postmortem "warned
+    /// undefended since 1939.05.09.03"); 61, emptied by its temporary army's return at H+306,
+    /// was lost again on day 18.8. The hours are NO LIVE RECORD YET (flip_hours).
+    fn fall_undefended(&mut self) {
+        let now = self.now;
+        let ids: Vec<i64> = self.states.keys().copied().collect();
+        for st in ids {
+            if !self.ours(st) || self.states[&st].owner != self.tag {
+                continue;
+            }
+            let beside: Option<(String, f64)> = self.states[&st]
+                .provinces
+                .iter()
+                .flat_map(|p| self.graph.get(p).cloned().unwrap_or_default())
+                .filter_map(|q| self.prov_state.get(&q).copied())
+                .filter(|o| *o != st && !self.ours(*o))
+                .filter_map(|o| {
+                    let s = self.states.get(&o)?;
+                    (s.enemy >= 1.0).then(|| (s.controller.clone(), s.enemy))
+                })
+                .max_by(|a, b| a.1.total_cmp(&b.1));
+            let empty = self.standing_in(st).is_empty();
+            let flip_hours = self.flip_hours;
+            let s = self.states.get_mut(&st).expect("state");
+            match (beside, empty, s.empty_since) {
+                (Some(_), true, None) => s.empty_since = Some(now),
+                (Some((by, _)), true, Some(t)) if now - t >= flip_hours => {
+                    s.controller = by.clone();
+                    s.enemy = 1.0;
+                    s.empty_since = None;
+                    self.flips.push((now, st, by));
+                }
+                (Some(_), true, Some(_)) => {}
+                _ => s.empty_since = None,
+            }
         }
     }
 
@@ -1124,6 +1174,48 @@ impl Game {
                         "enemy_divisions": s.enemy, "own_divisions": self.standing_in(*id).len(),
                         "name": s.row["name"]}))
                     .collect::<Vec<_>>());
+                // the enemy counts follow the game: none on a state we control, the lost
+                // states' count on their first province when the bed recorded none there
+                let mut adjacent: Vec<Value> = list(&w, "enemy_held_adjacent_states")
+                    .iter()
+                    .filter(|r| r["state_id"].as_i64().is_none_or(|s| !self.ours(s)))
+                    .cloned()
+                    .collect();
+                for (id, s) in &self.states {
+                    if self.ours(*id)
+                        || s.enemy <= 0.0
+                        || adjacent.iter().any(|r| r["state_id"] == json!(id))
+                    {
+                        continue;
+                    }
+                    let mut own: Vec<i64> = s
+                        .provinces
+                        .iter()
+                        .flat_map(|p| self.graph.get(p).cloned().unwrap_or_default())
+                        .filter_map(|q| self.prov_state.get(&q).copied())
+                        .filter(|o| o != id && self.ours(*o))
+                        .collect();
+                    own.sort_unstable();
+                    own.dedup();
+                    adjacent.push(json!({"state_id": id, "controller": s.controller,
+                        "owner": s.owner, "enemy_divisions": s.enemy,
+                        "adjacent_own_states": own}));
+                }
+                w["enemy_held_adjacent_states"] = json!(adjacent);
+                if !w["enemy_divisions_by_province"].is_object() {
+                    w["enemy_divisions_by_province"] = json!({});
+                }
+                if let Some(m) = w["enemy_divisions_by_province"].as_object_mut() {
+                    m.retain(|k, _| k.parse::<i64>().map_or(true, |s| !self.ours(s)));
+                    for (id, s) in &self.states {
+                        if self.ours(*id) || s.enemy <= 0.0 || m.contains_key(&id.to_string()) {
+                            continue;
+                        }
+                        if let Some(p) = s.provinces.first() {
+                            m.insert(id.to_string(), json!({p.to_string(): s.enemy}));
+                        }
+                    }
+                }
                 Some(w)
             }
             _ => None,
