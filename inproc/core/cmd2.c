@@ -124,6 +124,15 @@ const cmd_spec CMD2_SPECS[] = {
     {"orders2", "orders2.invasion_target", "CAddNavalInvasionTargetCommand", 0x38, BUILD_FIELDS, CTOR_NONE, 0, 0x24, "12COrdersGroup", 3,
      {{"group", 0x24, FK_REF, 0, 0x3f, 0}, {"order_id", 0x2c, FK_I32, 0, 0x3036, 0, 1}, {"province", 0x30, FK_I32, 0, 0x2840, 0, 2}},
      OBJ2_NONE, 0},
+    /* F93: the naval invasion tool's first click with divisions chosen by id (no box selection). 1.20.1.0
+     * COrderSetInvasionSourceCommand exec 0x100948f10: order id 0 creates a NEW kind-3 (naval invasion) order of the
+     * group, writes the departure province at order +0xb8 and assigns the divisions (+0x38, count +0x44); an existing
+     * order id only moves its departure. +0x50 = "use a port" (the with-harbor button; the UI's byte +0x212); +0x30 (key
+     * 0x333d) is 0 from the invasion button (UI 0x1025b7638), kept at the factory's 0. Then invasion_target. */
+    {"orders2", "orders2.invasion_source", "COrderSetInvasionSourceCommand", 0x58, BUILD_FIELDS, CTOR_NONE, 0, 0x24, "12COrdersGroup", 6,
+     {{"group", 0x24, FK_REF, 0, 0x3f, 0}, {"order_id", 0x2c, FK_I32, 0, 0x3036, 0, 1}, {"province", 0x34, FK_I32, 0, 0x2840, 0, 2},
+      {"harbor", 0x50, FK_U8, 0, 0x4d01, 0, 3}, {"linked", 0x30, FK_I32, 0, 0x333d, 0, 0, 1},
+      {"divisions", 0x38, FK_REF_ARRAY, 0x44, 0x28a3, 0}}, OBJ2_NONE, 0},
     /* engineer 106: the paradrop tool's first click (the departure air base province). 1.20.0.0 exec 0x10094bba0: order id 0
      * removes the group's kind-5 orders, creates a NEW kind-4 (paradrop) order, writes the source province at order +0xb8
      * and assigns the divisions; an existing order id only moves its source. Then paradrop_target and orders.execute. */

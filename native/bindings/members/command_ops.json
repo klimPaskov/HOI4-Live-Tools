@@ -765,6 +765,18 @@
    }
   },
   {
+   "op": "orders2.invasion_source",
+   "class": "COrderSetInvasionSourceCommand",
+   "resolver": {
+    "nth": 0,
+    "typed": true,
+    "target": "12COrdersGroup"
+   },
+   "owner": {
+    "size_max": 64
+   }
+  },
+  {
    "op": "orders2.paradrop_source",
    "class": "COrderSetParadropSourceCommand",
    "resolver": {

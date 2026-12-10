@@ -45,6 +45,7 @@ static const bind_tid T0[] = { /* 1.20.2.0 */
     {"COrderNewFallbackCommand", 13271},
     {"COrderNewFrontCommand", 13095},
     {"COrderNewRootCommand", 13096},
+    {"COrderSetInvasionSourceCommand", 12643},
     {"COrderSetParadropSourceCommand", 12729},
     {"COrderSetParadropTargetCommand", 12730},
     {"COrderSetPathCommand", 12345},
@@ -151,6 +152,7 @@ static const bind_tid T1[] = { /* 1.20.1.0 */
     {"COrderNewFallbackCommand", 13271},
     {"COrderNewFrontCommand", 13095},
     {"COrderNewRootCommand", 13096},
+    {"COrderSetInvasionSourceCommand", 12643},
     {"COrderSetParadropSourceCommand", 12729},
     {"COrderSetParadropTargetCommand", 12730},
     {"COrderSetPathCommand", 12345},
@@ -257,6 +259,7 @@ static const bind_tid T2[] = { /* 1.19.4.1 */
     {"COrderNewFallbackCommand", 13271},
     {"COrderNewFrontCommand", 13095},
     {"COrderNewRootCommand", 13096},
+    {"COrderSetInvasionSourceCommand", 12643},
     {"COrderSetParadropSourceCommand", 12729},
     {"COrderSetParadropTargetCommand", 12730},
     {"COrderSetPathCommand", 12345},
@@ -363,6 +366,7 @@ static const bind_tid T3[] = { /* 1.20.0.0 */
     {"COrderNewFallbackCommand", 13271},
     {"COrderNewFrontCommand", 13095},
     {"COrderNewRootCommand", 13096},
+    {"COrderSetInvasionSourceCommand", 12643},
     {"COrderSetParadropSourceCommand", 12729},
     {"COrderSetParadropTargetCommand", 12730},
     {"COrderSetPathCommand", 12345},
@@ -427,9 +431,9 @@ static const bind_tid T3[] = { /* 1.20.0.0 */
     {"N9NFactions37CUpdateIntelligenceAdvisorSlotCommandE", 10500},
 };
 const bind_build BIND_BUILDS[] = {
-    {"AA9181B3-50A3-3503-86DE-218522A08B7A", "1.20.2.0", 0xa8, T0, 104},
-    {"B8BF4554-DC8D-3381-B277-9F4E6230CBA5", "1.20.1.0", 0xa0, T1, 104},
-    {"DFA875A5-25BA-35E0-9736-627F8A5C4396", "1.19.4.1", 0x98, T2, 104},
-    {"ED135FE5-CDA8-38E8-8835-3F7381B79974", "1.20.0.0", 0xa0, T3, 104},
+    {"AA9181B3-50A3-3503-86DE-218522A08B7A", "1.20.2.0", 0xa8, T0, 105},
+    {"B8BF4554-DC8D-3381-B277-9F4E6230CBA5", "1.20.1.0", 0xa0, T1, 105},
+    {"DFA875A5-25BA-35E0-9736-627F8A5C4396", "1.19.4.1", 0x98, T2, 105},
+    {"ED135FE5-CDA8-38E8-8835-3F7381B79974", "1.20.0.0", 0xa0, T3, 105},
 };
 const int BIND_BUILDS_COUNT = (int)(sizeof BIND_BUILDS / sizeof BIND_BUILDS[0]);

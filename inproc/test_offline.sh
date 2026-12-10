@@ -96,9 +96,9 @@ S2N=(regions_arr=0x2a8 regions_cnt=0x2b4 on:airwing.split=1 on:airwing.merge=1 o
      order_provs_off=0x70 order_divs_off=0x1e0 order_children_off=0x1c8 group_lists_off=0x98
      order_div_get_slot=0x28 order_div_alive=0xc order_div_sub=0xb8
      on:orders2.new_root=1 on:orders2.assign=1 on:orders2.unassign=1 on:orders2.fallback=1 on:orders2.edit_root=1
-     on:orders2.invasion_target=1 on:orders2.paradrop_target=1 on:orders2.paradrop_source=1 on:orders2.spearhead=1 type:orders2.new_root=13096
+     on:orders2.invasion_target=1 on:orders2.paradrop_target=1 on:orders2.paradrop_source=1 on:orders2.invasion_source=1 on:orders2.spearhead=1 type:orders2.new_root=13096
      type:orders2.assign=12350 type:orders2.unassign=12365 type:orders2.fallback=13271 type:orders2.edit_root=13097
-     type:orders2.invasion_target=12661 type:orders2.paradrop_target=12730 type:orders2.paradrop_source=12729 type:orders2.spearhead=13095
+     type:orders2.invasion_target=12661 type:orders2.paradrop_target=12730 type:orders2.paradrop_source=12729 type:orders2.invasion_source=12643 type:orders2.spearhead=13095
      fronts_ok=1 group_parent_off=0x40 theatre_fronts_off=0x50 front_sections_off=0x58 section_provs_off=0x30 province_id_off=0x9c
      root_front_off=0x228 root_range_off=0x238 alloc_slot=0x10 unit_group_off=0xc0 unit_hint=0x10
      on:units.new_army=1 on:units.transfer=1 on:units.leader=1 on:units.rename=1 on:units.army_group_new=1
@@ -152,7 +152,7 @@ S2_120=(focus_can_start=0x1013f8530 army_ok=1 army_scan=0x4180420013800c0 army_m
         ctor:airwing.detach=0x100a2a3c0 ti_orders_group=0x10351b6b0 ctor:move.division=0x100b2ed60 act_ctor:move.division=0x100b2c570)
 # Seat blocks (CONVENTIONS.md, anchors): each seat adds ONLY directly under its own anchor line: its history comment,
 # its S2N keys, its per-build keys and its stage-2 row count. S2_ON counts the rows that come on before the seats.
-S2_ON=95
+S2_ON=96  # F93: orders2.invasion_source
 # ---- seat T
 # (seat T, 10 Dec: raids.risk / raids.auto_launch / raids.auto_complete = the raid instance commands CSetRaidRiskLevelCommand,
 #  CSetRaidAutoLaunchOption, CSetRaidAutoComplete (0x30: instance handle +0x24 / 0x4aef, one scalar +0x2c: 0x4afc / 0x286c

@@ -3224,6 +3224,15 @@ pub(super) fn first_divisions(view: &Value, army: &str, count: usize) -> Option<
     (ids.len() == count).then_some(ids)
 }
 
+/// F93: the orders group (army) each division belongs to (division +0xc0 on the macOS builds), in the order given.
+pub(super) fn division_groups(r: &Reader<'_>, divisions: &[u64]) -> Result<Vec<u64>> {
+    let u = ui(r)?;
+    divisions
+        .iter()
+        .map(|d| r.u64(d + u.division_group))
+        .collect()
+}
+
 /// engineer 75: the own divisions named by id (`TYPE:TOKEN`, as hoi4_armies lists them), in the order given: their
 /// addresses for the in-process module (which checks each one again: a live CUnit through the game's own lookup).
 pub(super) fn division_ptrs(r: &Reader<'_>, image: u64, ids: &[String]) -> Result<Vec<u64>> {
@@ -5896,35 +5905,10 @@ pub(super) fn divisions_heading_for(
     }
     Ok((heading, listed))
 }
-/// Box-select the own divisions standing in `state` (Find view, then the usual boxes) until the
-/// selection holds exactly `expected` divisions; refuses with `selection_mismatch` otherwise.
 /// Back to the default map mode (F1, mapmodes_interface.gui): in the air map mode left by the
 /// air tools the division counters are hidden and a box selection picks nothing.
 fn default_map_mode(process: &dyn Process, keys: &dyn GameInput) -> Result<()> {
     super::ui::leave_strategic_modes(process, keys).map(|_| ())
-}
-pub(super) fn box_select_exact(
-    process: &dyn Process,
-    keys: &dyn GameInput,
-    state: i32,
-    expected: usize,
-) -> Result<()> {
-    default_map_mode(process, keys)?;
-    find_state(process, keys, state)?;
-    let mut sizes = Vec::new();
-    for (from, to) in ASSIGN_BOXES {
-        keys.drag(GAME, from, to)?;
-        crate::phase::sleep(std::time::Duration::from_millis(350));
-        let size = (read(process, selection_size)? & 0xffff_ffff) as usize;
-        sizes.push(size);
-        if size == expected {
-            return Ok(());
-        }
-    }
-    Err(Error::new(
-        "selection_mismatch",
-        format!("The box selections held {sizes:?} divisions but exactly {expected} were wanted; nothing was ordered"),
-    ))
 }
 /// Order `army` to move to the centre of state `state` (select the army by
 /// its card, Find view centres the state, one right click). A plain move order
@@ -6047,7 +6031,7 @@ fn twice(points: Vec<(f64, f64)>) -> Vec<(f64, f64)> {
     points.into_iter().flat_map(|p| [p, p]).collect()
 }
 /// The province of a naval base in `state`, when the state has one.
-fn state_port(process: &dyn Process, state: i32) -> Option<i32> {
+pub(super) fn state_port(process: &dyn Process, state: i32) -> Option<i32> {
     let identity = process.identity()?;
     let dir = super::mapdata::game_dir(&identity.exe).ok()?;
     let provinces = super::mapdata::state_provinces(&dir, state).ok()?;
