@@ -42,6 +42,7 @@ from . import issue_rules as R
 from .runlogs import date_of_days, game_days
 
 SEV_ORDER = {"high": 0, "medium": 1, "low": 2}
+OPEN_ROWS = 60   # issues_open.json rows beyond the top severity class (that class is never cut)
 QUIET_DAYS = 14          # a log issue not seen again for two game weeks is taken as gone
 DUP_WINDOW = 7           # identical verified orders within a game week are duplicates
 FAIL_STREAK = 2          # failures of one (tool, code) before it is an issue
@@ -825,6 +826,24 @@ class Detector:
         rows.sort(key=lambda i: (not i["overdue"], SEV_ORDER.get(i["severity"], 3), i["first_seen"] or ""))
         return rows
 
+    def open_rows(self, limit=OPEN_ROWS):
+        """The rows of issues_open.json and what was cut per severity. F21/F28: the old cut (first 60,
+        overdue first) dropped all 19 enemy-held own states on the 1940 save. Ordered by severity then
+        age; every row of the top severity present is kept whatever the limit; the rest fill up to it."""
+        rows = [i for i in self.issues.values() if not closure.is_closed(i)]
+        rows.sort(key=lambda i: (SEV_ORDER.get(i["severity"], 3), i["first_seen"] or "", i["id"]))
+        if not rows:
+            return [], {}
+        top = SEV_ORDER.get(rows[0]["severity"], 3)
+        keep = [i for i in rows if SEV_ORDER.get(i["severity"], 3) == top]
+        keep += [i for i in rows if SEV_ORDER.get(i["severity"], 3) != top][:max(0, limit - len(keep))]
+        kept = {i["id"] for i in keep}
+        cut = {}
+        for i in rows:
+            if i["id"] not in kept:
+                cut[i["severity"]] = cut.get(i["severity"], 0) + 1
+        return keep, cut
+
     def flush(self):
         if not self.write:
             self.pending.clear()
@@ -834,15 +853,15 @@ class Detector:
                 for rec in self.pending:
                     f.write(json.dumps(rec, ensure_ascii=False, separators=(",", ":")) + "\n")
             self.pending.clear()
-        rows = self.open_issues()
+        rows, cut = self.open_rows()
         _atomic(os.path.join(self.out, "issues_open.json"), json.dumps({
-            "date": self.date, "at_war": self.at_war,
+            "date": self.date, "at_war": self.at_war, "partial": bool(cut), "cut": cut,
             "issues": [dict({k: i.get(k) for k in ("id", "key", "code", "class", "severity", "lane", "tool", "actor",
                                                     "first_seen", "deadline", "deadline_days", "deadline_reason",
                                                     "overdue", "state",
                                                     "text", "lesson", "packet", "answer", "no_effect")},
                             cause=(i.get("numbers") or {}).get("code"))
-                       for i in rows[:60]]}, ensure_ascii=False, indent=1))
+                       for i in rows]}, ensure_ascii=False, indent=1))
         _atomic(os.path.join(self.out, "issues_counts.json"), json.dumps(self.count_table(), indent=1))
         _atomic(os.path.join(self.out, "ISSUES.md"), self.render())
 
