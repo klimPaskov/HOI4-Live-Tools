@@ -4134,6 +4134,185 @@ mod gate {
         }
     }
 
+    /// F50 (coordinator 9, 06:23; w24e1/e2: Armee West Nord staged on 9388, which it reaches
+    /// only through 61): each giving army attacks from its own direction over own ground. On L3
+    /// Armee West Nord, standing on 11331, attacks 11305 from 9320 and 11331 (not 321 from
+    /// 9388); standing in 62 it attacks 321 from 9388; standing on enemy-held 293 it reaches no
+    /// province touching the enemy over own ground: a finding, and it does not give.
+    #[test]
+    fn f50_each_army_attacks_from_its_own_direction_over_own_ground() {
+        let run = |at: Option<(i64, i64)>| {
+            let (m, _, _) = ticks_filled(
+                W18B,
+                &move |m: &mut Moment| {
+                    w23l3_bed(m);
+                    if let Some((p, st)) = at {
+                        // the reach read of the moment: its way from 293, all enemy-held
+                        for (t, _, body) in m.tools.reads.iter_mut() {
+                            if t != "hoi4_reach" || p != 293 {
+                                continue;
+                            }
+                            for s in body["states"].as_array_mut().into_iter().flatten() {
+                                for r in s["armies"].as_array_mut().into_iter().flatten() {
+                                    if r["army"] == json!("Armee West Nord") {
+                                        r["path"]["provinces"] = json!([293, 321]);
+                                    }
+                                }
+                            }
+                        }
+                        set_rows(m, &|d| {
+                            if d["army"] == json!("Armee West Nord") {
+                                d["province_id"] = json!(p);
+                                d["state_id"] = json!(st);
+                            }
+                        });
+                    }
+                },
+                0,
+                LIVE_L0D_EVERY,
+            );
+            let onto: Vec<(String, i64)> = m
+                .tools
+                .sent("hoi4_army_move")
+                .iter()
+                .filter(|a| a["state_id"] == json!(61))
+                .map(|a| {
+                    (
+                        text(&a["army"]).to_string(),
+                        a["province_id"].as_i64().unwrap_or(0),
+                    )
+                })
+                .collect();
+            let line: String = m
+                .outcomes()
+                .iter()
+                .map(|r| text(&r["reason"]).to_string())
+                .filter(|r| r.contains("own soil 61: strike"))
+                .collect();
+            (onto, line)
+        };
+        let (onto, line) = run(None);
+        assert!(
+            onto == vec![("Armee West Nord".to_string(), 11305)]
+                && line.contains("Armee West Nord -> 11305 from [9320, 11331]"),
+            "{onto:?}\n{line}"
+        );
+        let (onto, line) = run(Some((3340, 62)));
+        assert!(
+            onto.iter()
+                .any(|x| *x == ("Armee West Nord".to_string(), 321))
+                && line.contains("Armee West Nord -> 321 from [9388]"),
+            "{onto:?}\n{line}"
+        );
+        let (onto, line) = run(Some((293, 61)));
+        assert!(
+            !onto.iter().any(|(a, _)| a == "Armee West Nord")
+                && line.contains("finding: Armee West Nord reaches no province touching the enemy")
+                && !onto.is_empty(),
+            "{onto:?}\n{line}"
+        );
+    }
+
+    /// F51 PATH (coordinator 9, 06:23; w24a: nine sequel divisions fought at 11276 on day 8 and
+    /// still headed for 3258 on day 10): on L3 the strike's divisions fight at 9294 on day 1 on
+    /// their way to 11305: a row "fights at 9294 on the way to 11305" with the battle's engaged
+    /// and reserve, no re-send. Then, out of battle, held off their standing order (the move's
+    /// hold), they neither fight nor come nearer: after `obliged.recall_hours` one re-send, after
+    /// as long again a finding with a wake, and nothing more.
+    #[test]
+    fn f51_a_strike_stalled_on_its_path_fights_for_a_step_or_is_resent_once_then_a_finding() {
+        let (mut m, _, _) = ticks_filled(W18B, &w23l3_bed, 0, LIVE_L0D_EVERY);
+        let struck: Vec<String> = m
+            .tools
+            .sent("hoi4_army_move")
+            .iter()
+            .filter(|a| a["state_id"] == json!(61))
+            .flat_map(|a| strings(a, "divisions"))
+            .collect();
+        let onto: Vec<i64> = m
+            .tools
+            .sent("hoi4_army_move")
+            .iter()
+            .filter(|a| a["state_id"] == json!(61))
+            .filter_map(|a| a["province_id"].as_i64())
+            .collect();
+        for d in &struck {
+            m.state
+                .oblige
+                .unassigned
+                .insert(d.clone(), ("Armee West Nord".into(), 40));
+        }
+        let battle = |on: bool| {
+            if on {
+                json!({"list": [{"province": 9294, "our_side": "attacker",
+                    "attacker": {"engaged_ids": &struck[..8], "reserve_ids": &struck[8..]},
+                    "defender": {"engaged_ids": ["x"], "reserve_ids": []}}]})
+            } else {
+                json!({"list": []})
+            }
+        };
+        let before = m.tools.acts.borrow().len();
+        let mut again_by_day = Vec::new();
+        for day in 1..=5 {
+            let fight = day == 1;
+            set_rows(&mut m, &|d: &mut Value| {
+                if struck.contains(&text(&d["id"]).to_string()) {
+                    d["province_id"] = json!(11331);
+                    d["state_id"] = json!(58);
+                    d["moving_to"] = json!(11305);
+                    d["in_combat"] = json!(fight);
+                }
+            });
+            let b = battle(fight);
+            for (t, _, body) in m.tools.reads.iter_mut() {
+                if t == "hoi4_battles" {
+                    *body = b.clone();
+                }
+            }
+            let at = m.tools.acts.borrow().len();
+            m.now += DAY;
+            m.ticks(0, LIVE_L0D_EVERY);
+            again_by_day.push(
+                m.tools.acts.borrow()[at..]
+                    .iter()
+                    .filter(|(t, a)| {
+                        t == "hoi4_army_move"
+                            && strings(a, "divisions").iter().any(|d| struck.contains(d))
+                    })
+                    .count(),
+            );
+        }
+        let rows = m.outcomes();
+        let said = |o: &str| -> Vec<String> {
+            rows.iter()
+                .filter(|r| r["closed"] == json!(o))
+                .map(|r| text(&r["effect"]).to_string())
+                .collect()
+        };
+        let fights = said("fights_on_the_way");
+        let stalled = said("strike_stalled");
+        let woke = m
+            .state
+            .gave_up
+            .iter()
+            .filter(|w| text(&w["reason"]).starts_with("obliged:strike_stalled:61"))
+            .count();
+        let _ = before;
+        assert!(
+            onto == vec![11305]
+                && fights.len() == 1
+                && fights[0].starts_with("fights at 9294 on the way to 11305")
+                && fights[0].contains("8 engaged, 4 in reserve")
+                && again_by_day[0] == 0
+                && again_by_day.iter().sum::<usize>() == 1
+                && stalled.len() == 1
+                && woke == 1,
+            "onto {onto:?}; fights {fights:?}; again by day {again_by_day:?}; stalled {stalled:?}; \
+             woke {woke}\n{}",
+            m.acts_said()
+        );
+    }
+
     /// D15a (coordinator 9, 05:26; bed L3: two enemy divisions walked from 61 into empty 62,
     /// which was then lost): in the strike decision's tick each own state bordering the lost
     /// group that holds no division of ours (59 and 62) gets a screen sent onto its province
