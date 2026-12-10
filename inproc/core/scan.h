@@ -70,6 +70,9 @@ size_t scan_global_candidates(const scan_image *im, unsigned min_refs, uint64_t 
 /* bridge c9 F73: the intelligence ledger's army-count getter, the intel level and the tag-index helper it calls */
 int scan_intel_ledger(const scan_image *im, scan_cap *army, scan_cap *level, scan_cap *tagidx);
 
+/* the region dominance tooltip's own functions: the player side's and the enemy side's dominance, the country record */
+int scan_naval_dominance(const scan_image *im, scan_cap *own, scan_cap *enemy, scan_cap *lookup);
+
 /* JSON text of a capability (no allocation; buf >= 512). */
 const char *scan_cap_json(const scan_cap *cap, char *buf, size_t n);
 #endif

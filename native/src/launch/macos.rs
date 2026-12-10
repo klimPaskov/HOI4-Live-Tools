@@ -49,6 +49,7 @@ mod inproc_session;
 mod inproc_training;
 mod inproc_units;
 mod legibility_tool;
+mod navaldom;
 mod operation_act;
 mod paradrop;
 mod railway;

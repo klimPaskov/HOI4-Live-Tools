@@ -151,8 +151,10 @@ S2_120=(stage2_on=95 focus_can_start=0x1013f8530 army_ok=1 army_scan=0x418042001
         ctor:airwing.detach=0x100a2a3c0 ti_orders_group=0x10351b6b0 ctor:move.division=0x100b2ed60 act_ctor:move.division=0x100b2c570)
 # bridge c9 F73 (10 Dec): the intelligence ledger's army-count getter, its intel level and tag-index helper (hand-found in
 # the 1.20.1 disassembly: ledger 0x10209b080 -> 0x10023a400 -> 0x10127b7e0 x2, 0x100238820 kind 1; the same shape on all)
-IN_1194=(intel_army=0x100239cc0 intel_level=0x1002380e0 intel_tag_index=0x1012782b0)
-IN_120=(intel_army=0x10023a400 intel_level=0x100238820 intel_tag_index=0x10127b7e0)
+# naval dominance: the region tooltip's own functions (1.20.1 0x1025f14c0 calls own 0x1025f1ac0, enemy 0x1025f1bd0, the
+# country record 0x1025f1380 before the "NAVAL_DOMINANCE_CURRENT_VALUE" formatter 0x1025ee9b0)
+IN_1194=(intel_army=0x100239cc0 intel_level=0x1002380e0 intel_tag_index=0x1012782b0 dom_own=0x1025eea40 dom_enemy=0x1025eeb50 dom_lookup=0x1025ee300)
+IN_120=(intel_army=0x10023a400 intel_level=0x100238820 intel_tag_index=0x10127b7e0 dom_own=0x1025f1ac0 dom_enemy=0x1025f1bd0 dom_lookup=0x1025f1380)
 fail=0
 echo "== 1.19.4.1 f584 ($NEW)"
 ./build/scan_file $NEW command_post=0x10284d4a0 queue_root=0x10372afc0 queue_slot=0x90 \
@@ -163,7 +165,7 @@ echo "== 1.19.3 c01a ($OLD): same scans, different addresses; no field table (re
 ./build/scan_file $OLD command_post=0x1026d57a0 queue_root=0x1035196c0 queue_slot=0x90 \
   research_factory=0x100218c50 research_vtable=0x1032ba448 research_type_id=0x2f70 \
   gamestate_vtable=0x103306260 idler_vtable=0x103308f90 fields=0 auth_slot=0 speed_type_id=0 forbid_desc=0x103505990 stage2_on=0 \
-  intel_army=0x100226a40 intel_level=0x100224e60 intel_tag_index=0x1011d76d0 | grep -E "^expect|resolved" || fail=1
+  intel_army=0x100226a40 intel_level=0x100224e60 intel_tag_index=0x1011d76d0 dom_own=0x102477030 dom_enemy=0x102477140 dom_lookup=0x1024768f0 | grep -E "^expect|resolved" || fail=1
 [ ${pipestatus[1]} = 0 ] || fail=1
 echo "   (1.19.3's Post has no authorisation step: post_layout and speed_command stay OFF there, by design)"
 if [ -f "$V120" ]; then

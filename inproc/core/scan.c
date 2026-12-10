@@ -431,3 +431,40 @@ int scan_intel_ledger(const scan_image *im, scan_cap *army, scan_cap *level, sca
     snprintf(tagidx->evidence, sizeof tagidx->evidence, "%s", ok ? "called twice by the army getter before the level" : "unresolved");
     return ok;
 }
+
+/* bridge c9 (coordinator 12:36): naval dominance per strategic region, as the region's dominance tooltip computes it.
+ * The tooltip's record formatter uses "NAVAL_DOMINANCE_CURRENT_VALUE" (1.20.1 0x1025ee9b0); its one direct caller (the
+ * region tooltip 0x1025f14c0) calls exactly four functions before it: the player side's dominance (sum over friends,
+ * 0x1025f1ac0(dom, &tag, 0)), the enemy side's (0x1025f1bd0(dom, &tag)), a helper, and the country's record lookup in the
+ * region (0x1025f1380(dom + 0x28, &tag): +0x18 current, +0x28 target). The same shape on all four builds. */
+static uint64_t func_start_before(const uint8_t *t, uint64_t i, uint64_t lo) {
+    for (uint64_t k = i; k > lo && k >= 4; k--)
+        if (t[k - 4] == 0x55 && t[k - 3] == 0x48 && t[k - 2] == 0x89 && t[k - 1] == 0xe5) return k - 4;
+    return (uint64_t)-1;
+}
+int scan_naval_dominance(const scan_image *im, scan_cap *own, scan_cap *enemy, scan_cap *lookup) {
+    cap_init(own, "dominance_own", "scan"); cap_init(enemy, "dominance_enemy", "scan"); cap_init(lookup, "dominance_lookup", "scan");
+    uint64_t s = find_string(im, im->cstr_addr, im->cstr_size, "NAVAL_DOMINANCE_CURRENT_VALUE");
+    if (!s) { snprintf(own->evidence, sizeof own->evidence, "string NAVAL_DOMINANCE_CURRENT_VALUE absent"); return 0; }
+    const uint8_t *t = scan_ptr(im, im->text_addr, im->text_size);
+    if (!t) return 0;
+    uint64_t n = im->text_size, va = im->text_addr, F = 0; unsigned nref = 0;
+    for (uint64_t i = 0; i + 7 <= n; i++) { uint64_t tg; if (riprel(t, i, n, va, 1, &tg) && tg == s) { F = func_of(im, va + i); nref++; } }
+    if (nref != 1 || !F) { snprintf(own->evidence, sizeof own->evidence, "the string is referenced %u times (1 wanted)", nref); return 0; }
+    uint64_t site = 0; unsigned nsite = 0;
+    for (uint64_t i = 0; i + 5 <= n; i++) if (t[i] == 0xe8 && va + i + 5 + (int64_t)rds32(t + i + 1) == F) { site = i; nsite++; }
+    if (nsite != 1) { snprintf(own->evidence, sizeof own->evidence, "the formatter has %u direct callers (1 wanted)", nsite); return 0; }
+    uint64_t lo = site > 0x300 ? site - 0x300 : 0, cs = func_start_before(t, site, lo);
+    if (cs == (uint64_t)-1 || func_of(im, va + cs) != va + cs) { snprintf(own->evidence, sizeof own->evidence, "the caller's start not found"); return 0; }
+    uint64_t c[8]; unsigned nc = 0;
+    for (uint64_t i = cs; i + 5 <= site; i++)
+        if (t[i] == 0xe8) { uint64_t tg = va + i + 5 + (int64_t)rds32(t + i + 1); if (nc < 8) c[nc] = tg; nc++; }
+    int ok = nc == 4 && func_of(im, c[0]) == c[0] && func_of(im, c[1]) == c[1] && func_of(im, c[3]) == c[3];
+    own->ok = enemy->ok = lookup->ok = ok;
+    if (ok) { own->value = c[0]; enemy->value = c[1]; lookup->value = c[3]; }
+    snprintf(own->evidence, sizeof own->evidence, "formatter 0x%llx, caller 0x%llx, %u calls before it (4 wanted)",
+             (unsigned long long)F, (unsigned long long)(va + cs), nc);
+    snprintf(enemy->evidence, sizeof enemy->evidence, "%s", ok ? "second call" : "unresolved");
+    snprintf(lookup->evidence, sizeof lookup->evidence, "%s", ok ? "fourth call" : "unresolved");
+    return ok;
+}

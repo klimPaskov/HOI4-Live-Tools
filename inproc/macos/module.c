@@ -3364,6 +3364,75 @@ static int be_intel(int64_t target, char *out, size_t n) {
     return ok;
 }
 
+/* naval dominance per strategic region (coordinator 12:36, Sealion's launch gate): the region tooltip's own functions on
+ * the main thread, for the player: dom = *(region + 0xe0) (its back link dom + 8 must name the region, else the region is
+ * skipped as not naval), own side 0x1025f1ac0(dom, &tag, 0), enemy side 0x1025f1bd0(dom, &tag) (value; flag in dl), the
+ * player's record 0x1025f1380(dom + 0x28, &tag) (+0x18 current, +0x28 target). Values are the game's fixed point (1e5). */
+typedef int64_t (*dom_own_fn)(uint64_t dom, const int32_t *tag, int32_t zero);
+typedef int64_t (*dom_enemy_fn)(uint64_t dom, const int32_t *tag);
+typedef uint64_t (*dom_lookup_fn)(uint64_t map, const int32_t *tag);
+#define DOM_MAX 64
+typedef struct { int refs, ok, n; int32_t tag; uint64_t obj[DOM_MAX]; int st[DOM_MAX]; int64_t own[DOM_MAX], en[DOM_MAX], cur[DOM_MAX], tgt[DOM_MAX];
+                 int rec[DOM_MAX]; char reason[160]; dispatch_semaphore_t done; } jobd_t;
+static void jobd_release(jobd_t *j) { if (__atomic_sub_fetch(&j->refs, 1, __ATOMIC_ACQ_REL) == 0) { dispatch_release(j->done); free(j); } }
+static void run_jobd(void *ctx) {
+    jobd_t *j = (jobd_t *)ctx;
+    uint64_t gs = 0, vp = 0, fo = g_t.dominance[0].value + (uint64_t)g_slide, fe = g_t.dominance[1].value + (uint64_t)g_slide,
+             fl = g_t.dominance[2].value + (uint64_t)g_slide;
+    if (killed()) snprintf(j->reason, sizeof j->reason, "kill switch");
+    else if (!g_t.dominance[0].ok || !code_ptr(fo) || !code_ptr(fe) || !code_ptr(fl))
+        snprintf(j->reason, sizeof j->reason, "the dominance tooltip's functions are unresolved on this build: %.100s", g_t.dominance[0].evidence);
+    else if (!g_gs_glob || !sq(g_gs_glob + (uint64_t)g_slide, &gs) || !sq(gs, &vp) || vp != g_vt_gs ||
+             !g_t.st2.common.ok || !sread(gs + g_t.st2.common.player_tag_off, &j->tag, 4) || j->tag <= 0)
+        snprintf(j->reason, sizeof j->reason, "no loaded game with a player country");
+    else {
+        for (int i = 0; i < j->n; i++) {
+            uint64_t dom = 0, back = 0;
+            if (!sq(j->obj[i] + 0xe0, &dom) || !dom) { j->st[i] = 1; continue; }              /* no dominance object: not naval */
+            if (!sq(dom + 8, &back) || back != j->obj[i]) { j->st[i] = 2; continue; }      /* the back link disagrees */
+            j->own[i] = ((dom_own_fn)(uintptr_t)fo)(dom, &j->tag, 0);
+            j->en[i] = ((dom_enemy_fn)(uintptr_t)fe)(dom, &j->tag);
+            uint64_t rec = ((dom_lookup_fn)(uintptr_t)fl)(dom + 0x28, &j->tag);
+            int64_t c = 0, g = 0;
+            j->rec[i] = rec && sread(rec + 0x18, &c, 8) && sread(rec + 0x28, &g, 8);
+            j->cur[i] = c; j->tgt[i] = g;
+        }
+        j->ok = 1;
+    }
+    dispatch_semaphore_signal(j->done);
+    jobd_release(j);
+}
+static int be_dominance(const char *objs, char *out, size_t n) {
+    jobd_t *j = (jobd_t *)calloc(1, sizeof *j);
+    if (!j) return 0;
+    for (const char *s = objs; *s && j->n < DOM_MAX;) {
+        char *e; unsigned long long v = strtoull(s, &e, 16);
+        if (e == s || !v) { free(j); snprintf(out, n, "\"reason\":\"objs: comma-separated hex addresses\""); return 0; }
+        j->obj[j->n++] = v; s = *e == ',' ? e + 1 : e;
+        if (*e && *e != ',') { free(j); snprintf(out, n, "\"reason\":\"objs: comma-separated hex addresses\""); return 0; }
+    }
+    j->refs = 2; j->done = dispatch_semaphore_create(0);
+    long long t0 = mono_us();
+    dispatch_async_f(dispatch_get_main_queue(), j, run_jobd);
+    if (dispatch_semaphore_wait(j->done, dispatch_time(DISPATCH_TIME_NOW, 1500 * NSEC_PER_MSEC))) {
+        snprintf(out, n, "\"reason\":\"the main thread did not run the read within 1.5 s\"");
+        jobd_release(j); return 0;
+    }
+    int ok = j->ok;
+    if (ok) {
+        size_t w = (size_t)snprintf(out, n, "\"player_tag_id\":%d,\"regions\":[", j->tag);
+        for (int i = 0; i < j->n && w < n; i++)
+            w += (size_t)snprintf(out + w, n - w, "%s{\"obj\":\"0x%llx\",\"naval\":%s%s,\"own\":%lld,\"enemy\":%lld,\"record\":%s,\"current\":%lld,\"target\":%lld}",
+                                  i ? "," : "", (unsigned long long)j->obj[i], j->st[i] ? "false" : "true",
+                                  j->st[i] == 2 ? ",\"back_link\":false" : "", (long long)j->own[i], (long long)j->en[i],
+                                  j->rec[i] ? "true" : "false", (long long)j->cur[i], (long long)j->tgt[i]);
+        if (w < n) snprintf(out + w, n - w, "],\"read_ms\":%.2f", (mono_us() - t0) / 1000.0);
+    } else snprintf(out, n, "\"reason\":\"%s\"", j->reason);
+    logj("\"event\":\"dominance_read\",\"ok\":%s,\"n\":%d,\"ms\":%.2f", ok ? "true" : "false", j->n, (mono_us() - t0) / 1000.0);
+    jobd_release(j);
+    return ok;
+}
+
 static int be_orders(const char *group, char *out, size_t n) { return be_tree(group, out, n, 0); }
 /* engineer 122: the diplomacy catalog (scan facts only; no game state is read, so no main-thread job) */
 static int be_diplomacy_actions(char *out, size_t n) {
@@ -3376,7 +3445,7 @@ static void be_log(const char *members) { logj("%s", members); }
 
 static void *ipc_thread(void *arg) {
     pthread_setname_np("hoi4-live-inproc-ipc");
-    static const ipc_backend be = {be_hello, be_read, be_probe, be_post_speed, be_post2, be_orders, be_fronts, be_mios, be_diplomacy_actions, killed, be_log, be_armies, be_intel};
+    static const ipc_backend be = {be_hello, be_read, be_probe, be_post_speed, be_post2, be_orders, be_fronts, be_mios, be_diplomacy_actions, killed, be_log, be_armies, be_intel, be_dominance};
     ipc_serve((const char *)arg, &be, &g_policy);
     return NULL;
 }

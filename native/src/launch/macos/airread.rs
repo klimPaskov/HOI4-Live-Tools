@@ -208,6 +208,50 @@ pub(super) fn superiority_row(
         "no_wings": !shown && own_missions == 0})
 }
 
+/// Every strategic region of the game state: (object address, region file id, name), slot 0 skipped as the game's
+/// own loops do. Used by the naval dominance read (navaldom.rs), which hands the addresses to the in-process module.
+pub(super) fn strategic_regions(
+    r: &Reader<'_>,
+    image: u64,
+) -> Result<Vec<(u64, i32, Option<String>)>> {
+    let abi = r.string_abi();
+    let g = crate::game::layout(r);
+    let gs = r.u64(image + g.gs_global)?;
+    let (_, regions, count) =
+        r.array_header(gs + fld(abi, &fleetmem::GAME_STATE, GS_STRATEGIC_REGIONS)?)?;
+    if count > 4096 {
+        return Err(Error::new(
+            "invalid_array",
+            "strategic regions exceed bound",
+        ));
+    }
+    let mut out = Vec::new();
+    for i in 1..count as u64 {
+        let region = r.u64(regions + 8 * i)?;
+        if region == 0 {
+            continue;
+        }
+        let id = r.i32(region + fld(abi, &fleetmem::REGION, REGION_FILE)?)?;
+        let template = r.u64(region + fld(abi, &fleetmem::REGION, fleetmem::REGION_TEMPLATE)?)?;
+        let name = if template == 0 {
+            None
+        } else {
+            r.string_bounded(
+                template
+                    + fld(
+                        abi,
+                        &fleetmem::REGION_TEMPLATE_CLASS,
+                        fleetmem::TEMPLATE_NAME,
+                    )?,
+                128,
+            )
+            .ok()
+        };
+        out.push((region, id, name));
+    }
+    Ok(out)
+}
+
 /// The player's side's air superiority in every strategic region where the region window would show a bar (our +
 /// enemy power >= 1), from the player's own CStrategicAir per-region records.
 pub(super) fn superiority(r: &Reader<'_>, image: u64, strategic: u64) -> Result<Vec<Value>> {
