@@ -120,8 +120,10 @@ def compare(bindings, results, accepted):
             unresolved.append((b["id"], acc[0][1], r["verdict"]))
             continue
         v = int(r["value"], 0) if not r["value"].isdigit() else int(r["value"])
+        off = int(r["offset"], 16) if r.get("offset") else v
         for k, a in acc:
-            (agree if a == v else disagree).append((b["id"], k, a, v, r["verdict"]))
+            mine = off if k.startswith("layout:") else v  # layout tables hold image-relative offsets
+            (agree if a == mine else disagree).append((b["id"], k, a, mine, r["verdict"]))
     rows_not_bound = sorted(k for k in accepted if k not in used)
     return {"agree": agree, "disagree": disagree, "unresolved": unresolved, "absent": absent,
             "accepted_rows": len(accepted), "accepted_rows_bound": len(accepted) - len(rows_not_bound),
