@@ -3685,6 +3685,57 @@
    },
    "source": "--list-tools"
   },
+  "hoi4_legibility": {
+   "description": "Legibility of the units on screen for viewers (pure read, no lease, no input). op=icons: every division-template SYMBOL the game and loaded mods offer (GFX_div_templ_<id>), each with what it shows and its unit-type meaning (described by eye for vanilla; a mod's undescribed pictures come back with described:false and appear in the image for you to describe) plus a contact sheet image (10 per row, in the order listed). op=find {query}: a picture by description or id (\"skull\", \"palm beach\", \"crossed swords\", \"31\"): resolved, or the equal candidates, or the nearest, with their image. op=map {styles?: {template: style}}: per own template the counter the game draws (its highest-priority battalion), its unit type, the symbol the rule gives it (meaning first, never random: the largest template of a type keeps the default type counter, others of the same type take that type's own pictures, else the name tells them apart; a picture of another type is never used; a style such as elite/shock/guards/special or the type itself may be named per template) and the armies and army groups still carrying the game's numbered default names. op=apply {template, symbol?}: the symbol for one template (by the rule, or an explicit id; a picture of another unit type is refused as symbol_wrong_type): answers symbol_command_not_mapped until the game's symbol command is mapped (names: hoi4_template_rename, hoi4_army_rename). op=show {region?}: the map plus a screenshot of the game window so you can see the result.",
+   "inputSchema": {
+    "additionalProperties": false,
+    "properties": {
+     "op": {
+      "enum": [
+       "icons",
+       "find",
+       "map",
+       "apply",
+       "show"
+      ],
+      "type": "string"
+     },
+     "query": {
+      "maxLength": 120,
+      "type": "string"
+     },
+     "region": {
+      "items": {
+       "type": "integer"
+      },
+      "maxItems": 4,
+      "minItems": 4,
+      "type": "array"
+     },
+     "styles": {
+      "additionalProperties": {
+       "maxLength": 32,
+       "type": "string"
+      },
+      "type": "object"
+     },
+     "symbol": {
+      "maximum": 100000,
+      "minimum": 0,
+      "type": "integer"
+     },
+     "template": {
+      "maxLength": 128,
+      "type": "string"
+     }
+    },
+    "required": [
+     "op"
+    ],
+    "type": "object"
+   },
+   "source": "--list-tools"
+  },
   "hoi4_logs": {
    "description": "Read the game logs (error.log, game.log, system, system_debug (the GUI \"illegal position\" lines: file, line, element, container), setup, text, exceptions) of the running game's user folder: the lines written since a mark (session = when this server bound the game; console / eval / event = before the last test tool; or your own), folded so a repeated line shows once with its count, optionally filtered (grep: plain case-insensitive text). set_mark records a mark now; tail gives the last N raw lines. Pure file read, allowed in every session, never a mark.",
    "inputSchema": {
