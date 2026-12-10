@@ -3174,6 +3174,14 @@ impl State {
                 self.handed.remove(key);
             }
         }
+        // F77 / C12 ONE REFUSAL LEDGER: a refusal whose reason has gone (the means it named are
+        // there now) ends every hold of the order, so it goes again at once
+        if self
+            .refusal_reason_gone(tools, name, &args, &signature)
+            .is_some()
+        {
+            self.release_refusal(name, &args, &signature);
+        }
         if !war_scale && !event_answer {
             if let Some(why) = self.refusal_held(tools, name, &args) {
                 self.last_ok = Some(false);
@@ -3671,7 +3679,10 @@ impl State {
     /// moves every hour).
     /// Some(reason) while held.
     fn unchanged_refusal(&self, name: &str, signature: &str, args: &Value) -> Option<String> {
-        if self.war_scale(name) || name == "hoi4_event_choose" {
+        // F77 (live zre3: army_move Armee Pommern -> 62 NotApplied 16 times; zra:
+        // hoi4_army_offensive army_has_no_front 18 times): war orders are held too; the war's
+        // own changes (an alert raised or cleared, an order of the tool taken) move the epoch
+        if name == "hoi4_event_choose" {
             return None;
         }
         let class = order_class(name, args);
@@ -3708,6 +3719,83 @@ impl State {
                  (read before sending; the order was not sent)"
             )
         })
+    }
+    /// F77 / C12: Some(what changed) when the last refusal of `signature` named means the
+    /// country now has: political power ("... (political power 32)", "insufficient_political_
+    /// power ...") now above the amount it named, or command power now at the cost it named.
+    /// The invented C12 bed: a decision refused at 32 power was never sent again at 50.
+    fn refusal_reason_gone(
+        &self,
+        tools: &dyn Tools,
+        name: &str,
+        args: &Value,
+        signature: &str,
+    ) -> Option<String> {
+        let last = self
+            .failed_run
+            .get(signature)
+            .map(|(_, c)| c.clone())
+            .or_else(|| self.refusal_cause(name, args))?;
+        let last = last.as_str();
+        let number_after = |word: &str| -> Option<f64> {
+            let rest = &last[last.find(word)? + word.len()..];
+            rest.trim_start()
+                .split(|c: char| !(c.is_ascii_digit() || c == '.'))
+                .next()?
+                .parse()
+                .ok()
+        };
+        if let Some(had) = number_after("political power") {
+            let now = plan_manage::political_power(tools)?;
+            return (now >= had + 1.0)
+                .then(|| format!("political power {now:.0} now, {had:.0} at the refusal"));
+        }
+        if last.starts_with("insufficient_command_power") {
+            let cost = cp_cost(last)?;
+            let read = tools.call("hoi4_country_status", &json!({})).ok()?;
+            let held = read["fields"]["command_power"]["value"].as_f64()?;
+            return (held >= cost)
+                .then(|| format!("command power {held:.1} now, the order costs {cost}"));
+        }
+        None
+    }
+    /// [`State::release_refusal`] for every recorded order of tool `name` whose arguments
+    /// `keep` selects.
+    pub(super) fn ledger_release_where(&mut self, name: &str, keep: impl Fn(&Value) -> bool) {
+        let prefix = format!("{name} ");
+        let mut found: Vec<Value> = Vec::new();
+        for signature in self
+            .failures
+            .keys()
+            .chain(self.failed_run.keys())
+            .chain(self.refusal_hold.keys())
+            .chain(self.unchanged_fail.keys())
+        {
+            if let Some(args) = signature
+                .strip_prefix(&prefix)
+                .and_then(|a| serde_json::from_str::<Value>(a).ok())
+            {
+                if keep(&args) && !found.contains(&args) {
+                    found.push(args);
+                }
+            }
+        }
+        for args in found {
+            let signature = format!("{name} {args}");
+            self.release_refusal(name, &args, &signature);
+        }
+    }
+    /// Every hold of one order ends (its reason has gone): the order counts as new.
+    fn release_refusal(&mut self, name: &str, args: &Value, signature: &str) {
+        self.refusal_release(name, args);
+        self.refusal_hold.remove(signature);
+        self.failures.remove(signature);
+        self.failed_wall.remove(signature);
+        self.failed_cost.remove(signature);
+        self.failed_run.remove(signature);
+        self.unchanged_fail.remove(signature);
+        self.unchanged_fail.remove(&order_class(name, args));
+        self.repeats_stopped.remove(signature);
     }
     /// Wall-clock seconds (a test sets `wall`).
     fn wall_now(&self) -> u64 {
