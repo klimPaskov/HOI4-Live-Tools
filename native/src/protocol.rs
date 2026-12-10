@@ -1877,13 +1877,30 @@ impl Server {
                 let plain = save_plain_args(object)?;
                 self.call(name, &Value::Object(plain), commands)
             }
-            crate::testplan::TOOL => crate::testplan::call(
-                &TestHost {
-                    server: self,
-                    commands,
-                },
-                object,
-            ),
+            crate::testplan::TOOL => {
+                // a testing tool: refused to a playing agent (PLAY) and to automation before anything runs
+                // (visibility.rs class Test, session_mode.rs RUNNING_TOOLS)
+                let plan = commands.and_then(|c| c.plan_path());
+                let dir = plan
+                    .as_deref()
+                    .and_then(std::path::Path::parent)
+                    .map(std::path::Path::to_path_buf)
+                    .unwrap_or_default();
+                crate::session_mode::guard_test_tool(
+                    name,
+                    &Value::Object(object.clone()),
+                    &dir,
+                    plan.as_deref(),
+                    None,
+                )?;
+                crate::testplan::call(
+                    &TestHost {
+                        server: self,
+                        commands,
+                    },
+                    object,
+                )
+            }
             _ if commands.is_some_and(|c| c.supports(name)) => {
                 let process = self.process.as_ref().ok_or_else(|| {
                     Error::new("capability_unavailable", "Owned process required for input")

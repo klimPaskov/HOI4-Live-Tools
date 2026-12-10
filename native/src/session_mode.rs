@@ -40,6 +40,9 @@ pub const MARKING_TOOLS: &[&str] = &[
     "hoi4_check_trigger",
     "hoi4_plan_probe",
 ];
+/// Test tools that run other test tools (the test-plan runner, `hoi4_test`): refused in PLAY and to automation like
+/// a marking tool, never a mark of their own (each step they take is a tool call with its own guard and mark).
+pub const RUNNING_TOOLS: &[&str] = &["hoi4_test"];
 /// Test tools that only read (logs, screenshots): allowed in every session, never a mark.
 pub const READING_TOOLS: &[&str] = &["hoi4_logs", "hoi4_screenshot"];
 /// The mark file in the run directory.
@@ -269,7 +272,8 @@ pub fn guard_test_tool(
             ),
         ));
     }
-    if !MARKING_TOOLS.contains(&name) {
+    let runner = RUNNING_TOOLS.contains(&name);
+    if !MARKING_TOOLS.contains(&name) && !runner {
         return Ok(None);
     }
     let session = of(plan_path);
@@ -283,7 +287,7 @@ pub fn guard_test_tool(
             ),
         ));
     }
-    if session.kind != Kind::Campaign {
+    if session.kind != Kind::Campaign || runner {
         return Ok(None);
     }
     let mark = json!({
@@ -562,6 +566,39 @@ mod tests {
         let still =
             automation(|| guard_test_tool("hoi4_console", &json!({}), &d, Some(&plan), None));
         assert_eq!(still.unwrap_err().code, "test_tool_not_for_automation");
+    }
+
+    #[test]
+    fn the_test_plan_runner_is_not_for_a_playing_agent_nor_automation() {
+        let d = dir("runner");
+        let plan = d.join("plan.json");
+        assert_eq!(
+            guard_test_tool(
+                "hoi4_test",
+                &json!({"op": "validate"}),
+                &d,
+                Some(&plan),
+                None
+            )
+            .unwrap_err()
+            .code,
+            "test_mode_required"
+        );
+        std::fs::write(d.join(SESSION_CONFIG), r#"{"test_mode": true}"#).unwrap();
+        assert_eq!(
+            guard_test_tool("hoi4_test", &json!({"op": "run"}), &d, Some(&plan), None).unwrap(),
+            None
+        );
+        let auto = automation(|| guard_test_tool("hoi4_test", &json!({}), &d, Some(&plan), None));
+        assert_eq!(auto.unwrap_err().code, "test_tool_not_for_automation");
+        // in a campaign it is allowed on request and writes no mark of its own (its steps do)
+        std::fs::remove_file(d.join(SESSION_CONFIG)).unwrap();
+        std::fs::write(&plan, r#"{"mode": "fair"}"#).unwrap();
+        assert_eq!(
+            guard_test_tool("hoi4_test", &json!({"op": "run"}), &d, Some(&plan), None).unwrap(),
+            None
+        );
+        assert!(!d.join(MARK_FILE).exists());
     }
 
     #[test]
