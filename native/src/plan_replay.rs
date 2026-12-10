@@ -5964,6 +5964,54 @@ mod gate {
     /// still lost has, on every daily read for six days, an order into that state (a front, an
     /// area defence over it, or a division of it in it, fighting or marching onto it or onto its
     /// strike or staging post).
+    /// RE-PLANNING THAT FIRES (coordinator 9, 10 Dec; live zwo1-3 on -zw: 116 duties went to
+    /// `obliged:revise` and every one said "player woken (planning off)"; the France leg runs
+    /// with continuous planning on): on the as-live L3 bed with the plan's continuous planning
+    /// on, the obliged chain's revise step writes a stage request within three game days, and
+    /// no revise duty says planning is off.
+    #[test]
+    fn replan_a_revise_duty_writes_a_stage_request_when_planning_is_on() {
+        let (mut m, _, _) = ticks_filled(
+            W18B,
+            &|m: &mut Moment| {
+                w23l3_bed(m);
+                m.plan["continuous"] = json!({"enabled": true});
+                let path = m.run_dir.join("plan.json");
+                std::fs::write(&path, m.plan.to_string()).unwrap();
+                m.state.stage.path = Some(path);
+                m.game_on();
+            },
+            0,
+            LIVE_L0D_EVERY,
+        );
+        for _ in 0..3 {
+            m.now += DAY;
+            m.ticks(DAY - LIVE_L0D_EVERY, LIVE_L0D_EVERY);
+        }
+        let revise: Vec<Value> = m
+            .outcomes()
+            .into_iter()
+            .filter(|o| o["outcome"] == json!("obliged:revise"))
+            .collect();
+        let requests = std::fs::read_dir(m.run_dir.join("stage"))
+            .map(|d| {
+                d.filter_map(|e| e.ok())
+                    .filter(|e| e.file_name().to_string_lossy().starts_with("request-"))
+                    .count()
+            })
+            .unwrap_or(0);
+        let off = revise
+            .iter()
+            .filter(|o| text(&o["reason"]).contains("planning off"))
+            .count();
+        assert!(
+            requests >= 1 && off == 0,
+            "stage requests {requests}; revise duties {} ({off} said planning off): {:?}",
+            revise.len(),
+            revise.iter().take(5).collect::<Vec<_>>()
+        );
+    }
+
     #[test]
     fn f89_a_temporary_army_of_a_lost_state_always_has_an_order_into_it() {
         let (mut m, _, _) = ticks_filled(
