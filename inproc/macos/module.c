@@ -303,6 +303,12 @@ static int be_hello(char *out, size_t n) {
         snprintf(out + at, n - at, "},\"speed\":{\"type_id\":%u,\"payload_off\":%u,\"range_max\":%u,\"field_id\":%u,\"speed_field\":%u},"
                  "\"game_loaded\":%s,\"armies_read\":%s", g_t.speed.type_id, g_t.speed.payload_off, g_t.speed.range_max, g_t.speed.field_id,
                  g_t.speed.speed_field, g_gs_glob && g_idler_glob ? "true" : "false", g_t.st2.army.ok ? "true" : "false");
+    /* live round -zp (10 Dec): the runtime matches divisions by the reference handle and refuses without it; every
+       path of inproc/hello_fields.txt is emitted here or in ipc.c (tools/hello_fields.py). Absent when stage 2's
+       common facts did not resolve: the runtime then refuses (binding_unresolved), never guesses. */
+    at = strlen(out);
+    if (at < n && g_t.st2.common.ok)
+        snprintf(out + at, n - at, ",\"stage2\":{\"common\":{\"handle_off\":%u}}", g_t.st2.common.cref_handle_off);
     return 1;
 }
 

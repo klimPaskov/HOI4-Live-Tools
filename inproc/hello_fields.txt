@@ -1,0 +1,9 @@
+# The in-process module's hello fields the native runtime requires (one dotted JSON path per line). ONE list:
+# native/src/launch/macos/inproc.rs includes it (its tests check that every hello path the runtime reads is here), and
+# inproc/tools/hello_fields.py checks that the module's hello emits each one (test_offline.sh), or, with --hello,
+# that a hello captured from a running game carries each one (the live step 0).
+ok
+post.enabled
+families
+armies_read
+stage2.common.handle_off

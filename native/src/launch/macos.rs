@@ -13654,7 +13654,10 @@ fn group_tree(process: &dyn Process, ch: &mut inproc::Channel, group: u64) -> Re
         .ok_or_else(|| {
             Error::new(
                 "binding_unresolved",
-                "the module's hello names no stage2.common.handle_off: divisions cannot be matched on this build",
+                format!(
+                    "the module's hello names no stage2.common.handle_off: divisions cannot be matched on this build (hello lacks: {})",
+                    inproc::hello_missing(&ch.hello).join(", ")
+                ),
             )
         })?;
     let (group_divs, entry) = ui::read(process, |r, i| {

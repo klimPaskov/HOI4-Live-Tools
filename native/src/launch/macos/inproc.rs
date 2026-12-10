@@ -88,6 +88,23 @@ pub(super) fn mode() -> Mode {
     mode_from(std::env::var("HOI4_BACKEND").ok().as_deref())
 }
 
+/// The module's hello fields the runtime requires (one list with the module's own check, inproc/tools/hello_fields.py).
+pub(super) const HELLO_FIELDS: &str = include_str!("../../../../inproc/hello_fields.txt");
+
+/// The required hello paths a hello lacks (pure).
+pub(super) fn hello_missing(hello: &Value) -> Vec<&'static str> {
+    HELLO_FIELDS
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty() && !l.starts_with('#'))
+        .filter(|p| {
+            p.split('.')
+                .try_fold(hello, |v, k| v.get(k))
+                .is_none_or(Value::is_null)
+        })
+        .collect()
+}
+
 /// Whether the hello's family state allows posting this family in this mode.
 pub(super) fn family_usable(hello: &Value, family: &str, mode: Mode) -> bool {
     let f = &hello["families"][family];
@@ -976,6 +993,58 @@ pub(super) fn mouse_declined(what: &str) -> Error {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn every_hello_path_the_runtime_reads_is_in_the_one_list() {
+        // live round -zp: group_tree read stage2.common.handle_off, which the module's hello never sent
+        let root = concat!(env!("CARGO_MANIFEST_DIR"), "/src");
+        let listed: Vec<&str> = HELLO_FIELDS
+            .lines()
+            .map(str::trim)
+            .filter(|l| !l.is_empty() && !l.starts_with('#'))
+            .collect();
+        let mut missing = Vec::new();
+        let mut stack = vec![std::path::PathBuf::from(root)];
+        while let Some(d) = stack.pop() {
+            for e in std::fs::read_dir(&d).unwrap().flatten() {
+                let p = e.path();
+                if p.is_dir() {
+                    stack.push(p);
+                } else if p.extension().is_some_and(|x| x == "rs") {
+                    let s = std::fs::read_to_string(&p).unwrap();
+                    for (at, _) in s.match_indices("hello[\"") {
+                        // the consecutive ["key"] segments after `hello`
+                        let mut rest = &s[at + "hello".len()..];
+                        let mut path: Vec<&str> = Vec::new();
+                        while let Some(r) = rest.strip_prefix("[\"") {
+                            let Some(end) = r.find("\"]") else { break };
+                            path.push(&r[..end]);
+                            rest = &r[end + 2..];
+                        }
+                        let dotted = path.join(".");
+                        // an error text is read only from a refused hello; a family is looked up under `families`
+                        if dotted == "error"
+                            || dotted == "families"
+                            || listed.contains(&dotted.as_str())
+                        {
+                            continue;
+                        }
+                        missing.push(format!("{}: {dotted}", p.display()));
+                    }
+                }
+            }
+        }
+        assert!(
+            missing.is_empty(),
+            "hello paths read but not in inproc/hello_fields.txt: {missing:?}"
+        );
+        let ok = serde_json::json!({"ok": true, "post": {"enabled": true}, "families": {}, "armies_read": true,
+            "stage2": {"common": {"handle_off": 8}}});
+        assert!(hello_missing(&ok).is_empty());
+        let mut old = ok.clone();
+        old["stage2"] = Value::Null;
+        assert_eq!(hello_missing(&old), vec!["stage2.common.handle_off"]);
+    }
+
     use super::*;
 
     #[test]
