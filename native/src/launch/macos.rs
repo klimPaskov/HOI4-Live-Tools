@@ -68,6 +68,7 @@ mod abilities;
 mod raids; // seat T, 10 Dec
 mod camera;
 mod construction_place;
+mod navair; // seat T2, 10 Dec
 mod construction_select;
 mod controller_epoch;
 mod country_status;
@@ -1328,6 +1329,7 @@ pub fn mac_tool_list() -> Vec<Value> {
     .chain(raids::tools())
     .chain(faction::tools())
     .chain(agency_act::tools())
+    .chain(navair::tools()) // seat T2, 10 Dec
     .chain(operation_act::tools())
     .chain(mio_act::tools())
     .chain(leader_act::tools())
@@ -1362,6 +1364,8 @@ impl Commands for MacClock {
             || name == army_hq::TOOL
             || name == invasion_gates::TOOL
             || name == pockets::TOOL
+            || name == navair::TOOL // seat T2, 10 Dec
+            || name == navair::ACT
             || name == abilities::TOOL
             || name == raids::TOOL
             || name == raids::ACT
@@ -2467,6 +2471,9 @@ impl MacClock {
         if name == army_hq::TOOL {
             return army_hq::call(process, args);
         }
+        if name == navair::TOOL {
+            return navair::call(process, args); // seat T2, 10 Dec
+        }
         if name == raids::TOOL {
             return raids::call(process, args);
         }
@@ -2921,6 +2928,9 @@ impl MacClock {
         }
         if name == learn_tools::ACT {
             return learn_tools::act(args, process, &self.keys, guard, authority, actions);
+        }
+        if name == navair::ACT {
+            return navair::act(args, process, guard, authority, actions); // seat T2, 10 Dec
         }
         if name == raids::ACT {
             return raids::act(args, process, guard, authority, actions);
