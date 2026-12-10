@@ -59,6 +59,7 @@ static const bind_tid T0[] = { /* 1.20.1.0 */
     {"CSelectDecisionCommand", 14345},
     {"CSelectEventOptionCommand", 10645},
     {"CSetArmyLeaderCommand", 12369},
+    {"CSetAsReserveFleetCommand", 15172},
     {"CSetCarrierStickyMissionAreaCommand", 13713},
     {"CSetContinuousFocusCommand", 14048},
     {"CSetConveyorLocationCommand", 13481},
@@ -161,6 +162,7 @@ static const bind_tid T1[] = { /* 1.19.4.1 */
     {"CSelectDecisionCommand", 14345},
     {"CSelectEventOptionCommand", 10645},
     {"CSetArmyLeaderCommand", 12369},
+    {"CSetAsReserveFleetCommand", 15172},
     {"CSetCarrierStickyMissionAreaCommand", 13713},
     {"CSetContinuousFocusCommand", 14048},
     {"CSetConveyorLocationCommand", 13481},
@@ -263,6 +265,7 @@ static const bind_tid T2[] = { /* 1.20.0.0 */
     {"CSelectDecisionCommand", 14345},
     {"CSelectEventOptionCommand", 10645},
     {"CSetArmyLeaderCommand", 12369},
+    {"CSetAsReserveFleetCommand", 15172},
     {"CSetCarrierStickyMissionAreaCommand", 13713},
     {"CSetContinuousFocusCommand", 14048},
     {"CSetConveyorLocationCommand", 13481},
@@ -309,8 +312,8 @@ static const bind_tid T2[] = { /* 1.20.0.0 */
     {"N9NFactions37CUpdateIntelligenceAdvisorSlotCommandE", 10500},
 };
 const bind_build BIND_BUILDS[] = {
-    {"B8BF4554-DC8D-3381-B277-9F4E6230CBA5", "1.20.1.0", 0xa0, T0, 100},
-    {"DFA875A5-25BA-35E0-9736-627F8A5C4396", "1.19.4.1", 0x98, T1, 100},
-    {"ED135FE5-CDA8-38E8-8835-3F7381B79974", "1.20.0.0", 0xa0, T2, 100},
+    {"B8BF4554-DC8D-3381-B277-9F4E6230CBA5", "1.20.1.0", 0xa0, T0, 101},
+    {"DFA875A5-25BA-35E0-9736-627F8A5C4396", "1.19.4.1", 0x98, T1, 101},
+    {"ED135FE5-CDA8-38E8-8835-3F7381B79974", "1.20.0.0", 0xa0, T2, 101},
 };
 const int BIND_BUILDS_COUNT = (int)(sizeof BIND_BUILDS / sizeof BIND_BUILDS[0]);

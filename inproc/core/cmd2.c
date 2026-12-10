@@ -733,6 +733,14 @@ const cmd_spec CMD2_SPECS[] = {
      * the wing's own setter (store, then clamp to the count). */
     {"typed_navair", "typed_navair.wing_priority", "CSetWingReinforcementPriorityCommand", 0x30, BUILD_FIELDS, CTOR_NONE, 0, 0x24, "8CAirWing", 2,
      {{"wing", 0x24, FK_REF, 0, 0x3369, 0}, {"priority", 0x2c, FK_I32, 0, 0x8d, 0, 1}}, OBJ2_NONE, 0},
+    /* reserve: CSetAsReserveFleetCommand 15172 (0x70), a whole fleet as the fleet panel's reserve button posts it for a
+     * fleet (UI 1.20.1 0x101dd8f42 -> constructor 0x100884670 (cmd, fleet, 0)): the fleet +0x24 (0x3b34); the task force
+     * list +0x30/+0x3c, the second list +0x48 and the destination +0x60 stay empty (no destination: the execution gathers
+     * the fleet's own task forces (0x10060d8e0) into a new reserve fleet), byte +0x68 the factory's 0. Auth: the fleet's
+     * owner first (then each listed task force's, none here). Read back: the task forces' mission code (RESERVE_FLEET).
+     * Selected task forces alone (UI 0x101dd8f81) are not posted: that auth also checks the empty fleet handle's owner. */
+    {"typed_navair", "typed_navair.reserve", "CSetAsReserveFleetCommand", 0x70, BUILD_FIELDS, CTOR_NONE, 0, 0x24, "6CFleet", 1,
+     {{"fleet", 0x24, FK_REF, 0, 0x3b34, 0}}, OBJ2_NONE, 0},
 };
 const int CMD2_NSPECS = (int)(sizeof CMD2_SPECS / sizeof CMD2_SPECS[0]);
 

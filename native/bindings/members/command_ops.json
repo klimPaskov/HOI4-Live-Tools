@@ -1326,6 +1326,18 @@
    "owner": {
     "size_max": 64
    }
+  },
+  {
+   "op": "typed_navair.reserve",
+   "class": "CSetAsReserveFleetCommand",
+   "resolver": {
+    "nth": 0,
+    "typed": true,
+    "target": "6CFleet"
+   },
+   "owner": {
+    "size_max": 64
+   }
   }
  ]
 }

@@ -12,16 +12,16 @@
   "label": "1.20.0.0"
  },
  "timing_seconds": {
-  "stage1": 5.2,
+  "stage1": 6.7,
   "stage2": 0.0
  },
  "stage2": "not run (no hook given)",
  "summary": {
-  "pinned": 987,
-  "not_applicable": 86,
-  "total": 1073,
-  "tools_supported": 179,
-  "tools_total": 179
+  "pinned": 994,
+  "not_applicable": 87,
+  "total": 1081,
+  "tools_supported": 180,
+  "tools_total": 180
  },
  "waits_for_stage2": [],
  "bindings": {
@@ -2054,6 +2054,41 @@
    "verdict": "pinned",
    "evidence": "rtti 21CSetArmyLeaderCommand: 0x103519780; pins rtti_at:21CSetArmyLeaderCommand, vtable_size_at_least",
    "offset": "0x3519780",
+   "kind": "vtable"
+  },
+  "cmd.CSetAsReserveFleetCommand.auth": {
+   "value": "0x100884db0",
+   "verdict": "pinned",
+   "evidence": "slot(vtable=cmd.CSetAsReserveFleetCommand.vtable,slot=slot.command.auth): 0x100884db0; pins function_start",
+   "offset": "0x884db0",
+   "kind": "function"
+  },
+  "cmd.CSetAsReserveFleetCommand.factory": {
+   "value": "0x1008922d0",
+   "verdict": "pinned",
+   "evidence": "symbol __ZN14CCommandHelperI25CSetAsReserveFleetCommandE18CommandRegistrator6CreateEv: 0x1008922d0; referrers(target=cmd.CSetAsReserveFleetCommand.vtable): 0x1008922d0; pins function_start, reaches:cmd.CSetAsReserveFleetCommand.vtable",
+   "offset": "0x8922d0",
+   "kind": "function"
+  },
+  "cmd.CSetAsReserveFleetCommand.type_id": {
+   "value": "15172",
+   "verdict": "pinned",
+   "evidence": "const_return(vtable=cmd.CSetAsReserveFleetCommand.vtable,slot=slot.command.type_id): 15172; pins range",
+   "contract": "type_id_constant",
+   "kind": "type_id"
+  },
+  "cmd.CSetAsReserveFleetCommand.valid": {
+   "value": "0x100884b30",
+   "verdict": "pinned",
+   "evidence": "slot(vtable=cmd.CSetAsReserveFleetCommand.vtable,slot=slot.command.can_do): 0x100884b30; pins function_start",
+   "offset": "0x884b30",
+   "kind": "function"
+  },
+  "cmd.CSetAsReserveFleetCommand.vtable": {
+   "value": "0x103512fb0",
+   "verdict": "pinned",
+   "evidence": "rtti 25CSetAsReserveFleetCommand: 0x103512fb0; pins rtti_at:25CSetAsReserveFleetCommand, vtable_size_at_least",
+   "offset": "0x3512fb0",
    "kind": "vtable"
   },
   "cmd.CSetCarrierStickyMissionAreaCommand.auth": {
@@ -5294,6 +5329,27 @@
    "verdict": "pinned",
    "evidence": "callee(function=cmd.CSetNavyEngagementCommand.auth,nth=0): 0x100b41520; pins function_start, max_size:1024, references_typeinfo:16CReferenceObject, references_typeinfo:10CTaskForce, calls_import:___dynamic_cast",
    "offset": "0xb41520",
+   "contract": "object_or_null",
+   "kind": "function"
+  },
+  "cmd.typed_navair.reserve.owner": {
+   "value": "0x1001350e0",
+   "verdict": "pinned",
+   "evidence": "callee(function=cmd.CSetAsReserveFleetCommand.auth,nth=0,after=cmd.typed_navair.reserve.resolver): 0x1001350e0; pins function_start, max_size:64",
+   "offset": "0x1350e0",
+   "contract": "owner_of_object",
+   "kind": "function"
+  },
+  "cmd.typed_navair.reserve.owner_check": {
+   "verdict": "not_applicable",
+   "evidence": "this id exists only on pe images",
+   "kind": "function"
+  },
+  "cmd.typed_navair.reserve.resolver": {
+   "value": "0x100b415b0",
+   "verdict": "pinned",
+   "evidence": "callee(function=cmd.CSetAsReserveFleetCommand.auth,nth=0): 0x100b415b0; pins function_start, max_size:1024, references_typeinfo:16CReferenceObject, references_typeinfo:6CFleet, calls_import:___dynamic_cast",
+   "offset": "0xb415b0",
    "contract": "object_or_null",
    "kind": "function"
   },
@@ -9583,6 +9639,21 @@
    "end": "0xa28030",
    "how": "next_start"
   },
+  "cmd.CSetAsReserveFleetCommand.factory": {
+   "start": "0x8922d0",
+   "end": "0x892350",
+   "how": "next_start"
+  },
+  "cmd.CSetAsReserveFleetCommand.valid": {
+   "start": "0x884b30",
+   "end": "0x884db0",
+   "how": "next_start"
+  },
+  "cmd.CSetAsReserveFleetCommand.auth": {
+   "start": "0x884db0",
+   "end": "0x884f30",
+   "how": "next_start"
+  },
   "cmd.ability.trigger.resolver": {
    "start": "0x22db60",
    "end": "0x22dbe0",
@@ -10597,6 +10668,16 @@
    "start": "0x1351e0",
    "end": "0x135200",
    "how": "next_start"
+  },
+  "cmd.typed_navair.reserve.resolver": {
+   "start": "0xb415b0",
+   "end": "0xb41630",
+   "how": "next_start"
+  },
+  "cmd.typed_navair.reserve.owner": {
+   "start": "0x1350e0",
+   "end": "0x135110",
+   "how": "next_start"
   }
  },
  "tools": {
@@ -11201,6 +11282,11 @@
    "not_pinned": []
   },
   "command:typed_navair.engagement": {
+   "supported": true,
+   "ids": 8,
+   "not_pinned": []
+  },
+  "command:typed_navair.reserve": {
    "supported": true,
    "ids": 8,
    "not_pinned": []

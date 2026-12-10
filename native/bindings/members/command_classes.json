@@ -1121,6 +1121,17 @@
    "tools": [
     "command:typed_navair.wing_priority"
    ]
+  },
+  {
+   "class": "CSetAsReserveFleetCommand",
+   "rtti": "25CSetAsReserveFleetCommand",
+   "type_id_known": 15172,
+   "ops": [
+    "typed_navair.reserve"
+   ],
+   "tools": [
+    "command:typed_navair.reserve"
+   ]
   }
  ]
 }
