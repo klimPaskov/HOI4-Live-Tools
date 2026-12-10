@@ -82,8 +82,9 @@ start it from the terminal again.
 
 ## Windows (Python server)
 
-**The console, events or `hoi4_prepare` are refused.** The server starts in campaign mode. Set `HOI4_LIVE_MODE=test`
-(or `"mode": "test"` in `config.json`) before the client starts the server.
+**The console, events or `hoi4_prepare` are refused.** The server starts in play mode (no test tools, no hidden save
+reads) or campaign mode. For mod testing set `HOI4_TEST_MODE=1` or `HOI4_LIVE_MODE=test` (or `"mode": "test"` in
+`config.json`) before the client starts the server; a tool call cannot switch it on.
 
 **The game loads 0 DLC in a scratch user folder.** Call `hoi4_prepare` (or launch with `prepare_dlc: true`) so the two
 DLC files from your normal user folder are copied in.

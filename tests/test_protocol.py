@@ -130,9 +130,10 @@ class ProtocolTests(unittest.TestCase):
         with open(path, encoding="utf-8") as f:
             self.assertEqual(json.loads(f.readline())["tool"], "hoi4_console")
 
-    def test_testing_is_the_default_and_never_marks(self):
+    def test_testing_never_marks(self):
+        # review 1210 finding 8: play is the default; testing (asked for by make_session) never marks
         from hoi4_live import config
-        self.assertEqual(config.DEFAULTS["mode"], "test")
+        self.assertEqual(config.DEFAULTS["mode"], "play")
         session = make_session()
         self.assertEqual(session.mode, "test")
         run_server([INIT, {"jsonrpc": "2.0", "id": 2, "method": "tools/call",

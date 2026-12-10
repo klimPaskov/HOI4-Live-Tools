@@ -22,7 +22,10 @@ DEFAULTS = {
     "user_dir": "auto",
     "dlc_source_dir": "auto",
     "artifacts_dir": "artifacts",
-    "mode": "test",
+    # review 1210 finding 8: PLAY by default, as the Rust server (no campaign rules, but no test tools and no
+    # hidden save reads); "test" is switched on explicitly (this key, or HOI4_TEST_MODE=1) for mod testing,
+    # where everything is free; "campaign" applies the FAIR/META rules.
+    "mode": "play",
     "play_mode": "fair",
     "save_prefix": "hoi4live_",
     "lock": {"path": "%TEMP%/hoi4_live_desktop.lock", "stale_seconds": 600, "wait_seconds": 20},
