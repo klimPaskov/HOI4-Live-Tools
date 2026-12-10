@@ -219,16 +219,18 @@ pub fn autopilot_step(server: &Server, commands: &dyn crate::protocol::Commands)
         feed().note("autopilot_action", false, serde_json::json!({"action": a}));
     }
     // What the executor cannot do itself goes to the player as an urgent change: a wake is
-    // raised once per reason, so each arrives once.
+    // raised once per reason, so each arrives once. EXCEPTIONS ONLY (builder 218): a game alert
+    // the plan itself chose to leave (manage.alerts_ignore) is owned by the plan, so it is a
+    // standing note (`alert_standing`, never a wake); every other wake is a case no code owns
+    // (an unknown alert, a step the plan has no rows for, a refusal without a rule, an order
+    // given up) and interrupts the player, which writes it as a rule candidate.
     for alarm in body["alarms"].as_array().into_iter().flatten() {
         if alarm["code"] == serde_json::json!("wake_player") {
-            // A wake about a standing game alert repeats what the alert changes already say;
-            // it is listed but does not interrupt the player. The others are single items the
-            // executor hands over.
-            let standing = alarm["reason"]
-                .as_str()
-                .is_some_and(|r| r.starts_with("alert:"));
-            feed().note("wake_player", !standing, alarm.clone());
+            if alarm["evidence"]["plan_ignores"] == serde_json::json!(true) {
+                feed().note("alert_standing", false, alarm.clone());
+            } else {
+                feed().note("wake_player", true, alarm.clone());
+            }
         }
     }
     let succeeded = actions.iter().filter(|a| !a.contains(": false")).count();

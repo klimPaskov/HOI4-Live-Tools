@@ -46,7 +46,7 @@ DEFAULTS = {
     # optional private sources, web research for the country and the game files; it may search the web.
     "agents": {
         "provider": "claude",
-        "roles": ["strategist", "critic", "player", "planner", "researcher"],
+        "roles": ["strategist", "critic", "player", "planner", "reviewer", "researcher"],
         "effort_scale": ["low", "medium", "high", "xhigh", "max"],
         "providers": {
             "claude": {
@@ -57,6 +57,9 @@ DEFAULTS = {
                 "critic": {"model": "sonnet", "effort": "high", "tools": ["Read", "Write", "Glob", "Grep", "Bash"]},
                 "player": {"model": "haiku", "effort": "medium", "tools": ["Read", "Bash", "mcp__hoi4-live"]},
                 "planner": {"model": "haiku", "effort": "medium", "tools": ["Read", "Write"]},
+                # The campaign reviewer (hoi4_live/reviewer, L3): woken by events while the game runs, writes one
+                # gated plan patch; a strong model (the engineers' rule: the Opus alias, never Fable).
+                "reviewer": {"model": "opus", "effort": "high", "tools": ["Read", "Write"]},
                 "researcher": {"model": "sonnet", "effort": "high",
                                "tools": ["Read", "Write", "Edit", "Glob", "Grep", "Bash", "WebSearch", "WebFetch"]},
                 "revision": {"quick_effort": "xhigh", "full_effort": "xhigh"},
@@ -69,13 +72,14 @@ DEFAULTS = {
                 "critic": {"model": None, "effort": "high"},
                 "player": {"model": None, "effort": "medium"},
                 "planner": {"model": None, "effort": "medium"},
+                "reviewer": {"model": None, "effort": "high"},
                 "researcher": {"model": None, "effort": "high"},
             },
         },
     },
 }
 
-AGENT_ROLES = ("strategist", "critic", "player", "planner", "researcher")
+AGENT_ROLES = ("strategist", "critic", "player", "planner", "reviewer", "researcher")
 # A role a user's config.json predates falls back to another role's settings (plus these tools).
 ROLE_FALLBACK = {"researcher": ("strategist", ["WebSearch", "WebFetch"])}
 EFFORT_SCALE = ("low", "medium", "high", "xhigh", "max")
