@@ -88,6 +88,24 @@ def edited_marks(run_dir):
     return out
 
 
+def run_marks(run_dir):
+    """Every run mark of a run directory (test_marks.jsonl), counted by tool: {} for a run with none."""
+    out = {}
+    try:
+        with open(os.path.join(run_dir, "test_marks.jsonl"), encoding="utf-8") as f:
+            for line in f:
+                try:
+                    m = json.loads(line)
+                except ValueError:
+                    out["unreadable"] = out.get("unreadable", 0) + 1
+                    continue
+                tool = str(m.get("tool") or "?") if isinstance(m, dict) else "?"
+                out[tool] = out.get(tool, 0) + 1
+    except OSError:
+        pass
+    return out
+
+
 def _sha(path):
     h = hashlib.sha256()
     n = 0

@@ -239,6 +239,37 @@ class Behaviour(unittest.TestCase):
             f.write("{broken")
         self.assertNotIn("origin_save", import_run(self.conn, self.run))
 
+    def test_the_origin_is_the_launch_record_not_the_last_save(self):
+        # review 1210 finding 5: the run started from an edited copy and then saved; continue_game.json names the
+        # later, unmarked save; the launch record (runtime.json origin_save) names what the run started from
+        saves = os.path.join(self.run, "userdata", "save games")
+        os.makedirs(saves)
+        with open(os.path.join(saves, "QRV_later.hoi4"), "wb") as f:
+            f.write(b"HOI4txt\ninvented=2\n")
+        with open(os.path.join(self.run, "userdata", "continue_game.json"), "w") as f:
+            json.dump({"filename": "QRV_later.hoi4"}, f)
+        with open(os.path.join(self.run, "runtime.json"), "w") as f:
+            json.dump({"name": "invented-bin", "sha256": "ab" * 32, "bytes": 3,
+                       "origin_save": {"file": "EDITED_QRV_bed_1.hoi4", "sha256": "cd" * 32, "bytes": 9,
+                                       "edited": True}}, f)
+        rep = import_run(self.conn, self.run)
+        self.assertEqual(rep["origin_save"]["file"], "EDITED_QRV_bed_1.hoi4")
+        self.assertEqual(rep["origin_save"]["from"], "runtime.json")
+        self.assertEqual((rep["clean"], rep["edited_saves"]), (False, ["EDITED_QRV_bed_1.hoi4"]))
+        self.assertEqual(self.conn.execute("SELECT origin_save_sha256 FROM session").fetchone()[0], "cd" * 32)
+        # without a launch record the origin read after the run is labelled as such
+        os.remove(os.path.join(self.run, "runtime.json"))
+        rep = import_run(self.conn, self.run)
+        self.assertEqual(rep["origin_save"]["from"], "continue_game.json after the run")
+
+    def test_any_run_mark_makes_the_run_unclean(self):
+        # review 1210 findings 1, 2: time in testing leaves a testing_session mark; such a run is never clean
+        with open(os.path.join(self.run, "test_marks.jsonl"), "w") as f:
+            f.write(json.dumps({"tool": "testing_session", "request": {"source": "plan mode test"}}) + "\n")
+        rep = import_run(self.conn, self.run)
+        self.assertFalse(rep["clean"])
+        self.assertEqual(rep["run_marks"], {"testing_session": 1})
+
     def test_failed_import_writes_nothing(self):
         with mock.patch.object(store, "put_points", side_effect=RuntimeError("disk full")):
             with self.assertRaises(RuntimeError):

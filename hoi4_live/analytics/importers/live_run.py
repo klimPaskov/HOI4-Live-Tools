@@ -364,8 +364,20 @@ RUNTIME_RECORD = "runtime.json"
 
 
 def _origin_save(run_dir):
-    """The save the game was told to continue from (userdata/continue_game.json): file, sha256, bytes, edited.
-    None when the run has no such file or the save is gone."""
+    """The save the run started from: the launch record (runtime.json "origin_save", written by the launcher
+    before the game starts; review 1210 finding 5), else userdata/continue_game.json read after the run, which
+    names the LAST save once the game has saved ("from" says which). file, sha256, bytes, edited, from. None
+    when neither names a save."""
+    try:
+        rec = _read_json(os.path.join(run_dir, RUNTIME_RECORD))
+    except (ValueError, OSError):
+        rec = None
+    o = rec.get("origin_save") if isinstance(rec, dict) else None
+    if isinstance(o, dict) and isinstance(o.get("file"), str) and isinstance(o.get("sha256"), str):
+        name = o["file"]
+        edited = bool(o.get("edited")) or name.startswith(saves.EDIT_PREFIX)
+        return {"file": name, "sha256": o["sha256"], "bytes": o.get("bytes"), "edited": edited,
+                "from": "runtime.json"}
     try:
         cont = _read_json(os.path.join(run_dir, "userdata", "continue_game.json"))
     except (ValueError, OSError):
@@ -377,7 +389,8 @@ def _origin_save(run_dir):
     if not os.path.isfile(path):
         return None
     sha, size = _sha_file(path)
-    return {"file": name, "sha256": sha, "bytes": size, "edited": saves.edit_mark(path) is not None}
+    return {"file": name, "sha256": sha, "bytes": size, "edited": saves.edit_mark(path) is not None,
+            "from": "continue_game.json after the run"}
 
 
 def _player_tag(spec, snapshots, run_dir=None):
@@ -466,7 +479,9 @@ def import_run(conn, run_dir, label=None, registry=None):
     origin = _origin_save(run_dir)
     if origin and origin.get("edited"):
         edited = sorted(set(edited) | {origin["file"]})
-    clean = bool(snapshots) and not edited and all(d.get("clean_run") is True and d.get("test_marks") == 0
+    # review 1210 findings 1, 2: any run mark (a test tool in a campaign, time in testing, an edit) is unclean
+    run_marks = saves.run_marks(run_dir)
+    clean = bool(snapshots) and not edited and not run_marks and all(d.get("clean_run") is True and d.get("test_marks") == 0
                                                    for _p, d, _b, _h in snapshots)
 
     # clock
@@ -487,7 +502,7 @@ def import_run(conn, run_dir, label=None, registry=None):
               "points": 0, "events": {}, "events_total": 0, "event_lines_unparsed": 0,
               "bodies": {"used": 0, "skipped": {}}, "hour_replacements": 0, "join_over_1s": [],
               "timelines": len(timelines.items), "snapshots": len(snapshots), "bad_snapshots": bad_snapshots,
-              "clean": clean, "edited_saves": edited, "call_errors": {}, "status": "complete" if closed else "incomplete"}
+              "clean": clean, "edited_saves": edited, "run_marks": run_marks, "call_errors": {}, "status": "complete" if closed else "incomplete"}
     mstats = report["metrics"]
 
     def stat(mid):
@@ -528,7 +543,7 @@ def import_run(conn, run_dir, label=None, registry=None):
         # what the run started from and what ran it: the loaded save and the runtime binary
         if origin:
             add_source("origin_save", "origin:" + origin["file"], origin["sha256"], origin["bytes"])
-            report["origin_save"] = {k: origin[k] for k in ("file", "sha256", "bytes", "edited")}
+            report["origin_save"] = {k: origin[k] for k in ("file", "sha256", "bytes", "edited", "from")}
         runtime = os.path.join(run_dir, RUNTIME_BINARY)
         if os.path.isfile(runtime):
             rsha, rsize = _sha_file(runtime)
