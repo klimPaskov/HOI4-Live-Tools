@@ -260,11 +260,17 @@ pub(super) fn call(process: &dyn crate::platform::Process, args: &Map<String, Va
     super::allowed(args, &[])?;
     let dir = super::mgmt::game_dir(process)?;
     let cat = script::cached(&dir, "raids", load);
+    let mut prio = None;
     let own = match read_channel() {
-        Some(mut ch) => own_raids(&mut ch).map_err(|e| e.message),
+        Some(mut ch) => ch.call_raw(json!({"op":"raids"})).and_then(|r| {
+            prio = priority(&r);
+            instances(&r)
+        }).map_err(|e| e.message),
         None => Err("the in-process module is not loaded or its raid facts did not resolve on this build".to_string()),
     };
-    Ok(answer(&cat, own))
+    let mut out = answer(&cat, own);
+    out["priority"] = json!(prio);
+    Ok(out)
 }
 
 /// What one act call asks, checked against the own raids before anything is sent (pure).
@@ -278,6 +284,24 @@ pub(super) struct Ask {
 
 fn parse_id(s: &str) -> Option<u64> {
     u64::from_str_radix(s.trim().trim_start_matches("0x"), 16).ok().filter(|v| *v != 0)
+}
+
+/// The country's raid priority (0..2) as the module reads it (None: not proven on this build).
+pub(super) fn priority(reply: &Value) -> Option<i64> {
+    reply["priority"].as_i64().filter(|p| (0..3).contains(p))
+}
+
+/// `priority`: the country-wide raid priority (no raid named): the panel's priority, 0..2, the game's own range.
+pub(super) fn ask_priority(args: &Map<String, Value>, now: Option<i64>) -> Result<Ask> {
+    let v = args.get("value").and_then(Value::as_i64).filter(|v| (0..3).contains(v))
+        .ok_or_else(|| Error::new("invalid_arguments", "value: the raid priority 0, 1 or 2 (the game refuses 3 and above)"))?;
+    if now.is_none() {
+        return Err(Error::new("in_process_unavailable", "the raid priority is not read on this build, so it could not be verified; nothing was sent"));
+    }
+    if now == Some(v) {
+        return Err(Error::new("nothing_to_change", format!("the raid priority is already {v}; nothing was sent")));
+    }
+    Ok(Ask { raid: 0, action: "priority", op: "typed.raid_priority", val: Some(v) })
 }
 
 pub(super) fn ask(args: &Map<String, Value>, own: &[Instance]) -> Result<Ask> {
@@ -399,9 +423,12 @@ pub(super) fn act(
             "hoi4_raid needs the in-process module with its raid facts resolved (its read names our raids); there is no mouse path; nothing was sent",
         )
     })?;
-    let own = own_raids(&mut rd)?;
-    let a = ask(args, &own)?;
-    let Some(mut ch) = inproc::route("raids") else {
+    let first = rd.call_raw(json!({"op":"raids"}))?;
+    let own = instances(&first)?;
+    let is_priority = args.get("action").and_then(Value::as_str) == Some("priority");
+    let a = if is_priority { ask_priority(args, priority(&first))? } else { ask(args, &own)? };
+    let family = if is_priority { "typed" } else { "raids" };
+    let Some(mut ch) = inproc::route(family) else {
         return Err(Error::new(
             "not_yet_built",
             "hoi4_raid posts only through the in-process module's raids family (HOI4_BACKEND=inprocess with raids opted in, until S23-RAID passes); there is no mouse path; nothing was sent",
@@ -409,11 +436,12 @@ pub(super) fn act(
     };
     let vals: Vec<i64> = a.val.into_iter().collect();
     let req = super::inproc_units::request(a.op, &[a.raid], &[], &vals, None)?;
+    let check = if is_priority { "this raid priority now (the game's own check)" } else { "this raid order now (the raid panel's own check)" };
     let id = super::string(args, "request_id")?;
     let token = super::string(args, "lease_token")?;
     let epoch = guard.observe(process)?.epoch;
     authority.authorize(token, &epoch)?;
-    let what = json!({"kind":"raid","raid":format!("0x{:x}", a.raid),"action":a.action,"value":args.get("value")});
+    let what = json!({"kind":"raid","raid":(a.raid != 0).then(|| format!("0x{:x}", a.raid)),"action":a.action,"value":args.get("value")});
     let mut reply = Value::Null;
     let refused = std::cell::Cell::new(false);
     let ask = a.clone();
@@ -422,12 +450,17 @@ pub(super) fn act(
             return Ok(super::journal::Outcome::Unchanged(json!({"refused_by_game_check": true})));
         }
         let mut c = read_channel().ok_or_else(|| Error::new("in_process_unavailable", "the raids read is gone"))?;
+        if ask.action == "priority" {
+            let r = c.call_raw(json!({"op":"raids"}))?;
+            let now = priority(&r);
+            return Ok(if now == ask.val { super::journal::Outcome::Reached(json!({"priority": now})) } else { super::journal::Outcome::Unknown });
+        }
         Ok(settled(&ask, &own_raids(&mut c)?))
     };
     let mut dispatch = || {
         authority.authorize(token, &epoch)?;
         let body = ch.post_raw(req.clone())?;
-        match super::inproc_units::routed(body, "this raid order now (the raid panel's own check)") {
+        match super::inproc_units::routed(body, check) {
             inproc::Routed::Done(body) => {
                 reply = body;
                 Ok(())
@@ -448,8 +481,8 @@ pub(super) fn act(
 
 pub(super) fn tools() -> Vec<Value> {
     vec![
-        json!({"name": TOOL, "description": "Read-only, no input: raids (Götterdämmerung). The raid types and categories of the running game's files (common/raids, mods included): per type its category, days to prepare, command power, target kinds, unit requirements, essential equipment, DLC and launch conditions; per category its intel source, free targeting, DLC and availability. And our OWN raids as the in-process module reads them (own_raids: id, type, phase NONE/ASSEMBLING/PREPARING/PREPARED/IN_PROGRESS/ENDED, risk LOW/MEDIUM/HIGH, auto_launch VERY_LOW..VERY_HIGH, auto_complete); own_raids_unavailable says why when the module is not loaded. No other country's raids are read. Use the ids with hoi4_raid. Raid creation is not built yet (the raid panel's Create).", "inputSchema": {"type": "object", "properties": {}, "additionalProperties": false}}),
-        json!({"name": ACT, "description": "One of OUR raids (id from hoi4_raids): action launch (needs PREPARED), cancel, risk (value LOW/MEDIUM/HIGH), auto_launch (value VERY_LOW..VERY_HIGH: the success level at which the game launches it) or auto_complete (value true/false). Each is the raid panel's own command through the in-process module's raids family (HOI4_BACKEND=inprocess with raids opted in until S23-RAID passes; no mouse path, otherwise not_yet_built, nothing sent). Typed refusals before any post: raid_unknown (lists our raids), raid_not_prepared, raid_in_progress, raid_ended, nothing_to_change, invalid_arguments; the game's own check decides the rest (refused_by_game_check). Journalled; verified from the module's raid read (launch: IN_PROGRESS or ENDED; cancel: ENDED or gone; a setting: the new value).", "inputSchema": {"type": "object", "properties": {"raid": {"type": "string", "pattern": "^(0x)?[0-9a-fA-F]+$"}, "action": {"type": "string", "enum": ["launch", "cancel", "risk", "auto_launch", "auto_complete"]}, "value": {"type": ["string", "boolean"]}, "request_id": {"type": "string"}, "lease_token": {"type": "string"}}, "required": ["raid", "action", "request_id", "lease_token"], "additionalProperties": false}}),
+        json!({"name": TOOL, "description": "Read-only, no input: raids (Götterdämmerung). The raid types and categories of the running game's files (common/raids, mods included): per type its category, days to prepare, command power, target kinds, unit requirements, essential equipment, DLC and launch conditions; per category its intel source, free targeting, DLC and availability. And our country's raid priority (priority, 0..2, null when not read on this build) and our OWN raids as the in-process module reads them (own_raids: id, type, phase NONE/ASSEMBLING/PREPARING/PREPARED/IN_PROGRESS/ENDED, risk LOW/MEDIUM/HIGH, auto_launch VERY_LOW..VERY_HIGH, auto_complete); own_raids_unavailable says why when the module is not loaded. No other country's raids are read. Use the ids with hoi4_raid. Raid creation is not built yet (the raid panel's Create).", "inputSchema": {"type": "object", "properties": {}, "additionalProperties": false}}),
+        json!({"name": ACT, "description": "One of OUR raids (id from hoi4_raids): action launch (needs PREPARED), cancel, risk (value LOW/MEDIUM/HIGH), auto_launch (value VERY_LOW..VERY_HIGH: the success level at which the game launches it) or auto_complete (value true/false). action priority (no raid): our country's raid priority, value 0..2 (the panel's priority; the game's own range), posted through the typed family and verified from the module's raid read (priority). Each is the raid panel's own command through the in-process module's raids family (HOI4_BACKEND=inprocess with raids opted in until S23-RAID passes; no mouse path, otherwise not_yet_built, nothing sent). Typed refusals before any post: raid_unknown (lists our raids), raid_not_prepared, raid_in_progress, raid_ended, nothing_to_change, invalid_arguments; the game's own check decides the rest (refused_by_game_check). Journalled; verified from the module's raid read (launch: IN_PROGRESS or ENDED; cancel: ENDED or gone; a setting: the new value).", "inputSchema": {"type": "object", "properties": {"raid": {"type": "string", "pattern": "^(0x)?[0-9a-fA-F]+$"}, "action": {"type": "string", "enum": ["launch", "cancel", "risk", "auto_launch", "auto_complete", "priority"]}, "value": {"type": ["string", "boolean", "integer"]}, "request_id": {"type": "string"}, "lease_token": {"type": "string"}}, "required": ["action", "request_id", "lease_token"], "additionalProperties": false}}),
     ]
 }
 
@@ -519,6 +552,17 @@ mod tests {
         assert_eq!(code(json!({"raid":"0x60001000","action":"auto_complete","value":"yes"}), &own), "invalid_arguments");
         assert_eq!(code(json!({"raid":"0x60001000","action":"explode"}), &own), "invalid_arguments");
         assert_eq!(code(json!({"action":"launch"}), &own), "invalid_arguments");
+    }
+
+    #[test]
+    fn the_raid_priority_is_validated_and_read() {
+        assert_eq!(priority(&json!({"raids":[],"priority":2})), Some(2));
+        assert_eq!(priority(&json!({"raids":[],"priority":5})), None);
+        let a = ask_priority(&args(json!({"action":"priority","value":1})), Some(0)).unwrap();
+        assert_eq!((a.op, a.val, a.raid), ("typed.raid_priority", Some(1), 0));
+        assert_eq!(ask_priority(&args(json!({"action":"priority","value":1})), Some(1)).unwrap_err().code, "nothing_to_change");
+        assert_eq!(ask_priority(&args(json!({"action":"priority","value":3})), Some(1)).unwrap_err().code, "invalid_arguments");
+        assert_eq!(ask_priority(&args(json!({"action":"priority","value":1})), None).unwrap_err().code, "in_process_unavailable");
     }
 
     #[test]

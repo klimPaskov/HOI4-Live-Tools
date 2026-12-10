@@ -5193,7 +5193,7 @@
    "source": "--list-tools"
   },
   "hoi4_raid": {
-   "description": "One of OUR raids (id from hoi4_raids): action launch (needs PREPARED), cancel, risk (value LOW/MEDIUM/HIGH), auto_launch (value VERY_LOW..VERY_HIGH: the success level at which the game launches it) or auto_complete (value true/false). Each is the raid panel's own command through the in-process module's raids family (HOI4_BACKEND=inprocess with raids opted in until S23-RAID passes; no mouse path, otherwise not_yet_built, nothing sent). Typed refusals before any post: raid_unknown (lists our raids), raid_not_prepared, raid_in_progress, raid_ended, nothing_to_change, invalid_arguments; the game's own check decides the rest (refused_by_game_check). Journalled; verified from the module's raid read (launch: IN_PROGRESS or ENDED; cancel: ENDED or gone; a setting: the new value).",
+   "description": "One of OUR raids (id from hoi4_raids): action launch (needs PREPARED), cancel, risk (value LOW/MEDIUM/HIGH), auto_launch (value VERY_LOW..VERY_HIGH: the success level at which the game launches it) or auto_complete (value true/false). action priority (no raid): our country's raid priority, value 0..2 (the panel's priority; the game's own range), posted through the typed family and verified from the module's raid read (priority). Each is the raid panel's own command through the in-process module's raids family (HOI4_BACKEND=inprocess with raids opted in until S23-RAID passes; no mouse path, otherwise not_yet_built, nothing sent). Typed refusals before any post: raid_unknown (lists our raids), raid_not_prepared, raid_in_progress, raid_ended, nothing_to_change, invalid_arguments; the game's own check decides the rest (refused_by_game_check). Journalled; verified from the module's raid read (launch: IN_PROGRESS or ENDED; cancel: ENDED or gone; a setting: the new value).",
    "inputSchema": {
     "additionalProperties": false,
     "properties": {
@@ -5203,7 +5203,8 @@
        "cancel",
        "risk",
        "auto_launch",
-       "auto_complete"
+       "auto_complete",
+       "priority"
       ],
       "type": "string"
      },
@@ -5220,12 +5221,12 @@
      "value": {
       "type": [
        "string",
-       "boolean"
+       "boolean",
+       "integer"
       ]
      }
     },
     "required": [
-     "raid",
      "action",
      "request_id",
      "lease_token"
@@ -5235,7 +5236,7 @@
    "source": "--list-tools"
   },
   "hoi4_raids": {
-   "description": "Read-only, no input: raids (Götterdämmerung). The raid types and categories of the running game's files (common/raids, mods included): per type its category, days to prepare, command power, target kinds, unit requirements, essential equipment, DLC and launch conditions; per category its intel source, free targeting, DLC and availability. And our OWN raids as the in-process module reads them (own_raids: id, type, phase NONE/ASSEMBLING/PREPARING/PREPARED/IN_PROGRESS/ENDED, risk LOW/MEDIUM/HIGH, auto_launch VERY_LOW..VERY_HIGH, auto_complete); own_raids_unavailable says why when the module is not loaded. No other country's raids are read. Use the ids with hoi4_raid. Raid creation is not built yet (the raid panel's Create).",
+   "description": "Read-only, no input: raids (Götterdämmerung). The raid types and categories of the running game's files (common/raids, mods included): per type its category, days to prepare, command power, target kinds, unit requirements, essential equipment, DLC and launch conditions; per category its intel source, free targeting, DLC and availability. And our country's raid priority (priority, 0..2, null when not read on this build) and our OWN raids as the in-process module reads them (own_raids: id, type, phase NONE/ASSEMBLING/PREPARING/PREPARED/IN_PROGRESS/ENDED, risk LOW/MEDIUM/HIGH, auto_launch VERY_LOW..VERY_HIGH, auto_complete); own_raids_unavailable says why when the module is not loaded. No other country's raids are read. Use the ids with hoi4_raid. Raid creation is not built yet (the raid panel's Create).",
    "inputSchema": {
     "additionalProperties": false,
     "properties": {},
@@ -5607,6 +5608,66 @@
     "properties": {
      "probe_automation": {
       "type": "boolean"
+     }
+    },
+    "type": "object"
+   },
+   "source": "--list-tools"
+  },
+  "hoi4_setting": {
+   "description": "Change one base-game setting of OUR objects with the game's own command (the button's), through the in-process module's typed family (HOI4_BACKEND=inprocess with typed opted in until S-TYPED passes; no mouse path, otherwise not_yet_built, nothing sent). setting cohesion: target an army or army group (name or address from hoi4_settings), value the cohesion index; line_convert: target a production line (equipment key or address), value true/false; ground_crews: target a strategic air region id, value true (buy the air panel's More Ground Crews there: command power for an efficiency boost) / false (cancel). Typed refusals before any post: target_unknown (lists ours), target_ambiguous, nothing_to_change, definition_unavailable, invalid_arguments; the game's own check decides the rest (refused_by_game_check: e.g. not enough command power). Journalled; verified from the game's own value after the command (the field the command's execution writes, or the game's ground-crew lookup).",
+   "inputSchema": {
+    "additionalProperties": false,
+    "properties": {
+     "lease_token": {
+      "type": "string"
+     },
+     "request_id": {
+      "type": "string"
+     },
+     "setting": {
+      "enum": [
+       "cohesion",
+       "line_convert",
+       "ground_crews"
+      ],
+      "type": "string"
+     },
+     "target": {
+      "type": [
+       "string",
+       "integer"
+      ]
+     },
+     "value": {
+      "type": [
+       "integer",
+       "boolean"
+      ]
+     }
+    },
+    "required": [
+     "setting",
+     "target",
+     "value",
+     "request_id",
+     "lease_token"
+    ],
+    "type": "object"
+   },
+   "source": "--list-tools"
+  },
+  "hoi4_settings": {
+   "description": "Read-only: the base game's per-object settings that hoi4_setting changes, as the game holds them now, through the in-process module (our own objects only). groups_cohesion: each of our armies and army groups with its battle-plan cohesion index; cohesion_choices: how many the running game defines (NMilitary.PLAN_COHESION_WEIGHTS, mods alike; the last never moves units). lines_convert: each production line's 'convert existing equipment' toggle (1/0). ground_crews (with regions: up to 32 strategic air region ids): whether we keep the air panel's More Ground Crews in each. unavailable says why when the module is not loaded.",
+   "inputSchema": {
+    "additionalProperties": false,
+    "properties": {
+     "regions": {
+      "items": {
+       "type": "integer"
+      },
+      "maxItems": 32,
+      "type": "array"
      }
     },
     "type": "object"
