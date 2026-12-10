@@ -3352,16 +3352,98 @@ fn army_order(
     args: Value,
     front_first: bool,
 ) -> Result<(bool, String)> {
+    // F54 (w24a: every army's own front toward the operation's target was refused
+    // army_cannot_reach, 42 refusal lines, no offensive): an army's own front is drawn on the
+    // border it STANDS on: across from the own states its divisions are in, onto the hostile
+    // state there (the operation's target when it borders them, else the one most of its
+    // states touch); the offensive then goes from it toward the target. A front refused once
+    // is not asked again for that army (one typed finding).
     let front = |state: &mut State| -> Result<(bool, String)> {
-        let mut f = json!({"army": args["army"]});
-        if args["state_id"].is_i64() {
-            f["state_id"] = args["state_id"].clone();
-        } else if args["states"].is_array() {
-            f["states"] = args["states"].clone();
-        } else {
-            return Ok((false, "no state to draw its own front toward".to_string()));
+        let army = text(&args["army"]).to_string();
+        if let Some(why) = state.oblige.front_refused.get(&army) {
+            return Ok((
+                false,
+                format!("own_front_refused_before: {why}; not asked again"),
+            ));
         }
-        state.act(tools, lease, "hoi4_army_front", f, "of")
+        let target = args["state_id"].as_i64();
+        // the server's own front_states first (the operation's target when it is one of them)
+        if let Some(fs) = state.oblige.front_states.get(&army).cloned() {
+            let pick = fs
+                .iter()
+                .find(|f| f["state_id"].as_i64().is_some() && f["state_id"].as_i64() == target)
+                .or_else(|| fs.iter().find(|f| f["state_id"].as_i64().is_some()));
+            if let Some(f) = pick {
+                let mut a = json!({"army": army, "state_id": f["state_id"]});
+                if let Some(o) = f["borders"].as_i64() {
+                    a["from_states"] = json!([o]);
+                }
+                let (ok, w) = state.act(tools, lease, "hoi4_army_front", a, "of")?;
+                if !ok && !w.starts_with("deferred") {
+                    state.oblige.front_refused.insert(army, w.clone());
+                }
+                return Ok((ok, w));
+            }
+        }
+        let roster = tools
+            .call("hoi4_armies", &json!({"threat": false}))
+            .unwrap_or(Value::Null);
+        let stands: Vec<i64> = army_row(&roster, &army)
+            .and_then(|r| r["states"].as_object().cloned())
+            .map(|o| {
+                o.iter()
+                    .filter(|(_, n)| n.as_i64().unwrap_or(1) > 0)
+                    .filter_map(|(k, _)| k.parse::<i64>().ok())
+                    .collect()
+            })
+            .unwrap_or_default();
+        let wars = tools.call("hoi4_wars", &json!({})).unwrap_or(Value::Null);
+        let hostile: HashSet<i64> = list(&wars, "borders")
+            .iter()
+            .filter(|b| b["hostile"] == json!(true))
+            .flat_map(|b| {
+                b["neighbour_states"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(Value::as_i64)
+                    .collect::<Vec<_>>()
+            })
+            .collect();
+        let graph = tools
+            .call("hoi4_province_graph", &json!({"states": stands}))
+            .unwrap_or(Value::Null);
+        let adj = super::plan_oblige::state_adjacency(&graph);
+        let mut across: HashMap<i64, Vec<i64>> = HashMap::new();
+        for s in &stands {
+            for n in adj.get(s).into_iter().flatten() {
+                if hostile.contains(n) {
+                    across.entry(*n).or_default().push(*s);
+                }
+            }
+        }
+        let pick = target.filter(|t| across.contains_key(t)).or_else(|| {
+            across
+                .iter()
+                .max_by(|a, b| a.1.len().cmp(&b.1.len()).then(b.0.cmp(a.0)))
+                .map(|(s, _)| *s)
+        });
+        let Some(across_state) = pick else {
+            let why = format!(
+                "{army} stands on no border with a hostile state (its states {stands:?}): no front of its own"
+            );
+            state.oblige.front_refused.insert(army, why.clone());
+            return Ok((false, format!("army_without_border: {why}")));
+        };
+        let mut from = across[&across_state].clone();
+        from.sort_unstable();
+        from.dedup();
+        let f = json!({"army": army, "state_id": across_state, "from_states": from});
+        let (ok, w) = state.act(tools, lease, "hoi4_army_front", f, "of")?;
+        if !ok && !w.starts_with("deferred") {
+            state.oblige.front_refused.insert(army, w.clone());
+        }
+        Ok((ok, w))
     };
     let mut said = Vec::new();
     if front_first && tool == "hoi4_army_offensive" {
@@ -3440,6 +3522,16 @@ fn order(
         let data = state.last_answer["data"].clone();
         let armies: Vec<String> = strings(&data, "armies");
         // F47 (bridge 61c3354c): an army whose only front is its group's gets its own first
+        // (bridge 13597159: each army's front_states name the state to draw its front on)
+        for r in list(&data, "army_fronts") {
+            let fs = list(r, "front_states");
+            if !fs.is_empty() {
+                state
+                    .oblige
+                    .front_states
+                    .insert(text(&r["army"]).to_string(), fs.to_vec());
+            }
+        }
         let frontless: Vec<String> = list(&data, "army_fronts")
             .iter()
             .filter(|r| r["fronts"].as_array().is_some_and(Vec::is_empty))

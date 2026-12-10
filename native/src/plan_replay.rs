@@ -3985,6 +3985,8 @@ mod gate {
         // itself: no staging (F40 a's tests stage)
         m.plan["obliged"]["staging_hours"] = json!(0);
         m.plan["obliged"]["size_by_battle"] = json!(false);
+        // nor its containment (F49's tests contain)
+        m.plan["obliged"]["screen_per_state"] = json!(0);
     }
 
     fn effect_rows(m: &Moment, subject: &str) -> Vec<Value> {
@@ -4096,6 +4098,421 @@ mod gate {
         out
     }
 
+    /// Bed L3 (c9/live/l3bed, reads of w23l3 at 1939.05.09.03 on the same 1939 save): state 61
+    /// lost to a landing (6 Polish divisions), own states 56 to 63 as read (59 and 62 border 61
+    /// and hold no division of ours), the army list with Armee West Nord's standing area
+    /// defence 40 over [56, 57, 58, 909], the reach read of 61.
+    fn w23l3_bed(m: &mut Moment) {
+        w18_setup(m);
+        m.plan["obliged"]["screen_per_state"] = Value::Null;
+        day(m, W18B, "w23l3_d0");
+        let f = |k: &str| read_json(&fixture(W18B, &format!("day/w23l3_{k}.json")));
+        let wars = f("wars");
+        for (t, _, body) in m.tools.reads.iter_mut() {
+            if t == "hoi4_wars" {
+                *body = wars.clone();
+            }
+        }
+        m.tools
+            .reads
+            .push(("hoi4_reach".into(), json!({"state_id": 61}), f("reach_61")));
+        for st in [56, 59, 60, 61, 62, 63] {
+            let mut row = f(&format!("state_{st}"))["states"][0].clone();
+            if st == 61 {
+                row["controller"] = json!("POL");
+                for p in row["provinces"].as_array_mut().into_iter().flatten() {
+                    p["controller"] = json!("POL");
+                }
+                for v in row["victory_points"].as_array_mut().into_iter().flatten() {
+                    v["controller"] = json!("POL");
+                }
+            }
+            if let Some(rows) = m.tools.states["states"].as_array_mut() {
+                rows.retain(|r| r["state_id"] != json!(st));
+                rows.push(row);
+            }
+        }
+    }
+
+    /// D15a (coordinator 9, 05:26; bed L3: two enemy divisions walked from 61 into empty 62,
+    /// which was then lost): in the strike decision's tick each own state bordering the lost
+    /// group that holds no division of ours (59 and 62) gets a screen sent onto its province
+    /// bordering the enemy-held ground, from what the armies give after the strike; recorded
+    /// as screens. With nothing left to give, each such state is a finding with a wake, the
+    /// state with more victory points first (59, 18 points).
+    #[test]
+    fn d15a_an_empty_own_state_beside_the_lost_one_gets_a_screen_sent() {
+        let (m, _, _) = ticks_filled(W18B, &w23l3_bed, 0, LIVE_L0D_EVERY);
+        let screens: Vec<Value> = m
+            .tools
+            .sent("hoi4_army_move")
+            .into_iter()
+            .filter(|a| a["state_id"] == json!(59) || a["state_id"] == json!(62))
+            .collect();
+        let into: Vec<i64> = screens
+            .iter()
+            .filter_map(|a| a["state_id"].as_i64())
+            .collect();
+        let enemy: Vec<i64> = vec![268, 293, 321, 9294, 11276, 11305];
+        let graph = m
+            .tools
+            .reads
+            .iter()
+            .find(|(t, _, _)| t == "hoi4_province_graph")
+            .map(|r| r.2.clone())
+            .unwrap_or(Value::Null);
+        let borders_enemy = |p: i64| {
+            list(&graph, "provinces")
+                .iter()
+                .find(|r| r["province"].as_i64() == Some(p))
+                .is_some_and(|r| {
+                    list(r, "borders")
+                        .iter()
+                        .any(|b| b["province"].as_i64().is_some_and(|q| enemy.contains(&q)))
+                })
+        };
+        let recorded = screens.iter().all(|a| {
+            strings(a, "divisions")
+                .iter()
+                .all(|d| m.state.oblige.screens.get(d) == Some(&61))
+        });
+        assert!(
+            into.contains(&59)
+                && into.contains(&62)
+                && screens
+                    .iter()
+                    .all(|a| a["province_id"].as_i64().is_some_and(borders_enemy))
+                && recorded,
+            "{screens:?}\n{}\n{:?}\n{:?}",
+            m.acts_said(),
+            m.state.oblige.issued.get(&61),
+            m.state
+                .gave_up
+                .iter()
+                .filter(|w| text(&w["reason"]).contains("screen"))
+                .collect::<Vec<_>>()
+        );
+        // nothing left to give: a finding and a wake per empty state, 59 (19 VP) first
+        let (m, _, _) = ticks_filled(
+            W18B,
+            &|m: &mut Moment| {
+                w23l3_bed(m);
+                m.plan["obliged"]["holding_share"] = json!(1.0);
+            },
+            0,
+            LIVE_L0D_EVERY,
+        );
+        let woke: Vec<String> = m
+            .state
+            .gave_up
+            .iter()
+            .filter(|w| w["rule"] == json!("own_soil_screen"))
+            .map(|w| text(&w["reason"]).to_string())
+            .collect();
+        // (64 borders 61 too and holds none of ours on this read)
+        assert!(
+            woke.first().map(String::as_str) == Some("obliged:screen:59")
+                && woke.iter().any(|w| w == "obliged:screen:62"),
+            "{woke:?}"
+        );
+    }
+
+    /// D15b with the bridge's hold (13597159): every strike, sequel and screen move of named
+    /// divisions carries `hold: true`; what the answer's `unassigned` took off standing order 40
+    /// goes back on it with `hoi4_army_plan assign` once 61 is ours again.
+    #[test]
+    fn d15b_held_divisions_go_back_on_their_standing_order_when_the_chain_ends() {
+        let two = ["00001269:00001321", "00001269:000016c1"];
+        let (mut m, _, _) = ticks_filled(
+            W18B,
+            &|m: &mut Moment| {
+                w23l3_bed(m);
+                let mut body = crate::answer_shapes::sample("hoi4_army_move.hold").unwrap();
+                body["unassigned"] = json!({"orders": [{"order": 40, "divisions": two}],
+                    "count": 2, "still_held": [], "reassign": "hoi4_army_plan assign"});
+                m.tools
+                    .answers
+                    .borrow_mut()
+                    .insert("hoi4_army_move".into(), vec![body]);
+            },
+            0,
+            LIVE_L0D_EVERY,
+        );
+        let moves = m.tools.sent("hoi4_army_move");
+        let held = moves.iter().all(|a| a["hold"] == json!(true));
+        for (t, _, body) in m.tools.reads.iter_mut() {
+            if t == "hoi4_wars" {
+                if let Some(rows) = body["occupied_own_states"].as_array_mut() {
+                    rows.retain(|r| r["state_id"] != json!(61));
+                }
+            }
+        }
+        m.now += LIVE_L0D_EVERY;
+        m.ticks(0, LIVE_L0D_EVERY);
+        let back: Vec<Value> = m
+            .tools
+            .sent("hoi4_army_plan")
+            .into_iter()
+            .filter(|a| a["assign"].is_object())
+            .collect();
+        assert!(
+            !moves.is_empty()
+                && held
+                && back.len() == 1
+                && back[0]["army"] == json!("Armee West Nord")
+                && back[0]["assign"] == json!({"order": 40, "divisions": two}),
+            "held {held}; back {back:?}\n{}",
+            m.acts_said()
+        );
+    }
+
+    /// F49 (w24e1, w24e2: 62 lost to a breakout at H+120 behind an area defence over [64, 62,
+    /// 59]; the reference stood 2 divisions on 62's provinces touching 61): from the first tick
+    /// 62 gets named divisions ON its provinces touching 61, as many as the enemy counted on
+    /// the 61 provinces they touch (hold ratio 1); no area defence is the screen.
+    #[test]
+    fn f49_containment_stands_on_the_provinces_touching_the_enemy_sized_by_its_count() {
+        let (m, _, _) = ticks_filled(W18B, &w23l3_bed, 0, LIVE_L0D_EVERY);
+        let on_62: Vec<Value> = m
+            .tools
+            .sent("hoi4_army_move")
+            .into_iter()
+            .filter(|a| a["state_id"] == json!(62))
+            .collect();
+        let n: usize = on_62.iter().map(|a| strings(a, "divisions").len()).sum();
+        let provinces: HashSet<i64> = on_62
+            .iter()
+            .filter_map(|a| a["province_id"].as_i64())
+            .collect();
+        let area = m
+            .tools
+            .sent("hoi4_army_area_defense")
+            .iter()
+            .any(|a| ints(&a["states"]).contains(&62));
+        assert!(
+            n >= 2 && provinces.len() >= 2 && !area,
+            "{on_62:?}\n{:?}",
+            m.state.oblige.issued.get(&61)
+        );
+    }
+
+    /// L1 SEQUEL (w24l1: 763 flipped at H+247 one tick after the strike's effect check had
+    /// renewed itself (due again at H+258), and 188 was struck only at day 10.3 by two divisions
+    /// of another army): in the tick 763 is ours the strike's own divisions go onto 188, whatever
+    /// the effect check's timing.
+    #[test]
+    fn l1_the_sequel_strikes_on_in_the_flip_tick_whatever_the_effect_checks_timing() {
+        let mut m = w19b_struck();
+        let struck: Vec<String> = m
+            .tools
+            .sent("hoi4_army_move")
+            .iter()
+            .filter(|a| a["state_id"] == json!(763))
+            .flat_map(|a| strings(a, "divisions"))
+            .collect();
+        lose(&mut m, 188, 3.0);
+        for row in m.tools.states["states"]
+            .as_array_mut()
+            .into_iter()
+            .flatten()
+        {
+            if row["state_id"] == json!(188) {
+                for p in row["provinces"].as_array_mut().into_iter().flatten() {
+                    p["controller"] = json!("POL");
+                }
+            }
+        }
+        // the effect check renewed itself just now: not due when 763 flips
+        m.now += LIVE_L0D_EVERY;
+        for e in m.state.oblige.expects.iter_mut() {
+            e.at = m.now;
+        }
+        for (t, _, body) in m.tools.reads.iter_mut() {
+            if t == "hoi4_wars" {
+                if let Some(rows) = body["occupied_own_states"].as_array_mut() {
+                    rows.retain(|r| r["state_id"] != json!(763));
+                }
+            }
+        }
+        set_rows(&mut m, &|d| d["in_combat"] = json!(false));
+        m.ticks(0, LIVE_L0D_EVERY);
+        let on: Vec<String> = m
+            .tools
+            .sent("hoi4_army_move")
+            .into_iter()
+            .filter(|a| a["state_id"] == json!(188))
+            .flat_map(|a| strings(&a, "divisions"))
+            .collect();
+        assert!(
+            !struck.is_empty() && struck.iter().all(|d| on.contains(d)),
+            "struck {struck:?}\ninto 188 {on:?}\n{}",
+            m.acts_said()
+        );
+    }
+
+    /// F51 (w24e2: "strike_joined ... owned_by_operation: Armee West Nord belongs to operation
+    /// op_poland"): when the plan's operation holds the army again, a move of the strike's own
+    /// divisions still goes (own soil first); an army-wide order of that army does not.
+    #[test]
+    fn f51_a_strikes_divisions_move_whatever_operation_owns_their_army() {
+        let (mut m, _, _) = ticks_filled(W18B, &w23l3_bed, 0, LIVE_L0D_EVERY);
+        let struck: Vec<String> = m
+            .tools
+            .sent("hoi4_army_move")
+            .iter()
+            .filter(|a| a["state_id"] == json!(61))
+            .flat_map(|a| strings(a, "divisions"))
+            .collect();
+        m.state
+            .op_owned
+            .insert("Armee West Nord".into(), "op_poland".into());
+        let lease = "lease".to_string();
+        let (ok, w) = m
+            .state
+            .act(
+                &m.tools,
+                &lease,
+                "hoi4_army_move",
+                json!({"army": "Armee West Nord", "state_id": 62, "divisions": &struck[..2],
+                    "province_id": 3258}),
+                "om",
+            )
+            .unwrap();
+        let (wide, ww) = m
+            .state
+            .act(
+                &m.tools,
+                &lease,
+                "hoi4_army_move",
+                json!({"army": "Armee West Nord", "state_id": 62}),
+                "om",
+            )
+            .unwrap();
+        assert!(
+            ok && !wide && ww.starts_with("owned_by_operation"),
+            "{w}\n{ww}"
+        );
+    }
+
+    /// F53 (w24l1: the strike stood at 11 to 13 % supply for ten days, no finding or wake): once
+    /// a game day while the strike runs a `strike_unready` row of its own and a wake.
+    #[test]
+    fn f53_a_strike_at_low_supply_is_a_daily_finding_with_a_wake() {
+        let (mut m, _, _) = ticks_filled(
+            W18B,
+            &|m: &mut Moment| {
+                w18_setup(m);
+                day(m, W18B, "w21b1_d1");
+                set_rows(m, &|d| {
+                    if d["state_id"] == json!(5) && d["supply_percent"].is_null() {
+                        d["supply_percent"] = json!(12.9);
+                    }
+                });
+                let reach = read_json(&fixture(W18B, "day/w20b1_reach_763.json"));
+                m.tools
+                    .reads
+                    .push(("hoi4_reach".into(), json!({"state_id": 763}), reach));
+            },
+            0,
+            LIVE_L0D_EVERY,
+        );
+        for _ in 0..3 {
+            m.now += DAY;
+            m.ticks(0, LIVE_L0D_EVERY);
+        }
+        let rows: Vec<Value> = m
+            .outcomes()
+            .into_iter()
+            .filter(|r| {
+                r["closed"] == json!("strike_unready") && r["subject"] == json!("strike:763")
+            })
+            .collect();
+        let woke = m
+            .state
+            .gave_up
+            .iter()
+            .any(|w| w["reason"] == json!("obliged:strike_unready:763"));
+        assert!(
+            rows.len() >= 3
+                && rows
+                    .iter()
+                    .all(|r| r["supply"].as_f64().is_some_and(|s| s < 0.25))
+                && woke,
+            "{rows:?}"
+        );
+    }
+
+    /// D15b (coordinator 9, 05:26; bed L3: Armee West Nord's standing area defence 40 walked
+    /// the hand-moved strike divisions back while `moving_to` still read the target): the strike
+    /// divisions come nearer on day 1, then stand back where they started with `moving_to` the
+    /// victory point and out of combat; the finding "recalled by standing order 40" names them,
+    /// the order is never cleared, and the move onto 321 goes again once at most.
+    #[test]
+    fn d15b_a_strike_walked_back_by_its_standing_order_is_a_finding_and_one_resend() {
+        let (mut m, _, _) = ticks_filled(W18B, &w23l3_bed, 0, LIVE_L0D_EVERY);
+        let struck: Vec<String> = m
+            .tools
+            .sent("hoi4_army_move")
+            .iter()
+            .filter(|a| a["state_id"] == json!(61))
+            .flat_map(|a| strings(a, "divisions"))
+            .collect();
+        let start: HashMap<String, i64> = list(
+            &read_json(&fixture(W18B, "day/w23l3_d0_supply.json")),
+            "divisions",
+        )
+        .iter()
+        .filter_map(|d| Some((text(&d["id"]).to_string(), d["province_id"].as_i64()?)))
+        .collect();
+        let before = m.tools.acts.borrow().len();
+        for day in 1..=4 {
+            let near = day == 1;
+            set_rows(&mut m, &|d: &mut Value| {
+                let id = text(&d["id"]).to_string();
+                if struck.contains(&id) {
+                    d["province_id"] = json!(if near { 11331 } else { start[&id] });
+                    d["state_id"] = json!(58);
+                    d["moving_to"] = json!(321);
+                    d["in_combat"] = json!(false);
+                    d["plan_order"] = json!(0);
+                }
+            });
+            m.now += DAY;
+            m.ticks(0, LIVE_L0D_EVERY);
+        }
+        let rows: Vec<Value> = m
+            .outcomes()
+            .into_iter()
+            .filter(|r| r["closed"] == json!("recalled_by_standing_order"))
+            .filter(|r| r["army"] == json!("Armee West Nord"))
+            .collect();
+        let later: Vec<(String, Value)> = m.tools.acts.borrow()[before..].to_vec();
+        let again = later
+            .iter()
+            .filter(|(t, a)| {
+                t == "hoi4_army_move" && strings(a, "divisions").iter().any(|d| struck.contains(d))
+            })
+            .count();
+        let cleared = later
+            .iter()
+            .any(|(t, a)| t == "hoi4_army_plan" && a["clear_orders"] == json!(true));
+        assert!(
+            !struck.is_empty()
+                && !rows.is_empty()
+                && rows.iter().all(|r| {
+                    text(&r["effect"]).starts_with("recalled by standing order 40")
+                        && strings(r, "divisions").iter().any(|d| struck.contains(d))
+                })
+                && again <= 1
+                && !cleared,
+            "rows {:?}; moves again {again}; cleared {cleared}\n{}",
+            rows.iter()
+                .map(|r| text(&r["effect"]).chars().take(200).collect::<String>())
+                .collect::<Vec<_>>(),
+            m.acts_said()
+        );
+    }
+
     /// CONTAINMENT (coordinator 9, 04:58; l3bed w23l3: two enemy divisions broke out of the
     /// lost state into the own state beside it that nothing guarded): with the holding share
     /// at 0 (every division could go), each own state bordering the lost one that a giving army
@@ -4107,6 +4524,7 @@ mod gate {
             W18B,
             &|m: &mut Moment| {
                 w18_setup(m);
+                m.plan["obliged"]["screen_per_state"] = Value::Null;
                 m.plan["obliged"]["holding_share"] = json!(0.0);
                 day(m, W18B, "d1");
                 // more counted than the army has: without a screen every division would go
@@ -5784,6 +6202,50 @@ mod gate {
         );
     }
 
+    /// F52 (w24e1/e2: air superiority over the target refused events_open at the first tick,
+    /// never asked again): a transient refusal is asked again on the next tick, once.
+    #[test]
+    fn f52_a_transient_air_refusal_is_asked_again_once_on_the_next_tick() {
+        let (mut m, _, _) = ticks_filled(
+            W18B,
+            &|m: &mut Moment| {
+                w18_setup(m);
+                m.plan["obliged"]["staging_hours"] = Value::Null;
+                m.plan["obliged"]["size_by_battle"] = Value::Null;
+                day(m, W18B, "w20b1_d1");
+                let r = read_json(&fixture(W18B, "day/w20b1_reach_763.json"));
+                m.tools
+                    .reads
+                    .push(("hoi4_reach".into(), json!({"state_id": 763}), r));
+                m.tools.reads.push((
+                    "hoi4_air".into(),
+                    json!({}),
+                    json!({"wings": [
+                        {"wing": "Jagd 1", "aircraft_type": "fighter_equipment_1", "aircraft": 80}]}),
+                ));
+                m.tools.refuse.borrow_mut().insert(
+                    "hoi4_air_mission".into(),
+                    (0..4)
+                        .map(|_| Error::new("events_open", "an event window is open: events_open"))
+                        .collect(),
+                );
+            },
+            0,
+            LIVE_L0D_EVERY,
+        );
+        for _ in 0..4 {
+            m.now += LIVE_L0D_EVERY;
+            m.ticks(0, LIVE_L0D_EVERY);
+        }
+        let asks = m
+            .tools
+            .sent("hoi4_air_mission")
+            .iter()
+            .filter(|a| a["mission"] == json!("air_superiority"))
+            .count();
+        assert_eq!(asks, 2, "{}", m.acts_said());
+    }
+
     /// F40 (a) battle count: after the attack, once a game day, a row says how many strike
     /// divisions fight on 6332 (hoi4_battles engaged_ids and reserve_ids) against the defenders
     /// seen; fewer than staged for a day is a finding.
@@ -5873,7 +6335,13 @@ mod gate {
                     && a["divisions"].as_array().is_some_and(|d| d.len() > 1)
             })
             .collect();
-        let same = on.iter().any(|a| strings(a, "divisions") == struck);
+        let same = on.iter().any(|a| {
+            let mut d = strings(a, "divisions");
+            let mut w = struck.clone();
+            d.sort();
+            w.sort();
+            d == w
+        });
         let op = m
             .state
             .oblige
