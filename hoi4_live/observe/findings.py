@@ -353,7 +353,8 @@ def land(snap, prev):
         carry = int(n * sup / dem) if dem else None
         sup_txt = f": their supply is {mean:.0f}%" if mean is not None else ""
         out.append(F("province_overstacked", "high" if (mean or 100) < 50 else "medium",
-                     f"province {p['province']} (state {p.get('state')}): {n} divisions draw {dem:.1f} supply "
+                     f"province {p['province']} (state {p.get('state')}): {n} divisions draw "
+                     f"{format(dem, '.1f') if dem is not None else 'more'} supply "
                      f"where the province gives {sup:.1f}{sup_txt}; it carries about {carry} at full supply: "
                      f"spread the rest along the line or into the second line",
                      subject=str(p["province"]), divisions=n, supply=sup, demand=dem, division_supply=mean))
@@ -375,7 +376,7 @@ def air(snap, prev, state_regions=None):
     if w:
         out.append(F("air_wings_without_mission", "medium",
                      f"{len(w)} air wing(s) have no mission ({', '.join(w[:3])}): planes on the ground do "
-                     f"nothing", wings=len(w)))
+                     f"nothing", wings=len(w), members=list(w[:12])))
     if not g(snap, "wars", "at_war"):
         return out
     state_regions = state_regions or {}
@@ -405,10 +406,12 @@ def air(snap, prev, state_regions=None):
         share = f" ({100 * combat / total:.0f}% of the air force)" if total else ""
         dur = f", for {weeks} snapshot(s) before this one" if weeks else ""
         names = sorted(front_regions)
+        flying = [str(x.get("wing")) for x in a.get("wings") or []
+                  if str(x.get("region")) == str(rid) and set(x.get("missions") or []) & LAND_AIR_MISSIONS]
         out.append(F("air_away_from_front", "high",
                      f"{combat} planes{share} fly land missions over {r.get('name') or 'region ' + rid}, "
                      f"where no front of ours lies{dur}; the fronts are in region(s) {', '.join(names)}",
-                     subject=rid, aircraft=combat, snapshots=weeks))
+                     subject=rid, aircraft=combat, snapshots=weeks, **({"members": flying[:12]} if flying else {})))
     return out
 
 
@@ -496,7 +499,8 @@ def supply_and_stock(snap):
         elif e.get("depleting") and e.get("days_of_cover") is not None and e["days_of_cover"] < 30:
             out.append(F("equipment_depleting", "medium",
                          f"{e['archetype']} stockpile runs out in {e['days_of_cover']:.0f} days at "
-                         f"{e.get('net_per_day'):+.1f}/day", subject=e["archetype"]))
+                         + (f"{e['net_per_day']:+.1f}/day" if e.get("net_per_day") is not None
+                            else "a rate not read"), subject=e["archetype"]))
     rs = g(snap, "production", "resource_shortages", default=[])
     if rs:
         kinds = sorted({r for x in rs for r in x.get("short") or []})
@@ -511,7 +515,8 @@ def supply_and_stock(snap):
                if t.get("mission") in (None, "hold")]
     if idle_tf and "naval_task_force_idle" not in _omission_items(snap):
         out.append(F("naval_task_force_idle", "low",
-                     f"{len(idle_tf)} naval task force(s) on hold with no mission", task_forces=len(idle_tf)))
+                     f"{len(idle_tf)} naval task force(s) on hold with no mission", task_forces=len(idle_tf),
+                     members=list(idle_tf[:12])))
     return out
 
 

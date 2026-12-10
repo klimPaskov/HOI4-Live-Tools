@@ -29,6 +29,9 @@ import time
 
 MIN_EXECUTOR_CONFIDENCE = 0.5
 TREATS = ("transient", "permanent", "wait")
+# the detector events the lesson writer is offered (monitor.py): a close for a good cause, a close
+# because the subject was lost, a recurrence, a passed deadline, a repeated refusal
+LESSON_EVENTS = ("resolved", "failed", "recurred", "overdue", "repeated")
 
 
 def store_dir(run_dir):
@@ -57,10 +60,12 @@ def _contradict(c):
 
 class LessonStore:
     def __init__(self, store, game_version="", mod_set=""):
+        self.root = store
         self.dir = os.path.join(store, "lessons")
         self.game_version = game_version
         self.mod_set = mod_set
         self._cache = None
+        self._marks = None
 
     # --- files ---------------------------------------------------------------------------------
 
@@ -86,6 +91,37 @@ class LessonStore:
             if isinstance(v, dict) and v.get("id"):
                 out.append(v)
         self._cache = out
+        return out
+
+    def marked_unverified(self):
+        """Lesson ids a quarantine sidecar (STORE/unverified-*.json, observe.quarantine) marks unverified."""
+        out = set()
+        try:
+            names = sorted(n for n in os.listdir(self.root) if n.startswith("unverified") and n.endswith(".json"))
+        except OSError:
+            return out
+        for n in names:
+            try:
+                with open(os.path.join(self.root, n), encoding="utf-8") as f:
+                    out.update((json.load(f) or {}).get("lessons") or {})
+            except (OSError, ValueError, AttributeError):
+                continue
+        return out
+
+    def unverified(self, lesson):
+        """Marked unverified and not yet confirmed by a replayable run (replay_confirmed)."""
+        if self._marks is None:
+            self._marks = self.marked_unverified()
+        return lesson.get("id") in self._marks and not lesson.get("replay_confirmed")
+
+    def served(self, lesson):
+        """The lesson as a reader gets it: an unverified one is a labelled hypothesis (a copy; the
+        file is never edited), never "worked" knowledge."""
+        if not self.unverified(lesson):
+            return lesson
+        out = dict(lesson, hypothesis=True)
+        out["statement"] = ("HYPOTHESIS (unverified: no replayable run confirms it): "
+                            + str(lesson.get("statement") or ""))
         return out
 
     def save(self, lesson):
@@ -149,14 +185,16 @@ class LessonStore:
             if at_war is not None and when != "any" and (when == "war") != bool(at_war):
                 continue
             rows.append((score, le.get("confidence", 0), le))
-        rows.sort(key=lambda r: (-r[0], -r[1]))
-        return [r[2] for r in rows[:limit]]
+        rows.sort(key=lambda r: (-r[0], -r[1], bool(self.unverified(r[2]))))
+        return [self.served(r[2]) for r in rows[:limit]]
 
     def executor_advice(self, tool, cause, threshold=MIN_EXECUTOR_CONFIDENCE):
         """What the executor does with a refusal (tool, cause): the Python mirror of the server's
         lookup (native plan_issues.rs), for tests and for the packet."""
         for le in self.match(tool=tool, cause=cause, limit=10):
             ex = le.get("executor") or {}
+            if le.get("hypothesis"):
+                continue   # the executor acts on verified knowledge only
             if ex.get("treat_as") in TREATS and le.get("confidence", 0) >= threshold:
                 return le
         return None
@@ -164,9 +202,11 @@ class LessonStore:
     # --- learning ----------------------------------------------------------------------------------
 
     def learn(self, situation, statement, outcome, evidence, scope, tried=None, executor=None, source="detector",
-              confidence=0.4):
+              confidence=0.4, bed=None, replayable=False):
         """Write a lesson, or confirm the one with the same situation and statement; a lesson whose
-        situation matches with the opposite outcome is contradicted."""
+        situation matches with the opposite outcome is contradicted. `bed`: the test bed the run was
+        ({"name", "preconditions"} as the bed harness states them), kept on the lesson so that a
+        lesson learned under a bed's preconditions is read with them."""
         sig = ""
         if situation.get("args") is not None:
             sig = "_" + hashlib.sha1(json.dumps(situation["args"], sort_keys=True).encode()).hexdigest()[:8]
@@ -186,9 +226,18 @@ class LessonStore:
                 if other["confidence"] < 0.15:
                     other["status"], other["status_reason"] = "retired", "contradicted by later runs"
                 self.save(other)
+        bed_row = {"run": run, "preconditions": (bed or {}).get("preconditions")} if bed else None
+        if same and replayable and self.unverified(same):
+            # a run with recorded snapshots (replayable) confirms a lesson the quarantine marked
+            same.setdefault("replay_confirmed", []).append(run)
+            self._marks = None
+            if any(str(e).split(" ", 1)[0] == run for e in same.get("evidence") or []):
+                return self.save(same)
         if same and any(str(e).split(" ", 1)[0] == run for e in same.get("evidence") or []):
             return same  # one run confirms a lesson once: a flickering issue is not more evidence
         if same:
+            if bed_row and bed_row not in (same.get("beds") or []):
+                same.setdefault("beds", []).append(bed_row)
             same["confirmations"] = same.get("confirmations", 0) + 1
             same["confidence"] = _confirm(same.get("confidence", confidence))
             ev = same.setdefault("evidence", [])
@@ -207,6 +256,8 @@ class LessonStore:
         }
         if executor:
             lesson["executor"] = executor
+        if bed_row:
+            lesson["beds"] = [bed_row]
         return self.save(lesson)
 
     def seed(self, seed_path, overwrite=False):
@@ -280,11 +331,16 @@ def _matches(value, pl):
     return value is not None
 
 
-def lessons_from_issue(store, issue, event, run_name, plan_name=None, country=None):
+def lessons_from_issue(store, issue, event, run_name, plan_name=None, country=None, bed=None, replayable=False):
     """The detector's lesson writer.
 
-    - A state issue (idling, gameplay) that went past its deadline and then cleared after its lane
-      acted: what was done worked (scope run; confirmed by later runs it rises).
+    - A state issue (idling, gameplay) that went past its deadline and then closed `resolved` for a
+      fix cause (closure.FIX_CAUSES: defended, retaken, used, answered ...) after an order naming
+      its subject passed: what was done worked (scope run; confirmed by later runs it rises). A
+      close for a good cause nobody fixed (the threat moved away, the enemy was beaten) and an
+      `ended_unknown` close teach nothing.
+    - A state issue closed `failed` (its subject was lost): what was tried did not save it; the
+      failure contradicts a "worked" lesson of the same situation.
     - A state issue back a second time after it was cleared: the remedy tried does not hold.
     - An order refused with a typed cause (not a GUI or read-back failure) that later passed
       unchanged: that cause is transient for that tool (executor: retry soon, never give up).
@@ -292,6 +348,7 @@ def lessons_from_issue(store, issue, event, run_name, plan_name=None, country=No
       pass unchanged (executor: do not resend it unchanged; tell the player).
     Generic tool-use and duplicate issues write no lesson: the seeded ones cover the known forms.
     """
+    from .closure import FIX_CAUSES, fix_matches
     from .issue_rules import error_kind
     code = issue.get("code") or ""
     tried = "; ".join(issue.get("tried") or [])[:300]
@@ -299,17 +356,29 @@ def lessons_from_issue(store, issue, event, run_name, plan_name=None, country=No
         return repeat_lesson(store, issue, run_name)
     if issue["class"] in ("idling", "gameplay") and not code.startswith(("frame_", "game_alert")) \
             and issue.get("origin") != "log":
-        if event == "resolved" and issue.get("acts") and (issue.get("overdue") or issue.get("recurrences")):
+        if event == "resolved" and issue.get("cause") in FIX_CAUSES and issue.get("acts") and \
+                fix_matches(issue) and (issue.get("overdue") or issue.get("recurrences")):
             ev = (f"{run_name} {issue.get('first_seen')}..{issue.get('resolved_at')}: {issue['text'][:160]}; "
-                  f"cleared after {issue['acts']} action(s) of lane {issue.get('lane')}")
+                  f"{issue.get('cause')} after {issue['acts']} order(s) naming it, lane {issue.get('lane')}")
             return store.learn({"code": code, "when": "any"},
-                               f"{code}: cleared after the {issue.get('lane')} lane acted (see tried)",
-                               "worked", ev, f"run:{run_name}", tried=tried)
+                               f"{code}: {issue.get('cause')} after the {issue.get('lane')} lane's orders on "
+                               f"it (see tried)", "worked", ev, f"run:{run_name}", tried=tried, bed=bed,
+                               replayable=replayable)
+        if event == "failed":
+            ev = (f"{run_name} {issue.get('first_seen')}..{issue.get('resolved_at')}: {issue['text'][:160]}; "
+                  f"subject {issue.get('subject')} {issue.get('cause')} after {issue.get('acts') or 0} order(s) "
+                  f"naming it")
+            return store.learn({"code": code, "when": "any"},
+                               f"{code}: the subject was {issue.get('cause')} with this response "
+                               f"({tried[:120] or 'no order named it'}): do not prefer it again",
+                               "failed", ev, f"run:{run_name}", tried=tried or "no order named the subject",
+                               bed=bed)
         if event == "recurred" and issue.get("recurrences", 0) >= 2:
             ev = f"{run_name} {issue.get('last_seen')}: {code} back {issue['recurrences']} times: {issue['text'][:160]}"
             return store.learn({"code": code, "when": "any"},
                                f"{code} keeps coming back after it is cleared: the remedy tried does not hold "
-                               f"({tried[:120] or 'nothing logged'})", "failed", ev, f"run:{run_name}", tried=tried)
+                               f"({tried[:120] or 'nothing logged'})", "failed", ev, f"run:{run_name}", tried=tried,
+                               bed=bed)
         return None
     if code != "refusal_retried_unchanged":
         return None
@@ -332,6 +401,35 @@ def lessons_from_issue(store, issue, event, run_name, plan_name=None, country=No
                            "failed", ev, "any", confidence=0.5,
                            executor={"treat_as": "permanent",
                                      "advice": f"change the order: {tool} with {cause} does not pass unchanged"})
+    return None
+
+
+def refusal_cause(issue, event):
+    """Why a close (resolved / failed / ended_unknown) of an issue teaches no lesson, or None when
+    lessons_from_issue's gates admit it: the mirror of those gates, for the post-mortem."""
+    from .closure import CAUSE_ORDERS, FIX_CAUSES, fix_matches
+    code = issue.get("code") or ""
+    if issue.get("hand"):
+        return "hand calls in a run without a player model: nobody's play to learn from"
+    if issue.get("class") not in ("idling", "gameplay") or code.startswith(("frame_", "game_alert")) \
+            or issue.get("origin") == "log":
+        return f"class {issue.get('class')} ({code.split(':')[0]}) writes no state lesson"
+    if event == "failed":
+        return None
+    if event == "ended_unknown":
+        return f"ended_unknown ({issue.get('cause')}): the subject's end was not read"
+    if event != "resolved":
+        return f"{event} is not a close"
+    if issue.get("cause") not in FIX_CAUSES:
+        return f"closed {issue.get('cause')}: nobody's fix"
+    if not issue.get("acts"):
+        return "no order named it"
+    if not fix_matches(issue):
+        need = CAUSE_ORDERS.get(issue.get("cause")) or ("an order of its lane",)
+        return (f"the verified orders ({', '.join(issue.get('fix_kinds') or []) or 'none'}) are not a fix for "
+                f"{issue.get('cause')} (needs {', '.join(need)})")
+    if not (issue.get("overdue") or issue.get("recurrences")):
+        return "cleared within its deadline: ordinary work, not a lesson"
     return None
 
 
