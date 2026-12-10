@@ -256,6 +256,9 @@ def _ui_profile(session):
       {"properties": {
           "debug": {"type": "boolean", "default": False, "description": "launch with -debug"},
           "wait_menu": {"type": "boolean", "default": True},
+          "allow_user_dir_mismatch": {"type": "boolean", "default": False,
+                                      "description": "launch even when the game's user folder (gameDataPath in "
+                                                     "launcher-settings.json) is not the folder this server reads"},
           "restart": {"type": "boolean", "default": False, "description": "quit a running game first"},
           "prepare_dlc": {"type": "boolean", "default": False,
                           "description": "copy launcher-v2.sqlite and dlc_signature into the run's user folder first "
@@ -293,6 +296,11 @@ def hoi4_launch(session, args):
         session.play_policy.validate_launch_arguments(launch_args)
         _validate_campaign_playset(cfg)
     session.platform.preflight_game_launch()
+    mismatch = process.user_dir_check(cfg.game_dir, cfg.user_dir)
+    if mismatch and not args.get("allow_user_dir_mismatch"):
+        raise ToolError("not launching: the game would use a different user folder than this server reads. "
+                        + mismatch["warning"] + " Pass allow_user_dir_mismatch=true to launch anyway.",
+                        {"error": "user_dir_mismatch", **mismatch})
     dlc = _apply_dlc(session) if args.get("prepare_dlc") else None
     backup = session.prepare_config_session() if session.mode == "campaign" else None
     if backup:
