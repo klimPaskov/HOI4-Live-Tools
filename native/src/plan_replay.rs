@@ -3940,7 +3940,8 @@ mod gate {
                 .values()
                 .all(|v| v.get("plan_executing").is_some() && v["on_line"].is_i64()))
                 && data["battles"].is_array()
-                && data["missing"].as_array().is_some_and(|x| !x.is_empty()),
+                && data["missing"].is_array()
+                && data["orders"].is_object(),
             "finding {finding:?}"
         );
     }
@@ -4261,6 +4262,552 @@ mod gate {
             "first {} added {added:?} escalation {:?}\nrows {rows:?}\n{}",
             first.len(),
             m.state.oblige.escalation.get(&763),
+            m.acts_said()
+        );
+    }
+
+    /// The w18b bed at its first tick (the same save as w19b), its reads of day 1, the strike sent.
+    fn w19b_struck() -> Moment {
+        let (m, _, _) = ticks_filled(
+            W18B,
+            &|m: &mut Moment| {
+                w18_setup(m);
+                day(m, W18B, "d1");
+            },
+            0,
+            LIVE_L0D_EVERY,
+        );
+        m
+    }
+
+    /// The w19b check (coordinator 9, 02:53): on w19b's real hoi4_reach answer for 763 (the
+    /// bridge's states[] shape: Armee Nord distance 1 with 24 of 24 reachable, every other army
+    /// without a land route across Polish-held state 5) the strike takes Armee Nord alone, the
+    /// 11 its front can spare (it keeps the 13 it faces), and no other army.
+    #[test]
+    fn f36_w19b_real_reach_answer_sizes_armee_nord_alone() {
+        let (m, _, _) = ticks_filled(
+            W18B,
+            &|m: &mut Moment| {
+                w18_setup(m);
+                day(m, W18B, "d1");
+                let reach = read_json(&fixture(W18B, "day/w19b_reach_763.json"));
+                m.tools
+                    .reads
+                    .push(("hoi4_reach".into(), json!({"state_id": 763}), reach));
+            },
+            0,
+            LIVE_L0D_EVERY,
+        );
+        let got: Vec<(String, usize)> = strikes_on_763(&m)
+            .into_iter()
+            .map(|(a, d)| (a, d.len()))
+            .collect();
+        let line = m.state.oblige.issued.get(&763).cloned().unwrap_or_default();
+        assert!(
+            got == vec![("Armee Nord".to_string(), 11)] && line.contains("by hoi4_reach"),
+            "{got:?}\n{line}"
+        );
+    }
+
+    /// D14 (coordinator 9, the twin of D12): the key paths the executor reads per answer.
+    /// `[]` steps into every element of an array, `*` into every value of an object keyed by id.
+    const READ_PATHS: &[(&str, &[&str])] = &[
+        (
+            "hoi4_reach",
+            &[
+                "states[].state_id",
+                "states[].armies[].army",
+                "states[].armies[].division_ids[]",
+                "states[].armies[].distance",
+                "states[].armies[].land_route",
+                "states[].armies[].path.crosses[].controller",
+                "states[].armies[].path.provinces[]",
+                "states[].armies[].path.states[]",
+                "states[].ports",
+            ],
+        ),
+        (
+            "hoi4_wars",
+            &[
+                "occupied_own_states[].state_id",
+                "occupied_own_states[].enemy_divisions",
+                "enemy_held_adjacent_states[].state_id",
+                "enemy_held_adjacent_states[].enemy_divisions",
+                "enemy_held_adjacent_states[].adjacent_own_states[]",
+                "hostile_tags[].tag",
+                "enemy_divisions_by_province.*.*",
+            ],
+        ),
+        (
+            "hoi4_supply",
+            &[
+                "divisions[].id",
+                "divisions[].army",
+                "divisions[].state_id",
+                "divisions[].province_id",
+                "divisions[].moving_to",
+                "divisions[].in_combat",
+                "divisions[].plan_order",
+            ],
+        ),
+        (
+            "hoi4_armies",
+            &[
+                "armies[].army",
+                "armies[].division_count",
+                "armies[].divisions[]",
+                "armies[].plan_executing",
+                "armies[].states.*",
+                "armies[].plan[].offensives[].division_ids[]",
+                "armies[].plan[].offensives[].executing",
+                "armies[].plan[].offensives[].progress",
+                "armies[].plan[].offensives[].path_states[]",
+            ],
+        ),
+        (
+            "hoi4_states.exact",
+            &[
+                "states[].state_id",
+                "states[].provinces[].province",
+                "states[].provinces[].controller",
+                "states[].provinces[].victory_points",
+            ],
+        ),
+        (
+            "hoi4_province_graph",
+            &[
+                "provinces[].province",
+                "provinces[].state_id",
+                "provinces[].borders[].province",
+                "provinces[].borders[].special",
+            ],
+        ),
+        (
+            "hoi4_battles",
+            &[
+                "list[].state",
+                "list[].province",
+                "list[].hours",
+                "list[].our_side",
+                "list[].winning",
+            ],
+        ),
+    ];
+
+    /// The JSON kinds found at `path` in `v` ("null" for a present null; empty when absent).
+    fn kinds_at(v: &Value, path: &str) -> std::collections::BTreeSet<&'static str> {
+        let mut now: Vec<&Value> = vec![v];
+        for step in path.split('.') {
+            let (key, each) = match step.strip_suffix("[]") {
+                Some(k) => (k, true),
+                None => (step, false),
+            };
+            let mut next: Vec<&Value> = Vec::new();
+            for x in now {
+                let got: Vec<&Value> = if key == "*" {
+                    x.as_object()
+                        .map(|m| m.values().collect())
+                        .unwrap_or_default()
+                } else {
+                    x.get(key).into_iter().collect()
+                };
+                for g in got {
+                    if each {
+                        next.extend(g.as_array().into_iter().flatten());
+                    } else {
+                        next.push(g);
+                    }
+                }
+            }
+            now = next;
+        }
+        now.iter()
+            .map(|x| match x {
+                Value::Null => "null",
+                Value::Bool(_) => "bool",
+                Value::Number(_) => "number",
+                Value::String(_) => "string",
+                Value::Array(_) => "array",
+                Value::Object(_) => "object",
+            })
+            .collect()
+    }
+
+    /// D14 (1): every server sample (`answer_shapes`, the server's own code on a fixed input)
+    /// goes through the executor's own readers and the values come out, not defaults: a renamed
+    /// or moved field fails here.
+    #[test]
+    fn d14_every_server_sample_reads_through_the_executors_readers() {
+        let s =
+            |n: &str| crate::answer_shapes::sample(n).unwrap_or_else(|| panic!("no sample {n}"));
+        for n in crate::answer_shapes::NAMES {
+            assert!(crate::answer_shapes::sample(n).is_some(), "{n}");
+        }
+        // reach: the per-state row, the armies that walk there (no route, unplaced: none)
+        let row = plan_oblige::reach_row(&s("hoi4_reach"), 763);
+        let reach = plan_oblige::reachable(&row, &Value::Null, &HashSet::new(), &[]);
+        assert_eq!(reach.len(), 1, "{reach:?}");
+        assert_eq!(
+            reach["Armee Nord"],
+            vec!["33:17".to_string(), "33:18".to_string()]
+        );
+        let crossed: Vec<String> = list(&row, "armies")
+            .iter()
+            .flat_map(|a| plan_oblige::crossed_tags(&a["path"]))
+            .collect();
+        assert_eq!(crossed, vec!["SOV".to_string()]);
+        // wars: counted enemy, unread is None (never 0), hostile tags, enemy by province
+        let wars = s("hoi4_wars");
+        assert_eq!(plan_oblige::enemy_counted(&wars, 2), Some(2.0));
+        assert_eq!(plan_oblige::enemy_counted(&s("hoi4_wars.unread"), 2), None);
+        assert_eq!(
+            plan_oblige::hostile_tag_list(&wars),
+            vec!["POL".to_string()]
+        );
+        let by_p = plan_oblige::enemy_by_province(&wars);
+        assert_eq!((by_p.get(&20), by_p.get(&30)), (Some(&2.0), Some(&1.0)));
+        // states: the enemy's provinces of the state, its victory point first
+        let st = list(&s("hoi4_states.exact"), "states")[0].clone();
+        let theirs = plan_oblige::retake_provinces(&st, "GER");
+        assert_eq!(
+            theirs.as_ref().and_then(|t| t.first().copied()),
+            Some(6332),
+            "{theirs:?}"
+        );
+        // graph: the group's provinces and their land borders
+        for g in ["hoi4_province_graph", "hoi4_province_graph.no_terrain"] {
+            let c = plan_oblige::contact_provinces(&s(g), &[763]);
+            assert!(c.contains(&6402) && c.contains(&6332), "{g}: {c:?}");
+        }
+        // supply: the division rows the effect check and the holding rule read
+        for n in ["hoi4_supply", "hoi4_supply.supply_unavailable"] {
+            let sup = s(n);
+            let rows: Vec<&Value> = list(&sup, "divisions").iter().collect();
+            let (moving, fighting, to) = plan_oblige::march_read(&rows, &[6332]);
+            assert_eq!((moving, fighting, to), (1, 1, vec![6332]), "{n}");
+            let (keep, rule) =
+                plan_oblige::army_keeps(&json!({}), &wars, &sup, "Armee Nord", &[763]);
+            assert!(keep <= 2 && rule.contains(" of 2"), "{n}: {rule}");
+        }
+        // armies: the offensive's states (path_states when its target is null) and divisions
+        for n in ["hoi4_armies", "hoi4_army_state.fallback"] {
+            let a = s(n);
+            let offs: Vec<Value> = list(&a, "armies")
+                .iter()
+                .flat_map(|r| list(r, "plan").to_vec())
+                .flat_map(|p| list(&p, "offensives").to_vec())
+                .collect();
+            assert_eq!(plan_oblige::offensive_states(&offs[0]), vec![763], "{n}");
+            assert_eq!(
+                strings(&offs[0], "division_ids"),
+                vec!["33:17".to_string()],
+                "{n}"
+            );
+        }
+        // battles: the finding's fields
+        let b = list(&s("hoi4_battles"), "list")[0].clone();
+        assert!(
+            b["state"].is_i64() && b["province"].is_i64() && b["hours"].is_number(),
+            "{b}"
+        );
+    }
+
+    /// Every read path and each of its prefixes (`a[].b.c` gives `a[]`, `a[].b`, `a[].b.c`;
+    /// `a[]` also `a`): an answer of another kind at a step on the way fails too.
+    fn prefixes(paths: &[&str]) -> Vec<String> {
+        let mut out: Vec<String> = Vec::new();
+        for p in paths {
+            let steps: Vec<&str> = p.split('.').collect();
+            for i in 1..=steps.len() {
+                let q = steps[..i].join(".");
+                if let Some(bare) = q.strip_suffix("[]") {
+                    out.push(bare.to_string());
+                }
+                out.push(q);
+            }
+        }
+        out.sort();
+        out.dedup();
+        out
+    }
+
+    /// The read paths of `tool` where `body` holds a kind the server's sample never writes.
+    fn shape_mismatches(tool: &str, body: &Value, from: &str) -> Vec<String> {
+        let Some((_, paths)) = READ_PATHS.iter().find(|(t, _)| *t == tool) else {
+            return Vec::new();
+        };
+        let sample = crate::answer_shapes::sample(tool).unwrap_or(Value::Null);
+        let mut out = Vec::new();
+        for p in prefixes(paths) {
+            let server = kinds_at(&sample, &p);
+            for k in kinds_at(body, &p) {
+                if k != "null" && !server.contains(k) {
+                    out.push(format!(
+                        "{from}: {tool} {p} is {k}, the server writes {server:?}"
+                    ));
+                }
+            }
+        }
+        out
+    }
+
+    /// D14 (2): every key path the executor reads exists in the server's sample, and the replay
+    /// fixtures' answers for these reads carry the same kinds at those paths (a hand-written or
+    /// old answer of another shape fails here, not in a live round).
+    #[test]
+    fn d14_fixture_answers_have_the_servers_key_paths() {
+        let mut bad: Vec<String> = Vec::new();
+        for (tool, paths) in READ_PATHS {
+            let sample = crate::answer_shapes::sample(tool).unwrap();
+            for p in prefixes(paths) {
+                if kinds_at(&sample, &p).is_empty() {
+                    bad.push(format!("{tool}: the server's sample has no {p}"));
+                }
+            }
+        }
+        // the check bites: the shapes the relief read before D14 (tags as strings, enemy by
+        // province flat) are not the server's
+        let old = json!({"hostile_tags": ["POL"], "enemy_divisions_by_province": {"6332": 2}});
+        assert_eq!(shape_mismatches("hoi4_wars", &old, "old").len(), 2);
+        let check = |tool: &str, body: &Value, from: &str, bad: &mut Vec<String>| {
+            bad.extend(shape_mismatches(tool, body, from));
+        };
+        let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("tests")
+            .join("replay");
+        let mut dirs: Vec<PathBuf> = Vec::new();
+        for run in std::fs::read_dir(&root).unwrap().flatten() {
+            let p = run.path();
+            if p.join("bodies.jsonl").exists() {
+                dirs.push(p);
+            } else if p.is_dir() {
+                dirs.extend(std::fs::read_dir(&p).unwrap().flatten().map(|d| d.path()));
+            }
+        }
+        let mut seen = 0;
+        for d in dirs {
+            let from = d.strip_prefix(&root).unwrap().display().to_string();
+            for l in std::fs::read_to_string(d.join("bodies.jsonl"))
+                .unwrap_or_default()
+                .lines()
+            {
+                let Ok(r) = serde_json::from_str::<Value>(l) else {
+                    continue;
+                };
+                let tool = text(&r["tool"]);
+                let tool = if tool == "hoi4_states" {
+                    "hoi4_states.exact"
+                } else {
+                    tool
+                };
+                check(tool, &r["body"], &from, &mut bad);
+                seen += 1;
+            }
+            if let Ok(st) = std::fs::read_to_string(d.join("states.json")) {
+                if let Ok(v) = serde_json::from_str::<Value>(&st) {
+                    check(
+                        "hoi4_states.exact",
+                        &v,
+                        &format!("{from}/states.json"),
+                        &mut bad,
+                    );
+                }
+            }
+            for f in std::fs::read_dir(d.join("day"))
+                .into_iter()
+                .flatten()
+                .flatten()
+            {
+                let name = f.file_name().to_string_lossy().to_string();
+                let tool = ["supply", "armies", "battles", "reach"]
+                    .iter()
+                    .find(|k| name.contains(&format!("_{k}")))
+                    .map(|k| format!("hoi4_{k}"));
+                if let (Some(tool), Ok(v)) = (tool, std::fs::read_to_string(f.path())) {
+                    if let Ok(v) = serde_json::from_str::<Value>(&v) {
+                        check(&tool, &v, &format!("{from}/day/{name}"), &mut bad);
+                        seen += 1;
+                    }
+                }
+            }
+        }
+        bad.sort();
+        bad.dedup();
+        assert!(
+            seen > 0 && bad.is_empty(),
+            "{} mismatches:\n{}",
+            bad.len(),
+            bad.join("\n")
+        );
+    }
+
+    /// F38 (a) (w19b I0005 at H+22: "strike on 6332 (9.0 enemy counted, 18 needed; ...
+    /// committed 12) (default): " failed with nothing after it): the enemy counted fell from 10
+    /// to 9 and the strike was decided again; nothing was left to give and the failure carried
+    /// no reason. A strike runs on while the enemy does not grow, and no own-soil outcome is
+    /// ever a failure without its cause.
+    #[test]
+    fn f38_a_strike_runs_on_when_the_count_falls_and_no_failure_is_empty() {
+        let mut m = w19b_struck();
+        let first = m.tools.sent("hoi4_army_move").len();
+        set_count(&mut m, 763, 9.0);
+        m.now += 22;
+        m.ticks(0, LIVE_L0D_EVERY);
+        let empty: Vec<String> = m
+            .outcomes()
+            .iter()
+            .map(|r| text(&r["reason"]).to_string())
+            .filter(|r| r.starts_with("attempted, failed") && r.trim_end().ends_with(':'))
+            .collect();
+        let running = m
+            .state
+            .oblige
+            .attacks
+            .get(&763)
+            .is_some_and(|a| a.kind == "strike" && a.running());
+        assert!(
+            empty.is_empty() && running && m.tools.sent("hoi4_army_move").len() == first,
+            "empty failures {empty:?}; strike running {running}\n{}",
+            m.acts_said()
+        );
+    }
+
+    /// F38 (b) (w19b: 188 fell at H+36; at day 1.5 the group [763, 188] got a front on 763, an
+    /// offensive on 188 and a plan for Armee Nord, and the 12 strike divisions went into plan
+    /// orders 71 and 73 and stood on the border of state 5 until day 6): a running strike is
+    /// never overridden: no army-wide order for the army whose divisions strike, its strike
+    /// divisions stay detached, and 188 is struck on its own by divisions in no strike.
+    #[test]
+    fn f38_a_running_strike_is_never_overridden_when_the_group_grows() {
+        let mut m = w19b_struck();
+        let struck: Vec<String> = m
+            .tools
+            .sent("hoi4_army_move")
+            .iter()
+            .filter(|a| a["state_id"] == json!(763))
+            .flat_map(|a| strings(a, "divisions"))
+            .collect();
+        let before = m.tools.acts.borrow().len();
+        // as at H+36 live: 188 lost, 5 counted on the group (none left counted on 763)
+        lose(&mut m, 188, 5.0);
+        set_count(&mut m, 763, 0.0);
+        for row in m.tools.states["states"]
+            .as_array_mut()
+            .into_iter()
+            .flatten()
+        {
+            if row["state_id"] == json!(188) {
+                for p in row["provinces"].as_array_mut().into_iter().flatten() {
+                    p["controller"] = json!("POL");
+                }
+            }
+        }
+        m.now += 36;
+        m.ticks(0, LIVE_L0D_EVERY);
+        m.now += 12;
+        m.ticks(0, LIVE_L0D_EVERY);
+        let later: Vec<(String, Value)> = m.tools.acts.borrow()[before..].to_vec();
+        let army_wide: Vec<&(String, Value)> = later
+            .iter()
+            .filter(|(t, a)| {
+                matches!(
+                    t.as_str(),
+                    "hoi4_army_front" | "hoi4_army_offensive" | "hoi4_army_plan"
+                ) && a["army"] == json!("Armee Nord")
+            })
+            .collect();
+        let reused: Vec<String> = later
+            .iter()
+            .filter(|(t, a)| t == "hoi4_army_move" && a["state_id"] == json!(188))
+            .flat_map(|(_, a)| strings(a, "divisions"))
+            .filter(|d| struck.contains(d))
+            .collect();
+        let kept = struck
+            .iter()
+            .filter(|d| m.state.oblige.detached.contains_key(d.as_str()))
+            .count();
+        let on_188: Vec<&(String, Value)> = later
+            .iter()
+            .filter(|(t, a)| {
+                t == "hoi4_army_move" && a["state_id"] == json!(188) && a["province_id"].is_i64()
+            })
+            .collect();
+        let woke = m
+            .state
+            .gave_up
+            .iter()
+            .any(|w| text(&w["reason"]).starts_with("obliged:force:188"));
+        assert!(
+            !struck.is_empty()
+                && army_wide.is_empty()
+                && reused.is_empty()
+                && kept == struck.len()
+                && !on_188.is_empty()
+                && !woke,
+            "army-wide {army_wide:?}; strike divisions sent to 188 {reused:?}; detached {kept} of {}; \
+             strike on 188 {on_188:?}; force wake {woke}\n{}",
+            struck.len(),
+            m.acts_said()
+        );
+    }
+
+    /// F39 (w19b: not one effect row of the strike beyond "the effect shows 36 game hours after
+    /// the order", judged by position): the strike's check reads the division rows hoi4_supply
+    /// gives (`moving_to`, `in_combat`, the server's shape) and writes what it reads: a day
+    /// after the order its divisions march onto 6332 or fight, an effect_running row with those
+    /// counts, no re-send.
+    #[test]
+    fn f39_a_strike_writes_effect_rows_from_the_division_rows() {
+        let mut m = w19b_struck();
+        let ids: Vec<String> = m
+            .tools
+            .sent("hoi4_army_move")
+            .iter()
+            .filter(|a| a["state_id"] == json!(763))
+            .flat_map(|a| strings(a, "divisions"))
+            .collect();
+        let to_763 = |m: &Moment| {
+            m.tools
+                .sent("hoi4_army_move")
+                .iter()
+                .filter(|a| a["state_id"] == json!(763))
+                .count()
+        };
+        let first = to_763(&m);
+        for (t, a, body) in m.tools.reads.iter_mut() {
+            if t != "hoi4_supply" || a["summary"] != json!(false) {
+                continue;
+            }
+            for (i, d) in body["divisions"]
+                .as_array_mut()
+                .into_iter()
+                .flatten()
+                .enumerate()
+            {
+                if ids.iter().any(|x| d["id"] == json!(x)) {
+                    d["moving_to"] = json!(6332);
+                    d["in_combat"] = json!(i % 3 == 0);
+                }
+            }
+        }
+        m.now += DAY + LIVE_L0D_EVERY;
+        m.ticks(0, LIVE_L0D_EVERY);
+        let rows: Vec<Value> = m
+            .outcomes()
+            .into_iter()
+            .filter(|r| {
+                text(&r["id"]).starts_with("effect:") && text(&r["subject"]).ends_with(":763")
+            })
+            .collect();
+        let running = rows.iter().any(|r| {
+            r["closed"] == json!("effect_running")
+                && r["read"]["moving_to"].as_u64().unwrap_or(0) > 0
+                && r["read"]["provinces"] == json!([6332])
+        });
+        assert!(
+            running && to_763(&m) == first,
+            "rows {rows:?}\n{}",
             m.acts_said()
         );
     }

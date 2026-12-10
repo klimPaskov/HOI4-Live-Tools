@@ -6362,6 +6362,9 @@ fn check_effects(
         // standing in its state while the state is still the enemy's is sent on (`onward`)
         let mut onward: Option<(String, i64)> = None;
         let mut waits = false;
+        // F39: what the running attack reads (`moving_to` onto the enemy's provinces of it,
+        // `in_combat`), written as a row each check, so the effect is seen in the outcomes
+        let mut running: Option<Value> = None;
         let cause: Option<String> = if e.kind == "detachment" {
             let to = e.states[0];
             let near = |id: &str, from: i64| {
@@ -6411,14 +6414,18 @@ fn check_effects(
                 let theirs = plan_oblige::retake_provinces(&row, &me);
                 // marching onto an enemy province of it, or fighting (`in_combat`): the attack
                 // runs
-                let marching = e.divisions.iter().any(|(id, _)| {
-                    row_of.get(id.as_str()).is_some_and(|r| {
-                        r["in_combat"] == json!(true)
-                            || r["moving_to"]
-                                .as_i64()
-                                .is_some_and(|p| theirs.as_ref().is_some_and(|t| t.contains(&p)))
-                    })
-                });
+                let rows: Vec<&Value> = e
+                    .divisions
+                    .iter()
+                    .filter_map(|(id, _)| row_of.get(id.as_str()).copied())
+                    .collect();
+                let (moving, fighting, to_p) =
+                    plan_oblige::march_read(&rows, theirs.as_deref().unwrap_or(&[]));
+                let marching = moving + fighting > 0;
+                if marching {
+                    running = Some(json!({"moving_to": moving, "in_combat": fighting,
+                        "divisions": e.divisions.len(), "provinces": to_p}));
+                }
                 match theirs {
                     None => Some(format!(
                         "{to} is still the enemy's and the controllers of its provinces are \
@@ -6480,7 +6487,7 @@ fn check_effects(
                         .iter()
                         .flat_map(|p| list(p, "offensives").to_vec())
                         .filter(|o| {
-                            ints(&o["target"]["states"])
+                            plan_oblige::offensive_states(o)
                                 .iter()
                                 .any(|s| e.states.contains(s))
                         })
@@ -6532,12 +6539,23 @@ fn check_effects(
                 }
             }
         };
+        let subject = format!("{}:{}", e.army, e.states[0]);
         if waits {
+            if let Some(read) = running {
+                out.push(
+                    json!({"id": format!("effect:{subject}"), "class": plan_oblige::SOIL_CLASS,
+                    "subject": subject, "hour": now, "step": 0, "responder": "lane:war",
+                    "outcome": "effect_running", "read": read,
+                    "effect": format!("{} of {} on {:?}: {} of {} divisions marching onto \
+                        its enemy provinces {}, {} fighting, {} game hours after the order",
+                        e.kind, e.army, e.states, read["moving_to"], read["divisions"],
+                        read["provinces"], read["in_combat"], now - e.at)}),
+                );
+            }
             e.at = now;
             keep.push(e);
             continue;
         }
-        let subject = format!("{}:{}", e.army, e.states[0]);
         if let Some((cause, p)) = onward {
             // F35: on to the next province the enemy controls, its victory point first
             let mut args = e.orders[0].1.clone();
@@ -6686,6 +6704,41 @@ fn attack_finding(tools: &dyn Tools, failed: &Value, now: GameHour) -> Option<Va
             "our_side": b["our_side"], "winning": b["winning"]})
         })
         .collect();
+    // F39: what the division rows say of the armies' divisions (`moving_to`, `plan_order`,
+    // `in_combat` of hoi4_supply); a field is missing only when no row carries it
+    let supply = tools
+        .call("hoi4_supply", &json!({"summary": false}))
+        .unwrap_or(Value::Null);
+    let rows = list(&supply, "divisions");
+    let named = strings(failed, "armies");
+    let mut orders = serde_json::Map::new();
+    for a in &named {
+        let mine: Vec<&Value> = rows
+            .iter()
+            .filter(|d| text(&d["army"]) == a.as_str())
+            .collect();
+        let to: std::collections::BTreeMap<String, usize> = mine
+            .iter()
+            .filter_map(|d| d["moving_to"].as_i64())
+            .fold(std::collections::BTreeMap::new(), |mut m, p| {
+                *m.entry(p.to_string()).or_default() += 1;
+                m
+            });
+        orders.insert(
+            a.clone(),
+            json!({"divisions": mine.len(), "moving_to": to,
+                "in_combat": mine.iter().filter(|d| d["in_combat"] == json!(true)).count(),
+                "in_plan_orders": mine.iter().filter(|d| d["plan_order"].as_i64().is_some_and(|o| o > 0)).count()}),
+        );
+    }
+    let mut missing: Vec<String> = ["moving_to", "plan_order", "in_combat"]
+        .iter()
+        .filter(|f| !rows.iter().any(|d| d.get(**f).is_some()))
+        .map(|f| format!("hoi4_supply division rows carry no {f}"))
+        .collect();
+    if rows.is_empty() {
+        missing = vec!["hoi4_supply {\"summary\": false} gave no division rows".to_string()];
+    }
     let k = text(&failed["subject"]).to_string();
     Some(
         json!({"id": format!("finding:{k}"), "class": plan_oblige::SOIL_CLASS,
@@ -6695,10 +6748,7 @@ fn attack_finding(tools: &dyn Tools, failed: &Value, now: GameHour) -> Option<Va
             {states:?}: armies {}, {} battle(s) in the group and its line",
             Value::Object(armies.clone()), fought.len()),
         "data": {"armies": armies, "battles": fought, "states": states, "line": line,
-            "missing": ["the province each division is ordered to (hoi4_supply rows give the \
-                province it stands in, not its move target or path)",
-                "per front and offensive order: its divisions and the provinces of the arrow \
-                taken (hoi4_armies gives plan_executing per army only)"]}}),
+            "orders": orders, "missing": missing}}),
     )
 }
 
@@ -6791,8 +6841,8 @@ fn relieve(
         }
     }
     // (2) relief: overland across enemy ground at war with us, else by sea to a port we hold
-    let hostile = strings(r.wars, "hostile_tags");
-    let by_province = &r.wars["enemy_divisions_by_province"];
+    let hostile = plan_oblige::hostile_tag_list(r.wars);
+    let by_province = plan_oblige::enemy_by_province(r.wars);
     let size = |a: &str| -> f64 {
         list(r.roster, "armies")
             .iter()
@@ -6809,19 +6859,20 @@ fn relieve(
         for row in list(reach, "armies") {
             let a = text(&row["army"]).to_string();
             let path = &row["path"];
-            let crosses = strings(path, "crosses");
+            let crosses = plan_oblige::crossed_tags(path);
             if !candidates.contains(&a) || !path.is_object() || crosses.is_empty() {
                 continue;
             }
             if !crosses.iter().all(|t| hostile.contains(t)) {
                 continue;
             }
-            let corridor: Option<f64> = by_province.as_object().map(|m| {
-                ints(&path["provinces"])
-                    .iter()
-                    .filter_map(|p| m.get(&p.to_string()).and_then(Value::as_f64))
-                    .sum::<f64>()
-            });
+            let corridor: Option<f64> =
+                r.wars["enemy_divisions_by_province"].is_object().then(|| {
+                    ints(&path["provinces"])
+                        .iter()
+                        .filter_map(|p| by_province.get(p))
+                        .sum::<f64>()
+                });
             if let Some(c) = corridor {
                 overland.push((size(&a), a, ints(&path["states"]), c));
             }
@@ -7210,13 +7261,28 @@ fn retake(
     // nearest first, each army keeping its holding share; the rest keeps its front
     // what each army's front keeps (the rule and its numbers), said in every hold's wake
     let mut hold_rule: Vec<String> = Vec::new();
-    if !moves_in && group.len() == 1 {
-        let need = plan_oblige::force_needed(plan, counted, level);
-        let base = plan_oblige::force_needed(plan, counted, 0);
+    // F38 (b) (w19b: 188 fell at H+36, the group became [763, 188] and the front + offensive
+    // of the group took the 12 strike divisions into plan orders): a running strike is never
+    // overridden; while one runs in the group each of its states is struck on its own, the
+    // new one from the force that is left, sized the same way (at least a detachment)
+    let strike_in_group = op_keys
+        .iter()
+        .filter_map(|k| state.oblige.attacks.get(k))
+        .any(|a| a.kind == "strike");
+    if !moves_in && (group.len() == 1 || strike_in_group) {
+        let sg = vec![target];
+        let counted = plan_oblige::enemy_counted(r.wars, target).unwrap_or(0.0);
+        let floor = if group.len() == 1 {
+            0.0
+        } else {
+            DETACHMENT as f64
+        };
+        let need = plan_oblige::force_needed(plan, counted, level).max(floor);
+        let base = plan_oblige::force_needed(plan, counted, 0).max(floor);
         let struck: f64 = op_keys
             .iter()
             .filter_map(|k| state.oblige.attacks.get(k))
-            .filter(|a| a.kind == "strike")
+            .filter(|a| a.kind == "strike" && a.states.contains(&target))
             .map(|a| a.ours)
             .sum::<f64>()
             + 0.0;
@@ -7239,7 +7305,7 @@ fn retake(
             let taken = |id: &str| {
                 state.oblige.garrison.contains_key(id) || state.oblige.detached.contains_key(id)
             };
-            let (keep, rule) = plan_oblige::army_keeps(plan, r.wars, &supply, a, &group);
+            let (keep, rule) = plan_oblige::army_keeps(plan, r.wars, &supply, a, &sg);
             let give = strike_ids(
                 &supply,
                 a,
@@ -7276,6 +7342,14 @@ fn retake(
                         "can_reach": reach_total, "in_contact": contact_total,
                         "reach_source": reach_source, "holding": holding, "hour": now}}));
             }
+        }
+        // while a strike runs in the group the broad front never takes over: the state waits
+        // for its victory point's read (the wake above says so)
+        if strike_in_group && vp_of.is_none() && (reach_total >= base || struck > 0.0) {
+            return Ok(Soil::Nothing(Some(format!(
+                "own soil {target}: a strike runs in {group:?}; {target}'s victory point is \
+                 unread, no strike aimed blind and no front over the strike"
+            ))));
         }
         if let (true, Some(vp)) = (reach_total >= base || struck > 0.0, vp_of) {
             let want = (need - struck).ceil().max(0.0) as usize;
@@ -7327,10 +7401,10 @@ fn retake(
                     }
                     if ok {
                         for id in &ids {
-                            state.oblige.garrison.insert(id.clone(), group.clone());
+                            state.oblige.garrison.insert(id.clone(), sg.clone());
                         }
                         note_detachment(
-                            state, &supply, &a, &ids, target, &group, now, args, now, true,
+                            state, &supply, &a, &ids, target, &sg, now, args, now, true,
                         );
                         sent += ids.len();
                         armies.push(a.clone());
@@ -7347,13 +7421,38 @@ fn retake(
                 said.join("; "),
                 holding.join("; ")
             );
+            // F38 (a) (w19b I0005: "strike on 6332 ... (default): " with nothing after it): a
+            // top-up nothing can give leaves the strike running and says why; a first strike
+            // nothing can give fails with the holding rule's numbers, never an empty reason
             if want > 0 && sent == 0 {
-                return Ok(Soil::Failed(line));
+                let why = if said.is_empty() {
+                    "no division that can reach is free to give (each army keeps its front)"
+                        .to_string()
+                } else {
+                    said.join("; ")
+                };
+                let line = format!("{line} [{why}]");
+                if struck <= 0.0 {
+                    return Ok(Soil::Failed(line));
+                }
+                for k in &op_keys {
+                    if let Some(a) = state
+                        .oblige
+                        .attacks
+                        .get_mut(k)
+                        .filter(|a| a.kind == "strike" && a.states.contains(&target))
+                    {
+                        a.redecide = false;
+                        a.counted = counted;
+                        a.enemy = counted;
+                    }
+                }
+                return Ok(Soil::Acted(line));
             }
             let mut all_armies: Vec<String> = op_keys
                 .iter()
                 .filter_map(|k| state.oblige.attacks.get(k))
-                .filter(|a| a.kind == "strike")
+                .filter(|a| a.kind == "strike" && a.states.contains(&target))
                 .flat_map(|a| a.armies.clone())
                 .collect();
             for a in armies {
@@ -7362,13 +7461,20 @@ fn retake(
                 }
             }
             for k in &op_keys {
-                state.oblige.attacks.remove(k);
+                if state
+                    .oblige
+                    .attacks
+                    .get(k)
+                    .is_some_and(|a| a.states.contains(&target))
+                {
+                    state.oblige.attacks.remove(k);
+                }
             }
             state.oblige.attacks.insert(
                 target,
                 plan_oblige::Attack {
                     at: now,
-                    states: group.clone(),
+                    states: sg.clone(),
                     armies: all_armies,
                     kind: "strike".into(),
                     ours: struck + sent as f64,
@@ -7380,7 +7486,7 @@ fn retake(
                     redecide: false,
                 },
             );
-            for s in &group {
+            for s in &sg {
                 state
                     .oblige
                     .issued
@@ -7752,11 +7858,20 @@ fn retake(
             let n = DETACHMENT.max(plan_oblige::force_needed(plan, here, level).ceil() as usize);
             for a in &commit {
                 release_from_operation(state, a, now);
-                // F33: the army's own detachments in this group join its attack
-                state
+                // F33: the army's own detachments in this group join its attack; F38 (b):
+                // never a strike's (they stay out of every army-wide order)
+                let striking: Vec<i64> = state
                     .oblige
-                    .detached
-                    .retain(|_, d| !(d.0 == *a && d.2.iter().any(|s| group.contains(s))));
+                    .attacks
+                    .values()
+                    .filter(|x| x.kind == "strike")
+                    .flat_map(|x| x.states.clone())
+                    .collect();
+                state.oblige.detached.retain(|_, d| {
+                    !(d.0 == *a
+                        && d.2.iter().any(|s| group.contains(s))
+                        && !striking.contains(&d.1))
+                });
                 let (ok, w, answer) = send(
                     state,
                     "hoi4_army_front",
