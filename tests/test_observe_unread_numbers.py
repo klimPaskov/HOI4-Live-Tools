@@ -1,4 +1,4 @@
-"""An unread number (null in a snapshot part) never stops the recorder (F8, bed c9r-b0b: nine polls
+"""An unread number (null in a snapshot part) never stops the recorder (in a test bed nine polls
 failed with TypeError 'unsupported format string passed to NoneType.__format__' and no state was
 written). Every site a null reached: a province's supply demand, an archetype's net per day and stock,
 a production line's factories."""

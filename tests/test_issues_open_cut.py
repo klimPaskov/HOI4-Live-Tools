@@ -1,4 +1,4 @@
-"""F21/F28 (live faults, 9 Dec): issues_open.json kept the first 60 open issues, overdue first; on
+"""issues_open.json kept the first 60 open issues, overdue first; on
 the 1940 save all enemy-held own states fell outside the cut and the executor had no duty for them
 for eight game days. The cut orders by severity then age, keeps every row of the top severity class
 present, and counts what it cut per class."""

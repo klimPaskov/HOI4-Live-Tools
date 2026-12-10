@@ -1,4 +1,4 @@
-"""F63: an own state the enemy held closes its issue when the game reads it as ours again.
+"""An own state the enemy held closes its issue when the game reads it as ours again.
 
 The issue `own_state_enemy_held:<state>` and the executor's duty row for it (`duty:own_state_enemy_held:<state>`)
 close as resolved / retaken on the first read that shows the state no longer occupied: a full snapshot's wars

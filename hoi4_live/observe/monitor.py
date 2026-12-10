@@ -54,7 +54,7 @@ class Monitor:
                              run_name=self.name,
                              live=not replay)
         self.budget = budget.Budget()
-        # D4: escalate on news only (HOI4_MONITOR_STANDING=1 restores escalating standing conditions,
+        # escalate on news only (HOI4_MONITOR_STANDING=1 restores escalating standing conditions,
         # for the replay comparison)
         self.onset_only = os.environ.get("HOI4_MONITOR_STANDING") != "1"
         self.reviews = {}            # game year -> gate reviews asked
@@ -89,7 +89,7 @@ class Monitor:
 
     def _on_event(self, event, issue):
         if event in ("overdue", "recurred", "stale", "worse") and self.esc.trigger(event, issue) or event == "worse":
-            # D4: only news escalates and wakes; a standing condition is the obligations' (deadlines)
+            # only news escalates and wakes; a standing condition is the obligations' (deadlines)
             code = issue.get("code")
             open_same = sum(1 for i in self.det.issues.values() if i.get("code") == code
                             and i.get("state") in ("open", "acted", "recurring"))

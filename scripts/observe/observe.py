@@ -146,7 +146,7 @@ def cmd_record(a):
             if path:
                 print(time.strftime("%H:%M:%S"), os.path.basename(path), rec.prev[-1].get("trigger"),
                       f"{len(rec.prev[-1].get('findings') or [])} findings", flush=True)
-        except Exception as ex:  # keep recording through a bad read; name the raising line (F8)
+        except Exception as ex:  # keep recording through a bad read; name the raising line
             import traceback
             tb = traceback.extract_tb(ex.__traceback__)
             at = f" at {os.path.basename(tb[-1].filename)}:{tb[-1].lineno}" if tb else ""

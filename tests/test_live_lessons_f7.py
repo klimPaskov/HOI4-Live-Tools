@@ -1,4 +1,4 @@
-"""F7 (bed c9r-b0b, the first live run of the cause-based monitor): no lesson without a matching fix.
+"""The first live run of the cause-based monitor: no lesson without a matching fix.
 
 Real rows of that bed (tests/fixtures/monitor/c9r_b0b_f7.json):
 (a) checkpoint cp_e111_factories_1937_07 closed `used` and taught "worked" at 0.999 after a railway

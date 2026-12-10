@@ -66,7 +66,7 @@ def bed_rows(store, bed_run, since_path, dest):
         if runs == [name]:
             move.append(dict(row, **{"from": src, "to": os.path.join(dest, fn), "other_runs": [],
                                      "why": f"written only by the test bed {name} (its hand calls and "
-                                            f"unmatched closes, F7)"}))
+                                            f"unmatched closes)"}))
         else:
             touched.append(dict(row, path=src, why=f"evidence added by the test bed {name}; older evidence kept"))
     return move, touched
