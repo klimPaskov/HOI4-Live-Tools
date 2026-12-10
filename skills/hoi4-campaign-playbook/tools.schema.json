@@ -5192,6 +5192,58 @@
    },
    "source": "--list-tools"
   },
+  "hoi4_raid": {
+   "description": "One of OUR raids (id from hoi4_raids): action launch (needs PREPARED), cancel, risk (value LOW/MEDIUM/HIGH), auto_launch (value VERY_LOW..VERY_HIGH: the success level at which the game launches it) or auto_complete (value true/false). action priority (no raid): our country's raid priority, value 0..2 (the panel's priority; the game's own range), posted through the typed family and verified from the module's raid read (priority). Each is the raid panel's own command through the in-process module's raids family (HOI4_BACKEND=inprocess with raids opted in until S23-RAID passes; no mouse path, otherwise not_yet_built, nothing sent). Typed refusals before any post: raid_unknown (lists our raids), raid_not_prepared, raid_in_progress, raid_ended, nothing_to_change, invalid_arguments; the game's own check decides the rest (refused_by_game_check). Journalled; verified from the module's raid read (launch: IN_PROGRESS or ENDED; cancel: ENDED or gone; a setting: the new value).",
+   "inputSchema": {
+    "additionalProperties": false,
+    "properties": {
+     "action": {
+      "enum": [
+       "launch",
+       "cancel",
+       "risk",
+       "auto_launch",
+       "auto_complete",
+       "priority"
+      ],
+      "type": "string"
+     },
+     "lease_token": {
+      "type": "string"
+     },
+     "raid": {
+      "pattern": "^(0x)?[0-9a-fA-F]+$",
+      "type": "string"
+     },
+     "request_id": {
+      "type": "string"
+     },
+     "value": {
+      "type": [
+       "string",
+       "boolean",
+       "integer"
+      ]
+     }
+    },
+    "required": [
+     "action",
+     "request_id",
+     "lease_token"
+    ],
+    "type": "object"
+   },
+   "source": "--list-tools"
+  },
+  "hoi4_raids": {
+   "description": "Read-only, no input: raids (Götterdämmerung). The raid types and categories of the running game's files (common/raids, mods included): per type its category, days to prepare, command power, target kinds, unit requirements, essential equipment, DLC and launch conditions; per category its intel source, free targeting, DLC and availability. And our country's raid priority (priority, 0..2, null when not read on this build) and our OWN raids as the in-process module reads them (own_raids: id, type, phase NONE/ASSEMBLING/PREPARING/PREPARED/IN_PROGRESS/ENDED, risk LOW/MEDIUM/HIGH, auto_launch VERY_LOW..VERY_HIGH, auto_complete); own_raids_unavailable says why when the module is not loaded. No other country's raids are read. Use the ids with hoi4_raid. Raid creation is not built yet (the raid panel's Create).",
+   "inputSchema": {
+    "additionalProperties": false,
+    "properties": {},
+    "type": "object"
+   },
+   "source": "--list-tools"
+  },
   "hoi4_railway_build": {
    "description": "Queue ONE railway with the game's railway construction mode: Shift+Click on a start node (a supply hub, naval base or the capital; the game builds the shortest path re-using existing railways) and a click on the target province. Give the start as `from_province` or `from_state` (its supply hub or naval base from the map files) and the target as `to_province` or `to_state` (its supply hub, else its largest victory point). Both ends are checked live before any input: the start must be an own railway node now (a supply hub or naval base read from the game, or the capital) and both ends own-controlled. `from_nearest_node:true` replaces a missing start, or one that is no own node, with the own railway node the network already feeds (capital, port, hub with a railway) nearest to the target over own-controlled land (the game re-uses existing railways, so the line is the same); the result says start_replaced. `to_nearest_node:true` makes the target the own railway node nearest to the given province (a railway feeds a hub, the hub feeds the provinces around it; a railway to a plain province only helps as part of the way to a hub); the result says target_node_for_province. `leg:true` (with a start) lets the target lie beyond own control: the way from the start to the target over land is computed from the map files (railways of map/railways.txt preferred, as the game re-uses them) and the railway goes to the last province of its own-controlled run from the start, so a plan names the two ends and the railway follows the front one leg at a time; the result says leg_of; refusals leg_built (every province of the own part of the way already has a railway: the next leg waits for more land), railway_complete (the whole way has one) and no_way. The receipt is journaled under request_id (Verified when the own construction queue holds one more line or one more railway level; a retry of the same id settles, it never clicks again). Typed refusals before input: not_a_railway_node and end_not_controlled (both name the nearest own node), route_not_controlled (own-controlled land does not join the start and the target: names the states on the way the player does not control; with from_nearest_node:true the start is replaced by an own node the target reaches instead), no_node_reachable (no own node reaches the target over own land: use a port, trucks or a hub), no_node_in_state, province_not_in_state, unknown_state. railway_not_queued after the clicks means the game refused the path (often: it already stands or is queued at its highest level). With the module's railway family (HOI4_BACKEND=inprocess with railway opted in, until its live session passes) the railway goes by command instead of the mouse: the path is drawn over own-controlled land (existing railways preferred), cut to the provinces that still need work, and posted as the construction view's own railway command; `level` (that route only) builds to that level, else to the level of the railway at the start (at least 1), never above the game's NSupply.MAX_RAILWAY_LEVEL. Verified then names the line the game queued (detail.queued: 'queued: level N (from M) from province A to B, k provinces'); refused_by_game_check is the game's own refusal of the path; railway_queued (a queued line already covers the way), railway_complete and no_way are refusals before input. The railway's cost per level is the rail_way building's in common/buildings; railways carry supply from the capital to far fronts.",
    "inputSchema": {
@@ -5556,6 +5608,66 @@
     "properties": {
      "probe_automation": {
       "type": "boolean"
+     }
+    },
+    "type": "object"
+   },
+   "source": "--list-tools"
+  },
+  "hoi4_setting": {
+   "description": "Change one base-game setting of OUR objects with the game's own command (the button's), through the in-process module's typed family (HOI4_BACKEND=inprocess with typed opted in until S-TYPED passes; no mouse path, otherwise not_yet_built, nothing sent). setting cohesion: target an army or army group (name or address from hoi4_settings), value the cohesion index; line_convert: target a production line (equipment key or address), value true/false; ground_crews: target a strategic air region id, value true (buy the air panel's More Ground Crews there: command power for an efficiency boost) / false (cancel). Typed refusals before any post: target_unknown (lists ours), target_ambiguous, nothing_to_change, definition_unavailable, invalid_arguments; the game's own check decides the rest (refused_by_game_check: e.g. not enough command power). Journalled; verified from the game's own value after the command (the field the command's execution writes, or the game's ground-crew lookup).",
+   "inputSchema": {
+    "additionalProperties": false,
+    "properties": {
+     "lease_token": {
+      "type": "string"
+     },
+     "request_id": {
+      "type": "string"
+     },
+     "setting": {
+      "enum": [
+       "cohesion",
+       "line_convert",
+       "ground_crews"
+      ],
+      "type": "string"
+     },
+     "target": {
+      "type": [
+       "string",
+       "integer"
+      ]
+     },
+     "value": {
+      "type": [
+       "integer",
+       "boolean"
+      ]
+     }
+    },
+    "required": [
+     "setting",
+     "target",
+     "value",
+     "request_id",
+     "lease_token"
+    ],
+    "type": "object"
+   },
+   "source": "--list-tools"
+  },
+  "hoi4_settings": {
+   "description": "Read-only: the base game's per-object settings that hoi4_setting changes, as the game holds them now, through the in-process module (our own objects only). groups_cohesion: each of our armies and army groups with its battle-plan cohesion index; cohesion_choices: how many the running game defines (NMilitary.PLAN_COHESION_WEIGHTS, mods alike; the last never moves units). lines_convert: each production line's 'convert existing equipment' toggle (1/0). ground_crews (with regions: up to 32 strategic air region ids): whether we keep the air panel's More Ground Crews in each. unavailable says why when the module is not loaded.",
+   "inputSchema": {
+    "additionalProperties": false,
+    "properties": {
+     "regions": {
+      "items": {
+       "type": "integer"
+      },
+      "maxItems": 32,
+      "type": "array"
      }
     },
     "type": "object"

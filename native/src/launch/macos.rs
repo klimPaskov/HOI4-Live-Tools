@@ -65,6 +65,8 @@ mod construction_cancel;
 mod construction_open;
 // Default-off one-action qualification; full campaign acceptance remains false.
 mod abilities;
+mod raids; // seat T, 10 Dec
+mod typed; // seat T, 10 Dec
 mod camera;
 mod construction_place;
 mod construction_select;
@@ -1327,6 +1329,8 @@ pub fn mac_tool_list() -> Vec<Value> {
     .chain(std::iter::once(invasion::tool()))
     .chain(std::iter::once(weather::tool()))
     .chain(std::iter::once(abilities::tool()))
+    .chain(raids::tools())
+    .chain(typed::tools())
     .chain(faction::tools())
     .chain(agency_act::tools())
     .chain(operation_act::tools())
@@ -1364,6 +1368,10 @@ impl Commands for MacClock {
             || name == invasion_gates::TOOL
             || name == pockets::TOOL
             || name == abilities::TOOL
+            || name == raids::TOOL
+            || name == raids::ACT
+            || name == typed::TOOL
+            || name == typed::ACT
             || matches!(
                 name,
                 "hoi4_daily_governor"
@@ -2466,6 +2474,12 @@ impl MacClock {
         if name == army_hq::TOOL {
             return army_hq::call(process, args);
         }
+        if name == raids::TOOL {
+            return raids::call(process, args);
+        }
+        if name == typed::TOOL {
+            return typed::call(process, args);
+        }
         if name == abilities::TOOL && !args.contains_key("trigger") {
             return abilities::call(process, args);
         }
@@ -2917,6 +2931,12 @@ impl MacClock {
         }
         if name == learn_tools::ACT {
             return learn_tools::act(args, process, &self.keys, guard, authority, actions);
+        }
+        if name == raids::ACT {
+            return raids::act(args, process, guard, authority, actions);
+        }
+        if name == typed::ACT {
+            return typed::act(args, process, guard, authority, actions);
         }
         if name == abilities::TOOL {
             // engineer 144: `trigger` uses the ability (module family `ability`); the read returned above
