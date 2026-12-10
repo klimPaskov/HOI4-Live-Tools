@@ -178,7 +178,7 @@ _read_. Mark a saved skill retired (kept on disk, never run again) with the reas
 
 ### `hoi4_skill_run`
 
-_action_. Run a saved skill: checks it may run here (not retired or stale, learned on this game version and mod set unless revalidate:true), that its required windows and widgets are on screen (a missing one marks it stale and refuses), runs its steps through the ordinary tools with this lease, then its verify checks; the run ...
+_action_. Run a saved skill: a new skill is a candidate until one run with trial:true passes its verify checks (that run admits it; routine runs and the plan executor refuse candidates); checks it may run here (not retired or stale, learned on this game version and mod set unless revalidate:true), that its required windows and ...
 
 | argument | type | required |
 | --- | --- | --- |
@@ -186,6 +186,7 @@ _action_. Run a saved skill: checks it may run here (not retired or stale, learn
 | `confirm_irreversible` | boolean |  |
 | `name` | string | yes |
 | `revalidate` | boolean |  |
+| `trial` | boolean |  |
 
 ### `hoi4_skill_save`
 

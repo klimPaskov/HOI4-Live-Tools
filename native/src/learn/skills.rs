@@ -255,8 +255,11 @@ impl Skill {
                 )));
             }
         }
-        if !matches!(self.status.as_str(), "active" | "stale" | "retired") {
-            return Err(invalid("status: active, stale or retired"));
+        if !matches!(
+            self.status.as_str(),
+            "candidate" | "active" | "stale" | "retired"
+        ) {
+            return Err(invalid("status: candidate, active, stale or retired"));
         }
         Ok(())
     }
@@ -328,6 +331,19 @@ impl Skill {
             && !self.verify.is_empty()
             && self.runs.ok >= 5
             && self.runs.failed * 5 <= self.runs.ok
+    }
+
+    /// The admission rule (seat G, 10 Dec; the Voyager rule): a saved skill is a `candidate` until
+    /// one run of it is verified by its own checks; until then only a run marked `trial` may run it
+    /// (the agent proving it), never a routine run (the plan executor's `learned` rule).
+    pub fn admitted(&self, trial: bool) -> std::result::Result<(), String> {
+        if self.status == "candidate" && !trial {
+            return Err(
+                "candidate: not proven yet; run it once with trial:true, and a run whose verify checks hold admits it"
+                    .into(),
+            );
+        }
+        Ok(())
     }
 
     /// Whether this skill may run on `now` (game version and mod set) and why not.
@@ -478,6 +494,7 @@ impl Store {
             s.runs.ok += 1;
             s.runs.last_error = None;
             if s.status == "stale"
+                || s.status == "candidate"
                 || s.learned_on.game_version != now.game_version
                 || s.learned_on.mod_set != now.mod_set
             {
@@ -764,5 +781,31 @@ mod tests {
         s.runs.failed = 0;
         s.status = "stale".into();
         assert!(!s.typed_tool_candidate());
+    }
+
+    #[test]
+    fn a_saved_skill_is_a_candidate_until_a_verified_trial_admits_it() {
+        let store = Store::new(tmp("voyager"));
+        let mut s = skill();
+        s.status = "candidate".into();
+        s.validate().unwrap();
+        store.save(&s, false).unwrap();
+        let now = s.learned_on.clone();
+        let c = store.load("buy_water").unwrap();
+        assert!(
+            c.admitted(false).unwrap_err().contains("trial:true"),
+            "no routine run of an unproven skill"
+        );
+        c.admitted(true).unwrap();
+        // a failed trial keeps it a candidate
+        let c = store
+            .record_run("buy_water", false, Some("verify"), &now, 1)
+            .unwrap();
+        assert_eq!(c.status, "candidate");
+        // a verified trial admits it
+        let a = store.record_run("buy_water", true, None, &now, 2).unwrap();
+        assert_eq!(a.status, "active");
+        a.admitted(false).unwrap();
+        let _ = std::fs::remove_dir_all(&store.dir);
     }
 }

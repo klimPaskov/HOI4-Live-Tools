@@ -11,7 +11,7 @@ first: it is faster and checked. This route only does what a player can do in th
 - No fixed screen coordinates. Name a widget by its id or a map place by its id.
 - No guessing that it worked. An action counts only when a read of the game shows the change.
 
-## Learn it (about 4 to 6 calls)
+## Learn it (about 5 to 7 calls)
 
 1. **Find where it is.** `hoi4_ui_inspect {"search": "<words>"}` (e.g. "raid", "railway gun", a
    word from the mod's panel). Read `hits`: the window, the button, its tooltip text, its
@@ -38,7 +38,10 @@ first: it is faster and checked. This route only does what a player can do in th
 6. **Keep it.** `hoi4_skill_save` with the steps that worked (args with `{param}` for what
    changes between uses, e.g. `"target": {"state": "{state}"}`), `requires` (the windows or
    widgets it needs on screen), at least one `verify` check (the same read), `cost` and
-   `reversible`. The game version and mod set are stamped on it.
+   `reversible`. The game version and mod set are stamped on it. It is saved as a **candidate**.
+7. **Prove it.** `hoi4_skill_run {"name": ..., "args": {...}, "trial": true}`. A run whose verify
+   checks hold admits it (status `active`); until then no routine run and no plan uses it. A failed
+   trial leaves it a candidate: fix the steps or the proof, save again, try again.
 
 ## Use it
 
@@ -52,7 +55,7 @@ first: it is faster and checked. This route only does what a player can do in th
 
 - `skill_stale` (its window or widget is gone) or `skill_step_failed`: open the panel if it was
   only closed and run again once. If it still fails, `hoi4_skill_retire` with the reason and learn
-  it again (steps 1-6). Never edit a skill to skip its verify check.
+  it again (steps 1-7). Never edit a skill to skip its verify check.
 - Another game version or mod set: the run is refused until `revalidate: true`; one verified run
   moves the skill to the new version. A mod's skills never run on vanilla without that check.
 
