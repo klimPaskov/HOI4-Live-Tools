@@ -165,8 +165,9 @@ class OperationPreparesFromTheSave(unittest.TestCase):
 
 
 class SnapshotFieldsAndSchema(unittest.TestCase):
-    def test_experience_is_a_named_bridge_read(self):
-        self.assertEqual(start_snapshot.FIELDS["experience"][2], "bridge")
+    def test_experience_is_a_named_read(self):
+        # the collector reads the pools from hoi4_doctrines (coordinator 13:29 order (1)); it was a bridge field before
+        self.assertEqual(start_snapshot.FIELDS["experience"][:1] + start_snapshot.FIELDS["experience"][2:], ("hoi4_doctrines", "read"))
         self.assertEqual(start_snapshot.problems(snapshot(experience={"army": 120.0})), [])
         self.assertTrue(start_snapshot.problems(snapshot(experience=5)))
 

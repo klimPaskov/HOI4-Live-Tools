@@ -51,6 +51,68 @@ pub(super) fn row_fields(reply: &Value) -> Value {
     })
 }
 
+pub(super) const SURRENDER_SOURCE: &str =
+    "the war view's own surrender functions (progress of the limit and the limit, in-process module, nothing posted)";
+
+/// The game's surrender progress (0..1 of the limit) and limit for `key` from one module entry (pure); the formula's
+/// earlier values stay under `<key>_formula` / `<key>_limit_formula` for comparison.
+pub(super) fn surrender_fields(into: &mut Value, key: &str, entry: &Value) {
+    let (Some(p), Some(l)) = (entry["progress"].as_i64(), entry["limit"].as_i64()) else {
+        return;
+    };
+    let Some(o) = into.as_object_mut() else {
+        return;
+    };
+    let r4 = |v: i64| (v.clamp(0, 100_000) as f64 / 100_000.0 * 10_000.0).round() / 10_000.0;
+    if let Some(old) = o.remove(key) {
+        o.insert(format!("{key}_formula"), old);
+    }
+    if let Some(old) = o.remove(&format!("{key}_limit")) {
+        o.insert(format!("{key}_limit_formula"), old);
+    }
+    o.remove(&format!("{key}_reason"));
+    o.insert(key.to_string(), json!(r4(p)));
+    o.insert(format!("{key}_limit"), json!(r4(l)));
+    o.insert(format!("{key}_basis"), json!(SURRENDER_SOURCE));
+}
+
+/// The module's surrender answer for the tag ids (at most 64).
+fn read_surrender(ch: &mut Channel, tags: &[i64]) -> Result<Value> {
+    let list = tags
+        .iter()
+        .map(i64::to_string)
+        .collect::<Vec<_>>()
+        .join(",");
+    let reply = ch.call_raw(json!({"op":"surrender","tags":list}))?;
+    if reply["ok"] != json!(true) {
+        return Err(Error::new(
+            "inproc_refused",
+            format!(
+                "the module did not read surrender progress: {}",
+                reply["reason"].as_str().unwrap_or("no reason given")
+            ),
+        ));
+    }
+    Ok(reply)
+}
+
+/// The surrender answer applied to a wars answer (pure): each row by its enemy_tag_id, the player at the top level.
+pub(super) fn apply_surrender(wars: &mut Value, reply: &Value) {
+    surrender_fields(wars, "own_surrender_progress", &reply["player"]);
+    let by_id: std::collections::HashMap<i64, &Value> = reply["countries"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|c| c["live"] == json!(true))
+        .filter_map(|c| Some((c["tag_id"].as_i64()?, c)))
+        .collect();
+    for row in wars["wars"].as_array_mut().into_iter().flatten() {
+        if let Some(e) = row["enemy_tag_id"].as_i64().and_then(|id| by_id.get(&id)) {
+            surrender_fields(row, "enemy_surrender_progress", e);
+        }
+    }
+}
+
 /// Every war row of a wars answer (rows with `enemy_tag_id`) gains the ledger fields; without a module (or in gui
 /// mode) the rows keep their nulls and say why.
 pub(super) fn attach_wars(wars: &mut Value) {
@@ -63,7 +125,16 @@ pub(super) fn attach_wars(wars: &mut Value) {
     let mut ch = (inproc::mode() != Mode::Gui)
         .then(Channel::connect)
         .flatten();
-    for row in rows {
+    let ids: Vec<i64> = rows
+        .iter()
+        .filter_map(|r| r["enemy_tag_id"].as_i64())
+        .take(64)
+        .collect();
+    let surrender = match ch.as_mut() {
+        Some(c) if !ids.is_empty() => read_surrender(c, &ids).ok(),
+        _ => None,
+    };
+    for row in rows.iter_mut() {
         let Some(target) = row["enemy_tag_id"].as_i64() else {
             continue;
         };
@@ -87,6 +158,9 @@ pub(super) fn attach_wars(wars: &mut Value) {
             }
         }
     }
+    if let Some(reply) = surrender {
+        apply_surrender(wars, &reply);
+    }
 }
 
 #[cfg(test)]
@@ -108,6 +182,30 @@ mod tests {
         assert_eq!(f["enemy_army_estimate"]["divisions_low"], Value::Null);
         assert_eq!(f["enemy_army_estimate"]["ledger_text"], "NO_INTEL");
         assert_eq!(f["own_naval_intel"], json!(0.0));
+    }
+
+    #[test]
+    fn the_games_surrender_progress_replaces_the_formula_and_keeps_it_beside() {
+        let mut wars = json!({"own_surrender_progress":0.1,"own_surrender_progress_limit":0.8,
+            "wars":[{"enemy_tag_id":7,"enemy_surrender_progress":0.0,"enemy_surrender_progress_limit":0.8},
+                    {"enemy_tag_id":9,"enemy_surrender_progress":null,"enemy_surrender_progress_reason":"not_read"}]});
+        let reply = json!({"ok":true,"player":{"progress":12000,"limit":80000},
+            "countries":[{"tag_id":7,"live":true,"progress":25000,"limit":30000},{"tag_id":9,"live":false,"progress":0,"limit":0}]});
+        apply_surrender(&mut wars, &reply);
+        assert_eq!(wars["own_surrender_progress"], json!(0.12));
+        let fra = &wars["wars"][0];
+        assert_eq!(fra["enemy_surrender_progress"], json!(0.25));
+        assert_eq!(fra["enemy_surrender_progress_limit"], json!(0.3));
+        assert_eq!(fra["enemy_surrender_progress_limit_formula"], json!(0.8));
+        assert_eq!(
+            fra["enemy_surrender_progress_basis"],
+            json!(SURRENDER_SOURCE)
+        );
+        // a country the module did not find keeps the formula's answer
+        assert_eq!(
+            wars["wars"][1]["enemy_surrender_progress_reason"],
+            json!("not_read")
+        );
     }
 
     #[test]

@@ -2042,6 +2042,7 @@ mod tests {
             transfer_base_id: 0,
             attached_army: None,
             range_km: None,
+            reinforce_rule: None,
         }
     }
     fn fixture() -> (Vec<Base>, Vec<Wing>) {

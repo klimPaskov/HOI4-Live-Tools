@@ -84,6 +84,12 @@
 //!                               unknown otherwise (done before the run or not visible) readable
 //!   stock:<equipment>           pieces in store beyond what the own divisions lack: hoi4_stockpile
 //!                               cover_after_shortfall of the archetype (or variant) row  readable
+//!   resource:<name>             strategic resource balance per day (oil, aluminium, rubber, tungsten,
+//!                               steel, chromium, coal): hoi4_resources resources.<name>.balance
+//!                               (available for production - needed by the lines; < 0 is short) readable
+//!   air_room:<region>           free aircraft room of the own air bases in strategic region <id>:
+//!                               hoi4_air air_bases[] with region.id, sum of free (capacity -
+//!                               aircraft stationed); 0 when the region has no own base  readable
 //!   var:<name>                  unknown: no tool reads scenario variables (audit W1-18)
 //!   bop:<id>                    hoi4_country_status balances_of_power[].value of the balance
 //!                               whose id is <id> (-1..1); an inactive balance is unknown
@@ -257,6 +263,8 @@ const ATOMS: &[(&str, Kind, bool)] = &[
     ("xp", Kind::Number, true),
     ("stockpile_days", Kind::Number, true),
     ("stock", Kind::Number, true),
+    ("resource", Kind::Number, true),
+    ("air_room", Kind::Number, true),
     ("divisions", Kind::Number, true),
     ("mastery", Kind::Number, true),
     ("banked_mastery", Kind::Number, true),
@@ -1442,6 +1450,34 @@ fn reading(atom: &Atom, ctx: &mut Ctx) -> Read<Reading> {
                 .ok_or("hoi4_stockpile unreadable")?;
             spare_stock(read, arg).map(Reading::Number)
         }
+        "resource" => {
+            if arg.is_empty() {
+                return Err("resource needs a resource name (oil, rubber, ...)".into());
+            }
+            let read = ctx
+                .read("hoi4_resources", &json!({}))
+                .ok_or("hoi4_resources unreadable")?;
+            num(
+                read["resources"][arg]["balance"].as_f64(),
+                &format!("hoi4_resources lists no balance for {arg}"),
+            )
+        }
+        "air_room" => {
+            let id = id_arg(atom)?;
+            let read = ctx
+                .read("hoi4_air", &json!({}))
+                .ok_or("hoi4_air unreadable")?;
+            let bases = read["air_bases"]
+                .as_array()
+                .ok_or("hoi4_air lists no air bases")?;
+            Ok(Reading::Number(
+                bases
+                    .iter()
+                    .filter(|b| b["region"]["id"].as_i64() == Some(id))
+                    .filter_map(|b| b["free"].as_f64())
+                    .sum(),
+            ))
+        }
         "var" => Err("no tool reads scenario variables (audit W1-18)".into()),
         "bop" => {
             let read = ctx
@@ -1932,6 +1968,25 @@ mod tests {
             eval(&f, json!("stock:artillery_equipment > 0")),
             Truth::Unknown
         );
+    }
+
+    #[test]
+    fn resource_balance_and_air_room_are_read() {
+        let mut f = game();
+        f.replies.insert(
+            "hoi4_resources",
+            json!({"resources": {"rubber": {"balance": -48.0}, "oil": {"balance": 12.0}}}),
+        );
+        f.replies.insert(
+            "hoi4_air",
+            json!({"air_bases": [{"region": {"id": 208}, "free": 300}, {"region": {"id": 208}, "free": 100},
+                                  {"region": {"id": 5}, "free": 900}]}),
+        );
+        assert_eq!(eval(&f, json!("resource:rubber < 0")), Truth::True);
+        assert_eq!(eval(&f, json!("resource:oil >= 10")), Truth::True);
+        assert_eq!(eval(&f, json!("resource:coal > 0")), Truth::Unknown);
+        assert_eq!(eval(&f, json!("air_room:208 >= 400")), Truth::True);
+        assert_eq!(eval(&f, json!("air_room:7 > 0")), Truth::False);
     }
 
     #[test]

@@ -36,6 +36,8 @@ r = ch.call('post', cmd='production.add_factories', objs=''); check('stage 2: em
 r = ch.call('post', cmd='production.add_factories', objs=','.join(['0x1'] * 33), vals='1'); check('stage 2: more than 32 objects refused', 'objs' in r.get('error', ''))
 r = ch.call('post', cmd='production.add_factories', objs='0x1,0x2,0x3', vals='1,2,3'); check('stage 2: a batch of three posted', r['ok'] and r['posted'] == 3)
 r = ch.call('post', cmd='production.add_factories', objs='0x4', vals='1'); check('stage 2: a second request inside 50 ms rate-limited', 'rate limit' in r.get('error', ''))
+r = ch.call('post', cmd='production.add_factories', objs='0x4', vals='1', flag=2); check('stage 2: a check (flag 2, nothing posted) has its own budget: the posts\' spacing does not refuse it (live F82)', 'rate limit' not in r.get('error', ''))
+r = ch.call('post', cmd='production.add_factories', objs='0x4', vals='1', flag=2); check('stage 2: a second check inside 50 ms rate-limited by the checks\' own spacing', 'rate limit' in r.get('error', '') and 'check' in r.get('error', ''))
 time.sleep(0.06)
 r = ch.call('post', cmd='production.add_factories', objs='0x1,0xbad', vals='1,1'); check('stage 2: a foreign object refused, reported per object', r['ok'] is False and r['refused'] == 1)
 time.sleep(0.06)
