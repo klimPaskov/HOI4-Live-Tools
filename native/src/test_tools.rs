@@ -49,10 +49,10 @@ pub fn handles(name: &str) -> bool {
 /// offensive attaches (test mode only; a read of the player's own orders, no input).
 pub const PLAN_PROBE: &str = "hoi4_plan_probe";
 
-const NOTE: &str = "Testing tool: open in a testing session (the default); in a campaign it is allowed on your explicit request and marks the run (hoi4_session). Campaign automation never calls it.";
+const NOTE: &str = "Testing tool: open in a testing session (the default); in a campaign (fair or meta) it is refused (test_tool_not_in_campaign) and changes nothing. Campaign automation never calls it.";
 
-/// Every testing tool, each flagged in its MCP `_meta` (`hoi4_live/test_tool`: "marking" when a
-/// campaign use marks the run, "reading" for pure reads) so a client sees it without parsing text.
+/// Every testing tool, each flagged in its MCP `_meta` (`hoi4_live/test_tool`: "marking" for the
+/// tools a campaign refuses, "reading" for pure reads) so a client sees it without parsing text.
 pub fn tools() -> Vec<Value> {
     let mut list = described();
     for t in &mut list {

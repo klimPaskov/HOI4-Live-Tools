@@ -72,7 +72,7 @@ doctor prints both commands. Requirements per system, manual install and every c
 
 Every session starts in **testing mode**, the default: every tool is open, the console and the other test tools
 included, and no FAIR or META rule is checked. Your client passes nothing to get it. The rules switch on only when a
-campaign is started from a plan; a test tool used in a campaign marks the run instead of being refused.
+campaign is started from a plan; in a campaign every test tool is refused and changes nothing.
 
 - **Windows** (the Python server, registered as `hoi4-live`): ask your agent, for example:
 

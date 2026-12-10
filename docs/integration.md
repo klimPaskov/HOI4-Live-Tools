@@ -72,8 +72,8 @@ program under `%LOCALAPPDATA%` and the client registrations are external tool st
 **Testing mode is the default** (since 1.5.0-beta.2): every session starts as a testing session, with the console,
 effect, event and other test tools open and no FAIR or META rule checked. A client or the bootstrap passes nothing
 for it. Do not set `HOI4_LIVE_MODE=test` any more (1.4.2 needed it); `HOI4_LIVE_MODE=campaign` (Python server) or a
-standing plan in the run folder (native runtime) starts a campaign, in which a test tool marks the run instead of
-being refused. A client can tell the test tools apart by `_meta["hoi4_live/test_tool"]` (`"marking"` or
+standing plan in the run folder (native runtime) starts a campaign, in which every test tool is refused
+(`test_tool_not_in_campaign`) and changes nothing. A client can tell the test tools apart by `_meta["hoi4_live/test_tool"]` (`"marking"` or
 `"reading"`) in the native runtime's `tools/list`.
 
 The `hoi4-live-playtest` skill is the generic operating guide for the tools: the checks before the first call, the
