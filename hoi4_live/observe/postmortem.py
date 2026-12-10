@@ -6,11 +6,11 @@ reads the run's records (never edits them) and writes into OUT:
 
   monitor/            the monitor replayed over the run with the current code (issues.jsonl,
                       escalations, lessons_refused.jsonl), a fresh lesson store in monitor/learned
-  replay/             the replay-gate fixtures: seat C's extract_replay.py (SCRIPT, or the
+  replay/             the replay-gate fixtures: the replay extraction script (SCRIPT, or the
                       HOI4_EXTRACT_REPLAY variable) called on every snapshot date of the run
   analytics.sqlite    the run imported into an analytics store (hoi4_live.analytics.import_run)
   FAULTS.json         every fault row (issues the replay opened, executor orders not applied or
-                      diverged, refused player calls) classed C1..C13 (W/c8/b-evidence/CLASSES.md)
+                      diverged, refused player calls) classed C1..C13 (CODE_CLASS below)
   LESSONS.json        the lessons the replay admitted and the closes it refused, with causes
   FINDINGS.json       what a reader should meet first, most severe first: how the run ended (the harness
                       cause and its class), own states lost during the run (and the warning that came
@@ -54,7 +54,7 @@ CLASS_NAMES = {
     "C13": "Player tool contract",
 }
 
-# issue codes by class (the members of CLASSES.md, plus the classes added since)
+# issue codes by class C1..C13
 CODE_CLASS = {
     "C1": ("own_state_enemy_held", "threatened_state_undefended", "front_without_divisions", "army_without_order",
            "armies_idle_at_war", "order_not_executing",
@@ -483,7 +483,7 @@ def main(argv=None):
     ap.add_argument("run", help="the finished run folder (read only)")
     ap.add_argument("out", help="a new folder for the post-mortem")
     ap.add_argument("--base-plan", help="the plan the run started from (default RUN/plan.json)")
-    ap.add_argument("--extract", help="seat C's extract_replay.py (default: HOI4_EXTRACT_REPLAY)")
+    ap.add_argument("--extract", help="the replay extraction script (default: HOI4_EXTRACT_REPLAY)")
     a = ap.parse_args(argv)
     if os.path.abspath(a.out).startswith(os.path.abspath(a.run) + os.sep):
         ap.error("OUT must be outside the run folder (the run's records are read only)")
