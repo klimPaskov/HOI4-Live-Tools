@@ -886,8 +886,8 @@ mod gate {
     fn t1_a_threatened_undefended_own_state_gets_a_land_order_and_air_within_two_days() {
         let (m, lines, _) = ticks_filled(
             "1939.09.09.14",
-            // one own state an order (A's grouping is gate A's own test)
-            &|m| m.plan["obliged"]["group_states"] = json!(1),
+            // (the live grouping: group_states as the plan says, 8 by default; GATES AUDIT 10 Dec)
+            &|_m| {},
             WINDOW,
             EVERY,
         );
@@ -917,8 +917,7 @@ mod gate {
     #[test]
     fn t2_enemy_held_own_states_get_an_attacking_order() {
         let mut m = load("1939.09.18.04");
-        // one own state an order (A's grouping is gate A's own test)
-        m.plan["obliged"]["group_states"] = json!(1);
+        // (the live grouping: group_states as the plan says, 8 by default; GATES AUDIT 10 Dec)
         let (lines, _) = m.ticks(WINDOW, EVERY);
         for (state_id, id) in [(188, "I0236"), (763, "I0248")] {
             let moves = m
@@ -1076,8 +1075,7 @@ mod gate {
     #[test]
     fn t4_every_threatened_undefended_state_is_covered_and_held_states_get_attacking_orders() {
         let mut m = load("1939.12.08.13");
-        // one own state an order (A's grouping is gate A's own test)
-        m.plan["obliged"]["group_states"] = json!(1);
+        // (the live grouping: group_states as the plan says, 8 by default; GATES AUDIT 10 Dec)
         // the ration and the urgency at the hour the duties act (the choice window is T14's)
         m.plan["obliged"]["choice_hours"] = json!(0);
         let open = undefended(&m.snap);
@@ -1095,7 +1093,10 @@ mod gate {
             errors.join("\n"),
             m.acts_said()
         );
-        // every covered state has its own army (one army is not counted twice)
+        // GATES AUDIT (coordinator 9, 10 Dec: the live setup, group_states 8, not 1): one order
+        // covers a group of up to group_states states, so the covering armies are at least the
+        // groups the nine need, never one army for everything
+        let per_group = plan_oblige::group_states(&m.plan).max(1);
         let mut armies: Vec<String> = open
             .iter()
             .filter_map(|s| {
@@ -1106,7 +1107,11 @@ mod gate {
             .collect();
         armies.sort();
         armies.dedup();
-        assert_eq!(armies.len(), open.len(), "{armies:?}");
+        assert!(
+            armies.len() >= open.len().div_ceil(per_group) && armies.len() > 1,
+            "{armies:?} for {} states, {per_group} a group",
+            open.len()
+        );
         // the held states: an attacking order each (redesign A: a move into it, or an
         // offensive into it after a front), those on or beside the capital's land (66, 68)
         // before the East Prussian enclave (188, 763, 5: no own neighbour on the capital's land
@@ -1141,8 +1146,7 @@ mod gate {
     #[test]
     fn t5_own_soil_is_answered_by_free_or_released_armies_never_by_owned_ones() {
         let mut m = load("1940.03.07.12");
-        // one own state an order (A's grouping is gate A's own test)
-        m.plan["obliged"]["group_states"] = json!(1);
+        // (the live grouping: group_states as the plan says, 8 by default; GATES AUDIT 10 Dec)
         // the ration and the urgency at the hour the duties act (the choice window is T14's)
         m.plan["obliged"]["choice_hours"] = json!(0);
         // the operation keeps its armies (the plan holds it): since round 5 the abort rule
@@ -1451,8 +1455,7 @@ mod gate {
     #[test]
     fn t7_the_wake_carries_the_duties_first_and_they_survive_the_cap() {
         let mut m = load("1939.12.08.13");
-        // one own state an order (A's grouping is gate A's own test)
-        m.plan["obliged"]["group_states"] = json!(1);
+        // (the live grouping: group_states as the plan says, 8 by default; GATES AUDIT 10 Dec)
         // the choice window whole (D cuts it to the deadline's slack; these issues are old)
         m.plan["obliged"]["deadline_days"] = json!({"high": 400});
         // the old composer's monitor rows: no own-soil duty in them
@@ -1581,9 +1584,8 @@ mod gate {
     #[test]
     fn t14_own_soil_runs_its_default_at_once_and_wakes_with_the_alternatives() {
         let base = || {
-            let mut m = load("1939.12.08.13");
-            // one own state an order (A's grouping is gate A's own test)
-            m.plan["obliged"]["group_states"] = json!(1);
+            let m = load("1939.12.08.13");
+            // (the live grouping: group_states as the plan says, 8 by default; GATES AUDIT 10 Dec)
             m
         };
         let mut m = base();
@@ -1763,9 +1765,8 @@ mod gate {
     #[test]
     fn t16_the_executors_memory_survives_a_restart() {
         let base = || {
-            let mut m = load("1939.12.08.13");
-            // one own state an order (A's grouping is gate A's own test)
-            m.plan["obliged"]["group_states"] = json!(1);
+            let m = load("1939.12.08.13");
+            // (the live grouping: group_states as the plan says, 8 by default; GATES AUDIT 10 Dec)
             m
         };
         let mut m = base();
@@ -2350,7 +2351,6 @@ mod gate {
     #[test]
     fn s6_choices_wake_are_checked_and_are_cleared_when_answered() {
         let setup = |m: &mut Moment| {
-            m.plan["obliged"]["group_states"] = json!(1);
             m.plan["obliged"]["deadline_days"] = json!({"high": 400});
         };
         // D11: the defaults of the first tick, each with a wake of its own (what was done and
@@ -2456,8 +2456,7 @@ mod gate {
         }
         assert!(checked >= 10, "{checked}");
         let mut m = load("1939.12.08.13");
-        // one own state an order (A's grouping is gate A's own test)
-        m.plan["obliged"]["group_states"] = json!(1);
+        // (the live grouping: group_states as the plan says, 8 by default; GATES AUDIT 10 Dec)
         let rows: Vec<(String, String)> = m
             .state
             .issues
@@ -3876,7 +3875,6 @@ mod gate {
     /// The w16 moment with the province graph and a fresh executor's war flag.
     fn w16_setup(m: &mut Moment) {
         l0d_setup(m);
-        m.state.war_active = false;
     }
 
     /// Sets the `hoi4_wars` rows' enemy count of `state` in every recorded read.
@@ -4397,14 +4395,21 @@ mod gate {
     }
 
     fn w18_setup(m: &mut Moment) {
-        m.state.war_active = false;
         // as live: the orders are answered with the server's own samples (coordinator 9, 07:47)
         m.tools.as_live.set(true);
-        // the F36 to F39 tests measure the strike's sizing and effect onto the victory point
-        // itself: no staging (F40 a's tests stage)
+    }
+
+    /// `w18_setup` with the strike sent onto the victory point itself: no staging, no sizing by
+    /// the battle, no containment. GATES AUDIT (coordinator 9, 10 Dec: the live setup is the
+    /// default, with the reason where a bed differs): the F36 sizing gates and the not-moved
+    /// re-send measure the strike's own size and moves onto 6332, which staging (moves onto the
+    /// entry provinces), battle sizing (the battle's room, not the 2:1 need) and screens (taken
+    /// before the strike) would each change; staging, sizing and containment have gates of
+    /// their own (F40 a, F43, F49, containment_*).
+    fn w18_unstaged(m: &mut Moment) {
+        w18_setup(m);
         m.plan["obliged"]["staging_hours"] = json!(0);
         m.plan["obliged"]["size_by_battle"] = json!(false);
-        // nor its containment (F49's tests contain)
         m.plan["obliged"]["screen_per_state"] = json!(0);
     }
 
@@ -6237,7 +6242,9 @@ mod gate {
         let (m, _, _) = ticks_filled(
             W18B,
             &|m: &mut Moment| {
-                w18_setup(m);
+                // (the strike must want every division, at 2:1 on the 12 counted: battle sizing
+                // would take 10 and leave the rest for any reason, screen or none)
+                w18_unstaged(m);
                 m.plan["obliged"]["screen_per_state"] = Value::Null;
                 m.plan["obliged"]["holding_share"] = json!(0.0);
                 day(m, W18B, "d1");
@@ -6287,7 +6294,7 @@ mod gate {
         let (mut m, _, _) = ticks_filled(
             W18B,
             &|m: &mut Moment| {
-                w18_setup(m);
+                w18_unstaged(m);
                 day(m, W18B, "d1");
             },
             0,
@@ -6402,7 +6409,7 @@ mod gate {
             let (m, _, _) = ticks_filled(
                 W18B,
                 &|m: &mut Moment| {
-                    w18_setup(m);
+                    w18_unstaged(m);
                     day(m, W18B, "d1");
                     reach_763(m);
                     if half {
@@ -6443,7 +6450,7 @@ mod gate {
         let (mut m, _, _) = ticks_filled(
             W18B,
             &|m: &mut Moment| {
-                w18_setup(m);
+                w18_unstaged(m);
                 day(m, W18B, "d1");
                 reach_763(m);
             },
@@ -6498,7 +6505,7 @@ mod gate {
         let (m, _, _) = ticks_filled(
             W18B,
             &|m: &mut Moment| {
-                w18_setup(m);
+                w18_unstaged(m);
                 day(m, W18B, "d1");
                 let reach = read_json(&fixture(W18B, "day/w19b_reach_763.json"));
                 m.tools
@@ -6915,7 +6922,7 @@ mod gate {
         let (m, _, _) = ticks_filled(
             W18B,
             &|m: &mut Moment| {
-                w18_setup(m);
+                w18_unstaged(m);
                 day(m, W18B, "d1");
                 m.tools.answers.borrow_mut().insert(
                     "hoi4_army_move".into(),
