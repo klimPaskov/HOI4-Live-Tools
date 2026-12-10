@@ -25115,6 +25115,7 @@ static PLAN_WRITE: std::sync::Mutex<()> = std::sync::Mutex::new(());
 /// `merge_plan` with `PLAN_WRITE` already held.
 fn merge_plan_locked(path: &Path, changes: &Map<String, Value>) -> Result<Value> {
     let mut plan = read_plan(path)?;
+    let before = path.is_file().then(|| plan.clone());
     let object = plan
         .as_object_mut()
         .ok_or_else(|| Error::new("invalid_plan", "plan.json must hold an object"))?;
@@ -25125,6 +25126,8 @@ fn merge_plan_locked(path: &Path, changes: &Map<String, Value>) -> Result<Value>
             object.insert(key.clone(), value.clone());
         }
     }
+    // review 1210 finding 1: no plan write changes the session's mode (play/testing/campaign, fair/meta)
+    crate::session_mode::check_plan_change(before.as_ref(), &plan)?;
     let temporary = path.with_extension("json.tmp");
     std::fs::write(
         &temporary,

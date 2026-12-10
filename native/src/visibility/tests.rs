@@ -17,11 +17,22 @@ fn every_declared_tool_has_a_class() {
                 continue;
             }
             let text = std::fs::read_to_string(&p).unwrap();
-            for (i, _) in text.match_indices("\"name\":\"hoi4_") {
-                let rest = &text[i + 8..];
-                let end = rest.find('"').unwrap();
-                if rest[end..].starts_with("\",\"description\"") {
-                    names.insert(rest[..end].to_string());
+            // review 1210 finding 7: `"name": "hoi4_…"` with any spacing, followed by a description
+            for (i, _) in text.match_indices("\"name\"") {
+                let rest = text[i + 6..].trim_start();
+                let Some(rest) = rest.strip_prefix(':') else {
+                    continue;
+                };
+                let Some(rest) = rest.trim_start().strip_prefix("\"hoi4_") else {
+                    continue;
+                };
+                let Some(end) = rest.find('"') else {
+                    continue;
+                };
+                let after = rest[end + 1..].trim_start();
+                let after = after.strip_prefix(',').unwrap_or("").trim_start();
+                if after.starts_with("\"description\"") {
+                    names.insert(format!("hoi4_{}", &rest[..end]));
                 }
             }
             for line in text.lines() {
@@ -50,6 +61,24 @@ fn every_declared_tool_has_a_class() {
         assert!(seen.insert(*t), "{t} listed twice");
     }
     assert!(names.len() >= 190, "the scan found {} tools", names.len());
+}
+
+/// Review 1210 finding 7: every tool of the offline catalogue (common, macOS and test tools) has a class.
+#[test]
+fn every_listed_tool_has_a_class() {
+    let list = crate::protocol::list_tools_offline();
+    let missing: Vec<String> = list["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|t| t["name"].as_str())
+        .filter(|n| class_of(n).is_none() && !crate::analytics_bridge::is_analytics(n))
+        .map(String::from)
+        .collect();
+    assert!(
+        missing.is_empty(),
+        "listed tools without a class: {missing:?}"
+    );
 }
 
 #[test]

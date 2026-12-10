@@ -15,6 +15,7 @@
     python -m hoi4_live.analytics modlog --log GAME_LOG --map MAP.json --out DIR [--saves FOLDER] [--run-name N] [--harness RECORD.json]
                                          (mod metric lines -> store, save evidence, report.html and CSVs in DIR)
     python -m hoi4_live.analytics saves --store DB --session N --folder FOLDER [--omni]
+    python -m hoi4_live.analytics evidence --store DB --run RUN_NAME [--folder F] [--postmortem P] [--checks MD --column C]
 
 The role comes from HOI4_ANALYTICS_ROLE (default analyst)."""
 
@@ -24,7 +25,7 @@ import sys
 
 from . import anomalies, compare as compare_mod, experiment, gamehour, registry, report
 from .export import export_csv
-from .importers import game_log, import_run, saves as saves_mod
+from .importers import evidence as evidence_mod, game_log, import_run, saves as saves_mod
 from .query import AGGS, STEPS, get_series, list_metrics, query_events
 from .store import open_omni, open_store
 
@@ -118,6 +119,14 @@ def build_parser():
     v.add_argument("--session", type=int, required=True)
     v.add_argument("--folder", required=True)
     v.add_argument("--omni", action="store_true", help="the session is in the omni partition beside --store")
+
+    ev = sub.add_parser("evidence", help="add an evidence folder, a post-mortem and a check-table column to a session")
+    ev.add_argument("--store", required=True)
+    ev.add_argument("--run", required=True, help="the session's run name")
+    ev.add_argument("--folder", help="evidence folder: control/*.json, driver.out, rlaunch.out")
+    ev.add_argument("--postmortem", help="post-mortem folder: FINDINGS.json, FAULTS.json, LESSONS.json")
+    ev.add_argument("--checks", help="markdown check table (one column per run)")
+    ev.add_argument("--column", help="the run's column (the header cell's first word)")
     return p
 
 
@@ -184,6 +193,11 @@ def run(argv=None):
             return report.build(conn, args.out, session=args.session)
         if args.cmd == "saves":
             return saves_mod.record_saves(conn, args.session, args.folder)
+        if args.cmd == "evidence":
+            row = conn.execute("SELECT id FROM session WHERE run_name=? ORDER BY id DESC", (args.run,)).fetchone()
+            if row is None:
+                raise KeyError("no session named %s" % args.run)
+            return evidence_mod.import_evidence(conn, row[0], args.folder, args.postmortem, args.checks, args.column)
         if args.cmd == "export-csv":
             out = export_csv(conn, args.out, args.metric, entity_keys=args.entity, session=args.session)
             out["path"] = args.out

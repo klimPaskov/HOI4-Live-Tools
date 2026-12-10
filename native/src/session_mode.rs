@@ -43,6 +43,9 @@ pub const MARKING_TOOLS: &[&str] = &[
 /// Test tools that run other test tools (the test-plan runner, `hoi4_test`): refused in PLAY and to automation like
 /// a marking tool, never a mark of their own (each step they take is a tool call with its own guard and mark).
 pub const RUNNING_TOOLS: &[&str] = &["hoi4_test"];
+/// Test tools that write a marked COPY of a game file (`hoi4_save_edit`, LT-3): refused in PLAY, to automation and in
+/// a CAMPAIGN (never in a fair campaign); only a testing session may call them.
+pub const COPY_TOOLS: &[&str] = &["hoi4_save_edit"];
 /// Test tools that only read (logs, screenshots): allowed in every session, never a mark.
 pub const READING_TOOLS: &[&str] = &["hoi4_logs", "hoi4_screenshot"];
 /// The mark file in the run directory.
@@ -147,6 +150,76 @@ fn log_once(source: &'static str, directory: Option<&Path>) {
         {
             let _ = writeln!(f, "{line}");
         }
+        mark_testing(d, source);
+    }
+}
+
+/// Review 1210 finding 1/2: time spent in TESTING marks the run directory for good (one `testing_session` line in
+/// test_marks.jsonl), so a later campaign in the same directory is never a clean run.
+pub const TESTING_MARK: &str = "testing_session";
+
+fn mark_testing(directory: &Path, source: &str) {
+    if !directory.is_dir() || marks(directory).iter().any(|m| m["tool"] == TESTING_MARK) {
+        return;
+    }
+    let mark = json!({
+        "tool": TESTING_MARK,
+        "unix_ms": std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_millis() as u64)
+            .unwrap_or(0),
+        "game_date": null,
+        "rules": null,
+        "request": {"source": source},
+    });
+    let _ = append(directory, &mark);
+}
+
+/// Review 1210 finding 1: a run directory that has been a campaign stays one (this file is written the first time
+/// the session reads as a campaign; it is never removed by the runtime).
+pub const CAMPAIGN_LATCH: &str = "campaign_latch.json";
+
+fn latched(directory: Option<&Path>) -> bool {
+    directory.is_some_and(|d| d.join(CAMPAIGN_LATCH).is_file())
+}
+
+fn latch(directory: Option<&Path>, rules: Option<&'static str>) {
+    let Some(d) = directory.filter(|d| d.is_dir()) else {
+        return;
+    };
+    let path = d.join(CAMPAIGN_LATCH);
+    if path.is_file() {
+        return;
+    }
+    let _ = std::fs::write(
+        &path,
+        json!({"campaign": true, "rules": rules, "unix_ms": std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0)})
+        .to_string(),
+    );
+}
+
+/// Review 1210 finding 1: a plan write that changes the session's kind or rules is refused, and so is a new plan
+/// that would make the session a testing one. The mode is decided at the session's start by what the playing
+/// agent cannot write (the environment, test_mode.json, the plan the operator started with).
+pub fn check_plan_change(before: Option<&Value>, after: &Value) -> Result<()> {
+    let old = before.map(|b| of_plan(Some(b)));
+    let new = of_plan(Some(after));
+    match old {
+        None if new.0 == Kind::Testing => Err(Error::new(
+            "mode_change_refused",
+            "a new plan may not declare the testing mode: test mode is switched on by the operator \
+             (HOI4_TEST_MODE, test_mode.json), never by a plan write; nothing was written",
+        )),
+        Some(o) if o != new => Err(Error::new(
+            "mode_change_refused",
+            format!(
+                "the plan's mode is fixed for the session ({:?} {:?}); this change would make it {:?} {:?}; \
+                 nothing was written",
+                o.0, o.1, new.0, new.1
+            ),
+        )),
+        _ => Ok(()),
     }
 }
 
@@ -207,16 +280,32 @@ pub fn of(plan_path: Option<&Path>) -> Session {
     let Some(path) = plan_path else {
         return no_plan(None);
     };
+    let directory = path.parent();
     if !path.is_file() {
+        if latched(directory) {
+            return Session {
+                kind: Kind::Campaign,
+                rules: Some("fair"),
+                plan: None,
+                test_source: None,
+            };
+        }
         return no_plan(Some(path));
     }
     let parsed = std::fs::read(path)
         .ok()
         .and_then(|b| serde_json::from_slice::<Value>(&b).ok());
-    let (kind, rules) = match parsed.as_ref() {
+    let (mut kind, mut rules) = match parsed.as_ref() {
         Some(plan) if plan.is_object() => of_plan(Some(plan)),
         _ => (Kind::Campaign, Some("fair")),
     };
+    if kind == Kind::Campaign {
+        latch(directory, rules);
+    } else if latched(directory) {
+        // a run directory that has been a campaign never reads as testing again
+        kind = Kind::Campaign;
+        rules = Some("fair");
+    }
     let test_source = (kind == Kind::Testing).then_some("plan mode test");
     if let Some(src) = test_source {
         log_once(src, path.parent());
@@ -273,7 +362,8 @@ pub fn guard_test_tool(
         ));
     }
     let runner = RUNNING_TOOLS.contains(&name);
-    if !MARKING_TOOLS.contains(&name) && !runner {
+    let copier = COPY_TOOLS.contains(&name);
+    if !MARKING_TOOLS.contains(&name) && !runner && !copier {
         return Ok(None);
     }
     let session = of(plan_path);
@@ -284,6 +374,15 @@ pub fn guard_test_tool(
                 "{name} is a test tool and this session is PLAY (no standing plan, test mode off); \
                  switch test mode on with {TEST_MODE_ENV}=1 or \"{TEST_MODE_KEY}\": true in the run \
                  directory's {SESSION_CONFIG}; nothing was sent"
+            ),
+        ));
+    }
+    if copier && session.kind == Kind::Campaign {
+        return Err(Error::new(
+            "test_tool_not_in_campaign",
+            format!(
+                "{name} edits a copy of a save for a test setup: never in a campaign (fair or meta); \
+                 use a testing session; nothing was written"
             ),
         ));
     }
@@ -317,6 +416,11 @@ fn summary(args: &Value) -> Value {
         o.remove("lease_token");
     }
     v
+}
+
+/// One run mark written by another module (save_edit.rs: an edited save was loaded).
+pub fn append_mark(directory: &Path, mark: &Value) -> Result<()> {
+    append(directory, mark)
 }
 
 fn append(directory: &Path, mark: &Value) -> Result<()> {
@@ -354,6 +458,8 @@ pub fn marks(directory: &Path) -> Vec<Value> {
 /// `hoi4_session`: the session kind, its rules and the run's marks.
 pub fn status(directory: Option<&Path>, plan_path: Option<&Path>) -> Value {
     let session = of(plan_path);
+    // an edited save loaded in this run writes its run mark first (save_edit.rs)
+    let edited = directory.and_then(crate::save_edit::loaded_edited);
     let marks = directory.map(marks).unwrap_or_default();
     let kind = match session.kind {
         Kind::Play => "play",
@@ -371,10 +477,11 @@ pub fn status(directory: Option<&Path>, plan_path: Option<&Path>) -> Value {
         },
         "test_mode": {"on": session.kind == Kind::Testing, "source": session.test_source,
             "switch": {"env": TEST_MODE_ENV, "config": format!("<run dir>/{SESSION_CONFIG} {{\"{TEST_MODE_KEY}\": true}}"), "plan": "mode \"test\""}},
-        "test_tools": {"marking": MARKING_TOOLS, "reading": READING_TOOLS},
+        "test_tools": {"marking": MARKING_TOOLS, "reading": READING_TOOLS, "copying": COPY_TOOLS},
         // a clean FAIR/META run is a campaign's property: null (not applicable) in testing
         "clean_run": (session.kind == Kind::Campaign).then_some(marks.is_empty()),
         "marked": !marks.is_empty(),
+        "edited_save": edited.map(|m| m["request"]["loaded_edited_save"].clone()),
         "marks": marks,
         "how_a_campaign_starts": "a standing plan in the run directory (hoi4_plan or hoi4-live play); a plan with mode \"test\" is a testing session",
     })
@@ -406,6 +513,9 @@ pub fn probe_automation() -> Value {
 pub fn tool() -> Value {
     json!({"name":"hoi4_session","description":"Which kind of session this is. PLAY (the default: no standing plan and test mode off): ordinary actions work, observation shows only what the player's own interface shows (other countries' hidden state is refused or reduced with reason hidden_by_fog), the console-style test tools refuse (test_mode_required), no FAIR/META rule is checked. TESTING (switched on explicitly: HOI4_TEST_MODE=1, \"test_mode\": true in the run directory's session.json, or a plan with mode \"test\"): every tool and every observation is open, the console and the other test tools included, and no FAIR/META rule is checked. CAMPAIGN (a standing plan exists: hoi4_plan or hoi4-live play): the plan's rules (FAIR unless it says meta) are checked on every action; the test tools stay allowed on your explicit request but each use marks the run (test_marks.jsonl in the run directory: tool, time, game date, command) and a marked run is never a clean FAIR/META run. Returns session, rules, plan, test_mode (on, source, the switches), clean_run (null outside a campaign) and the marks. probe_automation:true instead runs the test-tool guard inside the automation scope the executor uses and returns its refusal (test_tool_not_for_automation): proof that campaign automation cannot reach a test tool; it changes nothing. Pure read.","inputSchema":{"type":"object","properties":{"probe_automation":{"type":"boolean"}},"additionalProperties":false},"annotations":{"readOnlyHint":true}})
 }
+
+#[cfg(test)]
+mod review_tests;
 
 #[cfg(test)]
 mod tests {
@@ -476,8 +586,13 @@ mod tests {
         assert_eq!((s.kind, s.rules), (Kind::Campaign, Some("fair")));
         std::fs::write(&plan, r#"{"_meta":{"mode":"META"}}"#).unwrap();
         assert_eq!(of(Some(&plan)).rules, Some("meta"));
+        // a directory that has been a campaign stays one (review 1210 finding 1): a test plan in a fresh one
         std::fs::write(&plan, r#"{"run_spec":{"mode":"test"}}"#).unwrap();
-        let t = of(Some(&plan));
+        assert_eq!(of(Some(&plan)).kind, Kind::Campaign);
+        let fresh = dir("kind_fresh");
+        let tplan = fresh.join("plan.json");
+        std::fs::write(&tplan, r#"{"run_spec":{"mode":"test"}}"#).unwrap();
+        let t = of(Some(&tplan));
         assert_eq!(
             (t.kind, t.test_source),
             (Kind::Testing, Some("plan mode test"))
@@ -507,7 +622,10 @@ mod tests {
                 .unwrap()
                 .is_none()
         );
-        assert!(marks(&d).is_empty());
+        // testing marks the directory once (review 1210 finding 2), and nothing else
+        let tm = marks(&d);
+        assert_eq!(tm.len(), 1);
+        assert_eq!(tm[0]["tool"], TESTING_MARK);
         std::fs::write(&plan, r#"{"_meta":{"tag":"GER"}}"#).unwrap();
         assert!(
             guard_test_tool("hoi4_logs", &json!({}), &d, Some(&plan), None)
@@ -525,15 +643,19 @@ mod tests {
         .unwrap();
         assert_eq!(m["mark"]["tool"], "hoi4_console");
         let all = marks(&d);
-        assert_eq!(all.len(), 1);
-        assert_eq!(all[0]["game_date"], "1936.1.2.3");
-        assert!(all[0]["request"].get("lease_token").is_none());
+        assert_eq!(all.len(), 2);
+        assert_eq!(all[1]["game_date"], "1936.1.2.3");
+        assert!(all[1]["request"].get("lease_token").is_none());
         let s = status(Some(&d), Some(&plan));
         assert_eq!(s["session"], "campaign");
         assert_eq!(s["clean_run"], false);
-        // testing: no claim about a clean run either way
+        // the directory was a campaign: removing the plan does not make it testing again
         std::fs::remove_file(&plan).unwrap();
-        let t = status(Some(&d), Some(&plan));
+        assert_eq!(status(Some(&d), Some(&plan))["session"], "campaign");
+        // testing in a fresh directory: no claim about a clean run either way
+        let f = dir("mark_fresh");
+        std::fs::write(f.join(SESSION_CONFIG), r#"{"test_mode": true}"#).unwrap();
+        let t = status(Some(&f), Some(&f.join("plan.json")));
         assert_eq!(t["session"], "testing");
         assert_eq!(t["test_mode"]["source"], "config session.json test_mode");
         assert!(t["clean_run"].is_null());
@@ -598,7 +720,7 @@ mod tests {
             guard_test_tool("hoi4_test", &json!({"op": "run"}), &d, Some(&plan), None).unwrap(),
             None
         );
-        assert!(!d.join(MARK_FILE).exists());
+        assert!(!marks(&d).iter().any(|m| m["tool"] == "hoi4_test"));
     }
 
     #[test]

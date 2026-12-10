@@ -57,15 +57,16 @@ class Defaults(unittest.TestCase):
         with open(os.path.join(ROOT, "config.json"), encoding="utf-8") as f:
             self.assertEqual(json.load(f)["agents"], config.DEFAULTS["agents"])
 
-    def test_shipped_config_starts_in_testing_mode(self):
+    def test_shipped_config_starts_in_play_mode(self):
         # The release archive ships this file and an install reads it when the user has no config.json of their
-        # own, so its mode is what a fresh install starts in: testing, the default (a campaign is asked for).
+        # own, so its mode is what a fresh install starts in: play, as the Rust server (review 1210 finding 8);
+        # mod testing is switched on explicitly (HOI4_TEST_MODE=1, HOI4_LIVE_MODE=test or this key).
         with open(os.path.join(ROOT, "config.json"), encoding="utf-8") as f:
-            self.assertEqual(json.load(f)["mode"], "test")
-        self.assertEqual(config.DEFAULTS["mode"], "test")
+            self.assertEqual(json.load(f)["mode"], "play")
+        self.assertEqual(config.DEFAULTS["mode"], "play")
         env = {k: v for k, v in os.environ.items() if k != "HOI4_LIVE_MODE"}
         with mock.patch.dict(os.environ, env, clear=True):
-            self.assertEqual(config.load(path=os.path.join(ROOT, "config.json")).mode, "test")
+            self.assertEqual(config.load(path=os.path.join(ROOT, "config.json")).mode, "play")
 
     def test_openai_models_left_unset(self):
         s = config.agents_settings(config.DEFAULTS["agents"], env={"HOI4_LIVE_AGENT_PROVIDER": "openai"})

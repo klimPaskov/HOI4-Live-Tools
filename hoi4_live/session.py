@@ -30,12 +30,24 @@ class Cancelled(ToolError):
     pass
 
 
+# Tools that outside TESTING and CAMPAIGN answer only some queries (the campaign limits come from play_policy.json).
+PLAY_LIMITED = {"hoi4_save_query": {"info"}}
+
+
+def session_mode(configured, env_test_mode=None):
+    """The session mode: "test" when HOI4_TEST_MODE is truthy or the config says so, "campaign" when the config
+    says so, else "play" (review 1210 finding 8: never testing by accident)."""
+    if str(env_test_mode or "").strip().lower() in ("1", "true", "on", "yes"):
+        return "test"
+    return configured if configured in ("test", "campaign", "play") else "play"
+
+
 class Session:
     def __init__(self, cfg=None, backend=None):
         self.cfg = cfg or config_mod.get()
         self.platform = backend or platform.current()
         c = self.cfg
-        self.mode = c.mode if c.mode in ("test", "campaign") else "test"
+        self.mode = session_mode(c.mode, os.environ.get("HOI4_TEST_MODE"))
         self._campaign_latched = self.mode == "campaign"
         from .game.play_policy import PlayPolicy
         self.play_policy = PlayPolicy(getattr(c, "play_mode", "fair"), session_id=uuid.uuid4().hex)
@@ -88,6 +100,11 @@ class Session:
             raise ModeRefused("mode must be test or campaign")
         if mode == "test" and self._campaign_latched:
             raise ModeRefused("campaign sessions cannot return to test mode; use a separate QA session")
+        if mode == "test" and self.mode != "test":
+            # review 1210 findings 1, 8: test mode is switched on by the operator at the start (config, environment),
+            # never by a tool call of the playing agent
+            raise ModeRefused("test mode is switched on at the session's start (config mode \"test\" or "
+                              "HOI4_TEST_MODE=1), not by a tool call", {"error": "mode_change_refused"})
         self.mode = mode
         self._campaign_latched |= mode == "campaign"
         if mode == "campaign":
@@ -95,13 +112,23 @@ class Session:
         return mode
 
     def authorize_tool(self, name, arguments, test_only=False):
-        """TESTING (the default) checks no FAIR/META rule. In a CAMPAIGN a test tool stays allowed on the agent's
-        explicit request and marks the run (mark_test_tool); every other tool goes through the play policy."""
+        """TESTING (switched on explicitly) checks nothing. PLAY (the default) checks no FAIR/META rule but refuses
+        the test tools and the hidden save reads. In a CAMPAIGN a test tool stays allowed on the agent's explicit
+        request and marks the run (mark_test_tool); every other tool goes through the play policy."""
         if self.mode == "campaign" or self._campaign_latched or arguments.get("mode") == "campaign":
             self.set_mode("campaign")
             if test_only:
                 return self.mark_test_tool(name, arguments)
             return self.play_policy.authorize(name, arguments, test_only=False)
+        if self.mode == "play":
+            from .errors import ModeRefused
+            if test_only:
+                raise ModeRefused(f"{name} is a test tool: switch test mode on (HOI4_TEST_MODE=1 or config mode "
+                                  f"\"test\") for mod testing", {"error": "test_mode_required"})
+            if name in PLAY_LIMITED and arguments.get("query", "info") not in PLAY_LIMITED[name]:
+                raise ModeRefused(f"{name} {arguments.get('query')!r} reads values the player's interface does "
+                                  f"not show; only {sorted(PLAY_LIMITED[name])} outside test mode",
+                                  {"error": "hidden_by_fog"})
 
     def mark_test_tool(self, name, arguments):
         """Record that a test tool ran in this campaign: the run is no longer a clean FAIR/META run (never bar

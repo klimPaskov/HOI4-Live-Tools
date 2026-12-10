@@ -38,6 +38,37 @@ plan never lifts the rules). The Python server takes the kind from `HOI4_LIVE_MO
 call's arguments without the lease). Readers (the scorecard, the report, other tools) may rely on `tool` and
 `game_date`; new keys may be added, these are not renamed or removed.
 
+### Test setups from an edited save (`hoi4_save_edit`, native runtime)
+
+To start a test from a prepared state, `hoi4_save_edit` changes values of a **plain-text** save on a **copy**. It works
+only in a testing session: play mode refuses it (`test_mode_required`), a campaign refuses it
+(`test_tool_not_in_campaign`), and the executor and the autopilot can never call it (`test_tool_not_for_automation`).
+Binary and ironman saves are refused (`binary_save_unsupported`), because their format is not documented. Write a
+text save first with `save_as_binary=no` in the game's `settings.txt`, then `hoi4_save`.
+
+- **Find the key:** `{"save": "GER_1939_05_09_03.hoi4", "list": "countries/GER"}` lists a block's keys and scalar
+  values and writes nothing (`""` lists the top of the save).
+- **Edit:** `{"save": ..., "path": "countries/GER/<key>", "value": 777}`, or `"edits": [{path, value}, ...]` for up to
+  16 values on one copy. Each key in a path must occur exactly once in its block; otherwise the call is refused with
+  `ambiguous_path` or `path_not_found` and writes nothing. A number replaces a number and a word replaces a word; the
+  value's form is kept.
+- **The original is never written.** It is opened read-only, and its SHA-256 (with its size and modification time) is
+  checked before and after the copy is made. The answer gives `original.sha256_before`, `sha256_after` and
+  `unchanged`; if the original changed, the copy is removed (`original_changed`).
+- **The copy is marked.** It is written as `EDITED_<name>_<n>.hoi4` beside the original (never over another file) and
+  marked in four places:
+  - its name;
+  - a comment line at its end (`# hoi4_live save_edit v1 {...}`, which survives copying and renaming);
+  - a sidecar `<copy>.edit.json`;
+  - a line in `save_edits.jsonl` of the save folder.
+- **An edited save is never clean campaign evidence.** When the run's loaded save (`continue_game.json`) carries the
+  mark:
+  - the runtime writes one run mark (tool `hoi4_save_edit`) to `test_marks.jsonl`, and `hoi4_session` shows
+    `edited_save`;
+  - in a campaign, every acting tool refuses with `edited_save_in_campaign`;
+  - the observation collector and the analytics importers read the mark and never count the run, or a recorded
+    edited save, as clean.
+
 Test results are made for another agent to act on without seeing the game: the testing agent does not fix the mod, it
 reports to the modding workflow's coordinating agent. Each finding says what is broken, where (panel and element, or
 file and key), the evidence (the tool's answer, the `error.log` line, the game date) and how to reproduce it.

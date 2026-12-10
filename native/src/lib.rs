@@ -39,6 +39,7 @@ pub mod research;
 pub mod research_folders;
 pub mod research_ui;
 pub mod resident;
+pub mod save_edit;
 pub mod screenshot;
 pub(crate) mod script;
 pub mod session_mode;

@@ -10,7 +10,8 @@
 //! the one place every tool call passes (the plan runner's and the autopilot's included), so no
 //! caller can step around it.
 //!
-//! Classes (every tool the server declares is in `POLICY`; a test enforces it):
+//! Classes (every tool the server declares is in `POLICY`; a test enforces it, and outside TESTING a tool with no
+//! class is refused with `unclassified_tool`, the most restricted default):
 //! - `own`: reads only the player's own country, its own objects or its own interface.
 //! - `public`: reads what any player sees on the map or the diplomacy screens, or the install's files.
 //! - `act`: an ordinary player action (its legality is the game's own check and fair_guard.rs); its
@@ -141,6 +142,11 @@ pub const POLICY: &[(&str, Class, &str)] = &[
         "runs test plans with the test tools: refused in PLAY and to automation (session_mode.rs RUNNING_TOOLS)",
     ),
     (
+        "hoi4_save_edit",
+        Class::Test,
+        "a marked COPY of a text save for test setups: refused in PLAY, in a campaign and to automation (session_mode.rs COPY_TOOLS)",
+    ),
+    (
         "hoi4_plan_probe",
         Class::Test,
         "test mode only (session_mode.rs): the player's own battle-plan orders' engine fields",
@@ -245,6 +251,21 @@ pub const POLICY: &[(&str, Class, &str)] = &[
     ("hoi4_production_shortages", Class::Own, "own country"),
     ("hoi4_naval_production_options", Class::Own, "own country"),
     ("hoi4_construction_queue", Class::Own, "own country"),
+    // review 1210 finding 7: declared tools the old scanner missed
+    ("hoi4_skill_save", Class::Own, "the agent's own skill files; no game read"),
+    ("hoi4_skill_list", Class::Own, "the agent's own skill files; no game read"),
+    ("hoi4_skill_show", Class::Own, "the agent's own skill files; no game read"),
+    ("hoi4_skill_retire", Class::Own, "the agent's own skill files; no game read"),
+    ("hoi4_fact_save", Class::Own, "the agent's own facts file; no game read"),
+    ("hoi4_fact_list", Class::Own, "the agent's own facts file; no game read"),
+    ("hoi4_production_controls", Class::Own, "own production line's controls"),
+    ("hoi4_construction_attempt", Class::Act, "ordinary input on the own construction panel"),
+    ("hoi4_fleet_merge", Class::Act, "ordinary own fleet action"),
+    ("hoi4_fleet_split", Class::Act, "ordinary own fleet action"),
+    ("hoi4_fleet_balance", Class::Act, "ordinary own fleet action"),
+    ("hoi4_fleet_reserve", Class::Act, "ordinary own fleet action"),
+    ("hoi4_fleet_delete", Class::Act, "ordinary own fleet action"),
+    ("hoi4_fleet_assign", Class::Act, "ordinary own fleet action"),
     (
         "hoi4_state_slots",
         Class::Own,

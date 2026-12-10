@@ -53,6 +53,8 @@ const STATE_READS: [(&str, &str, &str); 32] = [
     ("observe", "hoi4_observe", r#"{"since":0,"limit":200}"#),
 ];
 mod assignment_wait;
+#[cfg(test)]
+mod skill_route_tests;
 pub mod worker_events;
 mod worker_wait;
 pub struct Server {
@@ -94,6 +96,17 @@ pub trait Commands: Send + Sync {
         &self,
         _process: &dyn Process,
     ) -> Option<(std::path::PathBuf, Vec<(String, std::path::PathBuf)>)> {
+        None
+    }
+    /// `hoi4_skill_run` with its steps sent through `call` (the server's own entry, review 1210 finding 6: each
+    /// step passes the visibility rule, the FAIR guard and the edited-save refusal); None when this adapter has
+    /// no skills.
+    fn skill_run(
+        &self,
+        _process: &dyn Process,
+        _args: &Value,
+        _call: &dyn Fn(&str, &Value) -> Result<Value>,
+    ) -> Option<Result<Value>> {
         None
     }
 }
@@ -294,6 +307,10 @@ fn tools(commands: Option<&dyn Commands>) -> Value {
         .as_array_mut()
         .unwrap()
         .push(crate::testplan::tool());
+    value["tools"]
+        .as_array_mut()
+        .unwrap()
+        .push(crate::save_edit::tool());
     // analytics-1209 patch A: the analytics reads, only when the runtime was given the interpreter
     if let Some(extra) = crate::analytics_bridge::tool_list() {
         if let Some(list) = value["tools"].as_array_mut() {
@@ -694,7 +711,18 @@ impl Server {
     /// In a campaign or a play session, arguments that ask for hidden state are refused before any read
     /// and answers are reduced to what the player's interface shows; test mode is unrestricted.
     fn call(&self, name: &str, args: &Value, commands: Option<&dyn Commands>) -> Result<Value> {
-        if crate::visibility::class_of(name) != Some(crate::visibility::Class::Restricted) {
+        let class = crate::visibility::class_of(name);
+        // review 1210 finding 7: a tool with no class is refused outside TESTING (the most restricted default)
+        if class.is_none()
+            && !crate::analytics_bridge::is_analytics(name)
+            && crate::visibility::applies(session_kind(commands))
+        {
+            return Err(Error::new(
+                "unclassified_tool",
+                format!("{name} has no visibility class (visibility.rs POLICY); refused outside a testing session"),
+            ));
+        }
+        if class != Some(crate::visibility::Class::Restricted) {
             return self.call_unscoped(name, args, commands);
         }
         if !crate::visibility::applies(session_kind(commands)) {
@@ -1877,6 +1905,31 @@ impl Server {
                 let plain = save_plain_args(object)?;
                 self.call(name, &Value::Object(plain), commands)
             }
+            crate::save_edit::TOOL => {
+                // a testing tool that writes a marked copy: refused in PLAY, in a campaign and to automation before
+                // anything is read (visibility.rs class Test, session_mode.rs COPY_TOOLS)
+                let plan = commands.and_then(|c| c.plan_path());
+                let dir = plan
+                    .as_deref()
+                    .and_then(std::path::Path::parent)
+                    .map(std::path::Path::to_path_buf)
+                    .unwrap_or_default();
+                crate::session_mode::guard_test_tool(
+                    name,
+                    &Value::Object(object.clone()),
+                    &dir,
+                    plan.as_deref(),
+                    None,
+                )?;
+                // the run's own save folder (-userdir RUN/userdata); never a path relative to the server's folder
+                if !dir.is_absolute() {
+                    return Err(Error::new(
+                        "capability_unavailable",
+                        "hoi4_save_edit needs an owned run (its save folder RUN/userdata/save games); nothing was written",
+                    ));
+                }
+                crate::save_edit::call_in_run(&dir, object)
+            }
             crate::testplan::TOOL => {
                 // a testing tool: refused to a playing agent (PLAY) and to automation before anything runs
                 // (visibility.rs class Test, session_mode.rs RUNNING_TOOLS)
@@ -1906,6 +1959,16 @@ impl Server {
                     Error::new("capability_unavailable", "Owned process required for input")
                 })?;
                 let commands = commands.unwrap();
+                // LT-3: a campaign never plays on an edited save (save_edit.rs): every acting tool refuses
+                if let Some(plan) = commands.plan_path() {
+                    if crate::session_mode::of(Some(&plan)).kind
+                        == crate::session_mode::Kind::Campaign
+                    {
+                        if let Some(dir) = plan.parent() {
+                            crate::save_edit::refuse_in_campaign(dir)?;
+                        }
+                    }
+                }
                 // FAIR guards (fair_guard.rs): the plan runner and direct calls alike, and only in
                 // a campaign (session_mode.rs): a testing session checks no FAIR/META rule.
                 if crate::fair_guard::GUARDED_TOOLS.contains(&name)
@@ -1917,6 +1980,18 @@ impl Server {
                         let facts = commands.fair_facts(process.as_ref());
                         crate::fair_guard::check(name, args, &run, facts.as_deref())?;
                     }
+                }
+                // review 1210 finding 6: a skill's steps go through this server, never straight to the adapter
+                if name == "hoi4_skill_run" {
+                    let step = |tool: &str, a: &Value| self.call(tool, a, Some(commands));
+                    return commands
+                        .skill_run(process.as_ref(), args, &step)
+                        .unwrap_or_else(|| {
+                            Err(Error::new(
+                                "capability_unavailable",
+                                "hoi4_skill_run: this adapter runs no skills",
+                            ))
+                        });
                 }
                 commands.call(process.as_ref(), name, args)
             }
