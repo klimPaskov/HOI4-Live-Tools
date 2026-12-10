@@ -1904,7 +1904,7 @@ impl Server {
                         "hoi4_save_edit needs an owned run (its save folder RUN/userdata/save games); nothing was written",
                     ));
                 }
-                crate::save_edit::call(&dir.join("userdata").join("save games"), object)
+                crate::save_edit::call_in_run(&dir, object)
             }
             crate::testplan::TOOL => {
                 // a testing tool: refused to a playing agent (PLAY) and to automation before anything runs

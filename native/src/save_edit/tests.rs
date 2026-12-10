@@ -344,3 +344,142 @@ fn an_ironman_or_binary_save_is_refused_before_anything_is_written() {
     assert_eq!(std::fs::read_dir(&d).unwrap().count(), 2);
     let _ = std::fs::remove_dir_all(&d);
 }
+
+/// A run directory with the invented save in its save folder.
+fn run_dir(tag: &str) -> PathBuf {
+    let r = std::env::temp_dir().join(format!("save_edit_run_{tag}_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&r);
+    let f = r.join("userdata").join("save games");
+    std::fs::create_dir_all(&f).unwrap();
+    std::fs::write(f.join("QRV_1936.hoi4"), MINI).unwrap();
+    r
+}
+
+fn edit_args() -> serde_json::Map<String, Value> {
+    json!({"save": "QRV_1936.hoi4", "path": "countries/QRV/power", "value": 50})
+        .as_object()
+        .unwrap()
+        .clone()
+}
+
+#[test]
+fn review_finding2_an_edit_marks_its_run_directory_for_good() {
+    let r = run_dir("f2");
+    let out = call_in_run(&r, &edit_args()).unwrap();
+    assert_eq!(out["copy"], "EDITED_QRV_1936_1.hoi4");
+    let m = crate::session_mode::marks(&r);
+    assert!(m.iter().any(|m| m["tool"] == TOOL));
+    // the game later continues from an unmarked save: the directory still carries the mark
+    std::fs::write(
+        r.join("userdata/save games/QRV_resaved.hoi4"),
+        MINI.replace("12.500", "50.000"),
+    )
+    .unwrap();
+    std::fs::write(
+        r.join("userdata/continue_game.json"),
+        r#"{"filename":"QRV_resaved.hoi4"}"#,
+    )
+    .unwrap();
+    assert!(loaded_edited(&r).is_some());
+    let _ = std::fs::remove_dir_all(&r);
+}
+
+#[test]
+fn review_findings3_4_a_campaign_save_folder_must_be_pristine_and_registered_copies_are_refused() {
+    // finding 4: a copy left in the save folder could be loaded through the Load dialog
+    let r = run_dir("f4");
+    std::fs::write(
+        r.join("userdata/continue_game.json"),
+        r#"{"filename":"QRV_1936.hoi4"}"#,
+    )
+    .unwrap();
+    assert!(refuse_in_campaign_with(&r, None).is_ok());
+    for trace in ["EDITED_x_1.hoi4", "save_edits.jsonl", "y.hoi4.edit.json"] {
+        let p = r.join("userdata/save games").join(trace);
+        std::fs::write(&p, "x").unwrap();
+        let e = refuse_in_campaign_with(&r, None).unwrap_err();
+        assert_eq!(e.code, "edited_save_in_campaign", "{trace}");
+        std::fs::remove_file(&p).unwrap();
+    }
+    // finding 3 (what can be caught offline): the copy renamed, its tail and sidecar gone, moved to a new run
+    let t = run_dir("f3_test");
+    let reg = t.join("registry.jsonl");
+    let out = call(&t.join("userdata/save games"), &edit_args()).unwrap();
+    record_user(&reg, &t, &out).unwrap();
+    let copy =
+        std::fs::read_to_string(t.join("userdata/save games/EDITED_QRV_1936_1.hoi4")).unwrap();
+    let stripped = &copy[..copy.rfind(&format!("\n{TAIL_MARK}")).unwrap() + 1];
+    assert!(mark_of_bytes_free(stripped));
+    std::fs::write(r.join("userdata/save games/plain.hoi4"), stripped).unwrap();
+    std::fs::write(
+        r.join("userdata/continue_game.json"),
+        r#"{"filename":"plain.hoi4"}"#,
+    )
+    .unwrap();
+    let e = refuse_in_campaign_with(&r, Some(&reg)).unwrap_err();
+    assert_eq!(e.code, "edited_save_in_campaign");
+    assert!(e.message.contains("user-level registry"));
+    let _ = std::fs::remove_dir_all(&r);
+    let _ = std::fs::remove_dir_all(&t);
+}
+
+#[cfg(unix)]
+#[test]
+fn review_finding12_an_unwritable_run_mark_refuses_instead_of_being_forgotten() {
+    use std::os::unix::fs::PermissionsExt;
+    let r = run_dir("f12");
+    let f = r.join("userdata/save games");
+    let out = call(&f, &edit_args()).unwrap();
+    // move the copy's marks away except its name, and continue from it
+    std::fs::write(
+        r.join("userdata/continue_game.json"),
+        format!(r#"{{"filename":"{}"}}"#, out["copy"].as_str().unwrap()),
+    )
+    .unwrap();
+    std::fs::remove_file(f.join(REGISTRY)).unwrap();
+    std::fs::remove_file(f.join(format!("{}{SIDECAR_SUFFIX}", out["copy"].as_str().unwrap())))
+        .unwrap();
+    // the edit's own run mark is absent (call, not call_in_run); the run dir is read-only
+    let mut p = std::fs::metadata(&r).unwrap().permissions();
+    p.set_mode(0o555);
+    std::fs::set_permissions(&r, p.clone()).unwrap();
+    let res = loaded_edited_checked(&r);
+    p.set_mode(0o755);
+    std::fs::set_permissions(&r, p).unwrap();
+    // root ignores the permission bits: then the mark is written and the test proves nothing more
+    if let Err(e) = res {
+        assert_eq!(e.code, "run_mark_unwritable");
+    }
+    // an edit through the run refuses before anything is written when the mark cannot be stored
+    let mut p = std::fs::metadata(&r).unwrap().permissions();
+    p.set_mode(0o555);
+    std::fs::set_permissions(&r, p.clone()).unwrap();
+    let before = std::fs::read_dir(&f).unwrap().count();
+    let e = call_in_run(&r, &edit_args());
+    let after = std::fs::read_dir(&f).unwrap().count();
+    p.set_mode(0o755);
+    std::fs::set_permissions(&r, p).unwrap();
+    if let Err(e) = e {
+        assert_eq!(e.code, "run_mark_unwritable");
+        assert_eq!(before, after);
+    }
+    let _ = std::fs::remove_dir_all(&r);
+}
+
+fn mark_of_bytes_free(text: &str) -> bool {
+    !text.contains(TAIL_MARK)
+}
+
+#[test]
+fn the_body_hash_ignores_only_a_trailing_mark_line() {
+    let a = body_sha256(b"HOI4txt\nx=1\n");
+    assert_eq!(
+        a,
+        body_sha256(format!("HOI4txt\nx=1\n{TAIL_MARK}{{}}\n").as_bytes())
+    );
+    assert_eq!(a, body_sha256(b"HOI4txt\nx=1"));
+    assert_ne!(
+        a,
+        body_sha256(format!("HOI4txt\nx=1\n{TAIL_MARK}{{}}\ny=2\n").as_bytes())
+    );
+}

@@ -598,12 +598,22 @@ pub fn continued_save(user_folder: &Path) -> Option<PathBuf> {
 /// The run's loaded save, when it carries the mark. The first sight writes one run mark
 /// (`test_marks.jsonl`) so the run stays marked after the game saves over continue_game.json.
 pub fn loaded_edited(run_dir: &Path) -> Option<Value> {
+    loaded_edited_checked(run_dir).ok().flatten()
+}
+
+/// `loaded_edited` with the run mark's write error returned (review 1210 finding 12): a campaign that cannot
+/// latch the mark refuses (`run_mark_unwritable`) rather than forgetting it after the next save.
+pub fn loaded_edited_checked(run_dir: &Path) -> Result<Option<Value>> {
     let marks = crate::session_mode::marks(run_dir);
     if let Some(m) = marks.iter().find(|m| m["tool"] == TOOL) {
-        return Some(m.clone());
+        return Ok(Some(m.clone()));
     }
-    let save = continued_save(&run_dir.join("userdata"))?;
-    let mark = mark_of(&save)?;
+    let Some(save) = continued_save(&run_dir.join("userdata")) else {
+        return Ok(None);
+    };
+    let Some(mark) = mark_of(&save) else {
+        return Ok(None);
+    };
     let line = json!({
         "tool": TOOL,
         "unix_ms": std::time::SystemTime::now()
@@ -615,27 +625,171 @@ pub fn loaded_edited(run_dir: &Path) -> Option<Value> {
         "request": {"loaded_edited_save": mark["file"]},
         "loaded_edited_save": mark,
     });
-    let _ = crate::session_mode::append_mark(run_dir, &line);
-    Some(line)
+    crate::session_mode::append_mark(run_dir, &line).map_err(|e| {
+        err(
+            "run_mark_unwritable",
+            format!("the loaded save is an edited copy and the run mark could not be written: {e}"),
+        )
+    })?;
+    Ok(Some(line))
 }
 
 /// The refusal of an acting tool in a campaign whose loaded save is edited.
 pub fn refuse_in_campaign(run_dir: &Path) -> Result<()> {
-    match loaded_edited(run_dir) {
-        Some(m) => Err(err(
+    refuse_in_campaign_with(run_dir, user_registry().as_deref())
+}
+
+/// `refuse_in_campaign` with the user-level registry named (tests pass their own).
+pub fn refuse_in_campaign_with(run_dir: &Path, registry: Option<&Path>) -> Result<()> {
+    // the loaded save first: its first sight writes the run mark
+    if let Some(m) = loaded_edited_checked(run_dir)? {
+        return Err(err(
             "edited_save_in_campaign",
             format!(
                 "the loaded save {} is an edited copy (hoi4_save_edit): a campaign never plays on it; \
                  load an unedited save, or play it as a testing session",
                 m["request"]["loaded_edited_save"].as_str().unwrap_or("?")
             ),
-        )),
-        None => Ok(()),
+        ));
     }
+    let folder = run_dir.join("userdata").join("save games");
+    if let Some(found) = trace_in(&folder) {
+        return Err(err(
+            "edited_save_in_campaign",
+            format!(
+                "the campaign's save folder holds an edited save's trace ({found}): a campaign's save folder \
+                 must be pristine (a copy there can be loaded through the Load dialog)"
+            ),
+        ));
+    }
+    if let (Some(reg), Some(save)) = (registry, continued_save(&run_dir.join("userdata"))) {
+        if let Ok(bytes) = std::fs::read(&save) {
+            if registered_copies(reg).contains(&body_sha256(&bytes)) {
+                return Err(err(
+                    "edited_save_in_campaign",
+                    "the loaded save's bytes are an edited copy listed in the user-level registry \
+                     (renamed or moved, marks stripped)",
+                ));
+            }
+        }
+    }
+    Ok(())
 }
 
 pub fn tool() -> Value {
     json!({"name":"hoi4_save_edit","description":"TEST SETUPS ONLY (testing session; refused in PLAY, in a campaign and to automation). Edits one value of a plain-text save on a COPY: the original (a file name in the run's save folder) is opened read-only and hashed before and after (original.unchanged); the copy is EDITED_<name>_<n>.hoi4 beside it (never an overwrite) and is marked by its name, a comment line at its end, a sidecar <copy>.edit.json and a line in save_edits.jsonl. An edited save is never clean campaign evidence: a campaign whose loaded save is marked refuses every action (edited_save_in_campaign) and the run is marked (test_marks.jsonl). path: key/key/... from the top of the save, each key once in its block (else ambiguous_path or path_not_found); edits: [{path, value}] instead puts up to 16 values on one copy. value: a number for a number (three decimals when the old one had a point), a string for text. list: instead a block's path (\"\" for the top) returns its keys and scalar values, writing nothing. Binary or compressed saves are refused (binary_save_unsupported): save with save_as_binary=no.","inputSchema":{"type":"object","properties":{"save":{"type":"string"},"path":{"type":"string"},"value":{},"edits":{"type":"array","items":{"type":"object","properties":{"path":{"type":"string"},"value":{}},"required":["path","value"],"additionalProperties":false},"minItems":1,"maxItems":16},"list":{"type":"string"},"why":{"type":"string"}},"required":["save"],"additionalProperties":false},"annotations":{"readOnlyHint":false,"destructiveHint":false}})
+}
+
+/// Review 1210 finding 2: an edit marks its run directory before anything is written (a run mark
+/// `hoi4_save_edit` in test_marks.jsonl), so the directory is never a clean campaign afterwards, whatever save
+/// the game continues from. When the mark cannot be written nothing is edited (`run_mark_unwritable`). After a
+/// copy is made it is also listed in the user-level registry (`user_registry`), read by every campaign.
+pub fn call_in_run(run_dir: &Path, args: &serde_json::Map<String, Value>) -> Result<Value> {
+    let folder = run_dir.join("userdata").join("save games");
+    if args.contains_key("list") {
+        return call(&folder, args);
+    }
+    let mark = json!({
+        "tool": TOOL,
+        "unix_ms": now_ms(),
+        "game_date": null,
+        "rules": null,
+        "request": {"save": args.get("save"), "edit_requested": true},
+    });
+    crate::session_mode::append_mark(run_dir, &mark).map_err(|e| {
+        err(
+            "run_mark_unwritable",
+            format!("the run mark could not be written ({e}); nothing was edited"),
+        )
+    })?;
+    let out = call(&folder, args)?;
+    if let Some(reg) = user_registry() {
+        // best effort beyond the run mark: the run is already marked for good
+        let _ = record_user(&reg, run_dir, &out);
+    }
+    Ok(out)
+}
+
+fn now_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
+}
+
+/// The user-level registry of every edited copy made on this machine (review 1210 findings 3, 4): the copy's
+/// sha256 and name. `HOI4_LIVE_EDIT_REGISTRY` names the file; else `~/.hoi4-live/edited_saves.jsonl`.
+pub const USER_REGISTRY_ENV: &str = "HOI4_LIVE_EDIT_REGISTRY";
+
+pub fn user_registry() -> Option<PathBuf> {
+    if let Some(p) = std::env::var_os(USER_REGISTRY_ENV).filter(|p| !p.is_empty()) {
+        return Some(PathBuf::from(p));
+    }
+    std::env::var_os("HOME").filter(|h| !h.is_empty()).map(|h| {
+        PathBuf::from(h)
+            .join(".hoi4-live")
+            .join("edited_saves.jsonl")
+    })
+}
+
+pub fn record_user(registry: &Path, run_dir: &Path, out: &Value) -> std::io::Result<()> {
+    let folder = run_dir.join("userdata").join("save games");
+    let body = out["copy"]
+        .as_str()
+        .and_then(|c| std::fs::read(folder.join(c)).ok())
+        .map(|b| body_sha256(&b));
+    if let Some(parent) = registry.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    let mut f = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(registry)?;
+    writeln!(
+        f,
+        "{}",
+        json!({"copy": out["copy"], "copy_sha256": out["copy_sha256"], "body_sha256": body,
+               "original": out["original"],
+               "run_dir": run_dir.to_string_lossy(), "unix_ms": now_ms()})
+    )
+}
+
+/// The sha256 of a save's bytes without a trailing edit mark line: the same for an edited copy whose tail was
+/// stripped as for the copy itself.
+pub fn body_sha256(bytes: &[u8]) -> String {
+    let needle = format!("\n{TAIL_MARK}");
+    let cut = bytes
+        .windows(needle.len())
+        .rposition(|w| w == needle.as_bytes())
+        .filter(|&i| !bytes[i + 1..].iter().rev().skip(1).any(|&b| b == b'\n'))
+        .unwrap_or(bytes.len());
+    let body = &bytes[..cut];
+    let body = body.strip_suffix(b"\n").unwrap_or(body);
+    hex(&Sha256::digest(body))
+}
+
+/// The body hash of every copy in the user-level registry.
+pub fn registered_copies(registry: &Path) -> std::collections::HashSet<String> {
+    std::fs::read_to_string(registry)
+        .unwrap_or_default()
+        .lines()
+        .filter_map(|l| serde_json::from_str::<Value>(l).ok())
+        .filter_map(|v| v["body_sha256"].as_str().map(String::from))
+        .collect()
+}
+
+/// Review 1210 findings 3, 4: an edit's trace in a save folder (the copy list, a copy, a sidecar). A campaign's
+/// save folder must hold none: a copy there could be loaded through the in-game Load dialog, which
+/// continue_game.json never shows.
+pub fn trace_in(folder: &Path) -> Option<String> {
+    let entries = std::fs::read_dir(folder).ok()?;
+    for e in entries.flatten() {
+        let name = e.file_name().to_string_lossy().to_string();
+        if name == REGISTRY || name.starts_with(NAME_PREFIX) || name.ends_with(SIDECAR_SUFFIX) {
+            return Some(name);
+        }
+    }
+    None
 }
 
 /// One call. `folder` is the run's save folder.
