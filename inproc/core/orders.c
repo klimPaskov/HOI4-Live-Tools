@@ -150,7 +150,7 @@ const char *orders_facts_json(const orders_facts *f, char *buf, size_t n) {
 }
 
 /* ---- the pure reader ---- */
-typedef struct { char *out; size_t n, at; int trunc; } wbuf;
+typedef struct { char *out; size_t n, at; int trunc, capped; } wbuf; /* capped: review 1210 S3-2, a read cap was hit */
 static void w(wbuf *b, const char *fmt, ...) __attribute__((format(printf, 2, 3)));
 #include <stdarg.h>
 static void w(wbuf *b, const char *fmt, ...) {
@@ -178,13 +178,16 @@ static int node_json(const orders_facts *f, orders_rd rd, uint64_t vt, uint64_t 
       (unsigned long long)o, kind, id, ex ? "true" : "false", bl ? "true" : "false", wd ? "true" : "false", lock ? "true" : "false",
       (unsigned long long)drawer);
     if (!arr(rd, o, f->provs_off, f->provs_cnt, &data, &size)) return -1;
+    if (size > 4096) b->capped = 1;
     for (int32_t i = 0; i < size && i < 4096; i++) { int32_t pv = 0; if (!rd(data + 4 * (uint64_t)i, &pv, 4)) return -1; w(b, "%s%d", i ? "," : "", pv); }
     if (!arr(rd, o, f->divs_off, f->divs_cnt, &data, &size)) return -1;
     w(b, "],\"divisions\":%d,\"division_ptrs\":[", size);
-    for (int32_t i = 0; i < size && i < 256; i++) { uint64_t d = 0; if (!rd(data + 8 * (uint64_t)i, &d, 8)) return -1; w(b, "%s\"0x%llx\"", i ? "," : "", (unsigned long long)d); }
+    if (size > 1024) b->capped = 1;
+    for (int32_t i = 0; i < size && i < 1024; i++) { uint64_t d = 0; if (!rd(data + 8 * (uint64_t)i, &d, 8)) return -1; w(b, "%s\"0x%llx\"", i ? "," : "", (unsigned long long)d); }
     for (int l = 0; l < 2; l++) {
         w(b, "],\"%s\":[", l ? "target_copies" : "children");
         if (!arr(rd, o, f->child_off[l], f->child_cnt[l], &data, &size)) return -1;
+        if (size > 32 || (depth >= 4 && size > 0)) b->capped = 1;
         for (int32_t i = 0; depth < 4 && i < size && i < 32; i++) {
             uint64_t ch = 0;
             if (!rd(data + 8 * (uint64_t)i, &ch, 8)) return -1;
@@ -200,7 +203,7 @@ static int node_json(const orders_facts *f, orders_rd rd, uint64_t vt, uint64_t 
 
 int orders_tree_json(const orders_facts *f, orders_rd rd, uint64_t vt, uint64_t group, char *out, size_t n) {
     static const char *const names[3] = {"top", "fallback", "area"};
-    wbuf b = {out, n, 0, 0};
+    wbuf b = {out, n, 0, 0, 0};
     int total = 0;
     if (!f->ok || n < 64) return -1;
     out[0] = 0;
@@ -209,6 +212,7 @@ int orders_tree_json(const orders_facts *f, orders_rd rd, uint64_t vt, uint64_t 
         uint64_t data = 0; int32_t size = 0;
         if (!arr(rd, group, f->list_off[l], f->list_cnt[l], &data, &size)) return -1;
         w(&b, "%s{\"list\":\"%s\",\"orders\":[", l ? "," : "", names[l]);
+        if (size > 64) b.capped = 1;
         for (int32_t i = 0; i < size && i < 64; i++) {
             uint64_t o = 0;
             if (!rd(data + 8 * (uint64_t)i, &o, 8)) return -1;
@@ -222,7 +226,10 @@ int orders_tree_json(const orders_facts *f, orders_rd rd, uint64_t vt, uint64_t 
     w(&b, "]");
     int trunc = b.trunc;
     if (trunc) { b.trunc = 0; b.at = 0; w(&b, "\"group\":\"0x%llx\",\"lists\":[]", (unsigned long long)group); }
-    w(&b, ",\"orders_read\":%d,\"truncated\":%s", total, trunc ? "true" : "false");
+    /* review 1210 S3-2: a cap hit (provinces 4096, divisions 1024, children 32 / depth 4, lists 64) is a truncated tree
+     * too: the reader's caller refuses it rather than treating a part as the whole */
+    w(&b, ",\"orders_read\":%d,\"truncated\":%s,\"capped\":%s", total, trunc || b.capped ? "true" : "false",
+      b.capped ? "true" : "false");
     return total;
 }
 
@@ -386,7 +393,7 @@ static int section_ok(const fronts_facts *f, orders_rd rd, uint64_t vt_section, 
 }
 
 int fronts_json(const fronts_facts *f, orders_rd rd, uint64_t vt_front, uint64_t vt_section, uint64_t theatre, char *out, size_t n) {
-    wbuf b = {out, n, 0, 0};
+    wbuf b = {out, n, 0, 0, 0};
     uint64_t fd = 0; int32_t fn = 0;
     if (!f->ok || n < 64 || !arr(rd, theatre, f->theatre_fronts_off, f->theatre_fronts_cnt, &fd, &fn)) return -1;
     out[0] = 0;

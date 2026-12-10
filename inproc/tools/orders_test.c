@@ -140,6 +140,14 @@ int main(int argc, char **argv) {
         CHECK("holder: a division found by its membership base", f.div_sub_off && orders_holder(&f, rd, VT, G, base) == 190);
         CHECK("holder: the bare division pointer is in no list", orders_holder(&f, rd, VT, G, DIV) == 0);
     }
+    {   /* review 1210 S3-2: a list past a read cap says truncated (never a part read as the whole) */
+        array(FRONT, f.divs_off, f.divs_cnt, BASE + 0x8100, 1025);
+        n = orders_tree_json(&f, rd, VT, G, out, sizeof out);
+        CHECK("a division list past the cap says truncated", strstr(out, "\"truncated\":true,\"capped\":true") != NULL);
+        array(FRONT, f.divs_off, f.divs_cnt, BASE + 0x8100, 4);
+        n = orders_tree_json(&f, rd, VT, G, out, sizeof out);
+        CHECK("within the caps: not truncated", strstr(out, "\"truncated\":false,\"capped\":false") != NULL);
+    }
     printf(bad ? "ORDERS FAILED\n" : "ORDERS ALL PASS\n");
     return bad ? 1 : 0;
 }

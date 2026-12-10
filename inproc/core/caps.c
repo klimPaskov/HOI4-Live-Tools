@@ -79,7 +79,8 @@ int caps_resolve(const scan_image *im, caps_table *t) {
         char why[200];
         if (!(ct->conf & C_TYPEID) || bind_type_id(im->uuid, ct->spec->cls, ct->type_id, why, sizeof why)) continue;
         ct->conf &= ~(unsigned)C_TYPEID;
-        if (ct->ok) { ct->ok = 0; on--; }
+        /* review 1210 S3-5: the catalog rows (the last ndyn) are not in scan_stage2's count: only hand-written rows count */
+        if (ct->ok) { ct->ok = 0; if (i < t->st2.n - t->st2.ndyn) on--; }
         snprintf(ct->evidence, sizeof ct->evidence, "%s", why);
     }
     c->ok = t->st2.common.ok; c->value = (uint64_t)on; c->extra = (uint64_t)t->st2.n;

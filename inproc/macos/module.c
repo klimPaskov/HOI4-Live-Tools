@@ -1193,6 +1193,8 @@ static const char *diplo_build(job2_t *j, const cmd_type *ct, uint64_t gs, uint6
      * game's own destructor, nothing is posted */
     if (j->flag == 2 || j->flag == 3) { ((delete_fn2)vt[c->delete_slot / 8])(cmd); j->res[k] = R_CAN_DO; j->checked++; continue; }
     long long t0 = mono_us();
+    /* review 1210 S3-1: the channel answers not_run 0.5 s after the deadline: past it nothing more is posted */
+    if (t0 > j->deadline_us) { ((delete_fn2)vt[c->delete_slot / 8])(cmd); j->res[k] = R_SKIPPED; return "the job's deadline passed before this post: not posted"; }
     unsigned char r = ((post_fn)(uintptr_t)post)((void *)(uintptr_t)q, cmd, 0);
     j->post_us += mono_us() - t0;
     if (!r) { j->res[k] = R_DROPPED; j->unexplained = 1; return "Post dropped a command every check passed"; }
@@ -1230,7 +1232,9 @@ static int hold_area_ids(uint64_t grp, int32_t *ids, int max) {
             uint64_t o = 0, v = 0; int32_t k = 0, id = 0;
             if (!sq(d + 8 * (uint64_t)e, &o) || !sq(o, &v) || v != vt) return -1;
             if (!sread(o + of->kind_off, &k, 4) || !sread(o + of->id_off, &id, 4)) return -1;
-            if ((uint32_t)k == g_t.st2.holds.kind_area && n < max) ids[n++] = id;
+            if ((uint32_t)k != g_t.st2.holds.kind_area) continue;
+            if (n >= max) return -1; /* review 1210 S3-3: past the cap an old order would read as new: refuse, never cut */
+            ids[n++] = id;
         }
     }
     return n;
@@ -2068,6 +2072,13 @@ static void run_job2(void *ctx) {
             continue;
         }
         long long t0 = mono_us();
+        /* review 1210 S3-1: the channel answers not_run 0.5 s after the deadline: past it nothing more is posted */
+        if (t0 > j->deadline_us) {
+            ((delete_fn2)vt[c->delete_slot / 8])(cmd);
+            for (int e = first; e <= last; e++) j->res[e] = R_SKIPPED;
+            snprintf(j->reason, sizeof j->reason, "the job's deadline passed before a post: the rest was not posted");
+            break;
+        }
         unsigned char r = ((post_fn)(uintptr_t)post)((void *)(uintptr_t)q, cmd, 0); /* Post owns cmd from here */
         tp += mono_us() - t0;
         if (r) { for (int e = first; e <= last; e++) { j->res[e] = R_POSTED; j->posted++; } }
