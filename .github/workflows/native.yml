@@ -4,9 +4,9 @@ on:
   # systems of cargo. A pull request runs on its own; a push only runs on master.
   push:
     branches: [master]
-    paths: ['native/**', 'third_party/**']
+    paths: ['native/**']
   pull_request:
-    paths: ['native/**', 'third_party/**']
+    paths: ['native/**']
 # A new push to a pull request cancels the run it replaces.
 concurrency:
   group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}

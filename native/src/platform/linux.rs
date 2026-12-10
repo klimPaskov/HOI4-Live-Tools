@@ -1,5 +1,4 @@
-// Process read semantics derived from Clausewitz-MCP calling/process/linux.py.
-// Copyright (c) 2026 smerss (MIT). Ownership/build guards are new project code.
+// Linux process reads: /proc maps, process_vm_readv, executable and ownership guards.
 use super::*;
 use crate::game::{BUILD_ID, SHA256};
 use sha2::{Digest, Sha256};

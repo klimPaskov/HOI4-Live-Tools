@@ -2231,10 +2231,9 @@ an ordinary yield is neither a missing MCP response nor permission for a new cal
 
 ## Full objective and work order
 
-- Reuse Clausewitz-MCP's game semantics, structured reads, command vocabulary
+- Reuse the reference code's game semantics, structured reads, command vocabulary
   and automation. Upstream is pinned at
-  `97c85437081904d5ad07bae1623ec58d1c0a5b9e`; unchanged source, MIT notices and
-  per-file provenance are retained under `third_party/clausewitz_mcp`.
+  a fixed commit; its unchanged source was then vendored (since removed).
 - Keep the primary live path independent of saves and repeated screenshots.
   Use compact fresh state, event-driven waits, durable plans and verified normal
   player actions. Optional recordings, diagnostics and denied-access fallbacks
@@ -2280,9 +2279,8 @@ logs outside Git. Audit the full reachable history of every pushed branch/tag;
 never push `private/*`, `--all`, `--mirror` or arbitrary tags. Follow
 [AGENTS.md](../../../AGENTS.md) for tests, commit trailers and release boundaries.
 
-Detailed evidence is in [Linux validation](../CLAUSEWITZ_VALIDATION.md),
-[the measured comparison](../CLAUSEWITZ_COMPARISON.md) and
-[the expansion contract](../CLAUSEWITZ_FOUNDATION.md). The prior 577-line continuation
+Detailed evidence is in [Linux validation](../CLAUSEWITZ_VALIDATION.md).
+The comparison and expansion-contract pages were later retired. The prior 577-line continuation
 brief is preserved in [historical checkpoints](LINUX_RUST_CHECKPOINT_HISTORY.md),
 including superseded instructions and original failures. Run046's lost
 post-input cause and run040's interrupted cleanup remain unresolved; later

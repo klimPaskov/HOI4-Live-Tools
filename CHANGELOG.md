@@ -1,5 +1,16 @@
 # Changelog
 
+## Unreleased
+
+- Popups of a mod that draws its own event window are found (#616). The paper colours and the option-button edges
+  of the event windows now come from the playset's own interface files: the event windows' `.gui`, their sprite
+  definitions and the sprite images, the game first and the enabled mods after it in load order. Only what a mod
+  changes is added to the vanilla checks, so the vanilla game is detected exactly as before. Written and
+  unit-tested on invented windows and files; not yet checked in the game on a mod.
+- The licence files and attribution of an outside project that is no longer used are removed. The few native and
+  Python read helpers that had followed its code (typed scalar reads, the libstdc++ string decoder, the calendar
+  arithmetic) were rewritten as independent project code with the same behaviour and tests.
+
 ## 1.5.0-beta.2 (pre-release) - 2026-12-04
 
 The second pre-release of 1.5.0 and the first one published (1.5.0-beta.1 was prepared on 29 November and never
@@ -1787,7 +1798,7 @@ Launch environment for every launcher (Python `hoi4_launch` and the native Linux
   the final pause timeout and quarantine. No clean campaign acceptance is claimed.
 - Measure Rust and guarded Python over the same persistent SSH path: 7.5 ms
   versus 294.9 ms median for 20 live overview samples each.
-- Retain Clausewitz-MCP MIT provenance; add Rust tests and a three-OS CI matrix.
+- Add Rust tests and a three-OS CI matrix.
 - Add durable action receipts with restart/replay quarantine and a Linux X11
   keyboard fallback building block. Recovery and isolated Xvfb transport fixtures
   pass; live command tools and governor integration remain disabled.

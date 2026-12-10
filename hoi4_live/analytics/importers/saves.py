@@ -1,0 +1,94 @@
+"""Save copies as evidence (no save parser): each file's game date from its header, size and SHA-256.
+
+For a folder of monthly save copies, every ``*.hoi4`` file becomes one ``source`` row of the session
+(kind ``save``, path ``<prefix><file name>``, sha256, bytes) and one ``save.copy`` event at the header's game
+date (detail: path, sha256, bytes, format). Only the first ``HEAD_BYTES`` of a plain-text save are read, for
+its ``date=`` line; nothing else of the game state is read. A binary or compressed save is recorded with its
+hash and size and no date (``format`` binary / zip). Re-recording a folder is idempotent; a file whose content
+changed under the same name is replaced and counted."""
+
+import hashlib
+import json
+import os
+import re
+
+from .. import gamehour
+
+HEAD_BYTES = 4096
+DATE_RE = re.compile(rb'^\s*date\s*=\s*"?(\d{1,4}\.\d{1,2}\.\d{1,2}(?:\.\d{1,2})?)"?', re.M)
+
+
+def save_header(path):
+    """-> (format, hour or None) from the head of one save file."""
+    with open(path, "rb") as f:
+        head = f.read(HEAD_BYTES)
+    if head.startswith(b"PK"):
+        return "zip", None
+    if head.startswith(b"HOI4bin"):
+        return "binary", None
+    fmt = "text" if head.startswith(b"HOI4txt") else "unknown"
+    m = DATE_RE.search(head)
+    if not m:
+        return fmt, None
+    try:
+        return fmt, gamehour.hour(m.group(1).decode("ascii"))
+    except ValueError:
+        return fmt, None
+
+
+def _sha(path):
+    h = hashlib.sha256()
+    n = 0
+    with open(path, "rb") as f:
+        for chunk in iter(lambda: f.read(1 << 20), b""):
+            h.update(chunk)
+            n += len(chunk)
+    return h.hexdigest(), n
+
+
+def record_saves(conn, session_id, folder, prefix="saves/"):
+    """Record every *.hoi4 file of ``folder`` for one session. One transaction -> report dict."""
+    if conn.execute("SELECT 1 FROM session WHERE id=?", (session_id,)).fetchone() is None:
+        raise KeyError("session %s not found" % session_id)
+    names = sorted(n for n in os.listdir(folder) if n.lower().endswith(".hoi4")
+                   and os.path.isfile(os.path.join(folder, n)))
+    report = {"files": 0, "new": 0, "unchanged": 0, "replaced": 0, "undated": [], "dates": {}}
+    conn.execute("BEGIN IMMEDIATE")
+    try:
+        for name in names:
+            path = os.path.join(folder, name)
+            rel = prefix + name
+            sha, size = _sha(path)
+            fmt, h = save_header(path)
+            report["files"] += 1
+            old = conn.execute("SELECT id, sha256 FROM source WHERE session_id=? AND path=?",
+                               (session_id, rel)).fetchone()
+            if old and old[1] == sha:
+                report["unchanged"] += 1
+                continue
+            if old:
+                conn.execute("DELETE FROM event WHERE source_id=?", (old[0],))
+                conn.execute("DELETE FROM source WHERE id=?", (old[0],))
+                report["replaced"] += 1
+            else:
+                report["new"] += 1
+            src = conn.execute("INSERT INTO source(session_id, kind, path, sha256, bytes) VALUES(?,?,?,?,?)",
+                               (session_id, "save", rel, sha, size)).lastrowid
+            tl = None
+            if h is not None:
+                row = conn.execute("SELECT id FROM timeline WHERE session_id=? AND first_hour<=? AND last_hour>=? "
+                                   "ORDER BY id DESC LIMIT 1", (session_id, h, h)).fetchone()
+                tl = row[0] if row else None
+                report["dates"][name] = gamehour.text(h)
+            else:
+                report["undated"].append(name)
+            conn.execute("INSERT INTO event(timeline_id, source_id, hour, utc, kind, summary, detail) "
+                         "VALUES(?,?,?,?,?,?,?)",
+                         (tl, src, h, os.path.getmtime(path), "save.copy", rel,
+                          json.dumps({"path": rel, "sha256": sha, "bytes": size, "format": fmt},
+                                     separators=(",", ":"))))
+        conn.execute("COMMIT")
+    except BaseException:
+        conn.execute("ROLLBACK")
+        raise
+    return report

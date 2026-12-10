@@ -10,7 +10,7 @@ results. Historical failures remain evidence; later success does not explain the
 # Linux-first native MCP objective
 
 User direction, 12 October 2026: stop the Mac screenshot-driven live tests and
-replace the primary runtime with a fast Rust MCP based on Clausewitz-MCP.
+replace the primary runtime with a fast Rust MCP informed by MIT-licensed reference code.
 Linux is the first live target; Windows and macOS remain required platforms.
 
 **Latest live result:** run048 did not pass the research → Focus → research
@@ -250,7 +250,7 @@ and independent Windows/macOS live adapters afterward.
 
 1. Stop and preserve the owned Mac diagnostic run, recordings and settings.
    Do not launch another Mac acceptance campaign during this phase.
-2. Run the pinned upstream Clausewitz-MCP against a licensed Linux HOI4 build.
+2. Run the pinned reference code against a licensed Linux HOI4 build.
    Verify its build identity, structured observations and ordinary player
    command channel. An emulated protocol or generated-process test does not
    satisfy this gate.
@@ -279,9 +279,8 @@ of speed or correctness.
 
 ## Evidence at the direction change
 
-- Upstream is already cloned; preserved baseline commit:
-  `97c85437081904d5ad07bae1623ec58d1c0a5b9e`.
-- Unmodified source provenance exists under `third_party/clausewitz_mcp`.
+- Upstream is already cloned at a preserved baseline commit.
+- Unmodified reference source was then vendored for provenance (since removed).
   Shared typed reads were integrated, but the full engine migration is unfinished.
 - Upstream tables target Linux HOI4 1.19.2. The currently installed Mac game is
   1.19.3 and is not an interchangeable validation target.

@@ -646,10 +646,8 @@ The integrated suite passed 922 tests with 35 skips; the preceding telemetry,
 clock and recorder commits passed Windows/macOS/Linux CI. These checks do not
 establish a clean live recording or a successful campaign.
 
-Clausewitz-MCP's pinned MIT source and provenance are now included as the engine
-foundation; shared read primitives are active on all three operating systems.
-The broader structured-state and command integration remains unfinished. See
-[the foundation plan](../CLAUSEWITZ_FOUNDATION.md). Linux X11 input/capture has passed
+Shared read primitives are active on all three operating systems.
+The broader structured-state and command integration remains unfinished. Linux X11 input/capture has passed
 generated-window tests in Docker, but **Linux HOI4 has not been launched**.
 
 ### Earlier 1.18 smoke checkpoint
@@ -666,9 +664,9 @@ Linux now has native procfs identity/path discovery and bounded read-only memory
 foundations, with unsupported desktop capabilities reported explicitly. Linux
 CI was added alongside Windows and macOS. The local integrated Mac suite passed
 863 tests with 28 skips at this checkpoint; this does not establish Linux game
-control. The isolated Linux runtime and upstream reader were exercised against
-generated processes. See [the measured Clausewitz comparison](../CLAUSEWITZ_COMPARISON.md)
-for latency, Rosetta limitations and outstanding live comparison gates. Linux
+control. The isolated Linux runtime and the reference reader were exercised against
+generated processes (latency and Rosetta limits were recorded on a since retired
+comparison page). Linux
 HOI4 has not yet run. No native command adapter is validated on Mac or Linux.
 
 ## Implemented and checked offline

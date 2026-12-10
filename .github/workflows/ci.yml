@@ -14,7 +14,7 @@ permissions:
   contents: read
 jobs:
   # A pull request runs Linux, Windows and ONE macOS job; every master commit runs the full set. The one macOS job of a
-  # pull request is the native Rust job (Native Rust workflow) when the pull request changes native/ or third_party/,
+  # pull request is the native Rust job (Native Rust workflow) when the pull request changes native/,
   # and otherwise the macOS Python 3.13 job here.
   matrix:
     runs-on: ubuntu-latest
@@ -36,7 +36,7 @@ jobs:
           mac313='{"os":"macos-latest","python":"3.13"}'
           if [ "$EVENT" != "pull_request" ]; then
             include="[$base,{\"os\":\"macos-latest\",\"python\":\"3.9\"},$mac313]"
-          elif gh api "repos/$REPO/pulls/$PR/files" --paginate --jq '.[].filename' | grep -qE '^(native|third_party)/'; then
+          elif gh api "repos/$REPO/pulls/$PR/files" --paginate --jq '.[].filename' | grep -qE '^native/'; then
             include="[$base]"
           else
             include="[$base,$mac313]"
