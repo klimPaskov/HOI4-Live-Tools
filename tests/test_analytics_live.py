@@ -16,7 +16,7 @@ sys.path.insert(0, ROOT)
 from hoi4_live.analytics import import_run, open_store  # noqa: E402
 from hoi4_live.analytics.live import STORE_ENV, record_snapshot  # noqa: E402
 
-FIXTURE = os.path.join(ROOT, "tests", "fixtures", "analytics", "live1206b_mini")
+FIXTURE = os.path.join(ROOT, "tests", "fixtures", "analytics", "synthetic_mini")
 
 
 def snapshots():
@@ -37,7 +37,7 @@ def snapshot_points(conn):
 class RecordSnapshot(unittest.TestCase):
     def setUp(self):
         self.dir = tempfile.mkdtemp()
-        self.run = os.path.join(self.dir, "live1206b_mini")
+        self.run = os.path.join(self.dir, "synthetic_mini")
         shutil.copytree(FIXTURE, self.run)
         self.conn = open_store(os.path.join(self.dir, "live.sqlite"), role="monitor")
 
@@ -62,6 +62,15 @@ class RecordSnapshot(unittest.TestCase):
         self.assertEqual(self.conn.execute("SELECT count(*), max(importer) FROM session").fetchone(),
                          (1, "live_run_v1"))
         ref.close()
+
+    def test_a_snapshot_on_another_drive_is_recorded_by_its_file_name(self):
+        # Windows: relpath raises when the file and the run are on different drives
+        (p, doc) = snapshots()[0]
+        with mock.patch("hoi4_live.analytics.live.os.path.relpath", side_effect=ValueError("other mount")):
+            out = record_snapshot(self.conn, doc, {"unix": doc["utc"], "date": doc["date"]}, run_dir=self.run, path=p)
+        self.assertTrue(out["ok"], out)
+        self.assertEqual(self.conn.execute("SELECT path FROM source WHERE kind='snapshot'").fetchall(),
+                         [("state/%s" % os.path.basename(p),)])
 
     def test_per_line_ic_and_reload(self):
         (_p1, a), (_p2, b), (_p3, c) = snapshots()

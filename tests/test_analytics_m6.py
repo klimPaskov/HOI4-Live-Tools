@@ -15,7 +15,7 @@ sys.path.insert(0, ROOT)
 from hoi4_live.analytics import anomalies, gamehour, import_run, open_store, report  # noqa: E402
 from hoi4_live.analytics.compare import CompareError, compare  # noqa: E402
 
-FIXTURE = os.path.join(ROOT, "tests", "fixtures", "analytics", "live1206b_mini")
+FIXTURE = os.path.join(ROOT, "tests", "fixtures", "analytics", "synthetic_mini")
 D1, D2, D3 = 60788753, 60793814, 60802089   # the fixture's snapshot hours
 
 
@@ -39,7 +39,7 @@ class Store(unittest.TestCase):
         other = os.path.join(cls.dir, "variant")
         shutil.copytree(FIXTURE, other)
         _edit(other, "session.json", lambda d: d["game"].update(pid=1))
-        _edit(other, "state/1939.12.07.15.json", lambda d: d["politics"].update(political_power=173.96))
+        _edit(other, "state/1939.12.07.15.json", lambda d: d["politics"].update(political_power=158.31))
         import_run(cls.conn, other)
 
     @classmethod
@@ -150,7 +150,7 @@ class Report(Store):
         self.assertNotIn("<script", text.lower())
         self.assertNotIn("<link", text.lower())
         self.assertGreaterEqual(text.count("<svg"), 40)
-        self.assertIn("1939.12.07.15: 73.96", text)   # exact values on the points
+        self.assertIn("1939.12.07.15: 58.31", text)   # exact values on the points
         self.assertNotIn(os.path.expanduser("~"), text)
         with open(res["csv"], "r", encoding="utf-8") as f:
             head = f.readline().strip()
