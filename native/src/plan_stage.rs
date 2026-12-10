@@ -145,7 +145,14 @@ fn failures(state: &State, plan: &Value, goals: &[Value], lost: &[i64]) -> Value
 struct Config {
     end_goal: String,
     retry: GameHour,
+    /// wall seconds the writer has to answer a request (`answer_minutes`)
+    answer_secs: u64,
 }
+
+/// Wall minutes the stage writer has to answer (J2c, 10 Dec 2026: request-1 answered after 10.4
+/// wall minutes, 30 game days at speed 2, after the leg had ended).
+const DEFAULT_ANSWER_MINUTES: f64 = 5.0;
+pub const STAGE_LATE: &str = "stage_late";
 
 /// The plan's `continuous` block; None when continuous planning is off.
 fn config(plan: &Value) -> Option<Config> {
@@ -164,6 +171,11 @@ fn config(plan: &Value) -> Option<Config> {
             .filter(|d| *d > 0)
             .unwrap_or(DEFAULT_RETRY_DAYS)
             * DAY,
+        answer_secs: (c["answer_minutes"]
+            .as_f64()
+            .filter(|m| *m > 0.0)
+            .unwrap_or(DEFAULT_ANSWER_MINUTES)
+            * 60.0) as u64,
     })
 }
 
@@ -253,6 +265,15 @@ pub(super) fn unready_told(
         );
     }
     Some(why)
+}
+
+/// Wall seconds since a file was last written (None: no file).
+fn wall_age(path: &Path) -> Option<u64> {
+    std::fs::metadata(path)
+        .and_then(|m| m.modified())
+        .ok()
+        .and_then(|t| std::time::SystemTime::now().duration_since(t).ok())
+        .map(|d| d.as_secs())
 }
 
 fn file(dir: &Path, kind: &str, n: u64) -> PathBuf {
@@ -384,6 +405,26 @@ pub(super) fn step(state: &mut State, tools: &dyn Tools, plan: &Value, now: Game
             state.stage.rest_until = Some(now + cfg.retry);
         } else if file(&dir, "applied", n).exists() {
             state.stage.open = None;
+        } else if let Some(age) = wall_age(&file(&dir, "request", n))
+            .filter(|a| *a > cfg.answer_secs)
+            .filter(|_| !state.done.contains_key(&format!("stage:late:{n}")))
+        {
+            // THE ANSWER HAS A BOUND: past it the executor's own rules act (they never waited);
+            // said once, and the late answer still goes in while its base is the plan in force
+            state.done.insert(format!("stage:late:{n}"), now);
+            crate::watch::feed().note(
+                STAGE_LATE,
+                true,
+                json!({"seq": n, "wall_minutes": age / 60, "bound_minutes": cfg.answer_secs / 60,
+                    "game_hour": now}),
+            );
+            wake(
+                state,
+                "stage",
+                format!("stage_late:{n}"),
+                format!("The next stage (request {n}) is unanswered after {} wall minutes (bound {}): the executor's own rules act meanwhile; the answer is applied when it comes only if the plan it was built on is still in force.", age / 60, cfg.answer_secs / 60),
+                json!({"seq": n, "wall_seconds": age}),
+            );
         } else if state
             .stage
             .open_since
@@ -599,17 +640,22 @@ pub(super) fn apply_pending(state: &mut State, plan_path: &Path, now: GameHour) 
     };
     match outcome {
         Ok((version, keys)) => {
+            // request to applied, in wall minutes (the answer's bound is measured by it)
+            let minutes =
+                wall_age(&file(&dir, "request", seq)).map(|s| (s as f64 / 6.0).round() / 10.0);
             let _ = write_json(
                 &file(&dir, "applied", seq),
                 &json!({"seq": seq, "game_hour": now, "summary": summary, "keys": keys,
-                    "kept_as": format!("plans/plan.v{version}.json")}),
+                    "kept_as": format!("plans/plan.v{version}.json"),
+                    "request_to_applied_minutes": minutes}),
             );
             let brief = candidate["brief_changed"] == json!(true);
             crate::watch::feed().note(
                 PLAN_REVISED,
                 true,
                 json!({"seq": seq, "version": version + 1, "summary": summary,
-                    "brief_changed": brief, "game_hour": now}),
+                    "brief_changed": brief, "game_hour": now,
+                    "request_to_applied_minutes": minutes}),
             );
             wake(
                 state,
@@ -836,6 +882,55 @@ mod tests {
             .gave_up
             .iter()
             .any(|a| a["reason"] == "plan_revised:1"));
+    }
+
+    /// THE ANSWER'S BOUND (coordinator 9, 10 Dec; J2c: request-1 answered after 10.4 wall
+    /// minutes, after the leg had ended): past `answer_minutes` the run is told once that the
+    /// executor's own rules act; the late answer is still applied on its base, and the applied
+    /// record carries the request-to-applied minutes.
+    #[test]
+    fn a_late_answer_is_told_once_and_still_applied_on_its_base_with_its_minutes() {
+        let dir = run_dir("late");
+        let plan = json!({"continuous": {"enabled": true, "answer_minutes": 2},
+            "goals": [{"id": "g1", "done": "phase:p1"}]});
+        let path = write_plan(&dir, &plan);
+        let mut state = state_for(&path, "p1");
+        step(&mut state, &Reads, &plan, 100);
+        let request = dir.join("stage/request-1.json");
+        assert!(request.exists());
+        let old = std::time::SystemTime::now() - std::time::Duration::from_secs(7 * 60);
+        std::fs::File::options()
+            .write(true)
+            .open(&request)
+            .unwrap()
+            .set_modified(old)
+            .unwrap();
+        for h in 0..4 {
+            step(&mut state, &Reads, &plan, 101 + h);
+        }
+        let late = |s: &State| {
+            s.gave_up
+                .iter()
+                .filter(|a| a["reason"] == "stage_late:1")
+                .count()
+        };
+        assert_eq!(late(&state), 1);
+        assert_eq!(state.stage.open, Some(1));
+        let base = std::fs::read(&path).unwrap();
+        let keys = json!({"goals": [{"id": "g1", "done": "phase:p1"},
+            {"id": "g2", "done": "capitulated:XXX", "by": "1943.1.1"}]});
+        std::fs::write(
+            dir.join("plan.stage.json"),
+            serde_json::to_vec(&candidate(1, &base, keys)).unwrap(),
+        )
+        .unwrap();
+        apply_pending(&mut state, &path, 120);
+        let applied = read(&dir.join("stage/applied-1.json"));
+        let minutes = applied["request_to_applied_minutes"]
+            .as_f64()
+            .unwrap_or(0.0);
+        assert!((6.5..8.0).contains(&minutes), "{applied}");
+        std::fs::remove_dir_all(&dir).ok();
     }
 
     #[test]

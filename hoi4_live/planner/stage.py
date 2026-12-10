@@ -38,7 +38,7 @@ from . import patch as pt
 from .update import ModelProposer, read_json, write_json
 
 POLL_SECONDS = 5
-MODEL_TIMEOUT = 900
+MODEL_TIMEOUT = 300
 STALE_TRIES = 3
 READ_CHARS = 12000
 ROW_CHARS = 4000
@@ -447,6 +447,16 @@ class Writer:
         return None
 
 
+def answer_seconds(run, plan_name="plan.json"):
+    """The model call's bound: the plan's continuous.answer_minutes (the executor's answer bound,
+    native/src/plan_stage.rs), else MODEL_TIMEOUT."""
+    plan = read_json(os.path.join(run, plan_name)) or {}
+    minutes = ((plan.get("continuous") or {}) if isinstance(plan, dict) else {}).get("answer_minutes")
+    if isinstance(minutes, (int, float)) and minutes > 0:
+        return int(minutes * 60)
+    return MODEL_TIMEOUT
+
+
 WRITER_FILE = "writer.json"  # the runtime's readiness check (native/src/plan_stage.rs WRITER_FILE) reads its age
 
 
@@ -475,7 +485,9 @@ def main(argv=None):
     ap.add_argument("run")
     ap.add_argument("--watch", action="store_true", help="keep answering requests until the run folder goes away")
     ap.add_argument("--provider")
-    ap.add_argument("--timeout", type=int, default=MODEL_TIMEOUT)
+    ap.add_argument("--timeout", type=int, default=None,
+                    help="seconds for the model call (default: the plan's continuous.answer_minutes, else %d)"
+                    % MODEL_TIMEOUT)
     ap.add_argument("--no-tool-gates", action="store_true", help="skip validate_plan and lint (shape/invariants only)")
     ap.add_argument("--patch", help="answer with this written patch instead of a model call (beds, offline checks)")
     args = ap.parse_args(argv)
@@ -484,6 +496,8 @@ def main(argv=None):
     if not tools_dir:
         sys.exit("stage: the planning tools (scripts/strategist, scripts/hoi4facts) are not found")
     tools = None if args.no_tool_gates else gt.ToolGates(tools_dir, pf.game_dir())
+    if args.timeout is None:
+        args.timeout = answer_seconds(args.run)
     proposer = FileProposer(args.patch, "Stage from %s.\n" % os.path.basename(args.patch)) if args.patch \
         else ModelProposer(tools_dir, args.provider, args.timeout)
     writer = Writer(args.run, proposer, tools)

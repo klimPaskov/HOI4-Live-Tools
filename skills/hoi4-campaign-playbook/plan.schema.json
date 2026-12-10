@@ -283,6 +283,11 @@
           "minimum": 1,
           "description": "game days a refused or unanswered stage rests before it is asked for again (default 30)"
         },
+        "answer_minutes": {
+          "type": "number",
+          "minimum": 1,
+          "description": "wall minutes the stage writer has to answer a request (plan_stage.rs answer_minutes, default 5): past it the run is told once that the executor's own rules act; a late answer is still applied while the plan it was built on is in force; the writer's model call is bounded by the same minutes"
+        },
         "lost_share": {
           "type": "number",
           "minimum": 0,
