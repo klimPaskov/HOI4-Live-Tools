@@ -13,7 +13,8 @@ without typing anything, and the read tools return only what the player's own sc
 what was refused or removed). **For mod or scenario testing, switch test mode on** before you start, by any one of:
 `HOI4_TEST_MODE=1` in the MCP server's environment (in the client config's `env` block), `{"test_mode": true}` in
 `<run folder>/test_mode.json` (not `session.json`: that is the owned-session file), or a standing plan whose mode is `"test"`. `hoi4_session` then shows
-`session: "testing"` and where the switch came from. The Python server on Windows still starts in testing mode.
+`session: "testing"` and where the switch came from. The Python server on Windows also starts in play mode; switch
+its test mode on with `HOI4_TEST_MODE=1`, `HOI4_LIVE_MODE=test` or `"mode": "test"` in `config.json`.
 
 Testing mode is the main mode of HOI4 Live Tools for modders: the full agentic modding workflow
 (load the mod, set up a state, play, look, report). In testing mode every tool is open, the console and the other test
@@ -83,9 +84,9 @@ file and key), the evidence (the tool's answer, the `error.log` line, the game d
 
 ### What is proven and what is only written
 
-- **Windows (Python server):** the test tools ran live in earlier releases. The default is now testing mode
-  (it used to be campaign mode), and in a campaign a test tool is allowed and marks the run instead of being refused:
-  this change is written and unit-tested, not yet run live.
+- **Windows (Python server):** the test tools ran live in earlier releases. The default is now play mode (test
+  tools refused, testing switched on explicitly as above), and in a campaign a test tool is allowed and marks the
+  run instead of being refused: this change is written and unit-tested, not yet run live.
 - **macOS (native runtime): proven in the game** on 4 December 2026, HOI4 1.20.1.0, in one testing session with a
   development build of 1.5.0-beta.2: a session with no plan is a testing session (`hoi4_session`), `hoi4_logs` (with
   `system_debug.log`), `hoi4_screenshot` (window and rectangle; the console panel refused while closed),
