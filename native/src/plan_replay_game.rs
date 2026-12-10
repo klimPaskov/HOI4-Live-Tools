@@ -43,6 +43,10 @@
 //!   the order, a MOVE back when outside its states), as the game does (the standing order that
 //!   walked strikes back, F58 / D15b). LIVE: zre1 issue_outcomes H 60788932 / 60788939 / 60788957
 //!   (Armee Pommern's 0f and 04, sent onto 3258/3340, walked back by order 67 each day).
+//!   A standing FRONT of the recorded roster does the same over the states its divisions stand
+//!   in at the read (F87). LIVE: zso1 issue_outcomes H+176 / H+195 (Armee Pommern's 0c and 04,
+//!   sent onto 9388 and 3340 with unassign_first, walked back by its front order 66,
+//!   armies_start.json: Pommern's only plan row is front 66); zso3 the same, ten recalls.
 //! - A STATE FLIPS when the divisions of ours standing in it are at least `flip_ratio` times the
 //!   enemy's for `flip_hours` (an empty state: any of ours for `flip_hours`), or by a scripted
 //!   flip at its hour (`script`). A flipped state is ours with no enemy; a scripted loss sets
@@ -58,6 +62,12 @@
 //!   days, then taken). The rest: NO LIVE RECORD YET.
 //! - An order naming a division the game does not have is refused `unknown_division`: NO LIVE
 //!   RECORD YET (zre3b: the save's missing divisions were refused army_unknown, F76).
+//! - REACH (`hoi4_reach {state_id}`): per army, the divisions with a land route into the state
+//!   over provinces of states we control (an enemy-held state is never crossed), `land_route`
+//!   false when none. LIVE: w18b w23l3 day/w23l3_reach_61.json (Armee Nord land_route false, its
+//!   path crossing POL-held provinces; the others true with all their division ids). Without it
+//!   the executor fell back to the divisions standing beside the group, and a held group behind
+//!   an own state was reached by no one (m4_a).
 //! - Orders of other tools change nothing here (they are answered as the replay answers them).
 //! - WAKES: the alarms in `gave_up` after each tick go through the run loop's own admission
 //!   (`plan_run::deliver_wakes`); `delivered` holds what the player was sent.
@@ -72,8 +82,8 @@
 //! front_target_own and plan_parent_unknown; flip_ratio and flip_hours; event refusals;
 //! research slots, production lines and their alert, political power gain; unknown_division.
 //!
-//! Not modelled: enemy movement, battles (casualties, organisation), supply, reach reads
-//! (`hoi4_reach` stays the recorded one), the air, the navy.
+//! Not modelled: enemy movement, battles (casualties, organisation), supply, passage over
+//! allied or accessed ground in the reach read, the air, the navy.
 
 use super::plan_replay::ReplayTools;
 use super::*;
@@ -320,6 +330,24 @@ impl Game {
                         st = a["main_state"].as_i64().into_iter().collect();
                     }
                     (o["id"].as_i64().unwrap_or(0), st)
+                })
+                // a standing FRONT takes its army's divisions back onto its line the same way
+                // (its line: the states its divisions stand in at the read)
+                .or_else(|| {
+                    let o = plan_rows.iter().find(|o| o["kind"] == json!("front"))?;
+                    let name = text(&a["army"]);
+                    let mut st: Vec<i64> = divisions
+                        .values()
+                        .filter(|d| d.army == name)
+                        .map(|d| prov_state.get(&d.province).copied().unwrap_or(0))
+                        .filter(|s| *s > 0)
+                        .collect();
+                    st.sort_unstable();
+                    st.dedup();
+                    if st.is_empty() {
+                        st = a["main_state"].as_i64().into_iter().collect();
+                    }
+                    (!st.is_empty()).then(|| (o["id"].as_i64().unwrap_or(0), st))
                 });
             armies.insert(
                 text(&a["army"]).to_string(),
@@ -407,6 +435,36 @@ impl Game {
                     if *b == to {
                         return Some(n + 1);
                     }
+                    seen.insert(*b, n + 1);
+                    q.push_back(*b);
+                }
+            }
+        }
+        None
+    }
+
+    /// The land hops from `from` into a province of `target` over provinces of states we
+    /// control (the bridge's `hoi4_reach`: land adjacency and the controller read; an unread or
+    /// hostile controller is never crossed). None: no land route.
+    fn land_route(&self, from: i64, target: i64) -> Option<i64> {
+        if self.state_of(from) == target {
+            return Some(0);
+        }
+        let mut seen: HashMap<i64, i64> = HashMap::new();
+        let mut q = VecDeque::new();
+        seen.insert(from, 0);
+        q.push_back(from);
+        while let Some(p) = q.pop_front() {
+            let n = seen[&p];
+            for b in self.graph.get(&p).into_iter().flatten() {
+                if seen.contains_key(b) {
+                    continue;
+                }
+                let st = self.state_of(*b);
+                if st == target {
+                    return Some(n + 1);
+                }
+                if self.ours(st) {
                     seen.insert(*b, n + 1);
                     q.push_back(*b);
                 }
@@ -965,6 +1023,27 @@ impl Game {
                     r["plan_order"] = json!(d.plan_order);
                     r
                 }).collect::<Vec<_>>()})),
+            // LIVE: w18b w23l3 `hoi4_reach {state_id: 61}` (day/w23l3_reach_61.json): one row
+            // per army, the divisions with a land route over own ground, `land_route` false and
+            // no ids when none has one
+            "hoi4_reach" if a["state_id"].is_i64() => {
+                let target = a["state_id"].as_i64().unwrap_or(0);
+                Some(json!({"own": self.tag, "states": [{"state_id": target,
+                    "armies": self.armies.keys().map(|n| {
+                        let ids = self.of_army(n);
+                        let routes: Vec<(String, i64)> = ids.iter().filter_map(|id| {
+                            let d = &self.divisions[id];
+                            self.land_route(d.moving_to.unwrap_or(d.province), target)
+                                .map(|h| (id.clone(), h))
+                        }).collect();
+                        let near = routes.iter().min_by_key(|(_, h)| *h);
+                        json!({"army": n, "divisions": ids.len(),
+                            "division_ids": routes.iter().map(|(i, _)| i.clone()).collect::<Vec<_>>(),
+                            "reachable_count": routes.len(), "land_route": !routes.is_empty(),
+                            "distance": near.map(|(_, h)| *h),
+                            "nearest_division": near.map(|(i, _)| i.clone()), "unplaced": 0})
+                    }).collect::<Vec<_>>()}]}))
+            }
             "hoi4_events" if self.events.is_object() => Some(self.events.clone()),
             "hoi4_alerts" if self.production.is_some() => {
                 let p = self.production.as_ref()?;

@@ -7756,16 +7756,8 @@ fn screen_empty_states(
     // screens come first from armies whose standing order does not retake (a front or none);
     // those from an army under an area defence are detached into the lost group's temporary
     // army, which holds a narrow front on the lost state (home army -> [(division, state)])
-    let retakes = |a: &str| {
-        list(r.roster, "armies")
-            .iter()
-            .find(|x| text(&x["army"]) == a)
-            .is_some_and(|x| {
-                list(x, "plan")
-                    .iter()
-                    .any(|o| text(&o["kind"]) == "area_defense")
-            })
-    };
+    // F87 (live zso1/zso3): a front retakes them too (`army_retakes`)
+    let retakes = |a: &str| army_retakes(r.roster, a);
     let mut detach: BTreeMap<String, Vec<(String, i64)>> = BTreeMap::new();
     // REVIEW M2: the province each detached screen is to stand on
     let mut screen_at: HashMap<String, i64> = HashMap::new();
@@ -7872,6 +7864,36 @@ fn screen_empty_states(
     let done = detach_to_temp(
         state, tools, lease, target, &by_home, now, "screen", &mut said,
     )?;
+    // a screen the game would not detach still stands its ground by its own army's hold move
+    // (watched for its order's walk-back, F61): a refused detach never leaves a state bare
+    let mut left: BTreeMap<(String, i64, i64), Vec<String>> = BTreeMap::new();
+    for (home, divs) in &detach {
+        for (id, st) in divs {
+            if done.contains(id) {
+                continue;
+            }
+            if let Some(p) = screen_at.get(id) {
+                left.entry((home.clone(), *st, *p))
+                    .or_default()
+                    .push(id.clone());
+            }
+        }
+    }
+    for ((a, st, p), ids) in left {
+        release_from_operation(state, &a, now);
+        let args = json!({"army": a, "state_id": st, "divisions": ids, "province_id": p});
+        let (ok, w) = state.act(tools, lease, "hoi4_army_move", args, "om")?;
+        if ok {
+            for id in &ids {
+                state.oblige.screens.insert(id.clone(), target);
+            }
+            state.oblige.screened_into.insert(st, target);
+            fronted.entry(a.clone()).or_default().extend(ids.clone());
+        }
+        said.push(format!(
+            "screen {a} -> {p} of own state {st} (not detached: by its own army): {ok} {w}"
+        ));
+    }
     let mut along: Vec<i64> = Vec::new();
     for id in &done {
         let st = st_of.get(id).copied().unwrap_or(target);
@@ -7928,7 +7950,11 @@ fn screen_empty_states(
 
 /// Whether `army`'s standing order retakes its divisions: an area defence among its plan rows
 /// (hoi4_armies `plan`; bridge 5a49492b: it takes every division of its army back once a game
-/// day).
+/// day), or a front (F87, live zso1/zso3: Armee Pommern's front 66 walked the divisions staged
+/// on 9388 and 3340 back, ten recalls in zso3, each re-sent and taken back again; a move with
+/// unassign_first did not keep them). Such an army's strike and screen divisions go as the lost
+/// state's temporary army (detached: out of the order by the game's own means), so no order of
+/// ours fights another.
 fn army_retakes(roster: &Value, army: &str) -> bool {
     list(roster, "armies")
         .iter()
@@ -7936,7 +7962,7 @@ fn army_retakes(roster: &Value, army: &str) -> bool {
         .is_some_and(|x| {
             list(x, "plan")
                 .iter()
-                .any(|o| text(&o["kind"]) == "area_defense")
+                .any(|o| matches!(text(&o["kind"]), "area_defense" | "front"))
         })
 }
 
@@ -8329,10 +8355,47 @@ fn judge_position(
     // REVIEW-OWN-SOIL M4 (b): a stuck position (no state retaken in a window) moves the force
     // on to the next group in that order for each further window without a retake (before,
     // the group that took nothing in the window stayed the only one attacked)
+    // (by how long each group has been held, not by the windows elapsed: a held group's duty
+    // is judged at its own deadline steps, and a parity of windows always fell on the same
+    // group; m4_a: 4003 held five days)
+    let held_key = |g: &[i64]| format!("posheld:{}", g.first().copied().unwrap_or(0));
+    // The head holds for a whole window (each group's duty step judges the position: a head
+    // chosen per call flipped within one tick and no group kept the force)
     if stuck && !order.is_empty() {
         let window = plan_oblige::attack_window(plan).max(1);
-        let turn = ((now - first.0) / window - 1).max(0) as usize % order.len();
-        order.rotate_left(turn);
+        let head_of = |state: &State| {
+            state
+                .done
+                .iter()
+                .filter_map(|(k, t)| Some((k.strip_prefix("poshead:")?.parse::<i64>().ok()?, *t)))
+                .max_by_key(|(_, t)| *t)
+        };
+        let head = match head_of(state) {
+            Some((h, at)) if now - at < window && order.iter().any(|x| x.3.contains(&h)) => Some(h),
+            last => {
+                let since = |g: &[i64]| state.done.get(&held_key(g)).copied();
+                let mut waited: Vec<(GameHour, i64)> = order
+                    .iter()
+                    .filter(|x| last.is_none_or(|(h, _)| !x.3.contains(&h)))
+                    .filter_map(|x| {
+                        since(&x.3)
+                            .filter(|t| now - *t >= window)
+                            .map(|t| (t, x.3.first().copied().unwrap_or(0)))
+                    })
+                    .collect();
+                waited.sort();
+                let next = waited.first().map(|w| w.1).or(last.map(|l| l.0));
+                state.done.retain(|k, _| !k.starts_with("poshead:"));
+                if let Some(h) = next {
+                    state.done.insert(format!("poshead:{h}"), now);
+                }
+                next
+            }
+        };
+        if let Some(i) = head.and_then(|h| order.iter().position(|x| x.3.contains(&h))) {
+            let g = order.remove(i);
+            order.insert(0, g);
+        }
     }
     // strictly in order: the first group the rest does not cover takes what is left (a
     // capital's group short of its need still has the force first) and those after it are held
@@ -8354,6 +8417,12 @@ fn judge_position(
             left = (left - n).max(0.0);
             funded.push(g);
         }
+    }
+    for g in &funded {
+        state.done.remove(&held_key(g));
+    }
+    for g in &beyond {
+        state.done.entry(held_key(g)).or_insert(now);
     }
     if beyond.is_empty() {
         return None;
@@ -8410,6 +8479,40 @@ fn judge_position(
     }
 }
 
+/// M4 (b) (m4_a: a stuck position's head was judged only at the groups' own deadlines, 3.5
+/// game days after the window ended): at the end of each window of a stuck position (from its
+/// first judgement, then from each head's choice) the held groups' duties fall due, so the head
+/// changes and the force moves on in that tick. Once per window end.
+fn position_turn(state: &mut State, plan: &Value, open: &[Value], now: GameHour) {
+    let window = plan_oblige::attack_window(plan).max(1);
+    let head = state
+        .done
+        .iter()
+        .filter(|(k, _)| k.starts_with("poshead:"))
+        .map(|(_, t)| *t)
+        .max();
+    let Some(turn) = head
+        .or(state.oblige.position.map(|p| p.0))
+        .map(|at| at + window)
+    else {
+        return;
+    };
+    if now < turn || state.done.get("posturn") == Some(&turn) {
+        return;
+    }
+    state.done.insert("posturn".to_string(), turn);
+    let states: Vec<i64> = state
+        .done
+        .keys()
+        .filter_map(|k| {
+            k.strip_prefix("posheld:")
+                .or_else(|| k.strip_prefix("poshead:"))
+                .and_then(|s| s.parse().ok())
+        })
+        .collect();
+    state.oblige.due_now(open, &states, now);
+}
+
 /// REVIEW-OWN-SOIL M4 (a): the strike on held group `g` ends (its attack records, its staging,
 /// its strikers' records); its borrowed wings are the air lane's again. The divisions held off
 /// their standing orders go back on them (`reassign_held`). Returns the strike divisions freed.
@@ -8432,9 +8535,21 @@ fn release_strike(state: &mut State, g: &[i64]) -> usize {
         .filter(|(_, t)| g.contains(t))
         .map(|(i, _)| i.clone())
         .collect();
+    // (m4_a: the strike divisions' detachment and garrison records stayed, so their armies
+    // counted as out on another own-soil order and gave nothing to the group the force moved on
+    // to; a temporary army's own divisions stay its containment)
+    let contained: HashSet<String> = o
+        .temp_armies
+        .values()
+        .flat_map(|t| t.home.values().flatten().cloned())
+        .collect();
     for id in &ids {
         o.strikers.remove(id);
         o.sent_to.remove(id);
+        if !contained.contains(id) {
+            o.detached.remove(id);
+            o.garrison.remove(id);
+        }
     }
     for w in wings {
         state.unskip("airsitw", &w);
@@ -8597,6 +8712,7 @@ fn stage_moves(
     entries: &[i64],
     prov_state: &HashMap<i64, i64>,
     supply: &Value,
+    posts: &mut HashMap<String, i64>,
 ) -> Result<(Vec<String>, String, bool)> {
     let at: HashMap<&str, i64> = list(supply, "divisions")
         .iter()
@@ -8606,7 +8722,8 @@ fn stage_moves(
     let mut per: BTreeMap<i64, Vec<String>> = BTreeMap::new();
     let mut k = 0usize;
     for id in ids {
-        if at.get(id.as_str()).is_some_and(|p| entries.contains(p)) {
+        if let Some(p) = at.get(id.as_str()).filter(|p| entries.contains(p)) {
+            posts.insert(id.clone(), *p);
             taken.push(id.clone());
             continue;
         }
@@ -8643,6 +8760,9 @@ fn stage_moves(
             return Ok((taken, said.join("; "), true));
         }
         if ok {
+            for id in &batch {
+                posts.insert(id.clone(), p);
+            }
             taken.extend(batch);
         }
     }
@@ -8773,9 +8893,14 @@ fn stage_step(
         }
         match s.attacked {
             None => {
+                // F74 (b) (live zso1: "staging 0 of 12 on [9388]" for 20 days while the
+                // divisions stood on their own armies' entries): a division is staged on the
+                // province it was sent to as on the target's own entries
+                let on_post =
+                    |id: &String, p: &i64| s.entries.contains(p) || s.posts.get(id) == Some(p);
                 let stood = ids
                     .iter()
-                    .filter(|(_, id)| at.get(id).is_some_and(|p| s.entries.contains(p)))
+                    .filter(|(_, id)| at.get(id).is_some_and(|p| on_post(id, p)))
                     .count();
                 // F43 STAGING BY ARRIVAL: the divisions' own positions each tick; the window is
                 // an upper bound from the slowest division's remaining steps times the pace the
@@ -8807,7 +8932,7 @@ fn stage_step(
                         if moved {
                             st.seen.insert(id.clone(), (p, now));
                         }
-                        if st.entries.contains(&p) {
+                        if st.entries.contains(&p) || st.posts.get(id) == Some(&p) {
                             continue;
                         }
                         if moved || heading.contains_key(id.as_str()) {
@@ -8825,8 +8950,12 @@ fn stage_step(
                 let pace = plan_oblige::march_pace(&s.paces, now, prior);
                 let grows =
                     plan_oblige::enemy_counted(&wars, target).is_some_and(|c| c > s.counted);
-                let bound = now + (slowest * pace).ceil() as GameHour;
-                let mut until = s.until;
+                // D18 / D19 (live zso1: the window was extended from H+80 to H+649 while no
+                // division arrived): the staging never runs past the attack window from its
+                // start; then the attack goes with what stands, and the player is told why
+                let cap = s.start + plan_oblige::attack_window(plan);
+                let bound = (now + (slowest * pace).ceil() as GameHour).min(cap);
+                let mut until = s.until.min(cap);
                 if approaching > 0 && !grows && bound > until {
                     until = bound;
                     if let Some(st) = state.oblige.staged.get_mut(&target) {
@@ -8853,6 +8982,28 @@ fn stage_step(
                     .max(1.0) as usize;
                 if stood < need && now < until && stood < ids.len() {
                     continue;
+                }
+                if stood < need && now >= cap {
+                    let lvl = {
+                        state.oblige.escalate(target);
+                        state.oblige.escalation.get(&target).copied().unwrap_or(0)
+                    };
+                    let reason = format!(
+                        "own soil {target}: the strike's staging did not complete in its window: \
+                         {stood} of {} stood where they were sent ({need} needed) {}h after it \
+                         began; the attack goes now with all of them (escalation {lvl}: {})",
+                        ids.len(),
+                        now - s.start,
+                        plan_oblige::rung(lvl)
+                    );
+                    state.gave_up.push(json!({"code": "wake_player",
+                        "rule": "own_soil_staging",
+                        "reason": format!("obliged:staging:{target}:{lvl}"),
+                        "message": reason.clone(),
+                        "evidence": {"state": target, "stood": stood, "divisions": ids.len(),
+                            "needed": need, "since": s.start, "hour": now, "level": lvl,
+                            "severity": "high"}}));
+                    out.push(row("staging_unmet", reason));
                 }
                 // the attack: all at once, per army; beyond the need onto the secondary targets
                 let mut said = Vec::new();
@@ -9741,6 +9892,7 @@ fn strike_on(
             borrowed: Vec::new(),
             air_retried: false,
             ordered: HashSet::new(),
+            posts: HashMap::new(),
         });
     for d in &left {
         if !st.divisions.contains(d) {
@@ -11498,6 +11650,7 @@ fn retake(
                     };
                     release_from_operation(state, &a, now);
                     if stage {
+                        let mut posts: HashMap<String, i64> = HashMap::new();
                         let (moved, line, deferred) = stage_moves(
                             state,
                             tools,
@@ -11507,6 +11660,7 @@ fn retake(
                             &mine,
                             &prov_state,
                             &supply,
+                            &mut posts,
                         )?;
                         said.push(format!("{src} attacks {aim}{from}{via}: {line}"));
                         if !moved.is_empty() {
@@ -11557,9 +11711,11 @@ fn retake(
                                     borrowed: Vec::new(),
                                     air_retried: false,
                                     ordered: HashSet::new(),
+                                    posts: HashMap::new(),
                                 }
                             });
                             s.aim.insert(a.clone(), aim);
+                            s.posts.extend(posts);
                             s.need = need;
                             s.counted = counted;
                             s.divisions
@@ -12888,6 +13044,7 @@ fn issue_lanes_from(
     state.oblige.due_again(&open, &effects, now);
     rows.extend(effects);
     rows.extend(state.oblige.watch_soil(plan, &open, &soil_wars, now));
+    position_turn(state, plan, &open, now);
     for r in &rows {
         state.issues.record_measure(r);
     }
@@ -13307,6 +13464,34 @@ fn research_juggle_swap(
     Ok(None)
 }
 
+/// The research lane: [`research_lane`] once per empty slot in the same turn.
+fn research_lane_filled(
+    state: &mut State,
+    tools: &dyn Tools,
+    plan: &Value,
+    lease: &str,
+    now: GameHour,
+) -> Result<Option<String>> {
+    // C7 (the responsive game: three empty slots filled one a turn stood idle 24, 72 and 96 of
+    // 288 h): every empty slot is filled in the same turn, one start after another, while each
+    // start is taken (bounded by the slots there are)
+    let mut lines: Vec<String> = Vec::new();
+    for _ in 0..16 {
+        state.done.remove(RESEARCH_FILLED);
+        let line = research_lane(state, tools, plan, lease, now)?;
+        let filled = state.done.remove(RESEARCH_FILLED).is_some();
+        lines.extend(line);
+        if !filled {
+            break;
+        }
+    }
+    Ok((!lines.is_empty()).then(|| lines.join("; ")))
+}
+
+/// The research lane's mark of a start the game took in this pass (another empty slot is
+/// filled at once).
+const RESEARCH_FILLED: &str = "research:filled";
+
 /// Research (a lane): an idle slot gets the plan's next startable technology, else the in-time
 /// fallback; a slot `research_waits` names is held for its technology.
 fn research_lane(
@@ -13480,6 +13665,9 @@ fn research_lane(
                     ),
                     false,
                 ));
+                if idle_slots > 1 {
+                    state.done.insert(RESEARCH_FILLED.to_string(), now);
+                }
                 return Ok(Some(format!("research {tech} slot {empty}")));
             }
             state.skip(
@@ -13605,6 +13793,9 @@ fn research_lane(
                         ),
                         false,
                     ));
+                    if idle_slots > 1 {
+                        state.done.insert(RESEARCH_FILLED.to_string(), now);
+                    }
                     return Ok(Some(format!("research {tech} slot {empty} (fallback)")));
                 }
                 state.skip(
@@ -14629,7 +14820,7 @@ fn fast_key(name: &'static str) -> &'static str {
 
 const FAST_LANES: [Lane; 7] = [
     ("factories", factories_lane),
-    ("research", research_lane),
+    ("research", research_lane_filled),
     ("focus", focus_lane),
     ("politics", politics_fast_lane),
     ("construction", construction_fast_lane),
@@ -24588,6 +24779,9 @@ fn gate_signal(state: &State, tools: &dyn Tools, signal: &str) -> String {
             .map(|o| text(&o["focus"]["key"]).to_string())
             .unwrap_or_default(),
         "war" => state.war_active.to_string(),
+        "power" => plan_manage::political_power(tools)
+            .map(|p| format!("{:.0}", p.floor()))
+            .unwrap_or_default(),
         "alert" => state
             .manage
             .alert_since
@@ -24664,6 +24858,18 @@ fn decisions_gate(
                 Some(cost) => {
                     rows.push((p.clone(), GateRow::Power(cost)));
                     continue;
+                }
+                // C12: drawn enabled, its cost unread, and a take refused: the power it may be
+                // short of is an input that moves (before: only focus, war and the alert, none
+                // of which moved, and the take was never sent again)
+                None if state.done.keys().any(|k| {
+                    k.starts_with(&format!("decfail:{p}#"))
+                        || k.starts_with(&format!("decfail:{p}@"))
+                }) =>
+                {
+                    let mut s = unknown();
+                    s.push("power".into());
+                    s
                 }
                 None => unknown(),
             },
@@ -24805,6 +25011,24 @@ fn decisions_gate_opens(
         }
     }
     None
+}
+
+/// C12: a take the game did not apply, of a decision drawn enabled with its cost unread: the
+/// gate's row for it waits for the political power too (the value at the refusal), so the
+/// panel is read again once the power rose.
+fn gate_waits_for_power(state: &mut State, key: &str, pp: Option<f64>) {
+    let Some(pp) = pp else {
+        return;
+    };
+    let Some(gate) = state.manage.decisions_gate.as_mut() else {
+        return;
+    };
+    for (_, row) in gate.rows.iter_mut().filter(|(k, _)| k == key) {
+        if let GateRow::Inputs(v) = row {
+            v.retain(|(s, _)| s != "power");
+            v.push(("power".to_string(), format!("{:.0}", pp.floor())));
+        }
+    }
 }
 
 /// The gate's standing as a note: what each pending decision waits for.
@@ -25065,7 +25289,7 @@ fn decisions_step(
         }
         let (ok, why) = state.act(tools, lease, "hoi4_decision_take", args, "dr")?;
         let on = target.map_or_else(String::new, |t| format!(" on {t}"));
-        let rest = decision_rest(state, &skip, ok, now);
+        let rest = decision_rest_at(state, &skip, ok, now, pp);
         state.skip(now, "dec", &skip, rest);
         if ok {
             state
@@ -25073,6 +25297,7 @@ fn decisions_step(
                 .insert(format!("decrule:{id}#{}", taken + 1), now);
         } else {
             decision_refused_note(state, &key, &on, &skip, &why, rest);
+            gate_waits_for_power(state, &key, pp);
         }
         return Ok(Some(format!("decision {key}{on} (rule {id}): {ok} {why}")));
     }
@@ -25086,11 +25311,12 @@ fn decisions_step(
                 json!({"decision": key}),
                 "de",
             )?;
-            let rest = decision_rest(state, key, ok, now);
+            let rest = decision_rest_at(state, key, ok, now, pp);
             state.skip(now, "dec", key, rest);
             if !ok {
                 let key = key.to_string();
                 decision_refused_note(state, &key, "", &key, &why, rest);
+                gate_waits_for_power(state, &key, pp);
             }
             return Ok(Some(format!("decision {key}: {ok} {why}")));
         }
@@ -25232,7 +25458,7 @@ fn take_by_value(
         json!({"decision": key}),
         "dv",
     )?;
-    let rest = decision_rest(state, &key, ok, now);
+    let rest = decision_rest_at(state, &key, ok, now, Some(pp));
     state.skip(now, "dec", &key, rest);
     if !ok {
         decision_refused_note(state, &key, "", &key, &why, rest);
@@ -25252,12 +25478,40 @@ fn take_by_value(
 /// read-back shows no change is the same order meeting the same cause: sent every 3 days, the
 /// targeted GER_operational_planning on France failed five times in a row and the alert stayed
 /// open 158 days (t1939n, 27 Nov 2026).
-fn decision_rest(state: &mut State, skip: &str, ok: bool, now: GameHour) -> GameHour {
+///
+/// With the political power at the take (`pp`): a refusal after the power
+/// rose since the last refusal met a changed fact (C12: a decision whose cost the panel does
+/// not show, refused while the power was short), so it rests the first period again rather
+/// than double (doubling, the take of 30 power rested 3, 6, 12 days and missed the day the
+/// power paid). The power stays a fact that changes daily, so the take still goes at most once
+/// a period.
+fn decision_rest_at(
+    state: &mut State,
+    skip: &str,
+    ok: bool,
+    now: GameHour,
+    pp: Option<f64>,
+) -> GameHour {
     let prefix = format!("decfail:{skip}#");
+    let power_key = format!("decpp:{skip}");
     let fails = state.done.keys().filter(|k| k.starts_with(&prefix)).count();
     if ok {
         state.done.retain(|k, _| !k.starts_with(&prefix));
+        state.done.remove(&power_key);
         return 30 * DAY;
+    }
+    let now_pp = pp.map(|p| p.floor() as GameHour);
+    let rose = match (now_pp, state.done.get(&power_key)) {
+        (Some(p), Some(was)) => p > *was,
+        _ => false,
+    };
+    if let Some(p) = now_pp {
+        state.done.insert(power_key, p);
+    }
+    if rose {
+        state.done.retain(|k, _| !k.starts_with(&prefix));
+        state.done.insert(format!("{prefix}1"), now);
+        return 3 * DAY;
     }
     state.done.insert(format!("{prefix}{}", fails + 1), now);
     (3 * DAY) << fails.min(4)
@@ -26945,7 +27199,7 @@ mod tests {
     fn a_decision_take_that_does_not_hold_rests_longer_each_time_and_says_why() {
         let mut state = State::default();
         let rests: Vec<GameHour> = (0..6)
-            .map(|i| super::decision_rest(&mut state, "d@FRA", false, i * DAY))
+            .map(|i| super::decision_rest_at(&mut state, "d@FRA", false, i * DAY, None))
             .collect();
         assert_eq!(
             rests,
@@ -26968,11 +27222,11 @@ mod tests {
         );
         assert!(n.contains("keeps showing no change"), "{n}");
         assert_eq!(
-            super::decision_rest(&mut state, "d@FRA", true, 7 * DAY),
+            super::decision_rest_at(&mut state, "d@FRA", true, 7 * DAY, None),
             30 * DAY
         );
         assert_eq!(
-            super::decision_rest(&mut state, "d@FRA", false, 8 * DAY),
+            super::decision_rest_at(&mut state, "d@FRA", false, 8 * DAY, None),
             3 * DAY
         );
     }
