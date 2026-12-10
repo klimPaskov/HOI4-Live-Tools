@@ -358,7 +358,12 @@ impl Tools for ReplayTools {
             return Ok(json!({"receipt": {"status": "Verified"},
                 "backend": if in_process { "inprocess" } else { "gui" }}));
         }
+        // the responsive game's open events: an event closes only when the game takes an answer
+        // (the recorded read below, less what was answered, closed an event on any answer: D19)
         if name == "hoi4_events" {
+            if let Some(body) = self.game.borrow().as_ref().and_then(|g| g.read(name, &a)) {
+                return Ok(body);
+            }
             let answered = self.answered.borrow();
             let mut body = self
                 .reads
@@ -2659,7 +2664,6 @@ mod gate {
     /// once with two of them idle and once all on the rifle line. Within three game days the
     /// game has exactly one artillery line, its alert is out, and no line was emptied.
     #[test]
-    #[ignore = "OPEN class-A gate (10 Dec, fails): the missing artillery line is never opened on the responsive game"]
     fn c8_an_equipment_the_divisions_lack_gets_one_line_in_the_game() {
         for rifles in [8_i64, 10] {
             let (mut m, _, _) = ticks_filled(
@@ -2689,9 +2693,19 @@ mod gate {
             let emptied = p.lines.iter().any(|(_, f)| *f <= 0);
             assert!(
                 artillery == 1 && p.unmade().is_empty() && !emptied,
-                "{rifles} on rifles: lines {:?}; unmade {:?}\n{}",
+                "{rifles} on rifles: lines {:?}; unmade {:?}; notes {:?}\n{}",
                 p.lines,
                 p.unmade(),
+                [
+                    "missing_equipment_production",
+                    "production_balance",
+                    "alerts",
+                    "equipment_fill",
+                    "stockpile"
+                ]
+                .iter()
+                .map(|k| format!("{k}: {:?}", super::super::plan_manage::note_of(&m.state, k)))
+                .collect::<Vec<_>>(),
                 m.acts_said()
             );
         }
@@ -2797,7 +2811,6 @@ mod gate {
     /// index the event does not have: the game took exactly one answer, a valid one, news.234 is
     /// no longer open in the game, and no answer went after it closed.
     #[test]
-    #[ignore = "OPEN class-A gate (10 Dec, fails first on the bed: area defences with state 0 from another path on the 1940 bed)"]
     fn c11_an_event_is_closed_by_the_game_only_after_a_valid_answer() {
         for planned in [None, Some(2_u64)] {
             let mut m = load("1940.03.22.05");
@@ -5951,6 +5964,54 @@ mod gate {
     /// still lost has, on every daily read for six days, an order into that state (a front, an
     /// area defence over it, or a division of it in it, fighting or marching onto it or onto its
     /// strike or staging post).
+    /// RE-PLANNING THAT FIRES (coordinator 9, 10 Dec; live zwo1-3 on -zw: 116 duties went to
+    /// `obliged:revise` and every one said "player woken (planning off)"; the France leg runs
+    /// with continuous planning on): on the as-live L3 bed with the plan's continuous planning
+    /// on, the obliged chain's revise step writes a stage request within three game days, and
+    /// no revise duty says planning is off.
+    #[test]
+    fn replan_a_revise_duty_writes_a_stage_request_when_planning_is_on() {
+        let (mut m, _, _) = ticks_filled(
+            W18B,
+            &|m: &mut Moment| {
+                w23l3_bed(m);
+                m.plan["continuous"] = json!({"enabled": true});
+                let path = m.run_dir.join("plan.json");
+                std::fs::write(&path, m.plan.to_string()).unwrap();
+                m.state.stage.path = Some(path);
+                m.game_on();
+            },
+            0,
+            LIVE_L0D_EVERY,
+        );
+        for _ in 0..3 {
+            m.now += DAY;
+            m.ticks(DAY - LIVE_L0D_EVERY, LIVE_L0D_EVERY);
+        }
+        let revise: Vec<Value> = m
+            .outcomes()
+            .into_iter()
+            .filter(|o| o["outcome"] == json!("obliged:revise"))
+            .collect();
+        let requests = std::fs::read_dir(m.run_dir.join("stage"))
+            .map(|d| {
+                d.filter_map(|e| e.ok())
+                    .filter(|e| e.file_name().to_string_lossy().starts_with("request-"))
+                    .count()
+            })
+            .unwrap_or(0);
+        let off = revise
+            .iter()
+            .filter(|o| text(&o["reason"]).contains("planning off"))
+            .count();
+        assert!(
+            requests >= 1 && off == 0,
+            "stage requests {requests}; revise duties {} ({off} said planning off): {:?}",
+            revise.len(),
+            revise.iter().take(5).collect::<Vec<_>>()
+        );
+    }
+
     #[test]
     fn f89_a_temporary_army_of_a_lost_state_always_has_an_order_into_it() {
         let (mut m, _, _) = ticks_filled(
