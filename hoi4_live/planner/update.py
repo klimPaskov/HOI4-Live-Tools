@@ -22,6 +22,7 @@ from . import gates as gt
 from . import menus as mn
 from . import packet as pk
 from . import patch as pt
+from . import principles as pr
 from .budget import tokens_of
 from .store import Conflict
 
@@ -166,11 +167,16 @@ class Updater:
                            summary="default: " + "; ".join(m["default"]["summary"] for m in menus.values()
                                                            if m.get("default")))
         packet = pk.build(plan, snap, h, triggers, menus, self.ledger, escalated)
+        # the owner's principles reach every planning packet, the packet's own domains first (J2c, 10 Dec 2026: 20
+        # admitted principles in the lookback digest, none in any packet)
+        from .lookback import store_for
+        packet["principles"] = pr.for_packet(store_for(self.run_dir), list(menus))
         write_json(os.path.join(folder, "packet.json"), packet)
         with open(os.path.join(folder, "prompt.md"), "w", encoding="utf-8") as f:
             f.write(pk.prompt(os.path.join(folder, "packet.json"), os.path.join(folder, "patch.json"), escalated))
         entry = {"update": self.count, "date": snap.get("date"), "day": snap.get("day"),
-                 "triggers": [t["id"] for t in triggers], "escalated": escalated, "proposals": []}
+                 "triggers": [t["id"] for t in triggers], "escalated": escalated, "proposals": [],
+                 "principles": [p["id"] for p in packet["principles"]]}
         proposals = []
         if self.proposer is not None:
             allowed, why = (True, "") if self.proposer.name == "agent" else self.budget.allow(escalated)

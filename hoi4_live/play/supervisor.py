@@ -210,7 +210,7 @@ def shrink(value, budget):
 class Supervisor:
     def __init__(self, run, prefix, start_native, clock=time.time, sleep=time.sleep, front=None,
                  idle_pause=None, duplicate_window=DUPLICATE_WINDOW, campaign_wait=CAMPAIGN_WAIT,
-                 retry_every=RETRY_EVERY, swap=None, game_memory=None, dialogs=None):
+                 retry_every=RETRY_EVERY, swap=None, game_memory=None, dialogs=None, spawn=None):
         self.run, self.prefix = run, prefix
         self.start_native, self.clock, self.sleep, self.front = start_native, clock, sleep, front
         # Seconds; None reads the run's settings file (and follows a change made to it during the run).
@@ -221,6 +221,10 @@ class Supervisor:
         self.read_game_memory = game_memory or self.game_memory_gb
         # The system prompts on screen (owner names); tests pass their own; None where it cannot be read.
         self.dialogs = dialogs
+        # the side processes of the run (the stage writer, the post-mortem): main passes spawn_detached; tests their
+        # own; None starts none
+        self.spawn = spawn
+        self.stage_writer = None
         self.dialog_since = None
         self.last_production = None
         self.saved = None
@@ -273,9 +277,24 @@ class Supervisor:
                 "updated": self.clock(), "tag": self.request.get("tag"), "executor": self.state == "ready"
                 and not self.idle_paused, "idle_paused": self.idle_paused, "idle_woken": self.idle_woken,
                 "idle_pause_minutes": self.idle_minutes(),
-                "end_reason": self.end_reason, **extra}
+                "end_reason": self.end_reason, "guards": getattr(self, "guards", None),
+                "facts": getattr(self, "facts", None), **extra}
         runs.write_json(os.path.join(self.run, "status.json"), data)
         return data
+
+    def note_guards(self):
+        """The guards a silent player meets and the setting that turns them off, in the ready event and in status.json
+        (`guards`) from the first status on."""
+        if self.executor_led():
+            text = "executor-led run (settings.json executor_led): no idle pause and no end for player silence"
+        else:
+            idle, silent = self.idle_limit(), self.silent_limit()
+            text = ("a silent player pauses this run after %s and ends it after %s (settings.json idle_pause_minutes, "
+                    "player_silent_minutes; executor_led: true turns both off for a run without a player agent)"
+                    % ("%d minutes" % round(idle / 60.0) if idle else "never",
+                       "%d minutes" % round(silent / 60.0) if silent else "never"))
+        self.guards = text
+        self.event("guards", text=text)
 
     def note(self, text):
         with self.lock:
@@ -289,7 +308,9 @@ class Supervisor:
             # must not turn its own answer into an error
             if self._log.closed:
                 return
-            self._log.write(json.dumps({"t": round(self.clock(), 3), "source": source, "tool": name, "args": shown,
+            # one file, two writers (this supervisor and a harness broker, R-q6 d): every row names its writer
+            self._log.write(json.dumps({"t": round(self.clock(), 3), "writer": "supervisor", "source": source,
+                                        "tool": name, "args": shown,
                                         "ms": ms, "isError": out["isError"], "code": error_code(out["body"]),
                                         "already_done": bool(isinstance(out["body"], dict)
                                                              and out["body"].get("already_done"))}) + "\n")
@@ -393,6 +414,7 @@ class Supervisor:
                       % error_code(body))
         self.start_date = (overview.get("date") or {}).get("text") if isinstance(overview, dict) else None
         self.event("ready", date=self.start_date, executor=not err)
+        self.note_guards()
         self.note_machine()
         self.last_player = self.clock()
         # The status turns "ready" once the endpoint exists (main), so nobody is told to play before it can.
@@ -582,7 +604,14 @@ class Supervisor:
         settings file is read each time, so the user can change it during a run."""
         if self.idle_pause_override is not None:
             return self.idle_pause_override if self.idle_pause_override > 0 else None
+        if self.executor_led():
+            return None
         return runs.idle_pause_seconds(self.run, IDLE_PAUSE_MINUTES)
+
+    def executor_led(self):
+        """A run the executor carries without a player agent (settings.json `executor_led: true`): a silent player
+        neither pauses nor ends it (R-q6 c, 10 Dec 2026: the idle and silence guards ended executor-led legs)."""
+        return (runs.read_json(os.path.join(self.run, runs.SETTINGS)) or {}).get("executor_led") is True
 
     def player_call(self, name, args, now):
         """A player call: the idle timer starts again; an idle pause is lifted; an explicit pause is recorded."""
@@ -714,6 +743,8 @@ class Supervisor:
 
     def silent_limit(self):
         """Seconds without a player call before the run ends as player_silent, or None when it is off."""
+        if self.executor_led():
+            return None
         return runs.idle_pause_seconds(self.run, PLAYER_SILENT_MINUTES, key="player_silent_minutes")
 
     def silent(self, now):
@@ -988,14 +1019,56 @@ class Supervisor:
                                         proposer=pw.proposer_for(tools_dir=tools_dir, notify=ask_agent))
 
         def bind():
-            facts = pf.load()
+            facts = pf.load(run=self.run)
             if facts is not None:
-                tools = pg.ToolGates(tools_dir, pf.game_dir()) if tools_dir else None
+                tools = pg.ToolGates(tools_dir, pf.game_dir(run=self.run)) if tools_dir else None
                 self.planner.attach(facts, tools)
-            self.event("planner_ready", facts=facts is not None, tools=bool(tools_dir))
+            # whether the planner has the game files' numbers, in status.json from now on (the sitrep's source)
+            if facts is not None:
+                self.facts = {"facts": "full"}
+            else:
+                found = pf.status(self.run)
+                self.facts = found if found["facts"] == "partial" else \
+                    {"facts": "partial", "why": "the game files did not load: flat estimates"}
+            self.event("planner_ready", facts=facts is not None, tools=bool(tools_dir), status=self.facts)
+            self.status()
         if load_facts:
             threading.Thread(target=bind, daemon=True).start()
         return self.planner
+
+    def start_stage_writer(self):
+        """The stage writer (hoi4_live/planner/stage.py --watch) beside the executor when the plan has continuous
+        planning on (R-q6 a); its process group ends with the run (R-q5: J2c's writer outlived the bed)."""
+        plan = runs.read_json(os.path.join(self.run, "plan.json")) or {}
+        if self.spawn is None or (plan.get("continuous") or {}).get("enabled") is not True \
+                or self.stage_writer is not None:
+            return None
+        self.stage_writer = self.spawn([sys.executable, "-m", "hoi4_live.planner.stage", self.run, "--watch"],
+                                       os.path.join(self.run, "stage-writer.log"))
+        self.event("stage_writer", pid=getattr(self.stage_writer, "pid", None))
+        return self.stage_writer
+
+    def end_side_processes(self):
+        proc, self.stage_writer = self.stage_writer, None
+        if proc is None:
+            return
+        try:
+            os.killpg(proc.pid, 15)
+        except (OSError, AttributeError, TypeError):
+            try:
+                proc.terminate()
+            except (OSError, AttributeError):
+                pass
+        self.event("stage_writer_stopped")
+
+    def start_postmortem(self):
+        """The post-mortem of the finished run into RUN.postmortem (R-q6 b), detached: the stop does not wait."""
+        if self.spawn is None:
+            return None
+        out = self.run.rstrip(os.sep) + ".postmortem"
+        proc = self.spawn([sys.executable, "-m", "hoi4_live.observe.postmortem", self.run, out],
+                          out + ".log")
+        return proc
 
     def loop(self):
         while not self.stopped.wait(TICK):
@@ -1052,6 +1125,7 @@ class Supervisor:
                 final["save"] = self.saved
         if self.planner is not None:
             self.planner.write_summary()
+        self.end_side_processes()
         self.release()
         self.event("stopped", reason=reason)
         self.state = "ended"
@@ -1066,11 +1140,25 @@ class Supervisor:
                         {"run": self.run, "reason": reason, "report": path, "date": final.get("date"),
                          "saved": (self.saved or {}).get("saved"), "tag": self.request.get("tag")})
         self.close_records()
+        try:
+            self.start_postmortem()
+        except OSError:
+            pass
         self.finished.set()
 
 
 # ---------------------------------------------------------------------------------------------------------------
 # endpoint
+
+
+def spawn_detached(argv, log_path):
+    """A side process in its own process group (ended as a group), its output to `log_path`."""
+    log = open(log_path, "a", encoding="utf-8")
+    try:
+        return subprocess.Popen(argv, stdout=log, stderr=log, stdin=subprocess.DEVNULL, start_new_session=True,
+                                cwd=os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
+    finally:
+        log.close()
 
 
 def machine_swap():
@@ -1156,12 +1244,13 @@ def main(argv=None):
     supervisor = Supervisor(run, os.path.abspath(args.prefix),
                             lambda: Native(native_args, os.path.join(run, "native.stderr")),
                             front=game.bring_to_front if game.system_name() == "macos" else None,
-                            idle_pause=args.idle_pause,
+                            idle_pause=args.idle_pause, spawn=spawn_detached,
                             dialogs=game.system_dialogs if game.system_name() == "macos" else None)
     supervisor.status("starting", "starting the native runtime")
     if not supervisor.start():
         return 1
     supervisor.start_planner()
+    supervisor.start_stage_writer()
     address, family = endpoint_address()
     authkey = secrets.token_bytes(32)
     listener = serve(supervisor, address, family, authkey)

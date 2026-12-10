@@ -83,6 +83,20 @@ def admitted(rows, domains=None):
     return sorted(out, key=lambda r: r["id"])
 
 
+PACKET_LIMIT = 8
+
+
+def for_packet(store, domains=(), limit=PACKET_LIMIT):
+    """The admitted principles a planning packet carries ({id, domain, principle, why}): those of `domains` first
+    (the domains the packet is about), then the rest, at most `limit`. Empty without a store or a file."""
+    if not store:
+        return []
+    rows = admitted(load(path_of(store)))
+    first = [r for r in rows if r.get("domain") in set(domains or ())]
+    rest = [r for r in rows if r not in first]
+    return [{k: r.get(k) for k in ("id", "domain", "principle", "why")} for r in (first + rest)[:limit]]
+
+
 def feedback_notes(memory_dir):
     """Names of the register's correction notes (front matter `type: feedback`)."""
     out = []

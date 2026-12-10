@@ -228,6 +228,31 @@ class UpdaterTests(unittest.TestCase):
         with open(os.path.join(self.run_dir, "planner", "journal.jsonl")) as f:
             self.assertEqual(json.loads(f.readline())["version"], 2)
 
+    def test_the_owners_principles_reach_the_packet_and_the_journal(self):
+        # J2c (10 Dec 2026): 20 admitted principles in the lookback digest, 0 in 26 packets and 0 planner rows
+        learned = os.path.join(self.run_dir, "learned")
+        os.makedirs(learned)
+        rows = [{"id": "P%02d" % i, "principle": "an invented rule %d" % i, "why": "an invented cause",
+                 "domain": d, "source": "note_%d" % i, "since": "2026-12-01"}
+                for i, d in enumerate(["air", "research", "economy", "land"])]
+        with open(os.path.join(learned, "principles.jsonl"), "w") as f:
+            f.write("\n".join(json.dumps(r) for r in rows) + "\n")
+        old = os.environ.get("HOI4_LIVE_LEARNED")
+        os.environ["HOI4_LIVE_LEARNED"] = learned
+        try:
+            s = snap()
+            entry = self.updater().run(low_triggers("research"), s, hz.estimate(PLAN, s))
+        finally:
+            if old is None:
+                os.environ.pop("HOI4_LIVE_LEARNED", None)
+            else:
+                os.environ["HOI4_LIVE_LEARNED"] = old
+        with open(os.path.join(self.run_dir, "planner", "update-1", "packet.json")) as f:
+            packet = json.load(f)
+        self.assertEqual([p["id"] for p in packet["principles"]][0], "P01")  # the packet's domain first
+        self.assertEqual(len(packet["principles"]), 4)
+        self.assertEqual(sorted(entry["principles"]), ["P00", "P01", "P02", "P03"])
+
     def test_one_failing_domain_does_not_hold_back_the_others(self):
         def runner(argv):
             with open(argv[3]) as f:

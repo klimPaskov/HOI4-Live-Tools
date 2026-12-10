@@ -239,6 +239,13 @@ def packet(run, request, plan, run_spec, errors=None, budget_minutes=5):
     if errors:
         tail += ["", "## Your previous patch was refused; fix exactly these and write both files again"]
         tail += ["- %s" % e for e in errors]
+    # the owner's principles are never cut with the lookback: they come before it (J2c: none reached a packet)
+    from .lookback import store_for
+    from . import principles as pr
+    rules = pr.for_packet(store_for(run), ("strategy", "land", "diplomacy"))
+    if rules:
+        lines += ["", "## The owner's principles (admitted; follow them)"]
+        lines += ["- [%s] %s Why: %s (%s)" % (p["domain"], p["principle"], p["why"], p["id"]) for p in rules]
     lookback = lookback_lines(run, spec.get("tag") or facts.get("player"), facts)
     head = "\n".join(lines) + "\n"
     end = "\n".join(tail) + "\n" if tail else ""
@@ -570,7 +577,7 @@ def main(argv=None):
     tools_dir = pf.tools_dir()
     if not tools_dir:
         sys.exit("stage: the planning tools (scripts/strategist, scripts/hoi4facts) are not found")
-    tools = None if args.no_tool_gates else gt.ToolGates(tools_dir, pf.game_dir())
+    tools = None if args.no_tool_gates else gt.ToolGates(tools_dir, pf.game_dir(run=args.run))
     if args.timeout is None:
         args.timeout = answer_seconds(args.run)
     proposer = FileProposer(args.patch, "Stage from %s.\n" % os.path.basename(args.patch)) if args.patch \

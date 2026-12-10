@@ -160,6 +160,10 @@ Rules (error unless marked; rule ids match skills/hoi4-campaign-playbook/referen
   plan.continuous          a campaign plan (any mode but test) without continuous planning on
                            (continuous.enabled true): the executor's revise duties then only wake the
                            player, and a run never re-plans (live zwo1-3, 10 Dec 2026: 116 of them)
+  plan.origin              (warning) a campaign plan with no pipeline manifest beside it (lint_cut.py)
+  plan.coverage            a cut plan lacking an operation or vp_targets rows the full plan (--full or
+                           _validator.full_plan) has inside the cut's dates (J2c: plan-1211 dropped
+                           Weserübung; the hand cut of the 1940 leg lost its window's vp_targets)
   plan.horizons            horizons out of order, overlapping or not starting at the start (lint_horizons.py)
   win.goal                 no goal.predicates
   win.deadline             goal.deadline differs from a scenario mission timer (info when the goal
@@ -554,7 +558,9 @@ if __package__ in (None, ""):
                                     predicate_can_hold, parse_atom, oob_of, division_state)
     from hoi4facts.validate import _world as world_of  # noqa: E402
     from hoi4facts import start_snapshot  # noqa: E402
+    from hoi4facts import lint_cut  # noqa: E402
 else:
+    from . import lint_cut
     from . import calc as calcmod
     from . import content, derive, mapgraph, plan_gates, plan_keys, schema_check, script
     from . import economy as econmod
@@ -6632,6 +6638,9 @@ def main(argv=None):
     ap.add_argument("--mod", action="append", default=[], help="a .mod descriptor or mod folder (repeatable)")
     ap.add_argument("--front-distance", type=int, default=FRONT_K, help="K: province steps that count as a front")
     ap.add_argument("--json", action="store_true", help="print the findings and facts as JSON")
+    ap.add_argument("--full", default=None,
+                    help="the full researched plan this plan is cut from (default: _validator.full_plan): the cut's "
+                         "coverage of it inside the cut's dates is checked (plan.coverage)")
     ap.add_argument("--hand", action="store_true",
                     help="hand-written plan: report the coverage-build rules as warnings (as _meta.source hand)")
     ap.add_argument("--decisions", default=None,
@@ -6683,6 +6692,11 @@ def main(argv=None):
                decisions=decisions, snapshot=snapshot)
     if args.lessons:
         out = add_lessons(out, plan, args.lessons)
+    # the plan's origin (a pipeline manifest beside it) and a cut's coverage of the full plan (lint_cut.py)
+    extra = lint_cut.findings(plan, args.plan, args.full)
+    out["findings"] += extra
+    out["errors"] += sum(1 for f in extra if f["severity"] == "error")
+    out["warnings"] += sum(1 for f in extra if f["severity"] == "warning")
     if args.json:
         print(json.dumps(out, indent=2, default=sorted))
     else:
