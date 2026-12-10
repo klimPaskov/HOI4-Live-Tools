@@ -347,6 +347,7 @@ pub const POLICY: &[(&str, Class, &str)] = &[
     ("hoi4_convoys", Class::Own, "own convoys"),
     ("hoi4_navy_ui", Class::Own, "own interface"),
     ("hoi4_intelligence", Class::Own, "own agency"),
+    ("hoi4_raids", Class::Own, "own raids and the game files"),
     (
         "hoi4_operations",
         Class::Own,
@@ -434,6 +435,7 @@ pub const POLICY: &[(&str, Class, &str)] = &[
     ("hoi4_army_abilities", Class::Act, "ordinary action"),
     ("hoi4_army_hq", Class::Act, "ordinary action"),
     ("hoi4_paradrop", Class::Act, "ordinary action"),
+    ("hoi4_raid", Class::Act, "ordinary action"),
     ("hoi4_naval_invasion", Class::Act, "ordinary action"),
     ("hoi4_train", Class::Act, "ordinary action"),
     ("hoi4_division_disband", Class::Act, "ordinary action"),
