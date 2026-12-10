@@ -277,7 +277,8 @@ class Supervisor:
                 "updated": self.clock(), "tag": self.request.get("tag"), "executor": self.state == "ready"
                 and not self.idle_paused, "idle_paused": self.idle_paused, "idle_woken": self.idle_woken,
                 "idle_pause_minutes": self.idle_minutes(),
-                "end_reason": self.end_reason, "guards": getattr(self, "guards", None), **extra}
+                "end_reason": self.end_reason, "guards": getattr(self, "guards", None),
+                "facts": getattr(self, "facts", None), **extra}
         runs.write_json(os.path.join(self.run, "status.json"), data)
         return data
 
@@ -1018,11 +1019,19 @@ class Supervisor:
                                         proposer=pw.proposer_for(tools_dir=tools_dir, notify=ask_agent))
 
         def bind():
-            facts = pf.load()
+            facts = pf.load(run=self.run)
             if facts is not None:
-                tools = pg.ToolGates(tools_dir, pf.game_dir()) if tools_dir else None
+                tools = pg.ToolGates(tools_dir, pf.game_dir(run=self.run)) if tools_dir else None
                 self.planner.attach(facts, tools)
-            self.event("planner_ready", facts=facts is not None, tools=bool(tools_dir))
+            # whether the planner has the game files' numbers, in status.json from now on (the sitrep's source)
+            if facts is not None:
+                self.facts = {"facts": "full"}
+            else:
+                found = pf.status(self.run)
+                self.facts = found if found["facts"] == "partial" else \
+                    {"facts": "partial", "why": "the game files did not load: flat estimates"}
+            self.event("planner_ready", facts=facts is not None, tools=bool(tools_dir), status=self.facts)
+            self.status()
         if load_facts:
             threading.Thread(target=bind, daemon=True).start()
         return self.planner

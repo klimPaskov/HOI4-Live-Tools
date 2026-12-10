@@ -577,7 +577,7 @@ def main(argv=None):
     tools_dir = pf.tools_dir()
     if not tools_dir:
         sys.exit("stage: the planning tools (scripts/strategist, scripts/hoi4facts) are not found")
-    tools = None if args.no_tool_gates else gt.ToolGates(tools_dir, pf.game_dir())
+    tools = None if args.no_tool_gates else gt.ToolGates(tools_dir, pf.game_dir(run=args.run))
     if args.timeout is None:
         args.timeout = answer_seconds(args.run)
     proposer = FileProposer(args.patch, "Stage from %s.\n" % os.path.basename(args.patch)) if args.patch \
