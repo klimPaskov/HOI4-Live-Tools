@@ -13635,19 +13635,25 @@ fn shares_by_place(
 /// not compare equal to them (o96a, 28 Nov 2026), so a front's own divisions read as none of its own.
 fn group_tree(process: &dyn Process, ch: &mut inproc::Channel, group: u64) -> Result<Value> {
     let mut tree = ch.orders_tree(group)?;
-    // the module's reference handle offset (stage2.common.handle_off: 8 on 1.20.1.0)
+    // the module's reference handle offset (stage2.common.handle_off: 8 on 1.20.1.0); review 1210 S3-4: a hello
+    // without it is an unresolved binding, never the 1.20.1 value
     let handle_off = ch.hello["stage2"]["common"]["handle_off"]
         .as_u64()
-        .unwrap_or(8);
-    let group_divs = ui::read(process, |r, i| {
+        .ok_or_else(|| {
+            Error::new(
+                "binding_unresolved",
+                "the module's hello names no stage2.common.handle_off: divisions cannot be matched on this build",
+            )
+        })?;
+    let (group_divs, entry) = ui::read(process, |r, i| {
         let mut out = Vec::new();
         for d in armies::group_division_ptrs(r, i, group)? {
             out.push((d, r.u64(d + handle_off).unwrap_or(0)));
         }
-        Ok(out)
+        Ok((out, armies::orders::order_entry_offset(r)?))
     })?;
     let values = inproc_orders::tree_division_values(&tree);
-    let matched = inproc_orders::match_divisions(&values, &group_divs);
+    let matched = inproc_orders::match_divisions(&values, &group_divs, entry);
     inproc_orders::translate_divisions(&mut tree, &matched);
     tree["division_match"] = json!({"values": values.len(), "matched": matched.len()});
     Ok(tree)

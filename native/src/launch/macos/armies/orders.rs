@@ -396,6 +396,11 @@ pub(crate) fn is_division_id(id: &str) -> bool {
 const ORDER_ENTRY: u64 = 0xb8;
 const DIVISION: xlayout::Class = xlayout::Class::new("CArmy", 0x34ace60);
 
+/// review 1210 S2-7: the offset of a division's membership base in an order's list (F55), from the layout.
+pub(crate) fn order_entry_offset(r: &Reader<'_>) -> Result<u64> {
+    fld(r.string_abi(), &DIVISION, ORDER_ENTRY)
+}
+
 /// F55 (pure over the reader): the CArmy an order-list entry stands for: the entry less ORDER_ENTRY when that
 /// carries the exact CArmy vtable, else the entry itself when it does (an older layout), else None (not read).
 pub(crate) fn list_division(

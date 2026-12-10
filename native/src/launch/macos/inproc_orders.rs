@@ -466,7 +466,11 @@ pub(super) fn tree_division_values(tree: &Value) -> Vec<u64> {
 /// stood on the order already (+3, then +0). The value is matched as the division's own address, else as its handle
 /// (the u64 at the division + the module's handle offset: `handles`), else by the one address offset that maps most
 /// values onto divisions (a base inside the object), only when it maps at least half of them. Pure.
-pub(super) fn match_divisions(values: &[u64], group: &[(u64, u64)]) -> BTreeMap<u64, u64> {
+pub(super) fn match_divisions(
+    values: &[u64],
+    group: &[(u64, u64)],
+    entry: u64,
+) -> BTreeMap<u64, u64> {
     let mut out = BTreeMap::new();
     let by_ptr: BTreeSet<u64> = group.iter().map(|(d, _)| *d).collect();
     let by_handle: BTreeMap<u64, u64> = group
@@ -479,33 +483,13 @@ pub(super) fn match_divisions(values: &[u64], group: &[(u64, u64)]) -> BTreeMap<
             out.insert(*v, *v);
         } else if let Some(d) = by_handle.get(v) {
             out.insert(*v, *d);
-        }
-    }
-    let left: Vec<u64> = values
-        .iter()
-        .copied()
-        .filter(|v| !out.contains_key(v))
-        .collect();
-    if left.is_empty() {
-        return out;
-    }
-    let mut votes: BTreeMap<i64, usize> = BTreeMap::new();
-    for v in &left {
-        for (d, _) in group {
-            let delta = *v as i64 - *d as i64;
-            if delta != 0 && delta.abs() <= 0x1000 && delta % 8 == 0 {
-                *votes.entry(delta).or_default() += 1;
-            }
-        }
-    }
-    if let Some((delta, n)) = votes.into_iter().max_by_key(|(d, n)| (*n, -d.abs())) {
-        if n * 2 >= left.len() {
-            for v in left {
-                let d = (v as i64 - delta) as u64;
-                if by_ptr.contains(&d) {
-                    out.insert(v, d);
-                }
-            }
+        } else if let Some(d) = v
+            .checked_sub(entry)
+            .filter(|d| entry > 0 && by_ptr.contains(d))
+        {
+            // review 1210 S2-7: an order's list holds the division's membership base at the layout's own entry offset
+            // (F55: CArmy + 0xb8 on 1.20.1); no offset is guessed by votes (one leftover once took any neighbour)
+            out.insert(*v, d);
         }
     }
     out
@@ -534,7 +518,6 @@ pub(super) fn translate_divisions(tree: &mut Value, matched: &BTreeMap<u64, u64>
     }
 }
 
-/// The group's plan roots from the module's order tree (top list, kind 2), in the tree's order.
 /// review 1210 S1-3: the new root of a post: the module's own read-back (a root bound to the asked front section that
 /// was not there before) when no earlier read holds it, else the first top id that `known` (the ids before the call
 /// and the roots its earlier pieces made) does not hold; None while none has appeared.
@@ -548,6 +531,7 @@ pub(super) fn pick_new_root(
         .or_else(|| ids.iter().copied().find(|id| !known.contains(id)))
 }
 
+/// The group's plan roots from the module's order tree (top list, kind 2), in the tree's order.
 pub(super) fn root_rows(tree: &Value) -> Vec<RootRow> {
     let mut out = Vec::new();
     for list in tree["lists"].as_array().into_iter().flatten() {
@@ -1245,21 +1229,22 @@ mod tests {
     fn an_orders_division_values_are_matched_to_the_groups_divisions() {
         let group = [(0x1000, 0x51), (0x2000, 0x52), (0x3000, 0x53)];
         // the same addresses
-        let m = match_divisions(&[0x1000, 0x3000], &group);
+        let m = match_divisions(&[0x1000, 0x3000], &group, 0x10);
         assert_eq!(m.get(&0x3000), Some(&0x3000));
         // handles
-        let m = match_divisions(&[0x52, 0x53], &group);
+        let m = match_divisions(&[0x52, 0x53], &group, 0x10);
         assert_eq!((m.get(&0x52), m.get(&0x53)), (Some(&0x2000), Some(&0x3000)));
-        // a base inside the object: one offset for all
-        let m = match_divisions(&[0x1010, 0x2010, 0x3010], &group);
+        // the layout's membership base: the entry offset, exactly
+        let m = match_divisions(&[0x1010, 0x2010, 0x3010], &group, 0x10);
         assert_eq!(m.len(), 3);
         assert_eq!(m.get(&0x2010), Some(&0x2000));
-        // no offset that maps half: nothing guessed
-        assert!(match_divisions(&[0x1010, 0x2420, 0x9999990], &group).is_empty());
+        // review 1210 S2-7: any other offset maps nothing (no votes: a lone neighbour is never taken)
+        assert!(match_divisions(&[0x1010, 0x2420, 0x9999990], &group, 0xb8).is_empty());
+        assert!(match_divisions(&[0x1008], &group, 0x10).is_empty());
         // the tree reads back in the group's own addresses; an unknown value is dropped
         let mut tree = json!({"lists": [{"orders": [{"id": 5, "division_ptrs": ["0x1010", "0x77"],
             "children": [{"id": 6, "division_ptrs": ["0x2010"]}]}]}]});
-        let m = match_divisions(&tree_division_values(&tree), &group);
+        let m = match_divisions(&tree_division_values(&tree), &group, 0x10);
         translate_divisions(&mut tree, &m);
         assert_eq!(
             tree["lists"][0]["orders"][0]["division_ptrs"],
