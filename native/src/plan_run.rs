@@ -18236,10 +18236,17 @@ fn layout_step(
         };
         state.layout.insert(hint.clone(), new.clone());
         bind_guard_post(state, e, &new);
-        return Ok(Some(format!(
+        let formed = format!(
             "layout: {} divisions of {parent} -> {new} ({hint}): {ok} {why}",
             pick.len()
-        )));
+        );
+        // its general in the same step: the formed army is ready for its order at once
+        state.last_ok = None;
+        let general = layout_general(state, tools, lease, now, list(&after, "armies"), e)?;
+        return Ok(Some(match general {
+            Some(g) => format!("{formed}; {g}"),
+            None => formed,
+        }));
     }
     // a carved role below its share takes more of its templates from the next donor
     if let Some(step) = layout_top_up(state, tools, plan, lease, now, &full)? {
@@ -18251,86 +18258,105 @@ fn layout_step(
     }
     // Generals named by the layout, only where the army has none (no reassignment churn).
     for e in entries {
-        let hint = text(&e["name_hint"]);
-        let general = text(&e["general"]);
-        let Some(army) = state.layout.get(hint).filter(|a| !a.is_empty()).cloned() else {
-            continue;
-        };
-        // a general refused before (not offered now, or command power short) is not asked
-        // again here: the command step gives the army the best available general meanwhile,
-        // once, and nobody swaps it later (pr1: Guderian and Hoth asked every 5 days for two
-        // years while their armies stood without any general)
-        if general.is_empty()
-            || state.skipped(now, "layoutgen", &army)
-            || state.skipped(now, "cgenx", general)
-        {
-            continue;
+        if let Some(line) = layout_general(state, tools, lease, now, armies, e)? {
+            return Ok(Some(line));
         }
-        let row = armies.iter().find(|a| text(&a["army"]) == army);
-        // builder 243: a general who leads another formation already is not moved: the game
-        // would take him from it (a general is chosen once, never churned; owner, 8 Nov 2026);
-        // the command step gives this army the best free general instead
-        let leads_other = armies
-            .iter()
-            .find(|a| text(&a["army"]) != army && a["commander"].as_str() == Some(general))
-            .map(|a| text(&a["army"]).to_string());
-        if let (Some(other), true) = (leads_other, row.is_some_and(|a| a["commander"].is_null())) {
-            state.skip(now, "layoutgen", &army, 30 * DAY);
-            plan_manage::note(
-                state,
-                "layout_general",
-                format!("{general} leads {other} already and is not moved to {army}: the command step gives {army} the best free general"),
-            );
-            continue;
-        }
-        if row.is_some_and(|a| a["commander"].is_null()) {
-            // a general whose army role the game hides now is not given the army: the game
-            // would take him off again (g92b: Hoth, hidden until a focus, verified on Armee
-            // Pommern and gone the same day); the command step fills the vacancy meanwhile
-            if let Ok(read) = tools.call("hoi4_commanders", &json!({})) {
-                let hidden = list(&read, "commanders")
-                    .iter()
-                    .find(|c| text(&c["name"]) == general)
-                    .cloned()
-                    .filter(|c| !plan_formations::role_visible(state, tools, c, now));
-                if let Some(c) = hidden {
-                    state.skip(now, "layoutgen", &army, DAY);
-                    plan_manage::note(
-                        state,
-                        "layout_general",
-                        format!(
-                            "{general} is not given {army}: the game hides his army role until {}",
-                            c["visible_when"]
-                        ),
-                    );
-                    continue;
-                }
+    }
+    Ok(None)
+}
+
+/// The general the layout names for a role's army, where the army has none (see the layout step's
+/// last pass). Also run in the step that forms the army: a formed army without its general takes
+/// no hold and no front (J2c, 10 Dec 2026: Armee Oberrhein, 16 divisions carved out of Armee West
+/// Nord, stood as "Army 2" with no general and no order for the whole leg while the layout step's
+/// later passes never came: 4 idle divisions stacked in one province on every read).
+fn layout_general(
+    state: &mut State,
+    tools: &dyn Tools,
+    lease: &str,
+    now: GameHour,
+    armies: &[Value],
+    e: &Value,
+) -> Result<Option<String>> {
+    let hint = text(&e["name_hint"]);
+    let general = text(&e["general"]);
+    let Some(army) = state.layout.get(hint).filter(|a| !a.is_empty()).cloned() else {
+        return Ok(None);
+    };
+    // a general refused before (not offered now, or command power short) is not asked
+    // again here: the command step gives the army the best available general meanwhile,
+    // once, and nobody swaps it later (pr1: Guderian and Hoth asked every 5 days for two
+    // years while their armies stood without any general)
+    if general.is_empty()
+        || state.skipped(now, "layoutgen", &army)
+        || state.skipped(now, "cgenx", general)
+    {
+        return Ok(None);
+    }
+    let row = armies.iter().find(|a| text(&a["army"]) == army);
+    // builder 243: a general who leads another formation already is not moved: the game
+    // would take him from it (a general is chosen once, never churned; owner, 8 Nov 2026);
+    // the command step gives this army the best free general instead
+    let leads_other = armies
+        .iter()
+        .find(|a| text(&a["army"]) != army && a["commander"].as_str() == Some(general))
+        .map(|a| text(&a["army"]).to_string());
+    if let (Some(other), true) = (leads_other, row.is_some_and(|a| a["commander"].is_null())) {
+        state.skip(now, "layoutgen", &army, 30 * DAY);
+        plan_manage::note(
+            state,
+            "layout_general",
+            format!("{general} leads {other} already and is not moved to {army}: the command step gives {army} the best free general"),
+        );
+        return Ok(None);
+    }
+    if row.is_some_and(|a| a["commander"].is_null()) {
+        // a general whose army role the game hides now is not given the army: the game
+        // would take him off again (g92b: Hoth, hidden until a focus, verified on Armee
+        // Pommern and gone the same day); the command step fills the vacancy meanwhile
+        if let Ok(read) = tools.call("hoi4_commanders", &json!({})) {
+            let hidden = list(&read, "commanders")
+                .iter()
+                .find(|c| text(&c["name"]) == general)
+                .cloned()
+                .filter(|c| !plan_formations::role_visible(state, tools, c, now));
+            if let Some(c) = hidden {
+                state.skip(now, "layoutgen", &army, DAY);
+                plan_manage::note(
+                    state,
+                    "layout_general",
+                    format!(
+                        "{general} is not given {army}: the game hides his army role until {}",
+                        c["visible_when"]
+                    ),
+                );
+                return Ok(None);
             }
-            let (ok, why) = state.act(
-                tools,
-                lease,
-                "hoi4_army_commander",
-                json!({"army": army, "general": general}),
-                "lg",
-            )?;
-            if !ok {
-                let wait = match plan_military::code(&why) {
-                    "unknown_commander" | "commander_unavailable" => 60,
-                    "insufficient_command_power" => plan_military::cp_wait_days(&why),
-                    _ => 30,
-                };
-                state.skip(now, "cgenx", general, wait * DAY);
-            }
-            state.skip(
-                now,
-                "layoutgen",
-                &army,
-                if ok { 365 * DAY } else { 5 * DAY },
-            );
-            return Ok(Some(format!(
-                "layout general {general} -> {army}: {ok} {why}"
-            )));
         }
+        let (ok, why) = state.act(
+            tools,
+            lease,
+            "hoi4_army_commander",
+            json!({"army": army, "general": general}),
+            "lg",
+        )?;
+        if !ok {
+            let wait = match plan_military::code(&why) {
+                "unknown_commander" | "commander_unavailable" => 60,
+                "insufficient_command_power" => plan_military::cp_wait_days(&why),
+                _ => 30,
+            };
+            state.skip(now, "cgenx", general, wait * DAY);
+        }
+        state.skip(
+            now,
+            "layoutgen",
+            &army,
+            if ok { 365 * DAY } else { 5 * DAY },
+        );
+        return Ok(Some(format!(
+            "layout general {general} -> {army}: {ok} {why}"
+        )));
     }
     Ok(None)
 }
@@ -33784,6 +33810,50 @@ mod tests {
         assert_eq!(tools.sent("hoi4_army_detach"), 0);
         assert_eq!(state.layout["J_guard"], "Army 3");
         assert_eq!(state.war_guard.get("Army 3"), Some(&844));
+    }
+
+    /// J2c (10 Dec 2026): Armee Oberrhein, 16 divisions carved out of Armee West Nord in 978,
+    /// stood as "Army 2" with no general and so no order for the whole France leg (4 idle
+    /// divisions on province 11640 on every read). The step that forms a role's army gives it the
+    /// layout's general at once.
+    #[test]
+    fn j2c_a_formed_role_takes_its_named_general_in_the_forming_step() {
+        let divisions: Vec<Value> = (0..31)
+            .map(|i| {
+                json!({"army": "Armee West Nord", "id": format!("d{i}"),
+                "template": if i < 20 { "Infanterie-Division" } else { "Infanterie Division" }})
+            })
+            .collect();
+        let tools = Lay {
+            calls: RefCell::new(vec![]),
+            armies: RefCell::new(json!({"armies": [
+                {"army": "Armee West Nord", "main_state": 978, "division_count": 31,
+                 "commander": "Wilhelm von Leeb"}],
+                "unassigned_by_state": []})),
+            divisions: json!(divisions),
+            refuse: vec![],
+        };
+        let plan = json!({"army_layout": [{"name_hint": "Armee Oberrhein", "state": 978,
+            "role": "guard", "general": "August von Mackensen",
+            "templates": ["Infanterie-Division", "Infanterie Division"], "count": 16,
+            "guard_states_in_order": [978]}]});
+        let mut state = State::default();
+        let out = layout_step(&mut state, &tools, &plan, "l", START)
+            .unwrap()
+            .unwrap();
+        assert_eq!(tools.sent("hoi4_army_detach"), 1, "{out}");
+        let new = state.layout["Armee Oberrhein"].clone();
+        let calls = tools.calls.borrow();
+        let general = calls
+            .iter()
+            .find(|(n, a)| n == "hoi4_army_commander" && a.get("request_id").is_some());
+        assert!(
+            general
+                .is_some_and(|(_, a)| a["army"] == json!(new)
+                    && a["general"] == json!("August von Mackensen")),
+            "{out}"
+        );
+        assert!(out.contains("layout general August von Mackensen"), "{out}");
     }
 
     #[test]

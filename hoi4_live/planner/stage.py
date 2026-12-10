@@ -40,7 +40,10 @@ from .update import ModelProposer, read_json, write_json
 POLL_SECONDS = 5
 MODEL_TIMEOUT = 300
 STALE_TRIES = 3
-READ_CHARS = 12000
+READ_CHARS = 5000
+# The whole prompt: the J2c request-1 prompt was 41 KB and the strategist read for 12 wall minutes (91 turns)
+# against a 5-minute bound; a stage packet stays under this.
+PACKET_CHARS = 24000
 ROW_CHARS = 4000
 # What a stage may change: the strategy and the means behind it. The run's own switches never.
 STAGE_KEYS = {
@@ -168,8 +171,8 @@ def _rows(plan, key):
     return out
 
 
-def packet(run, request, plan, run_spec, errors=None):
-    """The prompt for the stage writer (compact: a few tens of kilobytes at most)."""
+def packet(run, request, plan, run_spec, errors=None, budget_minutes=5):
+    """The prompt for the stage writer: at most PACKET_CHARS (the lookback and the reads are cut first)."""
     facts = facts_of(request)
     mode = str((run_spec or {}).get("mode") or (plan.get("_meta") or {}).get("mode") or "fair").lower()
     end_goal = request.get("end_goal") or "world_conquest"
@@ -195,6 +198,9 @@ def packet(run, request, plan, run_spec, errors=None):
         "",
         "The game is running and will not pause. The stage in force is finished: %s." % request.get("reason"),
         "Write the NEXT STAGE as a patch to the plan, toward the standing end goal.",
+        "Answer within %s wall minutes (the executor's own rules act meanwhile): everything needed is in this"
+        % budget_minutes,
+        "packet; read no other file and write the two files at once.",
         "",
         "## End goal and rules",
         "- End goal: %s" % END_GOALS.get(end_goal, end_goal),
@@ -219,7 +225,7 @@ def packet(run, request, plan, run_spec, errors=None):
         "   what the player watches.",
         "",
         "## The plan in force (summary)",
-        "```json", _compact(summary, 40000), "```",
+        "```json", _compact(summary, 9000), "```",
         "",
         "## Row format examples from this plan",
     ]
@@ -229,11 +235,22 @@ def packet(run, request, plan, run_spec, errors=None):
               "", "## Run spec", "```json", _compact(spec, 6000), "```", "", "## State reads (compacted)"]
     for name, text in sorted(reads.items()):
         lines += ["%s:" % name, "```json", text, "```"]
-    lines += lookback_lines(run, spec.get("tag") or facts.get("player"), facts)
+    tail = []
     if errors:
-        lines += ["", "## Your previous patch was refused; fix exactly these and write both files again"]
-        lines += ["- %s" % e for e in errors]
-    return "\n".join(lines) + "\n"
+        tail += ["", "## Your previous patch was refused; fix exactly these and write both files again"]
+        tail += ["- %s" % e for e in errors]
+    lookback = lookback_lines(run, spec.get("tag") or facts.get("player"), facts)
+    head = "\n".join(lines) + "\n"
+    end = "\n".join(tail) + "\n" if tail else ""
+    room = PACKET_CHARS - len(head) - len(end)
+    back = "\n".join(lookback) + "\n" if lookback else ""
+    if len(back) > room:
+        back = back[:max(room - 12, 0)] + " ...(cut)\n"
+    out = head + back + end
+    if len(out) > PACKET_CHARS:
+        cut = PACKET_CHARS - len(end) - 12
+        out = out[:max(cut, 0)] + " ...(cut)\n" + end
+    return out
 
 
 LOOKBACK_CHARS = 6000
@@ -408,7 +425,8 @@ class Writer:
                 plan_bytes = f.read()
             incumbent = json.loads(plan_bytes)
             with open(os.path.join(work, "prompt.md"), "w", encoding="utf-8") as f:
-                f.write(packet(self.run, request, incumbent, run_spec, errors))
+                f.write(packet(self.run, request, incumbent, run_spec, errors,
+                               max(1, answer_seconds(self.run, os.path.basename(self.plan_path)) // 60)))
             for name in ("patch.json", "brief.md"):
                 if os.path.exists(os.path.join(work, name)):
                     os.remove(os.path.join(work, name))
@@ -480,6 +498,40 @@ def answer_seconds(run, plan_name="plan.json"):
     return MODEL_TIMEOUT
 
 
+# The model call fits the bound: a quick revision at this effort below FULL_MINUTES, the full revision (the
+# strategist's configured effort) at or above it (J2c: full revision at xhigh took 12.3 wall minutes).
+QUICK_EFFORT = "medium"
+FULL_MINUTES = 20
+
+
+class StageProposer(ModelProposer):
+    """The strategist through the launcher, sized to the answer's bound (see QUICK_EFFORT, FULL_MINUTES)."""
+
+    def __init__(self, tools_dir, provider=None, timeout=MODEL_TIMEOUT, runner=None):
+        super().__init__(tools_dir, provider, timeout, runner)
+
+    def argv(self, folder):
+        argv = [sys.executable, os.path.join(self.tools, "strategist", "run.py"), "--role", "strategist", "--run",
+                folder, "--prompt", os.path.join(folder, "prompt.md"), "--timeout", str(self.timeout)]
+        if self.timeout >= FULL_MINUTES * 60:
+            argv += ["--revision", "full"]
+        else:
+            argv += ["--revision", "quick", "--effort", QUICK_EFFORT]
+        if self.provider:
+            argv += ["--provider", self.provider]
+        return argv
+
+    def propose(self, folder, escalated):
+        t0 = time.time()
+        code = self.runner(self.argv(folder), self.timeout)
+        secs = time.time() - t0
+        manifest = read_json(os.path.join(folder, "agents-manifest.json")) or {}
+        entry = (manifest.get("roles") or {}).get("strategist") or {}
+        return {"patch": read_json(os.path.join(folder, "patch.json")), "seconds": round(secs, 1), "exit": code,
+                "role": "strategist", "model": entry.get("resolved_model") or entry.get("model_alias"),
+                "effort": entry.get("effort_applied"), "cost_usd": entry.get("cost_usd")}
+
+
 WRITER_FILE = "writer.json"  # the runtime's readiness check (native/src/plan_stage.rs WRITER_FILE) reads its age
 
 
@@ -522,7 +574,7 @@ def main(argv=None):
     if args.timeout is None:
         args.timeout = answer_seconds(args.run)
     proposer = FileProposer(args.patch, "Stage from %s.\n" % os.path.basename(args.patch)) if args.patch \
-        else ModelProposer(tools_dir, args.provider, args.timeout)
+        else StageProposer(tools_dir, args.provider, args.timeout)
     writer = Writer(args.run, proposer, tools)
     if args.watch:
         beat(args.run)
