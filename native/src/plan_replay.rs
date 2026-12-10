@@ -3337,13 +3337,26 @@ mod gate {
                         "hoi4_army_front".into(),
                         (0..40).map(|_| wide(status)).collect(),
                     );
+                    // GATES AUDIT D6 (coordinator 9, 10 Dec): with plain answers an offensive
+                    // goes anyway; here the first one is refused for want of a parent, so only
+                    // an offensive hung under the wide front's own order carries it
+                    m.tools.refuse.borrow_mut().insert(
+                        "hoi4_army_offensive".into(),
+                        vec![Error::new("plan_parent_unknown", "no parent front")],
+                    );
                 },
                 2 * DAY,
                 LIVE_L0D_EVERY,
             );
+            let hung: Vec<Value> = m
+                .tools
+                .sent("hoi4_army_offensive")
+                .into_iter()
+                .filter(|a| a["parent_order"] == json!(348) || a["parent_order"] == json!(52))
+                .collect();
             assert!(
-                !m.tools.sent("hoi4_army_offensive").is_empty(),
-                "{status} wider front: no offensive\n{}",
+                !hung.is_empty(),
+                "{status} wider front: no offensive under its order\n{}",
                 m.acts_said()
             );
         }
