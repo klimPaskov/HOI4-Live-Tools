@@ -7638,6 +7638,80 @@ mod gate {
         );
     }
 
+    /// REVIEW-OWN-SOIL M6 (coordinator 9, 10 Dec): a temporary army takes orders only from the
+    /// own-soil chain. Second and Third free, 4002 lost: Third (no standing order) strikes and
+    /// Second's screens make the temporary army, which then holds screens only (no strike, so
+    /// detachment_in_force does not keep the other lanes off it); through
+    /// four game days no order of another lane names it (no front, offensive, execute, area
+    /// defence or any other army-wide order but its own front on its lost state, no
+    /// motorisation), so its strike and screens stay where the chain put them.
+    #[test]
+    fn m6_no_other_lane_orders_a_temporary_army() {
+        let (mut m, _, _) = ticks_filled(
+            INVENTED,
+            &|m| {
+                inv_lost(m, &[4002]);
+                busy_but(m, &["Second", "Third"]);
+                // (a temporary army as large as any the war lane drives)
+                m.plan["war"]["min_army"] = json!(1);
+                m.game_on();
+            },
+            0,
+            LIVE_L0D_EVERY,
+        );
+        let temp: Vec<String> = m
+            .game()
+            .armies
+            .keys()
+            .filter(|a| a.starts_with("Army "))
+            .cloned()
+            .collect();
+        // (on this bed no other lane drives an army while the strike runs: the order another
+        // lane would send, a war-lane front on 4010, goes through the executor's guard as that
+        // lane sends it, and the game is read)
+        let name = temp.first().cloned().unwrap_or_default();
+        let (ok, why) = m
+            .state
+            .act(
+                &m.tools,
+                "l",
+                "hoi4_army_front",
+                json!({"army": name, "state_id": 4010}),
+                "w",
+            )
+            .unwrap_or((true, String::new()));
+        let fronted = m.game().armies.get(&name).is_some_and(|a| {
+            a.plan
+                .iter()
+                .any(|o| o["kind"] == json!("front") && o["state_id"] == json!(4010))
+        });
+        assert!(
+            !ok && !fronted,
+            "a war-lane front for the temporary army {name}: {ok} {why}; in the game {fronted}"
+        );
+        for _ in 0..4 {
+            m.now += DAY;
+            m.ticks(DAY - LIVE_L0D_EVERY, LIVE_L0D_EVERY);
+        }
+        let foreign: Vec<(String, Value)> = acts_from(&m, 0)
+            .into_iter()
+            .filter(|(t, a)| {
+                temp.iter().any(|n| {
+                    a["army"] == json!(n)
+                        || a["armies"]
+                            .as_array()
+                            .is_some_and(|x| x.contains(&json!(n)))
+                }) && !(t == "hoi4_army_detach"
+                    || (t == "hoi4_army_move" && a["divisions"].is_array())
+                    || (t == "hoi4_army_front" && a["state_id"] == json!(4002)))
+            })
+            .collect();
+        assert!(
+            !temp.is_empty() && foreign.is_empty(),
+            "temporary armies {temp:?}; orders of other lanes naming them {foreign:?}"
+        );
+    }
+
     /// THE RESPONSIVE GAME, A RESTART MID-CHAIN (coordinator 9, 10 Dec; GATES AUDIT D16 and gaps;
     /// REVIEW-OWN-SOIL H3): only Second free, 4002 lost; after the first tick the game has the
     /// temporary army holding Second's strike and screens. The server restarts (a fresh state

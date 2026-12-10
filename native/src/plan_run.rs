@@ -2819,6 +2819,34 @@ impl State {
                 self.last_ok = Some(false);
                 return Ok((false, why));
             }
+            // REVIEW M6 (coordinator 9, 10 Dec; the responsive game took a war-lane front for a
+            // temporary army that held screens only): a temporary army takes orders from the
+            // own-soil chain only; another lane naming it (as its army or among its armies) is
+            // refused before any input
+            let names: Vec<&str> = args["army"]
+                .as_str()
+                .into_iter()
+                .chain(
+                    args["armies"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .filter_map(Value::as_str),
+                )
+                .collect();
+            if let Some((st, t)) = self
+                .oblige
+                .temp_armies
+                .iter()
+                .find(|(_, t)| names.contains(&t.name.as_str()))
+            {
+                let why = format!(
+                    "owned_by_own_soil: {} is the temporary army of own state {st}; only the own-soil chain orders it",
+                    t.name
+                );
+                self.last_ok = Some(false);
+                return Ok((false, why));
+            }
         }
         // The plan's bulk paths: the tool takes its bulk form (one input for many elements); the
         // signature carries it, so a bulk refusal does not hold back the single form.
