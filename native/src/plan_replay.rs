@@ -7631,6 +7631,54 @@ mod gate {
         );
     }
 
+    /// THE RESPONSIVE GAME, A RESTART MID-CHAIN (coordinator 9, 10 Dec; GATES AUDIT D16 and gaps;
+    /// REVIEW-OWN-SOIL H3): only Second free, 4002 lost; after the first tick the game has the
+    /// temporary army holding Second's strike and screens. The server restarts (a fresh state
+    /// takes back the executor's memory). Within four game days 4002 is ours in the game, no
+    /// temporary army is left in the game's roster, and Second holds its ten divisions again.
+    #[test]
+    fn game_a_restart_mid_chain_returns_the_temporary_army() {
+        let (mut m, _, _) = ticks_filled(
+            INVENTED,
+            &|m| {
+                inv_lost(m, &[4002]);
+                busy_but(m, &["Second"]);
+                m.game_on();
+            },
+            0,
+            LIVE_L0D_EVERY,
+        );
+        let made: Vec<String> = m
+            .game()
+            .armies
+            .keys()
+            .filter(|a| a.starts_with("Army "))
+            .cloned()
+            .collect();
+        let saved = m.state.memory(m.now);
+        let mut fresh = State::default();
+        fresh.restore(&saved, m.now);
+        m.state = fresh;
+        for _ in 0..4 {
+            m.now += DAY;
+            m.ticks(DAY - LIVE_L0D_EVERY, LIVE_L0D_EVERY);
+        }
+        let g = m.game();
+        let left: Vec<String> = g
+            .armies
+            .keys()
+            .filter(|a| a.starts_with("Army "))
+            .cloned()
+            .collect();
+        let home = g.of_army("Second");
+        assert!(
+            !made.is_empty() && g.ours(4002) && left.is_empty() && home.len() == 10,
+            "made {made:?}; ours {}; left {left:?}; Second holds {home:?}\n{}",
+            g.ours(4002),
+            m.acts_said()
+        );
+    }
+
     /// THE RESPONSIVE GAME, RETAKE THEN RE-LOSS (coordinator 9, 10 Dec; GATES AUDIT gaps: no
     /// gate drove a retake and a re-loss; REVIEW-OWN-SOIL H1): 4002 lost, First's strike retakes
     /// it in the game; a day after the flip the enemy takes it again (scripted, 3 divisions).
