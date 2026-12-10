@@ -126,6 +126,9 @@ class Detector:
         self.ops_executing = False
         self.overhead_ms = []                 # per snapshot
         self.idle = idle_mod.IdleDays()       # idle game days per sink (the gate packet's table)
+        # own states the game read as ours again (state -> date): their own_state_enemy_held issue and
+        # the executor's duty row for it are a condition gone, whatever the duty list still says (F63)
+        self.ours_again = {}
 
     # --- issue lifecycle ---------------------------------------------------------------------
 
@@ -296,6 +299,7 @@ class Detector:
         fs = snap.get("findings")
         if fs is None:
             fs = findings_mod.findings(snap, list(prev))
+        self._wars_read(*closure.wars_occupancy(snap))
         if not light:
             # the sinks and slots (sinks.py): computed here too, so a replay of a run recorded
             # before them shows what they would have caught
@@ -318,6 +322,8 @@ class Detector:
                     p["echoes"] = p.get("echoes", 0) + 1
                 continue
             key = f"{code}:{f.get('subject')}" if f.get("subject") else code
+            if held_state(key) in self.ours_again:
+                continue  # the executor's duty row (or a stale finding) for a state the game reads as ours
             sev = f.get("severity") or "medium"
             esc = True
             if code.startswith("frame_") or code.startswith("game_alert"):
@@ -351,6 +357,8 @@ class Detector:
         for it in list(self.issues.values()):
             if closure.is_closed(it) or it["key"] in present:
                 continue
+            if held_state(it["key"]) in self.ours_again:
+                continue  # closed by _wars_read with the date the game read the state back
             if f"game_alert:{it['code']}" in present or f"duty:{it['key']}" in present or it["code"] in lit:
                 # c9r beds: the condition still seen under another name (the same alert filed as
                 # game_alert:<name>, a condition as its duty, an alert still lit) is not gone
@@ -563,6 +571,25 @@ class Detector:
             self._verified(actor, tool, _key_args(args))
             self._note_reorg(tool[5:] if tool.startswith("hoi4_") else tool, args)
         self._below_history(tool)
+        if not code and tool == "hoi4_wars":
+            self._wars_read(*closure.wars_answer_occupancy(body), whole=True)
+
+    def _wars_read(self, occupied, ours, whole=False):
+        """A read of which own states the enemy holds (occupied) and which we control (ours), as state-id
+        strings, either None when the read does not say. A state read as ours (in `ours`, or missing from a
+        `whole` occupied list: the hoi4_wars answer) closes its own_state_enemy_held issue and the duty row for
+        it as retaken, at the read's date; a state read as occupied again is open to them again. A light read
+        (no control list) only ever reopens."""
+        for sid in occupied or ():
+            self.ours_again.pop(sid, None)
+        for it in list(self.issues.values()):
+            sid = held_state(it["key"])
+            if sid is None or closure.is_closed(it):
+                continue
+            back = (ours is not None and sid in ours) or (whole and occupied is not None and sid not in occupied)
+            if back and sid not in (occupied or ()):
+                self.ours_again[sid] = self.date
+                self.close(it, closure.RESOLVED, "retaken", f"the game's wars read at {self.date}: the state is ours")
 
     def server_action(self, a):
         """One [action] line of the server (the executor's own calls are marked executor:true)."""
@@ -887,6 +914,17 @@ class Detector:
         if len(rows) > limit:
             lines.append(f"- ... {len(rows) - limit} more in issues_open.json")
         return "\n".join(lines) + "\n"
+
+
+HELD = "own_state_enemy_held:"
+
+
+def held_state(key):
+    """The state an own_state_enemy_held issue or its duty row (duty:own_state_enemy_held:<state>) is about."""
+    key = str(key or "")
+    if key.startswith("duty:"):
+        key = key[5:]
+    return key[len(HELD):] or None if key.startswith(HELD) else None
 
 
 def _atomic(path, text):

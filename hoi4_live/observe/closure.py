@@ -186,6 +186,25 @@ def _state_sets(w):
     return lost, ctrl
 
 
+def wars_occupancy(snap):
+    """(occupied, ours) from a snapshot's wars read: the own states the enemy holds and the states we control,
+    as state-id strings; either is None when the read does not carry it (a light read has no control list)."""
+    w = _wars(snap)
+    if w is None or "own_states_lost" not in w:
+        return None, None
+    lost, ctrl = _state_sets(w)
+    return lost, (ctrl - lost if ctrl is not None else None)
+
+
+def wars_answer_occupancy(body):
+    """(occupied, None) from a hoi4_wars answer: its occupied_own_states, only when the list is not cut."""
+    if not isinstance(body, dict) or body.get("occupied_own_states_truncated") or \
+            not isinstance(body.get("occupied_own_states"), list):
+        return None, None
+    return {str(s.get("state_id", s.get("state")) if isinstance(s, dict) else s)
+            for s in body["occupied_own_states"]}, None
+
+
 def _enemy_held(w):
     """States an enemy controls as the wars read shows them: our own states held by the enemy
     (own_states_lost) and the far side of every hostile border."""

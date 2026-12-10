@@ -1,4 +1,4 @@
-"""Monitor faults found in the 9 Dec live beds (W/c9r-b0b, c9r-l0b, c9r-l1, c9r-e)."""
+"""Monitor faults found in the 9 Dec live beds (c9r-b0b, c9r-l0b, c9r-l1, c9r-e)."""
 import json
 import os
 import shutil

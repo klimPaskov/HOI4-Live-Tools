@@ -6,11 +6,11 @@ reads the run's records (never edits them) and writes into OUT:
 
   monitor/            the monitor replayed over the run with the current code (issues.jsonl,
                       escalations, lessons_refused.jsonl), a fresh lesson store in monitor/learned
-  replay/             the replay-gate fixtures: seat C's extract_replay.py (SCRIPT, or the
+  replay/             the replay-gate fixtures: the replay extraction script (SCRIPT, or the
                       HOI4_EXTRACT_REPLAY variable) called on every snapshot date of the run
   analytics.sqlite    the run imported into an analytics store (hoi4_live.analytics.import_run)
   FAULTS.json         every fault row (issues the replay opened, executor orders not applied or
-                      diverged, refused player calls) classed C1..C13 (W/c8/b-evidence/CLASSES.md)
+                      diverged, refused player calls) classed C1..C13 (CODE_CLASS below)
   LESSONS.json        the lessons the replay admitted and the closes it refused, with causes
   FINDINGS.json       what a reader should meet first, most severe first: how the run ended (the harness
                       cause and its class), own states lost during the run (and the warning that came
@@ -54,7 +54,7 @@ CLASS_NAMES = {
     "C13": "Player tool contract",
 }
 
-# issue codes by class (the members of CLASSES.md, plus the classes added since)
+# issue codes by class C1..C13
 CODE_CLASS = {
     "C1": ("own_state_enemy_held", "threatened_state_undefended", "front_without_divisions", "army_without_order",
            "armies_idle_at_war", "order_not_executing",
@@ -262,6 +262,37 @@ STATE_NAME = re.compile(r"own state (?P<name>.+?) is held by (?P<holder>[A-Z0-9]
 SEVERITY = {"high": 0, "medium": 1, "low": 2}
 
 
+def war_reads(run):
+    """The game's reads of which own states the enemy holds, oldest first: [(date, {state ids})]. From the
+    state recorder's snapshots (wars.own_states_lost) and every hoi4_wars answer in calls.jsonl whose
+    occupied_own_states list is not cut, dated by the newest dated read before it."""
+    from .runlogs import body_date
+    rows = []
+    for p in glob.glob(os.path.join(run, "state", "*.json")):
+        d = _json(p) or {}
+        w = d.get("wars")
+        if d.get("date") and isinstance(w, dict) and isinstance(w.get("own_states_lost"), list):
+            occ = {str(s.get("state") if isinstance(s, dict) else s) for s in w["own_states_lost"]}
+            rows.append((float(d.get("utc") or 0), d["date"], occ))
+        elif d.get("date"):
+            rows.append((float(d.get("utc") or 0), d["date"], None))
+    for c in _jsonl(os.path.join(run, "calls.jsonl")):
+        b = c.get("body")
+        occ = None
+        if c.get("tool") == "hoi4_wars" and isinstance(b, dict) and not b.get("occupied_own_states_truncated") \
+                and isinstance(b.get("occupied_own_states"), list):
+            occ = {str(s.get("state_id", s.get("state")) if isinstance(s, dict) else s)
+                   for s in b["occupied_own_states"]}
+        rows.append((float(c.get("utc") or 0), body_date(b), occ))
+    rows.sort(key=lambda r: r[0])
+    out, date = [], None
+    for _utc, d, occ in rows:
+        date = d or date
+        if occ is not None and date:
+            out.append((date, occ))
+    return out
+
+
 def findings(run, events, end=None):
     """What a reader meets first, most severe first: [{"severity", "kind", "text", "evidence"}]."""
     out = []
@@ -279,8 +310,11 @@ def findings(run, events, end=None):
         k = e.get("key") or ""
         if e.get("event") == "open" and k.startswith("threatened_state_undefended:"):
             warned.setdefault(k.split(":", 1)[1], e.get("date"))
-        if e.get("event") in ("close", "closed", "ended", "ended_unknown") and k.startswith("own_state_enemy_held:"):
+        if e.get("event") in ("resolved", "close", "closed") and k.startswith("own_state_enemy_held:"):
             closed_at.setdefault(k.split(":", 1)[1], e.get("date"))
+    reads = war_reads(run)
+    if reads:
+        last = reads[-1][0]
     seen = set()
     for e in opens:
         k = e.get("key") or ""
@@ -294,10 +328,17 @@ def findings(run, events, end=None):
         name = f"{m.group('name')} ({sid})" if m else f"state {sid}"
         holder = f" to {m.group('holder')}" if m else ""
         w = warned.get(sid)
-        text = (f"own state {name} lost{holder} on {e.get('date')}"
-                + (f"; warned undefended since {w}" if w and w <= (e.get("date") or "") else "")
-                + (f"; held again by {closed_at[sid]}" if closed_at.get(sid, "") > (e.get("date") or "") else
-                   f"; not taken back by the last reading ({last})"))
+        lost_on = e.get("date") or ""
+        back = next((d for d, occ in reads if d > lost_on and sid not in occ), None)
+        still = bool(reads) and sid in reads[-1][1]
+        if not still and closed_at.get(sid, "") > lost_on:
+            after = f"; held again by {closed_at[sid]}"
+        elif not still and back:
+            after = f"; held again by {back} (the game's read)"
+        else:
+            after = f"; not taken back by the last reading ({last})"
+        text = (f"own state {name} lost{holder} on {lost_on}"
+                + (f"; warned undefended since {w}" if w and w <= lost_on else "") + after)
         out.append({"severity": "high", "kind": "own_state_lost", "text": text, "evidence": k})
     # strikes the executor committed below the strength its own line said they need
     outcomes = _jsonl(os.path.join(run, "issue_outcomes.jsonl"))
@@ -442,7 +483,7 @@ def main(argv=None):
     ap.add_argument("run", help="the finished run folder (read only)")
     ap.add_argument("out", help="a new folder for the post-mortem")
     ap.add_argument("--base-plan", help="the plan the run started from (default RUN/plan.json)")
-    ap.add_argument("--extract", help="seat C's extract_replay.py (default: HOI4_EXTRACT_REPLAY)")
+    ap.add_argument("--extract", help="the replay extraction script (default: HOI4_EXTRACT_REPLAY)")
     a = ap.parse_args(argv)
     if os.path.abspath(a.out).startswith(os.path.abspath(a.run) + os.sep):
         ap.error("OUT must be outside the run folder (the run's records are read only)")
