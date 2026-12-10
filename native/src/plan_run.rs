@@ -644,12 +644,19 @@ const TICK_READ_FRESH: Duration = Duration::from_secs(2);
 const TICK_SLOW_FRESH: Duration = Duration::from_secs(8);
 /// How long a tick shares read `name` (see TICK_READ_FRESH, TICK_SLOW_FRESH); pure.
 fn tick_read_fresh(name: &str) -> Duration {
-    if ECONOMY_READS.contains(&name) || RESEARCH_READS.contains(&name) {
+    if ECONOMY_READS.contains(&name)
+        || RESEARCH_READS.contains(&name)
+        || SLOW_LAND_READS.contains(&name)
+    {
         TICK_SLOW_FRESH
     } else {
         TICK_READ_FRESH
     }
 }
+/// The land reads that cost the most, shared as long as the economy's in a tick (a land order still
+/// forgets them, see [`read_survives`]): J2c (10 Dec 2026) read hoi4_wars 199 times in 22 runs at
+/// 375 ms each, 75 of the executor's 274 wall seconds, about 9 times a tick.
+const SLOW_LAND_READS: [&str; 1] = ["hoi4_wars"];
 /// Reads that are never shared: the change feed and the date stop's state.
 const TICK_UNSHARED_READS: [&str; 3] = ["hoi4_observe", "hoi4_wait_change", "hoi4_date_stop"];
 /// Memory reads an order cannot move, whatever it is: the map's province graph.
@@ -5529,9 +5536,11 @@ fn lanes_tick_inner(
     // In the last game days before a prepared operation's declaration only the war lane runs (its
     // air waits too): one slow economy order there (qq2, 19 Nov 2026: a 23-second focus order on
     // 1 September) put the declaration a week after its day.
-    let declaring = war_first
+    let near = war_first
         && plan_operation::awaiting_war(state)
         && plan_affairs::declaration_near(state, tools, plan, now, AIR_DECLARE_AHEAD);
+    // bounded (see `declaring_cut`): a held declaration no longer holds every lane for days
+    let declaring = war_first && declaring_cut(state, near, now);
     // The war's share is bounded (w46e1/f1, 23 Nov 2026: with an operation preparing or executing
     // the war lane took every tick, so 4-7 military factories and 2 research slots sat idle and
     // the speed rule never read for the whole war): at most WAR_SHARE war ticks in a row, and the
@@ -16841,23 +16850,30 @@ fn war_first_steps(
     // turn of the operations' orders.
     let mut failed: Option<String> = None;
     let mut acted: Vec<String> = Vec::new();
-    // the last days before a prepared operation's declaration: the operations' step only
-    let declaring = plan_operation::awaiting_war(state)
+    // the last days before a prepared operation's declaration: the operations' step has the
+    // input; the steps behind it run by the game's own command only (their mouse orders wait),
+    // and that for DECLARING_CUT_MAX at most (J2c, 10 Dec 2026: the West's declaration was held
+    // from 05.07 to 05.13, the cut broke the block after its first step for six war days, and the
+    // layout's general and the command step never ran: Armee Oberrhein stood with no general and
+    // no order to the end of the leg)
+    let near = plan_operation::awaiting_war(state)
         && plan_affairs::declaration_near(state, tools, plan, now, AIR_DECLARE_AHEAD);
+    let declaring = declaring_cut(state, near, now);
+    war_block_starved(state, now);
     let budget = plan["war"]["burst_seconds"].as_u64().unwrap_or(30);
     let began = std::time::Instant::now();
     let outer_yield = state.sched.input_yield;
     let mut input_used = false;
     let mut pending = Vec::new();
     for (i, step) in steps.into_iter().enumerate() {
-        if declaring && i > 0 {
-            break;
-        }
         if !acted.is_empty() && began.elapsed().as_secs() >= budget {
             break;
         }
+        state
+            .done
+            .insert(format!("{WAR_BLOCK_RAN}{}", WAR_BLOCK_STEPS[i]), now);
         let before = input_calls();
-        state.sched.input_yield = outer_yield || input_used;
+        state.sched.input_yield = outer_yield || input_used || (declaring && i > 0);
         state.last_ok = None;
         let opened = journal_open(state);
         let out = step(state, tools, plan, lease, now);
@@ -16885,6 +16901,72 @@ fn war_first_steps(
         return Ok(Some(acted.join("; ")));
     }
     Ok(failed)
+}
+
+/// The war-first block's steps, in their order (`war_first_steps`): the names its reach records
+/// and its starved wakes use.
+const WAR_BLOCK_STEPS: [&str; 14] = [
+    "roles",
+    "operations",
+    "layout",
+    "lines",
+    "names",
+    "command",
+    "ship",
+    "formations",
+    "war",
+    "stations",
+    "air",
+    "construction",
+    "armies",
+    "logistics",
+];
+/// `done` key prefix: the game hour the war-first block last reached a step.
+const WAR_BLOCK_RAN: &str = "wbran:";
+/// Game hours a declaring cut (only the operations' step with the input) may last.
+const DECLARING_CUT_MAX: GameHour = 2 * DAY;
+/// Game hours a war-block step may go unreached before the run is told it starves.
+const WAR_BLOCK_STARVED: GameHour = 2 * DAY;
+
+/// Whether the declaring cut holds now: `near` (a prepared operation's declaration within the
+/// look-ahead) for at most DECLARING_CUT_MAX from the first tick it held; it starts again only
+/// after a tick without a near declaration.
+fn declaring_cut(state: &mut State, near: bool, now: GameHour) -> bool {
+    if !near {
+        state.done.remove("declcut:since");
+        return false;
+    }
+    let since = *state.done.entry("declcut:since".to_string()).or_insert(now);
+    now.saturating_sub(since) < DECLARING_CUT_MAX
+}
+
+/// A war-block step not reached for WAR_BLOCK_STARVED game hours (an earlier step took every
+/// turn, or a cut broke the block before it) is told once by name: a wake and a feed row
+/// `pass_starved`; reached again, it may be told again later.
+fn war_block_starved(state: &mut State, now: GameHour) {
+    for name in WAR_BLOCK_STEPS {
+        let ran = format!("{WAR_BLOCK_RAN}{name}");
+        let told = format!("starvedtold:{name}");
+        let since = *state.done.entry(ran.clone()).or_insert(now);
+        if now.saturating_sub(since) < WAR_BLOCK_STARVED {
+            state.done.remove(&told);
+            continue;
+        }
+        if state.done.contains_key(&told) {
+            continue;
+        }
+        state.done.insert(told, now);
+        let days = now.saturating_sub(since) / DAY;
+        crate::watch::feed().note(
+            "pass_starved",
+            true,
+            json!({"pass": name, "days": days, "game_hour": now}),
+        );
+        state.gave_up.push(json!({"code": "wake_player", "rule": "pass_starved",
+            "reason": format!("pass_starved:{name}"),
+            "message": format!("The war block's {name} step has not run for {days} game days: the steps ahead of it take every turn."),
+            "evidence": {"pass": name, "since": since, "hour": now}}));
+    }
 }
 
 /// The war step as a burst: one call gives at most one order (its army then cools down), so the
@@ -37046,6 +37128,62 @@ mod tests {
         assert_eq!(out.as_deref(), Some("war front Army 1 -> state 28: ok"));
         assert_eq!(f.tools_sent(), ["hoi4_army_front"]);
         assert_eq!(state.war_stage.get("Army 1"), Some(&1));
+    }
+
+    /// J2c (10 Dec 2026): a prepared operation's declaration stood near from 05.07 to 05.13 (held,
+    /// then late), and the declaring cut broke the war block after its first step every tick: the
+    /// steps behind it (layout, names, command) never ran, so a formed army kept no name, no
+    /// general and no order. The cut now lasts DECLARING_CUT_MAX at most, the steps behind run by
+    /// command meanwhile, and a step not reached for two game days is told by name once.
+    #[test]
+    fn j2c_a_held_declaration_does_not_starve_the_war_block() {
+        let f = Field::new();
+        let plan = json!({"war": {"enemies": ["FRA"]}});
+        let mut state = State {
+            clock: START,
+            ..Default::default()
+        };
+        state.layout.insert("North".into(), "Army 1".into());
+        // an operation prepared and waiting for its war, its declaration near all along
+        state.done.insert("op:op_west:ready".into(), START);
+        let mut renamed_at = None;
+        for k in 0..24 {
+            let now = START + k * 6;
+            state.clock = now;
+            state.inputs_changed();
+            state
+                .done
+                .insert(format!("declnear:at:{AIR_DECLARE_AHEAD}"), now);
+            state
+                .done
+                .insert(format!("declnear:v:{AIR_DECLARE_AHEAD}"), 1);
+            war_first_steps(&mut state, &f, &plan, "l", now).unwrap();
+            if renamed_at.is_none() && f.sent("hoi4_army_rename") > 0 {
+                renamed_at = Some(now);
+            }
+        }
+        let at = renamed_at.expect("the names step never ran behind the held declaration");
+        assert!(
+            at <= START + DECLARING_CUT_MAX + 6,
+            "renamed only at +{}",
+            at - START
+        );
+        // a step the block never reaches is told once by name
+        let mut state = State::default();
+        state.done.insert(format!("{WAR_BLOCK_RAN}command"), START);
+        for h in [START + DAY, START + 2 * DAY, START + 3 * DAY] {
+            for name in WAR_BLOCK_STEPS.iter().filter(|n| **n != "command") {
+                state.done.insert(format!("{WAR_BLOCK_RAN}{name}"), h);
+            }
+            war_block_starved(&mut state, h);
+        }
+        let told: Vec<&Value> = state
+            .gave_up
+            .iter()
+            .filter(|a| a["rule"] == "pass_starved")
+            .collect();
+        assert_eq!(told.len(), 1, "{told:?}");
+        assert_eq!(told[0]["reason"], "pass_starved:command");
     }
 
     #[test]
