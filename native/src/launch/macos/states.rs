@@ -134,6 +134,66 @@ pub(super) fn province_controllers(
     }
     Ok(out)
 }
+/// live F35 (pure): where a move "to state X" without a province goes: the highest victory point another country
+/// controls, else the province another country controls nearest the army (`from`), else None (the whole state is
+/// ours: the old any-province move). Unread provinces are never chosen.
+pub(super) fn default_province(
+    vps: &[(i32, f64)],
+    ctl: &[(i32, String)],
+    own: &str,
+    from: Option<(f64, f64)>,
+    pos: &super::mapdata::Positions,
+) -> Option<(i32, &'static str)> {
+    let foreign = |p: &i32| ctl.iter().any(|(q, c)| q == p && c != own);
+    let mut best: Vec<&(i32, f64)> = vps.iter().filter(|(p, _)| foreign(p)).collect();
+    best.sort_by(|a, b| b.1.total_cmp(&a.1).then(a.0.cmp(&b.0)));
+    if let Some((p, _)) = best.first() {
+        return Some((*p, "highest_victory_point_not_ours"));
+    }
+    let dist = |p: &i32| match (from, pos.get(p)) {
+        (Some((x, z)), Some((px, pz))) => (px - x).hypot(pz - z),
+        _ => f64::MAX,
+    };
+    ctl.iter()
+        .filter(|(_, c)| c != own)
+        .map(|(p, _)| *p)
+        .min_by(|a, b| dist(a).total_cmp(&dist(b)).then(a.cmp(b)))
+        .map(|p| (p, "nearest_province_not_ours"))
+}
+
+/// live F35: the file facts the per-province rows of one state carry.
+pub(super) struct Facts<'a> {
+    pub vps: &'a HashMap<i32, f64>,
+    pub coastal: Option<std::sync::Arc<std::collections::HashSet<i32>>>,
+    pub terrain: Option<std::sync::Arc<HashMap<i32, String>>>,
+    pub ports: &'a [i32],
+}
+
+/// live F35 (pure): per province {province, controller, is_port, coastal, terrain, victory_points?} and the state's
+/// victory points [{province, value, controller}] highest first (controller null when the province was unread).
+pub(super) fn state_detail(list: &[(i32, String)], f: &Facts<'_>) -> (Vec<Value>, Vec<Value>) {
+    let ctl: HashMap<i32, &str> = list.iter().map(|(p, c)| (*p, c.as_str())).collect();
+    let rows = list
+        .iter()
+        .map(|(p, c)| {
+            let mut v = json!({"province": p, "controller": c, "is_port": f.ports.contains(p)});
+            v["coastal"] = f.coastal.as_ref().map_or(Value::Null, |s| json!(s.contains(p)));
+            v["terrain"] = f.terrain.as_ref().and_then(|t| t.get(p)).map_or(Value::Null, |t| json!(t));
+            if let Some(vp) = f.vps.get(p) {
+                v["victory_points"] = json!(vp);
+            }
+            v
+        })
+        .collect();
+    let mut vps: Vec<(&i32, &f64)> = f.vps.iter().collect();
+    vps.sort_by(|a, b| b.1.total_cmp(a.1).then(a.0.cmp(b.0)));
+    let vp_rows = vps
+        .into_iter()
+        .map(|(p, v)| json!({"province": p, "value": v, "controller": ctl.get(p).copied()}))
+        .collect();
+    (rows, vp_rows)
+}
+
 /// States whose English name contains `query` (accent-insensitive), at most 25.
 pub(super) fn lookup(
     process: &dyn Process,
@@ -195,20 +255,30 @@ pub(super) fn lookup(
                     .into_iter()
                     .collect();
                 if let Ok(list) = read(process, |r, i| province_controllers(r, i, &provinces)) {
-                    row["provinces"] = json!(list
-                        .into_iter()
-                        .map(|(p, c)| {
-                            let mut v = json!({"province": p, "controller": c});
-                            if let Some(vp) = vps.get(&p) {
-                                v["victory_points"] = json!(vp);
-                            }
-                            if let Some(&(x, z)) = positions.as_ref().and_then(|m| m.get(&p)) {
-                                v["x"] = json!(x.round());
-                                v["z"] = json!(z.round());
-                            }
-                            v
-                        })
-                        .collect::<Vec<_>>());
+                    // live F35: ports = the state file's naval-base provinces plus the own bases the memory read lists
+                    let mut ports: Vec<i32> = super::railway::state_text(dir, id)
+                        .map(|t| super::railway::parse_naval_base_provinces(&t))
+                        .unwrap_or_default();
+                    ports.extend(
+                        read(process, super::naval::naval_base_provinces).unwrap_or_default(),
+                    );
+                    let facts = Facts {
+                        vps: &vps,
+                        coastal: super::mapdata::coastal_provinces(dir).ok(),
+                        terrain: super::mapdata::province_terrain(dir).ok(),
+                        ports: &ports,
+                    };
+                    let (rows, vp_rows) = state_detail(&list, &facts);
+                    let mut rows = rows;
+                    for v in &mut rows {
+                        let p = v["province"].as_i64().unwrap_or(-1) as i32;
+                        if let Some(&(x, z)) = positions.as_ref().and_then(|m| m.get(&p)) {
+                            v["x"] = json!(x.round());
+                            v["z"] = json!(z.round());
+                        }
+                    }
+                    row["provinces"] = json!(rows);
+                    row["victory_points"] = json!(vp_rows);
                 }
             }
             Ok(row)
@@ -220,6 +290,42 @@ pub(super) fn lookup(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn one_state_names_its_victory_points_ports_and_terrain_with_controllers() {
+        let vps: HashMap<i32, f64> = [(11, 5.0), (12, 20.0)].into_iter().collect();
+        let coastal = std::sync::Arc::new([12].into_iter().collect());
+        let terrain = std::sync::Arc::new([(11, "plains".to_string())].into_iter().collect());
+        let f = Facts { vps: &vps, coastal: Some(coastal), terrain: Some(terrain), ports: &[12] };
+        let list = vec![(11, "GER".to_string()), (12, "POL".to_string())];
+        let (rows, vp) = state_detail(&list, &f);
+        assert_eq!(vp[0], json!({"province":12,"value":20.0,"controller":"POL"}));
+        assert_eq!(vp[1]["controller"], json!("GER"));
+        assert_eq!(rows[1]["is_port"], json!(true));
+        assert_eq!(rows[0]["is_port"], json!(false));
+        assert_eq!(rows[0]["terrain"], json!("plains"));
+        assert_eq!(rows[1]["terrain"], Value::Null);
+        assert_eq!(rows[1]["coastal"], json!(true));
+        assert_eq!(rows[1]["victory_points"], json!(20.0));
+    }
+
+    #[test]
+    fn a_move_to_a_state_goes_to_its_best_foreign_victory_point_else_the_nearest_foreign_province() {
+        let pos: super::super::mapdata::Positions =
+            [(1, (0.0, 0.0)), (2, (10.0, 0.0)), (3, (50.0, 0.0))].into_iter().collect();
+        let ctl = vec![(1, "GER".to_string()), (2, "POL".to_string()), (3, "POL".to_string())];
+        // the 20 VP is ours already: the 5 VP held by POL wins
+        assert_eq!(
+            default_province(&[(1, 20.0), (3, 5.0)], &ctl, "GER", Some((0.0, 0.0)), &pos),
+            Some((3, "highest_victory_point_not_ours"))
+        );
+        assert_eq!(
+            default_province(&[(1, 20.0)], &ctl, "GER", Some((0.0, 0.0)), &pos),
+            Some((2, "nearest_province_not_ours"))
+        );
+        let ours = vec![(1, "GER".to_string())];
+        assert_eq!(default_province(&[(1, 20.0)], &ours, "GER", None, &pos), None);
+    }
+
     #[test]
     fn folds_accents_and_parses_base_names() {
         assert_eq!(fold("Stanisławów"), "stanislawow");
