@@ -437,16 +437,7 @@ pub fn edit_copy_many(
     edits: &[(String, Value)],
     why: &str,
 ) -> Result<Value> {
-    if save.contains('/')
-        || save.contains('\\')
-        || !save.ends_with(".hoi4")
-        || save.starts_with('.')
-    {
-        return Err(err(
-            "invalid_arguments",
-            "save: a file name in the save folder ending in .hoi4 (no folder)",
-        ));
-    }
+    plain_name(save)?;
     if save.starts_with(NAME_PREFIX) {
         return Err(err(
             "invalid_arguments",
@@ -841,6 +832,24 @@ pub fn trace_in(folder: &Path) -> Option<String> {
     None
 }
 
+/// Review 1210 finding 11: a save is one plain file name ending in .hoi4 in the save folder: exactly one normal
+/// path component, no separator, no drive or stream colon, not hidden; the same check for edits and `list`.
+fn plain_name(save: &str) -> Result<()> {
+    let mut parts = Path::new(save).components();
+    let one = matches!(
+        (parts.next(), parts.next()),
+        (Some(std::path::Component::Normal(_)), None)
+    );
+    if !one || save.contains(['/', '\\', ':']) || !save.ends_with(".hoi4") || save.starts_with('.')
+    {
+        return Err(err(
+            "invalid_arguments",
+            "save: a file name in the save folder ending in .hoi4 (no folder, drive or colon)",
+        ));
+    }
+    Ok(())
+}
+
 /// One call. `folder` is the run's save folder.
 pub fn call(folder: &Path, args: &serde_json::Map<String, Value>) -> Result<Value> {
     let save = args
@@ -854,9 +863,7 @@ pub fn call(folder: &Path, args: &serde_json::Map<String, Value>) -> Result<Valu
         if args.contains_key("path") || args.contains_key("value") || args.contains_key("edits") {
             return Err(err("invalid_arguments", "list or an edit, not both"));
         }
-        if save.contains('/') || save.contains('\\') {
-            return Err(err("invalid_arguments", "save: a file name, no folder"));
-        }
+        plain_name(save)?;
         let data = std::fs::read(folder.join(save))
             .map_err(|e| err("save_not_found", format!("{save}: {e}")))?;
         return list(&data, block);

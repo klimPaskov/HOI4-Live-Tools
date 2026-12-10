@@ -532,3 +532,26 @@ fn review_finding10_a_link_at_the_sidecar_or_list_name_never_writes_through() {
     assert_eq!(std::fs::read_to_string(&orig).unwrap(), MINI);
     let _ = std::fs::remove_dir_all(&d);
 }
+
+#[test]
+fn review_finding11_drive_relative_and_stream_names_are_refused_for_edits_and_lists() {
+    let d = folder("f11");
+    for bad in [
+        "C:x.hoi4",
+        "QRV:1936.hoi4",
+        "..\\x.hoi4",
+        "a/b.hoi4",
+        ".x.hoi4",
+        "x.txt",
+        "..",
+    ] {
+        let e = edit_copy(&d, bad, "countries/QRV/power", &json!(1), "").unwrap_err();
+        assert_eq!(e.code, "invalid_arguments", "{bad}");
+        let a = json!({"save": bad, "list": ""});
+        let e = call(&d, a.as_object().unwrap()).unwrap_err();
+        assert_eq!(e.code, "invalid_arguments", "list {bad}");
+    }
+    let ok = json!({"save": "QRV_1936.hoi4", "list": ""});
+    assert!(call(&d, ok.as_object().unwrap()).is_ok());
+    let _ = std::fs::remove_dir_all(&d);
+}
