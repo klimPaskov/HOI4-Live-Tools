@@ -327,6 +327,12 @@ pub(super) struct Oblige {
     pub(super) pending: HashMap<String, Pending>,
     /// D3: issue id -> its last measured effect (the wake's duty rows)
     pub(super) measured: HashMap<String, Value>,
+    /// D3: issue id -> the monitor's closing word for an issue it closed lately (issues_open.json
+    /// `closed`: resolved, failed, ended_unknown). An issue gone from the open list is judged by
+    /// that word; before it, every gone issue was `ended_unknown` and its step `unknown`, so a
+    /// class with no gauge (checkpoint_missed 0 of 15,678, army_outside_group_front 0 of 312 on
+    /// the Germany runs) could never show an improvement
+    pub(super) closes: HashMap<String, String>,
     /// D3: own state -> the armies whose own-soil orders there were measured with no effect: a
     /// later own-soil step on it sends another army (never the same order again unchanged)
     pub(super) failed_with: HashMap<i64, Vec<String>>,
@@ -906,6 +912,14 @@ pub(super) const GAUGES: &[(&str, Source, bool)] = &[
     ("equipment_short", Source::Issue("short"), false),
     ("resistance_above_target", Source::Issue("states"), false),
     ("victory_points_flat", Source::Issue("held"), true),
+    // the conditions of the missed checkpoint not met yet (issues.py numbers.unmet), and the
+    // divisions of the army that stand outside its group's front (numbers.divisions)
+    ("checkpoint_missed", Source::Issue("unmet"), false),
+    (
+        "army_outside_group_front",
+        Source::Issue("divisions"),
+        false,
+    ),
 ];
 
 /// The classes with no number the executor's reads (and the replay's) can show: why.
@@ -1351,7 +1365,14 @@ impl Oblige {
             let issue = open
                 .iter()
                 .find(|i| i["id"].as_str() == Some(id.as_str()) && i["state"] != json!("resolved"));
-            let (after, word) = measure(&p.class, &p.subject, issue, wars, roster);
+            let (after, mut word) = measure(&p.class, &p.subject, issue, wars, roster);
+            if issue.is_none() && word == Some(ENDED_UNKNOWN) {
+                word = match self.closes.get(&id).map(String::as_str) {
+                    Some("resolved") => Some(RESOLVED),
+                    Some("failed") => Some(FAILED),
+                    _ => word,
+                };
+            }
             let at_deadline = due.iter().any(|d| d.id == id) || p.due_at.is_some_and(|d| now >= d);
             // judged at the deadline, or at once when the issue is gone or the subject lost; a
             // subject the reads call resolved while the monitor's row is still open waits for
@@ -3628,6 +3649,86 @@ mod tests {
             measure("plan_row_no_line", "x", None, &Value::Null, &Value::Null),
             (None, Some(ENDED_UNKNOWN))
         );
+    }
+
+    /// The two measures that could never show an improvement on the Germany runs
+    /// (checkpoint_missed 0 of 15,678, army_outside_group_front 0 of 312): with no gauge an open
+    /// row measured 0 then 0, and a row the monitor closed was `ended_unknown`. Now each has a
+    /// gauge from the monitor's numbers, and a gone issue is judged by the monitor's closing
+    /// word (issues_open.json `closed`).
+    #[test]
+    fn a_checkpoint_or_a_stray_army_can_measure_an_improvement() {
+        let mut cp = issue("C", "checkpoint_missed:cp_1937_end", "construction", "high");
+        cp["numbers"] = json!({"unmet": 3, "conditions": 3});
+        assert_eq!(
+            measure(
+                "checkpoint_missed",
+                "cp_1937_end",
+                Some(&cp),
+                &Value::Null,
+                &Value::Null
+            ),
+            (Some(-3.0), None)
+        );
+        let mut army = issue(
+            "A",
+            "army_outside_group_front:Panzergruppe Nord",
+            "war",
+            "high",
+        );
+        army["numbers"] = json!({"divisions": 6});
+        assert_eq!(
+            measure(
+                "army_outside_group_front",
+                "Panzergruppe Nord",
+                Some(&army),
+                &Value::Null,
+                &Value::Null
+            ),
+            (Some(-6.0), None)
+        );
+        let plan = json!({});
+        let duty = |id: &str, class: &str, key: &str| Duty {
+            id: id.into(),
+            class: class.into(),
+            responder: "revise".into(),
+            step: 0,
+            evidence: json!({"key": key}),
+        };
+        let cp_duty = duty("C", "checkpoint_missed", "checkpoint_missed:cp_1937_end");
+        let mut o = Oblige::default();
+        o.start_measure(&cp_duty, Some(-3.0), 0);
+        // one condition met at the deadline (its next step due): improved
+        cp["numbers"] = json!({"unmet": 2, "conditions": 3});
+        let (rec, _) = o.judge(
+            &plan,
+            std::slice::from_ref(&cp),
+            &Value::Null,
+            &Value::Null,
+            std::slice::from_ref(&cp_duty),
+            30 * DAY,
+        );
+        assert_eq!(rec[0]["effect"], "improved");
+        // the monitor closes it met_late: gone from the open rows, resolved in `closed`
+        o.closes.insert("C".into(), "resolved".into());
+        let (rec, _) = o.judge(&plan, &[], &Value::Null, &Value::Null, &[], 31 * DAY);
+        assert_eq!(
+            (rec[0]["effect"].as_str(), rec[0]["outcome"].as_str()),
+            (Some("improved"), Some("resolved"))
+        );
+        // without the monitor's word a gone issue stays unknown, as before
+        let mut o = Oblige::default();
+        o.start_measure(
+            &duty(
+                "A",
+                "army_outside_group_front",
+                "army_outside_group_front:Panzergruppe Nord",
+            ),
+            Some(-6.0),
+            0,
+        );
+        let (rec, _) = o.judge(&plan, &[], &Value::Null, &Value::Null, &[], DAY);
+        assert_eq!(rec[0]["effect"], "unknown");
     }
 
     /// D4: onset, a severity rise, a measured worsening and a `worse` outcome wake; the same

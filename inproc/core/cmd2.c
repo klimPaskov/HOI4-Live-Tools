@@ -256,6 +256,7 @@ const cmd_spec CMD2_SPECS[] = {
      "N6NRaids13CRaidInstanceE", 1, {{"raid", 0x24, FK_REF, 0, 0x4aef, 0}}, OBJ2_NONE, 0},
     {"raids", "raids.cancel", "N6NRaids4NNet18CCancelRaidCommandE", 0x30, BUILD_FIELDS, CTOR_NONE, 0, 0x24,
      "N6NRaids13CRaidInstanceE", 1, {{"raid", 0x24, FK_REF, 0, 0x4aef, 0}}, OBJ2_NONE, 0},
+    /* ---- seat T */
     /* seat T (10 Dec): the rest of a raid instance's own buttons, the same instance command template
      * (NRaids::NNet::CRaidInstanceCommand<T>: 0x30, the instance handle +0x24 / 0x4aef, the shared auth slot), each with
      * ONE scalar +0x2c read from its serializer and "can do" on 1.20.1.0 (static, not live):
@@ -697,7 +698,28 @@ const cmd_spec CMD2_SPECS[] = {
      {{"tag", 0x24, FK_TAG, 0, 0x289a, 0}, {"provinces", 0x28, FK_I32_ARRAY, 0x34, 0x2840, 0},
       {"level", 0x40, FK_I32, 0, 0x6b, 1, 1}, {"mode", 0x44, FK_U8, 0, 0x8d, 2, 0, 1}},
      OBJ2_NONE, 0, AUTH_TAG_PTR, "8CCountry"},
-    /* ---- typed_navair (seat T2, 10 Dec; 1.20.1.0 static analysis: factory, serializer, "can do", execution): fleet and
+    /* ---- seat T3 */
+    /* typed_land (seat T3, 10 Dec; 1.20.1.0 static analysis): land specials, one family so one scenario turns them on.
+     * scorched: CSetScorchedStateCommand (0x38; factory 1.20.1 0x10022fba0): tag +0x24 (0x289a), the state by POINTER +0x28
+     *   (written by its id +0x40 as 0x1b7), on/off +0x30 (0x2bdf; the factory's 0). "Can do": the state controlled by the
+     *   tag (or its ally), on: not yet in the controller's scorched list, the political power cost
+     *   (NPolitics.SCORCHED_EARTH_STATE_COST); execution: pays it and calls the country's list setter. Auth: the sender
+     *   controls the tag. Read-back: the country's scorched list (core/landspec.c).
+     * tactic: CSetPreferredTacticCommand (0x30; 0x10022fa70): tag +0x24 (0x2a02), the tactic by POINTER +0x28 (written by
+     *   its index as 0x4dc8); execution stores it into the country. Read-back: that field, the tactic's own name.
+     * leader_tactic: CSetArmyLeaderPreferredTacticCommand (0x38; 0x10022fac0): an own general's handle +0x24 (0x28b7), the
+     *   tactic +0x30 (0x4dc8); auth: the leader's owner (resolver casts to CArmyLeader) is the sender; execution stores it
+     *   into the leader. The tactic by name from the database the command's reader resolves it through. */
+    {"typed_land", "typed_land.scorched", "CSetScorchedStateCommand", 0x38, BUILD_FIELDS, CTOR_NONE, 0, 0x24, "6CState", 3,
+     {{"tag", 0x24, FK_TAG, 0, 0x289a, 0}, {"state", 0x28, FK_PTR, 0, 0x1b7, 0}, {"on", 0x30, FK_U8, 0, 0x2bdf, 0, 1}},
+     OBJ2_NONE, 0, AUTH_TAG_PTR, "6CState"},
+    {"typed_land", "typed_land.tactic", "CSetPreferredTacticCommand", 0x30, BUILD_FIELDS, CTOR_NONE, 0, 0x24, "13CCombatTactic", 2,
+     {{"tag", 0x24, FK_TAG, 0, 0x2a02, 0}, {"tactic", 0x28, FK_PTR, 0, 0x4dc8, 0}}, OBJ2_NONE, 0, AUTH_TAG_PTR, "13CCombatTactic"},
+    {"typed_land", "typed_land.leader_tactic", "CSetArmyLeaderPreferredTacticCommand", 0x38, BUILD_FIELDS, CTOR_NONE, 0, 0x24,
+     "11CArmyLeader", 2, {{"leader", 0x24, FK_REF, 0, 0x28b7, 0}, {"tactic", 0x30, FK_PTR2, 0, 0x4dc8, 0}},
+     OBJ2_PTR_EXACT, 0, AUTH_HANDLE, NULL, "13CCombatTactic"},
+    /* ---- seat T2 */
+    /* typed_navair (seat T2, 10 Dec; 1.20.1.0 static analysis: factory, serializer, "can do", execution): fleet and
      * air wing settings that had no tool, one family so one live scenario turns them on together. Each read-back is the
      * field the command's own execution stores (core/navair.c).
      * engagement: CSetNavyEngagementCommand 13357 (0x48): the selected task forces +0x28/+0x34 (0x289e), the engagement
@@ -2146,6 +2168,7 @@ int scan_stage2(const scan_image *im, const post_layout *pl, uint64_t gs_global,
     scan_training_facts(im, stage2_find(t, "training.add_lines"), &t->diplo, &t->train); /* engineer 82 */
     scan_mio_facts(im, t, &t->mio); /* engineer 84 */
     scan_focus_facts(im, stage2_find(t, "picks.focus"), &t->focus); /* bridge c9 slice 2 */
+    /* ---- seat T */
     { /* seat T, 10 Dec: the own raid instances (core/raids.c), from the three raid setting commands */
         const cmd_type *rk = stage2_find(t, "raids.risk"), *al = stage2_find(t, "raids.auto_launch"), *ac = stage2_find(t, "raids.auto_complete");
         uint64_t re = 0, ae = 0, ce = 0;
@@ -2170,6 +2193,17 @@ int scan_stage2(const scan_image *im, const post_layout *pl, uint64_t gs_global,
         const cmd_type *gc = stage2_find(t, "typed.ground_crews");
         if (gc && (gc->conf & C_FACTORY)) scan_crews_facts(im, gc->valid_fn, &t->typed.crews);
     }
+    /* ---- seat T3 */
+    { /* seat T3, 10 Dec: the typed_land read-backs, each from its own command's execution (core/landspec.c) */
+        const cmd_type *sc = stage2_find(t, "typed_land.scorched"), *tc = stage2_find(t, "typed_land.tactic"),
+                       *lt = stage2_find(t, "typed_land.leader_tactic");
+        uint64_t se = 0, te = 0, le = 0, tr = 0;
+        if (sc && (sc->conf & C_FACTORY)) scan_q(im, sc->vtable + 0x58, &se);
+        if (tc && (tc->conf & C_FACTORY)) { scan_q(im, tc->vtable + 0x58, &te); scan_q(im, tc->vtable + 0xb8, &tr); }
+        if (lt && (lt->conf & C_FACTORY)) scan_q(im, lt->vtable + 0x58, &le);
+        scan_land_facts(im, se, te, le, tr, &t->land);
+    }
+    /* ---- seat T2 */
     { /* seat T2, 10 Dec: the typed_navair family's read-backs, each from its own command's execution (core/navair.c) */
         static const char *const ops[] = {"typed_navair.engagement", "typed_navair.underway", "typed_navair.auto_reinforce",
                                           "typed_navair.day_night", "typed_navair.aggressiveness", "typed_navair.auto_home", "typed_navair.wing_priority"};

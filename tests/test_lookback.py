@@ -25,9 +25,9 @@ def _write(path, rows):
             json.dump(rows, fh)
 
 
-def effect(cls, responder, eff, hour=1000):
+def effect(cls, responder, eff, hour=1000, subject="7"):
     return {"class": cls, "responder": responder, "step": 1, "before": 2, "after": 1 if eff == "improved" else 2,
-            "effect": eff, "hour": hour}
+            "effect": eff, "hour": hour, "subject": subject}
 
 
 def lesson(lid, code, outcome, source="detector", scope="any"):
@@ -41,17 +41,17 @@ def world(root, runs=3):
         run = os.path.join(root, "runs", f"r{i}")
         _write(os.path.join(run, "run_spec.json"), {"tag": "XXA"})
         _write(os.path.join(run, "issue_outcomes.jsonl"),
-               [effect("held_state", "lane:war", "improved", 1000 + i), effect("held_state", "lane:war", "not_improved"),
-                effect("missed_date", "lane:gate", "not_improved"), effect("missed_date", "lane:gate", "not_improved"),
-                {"class": "held_state", "closed": "retaken", "hour": 900}])
+               [effect("own_state_enemy_held", "lane:war", "improved", 1000 + i), effect("own_state_enemy_held", "lane:war", "not_improved"),
+                effect("checkpoint_missed", "lane:gate", "not_improved"), effect("checkpoint_missed", "lane:gate", "not_improved"),
+                {"class": "own_state_enemy_held", "closed": "retaken", "hour": 900}])
     _write(os.path.join(root, "runs", "other", "run_spec.json"), {"tag": "XXB"})
     _write(os.path.join(root, "runs", "other", "issue_outcomes.jsonl"), [effect("sea_lost", "lane:navy", "improved")])
     store = os.path.join(root, "learned")
-    _write(os.path.join(store, "lessons", "proven.json"), lesson("proven", "held_state:7", "worked"))
+    _write(os.path.join(store, "lessons", "proven.json"), lesson("proven", "own_state_enemy_held:7", "worked"))
     _write(os.path.join(store, "lessons", "text_only.json"), lesson("text_only", "never_measured", "worked"))
     _write(os.path.join(store, "lessons", "restated.json"),
-           lesson("restated", "held_state:8", "worked", source="detector-repeat"))
-    _write(os.path.join(store, "lessons", "claims_a_fix.json"), lesson("claims_a_fix", "missed_date", "worked"))
+           lesson("restated", "own_state_enemy_held:8", "worked", source="detector-repeat"))
+    _write(os.path.join(store, "lessons", "claims_a_fix.json"), lesson("claims_a_fix", "checkpoint_missed", "worked"))
     _write(os.path.join(store, "principles.jsonl"),
            [{"id": "P1", "principle": "Fight through few fronts whose plans run by themselves.",
              "why": "Each order costs real time.", "domain": "land", "source": "note-a"},
@@ -73,16 +73,16 @@ class LedgerTest(unittest.TestCase):
         self.assertEqual(a["digest"], b["digest"])
         self.assertEqual(a["text"], b["text"])
         self.assertEqual(a["meta"]["runs"], ["r2", "r1", "r0"])         # newest first, the other country left out
-        self.assertIn("held_state by lane:war: improved 3 of 6", a["text"])
-        self.assertIn("missed_date by lane:gate: no effect in 6", a["text"])
-        self.assertIn("held_state: retaken 3", a["text"])
+        self.assertIn("own_state_enemy_held by lane:war: improved 3 of 6", a["text"])
+        self.assertIn("checkpoint_missed by lane:gate: no effect in 6", a["text"])
+        self.assertIn("own_state_enemy_held: retaken 3", a["text"])
         # many runs: the page stays within its limit and says what it cut
         big = tempfile.TemporaryDirectory()
         try:
             runs, store = world(big.name, runs=60)
             for i in range(60):
                 _write(os.path.join(runs, f"r{i}", "issue_outcomes.jsonl"),
-                       [effect(f"class_{i}_{k}", "lane:war", "improved" if k % 2 else "not_improved")
+                       [effect("army_without_order", f"lane:w{i}_{k}", "improved" if k % 2 else "not_improved")
                         for k in range(8)] * 3)
             led = lookback.build("XXA", [runs], store, limit=3000)
             self.assertLessEqual(len(led["text"]), 3000)
@@ -113,6 +113,156 @@ class LedgerTest(unittest.TestCase):
             with open(os.path.join(memory, name + ".md"), "w", encoding="utf-8") as fh:
                 fh.write(f"---\nname: {name}\ntype: {kind}\n---\nbody\n")
         self.assertEqual(principles.pending(memory, rows), ["note-c"])
+
+
+class MeasureTest(unittest.TestCase):
+    """Coordinator 9, 10 Dec 17:22: admission rests on measurement (the monitor's own measure for the classes the
+    executor does not gauge), the constant rows are no measure, lessons carry a real code, restatements stay in the
+    run."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.run = os.path.join(self.tmp.name, "runs", "r0")
+        _write(os.path.join(self.run, "run_spec.json"), {"tag": "XXA"})
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def test_the_monitor_measures_acted_then_resolved_within_the_window(self):
+        ev = lambda e, iid, date, key="starving_hubs_low:Army 1", **k: dict(
+            {"event": e, "id": iid, "key": key, "date": date}, **k)
+        _write(os.path.join(self.run, "issues.jsonl"), [
+            ev("open", "I1", "1939.09.01.00", lane="logistics"),
+            ev("acted", "I1", "1939.09.02.00"),
+            ev("resolved", "I1", "1939.09.04.00", acted=True),          # 2 days after the order: improved
+            ev("open", "I2", "1939.09.01.00", lane="logistics"),
+            ev("acted", "I2", "1939.09.02.00"),
+            ev("acted_no_effect", "I2", "1939.09.06.00"),                # still there: not improved
+            ev("acted", "I2", "1939.09.07.00"),
+            ev("resolved", "I2", "1939.09.20.00", acted=True),          # far later: judges nothing
+            ev("open", "I3", "1939.09.01.00", lane="war", key="issue:army_without_order:Army 2"),
+            ev("acted", "I3", "1939.09.01.00", key="issue:army_without_order:Army 2"),
+            ev("failed", "I3", "1939.09.02.00", key="issue:army_without_order:Army 2"),
+            ev("resolved", "I4", "1939.09.02.00", acted=False),         # nobody acted: no measure
+        ])
+        mon = lookback.monitor_measured([("r0", self.run)])
+        self.assertEqual({k: (e["improved"], e["n"]) for k, e in mon.items()},
+                         {("starving_hubs_low", "monitor:logistics"): (1, 2),
+                          ("army_without_order", "monitor:war"): (0, 1)})
+
+    def test_a_constant_executor_row_is_no_measure(self):
+        _write(os.path.join(self.run, "issue_outcomes.jsonl"), [
+            # before the 10 Dec gauges: checkpoint_missed read 0 then 0, a class with no gauge the same
+            dict(effect("checkpoint_missed", "lane:gate", "not_improved"), before=0.0, after=0.0),
+            dict(effect("plan_row_no_line", "lane:production", "not_improved"), before=0.0, after=0.0),
+            # the gauge (unmet conditions, negated): 3 -> 2 is an improvement
+            dict(effect("checkpoint_missed", "lane:gate", "improved"), before=-3.0, after=-2.0),
+            # a class with no gauge, judged by the monitor's closing word: kept
+            dict(effect("plan_row_no_line", "lane:production", "improved"), before=0.0, after=None, closed="resolved"),
+        ])
+        eff = lookback.measured([("r0", self.run)])[0]
+        self.assertEqual({k: (e["improved"], e["n"]) for k, e in eff.items()},
+                         {("checkpoint_missed", "lane:gate"): (1, 1), ("plan_row_no_line", "lane:production"): (1, 1)})
+
+    def test_a_lesson_is_judged_on_its_own_subject_and_the_newer_claim_wins(self):
+        ev = lambda e, iid, date, key: {"event": e, "id": iid, "key": key, "date": date, "lane": "logistics"}
+        _write(os.path.join(self.run, "issues.jsonl"), [
+            # Army 1: its remedy held; Army 2: it never did; the class as a whole: 1 of 2
+            ev("acted", "I1", "1939.09.02.00", "starving_hubs_low:Army 1"),
+            ev("resolved", "I1", "1939.09.03.00", "starving_hubs_low:Army 1"),
+            ev("acted", "I2", "1939.09.02.00", "starving_hubs_low:Army 2"),
+            ev("acted_no_effect", "I2", "1939.09.06.00", "starving_hubs_low:Army 2"),
+            ev("acted", "I3", "1939.09.02.00", "refusal_retried_unchanged:executor:hoi4_design_create (x)"),
+            ev("acted_no_effect", "I3", "1939.09.06.00", "refusal_retried_unchanged:executor:hoi4_design_create (x)"),
+        ])
+        store = os.path.join(self.tmp.name, "learned")
+
+        def put(lid, code, outcome, when, **sit):
+            le = dict(lesson(lid, code, outcome), updated_unix=when)
+            if sit:
+                le["situation"] = dict(sit, code=code)
+            _write(os.path.join(store, "lessons", f"{lid}.json"), le)
+        put("a1_worked", "starving_hubs_low:Army 1", "worked", 100)
+        put("a2_worked", "starving_hubs_low:Army 2", "worked", 100)       # its own subject never improved: out
+        put("a2_failed", "starving_hubs_low:Army 2", "failed", 100)
+        put("a3_worked", "starving_hubs_low:Army 3", "worked", 100)       # no rows of its own subject: out
+        put("class_worked", "starving_hubs_low", "worked", 100)          # no subject: judged on the class
+        put("tool_failed", "refusal_retried_unchanged", "failed", 100, tool="hoi4_design_create", cause="busy")
+        led = lookback.build("XXA", [os.path.join(self.tmp.name, "runs")], store)
+        ids = sorted(x.split(" ", 2)[1] for x in led["sections"]["lessons"])
+        self.assertEqual(ids, ["a1_worked", "a2_failed", "class_worked", "tool_failed"])
+        self.assertIn("starving_hubs_low:Army 1 improved in 1 of 1", led["text"])
+        # Army 1 also has an older "failed" lesson: both are measured, the newer stands and the older is marked
+        put("a1_failed", "starving_hubs_low:Army 1", "failed", 50)
+        _write(os.path.join(self.run, "issues.jsonl"), [
+            ev("acted", "I1", "1939.09.02.00", "starving_hubs_low:Army 1"),
+            ev("resolved", "I1", "1939.09.03.00", "starving_hubs_low:Army 1"),
+            ev("acted", "I4", "1939.10.02.00", "starving_hubs_low:Army 1"),
+            ev("acted_no_effect", "I4", "1939.10.06.00", "starving_hubs_low:Army 1"),
+        ])
+        led = lookback.build("XXA", [os.path.join(self.tmp.name, "runs")], store)
+        ids = [x.split(" ", 2)[1] for x in led["sections"]["lessons"]]
+        self.assertIn("a1_worked", ids)
+        self.assertNotIn("a1_failed", ids)
+        self.assertEqual(led["meta"]["lessons_superseded"], ["a1_failed"])
+        lookback.mark_superseded(store, led["meta"]["lessons_superseded"])
+        with open(os.path.join(store, "lessons", "a1_failed.json"), encoding="utf-8") as fh:
+            self.assertEqual(json.load(fh)["status"], "superseded")
+        self.assertNotIn("a1_failed", lookback.build("XXA", [os.path.join(self.tmp.name, "runs")], store)["text"])
+
+    def test_the_gauged_classes_follow_the_executors_table(self):
+        import re
+        src = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "native", "src",
+                           "plan_oblige.rs")
+        with open(src, encoding="utf-8") as fh:
+            text = fh.read()
+        table = text[text.index("pub(super) const GAUGES"):]
+        table = table[:table.index("];")]
+        rust = set(re.findall(r'\(\s*"([a-z_]+)",\s*Source::', table))
+        self.assertTrue(rust)
+        self.assertEqual(rust - set(lookback.GAUGED), set())
+
+    def test_lessons_carry_the_issue_class_as_their_code(self):
+        from hoi4_live.observe.lessons import LessonStore, situation_code, stored_code
+        self.assertEqual(stored_code({"code": "issue:issue:checkpoint_missed:cp_1"}), "checkpoint_missed:cp_1")
+        self.assertEqual(situation_code({"code": "issue:army_without_order:Army 2"}), "army_without_order")
+        self.assertEqual(situation_code({"tool": "hoi4_states", "cause": "invalid_arguments"}), "invalid_arguments")
+        self.assertEqual(situation_code({"tool": "*", "cause": "events_open"}), "refusal_retried_unchanged")
+        self.assertEqual(situation_code({"tool": "hoi4_research_start"}), "refusal_retried_unchanged")
+        st = LessonStore(os.path.join(self.tmp.name, "learned"))
+        le = st.learn({"tool": "hoi4_general_trait", "cause": "no_enabled_trait"}, "refused", "failed", "r0 x", "any")
+        self.assertEqual(le["id"], "hoi4_general_trait_no_enabled_trait_failed")      # the id is the one asked
+        self.assertEqual(le["situation"]["code"], "refusal_retried_unchanged")
+        le = st.learn({"code": "issue:plan_row_no_line:p1"}, "back", "failed", "r0 x", "run:r0")
+        self.assertEqual(le["situation"]["code"], "plan_row_no_line:p1")
+        # every seed names its class, and a store holding a seed without one gets it filled in
+        seed = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "hoi4_live", "observe",
+                            "lessons_seed.json")
+        with open(seed, encoding="utf-8") as fh:
+            rows = json.load(fh)
+        self.assertEqual([r["id"] for r in rows if not (r.get("situation") or {}).get("code")], [])
+        old = dict(rows[0], situation={k: v for k, v in rows[0]["situation"].items() if k != "code"})
+        st.save(old)
+        st.seed(seed)
+        self.assertEqual(st.get(rows[0]["id"])["situation"]["code"], rows[0]["situation"]["code"])
+
+    def test_the_open_rows_carry_the_gauges_and_the_latest_closes(self):
+        from hoi4_live.observe.issues import Detector
+        out = os.path.join(self.tmp.name, "mon")
+        os.makedirs(out)
+        det = Detector(out, plan={"checkpoints": [{"id": "cp1", "by": "1939.01.01", "must": ["a", "b", "c"]}]},
+                       plan_state={"strategy": {"checkpoint_unmet": {"cp1": [2, 3]}}})
+        det._set_date("1939.06.01.00")
+        det._plan_rules({})
+        army = det.raise_issue("army_outside_group_front:A", "army_outside_group_front", "x", "high",
+                               {"divisions": 6}, subject="A", lane="war")
+        det.close(army, "resolved", "answered", "joined the group")
+        det.flush()
+        with open(os.path.join(out, "issues_open.json"), encoding="utf-8") as fh:
+            got = json.load(fh)
+        cp = [i for i in got["issues"] if i["key"] == "checkpoint_missed:cp1"][0]
+        self.assertEqual(cp["numbers"], {"unmet": 2, "conditions": 3})
+        self.assertEqual([(c["id"], c["outcome"]) for c in got["closed"]], [(army["id"], "resolved")])
 
 
 class RequestsCarryTheLedger(unittest.TestCase):
@@ -154,7 +304,7 @@ class RequestsCarryTheLedger(unittest.TestCase):
         self.assertIn("## Are we winning", text)
         self.assertIn("- XXB on 1940.5.20.12: -0.21", text)
         self.assertIn("## Lookback: earlier runs of XXA", text)
-        self.assertIn("held_state by lane:war", text)
+        self.assertIn("own_state_enemy_held by lane:war", text)
         self.assertTrue(os.path.exists(os.path.join(self.run, "lookback.md")))
         # at war the game's record leads the page
         body = text[text.index("## Lookback"):]

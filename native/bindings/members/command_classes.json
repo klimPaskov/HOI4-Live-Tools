@@ -637,6 +637,17 @@
    ]
   },
   {
+   "class": "CSetArmyLeaderPreferredTacticCommand",
+   "rtti": "36CSetArmyLeaderPreferredTacticCommand",
+   "type_id_known": 19927,
+   "ops": [
+    "typed_land.leader_tactic"
+   ],
+   "tools": [
+    "command:typed_land.leader_tactic"
+   ]
+  },
+  {
    "class": "CSetCarrierStickyMissionAreaCommand",
    "rtti": "35CSetCarrierStickyMissionAreaCommand",
    "type_id_known": 13713,
@@ -772,6 +783,15 @@
    ]
   },
   {
+   "class": "CSetPreferredTacticCommand",
+   "rtti": "26CSetPreferredTacticCommand",
+   "type_id_known": 19911,
+   "ops": [],
+   "tools": [
+    "command-class:CSetPreferredTacticCommand"
+   ]
+  },
+  {
    "class": "CSetProductionLineConvertCommand",
    "rtti": "32CSetProductionLineConvertCommand",
    "type_id_known": 14301,
@@ -802,6 +822,15 @@
    ],
    "tools": [
     "command:research.start"
+   ]
+  },
+  {
+   "class": "CSetScorchedStateCommand",
+   "rtti": "24CSetScorchedStateCommand",
+   "type_id_known": 19918,
+   "ops": [],
+   "tools": [
+    "command-class:CSetScorchedStateCommand"
    ]
   },
   {

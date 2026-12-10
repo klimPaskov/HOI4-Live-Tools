@@ -88,8 +88,12 @@ mod events;
 mod faction;
 mod fleetmem;
 mod fleetops;
+// ---- seat T
 mod raids; // seat T, 10 Dec
 mod typed; // seat T, 10 Dec
+// ---- seat T3
+mod landspec; // seat T3, 10 Dec
+// ---- seat T2
 mod navair; // seat T2, 10 Dec
 mod weather;
 // The input probe is used by the macOS main loop only.
@@ -1336,8 +1340,12 @@ pub fn mac_tool_list() -> Vec<Value> {
     .chain(std::iter::once(invasion::tool()))
     .chain(std::iter::once(weather::tool()))
     .chain(std::iter::once(abilities::tool()))
+    // ---- seat T
     .chain(raids::tools())
     .chain(typed::tools())
+    // ---- seat T3
+    .chain(landspec::tools()) // seat T3
+    // ---- seat T2
     .chain(navair::tools()) // seat T2, 10 Dec
     .chain(faction::tools())
     .chain(agency_act::tools())
@@ -1376,10 +1384,15 @@ impl Commands for MacClock {
             || name == invasion_gates::TOOL
             || name == pockets::TOOL
             || name == abilities::TOOL
+            // ---- seat T
             || name == raids::TOOL
             || name == raids::ACT
             || name == typed::TOOL
             || name == typed::ACT
+            // ---- seat T3
+            || name == landspec::TOOL // seat T3
+            || name == landspec::ACT
+            // ---- seat T2
             || name == navair::TOOL // seat T2, 10 Dec
             || name == navair::ACT
             || matches!(
@@ -2484,12 +2497,19 @@ impl MacClock {
         if name == army_hq::TOOL {
             return army_hq::call(process, args);
         }
+        // ---- seat T
         if name == raids::TOOL {
             return raids::call(process, args);
         }
         if name == typed::TOOL {
             return typed::call(process, args);
         }
+        // ---- seat T3
+        if name == landspec::TOOL {
+            // seat T3: land specials (read)
+            return landspec::call(process, args);
+        }
+        // ---- seat T2
         if name == navair::TOOL {
             return navair::call(process, args); // seat T2, 10 Dec
         }
@@ -2945,12 +2965,19 @@ impl MacClock {
         if name == learn_tools::ACT {
             return learn_tools::act(args, process, &self.keys, guard, authority, actions);
         }
+        // ---- seat T
         if name == raids::ACT {
             return raids::act(args, process, guard, authority, actions);
         }
         if name == typed::ACT {
             return typed::act(args, process, guard, authority, actions);
         }
+        // ---- seat T3
+        if name == landspec::ACT {
+            // seat T3: land specials (act)
+            return landspec::act(args, process, guard, authority, actions);
+        }
+        // ---- seat T2
         if name == navair::ACT {
             return navair::act(args, process, guard, authority, actions); // seat T2, 10 Dec
         }
@@ -9071,6 +9098,17 @@ impl MacClock {
             }
             let (bases, _) = airact::own(process)?;
             let source = paradrop::source_province(&bases, from)?;
+            // seat T3: the pre-flight refuses, before any post, an order the game could never drop (too few idle
+            // transports at the base, the drop out of their range); the rest (air, divisions, war) rides in the reply
+            let preflight = landspec::gather(process, army, from, target)
+                .map(|p| landspec::preflight(&p))
+                .unwrap_or_else(|e| json!({"unavailable": e.message}));
+            if let Some(code) = preflight["order_blocking"].get(0).and_then(Value::as_str) {
+                return Err(Error::new(
+                    if code == "air_base_unknown" { "air_base_unknown" } else { "paradrop_preflight" },
+                    format!("paradrop pre-flight ({code}); nothing was posted: {}", preflight["checks"]),
+                ));
+            }
             let group = ui::read(process, |r, i| armies::group_address(r, i, army))?;
             let in_group = ui::read(process, |r, i| armies::group_division_ptrs(r, i, group))?;
             let divisions = match &ids {
@@ -9149,7 +9187,7 @@ impl MacClock {
                 Ok(())
             };
             let receipt = actions.execute(id, &epoch, action, &mut settle, &mut dispatch)?;
-            return Ok(json!({"receipt":receipt,"in_process":reply}));
+            return Ok(json!({"receipt":receipt,"in_process":reply,"preflight":preflight}));
         }
         if name == "hoi4_army_fallback" || name == "hoi4_army_area_defense" {
             let fallback = name == "hoi4_army_fallback";

@@ -347,9 +347,6 @@ pub const POLICY: &[(&str, Class, &str)] = &[
     ("hoi4_convoys", Class::Own, "own convoys"),
     ("hoi4_navy_ui", Class::Own, "own interface"),
     ("hoi4_intelligence", Class::Own, "own agency"),
-    ("hoi4_raids", Class::Own, "own raids and the game files"),
-    ("hoi4_settings", Class::Own, "own groups, lines and states; the game files"),
-    ("hoi4_navair_settings", Class::Own, "own task forces and air wings; the game files"), // seat T2
     (
         "hoi4_operations",
         Class::Own,
@@ -437,9 +434,6 @@ pub const POLICY: &[(&str, Class, &str)] = &[
     ("hoi4_army_abilities", Class::Act, "ordinary action"),
     ("hoi4_army_hq", Class::Act, "ordinary action"),
     ("hoi4_paradrop", Class::Act, "ordinary action"),
-    ("hoi4_raid", Class::Act, "ordinary action"),
-    ("hoi4_setting", Class::Act, "ordinary action"),
-    ("hoi4_navair_setting", Class::Act, "ordinary action"), // seat T2
     ("hoi4_naval_invasion", Class::Act, "ordinary action"),
     ("hoi4_train", Class::Act, "ordinary action"),
     ("hoi4_division_disband", Class::Act, "ordinary action"),
@@ -488,6 +482,18 @@ pub const POLICY: &[(&str, Class, &str)] = &[
     ("hoi4_occupation_garrison", Class::Act, "ordinary action"),
     ("hoi4_trade_set", Class::Act, "ordinary action"),
     ("hoi4_auto_import", Class::Act, "ordinary action"),
+    // ---- seat T
+    ("hoi4_raids", Class::Own, "own raids and the game files"),
+    ("hoi4_settings", Class::Own, "own groups, lines and states; the game files"),
+    ("hoi4_raid", Class::Act, "ordinary action"),
+    ("hoi4_setting", Class::Act, "ordinary action"),
+    // ---- seat T3
+    ("hoi4_land_specials", Class::Own, "own army, air bases, wings and air bars, own states and generals; the game files"),
+    ("hoi4_land_special", Class::Act, "ordinary action"),
+    // ---- seat T2
+    ("hoi4_navair_settings", Class::Own, "own task forces and air wings; the game files"),
+    ("hoi4_navair_setting", Class::Act, "ordinary action"),
+    // ---- end of the seat tools
 ];
 
 pub fn class_of(tool: &str) -> Option<Class> {

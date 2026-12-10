@@ -436,7 +436,7 @@ pub fn click_point(window: &Window, widget: &Widget) -> Option<(f64, f64)> {
         f64::from(at[0]) + f64::from(at[2]) / 2.0,
         f64::from(at[1]) + f64::from(at[3]) / 2.0,
     );
-    if widget.at_from.is_none() {
+    if widget.at_from.as_deref() != Some("children") {
         return Some(centre);
     }
     let prefix = format!("{}/", widget.id);
