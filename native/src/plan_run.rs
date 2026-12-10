@@ -6548,9 +6548,13 @@ fn reassign_held(
 ) -> Result<Vec<Value>> {
     let mut back: BTreeMap<(String, i64), Vec<String>> = BTreeMap::new();
     for (d, (army, order)) in &state.oblige.unassigned {
+        // (a detachment sent to a lost or threatened state is held too: as live, its hold
+        // move's answer unassigns it, and putting it back in the same tick undid the move, a
+        // pair sent again each tick)
         let held = state.oblige.strikers.contains_key(d)
             || state.oblige.screens.contains_key(d)
-            || state.oblige.garrison.contains_key(d);
+            || state.oblige.garrison.contains_key(d)
+            || state.oblige.detached.contains_key(d);
         if !held {
             back.entry((army.clone(), *order))
                 .or_default()
@@ -6800,6 +6804,7 @@ fn watch_recalls(
     };
     let mut fights: BTreeMap<i64, (i64, i64, usize, usize, usize)> = BTreeMap::new();
     let mut stuck: Vec<(String, plan_oblige::SentTo, i64, usize)> = Vec::new();
+    let mut away: HashSet<String> = HashSet::new();
     for id in &watched {
         let Some(row) = row_of.get(id.as_str()) else {
             continue;
@@ -6851,6 +6856,10 @@ fn watch_recalls(
             }
         }
         if back {
+            // walked back (farther, or heading elsewhere) rather than stalled on its way
+            if t.best.is_some_and(|(b, _)| n > b) || row["moving_to"].as_i64() != Some(t.province) {
+                away.insert(id.clone());
+            }
             recalled
                 .entry(t.army.clone())
                 .or_default()
@@ -6890,10 +6899,20 @@ fn watch_recalls(
             .cloned()
             .unwrap_or(Value::Null);
         let orders = list(&row, "plan");
-        // a standing order explains the walk back only for a division still under it
-        let (divs, unexplained): (Vec<_>, Vec<_>) = divs
-            .into_iter()
-            .partition(|d| !orders.is_empty() && !state.oblige.unassigned.contains_key(&d.0));
+        // a standing order explains the walk back for a division still under it, and for any
+        // division of an army under an area defence walked away from its province: that order
+        // takes every division of its army back once a game day, unassigned or not (bridge
+        // 5a49492b; the hold move's answer says will_be_retaken). The as-live bed showed the
+        // gap: with the server's answers each held division is unassigned, and its walk back
+        // read as unexplained. A division stalled still heading there is not explained by it
+        let area = orders.iter().any(|o| o["kind"] == json!("area_defense"));
+        // (a screen walked back goes the F61 way, sent back each time, whatever took it)
+        let (divs, unexplained): (Vec<_>, Vec<_>) = divs.into_iter().partition(|d| {
+            !orders.is_empty()
+                && ((area && away.contains(&d.0))
+                    || state.oblige.screens.contains_key(&d.0)
+                    || !state.oblige.unassigned.contains_key(&d.0))
+        });
         for d in unexplained {
             if let Some(t) = state.oblige.sent_to.get(&d.0).cloned() {
                 stuck.push((d.0, t, d.2, d.3));
