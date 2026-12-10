@@ -285,6 +285,11 @@ pub(super) struct Oblige {
     pub(super) sent_to: HashMap<String, SentTo>,
     /// F53: each lost state whose strike's readiness was last judged, and when
     pub(super) ready_said: HashMap<i64, GameHour>,
+    /// L1 sequel: each strike state that is ours again and its strike's (army, division), for
+    /// the sequel in this tick
+    pub(super) flipped: Vec<(i64, Vec<(String, String)>)>,
+    /// F54: each army whose own front was refused, and why (not asked again)
+    pub(super) front_refused: HashMap<String, String>,
     pub(super) march_paces: Vec<(GameHour, GameHour)>,
     /// F40 (a): the strikes staging on their entry provinces, by target state.
     pub(super) staged: HashMap<i64, Staging>,
@@ -341,6 +346,8 @@ pub(super) struct Staging {
     /// F44: the wings borrowed for the strike: (wing, its mission and region before), returned
     /// when the strike (and its sequels) end
     pub borrowed: Vec<(String, Option<String>, Option<i64>)>,
+    /// F52: a transient air refusal was asked again once
+    pub air_retried: bool,
 }
 
 /// F43 (coordinator 9, 04:45: the reference run's battle at 6332 took 5 of ours however many
@@ -2050,6 +2057,28 @@ impl Oblige {
         // F26: a detachment garrisons its group until every state of it is ours again
         self.garrison
             .retain(|_, g| g.iter().any(|s| lost.contains(s)));
+        // L1 SEQUEL (w24l1: 763 flipped at H+247 while its strike's effect check was not due;
+        // nothing struck 188 until another army's two divisions at day 10.3): each state a
+        // strike ran on that is ours again hands its divisions to the sequel this tick
+        let mut flipped: std::collections::BTreeMap<i64, Vec<(String, String)>> =
+            std::collections::BTreeMap::new();
+        for (id, s) in &self.strikers {
+            if !lost.contains(s) {
+                let army = self
+                    .sent_to
+                    .get(id)
+                    .map(|t| t.army.clone())
+                    .or_else(|| self.detached.get(id).map(|d| d.0.clone()))
+                    .unwrap_or_default();
+                if !army.is_empty() {
+                    flipped.entry(*s).or_default().push((army, id.clone()));
+                }
+            }
+        }
+        for v in flipped.values_mut() {
+            v.sort();
+        }
+        self.flipped.extend(flipped);
         self.strikers.retain(|_, s| lost.contains(s));
         self.screens.retain(|_, s| lost.contains(s));
         self.screened_into.retain(|_, s| lost.contains(s));

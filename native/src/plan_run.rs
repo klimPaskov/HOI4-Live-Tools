@@ -7279,8 +7279,11 @@ fn stage_step(
         if !s.air {
             let mut lent = Vec::new();
             let said = strike_air(state, tools, lease, plan, target, &mut lent)?;
+            let retry = said.iter().any(|(o, _)| *o == "air_retry");
             if let Some(st) = state.oblige.staged.get_mut(&target) {
-                st.air = true;
+                // F52: a transient refusal asks once more on the next tick
+                st.air = !(retry && !st.air_retried);
+                st.air_retried |= retry;
                 st.borrowed.extend(lent);
             }
             for (outcome, effect) in said {
@@ -7739,9 +7742,23 @@ fn strike_air(
             ));
             continue;
         }
+        // F52 (w24e1/e2: superiority refused events_open at the first tick, never asked
+        // again): a transient cause (an open event, a paused game, a busy window) is asked
+        // again on the next tick once
+        let transient = matches!(
+            code.as_str(),
+            "events_open" | "event_open" | "game_paused" | "paused" | "busy" | "window_busy"
+        ) || w.contains("events_open");
         out.push((
-            "finding",
-            format!("air {mission} over {target}: refused {code}: {w}"),
+            if transient { "air_retry" } else { "finding" },
+            format!(
+                "air {mission} over {target}: refused {code}: {w}{}",
+                if transient {
+                    " (transient: asked again on the next tick)"
+                } else {
+                    ""
+                }
+            ),
         ));
     }
     Ok(out)
@@ -8056,6 +8073,7 @@ fn strike_on(
             steps: HashMap::new(),
             paces: Vec::new(),
             borrowed: Vec::new(),
+            air_retried: false,
         });
     for d in &left {
         if !st.divisions.contains(d) {
@@ -9591,6 +9609,7 @@ fn retake(
                                     steps: HashMap::new(),
                                     paces: Vec::new(),
                                     borrowed: Vec::new(),
+                                    air_retried: false,
                                 }
                             });
                             s.need = need;
@@ -10756,6 +10775,26 @@ fn issue_lanes_from(
     let open = state.issues.open.clone();
     state.oblige.adopt_ids(&open);
     let mut rows = state.oblige.judge_attacks(plan, &soil_wars, now);
+    // L1 SEQUEL (w24l1): a strike whose state is ours again strikes on in this tick, whatever
+    // its effect check's timing (a staging one is struck on by `stage_step`)
+    let flipped = std::mem::take(&mut state.oblige.flipped);
+    if !flipped.is_empty() {
+        let supply = tools
+            .call("hoi4_supply", &json!({"summary": false}))
+            .unwrap_or(Value::Null);
+        let me = match plan["war"]["me"].as_str() {
+            Some(t) => t.to_string(),
+            None => text(&tools.call("hoi4_overview", &json!({}))?["player"]).to_string(),
+        };
+        for (from, divisions) in flipped {
+            if state.oblige.staged.contains_key(&from) {
+                continue;
+            }
+            rows.extend(strike_on(
+                state, tools, lease, plan, from, &divisions, &soil_wars, &supply, &me, now,
+            )?);
+        }
+    }
     state.oblige.due_again(&open, &rows, now);
     state.oblige.due_again(&open, &recounted, now);
     // F34 (f): an attack of 2:1 or better that took no ground is a finding with the data

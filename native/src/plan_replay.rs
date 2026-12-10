@@ -4247,6 +4247,60 @@ mod gate {
         );
     }
 
+    /// L1 SEQUEL (w24l1: 763 flipped at H+247 one tick after the strike's effect check had
+    /// renewed itself (due again at H+258), and 188 was struck only at day 10.3 by two divisions
+    /// of another army): in the tick 763 is ours the strike's own divisions go onto 188, whatever
+    /// the effect check's timing.
+    #[test]
+    fn l1_the_sequel_strikes_on_in_the_flip_tick_whatever_the_effect_checks_timing() {
+        let mut m = w19b_struck();
+        let struck: Vec<String> = m
+            .tools
+            .sent("hoi4_army_move")
+            .iter()
+            .filter(|a| a["state_id"] == json!(763))
+            .flat_map(|a| strings(a, "divisions"))
+            .collect();
+        lose(&mut m, 188, 3.0);
+        for row in m.tools.states["states"]
+            .as_array_mut()
+            .into_iter()
+            .flatten()
+        {
+            if row["state_id"] == json!(188) {
+                for p in row["provinces"].as_array_mut().into_iter().flatten() {
+                    p["controller"] = json!("POL");
+                }
+            }
+        }
+        // the effect check renewed itself just now: not due when 763 flips
+        m.now += LIVE_L0D_EVERY;
+        for e in m.state.oblige.expects.iter_mut() {
+            e.at = m.now;
+        }
+        for (t, _, body) in m.tools.reads.iter_mut() {
+            if t == "hoi4_wars" {
+                if let Some(rows) = body["occupied_own_states"].as_array_mut() {
+                    rows.retain(|r| r["state_id"] != json!(763));
+                }
+            }
+        }
+        set_rows(&mut m, &|d| d["in_combat"] = json!(false));
+        m.ticks(0, LIVE_L0D_EVERY);
+        let on: Vec<String> = m
+            .tools
+            .sent("hoi4_army_move")
+            .into_iter()
+            .filter(|a| a["state_id"] == json!(188))
+            .flat_map(|a| strings(&a, "divisions"))
+            .collect();
+        assert!(
+            !struck.is_empty() && struck.iter().all(|d| on.contains(d)),
+            "struck {struck:?}\ninto 188 {on:?}\n{}",
+            m.acts_said()
+        );
+    }
+
     /// F51 (w24e2: "strike_joined ... owned_by_operation: Armee West Nord belongs to operation
     /// op_poland"): when the plan's operation holds the army again, a move of the strike's own
     /// divisions still goes (own soil first); an army-wide order of that army does not.
@@ -6099,6 +6153,50 @@ mod gate {
         );
     }
 
+    /// F52 (w24e1/e2: air superiority over the target refused events_open at the first tick,
+    /// never asked again): a transient refusal is asked again on the next tick, once.
+    #[test]
+    fn f52_a_transient_air_refusal_is_asked_again_once_on_the_next_tick() {
+        let (mut m, _, _) = ticks_filled(
+            W18B,
+            &|m: &mut Moment| {
+                w18_setup(m);
+                m.plan["obliged"]["staging_hours"] = Value::Null;
+                m.plan["obliged"]["size_by_battle"] = Value::Null;
+                day(m, W18B, "w20b1_d1");
+                let r = read_json(&fixture(W18B, "day/w20b1_reach_763.json"));
+                m.tools
+                    .reads
+                    .push(("hoi4_reach".into(), json!({"state_id": 763}), r));
+                m.tools.reads.push((
+                    "hoi4_air".into(),
+                    json!({}),
+                    json!({"wings": [
+                        {"wing": "Jagd 1", "aircraft_type": "fighter_equipment_1", "aircraft": 80}]}),
+                ));
+                m.tools.refuse.borrow_mut().insert(
+                    "hoi4_air_mission".into(),
+                    (0..4)
+                        .map(|_| Error::new("events_open", "an event window is open: events_open"))
+                        .collect(),
+                );
+            },
+            0,
+            LIVE_L0D_EVERY,
+        );
+        for _ in 0..4 {
+            m.now += LIVE_L0D_EVERY;
+            m.ticks(0, LIVE_L0D_EVERY);
+        }
+        let asks = m
+            .tools
+            .sent("hoi4_air_mission")
+            .iter()
+            .filter(|a| a["mission"] == json!("air_superiority"))
+            .count();
+        assert_eq!(asks, 2, "{}", m.acts_said());
+    }
+
     /// F40 (a) battle count: after the attack, once a game day, a row says how many strike
     /// divisions fight on 6332 (hoi4_battles engaged_ids and reserve_ids) against the defenders
     /// seen; fewer than staged for a day is a finding.
@@ -6188,7 +6286,13 @@ mod gate {
                     && a["divisions"].as_array().is_some_and(|d| d.len() > 1)
             })
             .collect();
-        let same = on.iter().any(|a| strings(a, "divisions") == struck);
+        let same = on.iter().any(|a| {
+            let mut d = strings(a, "divisions");
+            let mut w = struck.clone();
+            d.sort();
+            w.sort();
+            d == w
+        });
         let op = m
             .state
             .oblige
