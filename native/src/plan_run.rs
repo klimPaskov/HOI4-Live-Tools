@@ -3102,7 +3102,11 @@ impl State {
                 }
             }
             // D15b: what the move's hold took off which standing order, per division
-            if let Some((army, _, _, _)) = &named_move {
+            // (a temporary army's move takes nothing off an order of its own: D17)
+            let temp_move = named_move
+                .as_ref()
+                .is_some_and(|m| self.oblige.temp_armies.values().any(|t| t.name == m.0));
+            if let (Some((army, _, _, _)), false) = (&named_move, temp_move) {
                 for o in list(&self.last_answer["unassigned"], "orders") {
                     let Some(order) = o["order"].as_i64() else {
                         continue;
@@ -6563,10 +6567,17 @@ fn reassign_held(
         // (a detachment sent to a lost or threatened state is held too: as live, its hold
         // move's answer unassigns it, and putting it back in the same tick undid the move, a
         // pair sent again each tick)
+        // (a division in a temporary army, D17, is not its home army's to put back on an
+        // order: it goes home by the detach that ends that army)
         let held = state.oblige.strikers.contains_key(d)
             || state.oblige.screens.contains_key(d)
             || state.oblige.garrison.contains_key(d)
-            || state.oblige.detached.contains_key(d);
+            || state.oblige.detached.contains_key(d)
+            || state
+                .oblige
+                .temp_armies
+                .values()
+                .any(|t| t.home.values().any(|h| h.contains(d)));
         if !held {
             back.entry((army.clone(), *order))
                 .or_default()
@@ -7621,6 +7632,8 @@ fn detach_to_temp(
                 if let Some(x) = state.oblige.sent_to.get_mut(id) {
                     x.army = name.clone();
                 }
+                // its home army's order is no longer its own to go back on
+                state.oblige.unassigned.remove(id);
             }
             done.extend(ids);
         }
