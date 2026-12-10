@@ -340,6 +340,15 @@
    ]
   },
   {
+   "class": "CMoreGroundCrewsCommand",
+   "rtti": "23CMoreGroundCrewsCommand",
+   "type_id_known": 14785,
+   "ops": [],
+   "tools": [
+    "command-class:CMoreGroundCrewsCommand"
+   ]
+  },
+  {
    "class": "CMoveCommand",
    "rtti": "12CMoveCommand",
    "type_id_known": 10402,
@@ -628,6 +637,15 @@
    ]
   },
   {
+   "class": "CSetCarrierStickyMissionAreaCommand",
+   "rtti": "35CSetCarrierStickyMissionAreaCommand",
+   "type_id_known": 13713,
+   "ops": [],
+   "tools": [
+    "command-class:CSetCarrierStickyMissionAreaCommand"
+   ]
+  },
+  {
    "class": "CSetContinuousFocusCommand",
    "rtti": "26CSetContinuousFocusCommand",
    "type_id_known": 14048,
@@ -659,6 +677,15 @@
    ]
   },
   {
+   "class": "CSetCountryRaidsPriorityCommand",
+   "rtti": "31CSetCountryRaidsPriorityCommand",
+   "type_id_known": 16737,
+   "ops": [],
+   "tools": [
+    "command-class:CSetCountryRaidsPriorityCommand"
+   ]
+  },
+  {
    "class": "CSetFleetCommand",
    "rtti": "16CSetFleetCommand",
    "type_id_known": 15165,
@@ -667,6 +694,17 @@
    ],
    "tools": [
     "command:navy.assign"
+   ]
+  },
+  {
+   "class": "CSetFleetHomeBaseCommand",
+   "rtti": "24CSetFleetHomeBaseCommand",
+   "type_id_known": 16738,
+   "ops": [
+    "typed.fleet_home"
+   ],
+   "tools": [
+    "command:typed.fleet_home"
    ]
   },
   {
@@ -712,6 +750,17 @@
    ]
   },
   {
+   "class": "CSetOrderGroupCohesionTypeCommand",
+   "rtti": "33CSetOrderGroupCohesionTypeCommand",
+   "type_id_known": 12189,
+   "ops": [
+    "typed.cohesion"
+   ],
+   "tools": [
+    "command:typed.cohesion"
+   ]
+  },
+  {
    "class": "CSetOrderGroupNameCommand",
    "rtti": "25CSetOrderGroupNameCommand",
    "type_id_known": 13563,
@@ -720,6 +769,17 @@
    ],
    "tools": [
     "command:units.rename"
+   ]
+  },
+  {
+   "class": "CSetProductionLineConvertCommand",
+   "rtti": "32CSetProductionLineConvertCommand",
+   "type_id_known": 14301,
+   "ops": [
+    "typed.line_convert"
+   ],
+   "tools": [
+    "command:typed.line_convert"
    ]
   },
   {

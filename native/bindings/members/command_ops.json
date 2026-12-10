@@ -1082,6 +1082,42 @@
    }
   },
   {
+   "op": "typed.cohesion",
+   "class": "CSetOrderGroupCohesionTypeCommand",
+   "resolver": {
+    "nth": 0,
+    "typed": true,
+    "target": "12COrdersGroup"
+   },
+   "owner": {
+    "size_max": 64
+   }
+  },
+  {
+   "op": "typed.fleet_home",
+   "class": "CSetFleetHomeBaseCommand",
+   "resolver": {
+    "nth": 0,
+    "typed": true,
+    "target": "6CFleet"
+   },
+   "owner": {
+    "size_max": 64
+   }
+  },
+  {
+   "op": "typed.line_convert",
+   "class": "CSetProductionLineConvertCommand",
+   "resolver": {
+    "nth": 0,
+    "typed": true,
+    "target": "24CEquipmentProductionLine"
+   },
+   "owner": {
+    "size_max": 64
+   }
+  },
+  {
    "op": "units.army_group_new",
    "class": "CArmyGroupCommand",
    "ctor": {

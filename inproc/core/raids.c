@@ -122,5 +122,8 @@ int raids_json(const raid_facts *f, raid_rd rd, raid_name nm, uint64_t vt, uint6
     }
     if (at >= cap) return -1;
     at += (size_t)snprintf(out + at, cap - at, "],\"n\":%d", cnt);
+    int32_t prio = -1; /* the country's raid priority (0..2), when its field is proven on this build */
+    if (f->prio_off && at < cap && rd(record + f->prio_off, &prio, 4) && prio >= 0 && prio < 3)
+        at += (size_t)snprintf(out + at, cap - at, ",\"priority\":%d", prio);
     return at < cap ? cnt : -1;
 }

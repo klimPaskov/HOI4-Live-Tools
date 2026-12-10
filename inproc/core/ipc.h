@@ -50,6 +50,10 @@ typedef struct {
     int (*armies)(const char *epoch, int64_t since, char *out, size_t n);
     /* seat T, 10 Dec: the player's own raid instances (core/raids.h): a pure read of the player's own raid record */
     int (*raids)(char *out, size_t n);
+    /* seat T, 10 Dec: a typed op's read-back on own objects (core/typed.h): cmd = the op, objs = hex addresses */
+    int (*typed_read)(const char *cmd, const char *objs, char *out, size_t n);
+    /* seat T: whether the player keeps ground crews in each state (states = comma-separated state ids) */
+    int (*typed_crews)(const char *states, char *out, size_t n);
 } ipc_backend;
 
 #define IPC_MAX_FAMILIES 48 /* engineer 159: 35 families with railway */

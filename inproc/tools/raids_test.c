@@ -43,6 +43,10 @@ int main(void) {
     w4(i2 + 0x40, 3); check(raids_json(&f, rd, nm, VT, rec, out, sizeof out) == -1, "an unknown risk refuses"); w4(i2 + 0x40, 0);
     w4(rec + 0x8c, 100000); check(raids_json(&f, rd, nm, VT, rec, out, sizeof out) == -1, "a count past the bound refuses");
     w4(rec + 0x8c, 0); check(raids_json(&f, rd, nm, VT, rec, out, sizeof out) == 0 && !strcmp(out, "\"raids\":[],\"n\":0"), "no raids");
+    f.prio_off = 0x60; w4(rec + 0x60, 2);
+    check(raids_json(&f, rd, nm, VT, rec, out, sizeof out) == 0 && !strcmp(out, "\"raids\":[],\"n\":0,\"priority\":2"), "the priority when proven");
+    w4(rec + 0x60, 7); check(raids_json(&f, rd, nm, VT, rec, out, sizeof out) == 0 && !strstr(out, "priority"), "an unknown priority is left out");
+    f.prio_off = 0;
     w4(rec + 0x8c, 2); check(raids_json(&f, rd, nm, VT, rec, out, 40) == -1, "an output that does not fit refuses");
     f.ok = 0; check(raids_json(&f, rd, nm, VT, rec, out, sizeof out) == -1, "unresolved facts refuse");
     puts(fails ? "RAIDS FAILED" : "RAIDS ALL PASS");

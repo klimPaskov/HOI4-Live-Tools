@@ -22,6 +22,7 @@ typedef struct {
     int ok;
     uint64_t per_country, tok2str, vt_inst, writer; /* unslid */
     uint32_t mgr_off, list_off, cnt_off, phase_off, risk_off, al_off, ac_off, type_off, tok_off;
+    uint32_t prio_off; /* the record's raid priority (the priority command's execution); 0 = not proven */
     char evidence[400];
 } raid_facts;
 

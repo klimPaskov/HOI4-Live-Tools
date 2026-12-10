@@ -17,11 +17,11 @@
  },
  "stage2": "not run (no hook given)",
  "summary": {
-  "pinned": 902,
-  "not_applicable": 76,
-  "total": 978,
-  "tools_supported": 166,
-  "tools_total": 166
+  "pinned": 938,
+  "not_applicable": 79,
+  "total": 1017,
+  "tools_supported": 172,
+  "tools_total": 172
  },
  "waits_for_stage2": [],
  "bindings": {
@@ -1041,6 +1041,41 @@
    "offset": "0x3527f68",
    "kind": "vtable"
   },
+  "cmd.CMoreGroundCrewsCommand.auth": {
+   "value": "0x100a2b250",
+   "verdict": "pinned",
+   "evidence": "slot(vtable=cmd.CMoreGroundCrewsCommand.vtable,slot=slot.command.auth): 0x100a2b250; pins function_start",
+   "offset": "0xa2b250",
+   "kind": "function"
+  },
+  "cmd.CMoreGroundCrewsCommand.factory": {
+   "value": "0x100a32490",
+   "verdict": "pinned",
+   "evidence": "symbol __ZN14CCommandHelperI23CMoreGroundCrewsCommandE18CommandRegistrator6CreateEv: 0x100a32490; referrers(target=cmd.CMoreGroundCrewsCommand.vtable): 0x100a32490; pins function_start, reaches:cmd.CMoreGroundCrewsCommand.vtable",
+   "offset": "0xa32490",
+   "kind": "function"
+  },
+  "cmd.CMoreGroundCrewsCommand.type_id": {
+   "value": "14785",
+   "verdict": "pinned",
+   "evidence": "const_return(vtable=cmd.CMoreGroundCrewsCommand.vtable,slot=slot.command.type_id): 14785; pins range",
+   "contract": "type_id_constant",
+   "kind": "type_id"
+  },
+  "cmd.CMoreGroundCrewsCommand.valid": {
+   "value": "0x100a2b0f0",
+   "verdict": "pinned",
+   "evidence": "slot(vtable=cmd.CMoreGroundCrewsCommand.vtable,slot=slot.command.can_do): 0x100a2b0f0; pins function_start",
+   "offset": "0xa2b0f0",
+   "kind": "function"
+  },
+  "cmd.CMoreGroundCrewsCommand.vtable": {
+   "value": "0x103520c20",
+   "verdict": "pinned",
+   "evidence": "rtti 23CMoreGroundCrewsCommand: 0x103520c20; pins rtti_at:23CMoreGroundCrewsCommand, vtable_size_at_least",
+   "offset": "0x3520c20",
+   "kind": "vtable"
+  },
   "cmd.CMoveCommand.auth": {
    "value": "0x100b2efe0",
    "verdict": "pinned",
@@ -1951,6 +1986,41 @@
    "offset": "0x3519780",
    "kind": "vtable"
   },
+  "cmd.CSetCarrierStickyMissionAreaCommand.auth": {
+   "value": "0x100a29430",
+   "verdict": "pinned",
+   "evidence": "slot(vtable=cmd.CSetCarrierStickyMissionAreaCommand.vtable,slot=slot.command.auth): 0x100a29430; pins function_start",
+   "offset": "0xa29430",
+   "kind": "function"
+  },
+  "cmd.CSetCarrierStickyMissionAreaCommand.factory": {
+   "value": "0x100a32220",
+   "verdict": "pinned",
+   "evidence": "symbol __ZN14CCommandHelperI35CSetCarrierStickyMissionAreaCommandE18CommandRegistrator6CreateEv: 0x100a32220; referrers(target=cmd.CSetCarrierStickyMissionAreaCommand.vtable): 0x100a32220; pins function_start, reaches:cmd.CSetCarrierStickyMissionAreaCommand.vtable",
+   "offset": "0xa32220",
+   "kind": "function"
+  },
+  "cmd.CSetCarrierStickyMissionAreaCommand.type_id": {
+   "value": "13713",
+   "verdict": "pinned",
+   "evidence": "const_return(vtable=cmd.CSetCarrierStickyMissionAreaCommand.vtable,slot=slot.command.type_id): 13713; pins range",
+   "contract": "type_id_constant",
+   "kind": "type_id"
+  },
+  "cmd.CSetCarrierStickyMissionAreaCommand.valid": {
+   "value": "0x100a293c0",
+   "verdict": "pinned",
+   "evidence": "slot(vtable=cmd.CSetCarrierStickyMissionAreaCommand.vtable,slot=slot.command.can_do): 0x100a293c0; pins function_start",
+   "offset": "0xa293c0",
+   "kind": "function"
+  },
+  "cmd.CSetCarrierStickyMissionAreaCommand.vtable": {
+   "value": "0x103520810",
+   "verdict": "pinned",
+   "evidence": "rtti 35CSetCarrierStickyMissionAreaCommand: 0x103520810; pins rtti_at:35CSetCarrierStickyMissionAreaCommand, vtable_size_at_least",
+   "offset": "0x3520810",
+   "kind": "vtable"
+  },
   "cmd.CSetContinuousFocusCommand.auth": {
    "value": "0x1002150e0",
    "verdict": "pinned",
@@ -2056,6 +2126,41 @@
    "offset": "0x3510740",
    "kind": "vtable"
   },
+  "cmd.CSetCountryRaidsPriorityCommand.auth": {
+   "value": "0x10020f9e0",
+   "verdict": "pinned",
+   "evidence": "slot(vtable=cmd.CSetCountryRaidsPriorityCommand.vtable,slot=slot.command.auth): 0x10020f9e0; pins function_start",
+   "offset": "0x20f9e0",
+   "kind": "function"
+  },
+  "cmd.CSetCountryRaidsPriorityCommand.factory": {
+   "value": "0x100197890",
+   "verdict": "pinned",
+   "evidence": "symbol __ZN14CCommandHelperI31CSetCountryRaidsPriorityCommandE18CommandRegistrator6CreateEv: 0x100197890; referrers(target=cmd.CSetCountryRaidsPriorityCommand.vtable): 0x100197890; pins function_start, reaches:cmd.CSetCountryRaidsPriorityCommand.vtable",
+   "offset": "0x197890",
+   "kind": "function"
+  },
+  "cmd.CSetCountryRaidsPriorityCommand.type_id": {
+   "value": "16737",
+   "verdict": "pinned",
+   "evidence": "const_return(vtable=cmd.CSetCountryRaidsPriorityCommand.vtable,slot=slot.command.type_id): 16737; pins range",
+   "contract": "type_id_constant",
+   "kind": "type_id"
+  },
+  "cmd.CSetCountryRaidsPriorityCommand.valid": {
+   "value": "0x10020f9c0",
+   "verdict": "pinned",
+   "evidence": "slot(vtable=cmd.CSetCountryRaidsPriorityCommand.vtable,slot=slot.command.can_do): 0x10020f9c0; pins function_start",
+   "offset": "0x20f9c0",
+   "kind": "function"
+  },
+  "cmd.CSetCountryRaidsPriorityCommand.vtable": {
+   "value": "0x1034bd5d0",
+   "verdict": "pinned",
+   "evidence": "rtti 31CSetCountryRaidsPriorityCommand: 0x1034bd5d0; pins rtti_at:31CSetCountryRaidsPriorityCommand, vtable_size_at_least",
+   "offset": "0x34bd5d0",
+   "kind": "vtable"
+  },
   "cmd.CSetFleetCommand.auth": {
    "value": "0x100881f00",
    "verdict": "pinned",
@@ -2089,6 +2194,41 @@
    "verdict": "pinned",
    "evidence": "rtti 16CSetFleetCommand: 0x103512ad0; pins rtti_at:16CSetFleetCommand, vtable_size_at_least",
    "offset": "0x3512ad0",
+   "kind": "vtable"
+  },
+  "cmd.CSetFleetHomeBaseCommand.auth": {
+   "value": "0x100882500",
+   "verdict": "pinned",
+   "evidence": "slot(vtable=cmd.CSetFleetHomeBaseCommand.vtable,slot=slot.command.auth): 0x100882500; pins function_start",
+   "offset": "0x882500",
+   "kind": "function"
+  },
+  "cmd.CSetFleetHomeBaseCommand.factory": {
+   "value": "0x100892090",
+   "verdict": "pinned",
+   "evidence": "symbol __ZN14CCommandHelperI24CSetFleetHomeBaseCommandE18CommandRegistrator6CreateEv: 0x100892090; referrers(target=cmd.CSetFleetHomeBaseCommand.vtable): 0x100892090; pins function_start, reaches:cmd.CSetFleetHomeBaseCommand.vtable",
+   "offset": "0x892090",
+   "kind": "function"
+  },
+  "cmd.CSetFleetHomeBaseCommand.type_id": {
+   "value": "16738",
+   "verdict": "pinned",
+   "evidence": "const_return(vtable=cmd.CSetFleetHomeBaseCommand.vtable,slot=slot.command.type_id): 16738; pins range",
+   "contract": "type_id_constant",
+   "kind": "type_id"
+  },
+  "cmd.CSetFleetHomeBaseCommand.valid": {
+   "value": "0x100882390",
+   "verdict": "pinned",
+   "evidence": "slot(vtable=cmd.CSetFleetHomeBaseCommand.vtable,slot=slot.command.can_do): 0x100882390; pins function_start",
+   "offset": "0x882390",
+   "kind": "function"
+  },
+  "cmd.CSetFleetHomeBaseCommand.vtable": {
+   "value": "0x103512ba0",
+   "verdict": "pinned",
+   "evidence": "rtti 24CSetFleetHomeBaseCommand: 0x103512ba0; pins rtti_at:24CSetFleetHomeBaseCommand, vtable_size_at_least",
+   "offset": "0x3512ba0",
    "kind": "vtable"
   },
   "cmd.CSetFleetLeaderCommand.auth": {
@@ -2231,6 +2371,41 @@
    "offset": "0x34bdb80",
    "kind": "vtable"
   },
+  "cmd.CSetOrderGroupCohesionTypeCommand.auth": {
+   "value": "0x100928ae0",
+   "verdict": "pinned",
+   "evidence": "slot(vtable=cmd.CSetOrderGroupCohesionTypeCommand.vtable,slot=slot.command.auth): 0x100928ae0; pins function_start",
+   "offset": "0x928ae0",
+   "kind": "function"
+  },
+  "cmd.CSetOrderGroupCohesionTypeCommand.factory": {
+   "value": "0x100953370",
+   "verdict": "pinned",
+   "evidence": "symbol __ZN14CCommandHelperI33CSetOrderGroupCohesionTypeCommandE18CommandRegistrator6CreateEv: 0x100953370; referrers(target=cmd.CSetOrderGroupCohesionTypeCommand.vtable): 0x100953370; pins function_start, reaches:cmd.CSetOrderGroupCohesionTypeCommand.vtable",
+   "offset": "0x953370",
+   "kind": "function"
+  },
+  "cmd.CSetOrderGroupCohesionTypeCommand.type_id": {
+   "value": "12189",
+   "verdict": "pinned",
+   "evidence": "const_return(vtable=cmd.CSetOrderGroupCohesionTypeCommand.vtable,slot=slot.command.type_id): 12189; pins range",
+   "contract": "type_id_constant",
+   "kind": "type_id"
+  },
+  "cmd.CSetOrderGroupCohesionTypeCommand.valid": {
+   "value": "0x100928a70",
+   "verdict": "pinned",
+   "evidence": "slot(vtable=cmd.CSetOrderGroupCohesionTypeCommand.vtable,slot=slot.command.can_do): 0x100928a70; pins function_start",
+   "offset": "0x928a70",
+   "kind": "function"
+  },
+  "cmd.CSetOrderGroupCohesionTypeCommand.vtable": {
+   "value": "0x103517b10",
+   "verdict": "pinned",
+   "evidence": "rtti 33CSetOrderGroupCohesionTypeCommand: 0x103517b10; pins rtti_at:33CSetOrderGroupCohesionTypeCommand, vtable_size_at_least",
+   "offset": "0x3517b10",
+   "kind": "vtable"
+  },
   "cmd.CSetOrderGroupNameCommand.auth": {
    "value": "0x1009274c0",
    "verdict": "pinned",
@@ -2264,6 +2439,41 @@
    "verdict": "pinned",
    "evidence": "rtti 25CSetOrderGroupNameCommand: 0x103517700; pins rtti_at:25CSetOrderGroupNameCommand, vtable_size_at_least",
    "offset": "0x3517700",
+   "kind": "vtable"
+  },
+  "cmd.CSetProductionLineConvertCommand.auth": {
+   "value": "0x1001f4fb0",
+   "verdict": "pinned",
+   "evidence": "slot(vtable=cmd.CSetProductionLineConvertCommand.vtable,slot=slot.command.auth): 0x1001f4fb0; pins function_start",
+   "offset": "0x1f4fb0",
+   "kind": "function"
+  },
+  "cmd.CSetProductionLineConvertCommand.factory": {
+   "value": "0x10022b450",
+   "verdict": "pinned",
+   "evidence": "symbol __ZN14CCommandHelperI32CSetProductionLineConvertCommandE18CommandRegistrator6CreateEv: 0x10022b450; referrers(target=cmd.CSetProductionLineConvertCommand.vtable): 0x10022b450; pins function_start, reaches:cmd.CSetProductionLineConvertCommand.vtable",
+   "offset": "0x22b450",
+   "kind": "function"
+  },
+  "cmd.CSetProductionLineConvertCommand.type_id": {
+   "value": "14301",
+   "verdict": "pinned",
+   "evidence": "const_return(vtable=cmd.CSetProductionLineConvertCommand.vtable,slot=slot.command.type_id): 14301; pins range",
+   "contract": "type_id_constant",
+   "kind": "type_id"
+  },
+  "cmd.CSetProductionLineConvertCommand.valid": {
+   "value": "0x1001f4f10",
+   "verdict": "pinned",
+   "evidence": "slot(vtable=cmd.CSetProductionLineConvertCommand.vtable,slot=slot.command.can_do): 0x1001f4f10; pins function_start",
+   "offset": "0x1f4f10",
+   "kind": "function"
+  },
+  "cmd.CSetProductionLineConvertCommand.vtable": {
+   "value": "0x1034bad30",
+   "verdict": "pinned",
+   "evidence": "rtti 32CSetProductionLineConvertCommand: 0x1034bad30; pins rtti_at:32CSetProductionLineConvertCommand, vtable_size_at_least",
+   "offset": "0x34bad30",
    "kind": "vtable"
   },
   "cmd.CSetProductionLinePlacementCommand.auth": {
@@ -4671,6 +4881,69 @@
    "verdict": "pinned",
    "evidence": "callee(function=cmd.CSetConveyorSeriesCommand.auth,nth=0): 0x10082b830; pins function_start, max_size:1024, references_typeinfo:16CReferenceObject, references_typeinfo:27CMilitaryDeploymentConveyor, calls_import:___dynamic_cast",
    "offset": "0x82b830",
+   "contract": "object_or_null",
+   "kind": "function"
+  },
+  "cmd.typed.cohesion.owner": {
+   "value": "0x100135000",
+   "verdict": "pinned",
+   "evidence": "callee(function=cmd.CSetOrderGroupCohesionTypeCommand.auth,nth=0,after=cmd.typed.cohesion.resolver): 0x100135000; pins function_start, max_size:64",
+   "offset": "0x135000",
+   "contract": "owner_of_object",
+   "kind": "function"
+  },
+  "cmd.typed.cohesion.owner_check": {
+   "verdict": "not_applicable",
+   "evidence": "this id exists only on pe images",
+   "kind": "function"
+  },
+  "cmd.typed.cohesion.resolver": {
+   "value": "0x10022d680",
+   "verdict": "pinned",
+   "evidence": "callee(function=cmd.CSetOrderGroupCohesionTypeCommand.auth,nth=0): 0x10022d680; pins function_start, max_size:1024, references_typeinfo:16CReferenceObject, references_typeinfo:12COrdersGroup, calls_import:___dynamic_cast",
+   "offset": "0x22d680",
+   "contract": "object_or_null",
+   "kind": "function"
+  },
+  "cmd.typed.fleet_home.owner": {
+   "value": "0x1001350e0",
+   "verdict": "pinned",
+   "evidence": "callee(function=cmd.CSetFleetHomeBaseCommand.auth,nth=0,after=cmd.typed.fleet_home.resolver): 0x1001350e0; pins function_start, max_size:64",
+   "offset": "0x1350e0",
+   "contract": "owner_of_object",
+   "kind": "function"
+  },
+  "cmd.typed.fleet_home.owner_check": {
+   "verdict": "not_applicable",
+   "evidence": "this id exists only on pe images",
+   "kind": "function"
+  },
+  "cmd.typed.fleet_home.resolver": {
+   "value": "0x100b415b0",
+   "verdict": "pinned",
+   "evidence": "callee(function=cmd.CSetFleetHomeBaseCommand.auth,nth=0): 0x100b415b0; pins function_start, max_size:1024, references_typeinfo:16CReferenceObject, references_typeinfo:6CFleet, calls_import:___dynamic_cast",
+   "offset": "0xb415b0",
+   "contract": "object_or_null",
+   "kind": "function"
+  },
+  "cmd.typed.line_convert.owner": {
+   "value": "0x100135180",
+   "verdict": "pinned",
+   "evidence": "callee(function=cmd.CSetProductionLineConvertCommand.auth,nth=0,after=cmd.typed.line_convert.resolver): 0x100135180; pins function_start, max_size:64",
+   "offset": "0x135180",
+   "contract": "owner_of_object",
+   "kind": "function"
+  },
+  "cmd.typed.line_convert.owner_check": {
+   "verdict": "not_applicable",
+   "evidence": "this id exists only on pe images",
+   "kind": "function"
+  },
+  "cmd.typed.line_convert.resolver": {
+   "value": "0x10022b0b0",
+   "verdict": "pinned",
+   "evidence": "callee(function=cmd.CSetProductionLineConvertCommand.auth,nth=0): 0x10022b0b0; pins function_start, max_size:1024, references_typeinfo:16CReferenceObject, references_typeinfo:24CEquipmentProductionLine, calls_import:___dynamic_cast",
+   "offset": "0x22b0b0",
    "contract": "object_or_null",
    "kind": "function"
   },
@@ -9670,12 +9943,27 @@
    "ids": 5,
    "not_pinned": []
   },
+  "command-class:CMoreGroundCrewsCommand": {
+   "supported": true,
+   "ids": 5,
+   "not_pinned": []
+  },
   "command-class:CSelectDecisionCommand": {
    "supported": true,
    "ids": 5,
    "not_pinned": []
   },
+  "command-class:CSetCarrierStickyMissionAreaCommand": {
+   "supported": true,
+   "ids": 5,
+   "not_pinned": []
+  },
   "command-class:CSetContinuousFocusCommand": {
+   "supported": true,
+   "ids": 5,
+   "not_pinned": []
+  },
+  "command-class:CSetCountryRaidsPriorityCommand": {
    "supported": true,
    "ids": 5,
    "not_pinned": []
@@ -10186,6 +10474,21 @@
    "not_pinned": []
   },
   "command:training.series": {
+   "supported": true,
+   "ids": 8,
+   "not_pinned": []
+  },
+  "command:typed.cohesion": {
+   "supported": true,
+   "ids": 8,
+   "not_pinned": []
+  },
+  "command:typed.fleet_home": {
+   "supported": true,
+   "ids": 8,
+   "not_pinned": []
+  },
+  "command:typed.line_convert": {
    "supported": true,
    "ids": 8,
    "not_pinned": []
