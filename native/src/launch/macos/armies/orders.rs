@@ -237,6 +237,29 @@ fn node(r: &Reader<'_>, image: u64, order: u64, depth: usize) -> Result<OrderNod
     Ok(out)
 }
 
+/// round 24 (w25g probe step 3: a group offensive under a split-0 group root attached with 48 divisions; F56: a
+/// split-1 root took none): each top front of the group at `group` as (id, split byte +0x340).
+pub(crate) fn front_splits(r: &Reader<'_>, image: u64, group: u64) -> Result<Vec<(i32, u8)>> {
+    let u = ui(r)?;
+    let abi = r.string_abi();
+    let f = |mac: u64| fld(abi, &ORDER, mac);
+    let (_, data, count) = r.array_header(group + u.group_orders)?;
+    let mut out = Vec::new();
+    for index in 0..count.min(64) as u64 {
+        let order = r.u64(data + index * 8)?;
+        if r.u64(order)? != image + u.order_vtable {
+            return Err(Error::new(
+                "invalid_army_type",
+                "Exact battle-plan order required",
+            ));
+        }
+        if r.i32(order + f(KIND)?)? == 2 {
+            out.push((r.i32(order + f(ID)?)?, r.read(order + f(SPLIT)?, 1)?[0]));
+        }
+    }
+    Ok(out)
+}
+
 /// Every order of the orders group at `group`, with the list it sits in.
 pub(crate) fn group_orders(
     r: &Reader<'_>,
@@ -366,6 +389,37 @@ pub(crate) fn is_division_id(id: &str) -> bool {
     id.split(':').any(|part| part.bytes().any(|b| b != b'0'))
 }
 
+/// live F55 (w25h: every order's division_ids read [] and every division plan_order 0, so hold:true found nothing
+/// on an area defence of 23 divisions): an order's division list (+0x1e0) holds the CArmy's subobject at +0xb8, not
+/// the CArmy (1.20.1, binary-read: the unassign's per-order step 0x100934c60 passes `army + 0xb8` to the list
+/// remover 0x1008fbda0, which compares the +0x1e0 / +0x1f8 entries with it).
+const ORDER_ENTRY: u64 = 0xb8;
+const DIVISION: xlayout::Class = xlayout::Class::new("CArmy", 0x34ace60);
+
+/// F55 (pure over the reader): the CArmy an order-list entry stands for: the entry less ORDER_ENTRY when that
+/// carries the exact CArmy vtable, else the entry itself when it does (an older layout), else None (not read).
+pub(crate) fn list_division(
+    r: &Reader<'_>,
+    item: u64,
+    army_vtable: u64,
+    entry: u64,
+) -> Option<u64> {
+    list_division_by(&|a| r.u64(a).ok(), item, army_vtable, entry)
+}
+fn list_division_by(
+    word: &dyn Fn(u64) -> Option<u64>,
+    item: u64,
+    army_vtable: u64,
+    entry: u64,
+) -> Option<u64> {
+    if item == 0 {
+        return None;
+    }
+    [item.wrapping_sub(entry), item]
+        .into_iter()
+        .find(|a| word(*a) == Some(army_vtable))
+}
+
 pub(crate) fn order_division_ids(
     r: &Reader<'_>,
     image: u64,
@@ -377,14 +431,14 @@ pub(crate) fn order_division_ids(
     let mut out = BTreeMap::new();
     fn walk(
         r: &Reader<'_>,
-        // (image, order vtable, division handle offset)
-        k: (u64, u64, u64),
+        // (image, order vtable, division handle offset, CArmy vtable, entry offset in CArmy)
+        k: (u64, u64, u64, u64, u64),
         order: u64,
         depth: usize,
         out: &mut BTreeMap<i32, Vec<String>>,
         f: &dyn Fn(u64) -> Result<u64>,
     ) -> Result<()> {
-        let (image, vtable, handle) = k;
+        let (image, vtable, handle, army_vtable, entry) = k;
         if r.u64(order)? != image + vtable {
             return Err(Error::new(
                 "invalid_army_type",
@@ -395,8 +449,8 @@ pub(crate) fn order_division_ids(
         let (_, data, count) = r.array_header(order + f(DIVISIONS)?)?;
         let mut ids = Vec::new();
         for i in 0..count.min(512) as u64 {
-            let division = r.u64(data + i * 8)?;
-            if division != 0 {
+            let item = r.u64(data + i * 8)?;
+            if let Some(division) = list_division(r, item, image + army_vtable, entry) {
                 let id = super::super::units::division_id(r, division, handle)?;
                 // live F39 (w19a): an army group's order listed "00000000:00000000" per entry: no handle is no
                 // division id (the entry is not a division of this list)
@@ -420,7 +474,13 @@ pub(crate) fn order_division_ids(
         for i in 0..count.min(64) as u64 {
             walk(
                 r,
-                (image, u.order_vtable, u.division_handle),
+                (
+                    image,
+                    u.order_vtable,
+                    u.division_handle,
+                    u.division_vtable,
+                    fld(abi, &DIVISION, ORDER_ENTRY)?,
+                ),
                 r.u64(data + i * 8)?,
                 0,
                 &mut out,
@@ -474,6 +534,25 @@ pub(crate) fn summary(nodes: &[(List, OrderNode)]) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn an_order_list_entry_is_the_divisions_subobject_and_names_the_division() {
+        // F55 (w25h): order 40's list held CArmy + 0xb8 per division; read as a CArmy it gave no id
+        const VT: u64 = 0x1034ace60;
+        let mem: std::collections::BTreeMap<u64, u64> = [(0x5000, VT), (0x9000, VT)].into();
+        let word = |a: u64| mem.get(&a).copied();
+        assert_eq!(
+            super::list_division_by(&word, 0x5000 + 0xb8, VT, 0xb8),
+            Some(0x5000)
+        );
+        // an older layout that holds the CArmy itself still reads
+        assert_eq!(
+            super::list_division_by(&word, 0x9000, VT, 0xb8),
+            Some(0x9000)
+        );
+        // anything else is not read (fail closed)
+        assert_eq!(super::list_division_by(&word, 0x7000, VT, 0xb8), None);
+        assert_eq!(super::list_division_by(&word, 0, VT, 0xb8), None);
+    }
     #[test]
     fn a_zero_handle_is_no_division_id() {
         assert!(!is_division_id("00000000:00000000"));

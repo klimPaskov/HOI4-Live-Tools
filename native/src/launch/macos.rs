@@ -9410,7 +9410,16 @@ impl MacClock {
                 .map(Value::from)
                 .unwrap_or(Value::Null)
             };
+            // round 24 (w25g probe step 3): under a split-0 group front the game's NewFront attaches the group's
+            // offensive itself (48 divisions); posted in process and verified by that child, else refused as before
+            let mut group_post = false;
             if let Ok(Some(list)) = ui::read(process, |r, i| armies::group_armies(r, i, army)) {
+                let splits = ui::read(process, |r, i| {
+                    let g = armies::group_address(r, i, army)?;
+                    armies::orders::front_splits(r, i, g)
+                })
+                .unwrap_or_default();
+                let why = armies::group_offensive_refusal_why(&splits);
                 let fronts: Vec<(String, Vec<i64>)> = list
                     .into_iter()
                     .map(|a| {
@@ -9423,13 +9432,19 @@ impl MacClock {
                     .filter(|f| f.1.is_empty())
                     .map(|f| f.0.clone())
                     .collect();
-                let states = army_front_states(process, &names);
-                return Err(armies::army_group_refusal(
-                    army,
-                    &armies::front_ids(&plan_of(army)),
-                    &fronts,
-                    &states,
-                ));
+                match why {
+                    None => group_post = true,
+                    Some(why) => {
+                        let states = army_front_states(process, &names);
+                        return Err(armies::army_group_refusal(
+                            army,
+                            why,
+                            &armies::front_ids(&plan_of(army)),
+                            &fronts,
+                            &states,
+                        ));
+                    }
+                }
             }
             let game_dir = mapdata::game_dir(&epoch.game.exe)?;
             let nodes = || ui::read(process, |r, i| armies::plan_nodes(r, i, army));
@@ -9483,6 +9498,19 @@ impl MacClock {
             };
             let through = through.or(chosen);
             let by_line = line_route.is_some() && through.is_some();
+            // the group's offensive is proven only as the module's NewFront under its root (w19a's four NotApplied
+            // were the click stroke across states 97/10/90/88: no child came)
+            if group_post && !by_line && !actions.receipt_exists(id) {
+                return Err(Error::new(
+                    "army_group_not_army",
+                    format!(
+                        "{army} is an army group: its offensive goes only in process under its split-0 front (one \
+                         objective, no states list, spearhead or replace_order); nothing was sent"
+                    ),
+                )
+                .with_data(json!({"army_group": army, "why": "group_offensive_needs_in_process",
+                    "alternative": [{"tool": "hoi4_army_offensive", "army": army, "state_id": state}]})));
+            }
             let target = if by_line {
                 through.map(|p| vec![p])
             } else {
@@ -9570,6 +9598,16 @@ impl MacClock {
                         (Some(a), Some(b)) if a == b => journal::Outcome::Unknown,
                         _ if !reaches => journal::Outcome::Diverged(detail),
                         _ => journal::Outcome::Reached(detail),
+                    });
+                }
+                if group_post {
+                    let attached = armies::group_attached(&plan_before, &plan);
+                    detail["group_attached"] = attached.clone().unwrap_or(Value::Null);
+                    return Ok(match attached {
+                        Some(_) => journal::Outcome::Reached(detail),
+                        // an arrow without divisions is no attached offensive
+                        None if now > before => journal::Outcome::Diverged(detail),
+                        None => settle::order_growth(before, now).outcome(detail),
                     });
                 }
                 Ok(if retry {
@@ -10474,6 +10512,23 @@ impl MacClock {
             let orders = || ui::read(process, |r, i| armies::top_order_ids(r, i, army));
             let before = orders()?;
             let retry = actions.receipt_exists(id);
+            // round 24 (w25g): a group front takes the armies' own orders; what it replaced is said per army
+            let group_plans = || -> Option<Vec<(String, Value)>> {
+                let list = ui::read(process, |r, i| armies::group_armies(r, i, army)).ok()??;
+                Some(
+                    list.into_iter()
+                        .map(|a| {
+                            let p = ui::read(process, |r, i| {
+                                armies::orders::of_named(r, i, &a, &Default::default())
+                            })
+                            .map(Value::from)
+                            .unwrap_or(Value::Null);
+                            (a, p)
+                        })
+                        .collect(),
+                )
+            };
+            let plans_before = group_plans();
             // engineer 73: a front stated by provinces goes through the module's orders family when it is usable
             // (never under auto before its live pass); otherwise the drag below, which ignores the province list
             // bridge c9 slice 3: a front by state alone goes in process too when the plan-root family is usable: the
@@ -10588,11 +10643,15 @@ impl MacClock {
                     .map_err(|e| narrow_refusal(narrow, state, segment.as_deref(), e))
             };
             let receipt = actions.execute(id, &epoch, action, &mut settle, &mut dispatch)?;
-            return Ok(if inproc_reply.is_null() {
+            let mut out = if inproc_reply.is_null() {
                 json!({"receipt":receipt})
             } else {
                 json!({"receipt":receipt,"in_process":inproc_reply})
-            });
+            };
+            if let (Some(was), Some(is)) = (plans_before.as_ref(), group_plans()) {
+                out["replaced"] = armies::front_replaced(was, &is);
+            }
+            return Ok(out);
         }
         if name == "hoi4_army_create" {
             allowed(
