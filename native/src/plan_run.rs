@@ -9008,13 +9008,82 @@ fn strike_on(
     if !left.is_empty() {
         if let Some(mut t) = state.oblige.temp_armies.remove(&from) {
             t.fronted = false;
+            // REVIEW M3: the divisions of it that are not the strike's (the retaken state's
+            // screens) go home now, not on into the next attack uncounted
+            let striking: HashSet<String> = left.iter().map(|x| x.1.clone()).collect();
+            for (home, ids) in t.home.iter_mut() {
+                let go: Vec<String> = ids
+                    .iter()
+                    .filter(|d| !striking.contains(*d))
+                    .cloned()
+                    .collect();
+                for c in go.chunks(18) {
+                    let args = json!({"army": t.name, "divisions": c, "into": home});
+                    let (ok, w) = state.act(tools, lease, "hoi4_army_detach", args, "om")?;
+                    said_temp.push(format!(
+                        "{} of {from}'s screens back to {home}: {ok} {w}",
+                        c.len()
+                    ));
+                }
+                ids.retain(|d| striking.contains(d));
+            }
+            t.home.retain(|_, ids| !ids.is_empty());
             let in_t: HashSet<String> = t.home.values().flatten().cloned().collect();
+            // REVIEW H4: `next` has a temporary army of its own: the moving one joins it by a
+            // detach and its home lists merge (before, it was dropped while its divisions moved
+            // on under its name, never to return)
+            let name = match state.oblige.temp_armies.get(&next).map(|e| e.name.clone()) {
+                Some(existing) => {
+                    let ids: Vec<String> = {
+                        let mut v: Vec<String> = in_t.iter().cloned().collect();
+                        v.sort();
+                        v
+                    };
+                    let mut joined: HashSet<String> = HashSet::new();
+                    for c in ids.chunks(18) {
+                        let args = json!({"army": t.name, "divisions": c, "into": existing});
+                        let (ok, w) = state.act(tools, lease, "hoi4_army_detach", args, "om")?;
+                        if ok {
+                            joined.extend(c.iter().cloned());
+                        }
+                        said_temp.push(format!(
+                            "{} of {} join {existing} on {next}: {ok} {w}",
+                            c.len(),
+                            t.name
+                        ));
+                    }
+                    if let Some(e) = state.oblige.temp_armies.get_mut(&next) {
+                        for (home, ids) in &t.home {
+                            let to = e.home.entry(home.clone()).or_default();
+                            for d in ids.iter().filter(|d| joined.contains(*d)) {
+                                if !to.contains(d) {
+                                    to.push(d.clone());
+                                }
+                            }
+                        }
+                    }
+                    // (a refused join stays the moving army's own record, an orphan to return)
+                    let mut rest = t.clone();
+                    for ids in rest.home.values_mut() {
+                        ids.retain(|d| !joined.contains(d));
+                    }
+                    rest.home.retain(|_, ids| !ids.is_empty());
+                    if !rest.home.is_empty() {
+                        state.oblige.orphans.push(rest);
+                    }
+                    existing
+                }
+                None => {
+                    let name = t.name.clone();
+                    state.oblige.temp_armies.insert(next, t);
+                    name
+                }
+            };
             for (a, id) in left.iter_mut() {
                 if in_t.contains(id.as_str()) {
-                    *a = t.name.clone();
+                    *a = name.clone();
                 }
             }
-            state.oblige.temp_armies.entry(next).or_insert(t);
         }
         let roster = tools
             .call("hoi4_armies", &json!({"threat": false}))

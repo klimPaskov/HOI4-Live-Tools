@@ -7220,6 +7220,100 @@ mod gate {
         );
     }
 
+    /// REVIEW H4 and M3 (coordinator 9, 09:20; REVIEW-OWN-SOIL-1210 H4, M3): the sequel into a
+    /// state that already has its own temporary army joins it. Before, the moving army's
+    /// record was dropped (entry().or_insert) while its divisions moved on under its name, and
+    /// were never returned; and the screens of the retaken state went on with the strike,
+    /// uncounted. Here 4002's temporary army holds Second's divisions; 4003 (beside it) is
+    /// lost with a temporary army of its own (a precondition: Army 9, holding Second's s9);
+    /// 4002 is ours again: the divisions that struck go into 4003's army by a detach that reaches
+    /// the game, the screens go home to Second, and no division is left in an army no record
+    /// knows.
+    #[test]
+    fn h4_the_sequel_into_a_state_with_its_own_temporary_army_joins_it() {
+        let mut m = inv_temp_army();
+        let t2 = m
+            .state
+            .oblige
+            .temp_armies
+            .get(&4002)
+            .cloned()
+            .unwrap_or_default();
+        let strikers: Vec<String> = m
+            .state
+            .oblige
+            .strikers
+            .iter()
+            .filter(|(_, t)| **t == 4002)
+            .map(|(d, _)| d.clone())
+            .collect();
+        let screens: Vec<String> = t2
+            .home
+            .values()
+            .flatten()
+            .filter(|d| !strikers.contains(d))
+            .cloned()
+            .collect();
+        inv_lose(&mut m, 4003, "CCC", 1.0);
+        let mut home = std::collections::BTreeMap::new();
+        home.insert("Second".to_string(), vec!["s9".to_string()]);
+        m.state.oblige.temp_armies.insert(
+            4003,
+            plan_oblige::TempArmy {
+                name: "Army 9".into(),
+                home,
+                fronted: true,
+            },
+        );
+        inv_regain(&mut m, 4002);
+        let n = m.tools.acts.borrow().len();
+        m.now += LIVE_L0D_EVERY;
+        m.ticks(0, LIVE_L0D_EVERY);
+        let acts = acts_from(&m, n);
+        let joined: Vec<String> = acts
+            .iter()
+            .filter(|(t, a)| {
+                t == "hoi4_army_detach"
+                    && a["army"] == json!(t2.name)
+                    && a["into"] == json!("Army 9")
+            })
+            .flat_map(|(_, a)| strings(a, "divisions"))
+            .collect();
+        let home_again: Vec<String> = acts
+            .iter()
+            .filter(|(t, a)| {
+                t == "hoi4_army_detach"
+                    && a["army"] == json!(t2.name)
+                    && a["into"] == json!("Second")
+            })
+            .flat_map(|(_, a)| strings(a, "divisions"))
+            .collect();
+        let known: Vec<String> = m
+            .state
+            .oblige
+            .temp_armies
+            .values()
+            .flat_map(|t| t.home.values().flatten().cloned())
+            .collect();
+        let lost: Vec<&String> = t2
+            .home
+            .values()
+            .flatten()
+            .filter(|d| !known.contains(d) && !home_again.contains(d))
+            .collect();
+        assert!(
+            !t2.name.is_empty()
+                && !strikers.is_empty()
+                && strikers.iter().all(|d| joined.contains(d))
+                && screens.iter().all(|d| home_again.contains(d))
+                && lost.is_empty(),
+            "4002's army {} (strikers {strikers:?}, screens {screens:?}); joined Army 9 \
+             {joined:?}; sent home {home_again:?}; in no record {lost:?}\n{}",
+            t2.name,
+            m.acts_said()
+        );
+    }
+
     /// C13 PLAYER TOOL CONTRACT (coordinator 9, 09:16): the tool list the playing agent reads
     /// (the playbook skill's tools.schema.json) is exactly what the server lists now
     /// (`--list-tools`, the same list tools/list starts from), name for name, and every tool
