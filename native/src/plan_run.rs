@@ -6638,6 +6638,57 @@ fn reassign_held(
 /// its temporary army's divisions to their home armies, each home's share by
 /// `hoi4_army_detach {army: temporary, divisions, into: home}` (at most 18 a call; the last
 /// empties the temporary army, source_gone), and its record ends. The rows.
+/// REVIEW H3: each orphaned temporary army (its chain lost to a rewind or a restart onto an
+/// earlier save) that the roster still has sends the divisions it holds back to their home
+/// armies by a detach, once; the record ends either way. Returns the rows.
+fn sweep_orphans(
+    state: &mut State,
+    tools: &dyn Tools,
+    lease: &str,
+    now: GameHour,
+) -> Result<Vec<Value>> {
+    if state.oblige.orphans.is_empty() {
+        return Ok(Vec::new());
+    }
+    let roster = tools.call("hoi4_armies", &json!({})).unwrap_or(Value::Null);
+    let mut out = Vec::new();
+    for t in std::mem::take(&mut state.oblige.orphans) {
+        let row = list(&roster, "armies")
+            .iter()
+            .find(|a| text(&a["army"]) == t.name)
+            .cloned();
+        let mut said = Vec::new();
+        if let Some(row) = row {
+            // (only the divisions the army still has, when the read lists them)
+            let has: Option<HashSet<String>> = row["division_ids"].as_array().map(|a| {
+                a.iter()
+                    .filter_map(|d| d.as_str().map(str::to_string))
+                    .collect()
+            });
+            for (home, ids) in &t.home {
+                let ids: Vec<String> = ids
+                    .iter()
+                    .filter(|d| has.as_ref().is_none_or(|h| h.contains(*d)))
+                    .cloned()
+                    .collect();
+                for c in ids.chunks(18) {
+                    let args = json!({"army": t.name, "divisions": c, "into": home});
+                    let (ok, w) = state.act(tools, lease, "hoi4_army_detach", args, "om")?;
+                    said.push(format!("{} back to {home}: {ok} {w}", c.len()));
+                }
+            }
+        } else {
+            said.push("not in the roster".to_string());
+        }
+        out.push(json!({"id": format!("effect:temp_army:{}", t.name),
+            "class": plan_oblige::SOIL_CLASS, "subject": format!("temp_army:{}", t.name),
+            "hour": now, "step": 0, "responder": "lane:war", "outcome": "temp_army_orphan_returned",
+            "army": t.name, "effect": format!("the temporary army {} lost its chain (an earlier \
+            save or a restart): its divisions go home and it ends: {}", t.name, said.join("; "))}));
+    }
+    Ok(out)
+}
+
 fn return_temp_armies(
     state: &mut State,
     tools: &dyn Tools,
@@ -11989,6 +12040,10 @@ fn issue_lanes_from(
     // joined the cut list and no own-soil duty ran for 9.6 game days. Enemy-held own soil is a
     // game fact, whatever the plan names (one bounded read, about 50-170 ms live).
     let soil_wars = tools.call("hoi4_wars", &json!({})).unwrap_or(Value::Null);
+    // REVIEW H3: an earlier save loaded while the server runs drops the chain's records; the
+    // temporary armies of a lost chain (a rewind, a restart onto an earlier save) go home
+    state.oblige.rewound_to(now);
+    let mut swept = sweep_orphans(state, tools, lease, now)?;
     // D13 (F31, w16a: Polish units entered 763 after the detachment, the count went 0 -> 6 and
     // the next decision came 5.7 game days later): a running attack whose group's count changed
     // is decided again in this tick
@@ -12002,6 +12057,7 @@ fn issue_lanes_from(
     let open = state.issues.open.clone();
     state.oblige.adopt_ids(&open);
     let mut rows = state.oblige.judge_attacks(plan, &soil_wars, now);
+    rows.append(&mut swept);
     // L1 SEQUEL (w24l1): a strike whose state is ours again strikes on in this tick, whatever
     // its effect check's timing (a staging one is struck on by `stage_step`)
     let flipped = std::mem::take(&mut state.oblige.flipped);

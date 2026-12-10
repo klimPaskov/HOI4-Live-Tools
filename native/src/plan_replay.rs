@@ -7107,6 +7107,119 @@ mod gate {
         );
     }
 
+    /// The invented map with only Second (an area defence) free and 4002 lost, its strike
+    /// divisions standing in 4002, one game day on: 4002's temporary army holds Second's
+    /// divisions.
+    fn inv_temp_army() -> Moment {
+        let (mut m, _, _) = ticks_filled(
+            INVENTED,
+            &|m| {
+                inv_lost(m, &[4002]);
+                busy_but(m, &["Second"]);
+            },
+            0,
+            LIVE_L0D_EVERY,
+        );
+        let struck: Vec<String> = m
+            .state
+            .oblige
+            .strikers
+            .iter()
+            .filter(|(_, t)| **t == 4002)
+            .map(|(d, _)| d.clone())
+            .collect();
+        stand(&mut m, &struck, 2024, 4002);
+        m.now += DAY;
+        m.ticks(0, LIVE_L0D_EVERY);
+        m
+    }
+
+    /// REVIEW H3 (coordinator 9, 09:20; REVIEW-OWN-SOIL-1210 H3): a restart keeps the chain.
+    /// Before, the temporary armies, strikers, screens and held divisions were not saved: after
+    /// a server restart a temporary army kept Second's divisions for ever. Here, the executor's
+    /// memory is saved and taken back by a fresh state; when 4002 is ours again the temporary
+    /// army's divisions go back into Second by a detach that reaches the game.
+    #[test]
+    fn h3_a_restart_keeps_the_temporary_army_and_returns_it() {
+        let mut m = inv_temp_army();
+        let temp = m
+            .state
+            .oblige
+            .temp_armies
+            .get(&4002)
+            .cloned()
+            .unwrap_or_default();
+        let saved = m.state.memory(m.now);
+        let mut fresh = State::default();
+        fresh.restore(&saved, m.now);
+        m.state = fresh;
+        inv_regain(&mut m, 4002);
+        let n = m.tools.acts.borrow().len();
+        m.now += DAY;
+        m.ticks(0, LIVE_L0D_EVERY);
+        let back: Vec<String> = acts_from(&m, n)
+            .iter()
+            .filter(|(t, a)| {
+                t == "hoi4_army_detach"
+                    && a["army"] == json!(temp.name)
+                    && a["into"] == json!("Second")
+            })
+            .flat_map(|(_, a)| strings(a, "divisions"))
+            .collect();
+        let held: Vec<String> = temp.home.values().flatten().cloned().collect();
+        assert!(
+            !temp.name.is_empty()
+                && !held.is_empty()
+                && held.iter().all(|d| back.contains(d))
+                && m.state.oblige.temp_armies.is_empty(),
+            "temporary army {} held {held:?}; sent back after the restart {back:?}\n{}",
+            temp.name,
+            m.acts_said()
+        );
+    }
+
+    /// REVIEW H3: an earlier save loaded while the server runs (the game hour goes back) drops
+    /// the chain's records, and the temporary army it made goes home once by a detach that
+    /// reaches the game, not left standing.
+    #[test]
+    fn h3_an_earlier_save_loaded_while_running_sends_the_temporary_army_home() {
+        let mut m = inv_temp_army();
+        let temp = m
+            .state
+            .oblige
+            .temp_armies
+            .get(&4002)
+            .cloned()
+            .unwrap_or_default();
+        let n = m.tools.acts.borrow().len();
+        // (the loaded game still has the temporary army: the roster reads list it)
+        for (t, _, body) in m.tools.reads.iter_mut() {
+            if t == "hoi4_armies" {
+                if let Some(rows) = body["armies"].as_array_mut() {
+                    rows.push(json!({"army": temp.name, "division_count": 8}));
+                }
+            }
+        }
+        m.now -= 2 * DAY;
+        m.ticks(0, LIVE_L0D_EVERY);
+        let back: Vec<String> = acts_from(&m, n)
+            .iter()
+            .filter(|(t, a)| {
+                t == "hoi4_army_detach"
+                    && a["army"] == json!(temp.name)
+                    && a["into"] == json!("Second")
+            })
+            .flat_map(|(_, a)| strings(a, "divisions"))
+            .collect();
+        let held: Vec<String> = temp.home.values().flatten().cloned().collect();
+        assert!(
+            !temp.name.is_empty() && !held.is_empty() && held.iter().all(|d| back.contains(d)),
+            "temporary army {} held {held:?}; sent home after the rewind {back:?}\n{}",
+            temp.name,
+            m.acts_said()
+        );
+    }
+
     /// C13 PLAYER TOOL CONTRACT (coordinator 9, 09:16): the tool list the playing agent reads
     /// (the playbook skill's tools.schema.json) is exactly what the server lists now
     /// (`--list-tools`, the same list tools/list starts from), name for name, and every tool
