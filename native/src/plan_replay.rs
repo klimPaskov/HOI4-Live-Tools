@@ -5964,20 +5964,24 @@ mod gate {
     /// still lost has, on every daily read for six days, an order into that state (a front, an
     /// area defence over it, or a division of it in it, fighting or marching onto it or onto its
     /// strike or staging post).
-    /// RE-PLANNING THAT FIRES (coordinator 9, 10 Dec; live zwo1-3 on -zw: 116 duties went to
-    /// `obliged:revise` and every one said "player woken (planning off)"; the France leg runs
-    /// with continuous planning on): on the as-live L3 bed with the plan's continuous planning
-    /// on, the obliged chain's revise step writes a stage request within three game days, and
-    /// no revise duty says planning is off.
-    #[test]
-    fn replan_a_revise_duty_writes_a_stage_request_when_planning_is_on() {
+    /// The as-live L3 bed run three game days with the plan's continuous planning `on` and the
+    /// stage writer's heartbeat `writer` (fresh) or none: (revise outcomes, stage requests, the
+    /// wakes delivered naming re-planning's readiness, the wakes delivered saying "planning is off").
+    fn replan_bed(on: bool, writer: bool) -> (Vec<String>, usize, usize, usize) {
         let (mut m, _, _) = ticks_filled(
             W18B,
             &|m: &mut Moment| {
                 w23l3_bed(m);
-                m.plan["continuous"] = json!({"enabled": true});
+                if on {
+                    m.plan["continuous"] = json!({"enabled": true});
+                }
                 let path = m.run_dir.join("plan.json");
                 std::fs::write(&path, m.plan.to_string()).unwrap();
+                if writer {
+                    let dir = m.run_dir.join("stage");
+                    std::fs::create_dir_all(&dir).unwrap();
+                    std::fs::write(dir.join(super::super::plan_stage::WRITER_FILE), "{}").unwrap();
+                }
                 m.state.stage.path = Some(path);
                 m.game_on();
             },
@@ -5988,10 +5992,11 @@ mod gate {
             m.now += DAY;
             m.ticks(DAY - LIVE_L0D_EVERY, LIVE_L0D_EVERY);
         }
-        let revise: Vec<Value> = m
+        let revise: Vec<String> = m
             .outcomes()
             .into_iter()
             .filter(|o| o["outcome"] == json!("obliged:revise"))
+            .map(|o| text(&o["reason"]).to_string())
             .collect();
         let requests = std::fs::read_dir(m.run_dir.join("stage"))
             .map(|d| {
@@ -6000,16 +6005,43 @@ mod gate {
                     .count()
             })
             .unwrap_or(0);
-        let off = revise
+        let g = m.game();
+        let unready = g
+            .delivered
             .iter()
-            .filter(|o| text(&o["reason"]).contains("planning off"))
+            .filter(|w| w["reason"] == json!("replanning_unready"))
             .count();
+        let off = g
+            .delivered
+            .iter()
+            .filter(|w| text(&w["message"]).contains("continuous planning is off: decide"))
+            .count();
+        (revise, requests, unready, off)
+    }
+
+    /// RE-PLANNING THAT FIRES (coordinator 9, 10 Dec; live zwo1-3 on -zw: 116 duties went to
+    /// `obliged:revise` and every one said "player woken (planning off)", and nothing named the
+    /// cause once): on the as-live L3 bed, a campaign with continuous planning on and the stage
+    /// writer alive writes a stage request and is never called unready; with planning off, or on
+    /// with no writer, the run says so ONCE by name (one wake), no revise duty wakes the player
+    /// on its own, and every revise duty's outcome names the cause.
+    #[test]
+    fn replan_a_campaign_re_plans_or_says_once_why_it_cannot() {
+        let (revise, requests, unready, off) = replan_bed(true, true);
         assert!(
-            requests >= 1 && off == 0,
-            "stage requests {requests}; revise duties {} ({off} said planning off): {:?}",
-            revise.len(),
-            revise.iter().take(5).collect::<Vec<_>>()
+            requests >= 1 && unready == 0 && off == 0 && !revise.is_empty(),
+            "ready: requests {requests}; unready wakes {unready}; planning-off wakes {off}; {revise:?}"
         );
+        for (on, case) in [(false, "planning off"), (true, "no stage writer")] {
+            let (revise, _, unready, off) = replan_bed(on, false);
+            assert!(
+                unready == 1
+                    && off == 0
+                    && !revise.is_empty()
+                    && revise.iter().all(|r| r.starts_with("re-planning not ready")),
+                "{case}: unready wakes {unready}; planning-off wakes {off}; revise outcomes {revise:?}"
+            );
+        }
     }
 
     #[test]
