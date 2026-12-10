@@ -35,7 +35,8 @@ def _read(path, limit):
 def run_lessons(run_dir, store=None):
     """The lessons whose evidence names this run, newest first."""
     name = os.path.basename(os.path.abspath(run_dir))
-    rows = LessonStore(store or store_dir(run_dir)).all()
+    st = LessonStore(store or store_dir(run_dir))
+    rows = [st.served(le) for le in st.all()]
     mine = [le for le in rows if any(str(e).split(" ", 1)[0] == name for e in le.get("evidence") or [])]
     mine.sort(key=lambda le: str(le.get("updated") or le.get("created") or ""), reverse=True)
     return mine[:MAX_LESSONS]

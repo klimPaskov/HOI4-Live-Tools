@@ -101,13 +101,9 @@ def game_pid(run):
 
 
 def alive(pid):
-    try:
-        os.kill(pid, 0)  # signal 0: existence check only
-    except ProcessLookupError:
-        return False
-    except PermissionError:
-        return True
-    return True
+    """Through the platform layer: os.kill(pid, 0) would end the process on Windows."""
+    from hoi4_live.observe.postmortem import _pid_alive
+    return _pid_alive(pid)
 
 
 def cmd_record(a):
@@ -146,8 +142,11 @@ def cmd_record(a):
             if path:
                 print(time.strftime("%H:%M:%S"), os.path.basename(path), rec.prev[-1].get("trigger"),
                       f"{len(rec.prev[-1].get('findings') or [])} findings", flush=True)
-        except Exception as ex:  # keep recording through a bad read
-            print(time.strftime("%H:%M:%S"), "poll failed:", repr(ex)[:300], flush=True)
+        except Exception as ex:  # keep recording through a bad read; name the raising line
+            import traceback
+            tb = traceback.extract_tb(ex.__traceback__)
+            at = f" at {os.path.basename(tb[-1].filename)}:{tb[-1].lineno}" if tb else ""
+            print(time.strftime("%H:%M:%S"), "poll failed:", repr(ex)[:300] + at, flush=True)
         time.sleep(a.poll)
 
 

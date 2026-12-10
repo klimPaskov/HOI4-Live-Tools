@@ -10,13 +10,18 @@ game dates it was first and last seen, its numbers, the executor lane or the too
 deadline (game date) with the reason for it, and a state:
 
   open       seen, nothing done about it yet
-  acted      the owning lane acted since it opened, and it is still there
-  resolved   gone (a newer read of its source no longer shows it, or a log issue stayed quiet)
-  recurring  back after it was resolved
+  acted      an order naming the issue's subject passed since it opened, and it is still there
+  resolved   gone for a good cause (closure.py: defended, retaken, used, answered, passed ...)
+  failed     gone because its subject was lost (the state fell, the army is gone, the battle lost)
+  ended_unknown  gone and the snapshot cannot tell why (or the class declares no subject)
+  recurring  back after it closed
+
+An order is credited ("acted", "tried") only when it names the issue's subject (closure.matches);
+echo rows (`issue:<key>`, a lane wait on one) fold into their parent issue.
 
 Files (in the output directory, normally the run directory):
-  issues.jsonl       append-only: one line per transition (open, acted, overdue, resolved, recurred,
-                     escalated, lesson)
+  issues.jsonl       append-only: one line per transition (open, acted, overdue, resolved, failed,
+                     ended_unknown, recurred, escalated, lesson); a close carries its `cause`
   ISSUES.md          the open issues, overdue first, one line each
   issues_open.json   the open issues for the executor (lanes to act on, rows for the player)
   issues_counts.json counters per game year and class
@@ -24,10 +29,12 @@ Files (in the output directory, normally the run directory):
 from __future__ import annotations
 
 import json
+import re
 import os
 import time
 from collections import defaultdict, deque
 
+from . import closure
 from . import findings as findings_mod
 from . import idle_days as idle_mod
 from . import sinks as sinks_mod
@@ -35,6 +42,7 @@ from . import issue_rules as R
 from .runlogs import date_of_days, game_days
 
 SEV_ORDER = {"high": 0, "medium": 1, "low": 2}
+OPEN_ROWS = 60   # issues_open.json rows beyond the top severity class (that class is never cut)
 QUIET_DAYS = 14          # a log issue not seen again for two game weeks is taken as gone
 DUP_WINDOW = 7           # identical verified orders within a game week are duplicates
 FAIL_STREAK = 2          # failures of one (tool, code) before it is an issue
@@ -109,10 +117,18 @@ class Detector:
         self.exec_last_days = None
         self.exec_last_army_days = None
         self.exec_acts = 0
+        self.reorg = {}                       # unit name -> game days of our verified merge/rename/disband
+        # no player model in the run (RUN/player.json absent): calls marked "player" are an engineer's
+        # hand calls (a bed's tool tests); their issues are kept but teach no lesson (a test bed's hand calls)
+        self.player_model = True
+        self._hand = False
         self.unpaused_since = None            # (date, utc) the clock was last seen moving
         self.ops_executing = False
         self.overhead_ms = []                 # per snapshot
         self.idle = idle_mod.IdleDays()       # idle game days per sink (the gate packet's table)
+        # own states the game read as ours again (state -> date): their own_state_enemy_held issue and
+        # the executor's duty row for it are a condition gone, whatever the duty list still says
+        self.ours_again = {}
 
     # --- issue lifecycle ---------------------------------------------------------------------
 
@@ -142,9 +158,12 @@ class Detector:
                   "subject": subject, "text": text, "numbers": numbers or {}, "lane": lane, "tool": tool,
                   "origin": origin, "first_seen": self.date, "last_seen": self.date, "seen": 1,
                   "deadline": date_of_days(self.days + days) if self.days is not None else None,
-                  "deadline_reason": f"{days} game day(s): {why}", "state": "open", "acts": 0,
+                  "deadline_reason": f"{days} game day(s): {why}", "deadline_days": days, "state": "open",
+                  "acts": 0,
                   "tried": [], "recurrences": 0, "overdue": False, "escalate": escalate,
                   "first_days": self.days, "exec_acts_at_open": self.exec_acts}
+            if self._hand:
+                it["hand"] = True
             self.issues[key] = it
             self._lesson(it)
             self._emit("open", it)
@@ -159,11 +178,13 @@ class Detector:
                        tried=it["tried"][-3:])
         it["severity"] = severity if SEV_ORDER.get(severity, 3) < SEV_ORDER.get(it["severity"], 3) else it["severity"]
         it["seen"] += 1
-        if it["state"] == "resolved":
+        if closure.is_closed(it):
             it["state"], it["recurrences"], it["overdue"] = "recurring", it["recurrences"] + 1, False
+            it["cause"] = None
             days, why = R.deadline_days(code, self.at_war)
             it["first_days"], it["exec_acts_at_open"], it["stale"] = self.days, self.exec_acts, False
             it["deadline"] = date_of_days(self.days + days) if self.days is not None else None
+            it["deadline_days"] = days
             self._lesson(it)
             self._emit("recurred", it, recurrences=it["recurrences"])
         return it
@@ -186,12 +207,22 @@ class Detector:
             ex = le.get("executor") or {}
             it["lesson"] = {"id": le["id"], "confidence": round(le.get("confidence", 0), 2),
                             "treat_as": ex.get("treat_as"), "advice": ex.get("advice") or le.get("statement", "")[:240]}
+            if le.get("hypothesis"):
+                it["lesson"].update(hypothesis=True, treat_as=None,
+                                    advice=("HYPOTHESIS (unverified): " + str(ex["advice"])[:220]) if ex.get("advice")
+                                    else str(le.get("statement", ""))[:260])
 
-    def resolve(self, it, why):
-        if it["state"] == "resolved":
+    def resolve(self, it, why, cause="answered"):
+        """Close an issue for a cause the caller knows (an order passed, a save was written)."""
+        self.close(it, closure.outcome_of(cause), cause, why)
+
+    def close(self, it, outcome, cause, why):
+        """Close an issue with its outcome (resolved / failed / ended_unknown) and cause; the event
+        is named after the outcome."""
+        if closure.is_closed(it):
             return
-        it["state"], it["resolved_at"] = "resolved", self.date
-        self._emit("resolved", it, why=why, acted=it["acts"] > 0, tried=it["tried"][-3:])
+        it["state"], it["cause"], it["resolved_at"] = outcome, cause, self.date
+        self._emit(outcome, it, why=why, cause=cause, acted=it["acts"] > 0, tried=it["tried"][-3:])
 
     def _set_date(self, date):
         d = game_days(date)
@@ -201,7 +232,7 @@ class Detector:
             step = d - self.days
             year = (self.date or "?")[:4]
             for it in self.issues.values():
-                if it["state"] != "resolved":
+                if not closure.is_closed(it):
                     self.counts[year][it["class"]]["open_days"] += step
             self.date, self.days = date, d
             self.idle.step(self.issues.values(), step)
@@ -211,11 +242,12 @@ class Detector:
 
     def _deadlines(self):
         for it in list(self.issues.values()):
-            if it["state"] == "resolved":
+            if closure.is_closed(it):
                 continue
             if it["origin"] == "log" and it.get("last_days", it["first_days"]) is not None and \
                     self.days - (it.get("last_days") or it["first_days"] or self.days) > QUIET_DAYS:
-                self.resolve(it, f"not seen for {QUIET_DAYS} game days")
+                # quiet is not a cause: the tool may have stopped failing or stopped being called
+                self.close(it, closure.ENDED_UNKNOWN, "quiet", f"not seen for {QUIET_DAYS} game days")
                 continue
             dl = game_days(it["deadline"]) if it.get("deadline") else None
             if dl is not None and self.days > dl and not it["overdue"]:
@@ -227,22 +259,30 @@ class Detector:
                 it["stale"] = True
                 self._emit("stale", it, acted=it["acts"] > 0)
 
-    def _acted(self, kind, key, ok):
-        kind = str(kind or "")
+    def _acted(self, action, key, ok):
+        """Credit an order to the open issues it is about: its kind belongs to the issue's lane and
+        it names the issue's subject (a pool issue names none: the lane's kind is the match). An
+        unrelated order of the same lane during the issue's life is not credit (in a live run an
+        air rebase to another state was counted as acting on a threatened state)."""
+        action = action if isinstance(action, dict) else {"kind": action}
+        kind = str(action.get("kind") or "")
         for it in self.issues.values():
-            if it["state"] == "resolved" or not it.get("lane"):
+            if closure.is_closed(it) or not it.get("lane"):
                 continue
             kinds = R.LANE_KINDS.get(it["lane"], ())
-            if any(kind.startswith(k) for k in kinds if k):
-                it["acts"] += 1
-                if len(it["tried"]) < 8:
-                    it["tried"].append(f"{'ok' if ok else 'refused'} {key[:120]}")
-                # "acted" means an order of the lane passed, not that the lane had a turn
-                if ok:
-                    it["acted_days"] = self.days
-                if ok and it["state"] == "open":
-                    it["state"] = "acted"
-                    self._emit("acted", it, action=key[:160])
+            if not closure.matches(it, action, any(kind.startswith(k) for k in kinds if k)):
+                continue
+            it["acts"] += 1
+            if ok and kind not in it.setdefault("fix_kinds", []):
+                it["fix_kinds"].append(kind)
+            if len(it["tried"]) < 8:
+                it["tried"].append(f"{'ok' if ok else 'refused'} {key[:120]}")
+            # "acted" means an order about it passed, not that the lane had a turn
+            if ok:
+                it["acted_days"] = self.days
+            if ok and it["state"] == "open":
+                it["state"] = "acted"
+                self._emit("acted", it, action=key[:160])
 
     # --- snapshots ------------------------------------------------------------------------
 
@@ -259,6 +299,7 @@ class Detector:
         fs = snap.get("findings")
         if fs is None:
             fs = findings_mod.findings(snap, list(prev))
+        self._wars_read(*closure.wars_occupancy(snap))
         if not light:
             # the sinks and slots (sinks.py): computed here too, so a replay of a run recorded
             # before them shows what they would have caught
@@ -271,7 +312,18 @@ class Detector:
             origin = "omission" if f.get("owner") in ("server omissions",) else "snapshot"
             if light and origin != "omission":
                 continue
+            parent = closure.echo_parent(code, f.get("subject"))
+            if parent is not None:
+                # the executor's wake row for an open issue (or a lane wait on it) coming back: the
+                # parent seen again, never a fault of its own; an echo of an issue this detector
+                # does not hold open is dropped
+                p = self.issues.get(parent)
+                if p is not None and not closure.is_closed(p):
+                    p["echoes"] = p.get("echoes", 0) + 1
+                continue
             key = f"{code}:{f.get('subject')}" if f.get("subject") else code
+            if held_state(key) in self.ours_again:
+                continue  # the executor's duty row (or a stale finding) for a state the game reads as ours
             sev = f.get("severity") or "medium"
             esc = True
             if code.startswith("frame_") or code.startswith("game_alert"):
@@ -301,13 +353,42 @@ class Detector:
                 self.raise_issue(key, "read_errors", f"the snapshot's {k} read failed: {str(v)[:120]}",
                                  "medium", origin="snapshot", subject=k)
                 present.add(key)
+        lit = {a.get("alert") for a in snap.get("alerts") or [] if a.get("alert")} if not light else set()
         for it in list(self.issues.values()):
-            if it["state"] == "resolved" or it["key"] in present:
+            if closure.is_closed(it) or it["key"] in present:
+                continue
+            if held_state(it["key"]) in self.ours_again:
+                continue  # closed by _wars_read with the date the game read the state back
+            if f"game_alert:{it['code']}" in present or f"duty:{it['key']}" in present or it["code"] in lit:
+                # test beds: the condition still seen under another name (the same alert filed as
+                # game_alert:<name>, a condition as its duty, an alert still lit) is not gone
                 continue
             if it["origin"] == "omission" or (not light and it["origin"] == "snapshot"):
-                self.resolve(it, "no longer in the " + ("wake read" if light else "snapshot"))
+                self._mark_reorganised(it)
+                if it["code"] == "checkpoint_missed":
+                    it["met"] = self._checkpoint_met(str(it.get("subject")))
+                # gone from the read: the class's subject reader says why (closure.judge)
+                outcome, cause = closure.judge(it, snap, list(prev))
+                self.close(it, outcome, cause, "no longer in the " + ("wake read" if light else "snapshot"))
         if not light:
             self.overhead_ms.append(round((time.perf_counter() - t0) * 1000, 2))
+
+    def _note_reorg(self, kind, action):
+        """A verified order of ours that merges, renames or disbands units, whoever sent it (the
+        executor's ledger, a player tool's call): the names it may make vanish."""
+        if not closure.is_reorg(kind):
+            return
+        for name in closure.reorg_names(action):
+            self.reorg[name.strip()] = self.days
+
+    def _mark_reorganised(self, it):
+        """An issue about a unit our own recorded order reorganised during the issue's life."""
+        since = it.get("first_days")
+        for name in closure.members(it):
+            d = self.reorg.get(name.strip(), "none")
+            if d != "none" and (since is None or d is None or d >= since - 1):
+                it["reorganised"] = True
+                return
 
     def _trends(self, snap, prev):
         """Gameplay rules beyond the sitrep's findings; returns the keys raised."""
@@ -399,20 +480,48 @@ class Detector:
             out.append(key)
         return out
 
+    def _checkpoint_met(self, cp_id, hour=None):
+        """The executor settled the checkpoint met (plan_state strategy.checkpoints: [hour, true])."""
+        done = ((self.plan_state.get("strategy") or {}).get("checkpoints") or {})
+        settled = done.get(cp_id)
+        return isinstance(settled, list) and len(settled) > 1 and settled[1] is True and \
+            (hour is None or settled[0] <= hour)
+
+    def offers_check(self):
+        """The war lane's open offers (plan_state oblige.last, "own soil N: k options offered,
+        default ARMY at hour H") naming one army the default for several states. An army holds one
+        commitment (oblige.committed), so all but one of those defaults cannot be carried out."""
+        last = ((self.plan_state or {}).get("oblige") or {}).get("last") or {}
+        by = {}
+        for row in last.values():
+            m = re.search(r"(?:own soil|threatened) (\d+): \d+ options? offered, default (.+?) at hour",
+                          str((row or {}).get("outcome") or ""))
+            if m:
+                by.setdefault(m.group(2), set()).add(int(m.group(1)))
+        out = []
+        for army, states in sorted(by.items()):
+            if len(states) < 2:
+                continue
+            key = f"default_overcommitted:{army}"
+            st = sorted(states)
+            self.raise_issue(key, "default_overcommitted",
+                             f"{army} is the default answer for {len(st)} states at once "
+                             f"({', '.join(map(str, st[:12]))}): it can carry out one; give the others their own "
+                             f"formation or a fallback order", "high", {"states": st, "count": len(st)},
+                             origin="snapshot", subject=army, lane="war")
+            out.append(key)
+        return out
+
     def _plan_rules(self, snap):
         out = []
         hour = (snap.get("executor") or {}).get("game_hour")
-        done = ((self.plan_state.get("strategy") or {}).get("checkpoints") or {})
         for cp in self.plan.get("checkpoints") or []:
             if not isinstance(cp, dict) or not cp.get("id") or not cp.get("by"):
                 continue
             by = game_days(cp["by"])
             if by is None or self.days is None or self.days <= by:
                 continue
-            settled = done.get(cp["id"])
-            met = isinstance(settled, list) and len(settled) > 1 and settled[1] is True and \
-                (hour is None or settled[0] <= hour)
-            if not met:
+            if not self._checkpoint_met(cp["id"], hour):
                 key = f"checkpoint_missed:{cp['id']}"
                 self.raise_issue(key, "checkpoint_missed",
                                  f"checkpoint {cp['id']} (by {cp['by']}: {', '.join(map(str, cp.get('must') or []))[:120]}) "
@@ -420,6 +529,7 @@ class Detector:
                                  subject=cp["id"], lane=R.checkpoint_lane(cp.get("must")))
                 out.append(key)
         out.extend(self._doctrine_done_not_held(snap))
+        out.extend(self.offers_check())
         fielded = (snap.get("land") or {}).get("division_count")
         rows = (self.plan.get("force_design") or {}).get("land") if isinstance(self.plan.get("force_design"), dict) else None
         if fielded and isinstance(rows, list) and self.days is not None:
@@ -438,8 +548,15 @@ class Detector:
 
     def call(self, c):
         """One calls.jsonl record (a call through the run's broker)."""
-        tool, args, body = c.get("tool") or "", c.get("args") or {}, c.get("body")
         actor = c.get("source") or "player"
+        self._hand = actor == "player" and not self.player_model
+        try:
+            self._call(c, actor)
+        finally:
+            self._hand = False
+
+    def _call(self, c, actor):
+        tool, args, body = c.get("tool") or "", c.get("args") or {}, c.get("body")
         code = _err_code(body) if c.get("isError") or _err_code(body) else None
         st = self.tool_stats[tool]
         if code:
@@ -452,7 +569,27 @@ class Detector:
             self._readback(actor, tool, _key_args(args))
         if not code and is_act and _receipt_status(body) == "Verified":
             self._verified(actor, tool, _key_args(args))
+            self._note_reorg(tool[5:] if tool.startswith("hoi4_") else tool, args)
         self._below_history(tool)
+        if not code and tool == "hoi4_wars":
+            self._wars_read(*closure.wars_answer_occupancy(body), whole=True)
+
+    def _wars_read(self, occupied, ours, whole=False):
+        """A read of which own states the enemy holds (occupied) and which we control (ours), as state-id
+        strings, either None when the read does not say. A state read as ours (in `ours`, or missing from a
+        `whole` occupied list: the hoi4_wars answer) closes its own_state_enemy_held issue and the duty row for
+        it as retaken, at the read's date; a state read as occupied again is open to them again. A light read
+        (no control list) only ever reopens."""
+        for sid in occupied or ():
+            self.ours_again.pop(sid, None)
+        for it in list(self.issues.values()):
+            sid = held_state(it["key"])
+            if sid is None or closure.is_closed(it):
+                continue
+            back = (ours is not None and sid in ours) or (whole and occupied is not None and sid not in occupied)
+            if back and sid not in (occupied or ()):
+                self.ours_again[sid] = self.date
+                self.close(it, closure.RESOLVED, "retaken", f"the game's wars read at {self.date}: the state is ours")
 
     def server_action(self, a):
         """One [action] line of the server (the executor's own calls are marked executor:true)."""
@@ -505,10 +642,11 @@ class Detector:
         if kind.startswith("army"):
             self.exec_last_army_days = self.days
             ws = self.issues.get("war_orders_silent")
-            if ws and ws["state"] != "resolved" and status == "Verified":
+            if ws and not closure.is_closed(ws) and status == "Verified":
                 self.resolve(ws, "an army order went out")
-        self._acted(kind, key, status == "Verified")
+        self._acted(action, key, status == "Verified")
         if status == "Verified":
+            self._note_reorg(kind, action)
             self._verified("executor", "hoi4_" + kind, key)
             self._clear_refusal("executor", key)
         elif status == "Diverged":
@@ -521,8 +659,10 @@ class Detector:
         """One line of RUN/issue_outcomes.jsonl: what the executor lane did with an issue it was
         offered (acted / refused / waiting / cannot, with the lane's own reason)."""
         for it in self.issues.values():
-            if it["id"] == rec.get("id") and it["state"] != "resolved":
+            if it["id"] == rec.get("id") and not closure.is_closed(it):
                 it["lane_outcome"] = {k: rec.get(k) for k in ("outcome", "reason", "lane", "hour")}
+                if rec.get("outcome") == "worse":
+                    self._emit("worse", it, reason=str(rec.get("reason") or "")[:200])
                 if rec.get("reason"):
                     it["lane_reason"] = str(rec["reason"])[:300]
                 self.idle.answer(it, rec.get("outcome"), rec.get("reason"))
@@ -556,7 +696,7 @@ class Detector:
             return
         if self.unpaused_since is None or self.unpaused_since[0] != date:
             self.unpaused_since = (date, utc)
-            if key in self.issues and self.issues[key]["state"] != "resolved":
+            if key in self.issues and not closure.is_closed(self.issues[key]):
                 self.resolve(self.issues[key], "the date moves again")
             return
         if utc is not None and self.unpaused_since[1] is not None and utc - self.unpaused_since[1] >= 180:
@@ -592,7 +732,7 @@ class Detector:
             for k in [k for k in self.fail_streak if k[0] == actor and k[1] == tool]:
                 del self.fail_streak[k]
             fk = f"tool_failing:{tool}"
-            if fk in self.issues and self.issues[fk]["state"] != "resolved":
+            if fk in self.issues and not closure.is_closed(self.issues[fk]):
                 self.resolve(self.issues[fk], f"{tool} succeeded")
             return
         kind = R.error_kind(code)
@@ -639,14 +779,14 @@ class Detector:
     def _clear_refusal(self, actor, key):
         r = self.refusals.pop((actor, key), None)
         k = f"refusal_retried_unchanged:{actor}:{key}"
-        if r and k in self.issues and self.issues[k]["state"] != "resolved":
+        if r and k in self.issues and not closure.is_closed(self.issues[k]):
             self.issues[k]["passed_after"] = r[1]
-            self.resolve(self.issues[k], f"the order passed after {r[1]} refusals ({r[0]})")
+            self.resolve(self.issues[k], f"the order passed after {r[1]} refusals ({r[0]})", cause="passed")
 
     def _readback(self, actor, tool, key):
         k = f"readback_no_change:{tool}"
         it = self.issues.get(k)
-        n = (it["numbers"].get("times", 0) if it and it["state"] != "resolved" else 0) + 1
+        n = (it["numbers"].get("times", 0) if it and not closure.is_closed(it) else 0) + 1
         self._log_issue(k, "readback_no_change",
                         f"{tool} ({actor}) read back without the change asked ({n} time(s); last {key[:120]})",
                         "medium", {"times": n}, tool, actor=actor)
@@ -676,7 +816,7 @@ class Detector:
                             "hoi4_save", lane="saves")
         else:
             self.fail_streak[("any", "hoi4_save", "")] = 0
-            if key in self.issues and self.issues[key]["state"] != "resolved":
+            if key in self.issues and not closure.is_closed(self.issues[key]):
                 self.resolve(self.issues[key], "a save was written")
 
     def _below_history(self, tool):
@@ -691,27 +831,45 @@ class Detector:
             self._log_issue(key, "tool_below_history",
                             f"{tool} succeeds {100 * now:.0f}% in this run ({ok}/{ok + fail}) against "
                             f"{100 * hist:.0f}% in earlier runs", "medium", {"now": now, "history": hist}, tool)
-        elif key in self.issues and self.issues[key]["state"] != "resolved" and now >= hist - 0.1:
+        elif key in self.issues and not closure.is_closed(self.issues[key]) and now >= hist - 0.1:
             self.resolve(self.issues[key], "back to its usual rate")
 
     def executor_silent_check(self):
         if self.days is None or self.exec_last_days is None:
             return
-        open_idle = [i for i in self.issues.values() if i["state"] != "resolved" and i["class"] == "idling"]
+        open_idle = [i for i in self.issues.values() if not closure.is_closed(i) and i["class"] == "idling"]
         key = "executor_silent"
         if self.days - self.exec_last_days >= 30 and open_idle:
             self.raise_issue(key, "executor_silent",
                              f"the executor's last order was {self.days - self.exec_last_days:.0f} game days ago "
                              f"while {len(open_idle)} idling issue(s) stay open", "high", origin="clock")
-        elif key in self.issues and self.issues[key]["state"] != "resolved" and self.days - self.exec_last_days < 1:
+        elif key in self.issues and not closure.is_closed(self.issues[key]) and self.days - self.exec_last_days < 1:
             self.resolve(self.issues[key], "the executor acts again")
 
     # --- outputs ---------------------------------------------------------------------------------
 
     def open_issues(self):
-        rows = [i for i in self.issues.values() if i["state"] != "resolved"]
+        rows = [i for i in self.issues.values() if not closure.is_closed(i)]
         rows.sort(key=lambda i: (not i["overdue"], SEV_ORDER.get(i["severity"], 3), i["first_seen"] or ""))
         return rows
+
+    def open_rows(self, limit=OPEN_ROWS):
+        """The rows of issues_open.json and what was cut per severity. The old cut (first 60,
+        overdue first) dropped all 19 enemy-held own states on the 1940 save. Ordered by severity then
+        age; every row of the top severity present is kept whatever the limit; the rest fill up to it."""
+        rows = [i for i in self.issues.values() if not closure.is_closed(i)]
+        rows.sort(key=lambda i: (SEV_ORDER.get(i["severity"], 3), i["first_seen"] or "", i["id"]))
+        if not rows:
+            return [], {}
+        top = SEV_ORDER.get(rows[0]["severity"], 3)
+        keep = [i for i in rows if SEV_ORDER.get(i["severity"], 3) == top]
+        keep += [i for i in rows if SEV_ORDER.get(i["severity"], 3) != top][:max(0, limit - len(keep))]
+        kept = {i["id"] for i in keep}
+        cut = {}
+        for i in rows:
+            if i["id"] not in kept:
+                cut[i["severity"]] = cut.get(i["severity"], 0) + 1
+        return keep, cut
 
     def flush(self):
         if not self.write:
@@ -722,14 +880,15 @@ class Detector:
                 for rec in self.pending:
                     f.write(json.dumps(rec, ensure_ascii=False, separators=(",", ":")) + "\n")
             self.pending.clear()
-        rows = self.open_issues()
+        rows, cut = self.open_rows()
         _atomic(os.path.join(self.out, "issues_open.json"), json.dumps({
-            "date": self.date, "at_war": self.at_war,
+            "date": self.date, "at_war": self.at_war, "partial": bool(cut), "cut": cut,
             "issues": [dict({k: i.get(k) for k in ("id", "key", "code", "class", "severity", "lane", "tool", "actor",
-                                                    "first_seen", "deadline", "deadline_reason", "overdue", "state",
+                                                    "first_seen", "deadline", "deadline_days", "deadline_reason",
+                                                    "overdue", "state",
                                                     "text", "lesson", "packet", "answer", "no_effect")},
                             cause=(i.get("numbers") or {}).get("code"))
-                       for i in rows[:60]]}, ensure_ascii=False, indent=1))
+                       for i in rows]}, ensure_ascii=False, indent=1))
         _atomic(os.path.join(self.out, "issues_counts.json"), json.dumps(self.count_table(), indent=1))
         _atomic(os.path.join(self.out, "ISSUES.md"), self.render())
 
@@ -755,6 +914,17 @@ class Detector:
         if len(rows) > limit:
             lines.append(f"- ... {len(rows) - limit} more in issues_open.json")
         return "\n".join(lines) + "\n"
+
+
+HELD = "own_state_enemy_held:"
+
+
+def held_state(key):
+    """The state an own_state_enemy_held issue or its duty row (duty:own_state_enemy_held:<state>) is about."""
+    key = str(key or "")
+    if key.startswith("duty:"):
+        key = key[5:]
+    return key[len(HELD):] or None if key.startswith(HELD) else None
 
 
 def _atomic(path, text):

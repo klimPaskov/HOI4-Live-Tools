@@ -133,6 +133,60 @@ pub(crate) fn focus_content(
     let dlcs = Dlcs::read(&found.install, found.disabled_dlcs.as_deref());
     Ok((found.content, dlcs))
 }
+/// Whether this call runs in a testing session (session_mode.rs), the plan file's verdict cached
+/// by its path, length and modification time (the plan runner calls the server many times a
+/// tick; the plan is parsed again only when it changed).
+fn testing_session(commands: Option<&dyn Commands>) -> bool {
+    type Seen = (std::path::PathBuf, u64, Option<std::time::SystemTime>, bool);
+    static SEEN: std::sync::Mutex<Option<Seen>> = std::sync::Mutex::new(None);
+    let Some(path) = commands.and_then(|c| c.plan_path()) else {
+        return true;
+    };
+    let Ok(meta) = std::fs::metadata(&path) else {
+        return true;
+    };
+    let (len, modified) = (meta.len(), meta.modified().ok());
+    let mut seen = SEEN.lock().unwrap_or_else(|p| p.into_inner());
+    if let Some((p, l, m, testing)) = seen.as_ref() {
+        if *p == path && *l == len && *m == modified && modified.is_some() {
+            return *testing;
+        }
+    }
+    let testing = crate::session_mode::of(Some(&path)).kind == crate::session_mode::Kind::Testing;
+    *seen = Some((path, len, modified, testing));
+    testing
+}
+/// The loaded game's calendar window from its content files (the install, or the merged view of
+/// its enabled mods), cached per executable; None when the files cannot be read.
+fn game_calendar(exe: &str) -> Option<crate::calendar::Window> {
+    type Seen = std::collections::HashMap<String, Option<crate::calendar::Window>>;
+    static SEEN: std::sync::OnceLock<std::sync::Mutex<Seen>> = std::sync::OnceLock::new();
+    let seen = SEEN.get_or_init(Default::default);
+    if let Some(w) = seen.lock().ok()?.get(exe) {
+        return *w;
+    }
+    let w = crate::launch::macos::game_content(exe)
+        .ok()
+        .and_then(|found| crate::calendar::content_window(&found.content));
+    if let Ok(mut s) = seen.lock() {
+        s.insert(exe.to_string(), w);
+    }
+    w
+}
+/// Read the loaded game's calendar for the date gate (calendar.rs) when a testing session still
+/// needs it. Touches the process only for its identity (the executable path), so it runs where
+/// the process is used anyway: at `initialize`, or after a call the gate refused.
+fn resolve_game_calendar(process: Option<&dyn Process>) {
+    if !crate::calendar::wants_game_window() {
+        return;
+    }
+    if let Some(w) = process
+        .and_then(|p| p.identity())
+        .and_then(|i| game_calendar(&i.exe))
+    {
+        crate::calendar::set_game_window(Some(w));
+    }
+}
 /// The full tool catalogue without a game or session: the common tools plus the platform's
 /// command tools. Printed by `hoi4-live-native --list-tools`.
 pub fn list_tools_offline() -> Value {
@@ -606,6 +660,10 @@ impl Server {
         }
     }
     fn call(&self, name: &str, args: &Value, commands: Option<&dyn Commands>) -> Result<Value> {
+        // the date gate follows the session: a testing session reads the loaded game's own
+        // calendar, a campaign keeps the verified window (calendar.rs); plan file only, no
+        // process access here
+        crate::calendar::set_testing(testing_session(commands));
         let object = args
             .as_object()
             .ok_or_else(|| Error::new("invalid_arguments", "Tool arguments must be an object"))?;
@@ -1876,9 +1934,12 @@ impl Server {
         let method = msg["method"].as_str().unwrap();
         id.as_ref()?;
         let result = match method {
-            "initialize" => Ok(
-                json!({"protocolVersion":"2024-11-05","capabilities":{"tools":{}},"serverInfo":{"name":"hoi4-live-native","version":env!("CARGO_PKG_VERSION")}}),
-            ),
+            "initialize" => Ok({
+                crate::calendar::set_testing(testing_session(commands));
+                resolve_game_calendar(self.process.as_ref().map(|p| p.as_ref() as &dyn Process));
+
+                json!({"protocolVersion":"2024-11-05","capabilities":{"tools":{}},"serverInfo":{"name":"hoi4-live-native","version":env!("CARGO_PKG_VERSION")}})
+            }),
             "ping" => Ok(json!({})),
             "tools/list" => Ok(tools(commands)),
             "tools/call" => {
@@ -1924,6 +1985,23 @@ impl Server {
                 let args = &args;
                 Ok(match self.call(name, args, commands) {
                     Ok(v) => content(v),
+                    Err(mut e)
+                        if e.code == "invalid_date" && crate::calendar::wants_game_window() =>
+                    {
+                        // a testing session whose game calendar is not read yet (no initialize
+                        // reached it): read it now, the process was used by this call anyway
+                        resolve_game_calendar(
+                            self.process.as_ref().map(|p| p.as_ref() as &dyn Process),
+                        );
+                        if !crate::calendar::wants_game_window() {
+                            e.message.push_str(
+                                "; the loaded game's own calendar is now read (testing session): call again",
+                            );
+                        }
+                        let mut v = content(json!({"error":e}));
+                        v["isError"] = json!(true);
+                        v
+                    }
                     Err(e) => {
                         let mut v = content(json!({"error":e}));
                         v["isError"] = json!(true);
