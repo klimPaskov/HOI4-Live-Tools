@@ -7883,6 +7883,28 @@ fn judge_position(
         state.oblige.position = None;
         return None;
     }
+    // REVIEW M5 (coordinator 9, 10 Dec): what the chain already holds is not free to give: the
+    // screens, garrisons and temporary armies' divisions stay where they are, and a strike's
+    // divisions count toward their own group's need, not as free for the others
+    let committed: HashSet<String> = state
+        .oblige
+        .screens
+        .keys()
+        .chain(state.oblige.garrison.keys())
+        .chain(state.oblige.strikers.keys())
+        .cloned()
+        .chain(
+            state
+                .oblige
+                .temp_armies
+                .values()
+                .flat_map(|t| t.home.values().flatten().cloned()),
+        )
+        .collect();
+    let mut striking: HashMap<i64, f64> = HashMap::new();
+    for t in state.oblige.strikers.values() {
+        *striking.entry(*t).or_default() += 1.0;
+    }
     let need_of = |g: &[i64]| -> (f64, f64) {
         let counted: f64 = g
             .iter()
@@ -7894,7 +7916,8 @@ fn judge_position(
         } else {
             (DETACHMENT * g.len()) as f64
         };
-        (counted, need)
+        let on: f64 = g.iter().filter_map(|s| striking.get(s)).sum();
+        (counted, (need - on).max(0.0))
     };
     let mut give = 0usize;
     let mut kept = 0usize;
@@ -7904,7 +7927,11 @@ fn judge_position(
         let free = list(supply, "divisions")
             .iter()
             .filter(|d| d["army"].as_str() == Some(name))
-            .filter(|d| !d["id"].as_str().is_some_and(|i| busy.contains(i)))
+            .filter(|d| {
+                !d["id"]
+                    .as_str()
+                    .is_some_and(|i| busy.contains(i) || committed.contains(i))
+            })
             .count();
         if free == 0 {
             continue;

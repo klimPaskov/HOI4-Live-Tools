@@ -7712,6 +7712,56 @@ mod gate {
         );
     }
 
+    /// REVIEW-OWN-SOIL M5 (coordinator 9, 10 Dec): the position is judged on what is free. 4002
+    /// lost and struck (its strike and screens committed), then 4001 beside it (30 counted) and
+    /// the isle 4004 lost too (two groups): the position finding reached the player, and what it says can be given leaves out
+    /// every division the chain already holds (strike, screens, garrisons, temporary armies).
+    #[test]
+    fn m5_the_position_counts_only_divisions_the_chain_does_not_hold() {
+        let (mut m, _, _) = ticks_filled(
+            INVENTED,
+            &|m| {
+                inv_lost(m, &[4002]);
+                m.game_on();
+            },
+            0,
+            LIVE_L0D_EVERY,
+        );
+        inv_lose(&mut m, 4001, "BBB", 30.0);
+        inv_lose(&mut m, 4004, "CCC", 1.0);
+        m.game().flip_at(m.now + 1, 4001, "BBB", 30.0);
+        m.game().flip_at(m.now + 1, 4004, "CCC", 1.0);
+        let o = &m.state.oblige;
+        let committed: HashSet<String> = o
+            .screens
+            .keys()
+            .chain(o.garrison.keys())
+            .chain(o.strikers.keys())
+            .cloned()
+            .collect();
+        let total = m.game().divisions.len();
+        m.now += LIVE_L0D_EVERY;
+        m.ticks(DAY, LIVE_L0D_EVERY);
+        let found: Vec<Value> = m
+            .game()
+            .delivered
+            .iter()
+            .filter(|w| w["rule"] == json!("own_soil_position"))
+            .cloned()
+            .collect();
+        let can_give = found
+            .last()
+            .and_then(|w| w["evidence"]["can_give"].as_u64())
+            .unwrap_or(u64::MAX) as usize;
+        assert!(
+            !committed.is_empty() && !found.is_empty() && can_give + committed.len() <= total,
+            "committed {} of {total}; position findings {}; can give {can_give}: {:?}",
+            committed.len(),
+            found.len(),
+            found.last().map(|w| w["evidence"].clone())
+        );
+    }
+
     /// THE RESPONSIVE GAME, A RESTART MID-CHAIN (coordinator 9, 10 Dec; GATES AUDIT D16 and gaps;
     /// REVIEW-OWN-SOIL H3): only Second free, 4002 lost; after the first tick the game has the
     /// temporary army holding Second's strike and screens. The server restarts (a fresh state
