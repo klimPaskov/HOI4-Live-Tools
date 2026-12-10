@@ -1693,7 +1693,13 @@ pub fn declaration_near(
         if state
             .done
             .contains_key(&dip_key(item, "declare_war", &target))
-            || !super::plan_operation::awaiting_war_on(state, plan, &target)
+        {
+            continue;
+        }
+        // a declaration whose plan-bounded wait is over is due whether its operation prepared
+        // or not (J2c: op_west never read ready, so nothing counted the declaration as due)
+        if !super::plan_operation::awaiting_war_on(state, plan, &target)
+            && !wait_over(state, plan, item, &target, now + ahead)
         {
             continue;
         }
@@ -1726,7 +1732,8 @@ pub fn declarations_due(
             || state
                 .done
                 .contains_key(&dip_key(item, "declare_war", &target))
-            || !super::plan_operation::awaiting_war_on(state, plan, &target)
+            || (!super::plan_operation::awaiting_war_on(state, plan, &target)
+                && !wait_over(state, plan, item, &target, now))
         {
             continue;
         }
@@ -1735,6 +1742,35 @@ pub fn declarations_due(
         }
     }
     out
+}
+
+/// Whether a declaration's plan-bounded wait for its unprepared operation is over at `at` (see
+/// [`declare_wait_window`]): it is due then whatever its operation reads.
+fn wait_over(state: &State, plan: &Value, item: &Value, target: &str, at: GameHour) -> bool {
+    let key = dip_key(item, "declare_war", target);
+    let first = state
+        .done
+        .get(&format!("declwait:{key}"))
+        .copied()
+        .unwrap_or(at);
+    let Some(day) = planned_day(item) else {
+        return false;
+    };
+    at >= day && at >= declare_wait_window(state, plan, item, target, first).1
+}
+
+/// A dated declaration of war whose plan-bounded wait is over and that is not sent: the tick's
+/// declaration block opens for it even though no operation reads prepared (J2c: the war lane's
+/// operation work took the ticks from 05.10 and the declaration step first ran on 05.12.03).
+pub fn declaration_overdue(state: &State, plan: &Value, now: GameHour) -> bool {
+    list(plan, "diplomacy").iter().any(|item| {
+        let target = dip_target(item);
+        dip_action(text(&item["action"])).as_deref() == Some("declare_war")
+            && !state
+                .done
+                .contains_key(&dip_key(item, "declare_war", &target))
+            && wait_over(state, plan, item, &target, now)
+    })
 }
 
 /// Forgets every remembered `declaration_near` answer: the next call judges again.
@@ -6981,9 +7017,17 @@ mod tests {
         let mut state = State::default();
         state.done.insert("op:op_west:prep".into(), 1);
         let held = date_hour("1940.5.12").unwrap() + 3;
+        // the tick's declaration block: closed inside the bound, open once it is over, though
+        // op_west never reads prepared (the J2c declaration step first ran on 05.12.03)
+        assert!(!declaration_overdue(&state, &plan, held));
+        assert!(!declaration_near(&mut state, &tools, &plan, held, 0));
         let out = declare_due_step(&mut state, &tools, &plan, "l", held).unwrap();
         assert!(actions(&tools).is_empty(), "{out:?}");
         let due = date_hour("1940.5.13").unwrap();
+        assert!(declaration_overdue(&state, &plan, due));
+        declaration_near_forget(&mut state);
+        assert!(declaration_near(&mut state, &tools, &plan, due, 0));
+        declaration_near_forget(&mut state);
         state.pcache = None;
         state.bad.clear();
         let out = declare_due_step(&mut state, &tools, &plan, "l", due).unwrap();

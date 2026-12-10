@@ -5514,6 +5514,7 @@ fn lanes_tick_inner(
         && state.sched.tick_turned.insert("declare")
         && (plan_operation::awaiting_war(state)
             || state.done.contains_key("declnext")
+            || plan_affairs::declaration_overdue(state, plan, now)
             || (plan_operation::executing_any(state)
                 && plan_affairs::declaration_near(state, tools, plan, now, 0)))
     {
