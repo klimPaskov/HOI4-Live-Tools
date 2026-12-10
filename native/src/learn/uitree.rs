@@ -432,10 +432,26 @@ pub fn derive_rects(widgets: &mut [Widget]) {
     }
 }
 
+/// The shown buttons and check boxes inside a row (what covers it when it has no point of its own).
+pub fn row_controls(window: &Window, widget: &Widget) -> Vec<String> {
+    let prefix = format!("{}/", widget.id);
+    window
+        .widgets
+        .iter()
+        .filter(|w| {
+            w.shown
+                && w.at.is_some()
+                && w.id.starts_with(&prefix)
+                && matches!(w.kind.as_deref(), Some("button" | "checkbox"))
+        })
+        .map(|w| w.id.clone())
+        .collect()
+}
+
 /// Where to click a widget: its own rectangle's centre; for a derived rectangle (`at_from`) the
 /// first point of a 5x3 grid inside it that lies on a shown child (so the click lands on the row)
 /// but on no child button or check box (so it never presses the row's own delete or info button
-/// instead), else the centre. Pure.
+/// instead), else the centre when no child lies there; None when its controls cover it. Pure.
 pub fn click_point(window: &Window, widget: &Widget) -> Option<(f64, f64)> {
     let at = widget.at?;
     let centre = (
@@ -468,7 +484,8 @@ pub fn click_point(window: &Window, widget: &Widget) -> Option<(f64, f64)> {
             }
         }
     }
-    Some(centre)
+    // no surface of its own (G1c: the centre was the row's check box, and the click toggled it)
+    (!kids.iter().any(|k| inside(centre, &k.at.unwrap()))).then_some(centre)
 }
 
 #[cfg(test)]
@@ -625,6 +642,50 @@ mod tests {
             json!({"scripted_gui": "g", "effect": "buy_button_click", "enabled_trigger": true})
         ))
         .enabled());
+    }
+
+    /// G1c (11 Dec): the first row of the decision list was the "events" check box's holder; its
+    /// derived box was the check box's own, every grid point lay on it, and the centre fallback
+    /// toggled the check box (receipt Diverged). A row with no surface of its own is not clicked:
+    /// no point, and the controls that cover it are named.
+    #[test]
+    fn a_row_wholly_covered_by_its_controls_has_no_point_of_its_own() {
+        let mut ws = vec![
+            Widget {
+                id: "v/grid/#0/event_checkbox_window".into(),
+                name: "event_checkbox_window".into(),
+                kind: Some("container".into()),
+                shown: true,
+                ..Widget::default()
+            },
+            Widget {
+                id: "v/grid/#0/event_checkbox_window/events_popup_text".into(),
+                name: "events_popup_text".into(),
+                kind: Some("text".into()),
+                shown: true,
+                ..Widget::default()
+            },
+            Widget {
+                id: "v/grid/#0/event_checkbox_window/popup_events_checkbox".into(),
+                name: "popup_events_checkbox".into(),
+                kind: Some("checkbox".into()),
+                at: Some([190, 174, 28, 23]),
+                shown: true,
+                ..Widget::default()
+            },
+        ];
+        derive_rects(&mut ws);
+        let w = Window {
+            id: "v".into(),
+            widgets: ws.clone(),
+            ..Window::default()
+        };
+        assert_eq!(ws[0].at, Some([190, 174, 28, 23]));
+        assert_eq!(click_point(&w, &ws[0]), None);
+        assert_eq!(
+            row_controls(&w, &ws[0]),
+            vec!["v/grid/#0/event_checkbox_window/popup_events_checkbox".to_string()]
+        );
     }
 
     #[test]

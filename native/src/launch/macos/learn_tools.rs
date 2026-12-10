@@ -1104,7 +1104,7 @@ pub(super) fn act(
         let mut before = windows(process, false)?;
         let mut planned = None;
         if let Some(wanted) = wanted {
-            let (w, x, at) = widget_point(&before, wanted, action)?;
+            let (w, x, _) = widget_point(&before, wanted, action)?;
             if !matches!(action, "hover" | "scroll_up" | "scroll_down" | "type") {
                 match needs_consent(w, x) {
                     Some(("answer_dialog", why)) if !answer => {
@@ -1122,7 +1122,16 @@ pub(super) fn act(
                     _ => {}
                 }
             }
-            let (cx, cy) = uitree::click_point(w, x).unwrap_or_else(|| centre(at));
+            let Some((cx, cy)) = uitree::click_point(w, x) else {
+                return Err(Error::new(
+                    "widget_without_rectangle",
+                    format!(
+                        "{} is covered by its own controls, no point of the row is free of them; act on one: {:?}",
+                        x.id,
+                        uitree::row_controls(w, x)
+                    ),
+                ));
+            };
             planned = Some(Planned {
                 window: w.id.clone(),
                 widget: x.id.clone(),
