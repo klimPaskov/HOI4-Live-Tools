@@ -230,7 +230,17 @@ def step_behind(run, out, analytics):
             "targets_due": sum(1 for r in rep["rows"] if r["status"] != "after_run"),
             "behind": [{k: r[k] for k in ("date", "metric", "source", "want", "have", "at", "gap")}
                        for r in rep["behind"]],
-            "from": rep["from"], "lines": checkpoints.lines(rep)}
+            "from": rep["from"], "lines": checkpoints.lines(rep), "due": due_measures(rep)}
+
+
+def due_measures(rep):
+    """{"<metric>|plan" or "<metric>|ai_baseline": targets due in the run} (the lookback's measured runs)."""
+    due = {}
+    for r in rep["rows"]:
+        if r["status"] in ("met", "behind"):
+            k = "%s|%s" % (r["metric"], "plan" if r["source"] == "plan" else "ai_baseline")
+            due[k] = due.get(k, 0) + 1
+    return due
 
 
 # ------------------------------------------------------------------------------------- how the run ended
