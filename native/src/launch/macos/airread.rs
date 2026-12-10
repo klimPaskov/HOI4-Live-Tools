@@ -66,7 +66,7 @@ const CONTAINER: xlayout::Class = xlayout::Class::new("CCountryAirContainer", CO
 const POOL: xlayout::Class = xlayout::Class::new("CAirWingPool", POOL_VTABLE);
 pub(super) const WING: xlayout::Class = xlayout::Class::new("CAirWing", WING_VTABLE);
 /// Aircraft capacity of one air base level.
-const CAPACITY_PER_LEVEL: i32 = 200;
+pub(super) const CAPACITY_PER_LEVEL: i32 = 200;
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(super) struct Wing {

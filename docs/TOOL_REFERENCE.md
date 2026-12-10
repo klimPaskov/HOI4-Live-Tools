@@ -1745,7 +1745,7 @@ _read_. States in one memory read (no interface input). A state id as the query 
 
 ### `hoi4_supply`
 
-_read_. Own divisions, the provinces and states they stand in and the supply system, read from game memory (no input, no lease, no pause).
+_read_. Own divisions, the provinces and states they stand in and the supply system, read from game memory (no input, no lease, no pause). Division rows come with summary absent or false (summary:true drops them).
 
 | argument | type | required |
 | --- | --- | --- |

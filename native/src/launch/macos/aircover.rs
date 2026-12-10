@@ -123,6 +123,91 @@ pub(super) fn wing_row(
     }
 }
 
+/// A wing within this factor of its design range of a region counts as reaching it (range bonuses are not read).
+pub(super) const RANGE_SLACK: f64 = 1.1;
+
+/// One wing as the mission reach sees it: name, its base province, its air range (km).
+pub(super) struct ReachWing<'a> {
+    pub name: &'a str,
+    pub base_state: Option<i32>,
+    pub base_province: Option<i32>,
+    pub range_km: Option<f64>,
+}
+
+/// One own air base: state, province, level, free capacity.
+pub(super) struct ReachBase {
+    pub state: Option<i32>,
+    pub province: i32,
+    pub level: i32,
+    pub free: i32,
+}
+
+/// live F40 (10 Dec, w20b1: missions over 188 refused by the game's region check, nothing said why) (pure): which
+/// wings reach `region` from where they are based (coverage share > 0: some of the region within range, as the game
+/// needs to accept the region), the nearest and the full-cover distance, and when some do not, the own air bases
+/// from which they would (nearest full cover first). A wing without a range or a placed base is `unknown`.
+pub(super) fn mission_reach(
+    g: &RegionGeometry,
+    region: i32,
+    wings: &[ReachWing<'_>],
+    bases: &[ReachBase],
+) -> Value {
+    let mut in_range = Vec::new();
+    let mut out = Vec::new();
+    let mut unknown = Vec::new();
+    let rows: Vec<Value> = wings
+        .iter()
+        .map(|w| {
+            let share = w.base_province.zip(w.range_km).and_then(|(b, r)| g.coverage(region, b, r));
+            let nearest = w.base_province.and_then(|b| g.range_for(region, b, 0.0));
+            let full = w.base_province.and_then(|b| g.range_for(region, b, 1.0));
+            // the range is the design's (a range bonus is not read): a wing within 10 % of the region counts as in
+            // range, so the read never refuses what the game would accept
+            match (nearest, w.range_km) {
+                (Some(d), Some(r)) if d <= r * RANGE_SLACK => in_range.push(w.name),
+                (Some(_), Some(_)) => out.push(w),
+                _ => unknown.push(w.name),
+            }
+            json!({"wing": w.name, "base_state": w.base_state, "range_km": w.range_km, "coverage": share,
+                   "nearest_km": nearest, "full_cover_km": full})
+        })
+        .collect();
+    let mut rebase: Vec<(f64, Value)> = bases
+        .iter()
+        .filter(|b| b.level > 0)
+        .filter_map(|b| {
+            let covers: Vec<&str> = out
+                .iter()
+                .filter(|w| {
+                    w.range_km.is_some_and(|r| {
+                        g.range_for(region, b.province, 0.0).is_some_and(|d| d <= r)
+                    })
+                })
+                .map(|w| w.name)
+                .collect();
+            if covers.is_empty() {
+                return None;
+            }
+            let full = g.range_for(region, b.province, 1.0)?;
+            Some((
+                full,
+                json!({"state_id": b.state, "province": b.province, "level": b.level, "free": b.free,
+                       "nearest_km": g.range_for(region, b.province, 0.0), "full_cover_km": full,
+                       "covers": covers}),
+            ))
+        })
+        .collect();
+    rebase.sort_by(|a, b| a.0.total_cmp(&b.0));
+    json!({
+        "region_id": region,
+        "wings": rows,
+        "in_range": in_range,
+        "out_of_range": out.iter().map(|w| w.name).collect::<Vec<_>>(),
+        "range_unknown": unknown,
+        "rebase_to": rebase.into_iter().map(|r| r.1).take(5).collect::<Vec<_>>(),
+    })
+}
+
 /// Aircraft above the base's capacity (0 when it fits).
 pub(super) fn over_capacity(capacity: i32, stationed: i32) -> i32 {
     (stationed - capacity).max(0)
@@ -172,5 +257,69 @@ mod tests {
         assert!(wing_row(&g, 1, 99, None).is_null());
         assert_eq!(over_capacity(200, 250), 50);
         assert_eq!(over_capacity(200, 150), 0);
+    }
+}
+
+#[cfg(test)]
+mod reach_tests {
+    use super::*;
+
+    #[test]
+    fn a_mission_says_which_wings_reach_the_region_and_where_to_rebase_the_others() {
+        // region 37: two provinces at x = 1000 and 1010 (km = pixels here)
+        let positions: Arc<HashMap<i32, (f64, f64)>> = Arc::new(
+            [
+                (1, (1000.0, 0.0)),
+                (2, (1010.0, 0.0)),
+                (10, (0.0, 0.0)),
+                (11, (900.0, 0.0)),
+            ]
+            .into_iter()
+            .collect(),
+        );
+        let regions: HashMap<i32, i32> = [(1, 37), (2, 37), (10, 5), (11, 6)].into_iter().collect();
+        let g = build(&positions, &regions, &Default::default(), 1.0);
+        let wings = [
+            ReachWing {
+                name: "near",
+                base_state: Some(6),
+                base_province: Some(11),
+                range_km: Some(300.0),
+            },
+            ReachWing {
+                name: "far",
+                base_state: Some(5),
+                base_province: Some(10),
+                range_km: Some(300.0),
+            },
+            ReachWing {
+                name: "blind",
+                base_state: None,
+                base_province: None,
+                range_km: None,
+            },
+        ];
+        let bases = [
+            ReachBase {
+                state: Some(5),
+                province: 10,
+                level: 5,
+                free: 100,
+            },
+            ReachBase {
+                state: Some(6),
+                province: 11,
+                level: 3,
+                free: 50,
+            },
+        ];
+        let v = mission_reach(&g, 37, &wings, &bases);
+        assert_eq!(v["in_range"], json!(["near"]));
+        assert_eq!(v["out_of_range"], json!(["far"]));
+        assert_eq!(v["range_unknown"], json!(["blind"]));
+        assert_eq!(v["wings"][1]["nearest_km"], json!(1000.0));
+        assert_eq!(v["rebase_to"][0]["state_id"], json!(6));
+        assert_eq!(v["rebase_to"][0]["covers"], json!(["far"]));
+        assert_eq!(v["rebase_to"].as_array().unwrap().len(), 1);
     }
 }

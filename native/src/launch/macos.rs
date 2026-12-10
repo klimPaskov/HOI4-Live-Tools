@@ -1232,7 +1232,7 @@ pub fn mac_tool_list() -> Vec<Value> {
         doctrine_act::tool(),
         json!({"name":"hoi4_army_commander","description":"Assign a general (by the full name hoi4_commanders lists, a part of it that names one commander only such as the surname, or the character id) to an own army, or a field marshal to an own army group (use the army group's name), from the panel's commander list. Verified when the army's commander is that general. Refused before any click with army_unknown (lists valid armies/groups), unknown_commander (5 closest names) or commander_unavailable (already leads another army/group; pass reassign: true to move them).","inputSchema":{"type":"object","properties":{"army":{"type":"string"},"general":{"type":"string"},"reassign":{"type":"boolean"},"request_id":{"type":"string"},"lease_token":{"type":"string"}},"required":["army","general","request_id","lease_token"],"additionalProperties":false}}),
         json!({"name":"hoi4_air_wings","description":"Own air wings with air base, assigned region and missions, from the Air Forces Overview (opens it). Changes nothing in the game.","inputSchema":{"type":"object","properties":{"lease_token":{"type":"string"}},"required":["lease_token"],"additionalProperties":false}}),
-        json!({"name":"hoi4_air_mission","description":"Give an own air wing (exact name) a mission over a strategic air region with the game's ordinary controls: wing row of the Air Forces Overview (L), the mission button, the Find view centres `state_id` (any state inside the wanted region) and a right click assigns. Pass `region` (region id or display name, e.g. 'Eastern Germany') instead of or with `state_id`: the state is then chosen from the game's files and the result is verified to be that region; a sea region (no state in it, e.g. 'English Channel') is reached by centring the nearest state and clicking the region's own sea provinces on screen. Missions: air_superiority, cas, interception, strategic_bombing, naval_strike, kamikaze, port_strike, logistics_strike, air_supply, training, naval_mines, naval_minesweeping, recon, naval_patrol. Typed refusals before input: wing_unknown, wing_ambiguous, invalid_arguments (unknown mission), region_unknown, region_state_mismatch; the game's own disabling (mission not offered / needs more planes) surfaces as invalid_target. Verified from the wing's mission mask and region id in memory (hoi4_air). No percent or intensity control exists in the game's air UI; aggressiveness and day/night are per-wing cycle buttons not driven by this tool. Training needs neither state_id nor region (the first wing's own base state stands in).","inputSchema":{"type":"object","properties":{"wing":{"type":"string","maxLength":128},"wings":{"type":"array","items":{"type":"string","maxLength":128},"minItems":1,"maxItems":24,"description":"Several wings (instead of wing) given the same mission over the same region in one input sequence: selected together in the overview (a click, then Shift+clicks), one mission click, one region click; a wing the selection does not take is ordered alone. The receipt is Verified when all fly it, Diverged when some do (detail.wings names each, result.failed says why)"},"mission":{"type":"string"},"state_id":{"type":"integer","minimum":1,"maximum":4095},"region":{"anyOf":[{"type":"string","maxLength":96},{"type":"integer","minimum":1,"maximum":4095}]},"bulk":{"type":"boolean","description":"With wings: the bases whose every wing is listed are ordered by one click on the base circle (it selects all its wings), one mission or rebase order for all, read back at the end; the other wings and any the base order missed take the single path in the same call. Off until its live probe passes."},"no_mouse":{"type":"boolean","description":"When the in-process module takes the order and hands it back (its own refusal or no answer), end with mouse_declined instead of driving the mouse (the executor sets it in war turns); without the module the mouse path runs as usual"},"request_id":{"type":"string"},"lease_token":{"type":"string"}},"required":["mission","request_id","lease_token"],"additionalProperties":false}}),
+        json!({"name":"hoi4_air_mission","description":"Give an own air wing (exact name) a mission over a strategic air region with the game's ordinary controls: wing row of the Air Forces Overview (L), the mission button, the Find view centres `state_id` (any state inside the wanted region) and a right click assigns. Pass `region` (region id or display name, e.g. 'Eastern Germany') instead of or with `state_id`: the state is then chosen from the game's files and the result is verified to be that region; a sea region (no state in it, e.g. 'English Channel') is reached by centring the nearest state and clicking the region's own sea provinces on screen. Missions: air_superiority, cas, interception, strategic_bombing, naval_strike, kamikaze, port_strike, logistics_strike, air_supply, training, naval_mines, naval_minesweeping, recon, naval_patrol. Typed refusals before input: wing_unknown, wing_ambiguous, invalid_arguments (unknown mission), region_unknown, region_state_mismatch; the game's own disabling (mission not offered / needs more planes) surfaces as invalid_target. Verified from the wing's mission mask and region id in memory (hoi4_air). No percent or intensity control exists in the game's air UI; aggressiveness and day/night are per-wing cycle buttons not driven by this tool. Training needs neither state_id nor region (the first wing's own base state stands in). The answer carries reach: the region (region_id, region_name), per named wing its base_state, range_km, coverage (share of the region in range), nearest_km and full_cover_km, the lists in_range / out_of_range / range_unknown, and rebase_to: own air bases (state_id, level, free, nearest_km, full_cover_km, covers: the out-of-range wings that would reach from there) for hoi4_air_rebase. When no named wing reaches the region it answers region_out_of_range with that reach as data, nothing sent.","inputSchema":{"type":"object","properties":{"wing":{"type":"string","maxLength":128},"wings":{"type":"array","items":{"type":"string","maxLength":128},"minItems":1,"maxItems":24,"description":"Several wings (instead of wing) given the same mission over the same region in one input sequence: selected together in the overview (a click, then Shift+clicks), one mission click, one region click; a wing the selection does not take is ordered alone. The receipt is Verified when all fly it, Diverged when some do (detail.wings names each, result.failed says why)"},"mission":{"type":"string"},"state_id":{"type":"integer","minimum":1,"maximum":4095},"region":{"anyOf":[{"type":"string","maxLength":96},{"type":"integer","minimum":1,"maximum":4095}]},"bulk":{"type":"boolean","description":"With wings: the bases whose every wing is listed are ordered by one click on the base circle (it selects all its wings), one mission or rebase order for all, read back at the end; the other wings and any the base order missed take the single path in the same call. Off until its live probe passes."},"no_mouse":{"type":"boolean","description":"When the in-process module takes the order and hands it back (its own refusal or no answer), end with mouse_declined instead of driving the mouse (the executor sets it in war turns); without the module the mouse path runs as usual"},"request_id":{"type":"string"},"lease_token":{"type":"string"}},"required":["mission","request_id","lease_token"],"additionalProperties":false}}),
         json!({"name":"hoi4_air_rebase","description":"Rebase one own air wing to the air base of a state with ordinary input: strategic air map (F3), the wing's row of the Air Forces Overview, the Find view centres `state_id`, the base's circle is located from the game's own map icon objects and right clicked. The wing flies a transfer (status 'To <base>'); verified from the wing's transfer destination in memory (hoi4_air `transfer_to_base_id`), the base id changes on arrival. Typed refusals before any input: wing_unknown, wing_ambiguous, air_base_unknown (state without an own air base; lists own base states), nothing_to_change (already based or already flying there), air_base_full (capacity minus wings stationed or incoming). The game set no range limit on a transfer in the test (a 570 km fighter wing was accepted 207 map units away); if it refuses anyway the tool reports rebase_refused. Map mode is restored afterwards.","inputSchema":{"type":"object","properties":{"wings":{"type":"array","items":{"type":"string","maxLength":128},"minItems":1,"maxItems":24,"description":"Several wings (instead of wing) to the same base in one call: one air mode, each selected and right-clicked onto the base in turn (the camera stays on the base). Verified when all transfer, Diverged when some do (detail.wings, result.failed)"},"wing":{"type":"string","maxLength":128},"state_id":{"type":"integer","minimum":1,"maximum":4095},"host":{"type":"string","maxLength":8,"description":"Air volunteers: the country tag (or ?<index>) whose air base in state_id the wings go to; the game's own check decides (its air-volunteer permission, asked by the send-volunteers dialog's 'Send Air Volunteers' box, and its wing cap). Without host only own bases are destinations"},"bulk":{"type":"boolean","description":"With wings: the bases whose every wing is listed are ordered by one click on the base circle (it selects all its wings), one mission or rebase order for all, read back at the end; the other wings and any the base order missed take the single path in the same call. Off until its live probe passes."},"no_mouse":{"type":"boolean","description":"When the in-process module takes the order and hands it back (its own refusal or no answer), end with mouse_declined instead of driving the mouse (the executor sets it in war turns); without the module the mouse path runs as usual"},"request_id":{"type":"string"},"lease_token":{"type":"string"}},"required":["state_id","request_id","lease_token"],"additionalProperties":false}}),
         json!({"name":"hoi4_air_wing_create","description":"Found a new air wing from reserve aircraft at an own air base: strategic air map, Find view centres `state_id`, left click on the base circle, the N shortcut ('Add new Air Wing'), the reserve row of `aircraft` (variant name such as 'Ju 86' or class name such as 'Inter-War Fighter', case-insensitive) moves up to 100 planes of that variant into the wing (the game's own limit per click), Ok. Reserve aircraft come from production or from disbanding a wing. Typed refusals: air_base_unknown, air_base_full (before input); no_reserve_aircraft (the game refuses the window when the reserve is empty), aircraft_not_in_reserve (lists what is in reserve), aircraft_ambiguous, create_unavailable (Ok disabled, e.g. no manpower) while driving; nothing is created in those cases. Verified from the new wing's name appearing at that base in memory (hoi4_air). The wing gets the game's default name and 'Deploying from Reserves' status.","inputSchema":{"type":"object","properties":{"state_id":{"type":"integer","minimum":1,"maximum":4095},"aircraft":{"type":"string","maxLength":96},"request_id":{"type":"string"},"lease_token":{"type":"string"}},"required":["state_id","aircraft","request_id","lease_token"],"additionalProperties":false}}),
         json!({"name":"hoi4_air_wing_disband","description":"Disband one own air wing (row of the Air Forces Overview, toolbar Disband, OK of the confirmation); all its equipment returns to the reserve. Typed refusals before input: wing_unknown, wing_ambiguous; disband_unavailable if the game disables the button. Verified from the wing's absence in memory (hoi4_air).","inputSchema":{"type":"object","properties":{"wing":{"type":"string","maxLength":128},"request_id":{"type":"string"},"lease_token":{"type":"string"}},"required":["wing","request_id","lease_token"],"additionalProperties":false}}),
@@ -7444,6 +7444,26 @@ impl MacClock {
             let mut rebase_plans: Vec<airact::RebasePlan> = Vec::new();
             let mut before: Option<airact::WingSnap> = None;
             let mut befores: Vec<airact::WingSnap> = Vec::new();
+            // live F40 (w20b1): which wings reach the mission's region from their bases; refused before input when none
+            let mut mission_reach = Value::Null;
+            if let Air::Mission {
+                wings: names,
+                region: Some(region),
+                ..
+            } = &op
+            {
+                mission_reach = air_mission_reach(process, &bases, &wings, names, *region);
+                if !retry
+                    && mission_reach["in_range"]
+                        .as_array()
+                        .is_some_and(Vec::is_empty)
+                    && mission_reach["range_unknown"]
+                        .as_array()
+                        .is_some_and(Vec::is_empty)
+                {
+                    return Err(out_of_range_error(*region, mission_reach));
+                }
+            }
             if !retry {
                 match &op {
                     Air::Mission { wings: names, .. } => {
@@ -7831,7 +7851,12 @@ impl MacClock {
                         .collect()
                 }
             };
-            return Ok(json!({"receipt":receipt,"result":*info.borrow(),"wings_after":after_rows}));
+            return Ok(air_answer(
+                json!(receipt),
+                json!(*info.borrow()),
+                after_rows,
+                mission_reach,
+            ));
         }
         if name == "hoi4_state_slots" {
             allowed(args, &["state_ids", "view", "lease_token"])?;
@@ -9424,25 +9449,16 @@ impl MacClock {
             };
             let parent_order = parent_order.or(parent_chosen);
             let mut inproc_reply = Value::Null;
-            let mut action = json!({"kind":"army_offensive","army":army,"state_id":state});
-            if let Some(p) = parent_chosen {
-                action["parent_chosen"] = json!(p);
-            }
-            if let Some(p) = through {
-                action["province_id"] = json!(p);
-            }
-            if let Some(p) = chosen {
-                action["objective_chosen"] = json!(p);
-            }
-            if by_line {
-                action["objective_line"] = json!(true);
-            }
-            if let Some(st) = &across {
-                action["states"] = json!(st);
-            }
-            if spearhead {
-                action["spearhead"] = json!(true);
-            }
+            let action = offensive_action(&OffensiveAction {
+                army,
+                state,
+                parent_chosen,
+                through,
+                chosen,
+                by_line,
+                across: across.as_deref(),
+                spearhead,
+            });
             let keys = &self.keys;
             let mut settle = || {
                 let now = nodes()?;
@@ -9702,11 +9718,13 @@ impl MacClock {
                         // live F38 (w19b): a re-send to divisions already marching there is a no-op, said so
                         let headings =
                             ui::read(process, armies::division_headings).unwrap_or_default();
-                        return Ok(json!({"receipt": {"status": "Verified", "action": action,
-                            "detail": {"army": army, "divisions": ids.len(), "divisions_heading": on_way,
-                                "divisions_there": there, "already_ordered": true,
-                                "moving_to": ids.iter().map(|d| (d.clone(), json!(headings.get(d).copied().filter(|h| *h > 0)))).collect::<serde_json::Map<_, _>>(),
-                                "note": "already heading or standing there: nothing was sent"}}}));
+                        return Ok(already_ordered(
+                            action,
+                            army,
+                            ids,
+                            (on_way, there),
+                            &headings,
+                        ));
                     }
                     if !had_route {
                         self.keys.preflight()?;
@@ -9777,11 +9795,7 @@ impl MacClock {
             }
             let heading = || ui::read(process, |r, i| armies::heading_for(r, i, army, &wanted));
             let retry = actions.receipt_exists(id);
-            let mut action =
-                json!({"kind":"army_move","army":army,"state_id":state,"province_id":province});
-            if !province_chosen.is_null() {
-                action["province_chosen"] = province_chosen;
-            }
+            let action = move_action(army, state, province, province_chosen);
             // Already on its way there or already standing there, every division: no input at all
             // (w24: the same three Somaliland provinces were ordered 17 times, each a card click,
             // a Find view and a right click). While some division does neither, the order is
@@ -10270,11 +10284,7 @@ impl MacClock {
                 // live F30: an order holding no divisions is started by no button: it does not hold the execute back;
                 // it is named (plan_order_without_divisions) so the executor can assign or drop it
                 let (unexecuted, empty) = split_unexecuted(unexecuted);
-                let mut detail = json!({"army":army,"executing":now,
-                    "unexecuted":unexecuted.iter().map(|(o, d)| json!({"order":o,"divisions":d})).collect::<Vec<_>>()});
-                if !empty.is_empty() {
-                    detail["plan_order_without_divisions"] = json!({"orders": empty});
-                }
+                let detail = plan_detail(army, now, &unexecuted, &empty);
                 Ok(if now == run && unexecuted.is_empty() {
                     journal::Outcome::Reached(detail)
                 } else if retry {
@@ -11933,6 +11943,133 @@ fn split_unexecuted(all: Vec<(i32, usize)>) -> (Vec<(i32, usize)>, Vec<i32>) {
     (held, empty.into_iter().map(|(o, _)| o).collect())
 }
 
+/// D14 (pure): the action of `hoi4_army_offensive` as journaled.
+struct OffensiveAction<'a> {
+    army: &'a str,
+    state: i32,
+    parent_chosen: Option<i32>,
+    through: Option<i32>,
+    chosen: Option<i32>,
+    by_line: bool,
+    across: Option<&'a [i32]>,
+    spearhead: bool,
+}
+
+fn offensive_action(a: &OffensiveAction<'_>) -> Value {
+    let mut action = json!({"kind":"army_offensive","army":a.army,"state_id":a.state});
+    if let Some(p) = a.parent_chosen {
+        action["parent_chosen"] = json!(p);
+    }
+    if let Some(p) = a.through {
+        action["province_id"] = json!(p);
+    }
+    if let Some(p) = a.chosen {
+        action["objective_chosen"] = json!(p);
+    }
+    if a.by_line {
+        action["objective_line"] = json!(true);
+    }
+    if let Some(st) = a.across {
+        action["states"] = json!(st);
+    }
+    if a.spearhead {
+        action["spearhead"] = json!(true);
+    }
+    action
+}
+
+/// D14 (pure): the settle detail of `hoi4_army_plan` (live F30: orders without divisions named apart).
+fn plan_detail(army: &str, executing: bool, unexecuted: &[(i32, usize)], empty: &[i32]) -> Value {
+    let mut detail = json!({"army":army,"executing":executing,
+        "unexecuted":unexecuted.iter().map(|(o, d)| json!({"order":o,"divisions":d})).collect::<Vec<_>>()});
+    if !empty.is_empty() {
+        detail["plan_order_without_divisions"] = json!({"orders": empty});
+    }
+    detail
+}
+
+/// D14 (pure): the answer of a named move whose divisions all march on or stand in the province already (F38).
+fn already_ordered(
+    action: Value,
+    army: &str,
+    ids: &[String],
+    (on_way, there): (usize, usize),
+    headings: &std::collections::BTreeMap<String, i32>,
+) -> Value {
+    let moving_to: serde_json::Map<String, Value> = ids
+        .iter()
+        .map(|d| {
+            (
+                d.clone(),
+                json!(headings.get(d).copied().filter(|h| *h > 0)),
+            )
+        })
+        .collect();
+    json!({"receipt": {"status": "Verified", "action": action,
+        "detail": {"army": army, "divisions": ids.len(), "divisions_heading": on_way,
+            "divisions_there": there, "already_ordered": true, "moving_to": moving_to,
+            "note": "already heading or standing there: nothing was sent"}}})
+}
+
+/// D14 (pure): the action of a whole-army `hoi4_army_move` (F35: with the province it chose).
+fn move_action(army: &str, state: i32, province: Option<i32>, chosen: Value) -> Value {
+    let mut action =
+        json!({"kind":"army_move","army":army,"state_id":state,"province_id":province});
+    if !chosen.is_null() {
+        action["province_chosen"] = chosen;
+    }
+    action
+}
+
+/// D14 (pure): F36's refusal of a front on a state the army cannot walk to.
+fn cannot_reach_error(
+    army: &str,
+    state: i32,
+    enemy: &str,
+    near: &[(i32, f64)],
+    row: Value,
+) -> Error {
+    Error::new(
+        "army_cannot_reach",
+        format!(
+            "no division of {army} can walk to state {state} over own or passage ground; nothing was placed. \
+             Fronts it can stand on against {enemy}: {:?}",
+            near.iter().map(|x| x.0).collect::<Vec<_>>()
+        ),
+    )
+    .with_data(json!({
+        "state": state,
+        "army": army,
+        "enemy": enemy,
+        "nearest_reachable_border_states": near
+            .iter()
+            .map(|(s, _)| json!({"state_id": s}))
+            .collect::<Vec<_>>(),
+        "reach": row,
+    }))
+}
+
+/// D14 (pure): the answer of an air order; a mission carries its reach (F40) when the map was readable.
+fn air_answer(receipt: Value, result: Value, wings_after: Vec<Value>, reach: Value) -> Value {
+    let mut answer = json!({"receipt":receipt,"result":result,"wings_after":wings_after});
+    if !reach.is_null() {
+        answer["reach"] = reach;
+    }
+    answer
+}
+
+/// D14 (pure): F40's refusal of an air mission no named wing reaches.
+fn out_of_range_error(region: i32, reach: Value) -> Error {
+    Error::new(
+        "region_out_of_range",
+        format!(
+            "no named wing reaches region {region} from its base; nothing was sent. Rebase (hoi4_air_rebase) to one of {}",
+            reach["rebase_to"]
+        ),
+    )
+    .with_data(reach)
+}
+
 /// live F38 (pure): the divisions of a named move that neither march on `p` nor stand in it, each with why: unplaced
 /// (no province read), in_combat (held in a battle), heading_elsewhere (marching on another province), not_ordered
 /// (standing, no march: the selection or the order missed it).
@@ -11966,6 +12103,59 @@ fn not_moved(
             Some(json!({"id": d, "province": here, "moving_to": heading, "why": why}))
         })
         .collect::<Vec<_>>())
+}
+
+/// live F40: the mission reach of the named wings over `region` (aircover::mission_reach), with the region's name;
+/// Null when the map geometry is unreadable.
+fn air_mission_reach(
+    process: &dyn Process,
+    bases: &[airread::Base],
+    wings: &[airread::Wing],
+    names: &[String],
+    region: i32,
+) -> Value {
+    let Some(dir) = process
+        .identity()
+        .and_then(|i| mapdata::game_dir(&i.exe).ok())
+    else {
+        return Value::Null;
+    };
+    let Some(g) = aircover::geometry(&dir) else {
+        return Value::Null;
+    };
+    let rows: Vec<aircover::ReachWing<'_>> = names
+        .iter()
+        .filter_map(|n| {
+            wings
+                .iter()
+                .find(|w| w.name.trim().eq_ignore_ascii_case(n.trim()))
+        })
+        .map(|w| aircover::ReachWing {
+            name: &w.name,
+            base_state: w.base_state,
+            base_province: bases.iter().find(|b| b.id == w.base_id).map(|b| b.province),
+            range_km: w.range_km,
+        })
+        .collect();
+    let used = |b: &airread::Base| -> i32 {
+        wings
+            .iter()
+            .filter(|w| w.base_id == b.id)
+            .map(|w| w.planes)
+            .sum()
+    };
+    let base_rows: Vec<aircover::ReachBase> = bases
+        .iter()
+        .map(|b| aircover::ReachBase {
+            state: b.state,
+            province: b.province,
+            level: b.capacity / airread::CAPACITY_PER_LEVEL,
+            free: b.capacity - used(b),
+        })
+        .collect();
+    let mut v = aircover::mission_reach(&g, region, &rows, &base_rows);
+    v["region_name"] = json!(airread::region_display_names(&dir).get(&region));
+    v
 }
 
 /// D14 (pure): what `hoi4_armies` adds to the armies view: the source of membership and the division orders.
@@ -12290,14 +12480,17 @@ fn front_reach_refusal(process: &dyn Process, army: &str, state: i32) -> Option<
             if let Some(c) = cache.get(&p) {
                 return c.clone();
             }
-            let c = states::province_controller_id(r, i, p).ok().flatten().and_then(|t| {
-                if let Some(n) = tags.get(&t) {
-                    return Some(n.clone());
-                }
-                let n = states::tag_name(r, i, t).ok()?;
-                tags.insert(t, n.clone());
-                Some(n)
-            });
+            let c = states::province_controller_id(r, i, p)
+                .ok()
+                .flatten()
+                .and_then(|t| {
+                    if let Some(n) = tags.get(&t) {
+                        return Some(n.clone());
+                    }
+                    let n = states::tag_name(r, i, t).ok()?;
+                    tags.insert(t, n.clone());
+                    Some(n)
+                });
             cache.insert(p, c.clone());
             c
         };
@@ -12309,7 +12502,10 @@ fn front_reach_refusal(process: &dyn Process, army: &str, state: i32) -> Option<
             state_of: &state_of,
         };
         let row = reach::reach_one(
-            &reach::Target { state, provinces: &provinces },
+            &reach::Target {
+                state,
+                provinces: &provinces,
+            },
             &army_row,
             &w,
             &mut controller,
@@ -12319,26 +12515,7 @@ fn front_reach_refusal(process: &dyn Process, army: &str, state: i32) -> Option<
         }
         let near =
             reach::reachable_border_states(&start, &w, &enemy, &state_of, &far, 5, &mut controller);
-        Ok(Some(
-            Error::new(
-                "army_cannot_reach",
-                format!(
-                    "no division of {army} can walk to state {state} over own or passage ground; nothing was placed. \
-                     Fronts it can stand on against {enemy}: {:?}",
-                    near.iter().map(|x| x.0).collect::<Vec<_>>()
-                ),
-            )
-            .with_data(json!({
-                "state": state,
-                "army": army,
-                "enemy": enemy,
-                "nearest_reachable_border_states": near
-                    .iter()
-                    .map(|(s, _)| json!({"state_id": s}))
-                    .collect::<Vec<_>>(),
-                "reach": row,
-            })),
-        ))
+        Ok(Some(cannot_reach_error(army, state, &enemy, &near, row)))
     })
     .ok()
     .flatten()
