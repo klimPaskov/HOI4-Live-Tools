@@ -698,7 +698,18 @@ impl Server {
     /// In a campaign or a play session, arguments that ask for hidden state are refused before any read
     /// and answers are reduced to what the player's interface shows; test mode is unrestricted.
     fn call(&self, name: &str, args: &Value, commands: Option<&dyn Commands>) -> Result<Value> {
-        if crate::visibility::class_of(name) != Some(crate::visibility::Class::Restricted) {
+        let class = crate::visibility::class_of(name);
+        // review 1210 finding 7: a tool with no class is refused outside TESTING (the most restricted default)
+        if class.is_none()
+            && !crate::analytics_bridge::is_analytics(name)
+            && crate::visibility::applies(session_kind(commands))
+        {
+            return Err(Error::new(
+                "unclassified_tool",
+                format!("{name} has no visibility class (visibility.rs POLICY); refused outside a testing session"),
+            ));
+        }
+        if class != Some(crate::visibility::Class::Restricted) {
             return self.call_unscoped(name, args, commands);
         }
         if !crate::visibility::applies(session_kind(commands)) {
