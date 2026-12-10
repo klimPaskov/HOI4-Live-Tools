@@ -13,7 +13,6 @@ One writer per run (a lock beside OUT); a run that already has its post-mortem i
 """
 
 import argparse
-import fcntl
 import json
 import os
 import sys
@@ -21,7 +20,9 @@ import time
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
+from hoi4_live.errors import LockBusy  # noqa: E402
 from hoi4_live.observe import postmortem as P  # noqa: E402
+from hoi4_live.platform.filelock import file_gate  # noqa: E402
 
 GRACE = 90      # seconds a supervisor's closed.json waits for the harness's closed.txt (endrun writes it after)
 
@@ -49,18 +50,17 @@ def main(argv=None):
     ap.add_argument("--wait", action="store_true")
     ap.add_argument("--max-hours", type=float, default=14.0)
     a = ap.parse_args(argv)
-    run = os.path.abspath(a.run.rstrip("/"))
+    run = os.path.abspath(a.run.rstrip("/\\"))
     out = os.path.abspath(a.out or run + ".postmortem")
     if not os.path.isdir(run):
         print(json.dumps({"skipped": "no run folder", "run": run}))
         return 1
-    with open(out + ".lock", "w") as lock:
-        try:
-            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except OSError:
-            print(json.dumps({"skipped": "another writer has this run", "run": run}))
-            return 0
-        return _write(run, out, a)
+    try:
+        with file_gate(out + ".lock", timeout=0):     # the portable lock: flock on POSIX, msvcrt on Windows
+            return _write(run, out, a)
+    except LockBusy:
+        print(json.dumps({"skipped": "another writer has this run", "run": run}))
+        return 0
 
 
 def _write(run, out, a):
