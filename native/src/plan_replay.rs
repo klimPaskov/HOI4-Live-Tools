@@ -4388,7 +4388,7 @@ mod gate {
     }
 
     /// F58 (b) (coordinator 9, 06:53 and 07:00; bridge f14c459d: hoi4_army_front {army,
-    /// state_id, divisions}): on L3 with the default hold route ("front" for containment) each
+    /// state_id, divisions}): on L3 with the hold route "front" (default "move" since F62) each
     /// army's screens get, in the first tick, a front on lost 61 for exactly those divisions,
     /// which the guard lets through while it still refuses an army-wide front of a striking
     /// army; what the answer's `taken` took off which order is recorded, so they go back on it
@@ -4416,7 +4416,7 @@ mod gate {
             )
             .0
         };
-        let m = run(None, None);
+        let m = run(Some("front"), None);
         let fronts = m.tools.sent("hoi4_army_front");
         let moves = m.tools.sent("hoi4_army_move");
         let screened: HashMap<String, Vec<String>> = moves
@@ -4446,7 +4446,7 @@ mod gate {
         let first: Vec<String> = screened.values().next().cloned().unwrap_or_default();
         let army = screened.keys().next().cloned().unwrap_or_default();
         let mut m2 = run(
-            None,
+            Some("front"),
             Some(
                 json!({"taken_from": [{"order": 66, "divisions": &first}], "new_order": 91,
                 "holds": &first, "missing": [], "extra": [], "old_orders_standing": [66],
@@ -4524,6 +4524,125 @@ mod gate {
         assert!(
             standing && drawn && !executing,
             "standing {standing}, drawn {drawn}, executing {executing}"
+        );
+    }
+
+    /// The L3 bed with the live window w27e's real battle-plan orders (bridge eab51ae3 reads
+    /// them): each division's `plan_order` (area defences, fronts, offensives drawn but not
+    /// executing) and each army's plan rows from that run's start; staging as the plan has it
+    /// (no `staging_hours` 0).
+    fn w27e_bed(m: &mut Moment) {
+        w23l3_bed(m);
+        m.plan["obliged"]["staging_hours"] = Value::Null;
+        let po = read_json(&fixture(W18B, "day/w27e_plan_orders.json"))["plan_order"].clone();
+        set_rows(m, &|d| {
+            if let Some(o) = po.get(text(&d["id"])) {
+                d["plan_order"] = o.clone();
+            }
+        });
+        let start = read_json(&fixture(W18B, "day/w27e_armies_start.json"));
+        for (t, _, body) in m.tools.reads.iter_mut() {
+            if t != "hoi4_armies" {
+                continue;
+            }
+            for a in body["armies"].as_array_mut().into_iter().flatten() {
+                if let Some(r) = list(&start, "armies")
+                    .iter()
+                    .find(|r| r["army"] == a["army"])
+                {
+                    a["plan"] = r["plan"].clone();
+                }
+            }
+        }
+    }
+
+    /// F60 (coordinator 9, 07:18; live w27e on 25791fbc: "strike on 321 ... 12 needed ... can
+    /// give 55, committed 2": "2 of Armee West Nord wait on their entry province" and no strike
+    /// move in the first tick; 61 not retaken in ten days): on the L3 bed with w27e's real
+    /// orders and staging, the first tick commits the sized force (12): every division is
+    /// either already on its army's entry province or sent onto one, and no entry is "unread".
+    #[test]
+    fn f60_the_first_tick_commits_the_sized_strike_with_real_plan_orders() {
+        let (m, _, _) = ticks_filled(W18B, &w27e_bed, 0, LIVE_L0D_EVERY);
+        let line = m.state.oblige.issued.get(&61).cloned().unwrap_or_default();
+        let moved: usize = m
+            .tools
+            .sent("hoi4_army_move")
+            .iter()
+            .filter(|a| {
+                strings(a, "divisions")
+                    .first()
+                    .is_some_and(|d| m.state.oblige.strikers.contains_key(d.as_str()))
+            })
+            .map(|a| strings(a, "divisions").len())
+            .sum();
+        let committed = m
+            .state
+            .oblige
+            .strikers
+            .values()
+            .filter(|t| **t == 61)
+            .count();
+        assert!(
+            committed >= 12 && moved > 0 && !line.contains("is unread"),
+            "committed {committed}, moved {moved}\n{line}\n{}",
+            m.acts_said()
+        );
+    }
+
+    /// F61 (coordinator 9, 07:18; w27e: hold unassigns, but Armee West Nord's area defence 40
+    /// takes the divisions back within hours): on L3 the screen sent onto 6298 is walked back
+    /// each day; it is sent back onto 6298 each time it has left (a held contact is worth the
+    /// repeated order), the finding and its wake once; nothing for it after 61 is ours again.
+    #[test]
+    fn f61_a_screen_walked_back_is_sent_back_each_time_with_one_finding() {
+        let (mut m, _, _) = ticks_filled(W18B, &w23l3_bed, 0, LIVE_L0D_EVERY);
+        let screen: Vec<String> = m
+            .tools
+            .sent("hoi4_army_move")
+            .iter()
+            .filter(|a| a["province_id"] == json!(6298))
+            .flat_map(|a| strings(a, "divisions"))
+            .collect();
+        let mut back_by_day = Vec::new();
+        for _ in 1..=6 {
+            set_rows(&mut m, &|d: &mut Value| {
+                if screen.contains(&text(&d["id"]).to_string()) {
+                    d["province_id"] = json!(11360);
+                    d["state_id"] = json!(58);
+                    d["moving_to"] = Value::Null;
+                    d["in_combat"] = json!(false);
+                    d["plan_order"] = json!(40);
+                }
+            });
+            let at = m.tools.acts.borrow().len();
+            m.now += DAY;
+            m.ticks(0, LIVE_L0D_EVERY);
+            back_by_day.push(
+                m.tools.acts.borrow()[at..]
+                    .iter()
+                    .filter(|(t, a)| {
+                        t == "hoi4_army_move"
+                            && a["province_id"] == json!(6298)
+                            && strings(a, "divisions").iter().any(|d| screen.contains(d))
+                    })
+                    .count(),
+            );
+        }
+        let woke = m
+            .state
+            .gave_up
+            .iter()
+            .filter(|w| {
+                w["rule"] == json!("own_soil_holding")
+                    && strings(&w["evidence"], "divisions")
+                        .iter()
+                        .any(|d| screen.contains(d))
+            })
+            .count();
+        assert!(
+            !screen.is_empty() && back_by_day.iter().sum::<usize>() >= 3 && woke == 1,
+            "screen {screen:?}; sent back by day {back_by_day:?}; woke {woke}"
         );
     }
 
@@ -4891,6 +5010,8 @@ mod gate {
             .into_iter()
             .filter(|r| r["closed"] == json!("recalled_by_standing_order"))
             .filter(|r| r["army"] == json!("Armee West Nord"))
+            // (F61: the screen's own recalls are its own rows)
+            .filter(|r| strings(r, "divisions").iter().any(|d| struck.contains(d)))
             .collect();
         let later: Vec<(String, Value)> = m.tools.acts.borrow()[before..].to_vec();
         let again = later

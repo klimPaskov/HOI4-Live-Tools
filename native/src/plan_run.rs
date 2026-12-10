@@ -2835,6 +2835,8 @@ impl State {
                         .sent_to
                         .get(d.as_str())
                         .is_some_and(|t| t.province == *p && t.reported && t.resent)
+                        // F61: a screen goes back each time it is recalled
+                        && !self.oblige.screens.contains_key(d.as_str())
                 })
                 .collect();
             if !spent.is_empty() {
@@ -6697,10 +6699,10 @@ fn watch_recalls(
         .oblige
         .sent_to
         .iter()
+        // F61: a screen stays watched after its finding (each recall sends it back)
         .filter(|(id, t)| {
-            !t.reported
-                && (state.oblige.strikers.contains_key(id.as_str())
-                    || state.oblige.screens.contains_key(id.as_str()))
+            (!t.reported && state.oblige.strikers.contains_key(id.as_str()))
+                || state.oblige.screens.contains_key(id.as_str())
         })
         .map(|(id, _)| id.clone())
         .collect();
@@ -6884,9 +6886,27 @@ fn watch_recalls(
             // again and none was sent): the first recall sends the move again, once, for real
             // (with `hold`); a recall after that is a finding that wakes the player with the
             // holding rule (the strike's holding line), never silence
-            let (fresh, again): (Vec<_>, Vec<_>) = divs
-                .into_iter()
-                .partition(|d| !state.oblige.sent_to.get(&d.0).is_some_and(|t| t.resent));
+            // F61 (coordinator 9, 07:18; w27e: hold unassigns, but the army's area defence takes
+            // the divisions back within hours): a screen (a held contact) is sent back each time
+            // it has left its province, until its lost state is ours again (its record ends
+            // then); its finding and wake once
+            let (fresh, again): (Vec<_>, Vec<_>) = divs.into_iter().partition(|d| {
+                state.oblige.screens.contains_key(&d.0)
+                    || !state.oblige.sent_to.get(&d.0).is_some_and(|t| t.resent)
+            });
+            let found: Vec<(String, i64, i64, usize)> = fresh
+                .iter()
+                .filter(|d| {
+                    state.oblige.screens.contains_key(&d.0)
+                        && state
+                            .oblige
+                            .sent_to
+                            .get(&d.0)
+                            .is_some_and(|t| t.resent && !t.reported)
+                })
+                .cloned()
+                .collect();
+            let again: Vec<(String, i64, i64, usize)> = again.into_iter().chain(found).collect();
             let lost_of = |state: &State, divs: &[(String, i64, i64, usize)]| {
                 divs.iter()
                     .find_map(|d| {
@@ -7300,17 +7320,15 @@ fn screen_empty_states(
 /// sent: "move" (the named move's `hold` alone) or "front" (besides, a front on the lost state
 /// for exactly those divisions, `hoi4_army_front {army, state_id, divisions}`).
 /// `obliged.hold_route` is one word for both uses or `{containment, strike}`; by default
-/// "front" for containment, "move" for the strike's attack moves.
+/// "move" for both (F62: the front for named divisions did not hold them on the border).
 fn hold_route(plan: &Value, use_: &str) -> bool {
     let k = &plan["obliged"]["hold_route"];
     let word = k
         .as_str()
         .or_else(|| k[use_].as_str())
-        .unwrap_or(if use_ == "containment" {
-            "front"
-        } else {
-            "move"
-        });
+        // F62 (coordinator 9, 07:18; w27e: the named divisions' front was Verified but they
+        // stood off 61's border a day later): "move" for both until the bridge answers F62
+        .unwrap_or("move");
     word == "front"
 }
 
@@ -9799,7 +9817,7 @@ fn retake(
                 sources.sort_by(|x, y| x.0.total_cmp(&y.0).then(x.1.cmp(&y.1)));
                 // F40 (a): a defended target province is struck from our provinces touching it,
                 // all at once: the divisions stage there first (`stage_step` sends the attack)
-                let (entries, secondary, prov_state) =
+                let (entries, secondary, mut prov_state) =
                     strike_ground(tools, r, &graph, &reach_read, target, vp);
                 // F50 (w24e1/e2: Armee West Nord staged on 9388, which it reaches only through
                 // 61, and attacked 321 piecemeal): each giving army attacks from its own
@@ -9808,7 +9826,12 @@ fn retake(
                 // group's), the nearest own provinces touching the target's enemy-held ones;
                 // it attacks the one of those nearest the target province from each of them.
                 // An army reaching none does not give: a finding, not a march through the enemy
-                let directions: HashMap<String, Option<(i64, Vec<i64>)>> = {
+                // F60 (live w27e: "2 of Armee West Nord wait on their entry province; entry 9320:
+                // its state is unread": the army's own entries lay in a state the strike's
+                // ground read did not hold, so nothing was sent): each province of the walked
+                // graph is placed in its state for the moves onto it
+                type Directions = HashMap<String, Option<(i64, Vec<i64>)>>;
+                let (directions, walked): (Directions, HashMap<i64, i64>) = {
                     let at: HashMap<&str, (i64, i64)> = list(&supply, "divisions")
                         .iter()
                         .filter_map(|d| {
@@ -9856,7 +9879,11 @@ fn retake(
                             .then(|| x["province"].as_i64())
                             .flatten()
                     }));
-                    if list(&walk, "provinces").is_empty() {
+                    let walked: HashMap<i64, i64> = list(&walk, "provinces")
+                        .iter()
+                        .filter_map(|x| Some((x["province"].as_i64()?, x["state_id"].as_i64()?)))
+                        .collect();
+                    let dirs = if list(&walk, "provinces").is_empty() {
                         HashMap::new()
                     } else {
                         gives
@@ -9893,8 +9920,12 @@ fn retake(
                             .filter(|(_, d, unknown)| d.is_some() || !unknown)
                             .map(|(a, d, _)| (a, d))
                             .collect()
-                    }
+                    };
+                    (dirs, walked)
                 };
+                for (p, st) in walked {
+                    prov_state.entry(p).or_insert(st);
+                }
                 // F43 (coordinator 9, 04:45) STAGE ONLY WHEN IT PAYS: the hours until the sized
                 // share stands on the entry provinces, from the divisions' measured march pace
                 // (province changes seen in the last game day; unmeasured: the plan's hours a
