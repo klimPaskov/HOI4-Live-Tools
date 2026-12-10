@@ -3456,20 +3456,35 @@ pub(super) fn army_group_refusal(
             s
         })
         .collect();
-    Error::new(
-        "army_group_not_army",
-        format!(
-            "{group} is an army group ({why}: a group offensive attaches only under a split-0 group front, and a split-1 \
-             front is unproven, F56); an offensive goes to one of its armies ({}), each on a front of its own \
-             (hoi4_army_front for an army without one, then hoi4_army_offensive), or draw the group's front first; \
-             nothing was sent",
+    // review 1210 S2-6: the step follows from why: a group with a split-1 front already has one (drawing it again
+    // would duplicate it); its armies hold the sub-fronts the game gave them
+    let step = match why {
+        "group_front_split_1" => "its front is split by army (split 1): the game gave each army a sub-front; an \
+             offensive goes to one of its armies on its own sub-front (hoi4_army_offensive with that army); do not \
+             draw the group's front again"
+            .to_string(),
+        "group_without_front" => format!(
+            "it has no front: an offensive goes to one of its armies ({}), each on a front of its own \
+             (hoi4_army_front for an army without one, then hoi4_army_offensive), or draw the group's front first \
+             (hoi4_army_front with the group, split 0)",
             names.join(", ")
         ),
+        _ => format!(
+            "a group offensive attaches only under a split-0 group front: an offensive goes to one of its armies ({}), \
+             each on a front of its own (hoi4_army_front, then hoi4_army_offensive)",
+            names.join(", ")
+        ),
+    };
+    Error::new(
+        "army_group_not_army",
+        format!("{group} is an army group ({why}): {step}; nothing was sent"),
     )
-    .with_data(json!({"army_group": group, "armies": names, "why": why, "group_fronts": group_fronts,
+    .with_data(
+        json!({"army_group": group, "armies": names, "why": why, "group_fronts": group_fronts,
         "army_fronts": armies.iter().map(|(a, f)| json!({"army": a, "fronts": f,
             "front_states": front_states.get(a).cloned().unwrap_or_default()})).collect::<Vec<_>>(),
-        "alternative": steps}))
+        "alternative": steps}),
+    )
 }
 
 /// live F47 (pure): an offensive for an army without a front order of its own (w21a: 9 offensives and 3 executes
@@ -5010,6 +5025,20 @@ pub(super) fn order_ids(r: &Reader<'_>, image: u64, army: &str) -> Result<Vec<i3
         stack.extend(n.children);
     }
     Ok(out)
+}
+
+/// review 1210 S1-4: the divisions (CArmy addresses) each order of `army` holds, the identity read-back of an
+/// assignment.
+pub(super) fn order_division_set(
+    r: &Reader<'_>,
+    image: u64,
+    army: &str,
+) -> Result<BTreeMap<i32, std::collections::BTreeSet<u64>>> {
+    let group = group_named(r, image, army)?;
+    Ok(orders::order_division_entries(r, image, group)?
+        .into_iter()
+        .map(|(o, v)| (o, v.into_iter().map(|(d, _)| d).collect()))
+        .collect())
 }
 
 /// engineer 95: the divisions each order of `army` holds (every order id: fronts, their arrows and targets, the
@@ -6715,6 +6744,14 @@ mod tests {
         assert_eq!(
             area_defence_retake(&json!([{"id": 66, "kind": "front"}]), None),
             Value::Null
+        );
+        let split = army_group_refusal("AG", "group_front_split_1", &[1], &[], &BTreeMap::new());
+        assert!(
+            !split.message.contains("draw the group's front first")
+                && split
+                    .message
+                    .contains("do not draw the group's front again"),
+            "review 1210 S2-6: a split-1 group is never sent to draw its front again"
         );
         let bare = army_group_refusal("AG", "group_without_front", &[], &[], &BTreeMap::new());
         assert_eq!(bare.data.unwrap()["why"], "group_without_front");

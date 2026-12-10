@@ -44,7 +44,10 @@ impl Error {
             }
             message.push(c);
         }
-        Self::new("action_uncertain", message)
+        // review 1210 S2-6: the cause's structured facts (why, alternative) travel with it
+        let mut out = Self::new("action_uncertain", message);
+        out.data = cause.data;
+        out
     }
 }
 impl From<std::io::Error> for Error {
@@ -68,6 +71,14 @@ impl std::error::Error for Error {}
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn c12_a_wrapped_post_input_error_keeps_its_structured_facts() {
+        let cause = Error::new("x", "y").with_data(serde_json::json!({"why":"w"}));
+        let e = Error::after_possible_input("ctx", cause);
+        assert_eq!(e.code, "action_uncertain");
+        assert_eq!(e.data.unwrap()["why"], "w");
+    }
+
     #[test]
     fn an_open_event_refusal_is_typed_transient_and_names_the_events() {
         let e = super::Error::events_open(

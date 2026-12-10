@@ -2,6 +2,7 @@
 //! disagrees with the action is reported not applied (Unchanged -> NotApplied) or diverged, never Verified. The
 //! replay tests below hold readbacks recorded in live runs (c9/live game-actions receipts, values only).
 use super::journal::Outcome;
+use super::settle::Verdict;
 use serde_json::{json, Value};
 
 /// hoi4_politics_choose through the module (a law): the idea active = Reached; inside the settle window = Unknown;
@@ -106,6 +107,65 @@ pub(super) fn renamed<S: AsRef<str>>(names: &[S], old: &str, new: &str, detail: 
 
 /// Which pure verdict each tool's settle uses and the test that replays a disagreeing readback through it
 /// (scripts/readback_matrix.py reads this table for its test column; the test below checks every name exists).
+/// review 1210 S1-4: an assignment read back by identity: every division wanted on an order (`want`: the ones moved
+/// in and, for a distribution, its share already standing there) is in that order's own list now. Reached when all
+/// are; Unchanged when none of the divisions moved in (`moved`) is on its order; some but not all: Unknown while
+/// `early` (the game may still be running the commands), else Diverged. `short` names per order how many wanted
+/// divisions its list does not hold.
+pub(super) fn assigned(
+    want: &std::collections::BTreeMap<i32, std::collections::BTreeSet<u64>>,
+    moved: &std::collections::BTreeSet<u64>,
+    now: &std::collections::BTreeMap<i32, std::collections::BTreeSet<u64>>,
+    early: bool,
+) -> (Option<Verdict>, Vec<Value>) {
+    let mut short = Vec::new();
+    let (mut all, mut moved_in) = (want.values().any(|d| !d.is_empty()), 0usize);
+    for (order, divs) in want {
+        let on = now.get(order);
+        let held = |d: &u64| on.is_some_and(|s| s.contains(d));
+        let missing = divs.iter().filter(|d| !held(d)).count();
+        moved_in += divs.iter().filter(|d| moved.contains(d) && held(d)).count();
+        if missing > 0 {
+            all = false;
+            short.push(json!({"order":order,"wanted":divs.len(),"missing":missing}));
+        }
+    }
+    let verdict = if all {
+        Some(Verdict::Reached)
+    } else if moved_in == 0 {
+        Some(Verdict::Unchanged)
+    } else if early {
+        None
+    } else {
+        Some(Verdict::Diverged)
+    };
+    (verdict, short)
+}
+
+/// review 1210 S2-1: a new path for an existing order, read back by the order's own line: changed from the line
+/// before the post is Reached, the same line Unchanged, the order gone Diverged. The id never grows, so id growth
+/// proves nothing here.
+pub(super) fn path_set(before: &[i32], now: Option<&[i32]>) -> Verdict {
+    match now {
+        None => Verdict::Diverged,
+        Some(n) if n == before => Verdict::Unchanged,
+        Some(_) => Verdict::Reached,
+    }
+}
+
+/// review 1210 S2-3: divisions moved by command: of the `sent` ones (not already there or on the way before the
+/// call), most (at least half, at least one) now on the way or there is Reached; none is Unchanged; fewer than half
+/// Diverged. A division that takes no order is named in the detail and does not hold the others back.
+pub(super) fn moved(sent: usize, moved: usize) -> Verdict {
+    if moved > 0 && moved * 2 >= sent {
+        Verdict::Reached
+    } else if moved == 0 {
+        Verdict::Unchanged
+    } else {
+        Verdict::Diverged
+    }
+}
+
 #[cfg(test)]
 pub(super) const REPLAYED: &[(&str, &str)] = &[
     (
@@ -197,10 +257,75 @@ pub(super) const REPLAYED: &[(&str, &str)] = &[
         "hoi4_army_group_create",
         "group_create_needs_one_new_shared_group",
     ),
+    (
+        "hoi4_diplomacy_act",
+        "c12_a_political_power_fall_alone_is_no_proof",
+    ),
+    (
+        "hoi4_army_plan",
+        "c12_an_assignment_met_by_count_before_the_post_is_not_verified",
+    ),
+    (
+        "hoi4_army_front",
+        "c12_a_front_path_that_left_the_order_unchanged_is_not_applied",
+    ),
+    (
+        "hoi4_army_move",
+        "c12_a_move_half_met_by_divisions_already_marching_is_not_verified",
+    ),
 ];
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn c12_a_move_half_met_by_divisions_already_marching_is_not_verified() {
+        // two divisions, one already marching there before: only the other counts, and it did not move
+        assert_eq!(moved(1, 0), Verdict::Unchanged);
+        assert_eq!(moved(1, 1), Verdict::Reached);
+        assert_eq!(moved(4, 2), Verdict::Reached);
+        assert_eq!(moved(5, 2), Verdict::Diverged);
+    }
+
+    #[test]
+    fn c12_a_front_path_that_left_the_order_unchanged_is_not_applied() {
+        assert_eq!(path_set(&[1, 2, 3], Some(&[1, 2, 3])), Verdict::Unchanged);
+        assert_eq!(path_set(&[1, 2, 3], Some(&[1, 2, 3, 4])), Verdict::Reached);
+        assert_eq!(path_set(&[1, 2, 3], None), Verdict::Diverged);
+    }
+
+    #[test]
+    fn c12_an_assignment_met_by_count_before_the_post_is_not_verified() {
+        use std::collections::{BTreeMap, BTreeSet};
+        // order 70 held 12 entries, 2 of them unmatched; 2 divisions (5, 6) are assigned: the count reads 12 at
+        // once, but neither division is on the order: not applied
+        let want = BTreeMap::from([(70, BTreeSet::from([5u64, 6]))]);
+        let moved = BTreeSet::from([5u64, 6]);
+        let before = BTreeMap::from([(70, (10u64..22).collect::<BTreeSet<u64>>())]);
+        assert_eq!(
+            assigned(&want, &moved, &before, false).0,
+            Some(Verdict::Unchanged)
+        );
+        let half = BTreeMap::from([(70, BTreeSet::from([5u64, 10, 11]))]);
+        assert_eq!(assigned(&want, &moved, &half, true).0, None);
+        assert_eq!(
+            assigned(&want, &moved, &half, false).0,
+            Some(Verdict::Diverged)
+        );
+        let both = BTreeMap::from([(70, BTreeSet::from([5u64, 6, 10]))]);
+        assert_eq!(
+            assigned(&want, &moved, &both, false).0,
+            Some(Verdict::Reached)
+        );
+        // a distribution's share standing there counts for Reached, never as a move
+        let want = BTreeMap::from([(70, BTreeSet::from([1u64, 5]))]);
+        let moved = BTreeSet::from([5u64]);
+        let stood = BTreeMap::from([(70, BTreeSet::from([1u64]))]);
+        assert_eq!(
+            assigned(&want, &moved, &stood, false).0,
+            Some(Verdict::Unchanged)
+        );
+    }
+
     use super::*;
 
     fn verified(o: &Outcome) -> bool {
@@ -325,6 +450,7 @@ mod tests {
             include_str!("airact.rs"),
             include_str!("settle.rs"),
             include_str!("peace.rs"),
+            include_str!("diplomacy.rs"),
         ]
         .concat();
         for (tool, test) in REPLAYED {

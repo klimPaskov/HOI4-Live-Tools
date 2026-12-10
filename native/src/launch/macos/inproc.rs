@@ -315,6 +315,38 @@ pub(super) enum Routed {
     Gui,
 }
 
+/// review 1210 S1-5: a channel error after the request may have reached the module (written, or its reply not read):
+/// the post may have run, so the mouse path must not act again; only errors before the send (token, connect, no
+/// connection, a request that could not be built) leave the mouse free.
+pub(super) fn maybe_sent(e: &crate::error::Error) -> bool {
+    e.code == "inproc_channel"
+        && ["write:", "read:", "reply"]
+            .iter()
+            .any(|p| e.message.starts_with(p))
+}
+
+/// review 1210 S1-5: the answer when the request may have been posted but no reply says so: Done (the settle reads
+/// the game and judges), never the mouse with the whole request again.
+pub(super) fn uncertain_post(e: &crate::error::Error) -> Routed {
+    Routed::Done(serde_json::json!({"backend":"inprocess","posted":"unknown",
+        "transport_error":e.message,"note":"the request may have been posted: the read-back judges, nothing is re-sent by the mouse"}))
+}
+
+/// review 1210 S1-5 (the same class in every family): a post's channel error: Gui only when nothing was sent.
+pub(super) fn after_error(e: &crate::error::Error) -> Routed {
+    if maybe_sent(e) {
+        uncertain_post(e)
+    } else {
+        Routed::Gui
+    }
+}
+
+/// review 1210 S1-5: some objects posted, not all: Done with the reply (the settle judges the whole); the mouse is
+/// free only when nothing was posted.
+pub(super) fn partly_posted(reply: &Value) -> bool {
+    reply["posted"].as_i64().is_some_and(|n| n > 0)
+}
+
 /// The game's own "can do" check refused every object and nothing was posted: the change is not legal now (for
 /// example a production line whose factories would pass its cap, or no free dockyard). Any other refusal (not own,
 /// not a live object, the policy, the main thread did not run the job) is the module's and the GUI path decides.

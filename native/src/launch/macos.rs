@@ -5771,11 +5771,10 @@ impl MacClock {
                             }
                         }
                     }
-                    let pp_before = decisions::political_power(process).ok();
                     match inproc_diplomacy::act(ch, op, idx) {
                         inproc::Routed::Done(body) => {
                             sent.set(true);
-                            // read-back: the relation the action makes, or political power spent, within 3 s
+                            // read-back: the relation the action makes, within 3 s
                             let deadline =
                                 std::time::Instant::now() + std::time::Duration::from_secs(3);
                             loop {
@@ -5788,9 +5787,10 @@ impl MacClock {
                                     &snap,
                                     false,
                                 ) == settle::Verdict::Reached;
-                                let pp_spent = matches!((pp_before, decisions::political_power(process).ok()), (Some(a), Some(b)) if b < a);
-                                if reached || pp_spent || std::time::Instant::now() >= deadline {
-                                    proven.set(reached || pp_spent);
+                                // c9 round 30: a political-power fall is no proof (any concurrent spend falls
+                                // too and the action's own cost is not read); only the relation the action makes
+                                if reached || std::time::Instant::now() >= deadline {
+                                    proven.set(reached);
                                     break;
                                 }
                                 crate::phase::sleep(std::time::Duration::from_millis(80));
@@ -5822,7 +5822,7 @@ impl MacClock {
                     None => return Err(Error::new("invalid_state", "No plan for this dispatch")),
                 };
                 let proof = diplomacy::execute(process, keys, plan, kind, &states, &sent)?;
-                proven.set(proof.rows_changed || proof.pp_spent || proof.relation);
+                proven.set(diplomacy::proven(&proof));
                 *dialog.borrow_mut() = proof.dialog;
                 Ok(())
             };
@@ -7505,6 +7505,9 @@ impl MacClock {
                     && mission_reach["range_unknown"]
                         .as_array()
                         .is_some_and(Vec::is_empty)
+                    && mission_reach["within_bonus_bound"]
+                        .as_array()
+                        .is_some_and(Vec::is_empty)
                 {
                     return Err(out_of_range_error(*region, mission_reach));
                 }
@@ -9182,6 +9185,8 @@ impl MacClock {
                 self.keys.preflight()?;
             }
             let mut inproc_reply = Value::Null;
+            // review 1210 S1-2: the in-process post's instant (an unchanged plan right after it is not yet a verdict)
+            let ip_posted: std::cell::Cell<Option<std::time::Instant>> = std::cell::Cell::new(None);
             let kind = if fallback {
                 "army_fallback"
             } else {
@@ -9207,7 +9212,10 @@ impl MacClock {
                 Ok(if retry {
                     journal::Outcome::Diverged(detail)
                 } else {
-                    settle::order_growth(before, now).outcome(detail)
+                    settle::after_post(
+                        ip_posted.get(),
+                        settle::order_growth(before, now).outcome(detail),
+                    )
                 })
             };
             let mut dispatch = || {
@@ -9239,6 +9247,7 @@ impl MacClock {
                         ));
                     }
                     inproc_reply = reply;
+                    ip_posted.set(Some(std::time::Instant::now()));
                     return Ok(());
                 }
                 if let Some(ch) = holds_route.as_mut() {
@@ -9257,6 +9266,7 @@ impl MacClock {
                     match routed {
                         inproc::Routed::Done(v) => {
                             inproc_reply = v;
+                            ip_posted.set(Some(std::time::Instant::now()));
                             return Ok(());
                         }
                         inproc::Routed::Refused(what) => return Err(inproc::refused_error(&what)),
@@ -9565,7 +9575,9 @@ impl MacClock {
                 spearhead,
             });
             let keys = &self.keys;
-            let mut settle = || {
+            // review 1210 S1-2: the in-process post's instant (an unchanged plan right after it is not yet a verdict)
+            let ip_posted: std::cell::Cell<Option<std::time::Instant>> = std::cell::Cell::new(None);
+            let settle_read = || {
                 let now = nodes()?;
                 // the plan read back from the game: the new line's target states and width
                 let plan = read_plan();
@@ -9622,6 +9634,7 @@ impl MacClock {
                     settle::order_growth(before, now).outcome(detail)
                 })
             };
+            let mut settle = || settle_read().map(|o| settle::after_post(ip_posted.get(), o));
             let mut dispatch = || {
                 authority.authorize(token, &epoch)?;
                 if let (Some(ch), Some(line)) = (inproc_route.as_mut(), target.as_ref()) {
@@ -9634,6 +9647,7 @@ impl MacClock {
                         replace_order,
                         spearhead,
                     )?;
+                    ip_posted.set(Some(std::time::Instant::now()));
                     return Ok(());
                 }
                 match &across {
@@ -9815,10 +9829,15 @@ impl MacClock {
                         ),
                     ));
                 }
-                let count = || -> Result<(usize, usize)> {
+                // review 1210 S2-3: per division, so the verdict counts only those not already there or on the way
+                let placed = || -> Result<(std::collections::BTreeSet<String>, std::collections::BTreeSet<String>)> {
                     let headings = ui::read(process, armies::division_headings)?;
                     let at = ui::read(process, armies::division_provinces)?;
-                    let on_way = ids.iter().filter(|d| headings.get(*d) == Some(&p)).count();
+                    let on_way = ids
+                        .iter()
+                        .filter(|d| headings.get(*d) == Some(&p))
+                        .cloned()
+                        .collect();
                     // standing there and not marching away (live 115, 28 Nov 2026)
                     let there = ids
                         .iter()
@@ -9826,20 +9845,29 @@ impl MacClock {
                             at.get(*d).copied().flatten() == Some(p)
                                 && headings.get(*d).is_none_or(|h| *h == 0 || *h == p)
                         })
-                        .count();
+                        .cloned()
+                        .collect();
                     Ok((on_way, there))
                 };
+                let count = || -> Result<(usize, usize)> {
+                    let (a, b) = placed()?;
+                    Ok((a.len(), b.len()))
+                };
+                let before_placed: std::collections::BTreeSet<String> = placed()
+                    .map(|(a, b)| a.union(&b).cloned().collect())
+                    .unwrap_or_default();
                 let retry = actions.receipt_exists(id);
                 // live round 22 (w23l3): a standing order (area defence, front) walks a division it holds back to its
                 // place when the move ends; hold takes the named divisions off their orders first, as the plan
                 // bar's unassign does (orders2.unassign, the UI's flags: not out of the army, the army group's
                 // orders too), read back: plan_order 0
-                let unassigned = if hold && !retry {
-                    authority.authorize(token, &epoch)?;
-                    Some(unassign_divisions(process, army, ids)?)
-                } else {
-                    None
-                };
+                // review 1210 S2-4: the unassign is part of the action: it runs in dispatch, after the intent record
+                let unassigned: std::cell::RefCell<Option<Value>> = std::cell::RefCell::new(None);
+                let still_held = hold
+                    && !retry
+                    && ui::read(process, armies::division_orders)
+                        .map(|o| !held_by_order(ids, &o).is_empty())
+                        .unwrap_or(true);
                 let mut action = json!({"kind":"army_move","army":army,"state_id":state,
                     "province_id":p,"divisions":ids});
                 if hold {
@@ -9850,16 +9878,17 @@ impl MacClock {
                 let had_route = move_route.is_some();
                 if !retry {
                     let (on_way, there) = count().unwrap_or((0, 0));
-                    if on_way + there >= ids.len() {
+                    if on_way + there >= ids.len() && !still_held {
                         // live F38 (w19b): a re-send to divisions already marching there is a no-op, said so
                         let headings =
                             ui::read(process, armies::division_headings).unwrap_or_default();
-                        let mut answer =
-                            already_ordered(action, army, ids, (on_way, there), &headings);
-                        if let Some(u) = &unassigned {
-                            answer["unassigned"] = u.clone();
-                        }
-                        return Ok(answer);
+                        return Ok(already_ordered(
+                            action,
+                            army,
+                            ids,
+                            (on_way, there),
+                            &headings,
+                        ));
                     }
                     if !had_route {
                         self.keys.preflight()?;
@@ -9867,7 +9896,8 @@ impl MacClock {
                 }
                 let keys = &self.keys;
                 let mut settle = || {
-                    let (on_way, there) = count()?;
+                    let (way_ids, there_ids) = placed()?;
+                    let (on_way, there) = (way_ids.len(), there_ids.len());
                     let mut detail = json!({"army":army,"state_id":state,"province_id":p,
                         "divisions":ids.len(),"divisions_heading":on_way,"divisions_there":there});
                     // live F38 (w19b): a move that did not take names each division left behind and why
@@ -9879,18 +9909,27 @@ impl MacClock {
                         detail["not_moved"] = not_moved(ids, p, &headings, &at, orders.as_ref());
                     }
                     // Most of them on the way counts: a division that takes no order is reported
-                    // in the counts and does not hold the others back.
-                    Ok(if (on_way + there) * 2 >= ids.len() && on_way + there > 0 {
-                        journal::Outcome::Reached(detail)
-                    } else if retry {
-                        journal::Outcome::Diverged(detail)
-                    } else {
-                        journal::Outcome::Unchanged(detail)
+                    // in the counts and does not hold the others back. review 1210 S2-3: only the
+                    // divisions sent by this call count (one already marching there proves nothing).
+                    let sent = ids.iter().filter(|d| !before_placed.contains(*d));
+                    let (sent_n, moved_n) = sent.fold((0, 0), |(n, m), d| {
+                        (
+                            n + 1,
+                            m + usize::from(way_ids.contains(d) || there_ids.contains(d)),
+                        )
+                    });
+                    Ok(match readback::moved(sent_n, moved_n) {
+                        settle::Verdict::Reached => journal::Outcome::Reached(detail),
+                        _ if retry => journal::Outcome::Diverged(detail),
+                        v => v.outcome(detail),
                     })
                 };
                 let mut move_reply = None;
                 let mut dispatch = || {
                     authority.authorize(token, &epoch)?;
+                    if still_held {
+                        *unassigned.borrow_mut() = Some(unassign_divisions(process, army, ids)?);
+                    }
                     let at = ui::read(process, armies::division_provinces).unwrap_or_default();
                     let away = ui::read(process, armies::division_headings).unwrap_or_default();
                     let pending: Vec<String> = ids
@@ -9927,7 +9966,7 @@ impl MacClock {
                 };
                 let receipt = actions.execute(id, &epoch, action, &mut settle, &mut dispatch)?;
                 let mut answer = with_inproc(receipt, move_reply);
-                if let Some(u) = unassigned {
+                if let Some(u) = unassigned.into_inner() {
                     answer["unassigned"] = u;
                 }
                 return Ok(answer);
@@ -10144,32 +10183,36 @@ impl MacClock {
                 let retry = actions.receipt_exists(id);
                 let action =
                     json!({"kind":"army_plan","army":army,"assign":assign,"distribute":distribute});
-                let expected: std::cell::RefCell<BTreeMap<i32, usize>> =
+                let expected: std::cell::RefCell<BTreeMap<i32, std::collections::BTreeSet<u64>>> =
                     std::cell::RefCell::new(BTreeMap::new());
                 let report: std::cell::RefCell<Value> = std::cell::RefCell::new(Value::Null);
-                let mut settle = || {
-                    let now = ui::read(process, |r, i| armies::order_divisions(r, i, army))?;
+                let moved: std::cell::RefCell<std::collections::BTreeSet<u64>> =
+                    std::cell::RefCell::new(std::collections::BTreeSet::new());
+                // review 1210 S1-2: the in-process post's instant (an unchanged plan right after it is not yet a verdict)
+                let ip_posted: std::cell::Cell<Option<std::time::Instant>> =
+                    std::cell::Cell::new(None);
+                let settle_read = || {
+                    let counts = ui::read(process, |r, i| armies::order_divisions(r, i, army))?;
+                    let now = ui::read(process, |r, i| armies::order_division_set(r, i, army))?;
                     let want = expected.borrow();
-                    let short: Vec<Value> = want
-                        .iter()
-                        .filter(|(o, n)| now.get(*o).copied().unwrap_or(0) < **n)
-                        .map(|(o, n)| json!({"order":o,"wanted":n,"read":now.get(o)}))
-                        .collect();
+                    let early = ip_posted
+                        .get()
+                        .is_some_and(|t| t.elapsed() < inproc::IPC_SETTLE);
+                    let (verdict, short) = readback::assigned(&want, &moved.borrow(), &now, early);
                     let detail = json!({"army":army,
-                        "divisions_per_order":serde_json::to_value(&now).unwrap_or_default(),
-                        "wanted":serde_json::to_value(&*want).unwrap_or_default(),
+                        "divisions_per_order":serde_json::to_value(&counts).unwrap_or_default(),
+                        "wanted":want.iter().map(|(o, s)| (o.to_string(), s.len())).collect::<BTreeMap<_, _>>(),
                         "short":short,"in_process":report.borrow().clone()});
-                    Ok(if retry {
-                        journal::Outcome::Diverged(detail)
-                    } else if !want.is_empty() && short.is_empty() {
-                        journal::Outcome::Reached(detail)
-                    } else {
-                        journal::Outcome::Unchanged(detail)
+                    Ok(match verdict {
+                        _ if retry => journal::Outcome::Diverged(detail),
+                        Some(v) => v.outcome(detail),
+                        None => journal::Outcome::Unknown,
                     })
                 };
+                let mut settle = || settle_read().map(|o| settle::after_post(ip_posted.get(), o));
                 let mut dispatch = || {
                     authority.authorize(token, &epoch)?;
-                    let (rep, want) = match &parsed {
+                    let (rep, want, moving) = match &parsed {
                         PlanAssign::Order {
                             order,
                             divisions,
@@ -10189,6 +10232,8 @@ impl MacClock {
                     };
                     *report.borrow_mut() = rep;
                     *expected.borrow_mut() = want;
+                    *moved.borrow_mut() = moving;
+                    ip_posted.set(Some(std::time::Instant::now()));
                     Ok(())
                 };
                 let receipt = actions.execute(id, &epoch, action, &mut settle, &mut dispatch)?;
@@ -10417,7 +10462,9 @@ impl MacClock {
             }
             let action = json!({"kind":"army_plan","army":army,"execute":run});
             let module_reply: std::cell::RefCell<Value> = std::cell::RefCell::new(Value::Null);
-            let mut settle = || {
+            // review 1210 S1-2: the in-process post's instant (an unchanged plan right after it is not yet a verdict)
+            let ip_posted: std::cell::Cell<Option<std::time::Instant>> = std::cell::Cell::new(None);
+            let settle_read = || {
                 let now = state()?;
                 let unexecuted = if now == run { idle()? } else { Vec::new() };
                 // live F30: an order holding no divisions is started by no button: it does not hold the execute back;
@@ -10432,10 +10479,12 @@ impl MacClock {
                     journal::Outcome::Unchanged(detail)
                 })
             };
+            let mut settle = || settle_read().map(|o| settle::after_post(ip_posted.get(), o));
             let mut dispatch = || {
                 authority.authorize(token, &epoch)?;
                 if let Some(ch) = exec_route.as_mut() {
                     let reply = execute_in_process(process, ch, army, run)?;
+                    ip_posted.set(Some(std::time::Instant::now()));
                     *module_reply.borrow_mut() = reply;
                     return Ok(());
                 }
@@ -10645,11 +10694,37 @@ impl MacClock {
             let cut: std::cell::RefCell<Option<Value>> = std::cell::RefCell::new(None);
             // the coverage goes in the receipt itself too (o96a, 28 Nov 2026: read in the receipt, not found)
             let covered: std::cell::RefCell<Option<Value>> = std::cell::RefCell::new(None);
-            let mut settle = || {
+            // review 1210 S1-2: the in-process post's instant (an unchanged plan right after it is not yet a verdict)
+            let ip_posted: std::cell::Cell<Option<std::time::Instant>> = std::cell::Cell::new(None);
+            let settle_read = || {
                 let now = orders()?;
                 let mut detail = json!({"army":army,"orders":now.len(),"order_ids":now});
                 if let Some(c) = covered.borrow().as_ref() {
                     detail["coverage"] = c.clone();
+                }
+                // review 1210 S2-1: a new path for an existing (non-root) order keeps its id: read by its own line
+                let set_path = covered.borrow().as_ref().and_then(|c| {
+                    let sp = &c["set_path"];
+                    let order = i32::try_from(sp["order"].as_i64()?).ok()?;
+                    let before: Vec<i32> = sp["before"]
+                        .as_array()?
+                        .iter()
+                        .filter_map(|v| v.as_i64().and_then(|v| i32::try_from(v).ok()))
+                        .collect();
+                    Some((order, before))
+                });
+                if let Some((order, before_line)) = set_path {
+                    let line = ui::read(process, |r, i| {
+                        let g = armies::group_address(r, i, army)?;
+                        armies::orders::group_orders(r, i, g)
+                    })
+                    .map(|nodes| inproc_orders::order_line(&nodes, order))?;
+                    detail["line_after"] = json!(line);
+                    return Ok(if retry {
+                        journal::Outcome::Diverged(detail)
+                    } else {
+                        readback::path_set(&before_line, line.as_deref()).outcome(detail)
+                    });
                 }
                 // 06:53: verified by the new order holding exactly the named divisions, every old order standing
                 if let (Some(ids), Some(was)) = (only_ids.as_ref(), partial_before.as_ref()) {
@@ -10710,11 +10785,14 @@ impl MacClock {
                     settle::order_ids_growth(&before, &now).outcome(detail)
                 })
             };
+            let mut settle = || settle_read().map(|o| settle::after_post(ip_posted.get(), o));
             let mut inproc_route = inproc_route;
             let mut inproc_reply = Value::Null;
             let mut dispatch = || {
                 authority.authorize(token, &epoch)?;
                 if let (Some(ch), Some(st)) = (inproc_route.as_mut(), stated.as_ref()) {
+                    // set before the call: an error after the module posted still leaves a root coming
+                    ip_posted.set(Some(std::time::Instant::now()));
                     inproc_reply = front_in_process(process, ch, army, st, only_ptrs.as_deref())?;
                     let c = &inproc_reply["coverage"];
                     *covered.borrow_mut() = Some(c.clone());
@@ -12438,9 +12516,10 @@ fn unassign_divisions(process: &dyn Process, army: &str, ids: &[String]) -> Resu
             || start.elapsed() > std::time::Duration::from_secs(3)
         {
             if !report["still_held"].as_array().is_some_and(Vec::is_empty) {
+                // review 1210 S2-4: posted, not yet seen: the unassign may still run on a later frame
                 return Err(Error::new(
-                    "unassign_not_applied",
-                    "the unassign was posted but an order still holds divisions after 3 s; nothing was moved",
+                    "unassign_not_seen",
+                    "the unassign was posted and an order still holds divisions after 3 s (it may still run); no move was sent",
                 )
                 .with_data(report));
             }
@@ -12939,11 +13018,14 @@ fn front_reach_refusal(process: &dyn Process, army: &str, state: i32) -> Option<
         let (own, passage) = diplomacy_state::passage_tags(r, i)?;
         let mut tags: HashMap<i32, String> = HashMap::new();
         let mut cache: HashMap<i32, Option<String>> = HashMap::new();
+        // review 1210 S2-6: a controller read that fails is not impassable ground: it voids the refusal
+        let faulted = std::cell::Cell::new(false);
         let mut controller = |p: i32| -> Option<String> {
             if let Some(c) = cache.get(&p) {
                 return c.clone();
             }
             let c = states::province_controller_id(r, i, p)
+                .map_err(|_| faulted.set(true))
                 .ok()
                 .flatten()
                 .and_then(|t| {
@@ -12978,6 +13060,9 @@ fn front_reach_refusal(process: &dyn Process, army: &str, state: i32) -> Option<
         }
         let near =
             reach::reachable_border_states(&start, &w, &enemy, &state_of, &far, 5, &mut controller);
+        if faulted.get() {
+            return Ok(None);
+        }
         Ok(Some(cannot_reach_error(army, state, &enemy, &near, row)))
     })
     .ok()
@@ -13447,6 +13532,7 @@ fn construction_order_in_process(
 /// `front`, split 0. engineer 95: it carries `divisions` (its share), never the whole group: the game puts every
 /// division a root is given on that root, so a second root given all of them empties the first (ctl92a, 28 Nov 2026:
 /// Holland's root 0 divisions, Belgium's 68). Returns the new root's id (the top order not there before) and the reply.
+#[allow(clippy::too_many_arguments)]
 fn new_root_in_process(
     ch: &mut inproc::Channel,
     group: u64,
@@ -13455,11 +13541,8 @@ fn new_root_in_process(
     range: (i64, i64),
     divisions: &[u64],
     split: bool,
+    known: &mut std::collections::BTreeSet<i32>,
 ) -> Result<(i32, Value)> {
-    let before: std::collections::BTreeSet<i32> = inproc_orders::root_rows(&ch.orders_tree(group)?)
-        .iter()
-        .map(|r| r.id)
-        .collect();
     let req = inproc_orders::request2(
         "orders2.new_root",
         group,
@@ -13484,17 +13567,41 @@ fn new_root_in_process(
             ),
         ));
     }
-    let root = inproc_orders::root_rows(&ch.orders_tree(group)?)
+    // review 1210 S1-3: the game runs the root on a later frame: the module's own read-back (a root bound to this
+    // front section that was not there before) first, else the tree polled until a top id appears that no earlier
+    // read or piece of this call holds
+    let module_root = reply["root_id"].as_i64().map(|r| r as i32);
+    let start = std::time::Instant::now();
+    let root = loop {
+        let ids: Vec<i32> = if module_root.is_some_and(|r| !known.contains(&r)) {
+            Vec::new()
+        } else {
+            inproc_orders::root_rows(&ch.orders_tree(group)?)
+                .iter()
+                .map(|r| r.id)
+                .collect()
+        };
+        if let Some(r) = inproc_orders::pick_new_root(module_root, &ids, known) {
+            break r;
+        }
+        if start.elapsed() >= inproc::IPC_SETTLE {
+            return Err(Error::new(
+                "inproc_unverified",
+                "the root was posted; no new top order read back within the settle time (it may still come: read the plan before drawing again)",
+            ));
+        }
+        crate::phase::sleep(std::time::Duration::from_millis(30));
+    };
+    known.insert(root);
+    Ok((root, reply))
+}
+
+/// review 1210 S1-3: the ids of the group's top plan roots now.
+fn top_ids(ch: &mut inproc::Channel, group: u64) -> Result<std::collections::BTreeSet<i32>> {
+    Ok(inproc_orders::root_rows(&ch.orders_tree(group)?)
         .iter()
         .map(|r| r.id)
-        .find(|id| !before.contains(id))
-        .ok_or_else(|| {
-            Error::new(
-                "inproc_unverified",
-                "the root was posted but no new top order reads back",
-            )
-        })?;
-    Ok((root, reply))
+        .collect())
 }
 
 /// engineer 95: the group's divisions over `targets` (front lines as provinces) by `weights`, by place: each target
@@ -13528,19 +13635,25 @@ fn shares_by_place(
 /// not compare equal to them (o96a, 28 Nov 2026), so a front's own divisions read as none of its own.
 fn group_tree(process: &dyn Process, ch: &mut inproc::Channel, group: u64) -> Result<Value> {
     let mut tree = ch.orders_tree(group)?;
-    // the module's reference handle offset (stage2.common.handle_off: 8 on 1.20.1.0)
+    // the module's reference handle offset (stage2.common.handle_off: 8 on 1.20.1.0); review 1210 S3-4: a hello
+    // without it is an unresolved binding, never the 1.20.1 value
     let handle_off = ch.hello["stage2"]["common"]["handle_off"]
         .as_u64()
-        .unwrap_or(8);
-    let group_divs = ui::read(process, |r, i| {
+        .ok_or_else(|| {
+            Error::new(
+                "binding_unresolved",
+                "the module's hello names no stage2.common.handle_off: divisions cannot be matched on this build",
+            )
+        })?;
+    let (group_divs, entry) = ui::read(process, |r, i| {
         let mut out = Vec::new();
         for d in armies::group_division_ptrs(r, i, group)? {
             out.push((d, r.u64(d + handle_off).unwrap_or(0)));
         }
-        Ok(out)
+        Ok((out, armies::orders::order_entry_offset(r)?))
     })?;
     let values = inproc_orders::tree_division_values(&tree);
-    let matched = inproc_orders::match_divisions(&values, &group_divs);
+    let matched = inproc_orders::match_divisions(&values, &group_divs, entry);
     inproc_orders::translate_divisions(&mut tree, &matched);
     tree["division_match"] = json!({"values": values.len(), "matched": matched.len()});
     Ok(tree)
@@ -13592,13 +13705,20 @@ fn assign_in_process(
 /// else the front's length in provinces) and by place; every front that has a line gets at least one while there
 /// are as many divisions as fronts. Each front's new divisions go to its one offensive when it has one (the attack
 /// carries them), else to the front. Returns the report and the divisions each order must hold after it.
+/// review 1210 S1-4: an assignment's report, the divisions each order must hold after it, and the ones moved in.
+type Assigned = (
+    Value,
+    BTreeMap<i32, std::collections::BTreeSet<u64>>,
+    std::collections::BTreeSet<u64>,
+);
+
 fn distribute_in_process(
     process: &dyn Process,
     ch: &mut inproc::Channel,
     army: &str,
     dir: &std::path::Path,
     weights: &BTreeMap<i32, f64>,
-) -> Result<(Value, BTreeMap<i32, usize>)> {
+) -> Result<Assigned> {
     let group = ui::read(process, |r, i| armies::group_address(r, i, army))?;
     let tree = group_tree(process, ch, group)?;
     let roots = inproc_orders::root_rows(&tree);
@@ -13627,6 +13747,7 @@ fn distribute_in_process(
     let shares = shares_by_place(process, dir, group, &targets, &w, &holder)?;
     let mut rows = Vec::new();
     let mut want = BTreeMap::new();
+    let mut moved = std::collections::BTreeSet::new();
     for (t, r) in roots.iter().enumerate() {
         let has = r.all_divisions();
         let to = r.assign_order();
@@ -13645,8 +13766,16 @@ fn distribute_in_process(
             .filter(|d| !has.contains(d))
             .collect();
         let reply = assign_in_process(ch, group, to, &moving)?;
-        let stays = shares[t].iter().filter(|d| on_order.contains(d)).count();
-        want.insert(to, stays + moving.len());
+        // review 1210 S1-4: the order must hold these divisions themselves (its share standing there and the
+        // ones moved in), never a count that can be met before anything was posted
+        let mut must: std::collections::BTreeSet<u64> = shares[t]
+            .iter()
+            .copied()
+            .filter(|d| on_order.contains(d))
+            .collect();
+        must.extend(moving.iter().copied());
+        moved.extend(moving.iter().copied());
+        want.insert(to, must);
         rows.push(
             json!({"front":r.id,"order":to,"provinces":r.provinces.len(),"weight":w[t],
             "share":shares[t].len(),"held_before":has.len(),"moved_in":moving.len(),"reply":reply}),
@@ -13655,6 +13784,7 @@ fn distribute_in_process(
     Ok((
         json!({"fronts":rows,"division_match":tree["division_match"]}),
         want,
+        moved,
     ))
 }
 
@@ -13668,7 +13798,7 @@ fn assign_order_in_process(
     order: i32,
     listed: Option<&[String]>,
     count: Option<usize>,
-) -> Result<(Value, BTreeMap<i32, usize>)> {
+) -> Result<Assigned> {
     let group = ui::read(process, |r, i| armies::group_address(r, i, army))?;
     let tree = group_tree(process, ch, group)?;
     let (line, on) = inproc_orders::order_row(&tree, order).ok_or_else(|| {
@@ -13712,11 +13842,13 @@ fn assign_order_in_process(
         }
     };
     let reply = assign_in_process(ch, group, order, &divisions)?;
-    let want = BTreeMap::from([(order, on.len() + divisions.len())]);
+    // review 1210 S1-4: the divisions moved in, by identity
+    let want = BTreeMap::from([(order, divisions.iter().copied().collect())]);
     Ok((
         json!({"order":order,"held_before":on.len(),"moved_in":divisions.len(),"reply":reply,
                "division_match":tree["division_match"]}),
         want,
+        divisions.iter().copied().collect(),
     ))
 }
 
@@ -13841,7 +13973,7 @@ fn front_in_process(
     };
     let ids = inproc_orders::all_ids(&nodes);
     let mut replies = Vec::new();
-    let mut coverage = Value::Null;
+    let coverage;
     if let Some(order) = st.replace {
         if !ids.contains(&order) {
             return Err(Error::new(
@@ -13863,8 +13995,13 @@ fn front_in_process(
         // one path per order: the longest stretch of the stated border (an against border may
         // come in several stretches; the first one read was not always the main one)
         let path = chains.iter().max_by_key(|c| c.len()).unwrap_or(&chains[0]);
-        let req = inproc_orders::request("orders.set_path", group, order, path, None, None)?;
+        // review 1210 S2-1: an arrow's own path is re-derived by the game: the line goes to its target line (as the
+        // offensive does); the settle compares that order's line before and after (its id never grows)
+        let to = inproc_orders::path_target(&nodes, order);
+        let line_before = inproc_orders::order_line(&nodes, to).unwrap_or_default();
+        let req = inproc_orders::request("orders.set_path", group, to, path, None, None)?;
         replies.push(ch.orders_post(req)?);
+        coverage = json!({"set_path":{"order":to,"asked_order":order,"before":line_before}});
     } else {
         // engineer 89 (s89a/s89b, 27 Nov): COrderNewFrontCommand is the OFFENSIVE (an arrow and its target line in
         // enemy land under the parent front; the game drops every own province), so a front line by command is a plan
@@ -13937,7 +14074,9 @@ fn front_in_process(
                 &inproc_orders::section_provinces(&fronts, *addr, *sec),
                 provs,
             );
-            let (root, reply) = new_root_in_process(ch, group, *addr, *sec, range, only, false)?;
+            let mut known = top_ids(ch, group)?;
+            let (root, reply) =
+                new_root_in_process(ch, group, *addr, *sec, range, only, false, &mut known)?;
             replies.push(reply);
             let left: Vec<usize> = (0..pieces.len()).filter(|i| *i != k).collect();
             coverage = json!({"asked": chains.iter().map(Vec::len).sum::<usize>(), "uncovered": uncovered,
@@ -13968,6 +14107,9 @@ fn front_in_process(
         let weights: Vec<f64> = targets.iter().map(|t| (t.len() as f64).max(1.0)).collect();
         let shares = shares_by_place(process, &dir, group, &targets, &weights, &holder)?;
         let mut made = Vec::new();
+        // review 1210 S1-3: the ids before, read once for every piece (a root of piece k-1 that appears only after
+        // piece k was posted is never taken for piece k's)
+        let mut known = top_ids(ch, group)?;
         for (k, (addr, sec, provs)) in pieces.iter().enumerate() {
             let share = &shares[roots.len() + k];
             // F62 (w27b: root 67 for the border with 61 ran over 62, 64, 59, 58): the root spans the stated piece of
@@ -13976,7 +14118,22 @@ fn front_in_process(
                 &inproc_orders::section_provinces(&fronts, *addr, *sec),
                 provs,
             );
-            let (root, reply) = new_root_in_process(ch, group, *addr, *sec, range, share, split)?;
+            let (root, reply) =
+                new_root_in_process(ch, group, *addr, *sec, range, share, split, &mut known)
+                    .map_err(|e| {
+                        if made.is_empty() {
+                            e
+                        } else {
+                            // pieces already posted are named, never hidden behind a bare error
+                            Error::new(
+                                e.code,
+                                format!(
+                                    "{} (roots already made by this call: {made:?})",
+                                    e.message
+                                ),
+                            )
+                        }
+                    })?;
             made.push(
                 json!({"root":root,"section":sec,"provinces":provs.len(),"divisions":share.len()}),
             );

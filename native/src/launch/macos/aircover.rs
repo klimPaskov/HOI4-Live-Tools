@@ -136,6 +136,11 @@ pub(super) fn wing_row(
 /// A wing within this factor of its design range of a region counts as reaching it (range bonuses are not read).
 pub(super) const RANGE_SLACK: f64 = 1.1;
 
+/// review 1210 S2-6: the stated upper bound of range bonuses the reach does not read (MIO traits, doctrines, country
+/// modifiers): a wing beyond RANGE_SLACK but within this factor may still reach, so the mission is not refused before
+/// input for it; the game's own region check answers.
+pub(super) const RANGE_BONUS_BOUND: f64 = 1.5;
+
 /// One wing as the mission reach sees it: name, its base province, its air range (km).
 pub(super) struct ReachWing<'a> {
     pub name: &'a str,
@@ -167,6 +172,7 @@ pub(super) fn mission_reach(
     let mut in_range = Vec::new();
     let mut out = Vec::new();
     let mut unknown = Vec::new();
+    let mut maybe = Vec::new();
     let rows: Vec<Value> = wings
         .iter()
         .map(|w| {
@@ -177,7 +183,12 @@ pub(super) fn mission_reach(
             // range, so the read never refuses what the game would accept
             match (nearest, w.range_km) {
                 (Some(d), Some(r)) if d <= r * RANGE_SLACK => in_range.push(w.name),
-                (Some(_), Some(_)) => out.push(w),
+                (Some(d), Some(r)) => {
+                    if d <= r * RANGE_BONUS_BOUND {
+                        maybe.push(w.name);
+                    }
+                    out.push(w)
+                }
                 _ => unknown.push(w.name),
             }
             json!({"wing": w.name, "base_state": w.base_state, "range_km": w.range_km, "coverage": share,
@@ -232,6 +243,7 @@ pub(super) fn mission_reach(
         "in_range": in_range,
         "out_of_range": out.iter().map(|w| w.name).collect::<Vec<_>>(),
         "range_unknown": unknown,
+        "within_bonus_bound": maybe,
         "rebase_to": rebase.into_iter().map(|r| r.1).take(5).collect::<Vec<_>>(),
         "rebase_full": full_bases.into_iter().map(|r| r.1).take(5).collect::<Vec<_>>(),
         "rebase_none": none_why,
@@ -352,6 +364,8 @@ mod reach_tests {
         assert_eq!(v["in_range"], json!(["near"]));
         assert_eq!(v["out_of_range"], json!(["far"]));
         assert_eq!(v["range_unknown"], json!(["blind"]));
+        // review 1210 S2-6: 1000 km against 300 is beyond any bonus bound: no "may reach"
+        assert_eq!(v["within_bonus_bound"], json!([]));
         assert_eq!(v["wings"][1]["nearest_km"], json!(1000.0));
         assert_eq!(v["rebase_to"][0]["state_id"], json!(6));
         assert_eq!(v["rebase_to"][0]["covers"], json!(["far"]));

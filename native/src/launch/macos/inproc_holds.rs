@@ -38,9 +38,11 @@ pub(super) fn area(ch: &mut Channel, group: u64, states: &[i32]) -> Routed {
     let Some((first, rest)) = states.split_first() else {
         return Routed::Gui;
     };
-    let reply = match area_request(group, 0, &[*first]).and_then(|r| ch.post_raw(r)) {
-        Ok(r) => r,
-        Err(_) => return Routed::Gui,
+    let reply = match area_request(group, 0, &[*first]).map(|r| ch.post_raw(r)) {
+        Ok(Ok(r)) => r,
+        // review 1210 S1-5: a lost reply may hide a posted order: the read-back judges, no second order by mouse
+        Ok(Err(e)) if super::inproc::maybe_sent(&e) => return super::inproc::uncertain_post(&e),
+        _ => return Routed::Gui,
     };
     let first_reply = match routed(reply, "an area-defence order over this state") {
         Routed::Done(v) => v,
@@ -89,9 +91,10 @@ pub(super) fn area_into(ch: &mut Channel, group: u64, order_id: i32, states: &[i
     if states.is_empty() {
         return Routed::Gui;
     }
-    let reply = match area_request(group, order_id, states).and_then(|r| ch.post_raw(r)) {
-        Ok(r) => r,
-        Err(_) => return Routed::Gui,
+    let reply = match area_request(group, order_id, states).map(|r| ch.post_raw(r)) {
+        Ok(Ok(r)) => r,
+        Ok(Err(e)) if super::inproc::maybe_sent(&e) => return super::inproc::uncertain_post(&e),
+        _ => return Routed::Gui,
     };
     routed(reply, "these states into the army's area order")
 }

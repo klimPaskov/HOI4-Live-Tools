@@ -396,6 +396,11 @@ pub(crate) fn is_division_id(id: &str) -> bool {
 const ORDER_ENTRY: u64 = 0xb8;
 const DIVISION: xlayout::Class = xlayout::Class::new("CArmy", 0x34ace60);
 
+/// review 1210 S2-7: the offset of a division's membership base in an order's list (F55), from the layout.
+pub(crate) fn order_entry_offset(r: &Reader<'_>) -> Result<u64> {
+    fld(r.string_abi(), &DIVISION, ORDER_ENTRY)
+}
+
 /// F55 (pure over the reader): the CArmy an order-list entry stands for: the entry less ORDER_ENTRY when that
 /// carries the exact CArmy vtable, else the entry itself when it does (an older layout), else None (not read).
 pub(crate) fn list_division(
@@ -425,6 +430,19 @@ pub(crate) fn order_division_ids(
     image: u64,
     group: u64,
 ) -> Result<BTreeMap<i32, Vec<String>>> {
+    Ok(order_division_entries(r, image, group)?
+        .into_iter()
+        .map(|(o, v)| (o, v.into_iter().map(|(_, id)| id).collect()))
+        .collect())
+}
+
+/// review 1210 S1-4: order id -> (CArmy address, division id) of every division its list holds, for every order of
+/// `group`: an assignment is verified by the divisions themselves, never by a count.
+pub(crate) fn order_division_entries(
+    r: &Reader<'_>,
+    image: u64,
+    group: u64,
+) -> Result<BTreeMap<i32, Vec<(u64, String)>>> {
     let u = ui(r)?;
     let abi = r.string_abi();
     let f = |mac: u64| fld(abi, &ORDER, mac);
@@ -435,7 +453,7 @@ pub(crate) fn order_division_ids(
         k: (u64, u64, u64, u64, u64),
         order: u64,
         depth: usize,
-        out: &mut BTreeMap<i32, Vec<String>>,
+        out: &mut BTreeMap<i32, Vec<(u64, String)>>,
         f: &dyn Fn(u64) -> Result<u64>,
     ) -> Result<()> {
         let (image, vtable, handle, army_vtable, entry) = k;
@@ -455,7 +473,7 @@ pub(crate) fn order_division_ids(
                 // live F39 (w19a): an army group's order listed "00000000:00000000" per entry: no handle is no
                 // division id (the entry is not a division of this list)
                 if is_division_id(&id) {
-                    ids.push(id);
+                    ids.push((division, id));
                 }
             }
         }

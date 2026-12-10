@@ -444,6 +444,11 @@ typedef struct {
      * front's raw handle (new_root), the before-state of the read-back, a spearhead's blitz byte */
     uint64_t divh[J2_DIVS]; int ndivh;
     uint64_t hx, theatre; int32_t before_top, before_fallback; int blitz;
+    /* review 1210 S1-1: the read-back judges only by a value that differed before the post: the top orders' ids (a
+     * new root is one not among them; -1 = the list was unreadable), an edited root's range */
+    int32_t before_top_ids[64]; int nbefore_top_ids; int64_t before_range[2];
+    /* review 1210 S2-2: set_path: the order's province count and an FNV-1a hash of its provinces before the post */
+    int32_t before_pn; uint32_t before_phash; int before_path_ok;
     /* units (engineer 75): each division's army before the post (the read-back compares), a new name (std::string
      * short form: at most 22 bytes), divisions not yet in an army are legal for a new army / a transfer */
     uint64_t grp_before[J2_DIVS]; char name[24]; int nname; int allow_free;
@@ -1188,6 +1193,8 @@ static const char *diplo_build(job2_t *j, const cmd_type *ct, uint64_t gs, uint6
      * game's own destructor, nothing is posted */
     if (j->flag == 2 || j->flag == 3) { ((delete_fn2)vt[c->delete_slot / 8])(cmd); j->res[k] = R_CAN_DO; j->checked++; continue; }
     long long t0 = mono_us();
+    /* review 1210 S3-1: the channel answers not_run 0.5 s after the deadline: past it nothing more is posted */
+    if (t0 > j->deadline_us) { ((delete_fn2)vt[c->delete_slot / 8])(cmd); j->res[k] = R_SKIPPED; return "the job's deadline passed before this post: not posted"; }
     unsigned char r = ((post_fn)(uintptr_t)post)((void *)(uintptr_t)q, cmd, 0);
     j->post_us += mono_us() - t0;
     if (!r) { j->res[k] = R_DROPPED; j->unexplained = 1; return "Post dropped a command every check passed"; }
@@ -1195,6 +1202,21 @@ static const char *diplo_build(job2_t *j, const cmd_type *ct, uint64_t gs, uint6
     if (vol) { int first = k * per; j->vol_sent += j->ndivh - first < per ? j->ndivh - first : per; }
     }
     return NULL;
+}
+
+/* review 1210 S2-2: an order's province count and the FNV-1a hash of its provinces (bounded 4096); 0 on a read fault */
+static int path_hash(uint64_t order, int32_t *n, uint32_t *h) {
+    const orders_facts *of = &g_t.st2.orders;
+    uint64_t pd = 0; int32_t pn = -1;
+    if (!sq(order + of->provs_off, &pd) || !sread(order + of->provs_cnt, &pn, 4) || pn < 0 || pn > 4096) return 0;
+    uint32_t x = 0x811c9dc5u;
+    for (int32_t e = 0; e < pn; e++) {
+        int32_t p = 0;
+        if (!sread(pd + 4 * (uint64_t)e, &p, 4)) return 0;
+        for (int b = 0; b < 4; b++) x = (x ^ (uint8_t)(p >> (8 * b))) * 0x1000193u;
+    }
+    *n = pn; *h = x;
+    return 1;
 }
 
 /* engineer 79: the ids of the group's area-defence orders (the kind the state click's execution creates), from the
@@ -1210,7 +1232,9 @@ static int hold_area_ids(uint64_t grp, int32_t *ids, int max) {
             uint64_t o = 0, v = 0; int32_t k = 0, id = 0;
             if (!sq(d + 8 * (uint64_t)e, &o) || !sq(o, &v) || v != vt) return -1;
             if (!sread(o + of->kind_off, &k, 4) || !sread(o + of->id_off, &id, 4)) return -1;
-            if ((uint32_t)k == g_t.st2.holds.kind_area && n < max) ids[n++] = id;
+            if ((uint32_t)k != g_t.st2.holds.kind_area) continue;
+            if (n >= max) return -1; /* review 1210 S3-3: past the cap an old order would read as new: refuse, never cut */
+            ids[n++] = id;
         }
     }
     return n;
@@ -1742,6 +1766,10 @@ static void run_job2(void *ctx) {
             const orders_facts *of = &g_t.st2.orders;
             sread(j->obj[i] + of->list_cnt[0], &j->before_top, 4);
             sread(j->obj[i] + of->list_cnt[1], &j->before_fallback, 4);
+            j->nbefore_top_ids = orders_top_ids(of, sread, of->vt_order + (uint64_t)g_slide, j->obj[i], j->before_top_ids, 64);
+            j->before_range[0] = j->before_range[1] = -1;
+            if (j->order && !strcmp(op, "orders2.edit_root")) sread(j->order + g_t.st2.fronts.root_range_off, j->before_range, 16);
+            j->before_path_ok = j->order && !strcmp(op, "orders.set_path") && path_hash(j->order, &j->before_pn, &j->before_phash);
         }
         good++;
     }
@@ -2044,6 +2072,13 @@ static void run_job2(void *ctx) {
             continue;
         }
         long long t0 = mono_us();
+        /* review 1210 S3-1: the channel answers not_run 0.5 s after the deadline: past it nothing more is posted */
+        if (t0 > j->deadline_us) {
+            ((delete_fn2)vt[c->delete_slot / 8])(cmd);
+            for (int e = first; e <= last; e++) j->res[e] = R_SKIPPED;
+            snprintf(j->reason, sizeof j->reason, "the job's deadline passed before a post: the rest was not posted");
+            break;
+        }
         unsigned char r = ((post_fn)(uintptr_t)post)((void *)(uintptr_t)q, cmd, 0); /* Post owns cmd from here */
         tp += mono_us() - t0;
         if (r) { for (int e = first; e <= last; e++) { j->res[e] = R_POSTED; j->posted++; } }
@@ -2758,17 +2793,20 @@ static int be_post2(const char *op, const char *objs, const char *vals, const ch
     }
     /* orders: the module reads back the order tree itself (the same facts as the reader), within 3 s, paused-aware */
     char rbx[2000] = "";
-    if (!strncmp(op, "orders.", 7) && j->posted) {
+    /* review 1210 S1-1: "orders." never matched "orders2.*" (index 6), so no orders2 read-back ever ran */
+    int no_read = 0; /* the module has no read that differs from before for this request: the MCP's read-back judges */
+    if ((!strncmp(op, "orders.", 7) || !strncmp(op, "orders2.", 8)) && j->posted) {
         const orders_facts *of = &g_t.st2.orders;
         uint64_t vt = of->vt_order + (uint64_t)g_slide;
         long long start = mono_us();
         pending = 1;
-        while (pending && mono_us() - start < 3000000) {
+        while (pending && !no_read && mono_us() - start < 3000000) {
             if (!strcmp(op, "orders.delete")) pending = orders_find(of, sread, vt, j->obj[0], j->order_id) != 0;
             else if (!strcmp(op, "orders.execute")) {
                 uint8_t ex = 9;
-                pending = j->order && !(sread(j->order + of->exec_off, &ex, 1) && ex == (j->flag ? 1 : 0));
-                if (!j->order) pending = 0; /* the whole plan: the MCP's read-back judges every order */
+                /* the whole plan, or a byte already as asked: nothing here differs from before */
+                if (!j->order || j->before_exec == (j->flag ? 1 : 0)) no_read = 1;
+                else pending = !(sread(j->order + of->exec_off, &ex, 1) && ex == (j->flag ? 1 : 0));
             } else if (!strcmp(op, "orders.set_path")) {
                 uint64_t pd = 0; int32_t pn = -1, x = 0; int same = 1;
                 if (orders_find(of, sread, vt, j->obj[0], j->order_id) != j->order || !sq(j->order + of->provs_off, &pd) ||
@@ -2781,6 +2819,10 @@ static int be_post2(const char *op, const char *objs, const char *vals, const ch
                     while (k < j->nprov && j->provs[k] != x) k++;
                     if (k == j->nprov) same = 0; else k++;
                 }
+                /* review 1210 S2-2: the old path may already be a subsequence of the request: it must also differ */
+                int32_t hn = -1; uint32_t hh = 0;
+                if (!j->before_path_ok) no_read = 1;
+                else if (same && pn > 0 && path_hash(j->order, &hn, &hh) && hn == j->before_pn && hh == j->before_phash) same = 0;
                 pending = !(same && pn > 0);
                 if (!pending) snprintf(rbx, sizeof rbx, ",\"provinces_after\":%d", pn);
             } else if (!strncmp(op, "orders2.", 8) && strcmp(op, "orders2.spearhead")) {
@@ -2789,19 +2831,23 @@ static int be_post2(const char *op, const char *objs, const char *vals, const ch
                 uint64_t g = j->obj[0];
                 pending = 1;
                 if (!strcmp(op, "orders2.new_root")) {
-                    int32_t rid = orders_root_on(of, ff, sread, vt, g, j->hx, (int32_t)j->val[0]);
+                    if (j->nbefore_top_ids < 0) no_read = 1; /* the ids before were not read: nothing to compare with */
+                    int32_t rid = no_read ? 0 : orders_root_on(of, ff, sread, vt, g, j->hx, (int32_t)j->val[0], j->before_top_ids, j->nbefore_top_ids);
                     if (rid > 0) { pending = 0; snprintf(rbx, sizeof rbx, ",\"root_id\":%d", rid); }
                 } else if (!strcmp(op, "orders2.assign") || !strcmp(op, "orders2.unassign")) {
                     int held = 0, ok_all = 1;
                     uint64_t od = 0; int32_t on = 0;
                     int as = !strcmp(op, "orders2.assign");
+                    /* an order's list holds each division's membership base (division + div_sub_off, F55), never the
+                     * division itself: without the offset nothing is compared */
+                    if (!of->div_sub_off) { no_read = 1; ok_all = 0; }
                     if (as && (orders_find(of, sread, vt, g, j->order_id) != j->order || !sq(j->order + of->divs_off, &od) ||
                                !sread(j->order + of->divs_cnt, &on, 4))) ok_all = 0;
                     for (int d = 0; ok_all && d < j->ndiv; d++) {
                         if (as) { /* the named order's own list now holds the division */
-                            for (int32_t e = 0; e < on && e < 1024; e++) { uint64_t x = 0; if (sq(od + 8 * (uint64_t)e, &x) && x == j->divs[d]) { held++; break; } }
+                            for (int32_t e = 0; e < on && e < 1024; e++) { uint64_t x = 0; if (sq(od + 8 * (uint64_t)e, &x) && x == j->divs[d] + of->div_sub_off) { held++; break; } }
                         } else { /* no order of the group holds it any more */
-                            int32_t hid = orders_holder(of, sread, vt, g, j->divs[d]);
+                            int32_t hid = orders_holder(of, sread, vt, g, j->divs[d] + of->div_sub_off);
                             if (hid < 0) { ok_all = 0; break; }
                             if (hid == 0) held++;
                         }
@@ -2814,6 +2860,7 @@ static int be_post2(const char *op, const char *objs, const char *vals, const ch
                     if (!pending) snprintf(rbx, sizeof rbx, ",\"fallback_orders\":%d", cnt);
                 } else if (!strcmp(op, "orders2.edit_root")) {
                     int64_t rg[2] = {-1, -1};
+                    if (j->before_range[0] == j->val[1] && j->before_range[1] == j->val[2]) no_read = 1; /* already so */
                     pending = !(orders_find(of, sread, vt, g, j->order_id) == j->order && sread(j->order + ff->root_range_off, rg, 16) &&
                                 rg[0] == j->val[1] && rg[1] == j->val[2]);
                     if (!pending) snprintf(rbx, sizeof rbx, ",\"range\":[%lld,%lld]", (long long)rg[0], (long long)rg[1]);
@@ -2830,8 +2877,8 @@ static int be_post2(const char *op, const char *objs, const char *vals, const ch
                 } else {
                     /* invasion/paradrop target and an existing paradrop source: the module has no read of the province
                      * field yet; the order must still be there and the MCP side reads the plan */
-                    pending = orders_find(of, sread, vt, g, j->order_id) != j->order;
-                    if (!pending) snprintf(rbx, sizeof rbx, ",\"target_read\":\"not mapped (the order is still there)\"");
+                    no_read = 1;
+                    snprintf(rbx, sizeof rbx, ",\"target_read\":\"not mapped\"");
                 }
             } else if (!strcmp(op, "orders.new_front") || !strcmp(op, "orders2.spearhead")) {
                 int32_t cn = -1;
@@ -2855,7 +2902,8 @@ static int be_post2(const char *op, const char *objs, const char *vals, const ch
             }
             if (pending) usleep(2000);
         }
-        if (!pending) { executed = j->posted; rb_us = mono_us() - t0; }
+        if (no_read) { executed = 0; pending = 0; snprintf(j->reason, sizeof j->reason, "posted; the module reads nothing that differs from before for this request: the MCP's read-back judges"); }
+        else if (!pending) { executed = j->posted; rb_us = mono_us() - t0; }
         else {
             reads_t r; do_reads(&r);
             if (!(r.ok && r.has_date && r.paused)) snprintf(j->reason, sizeof j->reason, "posted; not seen executed after 3 s in a running game");

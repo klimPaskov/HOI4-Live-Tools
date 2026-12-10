@@ -105,9 +105,10 @@ pub(super) fn drop(
     )?;
     let first = ch.orders_post(req)?;
     check(&first, "paradrop order (source)")?;
-    // S21-PARADROP (t301p, 05:39): the module posts the source click on the game's queue and
-    // answers before the game runs it (readback_ms -1, no order_id), while the order (id 162, the
-    // division in it) stood a moment later: the new id is read from the group's own orders
+    // S21-PARADROP (t301p, 05:39): no order_id came back (readback_ms -1) while the order (id 162)
+    // stood a moment later. Review 1210 S1-1: not a race: the module's orders2 read-back never ran
+    // (its guard matched "orders." only). With it fixed the module names the new id; the group's own
+    // orders stay the fallback when it does not
     let order = match first["order_id"].as_i64().filter(|id| *id > 0) {
         Some(id) => id as i32,
         None => new_order()?.ok_or_else(|| {

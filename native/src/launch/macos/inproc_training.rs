@@ -14,7 +14,7 @@
 //! names them yet. The family is off under `HOI4_BACKEND=auto` until its live session (S15-TRAINING) passes; the mouse
 //! path stays the fallback when nothing was posted.
 use super::deployment::{self, Queue};
-use super::inproc::{Channel, Routed};
+use super::inproc::Channel;
 use super::inproc_units::{request, routed};
 use super::ui;
 use crate::{
@@ -35,7 +35,7 @@ fn post(
         Ok(
             match request(op, objs, &[], vals, None).and_then(|r| ch.post_raw(r)) {
                 Ok(reply) => routed(reply, what),
-                Err(_) => Routed::Gui,
+                Err(e) => super::inproc::after_error(&e),
             },
         )
     })
