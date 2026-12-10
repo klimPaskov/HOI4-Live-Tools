@@ -1,6 +1,9 @@
 """The situation report (plain text) and the diff between two snapshots."""
 from __future__ import annotations
 
+import json
+import os
+
 from .findings import lookback
 from .reads import GAPS
 from .snapshot import g
@@ -26,13 +29,30 @@ def _order_text(o):
     return s
 
 
-def render(snap, prev=None, run=None, findings=None):
+def status_line(run_dir):
+    """The supervisor's facts state and silence guards (RUN/status.json), or None without them."""
+    try:
+        with open(os.path.join(run_dir, "status.json"), encoding="utf-8") as f:
+            st = json.load(f) or {}
+    except (OSError, ValueError, TypeError):
+        return None
+    facts = st.get("facts") or {}
+    if not facts and not st.get("guards"):
+        return None
+    shown = (facts.get("facts") or "?") + (": " + facts["why"] if facts.get("why") else "")
+    return f"RUN game-file facts {shown}; {st.get('guards') or 'guards not named'}"
+
+
+def render(snap, prev=None, run=None, findings=None, run_dir=None):
     prev = prev or []
     fs = findings if findings is not None else snap.get("findings") or []
     L = []
     state = "paused" if snap.get("paused") else f"speed {snap.get('speed')}"
     L.append(f"SITREP {run or ''} {snap.get('date')} {snap.get('country') or snap.get('player')} ({state}); "
              f"snapshot trigger {snap.get('trigger')}")
+    line = status_line(run_dir) if run_dir else None
+    if line:
+        L.append(line)
     L.append("")
     L.append(f"WHAT IS WRONG ({len(fs)})")
     if not fs:

@@ -98,7 +98,34 @@ def war_lines(issue, wars):
     return out
 
 
-def build_packet(issue, recent=(), lessons=(), trend=None, date=None, wars=None):
+# the owner's principles' domain of an escalation, by the issue's lane (hoi4_live/planner/principles.py DOMAINS)
+LANE_DOMAINS = (("air", "air"), ("navy", "navy"), ("ship", "navy"), ("dockyard", "navy"), ("convoy", "navy"),
+                ("logistic", "logistics"), ("supply", "logistics"), ("research", "research"), ("doctrine", "research"),
+                ("diplomacy", "diplomacy"), ("faction", "diplomacy"), ("volunteer", "diplomacy"),
+                ("command", "command"), ("army_group", "command"), ("war", "land"), ("arm", "land"),
+                ("formation", "land"), ("production", "economy"), ("construction", "economy"), ("trade", "economy"),
+                ("factor", "economy"), ("resource", "economy"), ("stockpile", "economy"), ("equipment", "economy"),
+                ("balance", "economy"))
+PRINCIPLES_PER_PACKET = 3
+
+
+def principle_domain(issue):
+    lane = str(issue.get("lane") or "")
+    return next((d for key, d in LANE_DOMAINS if key in lane), "strategy")
+
+
+def principles_for(issue, store):
+    """The admitted principles of the issue's domain, then the strategy ones, at most PRINCIPLES_PER_PACKET (J2c,
+    10 Dec 2026: 20 principles in the lookback digest, none in 26 escalation packets)."""
+    if not store:
+        return []
+    from ..planner import principles as pr
+    rows = pr.for_packet(store, (principle_domain(issue), "strategy"), limit=50)
+    want = (principle_domain(issue), "strategy")
+    return [r for r in rows if r.get("domain") in want][:PRINCIPLES_PER_PACKET]
+
+
+def build_packet(issue, recent=(), lessons=(), trend=None, date=None, wars=None, principles=()):
     """One page for a small model: built by code, self-contained. `wars` {TAG: the last war value row}: the wake
     carries the same number the judge and the post-mortem read."""
     alts = R.ALTERNATIVES.get(issue.get("code"), [])
@@ -133,6 +160,8 @@ def build_packet(issue, recent=(), lessons=(), trend=None, date=None, wars=None)
         lines.append("RECENT: " + str(r)[:200])
     for le in list(lessons)[:3]:
         lines.append(f"LESSON {le['id']} (confidence {le.get('confidence', 0):.2f}): {le.get('statement', '')[:220]}")
+    for p in list(principles)[:PRINCIPLES_PER_PACKET]:
+        lines.append(f"PRINCIPLE {p['id']} [{p['domain']}]: {str(p['principle'])[:220]} Why: {str(p['why'])[:160]}")
     lines.append("ALLOWED RESPONSES (answer with ONE JSON object, nothing else):")
     tools = allowed_responses(issue)
     if tools:
@@ -357,7 +386,12 @@ class Escalator:
                 wars = self.war_values()
             except (OSError, ValueError):
                 wars = None
-        packet = build_packet(issue, rel, lessons, date=date, wars=wars)
+        store = getattr(self.lessons, "root", None) or os.environ.get("HOI4_LIVE_LEARNED")
+        try:
+            principles = principles_for(issue, store)
+        except (OSError, ValueError):
+            principles = []
+        packet = build_packet(issue, rel, lessons, date=date, wars=wars, principles=principles)
         issue["packet"] = packet[:1200]
         os.makedirs(os.path.join(self.out, "escalations"), exist_ok=True)
         path = os.path.join(self.out, "escalations", f"{issue['id']}-{(date or '').replace('.', '')}.md")
@@ -367,6 +401,7 @@ class Escalator:
             self.lane_packets[issue.get("lane") or ""] = (days, issue["id"], path)
         rec = {"date": date, "id": issue["id"], "key": issue["key"], "tier": tier, "why": why,
                "packet_chars": len(packet), "packet_tokens_est": len(packet) // 4, "lessons": [x["id"] for x in lessons],
+               "principles": [p["id"] for p in principles],
                "delivered": "player wake (issues_open.json packet)"}
         if self.live and self.answer_cmd:
             rec.update(self._ask(packet, issue))
