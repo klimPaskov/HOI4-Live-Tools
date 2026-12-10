@@ -418,6 +418,16 @@ static void handle(int fd, int lfd, const ipc_backend *b, ipc_policy *p, rate_st
                 if ((ep && ep->is_num) || (sn && !sn->is_num)) err = "armies: epoch is the tracker's hex id, since a generation";
                 else ok = b->armies ? b->armies(ep ? ep->str : "", sn ? sn->num : -1, frag, sizeof frag) : 0;
             }
+            else if (!strcmp(op->str, "dominance")) { /* naval dominance per strategic region (a pure read) */
+                const ipc_member *ob = get(m, nm, "objs");
+                if (!ob || ob->is_num || !ob->str[0]) err = "dominance: objs, comma-separated hex addresses of strategic regions";
+                else ok = b->dominance ? b->dominance(ob->str, frag, sizeof frag) : 0;
+            }
+            else if (!strcmp(op->str, "intel")) { /* bridge c9 F73: the ledger's own estimate (a pure read) */
+                const ipc_member *tg = get(m, nm, "target");
+                if (!tg || !tg->is_num || tg->num <= 0 || tg->num > 100000) err = "intel: target is a country tag id (a positive integer)";
+                else ok = b->intel ? b->intel(tg->num, frag, sizeof frag) : 0;
+            }
             else if (!strcmp(op->str, "raids")) ok = b->raids ? b->raids(frag, sizeof frag) : 0; /* seat T: a pure read of the own raids */
             else if (!strcmp(op->str, "typed_read")) { /* seat T: a typed op's read-back on own objects */
                 const ipc_member *c = get(m, nm, "cmd"), *o = get(m, nm, "objs");

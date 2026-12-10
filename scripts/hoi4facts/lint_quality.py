@@ -13,7 +13,8 @@ stats need equipment and are read live.
                         branch); no political entry at all for a seat.
   force.exercise        no army exercise entry (xp_budget.army purpose exercise) that starts EXERCISE_DAYS before the
                         first offensive war: divisions trained since the start fight at Trained (+0%) where
-                        Regular is +25%.
+                        Regular is +25%. From a save with fewer days than that: a warning, see
+                        lint_firepower.short_window.
 """
 import glob
 import json
@@ -166,7 +167,8 @@ def check(ctx):
     days = [fm.predicate_day(lint, tl, e.get("when"), ctx.wars) if e.get("when") is not None else tl.start for e in ex]
     days = [d for d in days if d is not None]
     if not days or min(days) > first - EXERCISE_DAYS:
-        lint.add("error", "force.exercise", "xp_budget.army",
-                 f"no army exercise entry starts {EXERCISE_DAYS} days before the first offensive war ({_fmt(first)}): "
-                 "divisions trained since the start deploy at Trained (+0% in combat) and need about "
-                 f"{EXERCISE_DAYS} days of exercise for Regular (+25%)")
+        lint_firepower.exercise_finding(
+            lint, tl, "force.exercise", "xp_budget.army", days, first,
+            f"no army exercise entry starts {EXERCISE_DAYS} days before the first offensive war ({_fmt(first)}): "
+            "divisions trained since the start deploy at Trained (+0% in combat) and need about "
+            f"{EXERCISE_DAYS} days of exercise for Regular (+25%)")

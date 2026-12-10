@@ -8,7 +8,9 @@ are not the bar; the damage a division deals, the experience it fights with and 
                        the game files.
   force.regular        the divisions of an operation's attack cannot be Regular on the war day: no army exercise
                        entry runs from EXERCISE_DAYS before the operation's prepare_from (the operation's prepare
-                       stops exercises; a war without one: 30 days before the war day).
+                       stops exercises; a war without one: 30 days before the war day). A plan from a save with
+                       fewer days than the lead: a warning when it does not exercise from its first day
+                       (short_window: the divisions' level is not read, the lead cannot be had).
   force.idle_xp        army experience the plan's own spend list leaves idle on the war day above XP_IDLE (the pool
                        from calc.xp: start, the focus path's rewards, exercise days; spends in xp_budget.army order
                        once their date has come and the pool covers them).
@@ -232,6 +234,34 @@ def _op_of(lint, war_id):
             "_all": ops}
 
 
+def short_window(lint, tl, stop):
+    """Days a plan from a save has before `stop` when they are fewer than EXERCISE_DAYS, else None. A plan from the
+    scenario start chooses its own lead, so the full lead is asked; a plan from a save (start snapshot) days before
+    the war cannot have it, and its divisions may have fought already: their experience level is not in the
+    snapshot (no tool reads divisions[].experience), so the rule cannot say they start Trained."""
+    if not getattr(lint, "snapshot", None) or stop is None:
+        return None
+    window = stop - tl.start
+    return max(0, window) if window < EXERCISE_DAYS else None
+
+
+def exercise_finding(lint, tl, rule, where, starts, stop, text):
+    """Report a missing exercise lead: an error when the plan could have had it; from a save with fewer days than
+    the lead, a warning when the plan does not exercise from its first day (the days it has), nothing when it does
+    or has no day left."""
+    win = short_window(lint, tl, stop)
+    if win is None:
+        lint.add("error", rule, where, text)
+        return
+    if win == 0 or (starts and min(starts) <= tl.start):
+        return
+    lint.add("warning", rule, where,
+             f"{text}. The plan starts from a save {win} days before ({_fmt(stop)}): no exercise can reach "
+             f"Regular ({EXERCISE_DAYS} days) and the divisions' level is not read (divisions[].experience is not "
+             f"in the start snapshot), so this is a warning, not an error: exercise the attackers from the first "
+             f"day where supply allows (xp_budget.army purpose exercise, when at the start), or say why not")
+
+
 def _regular(ctx, w, ops, where):
     lint, tl = ctx.lint, ctx.tl
     stop = None
@@ -248,10 +278,10 @@ def _regular(ctx, w, ops, where):
               for e in ex]
     starts = [d for d in starts if d is not None]
     if not starts or min(starts) > stop - EXERCISE_DAYS:
-        lint.add("error", "force.regular", where,
-                 f"{w['id']} ({_fmt(w['start'])}): no army exercise runs {EXERCISE_DAYS} days before "
-                 f"{'the operation prepares' if _ops_of(lint, w['id']) else 'the war'} ({_fmt(stop)}): the attackers fight Trained "
-                 "(+0%) where Regular is +25%")
+        exercise_finding(lint, tl, "force.regular", where, starts, stop,
+                         f"{w['id']} ({_fmt(w['start'])}): no army exercise runs {EXERCISE_DAYS} days before "
+                         f"{'the operation prepares' if _ops_of(lint, w['id']) else 'the war'} ({_fmt(stop)}): the "
+                         "attackers fight Trained (+0%) where Regular is +25%")
 
 
 def _air(ctx, w, ops, data, techs, day, where):

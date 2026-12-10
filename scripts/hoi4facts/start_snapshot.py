@@ -93,6 +93,8 @@ FIELDS = {
     "manpower": ("hoi4_country_status", "manpower (free, UI-rounded)", "partial"),
     "fuel": ("hoi4_economy_detail", "fuel stock", "read"),
     "convoys": ("hoi4_convoys", "total, in_use, free", "read"),
+    "experience": ("bridge", "the army, navy and air experience pools {army, navy, air}: no read tool returns them "
+                   "(the lint cannot price a template or design edit against the pool from a save)", "bridge"),
     "enemies": ("hoi4_wars", "enemy_held_adjacent_states[].enemy_divisions by controller: the divisions of another "
                 "country the player's map shows (ENEMY_READS); its whole army and its planes and ships: no pure "
                 "read (ENEMY_MISSING)", "partial"),
@@ -129,7 +131,7 @@ def problems(snap):
                       ("divisions", list), ("armies", list), ("army_groups", list), ("air_wings", list),
                       ("navy", dict), ("focus", dict), ("research", dict), ("laws", dict), ("ideas", list),
                       ("advisors", list), ("wars", list), ("faction", dict), ("capitulated", list),
-                      ("states", dict), ("convoys", dict), ("enemies", dict)):
+                      ("states", dict), ("convoys", dict), ("enemies", dict), ("experience", dict)):
         if key in snap and snap[key] is not None and not isinstance(snap[key], kind):
             out.append(f"{key} must be a {kind.__name__}")
     return out
@@ -572,12 +574,14 @@ ENEMY_READS = {
                        "high)"),
     "divisions_in_battle": ("hoi4_battles", "the other side's divisions in the player's own battles (a subset of "
                             "the divisions seen)"),
+    "divisions_estimate": ("hoi4_wars", "wars[].enemy_army_estimate: the intelligence ledger's own 'Total Number of "
+                           "Divisions' range [low, high] at the player's army intel (the game's function and noise; "
+                           "null = NO_INTEL)"),
     "planes_seen": ("hoi4_air_region_probe", "active enemy aircraft by type in one air region's window (an action "
                     "tool: it clicks the map, needs the input lease; not in the read-only collector)"),
 }
-ENEMY_MISSING = ("the size of another country's whole army as the game's intelligence screen estimates it (the "
-                 "country's army intel at the player's intel level): no tool reads it; ships: hoi4_wars "
-                 "own_naval_intel is not built (always null)")
+ENEMY_MISSING = ("planes and ships of another country: no pure read counts them yet (hoi4_wars own_intel gives the "
+                 "player's intel levels; the air superiority row gives the enemy air power per region)")
 
 
 def enemy_view(lint, tag, scenario):
@@ -592,7 +596,17 @@ def enemy_view(lint, tag, scenario):
     out = {"tag": tag, "divisions": 0, "width": 0.0, "tank_battalions": 0, "planes": {}, "surface": 0,
            "surface_ic": 0, "submarines": 0}
     unread = []
-    if isinstance(seen, (int, float)) and not isinstance(seen, bool):
+    est = row.get("divisions_estimate")
+    if isinstance(est, list) and len(est) == 2 and all(isinstance(x, int) for x in est):
+        n = max(int(seen) if isinstance(seen, (int, float)) and not isinstance(seen, bool) else 0,
+                round((est[0] + est[1]) / 2))
+        per = scenario["divisions"] or 0
+        out["divisions"] = n
+        out["width"] = round(scenario["width"] / per * n, 1) if per else 0.0
+        out["tank_battalions"] = round(scenario["tank_battalions"] / per * n) if per else 0
+        source = (f"the intelligence ledger's estimate {est[0]} - {est[1]} divisions (hoi4_wars; the middle used, "
+                  f"never below the {seen or 0} seen)")
+    elif isinstance(seen, (int, float)) and not isinstance(seen, bool):
         n = int(seen)
         per = scenario["divisions"] or 0
         out["divisions"] = n

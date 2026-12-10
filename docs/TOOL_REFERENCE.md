@@ -165,7 +165,7 @@ _read_. TEST SETUPS ONLY (testing session; refused in PLAY, in a campaign and to
 
 ### `hoi4_skill_list`
 
-_read_. Read-only: the saved skills (name, purpose, parameters, status active/stale/retired, runs that worked and failed, whether it can run on this game version and mod set) and the current mod set.
+_read_. Read-only: the saved skills (name, purpose, parameters, status active/stale/retired, runs that worked and failed, whether it can run on this game version and mod set, typed_tool_candidate: it holds and is used often, report it for a typed tool) and the current mod set.
 
 ### `hoi4_skill_retire`
 
@@ -178,7 +178,7 @@ _read_. Mark a saved skill retired (kept on disk, never run again) with the reas
 
 ### `hoi4_skill_run`
 
-_action_. Run a saved skill: checks it may run here (not retired or stale, learned on this game version and mod set unless revalidate:true), that its required windows and widgets are on screen (a missing one marks it stale and refuses), runs its steps through the ordinary tools with this lease, then its verify checks; the run ...
+_action_. Run a saved skill: a new skill is a candidate until one run with trial:true passes its verify checks (that run admits it; routine runs and the plan executor refuse candidates); checks it may run here (not retired or stale, learned on this game version and mod set unless revalidate:true), that its required windows and ...
 
 | argument | type | required |
 | --- | --- | --- |
@@ -186,6 +186,7 @@ _action_. Run a saved skill: checks it may run here (not retired or stale, learn
 | `confirm_irreversible` | boolean |  |
 | `name` | string | yes |
 | `revalidate` | boolean |  |
+| `trial` | boolean |  |
 
 ### `hoi4_skill_save`
 
@@ -215,16 +216,21 @@ _action_. Set desired pause or internal speed 0..4 (the game's speeds 1 to 5: 2 
 
 ### `hoi4_ui_act`
 
-_action_. One ordinary input on a widget by its id from hoi4_ui_inspect, then what changed: `changed` (windows opened or closed, widgets shown, hidden, enabled, disabled, new text) and `state_changed` (political power, stability, war support, manpower, factories, resources, alerts with their deltas).
+_action_. One ordinary player input, then what changed.
 
 | argument | type | required |
 | --- | --- | --- |
 | `action` | click \| right_click \| shift_click \| ctrl_click \| hover \| scroll_up \| ... |  |
 | `answer_dialog` | boolean |  |
 | `confirm_irreversible` | boolean |  |
+| `drag_to` | any |  |
+| `key` | string |  |
+| `target` | object |  |
+| `text` | string |  |
 | `times` | integer |  |
+| `verify` | any |  |
 | `wait_ms` | integer |  |
-| `widget` | string | yes |
+| `widget` | string |  |
 
 ### `hoi4_ui_inspect`
 
@@ -235,6 +241,7 @@ _read_. Read-only: every open window and its widgets from the game's interface m
 | `all` | boolean |  |
 | `hidden_windows` | boolean |  |
 | `max` | integer |  |
+| `search` | string |  |
 | `window` | string |  |
 
 ### `hoi4_wait_change`

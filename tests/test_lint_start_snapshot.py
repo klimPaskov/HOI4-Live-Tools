@@ -192,7 +192,7 @@ class CollectorTest(unittest.TestCase):
         self.assertEqual(snap["faction"], {"name": None, "members": []})
         self.assertEqual(snap["political_power"], 123.45)
         self.assertEqual(snap["convoys"], {"total": 50, "free": 20})
-        self.assertEqual(snap["read"]["missing"], ["advisors", "capitulated", "enemies", "ideas"])
+        self.assertEqual(snap["read"]["missing"], ["advisors", "capitulated", "enemies", "experience", "ideas"])
 
     def test_without_army_state_divisions_carry_no_template(self):
         reads = copy.deepcopy(self.READS)
@@ -318,6 +318,16 @@ class EnemyStrengthTest(unittest.TestCase):
         f = lt.facts["enemy_strength"]["ETH"]
         self.assertTrue(f["source"].startswith("seen by the player: 3 divisions"))
         self.assertEqual(f["unread"], ["planes", "surface", "submarines"])
+
+    def test_the_ledger_estimate_counts_its_middle_never_below_the_divisions_seen(self):
+        # F73: hoi4_wars wars[].enemy_army_estimate, the intelligence ledger's own range at the player's intel
+        lt, a = self.agg(invented(enemies={"ETH": {"divisions_seen": 3, "divisions_estimate": [10, 14],
+                                                    "source": "hoi4_wars"}}))
+        self.assertEqual(a["divisions"], 12)
+        self.assertIn("ledger's estimate 10 - 14", lt.facts["enemy_strength"]["ETH"]["source"])
+        _, b = self.agg(invented(enemies={"ETH": {"divisions_seen": 20, "divisions_estimate": [10, 14],
+                                                   "source": "hoi4_wars"}}))
+        self.assertEqual(b["divisions"], 20)
 
     def test_from_a_save_without_a_read_nothing_is_counted_and_one_warning_says_so(self):
         out = lint_plan.lint(copy.deepcopy(self.plan), self.game, snapshot=invented())
