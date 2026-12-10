@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Windows input (`SendInput` backend, not bound to any tool yet; probed live in development builds for bind, activate, click, key and scroll): each action runs the ownership census once and the
+  cheap handle check at its inner fences, a window moved after planning refuses with `input_geometry_changed`, a
+  DPI-unaware window is checked against its monitor's scaling, a failed key or button up stays held for the cleanup,
+  a black `PrintWindow` frame falls back to `BitBlt`, and a zero scroll sends nothing. Development builds add a
+  file-driven input probe to the owned Windows server for live checks.
 - Popups of a mod that draws its own event window are found (#616). The paper colours and the option-button edges
   of the event windows now come from the playset's own interface files: the event windows' `.gui`, their sprite
   definitions and the sprite images, the game first and the enabled mods after it in load order. Only what a mod
@@ -147,12 +152,6 @@ boundaries instead of around every read batch. Between them each read checks the
 zero-timeout wait refuses a game or supervisor that has exited, and the PID and creation time confirm the pinned
 handle. An overview of a running Windows 1.20.0.0 game now takes about 50 ms instead of 4-5 s and no longer tears
 on the moving clock.
-
-Windows input (`SendInput` backend, not bound to any tool yet): each action runs the ownership census once and the
-cheap handle check at its inner fences, a window moved after planning refuses with `input_geometry_changed`, a
-DPI-unaware window is checked against its monitor's scaling, a failed key or button up stays held for the cleanup,
-a black `PrintWindow` frame falls back to `BitBlt`, and a zero scroll sends nothing. Development builds add a
-file-driven input probe to the owned Windows server for live checks.
 
 Overhaul and total-conversion mods ([guide](docs/LEGACY_WINDOWS_USAGE.md#overhaul-and-total-conversion-mods)): the
 Windows Python runtime resolves an interface profile for the enabled playset, so a mod that replaces the main menu,
