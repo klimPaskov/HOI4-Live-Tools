@@ -66,6 +66,17 @@ pub(super) fn lines_added_exactly(added: i64, want: i64) -> Verdict {
     }
 }
 
+/// review 1210 S1-2: a command posted in process runs on the game's next frame. Until
+/// `inproc::IPC_SETTLE` has passed since the post, an unchanged read proves nothing: it is re-read
+/// (Unknown), never closed as not applied. Without a post (`posted` None) the outcome stands.
+pub(super) fn after_post(posted: Option<std::time::Instant>, out: Outcome) -> Outcome {
+    let early = posted.is_some_and(|t| t.elapsed() < super::inproc::IPC_SETTLE);
+    match out {
+        Outcome::Unchanged(_) if early => Outcome::Unknown,
+        o => o,
+    }
+}
+
 /// Battle-plan orders of one army. Only an order drawn by this action raises
 /// the count; executing plans consume orders on their own, so a fall is
 /// `Diverged` (the action may or may not have added one).
@@ -466,6 +477,29 @@ pub(super) fn special_recruit(owned_now: bool, offered_now: bool) -> Verdict {
 }
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn c12_an_unchanged_read_right_after_an_in_process_post_is_not_yet_not_applied() {
+        use serde_json::json;
+        let now = std::time::Instant::now();
+        assert!(matches!(
+            after_post(Some(now), Outcome::Unchanged(json!({}))),
+            Outcome::Unknown
+        ));
+        assert!(matches!(
+            after_post(Some(now), Outcome::Reached(json!({}))),
+            Outcome::Reached(_)
+        ));
+        assert!(matches!(
+            after_post(None, Outcome::Unchanged(json!({}))),
+            Outcome::Unchanged(_)
+        ));
+        let old = now - super::super::inproc::IPC_SETTLE - std::time::Duration::from_millis(5);
+        assert!(matches!(
+            after_post(Some(old), Outcome::Unchanged(json!({}))),
+            Outcome::Unchanged(_)
+        ));
+    }
+
     #[test]
     fn a_front_that_takes_the_place_of_an_area_defence_is_a_new_order() {
         // live F10 (9 Dec, l1l2 Armee Nord -> 763: one area defence before, one order after)

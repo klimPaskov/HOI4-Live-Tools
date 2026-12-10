@@ -9182,6 +9182,8 @@ impl MacClock {
                 self.keys.preflight()?;
             }
             let mut inproc_reply = Value::Null;
+            // review 1210 S1-2: the in-process post's instant (an unchanged plan right after it is not yet a verdict)
+            let ip_posted: std::cell::Cell<Option<std::time::Instant>> = std::cell::Cell::new(None);
             let kind = if fallback {
                 "army_fallback"
             } else {
@@ -9207,7 +9209,10 @@ impl MacClock {
                 Ok(if retry {
                     journal::Outcome::Diverged(detail)
                 } else {
-                    settle::order_growth(before, now).outcome(detail)
+                    settle::after_post(
+                        ip_posted.get(),
+                        settle::order_growth(before, now).outcome(detail),
+                    )
                 })
             };
             let mut dispatch = || {
@@ -9239,6 +9244,7 @@ impl MacClock {
                         ));
                     }
                     inproc_reply = reply;
+                    ip_posted.set(Some(std::time::Instant::now()));
                     return Ok(());
                 }
                 if let Some(ch) = holds_route.as_mut() {
@@ -9257,6 +9263,7 @@ impl MacClock {
                     match routed {
                         inproc::Routed::Done(v) => {
                             inproc_reply = v;
+                            ip_posted.set(Some(std::time::Instant::now()));
                             return Ok(());
                         }
                         inproc::Routed::Refused(what) => return Err(inproc::refused_error(&what)),
@@ -9565,7 +9572,9 @@ impl MacClock {
                 spearhead,
             });
             let keys = &self.keys;
-            let mut settle = || {
+            // review 1210 S1-2: the in-process post's instant (an unchanged plan right after it is not yet a verdict)
+            let ip_posted: std::cell::Cell<Option<std::time::Instant>> = std::cell::Cell::new(None);
+            let settle_read = || {
                 let now = nodes()?;
                 // the plan read back from the game: the new line's target states and width
                 let plan = read_plan();
@@ -9622,6 +9631,7 @@ impl MacClock {
                     settle::order_growth(before, now).outcome(detail)
                 })
             };
+            let mut settle = || settle_read().map(|o| settle::after_post(ip_posted.get(), o));
             let mut dispatch = || {
                 authority.authorize(token, &epoch)?;
                 if let (Some(ch), Some(line)) = (inproc_route.as_mut(), target.as_ref()) {
@@ -9634,6 +9644,7 @@ impl MacClock {
                         replace_order,
                         spearhead,
                     )?;
+                    ip_posted.set(Some(std::time::Instant::now()));
                     return Ok(());
                 }
                 match &across {
@@ -10147,7 +10158,10 @@ impl MacClock {
                 let expected: std::cell::RefCell<BTreeMap<i32, usize>> =
                     std::cell::RefCell::new(BTreeMap::new());
                 let report: std::cell::RefCell<Value> = std::cell::RefCell::new(Value::Null);
-                let mut settle = || {
+                // review 1210 S1-2: the in-process post's instant (an unchanged plan right after it is not yet a verdict)
+                let ip_posted: std::cell::Cell<Option<std::time::Instant>> =
+                    std::cell::Cell::new(None);
+                let settle_read = || {
                     let now = ui::read(process, |r, i| armies::order_divisions(r, i, army))?;
                     let want = expected.borrow();
                     let short: Vec<Value> = want
@@ -10167,6 +10181,7 @@ impl MacClock {
                         journal::Outcome::Unchanged(detail)
                     })
                 };
+                let mut settle = || settle_read().map(|o| settle::after_post(ip_posted.get(), o));
                 let mut dispatch = || {
                     authority.authorize(token, &epoch)?;
                     let (rep, want) = match &parsed {
@@ -10189,6 +10204,7 @@ impl MacClock {
                     };
                     *report.borrow_mut() = rep;
                     *expected.borrow_mut() = want;
+                    ip_posted.set(Some(std::time::Instant::now()));
                     Ok(())
                 };
                 let receipt = actions.execute(id, &epoch, action, &mut settle, &mut dispatch)?;
@@ -10417,7 +10433,9 @@ impl MacClock {
             }
             let action = json!({"kind":"army_plan","army":army,"execute":run});
             let module_reply: std::cell::RefCell<Value> = std::cell::RefCell::new(Value::Null);
-            let mut settle = || {
+            // review 1210 S1-2: the in-process post's instant (an unchanged plan right after it is not yet a verdict)
+            let ip_posted: std::cell::Cell<Option<std::time::Instant>> = std::cell::Cell::new(None);
+            let settle_read = || {
                 let now = state()?;
                 let unexecuted = if now == run { idle()? } else { Vec::new() };
                 // live F30: an order holding no divisions is started by no button: it does not hold the execute back;
@@ -10432,10 +10450,12 @@ impl MacClock {
                     journal::Outcome::Unchanged(detail)
                 })
             };
+            let mut settle = || settle_read().map(|o| settle::after_post(ip_posted.get(), o));
             let mut dispatch = || {
                 authority.authorize(token, &epoch)?;
                 if let Some(ch) = exec_route.as_mut() {
                     let reply = execute_in_process(process, ch, army, run)?;
+                    ip_posted.set(Some(std::time::Instant::now()));
                     *module_reply.borrow_mut() = reply;
                     return Ok(());
                 }
@@ -10645,7 +10665,9 @@ impl MacClock {
             let cut: std::cell::RefCell<Option<Value>> = std::cell::RefCell::new(None);
             // the coverage goes in the receipt itself too (o96a, 28 Nov 2026: read in the receipt, not found)
             let covered: std::cell::RefCell<Option<Value>> = std::cell::RefCell::new(None);
-            let mut settle = || {
+            // review 1210 S1-2: the in-process post's instant (an unchanged plan right after it is not yet a verdict)
+            let ip_posted: std::cell::Cell<Option<std::time::Instant>> = std::cell::Cell::new(None);
+            let settle_read = || {
                 let now = orders()?;
                 let mut detail = json!({"army":army,"orders":now.len(),"order_ids":now});
                 if let Some(c) = covered.borrow().as_ref() {
@@ -10710,11 +10732,14 @@ impl MacClock {
                     settle::order_ids_growth(&before, &now).outcome(detail)
                 })
             };
+            let mut settle = || settle_read().map(|o| settle::after_post(ip_posted.get(), o));
             let mut inproc_route = inproc_route;
             let mut inproc_reply = Value::Null;
             let mut dispatch = || {
                 authority.authorize(token, &epoch)?;
                 if let (Some(ch), Some(st)) = (inproc_route.as_mut(), stated.as_ref()) {
+                    // set before the call: an error after the module posted still leaves a root coming
+                    ip_posted.set(Some(std::time::Instant::now()));
                     inproc_reply = front_in_process(process, ch, army, st, only_ptrs.as_deref())?;
                     let c = &inproc_reply["coverage"];
                     *covered.borrow_mut() = Some(c.clone());
