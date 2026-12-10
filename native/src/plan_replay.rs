@@ -4370,12 +4370,11 @@ mod gate {
             .iter()
             .filter(|w| w["rule"] == json!("own_soil_holding"))
             .collect();
-        // the strike's one re-send is the effect check's (day 1); the screen's is the recall's
+        // the strike's one re-send is the effect check's (day 1); since D17 the screens come
+        // from armies without an area defence first (their recall re-sends: the F61 gate)
+        let _ = &first;
         assert!(
             again_by_day.iter().sum::<usize>() == 1
-                && first
-                    .iter()
-                    .any(|f| f.contains("sent again once (hold): 1 onto 6298: true"))
                 && later
                     .iter()
                     .any(|l| struck.iter().all(|d| l.contains(d.as_str())))
@@ -4710,6 +4709,134 @@ mod gate {
         assert!(
             asks == 1 && !found.is_empty() && found[0].contains("no_base_in_range"),
             "asks {asks}; {found:?}\n{}",
+            m.acts_said()
+        );
+    }
+
+    /// D17 (coordinator 9, 07:33; bridge 5a49492b: an area defence takes back every division of
+    /// its army once a game day; L3 lost 62 in 4 of 5 runs): on the L3 bed with w27e's real
+    /// orders the screens come from Armee Pommern and Armee Sued (front orders 66 and 58: the
+    /// hold move lasts there; checked first). With those two under area defences instead, the
+    /// first tick detaches their screens into one temporary army (the first detach names it,
+    /// the next joins it), which gets one narrow front on 61 along the screened states, and no
+    /// move goes for them. Three days later nothing is detached or fronted again and the
+    /// temporary army holds the same divisions; when 61 is ours again each home army's share
+    /// goes back by a detach into it (bridge baaf997d) and the temporary army ends.
+    #[test]
+    fn d17_containment_from_an_area_defence_army_is_detached_and_fronted_then_returned() {
+        // (a) with the real orders the screens come from the front-order armies, by move
+        let (plain, _, _) = ticks_filled(W18B, &w27e_bed, 0, LIVE_L0D_EVERY);
+        let screened_by: HashSet<String> = plain
+            .tools
+            .sent("hoi4_army_move")
+            .iter()
+            .filter(|a| {
+                strings(a, "divisions")
+                    .iter()
+                    .all(|d| plain.state.oblige.screens.contains_key(d.as_str()))
+            })
+            .map(|a| text(&a["army"]).to_string())
+            .collect();
+        let front_first = !screened_by.is_empty()
+            && screened_by
+                .iter()
+                .all(|a| a == "Armee Pommern" || a == "Armee Süd")
+            && plain.tools.sent("hoi4_army_detach").is_empty();
+        let (mut m, _, _) = ticks_filled(
+            W18B,
+            &|m: &mut Moment| {
+                w27e_bed(m);
+                for (t, _, body) in m.tools.reads.iter_mut() {
+                    if t != "hoi4_armies" {
+                        continue;
+                    }
+                    for a in body["armies"].as_array_mut().into_iter().flatten() {
+                        if a["army"] == json!("Armee Pommern") || a["army"] == json!("Armee Süd") {
+                            for p in a["plan"].as_array_mut().into_iter().flatten() {
+                                p["kind"] = json!("area_defense");
+                                p["offensives"] = json!([]);
+                            }
+                        }
+                    }
+                }
+                m.tools.answers.borrow_mut().insert(
+                    "hoi4_army_detach".into(),
+                    vec![json!({"receipt": {"status": "Verified",
+                        "detail": {"joined": "Armee 9", "source_left": 22,
+                            "source_gone": false}}})],
+                );
+            },
+            0,
+            LIVE_L0D_EVERY,
+        );
+        let detaches = m.tools.sent("hoi4_army_detach");
+        let fronts: Vec<Value> = m
+            .tools
+            .sent("hoi4_army_front")
+            .into_iter()
+            .filter(|a| a["army"] == json!("Armee 9"))
+            .collect();
+        let temp = m
+            .state
+            .oblige
+            .temp_armies
+            .get(&61)
+            .cloned()
+            .unwrap_or_default();
+        let held: Vec<String> = temp.home.values().flatten().cloned().collect();
+        let moved_area = m
+            .tools
+            .sent("hoi4_army_move")
+            .iter()
+            .any(|a| strings(a, "divisions").iter().any(|d| held.contains(d)));
+        let first = detaches.len() >= 2
+            && detaches[0]["into"].is_null()
+            && detaches[1..].iter().all(|d| d["into"] == json!("Armee 9"))
+            && temp.name == "Armee 9"
+            && temp.home.len() >= 2
+            && fronts.len() == 1
+            && fronts[0]["state_id"] == json!(61)
+            && fronts[0]["divisions"].is_null()
+            && !moved_area;
+        let n_detach = detaches.len();
+        for _ in 0..3 {
+            m.now += DAY;
+            m.ticks(0, LIVE_L0D_EVERY);
+        }
+        let later =
+            m.tools.sent("hoi4_army_detach").len() == n_detach
+                && m.tools
+                    .sent("hoi4_army_front")
+                    .iter()
+                    .filter(|a| a["army"] == json!("Armee 9"))
+                    .count()
+                    == 1
+                && m.state.oblige.temp_armies.get(&61).is_some_and(|t| {
+                    t.home.values().flatten().cloned().collect::<Vec<_>>() == held
+                });
+        for (t, _, body) in m.tools.reads.iter_mut() {
+            if t == "hoi4_wars" {
+                if let Some(rows) = body["occupied_own_states"].as_array_mut() {
+                    rows.retain(|r| r["state_id"] != json!(61));
+                }
+            }
+        }
+        m.now += LIVE_L0D_EVERY;
+        m.ticks(0, LIVE_L0D_EVERY);
+        let back: Vec<Value> = m.tools.sent("hoi4_army_detach")[n_detach..].to_vec();
+        let homes: HashSet<String> = back.iter().map(|b| text(&b["into"]).to_string()).collect();
+        let shares: Vec<String> = back.iter().flat_map(|b| strings(b, "divisions")).collect();
+        let returned = back.iter().all(|b| b["army"] == json!("Armee 9"))
+            && homes.len() == temp.home.len()
+            && homes.iter().all(|h| temp.home.contains_key(h))
+            && shares.len() == held.len()
+            && m.tools.sent("hoi4_army_merge").is_empty()
+            && !m.state.oblige.temp_armies.contains_key(&61);
+        assert!(
+            front_first && first && later && returned,
+            "front-order armies first {front_first} ({screened_by:?}); first {first} (detach {detaches:?}, fronts {fronts:?}, temp {temp:?}, moved \
+             from the area defence army {moved_area}); later {later}; returned {returned} \
+             ({back:?})\n{}",
             m.acts_said()
         );
     }

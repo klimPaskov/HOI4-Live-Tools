@@ -139,6 +139,15 @@ pub(super) fn by_urgency(duties: &mut [Duty], wars: &Value) {
 const DEFAULT_HIGH_DAYS: i64 = 2;
 const DEFAULT_MEDIUM_DAYS: i64 = 7;
 
+/// D17: a lost group's temporary army (the containment's divisions detached from armies whose
+/// area defence would take them back).
+#[derive(Clone, Debug, Default)]
+pub(super) struct TempArmy {
+    pub(super) name: String,
+    pub(super) home: std::collections::BTreeMap<String, Vec<String>>,
+    pub(super) fronted: bool,
+}
+
 /// D15b: where an own-soil order sent a named division and how near it came.
 #[derive(Clone, Debug, Default)]
 pub(super) struct SentTo {
@@ -390,6 +399,9 @@ pub(super) struct Oblige {
     /// L1 air (coordinator 9, 06:53): each (target state, mission) whose mission answer's
     /// reach said no named wing reaches it and no base would: the finding said, and when
     pub(super) air_no_base: HashMap<(i64, String), GameHour>,
+    /// D17: each lost group's temporary army (by its lost state): its name and, per home army,
+    /// the divisions detached into it (returned when the state is ours again)
+    pub(super) temp_armies: HashMap<i64, TempArmy>,
     /// F53: each lost state whose strike's readiness was last judged, and when
     pub(super) ready_said: HashMap<i64, GameHour>,
     /// L1 sequel: each strike state that is ours again and its strike's (army, division), for
