@@ -108,8 +108,6 @@ pub(super) fn userdir(exe: &str) -> Option<PathBuf> {
 }
 
 /// The enabled mods in load order: (descriptor `name`, folder), for hoi4_test.
-// not yet called by hoi4_test (merged from master); kept for it, so clippy -D warnings stays clean
-#[allow(dead_code)]
 pub(super) fn enabled_mods(exe: &str) -> Vec<(String, PathBuf)> {
     let Some(user) = userdir(exe) else {
         return Vec::new();
