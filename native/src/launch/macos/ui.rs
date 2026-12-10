@@ -34,6 +34,7 @@ pub(super) fn read<T>(
     let mut attempt = 0;
     loop {
         process.begin_snapshot()?;
+        crate::xlayout::trail_restart();
         let r = Reader::new(process);
         match f(&r, process.image_base()) {
             Err(e)
@@ -49,6 +50,9 @@ pub(super) fn read<T>(
             }
             result => {
                 process.check()?;
+                if let Err(e) = &result {
+                    crate::xlayout::note_failed_read(e);
+                }
                 return result;
             }
         }
