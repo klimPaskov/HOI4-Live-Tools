@@ -69,6 +69,8 @@ def section(conn, session, gl, out_dir, svg_chart, values_table, palette):
     rows = [("first date", s["first_date"]), ("last date", s["last_date"]), ("latest date", s["max_date"]),
             ("end", s["end"] + (" at %s" % s["end_date"] if s.get("end_date") else "")),
             ("cause (harness record)", s.get("cause") or ("-" if s.get("terminal") else "none")),
+            ("harness end", " / ".join(x for x in (s.get("harness_cause"), s.get("cause_class")) if x) or "none"),
+            ("harness findings", "; ".join(s.get("harness_findings") or []) or "none"),
             ("classification", s["classification"]),
             ("game days per real hour", s["game_days_per_real_hour"]),
             ("real time", "%.2f h" % (s["real_seconds"] / 3600.0) if s["real_seconds"] else None),
@@ -95,15 +97,17 @@ def section(conn, session, gl, out_dir, svg_chart, values_table, palette):
         for r in ms:
             counts[r["status"]] = counts.get(r["status"], 0) + 1
         parts.append("<h3>milestones</h3><p>%s</p><table><tr><th>milestone</th><th>class</th><th>status</th>"
-                     "<th>date</th><th>window</th><th>untested</th></tr>"
+                     "<th>date</th><th>window</th><th>findings / notes</th><th>untested</th></tr>"
                      % _esc(", ".join("%s %d" % kv for kv in sorted(counts.items()))))
         for r in ms:
             st = r["status"] + (" (%s)" % r["reason"] if r.get("reason") else "")
+            fn = ["FINDING: " + x for x in r.get("findings") or []] + ["note: " + x for x in r.get("notes") or []]
             parts.append("<tr><td>%s</td><td>%s</td><td style='color:%s'>%s</td><td>%s</td><td>%s</td><td>%s</td>"
-                         "</tr>" % (_esc(r["label"]), _esc(r["class"]), STATUS_COLOR.get(r["status"], "inherit"),
-                                    _esc(st), _esc(r["date"] or ""),
-                                    _esc(" .. ".join(x or "" for x in r["window"]) if r["window"] else ""),
-                                    _esc("; ".join(r.get("untested") or []))))
+                         "<td>%s</td></tr>" % (_esc(r["label"]), _esc(r["class"]),
+                                               STATUS_COLOR.get(r["status"], "inherit"), _esc(st),
+                                               _esc(r["date"] or ""),
+                                               _esc(" .. ".join(x or "" for x in r["window"]) if r["window"] else ""),
+                                               _esc("; ".join(fn)), _esc("; ".join(r.get("untested") or []))))
         parts.append("</table>")
     parts.append("<div class='grid'>")
     for m in compare:
@@ -165,13 +169,16 @@ def section(conn, session, gl, out_dir, svg_chart, values_table, palette):
         with open(path, "w", encoding="utf-8", newline="") as f:
             w = csv.writer(f, lineterminator="\n")
             w.writerow(["milestone", "label", "class", "applicable", "status", "reason", "resolved", "date", "hour",
-                        "window_from", "window_to", "untested"])
+                        "window_from", "window_to", "value", "findings", "notes", "evidence", "untested"])
             for r in ms:
                 win = r["window"] or [None, None]
                 app = r["applicable"] if r["applicable"] == "pending" else int(bool(r["applicable"]))
                 w.writerow([r["name"], r["label"], r["class"], app, r["status"], r.get("reason") or "",
                             r.get("resolved") or "", r["date"] or "", "" if r["hour"] is None else r["hour"],
-                            win[0] or "", win[1] or "", "; ".join(r.get("untested") or [])])
+                            win[0] or "", win[1] or "", "" if r.get("value") is None else r["value"],
+                            "; ".join(r.get("findings") or []), "; ".join(r.get("notes") or []),
+                            "; ".join("%s %s" % (e["label"], e["date"]) for e in r.get("evidence") or []),
+                            "; ".join(r.get("untested") or [])])
         files.append(path)
     return parts, files, metrics
 

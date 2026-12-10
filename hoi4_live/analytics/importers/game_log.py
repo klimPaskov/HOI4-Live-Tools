@@ -32,7 +32,16 @@ Map format 1 (keys other than ``name`` and ``rules`` are optional)::
                    "when": COND, "window": {"from": "Y.M.D", "to": "Y.M.D"}, "not_before": "Y.M.D",
                    "outcome": {"field": "resolved", "values": {"1": "met", "2": "diverged", "3": "skipped"}},
                    "stalled": COND,           # true while `when` is not: the milestone counts as skipped
-                   "untested": ["a part of the contract the log cannot show"]}],
+                   "stalled_reason": "stalled",
+                   "untested": ["a part of the contract the log cannot show"],
+                   "evidence": [{"event": {...}, "label": "front",   # lines that add evidence, never decide
+                                 "pending": "opened, verdict pending",  # status reason while `when` is not met
+                                 "fields": {"opened_by": [{"value": "fallback", "finding": "...", "on": ["met"]}],
+                                            "timing": [{"value": ["1", "3"], "note": "off window"}]}}],
+                   "bands": [{"op": ">=", "value": 60, "status": "met"},   # with a threshold+at `when`:
+                             {"op": ">=", "value": 50, "status": "diverged"}]}],   # none matches = missing
+   "harness": {"classes": {"normal_end": ["STOP-DATE-REACHED"], "game_fault": ["GAME-DIED"]},
+               "findings": [{"cause": ["STOP-DATE-REACHED"], "terminal": false, "text": "..."}]},
    "end": COND,                          # the run's end condition (terminal); none = never terminal
    "classification": [{"label": "victory", "when": COND}], "default_label": "unfinished",
    "tests": [{"name": "close_run", "when": COND}],
@@ -300,10 +309,33 @@ def compile_map(doc):
         untested = ms.get("untested") or []
         if not isinstance(untested, list) or not all(isinstance(x, str) for x in untested):
             errors.append("%s.untested: a list of texts" % w)
+        evidence = []
+        for k, ev in enumerate(ms.get("evidence") or []):
+            we = "%s.evidence[%d]" % (w, k)
+            if not isinstance(ev, dict) or "event" not in ev:
+                errors.append("%s: {event, label?, pending?, fields?}" % we)
+                continue
+            _check_cond({"event": ev["event"]}, we, errors, names)
+            fields = ev.get("fields") or {}
+            for fname, rules in fields.items():
+                if not isinstance(rules, list) or not all(isinstance(r, dict) and "value" in r and
+                                                          ("finding" in r or "note" in r) for r in rules):
+                    errors.append("%s.fields.%s: [{value, finding|note, on?}]" % (we, fname))
+            evidence.append({"event": ev["event"], "label": ev.get("label") or "evidence",
+                             "pending": ev.get("pending"), "fields": fields})
+        bands = ms.get("bands")
+        if bands is not None:
+            if not (isinstance(ms.get("when"), dict) and "threshold" in ms["when"] and "at" in ms["when"]):
+                errors.append("%s.bands: need a threshold condition with at" % w)
+            elif not (isinstance(bands, list) and bands and all(
+                    isinstance(b, dict) and b.get("op") in OPS and isinstance(b.get("value"), (int, float))
+                    and b.get("status") in OUTCOMES for b in bands)):
+                errors.append("%s.bands: [{op, value, status: %s}]" % (w, "|".join(OUTCOMES)))
         item = {"name": ms["name"], "class": ms.get("class", "required"), "when": ms.get("when"),
                 "condition": ms.get("condition"), "label": ms.get("label") or ms["name"],
                 "window": None, "not_before": None, "stalled": ms.get("stalled"), "outcome": out_spec,
-                "untested": list(untested) if isinstance(untested, list) else []}
+                "untested": list(untested) if isinstance(untested, list) else [],
+                "evidence": evidence, "bands": bands, "stalled_reason": ms.get("stalled_reason") or "stalled"}
         try:
             win = ms.get("window")
             if win:
@@ -314,6 +346,16 @@ def compile_map(doc):
         except (MapError, KeyError, TypeError) as exc:
             errors.append("%s: window/not_before: %s" % (w, exc))
         m["milestones"].append(item)
+    hz = doc.get("harness") or {}
+    classes = hz.get("classes") or {}
+    if not isinstance(classes, dict) or not all(isinstance(v, list) for v in classes.values()):
+        errors.append("harness.classes: {class: [cause tokens]}")
+        classes = {}
+    hfind = hz.get("findings") or []
+    if not isinstance(hfind, list) or not all(isinstance(f, dict) and f.get("text") for f in hfind):
+        errors.append("harness.findings: [{cause?, class?, terminal?, text}]")
+        hfind = []
+    m["harness"] = {"classes": classes, "findings": hfind, "field": hz.get("field", "cause")}
     m["end"] = doc.get("end")
     if m["end"] is not None:
         _check_cond(m["end"], "end", errors, names)
@@ -600,6 +642,62 @@ def settled(c, facts):
     return all(settled(x, facts) for x in kids)
 
 
+def _value_at(c, facts):
+    """(hour, value) of the first point in a threshold condition's ``at`` period, or (None, None)."""
+    t = c["threshold"]
+    lo, hi = _period(c["at"])
+    for h, v in facts.points.get((t["metric"], t["entity"]), []):
+        if lo <= h <= hi:
+            return h, v
+    return None, None
+
+
+def _evidence(ms, status, facts):
+    """Evidence lines of a milestone -> (list of {label, date, line, fields}, findings, notes)."""
+    out, findings, notes = [], [], []
+    for ev in ms["evidence"]:
+        rec = _first_event(ev, facts)
+        if rec is None:
+            continue
+        out.append({"label": ev["label"], "date": gamehour.text(rec["hour"]) if rec["hour"] is not None else None,
+                    "line": rec["line"], "fields": dict(rec["fields"])})
+        for fname, rules in ev["fields"].items():
+            have = rec["fields"].get(fname)
+            for r in rules:
+                want = r["value"] if isinstance(r["value"], list) else [r["value"]]
+                if have is None or have not in [str(x) for x in want]:
+                    continue
+                if r.get("on") and status not in r["on"]:
+                    continue
+                text = "%s: %s=%s" % (ev["label"], fname, have)
+                if r.get("finding"):
+                    findings.append("%s (%s)" % (r["finding"], text))
+                if r.get("note"):
+                    notes.append("%s (%s)" % (r["note"], text))
+    return out, findings, notes
+
+
+def harness_verdict(m, harness, terminal):
+    """The cause token, its class and the findings the map declares for it."""
+    if not harness:
+        return None, None, []
+    raw = harness.get(m["harness"]["field"]) or harness.get("cause") or harness.get("end") or ""
+    token = str(raw).split()[0] if str(raw).split() else None
+    cls = next((c for c, toks in m["harness"]["classes"].items() if token in toks), None) if token else None
+    if token and cls is None and m["harness"]["classes"]:
+        cls = "unknown"
+    found = []
+    for f in m["harness"]["findings"]:
+        if "cause" in f and token not in f["cause"]:
+            continue
+        if "class" in f and cls != f["class"]:
+            continue
+        if "terminal" in f and bool(terminal) != bool(f["terminal"]):
+            continue
+        found.append(f["text"])
+    return token, cls, found
+
+
 def milestone_statuses(m, facts):
     """Evaluate the map's milestones in order (later ones may refer to earlier ones) -> list of dicts."""
     out = []
@@ -610,8 +708,15 @@ def milestone_statuses(m, facts):
             if not settled(ms["condition"], facts):
                 applicable = "pending"
         ok, h = evaluate(ms["when"], facts)
-        status, reason, resolved = None, None, None
-        if ok:
+        status, reason, resolved, value = None, None, None, None
+        if ms["bands"]:
+            h, value = _value_at(ms["when"], facts)
+            ok = value is not None
+        if ok and ms["bands"]:
+            status = next((b["status"] for b in ms["bands"] if OPS[b["op"]](value, float(b["value"]))), "missing")
+            if status == "missing":
+                reason = "below every band"
+        elif ok:
             status = "met"
             if ms["outcome"]:
                 rec = _resolving_record(ms["when"], facts)
@@ -624,14 +729,19 @@ def milestone_statuses(m, facts):
             if status == "met" and h is not None and ms["not_before"] is not None and h < ms["not_before"]:
                 status = "too_early"
         elif ms["stalled"] is not None and evaluate(ms["stalled"], facts)[0]:
-            status, reason, h = "skipped", "stalled", evaluate(ms["stalled"], facts)[1]
+            status, reason, h = "skipped", ms["stalled_reason"], evaluate(ms["stalled"], facts)[1]
         else:
             hi = ms["window"][1] if ms["window"] else None
             open_ = not facts.terminal and not settled(ms["when"], facts) and not _passed(hi, facts)
+            if ms["bands"] and not facts.terminal:
+                open_ = not _passed(_period(ms["when"]["at"])[1], facts)
             if ms["class"] in ("optional", "recorded"):
                 status = "not_recorded"
             elif applicable == "pending" or (open_ and applicable):
                 status = "pending"
+                seen = [ev for ev in ms["evidence"] if ev["pending"] and _first_event(ev, facts) is not None]
+                if seen:
+                    reason = seen[0]["pending"]
             elif ms["class"] == "required" or applicable:
                 status = "missing"
             else:
@@ -646,6 +756,14 @@ def milestone_statuses(m, facts):
             row["resolved"] = resolved
         if ms["untested"]:
             row["untested"] = list(ms["untested"])
+        if value is not None:
+            row["value"] = value
+        if ms["evidence"]:
+            row["evidence"], findings, notes = _evidence(ms, status, facts)
+            if findings:
+                row["findings"] = findings
+            if notes:
+                row["notes"] = notes
         facts.milestones[ms["name"]] = row
         out.append(row)
     return out
@@ -838,11 +956,11 @@ def import_game_log(conn, log_path, mapping, run_name=None, label=None, harness=
             if t.get("untested"):
                 row["untested"] = list(t["untested"])
             rep["tests"].append(row)
+        token, cause_class, harness_findings = harness_verdict(m, harness, terminal)
         cause = None
         if not terminal:
-            cause = (harness or {}).get("cause") or (harness or {}).get("end") or \
-                ("crash_marker_in_log" if sc["crash_lines"] else ("no_harness_record" if harness is None
-                                                                    else "unknown"))
+            cause = token or ("crash_marker_in_log" if sc["crash_lines"] else ("no_harness_record" if harness is None
+                                                                             else "unknown"))
         crash = [c for c in sc["crash_lines"]]
         end = "clean_end" if terminal else ("crash" if crash else "non_terminal")
         hours = [h for _l, h, _w in sc["dated"]]
@@ -856,7 +974,8 @@ def import_game_log(conn, log_path, mapping, run_name=None, label=None, harness=
             "real_seconds": real, "midnight_wraps": sc["wraps"],
             "game_days_per_real_hour": round(game_days / (real / 3600.0), 3) if real else None,
             "end": end, "terminal": terminal, "end_date": gamehour.text(end_h) if end_h is not None else None,
-            "classification": label_, "cause": cause, "harness": harness,
+            "classification": label_, "cause": cause, "harness": harness, "harness_cause": token,
+            "cause_class": cause_class, "harness_findings": harness_findings,
             "crash_lines": crash[:20], "truncated_line": sc["truncated_line"],
             "timelines": len(items), "reloads": [gamehour.text(it["branch"]) for it in items[1:]],
             "lines": sc["lines"], "matched": sc["matched"]}
