@@ -7505,6 +7505,9 @@ impl MacClock {
                     && mission_reach["range_unknown"]
                         .as_array()
                         .is_some_and(Vec::is_empty)
+                    && mission_reach["within_bonus_bound"]
+                        .as_array()
+                        .is_some_and(Vec::is_empty)
                 {
                     return Err(out_of_range_error(*region, mission_reach));
                 }
@@ -13015,11 +13018,14 @@ fn front_reach_refusal(process: &dyn Process, army: &str, state: i32) -> Option<
         let (own, passage) = diplomacy_state::passage_tags(r, i)?;
         let mut tags: HashMap<i32, String> = HashMap::new();
         let mut cache: HashMap<i32, Option<String>> = HashMap::new();
+        // review 1210 S2-6: a controller read that fails is not impassable ground: it voids the refusal
+        let faulted = std::cell::Cell::new(false);
         let mut controller = |p: i32| -> Option<String> {
             if let Some(c) = cache.get(&p) {
                 return c.clone();
             }
             let c = states::province_controller_id(r, i, p)
+                .map_err(|_| faulted.set(true))
                 .ok()
                 .flatten()
                 .and_then(|t| {
@@ -13054,6 +13060,9 @@ fn front_reach_refusal(process: &dyn Process, army: &str, state: i32) -> Option<
         }
         let near =
             reach::reachable_border_states(&start, &w, &enemy, &state_of, &far, 5, &mut controller);
+        if faulted.get() {
+            return Ok(None);
+        }
         Ok(Some(cannot_reach_error(army, state, &enemy, &near, row)))
     })
     .ok()
