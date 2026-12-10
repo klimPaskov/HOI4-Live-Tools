@@ -255,7 +255,6 @@ impl Game {
     }
 
     /// Scripts a controller change of `state` at `hour` (`enemy` divisions in it).
-    #[allow(dead_code)] // (the scripted-loss gates come next)
     pub(super) fn flip_at(&mut self, hour: GameHour, state: i64, controller: &str, enemy: f64) {
         self.script
             .push((hour, state, controller.to_string(), enemy));

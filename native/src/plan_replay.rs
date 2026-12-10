@@ -7631,6 +7631,62 @@ mod gate {
         );
     }
 
+    /// THE RESPONSIVE GAME, RETAKE THEN RE-LOSS (coordinator 9, 10 Dec; GATES AUDIT gaps: no
+    /// gate drove a retake and a re-loss; REVIEW-OWN-SOIL H1): 4002 lost, First's strike retakes
+    /// it in the game; a day after the flip the enemy takes it again (scripted, 3 divisions).
+    /// The second loss is answered afresh: a strike stands in 4002 again and it flips back to us
+    /// in the game, and the player was sent the second onset.
+    #[test]
+    fn game_a_state_retaken_then_lost_again_is_retaken_again() {
+        let (mut m, _, _) = ticks_filled(
+            INVENTED,
+            &|m| {
+                inv_lost(m, &[4002]);
+                m.game_on();
+            },
+            0,
+            LIVE_L0D_EVERY,
+        );
+        let mut first_flip = None;
+        for _ in 0..5 {
+            m.now += DAY;
+            m.ticks(DAY - LIVE_L0D_EVERY, LIVE_L0D_EVERY);
+            if first_flip.is_none() && m.game().ours(4002) {
+                first_flip = Some(m.now);
+            }
+        }
+        let relost = m.now + DAY;
+        m.game().flip_at(relost, 4002, "CCC", 3.0);
+        let delivered_before = m.game().delivered.len();
+        let mut stood_again = 0;
+        for _ in 0..8 {
+            m.now += DAY;
+            m.ticks(DAY - LIVE_L0D_EVERY, LIVE_L0D_EVERY);
+            let g = m.game();
+            if !g.ours(4002) {
+                stood_again = stood_again.max(g.standing_in(4002).len());
+            }
+        }
+        let g = m.game();
+        let flips: Vec<(GameHour, i64, String)> = g.flips.clone();
+        let back = flips
+            .iter()
+            .any(|(h, s, c)| *h > relost && *s == 4002 && *c == g.tag);
+        let sent: Vec<String> = g.delivered[delivered_before..]
+            .iter()
+            .map(|w| text(&w["reason"]).to_string())
+            .collect();
+        assert!(
+            first_flip.is_some()
+                && stood_again > 0
+                && back
+                && sent.iter().any(|r| r.contains("4002")),
+            "first retaken {first_flip:?}; re-lost at {relost}; most standing in it again \
+             {stood_again}; flips {flips:?}; sent after the re-loss {sent:?}\n{}",
+            m.acts_said()
+        );
+    }
+
     /// THE RESPONSIVE GAME (coordinator 9, 10 Dec; found by it): a strike from an army under an
     /// area defence reaches its lost state. With only Second free and 4002 lost, the strike's
     /// divisions were moved by a held move of Second; the area defence takes every division of
