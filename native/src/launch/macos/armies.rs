@@ -669,21 +669,37 @@ pub(super) fn division_orders(r: &Reader<'_>, image: u64) -> Result<BTreeMap<Str
                 .collect(),
         )
     })();
-    Ok(members
-        .keys()
-        .map(|id| {
-            let here = at.get(id).copied().flatten();
-            let heading = headings.get(id).copied().filter(|h| *h > 0);
-            (
-                id.clone(),
-                json!({
-                    "moving_to": moving_to(heading, here),
-                    "plan_order": if orders_read { json!(assigned.get(id).copied().unwrap_or(0)) } else { Value::Null },
-                    "in_combat": combat.as_ref().map(|c| c.contains(id)),
-                }),
-            )
-        })
-        .collect())
+    Ok(division_order_rows(
+        members.keys(),
+        &at,
+        &headings,
+        orders_read.then_some(&assigned),
+        combat.as_ref(),
+    ))
+}
+
+/// D14 (pure): the `division_orders` rows: per division moving_to, plan_order (0 = none, null = the orders were not
+/// read) and in_combat (null = the battles were not read).
+pub(super) fn division_order_rows<'a>(
+    ids: impl Iterator<Item = &'a String>,
+    at: &BTreeMap<String, Option<i32>>,
+    headings: &BTreeMap<String, i32>,
+    assigned: Option<&BTreeMap<String, i32>>,
+    combat: Option<&std::collections::BTreeSet<String>>,
+) -> BTreeMap<String, Value> {
+    ids.map(|id| {
+        let here = at.get(id).copied().flatten();
+        let heading = headings.get(id).copied().filter(|h| *h > 0);
+        (
+            id.clone(),
+            json!({
+                "moving_to": moving_to(heading, here),
+                "plan_order": assigned.map_or(Value::Null, |a| json!(a.get(id).copied().unwrap_or(0))),
+                "in_combat": combat.map(|c| c.contains(id)),
+            }),
+        )
+    })
+    .collect()
 }
 
 /// READ 1 (pure): the march target when it is not where the division stands.
@@ -802,7 +818,11 @@ pub(super) fn add_threats(
 /// encirclement needs an enemy: at peace (or with the war list unread) there is none, so no
 /// risk. pr9a 1936.03.01 (peace): "Panzergruppe Ost at risk of encirclement" on the border; pr7b
 /// 1939 (peace): Legion Condor in Spain and Armee Süd on foreign borders (builder 281, round 6).
-fn threat(held: &[(i32, String)], me: &str, enemies: Option<&BTreeSet<String>>) -> Value {
+pub(super) fn threat(
+    held: &[(i32, String)],
+    me: &str,
+    enemies: Option<&BTreeSet<String>>,
+) -> Value {
     let hostile = held.iter().filter(|(_, c)| c.as_str() != me).count();
     let enemy = enemies.map_or(0, |e| held.iter().filter(|(_, c)| e.contains(c)).count());
     let share = if held.is_empty() {
@@ -1121,17 +1141,27 @@ pub(super) fn armies_with(
                 } else {
                     Some(army_name(r, parent)?)
                 };
-                Ok(
-                    json!({"army":name,"army_group":army_group,"commander":commander,"battle_plan_orders":orders,
-                    "defensive_orders":defensive,
-                    "plan_executing":executing,"exercising":exercise.map(|e| e.exercising),
-                    "exercise_stop_at_max":exercise.map(|e| e.stop_at_max),"planning":planning_of(&planning, &ids),
-                    "division_count":ids.len(),"division_limit":limit_of(commander.as_ref(), false),
-                    "fuel_use_base":fuel_use_base,"fuel_burning_divisions":fuel_burning,
-                    "divisions":ids,"plan":plan_of(group),
-                    "states":standing,"main_state":main_state,
-                    "motorization":(r.i32(group + fld(r.string_abi(), &GROUP, MOTORIZATION)?)? as u32) & 0xff}),
-                )
+                let limit = limit_of(commander.as_ref(), false);
+                Ok(army_json(&ArmyFacts {
+                    name,
+                    army_group,
+                    commander,
+                    orders,
+                    defensive,
+                    executing,
+                    exercise: exercise.map(|e| (e.exercising, e.stop_at_max)),
+                    planning: planning_of(&planning, &ids),
+                    ids: &ids,
+                    limit,
+                    fuel_use_base,
+                    fuel_burning,
+                    plan: plan_of(group),
+                    standing,
+                    main_state,
+                    motorization: (r.i32(group + fld(r.string_abi(), &GROUP, MOTORIZATION)?)?
+                        as u32)
+                        & 0xff,
+                }))
             })
             .collect::<Result<Vec<_>>>()?;
         let mut by_state: BTreeMap<i32, Vec<&String>> = BTreeMap::new();
@@ -1169,10 +1199,7 @@ pub(super) fn armies_with(
                     *shared.entry(names[g].clone()).or_default() += 1;
                 }
             }
-            by_state_rows.push(
-                json!({"state_id":state,"divisions":ids.len(),"division_ids":ids,
-                "shared_with":shared}),
-            );
+            by_state_rows.push(unassigned_json(state, &ids, &shared));
         }
         let by_state = by_state_rows;
         let groups = army_groups(r, image)?
@@ -1184,17 +1211,75 @@ pub(super) fn armies_with(
                 } else {
                     Some(r.string_bounded(leader + ui(r)?.leader_name, 128)?)
                 };
-                Ok(
-                    json!({"army_group":army_name(r, g)?,"field_marshal":marshal,
-                    "army_limit":limit_of(marshal.as_ref(), true),"plan":plan_of(g)}),
-                )
+                Ok(group_json(
+                    &army_name(r, g)?,
+                    marshal.as_deref(),
+                    limit_of(marshal.as_ref(), true),
+                    plan_of(g),
+                ))
             })
             .collect::<Result<Vec<_>>>()?;
-        Ok(
-            json!({"army_groups":groups,"armies":armies,"unassigned":unassigned,
-            "unassigned_by_state":by_state}),
-        )
+        Ok(view_json(groups, armies, &unassigned, by_state))
     })
+}
+
+/// D14: one army row of `hoi4_armies` from its read facts.
+pub(super) struct ArmyFacts<'a> {
+    pub name: String,
+    pub army_group: Option<String>,
+    pub commander: Option<String>,
+    pub orders: usize,
+    pub defensive: usize,
+    pub executing: Option<bool>,
+    /// (exercising, stop at max)
+    pub exercise: Option<(bool, bool)>,
+    pub planning: Value,
+    pub ids: &'a [String],
+    pub limit: Option<i64>,
+    pub fuel_use_base: Option<f64>,
+    pub fuel_burning: Option<usize>,
+    pub plan: Value,
+    pub standing: serde_json::Map<String, Value>,
+    pub main_state: Option<i32>,
+    pub motorization: u32,
+}
+
+pub(super) fn army_json(f: &ArmyFacts<'_>) -> Value {
+    json!({"army":f.name,"army_group":f.army_group,"commander":f.commander,"battle_plan_orders":f.orders,
+    "defensive_orders":f.defensive,
+    "plan_executing":f.executing,"exercising":f.exercise.map(|e| e.0),
+    "exercise_stop_at_max":f.exercise.map(|e| e.1),"planning":f.planning,
+    "division_count":f.ids.len(),"division_limit":f.limit,
+    "fuel_use_base":f.fuel_use_base,"fuel_burning_divisions":f.fuel_burning,
+    "divisions":f.ids,"plan":f.plan,
+    "states":f.standing,"main_state":f.main_state,
+    "motorization":f.motorization})
+}
+
+pub(super) fn group_json(
+    name: &str,
+    marshal: Option<&str>,
+    limit: Option<i64>,
+    plan: Value,
+) -> Value {
+    json!({"army_group":name,"field_marshal":marshal,"army_limit":limit,"plan":plan})
+}
+
+pub(super) fn unassigned_json(
+    state: i32,
+    ids: &[&String],
+    shared: &BTreeMap<String, usize>,
+) -> Value {
+    json!({"state_id":state,"divisions":ids.len(),"division_ids":ids,"shared_with":shared})
+}
+
+pub(super) fn view_json(
+    groups: Vec<Value>,
+    armies: Vec<Value>,
+    unassigned: &[String],
+    by_state: Vec<Value>,
+) -> Value {
+    json!({"army_groups":groups,"armies":armies,"unassigned":unassigned,"unassigned_by_state":by_state})
 }
 /// Most divisions the planner puts into one army.
 pub(super) const ARMY_CAP: usize = 24;

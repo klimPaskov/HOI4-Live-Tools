@@ -81,8 +81,14 @@ fn path_of(
     let mut crosses: BTreeMap<String, Vec<i32>> = BTreeMap::new();
     for &q in &provinces[1..provinces.len().saturating_sub(1).max(1)] {
         let c = controller(q);
-        if !c.as_deref().is_some_and(|c| c == w.own || w.passage.contains(c)) {
-            crosses.entry(c.unwrap_or_else(|| "unread".into())).or_default().push(q);
+        if !c
+            .as_deref()
+            .is_some_and(|c| c == w.own || w.passage.contains(c))
+        {
+            crosses
+                .entry(c.unwrap_or_else(|| "unread".into()))
+                .or_default()
+                .push(q);
         }
     }
     json!({
@@ -107,8 +113,7 @@ pub(super) fn reach_one(
     controller: &mut dyn FnMut(i32) -> Option<String>,
 ) -> Value {
     let target: BTreeSet<i32> = t.provinces.iter().copied().collect();
-    let mut passable =
-        |p: i32| controller(p).is_some_and(|c| c == w.own || w.passage.contains(&c));
+    let mut passable = |p: i32| controller(p).is_some_and(|c| c == w.own || w.passage.contains(&c));
     let friendly = distances(&target, w.neighbours, &mut passable);
     // own provinces bordering the state, and ports we control inside it or bordering it
     let mut border: BTreeSet<i32> = BTreeSet::new();
@@ -155,7 +160,8 @@ pub(super) fn reach_one(
             if let Some(&(_, _, start)) = reach.first() {
                 row["path"] = path_of(start, &friendly, &target, w, controller);
             } else if divisions.len() > unplaced {
-                let all = any.get_or_insert_with(|| distances(&target, w.neighbours, &mut |_| true));
+                let all =
+                    any.get_or_insert_with(|| distances(&target, w.neighbours, &mut |_| true));
                 let nearest = divisions
                     .iter()
                     .filter_map(|(id, p)| {
@@ -222,6 +228,104 @@ pub(super) fn reachable_border_states(
     out
 }
 
+/// The `hoi4_reach` answer around the per-state rows of `reach_one`.
+pub(super) fn answer(
+    rows: Vec<Value>,
+    own: &str,
+    passage: &BTreeSet<String>,
+    provinces_read: usize,
+    elapsed_ms: f64,
+) -> Value {
+    json!({
+        "states": rows,
+        "own": own,
+        "passage": passage,
+        "provinces_read": provinces_read,
+        "elapsed_ms": elapsed_ms.round(),
+        "source": "land adjacency (provinces.bmp, straits, minus impassable) and the province controller read; \
+            passage = faction members, subjects and military access given to the player; an unread controller is \
+            never crossed",
+    })
+}
+
+/// D14 READ-SHAPE: `hoi4_reach` through `reach_one` and `answer` on a fixed map: Nord walks to the state over own
+/// and LIT ground (land_route true), Exklave is cut off by SOV (land_route false, path with crosses), Insel stands
+/// on another landmass (path_missing), Reserve has no placed division.
+pub(super) fn shape_sample() -> Value {
+    let mut nb: HashMap<i32, Vec<i32>> = HashMap::new();
+    for (a, b) in [
+        (1, 2),
+        (2, 3),
+        (3, 4),
+        (4, 5),
+        (5, 6),
+        (7, 8),
+        (8, 9),
+        (9, 6),
+    ] {
+        nb.entry(a).or_default().push(b);
+        nb.entry(b).or_default().push(a);
+    }
+    nb.entry(50).or_default();
+    let passage: BTreeSet<String> = ["LIT".to_string()].into_iter().collect();
+    let ports: BTreeSet<i32> = [5].into_iter().collect();
+    let state_of: HashMap<i32, i32> = [
+        (1, 10),
+        (2, 10),
+        (3, 11),
+        (4, 12),
+        (5, 13),
+        (6, 763),
+        (7, 14),
+        (8, 14),
+        (9, 15),
+        (50, 99),
+    ]
+    .into_iter()
+    .collect();
+    let w = World {
+        neighbours: &nb,
+        own: "GER",
+        passage: &passage,
+        ports: &ports,
+        state_of: &state_of,
+    };
+    let armies: Vec<Army> = vec![
+        (
+            "Armee Nord".into(),
+            vec![("33:17".into(), Some(3)), ("33:18".into(), Some(1))],
+        ),
+        (
+            "Exklave".into(),
+            vec![("33:20".into(), Some(7)), ("33:21".into(), None)],
+        ),
+        ("Insel".into(), vec![("33:30".into(), Some(50))]),
+        ("Reserve".into(), vec![("33:40".into(), None)]),
+    ];
+    let mut ctl = |p: i32| -> Option<String> {
+        Some(
+            match p {
+                1..=3 | 5 | 7 | 8 | 50 => "GER",
+                4 => "LIT",
+                6 => "POL",
+                9 => "SOV",
+                _ => return None,
+            }
+            .into(),
+        )
+    };
+    let row = reach_one(
+        &Target {
+            state: 763,
+            provinces: &[6],
+        },
+        &armies,
+        &w,
+        &mut ctl,
+    );
+    answer(vec![row], "GER", &passage, 10, 3.0)
+}
+
 /// live F36: the land adjacency the search uses (contact plus straits, minus impassable pairs).
 type Graph = std::sync::Arc<HashMap<i32, Vec<i32>>>;
 pub(super) fn neighbours(dir: &std::path::Path) -> crate::error::Result<Graph> {
@@ -257,7 +361,16 @@ mod tests {
     // A line of provinces 1-2-3-4-5-6; the target state is {6}; 5 is POL, 4 is LIT (passage), 1-3 GER.
     // A second branch 7-8 (GER) touches 6 only through 9 (SOV, no passage).
     fn map() -> HashMap<i32, Vec<i32>> {
-        let edges = [(1, 2), (2, 3), (3, 4), (4, 5), (5, 6), (7, 8), (8, 9), (9, 6)];
+        let edges = [
+            (1, 2),
+            (2, 3),
+            (3, 4),
+            (4, 5),
+            (5, 6),
+            (7, 8),
+            (8, 9),
+            (9, 6),
+        ];
         let mut m: HashMap<i32, Vec<i32>> = HashMap::new();
         for (a, b) in edges {
             m.entry(a).or_default().push(b);
@@ -266,14 +379,16 @@ mod tests {
         m
     }
     fn ctl(p: i32) -> Option<String> {
-        Some(match p {
-            1..=3 | 7 | 8 => "GER",
-            4 => "LIT",
-            5 | 6 => "POL",
-            9 => "SOV",
-            _ => return None,
-        }
-        .into())
+        Some(
+            match p {
+                1..=3 | 7 | 8 => "GER",
+                4 => "LIT",
+                5 | 6 => "POL",
+                9 => "SOV",
+                _ => return None,
+            }
+            .into(),
+        )
     }
 
     #[test]
@@ -282,22 +397,43 @@ mod tests {
         let passage: BTreeSet<String> = ["LIT".to_string()].into_iter().collect();
         let ports: BTreeSet<i32> = [3].into_iter().collect();
         let so = HashMap::new();
-        let w = World { neighbours: &nb, own: "GER", passage: &passage, ports: &ports, state_of: &so };
+        let w = World {
+            neighbours: &nb,
+            own: "GER",
+            passage: &passage,
+            ports: &ports,
+            state_of: &so,
+        };
         let armies = vec![
-            ("Nord".to_string(), vec![("d1".to_string(), Some(1)), ("d3".to_string(), Some(3))]),
-            ("Exklave".to_string(), vec![("d7".to_string(), Some(7)), ("dx".to_string(), None)]),
+            (
+                "Nord".to_string(),
+                vec![("d1".to_string(), Some(1)), ("d3".to_string(), Some(3))],
+            ),
+            (
+                "Exklave".to_string(),
+                vec![("d7".to_string(), Some(7)), ("dx".to_string(), None)],
+            ),
         ];
-        let t = Target { state: 763, provinces: &[6] };
+        let t = Target {
+            state: 763,
+            provinces: &[6],
+        };
         let v = reach_one(&t, &armies, &w, &mut ctl);
         // 5 is POL: not passable, so nothing reaches 6 over friendly ground ... except stepping from 5? no: 5 is
         // the enemy; the line breaks there
         assert_eq!(v["armies"][0]["reachable_count"], json!(0));
         assert_eq!(v["armies"][0]["land_route"], json!(false));
         assert_eq!(v["armies"][0]["distance"], Value::Null);
-        assert_eq!(v["armies"][0]["path"]["crosses"][0], json!({"controller":"POL","provinces":[5]}));
+        assert_eq!(
+            v["armies"][0]["path"]["crosses"][0],
+            json!({"controller":"POL","provinces":[5]})
+        );
         assert_eq!(v["armies"][0]["nearest_division"], json!("d3"));
         assert_eq!(v["armies"][0]["path"]["provinces"], json!([3, 4, 5, 6]));
-        assert_eq!(v["armies"][1]["path"]["crosses"][0]["controller"], json!("SOV"));
+        assert_eq!(
+            v["armies"][1]["path"]["crosses"][0]["controller"],
+            json!("SOV")
+        );
         assert_eq!(v["armies"][1]["unplaced"], json!(1));
         assert_eq!(v["own_border_provinces"], json!([]));
 
@@ -327,9 +463,22 @@ mod tests {
         let passage = BTreeSet::new();
         let ports = BTreeSet::new();
         let so0 = HashMap::new();
-        let w = World { neighbours: &nb, own: "GER", passage: &passage, ports: &ports, state_of: &so0 };
+        let w = World {
+            neighbours: &nb,
+            own: "GER",
+            passage: &passage,
+            ports: &ports,
+            state_of: &so0,
+        };
         let armies: Vec<Army> = (0..10)
-            .map(|a| (format!("A{a}"), (0..24).map(|d| (format!("{a}:{d}"), Some(6521 + d))).collect()))
+            .map(|a| {
+                (
+                    format!("A{a}"),
+                    (0..24)
+                        .map(|d| (format!("{a}:{d}"), Some(6521 + d)))
+                        .collect(),
+                )
+            })
             .collect();
         let mut reads = 0usize;
         let mut distinct: BTreeSet<i32> = BTreeSet::new();
@@ -339,23 +488,53 @@ mod tests {
             distinct.insert(p);
             Some("GER".to_string())
         };
-        for s in [5, 763, 64, 85, 97, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24] {
+        for s in [
+            5, 763, 64, 85, 97, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24,
+        ] {
             let ps = index.get(&s).cloned().unwrap_or_default();
-            let _ = reach_one(&Target { state: s, provinces: &ps }, &armies, &w, &mut ctl);
+            let _ = reach_one(
+                &Target {
+                    state: s,
+                    provinces: &ps,
+                },
+                &armies,
+                &w,
+                &mut ctl,
+            );
         }
         let took = t1.elapsed();
         // coordinator 9 (02:22): state 5 borders 763 (6332 touches 6402 and 11245)
         let ps = index.get(&763).cloned().unwrap_or_default();
         let one = (
             "Nord".to_string(),
-            vec![("a".to_string(), Some(6402)), ("b".to_string(), Some(11245))],
+            vec![
+                ("a".to_string(), Some(6402)),
+                ("b".to_string(), Some(11245)),
+            ],
         );
         let so = HashMap::new();
-        let w = World { neighbours: &nb, own: "GER", passage: &passage, ports: &ports, state_of: &so };
-        let v = reach_one(&Target { state: 763, provinces: &ps }, &[one], &w, &mut |_| Some("GER".into()));
+        let w = World {
+            neighbours: &nb,
+            own: "GER",
+            passage: &passage,
+            ports: &ports,
+            state_of: &so,
+        };
+        let v = reach_one(
+            &Target {
+                state: 763,
+                provinces: &ps,
+            },
+            &[one],
+            &w,
+            &mut |_| Some("GER".into()),
+        );
         eprintln!("763 from 6402/11245: {}", v["armies"][0]["distance"]);
         assert_eq!(v["armies"][0]["distance"], json!(1));
-        eprintln!("load {load:?}, 20 states {took:?}, controller lookups {reads}, distinct provinces {}", distinct.len());
+        eprintln!(
+            "load {load:?}, 20 states {took:?}, controller lookups {reads}, distinct provinces {}",
+            distinct.len()
+        );
     }
 
     #[test]
@@ -364,17 +543,36 @@ mod tests {
         let passage: BTreeSet<String> = ["LIT".to_string()].into_iter().collect();
         let ports = BTreeSet::new();
         let so = HashMap::new();
-        let w = World { neighbours: &nb, own: "GER", passage: &passage, ports: &ports, state_of: &so };
+        let w = World {
+            neighbours: &nb,
+            own: "GER",
+            passage: &passage,
+            ports: &ports,
+            state_of: &so,
+        };
         // 3 (state 30) borders LIT only; 8 (state 80) borders SOV; extend: 2 borders POL province 10 (state 20)
         let mut nb2 = nb.clone();
         nb2.entry(2).or_default().push(10);
         nb2.entry(10).or_default().push(2);
-        let w2 = World { neighbours: &nb2, ..w };
-        let state_of: HashMap<i32, i32> = [(1, 10), (2, 20), (3, 30), (7, 70), (8, 80)].into_iter().collect();
+        let w2 = World {
+            neighbours: &nb2,
+            ..w
+        };
+        let state_of: HashMap<i32, i32> = [(1, 10), (2, 20), (3, 30), (7, 70), (8, 80)]
+            .into_iter()
+            .collect();
         let mut c = |p: i32| if p == 10 { Some("POL".into()) } else { ctl(p) };
         // from 1, over GER and LIT ground: 2 borders POL's 10 and 4 (LIT) borders POL's 5, but only own provinces
         // hold a front: state 20
-        let got = reachable_border_states(&[1], &w2, "POL", &state_of, &|p| f64::from(10 - p), 5, &mut c);
+        let got = reachable_border_states(
+            &[1],
+            &w2,
+            "POL",
+            &state_of,
+            &|p| f64::from(10 - p),
+            5,
+            &mut c,
+        );
         assert_eq!(got.iter().map(|x| x.0).collect::<Vec<_>>(), vec![20]);
         // from 7 (cut off by SOV's 9) nothing borders POL
         let got = reachable_border_states(&[7], &w2, "POL", &state_of, &|_| 0.0, 5, &mut c);
@@ -387,11 +585,28 @@ mod tests {
         let passage = BTreeSet::new();
         let ports = BTreeSet::new();
         let so = HashMap::new();
-        let w = World { neighbours: &nb, own: "GER", passage: &passage, ports: &ports, state_of: &so };
+        let w = World {
+            neighbours: &nb,
+            own: "GER",
+            passage: &passage,
+            ports: &ports,
+            state_of: &so,
+        };
         let armies = vec![("A".to_string(), vec![("d8".to_string(), Some(8))])];
         let mut ctl3 = |p: i32| if p == 9 { None } else { ctl(p) };
-        let v = reach_one(&Target { state: 1, provinces: &[6] }, &armies, &w, &mut ctl3);
+        let v = reach_one(
+            &Target {
+                state: 1,
+                provinces: &[6],
+            },
+            &armies,
+            &w,
+            &mut ctl3,
+        );
         assert_eq!(v["armies"][0]["reachable_count"], json!(0));
-        assert_eq!(v["armies"][0]["path"]["crosses"][0]["controller"], json!("unread"));
+        assert_eq!(
+            v["armies"][0]["path"]["crosses"][0]["controller"],
+            json!("unread")
+        );
     }
 }

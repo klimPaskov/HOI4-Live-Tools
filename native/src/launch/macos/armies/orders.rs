@@ -245,14 +245,31 @@ pub(crate) fn rows(
         let c = super::super::states::province_controllers(r, image, &[p]).ok()?;
         c.first().map(|(_, tag)| tag == player)
     };
-    Ok(group_orders(r, image, group)?
+    Ok(rows_from(
+        &group_orders(r, image, group)?,
+        &state_of,
+        standing,
+        ids.as_ref(),
+        &ours,
+    ))
+}
+
+/// D14 (pure): the plan rows of one group's orders as `rows` answers them.
+pub(crate) fn rows_from(
+    nodes: &[(List, OrderNode)],
+    state_of: &dyn Fn(i32) -> Option<i32>,
+    standing: &BTreeMap<i32, usize>,
+    ids: Option<&BTreeMap<i32, Vec<String>>>,
+    ours: &dyn Fn(i32) -> Option<bool>,
+) -> Vec<Value> {
+    nodes
         .iter()
         .map(|(list, n)| {
-            let mut row = order_json(n, *list, &state_of, standing);
-            extend_row(&mut row, n, ids.as_ref(), &ours);
+            let mut row = order_json(n, *list, state_of, standing);
+            extend_row(&mut row, n, ids, ours);
             row
         })
-        .collect())
+        .collect()
 }
 
 /// READ 2 (pure): `division_ids` on the order and each offensive (null when the lists were not read), and for an

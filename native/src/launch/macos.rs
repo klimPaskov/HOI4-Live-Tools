@@ -14,6 +14,7 @@ mod aircover;
 mod airread;
 mod airui;
 mod alerts;
+mod answer_samples;
 mod armies;
 mod army_hq;
 mod army_roles;
@@ -51,6 +52,7 @@ mod operation_act;
 mod paradrop;
 mod railway;
 mod reach;
+pub use answer_samples::{answer_sample, ANSWER_SAMPLES};
 mod volunteers;
 // Internal prospective click opener; no tool/configuration registration.
 mod construction_find_open;
@@ -2579,15 +2581,12 @@ impl MacClock {
             // explicit (never under auto before BED-armies passes); the memory reads otherwise
             let pre = inproc_armies::prefetch();
             let mut view = armies::armies_with(process, pre.as_ref())?;
-            view["army_source"] = json!(if pre.is_some() {
-                "in_process"
-            } else {
-                "memory"
-            });
             // live c9 READ 1: per division its march target, plan order and combat (null when unread)
-            view["division_orders"] = ui::read(process, armies::division_orders)
-                .map(|m| json!(m))
-                .unwrap_or(Value::Null);
+            armies_extras(
+                &mut view,
+                pre.is_some(),
+                ui::read(process, armies::division_orders).ok().as_ref(),
+            );
             // engineer 231: the volunteer division ids the reads also walk abroad (sent or named in `abroad`)
             let registered = armies::abroad_ids();
             if !registered.is_empty() {
@@ -2686,47 +2685,13 @@ impl MacClock {
             let neighbours = wars::province_neighbours(&dir)?;
             // terrain, rivers, forts and special crossings (map files); the graph stands without them
             let terrain = terrain::map_terrain(&dir);
-            let mut rows = Vec::new();
-            for state in states {
-                // A state id the map does not know is left out, not an error for the others.
-                let Ok(provinces) = mapdata::state_provinces(&dir, state) else {
-                    continue;
-                };
-                for province in provinces {
-                    // Lakes and sea provinces a state lists have no land edge.
-                    let Some(next) = neighbours.get(&province) else {
-                        continue;
-                    };
-                    let mut next = next.clone();
-                    // the straits from this province count as borders: land units attack over
-                    // them (the border row names the crossing: special kind "sea")
-                    if let Ok(t) = &terrain {
-                        next.extend(t.straits(province));
-                    }
-                    next.sort_unstable();
-                    next.dedup();
-                    let mut row =
-                        json!({"province": province, "state_id": state, "neighbours": next});
-                    if let Ok(t) = &terrain {
-                        if let (Some(o), Value::Object(extra)) =
-                            (row.as_object_mut(), t.province(province))
-                        {
-                            o.extend(extra);
-                        }
-                        row["borders"] = json!(next
-                            .iter()
-                            .map(|n| t.border(province, *n))
-                            .collect::<Vec<_>>());
-                    }
-                    rows.push(row);
-                }
-            }
-            let mut out = json!({"provinces": rows, "source": "map files"});
-            match &terrain {
-                Ok(t) => out["rules"] = t.rules(),
-                Err(e) => out["terrain_error"] = json!(e),
-            }
-            return Ok(out);
+            let terrain = terrain.map_err(|e| json!(e));
+            return Ok(province_graph_answer(
+                &states,
+                &|state| mapdata::state_provinces(&dir, state).ok(),
+                &neighbours,
+                terrain.as_deref(),
+            ));
         }
         if matches!(
             name,
@@ -11951,12 +11916,77 @@ fn split_unexecuted(all: Vec<(i32, usize)>) -> (Vec<(i32, usize)>, Vec<i32>) {
     (held, empty.into_iter().map(|(o, _)| o).collect())
 }
 
-/// live F25 (pure): with two or more front parts in the plan read back, the front whose line province lies nearest the
-/// objective line (None with one front or none: the module's single top order decides, as before).
+/// D14 (pure): what `hoi4_armies` adds to the armies view: the source of membership and the division orders.
+fn armies_extras(
+    view: &mut Value,
+    in_process: bool,
+    orders: Option<&std::collections::BTreeMap<String, Value>>,
+) {
+    view["army_source"] = json!(if in_process { "in_process" } else { "memory" });
+    view["division_orders"] = orders.map_or(Value::Null, |m| json!(m));
+}
+
+/// D14 (pure): the `hoi4_province_graph` answer: per land province of the states its state, land neighbours plus
+/// straits, the terrain facts and the borders (when the terrain files read; else `terrain_error`). A state the map
+/// does not know is left out; lakes and sea provinces a state lists have no land edge.
+fn province_graph_answer(
+    states: &[i32],
+    provinces_of: &dyn Fn(i32) -> Option<Vec<i32>>,
+    neighbours: &std::collections::HashMap<i32, Vec<i32>>,
+    terrain: std::result::Result<&terrain::MapTerrain, &Value>,
+) -> Value {
+    let mut rows = Vec::new();
+    for &state in states {
+        let Some(provinces) = provinces_of(state) else {
+            continue;
+        };
+        for province in provinces {
+            let Some(next) = neighbours.get(&province) else {
+                continue;
+            };
+            let mut next = next.clone();
+            // the straits from this province count as borders: land units attack over
+            // them (the border row names the crossing: special kind "sea")
+            if let Ok(t) = &terrain {
+                next.extend(t.straits(province));
+            }
+            next.sort_unstable();
+            next.dedup();
+            let mut row = json!({"province": province, "state_id": state, "neighbours": next});
+            if let Ok(t) = &terrain {
+                if let (Some(o), Value::Object(extra)) = (row.as_object_mut(), t.province(province))
+                {
+                    o.extend(extra);
+                }
+                row["borders"] = json!(next
+                    .iter()
+                    .map(|n| t.border(province, *n))
+                    .collect::<Vec<_>>());
+            }
+            rows.push(row);
+        }
+    }
+    let mut out = json!({"provinces": rows, "source": "map files"});
+    match terrain {
+        Ok(t) => out["rules"] = t.rules(),
+        Err(e) => out["terrain_error"] = e.clone(),
+    }
+    out
+}
+
 /// live F36 (pure): the target states of `hoi4_reach`: `state_id` or `state_ids` (1..64 ids 1..4095), not both.
 fn reach_state_args(args: &serde_json::Map<String, Value>) -> Result<Vec<i32>> {
-    let one = |v: &Value| v.as_i64().filter(|v| (1..4096).contains(v)).map(|v| v as i32);
-    let bad = || Error::new("invalid_arguments", "give state_id (1..4095) or state_ids (1 to 64 of them)");
+    let one = |v: &Value| {
+        v.as_i64()
+            .filter(|v| (1..4096).contains(v))
+            .map(|v| v as i32)
+    };
+    let bad = || {
+        Error::new(
+            "invalid_arguments",
+            "give state_id (1..4095) or state_ids (1 to 64 of them)",
+        )
+    };
     match (args.get("state_id"), args.get("state_ids")) {
         (Some(v), None) => Ok(vec![one(v).ok_or_else(bad)?]),
         (None, Some(Value::Array(a))) if !a.is_empty() && a.len() <= 64 => {
@@ -12067,7 +12097,10 @@ fn reach_read(process: &dyn Process, ids: &[i32]) -> Result<Value> {
             .map(|s| {
                 let provinces = index.get(s).unwrap_or(&empty);
                 reach::reach_one(
-                    &reach::Target { state: *s, provinces },
+                    &reach::Target {
+                        state: *s,
+                        provinces,
+                    },
                     &armies_list,
                     &w,
                     &mut controller,
@@ -12077,16 +12110,13 @@ fn reach_read(process: &dyn Process, ids: &[i32]) -> Result<Value> {
         drop(controller);
         Ok((own.clone(), passage.clone(), rows, cache.len()))
     })?;
-    Ok(json!({
-        "states": rows,
-        "own": own,
-        "passage": passage,
-        "provinces_read": read_count,
-        "elapsed_ms": (started.elapsed().as_secs_f64() * 1000.0).round(),
-        "source": "land adjacency (provinces.bmp, straits, minus impassable) and the province controller read; \
-            passage = faction members, subjects and military access given to the player; an unread controller is \
-            never crossed",
-    }))
+    Ok(reach::answer(
+        rows,
+        &own,
+        &passage,
+        read_count,
+        started.elapsed().as_secs_f64() * 1000.0,
+    ))
 }
 
 /// live F35: the move default's inputs: the state's victory points and controllers, the own tag and the army's
@@ -12172,17 +12202,24 @@ fn front_reach_refusal(process: &dyn Process, army: &str, state: i32) -> Option<
     let (enemy, _) = front_plan::state_controller(process, &dir, state).ok()??;
     let ids = ui::read(process, |r, i| armies::army_division_ids(r, i, army)).ok()?;
     let at = ui::read(process, armies::division_provinces).ok()?;
-    let divs: Vec<(String, Option<i32>)> =
-        ids.iter().map(|d| (d.clone(), at.get(d).copied().flatten())).collect();
+    let divs: Vec<(String, Option<i32>)> = ids
+        .iter()
+        .map(|d| (d.clone(), at.get(d).copied().flatten()))
+        .collect();
     let start: Vec<i32> = divs.iter().filter_map(|d| d.1).collect();
     if start.is_empty() {
         return None;
     }
     let pos = mapdata::positions(&dir).ok()?;
-    let goal: Vec<(f64, f64)> = provinces.iter().filter_map(|p| pos.get(p).copied()).collect();
+    let goal: Vec<(f64, f64)> = provinces
+        .iter()
+        .filter_map(|p| pos.get(p).copied())
+        .collect();
     let far = |p: i32| {
         pos.get(&p).map_or(f64::MAX, |q| {
-            goal.iter().map(|g| (g.0 - q.0).hypot(g.1 - q.1)).fold(f64::MAX, f64::min)
+            goal.iter()
+                .map(|g| (g.0 - q.0).hypot(g.1 - q.1))
+                .fold(f64::MAX, f64::min)
         })
     };
     let mut state_of: HashMap<i32, i32> = HashMap::new();
@@ -12291,6 +12328,8 @@ fn land_distances(
     .ok()
 }
 
+/// live F25 (pure): with two or more front parts in the plan read back, the front whose line province lies nearest the
+/// objective line (None with one front or none: the module's single top order decides, as before).
 /// live F36 (10 Dec): a front that touches the objective over own ground (`land`: steps from each province to the
 /// objective over own and passage ground) is preferred over one nearer on the map; among those the fewest steps.
 fn nearest_front(
@@ -13285,8 +13324,14 @@ mod bridge_slice3_tests {
     #[test]
     fn reach_takes_one_state_id_or_a_list_never_both() {
         let m = |v: Value| v.as_object().unwrap().clone();
-        assert_eq!(reach_state_args(&m(json!({"state_id":763}))).unwrap(), vec![763]);
-        assert_eq!(reach_state_args(&m(json!({"state_ids":[5,763]}))).unwrap(), vec![5, 763]);
+        assert_eq!(
+            reach_state_args(&m(json!({"state_id":763}))).unwrap(),
+            vec![763]
+        );
+        assert_eq!(
+            reach_state_args(&m(json!({"state_ids":[5,763]}))).unwrap(),
+            vec![5, 763]
+        );
         assert!(reach_state_args(&m(json!({"state_id":763,"state_ids":[5]}))).is_err());
         assert!(reach_state_args(&m(json!({"state_ids":[]}))).is_err());
         assert!(reach_state_args(&m(json!({"state_id":0}))).is_err());
