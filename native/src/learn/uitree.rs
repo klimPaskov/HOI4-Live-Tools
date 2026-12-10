@@ -38,8 +38,14 @@ pub struct Widget {
 }
 
 impl Widget {
+    /// Not greyed out. A mod's scripted button is greyed out only by its `<effect>_enabled`
+    /// trigger: with a scripted effect and no such trigger (the index's `script` note), state 3
+    /// is not a refusal (G1b: World News's open_button read 3 and has no trigger).
     pub fn enabled(&self) -> bool {
-        self.state != Some(3)
+        if self.state != Some(3) {
+            return true;
+        }
+        matches!(&self.script, Some(s) if s.get("effect").is_some() && s.get("enabled_trigger").is_none())
     }
     /// Whether an ordinary click can reach it now.
     pub fn clickable(&self) -> bool {
@@ -593,6 +599,32 @@ mod tests {
                 .starts_with("officer_core_view/air_spirits_view"));
         }
         assert_eq!(view(&ws, true, None, 3)["truncated"], true);
+    }
+
+    /// G1b (10 Dec): World News's top-bar open_button read state 3 and was refused as disabled;
+    /// the mod's scripted interface gives it no `open_button_click_enabled` trigger, and a mod's
+    /// scripted button is greyed out only by that trigger. The state is then not a refusal.
+    #[test]
+    fn a_scripted_button_without_an_enabled_trigger_is_not_refused_as_disabled() {
+        let b = |script: Option<Value>| Widget {
+            id: "topbar/open_newspaper_window_lar/button_window/open_button".into(),
+            name: "open_button".into(),
+            kind: Some("button".into()),
+            at: Some([664, 27, 51, 40]),
+            shown: true,
+            state: Some(3),
+            script,
+            ..Widget::default()
+        };
+        assert!(!b(None).enabled(), "a game button in state 3 is disabled");
+        assert!(b(Some(
+            json!({"scripted_gui": "open_newspaper_window_lar", "effect": "open_button_click"})
+        ))
+        .enabled());
+        assert!(!b(Some(
+            json!({"scripted_gui": "g", "effect": "buy_button_click", "enabled_trigger": true})
+        ))
+        .enabled());
     }
 
     #[test]
