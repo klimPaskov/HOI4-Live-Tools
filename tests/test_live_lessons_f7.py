@@ -1,6 +1,6 @@
 """The first live run of the cause-based monitor: no lesson without a matching fix.
 
-Real rows of that bed (tests/fixtures/monitor/c9r_b0b_f7.json):
+Real rows of that bed (tests/fixtures/monitor/bed_lessons.json):
 (a) checkpoint cp_e111_factories_1937_07 closed `used` and taught "worked" at 0.999 after a railway
     order: a checkpoint is no capacity; it ends met_late (the executor settled it) or dropped;
 (b) own state 75 (Moravia) "retaken" taught "worked" after two air rebases naming the state: only a
@@ -17,7 +17,7 @@ from hoi4_live.observe.issues import Detector
 from hoi4_live.observe.lessons import LessonStore
 from hoi4_live.observe.monitor import Monitor
 
-FIX = os.path.join(os.path.dirname(__file__), "fixtures", "monitor", "c9r_b0b_f7.json")
+FIX = os.path.join(os.path.dirname(__file__), "fixtures", "monitor", "bed_lessons.json")
 
 
 def _fx():

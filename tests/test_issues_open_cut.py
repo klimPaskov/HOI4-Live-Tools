@@ -10,7 +10,7 @@ import unittest
 
 from hoi4_live.observe.issues import Detector
 
-FIX = os.path.join(os.path.dirname(__file__), "fixtures", "monitor", "w16b_open.json")
+FIX = os.path.join(os.path.dirname(__file__), "fixtures", "monitor", "open_issues_run.json")
 
 
 class Cut(unittest.TestCase):

@@ -1,6 +1,6 @@
 """Gate test (class C4, issue pipeline integrity).
 
-Folds a recorded live-run slice (tests/fixtures/monitor/live1206b_threatened_t8.json, extracted
+Folds a recorded live-run slice (tests/fixtures/monitor/threatened_state_run.json, extracted
 read-only: the wars block of every snapshot, the final army/air orders of the executor
 and the recorded threatened-state issue rows) through the detector and the lesson writer.
 """
@@ -89,7 +89,7 @@ class GateT8(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.tmp = tempfile.mkdtemp()
-        cls.data = _load("live1206b_threatened_t8.json")
+        cls.data = _load("threatened_state_run.json")
         cls.det, cls.closes, cls.lessons = fold(cls.tmp, cls.data)
 
     @classmethod
