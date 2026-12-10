@@ -2254,6 +2254,16 @@ impl Oblige {
         self.screens.retain(|_, s| lost.contains(s));
         self.screened_into.retain(|_, s| lost.contains(s));
         self.ready_said.retain(|s, _| lost.contains(s));
+        // REVIEW H1 (coordinator 9, 09:20): a strike ends with its states: each state ours
+        // again leaves its record, and a record with none left is gone (before, a strike was
+        // never ended, so a retaken state stayed owned by own soil for the rest of the campaign
+        // and a second loss counted the old force); the sequel's record on the next state is
+        // written after this, in the same tick
+        for a in self.attacks.values_mut().filter(|a| a.kind == "strike") {
+            a.states.retain(|s| lost.contains(s));
+        }
+        self.attacks
+            .retain(|_, a| a.kind != "strike" || !a.states.is_empty());
         let keep: std::collections::HashSet<String> = self
             .strikers
             .keys()

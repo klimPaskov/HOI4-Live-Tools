@@ -7007,6 +7007,65 @@ mod gate {
         );
     }
 
+    /// REVIEW H1 (coordinator 9, 09:20; REVIEW-OWN-SOIL-1210 H1): a strike's record ends when
+    /// its state is ours again. Before, judge_attacks never ended a strike, so the retaken
+    /// state stayed owned by own soil for the rest of the campaign (every other lane's front,
+    /// offensive or area defence onto it refused) and a second loss counted the old force.
+    /// Here: 4002 struck, then ours again; a day on, no record holds it, another lane's area
+    /// defence over it reaches the tools, and when it is lost again the new strike's record is
+    /// new.
+    #[test]
+    fn h1_a_retaken_state_is_no_longer_owned_and_a_second_loss_starts_afresh() {
+        let (mut m, _, _) = ticks_filled(INVENTED, &|m| inv_lost(m, &[4002]), 0, LIVE_L0D_EVERY);
+        let struck = m
+            .state
+            .oblige
+            .attacks
+            .values()
+            .any(|a| a.kind == "strike" && a.states.contains(&4002));
+        inv_regain(&mut m, 4002);
+        m.now += DAY;
+        m.ticks(0, LIVE_L0D_EVERY);
+        let stale: Vec<String> = m
+            .state
+            .oblige
+            .attacks
+            .iter()
+            .filter(|(_, a)| a.states.contains(&4002))
+            .map(|(k, a)| format!("{k}: {} {:?}", a.kind, a.states))
+            .collect();
+        let n = m.tools.acts.borrow().len();
+        let (_, why) = m
+            .state
+            .act(
+                &m.tools,
+                "lease",
+                "hoi4_army_area_defense",
+                json!({"army": "Third", "states": [4002, 4005]}),
+                "w",
+            )
+            .unwrap();
+        let reached = m.tools.acts.borrow().len() > n;
+        let regained_at = m.now;
+        inv_lose(&mut m, 4002, "BBB", 2.0);
+        m.now += LIVE_L0D_EVERY;
+        m.ticks(0, LIVE_L0D_EVERY);
+        let old: Vec<GameHour> = m
+            .state
+            .oblige
+            .attacks
+            .values()
+            .filter(|a| a.states.contains(&4002) && a.at < regained_at)
+            .map(|a| a.at)
+            .collect();
+        assert!(
+            struck && stale.is_empty() && reached && old.is_empty(),
+            "struck {struck}; records still on 4002 after the retake {stale:?}; another lane's \
+             area defence reached the tools {reached} ({why}); records older than the second \
+             loss {old:?}"
+        );
+    }
+
     /// C13 PLAYER TOOL CONTRACT (coordinator 9, 09:16): the tool list the playing agent reads
     /// (the playbook skill's tools.schema.json) is exactly what the server lists now
     /// (`--list-tools`, the same list tools/list starts from), name for name, and every tool
@@ -7673,9 +7732,6 @@ mod gate {
             if *at >= 7 * DAY {
                 set_count(m, 188, 3.0);
                 set_count(m, 763, 0.0);
-                // live (w21b1): from H+26 the group's own decisions on 188 ("hold on [188, 763]")
-                // replaced the operation records of the group, the strike's among them
-                m.state.oblige.attacks.retain(|_, a| a.kind != "strike");
             }
             while m.now < start + at {
                 m.now += LIVE_L0D_EVERY;
