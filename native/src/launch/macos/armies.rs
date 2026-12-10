@@ -3343,6 +3343,65 @@ pub(super) fn front_replaced(before: &[(String, Value)], after: &[(String, Value
     Value::from(out)
 }
 
+/// coordinator 9, 06:53 (w26e1/w26e2: containment divisions moved with hold:true walked home under their armies'
+/// standing orders 66, 58, 40): a front for named divisions only, as the UI draws one for a partial selection. Pure:
+/// from the army's plan rows before and after (with division_ids), which divisions each order held before
+/// (`taken_from`), the new top order and what it holds, the asked divisions it misses or the others it took, and
+/// whether every order that stood before still stands. Some(true) when the new order holds exactly the asked set and
+/// no old order is gone, Some(false) when an order came but differs, None while no new order stands.
+pub(super) fn partial_front(
+    before: &Value,
+    after: &Value,
+    ids: &[String],
+) -> (Option<bool>, Value) {
+    let rows = |plan: &Value| -> BTreeMap<i64, BTreeSet<String>> {
+        plan.as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|r| {
+                let held = r["division_ids"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|d| d.as_str().map(str::to_string))
+                    .collect();
+                Some((r["id"].as_i64()?, held))
+            })
+            .collect()
+    };
+    let (was, is) = (rows(before), rows(after));
+    let asked: BTreeSet<String> = ids.iter().cloned().collect();
+    let taken_from: Vec<Value> = was
+        .iter()
+        .filter_map(|(o, held)| {
+            let d: Vec<&String> = held.intersection(&asked).collect();
+            (!d.is_empty()).then(|| json!({"order": o, "divisions": d}))
+        })
+        .collect();
+    let gone: Vec<i64> = was
+        .keys()
+        .filter(|o| !is.contains_key(o))
+        .copied()
+        .collect();
+    let new = is.iter().find(|(o, _)| !was.contains_key(o));
+    let mut detail = json!({"taken_from": taken_from, "old_orders_gone": gone,
+        "old_orders_standing": was.keys().filter(|o| is.contains_key(o)).collect::<Vec<_>>()});
+    let Some((order, held)) = new else {
+        detail["new_order"] = Value::Null;
+        return (None, detail);
+    };
+    let missing: Vec<&String> = asked.difference(held).collect();
+    let extra: Vec<&String> = held.difference(&asked).collect();
+    detail["new_order"] = json!(order);
+    detail["holds"] = json!(held);
+    detail["missing"] = json!(missing);
+    detail["extra"] = json!(extra);
+    (
+        Some(missing.is_empty() && extra.is_empty() && gone.is_empty()),
+        detail,
+    )
+}
+
 pub(super) fn army_group_refusal(
     group: &str,
     why: &str,
@@ -6593,6 +6652,27 @@ mod tests {
                 {"tool":"hoi4_army_offensive","army":"Armee Ost"}])
         );
         assert_eq!(d["army_fronts"][1]["front_states"][0]["state_id"], 85);
+        // 06:53: a front for named divisions: the new order holds exactly them, the old one stands with the rest
+        let before =
+            json!([{"id": 40, "kind": "area_defense", "division_ids": ["a", "b", "c", "d"]}]);
+        let after = json!([{"id": 40, "kind": "area_defense", "division_ids": ["c", "d"]},
+            {"id": 90, "kind": "front", "division_ids": ["a", "b"]}]);
+        let ids = vec!["a".to_string(), "b".to_string()];
+        let (ok, d) = partial_front(&before, &after, &ids);
+        assert_eq!(ok, Some(true));
+        assert_eq!(
+            d["taken_from"],
+            json!([{"order": 40, "divisions": ["a", "b"]}])
+        );
+        assert_eq!(d["new_order"], 90);
+        assert_eq!(d["old_orders_standing"], json!([40]));
+        assert_eq!(partial_front(&before, &before, &ids).0, None);
+        // the front took the whole army (the old order gone) or missed one: not Verified
+        let all = json!([{"id": 90, "kind": "front", "division_ids": ["a", "b", "c", "d"]}]);
+        let (ok, d) = partial_front(&before, &all, &ids);
+        assert_eq!(ok, Some(false));
+        assert_eq!(d["extra"], json!(["c", "d"]));
+        assert_eq!(d["old_orders_gone"], json!([40]));
         let bare = army_group_refusal("AG", "group_without_front", &[], &[], &BTreeMap::new());
         assert_eq!(bare.data.unwrap()["why"], "group_without_front");
         // round 24: a split-0 group front posts; split 1 only is refused (F56); none is refused

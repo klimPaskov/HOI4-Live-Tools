@@ -874,6 +874,15 @@
      "army": {
       "type": "string"
      },
+     "divisions": {
+      "description": "only these divisions of the army (ids as hoi4_armies lists them) get the new front, as the UI's front drawn with a partial selection: one plan root on the longest piece of the stated line, given exactly them (in process only, else front_divisions_need_in_process); they leave their old orders and the rest of the army keeps its standing orders. Verified when the new order holds exactly them and every old order still stands; the answer's receipt.detail.taken says {taken_from [{order, divisions}], new_order, holds, missing, extra, old_orders_standing, old_orders_gone}. A division not of the army is refused divisions_not_in_army",
+      "items": {
+       "type": "string"
+      },
+      "maxItems": 48,
+      "minItems": 1,
+      "type": "array"
+     },
      "from_state": {
       "maximum": 4095,
       "minimum": 1,

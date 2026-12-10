@@ -36,6 +36,8 @@ pub const ANSWER_SAMPLES: &[&str] = &[
     "hoi4_army_move.hold",
     "hoi4_army_plan.plan_order_without_divisions",
     "hoi4_army_front.army_cannot_reach",
+    "hoi4_army_front.divisions",
+    "hoi4_army_front.group_replaced",
     "hoi4_army_front.wider_than_asked",
     "hoi4_army_offensive",
     "hoi4_army_offensive.army_group_not_army",
@@ -338,6 +340,49 @@ fn order_sample(name: &str) -> Option<Value> {
             json!({"kind":"army_plan","army":"Armee Nord","execute":true}),
             super::plan_detail("Armee Nord", true, &[], &[71, 72]),
         ),
+        // coordinator 9, 06:53: a front for named divisions (containment on the border toward state 61)
+        "hoi4_army_front.divisions" => {
+            let named = vec!["33:17".to_string(), "33:18".to_string()];
+            let before = json!([{"id": 40, "kind": "area_defense",
+                "division_ids": ["33:17", "33:18", "33:19", "33:20"]}]);
+            let after = json!([{"id": 40, "kind": "area_defense", "division_ids": ["33:19", "33:20"]},
+                {"id": 91, "kind": "front", "division_ids": ["33:17", "33:18"]}]);
+            let (_, taken) = armies::partial_front(&before, &after, &named);
+            receipt(
+                "Verified",
+                json!({"kind":"army_front","army":"Armee West Nord","state_id":61,"by_state":true,
+                       "divisions":named}),
+                json!({"army":"Armee West Nord","orders":2,"order_ids":[40, 91],"taken":taken}),
+            )
+        }
+        // round 24 (w25g): what a group front replaced in its armies
+        "hoi4_army_front.group_replaced" => {
+            let mut r = receipt(
+                "Verified",
+                json!({"kind":"army_front","army":"Army Group 1","state_id":85,"by_state":true}),
+                json!({"army":"Army Group 1","orders":1,"order_ids":[70]}),
+            );
+            r["replaced"] = armies::front_replaced(
+                &[
+                    (
+                        "Armee Pommern".to_string(),
+                        json!([{"id": 61, "kind": "front", "divisions": 12}]),
+                    ),
+                    (
+                        "Armee Mitte".to_string(),
+                        json!([{"id": 40, "kind": "area_defense", "divisions": 20}]),
+                    ),
+                ],
+                &[
+                    (
+                        "Armee Pommern".to_string(),
+                        json!([{"id": 61, "kind": "front", "divisions": 0}]),
+                    ),
+                    ("Armee Mitte".to_string(), json!([])),
+                ],
+            );
+            r
+        }
         "hoi4_army_front.army_cannot_reach" => error(super::cannot_reach_error(
             "Armee Nord",
             188,
@@ -622,6 +667,28 @@ mod tests {
                 &[
                     "receipt.detail.plan_order_without_divisions.orders.0",
                     "receipt.detail.unexecuted",
+                ],
+            ),
+            (
+                "hoi4_army_front.divisions",
+                &[
+                    "receipt.action.divisions.0",
+                    "receipt.detail.taken.taken_from.0.order",
+                    "receipt.detail.taken.taken_from.0.divisions.0",
+                    "receipt.detail.taken.new_order",
+                    "receipt.detail.taken.holds.0",
+                    "receipt.detail.taken.missing",
+                    "receipt.detail.taken.extra",
+                    "receipt.detail.taken.old_orders_standing.0",
+                    "receipt.detail.taken.old_orders_gone",
+                ],
+            ),
+            (
+                "hoi4_army_front.group_replaced",
+                &[
+                    "replaced.0.army",
+                    "replaced.0.emptied.0.order",
+                    "replaced.1.removed.0.kind",
                 ],
             ),
             (
