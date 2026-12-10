@@ -10674,6 +10674,30 @@ impl MacClock {
                 if let Some(c) = covered.borrow().as_ref() {
                     detail["coverage"] = c.clone();
                 }
+                // review 1210 S2-1: a new path for an existing (non-root) order keeps its id: read by its own line
+                let set_path = covered.borrow().as_ref().and_then(|c| {
+                    let sp = &c["set_path"];
+                    let order = i32::try_from(sp["order"].as_i64()?).ok()?;
+                    let before: Vec<i32> = sp["before"]
+                        .as_array()?
+                        .iter()
+                        .filter_map(|v| v.as_i64().and_then(|v| i32::try_from(v).ok()))
+                        .collect();
+                    Some((order, before))
+                });
+                if let Some((order, before_line)) = set_path {
+                    let line = ui::read(process, |r, i| {
+                        let g = armies::group_address(r, i, army)?;
+                        armies::orders::group_orders(r, i, g)
+                    })
+                    .map(|nodes| inproc_orders::order_line(&nodes, order))?;
+                    detail["line_after"] = json!(line);
+                    return Ok(if retry {
+                        journal::Outcome::Diverged(detail)
+                    } else {
+                        readback::path_set(&before_line, line.as_deref()).outcome(detail)
+                    });
+                }
                 // 06:53: verified by the new order holding exactly the named divisions, every old order standing
                 if let (Some(ids), Some(was)) = (only_ids.as_ref(), partial_before.as_ref()) {
                     let plan = plan_ids();
@@ -13908,7 +13932,7 @@ fn front_in_process(
     };
     let ids = inproc_orders::all_ids(&nodes);
     let mut replies = Vec::new();
-    let mut coverage = Value::Null;
+    let coverage;
     if let Some(order) = st.replace {
         if !ids.contains(&order) {
             return Err(Error::new(
@@ -13930,8 +13954,13 @@ fn front_in_process(
         // one path per order: the longest stretch of the stated border (an against border may
         // come in several stretches; the first one read was not always the main one)
         let path = chains.iter().max_by_key(|c| c.len()).unwrap_or(&chains[0]);
-        let req = inproc_orders::request("orders.set_path", group, order, path, None, None)?;
+        // review 1210 S2-1: an arrow's own path is re-derived by the game: the line goes to its target line (as the
+        // offensive does); the settle compares that order's line before and after (its id never grows)
+        let to = inproc_orders::path_target(&nodes, order);
+        let line_before = inproc_orders::order_line(&nodes, to).unwrap_or_default();
+        let req = inproc_orders::request("orders.set_path", group, to, path, None, None)?;
         replies.push(ch.orders_post(req)?);
+        coverage = json!({"set_path":{"order":to,"asked_order":order,"before":line_before}});
     } else {
         // engineer 89 (s89a/s89b, 27 Nov): COrderNewFrontCommand is the OFFENSIVE (an arrow and its target line in
         // enemy land under the parent front; the game drops every own province), so a front line by command is a plan

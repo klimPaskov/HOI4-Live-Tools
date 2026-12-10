@@ -142,6 +142,17 @@ pub(super) fn assigned(
     (verdict, short)
 }
 
+/// review 1210 S2-1: a new path for an existing order, read back by the order's own line: changed from the line
+/// before the post is Reached, the same line Unchanged, the order gone Diverged. The id never grows, so id growth
+/// proves nothing here.
+pub(super) fn path_set(before: &[i32], now: Option<&[i32]>) -> Verdict {
+    match now {
+        None => Verdict::Diverged,
+        Some(n) if n == before => Verdict::Unchanged,
+        Some(_) => Verdict::Reached,
+    }
+}
+
 #[cfg(test)]
 pub(super) const REPLAYED: &[(&str, &str)] = &[
     (
@@ -241,10 +252,21 @@ pub(super) const REPLAYED: &[(&str, &str)] = &[
         "hoi4_army_plan",
         "c12_an_assignment_met_by_count_before_the_post_is_not_verified",
     ),
+    (
+        "hoi4_army_front",
+        "c12_a_front_path_that_left_the_order_unchanged_is_not_applied",
+    ),
 ];
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn c12_a_front_path_that_left_the_order_unchanged_is_not_applied() {
+        assert_eq!(path_set(&[1, 2, 3], Some(&[1, 2, 3])), Verdict::Unchanged);
+        assert_eq!(path_set(&[1, 2, 3], Some(&[1, 2, 3, 4])), Verdict::Reached);
+        assert_eq!(path_set(&[1, 2, 3], None), Verdict::Diverged);
+    }
+
     #[test]
     fn c12_an_assignment_met_by_count_before_the_post_is_not_verified() {
         use std::collections::{BTreeMap, BTreeSet};

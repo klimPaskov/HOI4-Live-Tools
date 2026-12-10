@@ -635,6 +635,20 @@ pub(super) fn path_target(nodes: &[(List, OrderNode)], id: i32) -> i32 {
         .map_or(id, |line| line.id)
 }
 
+/// review 1210 S2-1: the provinces of order `id` anywhere in the plan (None: no such order).
+pub(super) fn order_line(nodes: &[(List, OrderNode)], id: i32) -> Option<Vec<i32>> {
+    fn find(n: &OrderNode, id: i32) -> Option<&OrderNode> {
+        if n.id == id {
+            return Some(n);
+        }
+        n.children.iter().find_map(|c| find(c, id))
+    }
+    nodes
+        .iter()
+        .find_map(|(_, n)| find(n, id))
+        .map(|n| n.provinces.clone())
+}
+
 /// Shares of `n` divisions by `weights` (largest remainder; ties to the earlier target), every target with a weight
 /// above zero at least one while there are as many divisions as such targets: no front that faces an enemy is left
 /// with none. A target weighed 0 (a front the caller found facing no enemy province) gets none while another weighs
