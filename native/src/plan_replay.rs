@@ -8263,7 +8263,25 @@ mod gate {
             })
             .filter(|r| r.contains("own soil 188") || r.contains("own soil 763"))
             .collect();
-        assert!(wide.is_empty(), "{wide:?}\n{}\n{said:#?}", m.acts_said());
+        // GATES AUDIT C1 (coordinator 9, 10 Dec): absence alone passes for a quiet executor;
+        // lost 188 is answered by an order that reaches the game from another army (Armee
+        // Nord's strike holds 763)
+        let onto_188: Vec<(String, Value)> = m.tools.acts.borrow()[before..]
+            .iter()
+            .filter(|(t, a)| {
+                matches!(
+                    t.as_str(),
+                    "hoi4_army_move" | "hoi4_army_front" | "hoi4_army_offensive"
+                ) && a["army"] != json!("Armee Nord")
+                    && a["state_id"] == json!(188)
+            })
+            .cloned()
+            .collect();
+        assert!(
+            wide.is_empty() && !onto_188.is_empty(),
+            "army-wide orders to the striking army {wide:?}; orders onto 188 {onto_188:?}\n{}\n{said:#?}",
+            m.acts_said()
+        );
     }
 
     /// The staged divisions of 763 stand on its entry provinces.
