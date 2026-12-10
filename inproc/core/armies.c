@@ -38,6 +38,7 @@ static int slot_fn(const scan_image *im, uint64_t vt, unsigned slot, const uint8
 static const struct { const char *uuid, *name; } LAYOUT_BUILDS[] = {
     {"ED135FE5-CDA8-38E8-8835-3F7381B79974", "1.20.0.0 ED135FE5"},
     {"B8BF4554-DC8D-3381-B277-9F4E6230CBA5", "1.20.1.0 B8BF4554"},
+    {"AA9181B3-50A3-3503-86DE-218522A08B7A", "1.20.2.0 AA9181B3"},
 };
 
 int scan_army_facts(const scan_image *im, const orders_facts *of, const fronts_facts *ff, army_facts *f) {

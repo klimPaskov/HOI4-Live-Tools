@@ -1529,6 +1529,23 @@ int scan_cmd_type(const scan_image *im, const post_layout *pl, const stage2_comm
             o->controls_fn = o->auth_fn + 17 + (int64_t)(int32_t)c[1];
             o->conf |= C_AUTH;
         }
+        /* 1.20.2: the idea and decision commands' auth slot calls the same controls(cmd + TAG, sender) first and then
+         * checks the object itself (CAddIdeaCommand 0x1002083a0: lea rsi,[rdi+0x24]; mov rdx,rbx; call controls; then
+         * the idea's own state); CSelectDecisionCommand 0x100217ee0 keeps the tag address in r14. The sender is the
+         * slot's second argument (mov rbx, rsi). The game's own slot still runs every check at post time. */
+        unsigned nn = 0;
+        long q = (!(o->conf & C_AUTH) && (o->conf & C_SLOTS))
+                     ? pfind_at(im, o->auth_fn, 0x30, "48 89 f3 49 89 fe 48 8d 77 B 48 89 da e8 D", c, 4, &nn) : -1;
+        if (q >= 0 && c[0] == s->auth_off) {
+            o->controls_fn = o->auth_fn + (uint64_t)q + 18 + (int64_t)(int32_t)c[1];
+            if (in_text(im, o->controls_fn)) o->conf |= C_AUTH;
+        }
+        q = (!(o->conf & C_AUTH) && (o->conf & C_SLOTS))
+                ? pfind_at(im, o->auth_fn, 0x30, "48 89 f3 49 89 ff 4c 8d 77 B 4c 89 f6 48 89 da e8 D", c, 4, &nn) : -1;
+        if (q >= 0 && c[0] == s->auth_off) {
+            o->controls_fn = o->auth_fn + (uint64_t)q + 21 + (int64_t)(int32_t)c[1];
+            if (in_text(im, o->controls_fn)) o->conf |= C_AUTH;
+        }
         scan_cap vc;
         if ((o->conf & C_AUTH) && scan_class_vtable(im, s->obj_cast, &vc) && vc.value) { o->vt_obj = vc.value; o->conf |= C_RESOLVER; }
     } else if (s->auth_kind == AUTH_TAG) {
@@ -2199,7 +2216,7 @@ int scan_stage2(const scan_image *im, const post_layout *pl, uint64_t gs_global,
                        *lt = stage2_find(t, "typed_land.leader_tactic");
         uint64_t se = 0, te = 0, le = 0, tr = 0;
         if (sc && (sc->conf & C_FACTORY)) scan_q(im, sc->vtable + 0x58, &se);
-        if (tc && (tc->conf & C_FACTORY)) { scan_q(im, tc->vtable + 0x58, &te); scan_q(im, tc->vtable + 0xb8, &tr); }
+        if (tc && (tc->conf & C_FACTORY)) { scan_q(im, tc->vtable + 0x58, &te); scan_q(im, tc->vtable + pl->auth_slot + 0x18, &tr); } /* the reader: auth + 0x18 (0xb8 on 1.20.1, 0xc0 on 1.20.2) */
         if (lt && (lt->conf & C_FACTORY)) scan_q(im, lt->vtable + 0x58, &le);
         scan_land_facts(im, se, te, le, tr, &t->land);
     }

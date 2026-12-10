@@ -43,7 +43,7 @@ static void gate(const char *label, const caps_table *t, const char *uuid, int w
 
 int main(int argc, char **argv) {
     caps_table t; all_stage1(&t);
-    check("the verified builds are the field table's builds", POST_BUILDS_COUNT == 3);
+    check("the verified builds are the field table's builds", POST_BUILDS_COUNT == 4);
     for (int i = 0; i < POST_BUILDS_COUNT; i++) {
         char why[160];
         check(POST_BUILDS[i].version, policy_build(POST_BUILDS[i].uuid, why, sizeof why) == &POST_BUILDS[i]);

@@ -11,6 +11,7 @@ NEW=${1:-$HOI4_VERSIONS/1.19.4.1-f584/hoi4.bin}
 OLD=${2:-$HOI4_VERSIONS/1.19.3-c01a/hoi4.bin}
 V120=${3:-$HOI4_V120}
 V1201=${4:-$HOI4_V1201} # engineer 131: the 1.20.1.0 macOS executable (optional; its code sits at the 1.20.0.0 addresses)
+V1202=${5:-$HOI4_V1202} # 1.20.2.0 1ca0 (AA9181B3): code moved; the 1.20.1 expectations with each moved address
 [ -f "$NEW" ] && [ -f "$OLD" ] || { echo "usage: test_offline.sh EXE_1_19_4_1 EXE_1_19_3 [EXE_1_20_0_0] (or set HOI4_VERSIONS)"; exit 2; }
 S1=(auth_slot=0x98 speed_type_id=0x2f42 speed_payload=0x24 speed_field=0x47c speed_range=5 speed_gs_global=0x10372b040 forbid_desc=0x103715808)
 # stage 2 (hand-found in the 1.19.4.1 disassembly, 23 Nov e68): 5 command types on; the UI's validity slot; Post's
@@ -169,7 +170,7 @@ S2N+=(on:raids.risk=1 on:raids.auto_launch=1 on:raids.auto_complete=1 type:raids
 S2_ON=$((S2_ON + 3))
 S2N+=(on:typed_land.scorched=1 type:typed_land.scorched=19918 on:typed_land.tactic=1 type:typed_land.tactic=19911
      on:typed_land.leader_tactic=1 type:typed_land.leader_tactic=19927 land_offs=0x133813300ed80010)
-S2_1194+=(land_ok=0x1110 land_db=0)
+S2_1194+=(land_ok=0x1111 land_db=0x103717d28)  # the reader at the auth slot + 0x18 (0xb0 on 1.19.4.1) resolves the tactic database here too
 S2_120+=(land_ok=0x1111 land_db=0x10371cea8)
 # ---- seat T2
 # (seat T2, 10 Dec: the typed_navair family: engagement, underway, auto_reinforce (task forces), day_night, aggressiveness
@@ -213,6 +214,22 @@ if [ -f "$V1201" ]; then
     research_vtable=0x1034bc180 research_type_id=0x2f70 gamestate_vtable=0x103508988 idler_vtable=0x10350cea0 fields=1 \
     auth_slot=0xa0 speed_type_id=0x2f42 speed_payload=0x24 speed_field=0x47c speed_range=5 speed_gs_global=0x1037301d0 \
     forbid_desc=0x10371a988 $S2 $S2N $S2_120 $IN_120 | grep -E "^expect|resolved" || fail=1
+  [ ${pipestatus[1]} = 0 ] || fail=1
+fi
+
+if [ -f "$V1202" ]; then
+  # 1.20.2.0: the code moved and one vtable slot was inserted before the authorisation slot (0xa0 -> 0xa8). Every
+  # address below was checked against the 1.20.1 value by the binding ids pinned on both builds, aligned code
+  # (scripts/macos_resolve.py), the vtable's class or the call sites (docs/HOI4_1_20_2_UPDATE.md)
+  MOVED_1202=(0x1013f8530:0x1013fe0b0 0x1034b0eb0:0x1034b8f00 0x1011e5490:0x1011eae20 0x100f8ddc0:0x100f93080 0x10347ad30:0x103482d30 0x10347aea8:0x103482ea8 0x10347aca8:0x103482ca8 0x101ed8bf0:0x101edeeb0 0x1014876a0:0x10148d290 0x1001f9e80:0x1001fb460 0x1035341c0:0x10353d028 0x100206130:0x100207710 0x100209df0:0x10020b8a0 0x100200640:0x100201c20 0x10094a330:0x10094d800 0x100f83c10:0x100f88ed0 0x10127b0c0:0x101280a90 0x1035074c0:0x10350fac0 0x100f9cf30:0x100fa21f0 0x100f8efb0:0x100f94270 0x1005ed6d0:0x1005f0c80 0x1035ead60:0x1035f3f00 0x1005f4d00:0x1005f82b0 0x1009297b0:0x10092cc80 0x100947af0:0x10094afc0 0x100927290:0x10092a760 0x10092aee0:0x10092e3b0 0x10092c600:0x10092fad0 0x10092d120:0x1009305f0 0x1035173b8:0x10351fce0 0x10095b520:0x10095e9f0 0x1009365b0:0x100939a80 0x100941c70:0x100945140 0x1001ef670:0x1001f0c50 0x100a25a80:0x100a28f10 0x100a28110:0x100a2b5a0 0x100a29950:0x100a2cde0 0x100a2a3c0:0x100a2d850 0x10351b6b0:0x1035241b8 0x100b2ed60:0x100b323f0 0x100b2c570:0x100b2fc00 0x10371cea8:0x1037260a8 0x10023a400:0x10023c2f0 0x100238820:0x10023a710 0x10127b7e0:0x1012811b0 0x1025f1ac0:0x1025f7fe0 0x1025f1bd0:0x1025f80f0 0x1025f1380:0x1025f78a0 0x10123f8a0:0x101245270 0x1012639e0:0x1012693b0)
+  E1202=($S2_120 $IN_120)
+  for p in $MOVED_1202; do E1202=(${E1202/%${p%%:*}/${p##*:}}); done  # each value ends its name=value element
+  echo "== 1.20.2.0 macOS ($V1202): every scan, the moved addresses, the auth slot +0xa8"
+  ./build/scan_file $V1202 command_post=0x1028571b0 queue_root=0x1037393c0 queue_slot=0x90 research_factory=0x10022e1a0 \
+    research_vtable=0x1034c4358 research_type_id=0x2f70 gamestate_vtable=0x103510f88 idler_vtable=0x1035154c8 fields=1 \
+    auth_slot=0xa8 speed_type_id=0x2f42 speed_payload=0x24 speed_field=0x47c speed_range=5 speed_gs_global=0x103739440 \
+    forbid_desc=0x103723b88 \
+    $S2 $S2N $E1202 | grep -E "^expect|resolved" || fail=1
   [ ${pipestatus[1]} = 0 ] || fail=1
 fi
 
