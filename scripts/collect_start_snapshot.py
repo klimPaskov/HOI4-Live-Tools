@@ -46,6 +46,7 @@ READS = (
     ("hoi4_research", {"limit": 100}),
     ("hoi4_wars", {"enemies": "{enemies}"}),
     ("hoi4_diplomacy_state", {}),
+    ("hoi4_diplomacy_countries", {"limit": 200}),
     ("hoi4_country_status", {}),
     ("hoi4_convoys", {}),
     ("hoi4_commanders", {}),
@@ -362,6 +363,18 @@ def build(reads, tag=None):
     if laws:
         snap["laws"] = {{"conscription": "mobilization"}.get(k, k): v for k, v in laws.items()}
         took("laws", "hoi4_economy_detail")
+    if isinstance(ed.get("active_ideas"), list):
+        snap["ideas"] = [i for i in ed["active_ideas"] if isinstance(i, str)]
+        took("ideas", "hoi4_economy_detail")
+        slots = ed.get("idea_slots")
+        if isinstance(slots, dict):
+            snap["advisors"] = [i for i in snap["ideas"] if isinstance(slots.get(i), dict) and slots[i].get("advisor")]
+            took("advisors", "hoi4_economy_detail")
+    dc = reads.get("hoi4_diplomacy_countries") or {}
+    rows = [c for c in dc.get("countries") or [] if isinstance(c, dict)]
+    if rows and all("capitulated" in c for c in rows) and not any(c["capitulated"] is None for c in rows):
+        snap["capitulated"] = sorted(c["tag"] for c in rows if c.get("capitulated") is True and c.get("tag"))
+        took("capitulated", "hoi4_diplomacy_countries")
 
     # wars and faction
     wr = reads.get("hoi4_wars") or {}

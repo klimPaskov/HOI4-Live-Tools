@@ -371,7 +371,41 @@ fn laws_json(ideas: &[(String, Vec<(i32, i64)>)]) -> Value {
             None => other.push(json!({"id": name, "modifiers": entries})),
         }
     }
-    json!({"laws": laws, "other_ideas": other})
+    // live F72 (-zq): every active idea id in the game's order (laws, national spirits, hired advisors' idea tokens)
+    let active: Vec<&str> = ideas.iter().map(|(n, _)| n.as_str()).collect();
+    json!({"laws": laws, "other_ideas": other, "active_ideas": active})
+}
+
+/// live F72 (-zq, coordinator 12:16): each idea id's slot as the game files give it: an advisor's or high-command
+/// seat's `slot` (common/characters advisor roles, by idea_token and by character id, with the character), else the
+/// idea's category in common/ideas (country, economy, mobilization_laws, ...) (pure over the parsed scripts).
+pub(super) fn idea_slots(
+    ideas: &[crate::script::Entry],
+    characters: &[crate::script::Entry],
+) -> std::collections::HashMap<String, Value> {
+    use crate::script::Block as _;
+    let mut out = std::collections::HashMap::new();
+    for top in ideas.iter().filter(|e| e.key == "ideas") {
+        for category in top.val.block() {
+            for idea in category.val.block() {
+                out.insert(idea.key.clone(), json!({"category": category.key}));
+            }
+        }
+    }
+    for top in characters.iter().filter(|e| e.key == "characters") {
+        for c in top.val.block() {
+            for adv in c.val.block().iter().filter(|e| e.key == "advisor") {
+                let b = adv.val.block();
+                let Some(slot) = b.text("slot") else { continue };
+                let row = json!({"slot": slot, "character": c.key, "advisor": true});
+                if let Some(token) = b.text("idea_token") {
+                    out.insert(token.to_string(), row.clone());
+                }
+                out.entry(c.key.clone()).or_insert(row);
+            }
+        }
+    }
+    out
 }
 
 pub(super) fn detail(process: &dyn Process) -> Result<Value> {
@@ -412,6 +446,20 @@ pub(super) fn detail(process: &dyn Process) -> Result<Value> {
         .map(|(l, a, b)| json!({"consumer": l, "i32_at_8": a, "i32_at_c": b}))
         .collect();
     let mut out = laws_json(&d.ideas);
+    // F72: each active idea's slot / category from the content the game reads (advisors and staff seats by slot)
+    if let Ok(dir) = super::mgmt::game_dir(process) {
+        let slots = crate::script::cached(&dir, "idea_slots", |d| {
+            idea_slots(
+                &crate::script::parse_dir(&d.join("common/ideas")),
+                &crate::script::parse_dir(&d.join("common/characters")),
+            )
+        });
+        out["idea_slots"] = json!(d
+            .ideas
+            .iter()
+            .map(|(n, _)| (n.clone(), slots.get(n).cloned().unwrap_or(Value::Null)))
+            .collect::<serde_json::Map<String, Value>>());
+    }
     let o = out.as_object_mut().unwrap();
     o.insert("source".into(), json!("native own economy detail (memory)"));
     o.insert("owned".into(), json!(true));
@@ -520,11 +568,24 @@ fn o_law(v: &Option<String>) -> Value {
 }
 
 pub(super) fn tool() -> Value {
-    json!({"name":"hoi4_economy_detail","description":"Own economy detail from game memory (no input, no lease, never pauses): current economy, trade and conscription law ids with their modifiers, the country's aggregated modifier table (named where identified: consumer_goods_expected_value, min_export, conscription, fuel_gain_factor, research_speed_factor, arms factory speed), civilian factory consumers (consumer goods raw count, free civilians), industry total as on the top bar, fuel stock/capacity/gain factor. Trade deals, trade-civilian usage, exact stability/war support, manpower pool, PP daily gain, factory output modifier and fuel days left are null with reasons. Every block states validated true/false.","inputSchema":{"type":"object","properties":{},"additionalProperties":false}})
+    json!({"name":"hoi4_economy_detail","description":"Own economy detail from game memory (no input, no lease, never pauses): current economy, trade and conscription law ids with their modifiers, active_ideas (every active idea id: laws, national spirits and the idea tokens of hired advisors and high-command seats) with idea_slots {id: {slot, character, advisor} for an advisor or staff seat (common/characters), else {category} (common/ideas)}, the country's aggregated modifier table (named where identified: consumer_goods_expected_value, min_export, conscription, fuel_gain_factor, research_speed_factor, arms factory speed), civilian factory consumers (consumer goods raw count, free civilians), industry total as on the top bar, fuel stock/capacity/gain factor. Trade deals, trade-civilian usage, exact stability/war support, manpower pool, PP daily gain, factory output modifier and fuel days left are null with reasons. Every block states validated true/false.","inputSchema":{"type":"object","properties":{},"additionalProperties":false}})
 }
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn an_advisor_token_reads_its_slot_and_a_spirit_its_category() {
+        let p = crate::script::parse;
+        let ideas = p("ideas = { country = { GER_spirit = { } } economy = { war_economy = { } } }");
+        let chars = p("characters = { GER_hjalmar_schacht = { advisor = { slot = political_advisor idea_token = hjalmar_schacht } } GER_keitel = { advisor = { slot = high_command idea_token = GER_keitel_hc } } }");
+        let s = idea_slots(&ideas, &chars);
+        assert_eq!(s["hjalmar_schacht"]["slot"], "political_advisor");
+        assert_eq!(s["hjalmar_schacht"]["character"], "GER_hjalmar_schacht");
+        assert_eq!(s["GER_keitel_hc"]["slot"], "high_command");
+        assert_eq!(s["GER_spirit"]["category"], "country");
+        assert_eq!(s["war_economy"]["category"], "economy");
+    }
+
     use super::*;
 
     fn entry(id: i32, v: i64) -> Vec<u8> {
@@ -595,6 +656,7 @@ mod tests {
             json!("min_export")
         );
         assert_eq!(v["other_ideas"][0]["id"], json!("GER_daimler_benz"));
+        assert_eq!(v["active_ideas"], json!(["free_trade", "GER_daimler_benz"]));
     }
 
     #[test]

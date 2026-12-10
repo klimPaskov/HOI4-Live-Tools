@@ -912,8 +912,15 @@ impl Server {
                 own_focus::completion_snapshot(self.process()?, offset, limit)
             }
             "hoi4_focus_available" => {
+                // live F70 (-zq): an extra argument was answered "focuses must list 1 to 32 focus keys"
+                if let Some(bad) = object.keys().find(|k| k.as_str() != "focuses") {
+                    return Err(Error::new(
+                        "invalid_arguments",
+                        format!("Unexpected input argument {bad:?}; this tool takes: focuses"),
+                    ));
+                }
                 let focuses: Vec<String> = match object.get("focuses").and_then(Value::as_array) {
-                    Some(list) if object.len() == 1 && (1..=32).contains(&list.len()) => list
+                    Some(list) if (1..=32).contains(&list.len()) => list
                         .iter()
                         .map(|v| {
                             v.as_str()

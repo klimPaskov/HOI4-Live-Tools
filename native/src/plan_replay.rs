@@ -2600,6 +2600,193 @@ mod gate {
         }
     }
 
+    /// C7 ON THE RESPONSIVE GAME (coordinator 9, 10 Dec: a class-A gate for idle capacity). The
+    /// invented bed with the game's research: three empty slots, nine technologies open, each
+    /// taking four game days. Over twelve game days every slot runs: no slot stands empty more
+    /// than a quarter of the time in the game, and every start the executor sent the game took.
+    #[test]
+    #[ignore = "OPEN class-A gate (10 Dec, fails): slots stand idle 24/72/96 of 288 h; the research lane refills a slot late"]
+    fn c7_research_slots_stand_idle_at_most_a_quarter_of_the_time() {
+        let techs = [
+            "construction1",
+            "basic_machine_tools",
+            "electronic_mechanical_engineering",
+            "radio",
+            "infantry_weapons1",
+            "support_weapons",
+            "tech_engineers",
+            "tech_recon",
+            "fuel_silos",
+        ];
+        let (mut m, _, _) = ticks_filled(
+            INVENTED,
+            &|m| {
+                m.plan["research_priority"] = json!(techs);
+                m.game_on();
+                m.game().research = Some(super::super::plan_replay_game::Research {
+                    slots: vec![None, None, None],
+                    researched: Vec::new(),
+                    available: techs.iter().map(|t| t.to_string()).collect(),
+                    hours: 4 * DAY,
+                    idle: vec![0, 0, 0],
+                });
+            },
+            0,
+            LIVE_L0D_EVERY,
+        );
+        let start = m.now;
+        for _ in 0..12 {
+            m.now += DAY;
+            m.ticks(DAY - LIVE_L0D_EVERY, LIVE_L0D_EVERY);
+        }
+        let span = m.now - start;
+        let g = m.game();
+        let r = g.research.as_ref().expect("research");
+        let idle = r.idle.clone();
+        let refused = m.tools.contract.borrow().len();
+        let sent = m.tools.sent("hoi4_research_start").len();
+        assert!(
+            idle.iter().all(|h| *h * 4 <= span) && sent > 0,
+            "idle hours per slot {idle:?} of {span}; researched {:?}; starts sent {sent} \
+             (contract refusals {refused})\n{}",
+            r.researched,
+            m.acts_said()
+        );
+    }
+
+    /// C8 ON THE RESPONSIVE GAME (coordinator 9, 10 Dec: a class-A gate for production). The
+    /// invented bed with the game's production: the divisions lack 30 artillery that no line
+    /// makes (the game's missing_equipment_production alert is lit), ten military factories,
+    /// once with two of them idle and once all on the rifle line. Within three game days the
+    /// game has exactly one artillery line, its alert is out, and no line was emptied.
+    #[test]
+    #[ignore = "OPEN class-A gate (10 Dec, fails): the missing artillery line is never opened on the responsive game"]
+    fn c8_an_equipment_the_divisions_lack_gets_one_line_in_the_game() {
+        for rifles in [8_i64, 10] {
+            let (mut m, _, _) = ticks_filled(
+                INVENTED,
+                &|m| {
+                    m.game_on();
+                    m.game().production = Some(super::super::plan_replay_game::Production {
+                        military: 10,
+                        lines: vec![("infantry_equipment_1".into(), rifles)],
+                        short: vec![("artillery_equipment".into(), 30.0)],
+                    });
+                },
+                0,
+                LIVE_L0D_EVERY,
+            );
+            for _ in 0..3 {
+                m.now += DAY;
+                m.ticks(DAY - LIVE_L0D_EVERY, LIVE_L0D_EVERY);
+            }
+            let g = m.game();
+            let p = g.production.as_ref().expect("production");
+            let artillery = p
+                .lines
+                .iter()
+                .filter(|(e, f)| e.starts_with("artillery_equipment") && *f > 0)
+                .count();
+            let emptied = p.lines.iter().any(|(_, f)| *f <= 0);
+            assert!(
+                artillery == 1 && p.unmade().is_empty() && !emptied,
+                "{rifles} on rifles: lines {:?}; unmade {:?}\n{}",
+                p.lines,
+                p.unmade(),
+                m.acts_said()
+            );
+        }
+    }
+
+    /// C12 ON THE RESPONSIVE GAME (coordinator 9, 10 Dec: a class-A gate for affairs orders the
+    /// game did not apply). The invented bed with the game's political power (30, +2 a day) and
+    /// a decision the plan's rule takes, costing 50, its cost not shown on the panel: a take
+    /// before the power is there does nothing in the game (read back unchanged). Over twenty
+    /// game days the game takes the decision exactly once, no take is sent after it was taken,
+    /// and the takes it did not apply are few (the executor rests them).
+    #[test]
+    #[ignore = "OPEN class-A gate (10 Dec, fails): one take sent, refused, never sent again once the power is there"]
+    fn c12_a_decision_the_game_did_not_apply_is_taken_once_when_it_can_be() {
+        let (mut m, _, _) = ticks_filled(
+            INVENTED,
+            &|m| {
+                m.plan["decision_rules"] = json!([{"id": "d1", "decision": "dec_a", "max": 1}]);
+                m.game_on();
+                m.game().affairs = Some(super::super::plan_replay_game::Affairs {
+                    power: 30.0,
+                    per_day: 2.0,
+                    offered: vec![("dec_a".into(), 50.0, false)],
+                    taken: Vec::new(),
+                });
+            },
+            0,
+            LIVE_L0D_EVERY,
+        );
+        for _ in 0..20 {
+            m.now += DAY;
+            m.ticks(DAY - LIVE_L0D_EVERY, LIVE_L0D_EVERY);
+        }
+        let taken = m
+            .game()
+            .affairs
+            .as_ref()
+            .map(|f| f.taken.clone())
+            .unwrap_or_default();
+        let sent = m.tools.sent("hoi4_decision_take").len();
+        assert!(
+            taken.len() == 1 && sent <= 6,
+            "taken in the game {taken:?}; takes sent {sent}\n{}",
+            m.acts_said()
+        );
+    }
+
+    /// C11 ON THE RESPONSIVE GAME (coordinator 9, 10 Dec: a class-A gate; the audit's D19: in
+    /// t10 the fake closed the event itself). At 1940.03.22.05 news.234 (one option) is open in
+    /// the game; its first two answers are refused by the read-back (as in the run). The game
+    /// closes the event only when it takes a valid option. For the default and for a planned
+    /// index the event does not have: the game took exactly one answer, a valid one, news.234 is
+    /// no longer open in the game, and no answer went after it closed.
+    #[test]
+    #[ignore = "OPEN class-A gate (10 Dec, fails first on the bed: area defences with state 0 from another path on the 1940 bed)"]
+    fn c11_an_event_is_closed_by_the_game_only_after_a_valid_answer() {
+        for planned in [None, Some(2_u64)] {
+            let mut m = load("1940.03.22.05");
+            m.game_on();
+            if let Some(i) = planned {
+                m.plan["event_options"]["news.234"] = json!(i);
+            }
+            let refusal = || {
+                Error::new(
+                    "input_readback_failed",
+                    "event answered: expected game change not observed",
+                )
+            };
+            m.tools
+                .refuse
+                .borrow_mut()
+                .insert("hoi4_event_choose".into(), vec![refusal(), refusal()]);
+            m.ticks(WINDOW, 2);
+            let sent = m
+                .tools
+                .sent("hoi4_event_choose")
+                .into_iter()
+                .filter(|a| a["event"] == json!("news.234"))
+                .count();
+            let g = m.game();
+            let took: Vec<&(String, Value)> =
+                g.answered.iter().filter(|(e, _)| e == "news.234").collect();
+            let open = list(&g.events, "events")
+                .iter()
+                .any(|e| e["event"] == json!("news.234"));
+            assert!(
+                took.len() == 1 && !open && sent == 3,
+                "{planned:?}: the game took {took:?}; still open {open}; answers sent {sent} \
+                 (two refused, one taken)\n{}",
+                m.acts_said()
+            );
+        }
+    }
+
     /// T11: a front without divisions at war is a real problem the obliged chain answers, not
     /// idling. GATE names 1939.09.09.14, where no front_without_divisions issue is open in the
     /// run's issues (none between 1939.07.08 and 1939.11.05); the moment used is 1940.03.07.12,
@@ -3642,11 +3829,15 @@ mod gate {
 
     /// F27a (w15b: the d10.21 escalation held all 16 states, 78.3 enemy divisions seen against
     /// 23 of ours, and no force wake reached the player: its reason `obliged:force:<lead>`
-    /// equalled the d0.62 hold's on the same lead state, and the wake gate passes a repeat only
-    /// when its severity rose). A hold at a higher escalation level is a new decision: its
-    /// wake passes the gate after the first level's did.
+    /// equalled the d0.62 hold's on the same lead state). D18 (coordinator 9, 10 Dec): a group
+    /// that only holds escalates when its window ends still enemy-held; D19: the ladder is finite
+    /// and a wake is sent again only when the facts changed. On the l0d bed (attack ratio 1000:
+    /// every group holds; window one day), over six game days: the held states escalate by
+    /// themselves (no level written by the test), never past the ladder's top; the run loop
+    /// delivers each group's hold once on the same facts (no wake a day per level); then a new
+    /// own state lost (the count of lost states, a fact) delivers the lead's hold again.
     #[test]
-    fn f27a_a_hold_at_a_higher_escalation_wakes_the_player_again() {
+    fn f27a_a_held_group_escalates_and_wakes_again_only_on_new_facts() {
         let (mut m, _, _) = ticks_filled(
             "live-c9r-l0d/1940.09.01.01",
             &|m: &mut Moment| {
@@ -3658,41 +3849,73 @@ mod gate {
             DAY,
             LIVE_L0D_EVERY,
         );
-        // GATES AUDIT C2 (coordinator 9, 10 Dec): the wakes are what the run loop delivers
-        // (deliver_wakes, its own admission), not the test's copy of it
-        let first: Vec<Value> = deliver_wakes(&mut m.state)
+        // GATES AUDIT C2: the wakes are what the run loop delivers (deliver_wakes)
+        let force = |w: &Value| text(&w["reason"]).starts_with("obliged:force:");
+        let mut delivered: Vec<Value> = deliver_wakes(&mut m.state)
             .into_iter()
-            .filter(|w| text(&w["reason"]).starts_with("obliged:force:"))
+            .filter(force)
             .collect();
         assert!(
-            !first.is_empty(),
+            !delivered.is_empty(),
             "no force wake delivered at the first hold"
         );
-        // the held states at level 1. (A stand-in, stated: in the present code a group that
-        // holds sends no attack, so no window of it ends without ground and it never escalates
-        // by itself; live w15b reached level 1 on the same lead through attacks of the group's
-        // other states. The escalation is persisted memory, as a restart would restore it.)
         let held = held_states(&m);
-        for s in &held {
-            m.state.oblige.escalation.insert(*s, 1);
-        }
-        m.now += DAY + LIVE_L0D_EVERY;
-        m.ticks(2 * DAY, LIVE_L0D_EVERY);
-        let later: Vec<Value> = deliver_wakes(&mut m.state)
-            .into_iter()
-            .filter(|w| text(&w["reason"]).starts_with("obliged:force:"))
-            .collect();
         let lead = |w: &Value| w["evidence"]["group"][0].as_i64();
-        let leads: HashSet<i64> = first.iter().filter_map(lead).collect();
-        // the escalated holds delivered on a group whose first hold already woke the player
-        let again: Vec<String> = later
+        let leads: HashSet<i64> = delivered.iter().filter_map(lead).collect();
+        let mut top = 0u32;
+        for _ in 0..6 {
+            m.now += DAY;
+            m.ticks(DAY - LIVE_L0D_EVERY, LIVE_L0D_EVERY);
+            delivered.extend(deliver_wakes(&mut m.state).into_iter().filter(force));
+            top = top.max(
+                held.iter()
+                    .filter_map(|s| m.state.oblige.escalation.get(s))
+                    .copied()
+                    .max()
+                    .unwrap_or(0),
+            );
+        }
+        let rose = held
             .iter()
-            .filter(|w| lead(w).is_some_and(|l| leads.contains(&l)))
+            .any(|s| m.state.oblige.escalation.get(s).is_some_and(|l| *l >= 1));
+        // per lead, the facts of each delivered hold: a second on the same facts is a duplicate
+        let mut seen: HashSet<String> = HashSet::new();
+        let dupes: Vec<String> = delivered
+            .iter()
             .map(|w| text(&w["reason"]).to_string())
+            .filter(|r| !seen.insert(r.clone()))
             .collect();
+        let levels: Vec<(Option<i64>, Value)> = delivered
+            .iter()
+            .map(|w| (lead(w), w["evidence"]["level"].clone()))
+            .collect();
+        // a new loss (a fact): one more own state taken by the enemy in the reads
+        let before = delivered.len();
+        let mut again: Vec<String> = Vec::new();
+        for (t, _, body) in m.tools.reads.iter_mut() {
+            if t == "hoi4_wars" {
+                if let Some(rows) = body["occupied_own_states"].as_array_mut() {
+                    rows.push(json!({"state_id": 999_001, "controller": "SOV",
+                        "enemy_divisions": 1, "own_divisions": 0}));
+                }
+            }
+        }
+        for _ in 0..2 {
+            m.now += DAY;
+            m.ticks(DAY - LIVE_L0D_EVERY, LIVE_L0D_EVERY);
+            again.extend(
+                deliver_wakes(&mut m.state)
+                    .into_iter()
+                    .filter(force)
+                    .filter(|w| lead(w).is_some_and(|l| leads.contains(&l)))
+                    .map(|w| text(&w["reason"]).to_string()),
+            );
+        }
         assert!(
-            !again.is_empty() && again.iter().all(|r| r.ends_with(":level1")),
-            "escalated holds delivered on the first leads {leads:?}: {again:?}"
+            rose && top <= plan_oblige::LADDER_TOP && dupes.is_empty() && !again.is_empty(),
+            "escalated by itself {rose} (highest {top}, top {}); duplicates {dupes:?}; \
+             delivered (lead, level) {levels:?} ({before}); after a new loss {again:?}",
+            plan_oblige::LADDER_TOP
         );
     }
 
@@ -4045,11 +4268,10 @@ mod gate {
                 .filter(|(t, a)| t == "hoi4_army_move" && a["state_id"] == json!(763))
                 .map(|(_, a)| strings(a, "divisions").len())
                 .sum::<usize>();
-        let held_at_1 = m
-            .state
-            .gave_up
-            .iter()
-            .any(|w| w["reason"] == json!("obliged:force:763:level1"));
+        let held_at_1 = m.state.gave_up.iter().any(|w| {
+            text(&w["reason"]).starts_with("obliged:force:763:")
+                && w["evidence"]["level"] == json!(1)
+        });
         assert!(
             from.is_some() && committed >= 12 && !held_at_1,
             "escalated at {from:?}; committed {committed} by {offended:?}; held at level 1 \
@@ -7762,6 +7984,546 @@ mod gate {
         );
     }
 
+    /// Ours standing in or marching into `st` in the game.
+    fn toward(m: &Moment, st: i64) -> usize {
+        let g = m.game();
+        let provinces: HashSet<i64> = g
+            .states
+            .get(&st)
+            .map(|s| s.provinces.iter().copied().collect())
+            .unwrap_or_default();
+        g.divisions
+            .values()
+            .filter(|d| {
+                provinces.contains(&d.province)
+                    || d.moving_to.is_some_and(|p| provinces.contains(&p))
+            })
+            .count()
+    }
+
+    /// D13 / F31 ON THE RESPONSIVE GAME (register leftovers; w16a: units entered 763 after the
+    /// detachment, the count went 0 -> 6 and the next decision came 5.7 game days later). The
+    /// invented bed: 4002 lost with no enemy counted, so a detachment goes in. A day later the
+    /// enemy's count there rises to 6 in the game. Within a game day more of ours stand in or
+    /// march into 4002 in the game than before the rise (the group decided again with the count).
+    #[test]
+    fn d13_f31_a_count_that_rises_is_answered_within_a_day() {
+        let (mut m, _, _) = ticks_filled(
+            INVENTED,
+            &|m| {
+                inv_lost(m, &[4002]);
+                let ctrl = text(
+                    &list(&m.tools.states, "states")
+                        .iter()
+                        .find(|r| r["state_id"] == json!(4002))
+                        .cloned()
+                        .unwrap_or(Value::Null)["controller"],
+                )
+                .to_string();
+                inv_lose(m, 4002, &ctrl, 0.0);
+                m.game_on();
+                m.game().flip_ratio = 1.0e6;
+            },
+            0,
+            LIVE_L0D_EVERY,
+        );
+        m.now += DAY;
+        m.ticks(DAY - LIVE_L0D_EVERY, LIVE_L0D_EVERY);
+        let before = toward(&m, 4002);
+        let ctrl = m.game().states[&4002].controller.clone();
+        let at = m.now + 1;
+        m.game().flip_at(at, 4002, &ctrl, 6.0);
+        m.now += DAY;
+        m.ticks(DAY - LIVE_L0D_EVERY, LIVE_L0D_EVERY);
+        let after = toward(&m, 4002);
+        assert!(
+            before > 0 && after > before,
+            "ours toward 4002 before the count rose {before}, a day after {after}\n{}",
+            m.acts_said()
+        );
+    }
+
+    /// REFUSAL CODES (REVIEW-WAR-LANE item 4: `unknown_division` matched nowhere), on the
+    /// responsive game, invented map: only Second free, 4002 lost; its strike goes as the
+    /// temporary army. One of the strike's divisions is then destroyed in the game. Once 4002 is
+    /// ours again, the temporary army's divisions go home: within six game days no temporary army
+    /// is left and Second holds its nine divisions. Before, the return named the destroyed
+    /// division, was refused every time, and the temporary army never went home.
+    #[test]
+    fn refusal_a_division_gone_leaves_the_records_and_the_rest_go_home() {
+        let (mut m, _, _) = ticks_filled(
+            INVENTED,
+            &|m| {
+                inv_lost(m, &[4002]);
+                busy_but(m, &["Second"]);
+                m.game_on();
+                // (the five left hold 4002 against its count: the flip is not this item's)
+                m.game().flip_ratio = 1.0;
+            },
+            0,
+            LIVE_L0D_EVERY,
+        );
+        let victim = {
+            let g = m.game();
+            g.divisions
+                .iter()
+                .find(|(_, d)| d.army.starts_with("Army "))
+                .map(|(id, _)| id.clone())
+        };
+        let Some(victim) = victim else {
+            panic!("no temporary army in the game\n{}", m.acts_said());
+        };
+        m.game().divisions.remove(&victim);
+        let mut back = false;
+        for _ in 0..6 {
+            m.now += DAY;
+            m.ticks(DAY - LIVE_L0D_EVERY, LIVE_L0D_EVERY);
+            back |= m.game().ours(4002);
+        }
+        let g = m.game();
+        let left: Vec<String> = g
+            .armies
+            .keys()
+            .filter(|a| a.starts_with("Army "))
+            .cloned()
+            .collect();
+        let home = g.of_army("Second").len();
+        assert!(
+            back && left.is_empty() && home == 9,
+            "{victim} destroyed; 4002 ours again {back}; temporary armies left {left:?}; Second \
+             holds {home}\n{}",
+            m.acts_said()
+        );
+    }
+
+    /// REFUSAL CODES: every code the war-lane review found matched by no step has its handling
+    /// or the reason it needs none, and the codes that say an army or a division is gone clean.
+    #[test]
+    fn refusal_every_unmatched_code_has_its_handling() {
+        let review = [
+            "already_in_army",
+            "army_full",
+            "army_unknown",
+            "no_such_army",
+            "unknown_division",
+            "no_such_division",
+            "no_own_divisions",
+            "divisions_not_isolated",
+            "divisions_not_together",
+            "target_not_in_state",
+            "source_not_coastal",
+            "invalid_army_type",
+            "paradrop_refused",
+            "paradrop_unvalidated",
+            "inproc_channel",
+            "inproc_queue_wait",
+            "inproc_refused",
+            "unexpected_dialog",
+            "ambiguous_commander",
+            "air_base_unknown",
+            "fleet_unknown",
+            "task_force_unknown",
+            "region_unknown",
+            "torn_read",
+        ];
+        let missing: Vec<&str> = review
+            .iter()
+            .copied()
+            .filter(|c| {
+                !REFUSAL_HANDLING
+                    .iter()
+                    .any(|(k, h)| k == c && !h.is_empty())
+            })
+            .collect();
+        let mut state = State::default();
+        state.war_assign.insert("Gone".into(), 7);
+        state.layout.insert("strike_north".into(), "Gone".into());
+        let forgot = state.refusal_cleanup(
+            "hoi4_army_front",
+            &json!({"army": "Gone", "state_id": 7}),
+            "no_such_army: no army named Gone",
+        );
+        assert!(
+            missing.is_empty()
+                && forgot.as_deref() == Some("Gone")
+                && !state.war_assign.contains_key("Gone")
+                && state.layout.is_empty(),
+            "codes without handling {missing:?}; forgot {forgot:?}"
+        );
+    }
+
+    /// REVIEW-OWN-SOIL M4 (b) (holds), on the responsive game, invented map: two lost groups,
+    /// 4003 and 4008, one enemy division counted in each; the game never flips them (its flip
+    /// ratio out of reach), so no state is retaken and the position is stuck after the one-day
+    /// attack window. The position finding names a held group; within the next two windows
+    /// orders onto that group reach the game (the force moved on to it). Before, the group that
+    /// took nothing stayed the only one attacked.
+    #[test]
+    #[ignore = "OPEN (10 Dec, does not hold): after the position finding no order reaches the held group 4003 in four game days"]
+    fn m4_a_stuck_position_moves_the_force_on_to_the_held_group() {
+        let (mut m, _, _) = ticks_filled(
+            INVENTED,
+            &|m| {
+                inv_lost(m, &[4003]);
+                inv_lose(m, 4003, "BBB", 1.0);
+                inv_lose(m, 4008, "BBB", 1.0);
+                m.plan["obliged"]["attack_window_days"] = json!(1);
+                m.game_on();
+                m.game().flip_ratio = 1.0e6;
+            },
+            0,
+            LIVE_L0D_EVERY,
+        );
+        let mut held: Option<Vec<i64>> = None;
+        for _ in 0..8 {
+            m.now += DAY / 2;
+            m.ticks(DAY / 2 - 6, 6);
+            held = m
+                .game()
+                .delivered
+                .iter()
+                .rev()
+                .find(|w| w["rule"] == json!("own_soil_position"))
+                .map(|w| ints(&w["evidence"]["held"][0]));
+            if held.is_some() {
+                break;
+            }
+        }
+        let Some(held) = held else {
+            panic!("no position finding\n{}", m.acts_said());
+        };
+        let mark = m.tools.acts.borrow().len();
+        let at = m.now;
+        for _ in 0..8 {
+            m.now += DAY / 2;
+            m.ticks(DAY / 2 - 6, 6);
+        }
+        let provinces: HashSet<i64> = {
+            let g = m.game();
+            held.iter()
+                .filter_map(|s| g.states.get(s))
+                .flat_map(|s| s.provinces.clone())
+                .collect()
+        };
+        let onto = m.tools.acts.borrow()[mark..]
+            .iter()
+            .filter(|(n, a)| {
+                n.starts_with("hoi4_army_")
+                    && (a["state_id"].as_i64().is_some_and(|s| held.contains(&s))
+                        || a["province_id"]
+                            .as_i64()
+                            .is_some_and(|p| provinces.contains(&p)))
+            })
+            .count();
+        assert!(
+            onto > 0,
+            "held {held:?} at {at}: orders onto it in the next two windows {onto}\n{}",
+            m.acts_said()
+        );
+    }
+
+    /// F75 (live zre1/zre2/zrl1, round -zr; HIGH): the own-soil issue was the 11th or 12th
+    /// packet, 7 to 9 game days after the loss, behind checkpoint_missed, no_national_focus and
+    /// army_without_order. The gate read `deliver_wakes` (the executor's own alarms); the live
+    /// count read the monitor's escalation stream; the player is sent the feed's wake list
+    /// (`wake_list`, now also written to stderr as `[wake]` each time its head changes, so a live
+    /// run measures the path the gate reads). The invented bed with zre1's open issues as the
+    /// monitor wrote them (checkpoint_missed high, no_national_focus, army_without_order high,
+    /// threatened_state_undefended high) and 4002 lost: at the first tick after the loss the
+    /// wake list's first row is the own-soil duty of 4002, and the `[wake]` head says so.
+    #[test]
+    fn f75_the_own_soil_duty_heads_the_wake_the_player_is_sent() {
+        let (m, _, _) = ticks_filled(
+            INVENTED,
+            &|m| {
+                inv_lost(m, &[4002]);
+                for (id, key, class, sev, lane, text) in [
+                    (
+                        "I0036",
+                        "checkpoint_missed:cp_1936_end",
+                        "gameplay",
+                        "high",
+                        "construction",
+                        "checkpoint cp_1936_end is past and not met; the plan says: revise",
+                    ),
+                    (
+                        "I0015",
+                        "game_alert:no_national_focus:no_national_focus",
+                        "idling",
+                        "low",
+                        "focus",
+                        "the game flags no_national_focus",
+                    ),
+                    (
+                        "I0088",
+                        "army_without_order:Army 9",
+                        "idling",
+                        "high",
+                        "war",
+                        "army Army 9 has no front, offensive or hold order",
+                    ),
+                    (
+                        "I0003",
+                        "threatened_state_undefended:4005",
+                        "gameplay",
+                        "high",
+                        "war",
+                        "own state 4005 borders the enemy undefended",
+                    ),
+                ] {
+                    m.state.issues.open.insert(
+                        0,
+                        json!({"id": id, "key": key, "class": class,
+                        "severity": sev, "lane": lane, "text": text, "state": "open"}),
+                    );
+                }
+            },
+            0,
+            LIVE_L0D_EVERY,
+        );
+        let wake = wake_list(&m.state, &m.tools, &m.plan, m.now);
+        let first = wake.first().cloned().unwrap_or(Value::Null);
+        let head = super::wake_head(&wake);
+        assert!(
+            text(&first["subject"]) == "4002" && head.starts_with("own_state_enemy_held:4002"),
+            "first row {first}; head {head}; all {:?}",
+            wake.iter()
+                .map(|r| format!(
+                    "{} {} {}",
+                    text(&r["kind"]),
+                    text(&r["class"]),
+                    text(&r["subject"])
+                ))
+                .collect::<Vec<_>>()
+        );
+    }
+
+    /// F74 (live zre1, round -zr; HIGH): 61 staged 12 strike divisions on its entries; the
+    /// sequel from 62 then struck on into 61 and marked 61's staging attacked, so no attack
+    /// order went: the 12 stood on their entries for ten days (Army 1 on 9320/11331 at every
+    /// daily read) and 61 stayed lost. On the responsive game, invented map (no flips but the
+    /// scripted ones): 4002 lost and struck; 4001 lost with 3 enemy counted, its strike stages.
+    /// 4002 is ours again while 4001 still stages: within two game days every division staged
+    /// for 4001 stands in or marches into 4001 in the game.
+    #[test]
+    fn f74_a_sequel_into_a_staging_target_does_not_cancel_its_attack() {
+        let (mut m, _, _) = ticks_filled(
+            INVENTED,
+            &|m| {
+                inv_lost(m, &[4001]);
+                inv_lose(m, 4001, "BBB", 1.0);
+                m.game_on();
+                m.game().flip_ratio = 1.0e6;
+            },
+            0,
+            LIVE_L0D_EVERY,
+        );
+        let tag = m.game().tag.clone();
+        inv_lose(&mut m, 4002, "BBB", 3.0);
+        let at = m.now + 1;
+        m.game().flip_at(at, 4002, "BBB", 3.0);
+        m.now += 3;
+        m.ticks(3, 3);
+        let staged: Vec<String> = m
+            .state
+            .oblige
+            .staged
+            .get(&4001)
+            .filter(|s| s.attacked.is_none())
+            .map(|s| s.divisions.iter().map(|(_, d)| d.clone()).collect())
+            .unwrap_or_default();
+        let into_4002 = m.state.oblige.strikers.values().any(|t| *t == 4002);
+        assert!(
+            !staged.is_empty() && into_4002,
+            "the bed: 4001 staging {staged:?}, a strike on 4002 {into_4002}; lines {:?}\n{}",
+            m.state.oblige.issued,
+            m.acts_said()
+        );
+        inv_regain(&mut m, 4002);
+        let at = m.now + 1;
+        m.game().flip_at(at, 4002, &tag, 0.0);
+        for _ in 0..4 {
+            m.now += DAY / 2;
+            m.ticks(DAY / 2 - 6, 6);
+        }
+        let g = m.game();
+        let provinces: HashSet<i64> = g.states[&4001].provinces.iter().copied().collect();
+        let idle: Vec<(String, i64, Option<i64>)> = staged
+            .iter()
+            .filter_map(|d| {
+                g.divisions
+                    .get(d)
+                    .map(|x| (d.clone(), x.province, x.moving_to))
+            })
+            .filter(|(_, p, to)| {
+                !provinces.contains(p) && !to.is_some_and(|t| provinces.contains(&t))
+            })
+            .collect();
+        drop(g);
+        assert!(
+            idle.is_empty(),
+            "staged for 4001 {staged:?}; neither in nor marching into 4001 two days after the \
+             sequel from 4002: {idle:?}\n{}",
+            m.acts_said()
+        );
+    }
+
+    /// REVIEW-OWN-SOIL M1 A (holds), on the responsive game, invented map: only Second free
+    /// (area defence), 4002 lost; its strike goes as the temporary army. The game then drops
+    /// that army (merged away: its divisions back in Second at 2051). The next strike's detach into the
+    /// gone name is refused; the record ends and the strike forms a new temporary army, and
+    /// within six game days 4002 is ours in the game. Before, every later detach into the gone
+    /// name was refused and never sent without it.
+    #[test]
+    fn m1_a_temporary_army_gone_from_the_game_is_replaced() {
+        let (mut m, _, _) = ticks_filled(
+            INVENTED,
+            &|m| {
+                inv_lost(m, &[4002]);
+                busy_but(m, &["Second"]);
+                m.game_on();
+            },
+            0,
+            LIVE_L0D_EVERY,
+        );
+        let gone: Vec<String> = m
+            .game()
+            .armies
+            .keys()
+            .filter(|a| a.starts_with("Army "))
+            .cloned()
+            .collect();
+        {
+            let mut g = m.game();
+            // (merged away: the army is gone and its divisions are back in Second, home)
+            for a in &gone {
+                g.armies.remove(a);
+                for d in g.divisions.values_mut().filter(|d| d.army == *a) {
+                    d.army = "Second".into();
+                    d.moving_to = None;
+                    d.province = 2051;
+                }
+            }
+        }
+        let mut back = false;
+        for _ in 0..6 {
+            m.now += DAY;
+            m.ticks(DAY - LIVE_L0D_EVERY, LIVE_L0D_EVERY);
+            back |= m.game().ours(4002);
+        }
+        let refused_into: usize = m
+            .tools
+            .acts
+            .borrow()
+            .iter()
+            .filter(|(n, a)| n == "hoi4_army_detach" && gone.iter().any(|g| a["into"] == json!(g)))
+            .count();
+        assert!(
+            !gone.is_empty() && back,
+            "temporary armies dropped {gone:?}; 4002 ours again {back}; detaches into a gone one \
+             {refused_into}\n{}",
+            m.acts_said()
+        );
+    }
+
+    /// REVIEW-OWN-SOIL M1 B (holds), on the responsive game, invented map: as above, but the
+    /// game's detach answers no army name. The executor reads the army it made from the roster,
+    /// so the temporary army is recorded: once 4002 is ours again in the game, Second holds its
+    /// ten divisions again and no temporary army is left. Before, the divisions stood in an army
+    /// no record named and never went home.
+    #[test]
+    fn m1_b_a_detach_answered_with_no_name_is_found_in_the_roster() {
+        let (mut m, _, _) = ticks_filled(
+            INVENTED,
+            &|m| {
+                inv_lost(m, &[4002]);
+                busy_but(m, &["Second"]);
+                m.game_on();
+                m.game().answer_joined = false;
+            },
+            0,
+            LIVE_L0D_EVERY,
+        );
+        let mut back = false;
+        for _ in 0..6 {
+            m.now += DAY;
+            m.ticks(DAY - LIVE_L0D_EVERY, LIVE_L0D_EVERY);
+            back |= m.game().ours(4002);
+        }
+        let g = m.game();
+        let left: Vec<String> = g
+            .armies
+            .keys()
+            .filter(|a| a.starts_with("Army "))
+            .cloned()
+            .collect();
+        let home = g.of_army("Second").len();
+        assert!(
+            back && left.is_empty() && home == 10,
+            "4002 ours again {back}; temporary armies left {left:?}; Second holds {home}\n{}",
+            m.acts_said()
+        );
+    }
+
+    /// REVIEW-OWN-SOIL M7 (holds), on the responsive game, invented map: 4002 lost, First
+    /// strikes and leaves its screens. Once a screen stands on its province the game walks it
+    /// one province off (its army's order, as the area defence does live). It is sent back once
+    /// and, while it marches, not again: within a game day it stands on its province in the
+    /// game. Before, the recall read it farther than the province it had reached and sent it
+    /// again at every check; each order restarted its march, and it never arrived.
+    #[test]
+    fn m7_a_screen_walking_back_is_sent_once_and_arrives() {
+        let (mut m, _, _) = ticks_filled(
+            INVENTED,
+            &|m| {
+                inv_lost(m, &[4002]);
+                m.game_on();
+            },
+            0,
+            LIVE_L0D_EVERY,
+        );
+        // until a screen stands on the province it was sent onto
+        let mut placed: Option<(String, i64)> = None;
+        for _ in 0..6 {
+            m.now += DAY / 2;
+            m.ticks(DAY / 2 - 6, 6);
+            let o = &m.state.oblige;
+            let on: Vec<(String, i64)> = o
+                .screens
+                .keys()
+                .filter_map(|id| Some((id.clone(), o.sent_to.get(id)?.province)))
+                .collect();
+            let g = m.game();
+            placed = on
+                .into_iter()
+                .find(|(id, p)| g.divisions.get(id).is_some_and(|d| d.province == *p));
+            if placed.is_some() {
+                break;
+            }
+        }
+        let Some((id, home)) = placed else {
+            panic!("no screen stood on its province\n{}", m.acts_said());
+        };
+        let off = m.game().neighbour(home).expect("a bordering province");
+        if let Some(d) = m.game().divisions.get_mut(&id) {
+            d.province = off;
+            d.moving_to = None;
+        }
+        let mark = m.tools.acts.borrow().len();
+        m.now += LIVE_L0D_EVERY;
+        m.ticks(DAY, LIVE_L0D_EVERY);
+        let resent = m.tools.acts.borrow()[mark..]
+            .iter()
+            .filter(|(n, a)| n == "hoi4_army_move" && strings(a, "divisions").contains(&id))
+            .count();
+        let stands = m.game().divisions.get(&id).map(|d| d.province);
+        assert!(
+            resent == 1 && stands == Some(home),
+            "{id} walked to {off} off {home}: sent back {resent} time(s); stands on {stands:?}\n{}",
+            m.acts_said()
+        );
+    }
+
     /// THE RESPONSIVE GAME, A RESTART MID-CHAIN (coordinator 9, 10 Dec; GATES AUDIT D16 and gaps;
     /// REVIEW-OWN-SOIL H3): only Second free, 4002 lost; after the first tick the game has the
     /// temporary army holding Second's strike and screens. The server restarts (a fresh state
@@ -8388,7 +9150,9 @@ mod gate {
             .unwrap_or(Value::Null);
         assert!(
             zero.is_empty()
-                && !m.state.oblige.attacks.contains_key(&763)
+                // D18 (coordinator 9, 10 Dec 11:52): the hold itself is recorded, so its window
+                // escalates when it ends still enemy-held; no strike is
+                && m.state.oblige.attacks.get(&763).is_none_or(|a| a.kind == "hold")
                 && wake["evidence"]["holding"].is_array(),
             "{zero:?}\n{wake}"
         );

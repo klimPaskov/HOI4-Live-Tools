@@ -4,32 +4,73 @@
 //! which armies exist, what the player was sent) and not the executor's own record.
 //!
 //! The rules (each a plain approximation of what the game does, stated so a gate knows what it
-//! proves and what it does not):
+//! proves and what it does not). ADMISSION (coordinator 9, 10 Dec 12:26, F74): a rule is
+//! admitted only with a live record that shows the game behaving so; the record is named after
+//! each rule (W/c9/live/<run>, the file and its rows). A rule marked NO LIVE RECORD YET is the
+//! model's assumption until a run shows it; the list of those is at the end.
 //! - MOVE: a named move (or a whole-army move) sends the divisions to the target province (the
 //!   order's `province_id`, else the target state's first province); they arrive after
 //!   `hours_per_hop` per province border crossed on the shortest path (any path: no supply,
-//!   terrain or enemy blocking). A moved division leaves its battle-plan order (plan_order 0,
-//!   as the server reads it back). A division in combat is not moved (answered `not_moved`).
+//!   terrain or enemy blocking).
+//!   LIVE: zre1 game-actions plan-om-…-4/-5 (Army 1 1917 onto 9320, 2a54 onto 11331, Verified,
+//!   divisions_heading 1) and day/d2_supply.json (both stand there at 1939.05.10.17, two
+//!   moves 18 h earlier); zre1 plan-om-…-30 (1b20/1be4 onto 321, Verified) and
+//!   day/d9_supply.json (moving_to 321 at 9496 20 h later). The travel time per border and
+//!   arrival INTO an enemy-held province are NO LIVE RECORD YET (no strike division was read
+//!   standing in 61 in round -zr).
+//!   A moved division leaves its battle-plan order (plan_order 0, as the server reads it back).
+//!   LIVE: zre1 issue_outcomes recalled_by_standing_order (plan_order_after {…: 0}).
+//!   A division in combat is not moved (answered `not_moved`): NO LIVE RECORD YET.
 //! - DETACH: the named divisions leave their army; `into` an existing army joins them to it,
 //!   no `into` creates the next free "Army N" (answered `receipt.detail.joined`). An army left
 //!   without divisions is gone from the roster.
+//!   LIVE: zre1 plan-om-…-3 (Armee West Nord 4 -> joined "Army 1"), -21 (Armee Mitte 2 -> "Army
+//!   2"), -29 (Army 2 into Army 1: joined "Army 1", source_gone true).
+//!   A detach answered with no `joined` (`answer_joined` false): NO LIVE RECORD YET.
 //! - FRONT / OFFENSIVE / EXECUTE: a front order lists all the army's divisions (their
 //!   plan_order its id); the game refuses a front onto a state we control
 //!   (`front_target_own`). An offensive needs the army's front (`plan_parent_unknown`). An
 //!   executed offensive sends the front's divisions into its target state (a MOVE).
+//!   NO LIVE RECORD YET in round -zr (zra: offensives refused army_has_no_front 18 times, the
+//!   server's code for this case; the model answers plan_parent_unknown: F77 follows it).
 //! - ASSIGN (`hoi4_army_plan {assign}`): the named divisions of the army take the army's order
-//!   (`plan_order_unknown` when the army has no such order).
+//!   (`plan_order_unknown` when the army has no such order). LIVE: zre1 plan-om-…-31
+//!   (Panzergruppe Nord assign onto order 14: NotApplied, moved 0, held_before 15: the game
+//!   does NOT apply an assign of divisions already on the order: the model refuses it
+//!   `action_not_applied` too).
 //! - AREA DEFENCE: the order lists the army's divisions and walks those outside its states back
 //!   in; and EACH GAME DAY it takes back every division of its army that left it (plan_order to
 //!   the order, a MOVE back when outside its states), as the game does (the standing order that
-//!   walked strikes back, F58 / D15b).
+//!   walked strikes back, F58 / D15b). LIVE: zre1 issue_outcomes H 60788932 / 60788939 / 60788957
+//!   (Armee Pommern's 0f and 04, sent onto 3258/3340, walked back by order 67 each day).
 //! - A STATE FLIPS when the divisions of ours standing in it are at least `flip_ratio` times the
 //!   enemy's for `flip_hours` (an empty state: any of ours for `flip_hours`), or by a scripted
 //!   flip at its hour (`script`). A flipped state is ours with no enemy; a scripted loss sets
-//!   the controller and the count.
+//!   the controller and the count. LIVE: zre1 (62 lost 1939.05.13.08, ours again 05.15.14 after 2
+//!   of Army 2 struck it against 1.0 counted: issue_outcomes struck_on H 60788919); the ratio
+//!   and the hours are NO LIVE RECORD YET (no battle was measured).
+//! - EVENTS: an answer with a valid option closes the event; one for an event not open or an
+//!   option it does not have is refused. LIVE: zre1 plan-om-…-13 (germany_mefo_bills.1, Verified,
+//!   open false), -20 (news.22). The refusals: NO LIVE RECORD YET.
+//! - RESEARCH, PRODUCTION, AFFAIRS (the C7, C8, C12 gates): slots, lines and political power as
+//!   stated at their structs. A decision take the country cannot pay is not applied
+//!   (`action_not_applied`): the g17c record cited at decisions_step (three refusals in nine
+//!   days, then taken). The rest: NO LIVE RECORD YET.
+//! - An order naming a division the game does not have is refused `unknown_division`: NO LIVE
+//!   RECORD YET (zre3b: the save's missing divisions were refused army_unknown, F76).
 //! - Orders of other tools change nothing here (they are answered as the replay answers them).
 //! - WAKES: the alarms in `gave_up` after each tick go through the run loop's own admission
 //!   (`plan_run::deliver_wakes`); `delivered` holds what the player was sent.
+//!
+//! WHY THE GATES PASSED WHILE F74 FAILED LIVE: the model's MOVE rule matches the live record
+//! (the staged divisions did reach their entries); no gate bed had a sequel struck on into a
+//! state whose own strike still staged, so the executor never marked that staging attacked in
+//! a gate. The gate f74_a_sequel_into_a_staging_target_does_not_cancel_its_attack is that bed.
+//!
+//! NO LIVE RECORD YET (the model's assumptions): travel hours per border; arrival into an
+//! enemy-held province; a division in combat not moved; a detach answered with no name;
+//! front_target_own and plan_parent_unknown; flip_ratio and flip_hours; event refusals;
+//! research slots, production lines and their alert, political power gain; unknown_division.
 //!
 //! Not modelled: enemy movement, battles (casualties, organisation), supply, reach reads
 //! (`hoi4_reach` stays the recorded one), the air, the navy.
@@ -58,6 +99,68 @@ pub(super) struct Army {
     pub(super) plan: Vec<Value>,
     /// the area defence: (order id, its states)
     pub(super) area: Option<(i64, Vec<i64>)>,
+}
+
+/// C7 (idle capacity): the research slots. A started technology runs `hours` game hours, then
+/// is researched and its slot is empty; the hours each slot stood empty are counted.
+#[derive(Clone, Debug, Default)]
+pub(super) struct Research {
+    /// per slot: the technology running and the hour it completes
+    pub(super) slots: Vec<Option<(String, GameHour)>>,
+    pub(super) researched: Vec<String>,
+    /// the technologies startable once their prerequisites are done (here: always)
+    pub(super) available: Vec<String>,
+    pub(super) hours: GameHour,
+    /// per slot, the game hours it stood empty
+    pub(super) idle: Vec<GameHour>,
+}
+
+/// C8 (production): the military factories and their lines, and the equipment the fielded
+/// divisions lack. The game's missing_equipment_production alert is lit while an equipment the
+/// divisions lack has no line of its family; a line opened for it ends the shortfall's alert.
+#[derive(Clone, Debug, Default)]
+pub(super) struct Production {
+    pub(super) military: i64,
+    /// (equipment, factories)
+    pub(super) lines: Vec<(String, i64)>,
+    /// (archetype, short)
+    pub(super) short: Vec<(String, f64)>,
+}
+
+impl Production {
+    fn family(key: &str) -> &str {
+        match key.rsplit_once('_') {
+            Some((h, t)) if !t.is_empty() && t.bytes().all(|b| b.is_ascii_digit()) => h,
+            _ => key,
+        }
+    }
+    fn lines_of(&self, archetype: &str) -> usize {
+        self.lines
+            .iter()
+            .filter(|(e, f)| *f > 0 && Self::family(e) == Self::family(archetype))
+            .count()
+    }
+    /// The equipment the divisions lack that no line makes.
+    pub(super) fn unmade(&self) -> Vec<String> {
+        self.short
+            .iter()
+            .filter(|(a, n)| *n > 0.0 && self.lines_of(a) == 0)
+            .map(|(a, _)| a.clone())
+            .collect()
+    }
+}
+
+/// C12 (affairs orders): political power gained daily and the decisions offered at a cost. A
+/// take the country cannot pay does nothing in the game (the read-back finds it unchanged:
+/// `action_not_applied`); one it can pay is taken, its cost paid, and it leaves the panel.
+#[derive(Clone, Debug, Default)]
+pub(super) struct Affairs {
+    pub(super) power: f64,
+    pub(super) per_day: f64,
+    /// (decision, cost, whether the panel shows the cost)
+    pub(super) offered: Vec<(String, f64, bool)>,
+    /// the decisions the game took, with the hour
+    pub(super) taken: Vec<(String, GameHour)>,
 }
 
 #[derive(Clone, Debug)]
@@ -89,6 +192,19 @@ pub(super) struct Game {
     pub(super) delivered: Vec<Value>,
     /// the hours flips happened: (hour, state, controller)
     pub(super) flips: Vec<(GameHour, i64, String)>,
+    /// whether a detach answers the army the divisions joined (`receipt.detail.joined`)
+    pub(super) answer_joined: bool,
+    /// the open events (the `hoi4_events` read's body): an event closes only when the game
+    /// takes a valid answer (C11: never by the test)
+    pub(super) events: Value,
+    /// the answers the game took: (event, option as sent)
+    pub(super) answered: Vec<(String, Value)>,
+    /// the research model (None: the replay's recorded research reads)
+    pub(super) research: Option<Research>,
+    /// the production model (None: the replay's recorded production reads)
+    pub(super) production: Option<Production>,
+    /// the affairs model (None: the replay's recorded affairs reads)
+    pub(super) affairs: Option<Affairs>,
     wars: Value,
 }
 
@@ -110,6 +226,7 @@ impl Game {
         let roster = last("hoi4_armies");
         let supply = last("hoi4_supply");
         let wars = last("hoi4_wars");
+        let events = last("hoi4_events");
         let graph_read = last("hoi4_province_graph");
         let mut prov_state = HashMap::new();
         let mut graph: HashMap<i64, Vec<i64>> = HashMap::new();
@@ -123,6 +240,15 @@ impl Game {
                     .filter_map(|b| b["province"].as_i64())
                     .collect(),
             );
+        }
+        // the recorded division rows place their provinces too (a bed whose graph read covers
+        // only some states: a division elsewhere read as state 0)
+        for d in list(&supply, "divisions") {
+            if let (Some(p), Some(st)) = (d["province_id"].as_i64(), d["state_id"].as_i64()) {
+                if st > 0 && prov_state.get(&p).is_none_or(|x| *x == 0) {
+                    prov_state.insert(p, st);
+                }
+            }
         }
         let mut states = BTreeMap::new();
         for r in list(&tools.states, "states") {
@@ -220,6 +346,12 @@ impl Game {
             next_order,
             delivered: Vec::new(),
             flips: Vec::new(),
+            answer_joined: true,
+            events,
+            answered: Vec::new(),
+            research: None,
+            production: None,
+            affairs: None,
             wars,
         }
     }
@@ -283,6 +415,11 @@ impl Game {
         None
     }
 
+    /// A province bordering `p` in the game's graph (the lowest id), if any.
+    pub(super) fn neighbour(&self, p: i64) -> Option<i64> {
+        self.graph.get(&p).and_then(|b| b.iter().min().copied())
+    }
+
     fn send(&mut self, id: &str, to: i64) {
         let hops = self
             .divisions
@@ -330,8 +467,23 @@ impl Game {
                     }
                 }
             }
+            if let Some(r) = self.research.as_mut() {
+                for (i, slot) in r.slots.iter_mut().enumerate() {
+                    match slot.clone() {
+                        Some((t, done)) if done <= at => {
+                            r.researched.push(t);
+                            *slot = None;
+                        }
+                        Some(_) => {}
+                        None => r.idle[i] += step,
+                    }
+                }
+            }
             if at % DAY == 0 {
                 self.area_daily();
+                if let Some(f) = self.affairs.as_mut() {
+                    f.power += f.per_day;
+                }
             }
             self.flip_states();
         }
@@ -415,6 +567,70 @@ impl Game {
     /// Applies an order. None: the model has no rule for the tool (the replay answers it);
     /// Some(Err): the game refuses it; Some(Ok(detail)): applied, with the answer's detail.
     pub(super) fn apply(&mut self, name: &str, a: &Value) -> Option<Result<Value>> {
+        if name == "hoi4_event_choose" {
+            return Some(self.choose(a));
+        }
+        if name == "hoi4_decision_take" && self.affairs.is_some() {
+            let now = self.now;
+            let f = self.affairs.as_mut()?;
+            let key = text(&a["decision"]).to_string();
+            let Some(i) = f.offered.iter().position(|d| d.0 == key) else {
+                return Some(Err(Error::new(
+                    "decision_unavailable",
+                    format!("{key} is not offered"),
+                )));
+            };
+            if f.power + 1e-6 < f.offered[i].1 {
+                return Some(Err(Error::new(
+                    "action_not_applied",
+                    format!(
+                        "{key}: the decision did not change (political power {:.0})",
+                        f.power
+                    ),
+                )));
+            }
+            f.power -= f.offered[i].1;
+            f.offered.remove(i);
+            f.taken.push((key.clone(), now));
+            return Some(Ok(json!({"decision": key})));
+        }
+        if name == "hoi4_research_start" && self.research.is_some() {
+            return Some(self.start_research(a));
+        }
+        if let Some(p) = self.production.as_mut() {
+            let equipment = text(&a["equipment"]).to_string();
+            let factories = a["factories"].as_i64().unwrap_or(1);
+            let free = p.military - p.lines.iter().map(|l| l.1).sum::<i64>();
+            match name {
+                "hoi4_production_add" => {
+                    if equipment.is_empty() || factories > free {
+                        return Some(Err(Error::new(
+                            "not_enough_factories",
+                            format!("{free} military factories free, {factories} asked"),
+                        )));
+                    }
+                    p.lines.push((equipment.clone(), factories));
+                    return Some(Ok(json!({"line": p.lines.len() - 1})));
+                }
+                "hoi4_production_set" => {
+                    let Some(i) = a["line"].as_u64().map(|i| i as usize) else {
+                        return Some(Err(Error::new("invalid_arguments", "no line")));
+                    };
+                    let Some(have) = p.lines.get(i).map(|l| l.1) else {
+                        return Some(Err(Error::new("line_unknown", format!("no line {i}"))));
+                    };
+                    if factories - have > free {
+                        return Some(Err(Error::new(
+                            "not_enough_factories",
+                            format!("{free} military factories free"),
+                        )));
+                    }
+                    p.lines[i].1 = factories;
+                    return Some(Ok(json!({"line": i})));
+                }
+                _ => {}
+            }
+        }
         let army = text(&a["army"]).to_string();
         let known = self.armies.contains_key(&army);
         let refuse = |code: &'static str, msg: String| Some(Err(Error::new(code, msg)));
@@ -432,6 +648,14 @@ impl Game {
             _ => {}
         }
         let named: Vec<String> = strings(a, "divisions");
+        // a division the game no longer has (destroyed) is refused by name, as the bridge does
+        let unknown: Vec<&String> = named
+            .iter()
+            .filter(|d| !self.divisions.contains_key(*d))
+            .collect();
+        if !unknown.is_empty() {
+            return refuse("unknown_division", format!("no division {unknown:?}"));
+        }
         let own = self.of_army(&army);
         let foreign: Vec<&String> = named.iter().filter(|d| !own.contains(d)).collect();
         match name {
@@ -512,7 +736,11 @@ impl Game {
                 if self.of_army(&army).is_empty() {
                     self.armies.remove(&army);
                 }
-                Some(Ok(json!({"joined": into})))
+                Some(Ok(if self.answer_joined {
+                    json!({"joined": into})
+                } else {
+                    json!({})
+                }))
             }
             "hoi4_army_front" => {
                 let st = a["state_id"].as_i64().unwrap_or(0);
@@ -589,6 +817,18 @@ impl Game {
                 if ids.iter().any(|d| !own.contains(d)) {
                     return refuse("not_applied", format!("divisions not in {army}"));
                 }
+                // LIVE zre1 plan-om-…-31: an assign of divisions all already on the order moves
+                // none in and is read back unchanged (NotApplied, moved 0, held_before 15)
+                if !ids.is_empty()
+                    && ids
+                        .iter()
+                        .all(|d| self.divisions.get(d).is_some_and(|x| x.plan_order == order))
+                {
+                    return refuse(
+                        "action_not_applied",
+                        format!("{army}: the divisions already hold order {order}; moved 0"),
+                    );
+                }
                 for id in &ids {
                     if let Some(d) = self.divisions.get_mut(id) {
                         d.plan_order = order;
@@ -625,6 +865,60 @@ impl Game {
             }
             _ => None,
         }
+    }
+
+    /// An event answer: the game takes an option the open event has (its index, or its key) and
+    /// closes the event; an event not open, or an option it does not have, is refused.
+    fn choose(&mut self, a: &Value) -> Result<Value> {
+        let key = text(&a["event"]).to_string();
+        let Some(i) = list(&self.events, "events")
+            .iter()
+            .position(|e| e["event"] == json!(key))
+        else {
+            return Err(Error::new("event_not_open", format!("no open event {key}")));
+        };
+        let row = self.events["events"][i].clone();
+        let n = list(&row, "options").len();
+        let valid = a["option"].as_u64().is_some_and(|o| (o as usize) < n)
+            || a["option"]
+                .as_str()
+                .is_some_and(|o| strings(&row, "option_keys").iter().any(|k| k == o));
+        if !valid {
+            return Err(Error::new(
+                "invalid_option",
+                format!("{key} has no option {} ({n} options)", a["option"]),
+            ));
+        }
+        if let Some(rows) = self.events["events"].as_array_mut() {
+            rows.remove(i);
+        }
+        self.answered.push((key.clone(), a["option"].clone()));
+        Ok(json!({"event": key, "closed": true}))
+    }
+
+    /// A research start: a technology available, not researched and not running goes into the
+    /// slot named (else the first empty one); anything else is refused as the game's tree does.
+    fn start_research(&mut self, a: &Value) -> Result<Value> {
+        let now = self.now;
+        let r = self.research.as_mut().expect("research model");
+        let tech = text(&a["technology"]).to_string();
+        let running = r.slots.iter().flatten().any(|(t, _)| *t == tech);
+        if !r.available.contains(&tech) || r.researched.contains(&tech) || running {
+            return Err(Error::new(
+                "unavailable",
+                format!("{tech} cannot be researched now"),
+            ));
+        }
+        let slot = a["slot"]
+            .as_u64()
+            .map(|s| s as usize)
+            .filter(|s| *s < r.slots.len())
+            .or_else(|| r.slots.iter().position(Option::is_none));
+        let Some(slot) = slot else {
+            return Err(Error::new("no_free_slot", "every research slot runs"));
+        };
+        r.slots[slot] = Some((tech.clone(), now + r.hours));
+        Ok(json!({"technology": tech, "slot": slot}))
     }
 
     /// The game's answer to a read it models; None: the replay's recorded answer.
@@ -671,6 +965,76 @@ impl Game {
                     r["plan_order"] = json!(d.plan_order);
                     r
                 }).collect::<Vec<_>>()})),
+            "hoi4_events" if self.events.is_object() => Some(self.events.clone()),
+            "hoi4_alerts" if self.production.is_some() => {
+                let p = self.production.as_ref()?;
+                let lit = !p.unmade().is_empty();
+                Some(json!({"alerts": if lit {
+                    json!([{"alert": "missing_equipment_production", "frame": 1}])
+                } else {
+                    json!([])
+                }}))
+            }
+            "hoi4_stockpile" if self.production.is_some() => {
+                let p = self.production.as_ref()?;
+                Some(
+                    json!({"equipment": p.short.iter().map(|(a, n)| json!({"archetype": a,
+                    "fielded_short": n, "production_lines": p.lines_of(a)})).collect::<Vec<_>>()}),
+                )
+            }
+            "hoi4_production_lines" if self.production.is_some() => {
+                let p = self.production.as_ref()?;
+                if a["offset"].as_u64().unwrap_or(0) > 0 {
+                    return Some(json!({"lines": []}));
+                }
+                Some(
+                    json!({"lines": p.lines.iter().enumerate().map(|(i, (e, f))| json!({
+                    "line_kind": "military", "entry_index": i, "equipment_id": e,
+                    "factory_counters": {"requested_factories_raw_signed": f},
+                    "output": {"efficiency": 1.0}})).collect::<Vec<_>>()}),
+                )
+            }
+            "hoi4_economy" if self.production.is_some() || self.affairs.is_some() => {
+                let military = self.production.as_ref().map_or(0, |p| p.military);
+                let power = self.affairs.as_ref().map_or(0.0, |f| f.power);
+                Some(
+                    json!({"factory_trigger_count": {"military": military, "civilian": 20},
+                    "civilian_factories_available_for_projects": 0,
+                    "political_power": {"raw_signed": (power * 100_000.0).round()}}),
+                )
+            }
+            "hoi4_decisions_list" if self.affairs.is_some() => {
+                let f = self.affairs.as_ref()?;
+                Some(json!({"decisions": f.offered.iter().map(|(k, c, shown)| {
+                    let mut row = json!({"decision": k, "title": k, "enabled": true,
+                        "active_timer": false});
+                    if *shown {
+                        row["cost"] = json!(c);
+                    }
+                    row
+                }).collect::<Vec<_>>()}))
+            }
+            "hoi4_research" if self.research.is_some() => {
+                let r = self.research.as_ref()?;
+                let slots: Vec<Value> = r
+                    .slots
+                    .iter()
+                    .map(|s| json!({"researching": s.as_ref().map(|x| x.0.clone())}))
+                    .collect();
+                let researched: Vec<Value> =
+                    r.researched.iter().map(|t| json!({"id": t})).collect();
+                Some(json!({"slots": slots, "researched": researched}))
+            }
+            "hoi4_technology_list" if self.research.is_some() => {
+                let r = self.research.as_ref()?;
+                let open: Vec<&String> = r
+                    .available
+                    .iter()
+                    .filter(|t| !r.researched.contains(*t))
+                    .filter(|t| !r.slots.iter().flatten().any(|(x, _)| x == *t))
+                    .collect();
+                Some(json!({"available_only": true, "technologies": open}))
+            }
             "hoi4_wars" if a.get("enemies").is_none() => {
                 let mut w = self.wars.clone();
                 w["occupied_own_states"] = json!(self
