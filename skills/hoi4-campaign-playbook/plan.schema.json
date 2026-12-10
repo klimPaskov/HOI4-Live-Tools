@@ -132,6 +132,136 @@
           "minimum": 0,
           "maximum": 1,
           "description": "plan_run.rs: the share of an army that keeps holding its line when a detachment answers own soil (default 0.5)"
+        },
+        "attack_ratio": {
+          "type": "number",
+          "minimum": 0,
+          "default": 2.0,
+          "description": "own soil (plan_oblige.rs force_needed): divisions a strike sends per enemy division counted in the lost state (default 2); raise it for safer, larger strikes"
+        },
+        "strike_reserve_ratio": {
+          "type": "number",
+          "minimum": 0,
+          "default": 1.0,
+          "description": "own soil (plan_run.rs retake): when a battle already runs on the victory point, the strike is sized to the battle's room for ours times 1 + this ratio (default 1: as many again in reserve)"
+        },
+        "size_by_battle": {
+          "type": "boolean",
+          "default": true,
+          "description": "own soil (plan_run.rs retake): size the strike by the room of a battle already running on the victory point (default true); false sizes it by the enemy count alone"
+        },
+        "strike_minimum_ratio": {
+          "type": "number",
+          "minimum": 0,
+          "default": 0.0,
+          "description": "own soil (plan_run.rs retake): no strike that can give no more than this times the enemy counted; the state is held and the player woken (default 0: only nothing to give holds)"
+        },
+        "detachment": {
+          "type": "integer",
+          "minimum": 1,
+          "default": 2,
+          "description": "own soil (plan_run.rs retake): the smallest strike on a state of a growing lost group, in divisions (default 2)"
+        },
+        "hold_ratio": {
+          "type": "number",
+          "minimum": 0,
+          "default": 1.0,
+          "description": "own soil (plan_run.rs): divisions each army keeps on its own front per enemy division counted there before it gives to a strike or screen (default 1: one for one)"
+        },
+        "screen_per_state": {
+          "type": "number",
+          "minimum": 0,
+          "default": 1.0,
+          "description": "own soil (plan_run.rs screen_empty_states): divisions placed on each own state bordering the lost ground that holds none of ours (default 1; 0 places no screens)"
+        },
+        "hold_route": {
+          "description": "own soil (plan_run.rs hold_route): how a named move is kept off its army's standing order: \"move\" (the move's hold alone) or \"front\" (besides, a front for exactly those divisions); one word for both uses, or {\"containment\": ..., \"strike\": ...} (default \"move\" for both)",
+          "default": "move",
+          "oneOf": [
+            {
+              "type": "string",
+              "enum": [
+                "move",
+                "front"
+              ]
+            },
+            {
+              "type": "object",
+              "properties": {
+                "containment": {
+                  "type": "string",
+                  "enum": [
+                    "move",
+                    "front"
+                  ]
+                },
+                "strike": {
+                  "type": "string",
+                  "enum": [
+                    "move",
+                    "front"
+                  ]
+                }
+              },
+              "additionalProperties": false
+            }
+          ]
+        },
+        "recall_hours": {
+          "type": "integer",
+          "minimum": 1,
+          "default": 24,
+          "description": "own soil (plan_run.rs watch_recalls): game hours a strike or screen division may stand no nearer its province before it counts as recalled or stalled (default 24)"
+        },
+        "staging_hours": {
+          "type": "number",
+          "minimum": 0,
+          "description": "own soil (plan_run.rs): the longest a strike waits on its entry provinces before it attacks, in game hours; 0 attacks at once without staging; unset: the farthest division's steps plus one, times staging_hours_per_province"
+        },
+        "staging_hours_per_province": {
+          "type": "number",
+          "minimum": 0,
+          "default": 12.0,
+          "exclusiveMinimum": 0,
+          "description": "own soil (plan_run.rs): the march hours per province assumed before a division's pace is measured (default 12)"
+        },
+        "staging_pays_hours": {
+          "type": "number",
+          "minimum": 0,
+          "default": 24.0,
+          "description": "own soil (plan_run.rs): stage first only when the sized strike can stand on its entry provinces within this many game hours (default 24); otherwise it attacks as it arrives"
+        },
+        "strike_min_organisation": {
+          "type": "number",
+          "minimum": 0,
+          "default": 0.4,
+          "maximum": 1,
+          "description": "own soil (plan_run.rs watch_readiness): a strike division below this organisation share is unready (default 0.4)"
+        },
+        "strike_min_supply": {
+          "type": "number",
+          "minimum": 0,
+          "default": 0.25,
+          "maximum": 1,
+          "description": "own soil (plan_run.rs watch_readiness): a strike division below this supply share is unready (default 0.25)"
+        },
+        "attack_window_days": {
+          "type": "number",
+          "exclusiveMinimum": 0,
+          "default": 4,
+          "description": "own soil (plan_oblige.rs attack_window): game days an attack on a lost group is given to take ground before it counts as failed and is escalated (default 4)"
+        },
+        "group_states": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 8,
+          "default": 8,
+          "description": "own soil (plan_oblige.rs group_states): the most lost states one army's own-soil order covers (1 = one state an order; default and most 8)"
+        },
+        "air_priority": {
+          "type": "number",
+          "default": 1.0,
+          "description": "own soil (plan_run.rs strike_air): the priority of own-soil air support; wings the plan's air_plan claims at a lower priority (an entry's priority, default 0) are borrowed for a home-soil strike and returned after (default 1)"
         }
       },
       "additionalProperties": false

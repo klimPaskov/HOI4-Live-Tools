@@ -1364,7 +1364,8 @@ impl Oblige {
 
     /// Issue `id` was first seen open at `at` (a restart or a replay that knows the monitor's
     /// `first_seen`): its deadlines run from then. A known issue keeps its own.
-    #[cfg(test)]
+    // (test-only; kept compiled so the plan-key scan, which stops at the tests module, reads the whole file)
+    #[cfg_attr(not(test), allow(dead_code))]
     pub(super) fn first_seen(&mut self, plan: &Value, issue: &Value, at: GameHour) {
         let (Some(id), Some(limit)) = (issue["id"].as_str(), issue_deadline(plan, issue)) else {
             return;
@@ -2027,7 +2028,8 @@ pub(super) fn army_of(evidence: &Value, battles: &Value, roster: &Value) -> Opti
 /// (hoi4_armies: `states` {state: divisions}, `main_state`), by the nearest state the army has
 /// divisions in (`pos`: state -> map position; a state beside the target, `beside`, counts as
 /// distance zero). `skip` names the armies that may not answer. Pure.
-#[cfg(test)]
+// (test-only; kept compiled so the plan-key scan, which stops at the tests module, reads the whole file)
+#[cfg_attr(not(test), allow(dead_code))]
 pub(super) fn nearest_army(
     roster: &Value,
     pos: &HashMap<i64, (f64, f64)>,
