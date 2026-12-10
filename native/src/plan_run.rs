@@ -12042,6 +12042,22 @@ fn idle_capacity(
 /// alert (plan_manage `route`). None: no lane acts on it (the player decides). c9, live1206b
 /// 1940.08.02.05: ten idle rows under `alerts` (decisions, officer corps, doctrines, oil imports,
 /// ready divisions, MIO traits, ...) were answered "no executor lane" every time.
+/// D4: the executor's own alarms as the run loop delivers them: every other alarm in
+/// `gave_up`, and its wakes only on onset, a severity rise or a worsening (`admit_wake`). The
+/// replay game takes the same path (`Moment::ticks`), so a gate sees what the player was sent.
+pub(super) fn deliver_wakes(state: &mut State) -> Vec<Value> {
+    let mut out = Vec::new();
+    for mut alarm in std::mem::take(&mut state.gave_up) {
+        if alarm["code"] != json!("wake_player") {
+            out.push(alarm);
+        } else if let Some(why) = state.oblige.admit_wake(&alarm) {
+            alarm["wake_why"] = json!(why);
+            out.push(alarm);
+        }
+    }
+    out
+}
+
 fn idle_lane(issue: &Value, open: &[Value], lanes: &[Lane]) -> Option<Lane> {
     let find = |lane: &str| {
         let lane = plan_issues::executor_lane(lane);
@@ -25682,15 +25698,7 @@ pub fn run(
     // the digest uses the plan as the ticks did: with the active phase's overrides (alarms too)
     let plan = strategy_overrides(state, &plan).unwrap_or(plan);
     let mut alarms = observe_alarms(tools, &plan);
-    // D4: the executor's own wakes go out on onset, a severity rise or a worsening only
-    for mut alarm in std::mem::take(&mut state.gave_up) {
-        if alarm["code"] != json!("wake_player") {
-            alarms.push(alarm);
-        } else if let Some(why) = state.oblige.admit_wake(&alarm) {
-            alarm["wake_why"] = json!(why);
-            alarms.push(alarm);
-        }
-    }
+    alarms.extend(deliver_wakes(state));
     alarms.extend(plan_manage::take_alarms(state));
     alarms.extend(plan_military::take_alarms(state));
     alarms.extend(plan_affairs::take_alarms(state));
@@ -26018,6 +26026,9 @@ mod throughput_tests;
 #[cfg(test)]
 #[path = "plan_replay.rs"]
 mod plan_replay;
+#[cfg(test)]
+#[path = "plan_replay_game.rs"]
+mod plan_replay_game;
 
 #[cfg(test)]
 mod tests {

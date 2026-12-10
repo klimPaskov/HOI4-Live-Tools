@@ -40,9 +40,9 @@ fn read_json(path: &std::path::Path) -> Value {
 
 /// The recorded game at one moment: reads from the run's bodies, orders recorded.
 pub(super) struct ReplayTools {
-    reads: Vec<(String, Value, Value)>,
-    tag: String,
-    states: Value,
+    pub(super) reads: Vec<(String, Value, Value)>,
+    pub(super) tag: String,
+    pub(super) states: Value,
     snap: Value,
     /// every order sent (tool, args without the lease and request id), in order
     pub(super) acts: RefCell<Vec<(String, Value)>>,
@@ -78,6 +78,9 @@ pub(super) struct ReplayTools {
     /// province, and its `will_be_retaken` from the army's plan rows of the latest
     /// `hoi4_armies` read, instead of a bare Verified
     pub(super) as_live: std::cell::Cell<bool>,
+    /// the responsive game (plan_replay_game): when on, orders change it and the reads it
+    /// models answer from it (`Moment::game_on`)
+    pub(super) game: RefCell<Option<super::plan_replay_game::Game>>,
 }
 
 /// The sample variant the server answers `name` with for these arguments, if it has one.
@@ -258,6 +261,48 @@ impl Tools for ReplayTools {
                     return Err(queue.remove(0));
                 }
             }
+            // the responsive game: the game's refusal, or the answer (the server's sample when
+            // as live, else Verified) with what the game did in its detail
+            if self.game.borrow().is_some() {
+                let before = {
+                    let g = self.game.borrow();
+                    let g = g.as_ref().expect("game");
+                    let plan = g
+                        .armies
+                        .get(text(&a["army"]))
+                        .map(|x| json!(x.plan))
+                        .unwrap_or(Value::Null);
+                    let held: HashMap<String, i64> = g
+                        .divisions
+                        .iter()
+                        .map(|(id, d)| (id.clone(), d.plan_order))
+                        .collect();
+                    (plan, held)
+                };
+                let applied = self
+                    .game
+                    .borrow_mut()
+                    .as_mut()
+                    .expect("game")
+                    .apply(name, &a);
+                if let Some(applied) = applied {
+                    let detail = applied?;
+                    let mut body = if self.as_live.get() {
+                        live_answer(name, &a, &before.0, &before.1)
+                    } else {
+                        None
+                    }
+                    .unwrap_or_else(|| json!({"receipt": {"status": "Verified"}}));
+                    if !body["receipt"]["detail"].is_object() {
+                        body["receipt"]["detail"] = json!({});
+                    }
+                    for (k, v) in detail.as_object().into_iter().flatten() {
+                        body["receipt"]["detail"][k] = v.clone();
+                    }
+                    body["backend"] = json!(if in_process { "inprocess" } else { "gui" });
+                    return Ok(body);
+                }
+            }
             let key = format!("{name}|{}", text(&a["army"]));
             if a.get("parent_order").is_none() {
                 if let Some(queue) = self.live.borrow_mut().get_mut(&key) {
@@ -327,7 +372,14 @@ impl Tools for ReplayTools {
             return Ok(body);
         }
         if name == "hoi4_states" {
-            return Ok(self.states_query(&a));
+            let rows = self.states_query(&a);
+            if let Some(g) = self.game.borrow().as_ref() {
+                return Ok(g.states_rows(&rows));
+            }
+            return Ok(rows);
+        }
+        if let Some(body) = self.game.borrow().as_ref().and_then(|g| g.read(name, &a)) {
+            return Ok(body);
         }
         if let Some((_, _, body)) = self.reads.iter().find(|(t, x, _)| t == name && *x == a) {
             return Ok(body.clone());
@@ -486,6 +538,7 @@ pub(super) fn load(date: &str) -> Moment {
         live: RefCell::new(HashMap::new()),
         contract: RefCell::new(Vec::new()),
         as_live: std::cell::Cell::new(false),
+        game: RefCell::new(None),
     };
     // the division list (`hoi4_supply {"summary": false}` rows `id`, `army`, `state_id`), one
     // row per division of each army where the snapshot puts it, when the moment recorded none:
@@ -644,9 +697,19 @@ impl Moment {
         self.tools.fill.set(true);
         while at <= self.now + hours {
             let first = self.tools.acts.borrow().len();
+            if let Some(g) = self.tools.game.borrow_mut().as_mut() {
+                g.advance(at);
+            }
             match tick(&mut self.state, &self.tools, &self.plan, "l", at) {
                 Ok(t) => lines.push(format!("{at} {t:?}")),
                 Err(e) => errors.push(format!("{at}: {}: {}", e.code, e.message)),
+            }
+            // the responsive game: what the run loop would have sent the player
+            if self.tools.game.borrow().is_some() {
+                let sent = deliver_wakes(&mut self.state);
+                if let Some(g) = self.tools.game.borrow_mut().as_mut() {
+                    g.delivered.extend(sent);
+                }
             }
             self.marks.push((at, first, self.tools.acts.borrow().len()));
             at += every.max(1);
@@ -659,6 +722,20 @@ impl Moment {
             refused.join("\n")
         );
         (lines, errors)
+    }
+
+    /// Turns the responsive game on (plan_replay_game), built from the reads as they stand.
+    pub(super) fn game_on(&mut self) {
+        let g = super::plan_replay_game::Game::from_reads(&self.tools, &self.plan, self.now);
+        *self.tools.game.borrow_mut() = Some(g);
+    }
+
+    /// The responsive game (panics when it is off).
+    pub(super) fn game(&self) -> std::cell::RefMut<'_, super::plan_replay_game::Game> {
+        std::cell::RefMut::map(self.tools.game.borrow_mut(), |g| {
+            g.as_mut()
+                .expect("the responsive game is off (Moment::game_on)")
+        })
     }
 
     /// RUN/issue_outcomes.jsonl rows written so far.
@@ -7379,45 +7456,70 @@ mod gate {
     /// generic war lane gave Second a front and an offensive on 4002 and executed them): an
     /// own-soil operation owns its lost states; no other lane orders an army onto a state it
     /// holds until it closes (the plan operations' ownership, the other way round).
+    ///
+    /// GATES AUDIT E1 (coordinator 9, 10 Dec): read from the responsive game. While 4002 is
+    /// enemy-held, no army in the game carries an army-wide order (front, offensive, area
+    /// defence) onto 4002; the strike's divisions stand in 4002 and it flips by the game's rule;
+    /// afterwards the divisions are back on First's front, and the player was sent the duty.
     #[test]
     fn next1a_no_other_lane_orders_onto_a_state_an_own_soil_operation_holds() {
-        let (mut m, _, _) = ticks_filled(INVENTED, &|m| inv_lost(m, &[4002]), 0, LIVE_L0D_EVERY);
-        for _ in 0..2 {
+        let (mut m, _, _) = ticks_filled(
+            INVENTED,
+            &|m| {
+                inv_lost(m, &[4002]);
+                m.game_on();
+            },
+            0,
+            LIVE_L0D_EVERY,
+        );
+        let mut onto: Vec<String> = Vec::new();
+        let mut stood = 0;
+        for _ in 0..6 {
+            m.ticks(DAY - LIVE_L0D_EVERY, LIVE_L0D_EVERY);
             m.now += DAY;
-            m.ticks(0, LIVE_L0D_EVERY);
-        }
-        let striking = !m.state.oblige.strikers.is_empty();
-        let temps: Vec<String> = m
-            .state
-            .oblige
-            .temp_armies
-            .values()
-            .map(|t| t.name.clone())
-            .collect();
-        let other: Vec<(String, Value)> = m
-            .tools
-            .acts
-            .borrow()
-            .iter()
-            .filter(|(t, a)| {
-                [
-                    "hoi4_army_front",
-                    "hoi4_army_offensive",
-                    "hoi4_army_area_defense",
-                ]
-                .contains(&t.as_str())
-                    && !a["divisions"].is_array()
-                    && !temps.iter().any(|n| a["army"] == json!(n))
-                    && (a["state_id"] == json!(4002)
-                        || a["states"]
+            let g = m.game();
+            if g.ours(4002) {
+                continue;
+            }
+            stood = stood.max(g.standing_in(4002).len());
+            for (n, a) in &g.armies {
+                for o in &a.plan {
+                    let on = o["state_id"] == json!(4002)
+                        || list(o, "offensives")
+                            .iter()
+                            .any(|f| f["state_id"] == json!(4002))
+                        || o["states"]
                             .as_array()
-                            .is_some_and(|x| x.contains(&json!(4002))))
-            })
-            .cloned()
+                            .is_some_and(|s| s.contains(&json!(4002)));
+                    if on {
+                        onto.push(format!("{n}: {o}"));
+                    }
+                }
+            }
+        }
+        let g = m.game();
+        let front: i64 = 11;
+        let off_front: Vec<String> = g
+            .of_army("First")
+            .into_iter()
+            .filter(|d| g.divisions[d].plan_order != front)
+            .collect();
+        let sent: Vec<String> = g
+            .delivered
+            .iter()
+            .map(|w| text(&w["reason"]).to_string())
             .collect();
         assert!(
-            striking && other.is_empty(),
-            "striking {striking}; army-wide orders onto 4002 beside the strike: {other:?}"
+            onto.is_empty()
+                && stood > 0
+                && g.ours(4002)
+                && off_front.is_empty()
+                && sent.iter().any(|r| r.contains("4002")),
+            "army-wide orders onto 4002 in the game while it was held: {onto:?}; most of ours \
+             standing in it {stood}; ours at the end {}; First's divisions off its front {off_front:?}; \
+             sent to the player {sent:?}\n{}",
+            g.ours(4002),
+            m.acts_said()
         );
     }
 
