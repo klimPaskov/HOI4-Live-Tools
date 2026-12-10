@@ -30,6 +30,16 @@ pub const ANSWER_SAMPLES: &[&str] = &[
     "hoi4_army_state",
     "hoi4_army_state.retried",
     "hoi4_army_state.fallback",
+    "hoi4_army_move",
+    "hoi4_army_move.already_ordered",
+    "hoi4_army_move.not_moved",
+    "hoi4_army_plan.plan_order_without_divisions",
+    "hoi4_army_front.army_cannot_reach",
+    "hoi4_army_front.wider_than_asked",
+    "hoi4_army_offensive",
+    "hoi4_army_offensive.army_group_not_army",
+    "hoi4_air_mission",
+    "hoi4_air_mission.region_out_of_range",
 ];
 
 /// The answer of `name` (one of `ANSWER_SAMPLES`) as the server writes it; None for any other name.
@@ -49,6 +59,9 @@ pub fn answer_sample(name: &str) -> Option<Value> {
         "hoi4_army_state" => inproc_armies::shape_sample(false, None),
         "hoi4_army_state.retried" => inproc_armies::shape_sample(true, None),
         "hoi4_army_state.fallback" => inproc_armies::shape_sample(false, Some(armies_sample(true))),
+        name if name.starts_with("hoi4_army_") || name.starts_with("hoi4_air_") => {
+            return order_sample(name)
+        }
         _ => return None,
     })
 }
@@ -234,6 +247,172 @@ fn graph_sample(terrain: bool) -> Value {
     )
 }
 
+/// The receipt as an order tool answers it (journal::Receipt's fields the executor reads).
+fn receipt(status: &str, action: Value, detail: Value) -> Value {
+    json!({"receipt": {"version": 1, "id": "sample-1", "epoch": {"campaign": "sample"},
+        "action": action, "status": status, "detail": detail, "unix_ms": 0}})
+}
+
+/// The order tools' answers (round 20, coordinator 9, 03:42), through the handlers' own pure builders.
+fn order_sample(name: &str) -> Option<Value> {
+    let ids: Vec<String> = ["33:17", "33:18", "33:19", "33:20", "33:21"]
+        .iter()
+        .map(|s| s.to_string())
+        .collect();
+    let headings: BTreeMap<String, i32> = [
+        ("33:17".into(), 6332),
+        ("33:19".into(), 6400),
+        ("33:20".into(), 6400),
+    ]
+    .into();
+    let error = |e: crate::error::Error| json!({"error": e});
+    Some(match name {
+        "hoi4_army_move" => receipt(
+            "Verified",
+            super::move_action(
+                "Armee Nord",
+                763,
+                Some(6332),
+                json!({"province": 6332, "why": "victory_point"}),
+            ),
+            json!({"army": "Armee Nord", "state_id": 763, "divisions": 24, "divisions_heading": 24}),
+        ),
+        "hoi4_army_move.already_ordered" => {
+            let action = json!({"kind":"army_move","army":"Armee Nord","state_id":763,
+                "province_id":6332,"divisions":&ids[..1]});
+            super::already_ordered(action, "Armee Nord", &ids[..1], (1, 0), &headings)
+        }
+        "hoi4_army_move.not_moved" => {
+            let at: BTreeMap<String, Option<i32>> = [
+                ("33:17".into(), Some(6402)),
+                ("33:18".into(), None),
+                ("33:19".into(), Some(6402)),
+                ("33:20".into(), Some(6402)),
+                ("33:21".into(), Some(6402)),
+            ]
+            .into();
+            let orders: BTreeMap<String, Value> = [
+                ("33:19".to_string(), json!({"in_combat": true})),
+                (
+                    "33:20".to_string(),
+                    json!({"in_combat": false, "plan_order": 67}),
+                ),
+            ]
+            .into();
+            let mut detail = json!({"army":"Armee Nord","state_id":763,"province_id":6332,
+                "divisions":ids.len(),"divisions_heading":1,"divisions_there":0});
+            detail["not_moved"] = super::not_moved(&ids, 6332, &headings, &at, Some(&orders));
+            let action = json!({"kind":"army_move","army":"Armee Nord","state_id":763,
+                "province_id":6332,"divisions":ids});
+            receipt("NotApplied", action, detail)
+        }
+        "hoi4_army_plan.plan_order_without_divisions" => receipt(
+            "Verified",
+            json!({"kind":"army_plan","army":"Armee Nord","execute":true}),
+            super::plan_detail("Armee Nord", true, &[], &[71, 72]),
+        ),
+        "hoi4_army_front.army_cannot_reach" => error(super::cannot_reach_error(
+            "Armee Nord",
+            188,
+            "LIT",
+            &[(763, 1.0), (5, 2.0)],
+            json!({"army": "Armee Nord", "land_route": false, "distance": null}),
+        )),
+        "hoi4_army_front.wider_than_asked" => {
+            let plan = json!([{"id":356,"kind":"front","line":{"states":[5, 9, 74, 75]}}]);
+            let mut detail = json!({"army":"Armee Nord","orders":2,"order_ids":[352, 356]});
+            detail["wider_than_asked"] = super::stretch_wider(&[352], &[352, 356], &plan, &[5])?;
+            receipt(
+                "Verified",
+                json!({"kind":"army_front","army":"Armee Nord","state_id":763}),
+                detail,
+            )
+        }
+        "hoi4_army_offensive" => receipt(
+            "Verified",
+            super::offensive_action(&super::OffensiveAction {
+                army: "Armee Nord",
+                state: 763,
+                parent_chosen: Some(356),
+                through: None,
+                chosen: Some(6332),
+                by_line: false,
+                across: None,
+                spearhead: false,
+            }),
+            json!({"army": "Armee Nord", "orders": 3}),
+        ),
+        "hoi4_army_offensive.army_group_not_army" => error(armies::army_group_refusal(
+            "Heeresgruppe Nord",
+            &["Armee Nord".to_string(), "3. Armee".to_string()],
+        )),
+        "hoi4_air_mission" | "hoi4_air_mission.region_out_of_range" => {
+            let positions: std::sync::Arc<HashMap<i32, (f64, f64)>> = std::sync::Arc::new(
+                [
+                    (1, (1000.0, 0.0)),
+                    (2, (1010.0, 0.0)),
+                    (10, (0.0, 0.0)),
+                    (11, (900.0, 0.0)),
+                ]
+                .into_iter()
+                .collect(),
+            );
+            let regions: HashMap<i32, i32> =
+                [(1, 37), (2, 37), (10, 7), (11, 8)].into_iter().collect();
+            let g = super::aircover::build(&positions, &regions, &Default::default(), 1.0);
+            let near = name == "hoi4_air_mission";
+            let wings = [
+                super::aircover::ReachWing {
+                    name: "Stukageschwader 1",
+                    base_state: Some(if near { 6 } else { 5 }),
+                    base_province: Some(if near { 11 } else { 10 }),
+                    range_km: Some(300.0),
+                },
+                super::aircover::ReachWing {
+                    name: "Schlachtgeschwader 1",
+                    base_state: Some(5),
+                    base_province: Some(10),
+                    range_km: Some(300.0),
+                },
+            ];
+            let bases = [
+                super::aircover::ReachBase {
+                    state: Some(5),
+                    province: 10,
+                    level: 5,
+                    free: 100,
+                },
+                super::aircover::ReachBase {
+                    state: Some(6),
+                    province: 11,
+                    level: 3,
+                    free: 50,
+                },
+            ];
+            let mut reach = super::aircover::mission_reach(&g, 37, &wings, &bases);
+            reach["region_name"] = json!("Baltic States");
+            if !near {
+                return Some(error(super::out_of_range_error(37, reach)));
+            }
+            let action = json!({"kind":"air_mission","mission":"cas","region":37,"state_id":188,
+                "wings":["Stukageschwader 1","Schlachtgeschwader 1"]});
+            let after = vec![
+                json!({"wing":"Stukageschwader 1","aircraft":100,"air_base_state":6,"missions":["cas"],
+                    "standing_by":false,"region_id":37,"region":"Baltic States"}),
+                json!({"wing":"Schlachtgeschwader 1","aircraft":100,"air_base_state":5,"missions":[],
+                    "standing_by":true,"region_id":null,"region":null}),
+            ];
+            let r = receipt(
+                "Diverged",
+                action,
+                json!({"changed": 1, "unchanged": ["Schlachtgeschwader 1"]}),
+            );
+            super::air_answer(r["receipt"].clone(), json!("in_process"), after, reach)
+        }
+        _ => return None,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -349,6 +528,91 @@ mod tests {
                 "hoi4_army_state.fallback",
                 &["fallback_cause.code", "source", "full", "armies.0.army"],
             ),
+            (
+                "hoi4_battles",
+                &["list.0.attacker.engaged_ids", "list.0.defender.reserve_ids"],
+            ),
+            (
+                "hoi4_army_move",
+                &[
+                    "receipt.status",
+                    "receipt.action.province_chosen.province",
+                    "receipt.action.province_chosen.why",
+                ],
+            ),
+            (
+                "hoi4_army_move.already_ordered",
+                &[
+                    "receipt.detail.already_ordered",
+                    "receipt.detail.moving_to.33:17",
+                ],
+            ),
+            (
+                "hoi4_army_move.not_moved",
+                &[
+                    "receipt.detail.not_moved.0.id",
+                    "receipt.detail.not_moved.0.why",
+                    "receipt.detail.not_moved.0.moving_to",
+                ],
+            ),
+            (
+                "hoi4_army_plan.plan_order_without_divisions",
+                &[
+                    "receipt.detail.plan_order_without_divisions.orders.0",
+                    "receipt.detail.unexecuted",
+                ],
+            ),
+            (
+                "hoi4_army_front.army_cannot_reach",
+                &[
+                    "error.code",
+                    "error.data.nearest_reachable_border_states.0.state_id",
+                    "error.data.reach",
+                ],
+            ),
+            (
+                "hoi4_army_front.wider_than_asked",
+                &[
+                    "receipt.detail.wider_than_asked.span_states",
+                    "receipt.detail.wider_than_asked.outside",
+                    "receipt.detail.wider_than_asked.asked",
+                ],
+            ),
+            (
+                "hoi4_army_offensive",
+                &[
+                    "receipt.action.parent_chosen",
+                    "receipt.action.objective_chosen",
+                ],
+            ),
+            (
+                "hoi4_army_offensive.army_group_not_army",
+                &["error.code", "error.data.army_group", "error.data.armies.0"],
+            ),
+            (
+                "hoi4_air_mission",
+                &[
+                    "reach.region_id",
+                    "reach.region_name",
+                    "reach.in_range.0",
+                    "reach.out_of_range.0",
+                    "reach.wings.0.coverage",
+                    "reach.wings.0.nearest_km",
+                    "reach.rebase_to.0.state_id",
+                    "reach.rebase_to.0.covers.0",
+                    "receipt.status",
+                    "wings_after.0.region_id",
+                ],
+            ),
+            (
+                "hoi4_air_mission.region_out_of_range",
+                &[
+                    "error.code",
+                    "error.data.region_id",
+                    "error.data.rebase_to.0.state_id",
+                    "error.data.range_unknown",
+                ],
+            ),
         ];
         for (name, paths) in want {
             let v = answer_sample(name).unwrap_or_else(|| panic!("{name}: no sample"));
@@ -361,6 +625,38 @@ mod tests {
             assert!(answer_sample(name).is_some_and(|v| v.is_object()), "{name}");
         }
         assert!(answer_sample("hoi4_nothing").is_none());
+        let codes = [
+            ("hoi4_army_front.army_cannot_reach", "army_cannot_reach"),
+            (
+                "hoi4_army_offensive.army_group_not_army",
+                "army_group_not_army",
+            ),
+            (
+                "hoi4_air_mission.region_out_of_range",
+                "region_out_of_range",
+            ),
+        ];
+        for (name, code) in codes {
+            assert_eq!(
+                answer_sample(name).unwrap()["error"]["code"],
+                json!(code),
+                "{name}"
+            );
+        }
+        let why: Vec<Value> = answer_sample("hoi4_army_move.not_moved").unwrap()["receipt"]
+            ["detail"]["not_moved"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|r| r["why"].clone())
+            .collect();
+        assert_eq!(
+            why,
+            json!(["unplaced", "in_combat", "heading_elsewhere", "not_ordered"])
+                .as_array()
+                .unwrap()
+                .clone()
+        );
     }
 
     #[test]
