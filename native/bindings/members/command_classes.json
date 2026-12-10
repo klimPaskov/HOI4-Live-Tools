@@ -913,6 +913,39 @@
    ]
   },
   {
+   "class": "N6NRaids4NNet20CSetRaidAutoCompleteE",
+   "rtti": "N6NRaids4NNet20CSetRaidAutoCompleteE",
+   "type_id_known": 19195,
+   "ops": [
+    "raids.auto_complete"
+   ],
+   "tools": [
+    "command:raids.auto_complete"
+   ]
+  },
+  {
+   "class": "N6NRaids4NNet24CSetRaidAutoLaunchOptionE",
+   "rtti": "N6NRaids4NNet24CSetRaidAutoLaunchOptionE",
+   "type_id_known": 19526,
+   "ops": [
+    "raids.auto_launch"
+   ],
+   "tools": [
+    "command:raids.auto_launch"
+   ]
+  },
+  {
+   "class": "N6NRaids4NNet24CSetRaidRiskLevelCommandE",
+   "rtti": "N6NRaids4NNet24CSetRaidRiskLevelCommandE",
+   "type_id_known": 16602,
+   "ops": [
+    "raids.risk"
+   ],
+   "tools": [
+    "command:raids.risk"
+   ]
+  },
+  {
    "class": "N9NFactions22CAddFactionGoalCommandE",
    "rtti": "N9NFactions22CAddFactionGoalCommandE",
    "type_id_known": 19604,

@@ -256,6 +256,20 @@ const cmd_spec CMD2_SPECS[] = {
      "N6NRaids13CRaidInstanceE", 1, {{"raid", 0x24, FK_REF, 0, 0x4aef, 0}}, OBJ2_NONE, 0},
     {"raids", "raids.cancel", "N6NRaids4NNet18CCancelRaidCommandE", 0x30, BUILD_FIELDS, CTOR_NONE, 0, 0x24,
      "N6NRaids13CRaidInstanceE", 1, {{"raid", 0x24, FK_REF, 0, 0x4aef, 0}}, OBJ2_NONE, 0},
+    /* seat T (10 Dec): the rest of a raid instance's own buttons, the same instance command template
+     * (NRaids::NNet::CRaidInstanceCommand<T>: 0x30, the instance handle +0x24 / 0x4aef, the shared auth slot), each with
+     * ONE scalar +0x2c read from its serializer and "can do" on 1.20.1.0 (static, not live):
+     *   risk: CSetRaidRiskLevelCommand, i32 0x4afc (the risk level the planning view's slider sets; "can do": the
+     *         instance is not launched yet (state < 4));
+     *   auto_launch: CSetRaidAutoLaunchOption, i32 0x286c, factory default 3; "can do" refuses a value >= 5
+     *         ("invalid auto launch option");
+     *   auto_complete: CSetRaidAutoComplete, byte 0x2888. */
+    {"raids", "raids.risk", "N6NRaids4NNet24CSetRaidRiskLevelCommandE", 0x30, BUILD_FIELDS, CTOR_NONE, 0, 0x24,
+     "N6NRaids13CRaidInstanceE", 2, {{"raid", 0x24, FK_REF, 0, 0x4aef, 0}, {"risk", 0x2c, FK_I32, 0, 0x4afc, 0, 1}}, OBJ2_NONE, 0},
+    {"raids", "raids.auto_launch", "N6NRaids4NNet24CSetRaidAutoLaunchOptionE", 0x30, BUILD_FIELDS, CTOR_NONE, 0, 0x24,
+     "N6NRaids13CRaidInstanceE", 2, {{"raid", 0x24, FK_REF, 0, 0x4aef, 0}, {"option", 0x2c, FK_I32, 0, 0x286c, 3, 1}}, OBJ2_NONE, 0},
+    {"raids", "raids.auto_complete", "N6NRaids4NNet20CSetRaidAutoCompleteE", 0x30, BUILD_FIELDS, CTOR_NONE, 0, 0x24,
+     "N6NRaids13CRaidInstanceE", 2, {{"raid", 0x24, FK_REF, 0, 0x4aef, 0}, {"enable", 0x2c, FK_U8, 0, 0x2888, 0, 1}}, OBJ2_NONE, 0},
     /* ---- holds (engineer 79, 24 Nov): the AREA DEFENCE order, as the battle-plan map tool posts it. Read from 1.20.0.0
      * and 1.19.4.1 (identical layout and code). The area button only arms the tool; each left click on a state posts
      * EditAreaDefenseState(group, order id, the state's id, settings) through the tool's own constructor (1.20 0x10094a330,

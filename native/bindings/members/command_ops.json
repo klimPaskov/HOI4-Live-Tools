@@ -941,6 +941,30 @@
    }
   },
   {
+   "op": "raids.auto_complete",
+   "class": "N6NRaids4NNet20CSetRaidAutoCompleteE",
+   "resolver": {
+    "nth": 0,
+    "typed": true,
+    "target": "N6NRaids13CRaidInstanceE"
+   },
+   "owner": {
+    "size_max": 64
+   }
+  },
+  {
+   "op": "raids.auto_launch",
+   "class": "N6NRaids4NNet24CSetRaidAutoLaunchOptionE",
+   "resolver": {
+    "nth": 0,
+    "typed": true,
+    "target": "N6NRaids13CRaidInstanceE"
+   },
+   "owner": {
+    "size_max": 64
+   }
+  },
+  {
    "op": "raids.cancel",
    "class": "N6NRaids4NNet18CCancelRaidCommandE",
    "resolver": {
@@ -955,6 +979,18 @@
   {
    "op": "raids.execute",
    "class": "N6NRaids4NNet19CExecuteRaidCommandE",
+   "resolver": {
+    "nth": 0,
+    "typed": true,
+    "target": "N6NRaids13CRaidInstanceE"
+   },
+   "owner": {
+    "size_max": 64
+   }
+  },
+  {
+   "op": "raids.risk",
+   "class": "N6NRaids4NNet24CSetRaidRiskLevelCommandE",
    "resolver": {
     "nth": 0,
     "typed": true,

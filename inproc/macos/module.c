@@ -2533,7 +2533,18 @@ static int be_post2(const char *op, const char *objs, const char *vals, const ch
         /* engineer 118: a prepared raid's Launch / Cancel: objs = the own raid instances (NRaids::CRaidInstance, its handle
          * resolves to it and the owner is the player; the game's own "can do" decides), one command each. No read gives a
          * raid instance's address yet: off until S23-RAID */
-        if (nv || flag || (obj2 && *obj2) || (provs && *provs) || (divs && *divs)) why = "raids ops take no vals, flag, obj2, provs or divs";
+        /* seat T (10 Dec): risk / auto_launch / auto_complete take ONE value for every named instance: the risk level
+         * (0..2, the planning view's three steps), the auto-launch option (0..4, the game's own check refuses >= 5),
+         * auto-complete 0/1 */
+        int risk = !strcmp(op, "raids.risk"), al = !strcmp(op, "raids.auto_launch"), ac = !strcmp(op, "raids.auto_complete");
+        if (flag || (obj2 && *obj2) || (provs && *provs) || (divs && *divs)) why = "raids ops take no flag, obj2, provs or divs";
+        else if (!risk && !al && !ac && nv) why = "raids.execute / raids.cancel take no vals";
+        else if ((risk || al || ac) && nv != 1) why = "vals: exactly one value for every named raid";
+        else if (risk && (j->val[0] < 0 || j->val[0] > 2)) why = "vals: the risk level 0..2";
+        else if (al && (j->val[0] < 0 || j->val[0] > 4)) why = "vals: the auto-launch option 0..4";
+        else if (ac && (j->val[0] < 0 || j->val[0] > 1)) why = "vals: auto-complete 0 or 1";
+        else if (strcmp(op, "raids.execute") && strcmp(op, "raids.cancel") && !risk && !al && !ac) why = "unknown raids op";
+        nv = 0;
     } else if (!strcmp(op, "promote.leader")) {
         /* engineer 131 / 149: a general promoted to field marshal (CPromoteUnitLeaderCommand; family `promote`, split
          * from `leader` on 29 Nov): objs = ONE own unit leader; nothing else; the game's own can-promote decides (a
