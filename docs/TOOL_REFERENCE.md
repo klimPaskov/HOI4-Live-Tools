@@ -1174,6 +1174,7 @@ _action_. Give an own army a front-line order along the border nearest a state.
 | --- | --- | --- |
 | `against` | any |  |
 | `army` | string | yes |
+| `divisions` | array of string |  |
 | `from_state` | integer |  |
 | `from_states` | array of integer |  |
 | `host` | string |  |
