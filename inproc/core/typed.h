@@ -21,12 +21,12 @@ typedef struct {
     uint64_t exec;        /* unslid, the evidence */
 } typed_rb;
 
-/* ground crews (CMoreGroundCrewsCommand's "can do"): the state by id from the game state's state array, the country by
- * tag, and the game's own "does this country keep ground crews in this state" (a pure lookup): the read-back */
+/* ground crews (CMoreGroundCrewsCommand's "can do"): the strategic region by id from the game state's region array,
+ * the country by tag, and the game's own "has this country More Ground Crews in this region" (a pure lookup) */
 typedef struct {
     int ok;
     uint64_t gs_glob, country_of, has_crews; /* unslid */
-    uint32_t states_off, states_cnt_off;
+    uint32_t states_off, states_cnt_off; /* the game state's strategic regions (array, count) */
 } crews_facts;
 
 typedef struct {

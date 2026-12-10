@@ -284,9 +284,11 @@ const cmd_spec CMD2_SPECS[] = {
      *   the fleet's home base.
      * raid_priority: CSetCountryRaidsPriorityCommand 16737 (0x30): tag +0x24 (0x289a), priority +0x28 (0x8d); "can do":
      *   tag > 0 and priority < 3; execution: the country's raid record +0x60 = priority. Object: the own CCountry.
-     * ground_crews: CMoreGroundCrewsCommand 14785 (0x30): tag +0x24 (0x289a), state id +0x28 (0x2a4b), add 1 / remove 0
-     *   +0x2c (0x2c1); "can do": the country has ground crews to place (+0x444 > 0), a valid state, enough manpower to
-     *   add, a change from the state's current setting. Object: the own CCountry. */
+     * ground_crews: CMoreGroundCrewsCommand 14785 (0x30): tag +0x24 (0x289a), strategic region id +0x28 (0x2a4b), add 1 /
+     *   cancel 0 +0x2c (0x2c1): the air panel's "More Ground Crews" (AIR_MORE_GROUND_CREWS: command power for an
+     *   efficiency boost in a strategic region); "can do": country +0x444 > 0, a valid region (gs strategic regions
+     *   +0x2a8/+0x2b4), enough command power to add (+0x1b0 against the cost), a change from the region's current
+     *   setting. Object: the own CCountry. */
     {"typed", "typed.cohesion", "CSetOrderGroupCohesionTypeCommand", 0x30, BUILD_FIELDS, CTOR_NONE, 0, 0x24,
      "12COrdersGroup", 2, {{"group", 0x24, FK_REF, 0, 0x3f, 0}, {"cohesion", 0x2c, FK_I32, 0, 0xe1, 0, 1}}, OBJ2_NONE, 0},
     {"typed", "typed.line_convert", "CSetProductionLineConvertCommand", 0x30, BUILD_FIELDS, CTOR_NONE, 0, 0x24,
@@ -296,7 +298,7 @@ const cmd_spec CMD2_SPECS[] = {
     {"typed", "typed.raid_priority", "CSetCountryRaidsPriorityCommand", 0x30, BUILD_FIELDS, CTOR_NONE, 0, 0x24, "8CCountry", 2,
      {{"tag", 0x24, FK_TAG, 0, 0x289a, 0}, {"priority", 0x28, FK_I32, 0, 0x8d, 0, 1}}, OBJ2_NONE, 0, AUTH_TAG_PTR, "8CCountry"},
     {"typed", "typed.ground_crews", "CMoreGroundCrewsCommand", 0x30, BUILD_FIELDS, CTOR_NONE, 0, 0x24, "8CCountry", 3,
-     {{"tag", 0x24, FK_TAG, 0, 0x289a, 0}, {"state", 0x28, FK_I32, 0, 0x2a4b, 0, 1}, {"add", 0x2c, FK_U8, 0, 0x2c1, 0, 2}},
+     {{"tag", 0x24, FK_TAG, 0, 0x289a, 0}, {"region", 0x28, FK_I32, 0, 0x2a4b, 0, 1}, {"add", 0x2c, FK_U8, 0, 0x2c1, 0, 2}},
      OBJ2_NONE, 0, AUTH_TAG_PTR, "8CCountry"},
     /* ---- holds (engineer 79, 24 Nov): the AREA DEFENCE order, as the battle-plan map tool posts it. Read from 1.20.0.0
      * and 1.19.4.1 (identical layout and code). The area button only arms the tool; each left click on a state posts

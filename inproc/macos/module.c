@@ -3367,8 +3367,8 @@ static int be_typed_read(const char *cmd, const char *objs, char *out, size_t n)
     return ok;
 }
 
-/* seat T, 10 Dec: the ground-crew read-back: for each state id, whether the PLAYER keeps ground crews there, by the
- * game's own lookup that the command's "can do" calls (core/typed.c). Only the player's country is asked. */
+/* seat T, 10 Dec: the ground-crew read-back: for each strategic region id, whether the PLAYER keeps More Ground Crews
+ * there, by the game's own lookup that the command's "can do" calls (core/typed.c). Only the player's country is asked. */
 typedef struct { int refs, ok, n; char reason[120]; int32_t st[TR_MAX]; int got[TR_MAX], has[TR_MAX]; dispatch_semaphore_t done; } jobc_t;
 static void jobc_release(jobc_t *j) {
     if (__atomic_sub_fetch(&j->refs, 1, __ATOMIC_ACQ_REL) == 0) { dispatch_release(j->done); free(j); }
@@ -3382,7 +3382,7 @@ static void run_jobc(void *ctx) {
     else if (!g_gs_glob || g->gs_glob != g_gs_glob || !sq(g_gs_glob + (uint64_t)g_slide, &gs) || !sq(gs, &vp) || vp != g_vt_gs ||
              !sread(gs + g_t.st2.common.player_tag_off, &tag, 4) || tag <= 0 || !code_ptr(cf) || !code_ptr(hf) ||
              !sread(gs + g->states_cnt_off, &cnt, 4) || !sq(gs + g->states_off, &arr) || cnt <= 0 || cnt > 100000)
-        snprintf(j->reason, sizeof j->reason, "no loaded game with a player country and states");
+        snprintf(j->reason, sizeof j->reason, "no loaded game with a player country and regions");
     else {
         typedef void *(*cof_fn)(const int32_t *);
         typedef unsigned char (*has_fn)(void *, void *);
@@ -3400,12 +3400,12 @@ static void run_jobc(void *ctx) {
     dispatch_semaphore_signal(j->done);
     jobc_release(j);
 }
-static int be_typed_crews(const char *states, char *out, size_t n) {
+static int be_typed_crews(const char *regions, char *out, size_t n) {
     if (!g_t.st2.typed.crews.ok) { snprintf(out, n, "\"reason\":\"the ground-crew lookup was not proven on this build\""); return 0; }
     jobc_t *j = (jobc_t *)calloc(1, sizeof *j);
     if (!j) return 0;
-    j->n = parse_list_i32(states, j->st, TR_MAX);
-    if (j->n <= 0) { free(j); snprintf(out, n, "\"reason\":\"states: 1..32 state ids\""); return 0; }
+    j->n = parse_list_i32(regions, j->st, TR_MAX);
+    if (j->n <= 0) { free(j); snprintf(out, n, "\"reason\":\"regions: 1..32 strategic region ids\""); return 0; }
     j->refs = 2; j->done = dispatch_semaphore_create(0);
     long long t0 = mono_us();
     dispatch_async_f(dispatch_get_main_queue(), j, run_jobc);
@@ -3418,7 +3418,7 @@ static int be_typed_crews(const char *states, char *out, size_t n) {
     else {
         size_t at = (size_t)snprintf(out, n, "\"crews\":[");
         for (int i = 0; i < j->n && at < n; i++)
-            at += (size_t)snprintf(out + at, n - at, "%s{\"state\":%d,\"ground_crews\":%s}", i ? "," : "", j->st[i],
+            at += (size_t)snprintf(out + at, n - at, "%s{\"region\":%d,\"ground_crews\":%s}", i ? "," : "", j->st[i],
                                    !j->got[i] ? "null" : j->has[i] ? "true" : "false");
         if (at < n) snprintf(out + at, n - at, "],\"read_ms\":%.2f", (mono_us() - t0) / 1000.0);
     }

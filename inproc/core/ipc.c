@@ -424,9 +424,9 @@ static void handle(int fd, int lfd, const ipc_backend *b, ipc_policy *p, rate_st
                 if (!c || c->is_num || !o || o->is_num) err = "typed_read: cmd (a typed op) and objs (hex addresses)";
                 else ok = b->typed_read ? b->typed_read(c->str, o->str, frag, sizeof frag) : 0;
             }
-            else if (!strcmp(op->str, "typed_crews")) { /* seat T: the player's ground crews per state */
-                const ipc_member *s = get(m, nm, "states");
-                if (!s || s->is_num) err = "typed_crews: states (comma-separated state ids)";
+            else if (!strcmp(op->str, "typed_crews")) { /* seat T: the player's More Ground Crews per strategic region */
+                const ipc_member *s = get(m, nm, "regions");
+                if (!s || s->is_num) err = "typed_crews: regions (comma-separated strategic region ids)";
                 else ok = b->typed_crews ? b->typed_crews(s->str, frag, sizeof frag) : 0;
             }
             else if (!strcmp(op->str, "diplomacy_actions")) ok = b->diplomacy_actions ? b->diplomacy_actions(frag, sizeof frag) : 0; /* engineer 122: the scan's catalog */
