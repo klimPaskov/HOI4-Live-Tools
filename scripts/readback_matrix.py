@@ -141,7 +141,7 @@ def status(r):
     neg = 'Unchanged' in rb or 'Diverged' in rb or 'Verdict' in rb
     if TEST.match(r['tool']): return 'test-only (mod QA, never campaign)'
     if NOSTATE.search(r['tool']) and not neg: return 'read/UI step, or its own journal (time: actions.rs)'
-    if not rb.startswith('journal') and not neg and r['tool'] != 'hoi4_focus_start': return 'GAP: readback not found'
+    if not rb.startswith('journal') and not neg and not r['tests'] and r['tool'] != 'hoi4_focus_start': return 'GAP: readback not found'
     s = []
     if r['tests']: s.append('unit')
     if lv.get('Verified'): s.append('live V%d' % lv['Verified'])

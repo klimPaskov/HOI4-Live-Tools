@@ -73,8 +73,6 @@ pub(super) fn setting(
     }
 }
 
-/// Which pure verdict each tool's settle uses and the test that replays a disagreeing readback through it
-/// (scripts/readback_matrix.py reads this table for its test column; the test below checks every name exists).
 /// hoi4_production_set on an existing line: the line's factories as asked = Reached (a line gone when 0 was asked =
 /// Reached); the factories as before = Unchanged (Unknown inside the in-process settle window); another count =
 /// Diverged; the line gone otherwise = Unknown (read again until the window ends).
@@ -106,6 +104,8 @@ pub(super) fn renamed<S: AsRef<str>>(names: &[S], old: &str, new: &str, detail: 
     }
 }
 
+/// Which pure verdict each tool's settle uses and the test that replays a disagreeing readback through it
+/// (scripts/readback_matrix.py reads this table for its test column; the test below checks every name exists).
 #[cfg(test)]
 pub(super) const REPLAYED: &[(&str, &str)] = &[
     (
@@ -156,6 +156,18 @@ pub(super) const REPLAYED: &[(&str, &str)] = &[
     ("hoi4_air_wing_create", "create_plans_and_settlement"),
     ("hoi4_air_wing_split", "split_and_merge_plans"),
     ("hoi4_air_wing_merge", "split_and_merge_plans"),
+    (
+        "hoi4_production_set",
+        "c12_a_line_whose_factories_did_not_change_is_not_applied",
+    ),
+    (
+        "hoi4_army_rename",
+        "c12_a_rename_that_left_the_old_name_is_not_applied",
+    ),
+    ("hoi4_mio_policy", "effect_maps_the_observed_flag"),
+    ("hoi4_mio_design_team", "effect_maps_the_observed_flag"),
+    ("hoi4_mio_line", "effect_maps_the_observed_flag"),
+    ("hoi4_mio_trait", "effect_maps_the_observed_flag"),
 ];
 
 #[cfg(test)]
