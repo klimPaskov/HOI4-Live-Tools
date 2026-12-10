@@ -10155,36 +10155,36 @@ impl MacClock {
                 let retry = actions.receipt_exists(id);
                 let action =
                     json!({"kind":"army_plan","army":army,"assign":assign,"distribute":distribute});
-                let expected: std::cell::RefCell<BTreeMap<i32, usize>> =
+                let expected: std::cell::RefCell<BTreeMap<i32, std::collections::BTreeSet<u64>>> =
                     std::cell::RefCell::new(BTreeMap::new());
                 let report: std::cell::RefCell<Value> = std::cell::RefCell::new(Value::Null);
+                let moved: std::cell::RefCell<std::collections::BTreeSet<u64>> =
+                    std::cell::RefCell::new(std::collections::BTreeSet::new());
                 // review 1210 S1-2: the in-process post's instant (an unchanged plan right after it is not yet a verdict)
                 let ip_posted: std::cell::Cell<Option<std::time::Instant>> =
                     std::cell::Cell::new(None);
                 let settle_read = || {
-                    let now = ui::read(process, |r, i| armies::order_divisions(r, i, army))?;
+                    let counts = ui::read(process, |r, i| armies::order_divisions(r, i, army))?;
+                    let now = ui::read(process, |r, i| armies::order_division_set(r, i, army))?;
                     let want = expected.borrow();
-                    let short: Vec<Value> = want
-                        .iter()
-                        .filter(|(o, n)| now.get(*o).copied().unwrap_or(0) < **n)
-                        .map(|(o, n)| json!({"order":o,"wanted":n,"read":now.get(o)}))
-                        .collect();
+                    let early = ip_posted
+                        .get()
+                        .is_some_and(|t| t.elapsed() < inproc::IPC_SETTLE);
+                    let (verdict, short) = readback::assigned(&want, &moved.borrow(), &now, early);
                     let detail = json!({"army":army,
-                        "divisions_per_order":serde_json::to_value(&now).unwrap_or_default(),
-                        "wanted":serde_json::to_value(&*want).unwrap_or_default(),
+                        "divisions_per_order":serde_json::to_value(&counts).unwrap_or_default(),
+                        "wanted":want.iter().map(|(o, s)| (o.to_string(), s.len())).collect::<BTreeMap<_, _>>(),
                         "short":short,"in_process":report.borrow().clone()});
-                    Ok(if retry {
-                        journal::Outcome::Diverged(detail)
-                    } else if !want.is_empty() && short.is_empty() {
-                        journal::Outcome::Reached(detail)
-                    } else {
-                        journal::Outcome::Unchanged(detail)
+                    Ok(match verdict {
+                        _ if retry => journal::Outcome::Diverged(detail),
+                        Some(v) => v.outcome(detail),
+                        None => journal::Outcome::Unknown,
                     })
                 };
                 let mut settle = || settle_read().map(|o| settle::after_post(ip_posted.get(), o));
                 let mut dispatch = || {
                     authority.authorize(token, &epoch)?;
-                    let (rep, want) = match &parsed {
+                    let (rep, want, moving) = match &parsed {
                         PlanAssign::Order {
                             order,
                             divisions,
@@ -10204,6 +10204,7 @@ impl MacClock {
                     };
                     *report.borrow_mut() = rep;
                     *expected.borrow_mut() = want;
+                    *moved.borrow_mut() = moving;
                     ip_posted.set(Some(std::time::Instant::now()));
                     Ok(())
                 };
@@ -13639,13 +13640,20 @@ fn assign_in_process(
 /// else the front's length in provinces) and by place; every front that has a line gets at least one while there
 /// are as many divisions as fronts. Each front's new divisions go to its one offensive when it has one (the attack
 /// carries them), else to the front. Returns the report and the divisions each order must hold after it.
+/// review 1210 S1-4: an assignment's report, the divisions each order must hold after it, and the ones moved in.
+type Assigned = (
+    Value,
+    BTreeMap<i32, std::collections::BTreeSet<u64>>,
+    std::collections::BTreeSet<u64>,
+);
+
 fn distribute_in_process(
     process: &dyn Process,
     ch: &mut inproc::Channel,
     army: &str,
     dir: &std::path::Path,
     weights: &BTreeMap<i32, f64>,
-) -> Result<(Value, BTreeMap<i32, usize>)> {
+) -> Result<Assigned> {
     let group = ui::read(process, |r, i| armies::group_address(r, i, army))?;
     let tree = group_tree(process, ch, group)?;
     let roots = inproc_orders::root_rows(&tree);
@@ -13674,6 +13682,7 @@ fn distribute_in_process(
     let shares = shares_by_place(process, dir, group, &targets, &w, &holder)?;
     let mut rows = Vec::new();
     let mut want = BTreeMap::new();
+    let mut moved = std::collections::BTreeSet::new();
     for (t, r) in roots.iter().enumerate() {
         let has = r.all_divisions();
         let to = r.assign_order();
@@ -13692,8 +13701,16 @@ fn distribute_in_process(
             .filter(|d| !has.contains(d))
             .collect();
         let reply = assign_in_process(ch, group, to, &moving)?;
-        let stays = shares[t].iter().filter(|d| on_order.contains(d)).count();
-        want.insert(to, stays + moving.len());
+        // review 1210 S1-4: the order must hold these divisions themselves (its share standing there and the
+        // ones moved in), never a count that can be met before anything was posted
+        let mut must: std::collections::BTreeSet<u64> = shares[t]
+            .iter()
+            .copied()
+            .filter(|d| on_order.contains(d))
+            .collect();
+        must.extend(moving.iter().copied());
+        moved.extend(moving.iter().copied());
+        want.insert(to, must);
         rows.push(
             json!({"front":r.id,"order":to,"provinces":r.provinces.len(),"weight":w[t],
             "share":shares[t].len(),"held_before":has.len(),"moved_in":moving.len(),"reply":reply}),
@@ -13702,6 +13719,7 @@ fn distribute_in_process(
     Ok((
         json!({"fronts":rows,"division_match":tree["division_match"]}),
         want,
+        moved,
     ))
 }
 
@@ -13715,7 +13733,7 @@ fn assign_order_in_process(
     order: i32,
     listed: Option<&[String]>,
     count: Option<usize>,
-) -> Result<(Value, BTreeMap<i32, usize>)> {
+) -> Result<Assigned> {
     let group = ui::read(process, |r, i| armies::group_address(r, i, army))?;
     let tree = group_tree(process, ch, group)?;
     let (line, on) = inproc_orders::order_row(&tree, order).ok_or_else(|| {
@@ -13759,11 +13777,13 @@ fn assign_order_in_process(
         }
     };
     let reply = assign_in_process(ch, group, order, &divisions)?;
-    let want = BTreeMap::from([(order, on.len() + divisions.len())]);
+    // review 1210 S1-4: the divisions moved in, by identity
+    let want = BTreeMap::from([(order, divisions.iter().copied().collect())]);
     Ok((
         json!({"order":order,"held_before":on.len(),"moved_in":divisions.len(),"reply":reply,
                "division_match":tree["division_match"]}),
         want,
+        divisions.iter().copied().collect(),
     ))
 }
 

@@ -425,6 +425,19 @@ pub(crate) fn order_division_ids(
     image: u64,
     group: u64,
 ) -> Result<BTreeMap<i32, Vec<String>>> {
+    Ok(order_division_entries(r, image, group)?
+        .into_iter()
+        .map(|(o, v)| (o, v.into_iter().map(|(_, id)| id).collect()))
+        .collect())
+}
+
+/// review 1210 S1-4: order id -> (CArmy address, division id) of every division its list holds, for every order of
+/// `group`: an assignment is verified by the divisions themselves, never by a count.
+pub(crate) fn order_division_entries(
+    r: &Reader<'_>,
+    image: u64,
+    group: u64,
+) -> Result<BTreeMap<i32, Vec<(u64, String)>>> {
     let u = ui(r)?;
     let abi = r.string_abi();
     let f = |mac: u64| fld(abi, &ORDER, mac);
@@ -435,7 +448,7 @@ pub(crate) fn order_division_ids(
         k: (u64, u64, u64, u64, u64),
         order: u64,
         depth: usize,
-        out: &mut BTreeMap<i32, Vec<String>>,
+        out: &mut BTreeMap<i32, Vec<(u64, String)>>,
         f: &dyn Fn(u64) -> Result<u64>,
     ) -> Result<()> {
         let (image, vtable, handle, army_vtable, entry) = k;
@@ -455,7 +468,7 @@ pub(crate) fn order_division_ids(
                 // live F39 (w19a): an army group's order listed "00000000:00000000" per entry: no handle is no
                 // division id (the entry is not a division of this list)
                 if is_division_id(&id) {
-                    ids.push(id);
+                    ids.push((division, id));
                 }
             }
         }

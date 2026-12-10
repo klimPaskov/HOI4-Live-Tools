@@ -5012,6 +5012,20 @@ pub(super) fn order_ids(r: &Reader<'_>, image: u64, army: &str) -> Result<Vec<i3
     Ok(out)
 }
 
+/// review 1210 S1-4: the divisions (CArmy addresses) each order of `army` holds, the identity read-back of an
+/// assignment.
+pub(super) fn order_division_set(
+    r: &Reader<'_>,
+    image: u64,
+    army: &str,
+) -> Result<BTreeMap<i32, std::collections::BTreeSet<u64>>> {
+    let group = group_named(r, image, army)?;
+    Ok(orders::order_division_entries(r, image, group)?
+        .into_iter()
+        .map(|(o, v)| (o, v.into_iter().map(|(d, _)| d).collect()))
+        .collect())
+}
+
 /// engineer 95: the divisions each order of `army` holds (every order id: fronts, their arrows and targets, the
 /// defensive lists), the read-back of an assignment.
 pub(super) fn order_divisions(
