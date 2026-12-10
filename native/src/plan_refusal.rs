@@ -617,6 +617,20 @@ impl State {
             .retain(|k, f| !(f.dep.is_none() && k.starts_with(&prefix)));
     }
 
+    /// F77 / C12 ONE REFUSAL LEDGER: the reason of the order's standing refusal has gone (the
+    /// means it named are there now): its fact ends whatever it depends on.
+    pub(super) fn refusal_release(&mut self, name: &str, args: &Value) {
+        self.refusals.facts.remove(&fact_class(name, args));
+    }
+
+    /// The cause of the order's standing refusal fact, if one stands.
+    pub(super) fn refusal_cause(&self, name: &str, args: &Value) -> Option<String> {
+        self.refusals
+            .facts
+            .get(&fact_class(name, args))
+            .map(|f| f.cause.clone())
+    }
+
     /// A step reports the game moved under the order (`ledger_forget`: a focus completed, a war
     /// ended, the lane's own read changed).
     pub(super) fn refusal_forget(&mut self, name: &str, args: &Value) {

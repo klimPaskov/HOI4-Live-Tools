@@ -5468,7 +5468,17 @@ fn a_group_with_two_fronts_spreads_its_divisions_and_each_border_gets_its_own_de
             "the second rests 4 days"
         );
         *game.refuse_all.borrow_mut() = false;
-        assert_eq!(tries(&mut st, t0 + 6 * DAY + 2), 1);
+        // F77 (live zra: an offensive refused army_has_no_front 18 times): a third identical
+        // send waits for a changed fact (the held try rests the front again); once one has
+        // come, it goes after that rest
+        assert_eq!(
+            tries(&mut st, t0 + 6 * DAY + 2),
+            0,
+            "no third unchanged send"
+        );
+        st.inputs_changed();
+        let again = (7..=20).find(|d| tries(&mut st, t0 + d * DAY + 3) == 1);
+        assert!(again.is_some(), "sent again once a fact changed");
         assert!(!st.done.contains_key(&key("op", "opbfail:Army Group 1:110")));
     }
     // the group's own line offensive never counts the border front's arrow
