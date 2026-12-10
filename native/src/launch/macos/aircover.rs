@@ -132,6 +132,8 @@ pub(super) struct ReachWing<'a> {
     pub base_state: Option<i32>,
     pub base_province: Option<i32>,
     pub range_km: Option<f64>,
+    /// Aircraft in the wing (a base must have this many free slots to take it).
+    pub planes: i32,
 }
 
 /// One own air base: state, province, level, free capacity.
@@ -172,32 +174,48 @@ pub(super) fn mission_reach(
                    "nearest_km": nearest, "full_cover_km": full})
         })
         .collect();
-    let mut rebase: Vec<(f64, Value)> = bases
-        .iter()
-        .filter(|b| b.level > 0)
-        .filter_map(|b| {
-            let covers: Vec<&str> = out
-                .iter()
-                .filter(|w| {
-                    w.range_km.is_some_and(|r| {
-                        g.range_for(region, b.province, 0.0).is_some_and(|d| d <= r)
-                    })
-                })
-                .map(|w| w.name)
-                .collect();
-            if covers.is_empty() {
-                return None;
-            }
-            let full = g.range_for(region, b.province, 1.0)?;
-            Some((
-                full,
-                json!({"state_id": b.state, "province": b.province, "level": b.level, "free": b.free,
-                       "nearest_km": g.range_for(region, b.province, 0.0), "full_cover_km": full,
-                       "covers": covers}),
-            ))
-        })
-        .collect();
-    rebase.sort_by(|a, b| a.0.total_cmp(&b.0));
+    // live F44 (w21: rebase_to [] over 188, nothing said why): bases in range with room, bases in range without
+    // room, and the nearest own bases whatever their range, so "none in range" / "in range but full" / "unread" differ
+    let mut rebase: Vec<(f64, Value)> = Vec::new();
+    let mut full_bases: Vec<(f64, Value)> = Vec::new();
+    let mut nearest: Vec<(f64, Value)> = Vec::new();
+    for b in bases.iter().filter(|b| b.level > 0) {
+        let Some(d) = g.range_for(region, b.province, 0.0) else {
+            continue;
+        };
+        let full_km = g.range_for(region, b.province, 1.0);
+        let row = |covers: Vec<&str>| {
+            json!({"state_id": b.state, "province": b.province, "level": b.level, "free": b.free,
+                   "nearest_km": d, "full_cover_km": full_km, "covers": covers})
+        };
+        nearest.push((d, row(Vec::new())));
+        let reach: Vec<&&ReachWing<'_>> = out
+            .iter()
+            .filter(|w| w.range_km.is_some_and(|r| d <= r * RANGE_SLACK))
+            .collect();
+        let room: Vec<&str> = reach
+            .iter()
+            .filter(|w| w.planes <= b.free)
+            .map(|w| w.name)
+            .collect();
+        if !room.is_empty() {
+            rebase.push((full_km.unwrap_or(d), row(room)));
+        } else if !reach.is_empty() {
+            full_bases.push((d, row(reach.iter().map(|w| w.name).collect())));
+        }
+    }
+    for list in [&mut rebase, &mut full_bases, &mut nearest] {
+        list.sort_by(|a, b| a.0.total_cmp(&b.0));
+    }
+    let none_why = if out.is_empty() || !rebase.is_empty() {
+        Value::Null
+    } else if bases.is_empty() {
+        json!("bases_unread")
+    } else if !full_bases.is_empty() {
+        json!("bases_in_range_full")
+    } else {
+        json!("no_base_in_range")
+    };
     json!({
         "region_id": region,
         "wings": rows,
@@ -205,6 +223,10 @@ pub(super) fn mission_reach(
         "out_of_range": out.iter().map(|w| w.name).collect::<Vec<_>>(),
         "range_unknown": unknown,
         "rebase_to": rebase.into_iter().map(|r| r.1).take(5).collect::<Vec<_>>(),
+        "rebase_full": full_bases.into_iter().map(|r| r.1).take(5).collect::<Vec<_>>(),
+        "rebase_none": none_why,
+        "bases_read": bases.len(),
+        "nearest_bases": nearest.into_iter().map(|r| r.1).take(5).collect::<Vec<_>>(),
     })
 }
 
@@ -285,18 +307,21 @@ mod reach_tests {
                 base_state: Some(6),
                 base_province: Some(11),
                 range_km: Some(300.0),
+                planes: 50,
             },
             ReachWing {
                 name: "far",
                 base_state: Some(5),
                 base_province: Some(10),
                 range_km: Some(300.0),
+                planes: 50,
             },
             ReachWing {
                 name: "blind",
                 base_state: None,
                 base_province: None,
                 range_km: None,
+                planes: 50,
             },
         ];
         let bases = [
@@ -321,5 +346,32 @@ mod reach_tests {
         assert_eq!(v["rebase_to"][0]["state_id"], json!(6));
         assert_eq!(v["rebase_to"][0]["covers"], json!(["far"]));
         assert_eq!(v["rebase_to"].as_array().unwrap().len(), 1);
+        assert_eq!(v["rebase_none"], Value::Null);
+        assert_eq!(v["bases_read"], json!(2));
+        assert_eq!(v["nearest_bases"][0]["state_id"], json!(6));
+        // live F44 (w21): the three empty cases are told apart
+        let full = [
+            ReachBase {
+                state: Some(5),
+                province: 10,
+                level: 5,
+                free: 100,
+            },
+            ReachBase {
+                state: Some(6),
+                province: 11,
+                level: 3,
+                free: 10,
+            },
+        ];
+        let v = mission_reach(&g, 37, &wings[1..2], &full);
+        assert_eq!(v["rebase_to"], json!([]));
+        assert_eq!(v["rebase_none"], "bases_in_range_full");
+        assert_eq!(v["rebase_full"][0]["state_id"], json!(6));
+        let v = mission_reach(&g, 37, &wings[1..2], &full[..1]);
+        assert_eq!(v["rebase_none"], "no_base_in_range");
+        assert_eq!(v["nearest_bases"][0]["nearest_km"], json!(1000.0));
+        let v = mission_reach(&g, 37, &wings[1..2], &[]);
+        assert_eq!(v["rebase_none"], "bases_unread");
     }
 }

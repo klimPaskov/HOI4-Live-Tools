@@ -3218,17 +3218,71 @@ pub(super) fn group_armies(r: &Reader<'_>, image: u64, name: &str) -> Result<Opt
     Ok(None)
 }
 
-/// live F39 (pure): the refusal of an offensive addressed to an army group: the game runs a group's offensive only
-/// through its armies' orders (w19a: posted 4 times, never executed), so it goes per army.
-pub(super) fn army_group_refusal(group: &str, armies: &[String]) -> Error {
+/// The ids of the front orders (kind "front") of a plan as `orders::of_named` reads it.
+pub(super) fn front_ids(plan: &Value) -> Vec<i64> {
+    plan.as_array()
+        .or_else(|| plan["plan"].as_array())
+        .into_iter()
+        .flatten()
+        .filter(|o| o["kind"] == "front")
+        .filter_map(|o| o["id"].as_i64())
+        .collect()
+}
+
+/// live F39 / F47 (pure): the refusal of an offensive addressed to an army group. The game's NewFront (1.20.1 exec
+/// 0x100942a60) attaches the new arrow to the parent's attach list (0x100903760: the parent itself, or, when its byte
+/// +0x269 is set, the orders named by its id list +0x270/+0x27c) and creates nothing when no listed order has a path to
+/// the target line; an army group's field-marshal root took every post and created nothing (w19a: "posted; not seen
+/// executed" x3), so the offensive goes per army. `group_fronts` are the group's own front orders, `armies` each army
+/// with its own front ids: an army without one needs hoi4_army_front first (w21a: 9 offensives to armies without a
+/// front, NotApplied).
+pub(super) fn army_group_refusal(
+    group: &str,
+    group_fronts: &[i64],
+    armies: &[(String, Vec<i64>)],
+) -> Error {
+    let names: Vec<&str> = armies.iter().map(|a| a.0.as_str()).collect();
+    let steps: Vec<Value> = armies
+        .iter()
+        .flat_map(|(a, fronts)| {
+            let mut s = Vec::new();
+            if fronts.is_empty() {
+                s.push(json!({"tool": "hoi4_army_front", "army": a}));
+            }
+            s.push(json!({"tool": "hoi4_army_offensive", "army": a}));
+            s
+        })
+        .collect();
+    let why = if group_fronts.is_empty() {
+        "group_without_front"
+    } else {
+        "group_front_not_attachable"
+    };
     Error::new(
         "army_group_not_army",
         format!(
-            "{group} is an army group; an offensive goes to one of its armies ({}); nothing was sent",
-            armies.join(", ")
+            "{group} is an army group ({why}); an offensive goes to one of its armies ({}), each on a front of its own \
+             (hoi4_army_front for an army without one, then hoi4_army_offensive); nothing was sent",
+            names.join(", ")
         ),
     )
-    .with_data(json!({"army_group": group, "armies": armies}))
+    .with_data(json!({"army_group": group, "armies": names, "why": why, "group_fronts": group_fronts,
+        "army_fronts": armies.iter().map(|(a, f)| json!({"army": a, "fronts": f})).collect::<Vec<_>>(),
+        "alternative": steps}))
+}
+
+/// live F47 (pure): an offensive for an army without a front order of its own (w21a: 9 offensives and 3 executes
+/// NotApplied with plan [] for armies whose front was their army group's): refused before input, naming the step.
+pub(super) fn no_front_refusal(army: &str) -> Error {
+    Error::new(
+        "army_has_no_front",
+        format!(
+            "{army} has no front order of its own (an army group's front is not its own); give it one with \
+             hoi4_army_front, then the offensive; nothing was sent"
+        ),
+    )
+    .with_data(json!({"army": army, "alternative": [{"tool": "hoi4_army_front", "army": army},
+        {"tool": "hoi4_army_offensive", "army": army}]}))
 }
 
 /// Battle-plan orders assigned to an army.
@@ -6382,16 +6436,34 @@ pub(super) fn split(
 mod tests {
     #[test]
     fn an_offensive_for_an_army_group_is_refused_naming_its_armies() {
-        // live F39 (w19a): "Army Group 2" took four offensives, each NotApplied with zeroed division ids
+        // live F39 (w19a): "Army Group 2" took four offensives, each NotApplied with zeroed division ids; F47 (w21a):
+        // its armies had no front of their own, so the refusal names the front step for those
         let e = army_group_refusal(
             "Army Group 2",
-            &["Armee Nord".into(), "Armee Pommern".into()],
+            &[78],
+            &[
+                ("Armee Nord".into(), vec![69]),
+                ("Armee Pommern".into(), vec![]),
+            ],
         );
         assert_eq!(e.code, "army_group_not_army");
+        let d = e.data.unwrap();
+        assert_eq!(d["armies"], json!(["Armee Nord", "Armee Pommern"]));
+        assert_eq!(d["why"], "group_front_not_attachable");
         assert_eq!(
-            e.data.unwrap()["armies"],
-            json!(["Armee Nord", "Armee Pommern"])
+            d["alternative"],
+            json!([{"tool":"hoi4_army_offensive","army":"Armee Nord"},
+                {"tool":"hoi4_army_front","army":"Armee Pommern"},
+                {"tool":"hoi4_army_offensive","army":"Armee Pommern"}])
         );
+        let bare = army_group_refusal("AG", &[], &[]);
+        assert_eq!(bare.data.unwrap()["why"], "group_without_front");
+        let plan = json!([{"id":78,"kind":"front"},{"id":80,"kind":"offensive"},{"id":81,"kind":"area_defense"}]);
+        assert_eq!(front_ids(&plan), vec![78]);
+        assert!(front_ids(&json!([])).is_empty());
+        let n = no_front_refusal("Armee Mitte");
+        assert_eq!(n.code, "army_has_no_front");
+        assert_eq!(n.data.unwrap()["alternative"][0]["tool"], "hoi4_army_front");
     }
 
     #[test]
