@@ -1727,7 +1727,7 @@ _read_. Read-only: our task forces' and air wings' settings that hoi4_navair_set
 
 ### `hoi4_naval_invasion`
 
-_action, not live-tested_. Order ONE naval invasion of an enemy coastal state for land units: the army's card selects it (or a box selection takes exactly the named `divisions` standing in one state), the battle plan toolbar's naval invasion button (with_harbor:true picks the harbour variant), a left click on the source state's centre, a right ...
+_action, not live-tested_. Order ONE naval invasion of an enemy coastal state for land units: the army's card selects it, the battle plan toolbar's naval invasion button (with_harbor:true picks the harbour variant), a left click on the source state's centre, a right click on the destination state's centre, Return.
 
 | argument | type | required |
 | --- | --- | --- |

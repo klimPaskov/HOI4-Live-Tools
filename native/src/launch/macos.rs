@@ -1273,7 +1273,7 @@ pub fn mac_tool_list() -> Vec<Value> {
         json!({"name":"hoi4_army_fallback","description":"Draw a fallback line for an own army through own states (a defender's line on rivers, mountains or forts behind the front): army card, fallback-line drawing (C), one right-button stroke across the states at their middle depth, perpendicular to the way to the army. Verified by new battle-plan orders on the army. The army moves to the line when its plan is executed (hoi4_army_plan execute): a defender executes it when the front breaks or goes unfed.","inputSchema":{"type":"object","properties":{"army":{"type":"string"},"states":{"type":"array","items":{"type":"integer","minimum":1,"maximum":4095},"minItems":1,"maxItems":8,"description":"own states the line runs through, side by side"},"provinces":{"type":"array","items":{"type":"integer","minimum":1,"maximum":99999},"minItems":1,"maxItems":1024,"description":"in-process only (family orders2): the fallback line's own provinces in drawing order, posted as one fallback order; states is then the mouse path's line"},"request_id":{"type":"string"},"lease_token":{"type":"string"}},"required":["army","states","request_id","lease_token"],"additionalProperties":false}}),
         json!({"name":"hoi4_army_area_defense","description":"Give an own army an area defence order over own states (the army spreads over them and holds what the order covers): army card, area defence (V), one right-click on each state (Find view first). Verified by new battle-plan orders on the army. Refused before input with no_commander when the army has no general (the game takes battle-plan orders only from a led army). `settings` (the order window's toggles: victory_points, ports, coastlines, airbases, borders, forts, rail, facility) is not yet built: refused with not_yet_built; the game's defaults apply.","inputSchema":{"type":"object","properties":{"army":{"type":"string"},"states":{"type":"array","items":{"type":"integer","minimum":1,"maximum":4095},"minItems":1,"maxItems":8},"settings":{"type":"array","items":{"type":"string","enum":["victory_points","ports","coastlines","airbases","borders","forts","rail","facility"]}},"request_id":{"type":"string"},"lease_token":{"type":"string"}},"required":["army","states","request_id","lease_token"],"additionalProperties":false}}),
         json!({"name":"hoi4_army_exercise","description":"Start or stop army exercises for own armies: the divisions train toward the game's training maximum and the country earns army experience (doctrines, templates and designs are paid with it), at the cost of extra attrition (equipment) and fuel. Start: the army's card selects it and the battle plan bar's exercise button (btn_exercise) is clicked; stop_at_max (default true) Shift+clicks it so each army stops by itself at the maximum. Stop (on:false): the card's stop-training button. Verified per army by its card: training_marker shown while it exercises, icn_exercise_stop_at_max with the stop at the maximum (hoi4_armies reports both as exercising and exercise_stop_at_max). An army already as asked is left alone. A disabled button (no division that can train, all at the maximum) is refused with exercise_unavailable for that army; the receipt's detail lists every army's card state.","inputSchema":{"type":"object","properties":{"armies":{"type":"array","items":{"type":"string","minLength":1,"maxLength":128},"minItems":1,"maxItems":24},"on":{"type":"boolean"},"stop_at_max":{"type":"boolean","description":"start only: stop each army at the training maximum (default true)"},"request_id":{"type":"string"},"lease_token":{"type":"string"}},"required":["armies","on","request_id","lease_token"],"additionalProperties":false}}),
-        json!({"name":"hoi4_states","description":"States in one memory read (no interface input). A state id as the query answers that one state: owner, controller, victory_points [{province, value, controller}] highest first, and provinces [{province, controller, is_port, coastal, terrain, victory_points, x, z}]. A country tag (e.g. SOV, GER) lists every state it owns or controls: owner, controller, category, live building levels (buildings, factories), for the own country the shared building slots (unlocked, used, queued, free), resources, victory points with who holds them, the factories history/states gives (factories_start, an estimate for another country) and totals. Filter and sort in the same call instead of opening states one by one: owned_only, ids, min_free_slots, building with min_level/max_level, resource; sort by free_slots (default), factories, infrastructure, victory_points, level (of building), resource, id or name; limit (default 200) and offset. Large countries are read as fast as small ones: choose the few states to act on from this table, then act. A name (accent-insensitive substring) or one exact ID finds states by name instead. Pure read.","inputSchema":{"type":"object","properties":{"query":{"type":"string"},"ids":{"type":"array","items":{"type":"integer","minimum":1,"maximum":4095},"maxItems":1000},"owned_only":{"type":"boolean"},"min_free_slots":{"type":"integer","minimum":0,"maximum":25},"building":{"type":"string"},"min_level":{"type":"integer","minimum":0},"max_level":{"type":"integer","minimum":0},"resource":{"type":"string"},"sort":{"type":"string","enum":["free_slots","factories","infrastructure","victory_points","level","resource","id","name"]},"limit":{"type":"integer","minimum":0,"maximum":1000},"offset":{"type":"integer","minimum":0}},"required":["query"],"additionalProperties":false}}),
+        json!({"name":"hoi4_states","description":"States in one memory read (no interface input). A state id as the query answers that one state: owner, controller, victory_points [{province, value, controller}] highest first, and provinces [{province, controller, is_port, coastal, terrain, victory_points, x, z}]. A country tag (e.g. SOV, GER) lists every state it owns or controls: owner, controller, category, live building levels (buildings, factories), for the own country the shared building slots (unlocked, used, queued, free), resources, victory points with who holds them, the factories history/states gives (factories_start, an estimate for another country) and totals. Filter and sort in the same call instead of opening states one by one: owned_only, ids, min_free_slots, building with min_level/max_level (building supply_node or naval_base reads the PROVINCE buildings: each row then carries buildings.<key> = hubs / summed port levels and province_buildings.<key> = {province: level}), resource; sort by free_slots (default), factories, infrastructure, victory_points, level (of building), resource, id or name; limit (default 200) and offset. Large countries are read as fast as small ones: choose the few states to act on from this table, then act. A name (accent-insensitive substring) or one exact ID finds states by name instead. Pure read.","inputSchema":{"type":"object","properties":{"query":{"type":"string"},"ids":{"type":"array","items":{"type":"integer","minimum":1,"maximum":4095},"maxItems":1000},"owned_only":{"type":"boolean"},"min_free_slots":{"type":"integer","minimum":0,"maximum":25},"building":{"type":"string"},"min_level":{"type":"integer","minimum":0},"max_level":{"type":"integer","minimum":0},"resource":{"type":"string"},"sort":{"type":"string","enum":["free_slots","factories","infrastructure","victory_points","level","resource","id","name"]},"limit":{"type":"integer","minimum":0,"maximum":1000},"offset":{"type":"integer","minimum":0}},"required":["query"],"additionalProperties":false}}),
         json!({"name":"hoi4_reach","description":"Which own divisions can reach a state by land: {state_id} or {state_ids:[..]} (up to 64; memory reads only, no input). Per state: own_border_provinces (provinces we control bordering it), ports [{province, state_id}] (naval bases we control in or next to it) and armies (each army, and the unassigned divisions): division_ids that walk there over own and passage ground nearest first, distance (provinces from the nearest division, the last step being the one into the state), path {distance, states, provinces, crosses [{controller, provinces}]} from that division, land_route. With no such division land_route is false, division_ids empty, distance null and path the shortest land path from the army's nearest division with the ground it crosses that is neither ours nor a passage country's. Passage = faction members, own subjects and countries giving us military access; straits count, impassable borders do not; a province whose controller is unread is never crossed. elapsed_ms states the cost.","inputSchema":{"type":"object","properties":{"state_id":{"type":"integer","minimum":1,"maximum":4095},"state_ids":{"type":"array","items":{"type":"integer","minimum":1,"maximum":4095},"minItems":1,"maxItems":64}},"additionalProperties":false}}),
         json!({"name":"hoi4_wars","description":"Rows of occupied_own_states, threatened_own_states and enemy_held_adjacent_states carry enemy_divisions: the enemy divisions the player's map shows standing in that state (in a province we control or bordering one; never what fog hides; 0 = none seen, null = not read) and enemy_seen_at (the game date). Own land borders, occupied and threatened own states, from state owner/controller, own division positions and state adjacency derived from the install map files (strait crossings of adjacencies.csv count as borders: land units attack over them). Pure read; no lease. Stage B: wars lists the own wars (enemies, allies at war, start date) from war relations; sides, leaders, war score and justification timers are unvalidated; surrender progress (wars[].enemy_surrender_progress and own_surrender_progress, 0..1 of the surrender limit, with _limit and _basis): with the in-process module the war view's own functions give progress and limit (the limit with every modifier, e.g. an idea that lowers it), the formula's values kept beside as _formula and _limit_formula; without the module it comes from the game's own surrender formula over the country's victory points held, its surrender modifiers, the collaboration in the country (_collaboration, 0..1; SURRENDER_LIMIT_REDUCTION_PER_COLLABORATION per point) and the defines (the basis says when collaboration could not be read; not yet compared with the war overview live); with the in-process module, each war row carries the intelligence ledger's own view of that enemy, the game's functions as the ledger calls them (nothing posted): enemy_army_estimate {has_intel, divisions_low, divisions_high, ledger_text: the ledger's 'Total Number of Divisions' range, NO_INTEL below the intel it needs; the game's own noise, never the true count} and own_intel {civilian, army, navy, air} (0..1), own_naval_intel = the navy one; without the module these stay null with enemy_army_estimate_reason; hostility is the war enemies plus the occupation proxy and the optional enemies tags you pass; covered is a heuristic (own divisions stand in the border states), not a front-line-order read. Alerts: own_state_occupied, border_uncovered, threatened_state_undefended. capital_land: own-controlled states the capital reaches over own-controlled land (history capital, else the largest own area); a division elsewhere is overseas (disbanding it loses 75% of its equipment).","inputSchema":{"type":"object","properties":{"enemies":{"type":"array","items":{"type":"string","minLength":3,"maxLength":3},"maxItems":32},"max_states":{"type":"integer","minimum":1,"maximum":1100}},"additionalProperties":false}}),
         json!({"name":"hoi4_province_graph","description":"Land provinces of the given states and the provinces each one touches, from the install's map files (provinces.bmp, definition.csv, history/states): per province its id, its state and its land neighbours; its terrain with the terrain's combat width, support width, attack modifier, movement cost and attrition (common/terrain), whether it is coastal, and the bunker levels its state history sets (forts_in_history: start or the dated block; live levels are not read here); per border (borders[]) the river that draws it (small or large, with the attack penalty of the river defines; touches = a river meets the border only at a point, estimate) and special crossings of adjacencies.csv (sea strait with the sea province, impassable, canal rule); a strait crossing (type sea between two land provinces, no canal rule) is listed as a neighbour with special kind sea. Use it to see which provinces an objective can be attacked from and to find a way over land; who holds a province is in hoi4_states (a state id query lists its provinces with their controllers). Pure read; no lease, no game memory.","inputSchema":{"type":"object","properties":{"states":{"type":"array","items":{"type":"integer","minimum":1,"maximum":4095},"minItems":1,"maxItems":128}},"required":["states"],"additionalProperties":false}}),
@@ -7744,10 +7744,17 @@ impl MacClock {
                         let reached = rows.iter().filter(|(_, n)| n.as_ref().is_some_and(on)).count();
                         let detail = json!({"changed": reached,
                             "unchanged": rows.iter().filter(|(_, n)| !n.as_ref().is_some_and(on)).map(|(w, _)| w).collect::<Vec<_>>(),
-                            "wings": rows.iter().map(|(w, n)| json!({"wing": w,
-                            "flying": n.as_ref().is_some_and(on),
-                            "mission_mask": n.as_ref().map(|n| n.mission_mask),
-                            "region_id": n.as_ref().map(|n| n.region_id)})).collect::<Vec<_>>()});
+                            "wings": rows.iter().map(|(w, n)| {
+                                let mut row = json!({"wing": w,
+                                    "flying": n.as_ref().is_some_and(on),
+                                    "mission_mask": n.as_ref().map(|n| n.mission_mask),
+                                    "region_id": n.as_ref().map(|n| n.region_id)});
+                                // F90: every wing left off the mission carries why (the game's refusal, the reach)
+                                if !n.as_ref().is_some_and(on) {
+                                    row["reason"] = air_wing_reason(w, n.as_ref(), *mask, *region, &info.borrow(), &mission_reach);
+                                }
+                                row
+                            }).collect::<Vec<_>>()});
                         if reached == rows.len() {
                             journal::Outcome::Reached(detail)
                         } else if reached > 0 {
@@ -11917,6 +11924,50 @@ fn offensive_miss(before: &Value, now: &Value, want: &[i32], spearhead: bool) ->
 }
 
 #[cfg(test)]
+mod air_wing_reason_tests {
+    use super::*;
+
+    fn snap(planes: i32, mask: i32, region: i32) -> airact::WingSnap {
+        airact::WingSnap {
+            name: "JG 1".into(),
+            planes,
+            base_id: 1,
+            base_state: Some(64),
+            transfer_base_id: 0,
+            mission_mask: mask,
+            region_id: region,
+        }
+    }
+
+    #[test]
+    fn every_wing_left_off_the_mission_has_a_reason() {
+        let none = Value::Null;
+        assert_eq!(
+            air_wing_reason("JG 1", None, 1, Some(38), &none, &none)["code"],
+            "wing_missing"
+        );
+        let failed = json!({"failed": [{"wing": "JG 1", "step": "region", "code": "refused_by_game_check"}]});
+        let r = air_wing_reason("JG 1", Some(&snap(100, 1, 0)), 1, Some(38), &failed, &none);
+        assert_eq!(r["code"], "refused_by_game_check");
+        assert_eq!(r["step"], "region");
+        let reach = json!({"out_of_range": ["JG 1"], "wings": [{"wing": "JG 1", "coverage": 0.0}]});
+        let r = air_wing_reason("JG 1", Some(&snap(100, 1, 0)), 1, Some(38), &none, &reach);
+        assert_eq!(r["code"], "out_of_range");
+        assert_eq!(r["reach"]["coverage"], 0.0);
+        assert_eq!(
+            air_wing_reason("JG 1", Some(&snap(0, 1, 0)), 1, Some(38), &none, &none)["code"],
+            "no_planes"
+        );
+        let r = air_wing_reason("JG 1", Some(&snap(100, 1, 0)), 1, Some(38), &none, &none);
+        assert_eq!(r["code"], "region_not_taken");
+        assert_eq!(
+            air_wing_reason("JG 1", Some(&snap(100, 0, 0)), 1, Some(38), &none, &none)["code"],
+            "mission_not_taken"
+        );
+    }
+}
+
+#[cfg(test)]
 mod offensive_miss_tests {
     use super::*;
 
@@ -12747,6 +12798,53 @@ fn not_moved(
 
 /// live F40: the mission reach of the named wings over `region` (aircover::mission_reach), with the region's name;
 /// Null when the map geometry is unreadable.
+/// F90 (pure): why a named wing is not on the mission after the order, from what the call holds: the wing gone, the
+/// game's own check refusing it (the module's per-wing refusals), the region out of its base's range, or the game
+/// keeping the mission bit while the wing took no region (its reach and planes ride along to decide).
+fn air_wing_reason(
+    wing: &str,
+    now: Option<&airact::WingSnap>,
+    mask: i32,
+    region: Option<i32>,
+    dispatched: &Value,
+    reach: &Value,
+) -> Value {
+    let Some(n) = now else {
+        return json!({"code": "wing_missing", "message": "the wing is not in the own air force after the order (disbanded, merged or renamed)"});
+    };
+    let reach_row = reach["wings"]
+        .as_array()
+        .and_then(|a| a.iter().find(|r| r["wing"].as_str() == Some(wing)))
+        .cloned()
+        .unwrap_or(Value::Null);
+    if let Some(f) = dispatched["failed"]
+        .as_array()
+        .and_then(|a| a.iter().find(|f| f["wing"].as_str() == Some(wing)))
+    {
+        return json!({"code": "refused_by_game_check", "step": f["step"], "planes": n.planes, "reach": reach_row,
+            "message": format!("the game's own check refused the {} for this wing", f["step"].as_str().unwrap_or("order"))});
+    }
+    let listed = |key: &str| {
+        reach[key]
+            .as_array()
+            .is_some_and(|a| a.iter().any(|x| x.as_str() == Some(wing)))
+    };
+    if listed("out_of_range") {
+        return json!({"code": "out_of_range", "planes": n.planes, "reach": reach_row,
+            "message": format!("region {} is beyond the range of the wing's base (rebase it nearer: hoi4_air_rebase)", region.unwrap_or(0))});
+    }
+    if n.planes <= 0 {
+        return json!({"code": "no_planes", "planes": n.planes, "message": "the wing has no planes"});
+    }
+    if n.mission_mask & mask == mask && region.is_some_and(|r| n.region_id != r) {
+        return json!({"code": "region_not_taken", "planes": n.planes, "region_id": n.region_id, "reach": reach_row,
+            "range_unknown": listed("range_unknown"), "within_bonus_bound": listed("within_bonus_bound"),
+            "message": "the game set the mission but the wing took no place in the region (the region command was posted and not refused); its reach and planes are attached"});
+    }
+    json!({"code": "mission_not_taken", "planes": n.planes, "mission_mask": n.mission_mask, "reach": reach_row,
+        "message": "the mission bit is not set on the wing after the order"})
+}
+
 fn air_mission_reach(
     process: &dyn Process,
     bases: &[airread::Base],
