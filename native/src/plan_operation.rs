@@ -3340,6 +3340,54 @@ pub(super) fn learn_centres(state: &mut State, tools: &dyn Tools, tags: &[String
 }
 
 /// One operation order through the ledger; the line names the operation and the unit.
+/// F47 (bridge 61c3354c; live w21c: Army 8 and Army 5): an offensive for an army whose only
+/// front is its group's is refused `army_has_no_front`; the route that works is the army's own
+/// front first (toward the same state the offensive names), then the offensive. `front_first`:
+/// the group refusal's `army_fronts` already said it has none. (ok, said)
+fn army_order(
+    state: &mut State,
+    tools: &dyn Tools,
+    lease: &str,
+    tool: &str,
+    args: Value,
+    front_first: bool,
+) -> Result<(bool, String)> {
+    let front = |state: &mut State| -> Result<(bool, String)> {
+        let mut f = json!({"army": args["army"]});
+        if args["state_id"].is_i64() {
+            f["state_id"] = args["state_id"].clone();
+        } else if args["states"].is_array() {
+            f["states"] = args["states"].clone();
+        } else {
+            return Ok((false, "no state to draw its own front toward".to_string()));
+        }
+        state.act(tools, lease, "hoi4_army_front", f, "of")
+    };
+    let mut said = Vec::new();
+    if front_first && tool == "hoi4_army_offensive" {
+        let (k, w) = front(state)?;
+        said.push(format!("its own front first: {k} {w}"));
+    }
+    let (mut ok, mut why) = state.act(tools, lease, tool, args.clone(), "op")?;
+    if !ok
+        && tool == "hoi4_army_offensive"
+        && state.last_answer["code"] == json!("army_has_no_front")
+    {
+        let (k, w) = front(state)?;
+        said.push(format!("army_has_no_front: its own front: {k} {w}"));
+        if k {
+            // the front is what the refusal waited for: the offensive goes once more
+            state.ledger_forget(tool, &args);
+            (ok, why) = state.act(tools, lease, tool, args, "op")?;
+        }
+    }
+    if said.is_empty() {
+        Ok((ok, why))
+    } else {
+        Ok((ok, format!("{}; {why}", said.join("; "))))
+    }
+}
+
 fn order(
     state: &mut State,
     tools: &dyn Tools,
@@ -3371,7 +3419,7 @@ fn order(
                 for a in armies {
                     let mut one = args.clone();
                     one["army"] = json!(a);
-                    let (k, w) = state.act(tools, lease, tool, one, "op")?;
+                    let (k, w) = army_order(state, tools, lease, tool, one, false)?;
                     any |= k;
                     said.push(format!("{a}: {k} {w}"));
                 }
@@ -3382,20 +3430,28 @@ fn order(
             }
         }
     }
-    let (mut ok, mut why) = state.act(tools, lease, tool, args.clone(), "op")?;
+    let (mut ok, mut why) = army_order(state, tools, lease, tool, args.clone(), false)?;
     // an order addressed to an army group where the tool takes armies (the server's
     // `army_group_not_army` names the group's armies): each army of the group takes it
     if !ok && state.last_answer["code"] == json!("army_group_not_army") {
         if !state.army_only.iter().any(|t| t == tool) {
             state.army_only.push(tool.to_string());
         }
-        let armies: Vec<String> = strings(&state.last_answer["data"], "armies");
+        let data = state.last_answer["data"].clone();
+        let armies: Vec<String> = strings(&data, "armies");
+        // F47 (bridge 61c3354c): an army whose only front is its group's gets its own first
+        let frontless: Vec<String> = list(&data, "army_fronts")
+            .iter()
+            .filter(|r| r["fronts"].as_array().is_some_and(Vec::is_empty))
+            .map(|r| text(&r["army"]).to_string())
+            .collect();
         let mut said: Vec<String> = Vec::new();
         let mut any = false;
         for a in armies {
             let mut one = args.clone();
             one["army"] = json!(a);
-            let (k, w) = state.act(tools, lease, tool, one, "op")?;
+            let first = frontless.contains(&a);
+            let (k, w) = army_order(state, tools, lease, tool, one, first)?;
             any |= k;
             said.push(format!("{a}: {k} {w}"));
         }

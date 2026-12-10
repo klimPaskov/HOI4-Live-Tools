@@ -218,8 +218,31 @@ pub(super) struct Oblige {
     pub(super) detached: HashMap<String, (String, i64, Vec<i64>, GameHour)>,
     /// F33 (b): the orders whose expected effect is read back on the following ticks.
     pub(super) expects: Vec<Expect>,
+    /// F43 (coordinator 9, 04:45): every own division's last province and when it was seen
+    /// there, and (when seen, game hours) of each province change: the march pace measured
+    pub(super) march_seen: HashMap<String, (i64, GameHour)>,
+    /// F45: every strike division and the state it strikes (until that state is ours again)
+    pub(super) strikers: HashMap<String, i64>,
+    /// CONTAINMENT: each division left as the screen of an own state bordering a lost one, and
+    /// that lost state (until it is ours again)
+    pub(super) screens: HashMap<String, i64>,
+    pub(super) march_paces: Vec<(GameHour, GameHour)>,
     /// F40 (a): the strikes staging on their entry provinces, by target state.
     pub(super) staged: HashMap<i64, Staging>,
+}
+
+impl Oblige {
+    /// F45 (w21b1: the strike's record was replaced by the group's decision on 188 and a front,
+    /// an offensive and an execute reached Armee Nord mid-strike): the states a strike runs on,
+    /// whatever the operation records say: a staging strike's state and the state of every
+    /// division sent on a strike, until that state is ours again.
+    pub(super) fn striking_states(&self) -> Vec<i64> {
+        let mut out: Vec<i64> = self.staged.keys().copied().collect();
+        out.extend(self.strikers.values().copied());
+        out.sort_unstable();
+        out.dedup();
+        out
+    }
 }
 
 /// F40 (a) (w20b: the divisions attacked 6332 from the border as they arrived, never more than
@@ -249,6 +272,117 @@ pub(super) struct Staging {
     /// the game hour the battle count was last written and since when fewer fought than staged
     pub counted_at: GameHour,
     pub thin_since: Option<GameHour>,
+    /// F43: per division the reach read's province steps to the target when it was staged, the
+    /// province it was last seen on and when, and the province changes seen since
+    pub dist: HashMap<String, f64>,
+    pub seen: HashMap<String, (i64, GameHour)>,
+    pub steps: HashMap<String, u32>,
+    /// F43: (when seen, game hours) of each province change seen: the march pace measured
+    pub paces: Vec<(GameHour, GameHour)>,
+    /// F44: the wings borrowed for the strike: (wing, its mission and region before), returned
+    /// when the strike (and its sequels) end
+    pub borrowed: Vec<(String, Option<String>, Option<i64>)>,
+}
+
+/// F43 (coordinator 9, 04:45: the reference run's battle at 6332 took 5 of ours however many
+/// were sent): what the battle on province `vp` can take: the attacker's width limit over the
+/// mean width of our engaged divisions there (else the count engaged), with how many of ours are
+/// engaged and in reserve now. None without a battle there. Pure over `hoi4_battles`.
+pub(super) fn battle_room(battles: &Value, vp: i64) -> Option<(usize, usize, usize)> {
+    let b = battles["list"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .find(|b| b["province"].as_i64() == Some(vp))?;
+    let attacker = b["our_side"] != json!("defender");
+    let side = if attacker {
+        &b["attacker"]
+    } else {
+        &b["defender"]
+    };
+    let ids = |k: &str, rows: &str| -> usize {
+        side[k]
+            .as_array()
+            .map(Vec::len)
+            .or_else(|| side[rows].as_array().map(Vec::len))
+            .unwrap_or(0)
+    };
+    let engaged =
+        ids("engaged_ids", "engaged_divisions").max(side["engaged"].as_u64().unwrap_or(0) as usize);
+    let reserve =
+        ids("reserve_ids", "reserve_divisions").max(side["reserve"].as_u64().unwrap_or(0) as usize);
+    let widths: Vec<f64> = side["engaged_divisions"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|d| d["width"].as_f64())
+        .filter(|w| *w > 0.0)
+        .collect();
+    let max = if attacker {
+        b["width"]["attacker_max"].as_f64()
+    } else {
+        b["width"]["defender_max"].as_f64()
+    };
+    let room = match (max, widths.is_empty()) {
+        (Some(m), false) => {
+            (m / (widths.iter().sum::<f64>() / widths.len() as f64)).floor() as usize
+        }
+        _ => engaged,
+    };
+    Some((room.max(engaged).max(1), engaged, reserve))
+}
+
+/// F43: the march's hours per province from the changes seen in the last game day (`paces`),
+/// else `prior`. Pure.
+pub(super) fn march_pace(paces: &[(GameHour, GameHour)], now: GameHour, prior: f64) -> f64 {
+    let last: Vec<f64> = paces
+        .iter()
+        .filter(|(at, h)| now - at <= 24 && *h > 0)
+        .map(|(_, h)| *h as f64)
+        .collect();
+    if last.is_empty() {
+        prior
+    } else {
+        last.iter().sum::<f64>() / last.len() as f64
+    }
+}
+
+/// F43: each division's organisation (`hoi4_army_state` divisions `organisation` [current,
+/// max], else `hoi4_supply` rows `organisation_ratio`) and supply (`supply_ratio`, else
+/// `supply_percent`), as fractions; None where unread. Pure.
+pub(super) fn readiness(
+    supply: &Value,
+    army_state: &Value,
+) -> HashMap<String, (Option<f64>, Option<f64>)> {
+    let mut out: HashMap<String, (Option<f64>, Option<f64>)> = HashMap::new();
+    for d in army_state["divisions"].as_array().into_iter().flatten() {
+        let o = &d["organisation"];
+        if let (Some(id), Some(c), Some(m)) = (d["id"].as_str(), o[0].as_f64(), o[1].as_f64()) {
+            if m > 0.0 {
+                out.entry(id.to_string()).or_default().0 = Some((c / m).clamp(0.0, 1.0));
+            }
+        }
+    }
+    // bridge 61c3354c: the supply rows carry organisation_ratio and supply_ratio (0 to 1);
+    // supply_percent where the ratio is unread
+    for d in supply["divisions"].as_array().into_iter().flatten() {
+        let Some(id) = d["id"].as_str() else {
+            continue;
+        };
+        let e = out.entry(id.to_string()).or_default();
+        // the army state's [current, maximum] is the game's exact maximum (the ratio's is the
+        // template's, without bonuses): the ratio where that is unread
+        if let (None, Some(o)) = (e.0, d["organisation_ratio"].as_f64()) {
+            e.0 = Some(o.clamp(0.0, 1.0));
+        }
+        if let Some(r) = d["supply_ratio"].as_f64() {
+            e.1 = Some(r.clamp(0.0, 1.0));
+        } else if let Some(p) = d["supply_percent"].as_f64() {
+            e.1 = Some((p / 100.0).clamp(0.0, 1.0));
+        }
+    }
+    out.retain(|_, (o, s)| o.is_some() || s.is_some());
+    out
 }
 
 /// F40 (a): our provinces touching province `target_p`: the graph's borders of it (either
@@ -1857,6 +1991,8 @@ impl Oblige {
         // F26: a detachment garrisons its group until every state of it is ours again
         self.garrison
             .retain(|_, g| g.iter().any(|s| lost.contains(s)));
+        self.strikers.retain(|_, s| lost.contains(s));
+        self.screens.retain(|_, s| lost.contains(s));
         // F33: a detachment stays its own until its group is ours again (a lost group's) or its
         // hold ends (a threatened state's)
         let garrison = &self.garrison;
@@ -1866,7 +2002,9 @@ impl Oblige {
         let mut ended: Vec<i64> = self
             .attacks
             .iter()
-            .filter(|(_, a)| a.running() && now >= a.at + window)
+            // F45: a strike is never decided again by its window (it runs until its state is
+            // ours again; its effect check escalates it)
+            .filter(|(_, a)| a.running() && a.kind != "strike" && now >= a.at + window)
             .map(|(k, _)| *k)
             .collect();
         ended.sort_unstable();
@@ -2704,6 +2842,21 @@ mod tests {
 
     fn issue(id: &str, key: &str, lane: &str, severity: &str) -> Value {
         json!({"id": id, "key": key, "lane": lane, "severity": severity, "state": "open"})
+    }
+
+    /// bridge 61c3354c: readiness reads the supply rows' organisation_ratio and supply_ratio
+    /// (the army state's exact [current, maximum] first, supply_percent where no ratio is read).
+    #[test]
+    fn readiness_reads_the_supply_rows_ratios() {
+        let supply = json!({"divisions": [
+            {"id": "a", "organisation_ratio": 0.6, "supply_ratio": 0.3, "supply_percent": 90.0},
+            {"id": "b", "organisation_ratio": 1.2, "supply_percent": 40.0},
+            {"id": "c"}]});
+        let army = json!({"divisions": [{"id": "b", "organisation": [30.0, 60.0]}]});
+        let r = readiness(&supply, &army);
+        assert_eq!(r["a"], (Some(0.6), Some(0.3)));
+        assert_eq!(r["b"], (Some(0.5), Some(0.4)));
+        assert!(!r.contains_key("c"));
     }
 
     /// c9 monitor 69c50e07: the class table in hoi4_live/observe/issue_rules.py is the source of
