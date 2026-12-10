@@ -132,6 +132,19 @@ class PacketAndGates(unittest.TestCase):
         self.assertIn("full", full)
         self.assertNotIn("--effort", full)
 
+    def test_the_owners_principles_lead_the_packets_lookback(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            learned = os.path.join(tmp, "learned")
+            run = os.path.join(tmp, "run")
+            os.makedirs(learned)
+            os.makedirs(run)
+            with open(os.path.join(learned, "principles.jsonl"), "w") as f:
+                f.write(json.dumps({"id": "P07", "principle": "an invented rule", "why": "an invented cause",
+                                    "domain": "land", "source": "note", "since": "2026-12-01"}) + "\n")
+            text = stage.packet(run, REQUEST, PLAN, {"mode": "fair", "tag": "GER"})
+        self.assertIn("## The owner's principles", text)
+        self.assertIn("(P07)", text)
+
     def test_a_good_stage_passes_and_keeps_every_row(self):
         candidate, errors = stage.evaluate(PLAN, GOOD, facts())
         self.assertEqual(errors, [])
