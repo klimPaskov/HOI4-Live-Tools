@@ -421,6 +421,37 @@ fn fleets_json(fleets: &[Fleet], with_ships: bool, filter: Option<&str>) -> Valu
             "organisation_current":"not mapped (max_organisation matches the unit definition)"}})
 }
 
+/// Every strait and canal rule for the player: the level that applies and what it lets through (straits.rs).
+fn straits_rows(
+    r: &Reader<'_>,
+    image: u64,
+    rules: &[super::straits::Rule],
+    csv: &str,
+) -> Result<Vec<Value>> {
+    let s = super::diplomacy_state::standing(r, image)?;
+    let mut out = Vec::new();
+    for rule in rules {
+        let mut names = Vec::new();
+        let mut unread = Vec::new();
+        for &p in &rule.required {
+            match super::states::province_controller_id(r, image, p)? {
+                Some(tag) if tag > 0 => names.push((tag, super::states::tag_name(r, image, tag)?)),
+                _ => unread.push(p),
+            }
+        }
+        out.push(super::straits::row(
+            rule,
+            &names,
+            &unread,
+            s.me,
+            &s.friends,
+            &s.war_pairs,
+            &super::straits::passages(csv, &rule.name),
+        ));
+    }
+    Ok(out)
+}
+
 /// `hoi4_fleets`: own fleets, task forces and (optionally) every ship.
 pub(super) fn fleets_tool(process: &dyn Process, args: &Map<String, Value>) -> Result<Value> {
     let with_ships = args.get("ships").and_then(Value::as_bool).unwrap_or(false);
@@ -428,15 +459,37 @@ pub(super) fn fleets_tool(process: &dyn Process, args: &Map<String, Value>) -> R
     if filter.is_some_and(|f| f.len() > 64 || f.chars().any(char::is_control)) {
         return Err(Error::new("invalid_arguments", "Invalid fleet filter"));
     }
-    let (found, hqs, regions) = super::ui::read(process, |r, image| {
+    let dir = super::mgmt::game_dir(process).ok();
+    let rules = dir
+        .as_ref()
+        .and_then(|d| std::fs::read_to_string(d.join("map/adjacency_rules.txt")).ok())
+        .map(|t| super::straits::parse_rules(&t));
+    let csv = dir
+        .as_ref()
+        .and_then(|d| std::fs::read_to_string(d.join("map/adjacencies.csv")).ok())
+        .unwrap_or_default();
+    let (found, hqs, regions, straits) = super::ui::read(process, |r, image| {
         let (country, _) = economy::own_production(r, image)?;
         Ok((
             fleets(r, image, country)?,
             headquarters(r, country),
             super::airread::strategic_regions(r, image),
+            rules.as_ref().map(|rs| straits_rows(r, image, rs, &csv)),
         ))
     })?;
     let mut out = fleets_json(&found, with_ships, filter);
+    match straits {
+        Some(Ok(rows)) => out["straits"] = json!(rows),
+        Some(Err(e)) => {
+            out["straits"] = Value::Null;
+            out["straits_reason"] = json!(format!("{}: {}", e.code, e.message));
+        }
+        None => {
+            out["straits"] = Value::Null;
+            out["straits_reason"] =
+                json!("not_read: map/adjacency_rules.txt not found in the install");
+        }
+    }
     let defines = super::mgmt::game_dir(process)
         .ok()
         .and_then(|dir| std::fs::read_to_string(dir.join("common/defines/00_defines.lua")).ok());
@@ -607,7 +660,7 @@ fn convoys_json(counts: &ConvoyCounts, bases: &[NavalBase], lines: Vec<Value>) -
 }
 
 pub(super) fn fleets_schema() -> Value {
-    json!({"name":"hoi4_fleets","description":"Own navy read from game memory (no panel, no input, never pauses): fleets, task forces (location: port province, state and strategic region; ship count by type; summed strength and percent; mission code and name: hold, patrol, strike_force, convoy_raiding, convoy_escort, training, reserve, invasion_support; admiral is per fleet) and per fleet the admiral and the assigned sea regions (fleet area of operation) and, with ships:true, every ship (id, name, type, hull, design/variant, strength, max strength, max organisation, experience, morale). Filter by fleet or task-force name with `fleet`. Morale and experience fields are validated:false; fuel, supply and current organisation are not mapped. sea_regions (with the in-process module): naval dominance per strategic sea region as the region's dominance tooltip computes it (the game's own functions, nothing posted): region_id, name, own_dominance (the tooltip's control ratio 0..1: the player's and friends' share of own + enemy side dominance; null when neither side has any), own_side_dominance, enemy_side_dominance, controlled (own_dominance >= dominance_controlled_threshold, NDefines DOMINANCE_CONTROLLED_THRESHOLD_RATIO), contested_by_enemy, own_current and own_target (the player's own record: dominance now and where it is heading); land regions are left out. Without the module sea_regions is null with sea_regions_reason. naval_headquarters: own naval headquarters (count, vacant, per headquarters its index, handle and admiral or null when vacant), read as the game's own AI walks them; validated:false until compared with the headquarters roster live (reason instead when not read).","inputSchema":{"type":"object","properties":{"ships":{"type":"boolean","default":false},"fleet":{"type":"string","maxLength":64}},"additionalProperties":false}})
+    json!({"name":"hoi4_fleets","description":"Own navy read from game memory (no panel, no input, never pauses): fleets, task forces (location: port province, state and strategic region; ship count by type; summed strength and percent; mission code and name: hold, patrol, strike_force, convoy_raiding, convoy_escort, training, reserve, invasion_support; admiral is per fleet) and per fleet the admiral and the assigned sea regions (fleet area of operation) and, with ships:true, every ship (id, name, type, hull, design/variant, strength, max strength, max organisation, experience, morale). Filter by fleet or task-force name with `fleet`. Morale and experience fields are validated:false; fuel, supply and current organisation are not mapped. sea_regions (with the in-process module): naval dominance per strategic sea region as the region's dominance tooltip computes it (the game's own functions, nothing posted): region_id, name, own_dominance (the tooltip's control ratio 0..1: the player's and friends' share of own + enemy side dominance; null when neither side has any), own_side_dominance, enemy_side_dominance, controlled (own_dominance >= dominance_controlled_threshold, NDefines DOMINANCE_CONTROLLED_THRESHOLD_RATIO), contested_by_enemy, own_current and own_target (the player's own record: dominance now and where it is heading); land regions are left out. Without the module sea_regions is null with sea_regions_reason. straits: every strait and canal rule of map/adjacency_rules.txt for the player: rule, controllers of its required provinces, level (contested, enemy, friend or neutral, chosen as the file's header says the game chooses: contested when two controllers are at war with each other, enemy when one is at war with the player, friend when one is the player, a faction member, overlord, subject or gives the player military access, else neutral), allowed {army, navy, submarine, trade} at that level, passages (adjacencies.csv from, to, through) and may_be_closed_by_script (the flags an is_disabled trigger tests; not evaluated). naval_headquarters: own naval headquarters (count, vacant, per headquarters its index, handle and admiral or null when vacant), read as the game's own AI walks them; validated:false until compared with the headquarters roster live (reason instead when not read).","inputSchema":{"type":"object","properties":{"ships":{"type":"boolean","default":false},"fleet":{"type":"string","maxLength":64}},"additionalProperties":false}})
 }
 pub(super) fn convoys_schema() -> Value {
     json!({"name":"hoi4_convoys","description":"Own convoys read from game memory (no input, never pauses): convoys.total (in stock), in_use (trade, supply and transfers), free (total minus in use, the figure the top bar shows) and needed; own naval bases with level; the convoy production lines. Escorts, convoy routes and lost convoys are not mapped and are listed under unavailable.","inputSchema":{"type":"object","properties":{},"additionalProperties":false}})

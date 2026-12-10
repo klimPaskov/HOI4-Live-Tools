@@ -55,6 +55,7 @@ mod paradrop;
 mod railway;
 mod reach;
 mod readback;
+mod straits;
 pub use answer_samples::{answer_sample, ANSWER_SAMPLES};
 mod volunteers;
 // Internal prospective click opener; no tool/configuration registration.
