@@ -6163,6 +6163,42 @@ fn detachment_ids(
     mine.into_iter().take(give).map(|x| x.1).collect()
 }
 
+/// F36: the named divisions of `army` a strike takes: from those that can reach (`reach`), in
+/// contact first (`province_id` in `contact`), then by their state's distance (`dist`), none
+/// that `taken` names, at most `n`, never past the army's holding share. Pure.
+#[allow(clippy::too_many_arguments)]
+fn strike_ids(
+    supply: &Value,
+    army: &str,
+    reach: &[String],
+    contact: &HashSet<i64>,
+    dist: &dyn Fn(i64) -> f64,
+    n: usize,
+    share: f64,
+    taken: &dyn Fn(&str) -> bool,
+) -> Vec<String> {
+    let all: Vec<&Value> = list(supply, "divisions")
+        .iter()
+        .filter(|d| text(&d["army"]) == army)
+        .collect();
+    let keep = (all.len() as f64 * share).ceil() as usize;
+    let away = all.iter().filter(|d| taken(text(&d["id"]))).count();
+    let mut mine: Vec<(bool, f64, String)> = all
+        .iter()
+        .filter(|d| reach.iter().any(|r| r == text(&d["id"])) && !taken(text(&d["id"])))
+        .map(|d| {
+            let touching = d["province_id"]
+                .as_i64()
+                .is_some_and(|p| contact.contains(&p));
+            let far = d["state_id"].as_i64().map_or(f64::MAX, dist);
+            (!touching, far, text(&d["id"]).to_string())
+        })
+        .collect();
+    mine.sort_by(|x, y| x.0.cmp(&y.0).then(x.1.total_cmp(&y.1)).then(x.2.cmp(&y.2)));
+    let give = all.len().saturating_sub(keep).saturating_sub(away).min(n);
+    mine.into_iter().take(give).map(|x| x.2).collect()
+}
+
 /// F29: a province of state `s` from the game's province graph (`hoi4_province_graph`), for a
 /// move of named divisions (the server takes them only to a province).
 fn province_in(tools: &dyn Tools, s: i64) -> Option<i64> {
@@ -6361,11 +6397,14 @@ fn check_effects(
                     })
                     .unwrap_or(Value::Null);
                 let theirs = plan_oblige::retake_provinces(&row, &me);
+                // marching onto an enemy province of it, or fighting (`in_combat`): the attack
+                // runs
                 let marching = e.divisions.iter().any(|(id, _)| {
                     row_of.get(id.as_str()).is_some_and(|r| {
-                        r["moving_to"]
-                            .as_i64()
-                            .is_some_and(|p| theirs.as_ref().is_some_and(|t| t.contains(&p)))
+                        r["in_combat"] == json!(true)
+                            || r["moving_to"]
+                                .as_i64()
+                                .is_some_and(|p| theirs.as_ref().is_some_and(|t| t.contains(&p)))
                     })
                 });
                 match theirs {
@@ -6547,6 +6586,22 @@ fn check_effects(
             continue;
         }
         let first = e.reissued.clone().unwrap_or_default();
+        // F36: a strike absent after its re-send escalates: the next nearest divisions that can
+        // reach are added (its state is decided again at the next level)
+        let mut again = Value::Null;
+        if e.retake {
+            let to = e.states[0];
+            if let Some(a) = state
+                .oblige
+                .attacks
+                .values_mut()
+                .find(|a| a.kind == "strike" && a.states.contains(&to))
+            {
+                a.redecide = true;
+                *state.oblige.escalation.entry(to).or_default() += 1;
+                again = json!([to]);
+            }
+        }
         state
             .gave_up
             .push(json!({"code": "wake_player", "rule": "own_soil_effect",
@@ -6560,7 +6615,7 @@ fn check_effects(
         out.push(
             json!({"id": format!("effect:{subject}"), "class": plan_oblige::SOIL_CLASS,
             "subject": subject, "hour": now, "step": 1, "responder": "lane:war",
-            "outcome": "escalated", "cause": cause,
+            "outcome": "escalated", "cause": cause, "states": again,
             "effect": format!("{} of {} on {:?} shows no effect after it was sent again \
                 ({cause}): the player is woken", e.kind, e.army, e.states)}),
         );
@@ -7014,12 +7069,29 @@ fn retake(
         .iter()
         .flat_map(|s| std::iter::once(*s).chain(adj.get(s).into_iter().flatten().copied()))
         .collect();
-    let can_reach = plan_oblige::reachable(
-        &reach_read,
-        &supply,
-        &plan_oblige::contact_provinces(&graph, &group),
-        &near,
-    );
+    // F36 THREE COUNTS, NEVER MIXED (coordinator 02:22): in contact (standing in or beside the
+    // group: provinces of the bridge's map-file graph, `hoi4_province_graph`), can reach (the
+    // bridge's reach read; without it: standing in the group or in an own state bordering it
+    // by that graph, the only adjacency the live executor reads), committed (ordered to it)
+    let contact_p = plan_oblige::contact_provinces(&graph, &group);
+    let in_contact = plan_oblige::reachable(&Value::Null, &supply, &contact_p, &near);
+    let own_near: Vec<i64> = near
+        .iter()
+        .copied()
+        .filter(|s| group.contains(s) || own_ctrl.contains(s))
+        .collect();
+    let reach_source = if reach_read["armies"].is_array() {
+        "hoi4_reach"
+    } else if adj.keys().any(|s| group.contains(s)) {
+        "hoi4_province_graph: own states bordering the group"
+    } else {
+        "none: no reach read and no province graph of the group"
+    };
+    let can_reach = if reach_read["armies"].is_array() {
+        plan_oblige::reachable(&reach_read, &supply, &contact_p, &near)
+    } else {
+        plan_oblige::reachable(&Value::Null, &supply, &HashSet::new(), &own_near)
+    };
     let can = |a: &str| -> f64 { can_reach.get(a).map_or(0.0, |v| v.len() as f64) };
     // F26: only a count from the game (`enemy_divisions`) makes a group defended; the border
     // spread is an estimate and never sends more than a detachment
@@ -7098,6 +7170,166 @@ fn retake(
                     a.counted = counted;
                     a.enemy = counted;
                 }
+            }
+            return Ok(Soil::Acted(line));
+        }
+    }
+    // F36 BRING THE SIZED FORCE INTO CONTACT (w18b: Armee Nord's 24 stood next door in state 5,
+    // 3 on the two provinces touching Koenigsberg): a single defended state the force that can
+    // reach covers is attacked by named divisions moved onto its victory point (a player's
+    // right-click: they fight their way in from the bordering provinces), the sized force
+    // nearest first, each army keeping its holding share; the rest keeps its front
+    if !moves_in && group.len() == 1 {
+        let need = plan_oblige::force_needed(plan, counted, level);
+        let base = plan_oblige::force_needed(plan, counted, 0);
+        let struck: f64 = op_keys
+            .iter()
+            .filter_map(|k| state.oblige.attacks.get(k))
+            .filter(|a| a.kind == "strike")
+            .map(|a| a.ours)
+            .sum::<f64>()
+            + 0.0;
+        let reach_total = can_reach.values().map(Vec::len).sum::<usize>() as f64;
+        let contact_total = in_contact.values().map(Vec::len).sum::<usize>() as f64;
+        let vp_of = aims
+            .get(&target)
+            .and_then(|a| a.as_ref())
+            .and_then(|a| a.first().copied());
+        if reach_total >= base || struck > 0.0 {
+            // the victory point unread: no strike is aimed blind; the broad tool (front and
+            // offensive by state, which the game aims itself) answers, and the player is told
+            if vp_of.is_none() {
+                state
+                    .gave_up
+                    .push(json!({"code": "wake_player", "rule": "own_soil_strike",
+                    "reason": format!("obliged:strike:{target}"),
+                    "message": format!("own soil {target}: the victory point the enemy holds \
+                        there is unread (hoi4_states provinces/victory_points): front and \
+                        offensive by state instead of a strike onto it"),
+                    "evidence": {"state": target, "counted": counted, "needed": need,
+                        "can_reach": reach_total, "in_contact": contact_total,
+                        "reach_source": reach_source, "hour": now}}));
+            }
+        }
+        if let (true, Some(vp)) = (reach_total >= base || struck > 0.0, vp_of) {
+            let want = (need - struck).ceil().max(0.0) as usize;
+            let mut said: Vec<String> = Vec::new();
+            let mut sent = 0usize;
+            let mut armies: Vec<String> = Vec::new();
+            if want > 0 {
+                let at = r.pos.get(&target).copied();
+                let dist = |st: i64| match (at, r.pos.get(&st)) {
+                    (Some((x, z)), Some((u, v))) => (x - u).hypot(z - v),
+                    _ => f64::MAX,
+                };
+                let state_of_div: HashMap<&str, i64> = list(&supply, "divisions")
+                    .iter()
+                    .filter_map(|d| Some((d["id"].as_str()?, d["state_id"].as_i64()?)))
+                    .collect();
+                let mut sources: Vec<(f64, String)> = can_reach
+                    .iter()
+                    .filter(|(a, _)| !elsewhere(state, a) && !skip(state, a, target, false))
+                    .map(|(a, ids)| {
+                        let d = ids
+                            .iter()
+                            .filter_map(|i| state_of_div.get(i.as_str()))
+                            .map(|s| dist(*s))
+                            .fold(f64::MAX, f64::min);
+                        (d, a.clone())
+                    })
+                    .collect();
+                sources.sort_by(|x, y| x.0.total_cmp(&y.0).then(x.1.cmp(&y.1)));
+                for (_, a) in sources {
+                    if sent >= want {
+                        break;
+                    }
+                    let ids = strike_ids(
+                        &supply,
+                        &a,
+                        &can_reach[&a],
+                        &contact_p,
+                        &dist,
+                        want - sent,
+                        held_hold,
+                        &|id: &str| {
+                            state.oblige.garrison.contains_key(id)
+                                || state.oblige.detached.contains_key(id)
+                        },
+                    );
+                    if ids.is_empty() {
+                        continue;
+                    }
+                    release_from_operation(state, &a, now);
+                    let args =
+                        json!({"army": a, "state_id": target, "divisions": ids, "province_id": vp});
+                    let (ok, w) = state.act(tools, lease, "hoi4_army_move", args.clone(), "om")?;
+                    said.push(format!(
+                        "strike {a} -> {vp} ({} divisions): {ok} {w}",
+                        ids.len()
+                    ));
+                    if w.starts_with("deferred") {
+                        break;
+                    }
+                    if ok {
+                        for id in &ids {
+                            state.oblige.garrison.insert(id.clone(), group.clone());
+                        }
+                        note_detachment(state, &supply, &a, &ids, target, &group, now, args, now);
+                        sent += ids.len();
+                        armies.push(a.clone());
+                    }
+                }
+            }
+            let line =
+                format!(
+                "own soil {target}: strike on {vp} ({counted:.1} enemy counted, {need:.0} needed; \
+                 in contact {contact_total:.0}, can reach {reach_total:.0} by {reach_source}, \
+                 committed {:.0}){}: {}",
+                struck + sent as f64,
+                if chosen { " (the player's choice)" } else { " (default)" },
+                said.join("; ")
+            );
+            if want > 0 && sent == 0 {
+                return Ok(Soil::Failed(line));
+            }
+            let mut all_armies: Vec<String> = op_keys
+                .iter()
+                .filter_map(|k| state.oblige.attacks.get(k))
+                .filter(|a| a.kind == "strike")
+                .flat_map(|a| a.armies.clone())
+                .collect();
+            for a in armies {
+                if !all_armies.contains(&a) {
+                    all_armies.push(a);
+                }
+            }
+            for k in &op_keys {
+                state.oblige.attacks.remove(k);
+            }
+            state.oblige.attacks.insert(
+                target,
+                plan_oblige::Attack {
+                    at: now,
+                    states: group.clone(),
+                    armies: all_armies,
+                    kind: "strike".into(),
+                    ours: struck + sent as f64,
+                    enemy: counted,
+                    level,
+                    counted,
+                    line: own_near.clone(),
+                    start: op_start.unwrap_or(now),
+                    redecide: false,
+                },
+            );
+            for s in &group {
+                state
+                    .oblige
+                    .issued
+                    .insert(*s, line.chars().take(400).collect());
+            }
+            if let Some((_, o)) = state.oblige.offered.remove(&duty.id) {
+                state.oblige.acted_offer.insert(duty.id.clone(), o);
             }
             return Ok(Soil::Acted(line));
         }
@@ -7978,7 +8210,9 @@ fn issue_lanes_from(
         .collect();
     rows.extend(findings);
     // F33 (b): every own-soil order's effect is read back on the following ticks
-    rows.extend(check_effects(state, tools, plan, lease, now)?);
+    let effects = check_effects(state, tools, plan, lease, now)?;
+    state.oblige.due_again(&open, &effects, now);
+    rows.extend(effects);
     rows.extend(state.oblige.watch_soil(plan, &open, &soil_wars, now));
     for r in &rows {
         state.issues.record_measure(r);
