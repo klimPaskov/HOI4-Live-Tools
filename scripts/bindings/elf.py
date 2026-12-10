@@ -182,10 +182,18 @@ class ELF:
         _eh, pos = _read_encoded(d, pos, ptr_enc, base_va + (pos - base_off), base_va)
         count, pos = _read_encoded(d, pos, cnt_enc, base_va + (pos - base_off), base_va)
         out = []
+        self.fde_ranges = {}
         for _ in range(count):
             loc, pos = _read_encoded(d, pos, tab_enc, base_va + (pos - base_off), base_va)
-            _fde, pos = _read_encoded(d, pos, tab_enc, base_va + (pos - base_off), base_va)
+            fde, pos = _read_encoded(d, pos, tab_enc, base_va + (pos - base_off), base_va)
             out.append(loc)
+            # the FDE's own pc_begin (pcrel sdata4, the GCC default) must equal the table entry; then pc_range is
+            # the function's exact length (cold parts split off by the compiler have their own FDE)
+            fo = self.file_offset(fde)
+            if fo is not None and fo + 16 <= len(d):
+                begin = fde + 8 + struct.unpack_from("<i", d, fo + 8)[0]
+                if begin == loc:
+                    self.fde_ranges[loc] = struct.unpack_from("<I", d, fo + 12)[0]
         return out
 
     def _read_plt(self, data, dynsyms):

@@ -307,7 +307,8 @@ def load(path):
         import elf
         return elf.ELF(data, path)
     if data[:2] == b"MZ":
-        raise FormatError("PE images are not supported by stage 1 yet (see BINDINGS-CROSS-OS design note)")
+        import pe
+        return pe.PE(data, path)
     m = MachO(data, path)
     if m.chained_fixups:
         raise FormatError("chained-fixup images store encoded pointers; stage 1 needs a fixup decoder first")
