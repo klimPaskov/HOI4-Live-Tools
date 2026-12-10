@@ -1266,6 +1266,14 @@ pub(super) fn officer_call(
                     .find(|s| s["view"] == json!(view) && s["index"] == json!(k))
                     .map(|s| s["taken"] == json!(true))
                     .unwrap_or(false);
+                // C12 (live c9: 64 picks of air:0, each Diverged with the slot taken before and after): a slot that
+                // already shows a spirit is refused before the click; the executor reads the slot instead
+                if before_taken {
+                    return Err(refuse(
+                        "slot_taken",
+                        format!("The officer corps slot {view}:{k} already holds a spirit"),
+                    ));
+                }
                 // the branch's experience against the price the window shows (every cost
                 // modifier applied): a pick the pool cannot pay is refused before the click with
                 // both numbers (g92b, 27 Nov 2026: Political Loyalty clicked three times, each
@@ -1309,21 +1317,8 @@ pub(super) fn officer_call(
             leave(process, keys);
             result
         }),
-        settle: Box::new(|_, seen| {
-            Ok(match seen {
-                // A pick holds when the slot shows a spirit it did not show before.
-                Some(v) if v.get("taken_after").is_some() => {
-                    if v["taken_after"] == json!(true) && v["taken_before"] != json!(true) {
-                        Outcome::Reached(json!({"tool": "officer_corps", "seen": v}))
-                    } else {
-                        Outcome::Diverged(json!({"tool": "officer_corps", "seen": v}))
-                    }
-                }
-                // Listing changes nothing: whatever it saw is its result.
-                Some(v) => Outcome::Reached(json!({"tool": "officer_corps", "seen": v})),
-                None => Outcome::Unobservable,
-            })
-        }),
+        // C12: the verdict is super::readback::officer_corps (replay-tested with the recorded readbacks)
+        settle: Box::new(|_, seen| Ok(super::readback::officer_corps(seen.cloned()))),
     };
     ui_action::run(job, id, token, process, keys, guard, authority, actions)
 }

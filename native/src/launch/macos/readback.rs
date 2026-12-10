@@ -1,0 +1,125 @@
+//! Class C12 (10 Dec 2026): the readback verdicts of the affairs tools as pure functions, so that a readback which
+//! disagrees with the action is reported not applied (Unchanged -> NotApplied) or diverged, never Verified. The
+//! replay tests below hold readbacks recorded in live runs (c9/live game-actions receipts, values only).
+use super::journal::Outcome;
+use serde_json::{json, Value};
+
+/// hoi4_politics_choose through the module (a law): the idea active = Reached; inside the settle window = Unknown;
+/// the replaced law still active (or none was replaced) = Unchanged; else Diverged (the slot holds a third idea).
+pub(super) fn politics_law(
+    active: &[&str],
+    idea: &str,
+    replaced: Option<&str>,
+    early: bool,
+) -> Outcome {
+    let detail = json!({"active_ideas": active, "replaced": replaced});
+    if active.contains(&idea) {
+        Outcome::Reached(detail)
+    } else if early {
+        Outcome::Unknown
+    } else if replaced.is_none_or(|old| active.contains(&old)) {
+        Outcome::Unchanged(detail)
+    } else {
+        Outcome::Diverged(detail)
+    }
+}
+
+/// hoi4_politics_choose by the UI: the idea held in a slot = Reached; the slot as before = Unchanged; else Diverged.
+pub(super) fn politics_slot(current: Value, held_in_slot: Value, before: &Value) -> Outcome {
+    let reached = !held_in_slot.is_null();
+    let same = &current == before;
+    let detail = json!({"current": current, "held_in_slot": held_in_slot});
+    if reached {
+        Outcome::Reached(detail)
+    } else if same {
+        Outcome::Unchanged(detail)
+    } else {
+        Outcome::Diverged(detail)
+    }
+}
+
+/// hoi4_officer_corps: a pick holds when the slot shows a spirit it did not show before; a listing (no taken_after)
+/// changes nothing and is its own result; nothing seen = Unobservable (Unconfirmed, never Verified).
+pub(super) fn officer_corps(seen: Option<Value>) -> Outcome {
+    match seen {
+        Some(v) if v.get("taken_after").is_some() => {
+            if v["taken_after"] == json!(true) && v["taken_before"] != json!(true) {
+                Outcome::Reached(json!({"tool": "officer_corps", "seen": v}))
+            } else {
+                Outcome::Diverged(json!({"tool": "officer_corps", "seen": v}))
+            }
+        }
+        Some(v) => Outcome::Reached(json!({"tool": "officer_corps", "seen": v})),
+        None => Outcome::Unobservable,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn verified(o: &Outcome) -> bool {
+        matches!(o, Outcome::Reached(_))
+    }
+
+    #[test]
+    fn c12_replay_recorded_politics_readbacks_are_never_verified() {
+        // live c9 (69 receipts: 37 NotApplied, 27 Diverged): GER_hjalmar_schacht asked, slot 3 shows
+        // GER_franz_seldte, the idea held in no slot
+        let before = json!("GER_franz_seldte");
+        let o = politics_slot(json!("GER_franz_seldte"), Value::Null, &before);
+        assert!(matches!(o, Outcome::Unchanged(_)));
+        let o = politics_slot(json!("GER_fritz_todt"), Value::Null, &before);
+        assert!(matches!(o, Outcome::Diverged(_)));
+        assert!(verified(&politics_slot(json!("x"), json!(3), &before)));
+        // s81b: a law read back inside the settle window is not yet a verdict; after it, the old law still active is
+        // not applied, a third law diverged
+        let act = ["limited_exports", "partial_economic_mobilisation"];
+        assert!(matches!(
+            politics_law(
+                &act,
+                "service_by_requirement",
+                Some("limited_exports"),
+                true
+            ),
+            Outcome::Unknown
+        ));
+        assert!(matches!(
+            politics_law(
+                &act,
+                "service_by_requirement",
+                Some("limited_exports"),
+                false
+            ),
+            Outcome::Unchanged(_)
+        ));
+        assert!(matches!(
+            politics_law(
+                &act,
+                "service_by_requirement",
+                Some("volunteer_only"),
+                false
+            ),
+            Outcome::Diverged(_)
+        ));
+        assert!(verified(&politics_law(
+            &act,
+            "limited_exports",
+            None,
+            false
+        )));
+    }
+
+    #[test]
+    fn c12_replay_recorded_officer_corps_readbacks_are_never_verified() {
+        // live c9 (64 receipts, all Diverged): air:0 Independent Air Force, the slot taken before and after
+        let taken = json!({"slot": "air:0", "spirit": "Independent Air Force", "taken_before": true,
+            "taken_after": true, "verification": "gui_only"});
+        assert!(matches!(officer_corps(Some(taken)), Outcome::Diverged(_)));
+        let missed = json!({"slot": "army:1", "taken_before": false, "taken_after": false});
+        assert!(matches!(officer_corps(Some(missed)), Outcome::Diverged(_)));
+        assert!(matches!(officer_corps(None), Outcome::Unobservable));
+        let picked = json!({"slot": "army:1", "taken_before": false, "taken_after": true});
+        assert!(verified(&officer_corps(Some(picked))));
+    }
+}

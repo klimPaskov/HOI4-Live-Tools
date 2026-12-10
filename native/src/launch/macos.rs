@@ -52,6 +52,7 @@ mod operation_act;
 mod paradrop;
 mod railway;
 mod reach;
+mod readback;
 pub use answer_samples::{answer_sample, ANSWER_SAMPLES};
 mod volunteers;
 // Internal prospective click opener; no tool/configuration registration.
@@ -11271,33 +11272,23 @@ impl MacClock {
                     // the own active ideas: the law active = Reached; the replaced one still active = Unchanged
                     let own = ui::read(process, inproc_politics::active)?;
                     let keys_now: Vec<&str> = own.iter().map(|(_, k)| k.as_str()).collect();
-                    let detail = json!({"active_ideas":keys_now,"replaced":law_before});
                     let early = ipc_posted
                         .get()
                         .is_some_and(|t| t.elapsed() < inproc::IPC_SETTLE);
-                    return Ok(if keys_now.contains(&idea) {
-                        journal::Outcome::Reached(detail)
-                    } else if early {
-                        journal::Outcome::Unknown
-                    } else if law_before
-                        .as_deref()
-                        .is_none_or(|old| keys_now.contains(&old))
-                    {
-                        journal::Outcome::Unchanged(detail)
-                    } else {
-                        journal::Outcome::Diverged(detail)
-                    });
+                    return Ok(readback::politics_law(
+                        &keys_now,
+                        idea,
+                        law_before.as_deref(),
+                        early,
+                    ));
                 }
                 let now = politics::current(process, category, index)?;
                 let held = politics::holder(process, category, idea)?;
-                let detail = json!({"current":now,"held_in_slot":held});
-                Ok(if held.is_some() {
-                    journal::Outcome::Reached(detail)
-                } else if now == before {
-                    journal::Outcome::Unchanged(detail)
-                } else {
-                    journal::Outcome::Diverged(detail)
-                })
+                Ok(readback::politics_slot(
+                    json!(now),
+                    json!(held),
+                    &json!(before),
+                ))
             };
             let mut law_reply = None;
             let mut dispatch = || {
