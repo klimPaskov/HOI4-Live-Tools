@@ -174,6 +174,87 @@ fn stage_dir(plan_path: &Path) -> PathBuf {
         .join("stage")
 }
 
+/// The stage writer's heartbeat (RUN/stage/writer.json, rewritten every few seconds by
+/// `python -m hoi4_live.planner.stage RUN --watch`, also while it waits on a model).
+pub const WRITER_FILE: &str = "writer.json";
+/// A heartbeat older than this (wall seconds) is a dead writer.
+pub const WRITER_STALE_SECS: u64 = 120;
+/// The state key of a re-planning readiness failure already told (cleared when it is ready).
+const UNREADY_TOLD: &str = "replan:unready";
+
+/// Why re-planning cannot work in this run, if it cannot (pure but for the heartbeat's age): only
+/// a campaign is judged (a test plan re-plans by hand); then continuous planning must be on, the
+/// plan file known, and the stage writer's heartbeat fresh (live zwo1-3, 10 Dec 2026: 116 revise
+/// duties each said "player woken (planning off)" and nothing named the cause once).
+pub(super) fn unready(plan: &Value, plan_path: Option<&Path>) -> Option<String> {
+    let (kind, _) = crate::session_mode::of_plan(Some(plan));
+    if kind != crate::session_mode::Kind::Campaign {
+        return None;
+    }
+    if config(plan).is_none() {
+        return Some(
+            "continuous planning is off in this campaign plan (continuous.enabled is not true): \
+             the plan is never revised while the game runs"
+                .into(),
+        );
+    }
+    let Some(path) = plan_path else {
+        return Some("no plan file: no stage can be requested".into());
+    };
+    let beat = stage_dir(path).join(WRITER_FILE);
+    let age = std::fs::metadata(&beat)
+        .and_then(|m| m.modified())
+        .ok()
+        .and_then(|t| std::time::SystemTime::now().duration_since(t).ok())
+        .map(|d| d.as_secs());
+    match age {
+        Some(a) if a <= WRITER_STALE_SECS => None,
+        Some(a) => Some(format!(
+            "the stage writer is dead (its heartbeat {} is {a} s old): no stage request is \
+             answered; restart python -m hoi4_live.planner.stage RUN --watch",
+            beat.display()
+        )),
+        None => Some(format!(
+            "the stage writer is not running (no heartbeat {}): no stage request is answered; \
+             start python -m hoi4_live.planner.stage RUN --watch",
+            beat.display()
+        )),
+    }
+}
+
+/// ONE loud readiness failure for re-planning: a wake and a feed row the first time [`unready`]
+/// names a cause, none again while the same cause stands; ready again clears it. Returns the
+/// cause.
+pub(super) fn unready_told(
+    state: &mut State,
+    plan: &Value,
+    plan_path: Option<&Path>,
+    now: GameHour,
+) -> Option<String> {
+    let Some(why) = unready(plan, plan_path) else {
+        state.done.remove(UNREADY_TOLD);
+        return None;
+    };
+    if !state.done.contains_key(UNREADY_TOLD) {
+        state.done.insert(UNREADY_TOLD.into(), now);
+        crate::watch::feed().note(
+            "replanning_unready",
+            true,
+            json!({"why": why.clone(), "game_hour": now}),
+        );
+        wake(
+            state,
+            "stage",
+            "replanning_unready".into(),
+            format!(
+                "RE-PLANNING IS NOT READY: {why}. Revise duties of this run are told here once."
+            ),
+            json!({"why": why.clone()}),
+        );
+    }
+    Some(why)
+}
+
 fn file(dir: &Path, kind: &str, n: u64) -> PathBuf {
     dir.join(format!("{kind}-{n}.json"))
 }
@@ -604,6 +685,53 @@ mod tests {
 
     fn read(path: &Path) -> Value {
         serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap()
+    }
+
+    /// Re-planning's readiness (coordinator 9, 10 Dec): a campaign without continuous planning, or
+    /// with no or a dead stage writer, is named once; a test plan is not judged; ready clears it.
+    #[test]
+    fn replanning_unready_is_named_once_by_its_cause() {
+        let dir = run_dir("unready");
+        let path = write_plan(&dir, &json!({}));
+        let off = json!({});
+        assert!(unready(&off, Some(&path))
+            .unwrap()
+            .contains("continuous planning is off"));
+        assert_eq!(
+            unready(&json!({"_validator": {"mode": "test"}}), Some(&path)),
+            None
+        );
+        let on = json!({"continuous": {"enabled": true}});
+        assert!(unready(&on, Some(&path)).unwrap().contains("not running"));
+        std::fs::create_dir_all(dir.join("stage")).unwrap();
+        let beat = dir.join("stage").join(WRITER_FILE);
+        std::fs::write(&beat, "{}").unwrap();
+        assert_eq!(unready(&on, Some(&path)), None);
+        let old =
+            std::time::SystemTime::now() - std::time::Duration::from_secs(WRITER_STALE_SECS + 60);
+        std::fs::File::options()
+            .write(true)
+            .open(&beat)
+            .unwrap()
+            .set_modified(old)
+            .unwrap();
+        assert!(unready(&on, Some(&path)).unwrap().contains("dead"));
+        let mut state = State::default();
+        for h in 0..5 {
+            assert!(unready_told(&mut state, &off, Some(&path), h).is_some());
+        }
+        let wakes = |s: &State| {
+            s.gave_up
+                .iter()
+                .filter(|w| w["reason"] == json!("replanning_unready"))
+                .count()
+        };
+        assert_eq!(wakes(&state), 1);
+        std::fs::write(&beat, "{}").unwrap();
+        assert_eq!(unready_told(&mut state, &on, Some(&path), 6), None);
+        assert!(unready_told(&mut state, &off, Some(&path), 7).is_some());
+        assert_eq!(wakes(&state), 2);
+        std::fs::remove_dir_all(&dir).ok();
     }
 
     #[test]

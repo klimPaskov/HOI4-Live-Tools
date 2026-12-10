@@ -447,6 +447,29 @@ class Writer:
         return None
 
 
+WRITER_FILE = "writer.json"  # the runtime's readiness check (native/src/plan_stage.rs WRITER_FILE) reads its age
+
+
+def beat(run):
+    """The watching writer's heartbeat: RUN/stage/writer.json rewritten every POLL_SECONDS from a daemon
+    thread, so a model call in progress still shows the writer alive; it stops when the process ends."""
+    import threading
+
+    def loop():
+        path = os.path.join(run, "stage", WRITER_FILE)
+        while os.path.isdir(run):
+            try:
+                os.makedirs(os.path.dirname(path), exist_ok=True)
+                with open(path + ".tmp", "w", encoding="utf-8") as f:
+                    json.dump({"pid": os.getpid(), "at": time.time()}, f)
+                os.replace(path + ".tmp", path)
+            except OSError:
+                pass
+            time.sleep(POLL_SECONDS)
+
+    threading.Thread(target=loop, daemon=True).start()
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("run")
@@ -464,6 +487,8 @@ def main(argv=None):
     proposer = FileProposer(args.patch, "Stage from %s.\n" % os.path.basename(args.patch)) if args.patch \
         else ModelProposer(tools_dir, args.provider, args.timeout)
     writer = Writer(args.run, proposer, tools)
+    if args.watch:
+        beat(args.run)
     while True:
         writer.once()
         if not args.watch or not os.path.isdir(args.run):

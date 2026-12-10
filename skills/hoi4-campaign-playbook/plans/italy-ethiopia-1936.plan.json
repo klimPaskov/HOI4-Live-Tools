@@ -54,6 +54,7 @@
     ]
   },
   "active": true,
+  "continuous": {"enabled": true},
   "auto_events": true,
   "wait_events_days": 0,
   "event_options": {
