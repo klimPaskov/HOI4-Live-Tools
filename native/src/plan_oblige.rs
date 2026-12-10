@@ -72,11 +72,21 @@ pub(super) const SOIL_CLASSES: [&str; 2] = ["own_state_enemy_held", "threatened_
 
 /// A duty's rank among the duties due in one tick: by severity, then the default table's order
 /// (a losing attack's stop, own soil, an empty front), then the other classes.
+/// A missed checkpoint of the plan (its date passed with its conditions unmet: a war not
+/// declared, a capital not taken) leads the classes the table does not name: it is the plan's own
+/// deadline, the others are the monitor's findings (J2c, 10 Dec 2026: cp_declared missed and the
+/// wake's head was province_overstacked and air_away_from_front).
+const CHECKPOINT_CLASS: &str = "checkpoint_missed";
+
 fn rank(class: &str, severity: &str) -> (u8, usize) {
     let table = DEFAULT_CHAINS
         .iter()
         .position(|(k, _)| class.starts_with(k))
-        .unwrap_or(DEFAULT_CHAINS.len());
+        .unwrap_or(if class.starts_with(CHECKPOINT_CLASS) {
+            DEFAULT_CHAINS.len()
+        } else {
+            DEFAULT_CHAINS.len() + 1
+        });
     let sev = match severity {
         "high" => 0,
         "medium" => 1,
@@ -3551,6 +3561,28 @@ mod tests {
         by_urgency(&mut due, &Value::Null);
         let ids: Vec<&str> = due.iter().map(|d| d.id.as_str()).collect();
         assert_eq!(ids, ["A", "C", "E", "D", "B", "F"]);
+    }
+
+    /// J2c (10 Dec): the missed checkpoint of the declarations leads the monitor's findings of
+    /// the same severity in the wake (it was behind four overstacked provinces and an air row).
+    #[test]
+    fn a_missed_checkpoint_leads_the_monitors_findings() {
+        let duty = |id: &str, class: &str| Duty {
+            id: id.into(),
+            class: class.into(),
+            responder: "lane:war".into(),
+            step: 0,
+            evidence: json!({"key": format!("{class}:x"), "severity": "high"}),
+        };
+        let mut due = vec![
+            duty("I0004", "province_overstacked"),
+            duty("I0033", "air_away_from_front"),
+            duty("I0081", "checkpoint_missed"),
+            duty("I0090", "own_state_enemy_held"),
+        ];
+        by_urgency(&mut due, &Value::Null);
+        let ids: Vec<&str> = due.iter().map(|d| d.id.as_str()).collect();
+        assert_eq!(ids, ["I0090", "I0081", "I0004", "I0033"]);
     }
 
     /// responders.json (c9 round 4) is what the tick runs: for every class it lists, an issue of

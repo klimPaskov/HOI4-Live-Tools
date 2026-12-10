@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- The analytics store is read, not only written:
+  - The post-mortem compares the run's own series (factories by kind, divisions, stability, war support) with
+    the plan's checkpoints and the AI baseline file. It writes where the run was behind, by how much, and from
+    when to FINDINGS.json and POSTMORTEM.md. It also writes the run's military and naval IC per day as an
+    IC Graphs file (`icgraphs.txt`).
+  - The lookback digest has a section on the measures earlier runs were behind on.
+  - The stage packet carries the run's own factory, military IC and division series by month, and its
+    shortfalls so far.
+  - Each read is counted in `RUN/analytics_reads.jsonl`.
 - Lessons are admitted by measurement:
   - The monitor measures the classes the executor does not gauge: an order on the issue's subject passed and the
     issue was resolved within three game days counts as improved; still there after three days, or lost, counts

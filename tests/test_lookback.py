@@ -282,8 +282,9 @@ class RequestsCarryTheLedger(unittest.TestCase):
 
     def test_a_plan_request_carries_it(self):
         from strategist import strategize
-        path = strategize.write_lookback(self.run, {"tag": "XXA"})
-        with open(path, encoding="utf-8") as fh:
+        out = strategize.write_lookback(self.run, {"tag": "XXA"})
+        self.assertEqual(out["runs"], 3)
+        with open(out["path"], encoding="utf-8") as fh:
             text = fh.read()
         self.assertIn("# Lookback: XXA (3 earlier runs", text)       # the run being planned is not one of them
         with open(os.path.join(ROOT, "skills", "hoi4-strategist", "prompts", "strategist.md"), encoding="utf-8") as fh:
@@ -291,7 +292,7 @@ class RequestsCarryTheLedger(unittest.TestCase):
         # strategize() writes it right after RUN/blocked-levers.md, before any model runs
         with open(strategize.__file__, encoding="utf-8") as fh:
             src = fh.read()
-        self.assertLess(src.index("write_blocked_levers(run_dir)\n"), src.index("write_lookback(run_dir, spec)"))
+        self.assertLess(src.index("write_blocked_levers(run_dir)\n"), src.index("write_lookback(run_dir, spec, "))
 
     def test_a_stage_request_carries_it_with_the_war_value(self):
         _write(os.path.join(self.run, war_value.FILE),
@@ -352,3 +353,34 @@ class WarValueTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class AnalyticsMeasureTest(unittest.TestCase):
+    """Coordinator 23:42: a planning lesson (the construction switch date, the factory checkpoints) is admitted on
+    the analytics measure: the runs' own series against the AI baseline and the plan's checkpoints."""
+
+    def test_a_planning_lesson_is_admitted_on_the_runs_behind_records(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            runs, store = world(tmp)
+            # r0 behind the AI on civilian factories, r1 met it (a held run's report in the learned store),
+            # r2 behind in its own post-mortem
+            def rec(behind):
+                return {"lines": ["x"], "series_read": 8, "due": {"ind.factories.civ|ai_baseline": 3},
+                        "behind": [{"metric": "ind.factories.civ", "source": "ai_baseline:XXA-1936",
+                                    "date": "1938.10.01", "want": 88, "have": 72, "gap": -16}] if behind else [],
+                        "from": {}}
+            _write(os.path.join(store, lookback.BEHIND_DIR, "r0.json"), rec(True))
+            _write(os.path.join(store, lookback.BEHIND_DIR, "r1.json"), rec(False))
+            _write(os.path.join(runs, "r2.postmortem", "FINDINGS.json"), {"behind": rec(True)})
+            _write(os.path.join(store, "lessons", "switch.json"),
+                   dict(lesson("switch", "economy_behind:ind.factories.civ|ai_baseline", "failed"),
+                        scope="country:XXA"))
+            _write(os.path.join(store, "lessons", "unmeasured.json"),
+                   dict(lesson("unmeasured", "economy_behind:ind.factories.mil|ai_baseline", "failed"),
+                        scope="country:XXA"))
+            led = lookback.build("XXA", [runs], store)
+            text = "\n".join(led["sections"]["lessons"])
+            self.assertIn("switch (failed; economy_behind:ind.factories.civ|ai_baseline improved in 1 of 3 measured "
+                          "by the analytics)", text)
+            self.assertNotIn("unmeasured", text)
+            self.assertIn("below the AI baseline in 2 of 3 measured runs", "\n".join(led["sections"]["behind"]))

@@ -62,14 +62,19 @@ def main(argv=None):
     ap.add_argument("--run", required=True)
     ap.add_argument("--call-cmd", required=True)
     ap.add_argument("--dry-run", action="store_true", help="report only; do not patch plan.json")
+    ap.add_argument("--snapshot", help="a stored start snapshot (collect_start_snapshot.py): cut the plan to its date")
+    ap.add_argument("--cut", action="store_true", help="cut the plan to the game's date from live reads when no "
+                                                       "--snapshot is given")
     args = ap.parse_args(argv)
     try:
-        report = run(os.path.abspath(args.run), Caller(args.call_cmd), dry_run=args.dry_run)
+        report = run(os.path.abspath(args.run), Caller(args.call_cmd), dry_run=args.dry_run,
+                     snapshot=args.snapshot, cut=True if (args.cut or args.snapshot) else None)
     except (RuntimeError, ValueError, OSError, subprocess.TimeoutExpired) as e:
         print(json.dumps({"ok": False, "error": str(e)}))
         return 1
     print(json.dumps({"ok": report["ok"], "patched": len(report["patched"]), "unresolved": len(report["unresolved"]),
-                      "research_not_yet_available": len(report["research"]["not_yet_available"])}))
+                      "research_not_yet_available": len(report["research"]["not_yet_available"]),
+                      "cut": (report.get("cut") or {}).get("counts")}))
     return 0 if report["ok"] else 2
 
 

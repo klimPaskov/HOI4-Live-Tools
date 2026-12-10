@@ -109,6 +109,17 @@
    ]
   },
   {
+   "class": "CAssignRailwayGunToOrdersGroup",
+   "rtti": "30CAssignRailwayGunToOrdersGroup",
+   "type_id_known": 19870,
+   "ops": [
+    "typed_land.railgun_assign"
+   ],
+   "tools": [
+    "command:typed_land.railgun_assign"
+   ]
+  },
+  {
    "class": "CAssignToArmyGroupCommand",
    "rtti": "25CAssignToArmyGroupCommand",
    "type_id_known": 14470,
@@ -562,6 +573,17 @@
    ]
   },
   {
+   "class": "CRailwayGunManualOrderCommand",
+   "rtti": "29CRailwayGunManualOrderCommand",
+   "type_id_known": 19872,
+   "ops": [
+    "typed_land.railgun_order"
+   ],
+   "tools": [
+    "command:typed_land.railgun_order"
+   ]
+  },
+  {
    "class": "CRemoveConstructionCommand",
    "rtti": "26CRemoveConstructionCommand",
    "type_id_known": 13088,
@@ -939,6 +961,17 @@
    ],
    "tools": [
     "command:air.transfer"
+   ]
+  },
+  {
+   "class": "CStrategicRedeploymentCommand",
+   "rtti": "29CStrategicRedeploymentCommand",
+   "type_id_known": 13753,
+   "ops": [
+    "typed_land.redeploy"
+   ],
+   "tools": [
+    "command:typed_land.redeploy"
    ]
   },
   {

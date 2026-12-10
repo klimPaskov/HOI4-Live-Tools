@@ -267,6 +267,7 @@ int main(int argc, char **argv) {
         else if (!strcmp(argv[a], "raids_prio")) got = t.st2.raids.prio_off;
         else if (!strncmp(argv[a], "typed_rb:", 9)) { const typed_rb *r = typed_find(&t.st2.typed, argv[a] + 9); got = r && r->ok ? ((uint64_t)r->width << 16) | r->disp : 0; }
         /* ---- seat T3 */
+        else if (!strcmp(argv[a], "land_abilities")) got = t.st2.land.ab_ok ? ((uint64_t)t.st2.land.ab_cnt_off << 16) | t.st2.land.ab_data_off : 0;
         /* seat T3, 10 Dec: the typed_land read-backs (land_facts) */
         else if (!strcmp(argv[a], "land_ok")) { got = ((uint64_t)t.st2.land.scorched_ok << 12) | ((uint64_t)t.st2.land.tactic_ok << 8) |
                                                        ((uint64_t)t.st2.land.leader_ok << 4) | (uint64_t)t.st2.land.db_ok;
@@ -274,6 +275,7 @@ int main(int argc, char **argv) {
         else if (!strcmp(argv[a], "land_offs")) got = ((uint64_t)t.st2.land.sc_data_off << 48) | ((uint64_t)t.st2.land.tactic_off << 32) |
                                                      ((uint64_t)t.st2.land.leader_tactic_off << 16) | t.st2.land.name_off;
         else if (!strcmp(argv[a], "land_db")) got = t.st2.land.db_glob;
+        else if (!strcmp(argv[a], "land_null")) got = t.st2.land.null_glob;
         /* ---- seat T2 */
         else if (!strncmp(argv[a], "navair_rb:", 10)) { const typed_rb *r = navair_find(&t.st2.navair, argv[a] + 10); got = r && r->ok ? ((uint64_t)r->width << 16) | r->disp : 0; } /* seat T2 */
         /* ---- end of the seat keys */

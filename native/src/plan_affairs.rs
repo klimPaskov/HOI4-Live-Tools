@@ -1693,7 +1693,13 @@ pub fn declaration_near(
         if state
             .done
             .contains_key(&dip_key(item, "declare_war", &target))
-            || !super::plan_operation::awaiting_war_on(state, plan, &target)
+        {
+            continue;
+        }
+        // a declaration whose plan-bounded wait is over is due whether its operation prepared
+        // or not (J2c: op_west never read ready, so nothing counted the declaration as due)
+        if !super::plan_operation::awaiting_war_on(state, plan, &target)
+            && !wait_over(state, plan, item, &target, now + ahead)
         {
             continue;
         }
@@ -1726,7 +1732,8 @@ pub fn declarations_due(
             || state
                 .done
                 .contains_key(&dip_key(item, "declare_war", &target))
-            || !super::plan_operation::awaiting_war_on(state, plan, &target)
+            || (!super::plan_operation::awaiting_war_on(state, plan, &target)
+                && !wait_over(state, plan, item, &target, now))
         {
             continue;
         }
@@ -1735,6 +1742,35 @@ pub fn declarations_due(
         }
     }
     out
+}
+
+/// Whether a declaration's plan-bounded wait for its unprepared operation is over at `at` (see
+/// [`declare_wait_window`]): it is due then whatever its operation reads.
+fn wait_over(state: &State, plan: &Value, item: &Value, target: &str, at: GameHour) -> bool {
+    let key = dip_key(item, "declare_war", target);
+    let first = state
+        .done
+        .get(&format!("declwait:{key}"))
+        .copied()
+        .unwrap_or(at);
+    let Some(day) = planned_day(item) else {
+        return false;
+    };
+    at >= day && at >= declare_wait_window(state, plan, item, target, first).1
+}
+
+/// A dated declaration of war whose plan-bounded wait is over and that is not sent: the tick's
+/// declaration block opens for it even though no operation reads prepared (J2c: the war lane's
+/// operation work took the ticks from 05.10 and the declaration step first ran on 05.12.03).
+pub fn declaration_overdue(state: &State, plan: &Value, now: GameHour) -> bool {
+    list(plan, "diplomacy").iter().any(|item| {
+        let target = dip_target(item);
+        dip_action(text(&item["action"])).as_deref() == Some("declare_war")
+            && !state
+                .done
+                .contains_key(&dip_key(item, "declare_war", &target))
+            && wait_over(state, plan, item, &target, now)
+    })
 }
 
 /// Forgets every remembered `declaration_near` answer: the next call judges again.
@@ -1927,15 +1963,17 @@ fn diplomacy_items(
             let held = opening_holds_by_ops(state, tools, plan, &target, now);
             if !held.is_empty() {
                 let first = *state.done.entry(format!("declwait:{key}")).or_insert(now);
-                if now - first < OP_DECLARE_WAIT {
+                let (start, end, by) = declare_wait_window(state, plan, item, &target, first);
+                if now < end {
                     waits.push(format!(
-                        "{label}: the opening waits for {} ({} of {} days waited), declared together",
+                        "{label}: the opening waits for {} ({} of {} days waited, {by}), declared together",
                         held.join("; "),
-                        (now - first) / DAY,
-                        OP_DECLARE_WAIT / DAY
+                        (now - start) / DAY,
+                        (end - start) / DAY
                     ));
                     continue;
                 }
+                wait_ended(state, plan, now, &key, &target, &held.join("; "), &by);
             }
         }
         if let Some(max) = item["world_tension_max"].as_f64() {
@@ -1969,7 +2007,8 @@ fn diplomacy_items(
                 .collect::<Vec<_>>();
             if !behind.is_empty() {
                 let first = *state.done.entry(format!("declwait:{key}")).or_insert(now);
-                if now - first < OP_DECLARE_WAIT {
+                let (_, end, _) = declare_wait_window(state, plan, item, &target, first);
+                if now < end {
                     waits.push(format!(
                         "{label}: waits for the opening's other declarations ({}), declared together",
                         behind.join(", ")
@@ -2118,6 +2157,91 @@ fn condition_empty(when: &Value) -> bool {
 /// The operations still preparing against the opening's members whose war is still to be
 /// declared, each with what holds it (its short army notes): empty when none holds. Each such
 /// operation is marked due (its secondary steps stop holding the war).
+/// THE DECLARATION'S WAIT HAS THE PLAN'S BOUND (coordinator 9, 10 Dec; J2c France leg on -zz:
+/// the plan's opening "may hold all three up to 3 days" (op_west planning_gate max_wait_days 3,
+/// checkpoint cp_declared by 1940.5.13) and the executor held Luxembourg, Holland and Belgium from
+/// 05.12 on its own ten days, past the leg's end). The window: from the declaration's own day
+/// (its `when` date; else the first hold), for the shortest wait an operation of the opening
+/// names (`planning_gate.max_wait_days`, `max_wait_days`), else OP_DECLARE_WAIT; and never past
+/// a checkpoint that wants the war with the target by its date. (start, end, what bounds it).
+fn declare_wait_window(
+    state: &State,
+    plan: &Value,
+    item: &Value,
+    target: &str,
+    first: GameHour,
+) -> (GameHour, GameHour, String) {
+    let start = planned_day(item).map_or(first, |d| d.min(first));
+    let mut members: Vec<String> = opening_members(plan, target).into_iter().collect();
+    members.push(target.to_string());
+    let named = list(plan, "operations")
+        .iter()
+        .filter(|op| strings(op, "enemies").iter().any(|e| members.contains(e)))
+        .filter_map(|op| {
+            let days = op["planning_gate"]["max_wait_days"]
+                .as_i64()
+                .or_else(|| op["max_wait_days"].as_i64())?;
+            Some((days.max(0) * DAY, text(&op["id"]).to_string()))
+        })
+        .min();
+    let (mut end, mut by) = match named {
+        Some((wait, op)) => (
+            start + wait,
+            format!("the plan's bound: {op} waits {} days", wait / DAY),
+        ),
+        None => (
+            start + OP_DECLARE_WAIT,
+            format!("at most {} days", OP_DECLARE_WAIT / DAY),
+        ),
+    };
+    let want = format!("at_war_with:{target}");
+    for c in list(plan, "checkpoints") {
+        let wants = c["must"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .any(|m| m.as_str().is_some_and(|m| m.trim() == want));
+        let Some(due) = c["by"].as_str().and_then(super::date_hour) else {
+            continue;
+        };
+        if wants && due < end {
+            end = due.max(start);
+            by = format!("checkpoint {} wants the war by its date", text(&c["id"]));
+        }
+    }
+    let _ = state;
+    (start, end, by)
+}
+
+/// The bounded wait is over: the declaration goes out with what stands, and the player is told
+/// ONCE, by name, what it did not wait for.
+fn wait_ended(
+    state: &mut State,
+    plan: &Value,
+    now: GameHour,
+    key: &str,
+    target: &str,
+    held: &str,
+    by: &str,
+) {
+    let told = format!("declwaitover:{key}");
+    if state.done.contains_key(&told) {
+        return;
+    }
+    state.done.insert(told, now);
+    wake(
+        state,
+        plan,
+        now,
+        29,
+        &format!("declaration_wait_over:{key}"),
+        format!(
+            "the declaration on {target} waited its bound ({by}): it goes out now with what stands, not waiting for {held}"
+        ),
+        json!({"target": target, "held": held, "bound": by}),
+    );
+}
+
 fn opening_holds_by_ops(
     state: &mut State,
     tools: &dyn Tools,
@@ -6861,6 +6985,65 @@ mod tests {
             .map(|(_, a)| text(&a["country"]).to_string())
             .collect();
         assert_eq!(sent, vec!["HOL", "BEL", "LUX"], "{out}");
+    }
+
+    /// J2c (coordinator 9, 10 Dec; the France leg on -zz, plan-1211-cont): the declarations on
+    /// Luxembourg, Holland and Belgium (`when` date >= 1940.5.10) were held by op_west's prepare
+    /// from 05.12.03 for the executor's own ten days, though the plan bounds the opening's wait at
+    /// 3 days (planning_gate max_wait_days 3) and wants the wars by 1940.5.13 (cp_declared). The
+    /// wait keeps the plan's bound: still held on 05.12.03, all three go out in one pass on
+    /// 05.13, and the player is told once what they did not wait for.
+    #[test]
+    fn j2c_the_openings_wait_keeps_the_plans_bound_then_declares_with_what_stands() {
+        let row = |id: &str, t: &str| {
+            json!({"id": id, "operation": "op_west", "action": "declare", "target": t,
+                "when": "date >= 1940.5.10", "justify_days": 0, "accept_widening": true})
+        };
+        let plan = json!({
+            "operations": [{"id": "op_west", "enemies": ["LUX", "HOL", "BEL", "FRA"],
+                "planning_gate": {"share": 0.9, "cap": 0.3, "max_wait_days": 3}}],
+            "diplomacy": [row("dip_declare_lux", "LUX"), row("dip_declare_hol", "HOL"),
+                row("dip_declare_bel", "BEL")],
+            "checkpoints": [{"id": "cp_declared", "by": "1940.5.13",
+                "must": ["at_war_with:LUX", "at_war_with:HOL", "at_war_with:BEL"],
+                "else": "contingency:C_declaration_late"}]});
+        let tools = fake(vec![
+            ("hoi4_diplomacy", declare_rows(true)),
+            (
+                "hoi4_war_risk",
+                json!({"country": "HOL", "would_join": [], "borders_not_held": []}),
+            ),
+        ]);
+        let mut state = State::default();
+        state.done.insert("op:op_west:prep".into(), 1);
+        let held = date_hour("1940.5.12").unwrap() + 3;
+        // the tick's declaration block: closed inside the bound, open once it is over, though
+        // op_west never reads prepared (the J2c declaration step first ran on 05.12.03)
+        assert!(!declaration_overdue(&state, &plan, held));
+        assert!(!declaration_near(&mut state, &tools, &plan, held, 0));
+        let out = declare_due_step(&mut state, &tools, &plan, "l", held).unwrap();
+        assert!(actions(&tools).is_empty(), "{out:?}");
+        let due = date_hour("1940.5.13").unwrap();
+        assert!(declaration_overdue(&state, &plan, due));
+        declaration_near_forget(&mut state);
+        assert!(declaration_near(&mut state, &tools, &plan, due, 0));
+        declaration_near_forget(&mut state);
+        state.pcache = None;
+        state.bad.clear();
+        let out = declare_due_step(&mut state, &tools, &plan, "l", due).unwrap();
+        let mut sent: Vec<String> = actions(&tools)
+            .iter()
+            .map(|(_, a)| text(&a["country"]).to_string())
+            .collect();
+        sent.sort();
+        assert_eq!(sent, vec!["BEL", "HOL", "LUX"], "{out:?}");
+        let told = state
+            .affairs
+            .alarms
+            .iter()
+            .filter(|a| text(&a["reason"]).starts_with("declaration_wait_over:"))
+            .count();
+        assert_eq!(told, 1, "{:?}", state.affairs.alarms);
     }
 
     #[test]
