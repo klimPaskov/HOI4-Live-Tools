@@ -335,9 +335,8 @@ the player decides strategy:
   leaves behind: an empty border state is walked into. A guard faces only enemy-held land that
   borders its post or lies within `guard_reach` (70 map units, about two states); a guard with
   no enemy beside it stands ready and draws its line the day a neighbour is at war with it.
-- An own state an enemy takes draws the nearest fighting army off its axis at once. A state the
-  enemy holds whole is retaken with a front, an offensive and an execute order without a planning
-  wait; only inside a state the enemy holds part of does the army go province by province.
+- An own state an enemy takes is answered at once by the own-soil step (section 5d), before
+  any axis or operation order.
 - The war step runs right after events (`"first": false` puts it back after construction): a
   game day passes in about 2.5 s at speed 3.
 - `"armies": {"states": [550, 559], "generals": [...], "consolidate": false}`: armies are made
@@ -487,6 +486,50 @@ province that fed nothing. Land with no supply at all (no hub or port in reach) 
 that must cross it; strike across it quickly with few divisions and keep the rest on fed land.
 Garrisons for taken victory points and guards for one's own colonies behind an advance are open.
 Treat the numbers above as defaults to check, not tuned values.
+
+## 5d. Own soil: what the runner does and what the player decides
+
+Evidence for each line is named in brackets (W = the work folder of the macOS lane).
+
+- **Answered at once, by default.** A lost own state gets an order in the first tick that sees
+  it. The runner acts first and wakes the player with what it did; a duty never waits on a
+  reader. [W/c9/live/RESULTS.md, windows 17 (w17b); F28]
+- **One operation per lost group.** Adjacent lost states are one group and get one answer:
+  a strike sized from the enemy the game counts there (and from what the battle can take, plus
+  a reserve to rotate), not one army thrown in per tick. A group with no enemy counted gets
+  named detachments, never a whole army. [F26, F34, F43; w18b, w20b1]
+- **Force counts only if it can reach.** Divisions are counted for a strike only when the reach
+  read (or the province graph) says they can get there; each army keeps on its own front what
+  the enemy facing it needs (the holding rule), and gives the rest. [F36; w19b, w20b1]
+- **Each army attacks from its own side.** A strike stages on the provinces its own divisions
+  reach over our ground, never through the target. [F50; w24e1, w27e]
+- **Contain while you strike.** Every own state beside the lost ground keeps divisions standing
+  on its provinces that touch the enemy, as many as the enemy there can send. When the force is
+  short, spread one a state before any state gets a second, the most valuable first. [D15a, F49,
+  next 1b; w26e1, w28r1-r3: the empty neighbour was lost while the strike ran]
+- **Standing orders take divisions back.** An area defence re-assigns its army's divisions once
+  a game day, so a hold or a narrow front does not keep them. Strike and screen divisions come
+  first from armies without one; those from an area-defence army are detached into a temporary
+  army for that lost state and come home by a detach when it is ours again. [F55, F61, D17;
+  w27b, w27e]
+- **The operation owns its states.** While an own-soil operation runs, no other lane or plan
+  operation draws a front, an offensive or an area defence onto its states, and no army-wide order
+  reaches an army whose divisions strike. [F38, F40, F45, next 1a; w20b1, w24l1]
+- **Strike on.** When the target is ours again the same divisions go on to the next lost state of
+  the group in that tick. [F46, F51; w26l1]
+- **Ask for air, say why when none can come.** A strike borrows lower-priority wings over its
+  target and rebases a wing that is out of range. When no base reaches, that is one finding with
+  the nearest base and its distance, not a repeated order. [F44, L1; w24l1, w24e1]
+- **A position beyond restoring is one decision.** When everything the armies can give past what
+  their fronts keep cannot retake all lost groups, or a whole attack window retook nothing, the
+  force goes to the capital's group first, then the groups on the capital's land, and the rest
+  are held without small attacks. The player gets one wake with the numbers: states lost, enemy
+  counted, needed, can give, kept. The player decides then (more force, another front, peace),
+  not the runner again. [Item 4; W/c9/live/w24c: many small detachments, nothing retaken in ten
+  days]
+- **The player's part.** An own-soil wake says what was done and why. Override it only with
+  something the runner cannot see, such as a diplomatic way out, a new army from production or a
+  naval landing. Never re-issue the same order by hand.
 
 ## 6. Principles (any war)
 
