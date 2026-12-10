@@ -3578,7 +3578,8 @@ impl State {
         let result = tools.call(name, &args);
         self.last_answer = match &result {
             Err(e) => json!({"code": e.code, "data": e.data}),
-            Ok(body) => json!({"receipt": body["receipt"], "unassigned": body["unassigned"]}),
+            Ok(body) => json!({"receipt": body["receipt"], "unassigned": body["unassigned"],
+                "reach": body["reach"]}),
         };
         match result {
             Err(e) if e.code == "action_uncertain" => Err(e),
@@ -8042,9 +8043,54 @@ fn strike_air(
                 ),
             ));
         }
+        // L1 air (coordinator 9, 06:53; w26l1: close air support over 188 answered
+        // action_not_applied, 0 wings changed, no base in range): a mission whose last answer's
+        // reach block said no wing reaches the region and no base would is not posted again for
+        // a game day: the no-base finding stands instead
+        let key = (target, mission.to_string());
+        if state
+            .oblige
+            .air_no_base
+            .get(&key)
+            .is_some_and(|at| state.last_hour.saturating_sub(*at) < DAY)
+        {
+            out.push((
+                "finding",
+                format!("air {mission} over {target}: no base in range (its last answer's reach); not posted"),
+            ));
+            continue;
+        }
         let names: Vec<&String> = wings.iter().map(|(n, _)| n).collect();
         let args = json!({"wings": names, "mission": mission, "state_id": target});
         let (ok, w) = state.act(tools, lease, "hoi4_air_mission", args.clone(), "as")?;
+        let reach = [
+            &state.last_answer["reach"],
+            &state.last_answer["data"]["reach"],
+            &state.last_answer["data"],
+        ]
+        .into_iter()
+        .find(|r| r["in_range"].is_array())
+        .cloned()
+        .unwrap_or(Value::Null);
+        let unreached = reach["in_range"].as_array().is_some_and(Vec::is_empty)
+            && list(&reach, "rebase_to").is_empty();
+        if unreached && text(&state.last_answer["code"]) != "region_out_of_range" {
+            state.oblige.air_no_base.insert(key, state.last_hour);
+            out.push((
+                "finding",
+                format!(
+                    "air {mission} over {target}: no base in range ({}): {}; the wings stay on \
+                     what they were doing",
+                    air_none_why(&reach),
+                    if ok {
+                        format!("answered {w}")
+                    } else {
+                        format!("refused: {w}")
+                    }
+                ),
+            ));
+            continue;
+        }
         if ok {
             borrowed.extend(lent);
             out.push(("air_support", format!("air {mission} over {target}: {w}")));

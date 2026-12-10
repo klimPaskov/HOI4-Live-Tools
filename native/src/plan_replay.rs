@@ -4646,6 +4646,74 @@ mod gate {
         );
     }
 
+    /// L1 AIR (coordinator 9, 06:53; w26l1: close air support over 188 answered
+    /// action_not_applied with 0 wings changed, no base in range): the mission answer's reach
+    /// block is read: no wing in range and no base to rebase to is the no-base finding (with
+    /// the bases read), and the same mission over the same state is not posted again within a
+    /// game day (here a second ask of the strike's air step).
+    #[test]
+    fn l1_an_air_mission_no_base_reaches_is_a_finding_and_not_posted_again() {
+        let (mut m, _, _) = ticks_filled(
+            W18B,
+            &|m: &mut Moment| {
+                w18_setup(m);
+                m.plan["obliged"]["staging_hours"] = Value::Null;
+                m.plan["obliged"]["size_by_battle"] = Value::Null;
+                day(m, W18B, "w20b1_d1");
+                let r = read_json(&fixture(W18B, "day/w20b1_reach_763.json"));
+                m.tools
+                    .reads
+                    .push(("hoi4_reach".into(), json!({"state_id": 763}), r));
+                m.tools.reads.push((
+                    "hoi4_air".into(),
+                    json!({}),
+                    json!({"wings": [
+                        {"wing": "Jagd 1", "aircraft_type": "fighter_equipment_1", "aircraft": 80}]}),
+                ));
+                let reach = json!({"region_id": 37, "in_range": [], "out_of_range": ["Jagd 1"],
+                    "range_unknown": [], "rebase_to": [], "rebase_none": "no_base_in_range",
+                    "bases_read": 9, "nearest_bases": [{"state_id": 5, "nearest_km": 782.0,
+                        "full_cover_km": 900.0, "free": 100}]});
+                m.tools.refuse.borrow_mut().insert(
+                    "hoi4_air_mission".into(),
+                    (0..4)
+                        .map(|_| {
+                            Error::new("action_not_applied", "0 wings changed")
+                                .with_data(json!({"changed": 0, "reach": reach.clone()}))
+                        })
+                        .collect(),
+                );
+            },
+            0,
+            LIVE_L0D_EVERY,
+        );
+        // the strike's air step asked once; a later ask over the same state (a sequel's)
+        for s in m.state.oblige.staged.values_mut() {
+            s.air = false;
+        }
+        for _ in 0..2 {
+            m.now += LIVE_L0D_EVERY;
+            m.ticks(0, LIVE_L0D_EVERY);
+        }
+        let asks = m
+            .tools
+            .sent("hoi4_air_mission")
+            .iter()
+            .filter(|a| a["mission"] == json!("air_superiority"))
+            .count();
+        let found: Vec<String> = m
+            .outcomes()
+            .iter()
+            .map(|r| text(&r["effect"]).to_string())
+            .filter(|e| e.contains("air_superiority over 763: no base in range"))
+            .collect();
+        assert!(
+            asks == 1 && !found.is_empty() && found[0].contains("no_base_in_range"),
+            "asks {asks}; {found:?}\n{}",
+            m.acts_said()
+        );
+    }
+
     /// D15a (coordinator 9, 05:26; bed L3: two enemy divisions walked from 61 into empty 62,
     /// which was then lost): in the strike decision's tick each own state bordering the lost
     /// group that holds no division of ours (59 and 62) gets a screen sent onto its province

@@ -387,6 +387,9 @@ pub(super) struct Oblige {
     /// F59: each running strike's state whose unreadiness woke the player, and when (one wake a
     /// strike; a new strike on the state wakes again)
     pub(super) unready_woke: HashMap<i64, GameHour>,
+    /// L1 air (coordinator 9, 06:53): each (target state, mission) whose mission answer's
+    /// reach said no named wing reaches it and no base would: the finding said, and when
+    pub(super) air_no_base: HashMap<(i64, String), GameHour>,
     /// F53: each lost state whose strike's readiness was last judged, and when
     pub(super) ready_said: HashMap<i64, GameHour>,
     /// L1 sequel: each strike state that is ours again and its strike's (army, division), for
