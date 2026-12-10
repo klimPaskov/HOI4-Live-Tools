@@ -2749,7 +2749,20 @@ impl State {
             && ["army", "source", "target"]
                 .iter()
                 .any(|k| self.inv_owned.contains_key(text(&args[*k])));
-        if !self.op_acting && !landing_own {
+        // F51 (w24e2: a freed strike division's join refused owned_by_operation, the army being
+        // op_poland's): an own-soil strike, its sequel and its screens outrank a plan
+        // operation's ownership (D11: own soil first); the operation has them back when the
+        // chain ends (their lost state is ours again)
+        let own_soil_chain = name == "hoi4_army_move" && {
+            let ids = strings(&args, "divisions");
+            !ids.is_empty()
+                && ids.iter().all(|d| {
+                    self.oblige.strikers.contains_key(d.as_str())
+                        || self.oblige.screens.contains_key(d.as_str())
+                        || self.oblige.garrison.contains_key(d.as_str())
+                })
+        };
+        if !self.op_acting && !landing_own && !own_soil_chain {
             if let Some(why) = plan_operation::guard(&self.op_owned, name, &mut args) {
                 self.last_ok = Some(false);
                 return Ok((false, why));
@@ -2788,6 +2801,45 @@ impl State {
         if self.war_active && NO_MOUSE_IN_WAR.contains(&name) {
             if let Some(object) = args.as_object_mut() {
                 object.entry("no_mouse").or_insert(json!(true));
+            }
+        }
+        // D15b (coordinator 9, 05:26; bed L3: divisions an army's standing area defence recalled
+        // were moved again every tick): a division its standing order recalled is moved onto
+        // the same province once more at most
+        let named_move: Option<(String, Vec<String>, i64, i64)> = (name == "hoi4_army_move")
+            .then(|| {
+                Some((
+                    args["army"].as_str()?.to_string(),
+                    strings(&args, "divisions"),
+                    args["province_id"].as_i64()?,
+                    args["state_id"].as_i64().unwrap_or(0),
+                ))
+            })
+            .flatten()
+            .filter(|m| !m.1.is_empty());
+        if let Some((_, ids, p, _)) = &named_move {
+            let spent: Vec<&String> = ids
+                .iter()
+                .filter(|d| {
+                    self.oblige
+                        .sent_to
+                        .get(d.as_str())
+                        .is_some_and(|t| t.province == *p && t.reported && t.resent)
+                })
+                .collect();
+            if !spent.is_empty() {
+                let left: Vec<&String> = ids.iter().filter(|d| !spent.contains(d)).collect();
+                if left.is_empty() {
+                    let why = format!("recalled: every named division ({}) was recalled by its standing order and already sent again once onto {p}; the move is not sent", ids.len());
+                    eprintln!(
+                        "[move_held] {}",
+                        json!({"tool": name, "tag": tag, "army": args["army"], "why": why})
+                    );
+                    self.last_ok = Some(false);
+                    self.last_answer = json!({"code": "recalled"});
+                    return Ok((false, why));
+                }
+                args["divisions"] = json!(left);
             }
         }
         let signature = format!("{name} {args}");
@@ -3006,6 +3058,27 @@ impl State {
             if moves_divisions(name) {
                 self.took.retain(|_, at| *at == clock);
                 self.took.insert(signature.clone(), clock);
+            }
+            // D15b: where each named division was sent (its effect watched by `watch_recalls`)
+            if let Some((army, ids, p, st)) = &named_move {
+                let sent_now: Vec<String> = strings(&args, "divisions");
+                for id in ids
+                    .iter()
+                    .filter(|d| sent_now.is_empty() || sent_now.contains(d))
+                {
+                    let t = self.oblige.sent_to.entry(id.clone()).or_default();
+                    if t.province == *p && t.at > 0 {
+                        t.resent = true;
+                    } else {
+                        *t = plan_oblige::SentTo {
+                            army: army.clone(),
+                            province: *p,
+                            state: *st,
+                            at: clock,
+                            ..Default::default()
+                        };
+                    }
+                }
             }
             // the last order of this tool the game took: a lane's due rows count their idle
             // days from it (plan_omissions `lanes_due`)
@@ -6387,6 +6460,8 @@ const STAGING_PAYS_HOURS: f64 = 24.0;
 /// F43: the mean organisation and supply (fractions) under which a strike is a finding with a
 /// wake (the plan's `obliged.strike_min_organisation`, `obliged.strike_min_supply`).
 const STRIKE_MIN_ORGANISATION: f64 = 0.4;
+/// D15b: game hours a sent division may come no nearer before its standing order is named
+const RECALL_HOURS: GameHour = 24;
 const STRIKE_MIN_SUPPLY: f64 = 0.25;
 
 /// F43: every own division's province now against the one it was last seen on: a change is a
@@ -6417,6 +6492,509 @@ fn track_marches(state: &mut State, tools: &dyn Tools, now: GameHour) {
         }
     }
     state.oblige.march_paces.retain(|(at, _)| now - at <= 48);
+}
+
+/// F53 (w24l1: the strike stood at 11 to 13 % supply for ten days and no finding or wake was
+/// written: the readiness was judged only in the tick that committed divisions, inside a line
+/// cut at 400 characters): once a game day while a strike runs, its divisions' mean
+/// organisation and supply (`plan_oblige::readiness`: the army state's [current, maximum], else
+/// organisation_ratio; supply_ratio, else supply_percent) are judged; under
+/// `obliged.strike_min_organisation` / `strike_min_supply` (0.4 / 0.25) a row of its own
+/// (`strike_unready`) and a wake naming what would change it. Returns the rows.
+fn watch_readiness(
+    state: &mut State,
+    tools: &dyn Tools,
+    plan: &Value,
+    now: GameHour,
+) -> Vec<Value> {
+    let mut by: BTreeMap<i64, Vec<String>> = BTreeMap::new();
+    for (d, t) in &state.oblige.strikers {
+        by.entry(*t).or_default().push(d.clone());
+    }
+    by.retain(|t, _| {
+        state
+            .oblige
+            .ready_said
+            .get(t)
+            .is_none_or(|at| now - at >= 24)
+    });
+    if by.is_empty() {
+        return Vec::new();
+    }
+    let supply = tools
+        .call("hoi4_supply", &json!({"summary": false}))
+        .unwrap_or(Value::Null);
+    let army_state = tools
+        .call("hoi4_army_state", &json!({}))
+        .unwrap_or(Value::Null);
+    let ready = plan_oblige::readiness(&supply, &army_state);
+    let min_org = plan["obliged"]["strike_min_organisation"]
+        .as_f64()
+        .unwrap_or(STRIKE_MIN_ORGANISATION);
+    let min_sup = plan["obliged"]["strike_min_supply"]
+        .as_f64()
+        .unwrap_or(STRIKE_MIN_SUPPLY);
+    let mut out = Vec::new();
+    for (t, ids) in by {
+        let mean = |k: usize| {
+            let v: Vec<f64> = ids
+                .iter()
+                .filter_map(|d| ready.get(d))
+                .filter_map(|r| if k == 0 { r.0 } else { r.1 })
+                .collect();
+            (!v.is_empty()).then(|| v.iter().sum::<f64>() / v.len() as f64)
+        };
+        let (org, sup) = (mean(0), mean(1));
+        if org.is_none() && sup.is_none() {
+            continue;
+        }
+        state.oblige.ready_said.insert(t, now);
+        let low_org = org.is_some_and(|o| o < min_org);
+        let low_sup = sup.is_some_and(|x| x < min_sup);
+        if !(low_org || low_sup) {
+            continue;
+        }
+        let pct =
+            |x: Option<f64>| x.map_or("unread".to_string(), |v| format!("{:.0} %", v * 100.0));
+        let mut why = Vec::new();
+        if low_sup {
+            why.push(format!("supply {} under {:.0} %: the provinces beside an enemy-held own state are cut from their supply (a pocket without a port or land route); retaking {t} restores it, and a railway or supply hub toward the front, more trucks or fewer divisions drawing on the same provinces raise it", pct(sup), min_sup * 100.0));
+        }
+        if low_org {
+            why.push(format!(
+                "organisation {} under {:.0} %: rotate fresh divisions in from the reserve",
+                pct(org),
+                min_org * 100.0
+            ));
+        }
+        let text_ = format!(
+            "finding: the strike on {t} stands at organisation {}, supply {} ({} divisions): {}",
+            pct(org),
+            pct(sup),
+            ids.len(),
+            why.join("; ")
+        );
+        state.gave_up.push(
+            json!({"code": "wake_player", "rule": "own_soil_strike_unready",
+            "reason": format!("obliged:strike_unready:{t}"), "message": text_.clone(),
+            "evidence": {"state": t, "organisation": org, "supply": sup, "divisions": ids.len(),
+                "min_organisation": min_org, "min_supply": min_sup, "hour": now}}),
+        );
+        out.push(
+            json!({"id": format!("effect:strike:{t}"), "class": plan_oblige::SOIL_CLASS,
+            "subject": format!("strike:{t}"), "hour": now, "step": 0, "responder": "lane:war",
+            "outcome": "strike_unready", "organisation": org, "supply": sup, "effect": text_}),
+        );
+    }
+    out
+}
+
+/// D15b STANDING ORDERS (coordinator 9, 05:26; bed L3: Armee West Nord's standing area defence
+/// 40 over [56, 57, 58, 909] walked the hand-moved strike divisions back, `moving_to` still the
+/// target and `plan_order` read 0): a strike, screen or sequel division (`Oblige.sent_to`, kept
+/// while its lost state is lost) that, out of combat, is farther from the province it was sent
+/// onto than the nearest it came, or no nearer for `obliged.recall_hours` (default 24) game
+/// hours, while its army holds a standing order (`hoi4_armies` `plan`), is the finding
+/// "recalled by standing order <id>" with its divisions, once; the move goes again at most once
+/// (`State::act`). The order is never cleared (it holds ground elsewhere). Returns the rows.
+fn watch_recalls(state: &mut State, tools: &dyn Tools, plan: &Value, now: GameHour) -> Vec<Value> {
+    let watched: Vec<String> = state
+        .oblige
+        .sent_to
+        .iter()
+        .filter(|(id, t)| {
+            !t.reported
+                && (state.oblige.strikers.contains_key(id.as_str())
+                    || state.oblige.screens.contains_key(id.as_str()))
+        })
+        .map(|(id, _)| id.clone())
+        .collect();
+    if watched.is_empty() {
+        return Vec::new();
+    }
+    let Ok(supply) = tools.call("hoi4_supply", &json!({"summary": false})) else {
+        return Vec::new();
+    };
+    let row_of: HashMap<&str, &Value> = list(&supply, "divisions")
+        .iter()
+        .filter_map(|d| Some((d["id"].as_str()?, d)))
+        .collect();
+    let mut states: Vec<i64> = watched
+        .iter()
+        .filter_map(|id| state.oblige.sent_to.get(id).map(|t| t.state))
+        .chain(
+            watched
+                .iter()
+                .filter_map(|id| row_of.get(id.as_str())?["state_id"].as_i64()),
+        )
+        .filter(|s| *s > 0)
+        .collect();
+    states.sort_unstable();
+    states.dedup();
+    let graph = tools
+        .call("hoi4_province_graph", &json!({"states": states}))
+        .unwrap_or(Value::Null);
+    let hours = plan["obliged"]["recall_hours"]
+        .as_f64()
+        .filter(|h| h.is_finite() && *h > 0.0)
+        .map_or(RECALL_HOURS, |h| h.ceil() as GameHour);
+    let mut steps_from: HashMap<i64, HashMap<i64, usize>> = HashMap::new();
+    let mut recalled: BTreeMap<String, Vec<(String, i64, i64, usize)>> = BTreeMap::new();
+    for id in &watched {
+        let Some(row) = row_of.get(id.as_str()) else {
+            continue;
+        };
+        let Some(t) = state.oblige.sent_to.get(id).cloned() else {
+            continue;
+        };
+        let Some(at) = row["province_id"].as_i64() else {
+            continue;
+        };
+        if row["in_combat"] == json!(true) || at == t.province {
+            if let Some(t) = state.oblige.sent_to.get_mut(id) {
+                if at == t.province {
+                    t.best = Some((0, now));
+                }
+            }
+            continue;
+        }
+        let steps = steps_from
+            .entry(t.province)
+            .or_insert_with(|| plan_oblige::province_steps(&graph, t.province, 64));
+        let Some(n) = steps.get(&at).copied() else {
+            continue;
+        };
+        let back = match t.best {
+            None => false,
+            Some((b, when)) => n > b || (n == b && now - when >= hours),
+        };
+        if let Some(e) = state.oblige.sent_to.get_mut(id) {
+            if e.best.is_none_or(|(b, _)| n < b) {
+                e.best = Some((n, now));
+            }
+        }
+        if back {
+            recalled
+                .entry(t.army.clone())
+                .or_default()
+                .push((id.clone(), t.province, at, n));
+        }
+    }
+    if recalled.is_empty() {
+        return Vec::new();
+    }
+    let roster = tools
+        .call("hoi4_armies", &json!({"threat": false}))
+        .unwrap_or(Value::Null);
+    let mut out = Vec::new();
+    for (army, divs) in recalled {
+        let Some(row) = list(&roster, "armies")
+            .iter()
+            .find(|r| text(&r["army"]) == army.as_str())
+            .cloned()
+        else {
+            continue;
+        };
+        let orders = list(&row, "plan");
+        if orders.is_empty() {
+            continue;
+        }
+        let mut by_order: BTreeMap<String, Vec<(String, i64, i64, usize)>> = BTreeMap::new();
+        for d in divs {
+            let st = row_of
+                .get(d.0.as_str())
+                .and_then(|r| r["state_id"].as_i64());
+            let order = orders
+                .iter()
+                .find(|o| strings(o, "division_ids").contains(&d.0))
+                .or_else(|| {
+                    orders
+                        .iter()
+                        .find(|o| st.is_some_and(|s| ints(&o["states"]).contains(&s)))
+                })
+                .or(orders.first())
+                .map(|o| o["id"].to_string())
+                .unwrap_or_default();
+            by_order.entry(order).or_default().push(d);
+        }
+        for (order, divs) in by_order {
+            for d in &divs {
+                if let Some(t) = state.oblige.sent_to.get_mut(&d.0) {
+                    t.reported = true;
+                }
+            }
+            let lost = divs
+                .iter()
+                .find_map(|d| {
+                    state
+                        .oblige
+                        .strikers
+                        .get(&d.0)
+                        .or_else(|| state.oblige.screens.get(&d.0))
+                        .copied()
+                })
+                .unwrap_or(0);
+            let ids: Vec<&String> = divs.iter().map(|d| &d.0).collect();
+            let places: Vec<String> = divs
+                .iter()
+                .map(|d| format!("{} onto {} now at {} ({} steps)", d.0, d.1, d.2, d.3))
+                .collect();
+            out.push(json!({"id": format!("effect:recall:{army}:{order}"),
+                "class": plan_oblige::SOIL_CLASS, "subject": format!("strike:{lost}"),
+                "hour": now, "step": 0, "responder": "lane:war",
+                "outcome": "recalled_by_standing_order", "army": army, "order": order,
+                "divisions": ids,
+                "effect": format!("recalled by standing order {order}: {ids:?} of {army} walked back by it ({}); the order is kept (it holds ground elsewhere), the move goes again once at most", places.join("; "))}));
+        }
+    }
+    out
+}
+
+/// D15a / F49 CONTAINMENT (coordinator 9, 05:26 and 05:58; bed L3: Poland broke out of 61
+/// into 62 at H+120 in both runs while the only cover was an area defence over [64, 62, 59];
+/// the reference held with two divisions standing ON 62's provinces touching 61): each own
+/// state bordering the lost `group` keeps named divisions standing on its own provinces that
+/// border the enemy-held ground (`aims`), from the first tick: as many as the enemy counted on
+/// the enemy provinces touching them (`hoi4_wars` enemy_divisions_by_province) times
+/// `obliged.hold_ratio` (default 1), at least `obliged.screen_per_state` (`per`, default 1).
+/// Divisions of ours standing on or marching onto those provinces (a strike attacking from
+/// them included) count; the rest is sent by `hoi4_army_move`, one division a province in turn (the province
+/// touching the most enemy first, then the one on the enemy's shortest way to the state's
+/// victory point), from the army nearest the state among those that can reach, out of what each
+/// gives after the strike took its share (each army's keep already left out). An area defence
+/// is not containment. When the force does not allow all, the states holding the most (victory
+/// points, then factories when the read carries them) come first and each one short is a
+/// finding with a wake. The divisions are recorded as screens (released when the lost state is
+/// ours again). Returns the said lines.
+#[allow(clippy::too_many_arguments)]
+fn screen_empty_states(
+    state: &mut State,
+    tools: &dyn Tools,
+    lease: &str,
+    plan: &Value,
+    lost: (i64, &[i64], &Value, &HashSet<i64>),
+    bordering: &HashSet<i64>,
+    per: usize,
+    gives: &HashMap<String, Vec<String>>,
+    aims: &HashMap<i64, Option<Vec<i64>>>,
+    supply: &Value,
+    r: &SoilReads<'_>,
+    now: GameHour,
+) -> Result<Vec<String>> {
+    let (target, group, graph, _own) = lost;
+    if per == 0 {
+        return Ok(Vec::new());
+    }
+    let ratio = plan["obliged"]["hold_ratio"]
+        .as_f64()
+        .filter(|h| h.is_finite() && *h >= 0.0)
+        .unwrap_or(1.0);
+    let enemy: HashSet<i64> = group
+        .iter()
+        .filter_map(|s| aims.get(s).cloned().flatten())
+        .flatten()
+        .collect();
+    // the enemy counted per enemy-held province of the group
+    let mut counted_at: HashMap<i64, f64> = HashMap::new();
+    for g in group {
+        if let Some(rows) = r.wars["enemy_divisions_by_province"][g.to_string()].as_object() {
+            for (p, n) in rows {
+                if let (Ok(p), Some(n)) = (p.parse::<i64>(), n.as_f64()) {
+                    counted_at.insert(p, n);
+                }
+            }
+        }
+    }
+    let rows_of: Vec<&Value> = list(graph, "provinces").iter().collect();
+    // each bordering own state's provinces touching the enemy-held ground, with the enemy on
+    // the provinces they touch
+    let edge_of = |st: i64| -> Vec<(i64, f64)> {
+        rows_of
+            .iter()
+            .filter(|r| r["state_id"].as_i64() == Some(st))
+            .filter_map(|r| {
+                let p = r["province"].as_i64()?;
+                let touch: Vec<i64> = list(r, "borders")
+                    .iter()
+                    .filter_map(|b| b["province"].as_i64())
+                    .filter(|q| enemy.contains(q))
+                    .collect();
+                (!touch.is_empty()).then(|| {
+                    (
+                        p,
+                        touch
+                            .iter()
+                            .map(|q| counted_at.get(q).copied().unwrap_or(0.0))
+                            .sum(),
+                    )
+                })
+            })
+            .collect()
+    };
+    let mut want: Vec<(f64, f64, i64, usize, Vec<i64>)> = Vec::new();
+    for st in bordering {
+        if group.contains(st) {
+            continue;
+        }
+        let edge = edge_of(*st);
+        if edge.is_empty() {
+            continue;
+        }
+        let edge_p: HashSet<i64> = edge.iter().map(|e| e.0).collect();
+        // enemy divisions that can step out into it (each enemy province counted once)
+        let mut touched: HashSet<i64> = HashSet::new();
+        for row in rows_of
+            .iter()
+            .filter(|r| r["province"].as_i64().is_some_and(|p| edge_p.contains(&p)))
+        {
+            touched.extend(
+                list(row, "borders")
+                    .iter()
+                    .filter_map(|b| b["province"].as_i64())
+                    .filter(|q| enemy.contains(q)),
+            );
+        }
+        let threat: f64 = touched
+            .iter()
+            .map(|q| counted_at.get(q).copied().unwrap_or(0.0))
+            .sum();
+        let need = ((threat * ratio).ceil() as usize).max(per);
+        // (a strike attacking from those provinces stands on them while it fights)
+        let have = list(supply, "divisions")
+            .iter()
+            .filter(|d| {
+                d["province_id"]
+                    .as_i64()
+                    .is_some_and(|p| edge_p.contains(&p))
+                    || d["moving_to"].as_i64().is_some_and(|p| edge_p.contains(&p))
+            })
+            .count();
+        if have >= need {
+            continue;
+        }
+        let row = tools
+            .call("hoi4_states", &json!({"query": st.to_string()}))
+            .ok()
+            .and_then(|b| {
+                list(&b, "states")
+                    .iter()
+                    .find(|x| x["state_id"].as_i64() == Some(*st))
+                    .cloned()
+            })
+            .unwrap_or(Value::Null);
+        let vps: Vec<(f64, i64)> = list(&row, "victory_points")
+            .iter()
+            .filter_map(|v| Some((v["value"].as_f64()?, v["province"].as_i64()?)))
+            .collect();
+        let value: f64 = vps.iter().map(|v| v.0).sum::<f64>() + 0.0;
+        let top = vps
+            .iter()
+            .max_by(|a, b| a.0.total_cmp(&b.0).then(b.1.cmp(&a.1)))
+            .map(|v| v.1);
+        let factories = ["factories", "civilian_factories", "military_factories"]
+            .iter()
+            .filter_map(|k| row[*k].as_f64())
+            .sum::<f64>()
+            + 0.0;
+        // the provinces in turn: the most enemy touching first, then the one on the enemy's
+        // shortest way to the victory point, then the lowest id
+        let steps = top
+            .map(|v| plan_oblige::province_steps(graph, v, 64))
+            .unwrap_or_default();
+        let mut order = edge.clone();
+        order.sort_by(|a, b| {
+            b.1.total_cmp(&a.1)
+                .then(
+                    steps
+                        .get(&a.0)
+                        .unwrap_or(&usize::MAX)
+                        .cmp(steps.get(&b.0).unwrap_or(&usize::MAX)),
+                )
+                .then(a.0.cmp(&b.0))
+        });
+        let _ = factories;
+        want.push((
+            value,
+            factories,
+            *st,
+            need - have,
+            order.iter().map(|e| e.0).collect(),
+        ));
+    }
+    if want.is_empty() {
+        return Ok(Vec::new());
+    }
+    want.sort_by(|a, b| {
+        b.0.total_cmp(&a.0)
+            .then(b.1.total_cmp(&a.1))
+            .then(a.2.cmp(&b.2))
+    });
+    let state_of_div: HashMap<&str, i64> = list(supply, "divisions")
+        .iter()
+        .filter_map(|d| Some((d["id"].as_str()?, d["state_id"].as_i64()?)))
+        .collect();
+    let mut said = Vec::new();
+    for (value, _, st, short, provinces) in want {
+        let at = r.pos.get(&st).copied();
+        let dist = |s: i64| match (at, r.pos.get(&s)) {
+            (Some((x, z)), Some((u, v))) => (x - u).hypot(z - v),
+            _ => f64::MAX,
+        };
+        // what each army still gives: not sent on the strike nor screening elsewhere, nearest
+        // to the state first
+        let mut pool: Vec<(f64, String, String)> = gives
+            .iter()
+            .flat_map(|(a, ids)| ids.iter().map(move |id| (a, id)))
+            .filter(|(_, id)| {
+                !state.oblige.garrison.contains_key(id.as_str())
+                    && !state.oblige.screens.contains_key(id.as_str())
+            })
+            .map(|(a, id)| {
+                let d = state_of_div.get(id.as_str()).map_or(f64::MAX, |s| dist(*s));
+                (d, a.clone(), id.clone())
+            })
+            .collect();
+        pool.sort_by(|x, y| x.0.total_cmp(&y.0).then(x.2.cmp(&y.2)));
+        let take: Vec<(String, String)> =
+            pool.into_iter().take(short).map(|x| (x.1, x.2)).collect();
+        // one division a province in turn, one order per army and province
+        let mut batches: BTreeMap<(String, i64), Vec<String>> = BTreeMap::new();
+        for (k, (a, id)) in take.iter().enumerate() {
+            let p = provinces[k % provinces.len()];
+            batches.entry((a.clone(), p)).or_default().push(id.clone());
+        }
+        let mut placed = 0usize;
+        for ((a, p), ids) in batches {
+            release_from_operation(state, &a, now);
+            let args = json!({"army": a, "state_id": st, "divisions": ids, "province_id": p});
+            let (ok, w) = state.act(tools, lease, "hoi4_army_move", args, "om")?;
+            if ok {
+                for id in &ids {
+                    state.oblige.screens.insert(id.clone(), target);
+                }
+                state.oblige.screened_into.insert(st, target);
+                placed += ids.len();
+            }
+            said.push(format!(
+                "screen {a} -> {p} of own state {st} beside the lost ground (victory points {value:.0}; {} division(s)): {ok} {w}",
+                ids.len()
+            ));
+        }
+        if placed < short {
+            let why = format!(
+                "own soil {target}: own state {st} borders the lost ground and its provinces touching it stand {} short of their screen (victory points {value:.0}): nothing more is left to give after the strike and each army's keep; the enemy can walk into it",
+                short - placed
+            );
+            state
+                .gave_up
+                .push(json!({"code": "wake_player", "rule": "own_soil_screen",
+                "reason": format!("obliged:screen:{st}"), "message": why.clone(),
+                "evidence": {"lost": target, "state": st, "victory_points": value,
+                    "short": short - placed, "hour": now}}));
+            said.push(format!("finding: {why}"));
+        }
+    }
+    Ok(said)
 }
 
 /// F40 (a): the farthest province steps (the `hoi4_reach` row's army distance, else its path's)
@@ -8767,12 +9345,32 @@ fn retake(
         {
             let mut wake = force_wake(now, &sg, counted, available, need, level, &[]);
             with_holding(&mut wake, &holding);
+            // D15a: a held contact is contained too
+            let screened = screen_empty_states(
+                state,
+                tools,
+                lease,
+                plan,
+                (target, &group, &graph, &own_ctrl),
+                &screens,
+                per,
+                &gives,
+                &aims,
+                &supply,
+                r,
+                now,
+            )?;
             let line = format!(
                 "own soil {target}: hold: {available:.0} division(s) can be given against \
                  {counted:.1} counted ({need:.0} needed; in contact {contact_total:.0}, can reach \
-                 {reach_total:.0} by {reach_source}): force wake {}: {}",
+                 {reach_total:.0} by {reach_source}): force wake {}: {}{}",
                 text(&wake["reason"]),
-                holding.join("; ")
+                holding.join("; "),
+                if screened.is_empty() {
+                    String::new()
+                } else {
+                    format!("; {}", screened.join("; "))
+                }
             );
             state.gave_up.push(wake);
             return Ok(Soil::Nothing(Some(line)));
@@ -9038,6 +9636,25 @@ fn retake(
                     }
                 }
             }
+            // D15a CONTAINMENT INTO AN EMPTY OWN STATE (coordinator 9, 05:26; bed L3: two enemy
+            // divisions walked from 61 into empty 62, which was lost): each own state bordering
+            // the lost group with no division of ours gets a screen sent in the same tick
+            // (said after the holding rule: the strike's own line first)
+            let screened = screen_empty_states(
+                state,
+                tools,
+                lease,
+                plan,
+                (target, &group, &graph, &own_ctrl),
+                &screens,
+                per,
+                &gives,
+                &aims,
+                &supply,
+                r,
+                now,
+            )?;
+            holding.extend(screened);
             // F40 (a): the staging window: the plan's `obliged.staging_hours`, else the reach
             // read's distance of the farthest army giving (province steps) plus one, times
             // `obliged.staging_hours_per_province`
@@ -10150,6 +10767,12 @@ fn issue_lanes_from(
     rows.extend(findings);
     // F43: every own division's march is watched (its pace measured)
     track_marches(state, tools, now);
+    // D15b: a strike, screen or sequel division its army's standing order walks back
+    let recalls = watch_recalls(state, tools, plan, now);
+    rows.extend(recalls);
+    // F53: a running strike's readiness, once a game day
+    let unready = watch_readiness(state, tools, plan, now);
+    rows.extend(unready);
     // F40 (a): the staging strikes attack when ready; their battles are counted
     let staged = stage_step(state, tools, plan, lease, now)?;
     state.oblige.due_again(&open, &staged, now);

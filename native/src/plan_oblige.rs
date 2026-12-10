@@ -139,6 +139,58 @@ pub(super) fn by_urgency(duties: &mut [Duty], wars: &Value) {
 const DEFAULT_HIGH_DAYS: i64 = 2;
 const DEFAULT_MEDIUM_DAYS: i64 = 7;
 
+/// D15b: where an own-soil order sent a named division and how near it came.
+#[derive(Clone, Debug, Default)]
+pub(super) struct SentTo {
+    pub(super) army: String,
+    pub(super) province: i64,
+    pub(super) state: i64,
+    pub(super) at: GameHour,
+    pub(super) best: Option<(usize, GameHour)>,
+    pub(super) resent: bool,
+    pub(super) reported: bool,
+}
+
+/// Province steps from `from` to every province of the graph read (borders, impassable left
+/// out), at most `limit` steps. Pure.
+pub(super) fn province_steps(graph: &Value, from: i64, limit: usize) -> HashMap<i64, usize> {
+    let mut nb: HashMap<i64, Vec<i64>> = HashMap::new();
+    for r in graph["provinces"].as_array().into_iter().flatten() {
+        let Some(p) = r["province"].as_i64() else {
+            continue;
+        };
+        for b in r["borders"].as_array().into_iter().flatten() {
+            if b["special"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .any(|x| x["kind"] == json!("impassable"))
+            {
+                continue;
+            }
+            if let Some(q) = b["province"].as_i64() {
+                nb.entry(p).or_default().push(q);
+                nb.entry(q).or_default().push(p);
+            }
+        }
+    }
+    let mut out: HashMap<i64, usize> = HashMap::from([(from, 0)]);
+    let mut queue = std::collections::VecDeque::from([from]);
+    while let Some(p) = queue.pop_front() {
+        let d = out[&p];
+        if d >= limit {
+            continue;
+        }
+        for q in nb.get(&p).into_iter().flatten() {
+            if !out.contains_key(q) {
+                out.insert(*q, d + 1);
+                queue.push_back(*q);
+            }
+        }
+    }
+    out
+}
+
 #[derive(Default)]
 pub(super) struct Oblige {
     /// issue id -> (game hour first seen open, responders already run, the game hour the next
@@ -226,6 +278,13 @@ pub(super) struct Oblige {
     /// CONTAINMENT: each division left as the screen of an own state bordering a lost one, and
     /// that lost state (until it is ours again)
     pub(super) screens: HashMap<String, i64>,
+    /// D15a: each empty own state a screen was sent into and the lost state it borders
+    pub(super) screened_into: HashMap<i64, i64>,
+    /// D15b: each named division moved by an own-soil order: (army, province, state, game hour
+    /// of the order, nearest province steps seen and when, sent again, recall reported)
+    pub(super) sent_to: HashMap<String, SentTo>,
+    /// F53: each lost state whose strike's readiness was last judged, and when
+    pub(super) ready_said: HashMap<i64, GameHour>,
     pub(super) march_paces: Vec<(GameHour, GameHour)>,
     /// F40 (a): the strikes staging on their entry provinces, by target state.
     pub(super) staged: HashMap<i64, Staging>,
@@ -1993,6 +2052,15 @@ impl Oblige {
             .retain(|_, g| g.iter().any(|s| lost.contains(s)));
         self.strikers.retain(|_, s| lost.contains(s));
         self.screens.retain(|_, s| lost.contains(s));
+        self.screened_into.retain(|_, s| lost.contains(s));
+        self.ready_said.retain(|s, _| lost.contains(s));
+        let keep: std::collections::HashSet<String> = self
+            .strikers
+            .keys()
+            .chain(self.screens.keys())
+            .cloned()
+            .collect();
+        self.sent_to.retain(|id, _| keep.contains(id));
         // F33: a detachment stays its own until its group is ours again (a lost group's) or its
         // hold ends (a threatened state's)
         let garrison = &self.garrison;
