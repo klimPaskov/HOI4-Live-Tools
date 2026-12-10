@@ -106,9 +106,26 @@ pub(super) fn locations(start: usize, now: usize) -> Verdict {
 /// timer started or entry gone, observed in the same attempt). Political
 /// power only rises on its own, so it cannot show "not taken" and is not
 /// compared for Unchanged beyond the fall that proves a spend.
-pub(super) fn decision(verified: bool, timer: bool, pp_before: i64, pp_now: i64) -> Verdict {
-    if verified || timer || pp_now < pp_before {
+///
+/// C12 (10 Dec 2026): a fall of political power proves the take only when it is at least the decision's own script
+/// cost (`cost_raw`, in the raw units political power is read in, less 1 % for rounding): any other spend in the
+/// window (an advisor, a law, a second decision) would otherwise verify a decision the game never took. With the cost
+/// unknown a fall alone is Unknown (read again; Unconfirmed at the window's end), never Reached.
+pub(super) fn decision(
+    verified: bool,
+    timer: bool,
+    pp_before: i64,
+    pp_now: i64,
+    cost_raw: Option<i64>,
+) -> Verdict {
+    let fall = pp_before - pp_now;
+    if verified || timer {
         Verdict::Reached
+    } else if fall > 0 {
+        match cost_raw {
+            Some(c) if c > 0 && fall * 100 >= c * 99 => Verdict::Reached,
+            _ => Verdict::Unknown,
+        }
     } else {
         Verdict::Unchanged
     }
@@ -661,11 +678,18 @@ mod tests {
     #[test]
     fn decision_political_power_income_is_drift() {
         // Income during the window raises PP; that alone is not "taken".
-        assert_eq!(decision(false, false, 100, 160), Verdict::Unchanged);
-        assert_eq!(decision(false, false, 100, 70), Verdict::Reached);
-        assert_eq!(decision(false, true, 100, 160), Verdict::Reached);
+        assert_eq!(
+            decision(false, false, 100, 160, Some(30)),
+            Verdict::Unchanged
+        );
+        assert_eq!(decision(false, false, 100, 70, Some(30)), Verdict::Reached);
+        assert_eq!(decision(false, true, 100, 160, None), Verdict::Reached);
         // Dispatch proved the take; later income must not turn it into NotApplied.
-        assert_eq!(decision(true, false, 100, 160), Verdict::Reached);
+        assert_eq!(decision(true, false, 100, 160, None), Verdict::Reached);
+        // C12: a smaller spend (an advisor of 10 hired in the window) is not this decision of 30
+        assert_eq!(decision(false, false, 100, 90, Some(30)), Verdict::Unknown);
+        // the cost unknown: a fall alone proves nothing
+        assert_eq!(decision(false, false, 100, 70, None), Verdict::Unknown);
     }
 
     #[test]

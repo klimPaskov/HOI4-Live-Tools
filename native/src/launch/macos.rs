@@ -52,6 +52,7 @@ mod operation_act;
 mod paradrop;
 mod railway;
 mod reach;
+mod readback;
 pub use answer_samples::{answer_sample, ANSWER_SAMPLES};
 mod volunteers;
 // Internal prospective click opener; no tool/configuration registration.
@@ -4487,21 +4488,15 @@ impl MacClock {
                     }
                     Some(index) => {
                         let line = &before[index];
-                        match now.iter().find(|l| l.handle == line.handle) {
-                            Some(l) if l.requested == factories => {
-                                journal::Outcome::Reached(detail)
-                            }
-                            Some(l) if l.requested == line.requested && ipc_early() => {
-                                journal::Outcome::Unknown
-                            }
-                            Some(l) if l.requested == line.requested => {
-                                journal::Outcome::Unchanged(detail)
-                            }
-                            Some(_) => journal::Outcome::Diverged(detail),
-                            // factories 0 removes the line.
-                            None if factories == 0 => journal::Outcome::Reached(detail),
-                            None => journal::Outcome::Unknown,
-                        }
+                        readback::line_factories(
+                            now.iter()
+                                .find(|l| l.handle == line.handle)
+                                .map(|l| l.requested),
+                            factories,
+                            line.requested,
+                            ipc_early(),
+                            detail,
+                        )
                     }
                 })
             };
@@ -8023,13 +8018,13 @@ impl MacClock {
             let mut settle = || {
                 let (now, _) = read_now()?;
                 let detail = json!({"law":now,"wanted":law});
-                Ok(if now.as_deref() == Some(law) {
-                    journal::Outcome::Reached(detail)
-                } else if now == before {
-                    journal::Outcome::Unchanged(detail)
-                } else {
-                    journal::Outcome::Diverged(detail)
-                })
+                Ok(readback::setting(
+                    now.as_deref(),
+                    law,
+                    before.as_deref(),
+                    false,
+                    detail,
+                ))
             };
             let mut dispatch = || {
                 authority.authorize(token, &epoch)?;
@@ -8326,13 +8321,7 @@ impl MacClock {
                 let view = armies::armies(process)?;
                 let names = army_and_group_names(&view);
                 let body = json!({"army":army,"name":new_name});
-                Ok(if names.iter().any(|n| n == new_name) {
-                    journal::Outcome::Reached(body)
-                } else if names.iter().any(|n| n == army) {
-                    journal::Outcome::Unchanged(body)
-                } else {
-                    journal::Outcome::Diverged(body)
-                })
+                Ok(readback::renamed(&names, army, new_name, body))
             };
             let mut units_reply = None;
             let mut dispatch = || {
@@ -8695,18 +8684,15 @@ impl MacClock {
             let mut settle = || {
                 let now = ui::read(process, |r, i| armies::commander(r, i, army))?;
                 let detail = json!({"army":army,"commander":now});
-                Ok(
-                    if now
-                        .as_deref()
-                        .is_some_and(|c| c.eq_ignore_ascii_case(general))
-                    {
-                        journal::Outcome::Reached(detail)
-                    } else if retry {
-                        journal::Outcome::Diverged(detail)
-                    } else {
-                        journal::Outcome::Unchanged(detail)
-                    },
-                )
+                // C12: the commander before is not kept here; a non-retry that is not the general reads as not
+                // applied (the old rule), so `before` is the value read now
+                Ok(readback::setting(
+                    now.as_deref(),
+                    general,
+                    now.as_deref(),
+                    retry,
+                    detail,
+                ))
             };
             let mut units_reply = None;
             let mut dispatch = || {
@@ -11157,8 +11143,15 @@ impl MacClock {
                         journal::Outcome::Diverged(detail)
                     }
                 } else {
-                    settle::decision(verified.get(), timer, pp_before as i64, pp as i64)
-                        .outcome(detail)
+                    settle::decision(
+                        verified.get(),
+                        timer,
+                        pp_before as i64,
+                        pp as i64,
+                        decisions::cost(process, key)
+                            .map(|c| (c * decisions::PP_UNITS).round() as i64),
+                    )
+                    .outcome(detail)
                 })
             };
             // engineer 76: the decision in process (family `decisions`): the panel's row gives the decision object
@@ -11271,33 +11264,23 @@ impl MacClock {
                     // the own active ideas: the law active = Reached; the replaced one still active = Unchanged
                     let own = ui::read(process, inproc_politics::active)?;
                     let keys_now: Vec<&str> = own.iter().map(|(_, k)| k.as_str()).collect();
-                    let detail = json!({"active_ideas":keys_now,"replaced":law_before});
                     let early = ipc_posted
                         .get()
                         .is_some_and(|t| t.elapsed() < inproc::IPC_SETTLE);
-                    return Ok(if keys_now.contains(&idea) {
-                        journal::Outcome::Reached(detail)
-                    } else if early {
-                        journal::Outcome::Unknown
-                    } else if law_before
-                        .as_deref()
-                        .is_none_or(|old| keys_now.contains(&old))
-                    {
-                        journal::Outcome::Unchanged(detail)
-                    } else {
-                        journal::Outcome::Diverged(detail)
-                    });
+                    return Ok(readback::politics_law(
+                        &keys_now,
+                        idea,
+                        law_before.as_deref(),
+                        early,
+                    ));
                 }
                 let now = politics::current(process, category, index)?;
                 let held = politics::holder(process, category, idea)?;
-                let detail = json!({"current":now,"held_in_slot":held});
-                Ok(if held.is_some() {
-                    journal::Outcome::Reached(detail)
-                } else if now == before {
-                    journal::Outcome::Unchanged(detail)
-                } else {
-                    journal::Outcome::Diverged(detail)
-                })
+                Ok(readback::politics_slot(
+                    json!(now),
+                    json!(held),
+                    &json!(before),
+                ))
             };
             let mut law_reply = None;
             let mut dispatch = || {
