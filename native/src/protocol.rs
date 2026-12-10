@@ -259,6 +259,12 @@ fn tools(commands: Option<&dyn Commands>) -> Value {
         .as_array_mut()
         .unwrap()
         .push(production_lines::control_snapshot::tool());
+    // the analytics reads, only when the runtime was given the interpreter
+    if let Some(extra) = crate::analytics_bridge::tool_list() {
+        if let Some(list) = value["tools"].as_array_mut() {
+            list.extend(extra);
+        }
+    }
     value["tools"]
         .as_array_mut()
         .unwrap()
@@ -1938,6 +1944,22 @@ impl Server {
             "tools/list" => Ok(tools(commands)),
             "tools/call" => {
                 let name = msg["params"]["name"].as_str().unwrap_or("");
+                // answered by the Python package, no game access; the role from the session (only a testing
+                // session may be other than player), never from an argument
+                if crate::analytics_bridge::is_analytics(name)
+                    && crate::analytics_bridge::tool_list().is_some()
+                {
+                    let plan = commands.and_then(|c| c.plan_path());
+                    let player_only = crate::session_mode::of(plan.as_deref()).kind
+                        != crate::session_mode::Kind::Testing;
+                    let v = crate::analytics_bridge::call(
+                        name,
+                        msg["params"].get("arguments").unwrap_or(&json!({})),
+                        player_only,
+                        plan.as_deref().and_then(std::path::Path::parent),
+                    );
+                    return Some(json!({"jsonrpc":"2.0","id":id,"result":v}));
+                }
                 let empty = json!({});
                 let mut args = msg["params"].get("arguments").unwrap_or(&empty).clone();
                 // the executor's own orders never come this way (they call Server::call): a

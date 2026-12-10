@@ -808,7 +808,8 @@ class ProxyTests(Folder):
         self.assertIn("hoi4_time", names)
         self.assertNotIn("hoi4_input_lease", names)
         shutil.rmtree(os.path.dirname(binary))
-        self.assertEqual([t["name"] for t in proxy.offline_tools(self.prefix)], ["hoi4_batch", "hoi4_run"])
+        self.assertEqual([t["name"] for t in proxy.offline_tools(self.prefix)],
+                         ["hoi4_batch", "hoi4_run", "hoi4_metrics", "hoi4_series", "hoi4_events_query"])
 
     def test_a_call_travels_over_the_private_endpoint_and_a_wrong_key_is_refused(self):
         s = SupervisorTests.supervisor(self)
