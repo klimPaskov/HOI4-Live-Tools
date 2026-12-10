@@ -359,6 +359,7 @@ class _Timelines(object):
 
 
 RUNTIME_BINARY = "hoi4-live-native"
+RUNTIME_RECORD = "runtime.json"
 
 
 def _origin_save(run_dir):
@@ -532,6 +533,17 @@ def import_run(conn, run_dir, label=None, registry=None):
             rsha, rsize = _sha_file(runtime)
             add_source("runtime", RUNTIME_BINARY, rsha, rsize)
             report["runtime_sha256"] = rsha
+        # the launcher's record of the binary BEFORE it re-signed its copy: {"name", "sha256"} in runtime.json
+        rec = None
+        try:
+            rec = _read_json(os.path.join(run_dir, RUNTIME_RECORD))
+        except (ValueError, OSError):
+            rec = None
+        if isinstance(rec, dict) and isinstance(rec.get("name"), str) and isinstance(rec.get("sha256"), str) \
+                and re.match(r"^[0-9a-f]{64}$", rec["sha256"]):
+            add_source("runtime_unsigned", "bins/" + os.path.basename(rec["name"]), rec["sha256"],
+                       int(rec["bytes"]) if isinstance(rec.get("bytes"), int) else 0)
+            report["runtime_name"] = os.path.basename(rec["name"])
 
         metric_ids = {}
 
