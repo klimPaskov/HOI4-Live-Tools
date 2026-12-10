@@ -289,6 +289,7 @@ def freeze(run_dir, report):
         or meta.get("models"),
         "created": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
         "lint_summary": report.get("lint_summary"),
+        "lookback": {k: v for k, v in (report.get("lookback") or {}).items() if k != "path"} or None,
         "review": report.get("review"),
     })
     plan["_meta"] = meta
@@ -463,7 +464,7 @@ def strategize(args, runner=None):
     # The levers no tool carries yet, from the gap register: the strategist plans and reports them, never drops them.
     write_blocked_levers(run_dir)
     # What earlier runs of this country tried and what worked by measured effect (RUN/lookback.md, a page).
-    write_lookback(run_dir, spec)
+    report["lookback"] = write_lookback(run_dir, spec, getattr(args, "runs", None), getattr(args, "learned", None))
 
     # 1b. work pack (deterministic, cached): the facts every plan needs, the schema digest and the lint rules,
     # computed once by code so no model call spends turns fetching them (scripts/strategist/pack.py)
@@ -591,20 +592,34 @@ def write_blocked_levers(run_dir):
     return path
 
 
-def write_lookback(run_dir, spec):
+def write_lookback(run_dir, spec, runs=None, learned=None):
     """RUN/lookback.md: the lookback ledger for the run's country (hoi4_live/planner/lookback.py): the earlier runs'
-    measured effects, what the game did, admitted lessons, the owner's principles and the measured tool gaps. Returns
-    the path, or None when it cannot be built (the plan goes on without it)."""
+    measured effects, what the game did, admitted lessons, the owner's principles and the measured tool gaps.
+    The earlier runs are under `runs` (--runs, else HOI4_LIVE_RUNS, else the folder holding the run) and the lessons
+    in `learned` (--learned, else HOI4_LIVE_LEARNED, else learned/ beside the runs): a planning run kept apart from
+    the runs finds none without them. Returns {"path", "runs", "postmortems", "lessons_admitted", "roots", "store"}
+    plus "warning" when no earlier run was found; {"error"} when it cannot be built (the plan goes on)."""
     sys.path.insert(0, ROOT)
     try:
         from hoi4_live.planner import lookback
-        lookback.write_for_run(run_dir, spec["tag"])
+        roots = [os.path.abspath(r) for r in runs] if runs else lookback.roots_for(run_dir)
+        store = os.path.abspath(learned) if learned else (
+            lookback.store_for(roots[0] + os.sep + "x") if runs and not os.environ.get("HOI4_LIVE_LEARNED")
+            else lookback.store_for(run_dir))
+        led = lookback.write_for_run(run_dir, spec["tag"], roots=roots, store=store)
     except Exception as e:  # noqa: BLE001 - a missing record never stops planning
         log("lookback not written (%s)" % e)
-        return None
+        return {"error": str(e)}
     finally:
         sys.path.pop(0)
-    return os.path.join(run_dir, "lookback.md")
+    meta = led["meta"]
+    out = {"path": os.path.join(run_dir, "lookback.md"), "runs": len(meta["runs"]), "postmortems": meta["postmortems"],
+           "lessons_admitted": meta["lessons_admitted"], "roots": roots, "store": store}
+    if not meta["runs"]:
+        out["warning"] = ("lookback: 0 earlier runs of %s under %s; pass --runs (or HOI4_LIVE_RUNS) and --learned"
+                          % (spec["tag"], os.pathsep.join(roots)))
+        log("WARNING " + out["warning"])
+    return out
 
 
 GAP_RULES = ("conquest.tool_gap", "gap.blocked")
@@ -737,6 +752,10 @@ def main(argv=None):
     ap.add_argument("--source", action="append",
                     help="a private source (text file or folder) copied into RUN/sources/ for the table (repeat)")
     ap.add_argument("--dry-run", action="store_true")
+    ap.add_argument("--runs", action="append", help="folder holding the earlier runs the lookback reads (repeat; "
+                                                    "default HOI4_LIVE_RUNS, else the folder holding --run)")
+    ap.add_argument("--learned", help="the learned store the lookback admits lessons from (default HOI4_LIVE_LEARNED, "
+                                      "else learned/ beside the runs)")
     ap.add_argument("--library", action="append", help="folder of reviewed plans to reuse (repeat; see Reuse)")
     ap.add_argument("--no-reuse", action="store_true", help="always plan afresh")
     ap.add_argument("--publish", metavar="DIR", help="copy the passed run in --run into a library folder and exit")

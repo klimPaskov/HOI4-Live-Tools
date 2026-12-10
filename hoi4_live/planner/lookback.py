@@ -495,11 +495,12 @@ def store_for(run_dir):
     return os.path.join(parent, "learned")
 
 
-def write_for_run(run_dir, tag, at_war=None, enemies=(), limit=LIMIT):
+def write_for_run(run_dir, tag, at_war=None, enemies=(), limit=LIMIT, roots=None, store=None):
     """Build the ledger for the run being planned and write RUN/lookback.md and RUN/lookback.json. Returns the
-    ledger (text, meta, digest); the run itself is never one of its earlier runs."""
-    store = store_for(run_dir)
-    led = build(tag, roots_for(run_dir), store, at_war, enemies, run=run_dir, limit=limit)
+    ledger (text, meta, digest); the run itself is never one of its earlier runs. `roots` and `store` override
+    roots_for / store_for (a planning run that does not sit beside the runs passes the configured ones)."""
+    store = store or store_for(run_dir)
+    led = build(tag, roots or roots_for(run_dir), store, at_war, enemies, run=run_dir, limit=limit)
     if store:
         mark_superseded(store, led["meta"]["lessons_superseded"])
     with open(os.path.join(run_dir, "lookback.md"), "w", encoding="utf-8") as fh:

@@ -402,3 +402,35 @@ class Reuse(unittest.TestCase):
             self.assertTrue(report["ok"], report.get("failure"))
             self.assertEqual(roles(fake2), [])
 
+
+
+class LookbackRunsTest(unittest.TestCase):
+    """Coordinator 23:43 gap 1: a pipeline run sits outside the runs folder; the lookback must be given the runs and
+    the learned store the pipeline is configured with, and the count goes into the report (0 is a warning)."""
+
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp()
+        self.runs = os.path.join(self.tmp, "runs")
+        for name in ("r1", "r2"):
+            os.makedirs(os.path.join(self.runs, name))
+            with open(os.path.join(self.runs, name, "run_spec.json"), "w") as f:
+                json.dump({"tag": "GER"}, f)
+        self.run = os.path.join(self.tmp, "plans", "p1")
+        os.makedirs(self.run)
+
+    def test_the_configured_runs_are_found_and_counted(self):
+        out = strategize.write_lookback(self.run, {"tag": "GER"}, runs=[self.runs],
+                                        learned=os.path.join(self.tmp, "learned"))
+        self.assertEqual(out["runs"], 2)
+        self.assertEqual(out["roots"], [self.runs])
+        self.assertTrue(os.path.exists(os.path.join(self.run, "lookback.md")))
+
+    def test_no_earlier_run_is_a_warning(self):
+        old = os.environ.pop("HOI4_LIVE_RUNS", None)
+        try:
+            out = strategize.write_lookback(self.run, {"tag": "GER"})
+        finally:
+            if old is not None:
+                os.environ["HOI4_LIVE_RUNS"] = old
+        self.assertEqual(out["runs"], 0)
+        self.assertIn("0 earlier runs", out["warning"])
