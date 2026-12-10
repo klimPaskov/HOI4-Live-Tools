@@ -33,11 +33,12 @@ import glob
 import hashlib
 import json
 import os
+import re
 from collections import Counter, defaultdict
 
 from . import principles as principles_mod
 from ..observe.issues import ACT_EFFECT_DAYS
-from ..observe.lessons import situation_code
+from ..observe.lessons import situation_code, stored_code
 from ..observe.runlogs import game_days
 
 LIMIT = 6000
@@ -103,9 +104,21 @@ def runs_for(roots, tag, exclude=()):
     return sorted(out.items())
 
 
-def measured(runs):
+def _subject_row(subjects, cls, subject, effect, when):
+    """Count one judged response under (class, subject): [improved, n, newest (when, effect)]."""
+    if subjects is None or not subject:
+        return
+    row = subjects.setdefault((cls, str(subject)), [0, 0, None])
+    row[0] += effect == "improved"
+    row[1] += 1
+    if row[2] is None or when >= row[2][0]:
+        row[2] = (when, effect)
+
+
+def measured(runs, subjects=None):
     """{(class, responder): {"n", "improved", "not_improved", "runs": {name: [improved, n]}}} and
-    {class: Counter(closed)} over the runs' effect rows."""
+    {class: Counter(closed)} over the runs' effect rows. `subjects`, when given, gathers the same rows by
+    (class, subject)."""
     eff = {}
     closes = defaultdict(Counter)
     close_runs = defaultdict(set)
@@ -128,10 +141,19 @@ def measured(runs):
                 pr = e["runs"].setdefault(name, [0, 0])
                 pr[0] += r["effect"] == "improved"
                 pr[1] += 1
+                _subject_row(subjects, cls, r.get("subject"), r["effect"], (name, h or 0))
             elif r.get("closed") in GAME_CLOSES:
                 closes[cls][r["closed"]] += 1
                 close_runs[cls].add(name)
     return eff, closes, close_runs, last_hour
+
+
+def subject_of(key):
+    """The subject of a monitor key (`starving_hubs_low:Army 1` -> `Army 1`), echo prefixes dropped."""
+    k = str(key or "")
+    while k.startswith(("issue:", "duty:")):
+        k = k.split(":", 1)[1]
+    return k.split(":", 1)[1] if ":" in k else ""
 
 
 def class_of(key):
@@ -142,7 +164,7 @@ def class_of(key):
     return situation_code({"code": k})
 
 
-def monitor_measured(runs):
+def monitor_measured(runs, subjects=None):
     """The monitor's measure from RUN/issues.jsonl, in the shape of `measured`'s effects:
     {(class, "monitor:<lane>"): {"n", "improved", "not_improved", "runs"}}. Per issue, an `acted` starts a remedy
     in flight; `resolved` within ACT_EFFECT_DAYS of the last order is improved; `acted_no_effect`, or `failed` after
@@ -184,6 +206,7 @@ def monitor_measured(runs):
             pr = e["runs"].setdefault(name, [0, 0])
             pr[0] += effect == "improved"
             pr[1] += 1
+            _subject_row(subjects, cls, subject_of(r.get("key")), effect, (name, day or 0))
     return eff
 
 
@@ -212,13 +235,46 @@ def postmortems(runs):
     return out
 
 
-def lessons(store, eff, tag, run_names=(), mon=None):
-    """(admitted, quarantined count). D9: a lesson is admitted only when the effect it claims was measured in these
-    runs: its condition (situation_code: the issue class) has effect rows, the executor's where it gauges the class,
-    else the monitor's (monitor_measured); a lesson saying a remedy failed needs rows without improvement, any other
-    (worked, a rule) improved rows of that condition. A detector restatement (source detector-repeat) adds nothing to
-    the measure and is not admitted; a lesson scoped to another country or to a run outside these is not read."""
+def lesson_subject(situation):
+    """What a lesson is about inside its class: the subject of its code (`starving_hubs_low:Army 3` -> `Army 3`),
+    else the tool it names (a refusal lesson); None for a lesson about a whole class."""
+    code = stored_code(situation)
+    if ":" in code:
+        return code.split(":", 1)[1]
+    tool = str((situation or {}).get("tool") or "")
+    return tool if tool and tool != "*" else None
+
+
+def _subject_measure(subjects, cls, subject):
+    """(improved, n, newest effect) of one subject's rows; a tool matches the subjects that name it."""
+    imp = n = 0
+    newest = None
+    for (c, s), (i, k, last) in subjects.items():
+        if c != cls:
+            continue
+        if s == subject or (subject.startswith("hoi4_") and re.search(r"(^|[^a-z0-9_])" + re.escape(subject) +
+                                                                       r"($|[^a-z0-9_])", s)):
+            imp, n = imp + i, n + k
+            if last and (newest is None or last[0] >= newest[0]):
+                newest = last
+    return imp, n, newest and newest[1]
+
+
+def lessons(store, eff, tag, run_names=(), mon=None, subjects=None):
+    """(admitted, quarantined count, superseded ids). D9: a lesson is admitted only when the effect it claims was
+    measured in these runs. A lesson about one subject (an army, a state, a line, a tool: lesson_subject) is judged
+    on that subject's own rows (`subjects`, gathered by measured/monitor_measured); a lesson about a whole class on
+    the class: the executor's rows where it gauges the class, else the monitor's. A lesson saying a remedy failed
+    needs rows without improvement, any other (worked, a rule) improved rows. A detector restatement (source
+    detector-repeat) is not admitted; a lesson scoped to another country or to a run outside these is not read.
+    A "worked" and a "failed" lesson admitted for the same subject cannot both stand: the newer (its last update)
+    wins, the older is superseded (mark_superseded writes that to the store)."""
     by_cls = by_class(eff, mon)
+    subj = {}
+    for source in ("monitor", "executor"):
+        for k, v in ((subjects or {}).get(source) or {}).items():
+            if source == "executor" or k[0] not in {c for (c, _s) in (subjects or {}).get("executor") or {}}:
+                subj[k] = v
     runs = set(run_names)
     adm, quarantined = [], 0
     for f in sorted(glob.glob(os.path.join(store or "", "lessons", "*.json"))):
@@ -231,23 +287,56 @@ def lessons(store, eff, tag, run_names=(), mon=None):
         if scope.startswith("run:") and scope.split(":", 1)[1] not in runs:
             continue
         cls = situation_code(le.get("situation"))
+        subject = lesson_subject(le.get("situation")) if subjects is not None else None
         imp, n, source = by_cls.get(cls, (0, 0, None))
+        if subject:
+            imp, n, _newest = _subject_measure(subj, cls, subject)
+            source = by_cls.get(cls, (0, 0, None))[2]
         claim = str(le.get("outcome") or "")
-        ok = (n > 0 and le.get("status") not in ("retired", "quarantined") and le.get("source") != "detector-repeat"
+        ok = (n > 0 and le.get("status") not in ("retired", "quarantined", "superseded")
+              and le.get("source") != "detector-repeat"
               and (imp < n if claim in ("failed", "no_effect", "not_improved") else imp > 0))
         if ok:
-            adm.append(dict(le, measured=(imp, n), measured_by=source, measured_class=cls))
+            adm.append(dict(le, measured=(imp, n), measured_by=source, measured_class=cls, measured_subject=subject))
         else:
             quarantined += 1
+    # one subject, opposite claims: the newer lesson stands
+    superseded = []
+    groups = defaultdict(list)
+    for le in adm:
+        if le["measured_subject"] and le.get("outcome") in ("worked", "failed"):
+            groups[(le["measured_class"], le["measured_subject"])].append(le)
+    for rows in groups.values():
+        if len({le["outcome"] for le in rows}) < 2:
+            continue
+        rows.sort(key=lambda le: (int(le.get("updated_unix") or 0), le.get("id") or ""))
+        keep = rows[-1]
+        superseded += [le["id"] for le in rows if le["outcome"] != keep["outcome"]]
+    adm = [le for le in adm if le["id"] not in superseded]
     adm.sort(key=lambda le: (-le["measured"][1], -float(le.get("confidence") or 0), le.get("id") or ""))
-    return adm, quarantined
+    return adm, quarantined, sorted(superseded)
+
+
+def mark_superseded(store, ids, by_reason="a newer lesson about the same subject claims the opposite"):
+    """Write status superseded on the lessons `ids` of the store (their counts and evidence are kept)."""
+    for lid in ids:
+        path = os.path.join(store, "lessons", f"{lid}.json")
+        le = _json(path)
+        if not isinstance(le, dict) or le.get("status") == "superseded":
+            continue
+        le["status"], le["status_reason"] = "superseded", by_reason
+        tmp = path + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as fh:
+            fh.write(json.dumps(le, ensure_ascii=False, indent=2) + "\n")
+        os.replace(tmp, path)
 
 
 def build(tag, roots, store=None, at_war=None, enemies=(), run=None, limit=LIMIT):
     """The ledger as a dict of ranked sections (lists of lines) plus its rendering within `limit` characters."""
     runs = runs_for(roots, tag, exclude=[run] if run else ())
-    eff, closes, close_runs, last_hour = measured(runs)
-    mon = monitor_measured(runs)
+    subjects = {"executor": {}, "monitor": {}}
+    eff, closes, close_runs, last_hour = measured(runs, subjects["executor"])
+    mon = monitor_measured(runs, subjects["monitor"])
     pms = postmortems(runs)
     order = sorted(runs, key=lambda x: (-last_hour.get(x[0], 0), x[0]))
     secs = {}
@@ -314,8 +403,11 @@ def build(tag, roots, store=None, at_war=None, enemies=(), run=None, limit=LIMIT
                       ", ".join(f"{k} {v}" for k, v in sorted(fault.items(), key=lambda x: (-x[1], x[0])) if v)] \
         if fault else []
 
-    adm, quarantined = lessons(store, eff, tag, [n for n, _p in runs], mon) if store else ([], 0)
-    secs["lessons"] = [f"- {le.get('id')} ({le.get('outcome')}; {le['measured_class']} improved in "
+    adm, quarantined, superseded = lessons(store, eff, tag, [n for n, _p in runs], mon, subjects) if store \
+        else ([], 0, [])
+    secs["lessons"] = [f"- {le.get('id')} ({le.get('outcome')}; "
+                       f"{le['measured_class'] + (':' + le['measured_subject'] if le['measured_subject'] else '')} "
+                       f"improved in "
                        f"{le['measured'][0]} of {le['measured'][1]} measured by the {le['measured_by']}): "
                        f"{_cut(le.get('statement'), 140)}" for le in adm]
     gaps = sorted(((k, e) for k, e in eff.items() if k[0] in GAP_CLASSES), key=lambda x: (-x[1]["n"], x[0]))
@@ -325,7 +417,7 @@ def build(tag, roots, store=None, at_war=None, enemies=(), run=None, limit=LIMIT
     secs["pending"] = pend
     meta = {"tag": tag, "runs": [n for n, _p in order], "postmortems": len(pms), "measured_rows":
             sum(e["n"] for e in eff.values()), "monitor_rows": sum(e["n"] for e in mon.values()),
-            "lessons_admitted": len(adm), "lessons_quarantined": quarantined,
+            "lessons_admitted": len(adm), "lessons_superseded": superseded, "lessons_quarantined": quarantined,
             "principles": len(admitted), "at_war": at_war, "enemies": list(enemies)}
     text = render(meta, secs, limit, war_first=bool(at_war))
     return {"meta": meta, "sections": secs, "text": text,
@@ -406,7 +498,10 @@ def store_for(run_dir):
 def write_for_run(run_dir, tag, at_war=None, enemies=(), limit=LIMIT):
     """Build the ledger for the run being planned and write RUN/lookback.md and RUN/lookback.json. Returns the
     ledger (text, meta, digest); the run itself is never one of its earlier runs."""
-    led = build(tag, roots_for(run_dir), store_for(run_dir), at_war, enemies, run=run_dir, limit=limit)
+    store = store_for(run_dir)
+    led = build(tag, roots_for(run_dir), store, at_war, enemies, run=run_dir, limit=limit)
+    if store:
+        mark_superseded(store, led["meta"]["lessons_superseded"])
     with open(os.path.join(run_dir, "lookback.md"), "w", encoding="utf-8") as fh:
         fh.write(led["text"])
     with open(os.path.join(run_dir, "lookback.json"), "w", encoding="utf-8") as fh:
@@ -422,11 +517,15 @@ def main(argv=None):
     ap.add_argument("--store", default=None, help="the learned store (lessons/, principles.jsonl)")
     ap.add_argument("--run", default=None, help="the run being planned (left out of the earlier runs)")
     ap.add_argument("--at-war", action="store_true")
+    ap.add_argument("--mark-superseded", action="store_true",
+                    help="write status superseded on the lessons a newer one about the same subject contradicts")
     ap.add_argument("--enemies", default="")
     ap.add_argument("--limit", type=int, default=LIMIT)
     ap.add_argument("--out", default=None)
     a = ap.parse_args(argv)
     led = build(a.tag, a.runs, a.store, a.at_war, [t for t in a.enemies.split(",") if t], a.run, a.limit)
+    if a.mark_superseded and a.store:
+        mark_superseded(a.store, led["meta"]["lessons_superseded"])
     if a.out:
         with open(a.out, "w", encoding="utf-8") as fh:
             fh.write(led["text"])

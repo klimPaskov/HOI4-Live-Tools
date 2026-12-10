@@ -25,9 +25,9 @@ def _write(path, rows):
             json.dump(rows, fh)
 
 
-def effect(cls, responder, eff, hour=1000):
+def effect(cls, responder, eff, hour=1000, subject="7"):
     return {"class": cls, "responder": responder, "step": 1, "before": 2, "after": 1 if eff == "improved" else 2,
-            "effect": eff, "hour": hour}
+            "effect": eff, "hour": hour, "subject": subject}
 
 
 def lesson(lid, code, outcome, source="detector", scope="any"):
@@ -163,6 +163,52 @@ class MeasureTest(unittest.TestCase):
         eff = lookback.measured([("r0", self.run)])[0]
         self.assertEqual({k: (e["improved"], e["n"]) for k, e in eff.items()},
                          {("checkpoint_missed", "lane:gate"): (1, 1), ("plan_row_no_line", "lane:production"): (1, 1)})
+
+    def test_a_lesson_is_judged_on_its_own_subject_and_the_newer_claim_wins(self):
+        ev = lambda e, iid, date, key: {"event": e, "id": iid, "key": key, "date": date, "lane": "logistics"}
+        _write(os.path.join(self.run, "issues.jsonl"), [
+            # Army 1: its remedy held; Army 2: it never did; the class as a whole: 1 of 2
+            ev("acted", "I1", "1939.09.02.00", "starving_hubs_low:Army 1"),
+            ev("resolved", "I1", "1939.09.03.00", "starving_hubs_low:Army 1"),
+            ev("acted", "I2", "1939.09.02.00", "starving_hubs_low:Army 2"),
+            ev("acted_no_effect", "I2", "1939.09.06.00", "starving_hubs_low:Army 2"),
+            ev("acted", "I3", "1939.09.02.00", "refusal_retried_unchanged:executor:hoi4_design_create (x)"),
+            ev("acted_no_effect", "I3", "1939.09.06.00", "refusal_retried_unchanged:executor:hoi4_design_create (x)"),
+        ])
+        store = os.path.join(self.tmp.name, "learned")
+
+        def put(lid, code, outcome, when, **sit):
+            le = dict(lesson(lid, code, outcome), updated_unix=when)
+            if sit:
+                le["situation"] = dict(sit, code=code)
+            _write(os.path.join(store, "lessons", f"{lid}.json"), le)
+        put("a1_worked", "starving_hubs_low:Army 1", "worked", 100)
+        put("a2_worked", "starving_hubs_low:Army 2", "worked", 100)       # its own subject never improved: out
+        put("a2_failed", "starving_hubs_low:Army 2", "failed", 100)
+        put("a3_worked", "starving_hubs_low:Army 3", "worked", 100)       # no rows of its own subject: out
+        put("class_worked", "starving_hubs_low", "worked", 100)          # no subject: judged on the class
+        put("tool_failed", "refusal_retried_unchanged", "failed", 100, tool="hoi4_design_create", cause="busy")
+        led = lookback.build("XXA", [os.path.join(self.tmp.name, "runs")], store)
+        ids = sorted(x.split(" ", 2)[1] for x in led["sections"]["lessons"])
+        self.assertEqual(ids, ["a1_worked", "a2_failed", "class_worked", "tool_failed"])
+        self.assertIn("starving_hubs_low:Army 1 improved in 1 of 1", led["text"])
+        # Army 1 also has an older "failed" lesson: both are measured, the newer stands and the older is marked
+        put("a1_failed", "starving_hubs_low:Army 1", "failed", 50)
+        _write(os.path.join(self.run, "issues.jsonl"), [
+            ev("acted", "I1", "1939.09.02.00", "starving_hubs_low:Army 1"),
+            ev("resolved", "I1", "1939.09.03.00", "starving_hubs_low:Army 1"),
+            ev("acted", "I4", "1939.10.02.00", "starving_hubs_low:Army 1"),
+            ev("acted_no_effect", "I4", "1939.10.06.00", "starving_hubs_low:Army 1"),
+        ])
+        led = lookback.build("XXA", [os.path.join(self.tmp.name, "runs")], store)
+        ids = [x.split(" ", 2)[1] for x in led["sections"]["lessons"]]
+        self.assertIn("a1_worked", ids)
+        self.assertNotIn("a1_failed", ids)
+        self.assertEqual(led["meta"]["lessons_superseded"], ["a1_failed"])
+        lookback.mark_superseded(store, led["meta"]["lessons_superseded"])
+        with open(os.path.join(store, "lessons", "a1_failed.json"), encoding="utf-8") as fh:
+            self.assertEqual(json.load(fh)["status"], "superseded")
+        self.assertNotIn("a1_failed", lookback.build("XXA", [os.path.join(self.tmp.name, "runs")], store)["text"])
 
     def test_the_gauged_classes_follow_the_executors_table(self):
         import re
