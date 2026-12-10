@@ -53,6 +53,8 @@ const STATE_READS: [(&str, &str, &str); 32] = [
     ("observe", "hoi4_observe", r#"{"since":0,"limit":200}"#),
 ];
 mod assignment_wait;
+#[cfg(test)]
+mod skill_route_tests;
 pub mod worker_events;
 mod worker_wait;
 pub struct Server {
@@ -94,6 +96,17 @@ pub trait Commands: Send + Sync {
         &self,
         _process: &dyn Process,
     ) -> Option<(std::path::PathBuf, Vec<(String, std::path::PathBuf)>)> {
+        None
+    }
+    /// `hoi4_skill_run` with its steps sent through `call` (the server's own entry, review 1210 finding 6: each
+    /// step passes the visibility rule, the FAIR guard and the edited-save refusal); None when this adapter has
+    /// no skills.
+    fn skill_run(
+        &self,
+        _process: &dyn Process,
+        _args: &Value,
+        _call: &dyn Fn(&str, &Value) -> Result<Value>,
+    ) -> Option<Result<Value>> {
         None
     }
 }
@@ -1967,6 +1980,18 @@ impl Server {
                         let facts = commands.fair_facts(process.as_ref());
                         crate::fair_guard::check(name, args, &run, facts.as_deref())?;
                     }
+                }
+                // review 1210 finding 6: a skill's steps go through this server, never straight to the adapter
+                if name == "hoi4_skill_run" {
+                    let step = |tool: &str, a: &Value| self.call(tool, a, Some(commands));
+                    return commands
+                        .skill_run(process.as_ref(), args, &step)
+                        .unwrap_or_else(|| {
+                            Err(Error::new(
+                                "capability_unavailable",
+                                "hoi4_skill_run: this adapter runs no skills",
+                            ))
+                        });
                 }
                 commands.call(process.as_ref(), name, args)
             }
