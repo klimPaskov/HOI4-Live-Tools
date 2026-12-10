@@ -12,7 +12,14 @@ reads the run's records (never edits them) and writes into OUT:
   FAULTS.json         every fault row (issues the replay opened, executor orders not applied or
                       diverged, refused player calls) classed C1..C13 (W/c8/b-evidence/CLASSES.md)
   LESSONS.json        the lessons the replay admitted and the closes it refused, with causes
-  POSTMORTEM.md       the counts, a page
+  FINDINGS.json       what a reader should meet first, most severe first: how the run ended (the harness
+                      cause and its class), own states lost during the run (and the warning that came
+                      before), strikes committed below the strength their own line said they needed,
+                      and the executor's own "finding:" lines
+  POSTMORTEM.md       the findings, then the counts, a page
+
+At a run's end the harness calls scripts/postmortem_at_end.py RUN (see there): the same post-mortem, written
+beside the run folder as RUN.postmortem, with no model call.
 
 A step that cannot run (no extract script, no analytics package) is recorded with its reason and
 the others still run.
@@ -184,6 +191,149 @@ def step_analytics(run, out):
     return dict({"ok": True, "store": db}, **keep)
 
 
+# ------------------------------------------------------------------------------------- how the run ended
+END_CLASSES = {"STOP": "normal_end", "LIFETIME-CAP": "time_cap", "GAME-DIED": "game_fault",
+               "LAUNCH-FAILED": "launch_fault", "RUNNING": None}
+
+
+def _json(path):
+    try:
+        with open(path, encoding="utf-8") as f:
+            return json.load(f)
+    except (OSError, ValueError):
+        return None
+
+
+def _pid_alive(pid):
+    try:
+        os.kill(int(pid), 0)
+    except (OSError, TypeError, ValueError):
+        return False
+    return True
+
+
+def end_cause(run):
+    """How the run ended, from the harness's own records: {"cause", "class", "text"}.
+
+    failure.json (the launcher's startup failure) -> LAUNCH-FAILED; closed.txt (endrun.sh, the harness's normal
+    close) -> STOP; closed.json (the supervisor, written at every end of the game) without closed.txt -> LIFETIME-CAP
+    when the supervisor's deadline had passed, else GAME-DIED; none of them while the game's pid lives -> RUNNING."""
+    fail = _json(os.path.join(run, "failure.json"))
+    if fail is not None:
+        return _cause("LAUNCH-FAILED", f"the launch failed: {str(fail.get('error') or fail)[:200]}")
+    try:
+        with open(os.path.join(run, "closed.txt"), encoding="utf-8") as f:
+            closed = f.read().strip()
+    except OSError:
+        closed = ""
+    if "closed by endrun" in closed:
+        how = closed.split(": ", 1)[-1]
+        return _cause("STOP", f"closed by the harness ({how})")
+    sup = _json(os.path.join(run, "closed.json"))
+    ident = _json(os.path.join(run, "identity.json")) or {}
+    pid = (ident.get("game") or {}).get("pid")
+    if sup is None:
+        if pid is not None and _pid_alive(pid):
+            return _cause("RUNNING", "the game still runs")
+        if pid is None:
+            return _cause("RUNNING", "no game was recorded (identity.json missing)")
+        return _cause("GAME-DIED", "the game is gone and nothing closed the run (no closed.txt, no closed.json)")
+    ready = _json(os.path.join(run, "ready.json")) or {}
+    deadline = ready.get("original_deadline_epoch")
+    try:
+        ended = os.path.getmtime(os.path.join(run, "closed.json"))
+    except OSError:
+        ended = None
+    rc = sup.get("game_returncode")
+    if deadline and ended and ended >= float(deadline) - 60:
+        return _cause("LIFETIME-CAP", f"the launcher's lifetime cap ended the game (return code {rc})")
+    return _cause("GAME-DIED", f"the game ended without the harness closing it (return code {rc})")
+
+
+def _cause(token, text):
+    return {"cause": token, "class": END_CLASSES[token], "text": text}
+
+
+# ------------------------------------------------------------------------------------- findings
+STRIKE = re.compile(r"own soil (?P<soil>\d+): strike on (?P<target>\d+) \((?P<enemy>[\d.]+) enemy counted, "
+                    r"(?P<need>\d+) needed;[^)]*?can give (?P<give>\d+), committed (?P<committed>\d+)\)")
+EXEC_FINDING = re.compile(r"finding: ([^;]+?)(?:\s*\(|;|$)")
+STATE_NAME = re.compile(r"own state (?P<name>.+?) is held by (?P<holder>[A-Z0-9]{3})")
+SEVERITY = {"high": 0, "medium": 1, "low": 2}
+
+
+def findings(run, events, end=None):
+    """What a reader meets first, most severe first: [{"severity", "kind", "text", "evidence"}]."""
+    out = []
+    end = end or end_cause(run)
+    if end["class"] not in ("normal_end", None):
+        out.append({"severity": "high", "kind": "run_end", "text": f"run ended {end['cause']}: {end['text']}",
+                    "evidence": "failure.json / closed.txt / closed.json"})
+    # own states lost during the run: held at the start is the bed's premise, falling later is a loss
+    opens = [e for e in events if e.get("event") == "open"]
+    first = min((e.get("date") or "" for e in opens), default="")
+    last = max((e.get("date") or "" for e in events), default="")
+    warned = {}
+    closed_at = {}
+    for e in events:
+        k = e.get("key") or ""
+        if e.get("event") == "open" and k.startswith("threatened_state_undefended:"):
+            warned.setdefault(k.split(":", 1)[1], e.get("date"))
+        if e.get("event") in ("close", "closed", "ended", "ended_unknown") and k.startswith("own_state_enemy_held:"):
+            closed_at.setdefault(k.split(":", 1)[1], e.get("date"))
+    seen = set()
+    for e in opens:
+        k = e.get("key") or ""
+        if not k.startswith("own_state_enemy_held:") or (e.get("date") or "") <= first:
+            continue
+        sid = k.split(":", 1)[1]
+        if sid in seen:
+            continue
+        seen.add(sid)
+        m = STATE_NAME.search(e.get("text") or "")
+        name = f"{m.group('name')} ({sid})" if m else f"state {sid}"
+        holder = f" to {m.group('holder')}" if m else ""
+        w = warned.get(sid)
+        text = (f"own state {name} lost{holder} on {e.get('date')}"
+                + (f"; warned undefended since {w}" if w and w <= (e.get("date") or "") else "")
+                + (f"; held again by {closed_at[sid]}" if closed_at.get(sid, "") > (e.get("date") or "") else
+                   f"; not taken back by the last reading ({last})"))
+        out.append({"severity": "high", "kind": "own_state_lost", "text": text, "evidence": k})
+    # strikes the executor committed below the strength its own line said they need
+    outcomes = _jsonl(os.path.join(run, "issue_outcomes.jsonl"))
+    texts = [(o.get("hour"), str(o.get("reason") or "") + " " + str(o.get("effect") or "")) for o in outcomes]
+    ps = _json(os.path.join(run, "plan_state.json")) or {}
+    for k, v in sorted(((ps.get("oblige") or {}).get("issued") or {}).items()):
+        texts.append((None, str(v)))
+    strikes = {}
+    for hour, t in texts:
+        for m in STRIKE.finditer(t):
+            key = (m.group("soil"), m.group("target"))
+            if key not in strikes or (hour or 0) < (strikes[key][0] or 0):
+                strikes[key] = (hour, m)
+    for (soil, target), (hour, m) in sorted(strikes.items()):
+        need, give, got = int(m.group("need")), int(m.group("give")), int(m.group("committed"))
+        if got < need:
+            spare = f", {give} could be given" if give > got else ""
+            out.append({"severity": "high", "kind": "strike_undersized",
+                        "text": f"strike for own soil {soil} on province {target}: {got} of {need} needed committed"
+                                f"{spare} ({m.group('enemy')} enemy counted)",
+                        "evidence": "issue_outcomes.jsonl / plan_state.json oblige.issued: " + m.group(0)[:200]})
+    # the executor's own findings, once each
+    said = [str(o.get("effect")).strip() for o in outcomes if o.get("closed") == "finding" and o.get("effect")]
+    said = list(dict.fromkeys(said))
+    for _hour, t in texts:
+        for m in EXEC_FINDING.finditer(t):
+            f = m.group(1).strip()
+            if f and f not in said:
+                said.append(f)
+    for f in said:
+        out.append({"severity": "medium", "kind": "executor_finding", "text": f if len(f) <= 200 else f[:197] + "...",
+                    "evidence": "issue_outcomes.jsonl"})
+    out.sort(key=lambda r: SEVERITY.get(r["severity"], 3))
+    return out
+
+
 def faults(run, events, escalations):
     rows = []
     seen = set()
@@ -235,7 +385,15 @@ def lessons(out, events):
 
 def render(run, res):
     f, le = res["faults"], res["lessons"]
+    end = res.get("end") or {}
     lines = [f"# Post-mortem of {os.path.basename(os.path.abspath(run))}", "",
+             f"Run end: {end.get('cause')} ({end.get('class')}): {end.get('text')}", "",
+             f"## Findings ({len(res.get('findings') or [])})", ""]
+    for r in res.get("findings") or []:
+        lines.append(f"- **{r['severity']}** {r['kind']}: {r['text']}")
+    if not res.get("findings"):
+        lines.append("- none")
+    lines += ["",
              "## Steps",
              f"- monitor replay: {res['monitor']['issues']} issue events, {res['monitor']['escalated']} escalations",
              f"- replay fixtures: {json.dumps({k: v for k, v in res['fixtures'].items() if k != 'stderr_tail'})[:300]}",
@@ -266,6 +424,10 @@ def run_postmortem(run, out, base_plan=None, script=None):
            "analytics": step_analytics(run, out)}
     res["faults"] = faults(run, events, escalations)
     res["lessons"] = lessons(out, events)
+    res["end"] = end_cause(run)
+    res["findings"] = findings(run, events, res["end"])
+    with open(os.path.join(out, "FINDINGS.json"), "w", encoding="utf-8") as fh:
+        json.dump({"end": res["end"], "findings": res["findings"]}, fh, ensure_ascii=False, indent=1)
     with open(os.path.join(out, "FAULTS.json"), "w", encoding="utf-8") as fh:
         json.dump(res["faults"], fh, ensure_ascii=False, indent=1)
     with open(os.path.join(out, "LESSONS.json"), "w", encoding="utf-8") as fh:
@@ -285,7 +447,8 @@ def main(argv=None):
     if os.path.abspath(a.out).startswith(os.path.abspath(a.run) + os.sep):
         ap.error("OUT must be outside the run folder (the run's records are read only)")
     res = run_postmortem(a.run, a.out, a.base_plan, a.extract)
-    print(json.dumps({"out": os.path.abspath(a.out), "faults": res["faults"]["counts"],
+    print(json.dumps({"out": os.path.abspath(a.out), "end": res["end"]["cause"],
+                      "findings": [r["text"] for r in res["findings"][:5]], "faults": res["faults"]["counts"],
                       "lessons_admitted": len(res["lessons"]["admitted"]),
                       "lessons_refused": len(res["lessons"]["refused"]),
                       "fixtures": len(res["fixtures"].get("fixtures") or []),

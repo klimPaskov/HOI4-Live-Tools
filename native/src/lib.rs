@@ -47,6 +47,7 @@ mod target_node;
 pub mod tech_tree;
 pub mod technology;
 pub mod test_tools;
+pub mod testplan;
 pub mod visibility;
 pub mod watch;
 pub(crate) mod xlayout;

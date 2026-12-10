@@ -9,7 +9,7 @@ Requested by the user (5 Oct 2026): "it could be smart to create an mcp server t
 1. Feature testing: launch, set up a precise game state, trigger content, run time, capture every popup, read log errors and save state, and produce a test report, with no human at the keyboard.
 2. Campaign play: an agent plays a nation for years: picks focuses, research, production, construction, laws and advisors, decisions, diplomacy, divisions, fronts and offensives, and reacts to events, through the real game interface (no cheats in campaign mode).
 3. Understanding: the agent always knows the situation: a structured state model and a concise briefing (date, wars, fronts, threats, economy, focus and research progress, recent events and news, what needs a decision), plus visual views of the map.
-4. General and public: works with any mod or vanilla, any country, documented and bundled by the HOI4 Mod Setup app.
+4. General and public: works with any mod or vanilla, any country, documented and bundled by the HOI4 Agentic Setup app.
 
 ## Non-goals
 
@@ -46,7 +46,7 @@ Campaign actions (UI-driven, verified): `hoi4_focus` (list available focuses wit
 | 3 Politics and economy | focus, research, production, construction, politics, decisions, trade and basic diplomacy, all verified | from a fresh 1936 start, the agent sets a focus, two research slots, a production line, a construction order, a law and a decision, and the save shows all of them |
 | 4 Military | templates, recruitment, deployment, armies, front and offensive orders, basic navy and air | the agent forms an army, draws a front line and an offensive, executes it and the war score moves |
 | 5 Campaign loop | `hoi4_advance`, auto-answer policy, journal, a campaign playbook (agent skill), example runs | an agent plays a minor and a major for 2+ in-game years, keeps a journal, and the run report shows sensible decisions |
-| 6 Release and workflow integration | public docs, installer and client registration; generic playtest workflow; versioned release archives for HOI4 Mod Setup and Agentic HOI4 Modding | clean extraction and fresh-machine install pass; release pins match the archive hash |
+| 6 Release and workflow integration | public docs, installer and client registration; generic playtest workflow; versioned release archives for HOI4 Agentic Setup and Agentic HOI4 Modding | clean extraction and fresh-machine install pass; release pins match the archive hash |
 
 ## Engineering rules
 
