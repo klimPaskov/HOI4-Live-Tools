@@ -66,14 +66,23 @@ class LayoutTests(unittest.TestCase):
         self.assertEqual(mapmodes_layout.origin(lay, 1920, 1080), (1320, 880))
 
     def test_a_mod_file_wins_and_container_offsets_add_up(self):
-        lay = mapmodes_layout.read(self.game, [self.mod])
+        lay = mapmodes_layout.read(self.game, [{"path": self.mod, "replace_path": []}])
         self.assertEqual(lay["buttons"], {"F1": (10, 5), "F2": (10, 55)})
         self.assertEqual(mapmodes_layout.origin(lay, 1920, 1080), (20, 300))
 
     def test_a_mod_without_the_file_falls_back_to_the_game(self):
         empty = os.path.join(self.tmp.name, "empty")
         os.makedirs(empty)
-        self.assertEqual(mapmodes_layout.read(self.game, [empty])["position"], (-600, -200))
+        self.assertEqual(mapmodes_layout.read(self.game, [{"path": empty}])["position"], (-600, -200))
+        # a mod that replaces the interface folder drops the game's file
+        self.assertIsNone(mapmodes_layout.read(self.game, [{"path": empty, "replace_path": ["interface"]}]))
+
+    def test_comments_and_nested_braces_do_not_end_the_window(self):
+        text = MOVED.replace('containerWindowType = {\n\t\tname = "Map',
+                             '# } position = { x=1 "\n\tcontainerWindowType = {\n\t\ta = { b = { c = "}" } }\n'
+                             '\t\tname = "Map')
+        lay = mapmodes_layout.parse(text)
+        self.assertEqual((lay["position"], len(lay["buttons"])), ((20, 300), 2))
 
     def test_nothing_readable_gives_none(self):
         self.assertIsNone(mapmodes_layout.read(os.path.join(self.tmp.name, "none")))
@@ -99,6 +108,54 @@ class CalibrateTests(unittest.TestCase):
                 mapview.calibrate_modes(s, force=True)
             self.assertIn((1320 + 500 + 18, 880 + 36), seen)           # first probe of the big column
             self.assertTrue(any(x == 1320 + 550 + 9 and y == 880 + 40 + 9 for x, y in seen))   # F4
+
+    def playset(self, tmp, text):
+        """A user folder with one enabled mod holding the given interface file."""
+        user = os.path.join(tmp, "user")
+        mod = write(os.path.join(tmp, "mod"), text)
+        os.makedirs(os.path.join(user, "mod"))
+        with open(os.path.join(user, "dlc_load.json"), "w", encoding="utf-8") as f:
+            f.write('{"enabled_mods": ["mod/a.mod"]}')
+        with open(os.path.join(user, "mod", "a.mod"), "w", encoding="utf-8") as f:
+            f.write('name="a"\npath="%s"\n' % mod.replace("\\", "/"))
+        return user
+
+    def probe(self, session):
+        seen = []
+        with mock.patch.object(mapview, "_mode_title", side_effect=lambda se, x, y: seen.append((x, y)) or "Terrain"):
+            modes = mapview.calibrate_modes(session, force=True)
+        return seen, modes
+
+    def test_an_enabled_mods_file_is_used_and_only_its_buttons_are_probed(self):
+        with tempfile.TemporaryDirectory(prefix="hoi4live_mm_") as tmp:
+            game = write(os.path.join(tmp, "game"), VANILLA_LIKE)
+            s = self.session(tmp, game, self.playset(tmp, MOVED))
+            seen, modes = self.probe(s)
+            self.assertEqual(seen[0], (20 + 10 + 18, 300 + 1))          # the mod's panel, not the game's
+            self.assertEqual(set(modes), {"F1"})                        # no F4..F10 in it: none probed
+
+    def test_main_buttons_in_a_row_are_probed_one_by_one(self):
+        row = MOVED.replace("x=0 y=50", "x=60 y=0")
+        with tempfile.TemporaryDirectory(prefix="hoi4live_mm_") as tmp:
+            s = self.session(tmp, None, self.playset(tmp, row))
+            seen, modes = self.probe(s)
+            self.assertEqual(seen, [(48, 323), (108, 323)])
+            self.assertEqual(set(modes), {"F1", "F2"})
+
+    def test_an_unknown_orientation_keeps_every_vanilla_constant(self):
+        with tempfile.TemporaryDirectory(prefix="hoi4live_mm_") as tmp:
+            s = self.session(tmp, None, self.playset(tmp, MOVED.replace("UPPER_LEFT", "CENTER")))
+            self.assertIsNone(mapview.layout_for(s))
+            self.assertEqual(mapview.origin_for(None, 1920, 1080), (1289, 836))
+
+    def test_stale_button_positions_are_not_clicked(self):
+        with tempfile.TemporaryDirectory(prefix="hoi4live_mm_") as tmp:
+            game = write(os.path.join(tmp, "game"), VANILLA_LIKE)
+            s = self.session(tmp, game, os.path.join(tmp, "user"))
+            self.probe(s)
+            self.assertIn("F1", mapview._mode_xy(s))
+            write(game, MOVED)
+            self.assertEqual(mapview._mode_xy(s), {})
 
     def test_without_any_file_the_vanilla_constants_are_kept(self):
         with tempfile.TemporaryDirectory(prefix="hoi4live_mm_") as tmp:

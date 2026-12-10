@@ -9,7 +9,7 @@ fallback. The result replaces the vanilla constants of mapview.py. When nothing 
 import os
 import re
 
-_TOK = re.compile(r'"([^"]*)"|([{}=])|#[^\n]*|([^\s{}="#]+)')
+_TOK = re.compile(r'"([^"]*)"|([{}=])|#[^\n]*|([^\s{}="#;]+)')
 WINDOW = "mapmodesinterface_ingame"
 FILE = ("interface", "mapmodes_interface.gui")
 
@@ -114,7 +114,7 @@ def _collect(children, ox, oy, out):
         x, y = _num(pos, "x") or 0, _num(pos, "y") or 0
         if kind == "containerwindowtype":
             _collect(sub, ox + x, oy + y, out)
-        elif kind == "buttontype":
+        elif kind in ("buttontype", "guibuttontype"):
             key = str(props.get("shortcut", "")).strip()
             if re.fullmatch(r"F\d{1,2}", key, re.I) and key.upper() not in out:
                 out[key.upper()] = (ox + x, oy + y)
@@ -135,12 +135,16 @@ def origin(layout, w, h):
     return None
 
 
-def read(game_dir, mod_paths=()):
-    """The layout from the last mod that ships the file (and holds the window), else the game's file, else None."""
-    candidates = [os.path.join(p, *FILE) for p in reversed(list(mod_paths))]
-    if game_dir:
-        candidates.append(os.path.join(game_dir, *FILE))
-    for path in candidates:
+def read(game_dir, mods=()):
+    """The layout from the last mod that ships the file (and holds the window), else the game's file, else None.
+    mods are [{path, replace_path}] in load order (telemetry.modgen.mod_paths); a mod that replaces the interface
+    folder drops every file before it."""
+    candidates = [os.path.join(game_dir, *FILE)] if game_dir else []
+    for mod in mods:
+        if FILE[0] in mod.get("replace_path", ()):
+            candidates = []
+        candidates.append(os.path.join(mod["path"], *FILE))
+    for path in reversed(candidates):
         text = _read(path)
         if text is None:
             continue

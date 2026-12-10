@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Map mode buttons are found where the playset's `interface/mapmodes_interface.gui` puts them, the vanilla places
+  as before when it cannot be read (#619). Written and unit-tested on invented files; not yet checked in the game.
 - Popups of a mod that draws its own event window are found (#616). The paper colours and the option-button edges
   of the event windows now come from the playset's own interface files: the event windows' `.gui`, their sprite
   definitions and the sprite images, the game first and the enabled mods after it in load order. Only what a mod
