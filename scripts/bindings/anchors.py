@@ -261,28 +261,7 @@ class Resolver:
                     ap = loc + 8
                     if ap not in out:
                         out.append(ap)
-        return self.live_vtable(out)
-
-    def code_run(self, ap, limit=4096):
-        """How many slots from the address point point into code."""
-        n = 0
-        while n < limit:
-            v = self.img.u64(ap + 8 * n)
-            if v is None or not self.img.is_code(v):
-                break
-            n += 1
-        return n
-
-    def live_vtable(self, cands):
-        """1.20.3 (open beta A7252CC4): 13 classes have a second record holding a zero and a pointer to their typeinfo
-        (data records of the new build, not vtables): the vtable is the copy whose address point starts the longest
-        run of code pointers (in all 13 it equals the 1.20.2 vtable's slot count). Kept ambiguous when two copies tie."""
-        if len(cands) < 2:
-            return cands
-        runs = [(self.code_run(ap), ap) for ap in cands]
-        best = max(r for r, _ in runs)
-        top = [ap for r, ap in runs if r == best]
-        return top if best > 0 and len(top) == 1 else cands
+        return out
 
     def const_return(self, fn):
         """The constant a tiny 'return imm32' function returns, else None."""
