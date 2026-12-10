@@ -11750,5 +11750,21 @@
     "CProductionLine+0xc0"
    ]
   }
+ },
+ "offline_fill": {
+  "COrderInstance": {
+   "0x230": {
+    "elf": "0x260",
+    "how": "bracketed (extend, no binary)"
+   },
+   "0x269": {
+    "elf": "0x299",
+    "how": "bracketed (extend, no binary)"
+   },
+   "0x340": {
+    "elf": "0x370",
+    "how": "bracketed (extend, no binary)"
+   }
+  }
  }
 }
