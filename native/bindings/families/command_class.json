@@ -1,0 +1,55 @@
+{
+ "schema": "hoi4-bindings-family/1",
+ "family": "command_class",
+ "what": "One engine command class: its vtable, its registration factory, its 'can do' and authorisation slots and its type id.",
+ "members": "members/command_classes.json",
+ "templates": [
+  {
+   "id": "cmd.{class}.vtable",
+   "kind": "vtable",
+   "what": "primary vtable of command class {class}",
+   "anchors": [{"kind": "rtti", "name": "{rtti}"}],
+   "pins": [{"kind": "rtti_at", "name": "{rtti}"}, {"kind": "typeinfo_symbol", "name": "{rtti}"},
+            {"kind": "vtable_size_at_least", "slot": "slot.command.auth"}],
+   "tools": "{=tools}",
+   "legacy": {"rows": ["cmd.{class}.vtable"]}
+  },
+  {
+   "id": "cmd.{class}.factory",
+   "kind": "function",
+   "what": "CCommandHelper<{class}>::CommandRegistrator::Create",
+   "anchors": [{"kind": "symbol", "name": "__ZN14CCommandHelperI{rtti}E18CommandRegistrator6CreateEv"},
+               {"kind": "referrers", "target": "cmd.{class}.vtable", "exclude_slots_of": "cmd.{class}.vtable",
+                "filter": {"address_taken_not_called": true, "max_size": 1024}}],
+   "pins": [{"kind": "function_start"}, {"kind": "reaches", "target": "cmd.{class}.vtable"}],
+   "tools": "{=tools}",
+   "legacy": {"rows": ["cmd.{class}.factory"]}
+  },
+  {
+   "id": "cmd.{class}.valid",
+   "kind": "function",
+   "what": "the 'can do' check of {class} (command base slot resolved per build)",
+   "anchors": [{"kind": "slot", "vtable": "cmd.{class}.vtable", "slot": "slot.command.can_do"}],
+   "pins": [{"kind": "function_start"}],
+   "tools": "{=tools}",
+   "legacy": {"rows": ["cmd.{class}.valid"]}
+  },
+  {
+   "id": "cmd.{class}.auth",
+   "kind": "function",
+   "what": "the authorisation check of {class} (command base slot resolved per build)",
+   "anchors": [{"kind": "slot", "vtable": "cmd.{class}.vtable", "slot": "slot.command.auth"}],
+   "pins": [{"kind": "function_start"}],
+   "tools": "{=tools}"
+  },
+  {
+   "id": "cmd.{class}.type_id",
+   "kind": "type_id",
+   "what": "the command type id {class} returns from its type slot",
+   "anchors": [{"kind": "const_return", "vtable": "cmd.{class}.vtable", "slot": "slot.command.type_id"}],
+   "pins": [{"kind": "range", "min": 1, "max": 65535}],
+   "tools": "{=tools}",
+   "known": "{=type_id_known}"
+  }
+ ]
+}

@@ -1,0 +1,622 @@
+"""Anchor resolution and pin checks for binding ids (stage 1, standard library only).
+
+An anchor turns facts that survive a recompile (an RTTI class name, an exported symbol, a unique string, a relation
+to another resolved id) into candidate values. A pin is an independent check that must hold at the resolved value.
+Slot numbers and field offsets are always resolved values of their own ids, never constants of the schema.
+See docs/dev/BINDINGS.md for the meaning of every kind.
+"""
+import struct
+
+STAGE2 = "stage2"
+
+
+class Missing(Exception):
+    """A dependency of the anchor is not resolved."""
+
+
+def h(v):
+    return "0x%x" % v if isinstance(v, int) and v >= 0 else str(v)
+
+
+class Resolver:
+    def __init__(self, img, ix):
+        self.img = img
+        self.ix = ix
+        self.values = {}   # id -> resolved value (int), only for pinned or unpinned-unique results
+        self._ti_cache = {}
+
+    # -- helpers ---------------------------------------------------------------------------------------------------
+    def dep(self, ident):
+        if ident not in self.values:
+            raise Missing(ident)
+        return self.values[ident]
+
+    def int_or_dep(self, v):
+        if isinstance(v, int):
+            return v
+        if isinstance(v, str) and v.startswith("0x"):
+            return int(v, 16)
+        return self.dep(v)
+
+    def typeinfos(self, name):
+        """Typeinfo objects whose name pointer (at +8) points to the NUL-terminated name."""
+        if name in self._ti_cache:
+            return self._ti_cache[name]
+        out = []
+        for whole in (True, False):
+            for na in self.ix.string_addrs(name, whole=whole):
+                for loc in self.ix.pointers_to(na):
+                    ti = loc - 8
+                    if ti not in out:
+                        out.append(ti)
+            if out:
+                break
+        self._ti_cache[name] = out
+        return out
+
+    def typeinfo_name(self, ti):
+        np_ = self.img.u64(ti + 8)
+        if np_ is None:
+            return None
+        return self.img.cstring(np_, 400)
+
+    def vtable_typeinfo_name(self, vt):
+        ti = self.img.u64(vt - 8)
+        if ti is None:
+            return None
+        return self.typeinfo_name(ti)
+
+    def bases_of(self, ti):
+        """Direct non-virtual bases of a typeinfo as [(base typeinfo, offset)]: a single-inheritance typeinfo holds
+        one base pointer at +16; a multiple-inheritance one holds flags, a count and (base, offset<<8|flags) pairs."""
+        b = self.img.u64(ti + 16)
+        if b is not None and self.img.is_data(b) and self._looks_typeinfo(b):
+            return [(b, 0)]
+        w = self.img.u64(ti + 16)
+        if w is None:
+            return []
+        count = w >> 32
+        if not 0 < count < 64:
+            return []
+        out = []
+        for i in range(count):
+            bt = self.img.u64(ti + 24 + 16 * i)
+            of = self.img.i64(ti + 32 + 16 * i)
+            if bt is None or of is None or not self._looks_typeinfo(bt):
+                return []
+            if of & 1:  # virtual base: its offset is not static
+                continue
+            out.append((bt, of >> 8))
+        return out
+
+    def _looks_typeinfo(self, t):
+        n = self.typeinfo_name(t)
+        return bool(n) and len(n) < 400 and n[:1].isalnum() and n.isprintable()
+
+    def base_paths(self, name, limit=4):
+        """Every (path of base class names, offset) of a class, depth-first, up to `limit` levels."""
+        tis = self.typeinfos(name)
+        if len(tis) != 1:
+            return []
+        out = []
+
+        def walk(ti, path, off, depth):
+            for bt, bo in self.bases_of(ti):
+                p2 = path + [self.typeinfo_name(bt)]
+                out.append((p2, off + bo))
+                if depth < limit:
+                    walk(bt, p2, off + bo, depth + 1)
+        walk(tis[0], [], 0, 1)
+        return out
+
+    def offset_to_top(self, spec):
+        """The offset-to-top a sub-object vtable has: from `base_path` (resolved on this build from the RTTI base
+        lists) or a stated `offset_to_top`. None when the path does not exist."""
+        if spec.get("base_path"):
+            for path, off in self.base_paths(spec["name"], len(spec["base_path"])):
+                if path == spec["base_path"]:
+                    return -off
+            return None
+        return spec.get("offset_to_top", 0)
+
+    def vtables_of(self, name, ott=0):
+        out = []
+        for ti in self.typeinfos(name):
+            for loc in self.ix.pointers_to(ti):
+                if self.img.i64(loc - 8) == ott:
+                    ap = loc + 8
+                    if ap not in out:
+                        out.append(ap)
+        return out
+
+    def const_return(self, fn):
+        """The constant a tiny 'return imm32' function returns, else None."""
+        b = self.img.read(fn, 16)
+        if not b:
+            return None
+        if b[:5] == b"\x55\x48\x89\xe5\xb8" and b[9:11] == b"\x5d\xc3":
+            return struct.unpack_from("<I", b, 5)[0]
+        if b[0] == 0xB8 and b[5] == 0xC3:
+            return struct.unpack_from("<I", b, 1)[0]
+        return None
+
+    def vtable_slots(self, vt, limit=512):
+        """Slot offsets of vt that hold code pointers, until the first non-code qword."""
+        out = []
+        for off in range(0, limit * 8, 8):
+            v = self.img.u64(vt + off)
+            if v is None or not self.img.is_code(v):
+                break
+            out.append((off, v))
+        return out
+
+    # -- anchors ---------------------------------------------------------------------------------------------------
+    def anchor(self, a):
+        k = a["kind"]
+        f = getattr(self, "a_" + k, None)
+        if f is None:
+            raise ValueError("unknown anchor kind " + k)
+        return f(a)
+
+    def a_rtti(self, a):
+        ott = self.offset_to_top(a)
+        return [] if ott is None else self.vtables_of(a["name"], ott)
+
+    def a_typeinfo(self, a):
+        return self.typeinfos(a["name"])
+
+    def a_symbol(self, a):
+        return list(self.ix.symbols().get(a["name"], []))
+
+    def a_string_ref(self, a):
+        out = []
+        for sa in self.ix.string_addrs(a["text"], whole=True):
+            for f in self.ix.functions_referencing(sa):
+                if f not in out:
+                    out.append(f)
+        return out
+
+    def a_slot(self, a):
+        vt = self.dep(a["vtable"])
+        off = self.int_or_dep(a["slot"])
+        v = self.img.u64(vt + off)
+        return [v] if v is not None and self.img.is_code(v) else []
+
+    def a_slot_of(self, a):
+        vt = self.dep(a["vtable"])
+        fn = self.dep(a["function"])
+        return [off for off, v in self.vtable_slots(vt) if v == fn]
+
+    def a_const_slot(self, a):
+        vt = self.dep(a["vtable"])
+        return [off for off, v in self.vtable_slots(vt) if self.const_return(v) is not None]
+
+    def a_const_return(self, a):
+        fn = self.dep(a["function"]) if "function" in a else None
+        if fn is None:
+            vt = self.dep(a["vtable"])
+            fn = self.img.u64(vt + self.int_or_dep(a["slot"]))
+        c = self.const_return(fn) if fn is not None else None
+        return [c] if c is not None else []
+
+    def a_callee(self, a):
+        """The nth direct call (or tail jump) target of a resolved function, optionally among the calls whose target
+        passes a filter (see _filter)."""
+        fn = self.dep(a["function"])
+        kinds = tuple(a.get("calls", ["call"]))
+        targets = self.ix.calls_in(fn, kinds)
+        if "after" in a:  # only the calls after the first call of another resolved id
+            anchor_t = self.dep(a["after"])
+            if anchor_t in targets:
+                targets = targets[targets.index(anchor_t) + 1:]
+            else:
+                return []
+        if a.get("filter"):
+            targets = [t for t in targets if self._filter(t, a["filter"])]
+        n = a.get("nth", 0)
+        return [targets[n]] if len(targets) > n else []
+
+    def is_vtable_point(self, v):
+        ti = self.img.u64(v - 8)
+        ott = self.img.i64(v - 16)
+        if ti is None or ott is None or not (-0x100000 < ott <= 0) or not self.img.is_data(ti):
+            return False
+        n = self.typeinfo_name(ti)
+        return bool(n) and n[:1].isalnum()
+
+    def ref_targets(self, t):
+        """A vtable is referenced at its address point or at its start (address point - 16, then add 16)."""
+        return (t, t - 16) if self.is_vtable_point(t) else (t,)
+
+    def a_referrers(self, a):
+        """Functions that reference a resolved id (RIP operand or direct call), minus the functions held by the slots
+        of an optional vtable (its destructors, clone), filtered; `pick` chooses by address order."""
+        target = self.dep(a["target"])
+        fns = []
+        for t in self.ref_targets(target):
+            fns += [f for f in self.ix.functions_referencing(t) if f not in fns]
+        for c in self.ix.callers_of(target):
+            if c not in fns:
+                fns.append(c)
+        if a.get("exclude_slots_of"):
+            vt = self.dep(a["exclude_slots_of"])
+            members = set(v for _o, v in self.vtable_slots(vt))
+            fns = [f for f in fns if f not in members]
+        if a.get("filter"):
+            fns = [f for f in fns if self._filter(f, a["filter"])]
+        fns.sort()
+        return self._pick(fns, a)
+
+    def a_data_ref(self, a):
+        """The nth distinct data address (non-code) a resolved function references RIP-relatively, optionally only in a
+        given section name."""
+        fn = self.dep(a["function"])
+        seen = []
+        for _site, t in self.ix.rip_targets_in(fn):
+            s = self.img.section_of(t)
+            if s is None or s.execute:
+                continue
+            if a.get("section") and s.name != a["section"]:
+                continue
+            if a.get("writable") and s.seg == "__TEXT":
+                continue
+            if t not in seen:
+                seen.append(t)
+        n = a.get("nth", 0)
+        return [seen[n]] if len(seen) > n else []
+
+    def a_common_callee(self, a):
+        """Direct call/jump targets shared by every listed resolved function (or by any slot function of every
+        listed vtable); sorted by address for `pick`."""
+        kinds = tuple(a.get("calls", ["call", "jmp"]))
+        sets = []
+        for ident in a.get("functions", []):
+            sets.append(set(self.ix.calls_in(self.dep(ident), kinds)))
+        slot_sets = [set(f for _o, f in self.vtable_slots(self.dep(i))) for i in a.get("vtables", [])]
+        for k, members in enumerate(slot_sets):
+            if a.get("own_slots"):  # only the slots this class overrides (not shared with the other listed classes)
+                members = members - set().union(*(x for j, x in enumerate(slot_sets) if j != k))
+            s = set()
+            for f in members:
+                s.update(self.ix.calls_in(f, kinds))
+            sets.append(s)
+        if not sets:
+            return []
+        out = set.intersection(*sets)
+        out = sorted(t for t in out if not self.ix.is_stub(t))
+        if a.get("filter"):
+            out = [t for t in out if self._filter(t, a["filter"])]
+        return self._pick(out, a)
+
+    def a_common_caller(self, a):
+        """Functions that call every listed resolved function, minus listed ids."""
+        sets = [set(self.ix.callers_of(self.dep(i))) for i in a["callees"]]
+        out = set.intersection(*sets) if sets else set()
+        for i in a.get("exclude", []):
+            out.discard(self.dep(i))
+        out = sorted(out)
+        if a.get("filter"):
+            out = [t for t in out if self._filter(t, a["filter"])]
+        return self._pick(out, a)
+
+    def a_near_string(self, a):
+        """In the function that references the exact string, the RIP-relative target (data, or code with
+        target=code) closest to a reference of that string; ties at the same distance stay ambiguous."""
+        want_code = a.get("target") == "code"
+        best = None
+        out = []
+        for sa in self.ix.string_addrs(a["text"], whole=True):
+            for site in self.ix.rip_refs_to(sa):
+                fn = self.ix.function_containing(site)
+                if fn is None:
+                    continue
+                for s2, t in self.ix.rip_targets_in(fn):
+                    if t == sa or not self._target_ok(t, want_code, a):
+                        continue
+                    d = abs(s2 - site)
+                    if a.get("max_distance") and d > a["max_distance"]:
+                        continue
+                    if a.get("direction") == "after" and s2 < site:
+                        continue
+                    if a.get("direction") == "before" and s2 > site:
+                        continue
+                    if best is None or d < best:
+                        best, out = d, [t]
+                    elif d == best and t not in out:
+                        out.append(t)
+        return out
+
+    def _target_ok(self, t, want_code, a):
+        sec = self.img.section_of(t)
+        if sec is None:
+            return False
+        if want_code:
+            return sec.execute and t in self.ix.fn_set
+        if sec.execute or sec.name in ("__cstring", "__got", "__la_symbol_ptr", "__nl_symbol_ptr") or \
+                sec.name.startswith("__objc"):
+            return False
+        if a.get("writable", True) and sec.seg == "__TEXT":
+            return False
+        return True
+
+    def a_code_ref(self, a):
+        """The nth distinct function start a resolved function references RIP-relatively (lea of a code address,
+        e.g. a callback stored in a table)."""
+        fn = self.dep(a["function"])
+        seen = []
+        for _s, t in self.ix.rip_targets_in(fn):
+            if t in self.ix.fn_set and t not in seen:
+                seen.append(t)
+        return self._pick(seen, a) if "pick" in a else ([seen[a.get("nth", 0)]] if len(seen) > a.get("nth", 0) else [])
+
+    def a_pointer_beside_string(self, a):
+        """A static record holds a pointer to the exact string; the qword at `offset` from that pointer (a sibling
+        field of the record, e.g. a driver's create function next to its name)."""
+        out = []
+        for sa in self.ix.string_addrs(a["text"], whole=True):
+            for loc in self.ix.pointers_to(sa):
+                v = self.img.u64(loc + a["offset"])
+                if v is not None and v not in out and (a.get("target") != "code" or v in self.ix.fn_set):
+                    out.append(v)
+        return out
+
+    def a_vcall_after(self, a):
+        """The displacement of the first virtual call (call [reg+disp]) after the nth reference of a resolved global
+        inside a resolved function: a slot offset of the object the global holds."""
+        fn = self.dep(a["function"])
+        g = self.dep(a["global"])
+        sites = [s for s, t in self.ix.rip_targets_in(fn) if t == g]
+        n = a.get("nth", 0)
+        if len(sites) <= n:
+            return []
+        b = self.img.read(sites[n] + 4, a.get("window", 24))
+        if not b:
+            return []
+        for i in range(len(b) - 2):
+            if b[i] == 0xFF:
+                modrm = b[i + 1]
+                reg = (modrm >> 3) & 7
+                if reg != 2 or (modrm & 7) == 4:
+                    continue
+                if modrm >> 6 == 2 and i + 6 <= len(b):
+                    return [struct.unpack_from("<i", b, i + 2)[0]]
+                if modrm >> 6 == 1:
+                    return [struct.unpack_from("<b", b, i + 2)[0]]
+        return []
+
+    def _pick(self, out, a):
+        p = a.get("pick")
+        if not p:
+            return out
+        if p.get("count") is not None and len(out) != p["count"]:
+            return out  # population changed: ambiguous, never a silent pick
+        return [out[p["index"]]] if len(out) > p["index"] else []
+
+    def a_store_field(self, a):
+        """The field offset a resolved function stores a resolved code or data address to: lea reg,[rip+X]
+        immediately followed by mov [base+disp],reg (the offset of a callback field in a record)."""
+        fn = self.dep(a["function"])
+        x = self.dep(a["value_of"])
+        end = self.ix.function_end(fn)
+        out = []
+        for site in self.ix.rip_refs_to(x):
+            if not fn <= site < end:
+                continue
+            b = self.img.read(site + 4, 8)
+            if not b or b[0] not in (0x48, 0x4C) or b[1] != 0x89:
+                continue
+            mod = b[2] >> 6
+            if (b[2] & 7) == 4:
+                continue
+            d = b[3] if mod == 1 else (struct.unpack_from("<i", b, 3)[0] if mod == 2 else (0 if mod == 0 else None))
+            if d is not None and d not in out:
+                out.append(d)
+        return out
+
+    def a_stage2(self, a):
+        raise Missing(STAGE2)
+
+    # -- filters (used by callee / referrers) ----------------------------------------------------------------------
+    def _filter(self, fn, flt):
+        for k, v in flt.items():
+            if k == "references_typeinfo":
+                if not any(self.typeinfo_name(t) == v for _s, t in self.ix.rip_targets_in(fn)):
+                    return False
+            elif k == "references_rtti_contains":
+                if not self._refs_rtti_contains(fn, v):
+                    return False
+            elif k == "not_stub":
+                if self.ix.is_stub(fn):
+                    return False
+            elif k == "function_start":
+                if fn not in self.ix.fn_set:
+                    return False
+            elif k == "max_size":
+                if fn not in self.ix.fn_set or self.ix.function_end(fn) - fn > v:
+                    return False
+            elif k == "single_tail_jump":
+                cs = self.ix.call_sites_in(fn)
+                if bool(v) != (len(cs) == 1 and cs[0][2] == "jmp"):
+                    return False
+            elif k == "max_callees":
+                if len(self.ix.calls_in(fn, ("call", "jmp"))) > v:
+                    return False
+            elif k == "max_callers":
+                if len(self.ix.callers_of(fn)) > v:
+                    return False
+            elif k == "references_section":
+                if not any((self.img.section_of(t) is not None and self.img.section_of(t).name == v)
+                           for _s, t in self.ix.rip_targets_in(fn)):
+                    return False
+            elif k == "calls_import":
+                if not any(self.img.stub_names.get(t) == v for t in self.ix.calls_in(fn, ("call", "jmp"))):
+                    return False
+            elif k == "tail_jumps_to":
+                if self.dep(v) not in self.ix.calls_in(fn, ("jmp",)):
+                    return False
+            elif k == "references_string":
+                if not self.p_references_string_contains({"text": v}, fn):
+                    return False
+            elif k == "only_data_pointer":
+                # reached only through a function pointer kept in data (a registration record): never called,
+                # never loaded by code
+                refd = bool(self.ix.pointers_to(fn)) and not self.ix.callers_of(fn) and not self.ix.rip_refs_to(fn)
+                if bool(v) != refd:
+                    return False
+            elif k == "address_taken_not_called":
+                # its address is taken (by code or data) and no direct call reaches it: a callback or registered factory
+                taken = bool(self.ix.pointers_to(fn)) or bool(self.ix.rip_refs_to(fn))
+                if bool(v) != (taken and not self.ix.callers_of(fn)):
+                    return False
+            else:
+                raise ValueError("unknown filter " + k)
+        return True
+
+    def _refs_rtti_contains(self, fn, text):
+        for _s, t in self.ix.rip_targets_in(fn):
+            if not self.img.is_data(t):
+                continue
+            ott = self.img.i64(t - 16)
+            if ott is None or not (-0x10000 < ott <= 0):
+                continue
+            nm = self.vtable_typeinfo_name(t)
+            if nm and text in nm:
+                return True
+        return False
+
+    # -- pins ------------------------------------------------------------------------------------------------------
+    def pin(self, p, v):
+        k = p["kind"]
+        f = getattr(self, "p_" + k, None)
+        if f is None:
+            raise ValueError("unknown pin kind " + k)
+        return f(p, v)
+
+    def p_function_start(self, p, v):
+        return v in self.ix.fn_set
+
+    def p_data(self, p, v):
+        return self.img.is_data(v)
+
+    def p_in_section(self, p, v):
+        s = self.img.section_of(v)
+        return s is not None and s.name == p["section"] and (not p.get("segment") or s.seg == p["segment"])
+
+    def p_rtti_at(self, p, v):
+        ott = self.img.i64(v - 16)
+        return ott == self.offset_to_top(p) and self.vtable_typeinfo_name(v) == p["name"]
+
+    def p_typeinfo_symbol(self, p, v):
+        """The typeinfo the vtable points to carries the matching __ZTI symbol (a second, independent source)."""
+        ti = self.img.u64(v - 8)
+        if ti is None:
+            return False
+        want = "__ZTI" + p["name"]
+        if want not in self.ix.symbols():
+            return None  # the binary does not name this typeinfo: not applicable
+        return want in self.ix.names_at(ti)
+
+    def p_symbol_at(self, p, v):
+        return any(p["contains"] in n for n in self.ix.names_at(v))
+
+    def p_slot_holds(self, p, v):
+        vt = self.dep(p["vtable"])
+        return self.img.u64(vt + self.int_or_dep(p["slot"])) == v
+
+    def p_references(self, p, v):
+        return any(self.ix.references_from(v, t) for t in self.ref_targets(self.dep(p["target"])))
+
+    def p_referenced_by(self, p, v):
+        return self.ix.references_from(self.dep(p["function"]), v)
+
+    def p_referenced_by_slot(self, p, v):
+        vt = self.dep(p["vtable"])
+        for s in p["slots"]:
+            try:
+                off = self.int_or_dep(s)
+            except Missing:
+                continue
+            fn = self.img.u64(vt + off)
+            if fn is not None and fn in self.ix.fn_set and self.ix.references_from(fn, v):
+                return True
+        return False
+
+    def p_references_typeinfo(self, p, v):
+        return any(self.typeinfo_name(t) == p["name"] for _s, t in self.ix.rip_targets_in(v)
+                   if self.img.is_data(t))
+
+    def p_references_rtti_contains(self, p, v):
+        return self._refs_rtti_contains(v, p["text"])
+
+    def p_references_string_contains(self, p, v):
+        for _s, t in self.ix.rip_targets_in(v):
+            s = self.img.section_of(t)
+            if s is None or s.execute:
+                continue
+            txt = self.img.cstring(t, 300)
+            if txt and p["text"] in txt:
+                return True
+        return False
+
+    def p_co_referenced_with_string(self, p, v):
+        """A function that references v also references a string containing text (data globals)."""
+        for f in self.ix.functions_referencing(v):
+            if self.p_references_string_contains({"text": p["text"]}, f):
+                return True
+        return False
+
+    def p_returns_constant_of(self, p, v):
+        """The vtable's slot (a resolved slot id) returns the resolved constant of another id."""
+        fn = self.img.u64(v + self.int_or_dep(p["slot"]))
+        return fn is not None and self.const_return(fn) == self.dep(p["value"])
+
+    def p_is_constant_return(self, p, v):
+        return self.const_return(v) is not None
+
+    def p_vtable_size_at_least(self, p, v):
+        return len(self.vtable_slots(v)) * 8 > self.int_or_dep(p["slot"])
+
+    def p_aligned(self, p, v):
+        return v % p.get("to", 8) == 0
+
+    def p_range(self, p, v):
+        return p.get("min", 0) <= v <= p.get("max", 1 << 62)
+
+    def p_references_section(self, p, v):
+        return self._filter(v, {"references_section": p["section"]})
+
+    def p_calls_import(self, p, v):
+        return self._filter(v, {"calls_import": p["name"]})
+
+    def p_called_by(self, p, v):
+        return v in self.ix.calls_in(self.dep(p["function"]), ("call", "jmp"))
+
+    def p_calls(self, p, v):
+        return self.dep(p["target"]) in self.ix.calls_in(v, ("call", "jmp"))
+
+    def p_max_size(self, p, v):
+        return v in self.ix.fn_set and self.ix.function_end(v) - v <= p["bytes"]
+
+    def p_is_slot_of(self, p, v):
+        """v is held by some slot of the resolved vtable."""
+        return any(f == v for _o, f in self.vtable_slots(self.dep(p["vtable"])))
+
+    def p_equals(self, p, v):
+        return self.dep(p["id"]) == v
+
+    def p_in_vtable(self, p, v):
+        """A slot offset that lies inside the resolved vtable and holds a function."""
+        return 0 <= v and v % 8 == 0 and v < len(self.vtable_slots(self.dep(p["vtable"]))) * 8
+
+    def p_slot_holds_in(self, p, v):
+        """Another resolved vtable also holds a function at this slot offset."""
+        f = self.img.u64(self.dep(p["vtable"]) + v)
+        return f is not None and f in self.ix.fn_set
+
+    def p_reaches(self, p, v):
+        """The function references the target directly, or through one of its direct callees."""
+        ts = self.ref_targets(self.dep(p["target"]))
+        if any(self.ix.references_from(v, t) for t in ts):
+            return True
+        return any(self.ix.references_from(c, t) for c in self.ix.calls_in(v, ("call", "jmp"))
+                   if c in self.ix.fn_set for t in ts)

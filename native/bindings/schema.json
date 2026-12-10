@@ -1,0 +1,84 @@
+{
+ "$schema": "http://json-schema.org/draft-07/schema#",
+ "$id": "hoi4-bindings/1",
+ "title": "HOI4 Live Tools binding ids",
+ "description": "One entry per engine binding the runtime or the in-process module uses. Values are never stored here: every build resolves them again from the anchors and checks them with the pins (scripts/bindings/resolve.py). See docs/dev/BINDINGS.md.",
+ "definitions": {
+  "binding": {
+   "type": "object",
+   "required": ["id", "kind", "anchors", "pins"],
+   "properties": {
+    "id": {"type": "string", "pattern": "^[A-Za-z0-9_.@:-]+$", "description": "stable logical name; never an address"},
+    "kind": {"enum": ["vtable", "function", "global", "slot", "field", "type_id"],
+             "description": "vtable: an address point (primary, or a base sub-object named by base_path); function: a code address; global: a data address; slot: an offset inside a vtable; field: an offset inside a structure; type_id: a constant the engine returns. slot, field and type_id are numbers resolved on each build."},
+    "what": {"type": "string"},
+    "anchors": {"type": "array", "minItems": 1, "items": {"$ref": "#/definitions/anchor"},
+                "description": "every anchor that finds something must agree on exactly one value"},
+    "pins": {"type": "array", "minItems": 1, "items": {"$ref": "#/definitions/pin"},
+             "description": "independent checks that must hold at the resolved value; a failed pin makes the id unpinned"},
+    "depends_on": {"type": "array", "items": {"type": "string"},
+                   "description": "other ids used by anchors and pins (also derived automatically)"},
+    "tools": {"type": "array", "items": {"type": "string"},
+              "description": "runtime source files, command operations (command:<op>) or capabilities (command-post, events) that need this id; a tool is supported on a build only when all its ids are pinned"},
+    "evidence": {"type": "object", "properties": {
+      "level": {"enum": ["static-confirmed", "static-plausible", "live-verified"]},
+      "build": {"type": "string", "description": "build id (Mach-O UUID, ELF build-id, PE timestamp+size) the level was reached on"},
+      "note": {"type": "string"}}},
+    "legacy": {"type": "object", "properties": {
+      "layout_key": {"type": "string", "description": "the canonical image key of native/layouts this id produces"},
+      "rows": {"type": "array", "items": {"type": "string"}, "description": "row ids of earlier verification tables"}}},
+    "known": {"description": "a value known from another source (e.g. a live scan), compared, never used to resolve"},
+    "formats": {"type": "array", "items": {"enum": ["macho", "elf", "pe"]},
+                "description": "the id exists only on these image formats (e.g. the Cocoa video driver); elsewhere its verdict is not_applicable and its tools do not wait for it. Anchors and pins may carry the same field: they then run only on those formats"},
+    "family": {"type": "string"},
+    "group": {"type": "string"}
+   }
+  },
+  "anchor": {
+   "type": "object",
+   "required": ["kind"],
+   "properties": {"kind": {"enum": [
+     "rtti", "typeinfo", "symbol", "string_ref", "near_string", "pointer_beside_string",
+     "slot", "slot_of", "const_slot", "const_return", "callee", "common_callee", "common_caller",
+     "referrers", "data_ref", "code_ref", "vcall_after", "store_field", "stage2"]}},
+   "description": "rtti {name, base_path?}; typeinfo {name}; symbol {name}; string_ref {text}; near_string {text, target?, max_distance?, direction?}; pointer_beside_string {text, offset, target?}; slot {vtable, slot: slot id}; slot_of {vtable, function}; const_slot {vtable}; const_return {function | vtable+slot}; callee {function, nth, calls?, after?, filter?}; common_callee {functions? vtables? own_slots?, filter?, pick?}; common_caller {callees, exclude?, filter?, pick?}; referrers {target, exclude_slots_of?, filter?, pick {index, count}}; data_ref {function, nth, section?}; code_ref {function, pick | nth}; vcall_after {function, global, nth}; store_field {function, value_of}; stage2 {} (answered by the private hook)"
+  },
+  "pin": {
+   "type": "object",
+   "required": ["kind"],
+   "properties": {"kind": {"enum": [
+     "function_start", "data", "in_section", "rtti_at", "typeinfo_symbol", "symbol_at", "slot_holds", "slot_holds_in",
+     "references", "reaches", "referenced_by", "referenced_by_slot", "references_typeinfo", "references_rtti_contains",
+     "references_string_contains", "references_section", "co_referenced_with_string", "returns_constant_of",
+     "is_constant_return", "vtable_size_at_least", "aligned", "range", "calls_import", "called_by", "calls",
+     "max_size", "is_slot_of", "equals", "in_vtable"]}}
+  },
+  "ids_file": {
+   "type": "object", "required": ["schema", "group", "bindings"],
+   "properties": {"schema": {"const": "hoi4-bindings-ids/1"}, "group": {"type": "string"},
+                  "bindings": {"type": "array", "items": {"$ref": "#/definitions/binding"}}}
+  },
+  "family_file": {
+   "type": "object", "required": ["schema", "family", "members", "templates"],
+   "description": "Templates expanded once per member. '{var}' is replaced by text, '{=var}' by the member's value (numbers, lists); 'when' (var or var=value) selects templates; 'pins_if' adds pins when a member flag is set.",
+   "properties": {"schema": {"const": "hoi4-bindings-family/1"}, "members": {"type": "string"},
+                  "templates": {"type": "array"}}
+  },
+  "result_file": {
+   "type": "object",
+   "description": "native/bindings/builds/bindings-<build id>.json, written by resolve.py",
+   "required": ["schema", "binary", "summary", "bindings", "tools", "layout_image"],
+   "properties": {
+    "schema": {"const": "hoi4-bindings-result/1"},
+    "binary": {"type": "object", "description": "format, arch, build_id, image_base, sha256, size, name, label"},
+    "bindings": {"type": "object", "additionalProperties": {"type": "object", "required": ["verdict"],
+      "properties": {"verdict": {"enum": ["pinned", "unpinned", "ambiguous", "missing", "not_applicable"]},
+                     "value": {"type": "string"}, "offset": {"type": "string"}, "evidence": {"type": "string"},
+                     "waits": {"const": "stage2"}, "kind": {"type": "string"}, "layout_key": {"type": "string"}}}},
+    "tools": {"type": "object"},
+    "layout_image": {"type": "object", "description": "canonical layout key -> image-relative offset, pinned ids only"}
+   }
+  }
+ },
+ "oneOf": [{"$ref": "#/definitions/ids_file"}, {"$ref": "#/definitions/family_file"}, {"$ref": "#/definitions/result_file"}]
+}
