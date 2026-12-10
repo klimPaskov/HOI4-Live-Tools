@@ -147,6 +147,16 @@ reference build matched on the new build) and lives outside the repository. On t
 `diff.py` from 1.19.4.1 to 1.20.1.0 names one dangerous change: `slot.command.auth` 0x98 -> 0xa0. Type ids are the
 same on all three builds.
 
+## Runtime use (10 Dec 2026)
+
+- The in-process module (`inproc/`) checks its own scans against the resolved ids of the running build:
+  `scripts/bindings/gen_inproc.py` writes `inproc/core/bindings_gen.c` (per macOS build: `slot.command.auth` and every
+  pinned `cmd.<class>.type_id`). The scanned authorisation slot and each scanned type id must equal it; an id that
+  is unresolved for the build turns off what needs it (`binding_unresolved`), a different value too
+  (`binding_disagrees`). `CSetGameSpeedCommand` joined `members/command_classes.json` for the stage-1 speed command.
+- `scripts/macos_build_variant.py` refuses to generate a variant unless the build's result agrees with the map
+  (`to_migration_map.py`, 0 disagree) and `gen_inproc.py --check` passes; `--binary` resolves the ids afresh.
+
 ## Limits
 
 - Stage 1 reads Mach-O x86_64 images with plain on-disk pointers (LC_DYLD_INFO) and ELF64 x86-64 executables

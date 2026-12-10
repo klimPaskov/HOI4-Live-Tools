@@ -1,5 +1,6 @@
 /* HOI4 Live Tools in-process module: the capability table. See caps.h. */
 #include "caps.h"
+#include "bindings.h"
 #include <stdio.h>
 #include <string.h>
 
@@ -25,6 +26,12 @@ int caps_resolve(const scan_image *im, caps_table *t) {
     t->cap[CAP_RESEARCH_FACTORY].name = "research_factory";
     t->cap[CAP_RESEARCH_VTABLE].name = "research_vtable";
     t->cap[CAP_RESEARCH_TYPE_ID].name = "research_type_id";
+    /* bindings: every scanned type id must equal the resolved id for this build (bindings.h); else it is off */
+    if (t->cap[CAP_RESEARCH_TYPE_ID].ok &&
+        !bind_type_id(im->uuid, "CSetResearchCommand", (uint32_t)t->cap[CAP_RESEARCH_TYPE_ID].value,
+                      t->cap[CAP_RESEARCH_TYPE_ID].evidence, sizeof t->cap[CAP_RESEARCH_TYPE_ID].evidence)) {
+        t->cap[CAP_RESEARCH_TYPE_ID].ok = 0; ok--;
+    }
     ok += scan_class_vtable(im, "17CCurrentGameState", &t->cap[CAP_GAMESTATE_VTABLE]);
     t->cap[CAP_GAMESTATE_VTABLE].name = "gamestate_vtable";
     ok += scan_class_vtable(im, "12CInGameIdler", &t->cap[CAP_IDLER_VTABLE]);
@@ -40,12 +47,21 @@ int caps_resolve(const scan_image *im, caps_table *t) {
     scan_cap *c = &t->cap[CAP_POST_LAYOUT];
     c->name = "post_layout"; snprintf(c->source, sizeof c->source, "scan");
     c->ok = scan_post_layout(im, t->cap[CAP_POST].ok ? t->cap[CAP_POST].value : 0, &t->post);
+    if (c->ok) { /* the authorisation slot every command type is read through: the resolved id for this build, or off */
+        char why[120];
+        if (!bind_auth_slot(im->uuid, t->post.auth_slot, why, sizeof why)) {
+            c->ok = t->post.ok = 0;
+            snprintf(t->post.evidence, sizeof t->post.evidence, "%s", why);
+        }
+    }
     c->value = t->post.auth_slot; c->extra = t->post.sender_src;
     snprintf(c->evidence, sizeof c->evidence, "%.159s", t->post.evidence);
     ok += c->ok;
     c = &t->cap[CAP_SPEED_CMD];
     c->name = "speed_command"; snprintf(c->source, sizeof c->source, "export+rtti+scan");
     c->ok = scan_speed_command(im, &t->post, &t->speed);
+    if (c->ok && !bind_type_id(im->uuid, "CSetGameSpeedCommand", t->speed.type_id, t->speed.evidence, sizeof t->speed.evidence))
+        c->ok = t->speed.ok = 0;
     c->value = t->speed.type_id; c->extra = t->speed.payload_off;
     snprintf(c->evidence, sizeof c->evidence, "%.159s", t->speed.evidence);
     ok += c->ok;
@@ -58,6 +74,14 @@ int caps_resolve(const scan_image *im, caps_table *t) {
     c = &t->cap[CAP_STAGE2_COMMON];
     c->name = "stage2_common"; snprintf(c->source, sizeof c->source, "scan");
     int on = scan_stage2(im, &t->post, t->speed.ok ? t->speed.gs_global : 0, &t->st2);
+    for (int i = 0; i < t->st2.n; i++) { /* each stage-2 type's id against the resolved one */
+        cmd_type *ct = &t->st2.t[i];
+        char why[200];
+        if (!(ct->conf & C_TYPEID) || bind_type_id(im->uuid, ct->spec->cls, ct->type_id, why, sizeof why)) continue;
+        ct->conf &= ~(unsigned)C_TYPEID;
+        if (ct->ok) { ct->ok = 0; on--; }
+        snprintf(ct->evidence, sizeof ct->evidence, "%s", why);
+    }
     c->ok = t->st2.common.ok; c->value = (uint64_t)on; c->extra = (uint64_t)t->st2.n;
     snprintf(c->evidence, sizeof c->evidence, "%.159s", t->st2.common.evidence);
     ok += c->ok;

@@ -681,6 +681,17 @@
    ]
   },
   {
+   "class": "CSetGameSpeedCommand",
+   "rtti": "20CSetGameSpeedCommand",
+   "type_id_known": 12098,
+   "ops": [
+    "set_game_speed"
+   ],
+   "tools": [
+    "command:set_game_speed"
+   ]
+  },
+  {
    "class": "CSetIndustrialManufacturerCommand",
    "rtti": "33CSetIndustrialManufacturerCommand",
    "type_id_known": 14496,

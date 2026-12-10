@@ -4,6 +4,7 @@
  * once with a wrong one. With EXE (a game executable FILE): its real scan, then the same scan with a wrong identity:
  * the byte patterns still match, and posting must still be off with "unsupported_build". */
 #include "../core/policy.h"
+#include "../core/bindings.h"
 #include <fcntl.h>
 #include <stdio.h>
 #include <string.h>
@@ -51,6 +52,22 @@ int main(int argc, char **argv) {
     check("an empty identity is not verified", !policy_build("", why, sizeof why) && strstr(why, "no identity"));
     check("a NULL identity is not verified", !policy_build(NULL, why, sizeof why));
     check("a lower-case identity is not verified (exact match only)", !policy_build("b8bf4554-dc8d-3381-b277-9f4e6230cba5", why, sizeof why));
+    /* round 28: the authorisation slot and the type ids come from the resolved binding ids per build (bindings_gen.c) */
+    for (int i = 0; i < POST_BUILDS_COUNT; i++) {
+        const bind_build *b = bind_build_for(POST_BUILDS[i].uuid);
+        check("every verified build has a resolved authorisation slot", b && b->auth_slot && b->ntids > 0);
+    }
+    check("bindings: 1.19.4.1 slot +0x98", bind_auth_slot("DFA875A5-25BA-35E0-9736-627F8A5C4396", 0x98, why, sizeof why));
+    check("bindings: 1.20.1.0 slot +0xa0", bind_auth_slot("B8BF4554-DC8D-3381-B277-9F4E6230CBA5", 0xa0, why, sizeof why));
+    check("bindings: the 1.19.4.1 slot on 1.20.1.0 disagrees",
+          !bind_auth_slot("B8BF4554-DC8D-3381-B277-9F4E6230CBA5", 0x98, why, sizeof why) && strstr(why, "binding_disagrees"));
+    check("bindings: an unknown build's slot is unresolved",
+          !bind_auth_slot("B8BF4554-DC8D-3381-B277-9F4E6230CBA6", 0xa0, why, sizeof why) && strstr(why, "binding_unresolved"));
+    check("bindings: the speed command's type id", bind_type_id("B8BF4554-DC8D-3381-B277-9F4E6230CBA5", "CSetGameSpeedCommand", 0x2f42, why, sizeof why));
+    check("bindings: a wrong type id disagrees",
+          !bind_type_id("B8BF4554-DC8D-3381-B277-9F4E6230CBA5", "CSetGameSpeedCommand", 0x2f43, why, sizeof why) && strstr(why, "binding_disagrees"));
+    check("bindings: an unknown class is unresolved",
+          !bind_type_id("B8BF4554-DC8D-3381-B277-9F4E6230CBA5", "CNoSuchCommand", 1, why, sizeof why) && strstr(why, "binding_unresolved"));
     gate("synthetic", &t, "B8BF4554-DC8D-3381-B277-9F4E6230CBA5", 1);
     gate("synthetic", &t, "B8BF4554-DC8D-3381-B277-9F4E6230CBA6", 0);
     gate("synthetic", &t, "", 0);
