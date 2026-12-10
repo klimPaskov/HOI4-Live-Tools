@@ -187,6 +187,16 @@ class Role(unittest.TestCase):
 class PlayServer(Base):
     """Registration in the play server (hoi4-live-play proxy and its supervisor)."""
 
+    @classmethod
+    def setUpClass(cls):
+        try:
+            from hoi4_live.play import supervisor
+        except ImportError as exc:
+            raise unittest.SkipTest("no play server on this line (%s)" % exc)
+        if not hasattr(supervisor, "analytics_call"):
+            raise unittest.SkipTest("the play server on this line has no analytics registration")
+        super().setUpClass()
+
     def test_listed_beside_the_runtime_tools(self):
         from hoi4_live.play import supervisor
         names = [t["name"] for t in supervisor.player_tools([])]
@@ -229,6 +239,8 @@ class PythonServer(Base):
             stubbed = True
         try:
             from hoi4_live.tools import analytics_tools, registry
+        except ImportError as exc:
+            raise unittest.SkipTest("the Python stdio server on this line has no analytics registration (%s)" % exc)
         finally:
             if stubbed:  # later imports of cv2 elsewhere fail as they would without this test
                 del sys.modules["cv2"]

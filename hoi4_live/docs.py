@@ -9,7 +9,8 @@ from .tools import registry
 FAMILIES = [("session", "Session and safety"), ("lowlevel", "Screen and input"), ("testmode", "Test mode"),
             ("time", "Time"), ("popups", "Popups"),
             ("understanding", "Understanding"), ("campaign", "Campaign actions (politics and economy)"),
-            ("military", "Campaign actions (military)"), ("campaign_loop", "Campaign loop")]
+            ("military", "Campaign actions (military)"), ("campaign_loop", "Campaign loop"),
+            ("analytics", "Campaign analytics (read-only queries)")]
 
 
 def _param_rows(schema):

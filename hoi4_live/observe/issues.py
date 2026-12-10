@@ -29,6 +29,7 @@ Files (in the output directory, normally the run directory):
 from __future__ import annotations
 
 import json
+import re
 import os
 import time
 from collections import defaultdict, deque
@@ -41,6 +42,7 @@ from . import issue_rules as R
 from .runlogs import date_of_days, game_days
 
 SEV_ORDER = {"high": 0, "medium": 1, "low": 2}
+OPEN_ROWS = 60   # issues_open.json rows beyond the top severity class (that class is never cut)
 QUIET_DAYS = 14          # a log issue not seen again for two game weeks is taken as gone
 DUP_WINDOW = 7           # identical verified orders within a game week are duplicates
 FAIL_STREAK = 2          # failures of one (tool, code) before it is an issue
@@ -202,6 +204,10 @@ class Detector:
             ex = le.get("executor") or {}
             it["lesson"] = {"id": le["id"], "confidence": round(le.get("confidence", 0), 2),
                             "treat_as": ex.get("treat_as"), "advice": ex.get("advice") or le.get("statement", "")[:240]}
+            if le.get("hypothesis"):
+                it["lesson"].update(hypothesis=True, treat_as=None,
+                                    advice=("HYPOTHESIS (unverified): " + str(ex["advice"])[:220]) if ex.get("advice")
+                                    else str(le.get("statement", ""))[:260])
 
     def resolve(self, it, why, cause="answered"):
         """Close an issue for a cause the caller knows (an order passed, a save was written)."""
@@ -341,8 +347,13 @@ class Detector:
                 self.raise_issue(key, "read_errors", f"the snapshot's {k} read failed: {str(v)[:120]}",
                                  "medium", origin="snapshot", subject=k)
                 present.add(key)
+        lit = {a.get("alert") for a in snap.get("alerts") or [] if a.get("alert")} if not light else set()
         for it in list(self.issues.values()):
             if closure.is_closed(it) or it["key"] in present:
+                continue
+            if f"game_alert:{it['code']}" in present or f"duty:{it['key']}" in present or it["code"] in lit:
+                # c9r beds: the condition still seen under another name (the same alert filed as
+                # game_alert:<name>, a condition as its duty, an alert still lit) is not gone
                 continue
             if it["origin"] == "omission" or (not light and it["origin"] == "snapshot"):
                 self._mark_reorganised(it)
@@ -468,6 +479,31 @@ class Detector:
         return isinstance(settled, list) and len(settled) > 1 and settled[1] is True and \
             (hour is None or settled[0] <= hour)
 
+    def offers_check(self):
+        """c9r-l0b F9: the war lane's open offers (plan_state oblige.last, "own soil N: k options offered,
+        default ARMY at hour H") naming one army the default for several states. An army holds one
+        commitment (oblige.committed), so all but one of those defaults cannot be carried out."""
+        last = ((self.plan_state or {}).get("oblige") or {}).get("last") or {}
+        by = {}
+        for row in last.values():
+            m = re.search(r"(?:own soil|threatened) (\d+): \d+ options? offered, default (.+?) at hour",
+                          str((row or {}).get("outcome") or ""))
+            if m:
+                by.setdefault(m.group(2), set()).add(int(m.group(1)))
+        out = []
+        for army, states in sorted(by.items()):
+            if len(states) < 2:
+                continue
+            key = f"default_overcommitted:{army}"
+            st = sorted(states)
+            self.raise_issue(key, "default_overcommitted",
+                             f"{army} is the default answer for {len(st)} states at once "
+                             f"({', '.join(map(str, st[:12]))}): it can carry out one; give the others their own "
+                             f"formation or a fallback order", "high", {"states": st, "count": len(st)},
+                             origin="snapshot", subject=army, lane="war")
+            out.append(key)
+        return out
+
     def _plan_rules(self, snap):
         out = []
         hour = (snap.get("executor") or {}).get("game_hour")
@@ -485,6 +521,7 @@ class Detector:
                                  subject=cp["id"], lane=R.checkpoint_lane(cp.get("must")))
                 out.append(key)
         out.extend(self._doctrine_done_not_held(snap))
+        out.extend(self.offers_check())
         fielded = (snap.get("land") or {}).get("division_count")
         rows = (self.plan.get("force_design") or {}).get("land") if isinstance(self.plan.get("force_design"), dict) else None
         if fielded and isinstance(rows, list) and self.days is not None:
@@ -597,6 +634,8 @@ class Detector:
         for it in self.issues.values():
             if it["id"] == rec.get("id") and not closure.is_closed(it):
                 it["lane_outcome"] = {k: rec.get(k) for k in ("outcome", "reason", "lane", "hour")}
+                if rec.get("outcome") == "worse":
+                    self._emit("worse", it, reason=str(rec.get("reason") or "")[:200])
                 if rec.get("reason"):
                     it["lane_reason"] = str(rec["reason"])[:300]
                 self.idle.answer(it, rec.get("outcome"), rec.get("reason"))
@@ -787,6 +826,24 @@ class Detector:
         rows.sort(key=lambda i: (not i["overdue"], SEV_ORDER.get(i["severity"], 3), i["first_seen"] or ""))
         return rows
 
+    def open_rows(self, limit=OPEN_ROWS):
+        """The rows of issues_open.json and what was cut per severity. F21/F28: the old cut (first 60,
+        overdue first) dropped all 19 enemy-held own states on the 1940 save. Ordered by severity then
+        age; every row of the top severity present is kept whatever the limit; the rest fill up to it."""
+        rows = [i for i in self.issues.values() if not closure.is_closed(i)]
+        rows.sort(key=lambda i: (SEV_ORDER.get(i["severity"], 3), i["first_seen"] or "", i["id"]))
+        if not rows:
+            return [], {}
+        top = SEV_ORDER.get(rows[0]["severity"], 3)
+        keep = [i for i in rows if SEV_ORDER.get(i["severity"], 3) == top]
+        keep += [i for i in rows if SEV_ORDER.get(i["severity"], 3) != top][:max(0, limit - len(keep))]
+        kept = {i["id"] for i in keep}
+        cut = {}
+        for i in rows:
+            if i["id"] not in kept:
+                cut[i["severity"]] = cut.get(i["severity"], 0) + 1
+        return keep, cut
+
     def flush(self):
         if not self.write:
             self.pending.clear()
@@ -796,15 +853,15 @@ class Detector:
                 for rec in self.pending:
                     f.write(json.dumps(rec, ensure_ascii=False, separators=(",", ":")) + "\n")
             self.pending.clear()
-        rows = self.open_issues()
+        rows, cut = self.open_rows()
         _atomic(os.path.join(self.out, "issues_open.json"), json.dumps({
-            "date": self.date, "at_war": self.at_war,
+            "date": self.date, "at_war": self.at_war, "partial": bool(cut), "cut": cut,
             "issues": [dict({k: i.get(k) for k in ("id", "key", "code", "class", "severity", "lane", "tool", "actor",
                                                     "first_seen", "deadline", "deadline_days", "deadline_reason",
                                                     "overdue", "state",
                                                     "text", "lesson", "packet", "answer", "no_effect")},
                             cause=(i.get("numbers") or {}).get("code"))
-                       for i in rows[:60]]}, ensure_ascii=False, indent=1))
+                       for i in rows]}, ensure_ascii=False, indent=1))
         _atomic(os.path.join(self.out, "issues_counts.json"), json.dumps(self.count_table(), indent=1))
         _atomic(os.path.join(self.out, "ISSUES.md"), self.render())
 

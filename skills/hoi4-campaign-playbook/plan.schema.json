@@ -117,6 +117,21 @@
         },
         "classes": {
           "type": "object"
+        },
+        "choices": {
+          "type": "object",
+          "description": "D8 (plan_oblige.rs soil_choice): the player's choice for an own-soil duty, keyed by issue key (own_state_enemy_held:66) or id: an army name or {\"army\": name}"
+        },
+        "effect_check_hours": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "F33 (plan_run.rs effect_hours): game hours after an own-soil order by which its effect must show (default one game day)"
+        },
+        "holding_share": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1,
+          "description": "plan_run.rs: the share of an army that keeps holding its line when a detachment answers own soil (default 0.5)"
         }
       },
       "additionalProperties": false
@@ -137,6 +152,12 @@
           "type": "integer",
           "minimum": 1,
           "description": "game days a refused or unanswered stage rests before it is asked for again (default 30)"
+        },
+        "lost_share": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1,
+          "description": "D10 (plan_stage.rs lost_share): the share of own states lost that asks for a new stage (default: more than one state)"
         }
       },
       "additionalProperties": false
@@ -7932,6 +7953,12 @@
     "war": {
       "type": "object",
       "properties": {
+        "abort_patience_days": {
+          "type": "integer",
+          "minimum": 1,
+          "x-owner": "executor",
+          "description": "plan_operation.rs patience: game days the armies an aborted operation freed answer home states, when the operation names no patience (else its stall_days)"
+        },
         "enabled": {
           "type": "boolean",
           "default": true,
