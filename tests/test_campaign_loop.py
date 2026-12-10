@@ -1,6 +1,9 @@
 """Phase 5: the popup policy, the journal, the stop conditions and suggestions of hoi4_advance and the advance loop
 itself (with a fake clock and a fake telemetry feed), without the game."""
 
+import needs  # noqa: E402
+needs.require_cv2()  # the tool registry and the screen readers import cv2
+
 import json
 import os
 import shutil

@@ -60,18 +60,32 @@ def _same_folder(a, b):
         return False
 
 
-def user_dir_check(game_dir, user_dir):
+def launch_user_dir(game_dir, launch_args=()):
+    """The user folder the launched game uses: the last `-userdir=` launch argument (it overrides the setting, and a
+    relative one is taken from the game folder), else `gameDataPath`. None when neither says."""
+    given = [a.split("=", 1)[1].strip().strip('"') for a in launch_args
+             if isinstance(a, str) and a.lower().startswith("-userdir=")]
+    if given and given[-1]:
+        path = os.path.expanduser(given[-1])
+        if not os.path.isabs(path) and game_dir:
+            path = os.path.join(game_dir, path)
+        return os.path.normpath(path)
+    return game_data_path(game_dir)
+
+
+def user_dir_check(game_dir, user_dir, launch_args=()):
     """None when the folder the server reads (mods, logs, settings) is the folder the game uses; otherwise a dict
     naming both, so a scratch `HOI4_LIVE_USER_DIR` that the game does not follow is reported at launch."""
-    used = game_data_path(game_dir)
+    used = launch_user_dir(game_dir, launch_args)
     if used is None or not user_dir:
         return None
     if _same_folder(used, user_dir):
         return None
     return {"warning": "the game will use a different user folder than this server reads: its playset, logs and "
-                       "settings are not the ones the interface profile and the log tools use. Set gameDataPath in "
-                       "the game's launcher-settings.json to the server's user folder before launching (and put it "
-                       "back afterwards), or point user_dir at the game's folder.",
+                       "settings are not the ones the interface profile and the log tools use. Pass "
+                       "-userdir=<the server's folder> in launch.args, or set gameDataPath in the game's "
+                       "launcher-settings.json to it before launching (and put it back afterwards), or point "
+                       "user_dir at the game's folder.",
             "game_reads": used, "server_reads": os.path.normpath(user_dir)}
 
 

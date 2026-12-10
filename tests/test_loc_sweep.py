@@ -1,5 +1,8 @@
 """Localisation sweep: the line classifier, the log filter, the sweep driver on a fake session and the tool."""
 
+import needs  # noqa: E402
+needs.require_cv2()  # the tool registry and the screen readers import cv2
+
 import json
 import os
 import re

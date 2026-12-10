@@ -1,6 +1,7 @@
 """Test plans (hoi4_live/testplan): the mod index, validation, the derived exploration list, the runner against a
 fake server, crash handling, the report and the CLI. Fixtures: tests/fixtures/testplan (an invented mod)."""
 
+import needs  # noqa: E402  (tests that need cv2 skip without it)
 import json
 import os
 import shutil
@@ -333,6 +334,7 @@ class TestRunner(unittest.TestCase):
 
 
 class TestServerTool(unittest.TestCase):
+    @needs.needs_cv2
     def test_registered_and_test_only(self):
         from hoi4_live.tools import registry
         t = registry.get("hoi4_test")

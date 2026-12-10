@@ -1,6 +1,9 @@
 """Argument validation: types, enums, ranges, required, unknown fields, defaults, nested paths, and every
 registered tool schema plus its documented examples."""
 
+import needs  # noqa: E402
+needs.require_cv2()  # the tool registry and the screen readers import cv2
+
 import unittest
 
 import helpers  # noqa: F401

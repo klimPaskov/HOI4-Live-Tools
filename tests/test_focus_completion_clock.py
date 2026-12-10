@@ -1,4 +1,7 @@
 """A predicted deadline or generic notice is not campaign completion evidence."""
+import needs  # noqa: E402
+needs.require_cv2()  # the tool registry and the screen readers import cv2
+
 import unittest
 from unittest import mock
 import helpers  # noqa: F401

@@ -1,6 +1,9 @@
 """hoi4_shutdown waits until the owned game process is gone before it restores anything (issue #29), and the DLC
 restore gives a late-clearing process list a short grace. Everything runs on a fake process table with a fake clock."""
 
+import needs  # noqa: E402
+needs.require_cv2()  # the tool registry and the screen readers import cv2
+
 import unittest
 from types import SimpleNamespace
 from unittest import mock

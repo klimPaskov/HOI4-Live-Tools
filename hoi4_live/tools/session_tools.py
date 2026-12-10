@@ -257,8 +257,9 @@ def _ui_profile(session):
           "debug": {"type": "boolean", "default": False, "description": "launch with -debug"},
           "wait_menu": {"type": "boolean", "default": True},
           "allow_user_dir_mismatch": {"type": "boolean", "default": False,
-                                      "description": "launch even when the game's user folder (gameDataPath in "
-                                                     "launcher-settings.json) is not the folder this server reads"},
+                                      "description": "launch even when the game's user folder (a -userdir= argument, "
+                                                     "else gameDataPath in launcher-settings.json) is not the "
+                                                     "folder this server reads"},
           "restart": {"type": "boolean", "default": False, "description": "quit a running game first"},
           "prepare_dlc": {"type": "boolean", "default": False,
                           "description": "copy launcher-v2.sqlite and dlc_signature into the run's user folder first "
@@ -278,7 +279,8 @@ def hoi4_launch(session, args):
     if session.window.find() and not args["restart"]:
         return result("HOI4 is already running; nothing launched", already_running=True,
                       pids=process.running_pids())
-    mismatch = process.user_dir_check(cfg.game_dir, cfg.user_dir)
+    launch_args = list(cfg["launch"]["debug_args" if args["debug"] else "args"])
+    mismatch = process.user_dir_check(cfg.game_dir, cfg.user_dir, launch_args)
     if mismatch and not args.get("allow_user_dir_mismatch"):
         raise ToolError("not launching: the game would use a different user folder than this server reads. "
                         + mismatch["warning"] + " Pass allow_user_dir_mismatch=true to launch anyway.",
@@ -296,7 +298,6 @@ def hoi4_launch(session, args):
                                 {"config_restore": restored})
     crashes_before = process.crash_dirs(cfg.user_dir)
     t0 = time.time()
-    launch_args = list(cfg["launch"]["debug_args" if args["debug"] else "args"])
     if session.mode == "campaign":
         session.play_policy.validate_launch_arguments(launch_args)
         _validate_campaign_playset(cfg)

@@ -1,5 +1,8 @@
 """MCP stdio protocol: framing, lifecycle, tools/list, tools/call, errors, batches, cancellation."""
 
+import needs  # noqa: E402
+needs.require_cv2()  # the tool registry and the screen readers import cv2
+
 import io
 import json
 import os

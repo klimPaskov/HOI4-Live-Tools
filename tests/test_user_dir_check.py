@@ -61,6 +61,18 @@ class UserDirCheckTests(unittest.TestCase):
         self.assertIsNone(process.user_dir_check(game_with(None), "x"))
         self.assertIsNone(process.user_dir_check(None, "x"))          # no install found
 
+class UserDirArgumentTests(unittest.TestCase):
+    def test_a_userdir_argument_that_matches_wins_over_the_setting(self):
+        user, other = tempfile.mkdtemp(prefix="hoi4live_ud_"), tempfile.mkdtemp(prefix="hoi4live_other_")
+        game = game_with(other.replace("\\", "/"))
+        self.assertIsNone(process.user_dir_check(game, user, ["-nolog", "-userdir=" + user]))
+
+    def test_a_userdir_argument_that_differs_is_reported_even_when_the_setting_matches(self):
+        user, other = tempfile.mkdtemp(prefix="hoi4live_ud_"), tempfile.mkdtemp(prefix="hoi4live_other_")
+        game = game_with(user.replace("\\", "/"))
+        out = process.user_dir_check(game, user, ['-userdir="%s"' % other])
+        self.assertEqual(out["game_reads"], os.path.normpath(other))
+
 
 if __name__ == "__main__":
     unittest.main()

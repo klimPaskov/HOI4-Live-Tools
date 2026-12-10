@@ -1,6 +1,9 @@
 """The launch failures seen on 1.19.4.1 (2 November 2026): a -debug MAP_ERROR dialog, a missed START click, a mod's own
 country screen and a console hidden behind a panel. Everything runs on fakes and synthetic screenshots."""
 
+import needs  # noqa: E402
+needs.require_cv2()  # the tool registry and the screen readers import cv2
+
 import os
 import tempfile
 import unittest
@@ -165,11 +168,11 @@ class CountryScreenTests(unittest.TestCase):
         self.assertEqual(menu.pregame_stage(self.SCENARIO), "select_scenario")
         self.assertEqual(menu.pregame_stage(self.READY), "ready")
         self.assertEqual(menu.pregame_stage(["Choose your nation", "Back to menu"]), "custom_country")
-        self.assertEqual(menu.pregame_stage(["Zinovia", "Confirm", "Back to menu"]), "custom_country")
+        self.assertEqual(menu.pregame_stage(["Arvenia", "Confirm", "Back to menu"]), "custom_country")
         # precision over recall: a description that says "pick a nation", or Play/Continue next to Back to menu
         # without a heading, is not taken for a country screen
         self.assertIsNone(menu.pregame_stage(["Pick a nation that suits you and play", "Back to menu"]))
-        self.assertIsNone(menu.pregame_stage(["Zinovia", "Play", "Back to menu"]))
+        self.assertIsNone(menu.pregame_stage(["Arvenia", "Play", "Back to menu"]))
         self.assertIsNone(menu.pregame_stage(["Loading", "Please wait"]))
         self.assertIsNone(menu.pregame_stage(["Single Player", "Multiplayer", "Continue"]))
 
@@ -199,8 +202,8 @@ class CountryScreenTests(unittest.TestCase):
                 mock.patch.object(menu, "_wait_text"), \
                 mock.patch.object(menu.ui, "click_text",
                                   side_effect=lambda s, pat, **kw: clicked.append((pat, kw)) or {"text": pat}):
-            out = menu.new_game(session, country="Zinovia", start=False)
-        self.assertEqual([c[0] for c in clicked][-2:], ["Zinovia", menu.FORWARD_BUTTON_RX])
+            out = menu.new_game(session, country="Arvenia", start=False)
+        self.assertEqual([c[0] for c in clicked][-2:], ["Arvenia", menu.FORWARD_BUTTON_RX])
         self.assertTrue(clicked[-1][1]["exact"])
         self.assertTrue(out["prepared"])
 
@@ -267,7 +270,7 @@ class CountryScreenTests(unittest.TestCase):
         session = mock.Mock()
         with mock.patch.object(menu.ui, "click_text", side_effect=ToolError("not found", {"seen": ["Tag A", "Tag B"]})):
             with self.assertRaises(ToolError) as cm:
-                menu._custom_country(session, "Zinovia")
+                menu._custom_country(session, "Arvenia")
         self.assertEqual(cm.exception.details["error"], "custom_country_screen")
         self.assertEqual(cm.exception.details["seen"], ["Tag A", "Tag B"])
         self.assertIn("hoi4_new_game again", str(cm.exception))
@@ -286,8 +289,8 @@ class CountryScreenTests(unittest.TestCase):
                                   return_value=(None, lines("Choose your nation", "Back to menu"))), \
                 mock.patch.object(menu, "_custom_country", return_value=[{"text": "Play"}]) as custom, \
                 mock.patch.object(menu, "_wait_text"):
-            out = menu.new_game(session, country="Zinovia", start=False)
-        custom.assert_called_once_with(session, "Zinovia")
+            out = menu.new_game(session, country="Arvenia", start=False)
+        custom.assert_called_once_with(session, "Arvenia")
         self.assertTrue(out["prepared"])
 
 

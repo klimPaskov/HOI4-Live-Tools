@@ -1,5 +1,8 @@
 """The DLC prepare step (decision R-6): copy launcher-v2.sqlite and dlc_signature, back up, restore. Temp folders only."""
 
+import needs  # noqa: E402
+needs.require_cv2()  # the tool registry and the screen readers import cv2
+
 import hashlib
 import os
 import tempfile
@@ -322,7 +325,8 @@ class ToolLevel(Folders):
         session.window.find.return_value = False
         session.platform = mock.Mock()
         base = {"restart": False, "debug": False, "wait_menu": False, "timeout_s": 60, "prepare_dlc": False}
-        with mock.patch.object(session_tools.process, "user_dir_check", return_value=mismatch),                 mock.patch.object(session_tools.process, "crash_dirs", return_value=set()),                 mock.patch.object(session_tools.process, "launch", side_effect=ToolError("no exe")) as launch:
+        p1, p2 = self.patches()                # no running game on the machine that runs the tests
+        with p1, p2, mock.patch.object(session_tools.process, "user_dir_check", return_value=mismatch),                 mock.patch.object(session_tools.process, "crash_dirs", return_value=set()),                 mock.patch.object(session_tools.process, "launch", side_effect=ToolError("no exe")) as launch:
             with self.assertRaises(ToolError) as cm:
                 session_tools.hoi4_launch(session, dict(base))
             self.assertEqual(cm.exception.details["error"], "user_dir_mismatch")

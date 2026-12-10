@@ -1,5 +1,6 @@
 """Linux path discovery and typed unsupported capabilities without a desktop."""
 
+import needs  # noqa: E402  (tests that need cv2 skip without it)
 from dataclasses import replace
 import io
 import json
@@ -175,6 +176,7 @@ assert 'Vision' not in sys.modules
                 opened.assert_called_once_with(42, 0)
                 close.assert_called_once_with(17)
 
+    @needs.needs_cv2
     def test_linux_session_stdio_init_list_and_capability_response_without_native_imports(self):
         from hoi4_live import config
         from hoi4_live.protocol.server import StdioServer

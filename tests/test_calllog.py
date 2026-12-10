@@ -1,5 +1,8 @@
 """Call recorder: argument and result summaries, the dispatcher hook and hoi4_lock action=record."""
 
+import needs  # noqa: E402
+needs.require_cv2()  # the tool registry and the screen readers import cv2
+
 import json
 import os
 import tempfile
