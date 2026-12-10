@@ -1067,12 +1067,14 @@ fn restore_invasion_fleets(
             continue;
         }
         let prefix = format!("inv:{id}:prev:");
-        let prev: Vec<String> = state
+        let mut prev: Vec<String> = state
             .done
             .keys()
             .filter(|k| k.starts_with(&prefix))
             .cloned()
             .collect();
+        // (the done map is unordered: the task forces in name order, the same every run)
+        prev.sort();
         for k in prev {
             state.done.remove(&k);
             let Some((tf, mission)) = k[prefix.len()..].rsplit_once(':') else {
@@ -7198,10 +7200,10 @@ mod tests {
             at(&mut state, 205).as_deref(),
             Some("invasion weser over: TF 1 back to hold: true Verified")
         );
-        assert_eq!(at(&mut state, 206), None);
+        // (the same tick reads the beachhead lost: the cut is marked with the give-back)
         assert!(state.done.contains_key("inv:weser:cut"));
         assert_eq!(
-            at(&mut state, 207).as_deref(),
+            at(&mut state, 206).as_deref(),
             Some("invasion weser: beachhead lost, Seelöwe withdraws to state 59: true Verified")
         );
         let wakes = take_alarms(&mut state);
@@ -7317,11 +7319,17 @@ mod tests {
             out.as_deref(),
             Some("invasion sealion: Seelöwe from 59 to state 120: true Verified")
         );
+        // (every surface task force patrols since c5f22a64: the order is found by its tool, not
+        // by its place among the actions)
         let sent = actions(&tools);
-        assert_eq!(sent[2].0, "hoi4_naval_invasion");
-        assert_eq!(sent[2].1["state_id"], 120);
-        assert_eq!(sent[2].1["source_state_id"], 59);
-        // preparing: nothing for 10 days; then execute, refused while not ready, 5 days apart
+        let order = sent
+            .iter()
+            .find(|(n, _)| n == "hoi4_naval_invasion")
+            .expect("the invasion order");
+        assert_eq!(order.1["state_id"], 120);
+        assert_eq!(order.1["source_state_id"], 59);
+        // preparing: nothing for 10 days; then execute, refused while not ready, tried again each
+        // day (267db53a: a prepared landing's execute is never held as unchanged)
         let ordered = START + 2 * DAY;
         assert_eq!(
             invasion_step(
@@ -7344,17 +7352,15 @@ mod tests {
         )
         .unwrap();
         assert!(out.unwrap().contains("executes: false plan_not_executable"));
-        assert_eq!(
-            invasion_step(
-                clocked(&mut state, ordered + 12 * DAY),
-                &tools,
-                &plan,
-                "l",
-                ordered + 12 * DAY
-            )
-            .unwrap(),
-            None
-        );
+        assert!(invasion_step(
+            clocked(&mut state, ordered + 12 * DAY),
+            &tools,
+            &plan,
+            "l",
+            ordered + 12 * DAY
+        )
+        .unwrap()
+        .is_some_and(|o| o.contains("executes: false plan_not_executable")));
         tools.allow();
         let out = invasion_step(
             clocked(&mut state, ordered + 15 * DAY),
@@ -7380,14 +7386,24 @@ mod tests {
             None
         );
         assert!(fresh.done.contains_key("inv:sealion:landed"));
-        // support, move, order, one refused execute, execute: nothing repeated
-        assert_eq!(actions(&tools).len(), 5);
+        // move, two patrols, order, two refused executes (a day or more apart), execute
+        assert_eq!(actions(&tools).len(), 7);
         assert!(
             !fresh.war_cool.contains_key("Seelöwe"),
             "released after the landing"
         );
         // the next invasion is judged only now (one at a time); its date is not reached
-        invasion_step(&mut fresh, &tools, &plan, "l", ordered + 18 * DAY).unwrap();
+        // (c5f22a64: first the task forces get their earlier missions back, one tick)
+        assert_eq!(
+            invasion_step(&mut fresh, &tools, &plan, "l", ordered + 18 * DAY)
+                .unwrap()
+                .as_deref(),
+            Some(
+                "invasion sealion over: TF 1 back to hold: true Verified; invasion sealion over: \
+                 TF 2 back to strike_force: true Verified"
+            )
+        );
+        invasion_step(&mut fresh, &tools, &plan, "l", ordered + 19 * DAY).unwrap();
         assert!(!fresh.done.contains_key("inv:second:start"));
         assert_eq!(fresh.military.notes["invasion:second"], "waits: when false");
     }

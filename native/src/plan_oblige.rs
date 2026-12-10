@@ -402,6 +402,12 @@ pub(super) struct Oblige {
     /// D17: each lost group's temporary army (by its lost state): its name and, per home army,
     /// the divisions detached into it (returned when the state is ours again)
     pub(super) temp_armies: HashMap<i64, TempArmy>,
+    /// REVIEW H3: temporary armies whose chain is gone (an earlier save loaded, at a restart
+    /// or while running): their divisions go home by a detach once, then the record ends
+    pub(super) orphans: Vec<TempArmy>,
+    /// REVIEW H3: the game hour of the last own-soil pass (a later pass at an earlier hour is
+    /// an earlier save loaded while the server runs)
+    pub(super) last_hour: Option<GameHour>,
     /// ITEM 4: a position beyond restoring: (first judged, states lost then), and the
     /// (states lost, groups funded) last said with its hour
     pub(super) position: Option<(GameHour, usize)>,
@@ -747,11 +753,21 @@ pub(super) fn onto_owned(owned: &[i64], name: &str, args: &Value) -> Option<Stri
             .collect(),
         _ => args["state_id"].as_i64().into_iter().collect(),
     };
-    let hit: Vec<i64> = states.into_iter().filter(|s| owned.contains(s)).collect();
+    let hit: Vec<i64> = states
+        .iter()
+        .copied()
+        .filter(|s| owned.contains(s))
+        .collect();
+    // REVIEW H2: an area defence over other states as well goes on without the owned ones
+    // (the caller strips them); refused only when nothing is left
+    if name == "hoi4_army_area_defense" && hit.len() < states.len() {
+        return None;
+    }
+    // ("skipped:": the lane holds back and its next army acts)
     (!hit.is_empty()).then(|| {
         format!(
-            "owned_by_own_soil: {hit:?} is held by a running own-soil operation; no other \
-             lane's army-wide {} goes onto it until that operation closes",
+            "skipped: owned_by_own_soil: {hit:?} is held by a running own-soil operation; no \
+             other lane's army-wide {} goes onto it until that operation closes",
             name.trim_start_matches("hoi4_army_")
         )
     })
@@ -1511,6 +1527,18 @@ impl Oblige {
             "issued": self.issued.iter().map(|(s, t)| (s.to_string(), json!(t)))
                 .collect::<serde_json::Map<String, Value>>(),
             "garrison": self.garrison,
+            // REVIEW H3: the chain's records survive a restart
+            // (an orphan is saved under a key that is not a state id: it only goes home)
+            "temp_armies": self.temp_armies.iter().map(|(s, t)| (s.to_string(), t))
+                .chain(self.orphans.iter().enumerate().map(|(i, t)| (format!("orphan{i}"), t)))
+                .map(|(k, t)| (k, json!({"name": t.name, "home": t.home, "fronted": t.fronted})))
+                .collect::<serde_json::Map<String, Value>>(),
+            "strikers": self.strikers,
+            "screens": self.screens,
+            "screened_into": self.screened_into.iter().map(|(s, t)| (s.to_string(), json!(t)))
+                .collect::<serde_json::Map<String, Value>>(),
+            "unassigned": self.unassigned.iter().map(|(d, (a, o))| (d.clone(), json!([a, o])))
+                .collect::<serde_json::Map<String, Value>>(),
             "detached": self.detached.iter().filter(|(_, d)| d.3 > now)
                 .map(|(id, d)| (id.clone(), json!([d.0, d.1, d.2, d.3])))
                 .collect::<serde_json::Map<String, Value>>(),
@@ -1522,8 +1550,58 @@ impl Oblige {
     /// default; a known entry keeps its own; a hold already over is not restored. After a
     /// rewind (an earlier save loaded) nothing is restored: those steps did not happen in it.
     pub(super) fn restore(&mut self, saved: &Value, now: GameHour, rewound: bool) {
+        // REVIEW H3: the temporary armies a saved chain made are read in any case; after a
+        // rewind (and those saved as orphans) they only go home
+        if let Some(rows) = saved["temp_armies"].as_object() {
+            for (k, t) in rows {
+                let home: std::collections::BTreeMap<String, Vec<String>> =
+                    serde_json::from_value(t["home"].clone()).unwrap_or_default();
+                let army = TempArmy {
+                    name: t["name"].as_str().unwrap_or_default().to_string(),
+                    home,
+                    fronted: t["fronted"] == json!(true),
+                };
+                if army.name.is_empty() {
+                    continue;
+                }
+                match k.parse::<i64>() {
+                    Ok(s) if !rewound && s > 0 => {
+                        self.temp_armies.entry(s).or_insert(army);
+                    }
+                    _ => self.orphans.push(army),
+                }
+            }
+        }
         if rewound {
             return;
+        }
+        for (key, map) in [
+            ("strikers", &mut self.strikers),
+            ("screens", &mut self.screens),
+        ] {
+            if let Some(rows) = saved[key].as_object() {
+                for (id, s) in rows {
+                    if let Some(s) = s.as_i64() {
+                        map.entry(id.clone()).or_insert(s);
+                    }
+                }
+            }
+        }
+        if let Some(rows) = saved["screened_into"].as_object() {
+            for (st, t) in rows {
+                if let (Ok(st), Some(t)) = (st.parse::<i64>(), t.as_i64()) {
+                    self.screened_into.entry(st).or_insert(t);
+                }
+            }
+        }
+        if let Some(rows) = saved["unassigned"].as_object() {
+            for (id, r) in rows {
+                if let (Some(a), Some(o)) = (r[0].as_str(), r[1].as_i64()) {
+                    self.unassigned
+                        .entry(id.clone())
+                        .or_insert((a.to_string(), o));
+                }
+            }
         }
         if let Some(seen) = saved["seen"].as_object() {
             for (id, row) in seen {
@@ -2215,6 +2293,50 @@ impl Oblige {
     /// states' escalation rises (the next attack there needs more force: it is not repeated
     /// unchanged), and it ends so the states act again. A hold line ends at its window and is
     /// decided again. Returns the measured rows of the failed ones.
+    /// REVIEW H3: an earlier save loaded while the server runs (the game hour went back): the
+    /// chain's records describe a future that did not happen. Its temporary armies become
+    /// orphans (their divisions go home if the loaded game has them), and the strike, screen,
+    /// hold and attack records are dropped, to be decided again from the game as it is.
+    /// True when it was a rewind.
+    pub(super) fn rewound_to(&mut self, now: GameHour) -> bool {
+        let back = self.last_hour.is_some_and(|h| now < h);
+        self.last_hour = Some(now);
+        if !back {
+            return false;
+        }
+        let temps: Vec<TempArmy> = self.temp_armies.drain().map(|(_, t)| t).collect();
+        self.orphans.extend(temps);
+        self.strikers.clear();
+        self.screens.clear();
+        self.screened_into.clear();
+        self.unassigned.clear();
+        self.sent_to.clear();
+        self.flipped.clear();
+        self.attacks.clear();
+        self.garrison.clear();
+        self.detached.clear();
+        self.ready_said.clear();
+        self.position = None;
+        self.position_said = None;
+        true
+    }
+
+    /// NEXT 1a / REVIEW H2: the lost states a running own-soil operation owns: its attacks'
+    /// states, its striking states and its temporary armies' states. No other lane orders an
+    /// army onto one; the war lane does not aim at one.
+    pub(super) fn owned_states(&self) -> Vec<i64> {
+        let mut out: Vec<i64> = self
+            .attacks
+            .values()
+            .flat_map(|a| a.states.clone())
+            .chain(self.striking_states())
+            .chain(self.temp_armies.keys().copied())
+            .collect();
+        out.sort_unstable();
+        out.dedup();
+        out
+    }
+
     pub(super) fn judge_attacks(
         &mut self,
         plan: &Value,
@@ -2254,6 +2376,16 @@ impl Oblige {
         self.screens.retain(|_, s| lost.contains(s));
         self.screened_into.retain(|_, s| lost.contains(s));
         self.ready_said.retain(|s, _| lost.contains(s));
+        // REVIEW H1 (coordinator 9, 09:20): a strike ends with its states: each state ours
+        // again leaves its record, and a record with none left is gone (before, a strike was
+        // never ended, so a retaken state stayed owned by own soil for the rest of the campaign
+        // and a second loss counted the old force); the sequel's record on the next state is
+        // written after this, in the same tick
+        for a in self.attacks.values_mut().filter(|a| a.kind == "strike") {
+            a.states.retain(|s| lost.contains(s));
+        }
+        self.attacks
+            .retain(|_, a| a.kind != "strike" || !a.states.is_empty());
         let keep: std::collections::HashSet<String> = self
             .strikers
             .keys()

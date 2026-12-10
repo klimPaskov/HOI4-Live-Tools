@@ -3944,7 +3944,11 @@ pub(super) fn step(
         // op_lowlands marched Heeresgruppe Ost west while Memel and Königsberg were held): while
         // an obliged own-soil duty holds, no prepare order goes out; it resumes when the hold
         // ends. An executing operation goes on with the armies the duty did not release.
-        if state.oblige.soil(now) && !state.done.contains_key(&key(id, "exec")) {
+        // (an aborted operation does not prepare: it finishes, own soil or not)
+        if state.oblige.soil(now)
+            && !state.done.contains_key(&key(id, "exec"))
+            && !state.done.contains_key(&key(id, "aborted"))
+        {
             state.op_notes.insert(
                 format!("{id}:yield"),
                 format!("operation {id}: prepare suspended while own soil is held (obliged)"),
@@ -5922,7 +5926,11 @@ fn one(
     // strike, reserve, stacking or front step of the finished war moves an army any more (s1pol,
     // 5 Dec 2026: after Poland's capitulation on 10.08 the armies of op_poland were still moved
     // while the next operation's assembly and the layout took them west)
-    if executed && enemies.is_empty() {
+    // WAR-LANE REVIEW H1 (coordinator 9, 10 Dec): an operation aborted (by rule or by its plan
+    // key) before it executed finishes too (orders cleared, echelons back, its end set): it
+    // owned nothing from the abort on, yet stayed started for ever and went on preparing
+    let aborted = state.done.contains_key(&key(id, "aborted"));
+    if (executed && enemies.is_empty()) || (aborted && !executed) {
         return advance(
             state, tools, plan, id, op, &units, roster, wars, &enemies, &at_war, &gone, lease, now,
         );
