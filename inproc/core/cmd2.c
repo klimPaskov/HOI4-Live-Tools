@@ -728,6 +728,11 @@ const cmd_spec CMD2_SPECS[] = {
      * home base when switched on). */
     {"typed_navair", "typed_navair.auto_home", "CAutomateHomebaseForFleetCommand", 0x30, BUILD_FIELDS, CTOR_NONE, 0, 0x24, "6CFleet", 2,
      {{"fleet", 0x24, FK_REF, 0, 0x3b34, 0}, {"enable", 0x2c, FK_U8, 0, 0x289b, 0, 1}}, OBJ2_NONE, 0},
+    /* wing_priority: CSetWingReinforcementPriorityCommand 12615 (0x30): an air wing +0x24 (0x3369, cast to CAirWing in
+     * "can do"), priority +0x2c (0x8d; "can do": 0 <= p < NCountry.REINFORCEMENT_AIRBASE_PRIORITY_COUNT); execution:
+     * the wing's own setter (store, then clamp to the count). */
+    {"typed_navair", "typed_navair.wing_priority", "CSetWingReinforcementPriorityCommand", 0x30, BUILD_FIELDS, CTOR_NONE, 0, 0x24, "8CAirWing", 2,
+     {{"wing", 0x24, FK_REF, 0, 0x3369, 0}, {"priority", 0x2c, FK_I32, 0, 0x8d, 0, 1}}, OBJ2_NONE, 0},
 };
 const int CMD2_NSPECS = (int)(sizeof CMD2_SPECS / sizeof CMD2_SPECS[0]);
 
@@ -2159,7 +2164,7 @@ int scan_stage2(const scan_image *im, const post_layout *pl, uint64_t gs_global,
     }
     { /* seat T2, 10 Dec: the typed_navair family's read-backs, each from its own command's execution (core/navair.c) */
         static const char *const ops[] = {"typed_navair.engagement", "typed_navair.underway", "typed_navair.auto_reinforce",
-                                          "typed_navair.day_night", "typed_navair.aggressiveness", "typed_navair.auto_home"};
+                                          "typed_navair.day_night", "typed_navair.aggressiveness", "typed_navair.auto_home", "typed_navair.wing_priority"};
         enum { NOPS = (int)(sizeof ops / sizeof ops[0]) };
         uint64_t ex[NOPS] = {0}; uint32_t pay[NOPS] = {0}, hint[NOPS] = {0};
         for (int i = 0; i < NOPS; i++) {

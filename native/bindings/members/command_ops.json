@@ -1314,6 +1314,18 @@
    "owner": {
     "size_max": 64
    }
+  },
+  {
+   "op": "typed_navair.wing_priority",
+   "class": "CSetWingReinforcementPriorityCommand",
+   "resolver": {
+    "nth": 0,
+    "typed": true,
+    "target": "8CAirWing"
+   },
+   "owner": {
+    "size_max": 64
+   }
   }
  ]
 }

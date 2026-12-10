@@ -12,16 +12,16 @@
   "label": "1.19.4.1"
  },
  "timing_seconds": {
-  "stage1": 5.1,
+  "stage1": 5.5,
   "stage2": 0.0
  },
  "stage2": "not run (no hook given)",
  "summary": {
-  "pinned": 980,
-  "not_applicable": 85,
-  "total": 1065,
-  "tools_supported": 178,
-  "tools_total": 178
+  "pinned": 987,
+  "not_applicable": 86,
+  "total": 1073,
+  "tools_supported": 179,
+  "tools_total": 179
  },
  "waits_for_stage2": [],
  "bindings": {
@@ -2721,6 +2721,41 @@
    "offset": "0x350e600",
    "kind": "vtable"
   },
+  "cmd.CSetWingReinforcementPriorityCommand.auth": {
+   "value": "0x100a26fe0",
+   "verdict": "pinned",
+   "evidence": "slot(vtable=cmd.CSetWingReinforcementPriorityCommand.vtable,slot=slot.command.auth): 0x100a26fe0; pins function_start",
+   "offset": "0xa26fe0",
+   "kind": "function"
+  },
+  "cmd.CSetWingReinforcementPriorityCommand.factory": {
+   "value": "0x100a31150",
+   "verdict": "pinned",
+   "evidence": "symbol __ZN14CCommandHelperI36CSetWingReinforcementPriorityCommandE18CommandRegistrator6CreateEv: 0x100a31150; referrers(target=cmd.CSetWingReinforcementPriorityCommand.vtable): 0x100a31150; pins function_start, reaches:cmd.CSetWingReinforcementPriorityCommand.vtable",
+   "offset": "0xa31150",
+   "kind": "function"
+  },
+  "cmd.CSetWingReinforcementPriorityCommand.type_id": {
+   "value": "12615",
+   "verdict": "pinned",
+   "evidence": "const_return(vtable=cmd.CSetWingReinforcementPriorityCommand.vtable,slot=slot.command.type_id): 12615; pins range",
+   "contract": "type_id_constant",
+   "kind": "type_id"
+  },
+  "cmd.CSetWingReinforcementPriorityCommand.valid": {
+   "value": "0x100a26f50",
+   "verdict": "pinned",
+   "evidence": "slot(vtable=cmd.CSetWingReinforcementPriorityCommand.vtable,slot=slot.command.can_do): 0x100a26f50; pins function_start",
+   "offset": "0xa26f50",
+   "kind": "function"
+  },
+  "cmd.CSetWingReinforcementPriorityCommand.vtable": {
+   "value": "0x10351bc30",
+   "verdict": "pinned",
+   "evidence": "rtti 36CSetWingReinforcementPriorityCommand: 0x10351bc30; pins rtti_at:36CSetWingReinforcementPriorityCommand, vtable_size_at_least",
+   "offset": "0x351bc30",
+   "kind": "vtable"
+  },
   "cmd.CStartProjectCommand.auth": {
    "value": "0x1016956e0",
    "verdict": "pinned",
@@ -5280,6 +5315,27 @@
    "verdict": "pinned",
    "evidence": "callee(function=cmd.CNavySetUnderwayReplenishmentCommand.auth,nth=0): 0x100b403f0; pins function_start, max_size:1024, references_typeinfo:16CReferenceObject, references_typeinfo:10CTaskForce, calls_import:___dynamic_cast",
    "offset": "0xb403f0",
+   "contract": "object_or_null",
+   "kind": "function"
+  },
+  "cmd.typed_navair.wing_priority.owner": {
+   "value": "0x100134aa0",
+   "verdict": "pinned",
+   "evidence": "callee(function=cmd.CSetWingReinforcementPriorityCommand.auth,nth=0,after=cmd.typed_navair.wing_priority.resolver): 0x100134aa0; pins function_start, max_size:64",
+   "offset": "0x134aa0",
+   "contract": "owner_of_object",
+   "kind": "function"
+  },
+  "cmd.typed_navair.wing_priority.owner_check": {
+   "verdict": "not_applicable",
+   "evidence": "this id exists only on pe images",
+   "kind": "function"
+  },
+  "cmd.typed_navair.wing_priority.resolver": {
+   "value": "0x10022c900",
+   "verdict": "pinned",
+   "evidence": "callee(function=cmd.CSetWingReinforcementPriorityCommand.auth,nth=0): 0x10022c900; pins function_start, max_size:1024, references_typeinfo:16CReferenceObject, references_typeinfo:8CAirWing, calls_import:___dynamic_cast",
+   "offset": "0x22c900",
    "contract": "object_or_null",
    "kind": "function"
   },
@@ -9512,6 +9568,21 @@
    "end": "0x88c210",
    "how": "next_start"
   },
+  "cmd.CSetWingReinforcementPriorityCommand.factory": {
+   "start": "0xa31150",
+   "end": "0xa311b0",
+   "how": "next_start"
+  },
+  "cmd.CSetWingReinforcementPriorityCommand.valid": {
+   "start": "0xa26f50",
+   "end": "0xa26fe0",
+   "how": "next_start"
+  },
+  "cmd.CSetWingReinforcementPriorityCommand.auth": {
+   "start": "0xa26fe0",
+   "end": "0xa27020",
+   "how": "next_start"
+  },
   "cmd.ability.trigger.resolver": {
    "start": "0x22d420",
    "end": "0x22d4a0",
@@ -10516,6 +10587,16 @@
    "start": "0x1349a0",
    "end": "0x1349d0",
    "how": "next_start"
+  },
+  "cmd.typed_navair.wing_priority.resolver": {
+   "start": "0x22c900",
+   "end": "0x22c990",
+   "how": "next_start"
+  },
+  "cmd.typed_navair.wing_priority.owner": {
+   "start": "0x134aa0",
+   "end": "0x134ac0",
+   "how": "next_start"
   }
  },
  "tools": {
@@ -11125,6 +11206,11 @@
    "not_pinned": []
   },
   "command:typed_navair.underway": {
+   "supported": true,
+   "ids": 8,
+   "not_pinned": []
+  },
+  "command:typed_navair.wing_priority": {
    "supported": true,
    "ids": 8,
    "not_pinned": []

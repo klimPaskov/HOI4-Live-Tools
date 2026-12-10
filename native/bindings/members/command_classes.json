@@ -1110,6 +1110,17 @@
    "tools": [
     "command:typed_navair.auto_home"
    ]
+  },
+  {
+   "class": "CSetWingReinforcementPriorityCommand",
+   "rtti": "36CSetWingReinforcementPriorityCommand",
+   "type_id_known": 12615,
+   "ops": [
+    "typed_navair.wing_priority"
+   ],
+   "tools": [
+    "command:typed_navair.wing_priority"
+   ]
   }
  ]
 }

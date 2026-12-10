@@ -30,10 +30,13 @@ static size_t store_at(const uint8_t *p, size_t n, int *reg, int *base, uint32_t
     return 0;
 }
 
-/* the function's length: up to its first "pop rbp; ret" */
+/* the function's length: up to its first "pop rbp; ret" or "pop rbp; jmp rel32" (a tail call: the frame is gone, so
+ * the function cannot continue past it) */
 static size_t func_len(const uint8_t *b, size_t max) {
-    for (size_t i = 0; i + 1 < max; i++)
+    for (size_t i = 0; i + 1 < max; i++) {
         if (b[i] == 0x5d && b[i + 1] == 0xc3) return i + 2;
+        if (b[i] == 0x5d && b[i + 1] == 0xe9 && i + 6 <= max) return i + 6;
+    }
     return max;
 }
 
