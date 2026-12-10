@@ -313,7 +313,9 @@ def lessons(store, eff, tag, run_names=(), mon=None, subjects=None):
         keep = rows[-1]
         superseded += [le["id"] for le in rows if le["outcome"] != keep["outcome"]]
     adm = [le for le in adm if le["id"] not in superseded]
-    adm.sort(key=lambda le: (-le["measured"][1], -float(le.get("confidence") or 0), le.get("id") or ""))
+    # planning lessons (measured on the runs' own series) first: they answer the strategist's own choices
+    adm.sort(key=lambda le: (le["measured_by"] != "analytics", -le["measured"][1], -float(le.get("confidence") or 0),
+                             le.get("id") or ""))
     return adm, quarantined, sorted(superseded)
 
 
