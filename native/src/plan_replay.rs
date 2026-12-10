@@ -358,7 +358,12 @@ impl Tools for ReplayTools {
             return Ok(json!({"receipt": {"status": "Verified"},
                 "backend": if in_process { "inprocess" } else { "gui" }}));
         }
+        // the responsive game's open events: an event closes only when the game takes an answer
+        // (the recorded read below, less what was answered, closed an event on any answer: D19)
         if name == "hoi4_events" {
+            if let Some(body) = self.game.borrow().as_ref().and_then(|g| g.read(name, &a)) {
+                return Ok(body);
+            }
             let answered = self.answered.borrow();
             let mut body = self
                 .reads
@@ -2806,7 +2811,6 @@ mod gate {
     /// index the event does not have: the game took exactly one answer, a valid one, news.234 is
     /// no longer open in the game, and no answer went after it closed.
     #[test]
-    #[ignore = "OPEN class-A gate (10 Dec, fails first on the bed: area defences with state 0 from another path on the 1940 bed)"]
     fn c11_an_event_is_closed_by_the_game_only_after_a_valid_answer() {
         for planned in [None, Some(2_u64)] {
             let mut m = load("1940.03.22.05");
