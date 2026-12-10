@@ -25,6 +25,7 @@
 //!   running game's `NAir.AGGRESSION_THRESHOLD` (the wing keeps flying while its strength is at least that share).
 use super::inproc::{self, Channel};
 use crate::error::{Error, Result};
+use crate::xlayout::{self, fld};
 use serde_json::{json, Map, Value};
 
 pub(super) const TOOL: &str = "hoi4_navair_settings";
@@ -442,7 +443,9 @@ pub(super) fn settled(a: &Ask, before: Option<i64>, now: Option<i64>) -> super::
             )
         }
         Some(_) => Outcome::Unknown,
-        None => Outcome::TargetAbsent(row),
+        // F92b (live J3): an unreadable value is no proof the target is gone (a reserve fleet's task forces move into
+        // a new fleet; a headquarters read that names no admiral of ours): re-read until the window ends
+        None => Outcome::Unknown,
     }
 }
 
@@ -482,18 +485,52 @@ fn hqs_now(process: &dyn crate::platform::Process) -> Result<Vec<(u64, Option<St
     Ok(hqs.into_iter().map(|h| (h.item, h.admiral)).collect())
 }
 
-/// The admiral (address, by our admirals' names) the headquarters holds now; 0 = vacant.
+/// F92b (live J3): the headquarters slot holds the admiral's CHARACTER handle. CAssignAdmiralToNavyHeadquarter's
+/// execution (1.19.4.1 0x10094e470, 1.20.1.0 0x10094f480) resolves the leader's +0xd78 (its character) and the slot
+/// setter (1.20.1.0 0x100dcdd70) stores that object's handle at slot +0x8. The fleet read's admiral match compares the
+/// leader's own handle (+0x8), so the headquarters read named every assigned admiral "unknown".
+const NAVY_LEADER: xlayout::Class = xlayout::Class::new("CNavyLeader", 0);
+const LEADER_CHARACTER: u64 = 0xd78;
+const BUILDING_ITEM: xlayout::Class = xlayout::Class::new("CCustomizableBuildingItem", 0);
+const ITEM_ADMIRAL_SLOT: u64 = 0x40;
+const ADMIRAL_SLOT: xlayout::Class = xlayout::Class::new("CCustomizableBuildingLeaderSlot", 0);
+const SLOT_HELD: u64 = 0x8;
+
+/// The admiral (one of `admirals`, by character handle) a headquarters slot holds: Some(0) vacant, None when the
+/// held handle is none of ours (no proof either way).
+fn admiral_held(held: &[u8], characters: &[(u64, Vec<u8>)]) -> Option<i64> {
+    if held.iter().all(|b| *b == 0) {
+        return Some(0);
+    }
+    let mut hits = characters.iter().filter(|(_, c)| c.as_slice() == held);
+    match (hits.next(), hits.next()) {
+        (Some((x, _)), None) => Some(*x as i64),
+        _ => None,
+    }
+}
+
+/// The admiral the headquarters (`a.obj2`, its building item) holds now: the address of ours; 0 = vacant.
 fn hq_now(process: &dyn crate::platform::Process, a: &Ask) -> Result<Option<i64>> {
     let Some(hq) = a.obj2 else { return Ok(None) };
-    let Some((_, held)) = hqs_now(process)?.into_iter().find(|(x, _)| *x == hq) else {
+    if !hqs_now(process)?.iter().any(|(x, _)| *x == hq) {
         return Ok(None);
-    };
-    let Some(name) = held else { return Ok(Some(0)) };
+    }
     let admirals = super::inproc_navy::objects(process)?.admirals;
-    let mut hits = admirals.iter().filter(|(_, n)| *n == name);
-    Ok(match (hits.next(), hits.next()) {
-        (Some((x, _)), None) => Some(*x as i64),
-        _ => None, // an admiral not ours by name, or two of the same name: no proof either way
+    super::ui::read(process, |r, _| {
+        let abi = r.string_abi();
+        let slot = r.u64(hq + fld(abi, &BUILDING_ITEM, ITEM_ADMIRAL_SLOT)?)?;
+        if slot == 0 {
+            return Ok(None);
+        }
+        let held = r.read(slot + fld(abi, &ADMIRAL_SLOT, SLOT_HELD)?, 8)?;
+        let mut chars = Vec::new();
+        for (leader, _) in &admirals {
+            chars.push((
+                *leader,
+                r.read(leader + fld(abi, &NAVY_LEADER, LEADER_CHARACTER)?, 8)?,
+            ));
+        }
+        Ok(admiral_held(&held, &chars))
     })
 }
 
@@ -547,6 +584,17 @@ fn value_now(
         return members_now(process, &a.members);
     }
     read_now(ch, a)
+}
+
+/// F92b: which check refused, as the module names it (the command class's own "can do"); never a bare refusal.
+fn game_check_named(body: &Value) -> String {
+    body.get("reason")
+        .and_then(Value::as_str)
+        .filter(|r| !r.is_empty())
+        .map_or_else(
+            || "the game's own check refused; the module named no check".to_string(),
+            str::to_string,
+        )
 }
 
 /// The module's read of the asked value (None: not one of ours, or no read on this build).
@@ -746,11 +794,12 @@ pub(super) fn act(
     let what = json!({"kind":"navair_setting","setting":a.setting,"target":args.get("target"),"value":args.get("value")});
     let mut reply = Value::Null;
     let refused = std::cell::Cell::new(false);
+    let named = std::cell::RefCell::new(String::new());
     let ask2 = a.clone();
     let mut settle = || -> Result<super::journal::Outcome> {
         if refused.get() {
             return Ok(super::journal::Outcome::Unchanged(
-                json!({"refused_by_game_check": true}),
+                json!({"refused_by_game_check": true, "check": named.borrow().clone()}),
             ));
         }
         let mut c = channel()
@@ -760,13 +809,15 @@ pub(super) fn act(
     let mut dispatch = || {
         authority.authorize(token, &epoch)?;
         let body = ch.post_raw(req.clone())?;
-        match super::inproc_units::routed(body, "this setting now (the game's own check)") {
+        let why = game_check_named(&body);
+        match super::inproc_units::routed(body, &why) {
             inproc::Routed::Done(body) => {
                 reply = body;
                 Ok(())
             }
             inproc::Routed::Refused(what) => {
                 refused.set(true);
+                named.borrow_mut().clone_from(&what);
                 Err(inproc::refused_error(&what))
             }
             inproc::Routed::Gui => Err(Error::new(
@@ -790,6 +841,26 @@ pub(super) fn tools() -> Vec<Value> {
 mod tests {
     use super::super::journal::Outcome;
     use super::*;
+
+    #[test]
+    fn a_headquarters_admiral_is_matched_by_character_handle() {
+        let chars = vec![
+            (0x900, vec![1, 0, 0, 0, 7, 0, 0, 0]),
+            (0x910, vec![2, 0, 0, 0, 7, 0, 0, 0]),
+        ];
+        assert_eq!(admiral_held(&[2, 0, 0, 0, 7, 0, 0, 0], &chars), Some(0x910));
+        assert_eq!(admiral_held(&[0; 8], &chars), Some(0));
+        assert_eq!(admiral_held(&[9, 0, 0, 0, 7, 0, 0, 0], &chars), None);
+    }
+
+    #[test]
+    fn a_game_refusal_is_named() {
+        let named = game_check_named(
+            &json!({"reason":"the game's own check refused: CSetNavyEngagementCommand \"can do\" (vtable +0x50) returned false"}),
+        );
+        assert!(named.contains("CSetNavyEngagementCommand"));
+        assert!(game_check_named(&json!({"reason":""})).contains("named no check"));
+    }
 
     fn args(v: Value) -> Map<String, Value> {
         v.as_object().unwrap().clone()
@@ -1223,7 +1294,7 @@ mod tests {
             matches!(settled(&a, Some(2), Some(2)), Outcome::Unknown),
             "unchanged is no proof"
         );
-        assert!(matches!(settled(&a, None, None), Outcome::TargetAbsent(_)));
+        assert!(matches!(settled(&a, None, None), Outcome::Unknown));
         let u = ask(
             &args(json!({"setting":"underway","target":"rudel 1","value":true})),
             &ctx(),
