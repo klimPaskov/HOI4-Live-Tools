@@ -136,9 +136,14 @@ pub(super) fn wing_row(
 /// A wing within this factor of its design range of a region counts as reaching it (range bonuses are not read).
 pub(super) const RANGE_SLACK: f64 = 1.1;
 
-/// review 1210 S2-6: the stated upper bound of range bonuses the reach does not read (MIO traits, doctrines, country
-/// modifiers): a wing beyond RANGE_SLACK but within this factor may still reach, so the mission is not refused before
-/// input for it; the game's own region check answers.
+/// review 1210 S2-6, coordinator 9 (10 Dec): the bound on range bonuses the reach does not read. The game's own rule
+/// (1.20.1, binary-read: the wing range 0x100050270): range = the wing's range (+0x4c0) x (1 + the country's modifier
+/// 5, air_range_factor + the commander's modifier 5 when it has one, and then the country's modifier 0x72 too) / the map
+/// scale. The modifier store (country +0x560, CPdxModifier::GetValue) has no reader here yet, so the factor itself is
+/// not read. This bound is its stated ceiling: in the vanilla 1.20.1 files every air_range_factor source is one entry
+/// of 0.03-0.25 (aces, country leaders, doctrines, ideas, focuses, dynamic modifiers), so a stack of the few a country
+/// holds stays under +0.5. Beyond RANGE_SLACK but within this factor the mission is posted and the game's own region
+/// check answers; beyond it the refusal stands. Replace by the read factor once the modifier store is read.
 pub(super) const RANGE_BONUS_BOUND: f64 = 1.5;
 
 /// One wing as the mission reach sees it: name, its base province, its air range (km).
