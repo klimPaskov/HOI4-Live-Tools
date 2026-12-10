@@ -12,6 +12,10 @@
   DPI-unaware window is checked against its monitor's scaling, a failed key or button up stays held for the cleanup,
   a black `PrintWindow` frame falls back to `BitBlt`, and a zero scroll sends nothing. Development builds add a
   file-driven input probe to the owned Windows server for live checks.
+- A testing session of a mod that starts long before 1936 reads its dates (native server). The date window is
+  the loaded game's own (its `START_DATE` define and bookmarks, the game first and the enabled mods after it), so
+  reads no longer fail with 'Outside verified campaign calendar'; diplomacy dates and the focus journal follow it.
+  A campaign keeps the verified campaign window. Found on a mod in the game; the fix is unit-tested.
 - Popups of a mod that draws its own event window are found (#616). The paper colours and the option-button edges
   of the event windows now come from the playset's own interface files: the event windows' `.gui`, their sprite
   definitions and the sprite images, the game first and the enabled mods after it in load order. Only what a mod

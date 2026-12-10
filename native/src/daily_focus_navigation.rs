@@ -372,7 +372,7 @@ fn validate_step(s: &Step, epoch: &Epoch, entries: &[Entry], index: usize) -> Re
         || s.target.epoch != *epoch
         || (s.target.focus_id != *focus_id && s.target.stage != Stage::SearchNext)
         || s.target.stage == Stage::Start
-        || !(1936 * 365..2001 * 365).contains(&s.day)
+        || !crate::calendar::day_in_window(s.day)
         || s.revision == 0
         || s.index != index as u64 + 1
         || s.id != id(s)?
@@ -422,7 +422,7 @@ fn validate_goal(g: &Goal, epoch: &Epoch, entries: &[Entry]) -> Result<()> {
         || g.attempt.request_id.len() > 128
         || !entries.contains(&g.attempt.entry)
         || g.attempt.scope.epoch != *epoch
-        || !(1936 * 365..2001 * 365).contains(&g.attempt.day)
+        || !crate::calendar::day_in_window(g.attempt.day)
         || g.before != g.after
         || g.before.focus[0] != g.attempt.scope.own_country
         || g.before.focus[6] != g.attempt.scope.own_status
@@ -485,7 +485,7 @@ impl Navigator {
             r.entry.validate()?;
             if !entries.contains(&r.entry)
                 || !matches!(r.entry.intent, Intent::Focus { .. })
-                || !(1936 * 365..2001 * 365).contains(&r.day)
+                || !crate::calendar::day_in_window(r.day)
                 || r.checksum != refusal_hash(r)?
                 || !keys.insert((r.entry.id.clone(), r.day))
                 || r.reason.len() > 160
@@ -520,7 +520,7 @@ impl Navigator {
                     .chain([&f.attempt.scope.own_country, &f.attempt.scope.own_status])
                     .any(|p| !(0x10000..=0x7fff_ffff_0000).contains(p))
                 || f.revision == 0
-                || !(1936 * 365..2001 * 365).contains(&f.attempt.day)
+                || !crate::calendar::day_in_window(f.attempt.day)
                 || !(1..=3).contains(&f.index)
                 || f.code.is_empty()
                 || f.code.len() > 64
@@ -784,7 +784,7 @@ impl Navigator {
         self.store.check().inspect_err(|_| self.poisoned = true)?;
         if self.blocked()
             || self.data.steps.len() + self.data.goals.len() + self.data.refusals.len() >= 4096
-            || !(1936 * 365..2001 * 365).contains(&day)
+            || !crate::calendar::day_in_window(day)
         {
             return Err(invalid());
         }
