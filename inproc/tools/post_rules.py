@@ -1,0 +1,31 @@
+#!/usr/bin/env python3
+"""post_rules.py [MODULE_C]: static checks of the module's post and hello (macos/module.c), offline.
+
+F92 (live J1, 10 Dec): every typed, typed_land and typed_navair act was refused with "this op takes no vals" because
+be_post2's family chain had no branch for them and its last rule refuses any vals; and the typed_land read-backs were
+missing from the hello because the seat T2 block wrote at the offset the seat T3 block had not advanced.
+  1. be_post2 sends the field-built families to cmd2_fields_args (core/cmd2.c, the rule tools/gate_test.c runs for every
+     act with its values) BEFORE the generic `else if (nv) why = "this op takes no vals"`.
+  2. every seat block of the hello re-reads the end of the text (`at = strlen(out);`) before it writes.
+Both fail on 8de65c5f."""
+import os, re, sys
+src = open(sys.argv[1] if len(sys.argv) > 1 else os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', 'macos', 'module.c')).read()
+fails = []
+def check(name, ok):
+    print(('PASS ' if ok else 'FAIL ') + name)
+    if not ok: fails.append(name)
+start = src.find('static int be_post2(')
+body = src[start:src.find('\n}\n', start)] if start >= 0 else ''
+fam = body.find('cmd2_fields_family(ct->spec)')
+generic = body.find('} else if (nv) why = "this op takes no vals";')
+check('post: the field-built families reach cmd2_fields_args before the generic no-vals rule',
+      fam >= 0 and generic > fam and 'cmd2_fields_args(ct->spec' in body[fam:generic])
+h0 = src.find('/* ---- seat T */', src.find('typed_reads') - 400)
+h1 = src.find('/* ---- end of the seat hello keys */', h0)
+blocks = re.split(r'/\* ---- seat T\d? \*/', src[h0:h1])[1:]
+check('hello: three seat blocks', len(blocks) == 3)
+for i, b in enumerate(blocks):
+    first = b.find('snprintf(')
+    check(f'hello: seat block {i + 1} re-reads the end of the text before writing', first > 0 and 'at = strlen(out);' in b[:first])
+print('POST RULES ALL PASS' if not fails else f'POST RULES FAILED ({len(fails)})')
+sys.exit(1 if fails else 0)
