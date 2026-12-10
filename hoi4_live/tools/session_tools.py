@@ -325,6 +325,7 @@ def hoi4_launch(session, args):
     session.date_uncertain = True
     data = {"pid": pid, "args": launch_args, "debug": args["debug"], "dlc_prepare": dlc,
             "ui_profile": "vanilla" if prof.is_vanilla else prof.summary(),
+            "user_dir_check": process.user_dir_check(cfg.game_dir, cfg.user_dir),
             "owned_launch": {"pid": pid, "creation_time": session.launched_identity.creation_time,
                              "executable_path": session.launched_identity.executable_path}}
     # window

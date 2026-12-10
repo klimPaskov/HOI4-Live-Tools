@@ -282,13 +282,38 @@ def pregame_stage(texts):
     back = _rx("setup", "back_to_menu", r"back\s*to\s*menu")
     if has(r"select\s*country") and has(r"other\s*countries|not\s*played"):
         return "select_country"
-    if has(r"select\s*scenario") and has(r"brief\s*history"):
+    scenario = _rx("setup", "select_scenario", r"select\s*scenario")
+    # a mod's own heading for this screen (from its interface profile) is enough; the vanilla one needs its cue
+    if has(scenario) and (scenario != r"select\s*scenario" or has(r"brief\s*history")):
         return "select_scenario"
     if has(_rx("setup", "start", r"^\W*start\W*$", anchored=True)) and has(back):
         return "ready"
-    if has(COUNTRY_HEADING_RX) or (has(back) and has(r"^\W*" + STRONG_FORWARD_RX + r"\W*$")):
+    if has(_rx("setup", "select_country", COUNTRY_HEADING_RX)) or \
+            (has(back) and has(r"^\W*" + STRONG_FORWARD_RX + r"\W*$")):
         return "custom_country"
     return None
+
+
+def _wait_first_pregame_stage(session, timeout=90):
+    """After New Game: the first pre-game screen that shows. Vanilla opens Select Scenario; a mod may skip it (one
+    bookmark) or rename it and open its own country screen at once, so any pre-game screen ends the wait (a mod's
+    own screen only once it is seen on two reads in a row)."""
+    t0 = time.time()
+    custom_seen = 0
+    last = []
+    while time.time() - t0 < timeout:
+        session.check_cancel()
+        img, res = ui.ocr_screen(session, scale=1.5)
+        last = [l.text for l in res.lines]
+        stage = pregame_stage(last)
+        if stage in ("select_scenario", "select_country", "ready"):
+            return stage
+        custom_seen = custom_seen + 1 if stage == "custom_country" else 0
+        if custom_seen >= 2:
+            return stage
+        session.sleep(1.5)
+    raise ToolError(f"no pre-game screen appeared within {timeout} s after New Game",
+                    {"error": "pregame_screen_missing", "seen": last[:25]})
 
 
 def _wait_country_stage(session, timeout=120):
@@ -578,8 +603,8 @@ def new_game(session, country=None, bookmark=None, timeout=600, start=True):
         st = "single_player_menu"
     if st == "single_player_menu":
         steps.append(ui.click_text(session, _rx("main_menu", "new_game", r"new\s*game")))
-        _wait_text(session, _rx("setup", "select_scenario", r"select\s*scenario"), 90)
-        st = "select_scenario"
+        st = _wait_first_pregame_stage(session, 90)
+        steps.append({"stage": st})
     if st == "select_scenario":
         if bookmark:
             steps.append(ui.click_text(session, bookmark, retries=3))
