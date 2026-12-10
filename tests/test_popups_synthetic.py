@@ -1,15 +1,19 @@
 """Popup detection on drawn windows (no game art): a vanilla-coloured event window and a recoloured one.
 
 The recoloured window stands for a total conversion mod that draws its own event window (cool paper, a different
-option bar). Detecting it is tracked in issue #616 and is expected to fail until the interface profile can name
-the window colours."""
+option bar). It is found once the interface profile of a playset with that look is active (issue #616).
+"""
 
+import os
+import shutil
+import tempfile
 import unittest
 
 import numpy as np
 
 import helpers  # noqa: F401
-from hoi4_live.perception import popups
+from hoi4_live.perception import popups, uiprofile
+import test_popups_style as style
 
 W, H = 1920, 1080
 
@@ -51,11 +55,16 @@ class SyntheticPopupTests(unittest.TestCase):
         # the expected failure below would also pass on a crash, so the plain contract is tested on its own
         self.assertIsInstance(popups.detect(draw_window(**RECOLOURED)), list)
 
-    @unittest.expectedFailure      # issue #616: windows drawn in other colours are not found yet
-    def test_a_recoloured_window_with_two_options_is_found(self):
+    def test_a_recoloured_window_with_two_options_is_found_with_its_playset(self):
+        tmp = tempfile.mkdtemp(prefix="hoi4live_popfix_")
+        self.addCleanup(shutil.rmtree, tmp, ignore_errors=True)
+        self.addCleanup(uiprofile.reset)
+        r = RECOLOURED
+        mod = style.make_root(os.path.join(tmp, "mod"), style.paper_sprite(r["paper"]),
+                              style.option_sprite(style.rimmed_rows(r["rim_hi"], r["rim_lo"], r["bar"])), "inv")
+        uiprofile.activate(style.profile_for(style.vanilla_game(tmp), [mod]))
         found = popups.detect(draw_window(**RECOLOURED))
-        self.assertEqual(len(found), 1)
-        self.assertEqual(len(found[0].buttons), 2)
+        self.assertEqual([len(p.buttons) for p in found], [2])
 
 
 if __name__ == "__main__":
