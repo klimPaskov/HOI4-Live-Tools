@@ -307,7 +307,7 @@ use std::{
 #[path = "plan_air.rs"]
 mod plan_air;
 /// Air opportunity rules (interception, logistics strike, strategic bombing) filling
-/// `air_situation.missions[]`; pure until the missions executor calls them.
+/// `air_situation.missions[]`; `sky_lost` gates an operation's start (plan_operation/air_gate.rs).
 #[allow(dead_code)]
 #[path = "plan_air_rules.rs"]
 mod plan_air_rules;

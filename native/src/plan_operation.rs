@@ -53,6 +53,8 @@ use crate::error::Result;
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
 
+#[path = "plan_operation/air_gate.rs"]
+mod air_gate;
 #[path = "plan_operation/capacity.rs"]
 mod capacity;
 #[path = "plan_operation/ground.rs"]
@@ -6164,7 +6166,14 @@ fn one(
     } else {
         None
     };
-    if !resting && gate.is_none() && ground.is_none() {
+    // THE SKY (`air.superiority: true`): the enemy's fighters out-sizing ours over the
+    // operation's air regions hold its start for the plan's bound (air_gate.rs)
+    let sky = if !resting && gate.is_none() && ground.is_none() {
+        air_held(state, tools, plan, id, op, lease, now)
+    } else {
+        None
+    };
+    if !resting && gate.is_none() && ground.is_none() && sky.is_none() {
         state.done.entry(key(id, "ready")).or_insert(now);
     }
     // PRIMED: the attack itself reads back (no front or arrow rests) while only secondary orders
@@ -6198,6 +6207,10 @@ fn one(
     // a free start executes once its war is on (its plan trigger is what did not hold)
     let free = state.done.contains_key(&key(id, "freestart"))
         && strings(op, "enemies").iter().any(|e| at_war.contains(e));
+    if let Some(line) = sky.filter(|_| !state.done.contains_key(&key(id, "exec"))) {
+        state.op_notes.insert(id.to_string(), line);
+        return Ok(None);
+    }
     if !pre && !free && !exec_due {
         state.op_notes.insert(
             id.to_string(),
@@ -12881,12 +12894,30 @@ fn stuck_push_step(
             own_front.extend(ints(&b["own_border_states"]));
         }
     }
+    // THE POCKETS (`pockets`, on unless false): the enemy land the map shows cut off from its
+    // supply (hoi4_pockets, once a day with this step), listed province by province (a larger
+    // area is a theatre, not a pocket); its provinces are attacked first (REDUCE, below)
+    let pockets: Vec<Value> = if op["pockets"] == json!(false) || tags.is_empty() {
+        Vec::new()
+    } else {
+        tools
+            .call("hoi4_pockets", &json!({"enemy": tags}))
+            .map(|r| {
+                list(&r, "pockets")
+                    .iter()
+                    .filter(|p| p["province_ids"].is_array())
+                    .cloned()
+                    .collect()
+            })
+            .unwrap_or_default()
+    };
     let states: Vec<i64> = {
         let mut v: Vec<i64> = list(&battles, "list")
             .iter()
             .filter(|b| text(&b["our_side"]) == "attacker")
             .filter_map(|b| b["state"].as_i64())
             .collect();
+        v.extend(pockets.iter().flat_map(|p| ints(&p["states"])));
         v.extend(enemy_states.iter().copied());
         v.extend(own_front.iter().copied());
         let mut seen = HashSet::new();
@@ -12913,6 +12944,11 @@ fn stuck_push_step(
         for m in unit_members(roster, u) {
             armies.remove(&m);
         }
+    }
+    if let Some(line) = reduce_step(
+        state, tools, id, op, &battles, &g, &read, &armies, &pockets, lease, now,
+    )? {
+        return Ok(Some(line));
     }
     let days = cfg["days"].as_i64().filter(|d| *d >= 1).unwrap_or(5);
     let pushed = |p: i64| {
@@ -12963,6 +12999,114 @@ fn stuck_push_step(
     state
         .op_notes
         .insert(format!("{id}:push"), format!("operation {id}: {what}"));
+    Ok(Some(order(
+        state,
+        tools,
+        lease,
+        id,
+        &what,
+        "hoi4_army_move",
+        json!({"army": push.army, "divisions": push.divisions, "province_id": push.province, "state_id": push.state}),
+    )?))
+}
+
+/// REDUCE (READINESS F8/B11, coordinator order 11 Dec 2026: operations had no reduce step and the
+/// group's plan left every pocket standing): the provinces of the pockets the map shows (see
+/// `stuck_push_step`) that no battle of ours attacks are attacked by the divisions waiting beside
+/// them where they cannot fight (the reserve of a full battle, the fit idle ones on the line;
+/// `capacity::shed` on the pocket's provinces only), by a direct order of the one army with most
+/// of them, at most `push.divisions` (6), one pocket province in `push.days` (5); `push: false`
+/// switches the step off with the push. The note names the pockets read and the one attacked, or why none was.
+#[allow(clippy::too_many_arguments)]
+fn reduce_step(
+    state: &mut State,
+    tools: &dyn Tools,
+    id: &str,
+    op: &Value,
+    battles: &Value,
+    g: &HashMap<i64, ground::Prov>,
+    read: &Value,
+    armies: &HashSet<String>,
+    pockets: &[Value],
+    lease: &str,
+    now: GameHour,
+) -> Result<Option<String>> {
+    let nk = format!("{id}:pockets");
+    if pockets.is_empty() {
+        state.op_notes.remove(&nk);
+        return Ok(None);
+    }
+    let ours: HashSet<i64> = list(read, "divisions")
+        .iter()
+        .filter_map(|d| d["province_id"].as_i64())
+        .collect();
+    let inside: HashSet<i64> = pockets
+        .iter()
+        .flat_map(|p| ints(&p["province_ids"]))
+        .filter(|p| !ours.contains(p))
+        .collect();
+    let shown = pockets
+        .iter()
+        .map(|p| {
+            format!(
+                "{} provinces in states {:?}",
+                p["provinces"],
+                ints(&p["states"])
+            )
+        })
+        .collect::<Vec<_>>()
+        .join("; ");
+    let cfg = &op["push"];
+    let widths = template_widths(state, tools, now);
+    let ws: Vec<f64> = list(read, "divisions")
+        .iter()
+        .filter(|d| armies.contains(text(&d["army"])))
+        .filter_map(|d| widths.get(text(&d["template"])).copied())
+        .collect();
+    let width = if ws.is_empty() {
+        ground::WIDTH_UNKNOWN
+    } else {
+        ws.iter().sum::<f64>() / ws.len() as f64
+    };
+    let days = cfg["days"].as_i64().filter(|d| *d >= 1).unwrap_or(5);
+    let pushed = |p: i64| {
+        state
+            .done
+            .get(&key(id, &format!("push:{p}")))
+            .is_some_and(|t| now.saturating_sub(*t) < days * DAY)
+    };
+    let most = cfg["divisions"]
+        .as_u64()
+        .filter(|n| (1..=48).contains(n))
+        .unwrap_or(6) as usize;
+    let Some(push) = capacity::shed(battles, g, read, armies, &inside, width, most, &pushed) else {
+        state.op_notes.insert(
+            nk,
+            format!(
+                "operation {id}: pockets {shown}: every province attacked already, or no division                  waits free beside one"
+            ),
+        );
+        return Ok(None);
+    };
+    state
+        .done
+        .insert(key(id, &format!("push:{}", push.province)), now);
+    let n = state
+        .done
+        .get(&key(id, "reduce_orders"))
+        .copied()
+        .unwrap_or(0)
+        + 1;
+    state.done.insert(key(id, "reduce_orders"), n);
+    let what = format!(
+        "reduce: {} of {} attack pocket province {} (state {}) from {:?}; pockets {shown}",
+        push.divisions.len(),
+        push.army,
+        push.province,
+        push.state,
+        push.from
+    );
+    state.op_notes.insert(nk, format!("operation {id}: {what}"));
     Ok(Some(order(
         state,
         tools,
@@ -16809,6 +16953,125 @@ fn weather_held(
         state.done.remove(&hk);
     }
     hold.map(|h| format!("operation {id}: {h}"))
+}
+
+/// The sky gate's step (`air.superiority: true`, air_gate.rs): one read a day of our fighters per
+/// region (hoi4_air) and of the enemy's where the region window has not shown them within a
+/// week (hoi4_air_region_probe), judged by `air_gate::judge`. The hold lasts from the operation's
+/// date (or the first hold before it) for the plan's bound; the hold or the note goes into the
+/// operation's notes.
+fn air_held(
+    state: &mut State,
+    tools: &dyn Tools,
+    plan: &Value,
+    id: &str,
+    op: &Value,
+    lease: &str,
+    now: GameHour,
+) -> Option<String> {
+    let air = &op["air"];
+    let regions = ints(&air["regions"]);
+    let nk = format!("{id}:sky");
+    if air["superiority"] != json!(true)
+        || regions.is_empty()
+        || state.done.contains_key(&key(id, "exec"))
+    {
+        state.op_notes.remove(&nk);
+        return None;
+    }
+    let rk = key(id, "sky_read");
+    let hk = key(id, "sky_hold");
+    if state.done.get(&rk).is_some_and(|t| now - *t < DAY) {
+        return state
+            .done
+            .contains_key(&hk)
+            .then(|| state.op_notes.get(&nk).cloned().unwrap_or_default());
+    }
+    state.done.insert(rk, now);
+    let ratio = plan["air_situation"]["fighter_ratio"]
+        .as_f64()
+        .filter(|r| *r > 0.0)
+        .unwrap_or(1.5);
+    let wings = tools.call("hoi4_air", &json!({})).unwrap_or(Value::Null);
+    let mut probes = plan["air_situation"]["probe_regions"].as_u64().unwrap_or(2);
+    let mut sights = Vec::new();
+    for r in &regions {
+        let ours: f64 = list(&wings, "wings")
+            .iter()
+            .filter(|w| w["region"]["id"].as_i64() == Some(*r))
+            .filter(|w| !text(&w["aircraft_type"]).to_lowercase().starts_with("cv_"))
+            .filter(|w| super::war_mission(text(&w["aircraft_type"])) == Some("air_superiority"))
+            .map(|w| w["aircraft"].as_f64().unwrap_or(0.0))
+            .sum();
+        let mut enemy = state
+            .military
+            .air_seen
+            .get(r)
+            .filter(|(_, at)| now.saturating_sub(*at) < 7 * DAY)
+            .map(|(e, _)| *e);
+        if enemy.is_none() && probes > 0 {
+            probes -= 1;
+            let seen = tools
+                .call(
+                    "hoi4_air_region_probe",
+                    &json!({"region": r.to_string(), "lease_token": lease}),
+                )
+                .unwrap_or(Value::Null);
+            if let Some(e) = seen["enemy_active"]["fighters"].as_f64() {
+                state.military.air_seen.insert(*r, (e, now));
+                enemy = Some(e);
+            }
+        }
+        sights.push(super::plan_air_rules::Sight {
+            region: *r,
+            enemy_fighters: enemy,
+            our_fighters: ours,
+            ..Default::default()
+        });
+    }
+    let mut unread = Vec::new();
+    let lost = air_gate::judge(&sights, ratio, &mut unread);
+    let wait = air["max_wait_days"]
+        .as_i64()
+        .or_else(|| op["planning_gate"]["max_wait_days"].as_i64())
+        .or_else(|| op["weather_gate"]["max_wait_days"].as_i64())
+        .map_or_else(|| patience(plan, op), |d| d.max(0) * DAY);
+    let since = match state.done.get(&key(id, "due")).copied() {
+        Some(d) => d,
+        None => *state.done.entry(key(id, "sky_since")).or_insert(now),
+    };
+    let unread_note = (!unread.is_empty()).then(|| unread.join(", "));
+    let (hold, note) = match lost {
+        Some(why) if now.saturating_sub(since) < wait => (
+            Some(format!(
+                "operation {id}: the plan wants the sky: {why}; the start waits (at most {} days)",
+                wait / DAY
+            )),
+            None,
+        ),
+        Some(why) => (
+            None,
+            Some(format!(
+                "operation {id}: the sky is not ours past the plan's {}-day wait: {why}; the attack starts",
+                wait / DAY
+            )),
+        ),
+        None => (None, unread_note.map(|u| format!("operation {id}: sky: {u}"))),
+    };
+    match hold.as_ref().or(note.as_ref()) {
+        Some(line) => {
+            state.op_notes.insert(nk, line.clone());
+        }
+        None => {
+            state.op_notes.remove(&nk);
+        }
+    }
+    if hold.is_some() {
+        state.done.insert(hk, now);
+    } else {
+        state.done.remove(&hk);
+    }
+    hold
 }
 
 /// SPEARHEAD POCKETS (`spear_pockets: true`; `pockets: false` switches every pocket off): the
