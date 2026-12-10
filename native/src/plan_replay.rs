@@ -4336,6 +4336,9 @@ mod gate {
                 "enemy_held_adjacent_states[].enemy_divisions",
                 "enemy_held_adjacent_states[].adjacent_own_states[]",
                 "hostile_tags[].tag",
+                "threatened_own_states[].state_id",
+                "threatened_own_states[].own_divisions",
+                "threatened_own_states[].defended",
                 "enemy_divisions_by_province.*.*",
             ],
         ),
@@ -4469,7 +4472,7 @@ mod gate {
         assert_eq!((by_p.get(&20), by_p.get(&30)), (Some(&2.0), Some(&1.0)));
         // states: the enemy's provinces of the state, its victory point first
         let st = list(&s("hoi4_states.exact"), "states")[0].clone();
-        let theirs = plan_oblige::retake_provinces(&st, "GER");
+        let theirs = plan_oblige::retake_provinces_of(&st, "GER", &[]);
         assert_eq!(
             theirs.as_ref().and_then(|t| t.first().copied()),
             Some(6332),
@@ -4640,6 +4643,168 @@ mod gate {
             bad.len(),
             bad.join("\n")
         );
+    }
+
+    /// Coordinator 9, 03:11 (1a): the strike reads the server's answer to its move: of the
+    /// divisions it names in `not_moved`, the one fighting runs the attack, the one another order
+    /// holds is named with its plan order, and the one not ordered is sent again once, by name.
+    #[test]
+    fn a_strike_reads_not_moved_and_sends_only_the_unordered_again() {
+        let (m, _, _) = ticks_filled(
+            W18B,
+            &|m: &mut Moment| {
+                w18_setup(m);
+                day(m, W18B, "d1");
+                m.tools.answers.borrow_mut().insert(
+                    "hoi4_army_move".into(),
+                    vec![json!({"receipt": {"status": "Verified", "detail": {
+                        "divisions": 11, "divisions_heading": 8, "divisions_there": 0,
+                        "not_moved": [
+                            {"id": "00001269:00001705", "province": 6402, "moving_to": null,
+                                "why": "not_ordered"},
+                            {"id": "00001269:000028b0", "province": 6402, "moving_to": 11245,
+                                "why": "heading_elsewhere"},
+                            {"id": "00001269:00002ae1", "province": 6402, "moving_to": null,
+                                "why": "in_combat"}]}}})],
+                );
+            },
+            0,
+            LIVE_L0D_EVERY,
+        );
+        let moves: Vec<Value> = m
+            .tools
+            .sent("hoi4_army_move")
+            .into_iter()
+            .filter(|a| a["state_id"] == json!(763))
+            .collect();
+        let line = m.state.oblige.issued.get(&763).cloned().unwrap_or_default();
+        assert!(
+            moves.len() == 2
+                && moves[1]["divisions"] == json!(["00001269:00001705"])
+                && moves[1]["province_id"] == json!(6332)
+                && line.contains("taken by another order")
+                && line.contains("fights"),
+            "{moves:?}\n{line}"
+        );
+    }
+
+    /// Coordinator 9, 03:11 (1a, open since round 16): an execute the server answers with
+    /// `plan_order_without_divisions` gets each empty order deleted in the same call.
+    #[test]
+    fn an_empty_plan_order_named_by_the_execute_is_deleted() {
+        let (m, _, _) = ticks_filled(
+            W18B,
+            &|m: &mut Moment| {
+                w18_setup(m);
+                day(m, W18B, "d1");
+                lose(m, 188, 1.0);
+                m.plan["obliged"]["attack_ratio"] = json!(0.05);
+                m.tools.answers.borrow_mut().insert(
+                    "hoi4_army_plan".into(),
+                    vec![json!({"receipt": {"status": "Verified", "detail": {
+                        "executing": true, "unexecuted": [],
+                        "plan_order_without_divisions": {"orders": [912]}}}})],
+                );
+            },
+            0,
+            LIVE_L0D_EVERY,
+        );
+        let deleted = m
+            .tools
+            .sent("hoi4_army_plan")
+            .iter()
+            .any(|a| a["delete_order"] == json!(912));
+        assert!(deleted, "{}", m.acts_said());
+    }
+
+    /// GENERALISE WHAT PASSED (coordinator 9, 03:11): an invented country and map, no real tag,
+    /// state or province. We are AAA; BBB and CCC are at war with us; DDD is an ally. State 4001
+    /// is our lost capital (BBB), 4002 is lost with two victory points held by BBB and CCC,
+    /// 4003 is lost with no victory point, 4004 is an island reachable only by sea, 4005 is ours
+    /// (our armies stand there, bordering BBB's 4010 and CCC's 4011), 4006 is lost with an
+    /// ally's troops holding one of its provinces.
+    fn invented() -> Value {
+        json!({
+            "wars": {
+                "hostile_tags": [{"tag": "BBB", "basis": ["war_relation"]},
+                    {"tag": "CCC", "basis": ["war_relation"]}],
+                "occupied_own_states": [
+                    {"state_id": 4001, "controller": "BBB", "enemy_divisions": 4, "own_divisions": 0},
+                    {"state_id": 4002, "controller": "BBB", "enemy_divisions": 3, "own_divisions": 0},
+                    {"state_id": 4003, "controller": "CCC", "enemy_divisions": 1, "own_divisions": 0},
+                    {"state_id": 4004, "controller": "CCC", "enemy_divisions": 2, "own_divisions": 0},
+                    {"state_id": 4006, "controller": "BBB", "enemy_divisions": 0, "own_divisions": 0}],
+                "enemy_held_adjacent_states": [
+                    {"state_id": 4010, "controller": "BBB", "enemy_divisions": 3, "adjacent_own_states": [4005]},
+                    {"state_id": 4011, "controller": "CCC", "enemy_divisions": 2, "adjacent_own_states": [4005]}],
+                "enemy_divisions_by_province": {"4002": {"50021": 2, "50022": 1}, "4004": {"50041": 2}}
+            },
+            "states": {
+                "4002": {"state_id": 4002, "provinces": [
+                    {"province": 50021, "controller": "BBB", "victory_points": 10.0},
+                    {"province": 50022, "controller": "CCC", "victory_points": 5.0},
+                    {"province": 50023, "controller": "CCC"},
+                    {"province": 50024, "controller": "AAA"}],
+                    "victory_points": [{"province": 50021, "value": 10.0, "controller": "BBB"},
+                        {"province": 50022, "value": 5.0, "controller": "CCC"}]},
+                "4003": {"state_id": 4003, "provinces": [
+                    {"province": 50032, "controller": "CCC"}, {"province": 50031, "controller": "CCC"},
+                    {"province": 50033, "controller": "AAA"}], "victory_points": []},
+                "4006": {"state_id": 4006, "provinces": [
+                    {"province": 50061, "controller": "DDD"}, {"province": 50062, "controller": "BBB"}],
+                    "victory_points": [{"province": 50061, "value": 3.0, "controller": "DDD"}]}
+            },
+            "supply": {"divisions": [
+                {"id": "a1", "army": "First", "state_id": 4005, "province_id": 50051, "moving_to": null, "in_combat": false, "plan_order": 0},
+                {"id": "a2", "army": "First", "state_id": 4005, "province_id": 50051, "moving_to": null, "in_combat": false, "plan_order": 0},
+                {"id": "a3", "army": "First", "state_id": 4005, "province_id": 50052, "moving_to": null, "in_combat": false, "plan_order": 0},
+                {"id": "a4", "army": "First", "state_id": 4005, "province_id": 50052, "moving_to": null, "in_combat": false, "plan_order": 0},
+                {"id": "a5", "army": "First", "state_id": 4005, "province_id": 50052, "moving_to": null, "in_combat": false, "plan_order": 0},
+                {"id": "a6", "army": "First", "state_id": 4005, "province_id": 50052, "moving_to": null, "in_combat": false, "plan_order": 0},
+                {"id": "a7", "army": "First", "state_id": 4005, "province_id": 50052, "moving_to": null, "in_combat": false, "plan_order": 0},
+                {"id": "a8", "army": "First", "state_id": 4005, "province_id": 50052, "moving_to": null, "in_combat": false, "plan_order": 0}]},
+            "reach_island": {"states": [{"state_id": 4004, "own_border_provinces": [],
+                "ports": [{"province": 50059, "state_id": 4005}],
+                "armies": [{"army": "First", "division_ids": [], "distance": null, "land_route": false,
+                    "path": null, "path_missing": "no land path from any division (another landmass: by sea)",
+                    "reachable_count": 0, "unplaced": 0}]}]}
+        })
+    }
+
+    /// Invented map: two victory points held by two enemies are both the enemy's, the larger
+    /// first; a lost state without a victory point is aimed at its enemy provinces; an ally's
+    /// province in our lost state is no target; the read has no real id anywhere.
+    #[test]
+    fn invented_map_victory_points_enemies_and_allies() {
+        let w = invented();
+        let hostile = plan_oblige::hostile_tag_list(&w["wars"]);
+        assert_eq!(hostile, ["BBB", "CCC"]);
+        let two = plan_oblige::retake_provinces_of(&w["states"]["4002"], "AAA", &hostile);
+        assert_eq!(two, Some(vec![50021, 50022, 50023]));
+        let none = plan_oblige::retake_provinces_of(&w["states"]["4003"], "AAA", &hostile);
+        assert_eq!(none, Some(vec![50031, 50032]));
+        let ally = plan_oblige::retake_provinces_of(&w["states"]["4006"], "AAA", &hostile);
+        assert_eq!(ally, Some(vec![50062]));
+        // the capital is counted like any lost state; the count per state, never per tag
+        assert_eq!(plan_oblige::enemy_counted(&w["wars"], 4001), Some(4.0));
+        assert_eq!(plan_oblige::enemy_counted(&w["wars"], 4002), Some(3.0));
+        let by_p = plan_oblige::enemy_by_province(&w["wars"]);
+        assert_eq!(by_p.values().sum::<f64>(), 5.0);
+    }
+
+    /// Invented map: a front facing two enemies keeps what both put against it; an island state
+    /// is reached by no army over land (the strike is not chosen; the relief reads the ports).
+    #[test]
+    fn invented_map_holding_two_enemies_and_an_island() {
+        let w = invented();
+        let (keep, rule) =
+            plan_oblige::army_keeps(&json!({}), &w["wars"], &w["supply"], "First", &[4002]);
+        assert_eq!(keep, 5, "{rule}");
+        assert!(rule.contains("[4010, 4011]"), "{rule}");
+        let row = plan_oblige::reach_row(&w["reach_island"], 4004);
+        let reach = plan_oblige::reachable(&row, &w["supply"], &HashSet::new(), &[]);
+        assert!(reach.is_empty(), "{reach:?}");
+        assert_eq!(list(&row, "ports")[0]["province"], json!(50059));
     }
 
     /// F38 (a) (w19b I0005 at H+22: "strike on 6332 (9.0 enemy counted, 18 needed; ...

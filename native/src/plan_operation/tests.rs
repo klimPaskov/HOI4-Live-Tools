@@ -11657,3 +11657,43 @@ fn c15p_every_armys_order_goes_in_the_declarations_own_tick() {
     let (again, _) = orders_before_declaration(&mut state, &tools, &json!({}), "l", START).unwrap();
     assert!(again.is_empty(), "{again:?}");
 }
+
+/// Coordinator 9, 03:11 (l0, l0b, l1l2, w19a: offensives went to "Army Group 2"): an order the
+/// server refuses `army_group_not_army` goes to each army the refusal names, by the same tool.
+#[test]
+fn an_order_refused_for_an_army_group_goes_to_the_groups_armies() {
+    struct Groups(RefCell<Vec<(String, Value)>>);
+    impl Tools for Groups {
+        fn call(&self, name: &str, args: &Value) -> Result<Value> {
+            self.0.borrow_mut().push((name.to_string(), args.clone()));
+            if name == "hoi4_army_offensive" && args["army"] == json!("Group A") {
+                return Err(
+                    crate::error::Error::new("army_group_not_army", "an army group")
+                        .with_data(json!({"army_group": "Group A", "armies": ["One", "Two"]})),
+                );
+            }
+            Ok(json!({"receipt": {"status": "Verified"}}))
+        }
+    }
+    let tools = Groups(RefCell::new(Vec::new()));
+    let mut state = State::default();
+    let line = order(
+        &mut state,
+        &tools,
+        "lease",
+        "op_x",
+        "offensive of Group A",
+        "hoi4_army_offensive",
+        json!({"army": "Group A", "state_id": 7}),
+    )
+    .unwrap();
+    let sent: Vec<String> = tools
+        .0
+        .borrow()
+        .iter()
+        .filter(|(n, _)| n == "hoi4_army_offensive")
+        .map(|(_, a)| text(&a["army"]).to_string())
+        .collect();
+    assert_eq!(sent, ["Group A", "One", "Two"], "{line}");
+    assert!(line.contains("to the group's armies"), "{line}");
+}

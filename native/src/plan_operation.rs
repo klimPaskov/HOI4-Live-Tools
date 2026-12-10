@@ -3350,7 +3350,25 @@ fn order(
     args: Value,
 ) -> Result<String> {
     let moved = refinement(what, tool, &args);
-    let (ok, why) = state.act(tools, lease, tool, args, "op")?;
+    let (mut ok, mut why) = state.act(tools, lease, tool, args.clone(), "op")?;
+    // an order addressed to an army group where the tool takes armies (the server's
+    // `army_group_not_army` names the group's armies): each army of the group takes it
+    if !ok && state.last_answer["code"] == json!("army_group_not_army") {
+        let armies: Vec<String> = strings(&state.last_answer["data"], "armies");
+        let mut said: Vec<String> = Vec::new();
+        let mut any = false;
+        for a in armies {
+            let mut one = args.clone();
+            one["army"] = json!(a);
+            let (k, w) = state.act(tools, lease, tool, one, "op")?;
+            any |= k;
+            said.push(format!("{a}: {k} {w}"));
+        }
+        if !said.is_empty() {
+            ok = any;
+            why = format!("{why}; to the group's armies: {}", said.join("; "));
+        }
+    }
     if !ok && why.contains("events_open") {
         // an open event holds every order of the operation: the next tick's event pass answers
         // it at once (o1g: germany_mefo_bills.1 in the declaration tick held the attack 7 days)
