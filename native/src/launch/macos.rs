@@ -90,6 +90,7 @@ mod fleetmem;
 mod fleetops;
 mod raids; // seat T, 10 Dec
 mod typed; // seat T, 10 Dec
+mod landspec; // seat T3, 10 Dec
 mod weather;
 // The input probe is used by the macOS main loop only.
 #[cfg_attr(target_os = "linux", allow(dead_code, unused_imports))]
@@ -1337,6 +1338,7 @@ pub fn mac_tool_list() -> Vec<Value> {
     .chain(std::iter::once(abilities::tool()))
     .chain(raids::tools())
     .chain(typed::tools())
+    .chain(landspec::tools()) // seat T3
     .chain(faction::tools())
     .chain(agency_act::tools())
     .chain(operation_act::tools())
@@ -1378,6 +1380,8 @@ impl Commands for MacClock {
             || name == raids::ACT
             || name == typed::TOOL
             || name == typed::ACT
+            || name == landspec::TOOL // seat T3
+            || name == landspec::ACT
             || matches!(
                 name,
                 "hoi4_daily_governor"
@@ -2486,6 +2490,10 @@ impl MacClock {
         if name == typed::TOOL {
             return typed::call(process, args);
         }
+        if name == landspec::TOOL {
+            // seat T3: land specials (read)
+            return landspec::call(process, args);
+        }
         if name == abilities::TOOL && !args.contains_key("trigger") {
             return abilities::call(process, args);
         }
@@ -2943,6 +2951,10 @@ impl MacClock {
         }
         if name == typed::ACT {
             return typed::act(args, process, guard, authority, actions);
+        }
+        if name == landspec::ACT {
+            // seat T3: land specials (act)
+            return landspec::act(args, process, guard, authority, actions);
         }
         if name == abilities::TOOL {
             // engineer 144: `trigger` uses the ability (module family `ability`); the read returned above
@@ -9061,6 +9073,17 @@ impl MacClock {
             }
             let (bases, _) = airact::own(process)?;
             let source = paradrop::source_province(&bases, from)?;
+            // seat T3: the pre-flight refuses, before any post, an order the game could never drop (too few idle
+            // transports at the base, the drop out of their range); the rest (air, divisions, war) rides in the reply
+            let preflight = landspec::gather(process, army, from, target)
+                .map(|p| landspec::preflight(&p))
+                .unwrap_or_else(|e| json!({"unavailable": e.message}));
+            if let Some(code) = preflight["order_blocking"].get(0).and_then(Value::as_str) {
+                return Err(Error::new(
+                    if code == "air_base_unknown" { "air_base_unknown" } else { "paradrop_preflight" },
+                    format!("paradrop pre-flight ({code}); nothing was posted: {}", preflight["checks"]),
+                ));
+            }
             let group = ui::read(process, |r, i| armies::group_address(r, i, army))?;
             let in_group = ui::read(process, |r, i| armies::group_division_ptrs(r, i, group))?;
             let divisions = match &ids {
@@ -9139,7 +9162,7 @@ impl MacClock {
                 Ok(())
             };
             let receipt = actions.execute(id, &epoch, action, &mut settle, &mut dispatch)?;
-            return Ok(json!({"receipt":receipt,"in_process":reply}));
+            return Ok(json!({"receipt":receipt,"in_process":reply,"preflight":preflight}));
         }
         if name == "hoi4_army_fallback" || name == "hoi4_army_area_defense" {
             let fallback = name == "hoi4_army_fallback";
