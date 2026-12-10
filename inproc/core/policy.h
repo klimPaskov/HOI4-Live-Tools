@@ -29,7 +29,7 @@ const post_build *policy_build(const char *uuid, char *why, size_t n);
  * Sets p->build_verified; when the build is not verified, posting is off and every family says why. */
 void policy_init(ipc_policy *p, const caps_table *t, const char *uuid, const char *optin);
 
-/* bridge c9 (GHIDRA-SLICE1.md Q3): whose event window the player may answer. recipient = the country of the window's
+/* bridge c9 (the research notes, Q3): whose event window the player may answer. recipient = the country of the window's
  * scope (the player for every window the player sees; 0 for a state-scoped event), from = the window's country field
  * (FROM: the firing country, the player itself for its own events), record_from = the pending record's FROM for the
  * window's id. The answer carries FROM as its country, as the window's own click does; the game's auth compares it with

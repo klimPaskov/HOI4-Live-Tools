@@ -158,7 +158,7 @@ fn classify_in(abi: StringAbi, vtable: u64) -> Result<Option<Kind>> {
 
 /// Game hours (no leap years) as `YYYY-MM-DD HH:00`. `None` for the "no date" sentinel or a
 /// date outside the active calendar window (calendar.rs: the loaded game's own calendar in a
-/// testing session, so a mod starting in 1748 shows its dates).
+/// testing session, so a mod starting centuries before 1936 shows its dates).
 fn iso(raw: i32) -> Option<String> {
     if raw == NO_DATE {
         return None;
@@ -1366,7 +1366,7 @@ mod tests {
         assert_eq!(iso(NO_DATE), None);
         assert_eq!(iso(0), None);
         assert_eq!(date_json(NO_DATE)["none"], json!(true));
-        // seat 244: a testing session on a game starting in 1748 shows its dates (was null:
+        // a testing session on a game starting before 1800 shows its dates (was null:
         // every date before 1936 counted as before the anchor)
         let mod_1748 = crate::calendar::Window {
             first_year: 1748,

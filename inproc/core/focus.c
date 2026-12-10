@@ -5,7 +5,7 @@
 
 static int plausible(uint64_t p) { return p >= 0x10000 && p <= 0x7fffffff0000ULL; }
 
-/* "can start" (1.20.1 0x1013f8530, discoveries/slice2-focus-reason.md) probes a robin-hood table inline: hash = FNV-1a over
+/* "can start" (1.20.1 0x1013f8530, the research notes) probes a robin-hood table inline: hash = FNV-1a over
  * the pointer's 8 bytes, slot = hash & mask, entries of 16 bytes {hash, distance byte +4 (0 = empty), key +8}; it walks
  * while the next entry's distance is at least the probe count; a miss lands on the end slot whose byte +4 is 0xff */
 int focus_done_probe(const focus_facts *ff, focus_reader rd, uint64_t progress, uint64_t focus) {
