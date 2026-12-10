@@ -1291,7 +1291,7 @@ pub fn mac_tool_list() -> Vec<Value> {
         json!({"name":"hoi4_map_mode","description":"Switch the map mode with the game's own F-key shortcut, as a human checks the map: political (F1, default; armies and fronts), naval (F2), air (F3, air regions and superiority), supply (F4), terrain (F5), resistance (F6), compliance (F7), resources (F8), air_raids (F9), factions (F10). A view change only (no game state changes, nothing to read back): switch to political again before giving army orders. Look at a mode when its domain matters: supply before an offensive, resistance and compliance for occupied states, air for superiority, naval for sea lanes.","inputSchema":{"type":"object","properties":{"mode":{"type":"string","enum":["political","naval","air","supply","terrain","resistance","compliance","resources","air_raids","factions"]},"lease_token":{"type":"string"}},"required":["mode","lease_token"],"additionalProperties":false}}),
         daynight::tool(),
         camera::tool(),
-        json!({"name":"hoi4_army_detach","description":"Move chosen divisions out of an army: `divisions` are ids as hoi4_armies / hoi4_supply list them (hoi4_supply shows each division's template, equipment fill, strength and supply, so you can pick weak or strong ones). Without `into` they form one new army; with `into` they join that own army. Uses the game's controls one division at a time (the army's card, the division's row in its list, then the new-army card or a right click on the target's card), each move verified from division membership. Use it to pull weak units (irregulars, cavalry, low equipment) out of a strike army into a rear army, or to send fresh divisions forward. Refused before input when a division is not in the army or the army would be emptied (use hoi4_army_merge). Without `army`: the divisions stand outside any army (fresh from training, hoi4_armies unassigned) and join `into` by one command (in-process units family only; refused with capability_unavailable without it, invalid_target for a division inside an army).","inputSchema":{"type":"object","properties":{"army":{"type":"string","maxLength":128},"divisions":{"type":"array","items":{"type":"string","maxLength":32},"minItems":1,"maxItems":18},"into":{"type":"string","maxLength":128},"request_id":{"type":"string"},"lease_token":{"type":"string"}},"required":["divisions","request_id","lease_token"],"additionalProperties":false}}),
+        json!({"name":"hoi4_army_detach","description":"Move chosen divisions out of an army: `divisions` are ids as hoi4_armies / hoi4_supply list them (hoi4_supply shows each division's template, equipment fill, strength and supply, so you can pick weak or strong ones). Without `into` they form one new army; with `into` they join that own army. Uses the game's controls one division at a time (the army's card, the division's row in its list, then the new-army card or a right click on the target's card), each move verified from division membership. Use it to pull weak units (irregulars, cavalry, low equipment) out of a strike army into a rear army, or to send fresh divisions forward. Refused before input when a division is not in the army, or when the army would be emptied without `into` (use hoi4_army_merge); with `into` in process the last divisions may leave and the game drops the empty army (D17: the return of a temporary containment army's divisions to their home army). A new army (no `into`) stands outside any army group, with no commander. The receipt's detail: now_in per division, joined (the army they all joined), source_left (divisions left in the source) and source_gone (true when the game dropped it). Without `army`: the divisions stand outside any army (fresh from training, hoi4_armies unassigned) and join `into` by one command (in-process units family only; refused with capability_unavailable without it, invalid_target for a division inside an army).","inputSchema":{"type":"object","properties":{"army":{"type":"string","maxLength":128},"divisions":{"type":"array","items":{"type":"string","maxLength":32},"minItems":1,"maxItems":18},"into":{"type":"string","maxLength":128},"request_id":{"type":"string"},"lease_token":{"type":"string"}},"required":["divisions","request_id","lease_token"],"additionalProperties":false}}),
         json!({"name":"hoi4_army_merge","description":"Move every division of army `source` into army `target` with the game's own controls: a left click on the source's card selects exactly its divisions, a right click on the target's card transfers them (the empty source army disappears). Use it to fold many small armies into a few full ones (24 divisions each, one general each). Refused before input when either army is unknown, they are the same, or the merged army would exceed 24 divisions (split first). Verified from division membership.","inputSchema":{"type":"object","properties":{"source":{"type":"string"},"target":{"type":"string"},"request_id":{"type":"string"},"lease_token":{"type":"string"}},"required":["source","target","request_id","lease_token"],"additionalProperties":false}}),
         json!({"name":"hoi4_army_gather","description":"Put EVERY own division that is outside an army into one army, wherever the divisions stand, with the game's own controls: Shift+click on the unassigned-divisions alert selects all of them (the alert's tooltip), a right click on the army's card assigns them (army), or a click on the new-army card makes one new army of them (no army). No state is opened and the camera does not travel: the cost is the same for 3 divisions or 300. Refused before input with no_unassigned, no_such_army, army_full (the army would pass max, default 24: name another army or leave army out and split afterwards) or gui_target_unavailable (the game shows the alert some days after a division is left outside an army). Verified from division membership.","inputSchema":{"type":"object","properties":{"army":{"type":"string","maxLength":128},"max":{"type":"integer","minimum":1,"maximum":1000},"request_id":{"type":"string"},"lease_token":{"type":"string"}},"required":["request_id","lease_token"],"additionalProperties":false}}),
         json!({"name":"hoi4_army_split","description":"Split the first N divisions (list order, N 1..19) of an own army into a new army: the army's card, the panel's first row, Shift on row N, then the new-army card. Use it to bring an oversized army (more than 24 divisions) under its general's cap. Verified by a new army holding exactly those divisions.","inputSchema":{"type":"object","properties":{"army":{"type":"string"},"count":{"type":"integer","minimum":1,"maximum":19},"request_id":{"type":"string"},"lease_token":{"type":"string"}},"required":["army","count","request_id","lease_token"],"additionalProperties":false}}),
@@ -8214,7 +8214,12 @@ impl MacClock {
                         })
                 };
                 let now: Vec<Option<String>> = ids.iter().map(|d| army_of(d)).collect();
-                let detail = json!({"army":army,"divisions":ids,"now_in":now});
+                let left = view["armies"].as_array().and_then(|list| {
+                    list.iter()
+                        .find(|a| a["army"].as_str() == Some(army))
+                        .map(|a| a["division_count"].as_u64().unwrap_or(0))
+                });
+                let detail = detach_detail(army, &ids, &now, (!loose).then_some(left));
                 let all_out = now
                     .iter()
                     .all(|a| a.as_deref().is_some_and(|a| a != army && !a.is_empty()));
@@ -8260,7 +8265,9 @@ impl MacClock {
                         }
                         ui::read(process, |r, i| armies::division_ptrs(r, i, &ids))?
                     } else {
-                        ui::read(process, |r, i| armies::detach_targets(r, i, army, &ids))?
+                        ui::read(process, |r, i| {
+                            armies::detach_targets(r, i, army, &ids, into.is_some())
+                        })?
                     };
                     Ok(match into {
                         Some(t) => {
@@ -12256,6 +12263,24 @@ fn already_ordered(
         "detail": {"army": army, "divisions": ids.len(), "divisions_heading": on_way,
             "divisions_there": there, "already_ordered": true, "moving_to": moving_to,
             "note": "already heading or standing there: nothing was sent"}}})
+}
+
+/// D17 (07:33, pure): the `hoi4_army_detach` receipt detail: where each division now is, the army they joined
+/// (`joined`: the new army's name without `into`), and what is left of the source (`source_left`: its division count,
+/// `source_gone`: true when the game dropped the emptied army; both null for divisions that stood outside any army).
+fn detach_detail(
+    army: &str,
+    ids: &[String],
+    now: &[Option<String>],
+    source: Option<Option<u64>>,
+) -> Value {
+    let joined = now
+        .first()
+        .cloned()
+        .flatten()
+        .filter(|a| now.iter().all(|x| x.as_deref() == Some(a.as_str())));
+    json!({"army": army, "divisions": ids, "now_in": now, "joined": joined,
+        "source_left": source.flatten(), "source_gone": source.map(|s| s.is_none())})
 }
 
 /// D14 (pure): the action of a whole-army `hoi4_army_move` (F35: with the province it chose).
