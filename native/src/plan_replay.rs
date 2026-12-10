@@ -4807,6 +4807,124 @@ mod gate {
         assert_eq!(list(&row, "ports")[0]["province"], json!(50059));
     }
 
+    const L0D: &str = "live-c9r-l0d/1940.09.01.01";
+
+    /// F41 (w20c, the 1940 save: four named moves NotApplied at 82, 84, 87 and 155 s, every
+    /// division chosen in combat): with the bed's day-2 division rows (43 in combat), no move
+    /// of named divisions takes one that fights or that an offensive order holds.
+    #[test]
+    fn f41_no_detachment_or_strike_takes_a_division_in_combat() {
+        let (m, _, _) = ticks_filled(
+            L0D,
+            &|m: &mut Moment| {
+                l0d_setup(m);
+                counted(m);
+                day(m, L0D, "w20c_d2");
+            },
+            0,
+            LIVE_L0D_EVERY,
+        );
+        let supply = read_json(&fixture(L0D, "day/w20c_d2_supply.json"));
+        let armies = read_json(&fixture(L0D, "day/w20c_d2_armies.json"));
+        // test-local: in combat, or in an offensive order of the armies read
+        let offs: HashSet<i64> = list(&armies, "armies")
+            .iter()
+            .flat_map(|a| list(a, "plan").to_vec())
+            .flat_map(|p| list(&p, "offensives").to_vec())
+            .filter_map(|o| o["id"].as_i64())
+            .collect();
+        let busy: HashSet<String> = list(&supply, "divisions")
+            .iter()
+            .filter(|d| {
+                d["in_combat"] == json!(true)
+                    || d["plan_order"].as_i64().is_some_and(|o| offs.contains(&o))
+            })
+            .map(|d| text(&d["id"]).to_string())
+            .collect();
+        let fighting = list(&supply, "divisions")
+            .iter()
+            .filter(|d| d["in_combat"] == json!(true))
+            .count();
+        let taken: Vec<String> = m
+            .tools
+            .sent("hoi4_army_move")
+            .iter()
+            .flat_map(|a| strings(a, "divisions"))
+            .filter(|d| busy.contains(d))
+            .collect();
+        assert!(
+            fighting > 0 && taken.is_empty(),
+            "{fighting} fighting; taken {taken:?}\n{}",
+            m.acts_said()
+        );
+    }
+
+    /// F42 (w20c: "strike on 6521 ... can give 0, committed 0" failed): no strike is sent or
+    /// recorded with nothing to give; the state is held and the player woken with the holding
+    /// rule's numbers (the landing bed with every army keeping its whole front).
+    #[test]
+    fn f42_no_operation_with_nothing_committed() {
+        let (m, _, _) = ticks_filled(
+            W18B,
+            &|m: &mut Moment| {
+                w18_setup(m);
+                day(m, W18B, "d1");
+                m.plan["obliged"]["holding_share"] = json!(1.0);
+            },
+            0,
+            LIVE_L0D_EVERY,
+        );
+        let zero: Vec<String> = m
+            .outcomes()
+            .iter()
+            .map(|r| text(&r["reason"]).to_string())
+            .filter(|r| r.contains("committed 0)"))
+            .collect();
+        let wake = m
+            .state
+            .gave_up
+            .iter()
+            .find(|w| text(&w["reason"]).starts_with("obliged:force:763"))
+            .cloned()
+            .unwrap_or(Value::Null);
+        assert!(
+            zero.is_empty()
+                && !m.state.oblige.attacks.contains_key(&763)
+                && wake["evidence"]["holding"].is_array(),
+            "{zero:?}\n{wake}"
+        );
+    }
+
+    /// F40 (b) (w20b: at day 7.2, the strike on 763 still running, a front on 763, an
+    /// offensive on 188 and an execute went to Armee Nord): the guard refuses every army-wide
+    /// order to an army whose divisions strike, whoever sends it.
+    #[test]
+    fn f40_no_army_wide_order_reaches_an_army_whose_divisions_strike() {
+        let mut m = w19b_struck();
+        let before = m.tools.acts.borrow().len();
+        for (tool, args) in [
+            (
+                "hoi4_army_front",
+                json!({"army": "Armee Nord", "state_id": 763}),
+            ),
+            (
+                "hoi4_army_offensive",
+                json!({"army": "Armee Nord", "state_id": 188}),
+            ),
+            (
+                "hoi4_army_plan",
+                json!({"army": "Armee Nord", "execute": true}),
+            ),
+        ] {
+            let (ok, why) = m.state.act(&m.tools, "lease", tool, args, "of").unwrap();
+            assert!(
+                !ok && why.contains("detachment_in_force"),
+                "{tool}: {ok} {why}"
+            );
+        }
+        assert_eq!(m.tools.acts.borrow().len(), before);
+    }
+
     /// F38 (a) (w19b I0005 at H+22: "strike on 6332 (9.0 enemy counted, 18 needed; ...
     /// committed 12) (default): " failed with nothing after it): the enemy counted fell from 10
     /// to 9 and the strike was decided again; nothing was left to give and the failure carried
@@ -4842,7 +4960,8 @@ mod gate {
     /// offensive on 188 and a plan for Armee Nord, and the 12 strike divisions went into plan
     /// orders 71 and 73 and stood on the border of state 5 until day 6): a running strike is
     /// never overridden: no army-wide order for the army whose divisions strike, its strike
-    /// divisions stay detached, and 188 is struck on its own by divisions in no strike.
+    /// divisions stay detached, and 188 is struck on its own by divisions in no strike, or held
+    /// with a wake when none can be given (F40 b: 188 is reached only through 763).
     #[test]
     fn f38_a_running_strike_is_never_overridden_when_the_group_grows() {
         let mut m = w19b_struck();
@@ -4908,8 +5027,8 @@ mod gate {
                 && army_wide.is_empty()
                 && reused.is_empty()
                 && kept == struck.len()
-                && !on_188.is_empty()
-                && !woke,
+                // F40 (b): 188 is reached only through 763: it is held, the player woken
+                && woke,
             "army-wide {army_wide:?}; strike divisions sent to 188 {reused:?}; detached {kept} of {}; \
              strike on 188 {on_188:?}; force wake {woke}\n{}",
             struck.len(),

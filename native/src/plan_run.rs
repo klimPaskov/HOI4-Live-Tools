@@ -2710,7 +2710,14 @@ impl State {
             }
         }
         // F33 (a): an army-wide order never takes back the divisions an own-soil order sent away
-        if let Some(why) = plan_oblige::takes_back(&self.oblige.detached, name, &args) {
+        let striking: Vec<i64> = self
+            .oblige
+            .attacks
+            .values()
+            .filter(|a| a.kind == "strike")
+            .flat_map(|a| a.states.clone())
+            .collect();
+        if let Some(why) = plan_oblige::takes_back(&self.oblige.detached, &striking, name, &args) {
             eprintln!(
                 "[detachment_held] {}",
                 json!({"tool": name, "tag": tag, "why": why})
@@ -5990,6 +5997,13 @@ fn soil_step(
             .as_f64()
             .filter(|h| h.is_finite() && (0.0..=1.0).contains(h))
             .unwrap_or(HOLDING_SHARE);
+        // F41: never a division in combat or held by an offensive
+        let busy = plan_oblige::busy_divisions(
+            &supply,
+            &tools
+                .call("hoi4_armies", &json!({"threat": false}))
+                .unwrap_or(Value::Null),
+        );
         let ids = detachment_ids(
             &supply,
             &army,
@@ -5997,7 +6011,7 @@ fn soil_step(
             DETACHMENT,
             &pos,
             share,
-            &|id: &str| state.oblige.garrison.contains_key(id),
+            &|id: &str| state.oblige.garrison.contains_key(id) || busy.contains(id),
         );
         // F29 (w16b: three moves refused invalid_arguments, "divisions takes a province_id"):
         // named divisions go to a province of the state
@@ -7224,6 +7238,8 @@ fn retake(
     // bridge's reach read; without it: standing in the group or in an own state bordering it
     // by that graph, the only adjacency the live executor reads), committed (ordered to it)
     let contact_p = plan_oblige::contact_provinces(&graph, &group);
+    // F41: divisions in combat or held by an offensive are taken by no detachment or strike
+    let busy = plan_oblige::busy_divisions(&supply, r.roster);
     let in_contact = plan_oblige::reachable(&Value::Null, &supply, &contact_p, &near);
     let own_near: Vec<i64> = near
         .iter()
@@ -7377,7 +7393,9 @@ fn retake(
                 continue;
             }
             let taken = |id: &str| {
-                state.oblige.garrison.contains_key(id) || state.oblige.detached.contains_key(id)
+                state.oblige.garrison.contains_key(id)
+                    || state.oblige.detached.contains_key(id)
+                    || busy.contains(id)
             };
             let (keep, rule) = plan_oblige::army_keeps(plan, r.wars, &supply, a, &sg);
             let give = strike_ids(
@@ -7395,6 +7413,17 @@ fn retake(
             gives.insert(a.clone(), give);
         }
         holding.sort();
+        let fighting = can_reach
+            .values()
+            .flatten()
+            .filter(|id| busy.contains(id.as_str()))
+            .count();
+        if fighting > 0 {
+            holding.push(format!(
+                "{fighting} of the divisions that can reach fight or are held by an offensive: \
+                 not taken"
+            ));
+        }
         hold_rule.clone_from(&holding);
         let available = gives.values().map(Vec::len).sum::<usize>() as f64;
         let vp_of = aims
@@ -7424,6 +7453,31 @@ fn retake(
                 "own soil {target}: a strike runs in {group:?}; {target}'s victory point is \
                  unread, no strike aimed blind and no front over the strike"
             ))));
+        }
+        // F42 (w20c: "strike on 6521 ... can give 0, committed 0"): no strike without more
+        // divisions to give than the enemy counted there (`obliged.strike_minimum_ratio`, the
+        // superiority a strike starts with); short of it the state is held, the player woken
+        // with the holding rule's numbers
+        let minimum = plan["obliged"]["strike_minimum_ratio"]
+            .as_f64()
+            .filter(|m| m.is_finite() && *m >= 0.0)
+            .unwrap_or(1.0);
+        if (reach_total >= base || struck > 0.0)
+            && vp_of.is_some()
+            && struck <= 0.0
+            && available <= counted * minimum
+        {
+            let mut wake = force_wake(now, &sg, counted, available, need, level, &[]);
+            with_holding(&mut wake, &holding);
+            let line = format!(
+                "own soil {target}: hold: {available:.0} division(s) can be given against \
+                 {counted:.1} counted ({need:.0} needed; in contact {contact_total:.0}, can reach \
+                 {reach_total:.0} by {reach_source}): force wake {}: {}",
+                text(&wake["reason"]),
+                holding.join("; ")
+            );
+            state.gave_up.push(wake);
+            return Ok(Soil::Nothing(Some(line)));
         }
         if let (true, Some(vp)) = (reach_total >= base || struck > 0.0, vp_of) {
             let want = (need - struck).ceil().max(0.0) as usize;
@@ -7513,7 +7567,11 @@ fn retake(
                 };
                 let line = format!("{line} [{why}]");
                 if struck <= 0.0 {
-                    return Ok(Soil::Failed(line));
+                    // F42: no operation with 0 committed: a hold with its reason and wake
+                    let mut wake = force_wake(now, &sg, counted, 0.0, need, level, &[]);
+                    with_holding(&mut wake, &holding);
+                    state.gave_up.push(wake);
+                    return Ok(Soil::Nothing(Some(format!("hold: {line}"))));
                 }
                 for k in &op_keys {
                     if let Some(a) = state
@@ -7748,7 +7806,7 @@ fn retake(
                 break;
             }
             let ids = detachment_ids(&supply, a, s, n - sent, r.pos, held_hold, &|id: &str| {
-                used.contains(id) || state.oblige.garrison.contains_key(id)
+                used.contains(id) || state.oblige.garrison.contains_key(id) || busy.contains(id)
             });
             if ids.is_empty() {
                 continue;

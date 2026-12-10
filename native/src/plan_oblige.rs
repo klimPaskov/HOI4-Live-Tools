@@ -229,10 +229,36 @@ pub(super) struct Oblige {
 /// while `detached` keeps it (`judge_attacks` lets it go). Pure.
 pub(super) fn takes_back(
     detached: &HashMap<String, (String, i64, Vec<i64>, GameHour)>,
+    striking: &[i64],
     name: &str,
     args: &Value,
 ) -> Option<String> {
     let army = args["army"].as_str()?;
+    // F40 (b) (w20b: at day 7.2, with the strike on 763 running, a front on 763, an offensive
+    // on 188 and an execute went to Armee Nord and took its strike divisions): an army whose
+    // divisions strike takes no army-wide order of any kind, its own state's included
+    let army_wide = matches!(
+        name,
+        "hoi4_army_front" | "hoi4_army_offensive" | "hoi4_army_area_defense"
+    ) || (name == "hoi4_army_plan" && args["execute"].is_boolean())
+        || (name == "hoi4_army_plan" && args["clear_orders"] == json!(true))
+        || (name == "hoi4_army_move" && args["divisions"].is_null());
+    if army_wide {
+        let mut out: Vec<(&str, i64)> = detached
+            .iter()
+            .filter(|(_, d)| d.0 == army && striking.contains(&d.1))
+            .map(|(id, d)| (id.as_str(), d.1))
+            .collect();
+        if !out.is_empty() {
+            out.sort_unstable();
+            return Some(format!(
+                "detachment_in_force: {} division(s) of {army} strike ({out:?}); no army-wide {} \
+                 takes them while the strike runs",
+                out.len(),
+                name.trim_start_matches("hoi4_army_")
+            ));
+        }
+    }
     let whole_move = name == "hoi4_army_move" && args["divisions"].is_null();
     if !(whole_move || name == "hoi4_army_area_defense" || name == "hoi4_army_front") {
         return None;
@@ -2080,6 +2106,32 @@ pub(super) fn reachable(
         }
     }
     out
+}
+
+/// F41 (w20c: four named moves NotApplied, every division in combat): the divisions no
+/// detachment or strike takes: those fighting (`in_combat` of the hoi4_supply rows) and those an
+/// offensive order holds (`plan_order` naming an offensive of `hoi4_armies` plan rows). Pure.
+pub(super) fn busy_divisions(supply: &Value, roster: &Value) -> std::collections::HashSet<String> {
+    let offensives: std::collections::HashSet<i64> = roster["armies"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .flat_map(|a| a["plan"].as_array().into_iter().flatten())
+        .flat_map(|p| p["offensives"].as_array().into_iter().flatten())
+        .filter_map(|o| o["id"].as_i64())
+        .collect();
+    supply["divisions"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|d| {
+            d["in_combat"] == json!(true)
+                || d["plan_order"]
+                    .as_i64()
+                    .is_some_and(|o| offensives.contains(&o))
+        })
+        .filter_map(|d| d["id"].as_str().map(str::to_string))
+        .collect()
 }
 
 /// D14 (the server's shapes, `answer_shapes`): the tags of `hoi4_wars` hostile_tags, rows
