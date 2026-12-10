@@ -340,6 +340,15 @@
    ]
   },
   {
+   "class": "CMoreGroundCrewsCommand",
+   "rtti": "23CMoreGroundCrewsCommand",
+   "type_id_known": 14785,
+   "ops": [],
+   "tools": [
+    "command-class:CMoreGroundCrewsCommand"
+   ]
+  },
+  {
    "class": "CMoveCommand",
    "rtti": "12CMoveCommand",
    "type_id_known": 10402,
@@ -628,6 +637,15 @@
    ]
   },
   {
+   "class": "CSetCarrierStickyMissionAreaCommand",
+   "rtti": "35CSetCarrierStickyMissionAreaCommand",
+   "type_id_known": 13713,
+   "ops": [],
+   "tools": [
+    "command-class:CSetCarrierStickyMissionAreaCommand"
+   ]
+  },
+  {
    "class": "CSetContinuousFocusCommand",
    "rtti": "26CSetContinuousFocusCommand",
    "type_id_known": 14048,
@@ -659,6 +677,15 @@
    ]
   },
   {
+   "class": "CSetCountryRaidsPriorityCommand",
+   "rtti": "31CSetCountryRaidsPriorityCommand",
+   "type_id_known": 16737,
+   "ops": [],
+   "tools": [
+    "command-class:CSetCountryRaidsPriorityCommand"
+   ]
+  },
+  {
    "class": "CSetFleetCommand",
    "rtti": "16CSetFleetCommand",
    "type_id_known": 15165,
@@ -667,6 +694,17 @@
    ],
    "tools": [
     "command:navy.assign"
+   ]
+  },
+  {
+   "class": "CSetFleetHomeBaseCommand",
+   "rtti": "24CSetFleetHomeBaseCommand",
+   "type_id_known": 16738,
+   "ops": [
+    "typed.fleet_home"
+   ],
+   "tools": [
+    "command:typed.fleet_home"
    ]
   },
   {
@@ -712,6 +750,17 @@
    ]
   },
   {
+   "class": "CSetOrderGroupCohesionTypeCommand",
+   "rtti": "33CSetOrderGroupCohesionTypeCommand",
+   "type_id_known": 12189,
+   "ops": [
+    "typed.cohesion"
+   ],
+   "tools": [
+    "command:typed.cohesion"
+   ]
+  },
+  {
    "class": "CSetOrderGroupNameCommand",
    "rtti": "25CSetOrderGroupNameCommand",
    "type_id_known": 13563,
@@ -720,6 +769,17 @@
    ],
    "tools": [
     "command:units.rename"
+   ]
+  },
+  {
+   "class": "CSetProductionLineConvertCommand",
+   "rtti": "32CSetProductionLineConvertCommand",
+   "type_id_known": 14301,
+   "ops": [
+    "typed.line_convert"
+   ],
+   "tools": [
+    "command:typed.line_convert"
    ]
   },
   {
@@ -910,6 +970,39 @@
    ],
    "tools": [
     "command:raids.execute"
+   ]
+  },
+  {
+   "class": "N6NRaids4NNet20CSetRaidAutoCompleteE",
+   "rtti": "N6NRaids4NNet20CSetRaidAutoCompleteE",
+   "type_id_known": 19195,
+   "ops": [
+    "raids.auto_complete"
+   ],
+   "tools": [
+    "command:raids.auto_complete"
+   ]
+  },
+  {
+   "class": "N6NRaids4NNet24CSetRaidAutoLaunchOptionE",
+   "rtti": "N6NRaids4NNet24CSetRaidAutoLaunchOptionE",
+   "type_id_known": 19526,
+   "ops": [
+    "raids.auto_launch"
+   ],
+   "tools": [
+    "command:raids.auto_launch"
+   ]
+  },
+  {
+   "class": "N6NRaids4NNet24CSetRaidRiskLevelCommandE",
+   "rtti": "N6NRaids4NNet24CSetRaidRiskLevelCommandE",
+   "type_id_known": 16602,
+   "ops": [
+    "raids.risk"
+   ],
+   "tools": [
+    "command:raids.risk"
    ]
   },
   {
