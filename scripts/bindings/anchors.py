@@ -19,6 +19,38 @@ def h(v):
     return "0x%x" % v if isinstance(v, int) and v >= 0 else str(v)
 
 
+def itanium_to_msvc(name):
+    """Itanium RTTI name of a plain or namespaced class -> the MSVC type descriptor names (class, struct);
+    templates and other forms -> [] (they need a hand-written MSVC name)."""
+    parts, i = [], 0
+    nested = name.startswith("N") and name.endswith("E")
+    body = name[1:-1] if nested else name
+    while i < len(body):
+        j = i
+        while j < len(body) and body[j].isdigit():
+            j += 1
+        if j == i:
+            return []
+        n = int(body[i:j])
+        parts.append(body[j:j + n])
+        i = j + n
+    if i != len(body) or not parts or (len(parts) > 1 and not nested) :
+        return []
+    tail = "@".join(reversed(parts)) + "@@"
+    return [".?AV" + tail, ".?AU" + tail]
+
+
+def msvc_to_itanium(dec):
+    """MSVC type descriptor name -> the Itanium spelling ids use (plain and namespaced classes); else unchanged."""
+    if not dec or not (dec.startswith(".?AV") or dec.startswith(".?AU")) or not dec.endswith("@@") or "?$" in dec:
+        return dec
+    parts = list(reversed(dec[4:-2].split("@")))
+    if any(not p for p in parts):
+        return dec
+    enc = "".join("%d%s" % (len(p), p) for p in parts)
+    return "N%sE" % enc if len(parts) > 1 else enc
+
+
 class Resolver:
     def __init__(self, img, ix):
         self.img = img
@@ -39,10 +71,49 @@ class Resolver:
             return int(v, 16)
         return self.dep(v)
 
+    @property
+    def msvc(self):
+        return getattr(self.img, "format", "macho") == "pe"
+
+    def _cols(self):
+        """MSVC complete object locators: type descriptor -> [(locator, sub-object offset)], and the set of all."""
+        if getattr(self, "_col_index", None) is None:
+            idx, allc = {}, set()
+            img = self.img
+            for sec in img.data_sections():
+                buf = img.data[sec.offset:sec.offset + sec.raw_size]
+                words = struct.unpack_from("<%dI" % (len(buf) // 4), buf)
+                rva0 = sec.addr - img.base
+                for i in range(len(words) - 5):
+                    if words[i] == 1 and words[i + 5] == rva0 + 4 * i and words[i + 2] == 0:
+                        col = sec.addr + 4 * i
+                        idx.setdefault(img.base + words[i + 3], []).append((col, words[i + 1]))
+                        allc.add(col)
+            self._col_index, self._col_set = idx, allc
+        return self._col_index
+
+    def _col_of_vtable(self, vt):
+        self._cols()
+        col = self.img.u64(vt - 8)
+        return col if col in self._col_set else None
+
+    def vtable_ott(self, vt):
+        """Offset-to-top of a vtable: Itanium stores it before the typeinfo pointer; MSVC keeps the sub-object
+        offset in the complete object locator."""
+        if self.msvc:
+            col = self._col_of_vtable(vt)
+            return None if col is None else -self.img.u32(col + 4)
+        return self.img.i64(vt - 16)
+
     def typeinfos(self, name):
-        """Typeinfo objects whose name pointer (at +8) points to the NUL-terminated name."""
+        """Typeinfo objects whose name pointer (at +8) points to the NUL-terminated name (Itanium), or MSVC type
+        descriptors (the decorated name at +16)."""
         if name in self._ti_cache:
             return self._ti_cache[name]
+        if self.msvc:
+            out = [sa - 16 for dec in itanium_to_msvc(name) for sa in self.ix.string_addrs(dec, whole=True)]
+            self._ti_cache[name] = out
+            return out
         out = []
         for whole in (True, False):
             for na in self.ix.string_addrs(name, whole=whole):
@@ -56,12 +127,17 @@ class Resolver:
         return out
 
     def typeinfo_name(self, ti):
+        if self.msvc:
+            return msvc_to_itanium(self.img.cstring(ti + 16, 400))
         np_ = self.img.u64(ti + 8)
         if np_ is None:
             return None
         return self.img.cstring(np_, 400)
 
     def vtable_typeinfo_name(self, vt):
+        if self.msvc:
+            col = self._col_of_vtable(vt)
+            return None if col is None else self.typeinfo_name(self.img.base + self.img.u32(col + 12))
         ti = self.img.u64(vt - 8)
         if ti is None:
             return None
@@ -69,7 +145,10 @@ class Resolver:
 
     def bases_of(self, ti):
         """Direct non-virtual bases of a typeinfo as [(base typeinfo, offset)]: a single-inheritance typeinfo holds
-        one base pointer at +16; a multiple-inheritance one holds flags, a count and (base, offset<<8|flags) pairs."""
+        one base pointer at +16; a multiple-inheritance one holds flags, a count and (base, offset<<8|flags) pairs.
+        MSVC: the class hierarchy descriptor's flattened base array (entry 0 is the class itself)."""
+        if self.msvc:
+            return self._msvc_bases(ti)
         b = self.img.u64(ti + 16)
         if b is not None and self.img.is_data(b) and self._looks_typeinfo(b):
             return [(b, 0)]
@@ -88,6 +167,25 @@ class Resolver:
             if of & 1:  # virtual base: its offset is not static
                 continue
             out.append((bt, of >> 8))
+        return out
+
+    def _msvc_bases(self, td):
+        cols = self._cols().get(td)
+        if not cols:
+            return []
+        img, base = self.img, self.img.base
+        chd = base + img.u32(cols[0][0] + 16)
+        n = img.u32(chd + 8) or 0
+        bca = base + (img.u32(chd + 12) or 0)
+        out, i = [], 1
+        while 0 < i < n < 4096:
+            bcd = base + img.u32(bca + 4 * i)
+            btd = base + img.u32(bcd)
+            contained = img.u32(bcd + 4)
+            mdisp, pdisp = struct.unpack("<ii", img.read(bcd + 8, 8))
+            if pdisp == -1:  # not reached through a virtual base
+                out.append((btd, mdisp))
+            i += 1 + contained
         return out
 
     def _looks_typeinfo(self, t):
@@ -121,6 +219,13 @@ class Resolver:
         return spec.get("offset_to_top", 0)
 
     def vtables_of(self, name, ott=0):
+        if self.msvc:
+            out = []
+            for td in self.typeinfos(name):
+                for col, off in self._cols().get(td, []):
+                    if -off == ott:
+                        out += [loc + 8 for loc in self.ix.pointers_to(col) if loc + 8 not in out]
+            return out
         out = []
         for ti in self.typeinfos(name):
             for loc in self.ix.pointers_to(ti):
@@ -139,6 +244,9 @@ class Resolver:
             return struct.unpack_from("<I", b, 5)[0]
         if b[0] == 0xB8 and b[5] == 0xC3:
             return struct.unpack_from("<I", b, 1)[0]
+        if b[:2] == b"\xc7\x02" and b[6:10] == b"\x48\x8b\xc2\xc3":
+            # MSVC: the id returned in a structure the caller passes (mov dword [rdx], imm32; mov rax, rdx; ret)
+            return struct.unpack_from("<I", b, 2)[0]
         return None
 
     def vtable_slots(self, vt, limit=512):
@@ -221,6 +329,8 @@ class Resolver:
         return [targets[n]] if len(targets) > n else []
 
     def is_vtable_point(self, v):
+        if self.msvc:
+            return self._col_of_vtable(v) is not None
         ti = self.img.u64(v - 8)
         ott = self.img.i64(v - 16)
         if ti is None or ott is None or not (-0x100000 < ott <= 0) or not self.img.is_data(ti):
@@ -230,6 +340,8 @@ class Resolver:
 
     def ref_targets(self, t):
         """A vtable is referenced at its address point or at its start (address point - 16, then add 16)."""
+        if self.msvc:
+            return (t,)
         return (t, t - 16) if self.is_vtable_point(t) else (t,)
 
     def a_referrers(self, a):
@@ -496,7 +608,7 @@ class Resolver:
         for _s, t in self.ix.rip_targets_in(fn):
             if not self.img.is_data(t):
                 continue
-            ott = self.img.i64(t - 16)
+            ott = self.vtable_ott(t) if self.msvc else self.img.i64(t - 16)
             if ott is None or not (-0x10000 < ott <= 0):
                 continue
             nm = self.vtable_typeinfo_name(t)
@@ -523,7 +635,7 @@ class Resolver:
         return s is not None and s.name == p["section"] and (not p.get("segment") or s.seg == p["segment"])
 
     def p_rtti_at(self, p, v):
-        ott = self.img.i64(v - 16)
+        ott = self.vtable_ott(v)
         return ott == self.offset_to_top(p) and self.vtable_typeinfo_name(v) == p["name"]
 
     def p_typeinfo_symbol(self, p, v):

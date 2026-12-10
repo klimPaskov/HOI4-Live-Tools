@@ -22,7 +22,7 @@
               "description": "runtime source files, command operations (command:<op>) or capabilities (command-post, events) that need this id; a tool is supported on a build only when all its ids are pinned"},
     "evidence": {"type": "object", "properties": {
       "level": {"enum": ["static-confirmed", "static-plausible", "live-verified"]},
-      "build": {"type": "string", "description": "build id (Mach-O UUID, ELF build-id, PE timestamp+size) the level was reached on"},
+      "build": {"type": "string", "description": "build id (Mach-O UUID, ELF GNU build id, PE CodeView PDB GUID and age) the level was reached on"},
       "note": {"type": "string"}}},
     "legacy": {"type": "object", "properties": {
       "layout_key": {"type": "string", "description": "the canonical image key of native/layouts this id produces"},
