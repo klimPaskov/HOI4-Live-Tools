@@ -3305,7 +3305,10 @@ impl State {
                 // an order of this tool the game took changes what its siblings meet (a market
                 // bought from, a slot filled, a point spent): their unchanged holds end
                 let prefix = format!("{name} ");
-                self.unchanged_fail.retain(|k, _| !k.starts_with(&prefix));
+                // (WAR-LANE REVIEW M2: the class holds of the tool too, "class:<tool> ...")
+                let class = format!("class:{name} ");
+                self.unchanged_fail
+                    .retain(|k, _| !k.starts_with(&prefix) && !k.starts_with(&class));
                 self.refusal_taken(name, &args);
                 self.refusal_hold.remove(&signature);
                 self.failures.remove(&signature);
@@ -31937,6 +31940,59 @@ mod tests {
             *tools.0.borrow(),
             4,
             "the market changed: Sweden is asked again"
+        );
+    }
+
+    /// WAR-LANE REVIEW M2 (coordinator 9, 10 Dec; REVIEW-WAR-LANE-1210 M2): an order of the tool
+    /// the game took also ends the hold on its CLASS (the order without its magnitudes). Before,
+    /// a success removed only the keys starting "<tool> ", never "class:<tool> ...": three
+    /// refusals of different amounts held the class until the inputs epoch moved, whatever the
+    /// game took meanwhile.
+    #[test]
+    fn wl_m2_an_order_of_the_same_tool_taken_frees_its_held_class() {
+        struct Market(RefCell<usize>);
+        impl Tools for Market {
+            fn call(&self, _: &str, args: &Value) -> Result<Value> {
+                *self.0.borrow_mut() += 1;
+                let status = if args["country"] == "Portugal" {
+                    "Verified"
+                } else {
+                    "NotApplied"
+                };
+                Ok(json!({"receipt": {"status": status}}))
+            }
+        }
+        let tools = Market(RefCell::new(0));
+        let mut state = State {
+            clock: START,
+            wall: Some(0),
+            ..State::default()
+        };
+        let buy = |state: &mut State, country: &str, amount: i64, hour: GameHour| -> bool {
+            state.clock = hour;
+            state
+                .act(
+                    &tools,
+                    "l",
+                    "hoi4_trade_set",
+                    json!({"resource": "tungsten", "country": country, "amount": amount}),
+                    "t",
+                )
+                .unwrap()
+                .0
+        };
+        // three different amounts refused: the class holds (a fourth is not sent)
+        buy(&mut state, "Sweden", 8, START);
+        buy(&mut state, "Sweden", 16, START + 100 * DAY);
+        buy(&mut state, "Sweden", 24, START + 200 * DAY);
+        buy(&mut state, "Sweden", 32, START + 250 * DAY);
+        let held = *tools.0.borrow();
+        assert!(buy(&mut state, "Portugal", 8, START + 260 * DAY));
+        buy(&mut state, "Sweden", 40, START + 300 * DAY);
+        assert_eq!(
+            *tools.0.borrow(),
+            held + 2,
+            "the market changed: Sweden is asked again ({held} sent before the taken order)"
         );
     }
 
