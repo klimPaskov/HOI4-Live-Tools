@@ -3229,6 +3229,30 @@ pub(super) fn front_ids(plan: &Value) -> Vec<i64> {
         .collect()
 }
 
+/// round 22 (F47 probe, test mode): every battle-plan order of the army or army group `name` (top list and the
+/// defensive lists) with its attach fields (orders::attach_probe); the group's own parent (its army group) by name.
+pub(super) fn plan_probe(r: &Reader<'_>, image: u64, name: &str) -> Result<Value> {
+    let u = ui(r)?;
+    let group = group_named(r, image, name)?;
+    let name_of = |g: u64| (g != 0).then(|| army_name(r, g).ok()).flatten();
+    let mut rows = Vec::new();
+    let lists = std::iter::once(("top", Some(u.group_orders)))
+        .chain(u.group_fallback_lists.into_iter().map(|l| ("defensive", l)));
+    for (list, at) in lists {
+        let Some(at) = at else { continue };
+        let (_, data, count) = r.array_header(group + at)?;
+        for index in 0..count.min(64) as u64 {
+            let mut row = orders::attach_probe(r, image, r.u64(data + index * 8)?, 0, &name_of)?;
+            row["list"] = json!(list);
+            rows.push(row);
+        }
+    }
+    let parent = r.u64(group + u.army_group)?;
+    Ok(
+        json!({"group": name, "address": format!("0x{group:x}"), "army_group": name_of(parent), "orders": rows}),
+    )
+}
+
 /// live F39 / F47 (pure): the refusal of an offensive addressed to an army group. The game's NewFront (1.20.1 exec
 /// 0x100942a60) attaches the new arrow to the parent's attach list (0x100903760: the parent itself, or, when its byte
 /// +0x269 is set, the orders named by its id list +0x270/+0x27c) and creates nothing when no listed order has a path to

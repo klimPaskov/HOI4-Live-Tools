@@ -104,8 +104,12 @@ const cmd_spec CMD2_SPECS[] = {
      {{"group", 0x40, FK_REF, 0, 0x3f, 0}, {"divisions", 0x28, FK_REF_ARRAY, 0x34, 0x28a3, 0}, {"order_id", 0x48, FK_I32, 0, 0x3036, 0, 1}},
      OBJ2_NONE, 0},
     /* remove divisions from the group's orders (the plan bar's unassign); the two flags keep the factory's values */
-    {"orders2", "orders2.unassign", "COrderUnassignCommand", 0x50, BUILD_FIELDS, CTOR_NONE, 0, 0x40, "12COrdersGroup", 2,
-     {{"group", 0x40, FK_REF, 0, 0x3f, 0}, {"divisions", 0x28, FK_REF_ARRAY, 0x34, 0x28a3, 0}}, OBJ2_NONE, 0},
+    /* round 22 (10 Dec): the plan bar's unassign (1.20.1 UI 0x1025c1890) posts ungroup +0x48 = 0 (exec 0x100934d80:
+     * with 1 every division is ungrouped out of its army, COrdersGroup::UngroupMember) and parents +0x49 = 1 (the
+     * army group's orders too); serializer 0x100934fa0 writes them as 0x3683 / 0x3d9e. Factory defaults 1 / 0 */
+    {"orders2", "orders2.unassign", "COrderUnassignCommand", 0x50, BUILD_FIELDS, CTOR_NONE, 0, 0x40, "12COrdersGroup", 4,
+     {{"group", 0x40, FK_REF, 0, 0x3f, 0}, {"divisions", 0x28, FK_REF_ARRAY, 0x34, 0x28a3, 0},
+      {"ungroup", 0x48, FK_U8, 0, 0x3683, 1, 1}, {"parents", 0x49, FK_U8, 0, 0x3d9e, 0, 2}}, OBJ2_NONE, 0},
     /* a fallback line by province list (the fallback tool: NewFallback(group, &divisions, &provinces)); the check: the
      * group is a COrdersGroup and the list is not empty */
     {"orders2", "orders2.fallback", "COrderNewFallbackCommand", 0x60, BUILD_FIELDS, CTOR_NONE, 0, 0x24, "12COrdersGroup", 3,

@@ -33,6 +33,7 @@ pub const ANSWER_SAMPLES: &[&str] = &[
     "hoi4_army_move",
     "hoi4_army_move.already_ordered",
     "hoi4_army_move.not_moved",
+    "hoi4_army_move.hold",
     "hoi4_army_plan.plan_order_without_divisions",
     "hoi4_army_front.army_cannot_reach",
     "hoi4_army_front.wider_than_asked",
@@ -307,6 +308,30 @@ fn order_sample(name: &str) -> Option<Value> {
                 "province_id":6332,"divisions":ids});
             receipt("NotApplied", action, detail)
         }
+        "hoi4_army_move.hold" => {
+            let before: BTreeMap<String, Value> = [
+                ("33:17".to_string(), json!({"plan_order": 81})),
+                ("33:18".to_string(), json!({"plan_order": 81})),
+            ]
+            .into();
+            let after: BTreeMap<String, Value> = [
+                ("33:17".to_string(), json!({"plan_order": 0})),
+                ("33:18".to_string(), json!({"plan_order": 0})),
+            ]
+            .into();
+            let named = &ids[..2];
+            let held = super::held_by_order(named, &before);
+            let action = json!({"kind":"army_move","army":"Armee West Nord","state_id":61,
+                "province_id":11305,"divisions":named,"hold":true});
+            let mut v = receipt(
+                "Verified",
+                action,
+                json!({"army":"Armee West Nord","state_id":61,"province_id":11305,
+                    "divisions":2,"divisions_heading":2,"divisions_there":0}),
+            );
+            v["unassigned"] = super::unassign_report(&held, &after);
+            v
+        }
         "hoi4_army_plan.plan_order_without_divisions" => receipt(
             "Verified",
             json!({"kind":"army_plan","army":"Armee Nord","execute":true}),
@@ -567,6 +592,17 @@ mod tests {
                     "receipt.detail.not_moved.0.id",
                     "receipt.detail.not_moved.0.why",
                     "receipt.detail.not_moved.0.moving_to",
+                ],
+            ),
+            (
+                "hoi4_army_move.hold",
+                &[
+                    "receipt.action.hold",
+                    "unassigned.orders.0.order",
+                    "unassigned.orders.0.divisions.0",
+                    "unassigned.orders.0.plan_order_after.33:17",
+                    "unassigned.count",
+                    "unassigned.still_held",
                 ],
             ),
             (
