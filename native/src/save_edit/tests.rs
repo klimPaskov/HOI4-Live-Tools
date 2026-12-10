@@ -200,11 +200,15 @@ fn the_tool_is_refused_in_play_and_in_a_campaign_and_to_automation() {
     let e = guard_test_tool(TOOL, &json!({}), &run, Some(&plan), None).unwrap_err();
     assert_eq!(e.code, "test_tool_not_in_campaign");
     assert!(crate::session_mode::marks(&run).is_empty());
-    std::fs::write(&plan, r#"{"mode":"test"}"#).unwrap();
-    assert!(guard_test_tool(TOOL, &json!({}), &run, Some(&plan), None).is_ok());
+    // a test plan in a fresh directory (the campaign directory above is latched as a campaign)
+    let trun = folder("guard_test");
+    let tplan = trun.join("plan.json");
+    std::fs::write(&tplan, r#"{"mode":"test"}"#).unwrap();
+    assert!(guard_test_tool(TOOL, &json!({}), &trun, Some(&tplan), None).is_ok());
     let e = crate::session_mode::automation(|| {
-        guard_test_tool(TOOL, &json!({}), &run, Some(&plan), None).unwrap_err()
+        guard_test_tool(TOOL, &json!({}), &trun, Some(&tplan), None).unwrap_err()
     });
+    let _ = std::fs::remove_dir_all(&trun);
     assert_eq!(e.code, "test_tool_not_for_automation");
     assert_eq!(
         crate::visibility::class_of(TOOL),
