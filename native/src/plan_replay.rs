@@ -1785,6 +1785,33 @@ mod gate {
         assert!(!h.state.done.contains_key(&format!("op:{id}:aborted")));
     }
 
+    /// WAR-LANE REVIEW H1 (coordinator 9, 10 Dec; REVIEW-WAR-LANE-1210 H1): an operation
+    /// aborted by rule before it executed ends: its finish runs (its orders cleared, its end
+    /// set), so it is no longer started, owns nothing and orders none of its armies. Before,
+    /// `one()` reached the finish only for an executed operation: an aborted one stayed started
+    /// for ever, kept sending its prepare orders to armies it no longer owned, held declarations
+    /// waiting on it and kept the speed rule at 3.
+    #[test]
+    fn wl_h1_an_operation_aborted_before_it_executed_ends() {
+        let id = "op_eastprussia";
+        let mut m = load("1940.03.07.12");
+        // (a precondition: here the operation is still preparing, as when the rule fires on an
+        // operation that never executed)
+        m.state.done.remove(&format!("op:{id}:exec"));
+        let executed = m.state.done.contains_key(&format!("op:{id}:exec"));
+        m.ticks(WINDOW, EVERY);
+        let aborted = m.state.done.contains_key(&format!("op:{id}:aborted"));
+        m.ticks(2 * EVERY, EVERY);
+        let ended = m.state.done.contains_key(&format!("op:{id}:end"));
+        let started = plan_operation::started(&m.state, id);
+        assert!(
+            !executed && aborted && ended && !started,
+            "executed before {executed}; aborted {aborted}; ended {ended}; still started \
+             {started}: {:?}",
+            m.state.op_notes.get(id)
+        );
+    }
+
     /// T18 (round 5, D10): at the first recorded moment with lost home states (1939.10.09.10:
     /// Memel 188 and Königsberg 763 held by the enemy, 2 of 55 own states) a stage request is
     /// raised once, not at every judgement, and its packet lists what failed (the own states
