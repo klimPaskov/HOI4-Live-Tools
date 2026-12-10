@@ -15,8 +15,8 @@
 #include <time.h>
 #include <unistd.h>
 
-const char *const IPC_ALLOWED[] = {"set_game_speed", "production", "air", "airwing", "production2", "orders", "orders2", "units", "picks", "events", "decisions", "diplomacy", "holds", "research", "politics", "construction", "training", "mio", "navy", "doctrine", "projects", "navyhq", "move", "raids", "diplomacy2", "leader", "faction", "decrypt", "cfocus", "faction2", "exercise", "occupation", "ability", "promote", "railway"};
-const int IPC_ALLOWED_COUNT = 35;
+const char *const IPC_ALLOWED[] = {"set_game_speed", "production", "air", "airwing", "production2", "orders", "orders2", "units", "picks", "events", "decisions", "diplomacy", "holds", "research", "politics", "construction", "training", "mio", "navy", "doctrine", "projects", "navyhq", "move", "raids", "diplomacy2", "leader", "faction", "decrypt", "cfocus", "faction2", "exercise", "occupation", "ability", "promote", "railway", "typed", "typed_land"};
+const int IPC_ALLOWED_COUNT = 37;
 /* airwing (engineer 71, 24 Nov): split, merge, disband, attach, detach, region by id / hold; OFF in auto until its
  * live session (S3-AIRWING in docs/dev/LIVE_VALIDATION_QUEUE.md) passes */
 const int IPC_LIVE_PASSED[] = {1 /* S1, 23 Nov */, 1 /* S2 production, 24 Nov */, 1 /* S2 air, 24 Nov */,
@@ -113,7 +113,12 @@ const int IPC_LIVE_PASSED[] = {1 /* S1, 23 Nov */, 1 /* S2 production, 24 Nov */
                                    * 54 -> 14) */,
                                 1 /* railway (engineer 159, 29 Nov): a railway along a province path by the construction
                                    * view's own CBuildRailwayCommand (S43-RAILWAY PASSED live 29 Nov 2026, s163a 1939: T0-T7,
-                                   * queued lines read back, railway_queued on a repeat, remove, refusals unposted) */};
+                                   * queued lines read back, railway_queued on a repeat, remove, refusals unposted) */,
+                                0 /* typed (seat T, 10 Dec): the base game's settings without a tool (cohesion, carrier
+                                   * sticky area, line conversion, fleet home base, raid priority, ground crews; S-TYPED,
+                                   * one scenario for all) */,
+                                0 /* ---- seat T3: typed_land (10 Dec): land specials (scorched earth, preferred tactics of
+                                   * the country and of a general; S-TYPED, one scenario for all) */};
 
 const char *const IPC_STAGE_NAMES[] = {"none", "constructed", "accepted", "queued", "executed", "verified"};
 
@@ -299,11 +304,26 @@ static int consttime_eq(const char *a, const char *b, size_t n) {
     return d == 0;
 }
 
+#define RATE_CHECKS 900
 typedef struct {
     long long last_post, window[64];
     int nwin, in_flight;
     long long last2, win2[128]; int nwin2, cmds2[128];
+    long long lastc, winc[RATE_CHECKS]; int nwinc;
 } rate_state;
+
+/* live F82 (-zu): a check (flag 2 check only, flag 3 check and acceptance: nothing is posted, every op that is not a
+ * check refuses those flags) has its own budget, so a burst of reads never starves the next action's command */
+static int rate_check_ok(rate_state *r, char *why, size_t n) {
+    long long now = mono_ms();
+    int k = 0;
+    for (int i = 0; i < r->nwinc; i++) if (now - r->winc[i] < 60000) r->winc[k++] = r->winc[i];
+    r->nwinc = k;
+    if (r->in_flight) { snprintf(why, n, "a post is in flight"); return 0; }
+    if (r->lastc && now - r->lastc < 50) { snprintf(why, n, "rate limit: %lld ms since the last check (minimum 50)", now - r->lastc); return 0; }
+    if (r->nwinc >= RATE_CHECKS) { snprintf(why, n, "rate limit: %d checks in the last minute", r->nwinc); return 0; }
+    return 1;
+}
 
 /* stage 2: at most p->stage2_jobs_per_minute requests and p->stage2_cmds_per_minute commands a minute, 50 ms apart */
 static int rate2_ok(rate_state *r, const ipc_policy *p, int ncmds, char *why, size_t n) {
@@ -415,6 +435,38 @@ static void handle(int fd, int lfd, const ipc_backend *b, ipc_policy *p, rate_st
                 if ((ep && ep->is_num) || (sn && !sn->is_num)) err = "armies: epoch is the tracker's hex id, since a generation";
                 else ok = b->armies ? b->armies(ep ? ep->str : "", sn ? sn->num : -1, frag, sizeof frag) : 0;
             }
+            else if (!strcmp(op->str, "surrender")) { /* surrender progress and limit per country (a pure read) */
+                const ipc_member *tg = get(m, nm, "tags");
+                if (!tg || tg->is_num || !tg->str[0]) err = "surrender: tags, comma-separated decimal tag ids";
+                else ok = b->surrender ? b->surrender(tg->str, frag, sizeof frag) : 0;
+            }
+            else if (!strcmp(op->str, "dominance")) { /* naval dominance per strategic region (a pure read) */
+                const ipc_member *ob = get(m, nm, "objs");
+                if (!ob || ob->is_num || !ob->str[0]) err = "dominance: objs, comma-separated hex addresses of strategic regions";
+                else ok = b->dominance ? b->dominance(ob->str, frag, sizeof frag) : 0;
+            }
+            else if (!strcmp(op->str, "intel")) { /* bridge c9 F73: the ledger's own estimate (a pure read) */
+                const ipc_member *tg = get(m, nm, "target");
+                if (!tg || !tg->is_num || tg->num <= 0 || tg->num > 100000) err = "intel: target is a country tag id (a positive integer)";
+                else ok = b->intel ? b->intel(tg->num, frag, sizeof frag) : 0;
+            }
+            else if (!strcmp(op->str, "raids")) ok = b->raids ? b->raids(frag, sizeof frag) : 0; /* seat T: a pure read of the own raids */
+            else if (!strcmp(op->str, "typed_read")) { /* seat T: a typed op's read-back on own objects */
+                const ipc_member *c = get(m, nm, "cmd"), *o = get(m, nm, "objs");
+                if (!c || c->is_num || !o || o->is_num) err = "typed_read: cmd (a typed op) and objs (hex addresses)";
+                else ok = b->typed_read ? b->typed_read(c->str, o->str, frag, sizeof frag) : 0;
+            }
+            else if (!strcmp(op->str, "typed_crews")) { /* seat T: the player's More Ground Crews per strategic region */
+                const ipc_member *s = get(m, nm, "regions");
+                if (!s || s->is_num) err = "typed_crews: regions (comma-separated strategic region ids)";
+                else ok = b->typed_crews ? b->typed_crews(s->str, frag, sizeof frag) : 0;
+            }
+            /* ---- seat T3 */
+            else if (!strcmp(op->str, "land_read")) { /* seat T3: a typed_land read-back on own objects (a pure read) */
+                const ipc_member *c = get(m, nm, "cmd"), *o = get(m, nm, "objs");
+                if (!c || c->is_num || (o && o->is_num)) err = "land_read: cmd (a typed_land op or typed_land.tactics) and objs (hex addresses)";
+                else ok = b->land_read ? b->land_read(c->str, o ? o->str : "", frag, sizeof frag) : 0;
+            }
             else if (!strcmp(op->str, "diplomacy_actions")) ok = b->diplomacy_actions ? b->diplomacy_actions(frag, sizeof frag) : 0; /* engineer 122: the scan's catalog */
             else if (!strcmp(op->str, "post")) {
                 const ipc_member *c = get(m, nm, "cmd"), *sp = get(m, nm, "speed"), *ridm = get(m, nm, "rid");
@@ -446,13 +498,13 @@ static void handle(int fd, int lfd, const ipc_backend *b, ipc_policy *p, rate_st
                 } else if (fam > 0) { /* STAGE 2: a family command */
                     const ipc_member *ob = get(m, nm, "objs"), *va = get(m, nm, "vals"), *o2 = get(m, nm, "obj2"), *fl = get(m, nm, "flag"),
                                      *pv = get(m, nm, "provs"), *dv = get(m, nm, "divs");
-                    int nobj = 0;
+                    int nobj = 0, check = fl && fl->is_num && (fl->num == 2 || fl->num == 3);
                     if (ob && !ob->is_num && ob->str[0]) { nobj = 1; for (const char *q = ob->str; *q; q++) if (*q == ',') nobj++; }
                     if (!p->post_enabled) { snprintf(why, sizeof why, "posting off: %s", p->post_off_reason); err = why; }
                     else if (fam >= IPC_MAX_FAMILIES || !p->fam_on[fam]) { snprintf(why, sizeof why, "family %s off: %s", IPC_ALLOWED[fam], fam < IPC_MAX_FAMILIES ? p->fam_reason[fam] : "?"); err = why; }
                     else if (!ob || ob->is_num || nobj < 1 || nobj > 32) err = "objs: 1 to 32 comma-separated object addresses";
                     else if ((va && va->is_num) || (o2 && o2->is_num) || (fl && !fl->is_num) || (pv && pv->is_num) || (dv && dv->is_num)) err = "member types";
-                    else if (!rate2_ok(rs, p, nobj, why, sizeof why)) err = why;
+                    else if (!(check ? rate_check_ok(rs, why, sizeof why) : rate2_ok(rs, p, nobj, why, sizeof why))) err = why;
                     else {
                         int unexplained = 0;
                         rs->in_flight = 1;
@@ -461,8 +513,11 @@ static void handle(int fd, int lfd, const ipc_backend *b, ipc_policy *p, rate_st
                                       fl ? fl->num : 0, id, frag, sizeof frag, &unexplained);
                         reached = 1;
                         rs->in_flight = 0;
-                        rs->last2 = t0;
-                        if (rs->nwin2 < 128) { rs->win2[rs->nwin2] = t0; rs->cmds2[rs->nwin2] = nobj; rs->nwin2++; }
+                        if (check) { rs->lastc = t0; if (rs->nwinc < RATE_CHECKS) rs->winc[rs->nwinc++] = t0; }
+                        else {
+                            rs->last2 = t0;
+                            if (rs->nwin2 < 128) { rs->win2[rs->nwin2] = t0; rs->cmds2[rs->nwin2] = nobj; rs->nwin2++; }
+                        }
                         if (unexplained) {
                             p->fam_on[fam] = 0;
                             snprintf(p->fam_reason[fam], sizeof p->fam_reason[fam], "switched off after an unexplained refusal");

@@ -712,6 +712,10 @@ impl Server {
     /// and answers are reduced to what the player's interface shows; test mode is unrestricted.
     fn call(&self, name: &str, args: &Value, commands: Option<&dyn Commands>) -> Result<Value> {
         let class = crate::visibility::class_of(name);
+        // F80 (live zs c5): a test tool in a campaign is refused here, before any adapter or skill step runs it
+        if class == Some(crate::visibility::Class::Test) {
+            crate::session_mode::refuse_in_campaign(name, session_kind(commands))?;
+        }
         // review 1210 finding 7: a tool with no class is refused outside TESTING (the most restricted default)
         if class.is_none()
             && !crate::analytics_bridge::is_analytics(name)
@@ -756,7 +760,7 @@ impl Server {
             .ok_or_else(|| Error::new("invalid_arguments", "Tool arguments must be an object"))?;
         match name {
             "hoi4_capabilities" if object.is_empty() => Ok(
-                json!({"runtime":"rust","platform":std::env::consts::OS,"owned_session_bound":self.process.is_some(),"unavailable":self.unavailable,"observations":["own_production_controls","own_construction_controls","own_construction_queue","own_equipment_production_lines","public_research_folder_catalog","own_research_category_associations","own_research_slot_callback_diagnostics","own_division_snapshot_identifiers","own_economy_trigger_counts","own_focus","own_research","clock","bounded_wait","technology_definitions","gui_input_diagnostics","own_research_ui_diagnostics","own_current_research_nodes","own_research_node_detail_diagnostics","own_focus_catalog_ui","own_focus_selected_detail","own_focus_completion_membership","own_focus_search_selection"],"commands":commands.map(|c| c.capabilities()).unwrap_or_else(|| json!("unavailable: no verified input binding")),"unverified_observations":["own_production_controls","own_construction_controls","own_construction_queue","own_equipment_production_lines","own_research_category_associations"],"bounded_observation_validation":{"own_construction_queue":"run071: one dockyard identity and produced-work advancement; run072: state56 and stored UI label, late-lease deviation. Selection, province, railway and precise numeric UI comparison unverified","own_focus_completion_membership":"run052: actual Rhineland completion on the supported Linux build","own_focus_search_selection":"run068: exact query, six canonical matches, three ordinary Tab steps and View"},"native_transactions":"unavailable: failed posting path quarantined","default_mode":"play","session_kinds":"play (default without a plan: the player's own view, test tools refused), testing (explicit: HOI4_TEST_MODE=1, session.json test_mode, or a plan with mode test; every tool and observation) and campaign (a standing plan; test tools allowed on request and marked); see hoi4_session","mod_qa":"testing session (switch it on: HOI4_TEST_MODE=1 or \"test_mode\": true in the run directory's session.json): hoi4_console, hoi4_eval_effect, hoi4_fire_event, hoi4_logs (macOS command adapter)","windows_macos":"unverified native adapters"}),
+                json!({"runtime":"rust","platform":std::env::consts::OS,"owned_session_bound":self.process.is_some(),"unavailable":self.unavailable,"observations":["own_production_controls","own_construction_controls","own_construction_queue","own_equipment_production_lines","public_research_folder_catalog","own_research_category_associations","own_research_slot_callback_diagnostics","own_division_snapshot_identifiers","own_economy_trigger_counts","own_focus","own_research","clock","bounded_wait","technology_definitions","gui_input_diagnostics","own_research_ui_diagnostics","own_current_research_nodes","own_research_node_detail_diagnostics","own_focus_catalog_ui","own_focus_selected_detail","own_focus_completion_membership","own_focus_search_selection"],"commands":commands.map(|c| c.capabilities()).unwrap_or_else(|| json!("unavailable: no verified input binding")),"unverified_observations":["own_production_controls","own_construction_controls","own_construction_queue","own_equipment_production_lines","own_research_category_associations"],"bounded_observation_validation":{"own_construction_queue":"run071: one dockyard identity and produced-work advancement; run072: state56 and stored UI label, late-lease deviation. Selection, province, railway and precise numeric UI comparison unverified","own_focus_completion_membership":"run052: actual Rhineland completion on the supported Linux build","own_focus_search_selection":"run068: exact query, six canonical matches, three ordinary Tab steps and View"},"native_transactions":"unavailable: failed posting path quarantined","default_mode":"play","session_kinds":"play (default without a plan: the player's own view, test tools refused), testing (explicit: HOI4_TEST_MODE=1, session.json test_mode, or a plan with mode test; every tool and observation) and campaign (a standing plan; test tools refused: test_tool_not_in_campaign); see hoi4_session","mod_qa":"testing session (switch it on: HOI4_TEST_MODE=1 or \"test_mode\": true in the run directory's session.json): hoi4_console, hoi4_eval_effect, hoi4_fire_event, hoi4_logs (macOS command adapter)","windows_macos":"unverified native adapters"}),
             ),
             "hoi4_state_snapshot" => self.state_snapshot(object, commands),
             "hoi4_session"
@@ -1987,6 +1991,21 @@ impl Server {
                         let facts = commands.fair_facts(process.as_ref());
                         crate::fair_guard::check(name, args, &run, facts.as_deref())?;
                     }
+                }
+                // seat G 10 Dec: an interface input with `verify` is proved from the game: each probe's read
+                // before and after goes through this server (the visibility rule applies to it), the
+                // adapter gets the input without `verify`, the receipt is Verified or Diverged
+                if name == "hoi4_ui_act" && args.get("verify").is_some() {
+                    let listed = commands.tools();
+                    let is_read = |tool: &str| {
+                        listed.iter().any(|t| {
+                            t["name"] == tool
+                                && t["inputSchema"]["properties"].get("lease_token").is_none()
+                        })
+                    };
+                    let read = |tool: &str, a: &Value| self.call(tool, a, Some(commands));
+                    let act = |a: &Value| commands.call(process.as_ref(), name, a);
+                    return crate::learn::verify::act_verified(args, &is_read, &read, &act);
                 }
                 // review 1210 finding 6: a skill's steps go through this server, never straight to the adapter
                 if name == "hoi4_skill_run" {

@@ -50,6 +50,8 @@ READS = (
     ("hoi4_country_status", {}),
     ("hoi4_convoys", {}),
     ("hoi4_commanders", {}),
+    ("hoi4_doctrines", {}),
+    ("hoi4_resources", {}),
 )
 PAGED = {"hoi4_focus_completed": "completed", "hoi4_research": "researched"}
 NEVER = ("hoi4_politics_options", "hoi4_air_wings", "hoi4_officer_corps")  # action tools: never called here
@@ -317,6 +319,52 @@ def build(reads, tag=None):
         snap["air_wings"] = wings
         took("air_wings", "hoi4_air_regions")
 
+    # air base room per strategic region (capacity, aircraft stationed, free) and each wing's reinforcement rule
+    if air.get("air_bases") is not None:
+        room = {}
+        for b in air["air_bases"]:
+            rid = (b.get("region") or {}).get("id") if isinstance(b.get("region"), dict) else None
+            if rid is None:
+                continue
+            r = room.setdefault(str(rid), {"capacity": 0, "aircraft": 0, "free": 0, "bases": 0})
+            r["capacity"] += b.get("capacity") or 0
+            r["aircraft"] += b.get("aircraft_stationed") or 0
+            r["free"] += b.get("free") or 0
+            r["bases"] += 1
+        snap["air_bases_by_region"] = room
+        took("air_bases_by_region", "hoi4_air")
+        rules = {w.get("wing"): (w.get("reinforcement") or {}).get("rule") for w in air.get("wings") or []
+                 if isinstance(w.get("reinforcement"), dict)}
+        if rules and isinstance(snap.get("air_wings"), list):
+            for w in snap["air_wings"]:
+                w["reinforcement_rule"] = rules.get(w.get("name"))
+
+    # experience pools and doctrines held
+    dt = reads.get("hoi4_doctrines") or {}
+    xp = dt.get("experience") if isinstance(dt.get("experience"), dict) else None
+    if xp:
+        snap["experience"] = {k: (xp.get(k) or {}).get("value") for k in ("army", "navy", "air")}
+        took("experience", "hoi4_doctrines")
+    if isinstance(dt.get("folders"), list):
+        held = []
+        for f in dt["folders"]:
+            g = f.get("grand_doctrine")
+            if isinstance(g, dict) and g.get("id"):
+                held.append(g["id"])
+            for tr in f.get("tracks") or []:
+                s = tr.get("subdoctrine") if isinstance(tr, dict) else None
+                if isinstance(s, dict) and s.get("id"):
+                    held.append(s["id"])
+        snap["doctrines"] = held
+        took("doctrines", "hoi4_doctrines")
+
+    # strategic resources per day (balance = available for production - needed by the lines)
+    rr = (reads.get("hoi4_resources") or {}).get("resources")
+    if isinstance(rr, dict):
+        snap["resources"] = {k: {"balance": v.get("balance"), "produced": v.get("produced"),
+                                 "needed": v.get("needed_by_production")} for k, v in rr.items() if isinstance(v, dict)}
+        took("resources", "hoi4_resources")
+
     # navy
     fl = reads.get("hoi4_fleets") or {}
     if fl.get("fleets") is not None:
@@ -396,7 +444,29 @@ def build(reads, tag=None):
         e["divisions_seen"] += int(n)
         e["states"].append(row.get("state_id"))
         e["seen_at"] = max(filter(None, [e["seen_at"], row.get("enemy_seen_at")]), default=None)
-    if wr.get("enemy_held_adjacent_states") is not None:
+    # F73: the intelligence ledger's own estimate per enemy at war (hoi4_wars wars[].enemy_army_estimate)
+    war_rows = (wr.get("wars") or {}).get("wars") if isinstance(wr.get("wars"), dict) else None
+    for row in war_rows or []:
+        est = row.get("enemy_army_estimate") if isinstance(row, dict) else None
+        who = ((row.get("enemy") or {}).get("tag") if isinstance(row.get("enemy"), dict) else row.get("enemy"))
+        if not who or not isinstance(est, dict):
+            continue
+        e = seen.setdefault(who, {"divisions_seen": 0, "states": [], "seen_at": None, "source": "hoi4_wars"})
+        if est.get("has_intel") and isinstance(est.get("divisions_low"), int) and isinstance(est.get("divisions_high"), int):
+            e["divisions_estimate"] = [est["divisions_low"], est["divisions_high"]]
+        else:
+            e["divisions_estimate"] = None
+        if isinstance(row.get("own_intel"), dict):
+            e["intel"] = {k: row["own_intel"].get(k) for k in ("civilian", "army", "navy", "air")}
+    for row in war_rows or []:
+        who = ((row.get("enemy") or {}).get("tag") if isinstance(row.get("enemy"), dict) else row.get("enemy"))
+        sp = row.get("enemy_surrender_progress") if isinstance(row, dict) else None
+        if who and isinstance(sp, (int, float)):
+            e = seen.setdefault(who, {"divisions_seen": 0, "states": [], "seen_at": None, "source": "hoi4_wars"})
+            e["surrender_progress"] = sp
+            e["surrender_limit"] = row.get("enemy_surrender_progress_limit")
+    if wr.get("enemy_held_adjacent_states") is not None or any("divisions_estimate" in v or "surrender_progress" in v
+                                                                for v in seen.values()):
         snap["enemies"] = seen
         took("enemies", "hoi4_wars" + (" (truncated: max_states)" if wr.get("enemy_held_adjacent_states_truncated")
                                        else ""))

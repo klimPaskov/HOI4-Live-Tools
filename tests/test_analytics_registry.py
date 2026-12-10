@@ -23,7 +23,7 @@ fuel.stock fuel.capacity convoys.total convoys.in_use
 land.divisions templates.count army.divisions army.org_mean army.supply_mean army.supply_lowest
 div.strength div.org div.supply div.equipment_fill
 xp.army xp.air xp.navy air.aircraft wing.aircraft navy.ships
-bat.count war.enemies war.states_controlled war.own_states_lost war.casualties_own war.casualties_enemy
+bat.count war.enemies war.states_controlled war.own_states_lost war.casualties_own war.casualties_enemy war.value
 sup.mean sup.lowest rs.idle_slots occ.resistance occ.compliance ops.read_ms
 """.split()
 
@@ -44,9 +44,10 @@ class Registry(unittest.TestCase):
         rows = {e.get("design_row") for e in self.doc["metrics"]}
         self.assertTrue(set(range(1, 127)) <= rows, sorted(set(range(1, 127)) - rows))
 
-    def test_the_69_importable_ids(self):
-        self.assertEqual(len(IMPORTABLE), 69)
-        self.assertEqual(len(set(IMPORTABLE)), 69)
+    def test_the_70_importable_ids(self):
+        # 69 + war.value (the per-war value, war_value.jsonl)
+        self.assertEqual(len(IMPORTABLE), 70)
+        self.assertEqual(len(set(IMPORTABLE)), 70)
         imap = registry.importer_map(self.reg)
         self.assertEqual(set(imap), set(IMPORTABLE))
         for mid in IMPORTABLE:

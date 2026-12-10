@@ -64,6 +64,14 @@ int main(int argc, char **argv) {
         *eq = 0;
         uint64_t want = strtoull(eq + 1, NULL, 0), got = 0; int found = 1;
         if (!strcmp(argv[a], "queue_slot")) got = t.cap[CAP_QUEUE_ROOT].extra;
+        else if (!strcmp(argv[a], "intel_army")) got = t.intel[0].ok ? t.intel[0].value : 0;
+        else if (!strcmp(argv[a], "intel_level")) got = t.intel[1].ok ? t.intel[1].value : 0;
+        else if (!strcmp(argv[a], "intel_tag_index")) got = t.intel[2].ok ? t.intel[2].value : 0;
+        else if (!strcmp(argv[a], "sur_progress")) got = t.surrender[0].ok ? t.surrender[0].value : 0;
+        else if (!strcmp(argv[a], "sur_limit")) got = t.surrender[1].ok ? t.surrender[1].value : 0;
+        else if (!strcmp(argv[a], "dom_own")) got = t.dominance[0].ok ? t.dominance[0].value : 0;
+        else if (!strcmp(argv[a], "dom_enemy")) got = t.dominance[1].ok ? t.dominance[1].value : 0;
+        else if (!strcmp(argv[a], "dom_lookup")) got = t.dominance[2].ok ? t.dominance[2].value : 0;
         else if (!strcmp(argv[a], "auth_slot")) got = t.post.ok ? t.post.auth_slot : 0;
         else if (!strcmp(argv[a], "speed_type_id")) got = t.speed.ok ? t.speed.type_id : 0;
         else if (!strcmp(argv[a], "speed_payload")) got = t.speed.ok ? t.speed.payload_off : 0;
@@ -158,6 +166,12 @@ int main(int argc, char **argv) {
         else if (!strcmp(argv[a], "train_offs")) got = ((uint64_t)t.st2.train.deploy_off << 16) | t.st2.train.tmpl_body_off;
         /* engineer 84: the organisation facts */
         else if (!strcmp(argv[a], "mio_ok")) { got = (uint64_t)t.st2.mio.ok; fprintf(stderr, "mio: %s\n", t.st2.mio.evidence); }
+        else if (!strcmp(argv[a], "raids_ok")) { got = (uint64_t)t.st2.raids.ok; fprintf(stderr, "raids: %s\n", t.st2.raids.evidence); }
+        else if (!strcmp(argv[a], "raids_inst")) got = ((uint64_t)t.st2.raids.phase_off << 48) | ((uint64_t)t.st2.raids.risk_off << 32) | ((uint64_t)t.st2.raids.al_off << 16) | t.st2.raids.ac_off;
+        else if (!strcmp(argv[a], "crews")) { const crews_facts *g = &t.st2.typed.crews; got = g->ok ? ((uint64_t)g->states_cnt_off << 16) | g->states_off : 0; }
+        else if (!strcmp(argv[a], "crews_fn")) got = t.st2.typed.crews.ok ? t.st2.typed.crews.has_crews : 0;
+        else if (!strcmp(argv[a], "raids_prio")) got = t.st2.raids.prio_off;
+        else if (!strncmp(argv[a], "typed_rb:", 9)) { const typed_rb *r = typed_find(&t.st2.typed, argv[a] + 9); got = r && r->ok ? ((uint64_t)r->width << 16) | r->disp : 0; }
         else if (!strcmp(argv[a], "mio_list")) got = ((uint64_t)t.st2.mio.mgr_off << 32) | ((uint64_t)t.st2.mio.orgs_off << 16) | t.st2.mio.orgs_cnt;
         else if (!strcmp(argv[a], "mio_pol")) got = ((uint64_t)t.st2.mio.pol_off << 16) | t.st2.mio.pol_cnt;
         else if (!strcmp(argv[a], "mio_org")) got = ((uint64_t)t.st2.mio.tag_off << 32) | ((uint64_t)t.st2.mio.key_off << 16) | t.st2.mio.policy_off;
@@ -204,6 +218,13 @@ int main(int argc, char **argv) {
         else if (!strcmp(argv[a], "pend_from_off")) got = t.st2.events.pend_from_off; /* bridge c9 */
         else if (!strcmp(argv[a], "win_recipient_off")) got = t.st2.events.win_recipient_off; /* bridge c9 */
         /* bridge c9 slice 2: the focus's "can start" taken apart (focus_facts) */
+        /* seat T3, 10 Dec: the typed_land read-backs (land_facts) */
+        else if (!strcmp(argv[a], "land_ok")) { got = ((uint64_t)t.st2.land.scorched_ok << 12) | ((uint64_t)t.st2.land.tactic_ok << 8) |
+                                                       ((uint64_t)t.st2.land.leader_ok << 4) | (uint64_t)t.st2.land.db_ok;
+                                                 fprintf(stderr, "land: %s\n", t.st2.land.evidence); }
+        else if (!strcmp(argv[a], "land_offs")) got = ((uint64_t)t.st2.land.sc_data_off << 48) | ((uint64_t)t.st2.land.tactic_off << 32) |
+                                                     ((uint64_t)t.st2.land.leader_tactic_off << 16) | t.st2.land.name_off;
+        else if (!strcmp(argv[a], "land_db")) got = t.st2.land.db_glob;
         else if (!strcmp(argv[a], "army_ok")) { got = (uint64_t)t.st2.army.ok; fprintf(stderr, "army: %s\n", t.st2.army.evidence); }
         else if (!strcmp(argv[a], "army_scan")) /* strength, organisation, stats, army pointer (one byte apart each: 16 bits) */
             got = ((uint64_t)t.st2.army.str_off << 48) | ((uint64_t)t.st2.army.org_off << 32) | ((uint64_t)t.st2.army.stats_off << 16) | t.st2.army.group_off;

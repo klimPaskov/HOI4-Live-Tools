@@ -941,6 +941,30 @@
    }
   },
   {
+   "op": "raids.auto_complete",
+   "class": "N6NRaids4NNet20CSetRaidAutoCompleteE",
+   "resolver": {
+    "nth": 0,
+    "typed": true,
+    "target": "N6NRaids13CRaidInstanceE"
+   },
+   "owner": {
+    "size_max": 64
+   }
+  },
+  {
+   "op": "raids.auto_launch",
+   "class": "N6NRaids4NNet24CSetRaidAutoLaunchOptionE",
+   "resolver": {
+    "nth": 0,
+    "typed": true,
+    "target": "N6NRaids13CRaidInstanceE"
+   },
+   "owner": {
+    "size_max": 64
+   }
+  },
+  {
    "op": "raids.cancel",
    "class": "N6NRaids4NNet18CCancelRaidCommandE",
    "resolver": {
@@ -955,6 +979,18 @@
   {
    "op": "raids.execute",
    "class": "N6NRaids4NNet19CExecuteRaidCommandE",
+   "resolver": {
+    "nth": 0,
+    "typed": true,
+    "target": "N6NRaids13CRaidInstanceE"
+   },
+   "owner": {
+    "size_max": 64
+   }
+  },
+  {
+   "op": "raids.risk",
+   "class": "N6NRaids4NNet24CSetRaidRiskLevelCommandE",
    "resolver": {
     "nth": 0,
     "typed": true,
@@ -1040,6 +1076,54 @@
     "nth": 0,
     "typed": true,
     "target": "27CMilitaryDeploymentConveyor"
+   },
+   "owner": {
+    "size_max": 64
+   }
+  },
+  {
+   "op": "typed.cohesion",
+   "class": "CSetOrderGroupCohesionTypeCommand",
+   "resolver": {
+    "nth": 0,
+    "typed": true,
+    "target": "12COrdersGroup"
+   },
+   "owner": {
+    "size_max": 64
+   }
+  },
+  {
+   "op": "typed.fleet_home",
+   "class": "CSetFleetHomeBaseCommand",
+   "resolver": {
+    "nth": 0,
+    "typed": true,
+    "target": "6CFleet"
+   },
+   "owner": {
+    "size_max": 64
+   }
+  },
+  {
+   "op": "typed.line_convert",
+   "class": "CSetProductionLineConvertCommand",
+   "resolver": {
+    "nth": 0,
+    "typed": true,
+    "target": "24CEquipmentProductionLine"
+   },
+   "owner": {
+    "size_max": 64
+   }
+  },
+  {
+   "op": "typed_land.leader_tactic",
+   "class": "CSetArmyLeaderPreferredTacticCommand",
+   "resolver": {
+    "nth": 0,
+    "typed": true,
+    "target": "11CArmyLeader"
    },
    "owner": {
     "size_max": 64
