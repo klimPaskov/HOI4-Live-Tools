@@ -250,17 +250,23 @@ class LoopCloses(unittest.TestCase):
         issue = {"id": "I9", "key": key, "code": "refusal_retried_unchanged", "class": "tool_use",
                  "tool": "hoi4_mio_policy", "numbers": {"times": 2, "code": "input_readback_failed"},
                  "tried": [], "text": "x"}
-        le = lessons_from_issue(store, issue, "repeated", "p65a")
+        # coordinator 9, 10 Dec: the run's own store (RUN/run-learned), never the learned store
+        run_store = LessonStore(tempfile.mkdtemp())
+        self.assertIsNone(lessons_from_issue(store, issue, "repeated", "p65a"))
+        le = lessons_from_issue(store, issue, "repeated", "p65a", run_store=run_store)
+        self.assertEqual(store.all(), [])
+        self.assertEqual([x["id"] for x in run_store.all()], [le["id"]])
         self.assertEqual(le["scope"], "run:p65a")
         self.assertEqual(le["situation"]["args"], {"organization": "O", "policy": "P"})
         self.assertEqual(le["executor"]["treat_as"], "wait")
         self.assertGreaterEqual(le["confidence"], 0.5)
         bad = dict(issue, key="invalid_arguments:hoi4_politics_options:use_mio_tools", code="invalid_arguments",
                    tool="hoi4_politics_options", numbers={"in_row": 2, "code": "use_mio_tools"})
-        self.assertEqual(lessons_from_issue(store, bad, "repeated", "p65a")["executor"]["treat_as"], "permanent")
+        self.assertEqual(lessons_from_issue(store, bad, "repeated", "p65a", run_store=run_store)["executor"]["treat_as"],
+                         "permanent")
         broad = dict(issue, key="tool_failing:hoi4_army_move", code="tool_failing", tool="hoi4_army_move",
                      numbers={"in_row": 2, "code": "input_readback_failed"})
-        self.assertNotIn("executor", lessons_from_issue(store, broad, "repeated", "p65a"))
+        self.assertNotIn("executor", lessons_from_issue(store, broad, "repeated", "p65a", run_store=run_store))
 
 
 if __name__ == "__main__":
