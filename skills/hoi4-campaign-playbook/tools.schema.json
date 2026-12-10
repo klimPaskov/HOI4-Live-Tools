@@ -5856,6 +5856,209 @@
    },
    "source": "--list-tools"
   },
+  "hoi4_sim": {
+   "description": "Mathematical answers from the loaded game's and mods' files (no input, no lease, never pauses; constants read from the files at run time, never typed in). op division: exact division statistics of a template: width, HP, organisation, soft/hard/air attack, defence, breakthrough, armour, piercing, hardness, speed, supply, fuel, manpower, training days, IC and equipment need. template: an own template's name (read live with our held equipment, technologies and doctrines), a template of `country`'s history files by name, or {regiments: [[unit,..],..] or {unit: n}, support: [..]}. Battalion = per-piece stats of its needed equipment x (1 + own factor) x (1 + technology/doctrine factors); the division sums, organisation is the mean of every sub-unit, armour and piercing weight the best battalion by the defines NMilitary.ARMOR_VS_AVERAGE / PEN_VS_AVERAGE. versus: \"seen\" (the enemy templates our own battles showed, from their files), {armor, piercing} or {template, country}: the piercing tiers both ways (NMilitary.PIERCING_THRESHOLDS) and, when ours is below full damage, the cheapest fixes the files offer (a support company or battalion our technologies unlock, or the technology of a better gun). op battle: two sides on a terrain hour by hour in expected values (the hit, dice and piercing rules of the 1.20.1 reconstruction, every constant from the defines): the winner and hour, HP, organisation and IC lost, the first hour's damage with its spread, what is not modelled. op check: our own battles (hoi4_battles) predicted at first sight and scored after 6 hours against the damage the game counts, with the model health per mechanic (SUSPECT when 3 of the last 10 miss the band). op search: the template for a stated operation chosen by computation: versus (\"seen\" or {template, country}), terrain (a key or {key: share}: each terrain's own width), role, constraints; every layout of one or two line battalion types our technologies unlock within the designer's columns and rows, support companies added by gain per IC, scored in expected-value battles that fill each terrain's width (R = enemy organisation share lost / ours), the Pareto frontier of frontage IC against R with a record id to cite in a plan row. op records: the run's records (status, kind, mechanic, limit). The division answer is six lines: result, cost, versus, uncertainty (what is not modelled or needs an experiment), provenance (file-group hashes) and a record id; detail:true adds the numbers.",
+   "inputSchema": {
+    "additionalProperties": false,
+    "properties": {
+     "attacker": {
+      "description": "battle: {template (own name or layout; with country: that country's history template), country, n, strength and org (shares, default 1), planning, attack, defence (extra factors, named in the answer)}",
+      "type": "object"
+     },
+     "constraints": {
+      "description": "search: {width: [min, max], max_ic (per division), supply_max, units: [allowed line and support sub-units]}",
+      "type": "object"
+     },
+     "country": {
+      "description": "a tag: its history start (technologies, doctrines, designs) and its history templates",
+      "pattern": "^[A-Z][A-Z0-9]{2}$",
+      "type": "string"
+     },
+     "defender": {
+      "description": "battle: as attacker",
+      "type": "object"
+     },
+     "detail": {
+      "description": "add the full numbers",
+      "type": "boolean"
+     },
+     "directions": {
+      "maximum": 4,
+      "minimum": 1,
+      "type": "integer"
+     },
+     "doctrines": {
+      "description": "grand and sub doctrines (replaces the state's)",
+      "items": {
+       "type": "string"
+      },
+      "maxItems": 100,
+      "type": "array"
+     },
+     "equipment": {
+      "description": "archetype -> equipment key or a history design name (default: the newest variant the technologies enable)",
+      "type": "object"
+     },
+     "fort": {
+      "maximum": 10,
+      "minimum": 0,
+      "type": "number"
+     },
+     "game_dir": {
+      "description": "the game folder (default: the running game's)",
+      "type": "string"
+     },
+     "hours": {
+      "maximum": 1440,
+      "minimum": 1,
+      "type": "integer"
+     },
+     "incumbent": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "object"
+       }
+      ],
+      "description": "search: the template to beat (own name, or a layout)"
+     },
+     "kind": {
+      "description": "records: prediction, observation, finding",
+      "type": "string"
+     },
+     "limit": {
+      "maximum": 500,
+      "minimum": 1,
+      "type": "integer"
+     },
+     "mechanic": {
+      "description": "records: a mechanic tag prefix, e.g. land.org_damage",
+      "type": "string"
+     },
+     "mods": {
+      "description": "mod folders in load order (default: the running game's enabled mods)",
+      "items": {
+       "type": "string"
+      },
+      "type": "array"
+     },
+     "op": {
+      "enum": [
+       "division",
+       "battle",
+       "check",
+       "records",
+       "search"
+      ],
+      "type": "string"
+     },
+     "record": {
+      "description": "append the answer to the run folder's sim/records.jsonl (default true when a run folder exists)",
+      "type": "boolean"
+     },
+     "rewards": {
+      "anyOf": [
+       {
+        "items": {
+         "type": "string"
+        },
+        "type": "array"
+       },
+       {
+        "enum": [
+         "all"
+        ],
+        "type": "string"
+       }
+      ],
+      "description": "doctrine mastery rewards: names, or \"all\""
+     },
+     "river": {
+      "enum": [
+       "none",
+       "small",
+       "large"
+      ],
+      "type": "string"
+     },
+     "role": {
+      "description": "search: our side in the battles (default attack)",
+      "enum": [
+       "attack",
+       "defend"
+      ],
+      "type": "string"
+     },
+     "state": {
+      "description": "held: our live technologies, doctrines and equipment (default for an own template); start: the country's history files",
+      "enum": [
+       "held",
+       "start"
+      ],
+      "type": "string"
+     },
+     "status": {
+      "description": "records: filter by status",
+      "type": "string"
+     },
+     "techs": {
+      "description": "technologies (replaces the state's)",
+      "items": {
+       "type": "string"
+      },
+      "maxItems": 2000,
+      "type": "array"
+     },
+     "template": {
+      "anyOf": [
+       {
+        "maxLength": 128,
+        "type": "string"
+       },
+       {
+        "type": "object"
+       }
+      ],
+      "description": "own template name, a history template name with country, or {regiments, support}"
+     },
+     "terrain": {
+      "description": "battle: a land terrain key of the loaded common/terrain (width, support width, the attacker's attack modifier)",
+      "type": "string"
+     },
+     "top": {
+      "description": "search: frontier points shown",
+      "maximum": 20,
+      "minimum": 1,
+      "type": "integer"
+     },
+     "versus": {
+      "anyOf": [
+       {
+        "enum": [
+         "seen"
+        ],
+        "type": "string"
+       },
+       {
+        "type": "object"
+       }
+      ],
+      "description": "\"seen\": the largest armour and piercing of the enemy templates our own battles showed (hoi4_battles, resolved from their history files; FAIR), {armor, piercing} numbers, or {template, country} from the files (in a campaign only these: fair.hidden_intel)"
+     },
+     "width": {
+      "description": "battle: the battle width when no terrain is given",
+      "type": "number"
+     }
+    },
+    "required": [
+     "op"
+    ],
+    "type": "object"
+   },
+   "source": "--list-tools"
+  },
   "hoi4_skill_list": {
    "description": "Read-only: the saved skills (name, purpose, parameters, status active/stale/retired, runs that worked and failed, whether it can run on this game version and mod set, typed_tool_candidate: it holds and is used often, report it for a typed tool) and the current mod set. No input. Example: {}",
    "inputSchema": {

@@ -505,6 +505,10 @@ Each war's shape on its first day (lint_war_shape.py):
   force.firepower          a war day's main line or armour template with no more soft attack or breakthrough than
                            the AI's for our country (same techs and equipment) or the enemy's main start template
                            (divstats.py from the game files; lint_firepower.py)
+  force.piercing           rifles against tanks on a war day: our armour (error) or line (warning) template's piercing
+                           below full damage against the largest armour the enemy fields at start, or our armour
+                           pierced at full by the enemy's main start template (error); tiers from the defines
+                           (lint_firepower.py)
   force.regular            no exercise from 80 days before an operation's prepare_from (attackers stay Trained)
   force.idle_xp            army experience idle on a war day above 100 after the plan's own spends
   force.idle_pp            political power idle on a war day above 250 by the plan's PP budget
@@ -653,7 +657,7 @@ NEW_RULES |= {"force.bombers", "force.design_cost", "force.decisive", "force.sea
 NEW_RULES |= {"war.axes_missing", "war.objective_not_at_war", "war.hold_sector", "war.mobile_axis",
               "war.recovery_phase", "war.guarantor", "war.declaration_gate", "war.attack_force",
               "war.operation_required", "war.operation_refs", "war.operation_timing", "war.operation_line",
-              "war.operation_support", "war.armour_terrain", "force.template_floor", "force.staff", "force.exercise", "force.firepower", "force.regular",
+              "war.operation_support", "war.armour_terrain", "force.template_floor", "force.staff", "force.exercise", "force.firepower", "force.piercing", "force.regular",
               "force.idle_xp", "force.idle_pp", "force.staff_domain", "force.cas_generation", "force.air_range"}  # lint_war_shape.py  # bombers, designed cost, decisive wars
 SEVERITIES = ("error", "warning", "info")
 _PRED_TAG = re.compile(r"^(capitulated|at_war|at_war_with|exists|not_exists|not_at_war):([A-Z][A-Z0-9]{2})$")

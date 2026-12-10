@@ -36,6 +36,10 @@ class Fake(strategize.Runner):
         if "computed.py" in joined:
             with open(os.path.join(self.run_dir, "computed.md"), "w") as f:
                 f.write("# Computed decisions\n")
+            if not getattr(self, "no_sim", False):  # computed.py consults the battle model (sim_consult.py)
+                os.makedirs(os.path.join(self.run_dir, "sim"), exist_ok=True)
+                with open(os.path.join(self.run_dir, "sim", "template_attacker.json"), "w") as f:
+                    json.dump({"tool": "hoi4_sim", "status": "consulted", "role": "attacker"}, f)
             return 0, ""
         if "validate_plan.py" in joined:
             if self.validate_fails:
@@ -238,6 +242,15 @@ class DecisionTableStepTests(unittest.TestCase):
             self.assertFalse(report["ok"])
             self.assertIn("without RUN/decisions.md", report["failure"])
             self.assertEqual(roles(fake), [("researcher", "decisions.md")])
+
+    def test_no_battle_model_answer_blocks_before_the_strategist(self):
+        with tempfile.TemporaryDirectory() as d:
+            fake = Fake(d, validate_fails=0, critic_fails=0)
+            fake.no_sim = True
+            report = strategize.strategize(args(d), fake)
+            self.assertFalse(report["ok"])
+            self.assertIn("battle model was not consulted", report["failure"])
+            self.assertNotIn(("strategist", "strategist.md"), roles(fake))
 
     def test_private_sources_are_copied_text_only_and_never_huge(self):
         with tempfile.TemporaryDirectory() as d, tempfile.TemporaryDirectory() as src:

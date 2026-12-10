@@ -93,6 +93,10 @@
   "CMapIconManagerImpl.array.size+0x18": [
    "launch//macos//airui.rs"
   ],
+  "CNavyLeader+0xd78": [
+   "launch//macos//navair.rs",
+   "launch//macos//naval.rs"
+  ],
   "COperativeLeader+0x20": [
    "launch//macos//intel_live.rs"
   ],

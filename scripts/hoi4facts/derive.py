@@ -108,6 +108,24 @@ def define(game, name, default=None):
     return defines(game).get(name, default)
 
 
+def define_table(game, name):
+    """The numbers of a table define (`NAME = { 1.00, 0.75, -- comment ... }`), the last file in load order
+    (mods override) that sets it; None when no file does."""
+
+    def load():
+        out = None
+        pat = re.compile(r"(?:^|[\s.])" + re.escape(name) + r"\s*=\s*\{([^}]*)\}", re.M)
+        for f in game.files("common/defines", ext=(".lua",)):
+            text = re.sub(r"--[^\n]*", "", read(f))
+            for m in pat.finditer(text):
+                nums = [float(x) for x in re.findall(r"-?[0-9]+(?:\.[0-9]+)?", m.group(1))]
+                if nums:
+                    out = nums
+        return out
+
+    return game.cached("derive:define_table:" + name, load)
+
+
 # --------------------------------------------------------------------------- localisation
 
 _LOC = re.compile(r'^\s*([A-Za-z0-9_.\-]+):\d*\s*"(.*)"')

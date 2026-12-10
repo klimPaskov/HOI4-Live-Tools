@@ -120,6 +120,10 @@ RULES = {
     "weak_formation_fielded": ("gameplay", "formations", 30, 60,
                                "a weak formation takes width, supply and a place in an army; a month covers "
                                "converting it"),
+    "armour_gap": ("gameplay", "formations", 7, 14,
+                   "rifles against tanks: our piercing below the armour our battles showed (or theirs through our "
+                   "tanks) loses damage every hour of every battle; a week at war covers adding the company or "
+                   "starting the gun"),
     "plan_row_no_line": ("gameplay", "production", 7, 14,
                          "a dated production row with no line builds nothing toward the date it serves; the "
                          "balance acts every pass, so a week at war and two in peace covers a design or a "

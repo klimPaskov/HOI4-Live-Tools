@@ -109,6 +109,11 @@ pub const POLICY: &[(&str, Class, &str)] = &[
         Class::Composite,
         "learned steps, each an ordinary tool call",
     ),
+    (
+        "hoi4_sim",
+        Class::Composite,
+        "the loaded files; own templates and battles through the dispatcher (sim/mod.rs boundary rule)",
+    ),
     // test tools
     (
         "hoi4_console",
