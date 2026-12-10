@@ -482,6 +482,8 @@ pub const POLICY: &[(&str, Class, &str)] = &[
     ("hoi4_occupation_garrison", Class::Act, "ordinary action"),
     ("hoi4_trade_set", Class::Act, "ordinary action"),
     ("hoi4_auto_import", Class::Act, "ordinary action"),
+    // seat T3, 10 Dec
+    ("hoi4_land_specials", Class::Own, "own army, air bases, wings and air bars; the game files"),
 ];
 
 pub fn class_of(tool: &str) -> Option<Class> {

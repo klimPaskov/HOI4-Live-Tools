@@ -65,6 +65,7 @@ mod construction_cancel;
 mod construction_open;
 // Default-off one-action qualification; full campaign acceptance remains false.
 mod abilities;
+mod landspec; // seat T3, 10 Dec
 mod camera;
 mod construction_place;
 mod construction_select;
@@ -1334,6 +1335,7 @@ pub fn mac_tool_list() -> Vec<Value> {
     .chain(std::iter::once(army_hq::tool()))
     .chain(std::iter::once(invasion_gates::tool()))
     .chain(std::iter::once(pockets::tool()))
+    .chain(landspec::tools()) // seat T3
     .collect()
 }
 
@@ -1361,6 +1363,7 @@ impl Commands for MacClock {
             || name == invasion_gates::TOOL
             || name == pockets::TOOL
             || name == abilities::TOOL
+            || name == landspec::TOOL // seat T3
             || matches!(
                 name,
                 "hoi4_daily_governor"
@@ -2462,6 +2465,10 @@ impl MacClock {
         }
         if name == army_hq::TOOL {
             return army_hq::call(process, args);
+        }
+        if name == landspec::TOOL {
+            // seat T3: land specials (read)
+            return landspec::call(process, args);
         }
         if name == abilities::TOOL && !args.contains_key("trigger") {
             return abilities::call(process, args);
@@ -9032,6 +9039,17 @@ impl MacClock {
             }
             let (bases, _) = airact::own(process)?;
             let source = paradrop::source_province(&bases, from)?;
+            // seat T3: the pre-flight refuses, before any post, an order the game could never drop (too few idle
+            // transports at the base, the drop out of their range); the rest (air, divisions, war) rides in the reply
+            let preflight = landspec::gather(process, &army, from, target)
+                .map(|p| landspec::preflight(&p))
+                .unwrap_or_else(|e| json!({"unavailable": e.message}));
+            if let Some(code) = preflight["order_blocking"].get(0).and_then(Value::as_str) {
+                return Err(Error::new(
+                    if code == "air_base_unknown" { "air_base_unknown" } else { "paradrop_preflight" },
+                    format!("paradrop pre-flight ({code}); nothing was posted: {}", preflight["checks"]),
+                ));
+            }
             let group = ui::read(process, |r, i| armies::group_address(r, i, army))?;
             let in_group = ui::read(process, |r, i| armies::group_division_ptrs(r, i, group))?;
             let divisions = match &ids {
@@ -9110,7 +9128,7 @@ impl MacClock {
                 Ok(())
             };
             let receipt = actions.execute(id, &epoch, action, &mut settle, &mut dispatch)?;
-            return Ok(json!({"receipt":receipt,"in_process":reply}));
+            return Ok(json!({"receipt":receipt,"in_process":reply,"preflight":preflight}));
         }
         if name == "hoi4_army_fallback" || name == "hoi4_army_area_defense" {
             let fallback = name == "hoi4_army_fallback";
