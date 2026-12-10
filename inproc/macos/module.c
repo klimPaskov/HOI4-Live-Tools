@@ -110,7 +110,7 @@ static int dyn_type(uint64_t obj, char *out, size_t cap) {
 }
 
 /* the external runtime's calendar (native/src/calendar.rs). Only the engine's own date range (4-digit years) is
-   checked here: the module serves testing sessions of mods with their own calendar (a 1748 start, seat 244, 5 Dec
+   checked here: the module serves testing sessions of mods with their own calendar (a start centuries before 1936, 5 Dec
    2026) as well as campaigns, and the external runtime's date gate judges every date it reads by the session
    (campaign: the verified 1936..2000; testing: the loaded game's calendar). */
 static int date_text(int32_t raw, char *out, size_t n) {
@@ -822,7 +822,7 @@ static const char *events_prep(job2_t *j, uint64_t gs, int *unavailable) {
     if (!sread(w + e->win_open_off, &open, 1) || !open) return "the event window does not accept a click now";
     if (!sread(w + e->win_id_off, &j->ev_id, 4) || !sq(w + e->win_event_off, &ev) || !plausible(ev) ||
         !sread(w + e->win_country_off, &j->ev_country, 4) || !sread(w + e->win_flag_off, &flag, 1)) return "the window is unreadable";
-    /* bridge c9 (GHIDRA-SLICE1.md Q3): the window's country field is FROM (the firing country: another country for news
+    /* bridge c9 (the research notes, Q3): the window's country field is FROM (the firing country: another country for news
      * and for events others fire), the recipient is the country of the window's scope. s6v (24 Nov) refused news.184
      * here because the old rule compared FROM with the player. Now: recipient == player, FROM == the record's FROM */
     int32_t recipient = 0, record_from = 0;
@@ -1360,7 +1360,7 @@ static const char *navy_task_forces(job2_t *j) {
     return NULL;
 }
 
-/* bridge c9 slice 2 (hoi4-ghidra discoveries/slice2-focus-reason.md, focus_facts in core/cmd2.h): why the game says no to
+/* bridge c9 slice 2 (the research notes, focus_facts in core/cmd2.h): why the game says no to
  * a national focus. Everything here only evaluates: the module reads, and calls the game's own predicates (the scope's
  * constructor / setter / destructor on the module's own buffer, the prerequisite and exclusivity group tests, the
  * allow-branch test and the available trigger's evaluation) with a cache the module owns and frees the way the
@@ -2050,7 +2050,7 @@ static void run_job2(void *ctx) {
         if (r && ct->spec->auth_kind == AUTH_EVENT) {
             /* engineer 142: the option click clears the window's gate byte right after its Post (the scan proved that
              * store at the click site); the window's next update then closes it. Same main-thread moment as the click.
-             * bridge c9 (GHIDRA-SLICE1.md Q2, route B): the game's own answering code makes this store in both places it
+             * bridge c9 (the research notes, Q2, route B): the game's own answering code makes this store in both places it
              * answers a window (the click 1.20 0x101a91d60 and the timeout answer in the update 0x101a94bb0, each right
              * after its Post); it fakes no result: executed is still read back from the pending record. Route A (call
              * the click handler itself) waits for a live bed (BED-events.md). */

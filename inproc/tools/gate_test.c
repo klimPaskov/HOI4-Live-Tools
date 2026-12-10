@@ -71,7 +71,7 @@ int main(int argc, char **argv) {
     gate("synthetic", &t, "B8BF4554-DC8D-3381-B277-9F4E6230CBA5", 1);
     gate("synthetic", &t, "B8BF4554-DC8D-3381-B277-9F4E6230CBA6", 0);
     gate("synthetic", &t, "", 0);
-    /* bridge c9 (GHIDRA-SLICE1.md Q3): whose event window may be answered. GER = 10, POL = 20 */
+    /* bridge c9 (the research notes, Q3): whose event window may be answered. GER = 10, POL = 20 */
     char ew[200];
     check("events: the player's own event (recipient = FROM = player) is answerable", !policy_event_owner(10, 10, 10, 10, ew, sizeof ew));
     check("events: a news window fired by another country (recipient player, FROM = the record's FROM) is answerable",
