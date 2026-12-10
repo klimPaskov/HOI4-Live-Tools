@@ -42,6 +42,16 @@
    "what": "ELF: the thread-local 'thread is forbidden to access gamestate' flag, as its offset from the thread pointer (local-exec TLS, read as fs:[offset]); the Mach-O build reaches the same flag through the accessor cap.forbid_tlv",
    "anchors": [{"kind": "tls_offset", "function": "ev.update"}, {"kind": "tls_offset", "function": "ev.answer_auth"}],
    "pins": [{"kind": "range", "min": -1048576, "max": -1}],
+   "tools": ["command-post", "events"]},
+  {"id": "cap.forbid_tls_index", "kind": "global", "formats": ["pe"],
+   "what": "PE: the global holding the module's TLS index; the 'thread is forbidden to access gamestate' flag is read as gs:[0x58][index] + cap.forbid_tls_block_offset",
+   "anchors": [{"kind": "tls_index", "function": "ev.answer_auth"}, {"kind": "tls_index", "function": "ref.owner_check"}],
+   "pins": [{"kind": "data"}, {"kind": "is_tls_index"}],
+   "tools": ["command-post", "events"]},
+  {"id": "cap.forbid_tls_block_offset", "kind": "field", "formats": ["pe"],
+   "what": "PE: offset of the 'thread is forbidden to access gamestate' counter (a dword, zero when access is allowed) in the module's thread-local block; read after the block's thread_local initialisation guard",
+   "anchors": [{"kind": "tls_block_offset", "function": "ev.answer_auth"}, {"kind": "tls_block_offset", "function": "ref.owner_check"}],
+   "pins": [{"kind": "within_tls_block"}, {"kind": "aligned", "to": 4}],
    "tools": ["command-post", "events"]}
  ]
 }

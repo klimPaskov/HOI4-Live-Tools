@@ -40,9 +40,11 @@
   {
    "id": "slot.event_window.update",
    "kind": "slot",
-   "what": "slot of the event window's per-frame update",
-   "anchors": [{"kind": "slot_of", "vtable": "ev.window_vtable", "function": "ev.update"}],
-   "pins": [{"kind": "in_vtable", "vtable": "ev.window_vtable"}],
+   "what": "slot of the event window's per-frame update: in the primary vtable on macOS and Linux, in the CUpdateable sub-object vtable (vt.CEventWindow@CUpdateable) on Windows",
+   "anchors": [{"kind": "slot_of", "vtable": "ev.window_vtable", "function": "ev.update", "formats": ["macho", "elf"]},
+               {"kind": "slot_of", "vtable": "vt.CEventWindow@CUpdateable", "function": "ev.update", "formats": ["pe"]}],
+   "pins": [{"kind": "in_vtable", "vtable": "ev.window_vtable", "formats": ["macho", "elf"]},
+            {"kind": "in_vtable", "vtable": "vt.CEventWindow@CUpdateable", "formats": ["pe"]}],
    "tools": ["events"]
   }
  ]

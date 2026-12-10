@@ -13,16 +13,16 @@
   "label": "windows-1.20.0.0"
  },
  "timing_seconds": {
-  "stage1": 7.8,
+  "stage1": 9.9,
   "stage2": 0.0
  },
  "stage2": "not run (no hook given)",
  "summary": {
-  "pinned": 818,
-  "missing": 16,
+  "pinned": 822,
+  "missing": 13,
   "ambiguous": 41,
-  "not_applicable": 72,
-  "total": 947,
+  "not_applicable": 73,
+  "total": 949,
   "tools_supported": 111,
   "tools_total": 162
  },
@@ -34,6 +34,19 @@
    "evidence": "string_ref 'Dropped (sender not authorized): ': 0x1422c79f0; pins function_start, referenced_by:ev.click",
    "offset": "0x22c79f0",
    "kind": "function"
+  },
+  "cap.forbid_tls_block_offset": {
+   "value": "0x10",
+   "verdict": "pinned",
+   "evidence": "tls_block_offset(function=ev.answer_auth): 0x10; tls_block_offset(function=ref.owner_check): 0x10; pins within_tls_block, aligned",
+   "kind": "field"
+  },
+  "cap.forbid_tls_index": {
+   "value": "0x143699f28",
+   "verdict": "pinned",
+   "evidence": "tls_index(function=ev.answer_auth): 0x143699f28; tls_index(function=ref.owner_check): 0x143699f28; pins data, is_tls_index",
+   "offset": "0x3699f28",
+   "kind": "global"
   },
   "cap.forbid_tls_offset": {
    "verdict": "not_applicable",
@@ -4728,8 +4741,8 @@
    "kind": "function"
   },
   "ev.close_test": {
-   "verdict": "missing",
-   "evidence": "dependency not resolved: ev.update",
+   "verdict": "not_applicable",
+   "evidence": "this id exists only on macho/elf images",
    "kind": "function"
   },
   "ev.gui_root_vtable": {
@@ -4759,8 +4772,10 @@
    "kind": "function"
   },
   "ev.update": {
-   "verdict": "missing",
-   "evidence": "dependency not resolved: ev.option_test",
+   "value": "0x1412cd3e0",
+   "verdict": "pinned",
+   "evidence": "common_caller(callees=['ev.thunk']): 0x1412cd3e0; pins function_start, is_slot_of:vt.CEventWindow@CUpdateable, calls:rt.dynamic_cast",
+   "offset": "0x12cd3e0",
    "kind": "function"
   },
   "ev.window_ctor": {
@@ -4886,8 +4901,9 @@
    "kind": "slot"
   },
   "slot.event_window.update": {
-   "verdict": "missing",
-   "evidence": "dependency not resolved: ev.update",
+   "value": "0x8",
+   "verdict": "pinned",
+   "evidence": "slot_of(function=ev.update,vtable=vt.CEventWindow@CUpdateable): 0x8; pins in_vtable:vt.CEventWindow@CUpdateable",
    "kind": "slot"
   },
   "slot.idler.session": {
@@ -6995,6 +7011,11 @@
    "end": "0x15d8a90",
    "how": "fde"
   },
+  "ev.update": {
+   "start": "0x12cd3e0",
+   "end": "0x12cdab8",
+   "how": "fde"
+  },
   "cap.command_post": {
    "start": "0x22c79f0",
    "end": "0x22c7f20",
@@ -9055,7 +9076,7 @@
   },
   "command-post": {
    "supported": true,
-   "ids": 16,
+   "ids": 18,
    "not_pinned": []
   },
   "command-refs": {
@@ -9633,12 +9654,9 @@
   },
   "events": {
    "supported": false,
-   "ids": 21,
+   "ids": 23,
    "not_pinned": [
-    "ev.option_test",
-    "ev.update",
-    "ev.close_test",
-    "slot.event_window.update"
+    "ev.option_test"
    ]
   },
   "gui/macos.rs": {
@@ -9914,7 +9932,7 @@
     "missing"
    ]
   ],
-  "no_accepted_value": 699,
+  "no_accepted_value": 701,
   "accepted_rows": 164,
   "accepted_rows_bound": 164,
   "accepted_rows_not_bound": []

@@ -548,6 +548,45 @@ class Resolver:
                     out.append(v)
         return out
 
+    _GS_TEB_TLS = re.compile(rb"\x65\x48\x8b[\x04\x0c\x14\x1c\x2c\x34\x3c]\x25\x58\x00\x00\x00")
+
+    def _pe_tls_uses(self, fn):
+        """PE implicit TLS: each read of the TEB's thread-local pointer array (gs:[0x58]) in a function, with the
+        global its index is loaded from (mov r32, [rip+X] within 12 bytes) and the constant block offset compared
+        right after (mov r32, imm32 then cmp dword [r+r] with 0 or a zeroed register), past an optional thread_local initialisation guard
+        (cmp byte [r+r], 0; jne; call)."""
+        body = self.ix.function_bytes(fn) or b""
+        out = []
+        for m in self._GS_TEB_TLS.finditer(body):
+            lo, hi = max(0, m.start() - 12), m.end() + 12
+            idx = None
+            for mi in re.finditer(rb"\x8b([\x05\x0d\x15\x1d\x35\x3d])(....)", body[lo:hi], re.S):
+                site = fn + lo + mi.start()
+                idx = site + 6 + struct.unpack("<i", mi.group(2))[0]
+            tail = body[m.end():m.end() + 48]
+            g = re.search(rb"[\xb8-\xbf]....[\x40-\x4f]?(?:\x80\x3c..|\x38..)\x75\x05\xe8....", tail, re.S)
+            if g:
+                tail = tail[g.end():]
+            off = re.match(rb".{0,12}?(?:\x41)?[\xb8-\xbf](....)[\x40-\x4f]?(?:\x83\x3c|\x39[\x04-\x3c])", tail, re.S)
+            out.append((idx, struct.unpack("<I", off.group(1))[0] if off else None))
+        return out
+
+    def a_tls_index(self, a):
+        """PE: the global holding the module's TLS index, as loaded next to the thread-local pointer array."""
+        out = []
+        for idx, _off in self._pe_tls_uses(self.dep(a["function"])):
+            if idx is not None and idx not in out:
+                out.append(idx)
+        return out
+
+    def a_tls_block_offset(self, a):
+        """PE: the constant offsets into the module's thread-local block a function compares to zero as a dword."""
+        out = []
+        for _idx, off in self._pe_tls_uses(self.dep(a["function"])):
+            if off is not None and off not in out:
+                out.append(off)
+        return out
+
     def a_stage2(self, a):
         raise Missing(STAGE2)
 
@@ -761,6 +800,16 @@ class Resolver:
             if c in self.ix.fn_set and not self.ix.is_stub(c):
                 reach.update(self.ix.calls_in(c, ("call", "jmp")))
         return v in reach and other in reach
+
+    def p_is_tls_index(self, p, v):
+        """PE: the value is the TLS directory's AddressOfIndex."""
+        tls = getattr(self.img, "tls", None)
+        return bool(tls) and tls["index"] == v
+
+    def p_within_tls_block(self, p, v):
+        """PE: the value is an offset inside the module's thread-local template block."""
+        tls = getattr(self.img, "tls", None)
+        return bool(tls) and 0 <= v < tls["end"] - tls["start"]
 
     def p_max_size(self, p, v):
         return v in self.ix.fn_set and self.ix.function_end(v) - v <= p["bytes"]

@@ -85,6 +85,8 @@ A tool (a runtime source file, a command operation `command:<op>`, or a capabili
 | `data_ref`, `code_ref` | the nth data or code address a resolved function references |
 | `vcall_after {function, global}` | the displacement of the virtual call that follows a global's load: a slot offset |
 | `store_field {function, value_of}` | the field offset a resolved function stores a resolved address to: a field offset |
+| `tls_offset {function}` | ELF local-exec thread-locals: the constant offsets a function uses through the fs segment |
+| `tls_index {function}`, `tls_block_offset {function}` | PE implicit thread-locals: the global holding the module's TLS index, and the constant offset into the module's thread-local block a function compares to zero (past an optional thread_local initialisation guard) |
 | `stage2` | answered only by the private stage-2 hook |
 
 Filters on `callee`, `common_*` and `referrers`: `max_size`, `max_callers`, `max_callees`, `single_tail_jump`,
@@ -103,7 +105,8 @@ references a resolved id directly or through a callee; a vtable counts at its ad
 `calls_import`, `max_size`, `is_slot_of`, `in_vtable`, `slot_holds`, `slot_holds_in`, `equals` (two independent
 derivations must give the same value), `range`, `aligned`, `returns_constant_of`, `is_constant_return`,
 `vtable_size_at_least`, `co_called_with` (a resolved function calls the value and another id, directly or through a
-direct callee).
+direct callee), `is_tls_index` (PE: the TLS directory's index address), `within_tls_block` (PE: an offset inside the
+thread-local template block).
 
 ## Families
 
@@ -120,6 +123,12 @@ the object, and a shared control check (`ref.owner_check`) where they call a per
 the resolver is found by its two cast types among the calls of the check and of its direct callees, and is pinned
 by those types and by its call of the runtime cast (`rt.dynamic_cast`); `cmd.<op>.owner` is not applicable and
 `cmd.<op>.owner_check` (the shared check, called together with `ref.lookup`) takes its place.
+
+The event window also differs on Windows: its per-frame update is a slot of the CUpdateable sub-object vtable
+(`slot.event_window.update` is then an offset in `vt.CEventWindow@CUpdateable`), the close test is inlined into
+it (`ev.close_test` is not applicable), and the "thread is forbidden to access gamestate" counter is reached as
+`gs:[0x58][cap.forbid_tls_index] + cap.forbid_tls_block_offset` instead of through a thread-local accessor (macOS)
+or an fs offset (Linux).
 
 `gen_ids.py` writes the member lists from `native/layouts` (keys, RTTI names, which source files use each key),
 `inproc/core/cmd2.c` (operation to class) and an accepted table of the reference build (private input). What it
@@ -151,8 +160,8 @@ reference build matched on the new build) and lives outside the repository. On t
 | 1.20.1.0 (B8BF4554) | 875 | 875 | 665 (all addresses of the accepted table) + 83 type ids | 0 | about 5 s |
 | 1.20.0.0 (ED135FE5) | 875 | 875 | 664 + 83 | 0 | about 5 s |
 | 1.19.4.1 (DFA875A5) | 875 | 875 | 558 known (470 distinct addresses) + 83 | 0 | about 5 s |
-| Windows 1.20.0.0 (PE 3A4878DC) | 947 | 818 (72 not applicable) | 164 keys of the Windows table + 80 type ids | 0 | about 8 s |
-| Linux 1.20.0.0 (ELF 71806afa) | 947 | 823 (74 not applicable) | 212 layout keys of the Linux migration table + 83 type ids | 0 | about 4 s |
+| Windows 1.20.0.0 (PE 3A4878DC) | 949 | 822 (73 not applicable) | 164 keys of the Windows table + 80 type ids | 0 | about 8 s |
+| Linux 1.20.0.0 (ELF 71806afa) | 949 | 823 (76 not applicable) | 212 layout keys of the Linux migration table + 83 type ids | 0 | about 4 s |
 
 `diff.py` from 1.19.4.1 to 1.20.1.0 names one dangerous change: `slot.command.auth` 0x98 -> 0xa0. Type ids are the
 same on all three builds.
