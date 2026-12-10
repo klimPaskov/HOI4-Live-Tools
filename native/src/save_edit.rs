@@ -587,18 +587,40 @@ pub fn edit_copy_many(
         "rule": "test setup only: never clean campaign evidence; a campaign session refuses this save",
     });
     let sidecar = sidecar_of(&copy_path);
-    let written = std::fs::write(&sidecar, format!("{record:#}\n")).and_then(|_| {
-        let mut reg = std::fs::OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(folder.join(REGISTRY))?;
-        writeln!(reg, "{record}")
-    });
+    // review 1210 finding 10: the sidecar is a new file (never through a link left at its name) and the copy list
+    // is never written through a link; the original is hashed once more after every write
+    let written = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&sidecar)
+        .and_then(|mut f| f.write_all(format!("{record:#}\n").as_bytes()))
+        .and_then(|_| {
+            let reg_path = folder.join(REGISTRY);
+            if std::fs::symlink_metadata(&reg_path).is_ok_and(|m| m.file_type().is_symlink()) {
+                return Err(std::io::Error::other(format!("{REGISTRY} is a link")));
+            }
+            let mut opts = std::fs::OpenOptions::new();
+            opts.create(true).append(true);
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::OpenOptionsExt;
+                opts.custom_flags(libc::O_NOFOLLOW);
+            }
+            let mut reg = opts.open(&reg_path)?;
+            writeln!(reg, "{record}")
+        });
     if let Err(e) = written {
-        remove(&copy_path);
+        let _ = std::fs::remove_file(&copy_path);
         return Err(err(
             "copy_unwritable",
             format!("the mark could not be written: {e}; the copy was removed"),
+        ));
+    }
+    if sha256_file(&original)? != sha_before {
+        remove(&copy_path);
+        return Err(err(
+            "original_changed",
+            format!("{save} changed while the marks were written; the copy was removed"),
         ));
     }
     Ok(json!({

@@ -509,3 +509,26 @@ fn review_finding9_the_mark_line_stays_small_and_long_values_are_refused() {
     assert!(!line.contains(&"y".repeat(200)));
     let _ = std::fs::remove_dir_all(&d);
 }
+
+#[cfg(unix)]
+#[test]
+fn review_finding10_a_link_at_the_sidecar_or_list_name_never_writes_through() {
+    let d = folder("f10");
+    let orig = d.join("QRV_1936.hoi4");
+    // a link left at the first copy's sidecar name, pointing at the original
+    std::os::unix::fs::symlink(&orig, d.join("EDITED_QRV_1936_1.hoi4.edit.json")).unwrap();
+    let e = edit_copy(&d, "QRV_1936.hoi4", "countries/QRV/power", &json!(1), "").unwrap_err();
+    assert_eq!(e.code, "copy_unwritable");
+    assert_eq!(std::fs::read_to_string(&orig).unwrap(), MINI);
+    assert!(!d.join("EDITED_QRV_1936_1.hoi4").exists());
+    std::fs::remove_file(d.join("EDITED_QRV_1936_1.hoi4.edit.json")).unwrap();
+    // a linked copy list
+    let other = d.join("other.txt");
+    std::fs::write(&other, "keep").unwrap();
+    std::os::unix::fs::symlink(&other, d.join(REGISTRY)).unwrap();
+    let e = edit_copy(&d, "QRV_1936.hoi4", "countries/QRV/power", &json!(1), "").unwrap_err();
+    assert_eq!(e.code, "copy_unwritable");
+    assert_eq!(std::fs::read_to_string(&other).unwrap(), "keep");
+    assert_eq!(std::fs::read_to_string(&orig).unwrap(), MINI);
+    let _ = std::fs::remove_dir_all(&d);
+}
