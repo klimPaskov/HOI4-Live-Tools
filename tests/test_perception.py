@@ -95,8 +95,8 @@ class ModDateTests(unittest.TestCase):
     """A total conversion that starts long before 1936 and moves or widens the date widget."""
 
     def test_a_year_before_1800_is_read(self):
-        d = topbar.parse_date("23:00, 5 Mar, 1748")
-        self.assertEqual((d["year"], d["month"], d["day"], d["hour"]), (1748, 3, 5, 23))
+        d = topbar.parse_date("14:00, 5 Mar, 1650")
+        self.assertEqual((d["year"], d["month"], d["day"], d["hour"]), (1650, 3, 5, 14))
         self.assertIsNone(topbar.parse_date("12:00, 1 Jan, 0936"))       # three real digits only
 
     def test_a_cut_hour_in_the_exact_box_is_corrected_by_the_wider_box(self):
@@ -107,20 +107,20 @@ class ModDateTests(unittest.TestCase):
             def recognize(self, img, region=None, scale=None, pad=None):
                 from types import SimpleNamespace
                 self.calls += 1
-                text = "3:00, 5 Mar, 1748" if self.calls <= 1 else "23:00, 5 Mar, 1748"
+                text = "4:00, 5 Mar, 1650" if self.calls <= 1 else "14:00, 5 Mar, 1650"
                 return SimpleNamespace(lines=[SimpleNamespace(text=text)])
 
         d = topbar.read_date(np.zeros((1080, 1920, 3), np.uint8), Ocr())
-        self.assertEqual((d["hour"], d["day"], d["year"]), (23, 5, 1748))
+        self.assertEqual((d["hour"], d["day"], d["year"]), (14, 5, 1650))
 
     def test_a_cut_hour_is_kept_when_the_wider_box_reads_nothing_better(self):
         class Ocr:
             def recognize(self, img, region=None, scale=None, pad=None):
                 from types import SimpleNamespace
-                return SimpleNamespace(lines=[SimpleNamespace(text="3:00, 5 Mar, 1748")])
+                return SimpleNamespace(lines=[SimpleNamespace(text="4:00, 5 Mar, 1650")])
 
         d = topbar.read_date(np.zeros((1080, 1920, 3), np.uint8), Ocr())
-        self.assertEqual(d["hour"], 3)
+        self.assertEqual(d["hour"], 4)
 
 
 if __name__ == "__main__":

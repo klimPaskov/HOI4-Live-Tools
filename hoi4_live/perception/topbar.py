@@ -187,8 +187,9 @@ def read_date(img, ocr, scale=1.0):
 
 
 def _cut_hour(d):
-    """True when the matched text starts with a one-digit hour: HOI4 writes the hour with two digits, so a read
-    like '3:00, 5 Lum, 1748' is probably the end of '23:00, 5 Lum, 1748' cut off at the left edge of the box."""
+    """True when the matched text starts with a one-digit hour. HOI4 does show one-digit hours ('4:00'), so this is
+    only a doubt, not an error: such a read could also be the end of '24:00' or '14:00' cut off at the left edge of
+    the box. The caller reads the wider box too and keeps the one-digit read when that finds nothing better."""
     return bool(re.match(r"\s*\d\s*[:.;]", d.get("text") or ""))
 
 
