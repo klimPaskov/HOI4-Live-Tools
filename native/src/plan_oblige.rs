@@ -218,6 +218,101 @@ pub(super) struct Oblige {
     pub(super) detached: HashMap<String, (String, i64, Vec<i64>, GameHour)>,
     /// F33 (b): the orders whose expected effect is read back on the following ticks.
     pub(super) expects: Vec<Expect>,
+    /// F40 (a): the strikes staging on their entry provinces, by target state.
+    pub(super) staged: HashMap<i64, Staging>,
+}
+
+/// F40 (a) (w20b: the divisions attacked 6332 from the border as they arrived, never more than
+/// 7 of 11 in battle): a strike on a defended province stages first: its divisions gather on
+/// our provinces touching the target province, then attack all at once.
+#[derive(Debug, Clone)]
+pub(super) struct Staging {
+    /// the target province (the victory point the enemy holds)
+    pub vp: i64,
+    /// the lost group the divisions are held for
+    pub group: Vec<i64>,
+    /// our provinces touching the target province
+    pub entries: Vec<i64>,
+    /// the state's other enemy-held provinces touching our ground (the width)
+    pub secondary: Vec<i64>,
+    /// (army, division id)
+    pub divisions: Vec<(String, String)>,
+    pub need: f64,
+    pub counted: f64,
+    pub start: GameHour,
+    /// the staging window's end: the attack goes then whatever stands staged
+    pub until: GameHour,
+    /// when the attack order went (None while staging), and how many divisions it ordered in
+    pub attacked: Option<(GameHour, usize)>,
+    /// the air step done (its answers written as rows)
+    pub air: bool,
+    /// the game hour the battle count was last written and since when fewer fought than staged
+    pub counted_at: GameHour,
+    pub thin_since: Option<GameHour>,
+}
+
+/// F40 (a): our provinces touching province `target_p`: the graph's borders of it (either
+/// side's row), among `own` (our provinces). Without a graph row for it, the own border
+/// provinces (`hoi4_reach` own_border_provinces) nearest it by position: those within 1.5 times
+/// the nearest one's distance. Sorted. Pure.
+pub(super) fn entry_provinces(
+    graph: &Value,
+    target_p: i64,
+    own_border: &[i64],
+    own: &std::collections::HashSet<i64>,
+    pos: &HashMap<i64, (f64, f64)>,
+) -> Vec<i64> {
+    let rows = graph["provinces"].as_array().cloned().unwrap_or_default();
+    let touch = |r: &Value| -> Vec<i64> {
+        let mut out: Vec<i64> = r["borders"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|b| {
+                !b["special"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .any(|x| x["kind"] == json!("impassable"))
+            })
+            .filter_map(|b| b["province"].as_i64())
+            .collect();
+        out.extend(
+            r["neighbours"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_i64),
+        );
+        out
+    };
+    let mut out: Vec<i64> = Vec::new();
+    let mut seen = false;
+    for r in &rows {
+        let Some(p) = r["province"].as_i64() else {
+            continue;
+        };
+        if p == target_p {
+            seen = true;
+            out.extend(touch(r).into_iter().filter(|q| own.contains(q)));
+        } else if own.contains(&p) && touch(r).contains(&target_p) {
+            out.push(p);
+        }
+    }
+    if !seen {
+        if let Some(t) = pos.get(&target_p) {
+            let d = |p: &i64| pos.get(p).map(|q| (q.0 - t.0).hypot(q.1 - t.1));
+            let nearest = own_border.iter().filter_map(d).fold(f64::MAX, f64::min);
+            out.extend(
+                own_border
+                    .iter()
+                    .filter(|p| d(p).is_some_and(|x| x <= 1.5 * nearest)),
+            );
+        }
+    }
+    out.sort_unstable();
+    out.dedup();
+    out
 }
 
 /// F33 (a) (w17a: two named divisions of Armee Nord sent into empty 763, then 12 s later the
@@ -229,10 +324,36 @@ pub(super) struct Oblige {
 /// while `detached` keeps it (`judge_attacks` lets it go). Pure.
 pub(super) fn takes_back(
     detached: &HashMap<String, (String, i64, Vec<i64>, GameHour)>,
+    striking: &[i64],
     name: &str,
     args: &Value,
 ) -> Option<String> {
     let army = args["army"].as_str()?;
+    // F40 (b) (w20b: at day 7.2, with the strike on 763 running, a front on 763, an offensive
+    // on 188 and an execute went to Armee Nord and took its strike divisions): an army whose
+    // divisions strike takes no army-wide order of any kind, its own state's included
+    let army_wide = matches!(
+        name,
+        "hoi4_army_front" | "hoi4_army_offensive" | "hoi4_army_area_defense"
+    ) || (name == "hoi4_army_plan" && args["execute"].is_boolean())
+        || (name == "hoi4_army_plan" && args["clear_orders"] == json!(true))
+        || (name == "hoi4_army_move" && args["divisions"].is_null());
+    if army_wide {
+        let mut out: Vec<(&str, i64)> = detached
+            .iter()
+            .filter(|(_, d)| d.0 == army && striking.contains(&d.1))
+            .map(|(id, d)| (id.as_str(), d.1))
+            .collect();
+        if !out.is_empty() {
+            out.sort_unstable();
+            return Some(format!(
+                "detachment_in_force: {} division(s) of {army} strike ({out:?}); no army-wide {} \
+                 takes them while the strike runs",
+                out.len(),
+                name.trim_start_matches("hoi4_army_")
+            ));
+        }
+    }
     let whole_move = name == "hoi4_army_move" && args["divisions"].is_null();
     if !(whole_move || name == "hoi4_army_area_defense" || name == "hoi4_army_front") {
         return None;
@@ -2080,6 +2201,32 @@ pub(super) fn reachable(
         }
     }
     out
+}
+
+/// F41 (w20c: four named moves NotApplied, every division in combat): the divisions no
+/// detachment or strike takes: those fighting (`in_combat` of the hoi4_supply rows) and those an
+/// offensive order holds (`plan_order` naming an offensive of `hoi4_armies` plan rows). Pure.
+pub(super) fn busy_divisions(supply: &Value, roster: &Value) -> std::collections::HashSet<String> {
+    let offensives: std::collections::HashSet<i64> = roster["armies"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .flat_map(|a| a["plan"].as_array().into_iter().flatten())
+        .flat_map(|p| p["offensives"].as_array().into_iter().flatten())
+        .filter_map(|o| o["id"].as_i64())
+        .collect();
+    supply["divisions"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|d| {
+            d["in_combat"] == json!(true)
+                || d["plan_order"]
+                    .as_i64()
+                    .is_some_and(|o| offensives.contains(&o))
+        })
+        .filter_map(|d| d["id"].as_str().map(str::to_string))
+        .collect()
 }
 
 /// D14 (the server's shapes, `answer_shapes`): the tags of `hoi4_wars` hostile_tags, rows

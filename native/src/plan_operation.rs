@@ -3350,10 +3350,45 @@ fn order(
     args: Value,
 ) -> Result<String> {
     let moved = refinement(what, tool, &args);
+    // coordinator 9 (03:42): the group stays the unit of commitment, but a tool that takes one
+    // army (the server refuses a group there: `army_group_not_army`) is addressed to the group's
+    // armies directly, so no call known to be refused is sent
+    if state.army_only.iter().any(|t| t == tool) {
+        let roster = tools
+            .call("hoi4_armies", &json!({"threat": false}))
+            .unwrap_or(Value::Null);
+        let name = text(&args["army"]);
+        if army_row(&roster, name).is_none() && group_row(&roster, name).is_some() {
+            let armies: Vec<String> = list(&roster, "armies")
+                .iter()
+                .filter(|r| r["army_group"].as_str() == Some(name))
+                .filter(|r| r["division_count"].as_i64().unwrap_or(1) > 0)
+                .map(|r| text(&r["army"]).to_string())
+                .collect();
+            if !armies.is_empty() {
+                let mut said = Vec::new();
+                let mut any = false;
+                for a in armies {
+                    let mut one = args.clone();
+                    one["army"] = json!(a);
+                    let (k, w) = state.act(tools, lease, tool, one, "op")?;
+                    any |= k;
+                    said.push(format!("{a}: {k} {w}"));
+                }
+                return Ok(format!(
+                    "{what}: {any} to {name}'s armies: {}",
+                    said.join("; ")
+                ));
+            }
+        }
+    }
     let (mut ok, mut why) = state.act(tools, lease, tool, args.clone(), "op")?;
     // an order addressed to an army group where the tool takes armies (the server's
     // `army_group_not_army` names the group's armies): each army of the group takes it
     if !ok && state.last_answer["code"] == json!("army_group_not_army") {
+        if !state.army_only.iter().any(|t| t == tool) {
+            state.army_only.push(tool.to_string());
+        }
         let armies: Vec<String> = strings(&state.last_answer["data"], "armies");
         let mut said: Vec<String> = Vec::new();
         let mut any = false;

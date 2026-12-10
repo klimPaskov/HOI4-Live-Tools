@@ -3973,6 +3973,9 @@ mod gate {
 
     fn w18_setup(m: &mut Moment) {
         m.state.war_active = false;
+        // the F36 to F39 tests measure the strike's sizing and effect onto the victory point
+        // itself: no staging (F40 a's tests stage)
+        m.plan["obliged"]["staging_hours"] = json!(0);
     }
 
     fn effect_rows(m: &Moment, subject: &str) -> Vec<Value> {
@@ -4437,6 +4440,59 @@ mod gate {
             .collect()
     }
 
+    /// D14 (coordinator 9, 03:42 addition): the order answers the executor reads, from the
+    /// server's own samples: the move's already_ordered and not_moved, the execute's empty orders,
+    /// the front's army_cannot_reach, the group refusal's armies, the air mission's reach. An
+    /// error sample is read as `State::act` keeps it (`last_answer`: its code and data).
+    #[test]
+    fn d14_the_order_answer_samples_read_through_the_executor() {
+        let s =
+            |n: &str| crate::answer_shapes::sample(n).unwrap_or_else(|| panic!("no sample {n}"));
+        let kept = |n: &str| {
+            let e = &s(n)["error"];
+            json!({"code": e["code"], "data": e["data"]})
+        };
+        assert_eq!(move_reply(&s("hoi4_army_move")), (false, Vec::new()));
+        assert!(move_reply(&s("hoi4_army_move.already_ordered")).0);
+        let (_, not_moved) = move_reply(&s("hoi4_army_move.not_moved"));
+        let whys: Vec<&str> = not_moved.iter().map(|r| text(&r["why"])).collect();
+        assert!(
+            ["in_combat", "heading_elsewhere", "unplaced"]
+                .iter()
+                .all(|w| whys.contains(w))
+                && not_moved.iter().all(|r| r["id"].is_string()),
+            "{not_moved:?}"
+        );
+        let empty = ints(
+            &s("hoi4_army_plan.plan_order_without_divisions")["receipt"]["detail"]
+                ["plan_order_without_divisions"]["orders"],
+        );
+        assert_eq!(empty, [71, 72]);
+        let cannot = kept("hoi4_army_front.army_cannot_reach");
+        assert_eq!(cannot["code"], json!("army_cannot_reach"));
+        assert!(
+            cannot["data"]["nearest_reachable_border_states"].is_array(),
+            "{cannot}"
+        );
+        let group = kept("hoi4_army_offensive.army_group_not_army");
+        assert_eq!(group["code"], json!("army_group_not_army"));
+        assert_eq!(
+            strings(&group["data"], "armies"),
+            ["Armee Nord", "3. Armee"]
+        );
+        let far = kept("hoi4_air_mission.region_out_of_range");
+        assert_eq!(far["code"], json!("region_out_of_range"));
+        let rebase = air_rebase_of(&far["data"], &HashMap::new());
+        assert!(
+            rebase
+                .as_ref()
+                .is_some_and(|(b, w)| *b > 0 && !w.is_empty()),
+            "{far}"
+        );
+        let near = s("hoi4_air_mission");
+        assert!(near["receipt"].is_object(), "{near}");
+    }
+
     /// D14 (1): every server sample (`answer_shapes`, the server's own code on a fixed input)
     /// goes through the executor's own readers and the values come out, not defaults: a renamed
     /// or moved field fails here.
@@ -4807,6 +4863,415 @@ mod gate {
         assert_eq!(list(&row, "ports")[0]["province"], json!(50059));
     }
 
+    const L0D: &str = "live-c9r-l0d/1940.09.01.01";
+
+    /// F41 (w20c, the 1940 save: four named moves NotApplied at 82, 84, 87 and 155 s, every
+    /// division chosen in combat): with the bed's day-2 division rows (43 in combat), no move
+    /// of named divisions takes one that fights or that an offensive order holds.
+    #[test]
+    fn f41_no_detachment_or_strike_takes_a_division_in_combat() {
+        let (m, _, _) = ticks_filled(
+            L0D,
+            &|m: &mut Moment| {
+                l0d_setup(m);
+                counted(m);
+                day(m, L0D, "w20c_d2");
+            },
+            0,
+            LIVE_L0D_EVERY,
+        );
+        let supply = read_json(&fixture(L0D, "day/w20c_d2_supply.json"));
+        let armies = read_json(&fixture(L0D, "day/w20c_d2_armies.json"));
+        // test-local: in combat, or in an offensive order of the armies read
+        let offs: HashSet<i64> = list(&armies, "armies")
+            .iter()
+            .flat_map(|a| list(a, "plan").to_vec())
+            .flat_map(|p| list(&p, "offensives").to_vec())
+            .filter_map(|o| o["id"].as_i64())
+            .collect();
+        let busy: HashSet<String> = list(&supply, "divisions")
+            .iter()
+            .filter(|d| {
+                d["in_combat"] == json!(true)
+                    || d["plan_order"].as_i64().is_some_and(|o| offs.contains(&o))
+            })
+            .map(|d| text(&d["id"]).to_string())
+            .collect();
+        let fighting = list(&supply, "divisions")
+            .iter()
+            .filter(|d| d["in_combat"] == json!(true))
+            .count();
+        let taken: Vec<String> = m
+            .tools
+            .sent("hoi4_army_move")
+            .iter()
+            .flat_map(|a| strings(a, "divisions"))
+            .filter(|d| busy.contains(d))
+            .collect();
+        assert!(
+            fighting > 0 && taken.is_empty(),
+            "{fighting} fighting; taken {taken:?}\n{}",
+            m.acts_said()
+        );
+    }
+
+    /// F42 (w20c: "strike on 6521 ... can give 0, committed 0" failed): no strike is sent or
+    /// recorded with nothing to give; the state is held and the player woken with the holding
+    /// rule's numbers (the landing bed with every army keeping its whole front).
+    #[test]
+    fn f42_no_operation_with_nothing_committed() {
+        let (m, _, _) = ticks_filled(
+            W18B,
+            &|m: &mut Moment| {
+                w18_setup(m);
+                day(m, W18B, "d1");
+                m.plan["obliged"]["holding_share"] = json!(1.0);
+            },
+            0,
+            LIVE_L0D_EVERY,
+        );
+        let zero: Vec<String> = m
+            .outcomes()
+            .iter()
+            .map(|r| text(&r["reason"]).to_string())
+            .filter(|r| r.contains("committed 0)"))
+            .collect();
+        let wake = m
+            .state
+            .gave_up
+            .iter()
+            .find(|w| text(&w["reason"]).starts_with("obliged:force:763"))
+            .cloned()
+            .unwrap_or(Value::Null);
+        assert!(
+            zero.is_empty()
+                && !m.state.oblige.attacks.contains_key(&763)
+                && wake["evidence"]["holding"].is_array(),
+            "{zero:?}\n{wake}"
+        );
+    }
+
+    /// The w20b1 landing bed for F40 (a): day 1's reads, the run's own hoi4_reach answer for
+    /// 763 (its own border provinces), the bed's own province graph, staging on (the plan's
+    /// default window) and two free wings (close air support, fighters).
+    fn w20b1_staging() -> Moment {
+        let (m, _, _) = ticks_filled(
+            W18B,
+            &|m: &mut Moment| {
+                w18_setup(m);
+                m.plan["obliged"]["staging_hours"] = Value::Null;
+                day(m, W18B, "w20b1_d1");
+                let reach = read_json(&fixture(W18B, "day/w20b1_reach_763.json"));
+                m.tools
+                    .reads
+                    .push(("hoi4_reach".into(), json!({"state_id": 763}), reach));
+                m.tools.reads.push((
+                    "hoi4_air".into(),
+                    json!({}),
+                    json!({"wings": [
+                        {"wing": "Stuka 1", "aircraft_type": "cas_equipment_1", "aircraft": 50},
+                        {"wing": "Jagd 1", "aircraft_type": "fighter_equipment_1", "aircraft": 80}]}),
+                ));
+            },
+            0,
+            LIVE_L0D_EVERY,
+        );
+        m
+    }
+
+    /// F40 (a) (w20b1/w20b2: the divisions attacked 6332 from the border as they arrived, never
+    /// more than 7 of 11 in battle, organisation 81 % to 54 %): the strike on the defended victory
+    /// point stages on our provinces touching it (6402, 11245), nothing onto 6332 yet; when the
+    /// staged divisions stand there the attack goes, every one of them onto 6332 in the same
+    /// tick, one order per army.
+    #[test]
+    fn f40_a_defended_strike_stages_on_its_entry_provinces_then_attacks_all_at_once() {
+        let mut m = w20b1_staging();
+        let first: Vec<Value> = m.tools.sent("hoi4_army_move");
+        let onto_vp = first
+            .iter()
+            .filter(|a| a["province_id"] == json!(6332))
+            .count();
+        let staged = m.state.oblige.staged.get(&763).cloned();
+        let entries = staged
+            .as_ref()
+            .map(|s| s.entries.clone())
+            .unwrap_or_default();
+        let ids: Vec<String> = staged
+            .as_ref()
+            .map(|s| s.divisions.iter().map(|(_, d)| d.clone()).collect())
+            .unwrap_or_default();
+        assert!(
+            onto_vp == 0
+                && entries == [6402, 11245]
+                && !ids.is_empty()
+                && staged.as_ref().is_some_and(|s| s.until > m.now),
+            "onto 6332 {onto_vp}; staged {staged:?}\n{}",
+            m.acts_said()
+        );
+        // the staged divisions stand on the entries
+        for (t, q, body) in m.tools.reads.iter_mut() {
+            if t == "hoi4_supply" && q["summary"] == json!(false) {
+                for (k, d) in body["divisions"]
+                    .as_array_mut()
+                    .unwrap()
+                    .iter_mut()
+                    .filter(|d| ids.contains(&text(&d["id"]).to_string()))
+                    .enumerate()
+                {
+                    d["province_id"] = json!(entries[k % 2]);
+                    d["state_id"] = json!(5);
+                }
+            }
+        }
+        let before = m.tools.sent("hoi4_army_move").len();
+        m.now += LIVE_L0D_EVERY;
+        m.ticks(0, LIVE_L0D_EVERY);
+        let attack: Vec<Value> = m.tools.sent("hoi4_army_move")[before..]
+            .iter()
+            .filter(|a| a["province_id"] == json!(6332))
+            .cloned()
+            .collect();
+        let mut onto: Vec<String> = attack
+            .iter()
+            .flat_map(|a| strings(a, "divisions"))
+            .collect();
+        onto.sort();
+        let mut want = ids.clone();
+        want.sort();
+        let armies: HashSet<String> = attack
+            .iter()
+            .map(|a| text(&a["army"]).to_string())
+            .collect();
+        assert!(
+            onto == want && armies.len() == attack.len(),
+            "attack {attack:?}\nstaged {want:?}\n{}",
+            m.acts_said()
+        );
+    }
+
+    /// F40 (a) width: when a recount leaves more staged than the need, those beyond it go onto
+    /// the state's other enemy-held provinces beside 6332 touching our ground, not onto 6332.
+    #[test]
+    fn f40_a_force_beyond_the_need_takes_the_secondary_province() {
+        let mut m = w20b1_staging();
+        let s = m.state.oblige.staged.get(&763).cloned().unwrap();
+        // beside 6332 and touching our ground on day 1: 395 (266, 9398, 11245) and 11265 (3288)
+        assert_eq!(s.secondary, [395, 11265], "{s:?}");
+        lose(&mut m, 763, 2.0);
+        m.state.oblige.staged.get_mut(&763).unwrap().until = m.now;
+        let before = m.tools.sent("hoi4_army_move").len();
+        m.now += LIVE_L0D_EVERY;
+        m.ticks(0, LIVE_L0D_EVERY);
+        let after: Vec<Value> = m.tools.sent("hoi4_army_move")[before..].to_vec();
+        let on = |p: i64| -> usize {
+            after
+                .iter()
+                .filter(|a| a["province_id"] == json!(p))
+                .map(|a| strings(a, "divisions").len())
+                .sum()
+        };
+        let need = plan_oblige::force_needed(&m.plan, 2.0, 0).ceil() as usize;
+        assert!(
+            on(6332) == need && on(395) + on(11265) == s.divisions.len() - need && on(395) > 0,
+            "6332 {} 395 {} need {need} staged {}\n{}",
+            on(6332),
+            on(395),
+            s.divisions.len(),
+            m.acts_said()
+        );
+    }
+
+    /// F40 (a) air: close air support and superiority are asked over the target at the staging;
+    /// a mission out of range is rebased where the refusal's reach block says a base covers it,
+    /// then asked again; each answer is a row.
+    #[test]
+    fn f40_a_the_strike_asks_for_air_and_rebases_a_wing_out_of_range() {
+        let far = crate::answer_shapes::sample("hoi4_air_mission.region_out_of_range").unwrap();
+        let e = &far["error"];
+        let mut reach = e["data"].clone();
+        for b in reach["rebase_to"].as_array_mut().into_iter().flatten() {
+            b["covers"] = json!(["Stuka 1"]);
+        }
+        let (mut m, _, _) = ticks_filled(
+            W18B,
+            &|m: &mut Moment| {
+                w18_setup(m);
+                m.plan["obliged"]["staging_hours"] = Value::Null;
+                day(m, W18B, "w20b1_d1");
+                let r = read_json(&fixture(W18B, "day/w20b1_reach_763.json"));
+                m.tools
+                    .reads
+                    .push(("hoi4_reach".into(), json!({"state_id": 763}), r));
+                m.tools.reads.push((
+                    "hoi4_air".into(),
+                    json!({}),
+                    json!({"wings": [
+                        {"wing": "Stuka 1", "aircraft_type": "cas_equipment_1", "aircraft": 50},
+                        {"wing": "Jagd 1", "aircraft_type": "fighter_equipment_1", "aircraft": 80}]}),
+                ));
+                m.tools.refuse.borrow_mut().insert(
+                    "hoi4_air_mission".into(),
+                    vec![Error::new("region_out_of_range", "out of range")
+                        .with_data(reach.clone())],
+                );
+            },
+            0,
+            LIVE_L0D_EVERY,
+        );
+        // the staging's first watch asks for air
+        m.now += LIVE_L0D_EVERY;
+        m.ticks(0, LIVE_L0D_EVERY);
+        let missions = m.tools.sent("hoi4_air_mission");
+        let rebase = m.tools.sent("hoi4_air_rebase");
+        let rows: Vec<String> = m
+            .outcomes()
+            .iter()
+            .filter(|r| text(&r["subject"]) == "strike:763")
+            .map(|r| text(&r["effect"]).to_string())
+            .collect();
+        assert!(
+            missions.len() == 3
+                && missions.iter().all(|a| a["state_id"] == json!(763))
+                && rebase.len() == 1
+                && strings(&rebase[0], "wings") == ["Stuka 1"]
+                && rows.iter().any(|r| r.contains("region_out_of_range"))
+                && rows.iter().any(|r| r.contains("air_superiority")),
+            "missions {missions:?}; rebase {rebase:?}; rows {rows:?}"
+        );
+    }
+
+    /// F40 (a) battle count: after the attack, once a game day, a row says how many strike
+    /// divisions fight on 6332 (hoi4_battles engaged_ids and reserve_ids) against the defenders
+    /// seen; fewer than staged for a day is a finding.
+    #[test]
+    fn f40_a_fewer_in_battle_than_staged_for_a_day_is_a_finding() {
+        let mut m = w20b1_staging();
+        let ids: Vec<String> = m.state.oblige.staged[&763]
+            .divisions
+            .iter()
+            .map(|(_, d)| d.clone())
+            .collect();
+        m.state.oblige.staged.get_mut(&763).unwrap().until = m.now;
+        m.now += LIVE_L0D_EVERY;
+        m.ticks(0, LIVE_L0D_EVERY);
+        m.tools.reads.retain(|(t, _, _)| t != "hoi4_battles");
+        m.tools.reads.push((
+            "hoi4_battles".into(),
+            json!({}),
+            json!({"list": [{"province": 6332, "state": 763, "our_side": "attacker",
+                "attacker": {"divisions": 3, "engaged_ids": &ids[..2], "reserve_ids": &ids[2..3]},
+                "defender": {"divisions": 4, "engaged_ids": ["x"], "reserve_ids": []}}]}),
+        ));
+        for _ in 0..3 {
+            m.now += 13;
+            m.ticks(0, LIVE_L0D_EVERY);
+        }
+        let rows: Vec<Value> = m
+            .outcomes()
+            .into_iter()
+            .filter(|r| text(&r["subject"]) == "strike:763")
+            .collect();
+        let counted = rows.iter().any(|r| {
+            text(&r["effect"]).starts_with(&format!(
+                "3 of {} strike divisions in battle on 6332 against 4",
+                ids.len()
+            ))
+        });
+        let finding = rows
+            .iter()
+            .any(|r| text(&r["effect"]).starts_with("fewer in battle than staged"));
+        assert!(counted && finding, "{rows:?}");
+    }
+
+    /// F40 (b) THE SEQUEL (w20b1/w20b2: 188 was reached only through 763; 763 flipped at H+239
+    /// and H+252 and nothing took 188): when 763 is ours again, the strike's divisions are sent
+    /// on into 188, onto its victory point, at once, and the operation is recorded there.
+    #[test]
+    fn f40_the_strike_strikes_on_into_the_state_beyond_when_its_target_flips() {
+        let mut m = w19b_struck();
+        let struck: Vec<String> = m
+            .tools
+            .sent("hoi4_army_move")
+            .iter()
+            .filter(|a| a["state_id"] == json!(763))
+            .flat_map(|a| strings(a, "divisions"))
+            .collect();
+        lose(&mut m, 188, 3.0);
+        for row in m.tools.states["states"]
+            .as_array_mut()
+            .into_iter()
+            .flatten()
+        {
+            if row["state_id"] == json!(188) {
+                for p in row["provinces"].as_array_mut().into_iter().flatten() {
+                    p["controller"] = json!("POL");
+                }
+            }
+        }
+        // 763 is ours again
+        for (t, _, body) in m.tools.reads.iter_mut() {
+            if t == "hoi4_wars" {
+                if let Some(rows) = body["occupied_own_states"].as_array_mut() {
+                    rows.retain(|r| r["state_id"] != json!(763));
+                }
+            }
+        }
+        m.now += DAY + LIVE_L0D_EVERY;
+        m.ticks(0, LIVE_L0D_EVERY);
+        let on: Vec<Value> = m
+            .tools
+            .sent("hoi4_army_move")
+            .into_iter()
+            .filter(|a| {
+                a["state_id"] == json!(188)
+                    && a["divisions"].as_array().is_some_and(|d| d.len() > 1)
+            })
+            .collect();
+        let same = on.iter().any(|a| strings(a, "divisions") == struck);
+        let op = m
+            .state
+            .oblige
+            .attacks
+            .get(&188)
+            .map(|a| (a.kind.clone(), a.ours));
+        assert!(
+            same && op == Some(("strike".to_string(), struck.len() as f64)),
+            "moves into 188 {on:?}; operation {op:?}\n{}",
+            m.acts_said()
+        );
+    }
+
+    /// F40 (b) (w20b: at day 7.2, the strike on 763 still running, a front on 763, an
+    /// offensive on 188 and an execute went to Armee Nord): the guard refuses every army-wide
+    /// order to an army whose divisions strike, whoever sends it.
+    #[test]
+    fn f40_no_army_wide_order_reaches_an_army_whose_divisions_strike() {
+        let mut m = w19b_struck();
+        let before = m.tools.acts.borrow().len();
+        for (tool, args) in [
+            (
+                "hoi4_army_front",
+                json!({"army": "Armee Nord", "state_id": 763}),
+            ),
+            (
+                "hoi4_army_offensive",
+                json!({"army": "Armee Nord", "state_id": 188}),
+            ),
+            (
+                "hoi4_army_plan",
+                json!({"army": "Armee Nord", "execute": true}),
+            ),
+        ] {
+            let (ok, why) = m.state.act(&m.tools, "lease", tool, args, "of").unwrap();
+            assert!(
+                !ok && why.contains("detachment_in_force"),
+                "{tool}: {ok} {why}"
+            );
+        }
+        assert_eq!(m.tools.acts.borrow().len(), before);
+    }
+
     /// F38 (a) (w19b I0005 at H+22: "strike on 6332 (9.0 enemy counted, 18 needed; ...
     /// committed 12) (default): " failed with nothing after it): the enemy counted fell from 10
     /// to 9 and the strike was decided again; nothing was left to give and the failure carried
@@ -4842,7 +5307,8 @@ mod gate {
     /// offensive on 188 and a plan for Armee Nord, and the 12 strike divisions went into plan
     /// orders 71 and 73 and stood on the border of state 5 until day 6): a running strike is
     /// never overridden: no army-wide order for the army whose divisions strike, its strike
-    /// divisions stay detached, and 188 is struck on its own by divisions in no strike.
+    /// divisions stay detached, and 188 is struck on its own by divisions in no strike, or held
+    /// with a wake when none can be given (F40 b: 188 is reached only through 763).
     #[test]
     fn f38_a_running_strike_is_never_overridden_when_the_group_grows() {
         let mut m = w19b_struck();
@@ -4908,8 +5374,8 @@ mod gate {
                 && army_wide.is_empty()
                 && reused.is_empty()
                 && kept == struck.len()
-                && !on_188.is_empty()
-                && !woke,
+                // F40 (b): 188 is reached only through 763: it is held, the player woken
+                && woke,
             "army-wide {army_wide:?}; strike divisions sent to 188 {reused:?}; detached {kept} of {}; \
              strike on 188 {on_188:?}; force wake {woke}\n{}",
             struck.len(),
