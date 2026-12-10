@@ -170,7 +170,10 @@ pub(super) fn lookup(dir: &Path, keys: &[&str]) -> HashMap<String, String> {
 /// The cleaned English text of every key in `keys`, in one pass over every localisation file
 /// (subfolders such as `replace` included; a later `replace` entry wins, as in the game). For
 /// many keys at once (the interface search), where `lookup` would scan once per key.
-pub(super) fn table(dir: &Path, keys: &std::collections::HashSet<String>) -> HashMap<String, String> {
+pub(super) fn table(
+    dir: &Path,
+    keys: &std::collections::HashSet<String>,
+) -> HashMap<String, String> {
     fn walk(dir: &Path, out: &mut Vec<std::path::PathBuf>, depth: u32) {
         let Ok(entries) = std::fs::read_dir(dir) else {
             return;

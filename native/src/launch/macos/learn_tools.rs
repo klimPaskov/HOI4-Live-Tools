@@ -354,9 +354,8 @@ pub(super) fn inspect(process: &dyn Process, args: &Map<String, Value>) -> Resul
             ));
         }
         let (index, dir) = index(process)?;
-        let texts = crate::script::cached(&dir, "learn_gui_loc", |d| {
-            loc::table(d, &index.text_keys())
-        });
+        let texts =
+            crate::script::cached(&dir, "learn_gui_loc", |d| loc::table(d, &index.text_keys()));
         let max = opt_int(args, "max", 20, 3000, 40)? as usize;
         return Ok(index.search(q, &texts, max));
     }
@@ -689,20 +688,30 @@ pub(super) fn act(
         ));
     }
     let key = match action {
-        "key" => Some(parse_key(need_str(args, "key", "\"ctrl+f\" or \"escape\"")?)?),
+        "key" => Some(parse_key(need_str(
+            args,
+            "key",
+            "\"ctrl+f\" or \"escape\"",
+        )?)?),
         _ if args.contains_key("key") => {
-            return Err(Error::new("invalid_arguments", "key is only for action key"))
+            return Err(Error::new(
+                "invalid_arguments",
+                "key is only for action key",
+            ))
         }
         _ => None,
     };
     let typed = match action {
         "type" => Some(text_codes(
-            args.get("text")
-                .and_then(Value::as_str)
-                .ok_or_else(|| Error::new("invalid_arguments", "text is required for action type"))?,
+            args.get("text").and_then(Value::as_str).ok_or_else(|| {
+                Error::new("invalid_arguments", "text is required for action type")
+            })?,
         )?),
         _ if args.contains_key("text") => {
-            return Err(Error::new("invalid_arguments", "text is only for action type"))
+            return Err(Error::new(
+                "invalid_arguments",
+                "text is only for action type",
+            ))
         }
         _ => None,
     };
@@ -820,8 +829,15 @@ pub(super) fn act(
                     super::screenmap::GROUND
                 };
                 let (x, z) = resolved.point;
-                let p = read(process, |r, i| super::screenmap::to_screen_at(r, i, x, h, z))?
-                    .ok_or_else(|| Error::new("target_not_on_screen", "drag_to lies behind the camera: aim at a source near it"))?;
+                let p = read(process, |r, i| {
+                    super::screenmap::to_screen_at(r, i, x, h, z)
+                })?
+                .ok_or_else(|| {
+                    Error::new(
+                        "target_not_on_screen",
+                        "drag_to lies behind the camera: aim at a source near it",
+                    )
+                })?;
                 if let Some(why) = maptarget::blocked(p, &before) {
                     return Err(Error::new("target_covered", format!("drag_to: {why}")));
                 }
@@ -856,7 +872,12 @@ pub(super) fn act(
         }
         let point = planned.as_ref().map(|p| (p.x, p.y));
         let at = |what: &str| {
-            point.ok_or_else(|| Error::new("invalid_arguments", format!("{what} needs a widget or target")))
+            point.ok_or_else(|| {
+                Error::new(
+                    "invalid_arguments",
+                    format!("{what} needs a widget or target"),
+                )
+            })
         };
         match action {
             "key" => {
@@ -1309,7 +1330,14 @@ pub(super) fn skill_run(
         }
     });
     let recorded = store.record_run(name, ok, error.as_deref(), &now, unix())?;
-    Ok(skill_answer(name, ok, error.as_deref(), done, checks, &recorded))
+    Ok(skill_answer(
+        name,
+        ok,
+        error.as_deref(),
+        done,
+        checks,
+        &recorded,
+    ))
 }
 
 /// The answer of a skill run, with the terminal receipt the plan executor reads
@@ -1586,7 +1614,14 @@ mod tests {
         let ok = skill_answer("buy_water", true, None, vec![], vec![], &s);
         assert_eq!(ok["receipt"]["status"], "Verified");
         assert_eq!(ok["validated"], true);
-        let bad = skill_answer("buy_water", false, Some("a verify check did not pass"), vec![], vec![], &s);
+        let bad = skill_answer(
+            "buy_water",
+            false,
+            Some("a verify check did not pass"),
+            vec![],
+            vec![],
+            &s,
+        );
         assert_eq!(bad["receipt"]["status"], "Diverged");
         assert_eq!(bad["receipt"]["detail"]["refused"], "verify_failed");
     }

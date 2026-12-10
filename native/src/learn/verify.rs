@@ -60,7 +60,10 @@ impl Probe {
         if set.iter().filter(|b| **b).count() > 1 {
             return Some("verify: give at most one of expect, contains, direction".into());
         }
-        if !matches!(self.direction.as_deref(), None | Some("up" | "down" | "any")) {
+        if !matches!(
+            self.direction.as_deref(),
+            None | Some("up" | "down" | "any")
+        ) {
             return Some("verify.direction: up, down or any".into());
         }
         None
@@ -131,8 +134,14 @@ pub fn judge(p: &Probe, before: Option<&Value>, after: Option<&Value>) -> (bool,
     }
     let num = |v: Option<&Value>| v.and_then(Value::as_f64);
     match p.direction.as_deref() {
-        Some("up") => (matches!((num(before), num(Some(after))), (Some(b), Some(a)) if a > b), false),
-        Some("down") => (matches!((num(before), num(Some(after))), (Some(b), Some(a)) if a < b), false),
+        Some("up") => (
+            matches!((num(before), num(Some(after))), (Some(b), Some(a)) if a > b),
+            false,
+        ),
+        Some("down") => (
+            matches!((num(before), num(Some(after))), (Some(b), Some(a)) if a < b),
+            false,
+        ),
         _ => (before.is_none_or(|b| !equal(b, after)), false),
     }
 }
@@ -228,14 +237,15 @@ pub fn act_verified(
     }
     let before: Vec<Option<Value>> = probes
         .iter()
-        .map(|p| {
-            read(&p.tool, &Value::Object(p.args.clone())).map(|v| value_at(&v, &p.path))
-        })
+        .map(|p| read(&p.tool, &Value::Object(p.args.clone())).map(|v| value_at(&v, &p.path)))
         .collect::<crate::error::Result<_>>()
         .map_err(|e| {
             crate::error::Error::new(
                 "verify_read_failed",
-                format!("a verify read failed before any input: {} {}", e.code, e.message),
+                format!(
+                    "a verify read failed before any input: {} {}",
+                    e.code, e.message
+                ),
             )
         })?;
     let mut plain = args.clone();
@@ -268,19 +278,40 @@ mod tests {
         let read = json!({"political_power": 120.5, "ideas": [{"name": "caps_trade", "days": 30}],
             "law": "War Economy"});
         assert_eq!(value_at(&read, "ideas.caps_trade.days"), Some(json!(30)));
-        let p = probe(json!({"tool": "hoi4_country_status", "path": "political_power", "direction": "down"}));
-        assert_eq!(judge(&p, Some(&json!(145.5)), Some(&json!(120.5))), (true, false));
-        assert_eq!(judge(&p, Some(&json!(100)), Some(&json!(120.5))).0, false);
-        let p = probe(json!({"tool": "hoi4_country_status", "path": "law", "expect": "war economy"}));
-        assert_eq!(judge(&p, Some(&json!("Partial Mobilisation")), Some(&json!("War Economy"))), (true, false));
-        assert_eq!(judge(&p, Some(&json!("War Economy")), Some(&json!("War Economy"))), (true, true));
-        let p = probe(json!({"tool": "hoi4_ui_inspect", "path": "windows.caps_window.id", "contains": "caps"}));
+        let p = probe(
+            json!({"tool": "hoi4_country_status", "path": "political_power", "direction": "down"}),
+        );
+        assert_eq!(
+            judge(&p, Some(&json!(145.5)), Some(&json!(120.5))),
+            (true, false)
+        );
+        assert!(!judge(&p, Some(&json!(100)), Some(&json!(120.5))).0);
+        let p =
+            probe(json!({"tool": "hoi4_country_status", "path": "law", "expect": "war economy"}));
+        assert_eq!(
+            judge(
+                &p,
+                Some(&json!("Partial Mobilisation")),
+                Some(&json!("War Economy"))
+            ),
+            (true, false)
+        );
+        assert_eq!(
+            judge(&p, Some(&json!("War Economy")), Some(&json!("War Economy"))),
+            (true, true)
+        );
+        let p = probe(
+            json!({"tool": "hoi4_ui_inspect", "path": "windows.caps_window.id", "contains": "caps"}),
+        );
         assert!(judge(&p, None, Some(&json!("caps_window"))).0);
         // no expectation: the value changed or appeared
         let p = probe(json!({"tool": "hoi4_decisions_list", "path": "active.0"}));
         assert!(judge(&p, None, Some(&json!("x"))).0);
         assert!(!judge(&p, Some(&json!("x")), Some(&json!("x"))).0);
-        assert!(!judge(&p, Some(&json!("x")), None).0, "a vanished value is no proof");
+        assert!(
+            !judge(&p, Some(&json!("x")), None).0,
+            "a vanished value is no proof"
+        );
     }
 
     #[test]
@@ -290,12 +321,21 @@ mod tests {
         let r = report(&p, None, Some(&read));
         assert_eq!(r["passed"], false);
         assert_eq!(r["path_missing"], true);
-        assert!(r["paths_near"].as_array().unwrap().contains(&json!("political_power")));
-        assert!(probe(json!({"tool": "hoi4_console", "path": "x"})).problem().is_some());
-        assert!(probe(json!({"tool": "hoi4_ui_act", "path": "x"})).problem().is_some());
-        assert!(probe(json!({"tool": "hoi4_states", "path": "x", "expect": 1, "direction": "up"}))
+        assert!(r["paths_near"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("political_power")));
+        assert!(probe(json!({"tool": "hoi4_console", "path": "x"}))
             .problem()
             .is_some());
+        assert!(probe(json!({"tool": "hoi4_ui_act", "path": "x"}))
+            .problem()
+            .is_some());
+        assert!(
+            probe(json!({"tool": "hoi4_states", "path": "x", "expect": 1, "direction": "up"}))
+                .problem()
+                .is_some()
+        );
         assert!(probe(json!({"tool": "hoi4_states", "args": {"state_ids": [64]}, "path": "states.64.owner", "expect": "GER"}))
             .problem()
             .is_none());
@@ -336,7 +376,9 @@ mod tests {
         let never = |_: &Value| -> crate::error::Result<Value> { panic!("no input") };
         let not_read = |t: &str| t != "hoi4_army_move";
         assert_eq!(
-            act_verified(&bad, &not_read, &read, &never).unwrap_err().code,
+            act_verified(&bad, &not_read, &read, &never)
+                .unwrap_err()
+                .code,
             "invalid_arguments"
         );
     }

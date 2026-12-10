@@ -108,7 +108,6 @@ mod journal;
 mod kit;
 mod leader_act;
 mod learn_tools;
-mod maptarget;
 #[cfg(test)]
 mod live_designer;
 #[cfg(test)]
@@ -122,6 +121,7 @@ mod live_reads_navalair;
 mod loc;
 mod mapdata;
 mod mapmode;
+mod maptarget;
 mod menu_guard;
 mod mgmt;
 mod mio_act;

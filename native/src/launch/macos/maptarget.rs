@@ -67,7 +67,12 @@ pub(super) fn parse(v: &Value) -> Result<(Target, bool)> {
     let unit = match o.get("unit") {
         None => false,
         Some(Value::Bool(b)) => *b,
-        Some(_) => return Err(Error::new("invalid_arguments", "target.unit: true or false")),
+        Some(_) => {
+            return Err(Error::new(
+                "invalid_arguments",
+                "target.unit: true or false",
+            ))
+        }
     };
     if let Some(k) = o.keys().find(|k| {
         !matches!(
@@ -123,10 +128,11 @@ pub(super) fn resolve(t: Target, m: &MapFacts<'_>) -> Result<Resolved> {
     let missing = |what: String| Error::new("invalid_target", what);
     match t {
         Target::Province(p) => {
-            let point = *m
-                .positions
-                .get(&p)
-                .ok_or_else(|| missing(format!("Province {p} has no map position in the loaded map files")))?;
+            let point = *m.positions.get(&p).ok_or_else(|| {
+                missing(format!(
+                    "Province {p} has no map position in the loaded map files"
+                ))
+            })?;
             Ok(Resolved {
                 target: t,
                 province: Some(p),
@@ -165,10 +171,11 @@ pub(super) fn resolve(t: Target, m: &MapFacts<'_>) -> Result<Resolved> {
             })
         }
         Target::AirBase(s) => {
-            let point = *m
-                .air_bases
-                .get(&s)
-                .ok_or_else(|| missing(format!("State {s} has no air base position in map/buildings.txt")))?;
+            let point = *m.air_bases.get(&s).ok_or_else(|| {
+                missing(format!(
+                    "State {s} has no air base position in map/buildings.txt"
+                ))
+            })?;
             Ok(Resolved {
                 target: t,
                 province: None,
@@ -189,11 +196,10 @@ pub(super) fn blocked(point: (f64, f64), windows: &[Window]) -> Option<String> {
             point.0, point.1
         ));
     }
-    windows
-        .iter()
-        .filter(|w| w.visible)
-        .find_map(|w| {
-            w.widgets.iter().find(|x| {
+    windows.iter().filter(|w| w.visible).find_map(|w| {
+        w.widgets
+            .iter()
+            .find(|x| {
                 x.shown
                     && x.at.is_some_and(|[ax, ay, aw, ah]| {
                         aw > 0
@@ -202,8 +208,13 @@ pub(super) fn blocked(point: (f64, f64), windows: &[Window]) -> Option<String> {
                             && (ay as f64..(ay + ah) as f64).contains(&point.1)
                     })
             })
-            .map(|x| format!("the point ({:.0}, {:.0}) lies under {} of the open window {}", point.0, point.1, x.id, w.id))
-        })
+            .map(|x| {
+                format!(
+                    "the point ({:.0}, {:.0}) lies under {} of the open window {}",
+                    point.0, point.1, x.id, w.id
+                )
+            })
+    })
 }
 
 fn facts_dir(process: &dyn Process) -> Result<std::path::PathBuf> {
@@ -244,7 +255,9 @@ pub(super) fn locate(process: &dyn Process, t: Target) -> Result<(Resolved, std:
 
 fn inside(p: Option<(f64, f64)>) -> bool {
     let (x0, y0, x1, y1) = MAP_AREA;
-    p.is_some_and(|(x, y)| (x0 + 80.0..x1 - 80.0).contains(&x) && (y0 + 60.0..y1 - 60.0).contains(&y))
+    p.is_some_and(|(x, y)| {
+        (x0 + 80.0..x1 - 80.0).contains(&x) && (y0 + 60.0..y1 - 60.0).contains(&y)
+    })
 }
 
 /// Bring the target on screen with ordinary input and give its screen point: where it is already
@@ -265,7 +278,11 @@ pub(super) fn aim(
         screenmap::GROUND
     };
     let (x, z) = r.point;
-    let project = || read(process, |rd, i| screenmap::to_screen_at(rd, i, x, height, z));
+    let project = || {
+        read(process, |rd, i| {
+            screenmap::to_screen_at(rd, i, x, height, z)
+        })
+    };
     if let at @ Some(_) = project()? {
         if inside(at) {
             return Ok(at.unwrap());
@@ -305,7 +322,10 @@ pub(super) fn aim(
     }
     Err(Error::new(
         "target_not_on_screen",
-        format!("{:?} could not be brought into the open map (Find and 24 arrow taps)", r.target),
+        format!(
+            "{:?} could not be brought into the open map (Find and 24 arrow taps)",
+            r.target
+        ),
     ))
 }
 
@@ -320,12 +340,13 @@ mod tests {
     use super::*;
     use crate::learn::uitree::Widget;
 
-    fn facts() -> (
+    type Facts = (
         HashMap<i32, (f64, f64)>,
         HashMap<i32, i32>,
         HashMap<i32, i32>,
         HashMap<i32, (f64, f64)>,
-    ) {
+    );
+    fn facts() -> Facts {
         // state 64: provinces 1 (west), 2 (centre), 3 (east); sea zone 9 in region 200 with 1
         let positions = HashMap::from([
             (1, (0.0, 0.0)),
@@ -341,11 +362,26 @@ mod tests {
 
     #[test]
     fn targets_parse_by_one_id_and_resolve_from_the_map_files() {
-        assert_eq!(parse(&json!({"province": 6583})).unwrap(), (Target::Province(6583), false));
-        assert_eq!(parse(&json!({"state": 64, "unit": true})).unwrap(), (Target::State(64), true));
-        assert_eq!(parse(&json!({"sea_zone": 200})).unwrap().0, Target::Region(200));
-        assert!(parse(&json!({"province": 1, "state": 2})).is_err(), "one id only");
-        assert!(parse(&json!({"x": 100, "y": 200})).is_err(), "no screen coordinates");
+        assert_eq!(
+            parse(&json!({"province": 6583})).unwrap(),
+            (Target::Province(6583), false)
+        );
+        assert_eq!(
+            parse(&json!({"state": 64, "unit": true})).unwrap(),
+            (Target::State(64), true)
+        );
+        assert_eq!(
+            parse(&json!({"sea_zone": 200})).unwrap().0,
+            Target::Region(200)
+        );
+        assert!(
+            parse(&json!({"province": 1, "state": 2})).is_err(),
+            "one id only"
+        );
+        assert!(
+            parse(&json!({"x": 100, "y": 200})).is_err(),
+            "no screen coordinates"
+        );
         assert!(parse(&json!({"state": 0})).is_err());
         let (p, s, r, b) = facts();
         let m = MapFacts {
@@ -355,15 +391,28 @@ mod tests {
             air_bases: &b,
         };
         let st = resolve(Target::State(64), &m).unwrap();
-        assert_eq!((st.province, st.state, st.point), (Some(2), Some(64), (10.0, 0.0)), "the province nearest the state's centre");
+        assert_eq!(
+            (st.province, st.state, st.point),
+            (Some(2), Some(64), (10.0, 0.0)),
+            "the province nearest the state's centre"
+        );
         let sea = resolve(Target::Province(9), &m).unwrap();
-        assert_eq!(sea.state, None, "a sea zone has no state: panned to, not found");
+        assert_eq!(
+            sea.state, None,
+            "a sea zone has no state: panned to, not found"
+        );
         let reg = resolve(Target::Region(200), &m).unwrap();
         assert!(matches!(reg.province, Some(1) | Some(9)));
         let base = resolve(Target::AirBase(64), &m).unwrap();
         assert_eq!(base.point, (11.0, 1.0));
-        assert_eq!(resolve(Target::Province(77), &m).unwrap_err().code, "invalid_target");
-        assert_eq!(resolve(Target::AirBase(65), &m).unwrap_err().code, "invalid_target");
+        assert_eq!(
+            resolve(Target::Province(77), &m).unwrap_err().code,
+            "invalid_target"
+        );
+        assert_eq!(
+            resolve(Target::AirBase(65), &m).unwrap_err().code,
+            "invalid_target"
+        );
     }
 
     #[test]
@@ -383,9 +432,13 @@ mod tests {
                 script: None,
             }],
         };
-        assert!(blocked((300.0, 400.0), &[w.clone()]).unwrap().contains("production_window/bg"));
-        assert!(blocked((1000.0, 400.0), &[w.clone()]).is_none());
-        assert!(blocked((1000.0, 1070.0), &[w.clone()]).unwrap().contains("outside"));
+        assert!(blocked((300.0, 400.0), std::slice::from_ref(&w))
+            .unwrap()
+            .contains("production_window/bg"));
+        assert!(blocked((1000.0, 400.0), std::slice::from_ref(&w)).is_none());
+        assert!(blocked((1000.0, 1070.0), std::slice::from_ref(&w))
+            .unwrap()
+            .contains("outside"));
         let mut closed = w;
         closed.visible = false;
         assert!(blocked((300.0, 400.0), &[closed]).is_none());

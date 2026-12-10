@@ -628,17 +628,27 @@ mod tests {
         // seat G: a skill without a proof is not kept; console and test tools are never steps
         let mut s = skill();
         s.verify.clear();
-        assert!(s.validate().unwrap_err().message.contains("at least one proof"));
-        for tool in ["hoi4_console", "hoi4_eval_effect", "hoi4_fire_event", "hoi4_screenshot"] {
+        assert!(s
+            .validate()
+            .unwrap_err()
+            .message
+            .contains("at least one proof"));
+        for tool in [
+            "hoi4_console",
+            "hoi4_eval_effect",
+            "hoi4_fire_event",
+            "hoi4_screenshot",
+        ] {
             let mut s = skill();
             s.steps[0].tool = tool.into();
             assert!(s.validate().is_err(), "{tool} is no skill step");
         }
         // a read check with arguments and an expected value
         let mut s = skill();
-        s.verify[0] = serde_json::from_value(json!({"check": "read_changes", "tool": "hoi4_states",
+        s.verify[0] =
+            serde_json::from_value(json!({"check": "read_changes", "tool": "hoi4_states",
             "args": {"state_ids": [64]}, "path": "states.64.owner", "expect": "GER"}))
-        .unwrap();
+            .unwrap();
         s.validate().unwrap();
         s.verify[0].tool = Some("hoi4_ui_act".into());
         assert!(s.validate().unwrap_err().message.contains("read tool"));

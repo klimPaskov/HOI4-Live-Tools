@@ -264,7 +264,9 @@ impl GuiIndex {
     /// Add the bindings of one `keybinds/*.txt` file (`action = { primary = "s" secondary = ... }`).
     pub fn add_keybinds(&mut self, source: &str) {
         for top in script::parse(source) {
-            let Val::Block(fields) = &top.val else { continue };
+            let Val::Block(fields) = &top.val else {
+                continue;
+            };
             let keys: Vec<String> = ["primary", "secondary"]
                 .iter()
                 .filter_map(|k| text(fields, k))
@@ -319,9 +321,9 @@ impl GuiIndex {
                 })
                 .collect();
             found.sort_by(|a, b| a.0.cmp(b.0));
-            found.first().map(|((w, n), e)| {
-                json!({"button": format!("{w}/{n}"), "shortcut": e.shortcut})
-            })
+            found
+                .first()
+                .map(|((w, n), e)| json!({"button": format!("{w}/{n}"), "shortcut": e.shortcut}))
         };
         let mut hits: Vec<(u8, Value)> = Vec::new();
         let mut keys: Vec<&(String, String)> = self.by_window.keys().collect();
@@ -348,7 +350,8 @@ impl GuiIndex {
             } else {
                 2
             };
-            let mut hit = json!({"window": window, "element": name, "kind": e.kind, "file": e.file});
+            let mut hit =
+                json!({"window": window, "element": name, "kind": e.kind, "file": e.file});
             if let Some(t) = tip {
                 hit["tooltip"] = json!(t.chars().take(200).collect::<String>());
             }
@@ -380,12 +383,19 @@ impl GuiIndex {
                 "{} {} {}",
                 g.name,
                 g.window_name,
-                effects.iter().map(|e| e.as_str()).collect::<Vec<_>>().join(" ")
+                effects
+                    .iter()
+                    .map(|e| e.as_str())
+                    .collect::<Vec<_>>()
+                    .join(" ")
             );
             if all(&hay) {
-                hits.push((0, json!({"scripted_gui": g.name, "window": g.window_name,
+                hits.push((
+                    0,
+                    json!({"scripted_gui": g.name, "window": g.window_name,
                     "context": g.context_type, "parent": g.parent,
-                    "buttons": g.buttons.keys().collect::<std::collections::BTreeSet<_>>()})));
+                    "buttons": g.buttons.keys().collect::<std::collections::BTreeSet<_>>()}),
+                ));
             }
         }
         let bindings: Vec<Value> = self
@@ -600,10 +610,15 @@ mod tests {
                 buttonType = { name = "caps_window_button" shortcut = "alt+c" pdx_tooltip = "CAPS_OPEN_TT" } } }"#,
             "interface/topbar.gui",
         );
-        i.add_keybinds("railway_guns_select_half = { primary = \"s\" }\nresearch_open = { primary = \"w\" }");
+        i.add_keybinds(
+            "railway_guns_select_half = { primary = \"s\" }\nresearch_open = { primary = \"w\" }",
+        );
         let loc = HashMap::from([
             ("CAPS_BUY_TT".to_string(), "Buy Water for caps".to_string()),
-            ("CAPS_OPEN_TT".to_string(), "Open the caps trade".to_string()),
+            (
+                "CAPS_OPEN_TT".to_string(),
+                "Open the caps trade".to_string(),
+            ),
         ]);
         assert!(i.text_keys().contains("CAPS_BUY_TT"));
         // by the localised tooltip, not the element name
@@ -613,11 +628,20 @@ mod tests {
         assert_eq!(r["hits"][0]["effect"], "buy_button_click");
         // the window itself, with the button and shortcut that open it
         let r = i.search("caps window", &loc, 50);
-        let win = r["hits"].as_array().unwrap().iter().find(|h| h["element"] == "caps_window").unwrap();
+        let win = r["hits"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|h| h["element"] == "caps_window")
+            .unwrap();
         assert_eq!(win["opened_by"]["button"], "topbar/caps_window_button");
         assert_eq!(win["opened_by"]["shortcut"], "alt+c");
         // the scripted interface and the keybinds
-        assert!(r["hits"].as_array().unwrap().iter().any(|h| h["scripted_gui"] == "caps_panel" && h["buttons"].is_array()));
+        assert!(r["hits"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|h| h["scripted_gui"] == "caps_panel" && h["buttons"].is_array()));
         let r = i.search("railway gun", &loc, 10);
         assert_eq!(r["keybinds"][0]["action"], "railway_guns_select_half");
         assert_eq!(r["keybinds"][0]["keys"][0], "s");
