@@ -188,7 +188,49 @@ def step_analytics(run, out):
     except Exception as ex:  # the post-mortem records the failure and goes on
         return {"ok": False, "error": f"{type(ex).__name__}: {ex}"}
     keep = {k: v for k, v in (rep or {}).items() if isinstance(v, (int, float, str)) or k in ("files", "counts")}
+    keep["icg"] = step_icg(db, out)
     return dict({"ok": True, "store": db}, **keep)
+
+
+def step_icg(db, out):
+    """The run's own military and naval IC per day in the IC Graphs collector format (out/icgraphs.txt), so the
+    run opens in IC Graphs and compares with other runs; {"lines", "days"} or the reason it was not written."""
+    try:
+        from ..analytics import open_store
+        from ..analytics.importers import icgraphs
+        conn = open_store(db, role="analyst")
+        try:
+            sess = conn.execute("SELECT id FROM session ORDER BY id DESC LIMIT 1").fetchone()
+            if not sess:
+                return {"skipped": "no session"}
+            rep = icgraphs.export_output(conn, os.path.join(out, "icgraphs.txt"), sess[0])
+        finally:
+            conn.close()
+    except Exception as ex:  # recorded, never fatal
+        return {"error": f"{type(ex).__name__}: {ex}"}
+    days = set()
+    with open(os.path.join(out, "icgraphs.txt"), encoding="utf-8") as fh:
+        for line in fh:
+            days.add(" ".join(line.split()[1:4]))    # "3 Jan, 1936"
+    return {"lines": rep["lines"], "days": len(days), "sources": rep["sources"]}
+
+
+def step_behind(run, out, analytics):
+    """Where the run was behind its plan's checkpoints and the AI baseline, from the store step_analytics wrote
+    (hoi4_live/analytics/checkpoints.py): {"behind": rows, "from": {...}, "lines": [...], "series_read": n}."""
+    if not (analytics or {}).get("ok"):
+        return {"skipped": "no analytics store"}
+    try:
+        from ..analytics import checkpoints
+        rep, _pk = checkpoints.run_report(run, analytics["store"])
+    except Exception as ex:  # recorded, never fatal
+        return {"error": f"{type(ex).__name__}: {ex}"}
+    checkpoints.note_read(run, "postmortem", rep)
+    return {"first": rep["first"], "last": rep["last"], "series_read": rep["series_read"],
+            "targets_due": sum(1 for r in rep["rows"] if r["status"] != "after_run"),
+            "behind": [{k: r[k] for k in ("date", "metric", "source", "want", "have", "at", "gap")}
+                       for r in rep["behind"]],
+            "from": rep["from"], "lines": checkpoints.lines(rep)}
 
 
 # ------------------------------------------------------------------------------------- how the run ended
@@ -469,6 +511,9 @@ def render(run, res):
                      + (f"; below 0 first on {w['first_below_zero']}" if w['first_below_zero'] else "") + ")")
     if not res.get("war_value"):
         lines.append("- no war with contact in the run")
+    beh = res.get("behind") or {}
+    lines += ["", "## Behind the plan and the AI baseline (own series from the analytics store)", ""]
+    lines += beh.get("lines") or [f"- not measured: {beh.get('skipped') or beh.get('error') or 'no target due'}"]
     lines += ["", f"## Lessons: {len(le['admitted'])} admitted, {len(le['refused'])} closes refused", ""]
     for a in le["admitted"]:
         lines.append(f"- admitted {a['lesson']} ({a['outcome']}, {a['confidence']}) from {a['issue']}")
@@ -493,8 +538,10 @@ def run_postmortem(run, out, base_plan=None, script=None):
     res["end"] = end_cause(run)
     res["findings"] = findings(run, events, res["end"])
     res["war_value"] = war_values(out, run)
+    res["behind"] = step_behind(run, out, res["analytics"])
     with open(os.path.join(out, "FINDINGS.json"), "w", encoding="utf-8") as fh:
-        json.dump({"end": res["end"], "findings": res["findings"], "war_value": res["war_value"]}, fh,
+        json.dump({"end": res["end"], "findings": res["findings"], "war_value": res["war_value"],
+                   "behind": res["behind"]}, fh,
                   ensure_ascii=False, indent=1)
     with open(os.path.join(out, "FAULTS.json"), "w", encoding="utf-8") as fh:
         json.dump(res["faults"], fh, ensure_ascii=False, indent=1)
