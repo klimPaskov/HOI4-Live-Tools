@@ -2032,7 +2032,10 @@ pub(super) fn reachable(
 ) -> HashMap<String, Vec<String>> {
     let mut out: HashMap<String, Vec<String>> = HashMap::new();
     if let Some(rows) = reach["armies"].as_array() {
-        for r in rows {
+        // `land_route` false: no division walks there; `(unassigned)`: no army to order them
+        for r in rows.iter().filter(|r| {
+            r["land_route"] != json!(false) && r["army"].as_str() != Some("(unassigned)")
+        }) {
             let ids: Vec<String> = r["division_ids"]
                 .as_array()
                 .into_iter()
@@ -2058,6 +2061,107 @@ pub(super) fn reachable(
         }
     }
     out
+}
+
+/// F36: the row of state `target` in a `hoi4_reach` answer (`states[]` by `state_id`; an answer
+/// that carries `armies` itself is that row); Null when the read did not answer for it. Pure.
+pub(super) fn reach_row(read: &Value, target: i64) -> Value {
+    if read["armies"].is_array() {
+        return read.clone();
+    }
+    read["states"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .find(|r| r["state_id"].as_i64() == Some(target))
+        .cloned()
+        .unwrap_or(Value::Null)
+}
+
+/// F36 THE HOLDING SHARE IS A JUDGEMENT (coordinator 9, 02:34): how many of `army`'s divisions
+/// stay on its front when it gives a strike on `group`. Its front faces the enemy counted
+/// (`hoi4_wars` enemy_held_adjacent_states[].enemy_divisions) on the hostile states bordering the
+/// own states its divisions stand in (the group itself is the strike's enemy, not the front's);
+/// it keeps that count times `obliged.hold_ratio` (default 1: one of ours per enemy division),
+/// at least a screen of `obliged.screen_per_state` (default 1) per own state it holds on a
+/// hostile border, at most all it has. A plan's `obliged.holding_share` (0..1) overrides it.
+/// Returns the count kept and the rule with its numbers. Pure.
+pub(super) fn army_keeps(
+    plan: &Value,
+    wars: &Value,
+    supply: &Value,
+    army: &str,
+    group: &[i64],
+) -> (usize, String) {
+    let mine: Vec<&Value> = supply["divisions"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|d| d["army"].as_str() == Some(army))
+        .collect();
+    let n = mine.len();
+    if let Some(h) = plan["obliged"]["holding_share"]
+        .as_f64()
+        .filter(|h| h.is_finite() && (0.0..=1.0).contains(h))
+    {
+        let keep = ((n as f64 * h).ceil() as usize).min(n);
+        return (
+            keep,
+            format!("{army} keeps {keep} of {n} (the plan's holding_share {h})"),
+        );
+    }
+    let stands: std::collections::BTreeSet<i64> =
+        mine.iter().filter_map(|d| d["state_id"].as_i64()).collect();
+    let mut faced = 0.0;
+    let mut facing: Vec<i64> = Vec::new();
+    let mut border: std::collections::BTreeSet<i64> = std::collections::BTreeSet::new();
+    for row in wars["enemy_held_adjacent_states"]
+        .as_array()
+        .into_iter()
+        .flatten()
+    {
+        let Some(s) = row["state_id"].as_i64() else {
+            continue;
+        };
+        if group.contains(&s) {
+            continue;
+        }
+        let touching: Vec<i64> = row["adjacent_own_states"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_i64)
+            .filter(|o| stands.contains(o))
+            .collect();
+        if touching.is_empty() {
+            continue;
+        }
+        border.extend(touching);
+        facing.push(s);
+        faced += row["enemy_divisions"]
+            .as_f64()
+            .filter(|e| e.is_finite())
+            .unwrap_or(0.0)
+            .max(0.0);
+    }
+    let ratio = plan["obliged"]["hold_ratio"]
+        .as_f64()
+        .filter(|r| r.is_finite() && *r >= 0.0)
+        .unwrap_or(1.0);
+    let per = plan["obliged"]["screen_per_state"]
+        .as_f64()
+        .filter(|r| r.is_finite() && *r >= 0.0)
+        .unwrap_or(1.0);
+    let screen = (border.len() as f64 * per).ceil() as usize;
+    let keep = ((faced * ratio).ceil() as usize).max(screen).min(n);
+    (
+        keep,
+        format!(
+            "{army} keeps {keep} of {n}: its front faces {faced:.0} enemy counted on {facing:?} \
+             (hold 1:{ratio} per enemy division, screen {per} per border state of {:?})",
+            border
+        ),
+    )
 }
 
 /// The deepest state of a group: the most steps inside it from its contact (the offensive's

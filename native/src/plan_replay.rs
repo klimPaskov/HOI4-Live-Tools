@@ -4114,13 +4114,17 @@ mod gate {
             .gave_up
             .iter()
             .any(|w| text(&w["reason"]).starts_with("obliged:force:763"));
+        // without a reach read: Armee Nord alone (in state 5 bordering 763); its front faces 13
+        // counted (Danzig 1, Bialystok 4, Plock 1, Gdynia 7) and keeps 13 of its 24
+        let line = m.state.oblige.issued.get(&763).cloned().unwrap_or_default();
         assert!(
-            n >= 12
+            n == 11
                 && nord
+                && line.contains("Armee Nord keeps 13 of 24")
                 && strikes.iter().all(|a| a["province_id"] == json!(6332))
                 && fronts == 0
                 && !woke,
-            "strikes {n} divisions {strikes:?}; fronts/offensives {fronts}; force wake {woke}\n{}",
+            "strikes {n} divisions {strikes:?}; fronts/offensives {fronts}; force wake {woke}\n{line}\n{}",
             m.acts_said()
         );
         m.now += DAY + LIVE_L0D_EVERY;
@@ -4133,6 +4137,131 @@ mod gate {
         assert!(
             again.iter().all(|c| *c == 2),
             "each strike sent {again:?} times"
+        );
+    }
+
+    /// A `hoi4_reach` answer for 763 in the bridge's shape (`states[]` per state): Armee Nord
+    /// (state 5) at distance 1, Armee Mitte (state 66) at 5, Armee Süd without a land route;
+    /// division_ids from the moment's division list.
+    fn reach_763(m: &mut Moment) {
+        let ids = |m: &Moment, a: &str| -> Vec<String> {
+            m.tools
+                .reads
+                .iter()
+                .filter(|(t, q, _)| t == "hoi4_supply" && q["summary"] == json!(false))
+                .flat_map(|(_, _, b)| list(b, "divisions").to_vec())
+                .filter(|d| d["army"] == json!(a))
+                .map(|d| text(&d["id"]).to_string())
+                .collect()
+        };
+        let nord = ids(m, "Armee Nord");
+        let mitte = ids(m, "Armee Mitte");
+        let row = |a: &str, ids: &[String], d: Value| {
+            json!({"army": a, "divisions": ids.len(), "division_ids": ids,
+                "reachable_count": ids.len(), "distance": d, "land_route": !ids.is_empty(),
+                "nearest_division": ids.first(), "unplaced": 0,
+                "path": {"distance": d, "states": [], "provinces": [], "crosses": []}})
+        };
+        m.tools.reads.push((
+            "hoi4_reach".into(),
+            json!({"state_id": 763}),
+            json!({"states": [{"state_id": 763, "own_border_provinces": [6402, 11245],
+                "ports": [], "armies": [row("Armee Nord", &nord, json!(1)),
+                    row("Armee Mitte", &mitte, json!(5)), row("Armee Süd", &[], Value::Null)]}],
+                "elapsed_ms": 3.0}),
+        ));
+    }
+
+    fn strikes_on_763(m: &Moment) -> Vec<(String, Vec<String>)> {
+        m.tools
+            .sent("hoi4_army_move")
+            .into_iter()
+            .filter(|a| a["state_id"] == json!(763) && a["province_id"] == json!(6332))
+            .map(|a| (text(&a["army"]).to_string(), strings(&a, "divisions")))
+            .collect()
+    }
+
+    /// F36 SIZING WITH REACH (coordinator 9, 02:34): with hoi4_reach answering, the strike takes
+    /// its force from every army that can reach, nearest first, each keeping its share, until
+    /// 2:1 against the 10 counted is covered: with the plan's half share 12 from Armee Nord and
+    /// 8 from Armee Mitte; with the judged share Armee Nord keeps 13 (its front faces 13) and
+    /// gives 11, Armee Mitte keeps 7 (Poznan 7) and gives the other 9. No wake, no other army.
+    #[test]
+    fn f36_with_reach_the_strike_takes_every_army_that_can_reach_nearest_first() {
+        for (half, want) in [(true, [12, 8]), (false, [11, 9])] {
+            let (m, _, _) = ticks_filled(
+                W18B,
+                &|m: &mut Moment| {
+                    w18_setup(m);
+                    day(m, W18B, "d1");
+                    reach_763(m);
+                    if half {
+                        m.plan["obliged"]["holding_share"] = json!(0.5);
+                    }
+                },
+                0,
+                LIVE_L0D_EVERY,
+            );
+            let got: Vec<(String, usize)> = strikes_on_763(&m)
+                .into_iter()
+                .map(|(a, d)| (a, d.len()))
+                .collect();
+            let woke = m.state.gave_up.iter().any(|w| {
+                let r = text(&w["reason"]);
+                r.starts_with("obliged:force:763") || r.starts_with("obliged:strike:763")
+            });
+            let line = m.state.oblige.issued.get(&763).cloned().unwrap_or_default();
+            assert!(
+                got == vec![
+                    ("Armee Nord".to_string(), want[0]),
+                    ("Armee Mitte".to_string(), want[1])
+                ] && !woke
+                    && m.tools.sent("hoi4_army_front").is_empty(),
+                "half {half}: {got:?} woke {woke}\n{line}\n{}",
+                m.acts_said()
+            );
+        }
+    }
+
+    /// F36 ESCALATION REPLAYED (coordinator 9, 02:34): a strike whose divisions read neither
+    /// marching nor fighting is sent again once at day 1; still absent at day 2 it escalates
+    /// (level 1: 40 needed against the 10 counted) and the next tick adds the next nearest
+    /// divisions that can reach and were not sent: Armee Mitte's other 8 (Armee Nord has given
+    /// all its front spares).
+    #[test]
+    fn f36_an_absent_strike_escalates_by_the_next_nearest_divisions() {
+        let (mut m, _, _) = ticks_filled(
+            W18B,
+            &|m: &mut Moment| {
+                w18_setup(m);
+                day(m, W18B, "d1");
+                reach_763(m);
+            },
+            0,
+            LIVE_L0D_EVERY,
+        );
+        let first: Vec<String> = strikes_on_763(&m).into_iter().flat_map(|x| x.1).collect();
+        for _ in 0..2 {
+            m.now += DAY + LIVE_L0D_EVERY;
+            m.ticks(0, LIVE_L0D_EVERY);
+        }
+        m.now += LIVE_L0D_EVERY;
+        m.ticks(0, LIVE_L0D_EVERY);
+        let added: Vec<(String, Vec<String>)> = strikes_on_763(&m)
+            .into_iter()
+            .filter(|(_, d)| d.iter().all(|i| !first.contains(i)))
+            .collect();
+        let rows = effect_rows(&m, "Armee Nord:763");
+        assert!(
+            rows.iter().any(|r| r["closed"] == json!("escalated"))
+                && m.state.oblige.escalation.get(&763) == Some(&1)
+                && added.len() == 1
+                && added[0].0 == "Armee Mitte"
+                && added[0].1.len() == 8,
+            "first {} added {added:?} escalation {:?}\nrows {rows:?}\n{}",
+            first.len(),
+            m.state.oblige.escalation.get(&763),
+            m.acts_said()
         );
     }
 

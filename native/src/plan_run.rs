@@ -6019,6 +6019,7 @@ fn soil_step(
                     now + plan_oblige::OBLIGED_HOLD,
                     args,
                     now,
+                    false,
                 );
             }
         }
@@ -6164,8 +6165,9 @@ fn detachment_ids(
 }
 
 /// F36: the named divisions of `army` a strike takes: from those that can reach (`reach`), in
-/// contact first (`province_id` in `contact`), then by their state's distance (`dist`), none
-/// that `taken` names, at most `n`, never past the army's holding share. Pure.
+/// the reach read's order when `ordered` (nearest first), else in contact first (`province_id`
+/// in `contact`), then by their state's distance (`dist`); none that `taken` names, at most
+/// `n`, never past the `keep` its own front holds. Pure.
 #[allow(clippy::too_many_arguments)]
 fn strike_ids(
     supply: &Value,
@@ -6174,29 +6176,38 @@ fn strike_ids(
     contact: &HashSet<i64>,
     dist: &dyn Fn(i64) -> f64,
     n: usize,
-    share: f64,
+    keep: usize,
+    ordered: bool,
     taken: &dyn Fn(&str) -> bool,
 ) -> Vec<String> {
     let all: Vec<&Value> = list(supply, "divisions")
         .iter()
         .filter(|d| text(&d["army"]) == army)
         .collect();
-    let keep = (all.len() as f64 * share).ceil() as usize;
     let away = all.iter().filter(|d| taken(text(&d["id"]))).count();
-    let mut mine: Vec<(bool, f64, String)> = all
+    let mut mine: Vec<(usize, bool, f64, String)> = all
         .iter()
-        .filter(|d| reach.iter().any(|r| r == text(&d["id"])) && !taken(text(&d["id"])))
-        .map(|d| {
+        .filter_map(|d| {
+            let id = text(&d["id"]);
+            let at = reach.iter().position(|r| r == id)?;
+            if taken(id) {
+                return None;
+            }
             let touching = d["province_id"]
                 .as_i64()
                 .is_some_and(|p| contact.contains(&p));
             let far = d["state_id"].as_i64().map_or(f64::MAX, dist);
-            (!touching, far, text(&d["id"]).to_string())
+            Some((if ordered { at } else { 0 }, !touching, far, id.to_string()))
         })
         .collect();
-    mine.sort_by(|x, y| x.0.cmp(&y.0).then(x.1.total_cmp(&y.1)).then(x.2.cmp(&y.2)));
+    mine.sort_by(|x, y| {
+        x.0.cmp(&y.0)
+            .then(x.1.cmp(&y.1))
+            .then(x.2.total_cmp(&y.2))
+            .then(x.3.cmp(&y.3))
+    });
     let give = all.len().saturating_sub(keep).saturating_sub(away).min(n);
-    mine.into_iter().take(give).map(|x| x.2).collect()
+    mine.into_iter().take(give).map(|x| x.3).collect()
 }
 
 /// F29: a province of state `s` from the game's province graph (`hoi4_province_graph`), for a
@@ -6225,6 +6236,7 @@ fn note_detachment(
     until: GameHour,
     order: Value,
     now: GameHour,
+    retake: bool,
 ) {
     let stood: HashMap<&str, i64> = list(supply, "divisions")
         .iter()
@@ -6254,7 +6266,7 @@ fn note_detachment(
         reissued: None,
         province: order["province_id"].as_i64(),
         sent: Vec::new(),
-        retake: held != [to],
+        retake,
     });
 }
 
@@ -6597,8 +6609,11 @@ fn check_effects(
                 .values_mut()
                 .find(|a| a.kind == "strike" && a.states.contains(&to))
             {
-                a.redecide = true;
-                *state.oblige.escalation.entry(to).or_default() += 1;
+                // one escalation per strike, however many of its moves show nothing
+                if !a.redecide {
+                    a.redecide = true;
+                    *state.oblige.escalation.entry(to).or_default() += 1;
+                }
                 again = json!([to]);
             }
         }
@@ -6871,6 +6886,17 @@ fn relieve(
     Ok(choice)
 }
 
+/// F36: what each army's front keeps (`plan_oblige::army_keeps`) said in a hold's wake: the
+/// rule and its numbers in the message and the evidence.
+fn with_holding(wake: &mut Value, rule: &[String]) {
+    if rule.is_empty() {
+        return;
+    }
+    let said = format!("{} Holding: {}", text(&wake["message"]), rule.join("; "));
+    wake["message"] = json!(said);
+    wake["evidence"]["holding"] = json!(rule);
+}
+
 /// F27a: the wake for a lost group our free force cannot retake: one per group and escalation
 /// level (a later, larger hold on the same group is a new decision, not a repeat), with the
 /// numbers the decision needs.
@@ -7062,9 +7088,12 @@ fn retake(
     // F36 FORCE COUNTS ONLY IF IT CAN REACH (w18b: Armee Nord counted 24 against the landing
     // while its front stood along state 5 and 3 of its divisions touched 763): the bridge's
     // reach read when it answers, else the divisions in contact now
-    let reach_read = tools
-        .call("hoi4_reach", &json!({"state_id": target}))
-        .unwrap_or(Value::Null);
+    let reach_read = plan_oblige::reach_row(
+        &tools
+            .call("hoi4_reach", &json!({"state_id": target}))
+            .unwrap_or(Value::Null),
+        target,
+    );
     let near: Vec<i64> = group
         .iter()
         .flat_map(|s| std::iter::once(*s).chain(adj.get(s).into_iter().flatten().copied()))
@@ -7179,6 +7208,8 @@ fn retake(
     // reach covers is attacked by named divisions moved onto its victory point (a player's
     // right-click: they fight their way in from the bordering provinces), the sized force
     // nearest first, each army keeping its holding share; the rest keeps its front
+    // what each army's front keeps (the rule and its numbers), said in every hold's wake
+    let mut hold_rule: Vec<String> = Vec::new();
     if !moves_in && group.len() == 1 {
         let need = plan_oblige::force_needed(plan, counted, level);
         let base = plan_oblige::force_needed(plan, counted, 0);
@@ -7191,6 +7222,41 @@ fn retake(
             + 0.0;
         let reach_total = can_reach.values().map(Vec::len).sum::<usize>() as f64;
         let contact_total = in_contact.values().map(Vec::len).sum::<usize>() as f64;
+        // what each army that can reach may give: its reachable divisions past what its own
+        // front keeps (`plan_oblige::army_keeps`, the rule and its numbers said)
+        let ordered = reach_read["armies"].is_array();
+        let at = r.pos.get(&target).copied();
+        let dist = |st: i64| match (at, r.pos.get(&st)) {
+            (Some((x, z)), Some((u, v))) => (x - u).hypot(z - v),
+            _ => f64::MAX,
+        };
+        let mut holding: Vec<String> = Vec::new();
+        let mut gives: HashMap<String, Vec<String>> = HashMap::new();
+        for (a, ids) in &can_reach {
+            if elsewhere(state, a) || skip(state, a, target, false) {
+                continue;
+            }
+            let taken = |id: &str| {
+                state.oblige.garrison.contains_key(id) || state.oblige.detached.contains_key(id)
+            };
+            let (keep, rule) = plan_oblige::army_keeps(plan, r.wars, &supply, a, &group);
+            let give = strike_ids(
+                &supply,
+                a,
+                ids,
+                &contact_p,
+                &dist,
+                usize::MAX,
+                keep,
+                ordered,
+                &taken,
+            );
+            holding.push(format!("{rule}; gives {}", give.len()));
+            gives.insert(a.clone(), give);
+        }
+        holding.sort();
+        hold_rule.clone_from(&holding);
+        let available = gives.values().map(Vec::len).sum::<usize>() as f64;
         let vp_of = aims
             .get(&target)
             .and_then(|a| a.as_ref())
@@ -7208,7 +7274,7 @@ fn retake(
                         offensive by state instead of a strike onto it"),
                     "evidence": {"state": target, "counted": counted, "needed": need,
                         "can_reach": reach_total, "in_contact": contact_total,
-                        "reach_source": reach_source, "hour": now}}));
+                        "reach_source": reach_source, "holding": holding, "hour": now}}));
             }
         }
         if let (true, Some(vp)) = (reach_total >= base || struck > 0.0, vp_of) {
@@ -7217,24 +7283,25 @@ fn retake(
             let mut sent = 0usize;
             let mut armies: Vec<String> = Vec::new();
             if want > 0 {
-                let at = r.pos.get(&target).copied();
-                let dist = |st: i64| match (at, r.pos.get(&st)) {
-                    (Some((x, z)), Some((u, v))) => (x - u).hypot(z - v),
-                    _ => f64::MAX,
-                };
+                // nearest first: the reach read's distance per army, else its divisions' states
                 let state_of_div: HashMap<&str, i64> = list(&supply, "divisions")
                     .iter()
                     .filter_map(|d| Some((d["id"].as_str()?, d["state_id"].as_i64()?)))
                     .collect();
-                let mut sources: Vec<(f64, String)> = can_reach
+                let mut sources: Vec<(f64, String)> = gives
                     .iter()
-                    .filter(|(a, _)| !elsewhere(state, a) && !skip(state, a, target, false))
+                    .filter(|(_, ids)| !ids.is_empty())
                     .map(|(a, ids)| {
-                        let d = ids
+                        let read = list(&reach_read, "armies")
                             .iter()
-                            .filter_map(|i| state_of_div.get(i.as_str()))
-                            .map(|s| dist(*s))
-                            .fold(f64::MAX, f64::min);
+                            .find(|x| text(&x["army"]) == a.as_str())
+                            .and_then(|x| x["distance"].as_f64());
+                        let d = read.unwrap_or_else(|| {
+                            ids.iter()
+                                .filter_map(|i| state_of_div.get(i.as_str()))
+                                .map(|s| dist(*s))
+                                .fold(f64::MAX, f64::min)
+                        });
                         (d, a.clone())
                     })
                     .collect();
@@ -7243,19 +7310,7 @@ fn retake(
                     if sent >= want {
                         break;
                     }
-                    let ids = strike_ids(
-                        &supply,
-                        &a,
-                        &can_reach[&a],
-                        &contact_p,
-                        &dist,
-                        want - sent,
-                        held_hold,
-                        &|id: &str| {
-                            state.oblige.garrison.contains_key(id)
-                                || state.oblige.detached.contains_key(id)
-                        },
-                    );
+                    let ids: Vec<String> = gives[&a].iter().take(want - sent).cloned().collect();
                     if ids.is_empty() {
                         continue;
                     }
@@ -7274,7 +7329,9 @@ fn retake(
                         for id in &ids {
                             state.oblige.garrison.insert(id.clone(), group.clone());
                         }
-                        note_detachment(state, &supply, &a, &ids, target, &group, now, args, now);
+                        note_detachment(
+                            state, &supply, &a, &ids, target, &group, now, args, now, true,
+                        );
                         sent += ids.len();
                         armies.push(a.clone());
                     }
@@ -7284,10 +7341,11 @@ fn retake(
                 format!(
                 "own soil {target}: strike on {vp} ({counted:.1} enemy counted, {need:.0} needed; \
                  in contact {contact_total:.0}, can reach {reach_total:.0} by {reach_source}, \
-                 committed {:.0}){}: {}",
+                 can give {available:.0}, committed {:.0}){}: {}; holding: {}",
                 struck + sent as f64,
                 if chosen { " (the player's choice)" } else { " (default)" },
-                said.join("; ")
+                said.join("; "),
+                holding.join("; ")
             );
             if want > 0 && sent == 0 {
                 return Ok(Soil::Failed(line));
@@ -7356,6 +7414,7 @@ fn retake(
                     level,
                     &committed,
                 );
+                with_holding(&mut wake, &hold_rule);
                 // F36: the force that can reach is short: the divisions inside hold, relief
                 let mut told = Vec::new();
                 let candidates: Vec<String> = ranked
@@ -7527,7 +7586,7 @@ fn retake(
                 for id in &ids {
                     state.oblige.garrison.insert(id.clone(), group.clone());
                 }
-                note_detachment(state, &supply, a, &ids, s, &group, now, args, now);
+                note_detachment(state, &supply, a, &ids, s, &group, now, args, now, true);
                 sent += ids.len();
                 if !who.contains(a) {
                     who.push(a.clone());
@@ -7589,7 +7648,8 @@ fn retake(
         if !answered && said.is_empty() {
             // no army has divisions to spare: held, and the player decides
             kind = "hold";
-            let wake = force_wake(now, &group, counted, 0.0, need, level, &[]);
+            let mut wake = force_wake(now, &group, counted, 0.0, need, level, &[]);
+            with_holding(&mut wake, &hold_rule);
             said.push(format!(
                 "force wake {}: {}: true",
                 wake["reason"].as_str().unwrap_or_default(),
@@ -7652,6 +7712,7 @@ fn retake(
             all.extend(commit.iter().cloned());
             // F34 (e): every hold writes its force wake with the numbers, quoted in its outcome
             let mut wake = force_wake(now, &group, counted, total, need, level, &all);
+            with_holding(&mut wake, &hold_rule);
             // F36: the force that can reach is short: the divisions inside hold, relief
             let candidates: Vec<String> = ranked
                 .iter()
@@ -7806,7 +7867,8 @@ fn retake(
                 }
             }
             if !short.is_empty() {
-                let wake = force_wake(now, &group, counted, ours, need, level, &short);
+                let mut wake = force_wake(now, &group, counted, ours, need, level, &short);
+                with_holding(&mut wake, &hold_rule);
                 said.push(format!(
                     "force wake {}: {}: true",
                     wake["reason"].as_str().unwrap_or_default(),
