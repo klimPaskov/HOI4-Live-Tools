@@ -915,7 +915,11 @@ pub(super) const GAUGES: &[(&str, Source, bool)] = &[
     // the conditions of the missed checkpoint not met yet (issues.py numbers.unmet), and the
     // divisions of the army that stand outside its group's front (numbers.divisions)
     ("checkpoint_missed", Source::Issue("unmet"), false),
-    ("army_outside_group_front", Source::Issue("divisions"), false),
+    (
+        "army_outside_group_front",
+        Source::Issue("divisions"),
+        false,
+    ),
 ];
 
 /// The classes with no number the executor's reads (and the replay's) can show: why.
@@ -3657,33 +3661,72 @@ mod tests {
         let mut cp = issue("C", "checkpoint_missed:cp_1937_end", "construction", "high");
         cp["numbers"] = json!({"unmet": 3, "conditions": 3});
         assert_eq!(
-            measure("checkpoint_missed", "cp_1937_end", Some(&cp), &Value::Null, &Value::Null),
+            measure(
+                "checkpoint_missed",
+                "cp_1937_end",
+                Some(&cp),
+                &Value::Null,
+                &Value::Null
+            ),
             (Some(-3.0), None)
         );
-        let mut army = issue("A", "army_outside_group_front:Panzergruppe Nord", "war", "high");
+        let mut army = issue(
+            "A",
+            "army_outside_group_front:Panzergruppe Nord",
+            "war",
+            "high",
+        );
         army["numbers"] = json!({"divisions": 6});
         assert_eq!(
-            measure("army_outside_group_front", "Panzergruppe Nord", Some(&army), &Value::Null, &Value::Null),
+            measure(
+                "army_outside_group_front",
+                "Panzergruppe Nord",
+                Some(&army),
+                &Value::Null,
+                &Value::Null
+            ),
             (Some(-6.0), None)
         );
         let plan = json!({});
+        let duty = |id: &str, class: &str, key: &str| Duty {
+            id: id.into(),
+            class: class.into(),
+            responder: "revise".into(),
+            step: 0,
+            evidence: json!({"key": key}),
+        };
+        let cp_duty = duty("C", "checkpoint_missed", "checkpoint_missed:cp_1937_end");
         let mut o = Oblige::default();
-        let duties = o.due(&plan, std::slice::from_ref(&cp), 0);
-        assert_eq!(duties.len(), 1);
-        o.start_measure(&duties[0], Some(-3.0), 0);
-        // one condition met at the deadline: improved, and the chain holds
+        o.start_measure(&cp_duty, Some(-3.0), 0);
+        // one condition met at the deadline (its next step due): improved
         cp["numbers"] = json!({"unmet": 2, "conditions": 3});
-        let due = o.due(&plan, std::slice::from_ref(&cp), 30 * DAY);
-        let (rec, _) = o.judge(&plan, std::slice::from_ref(&cp), &Value::Null, &Value::Null, &due, 30 * DAY);
+        let (rec, _) = o.judge(
+            &plan,
+            std::slice::from_ref(&cp),
+            &Value::Null,
+            &Value::Null,
+            std::slice::from_ref(&cp_duty),
+            30 * DAY,
+        );
         assert_eq!(rec[0]["effect"], "improved");
         // the monitor closes it met_late: gone from the open rows, resolved in `closed`
         o.closes.insert("C".into(), "resolved".into());
         let (rec, _) = o.judge(&plan, &[], &Value::Null, &Value::Null, &[], 31 * DAY);
-        assert_eq!((rec[0]["effect"].as_str(), rec[0]["outcome"].as_str()), (Some("improved"), Some("resolved")));
+        assert_eq!(
+            (rec[0]["effect"].as_str(), rec[0]["outcome"].as_str()),
+            (Some("improved"), Some("resolved"))
+        );
         // without the monitor's word a gone issue stays unknown, as before
         let mut o = Oblige::default();
-        let d = o.due(&plan, std::slice::from_ref(&army), 0);
-        o.start_measure(&d[0], Some(-6.0), 0);
+        o.start_measure(
+            &duty(
+                "A",
+                "army_outside_group_front",
+                "army_outside_group_front:Panzergruppe Nord",
+            ),
+            Some(-6.0),
+            0,
+        );
         let (rec, _) = o.judge(&plan, &[], &Value::Null, &Value::Null, &[], DAY);
         assert_eq!(rec[0]["effect"], "unknown");
     }

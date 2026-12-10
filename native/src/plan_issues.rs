@@ -572,7 +572,13 @@ mod tests {
         let rl = dir.join("run").join(RUN_LESSONS).join("lessons");
         std::fs::create_dir_all(&rl).unwrap();
         std::fs::create_dir_all(dir.join("learned").join("lessons")).unwrap();
-        let mut le = lesson("mio", "hoi4_mio_policy", "input_readback_failed", "wait", 0.5);
+        let mut le = lesson(
+            "mio",
+            "hoi4_mio_policy",
+            "input_readback_failed",
+            "wait",
+            0.5,
+        );
         le["scope"] = json!("run:run");
         le["situation"]["args"] = json!({"organization": "O"});
         std::fs::write(rl.join("mio.json"), le.to_string()).unwrap();
@@ -586,7 +592,11 @@ mod tests {
         is.set_run_dir(&dir.join("run"));
         is.refresh();
         assert!(is
-            .advice("hoi4_mio_policy", "input_readback_failed", Some(&json!({"organization": "O"})))
+            .advice(
+                "hoi4_mio_policy",
+                "input_readback_failed",
+                Some(&json!({"organization": "O"}))
+            )
             .is_some());
         assert_eq!(is.closed[0]["outcome"], "resolved");
         let _ = std::fs::remove_dir_all(&dir);

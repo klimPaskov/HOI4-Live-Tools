@@ -12927,7 +12927,12 @@ fn issue_lanes_from(
             .issues
             .closed
             .iter()
-            .filter_map(|c| Some((c["id"].as_str()?.to_string(), c["outcome"].as_str()?.to_string())))
+            .filter_map(|c| {
+                Some((
+                    c["id"].as_str()?.to_string(),
+                    c["outcome"].as_str()?.to_string(),
+                ))
+            })
             .collect();
         let roster = roster_for_measures(state, tools, &duties);
         let (records, held) = state
@@ -23816,7 +23821,9 @@ impl Strategy {
                 if let (Some(a), Some(b)) = (v[0].as_u64(), v[1].as_u64()) {
                     let missed = self.checkpoints.get(id).is_some_and(|(_, met)| !met);
                     if missed {
-                        self.unmet.entry(id.clone()).or_insert((a as usize, b as usize));
+                        self.unmet
+                            .entry(id.clone())
+                            .or_insert((a as usize, b as usize));
                     }
                 }
             }
@@ -39926,7 +39933,10 @@ mod tests {
         assert_eq!(missed[0]["detail"]["failed"], json!(["controls_state:550"]));
         // the monitor's gauge for checkpoint_missed: the rows not holding, kept in plan_state
         assert_eq!(state.strategy.unmet.get("addis"), Some(&(1, 1)));
-        assert_eq!(state.strategy.memory()["checkpoint_unmet"]["addis"], json!([1, 1]));
+        assert_eq!(
+            state.strategy.memory()["checkpoint_unmet"]["addis"],
+            json!([1, 1])
+        );
         let mut back = Strategy::default();
         back.restore(&state.strategy.memory(), hour("1936.06.02"), false);
         assert_eq!(back.unmet.get("addis"), Some(&(1, 1)));

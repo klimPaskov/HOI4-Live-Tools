@@ -211,7 +211,7 @@ pub fn check_plan_change(before: Option<&Value>, after: &Value) -> Result<()> {
     // in a plan written by a tool call, and a campaign's top-level `mode` does not change.
     let fields_after = mode_fields(after);
     if let Some((key, _)) = fields_after.iter().find(|(_, m)| is_test_mode(m)) {
-        if before.map_or(true, |b| !is_test_mode(&of_plan_mode_text(b))) {
+        if before.is_none_or(|b| !is_test_mode(&of_plan_mode_text(b))) {
             return Err(Error::new(
                 "mode_change_refused",
                 format!(
@@ -707,7 +707,8 @@ mod tests {
         assert_eq!(marks(&d).len(), 1);
         let s = status(Some(&d), Some(&plan));
         assert_eq!(s["session"], "campaign");
-        assert_eq!(s["clean_run"], false); // the directory was a testing session before
+        // the directory was a testing session before
+        assert_eq!(s["clean_run"], false);
         // the directory was a campaign: removing the plan does not make it testing again
         std::fs::remove_file(&plan).unwrap();
         assert_eq!(status(Some(&d), Some(&plan))["session"], "campaign");
@@ -728,7 +729,12 @@ mod tests {
         let plan = d.join("plan.json");
         std::fs::write(&plan, r#"{"_meta":{"mode":"fair"}}"#).unwrap();
         assert_eq!(status(Some(&d), Some(&plan))["clean_run"], true);
-        for tool in ["hoi4_eval_effect", "hoi4_console", "hoi4_fire_event", "hoi4_check_trigger"] {
+        for tool in [
+            "hoi4_eval_effect",
+            "hoi4_console",
+            "hoi4_fire_event",
+            "hoi4_check_trigger",
+        ] {
             let e = guard_test_tool(
                 tool,
                 &json!({"scope":"GER","effect":"add_political_power = 0"}),
@@ -762,15 +768,31 @@ mod tests {
         assert_eq!(e.code, "mode_change_refused");
         assert!(e.message.contains("`mode`"), "{}", e.message);
         // a stray non-test top-level mode key is refused in a campaign as well
-        let e = check_plan_change(Some(&before), &json!({"_meta":{"mode":"fair"},"mode":"meta"})).unwrap_err();
+        let e = check_plan_change(
+            Some(&before),
+            &json!({"_meta":{"mode":"fair"},"mode":"meta"}),
+        )
+        .unwrap_err();
         assert_eq!(e.code, "mode_change_refused");
-        let e = check_plan_change(Some(&before), &json!({"_meta":{"mode":"fair"},"mode":"fair"})).unwrap_err();
+        let e = check_plan_change(
+            Some(&before),
+            &json!({"_meta":{"mode":"fair"},"mode":"fair"}),
+        )
+        .unwrap_err();
         assert_eq!(e.code, "mode_change_refused");
         // a write that leaves the modes as they were passes, with other keys changed
-        assert!(check_plan_change(Some(&before), &json!({"_meta":{"mode":" FAIR "},"goal":{"x":1}})).is_ok());
+        assert!(check_plan_change(
+            Some(&before),
+            &json!({"_meta":{"mode":" FAIR "},"goal":{"x":1}})
+        )
+        .is_ok());
         // a first plan may not declare test anywhere, nested or top-level, even beside a fair key
         assert!(check_plan_change(None, &json!({"mode":"test"})).is_err());
-        assert!(check_plan_change(None, &json!({"_validator":{"mode":"fair"},"mode":"testing"})).is_err());
+        assert!(check_plan_change(
+            None,
+            &json!({"_validator":{"mode":"fair"},"mode":"testing"})
+        )
+        .is_err());
         assert!(check_plan_change(None, &json!({"_meta":{"mode":"fair"}})).is_ok());
     }
 
