@@ -243,6 +243,7 @@ _read_. Read-only: every open window and its widgets from the game's interface m
 | `max` | integer |  |
 | `names` | array of string |  |
 | `probe` | boolean |  |
+| `reach` | boolean |  |
 | `save` | boolean |  |
 | `search` | string |  |
 | `window` | string |  |

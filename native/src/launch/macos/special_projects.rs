@@ -138,9 +138,29 @@ const PROJECT_ITEM: xlayout::Class =
     xlayout::Class::new("NProject::NUi::CProjectItem", VT_PROJECT_ITEM);
 
 /// Specialization order of `specializations.txt`; the game GUI calls nuclear
-/// "Physics".
+/// "Physics" (its title is `specialization_<spec>_short` in the loaded language, `ui_titles`).
 pub(super) const SPECS: [&str; 4] = ["nuclear", "naval", "air", "land"];
+/// The English titles, used only when the localisation files give none.
 const SPEC_TITLES: [&str; 4] = ["Physics", "Naval", "Air", "Land"];
+
+/// The specialisation titles as the panel shows them, in the game's language (seat G, 10 Dec:
+/// were fixed English titles).
+fn ui_titles(process: &dyn Process) -> Option<[String; 4]> {
+    let exe = process.identity()?.exe.clone();
+    let dir = super::game_content(&exe).ok()?.content;
+    let keys: Vec<String> = SPECS
+        .iter()
+        .map(|s| format!("specialization_{s}_short"))
+        .collect();
+    let refs: Vec<&str> = keys.iter().map(String::as_str).collect();
+    let found = super::loc::lookup(&dir, &refs);
+    Some(std::array::from_fn(|i| {
+        found
+            .get(&keys[i])
+            .cloned()
+            .unwrap_or_else(|| SPEC_TITLES[i].to_string())
+    }))
+}
 
 pub(super) fn spec_of_building(key: &str) -> Option<usize> {
     let base = key.strip_suffix("_facility")?;
@@ -736,6 +756,12 @@ pub(super) fn to_json(snap: &Snapshot) -> Value {
 /// `hoi4_special_projects`: pure memory read.
 pub(super) fn list(process: &dyn Process, with_rules: bool) -> Result<Value> {
     let mut out = to_json(&snapshot(process)?);
+    if let (Some(titles), Some(rows)) = (ui_titles(process), out["specializations"].as_array_mut())
+    {
+        for (row, t) in rows.iter_mut().zip(titles) {
+            row["ui_title"] = json!(t);
+        }
+    }
     if with_rules {
         attach_rules(&mut out, &game_rules(process));
     }

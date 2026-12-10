@@ -141,6 +141,50 @@ fn is_grid(r: &Reader<'_>, image: u64, base: u64) -> bool {
         .unwrap_or(false)
 }
 
+const EDIT_BOX_VTABLE: u64 = 0x36bc6a0;
+/// The edit box's shown text object (navalui EDIT_SHOWN, CInstantTextObject 0x36c04b8).
+const EDIT_SHOWN: u64 = 0x190;
+const EDIT_SHOWN_VTABLE: u64 = 0x36c04b8;
+/// Where a text object keeps its screen translation (the sprites' and text sprites' +0xb0).
+const SHOWN_TRANSLATION: u64 = 0xb0;
+const EDIT_BOX: xlayout::Class = xlayout::Class::new("CEditBox", EDIT_BOX_VTABLE);
+const SHOWN: xlayout::Class = xlayout::Class::new("CInstantTextObject", EDIT_SHOWN_VTABLE);
+
+fn is_edit_box(r: &Reader<'_>, image: u64, base: u64) -> bool {
+    xlayout::img(r.string_abi(), EDIT_BOX_VTABLE)
+        .ok()
+        .and_then(|vt| r.u64(base).ok().map(|p| p == image + vt))
+        .unwrap_or(false)
+}
+
+/// An edit box's rectangle: its shown text's screen translation and the box size from the files
+/// (seat G, 10 Dec; UNPROVEN until the live driver's `edit-*` steps: marked at_from "edit_text").
+fn edit_rect(r: &Reader<'_>, image: u64, base: u64, size: Option<(i32, i32)>) -> Option<[i32; 4]> {
+    let (w, h) = size?;
+    let abi = r.string_abi();
+    let shown = r.u64(base + fld(abi, &EDIT_BOX, EDIT_SHOWN).ok()?).ok()?;
+    if !plausible(shown)
+        || r.u64(shown).ok()? != image + xlayout::img(abi, EDIT_SHOWN_VTABLE).ok()?
+    {
+        return None;
+    }
+    let raw = r
+        .read(shown + fld(abi, &SHOWN, SHOWN_TRANSLATION).ok()?, 8)
+        .ok()?;
+    let tx = f32::from_le_bytes(raw[..4].try_into().ok()?);
+    let ty = f32::from_le_bytes(raw[4..].try_into().ok()?);
+    if !tx.is_finite() || !ty.is_finite() || tx.abs() > 4000.0 || ty.abs() > 4000.0 {
+        return None;
+    }
+    if !(1..=2000).contains(&w) || !(1..=400).contains(&h) {
+        return None;
+    }
+    let x = (f64::from(kit::GAME.0) / 2.0 + f64::from(tx)).round() as i32;
+    let y = (f64::from(kit::GAME.1) / 2.0 - f64::from(ty)).round() as i32 - h;
+    let inside = x + w > 0 && y + h > 0 && x < kit::GAME.0 as i32 && y < kit::GAME.1 as i32;
+    inside.then_some([x, y, w, h])
+}
+
 /// Every widget below one root, depth first, with ids from `uitree::Ids`. `kind` gives the
 /// `.gui` kind of an element name in this window; containers walked are added to `inner`.
 pub(super) fn walk(
@@ -149,6 +193,24 @@ pub(super) fn walk(
     root: u64,
     window: &str,
     kind: &dyn Fn(&str, &str) -> Option<String>,
+    inner: &mut HashSet<u64>,
+    budget: &mut usize,
+) -> Vec<Widget> {
+    walk_sized(r, image, root, window, kind, &|_, _| None, inner, budget)
+}
+
+/// An element's size in the files, by window and name.
+type SizeOf<'a> = dyn Fn(&str, &str) -> Option<(i32, i32)> + 'a;
+
+/// `walk` with the files' element sizes (`size(window, name)`), for edit boxes.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn walk_sized(
+    r: &Reader<'_>,
+    image: u64,
+    root: u64,
+    window: &str,
+    kind: &dyn Fn(&str, &str) -> Option<String>,
+    size: &SizeOf<'_>,
     inner: &mut HashSet<u64>,
     budget: &mut usize,
 ) -> Vec<Widget> {
@@ -175,23 +237,39 @@ pub(super) fn walk(
             let state = matches!(class, Some("button" | "checkbox"))
                 .then(|| gui_tree::button_state(r, child).ok())
                 .flatten();
-            let text = (file_kind.as_deref() == Some("text"))
-                .then(|| kit::long_text(r, child).ok())
-                .flatten()
-                .filter(|t| !t.trim().is_empty())
-                .map(|t| t.chars().take(300).collect());
+            let edit = class.is_none() && is_edit_box(r, image, child);
+            let text = if edit {
+                // what is typed in it (navalui's reader, mapped live on fleet and unit names)
+                super::navalui::edit_text(r, image, child).ok()
+            } else {
+                (file_kind.as_deref() == Some("text"))
+                    .then(|| kit::long_text(r, child).ok())
+                    .flatten()
+            }
+            .filter(|t| !t.trim().is_empty())
+            .map(|t| t.chars().take(300).collect());
+            let (at, at_from) = match gui_tree::rect(r, image, child, kit::GAME) {
+                Ok(x) => (Some([x.x, x.y, x.w, x.h]), None),
+                Err(_) if edit => match edit_rect(r, image, child, size(window, &name)) {
+                    Some(a) => (Some(a), Some("edit_text".to_string())),
+                    None => (None, None),
+                },
+                Err(_) => (None, None),
+            };
             out.push(Widget {
                 id: id.clone(),
                 name: name.clone(),
-                kind: class.map(str::to_string).or(file_kind.clone()),
-                at: gui_tree::rect(r, image, child, kit::GAME)
-                    .ok()
-                    .map(|x| [x.x, x.y, x.w, x.h]),
+                kind: if edit {
+                    Some("edit".to_string())
+                } else {
+                    class.map(str::to_string).or(file_kind.clone())
+                },
+                at,
                 shown: gui_tree::shown(r, child).unwrap_or(false),
                 state,
                 text,
                 script: None,
-                at_from: None,
+                at_from,
             });
             if depth >= MAX_DEPTH {
                 continue;
@@ -256,7 +334,8 @@ pub(super) fn scan(
             .ok()
             .flatten()
             .unwrap_or_else(|| "_unnamed".into());
-        let widgets = walk(r, image, root, &id, &kind, &mut inner, &mut budget);
+        let size = |w: &str, n: &str| index.element(w, n).and_then(|e| e.size);
+        let widgets = walk_sized(r, image, root, &id, &kind, &size, &mut inner, &mut budget);
         out.push((
             root,
             Window {
@@ -365,6 +444,117 @@ fn opt_int(args: &Map<String, Value>, key: &str, lo: i64, hi: i64, default: i64)
 }
 
 /// `hoi4_ui_inspect`.
+/// The enabled mods' folders (descriptor `path`).
+fn mod_folders(process: &dyn Process) -> Vec<std::path::PathBuf> {
+    let Some(exe) = process.identity().map(|i| i.exe.clone()) else {
+        return Vec::new();
+    };
+    let Some(user) = super::modlayer::userdir(&exe) else {
+        return Vec::new();
+    };
+    let Ok(text) = std::fs::read_to_string(user.join("dlc_load.json")) else {
+        return Vec::new();
+    };
+    super::modlayer::parse_enabled_mods(&text)
+        .iter()
+        .filter_map(|d| std::fs::read_to_string(user.join(d)).ok())
+        .filter_map(|t| super::modlayer::parse_descriptor(&t, &user))
+        .map(|m| m.path)
+        .filter(|p| p.is_dir())
+        .collect()
+}
+
+/// One row of the reach check for a window the files define. Pure.
+pub(super) fn reach_row(
+    window: &str,
+    open: Option<&Window>,
+    kept: bool,
+    parentless: bool,
+    scripted: bool,
+) -> Value {
+    let status = match (open, kept, parentless) {
+        (Some(_), _, _) => "seen",
+        (None, true, _) => "kept_route",
+        (None, false, true) => "needs_probe_when_open",
+        (None, false, false) => "not_open",
+    };
+    let mut row = json!({"window": window, "status": status, "scripted": scripted});
+    if let Some(w) = open {
+        let shown: Vec<&Widget> = w.widgets.iter().filter(|x| x.shown).collect();
+        let without: Vec<&str> = shown
+            .iter()
+            .filter(|x| x.at.is_none())
+            .filter(|x| {
+                matches!(
+                    x.kind.as_deref(),
+                    Some("button" | "checkbox" | "edit" | "list" | "dropdown" | "grid")
+                )
+            })
+            .map(|x| x.id.as_str())
+            .take(20)
+            .collect();
+        let unproven: Vec<&str> = shown
+            .iter()
+            .filter(|x| x.at_from.as_deref() == Some("edit_text"))
+            .map(|x| x.id.as_str())
+            .take(10)
+            .collect();
+        row["widgets_shown"] = json!(shown.len());
+        row["clickable"] = json!(shown.iter().filter(|x| x.clickable()).count());
+        row["no_rectangle"] = json!(without);
+        if !unproven.is_empty() {
+            row["edit_boxes_unproven"] = json!(unproven);
+        }
+    }
+    row
+}
+
+/// `hoi4_ui_inspect reach:true`: before trusting the route in a mod, what of the loaded mods'
+/// windows the reader reaches: each window a mod's interface files define, seen now (with the
+/// shown controls that have no rectangle), kept (a probe route), or needing the probe when open
+/// (a scripted window with no parent), or not open. Read-only.
+fn reach(process: &dyn Process) -> Result<Value> {
+    let (index, _) = index(process)?;
+    let folders = mod_folders(process);
+    let open = windows(process, false)?;
+    let kept: HashSet<String> = winroute::current().into_iter().map(|r| r.window).collect();
+    let mut names: Vec<&(String, String)> = index
+        .by_window
+        .iter()
+        .filter(|((w, n), e)| w == n && folders.iter().any(|f| f.join(&e.file).is_file()))
+        .map(|(k, _)| k)
+        .collect();
+    names.sort();
+    let rows: Vec<Value> = names
+        .iter()
+        .map(|(w, _)| {
+            let g = index.scripted.get(w);
+            reach_row(
+                w,
+                open.iter().find(|o| gui_index::plain(&o.id) == w.as_str()),
+                kept.contains(w),
+                g.is_some_and(|g| g.parent.is_none()),
+                g.is_some(),
+            )
+        })
+        .collect();
+    let count = |s: &str| rows.iter().filter(|r| r["status"] == s).count();
+    Ok(json!({
+        "mods": folders.iter().map(|f| f.file_name().map(|n| n.to_string_lossy().to_string())).collect::<Vec<_>>(),
+        "windows": rows.len(),
+        "seen": count("seen"),
+        "kept_route": count("kept_route"),
+        "needs_probe_when_open": count("needs_probe_when_open"),
+        "not_open": count("not_open"),
+        "rows": rows,
+        "next": if folders.is_empty() {
+            "No mod is enabled: the base game's windows are read as usual."
+        } else {
+            "Open a not_open window (search gives its opener) and check again; a needs_probe window open on screen but not seen: hoi4_ui_inspect {\"probe\": true, \"names\": [it], \"save\": true}; a control in no_rectangle cannot be clicked by id."
+        },
+    }))
+}
+
 /// `hoi4_ui_inspect probe:true`: a bounded read-only search for windows outside the game's two
 /// window lists (a mod's scripted window, a right-click menu on the map); `names` are the window
 /// names wanted (from the interface files: hoi4_ui_inspect search), `save:true` keeps the route of
@@ -449,6 +639,12 @@ pub(super) fn inspect(
     )?;
     if opt_bool(args, "probe")? {
         return probe(process, args, store);
+    }
+    if opt_bool(args, "reach")? {
+        if args.len() > 1 {
+            return Err(Error::new("invalid_arguments", "reach is given alone"));
+        }
+        return reach(process);
     }
     if args.contains_key("names") || args.contains_key("save") {
         return Err(Error::new(
@@ -1021,7 +1217,41 @@ pub(super) fn act(
     };
     let observed = std::cell::RefCell::new(None::<(Value, Value)>);
     let selecting = division.clone().filter(|_| action == "click");
+    // text typed into a named edit box is proven by the box's own text afterwards
+    let typed_into = (action == "type")
+        .then(|| {
+            planned
+                .as_ref()
+                .filter(|p| p.map.is_none() && p.unit.is_none())
+        })
+        .flatten()
+        .map(|p| {
+            (
+                p.widget.clone(),
+                args.get("text")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_string(),
+            )
+        });
     let mut settle = || {
+        if let Some((widget, text)) = &typed_into {
+            let now = windows(process, false)?;
+            let shown = now
+                .iter()
+                .flat_map(|w| w.widgets.iter())
+                .find(|x| &x.id == widget)
+                .and_then(|x| x.text.clone());
+            return Ok(match shown {
+                Some(t) if t.contains(text.trim()) => {
+                    super::journal::Outcome::Reached(json!({"widget": widget, "text": t}))
+                }
+                Some(t) => super::journal::Outcome::Diverged(
+                    json!({"widget": widget, "text": t, "typed": text}),
+                ),
+                None => super::journal::Outcome::Unknown,
+            });
+        }
         // a division click is proven by the game's own selection: that division, alone
         if let Some(id) = &selecting {
             return Ok(match super::armies::selected_now(process)? {
@@ -1559,7 +1789,7 @@ fn skill_answer(
 
 pub(super) fn tools() -> Vec<Value> {
     vec![
-        json!({"name": "hoi4_ui_inspect", "description": "Read-only: every open window and its widgets from the game's interface memory, for panels no other tool knows (a mod's own mechanics, a new DLC). Each widget has a stable `id` (the path of .gui element names, e.g. \"topbar/decisionview_button\"; `#n` numbers repeated names, `#n` below a grid numbers its entries), `kind` (button, icon, text, container, grid, ...), `at` [x,y,w,h] on screen when known, `enabled:false` when the game greys it out, `text` for text boxes, and `script`: what the game's and the mod's interface files say (tooltip text, the scripted effect a mod's button runs, what it spends, what cannot be undone). Pass `window` (a window id or a widget id) to read one panel; `all:true` adds hidden widgets. DISCOVERY: `search` (words, e.g. \"raid\" or \"railway gun\") reads the interface files of the loaded game and mods instead: the windows, buttons and texts whose name, tooltip or text holds every word, each with its file, localised tooltip, its shortcut, the button that opens its window (opened_by), a mod's scripted interface and effect, and the keybinds whose action matches; it works for windows that are not open. PROBE: a window that is open on screen but missing here (a mod's scripted window the game keeps in its own manager, a menu a right click opened) is found with `probe:true` (a bounded read-only search from the game's interface objects; `names`: the window names wanted, from search; `save:true` keeps the route of each named window found, and the ordinary reading includes it from then on, source \"scripted\"). No input, no lease, never pauses. Example: {\"window\": \"topbar\"} or {\"search\": \"raid\"} or {\"probe\": true, \"names\": [\"trade_ledger_window\"], \"save\": true}", "inputSchema": {"type": "object", "properties": {"probe": {"type": "boolean", "description": "search game memory (read-only) for open windows outside the window lists"}, "names": {"type": "array", "maxItems": 20, "items": {"type": "string", "maxLength": 100}, "description": "with probe: window names wanted"}, "save": {"type": "boolean", "description": "with probe and names: keep the routes found"}, "search": {"type": "string", "maxLength": 100, "description": "words to find in the interface files (windows, buttons, tooltips, keybinds); given alone"}, "window": {"type": "string", "maxLength": 400, "description": "a window id from an earlier reading, or a widget id to read only that subtree"}, "all": {"type": "boolean", "description": "also list hidden widgets (default false)"}, "hidden_windows": {"type": "boolean", "description": "also list windows the game keeps hidden (default false)"}, "max": {"type": "integer", "minimum": 20, "maximum": 3000, "default": 400}}, "additionalProperties": false}, "annotations": {"readOnlyHint": true}}),
+        json!({"name": "hoi4_ui_inspect", "description": "Read-only: every open window and its widgets from the game's interface memory, for panels no other tool knows (a mod's own mechanics, a new DLC). Each widget has a stable `id` (the path of .gui element names, e.g. \"topbar/decisionview_button\"; `#n` numbers repeated names, `#n` below a grid numbers its entries), `kind` (button, icon, text, container, grid, ...), `at` [x,y,w,h] on screen when known, `enabled:false` when the game greys it out, `text` for text boxes, and `script`: what the game's and the mod's interface files say (tooltip text, the scripted effect a mod's button runs, what it spends, what cannot be undone). Pass `window` (a window id or a widget id) to read one panel; `all:true` adds hidden widgets. DISCOVERY: `search` (words, e.g. \"raid\" or \"railway gun\") reads the interface files of the loaded game and mods instead: the windows, buttons and texts whose name, tooltip or text holds every word, each with its file, localised tooltip, its shortcut, the button that opens its window (opened_by), a mod's scripted interface and effect, and the keybinds whose action matches; it works for windows that are not open. PROBE: a window that is open on screen but missing here (a mod's scripted window the game keeps in its own manager, a menu a right click opened) is found with `probe:true` (a bounded read-only search from the game's interface objects; `names`: the window names wanted, from search; `save:true` keeps the route of each named window found, and the ordinary reading includes it from then on, source \"scripted\"). REACH: `reach:true` (alone) before trusting this route in a mod: every window the loaded mods' interface files define, seen now (with the shown controls that have no rectangle), kept (a probe route), needing the probe when open (a scripted window with no parent), or not open. No input, no lease, never pauses. Example: {\"window\": \"topbar\"} or {\"search\": \"raid\"} or {\"probe\": true, \"names\": [\"trade_ledger_window\"], \"save\": true}", "inputSchema": {"type": "object", "properties": {"probe": {"type": "boolean", "description": "search game memory (read-only) for open windows outside the window lists"}, "names": {"type": "array", "maxItems": 20, "items": {"type": "string", "maxLength": 100}, "description": "with probe: window names wanted"}, "save": {"type": "boolean", "description": "with probe and names: keep the routes found"}, "reach": {"type": "boolean", "description": "given alone: which windows of the loaded mods the reader sees, which need the probe, which controls have no rectangle"}, "search": {"type": "string", "maxLength": 100, "description": "words to find in the interface files (windows, buttons, tooltips, keybinds); given alone"}, "window": {"type": "string", "maxLength": 400, "description": "a window id from an earlier reading, or a widget id to read only that subtree"}, "all": {"type": "boolean", "description": "also list hidden widgets (default false)"}, "hidden_windows": {"type": "boolean", "description": "also list windows the game keeps hidden (default false)"}, "max": {"type": "integer", "minimum": 20, "maximum": 3000, "default": 400}}, "additionalProperties": false}, "annotations": {"readOnlyHint": true}}),
         json!({"name": "hoi4_ui_act", "description": "One ordinary player input, then what changed. WHERE: `widget` (an id from hoi4_ui_inspect), or `target` on the map by id: {\"province\": N}, {\"state\": N}, {\"strategic_region\": N} (also sea_zone), {\"air_base\": STATE}, with unit:true to aim at the unit counter there; or one division of a stack, {\"division\": \"TYPE:TOKEN\"} as hoi4_armies lists it: its army's card opens the division list, the list scrolls to its row, a click selects it alone (the receipt is the game's selection), then order it with a map target and right_click; the camera is brought there with the game's Find view (or the arrow keys for a sea zone) and the point is taken from the live camera, never from fixed coordinates; refused with target_covered when an open window lies over it. WHAT (action): click (default), right_click, shift_click, ctrl_click, hover, scroll_up, scroll_down, drag / right_drag (with drag_to: a widget id or a map target), key (with key: \"ctrl+f\", \"escape\", \"w\", \"f3\"; a window's shortcut from hoi4_ui_inspect search), type (with text, into the edit box named by widget or the one with the keyboard focus). The console key, Space and the speed keys are refused (the clock is hoi4_time's). PROOF: `verify` {\"tool\": a read, \"args\": {...}, \"path\": dotted path of one value, then one of \"expect\": value, \"contains\": text, \"direction\": up|down|any} (or a list of up to 4): the read before and after the input decides the receipt, Verified or Diverged (refused verify_failed); without verify the receipt only says the input Reached the game. Answer: receipt, map (target, province, state, screen point), changed (windows opened or closed, widgets shown, hidden, enabled, new text), state_changed (political power, stability, war support, manpower, factories, resources, alerts with deltas), verify. Refused before any input: widget_not_found / widget_ambiguous (with candidates), widget_forbidden (console and debug controls), widget_hidden, widget_disabled, widget_without_rectangle, invalid_target, target_not_on_screen, target_covered; irreversible_needs_confirmation (confirm_irreversible:true only when you mean it); dialog_needs_answer_flag for a pop-up's buttons (answer_dialog:true). When it worked, keep it with hoi4_skill_save. Example: {\"widget\": \"caps_window/buy_button\", \"verify\": {\"tool\": \"hoi4_country_status\", \"path\": \"fields.political_power.value\", \"direction\": \"down\"}, \"confirm_irreversible\": true, \"request_id\": \"r1\", \"lease_token\": \"...\"}; on the map: {\"target\": {\"state\": 64}, \"verify\": {\"tool\": \"hoi4_ui_inspect\", \"path\": \"windows.state_view.visible\", \"expect\": true}, \"request_id\": \"r2\", \"lease_token\": \"...\"} (a wrong path is answered with the paths near it)", "inputSchema": {"type": "object", "properties": {"widget": {"type": "string", "maxLength": 400, "description": "widget id from hoi4_ui_inspect (or a name only one shown widget has)"}, "target": {"type": "object", "description": "a map target by id: exactly one of province, state, strategic_region (sea_zone), air_base (a state id); unit:true aims at the unit counter; or division (a hoi4_armies division id) alone", "properties": {"division": {"type": "string", "maxLength": 40}, "province": {"type": "integer"}, "state": {"type": "integer"}, "strategic_region": {"type": "integer"}, "sea_zone": {"type": "integer"}, "air_base": {"type": "integer"}, "unit": {"type": "boolean"}}, "additionalProperties": false}, "action": {"type": "string", "enum": ["click", "right_click", "shift_click", "ctrl_click", "hover", "scroll_up", "scroll_down", "drag", "right_drag", "key", "type"], "default": "click"}, "key": {"type": "string", "maxLength": 20, "description": "for action key: a letter, digit, punctuation, escape, return, tab, backspace, delete, home, end, up/down/left/right or f1-f12, optionally ctrl+, shift+ or alt+"}, "text": {"type": "string", "maxLength": 64, "description": "for action type"}, "drag_to": {"description": "for drag/right_drag: a widget id (string) or a map target (object)"}, "verify": {"description": "a read probe or a list of up to 4: {tool, args?, path, expect? | contains? | direction?}"}, "times": {"type": "integer", "minimum": 1, "maximum": 10, "default": 1}, "confirm_irreversible": {"type": "boolean"}, "answer_dialog": {"type": "boolean"}, "wait_ms": {"type": "integer", "minimum": 200, "maximum": 5000, "default": 700, "description": "how long to wait before reading what changed"}, "request_id": {"type": "string"}, "lease_token": {"type": "string"}}, "required": ["request_id", "lease_token"], "additionalProperties": false}}),
         json!({"name": "hoi4_skill_save", "description": "Keep something that worked as a named skill (a plain JSON file in the learned/skills folder, one per skill, readable and editable): name, purpose, parameters, the windows/widgets that must be on screen before it starts (requires), its steps (tool calls; \"{param}\" in a string is replaced by the run's argument; leave out request_id and lease_token), the proofs that it worked (verify, at least one: window_opens / window_closes / widget_changes with an id, or read_changes with a read tool, its args, a dotted path and expect / contains / direction), cost and whether one click can undo it (reversible). The game version and mod set are stamped on it. It is saved as a candidate: one hoi4_skill_run with trial:true whose verify checks hold admits it. Refused with what to fix: invalid_skill; skill_exists (replace:true overwrites). Example: {\"skill\": {\"name\": \"open_caps_trade\", \"purpose\": \"Open the mod's caps trade panel\", \"steps\": [{\"tool\": \"hoi4_ui_act\", \"args\": {\"widget\": \"topbar/caps_button\"}}], \"verify\": [{\"check\": \"window_opens\", \"id\": \"caps_window\"}], \"cost\": \"nothing\", \"reversible\": true}}", "inputSchema": {"type": "object", "properties": {"skill": {"type": "object", "properties": {"name": {"type": "string", "pattern": "^[a-z0-9_]{3,64}$"}, "purpose": {"type": "string", "maxLength": 400}, "parameters": {"type": "object", "description": "parameter name -> what to pass"}, "requires": {"type": "object", "properties": {"windows": {"type": "array", "items": {"type": "string"}}, "widgets": {"type": "array", "items": {"type": "string"}}}, "additionalProperties": false}, "steps": {"type": "array", "minItems": 1, "maxItems": 12, "items": {"type": "object", "properties": {"tool": {"type": "string"}, "args": {"type": "object"}, "note": {"type": "string"}}, "required": ["tool"], "additionalProperties": false}}, "verify": {"type": "array", "minItems": 1, "items": {"type": "object", "properties": {"check": {"type": "string", "enum": ["window_opens", "window_closes", "widget_changes", "read_changes"]}, "id": {"type": "string"}, "tool": {"type": "string"}, "args": {"type": "object"}, "path": {"type": "string"}, "expect": {}, "contains": {"type": "string"}, "direction": {"type": "string", "enum": ["up", "down", "any"]}}, "required": ["check"], "additionalProperties": false}}, "cost": {"type": "string"}, "reversible": {"type": "boolean"}, "evidence": {"type": "string"}}, "required": ["name", "purpose", "steps", "verify"]}, "replace": {"type": "boolean"}}, "required": ["skill"], "additionalProperties": false}}),
         json!({"name": "hoi4_skill_list", "description": "Read-only: the saved skills (name, purpose, parameters, status active/stale/retired, runs that worked and failed, whether it can run on this game version and mod set, typed_tool_candidate: it holds and is used often, report it for a typed tool) and the current mod set. No input. Example: {}", "inputSchema": {"type": "object", "properties": {}, "additionalProperties": false}, "annotations": {"readOnlyHint": true}}),
@@ -1873,5 +2103,45 @@ mod tests {
         );
         let v = winroute::report(&found, 5);
         assert_eq!(v["found"][0]["route"]["steps"][1], json!({"array": 16}));
+    }
+
+    #[test]
+    fn the_reach_check_names_seen_kept_probe_and_unclickable() {
+        let w = Window {
+            id: "trade_window".into(),
+            source: "view".into(),
+            visible: true,
+            widgets: vec![
+                Widget {
+                    id: "trade_window/buy".into(),
+                    kind: Some("button".into()),
+                    at: Some([1, 1, 10, 10]),
+                    shown: true,
+                    ..Default::default()
+                },
+                Widget {
+                    id: "trade_window/amount".into(),
+                    kind: Some("edit".into()),
+                    shown: true,
+                    ..Default::default()
+                },
+            ],
+        };
+        let r = reach_row("trade_window", Some(&w), false, false, true);
+        assert_eq!(r["status"], "seen");
+        assert_eq!(r["clickable"], 1);
+        assert_eq!(r["no_rectangle"], json!(["trade_window/amount"]));
+        assert_eq!(
+            reach_row("x", None, true, true, true)["status"],
+            "kept_route"
+        );
+        assert_eq!(
+            reach_row("x", None, false, true, true)["status"],
+            "needs_probe_when_open"
+        );
+        assert_eq!(
+            reach_row("x", None, false, false, false)["status"],
+            "not_open"
+        );
     }
 }
