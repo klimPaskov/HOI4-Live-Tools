@@ -14,6 +14,10 @@ Detection (resolution independent; all sizes are fractions of the client height)
   5. Stacked popups: candidates are ordered so the most complete window (straight edges, high fill) comes first.
      Answering verifies by re-detecting, so a wrong stacking guess only changes which popup is answered first.
 
+A mod that draws its own event window gets its paper colours and option-button edges from the playset's interface
+files (perception/popup_style.py, carried by the active interface profile); they are added to the vanilla tests,
+never instead of them.
+
 Reading (title, body, option texts) uses OCR on the window and button boxes; see read_popup().
 """
 
@@ -67,12 +71,28 @@ class Popup:
         return d
 
 
-def _paper_masks(a):
+def _style(style):
+    """The style to use: the given one, else the active interface profile's (None: the vanilla look)."""
+    if style is not None:
+        return style
+    try:
+        from .uiprofile import active
+        return getattr(active(), "popup_style", None)
+    except Exception:
+        return None
+
+
+def _paper_masks(a, style=None):
     r = a[..., 0].astype(np.int16)
     g = a[..., 1].astype(np.int16)
     b = a[..., 2].astype(np.int16)
     warm = (r > 160) & (g > 130) & (b > 80) & (r - b > 42) & (r - b < 118) & (r >= g) & (g >= b) & (g - b > 18)
     grey = (r > 145) & (g > 135) & (b > 120) & (r - b >= 3) & (r - b < 42) & (r >= g - 3) & (g >= b - 3) & (r < 242)
+    for p in getattr(style, "papers", ()):
+        if p.kind == "news":
+            grey = grey | p.mask(a)
+        else:
+            warm = warm | p.mask(a)
     return warm, grey
 
 
@@ -115,13 +135,14 @@ def _runs(mask_row, min_len, max_gap=2):
     return out
 
 
-def find_buttons(img, unit, region=None):
+def find_buttons(img, unit, region=None, style=None):
     """Option buttons anywhere in the image (or inside region [x0, y0, x1, y1]).
 
     The HOI4 option button is one sprite (42 px tall at gui_scale 1) whose rims are unmistakable: the top rim is
     light / near-black / light (luma about 120, 25, 107) and the bottom rim near-black / dark grey / near-black
     (about 6, 33, 8). Text never touches the rims, so long horizontal runs of both rim patterns, paired at a
-    plausible height, give exact button boxes even when text, flags or the window frame touch the button."""
+    plausible height, give exact button boxes even when text, flags or the window frame touch the button.
+    A style's option edges (a mod's own button sprite) are searched the same way, after the vanilla ones."""
     H, W = img.shape[:2]
     if region is None:
         region = [0, 0, W, H]
@@ -133,6 +154,21 @@ def find_buttons(img, unit, region=None):
     l0, l1, l2 = lum[:-2], lum[1:-1], lum[2:]
     bottom = (l0 < 24) & (l1 > 20) & (l1 < 52) & (l2 < 24) & (l1 - l0 > 12) & (l1 - l2 > 12)
     top = (l0 > 88) & (l0 < 165) & (l1 < 48) & (l2 > 80) & (l2 < 150) & (l0 - l1 > 45) & (l2 - l1 > 40)
+    passes = [(top, bottom, lambda inner: float((inner < 120).mean()) >= 0.5)]
+    for rim in getattr(style, "rims", ()):
+        passes.append((rim.rows(l0, l1, l2, "top"), rim.rows(l0, l1, l2, "bottom"), rim.inner_ok))
+    buttons = []
+    for top, bottom, inner_ok in passes:
+        buttons += _paired(lum, top, bottom, inner_ok, unit, x0, y0)
+    uniq = []
+    for btn in sorted(buttons, key=lambda b: (b.box[1], b.box[0])):
+        if all(abs(btn.box[0] - u.box[0]) > 6 or abs(btn.box[1] - u.box[1]) > 6 for u in uniq):
+            uniq.append(btn)
+    return uniq
+
+
+def _paired(lum, top, bottom, inner_ok, unit, x0, y0):
+    """Buttons from rows of a top-edge and a bottom-edge pattern paired at a plausible height."""
     min_len = max(40, int(unit * 0.1))
     top_rows = np.flatnonzero(top.sum(1) >= min_len // 2)
     buttons = []
@@ -152,14 +188,10 @@ def find_buttons(img, unit, region=None):
             bx0, bx1 = min(a, ta), max(b, tb)
             by0, by1 = ty, y + 3
             inner = lum[by0 + 3:by1 - 3, bx0:bx1]
-            if inner.size == 0 or float((inner < 120).mean()) < 0.5:
+            if inner.size == 0 or not inner_ok(inner):
                 continue
             buttons.append(Button([x0 + bx0, y0 + by0, bx1 - bx0, by1 - by0]))
-    uniq = []
-    for btn in sorted(buttons, key=lambda b: (b.box[1], b.box[0])):
-        if all(abs(btn.box[0] - u.box[0]) > 6 or abs(btn.box[1] - u.box[1]) > 6 for u in uniq):
-            uniq.append(btn)
-    return uniq
+    return buttons
 
 
 def _paper_around(paper, box, unit):
@@ -174,14 +206,14 @@ def _paper_around(paper, box, unit):
     return float(vals.mean()) if vals.size else 0.0
 
 
-def paper_windows(img, unit, top_bar=0, min_area_frac=0.012):
+def paper_windows(img, unit, top_bar=0, min_area_frac=0.012, style=None):
     """Paper window candidates [{"id", "paper", "box", "fill", "straight"}] and a label map (0 = none).
 
     The paper masks are closed to swallow text, then cut along long straight non-paper lines (window frames,
     picture borders, button rims), so windows stacked on top of each other separate even when they share a
     paper colour."""
     H, W = img.shape[:2]
-    warm, grey = _paper_masks(img)
+    warm, grey = _paper_masks(img, style)
     nonpaper = (~(warm | grey)).astype(np.uint8)
     lv = max(25, int(unit * 0.12))
     lh = max(25, int(unit * 0.12))
@@ -224,16 +256,18 @@ def _inside(box, pt, mx=0, my=0):
     return x - mx <= pt[0] <= x + w + mx and y - my <= pt[1] <= y + h + my
 
 
-def detect(img, min_area_frac=0.012):
-    """Popups visible in an RGB client image (numpy HxWx3). Topmost-guess first."""
+def detect(img, min_area_frac=0.012, style=None):
+    """Popups visible in an RGB client image (numpy HxWx3). Topmost-guess first. style: a popup_style.Style, by
+    default the active interface profile's (the vanilla look when no enabled mod changes the event window)."""
+    style = _style(style)
     H, W = img.shape[:2]
     unit = H                                   # UI sizes scale with the client height at gui_scale 1
     top_bar = int(H * 0.045)
-    buttons = find_buttons(img, unit, [0, top_bar, W, H])
+    buttons = find_buttons(img, unit, [0, top_bar, W, H], style)
     if not buttons:
         return []
-    wins, labels = paper_windows(img, unit, top_bar, min_area_frac)
-    warm_f, grey_f = _paper_masks(img)
+    wins, labels = paper_windows(img, unit, top_bar, min_area_frac, style)
+    warm_f, grey_f = _paper_masks(img, style)
     paper_full = warm_f | grey_f
     by_id = {w["id"]: w for w in wins}
     for w in wins:

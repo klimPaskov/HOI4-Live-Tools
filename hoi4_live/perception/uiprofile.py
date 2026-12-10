@@ -18,6 +18,9 @@ Every label comes from three layers; a later layer adds to the earlier ones (mon
    config.json, inline or a path, or the HOI4_LIVE_UI_PROFILE environment variable). It covers what derivation
    cannot, such as a menu drawn as images.
 
+The profile also carries the look of the mods' event windows (`popup_style`, perception/popup_style.py) for popup
+detection; it is None when no enabled mod changes it.
+
 When the result equals vanilla, every caller keeps its vanilla regex exactly: `pattern()` returns the regex it
 was given, `month_table()` is None and the date parser takes its vanilla path.
 """
@@ -117,6 +120,7 @@ class Profile:
             self.labels["panels"].setdefault(n, [])
         self.recognition = []               # main-menu anchors with no vanilla counterpart
         self.confirm = []                   # extra labels of a dialog's confirming button
+        self.popup_style = None             # perception.popup_style.Style of the mods' event windows, or None
         self.language = "english"
         self.mods = []
         self.profile_files = []
@@ -152,6 +156,7 @@ class Profile:
     @property
     def is_vanilla(self):
         return (self.month_table() is None and not self.recognition and not self.confirm and
+                self.popup_style is None and
                 not any(self.extra(s, n) for s in SECTIONS for n in self.labels[s]))
 
     def extra(self, section, name, vanilla_rx=None):
@@ -277,6 +282,8 @@ class Profile:
             out["main_menu_anchors"] = list(self.recognition)
         if self.confirm:
             out["confirm"] = list(self.confirm)
+        if self.popup_style is not None:
+            out["popup_style"] = self.popup_style.summary()
         if self.sources:
             out["sources"] = dict(self.sources)
         if self.errors:
@@ -564,6 +571,14 @@ def build(game_dir, mods=(), language="english", config_profile=None, config_sou
         loc = None                                   # a profile chose another language than the given index
     if mods or language != "english":
         _derive(p, game_dir, mods, language, loc, cache_dir)
+    if mods:
+        try:
+            from .popup_style import derive as derive_popup_style
+            p.popup_style = derive_popup_style(game_dir, mods)
+        except Exception as e:  # a broken interface file never breaks the profile: vanilla popup detection
+            p.warnings.append(f"popup style: {type(e).__name__}: {e}")
+        if p.popup_style is not None:
+            p.note_source("popups.style", "derived: " + "; ".join(p.popup_style.sources))
     for f, data in mod_profiles:
         apply_profile(p, data, f"profile: {f}")
     if config_profile:
