@@ -131,7 +131,7 @@ S2N=(regions_arr=0x2a8 regions_cnt=0x2b4 on:airwing.split=1 on:airwing.merge=1 o
      act_offs:diplomacy2.request_licensed_production=0xa0 on:diplomacy2.call_ally=1 act_type:diplomacy2.call_ally=0x2fc9
      act_units:diplomacy2.call_ally=0x700000 on:diplomacy2.join_ally=1 act_type:diplomacy2.join_ally=0x355f act_units:diplomacy2.join_ally=0x700000
      on:raids.execute=1 on:raids.cancel=1 type:raids.execute=19194 type:raids.cancel=19209
-     on:raids.risk=1 on:raids.auto_launch=1 on:raids.auto_complete=1 type:raids.risk=16602 type:raids.auto_launch=19526 type:raids.auto_complete=19195
+     on:raids.risk=1 on:raids.auto_launch=1 on:raids.auto_complete=1 type:raids.risk=16602 type:raids.auto_launch=19526 type:raids.auto_complete=19195 raids_ok=1 raids_inst=0x38004000340030
      on:holds.area_defense=1 type:holds.area_defense=13873 holds_ok=1 holds_kind=5 holds_area_off=0xe0 holds_area_cnt=0xec
      holds_setting_off=0xf8 on:construction.add=1 type:construction.add=12151 on:construction.remove=1 type:construction.remove=13088
      on:construction.move=1 type:construction.move=17412 build_ok=1 build_tmpl=0x1800026c08 build_loc=0x40009c
@@ -199,6 +199,8 @@ echo "== the national focus readers (bridge c9 slice 2) on a synthetic image lai
 echo "== the organisations reader (engineer 84) on a synthetic image laid out with the scanned facts"
 ./build/mio_test | grep -E "FAIL|ALL PASS" || fail=1
 [ ${pipestatus[1]} = 0 ] || fail=1
+echo "== the own raid reader (seat T) on a synthetic image laid out with the scanned facts"
+./build/raids_test | grep -E "FAIL|ALL PASS"; [ ${pipestatus[1]} = 0 ] || fail=1
 
 echo "== 1.19.4.1 through the PROCESS view (segments laid out at a nonzero slide, as dyld maps them)"
 SCAN_AS_PROCESS=1 ./build/scan_file $NEW command_post=0x10284d4a0 queue_root=0x10372afc0 queue_slot=0x90 \

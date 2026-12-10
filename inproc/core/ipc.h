@@ -48,6 +48,8 @@ typedef struct {
     /* bridge c9 slice 4: the player's own armies as one structure (core/armies.h), read between two frames: every row
      * (since < 0, or another epoch) or only the rows changed after generation `since` of tracker `epoch` (hex) */
     int (*armies)(const char *epoch, int64_t since, char *out, size_t n);
+    /* seat T, 10 Dec: the player's own raid instances (core/raids.h): a pure read of the player's own raid record */
+    int (*raids)(char *out, size_t n);
 } ipc_backend;
 
 #define IPC_MAX_FAMILIES 48 /* engineer 159: 35 families with railway */

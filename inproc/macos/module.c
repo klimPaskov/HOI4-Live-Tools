@@ -301,8 +301,9 @@ static int be_hello(char *out, size_t n) {
         at += (size_t)snprintf(out + at, n - at, "%s\"%s\":%s", i ? "," : "", g_t.cap[i].name, g_t.cap[i].ok ? "true" : "false");
     if (at < n)
         snprintf(out + at, n - at, "},\"speed\":{\"type_id\":%u,\"payload_off\":%u,\"range_max\":%u,\"field_id\":%u,\"speed_field\":%u},"
-                 "\"game_loaded\":%s,\"armies_read\":%s", g_t.speed.type_id, g_t.speed.payload_off, g_t.speed.range_max, g_t.speed.field_id,
-                 g_t.speed.speed_field, g_gs_glob && g_idler_glob ? "true" : "false", g_t.st2.army.ok ? "true" : "false");
+                 "\"game_loaded\":%s,\"armies_read\":%s,\"raids_read\":%s", g_t.speed.type_id, g_t.speed.payload_off, g_t.speed.range_max, g_t.speed.field_id,
+                 g_t.speed.speed_field, g_gs_glob && g_idler_glob ? "true" : "false", g_t.st2.army.ok ? "true" : "false",
+                 g_t.st2.raids.ok ? "true" : "false");
     /* live round -zp (10 Dec): the runtime matches divisions by the reference handle and refuses without it; every
        path of native/src/launch/macos/hello_fields.txt is emitted here or in ipc.c (tools/hello_fields.py). Absent when stage 2's
        common facts did not resolve: the runtime then refuses (binding_unresolved), never guesses. */
@@ -3254,6 +3255,50 @@ static int be_mios(char *out, size_t n) {
     return ok;
 }
 
+/* seat T, 10 Dec: the player's own raid instances (core/raids.c). A main-thread job (one consistent moment between frames)
+ * over the player's OWN raid record only, found by the game's own per-country lookup on the raid manager; the raid type
+ * is named by the game's token names. Served whenever the raid facts resolved, no opt-in: it reads only the player's
+ * own country and posts nothing. */
+typedef void *(*raid_record_fn)(void *mgr, const int32_t *tag);
+static uint64_t raid_name_cb(int32_t tok) { return mio_name_cb(NULL, tok); }
+static void run_jobr(void *ctx) {
+    jobm_t *j = (jobm_t *)ctx;
+    const raid_facts *f = &g_t.st2.raids;
+    uint64_t gs = 0, vp = 0, mgr = 0, rec = 0, pcf = f->per_country + (uint64_t)g_slide; int32_t tag = 0;
+    if (killed()) snprintf(j->reason, sizeof j->reason, "kill switch");
+    else if (!f->ok) snprintf(j->reason, sizeof j->reason, "raid facts unresolved on this build");
+    else if (!g_gs_glob || !sq(g_gs_glob + (uint64_t)g_slide, &gs) || !sq(gs, &vp) || vp != g_vt_gs ||
+             !sread(gs + g_t.st2.common.player_tag_off, &tag, 4) || tag <= 0)
+        snprintf(j->reason, sizeof j->reason, "no loaded game with a player country");
+    else if (!sq(gs + f->mgr_off, &mgr) || !plausible(mgr) || !code_ptr(pcf) ||
+             !plausible(rec = (uint64_t)(uintptr_t)((raid_record_fn)(uintptr_t)pcf)((void *)(uintptr_t)mgr, &tag)))
+        snprintf(j->reason, sizeof j->reason, "the player's raid record is unreadable");
+    else {
+        j->n = raids_json(f, sread, raid_name_cb, f->vt_inst + (uint64_t)g_slide, rec, j->out, j->cap);
+        j->ok = j->n >= 0;
+        if (!j->ok) snprintf(j->reason, sizeof j->reason, "a raid is not what the facts say (nothing guessed)");
+    }
+    dispatch_semaphore_signal(j->done);
+    jobm_release(j);
+}
+static int be_raids(char *out, size_t n) {
+    jobm_t *j = (jobm_t *)calloc(1, sizeof *j);
+    if (!j || !(j->out = (char *)malloc(n))) { free(j); return 0; }
+    j->refs = 2; j->cap = n - 64; j->done = dispatch_semaphore_create(0);
+    long long t0 = mono_us();
+    dispatch_async_f(dispatch_get_main_queue(), j, run_jobr);
+    if (dispatch_semaphore_wait(j->done, dispatch_time(DISPATCH_TIME_NOW, 1500 * NSEC_PER_MSEC))) {
+        snprintf(out, n, "\"reason\":\"the main thread did not run the read within 1.5 s\"");
+        jobm_release(j); return 0;
+    }
+    int ok = j->ok;
+    if (ok) snprintf(out, n, "%s,\"read_ms\":%.2f", j->out, (mono_us() - t0) / 1000.0);
+    else snprintf(out, n, "\"reason\":\"%s\"", j->reason);
+    logj("\"event\":\"raids_read\",\"ok\":%s,\"n\":%d,\"ms\":%.2f", ok ? "true" : "false", j->n, (mono_us() - t0) / 1000.0);
+    jobm_release(j);
+    return ok;
+}
+
 /* bridge c9 slice 4: the player's own armies as one structure (core/armies.c). The reads run as one main-thread job
  * (between frames: one consistent moment, nothing changes while it reads); the change tracker and the JSON run on the
  * channel's thread afterwards, so the main thread only reads. Served whenever the army facts resolved: it reads only
@@ -3329,7 +3374,7 @@ static void be_log(const char *members) { logj("%s", members); }
 
 static void *ipc_thread(void *arg) {
     pthread_setname_np("hoi4-live-inproc-ipc");
-    static const ipc_backend be = {be_hello, be_read, be_probe, be_post_speed, be_post2, be_orders, be_fronts, be_mios, be_diplomacy_actions, killed, be_log, be_armies};
+    static const ipc_backend be = {be_hello, be_read, be_probe, be_post_speed, be_post2, be_orders, be_fronts, be_mios, be_diplomacy_actions, killed, be_log, be_armies, be_raids};
     ipc_serve((const char *)arg, &be, &g_policy);
     return NULL;
 }

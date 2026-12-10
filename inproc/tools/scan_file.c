@@ -158,6 +158,8 @@ int main(int argc, char **argv) {
         else if (!strcmp(argv[a], "train_offs")) got = ((uint64_t)t.st2.train.deploy_off << 16) | t.st2.train.tmpl_body_off;
         /* engineer 84: the organisation facts */
         else if (!strcmp(argv[a], "mio_ok")) { got = (uint64_t)t.st2.mio.ok; fprintf(stderr, "mio: %s\n", t.st2.mio.evidence); }
+        else if (!strcmp(argv[a], "raids_ok")) { got = (uint64_t)t.st2.raids.ok; fprintf(stderr, "raids: %s\n", t.st2.raids.evidence); }
+        else if (!strcmp(argv[a], "raids_inst")) got = ((uint64_t)t.st2.raids.phase_off << 48) | ((uint64_t)t.st2.raids.risk_off << 32) | ((uint64_t)t.st2.raids.al_off << 16) | t.st2.raids.ac_off;
         else if (!strcmp(argv[a], "mio_list")) got = ((uint64_t)t.st2.mio.mgr_off << 32) | ((uint64_t)t.st2.mio.orgs_off << 16) | t.st2.mio.orgs_cnt;
         else if (!strcmp(argv[a], "mio_pol")) got = ((uint64_t)t.st2.mio.pol_off << 16) | t.st2.mio.pol_cnt;
         else if (!strcmp(argv[a], "mio_org")) got = ((uint64_t)t.st2.mio.tag_off << 32) | ((uint64_t)t.st2.mio.key_off << 16) | t.st2.mio.policy_off;

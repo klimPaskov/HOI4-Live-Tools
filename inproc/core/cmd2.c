@@ -2072,6 +2072,15 @@ int scan_stage2(const scan_image *im, const post_layout *pl, uint64_t gs_global,
     scan_training_facts(im, stage2_find(t, "training.add_lines"), &t->diplo, &t->train); /* engineer 82 */
     scan_mio_facts(im, t, &t->mio); /* engineer 84 */
     scan_focus_facts(im, stage2_find(t, "picks.focus"), &t->focus); /* bridge c9 slice 2 */
+    { /* seat T, 10 Dec: the own raid instances (core/raids.c), from the three raid setting commands */
+        const cmd_type *rk = stage2_find(t, "raids.risk"), *al = stage2_find(t, "raids.auto_launch"), *ac = stage2_find(t, "raids.auto_complete");
+        uint64_t re = 0, ae = 0, ce = 0;
+        if (rk && (rk->conf & C_FACTORY)) scan_q(im, rk->vtable + 0x58, &re);
+        if (al && (al->conf & C_FACTORY)) scan_q(im, al->vtable + 0x58, &ae);
+        if (ac && (ac->conf & C_FACTORY)) scan_q(im, ac->vtable + 0x58, &ce);
+        scan_raid_facts(im, re, ae, ce, rk && (rk->conf & C_FACTORY) ? rk->valid_fn : 0, &t->raids);
+        if (t->raids.ok && t->raids.tok2str != t->mio.tok2str) { t->raids.ok = 0; strncat(t->raids.evidence, "; tok2str differs from the organisations'", sizeof t->raids.evidence - strlen(t->raids.evidence) - 1); }
+    }
     on -= scan_trait_db(im, pl, (cmd_type *)stage2_find(t, "leader.learn_trait"), t); /* engineer 127 */
     on -= scan_faction_goals(im, pl, (cmd_type *)stage2_find(t, "faction.goal"), t); /* engineer 131 */
     on -= scan_cfocus_db(im, pl, (cmd_type *)stage2_find(t, "cfocus.set"), t); /* engineer 133 */
