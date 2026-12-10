@@ -6848,33 +6848,92 @@ fn watch_recalls(
             by_order.entry(order).or_default().push(d);
         }
         for (order, divs) in by_order {
-            for d in &divs {
-                if let Some(t) = state.oblige.sent_to.get_mut(&d.0) {
-                    t.reported = true;
+            // F58 (coordinator 9, 06:53; L3 run e2: four recall findings said the move goes
+            // again and none was sent): the first recall sends the move again, once, for real
+            // (with `hold`); a recall after that is a finding that wakes the player with the
+            // holding rule (the strike's holding line), never silence
+            let (fresh, again): (Vec<_>, Vec<_>) = divs
+                .into_iter()
+                .partition(|d| !state.oblige.sent_to.get(&d.0).is_some_and(|t| t.resent));
+            let lost_of = |state: &State, divs: &[(String, i64, i64, usize)]| {
+                divs.iter()
+                    .find_map(|d| {
+                        state
+                            .oblige
+                            .strikers
+                            .get(&d.0)
+                            .or_else(|| state.oblige.screens.get(&d.0))
+                            .copied()
+                    })
+                    .unwrap_or(0)
+            };
+            let places = |divs: &[(String, i64, i64, usize)]| -> String {
+                divs.iter()
+                    .map(|d| format!("{} onto {} now at {} ({} steps)", d.0, d.1, d.2, d.3))
+                    .collect::<Vec<_>>()
+                    .join("; ")
+            };
+            if !fresh.is_empty() {
+                let lost = lost_of(state, &fresh);
+                let mut by_dest: BTreeMap<(i64, i64), Vec<String>> = BTreeMap::new();
+                for d in &fresh {
+                    let st = state.oblige.sent_to.get(&d.0).map_or(0, |t| t.state);
+                    by_dest.entry((st, d.1)).or_default().push(d.0.clone());
                 }
+                let mut sent = Vec::new();
+                for ((st, p), ids) in by_dest {
+                    let args =
+                        json!({"army": army, "state_id": st, "divisions": ids, "province_id": p});
+                    let (ok, w) = state.act(tools, lease, "hoi4_army_move", args, "om")?;
+                    for id in &ids {
+                        if let Some(t) = state.oblige.sent_to.get_mut(id) {
+                            t.resent = true;
+                            t.best = t.best.map(|(b, _)| (b, now));
+                        }
+                    }
+                    sent.push(format!("{} onto {p}: {ok} {w}", ids.len()));
+                }
+                let ids: Vec<&String> = fresh.iter().map(|d| &d.0).collect();
+                out.push(json!({"id": format!("effect:recall:{army}:{order}"),
+                    "class": plan_oblige::SOIL_CLASS, "subject": format!("strike:{lost}"),
+                    "hour": now, "step": 0, "responder": "lane:war",
+                    "outcome": "recalled_by_standing_order", "army": army, "order": order,
+                    "divisions": ids,
+                    "effect": format!("recalled by standing order {order}: {ids:?} of {army} walked back by it ({}); the order is kept (it holds ground elsewhere); sent again once (hold): {}", places(&fresh), sent.join("; "))}));
             }
-            let lost = divs
-                .iter()
-                .find_map(|d| {
-                    state
-                        .oblige
-                        .strikers
-                        .get(&d.0)
-                        .or_else(|| state.oblige.screens.get(&d.0))
-                        .copied()
-                })
-                .unwrap_or(0);
-            let ids: Vec<&String> = divs.iter().map(|d| &d.0).collect();
-            let places: Vec<String> = divs
-                .iter()
-                .map(|d| format!("{} onto {} now at {} ({} steps)", d.0, d.1, d.2, d.3))
-                .collect();
-            out.push(json!({"id": format!("effect:recall:{army}:{order}"),
-                "class": plan_oblige::SOIL_CLASS, "subject": format!("strike:{lost}"),
-                "hour": now, "step": 0, "responder": "lane:war",
-                "outcome": "recalled_by_standing_order", "army": army, "order": order,
-                "divisions": ids,
-                "effect": format!("recalled by standing order {order}: {ids:?} of {army} walked back by it ({}); the order is kept (it holds ground elsewhere), the move goes again once at most", places.join("; "))}));
+            if !again.is_empty() {
+                for d in &again {
+                    if let Some(t) = state.oblige.sent_to.get_mut(&d.0) {
+                        t.reported = true;
+                    }
+                }
+                let lost = lost_of(state, &again);
+                let ids: Vec<&String> = again.iter().map(|d| &d.0).collect();
+                let holding = state
+                    .oblige
+                    .holding
+                    .get(&lost)
+                    .cloned()
+                    .unwrap_or_else(|| "holding: unread (no strike decision recorded)".into());
+                let text_ = format!(
+                    "finding: {ids:?} of {army} recalled again by standing order {order} after \
+                     the one re-send ({}); they cannot be held there by a move: a front or the \
+                     order's change holds them. {holding}",
+                    places(&again)
+                );
+                state
+                    .gave_up
+                    .push(json!({"code": "wake_player", "rule": "own_soil_holding",
+                    "reason": format!("obliged:recalled:{lost}:{army}:{order}"),
+                    "message": text_.clone(),
+                    "evidence": {"state": lost, "army": army, "order": order, "divisions": ids,
+                        "holding": holding, "hour": now}}));
+                out.push(json!({"id": format!("effect:recall:{army}:{order}"),
+                    "class": plan_oblige::SOIL_CLASS, "subject": format!("strike:{lost}"),
+                    "hour": now, "step": 0, "responder": "lane:war",
+                    "outcome": "recalled_again", "army": army, "order": order,
+                    "divisions": ids, "effect": text_}));
+            }
         }
     }
     // the stalled divisions: one re-send per (army, province), then a finding with a wake
@@ -10187,6 +10246,11 @@ fn retake(
                     .oblige
                     .issued
                     .insert(*s, line.chars().take(480).collect());
+                // F58 (c): the holding rule, whole, for a repeated recall's wake
+                state
+                    .oblige
+                    .holding
+                    .insert(*s, format!("holding: {}", holding.join("; ")));
             }
             if let Some((_, o)) = state.oblige.offered.remove(&duty.id) {
                 state.oblige.acted_offer.insert(duty.id.clone(), o);

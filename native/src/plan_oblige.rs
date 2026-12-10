@@ -382,6 +382,8 @@ pub(super) struct Oblige {
     /// (the operation's current step), the battle's engaged and reserve of ours, and the game
     /// hour that row was last said (once a game day)
     pub(super) fighting_for: HashMap<i64, (i64, usize, usize, GameHour)>,
+    /// F58 (c): each strike state's holding rule as said at the strike decision (whole)
+    pub(super) holding: HashMap<i64, String>,
     /// F53: each lost state whose strike's readiness was last judged, and when
     pub(super) ready_said: HashMap<i64, GameHour>,
     /// L1 sequel: each strike state that is ours again and its strike's (army, division), for
@@ -2553,6 +2555,9 @@ pub(super) fn busy_divisions(supply: &Value, roster: &Value) -> std::collections
         .flatten()
         .flat_map(|a| a["plan"].as_array().into_iter().flatten())
         .flat_map(|p| p["offensives"].as_array().into_iter().flatten())
+        // only an executing offensive holds its divisions; a standing order (area defence,
+        // front) or an offensive drawn but not executing does not
+        .filter(|o| o["executing"] != json!(false))
         .filter_map(|o| o["id"].as_i64())
         .collect();
     supply["divisions"]
