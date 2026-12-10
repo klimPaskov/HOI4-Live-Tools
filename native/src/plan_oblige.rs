@@ -394,6 +394,9 @@ pub(super) struct Oblige {
     pub(super) flipped: Vec<(i64, Vec<(String, String)>)>,
     /// F54: each army whose own front was refused, and why (not asked again)
     pub(super) front_refused: HashMap<String, String>,
+    /// F57: each (army, tool) an operation order was refused for: (the typed code, the army's
+    /// orders then, the game hour); not sent again unchanged within a game day
+    pub(super) op_refused: HashMap<(String, String), (String, String, GameHour)>,
     /// D15b: each division a hold took off its standing order: (army, order id)
     pub(super) unassigned: HashMap<String, (String, i64)>,
     /// F54: each army's front_states as the server named them (army_group_not_army)
