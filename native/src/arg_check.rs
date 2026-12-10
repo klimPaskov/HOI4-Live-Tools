@@ -18,6 +18,8 @@ pub const COVERED: &[&str] = &[
     "hoi4_army_area_defense",
     "hoi4_air_mission",
     "hoi4_air_rebase",
+    // live F38 item 3 (w19b): division rows come only without summary:true; a mistyped flag is refused, not ignored
+    "hoi4_supply",
 ];
 
 pub fn covered(name: &str) -> bool {
@@ -218,6 +220,18 @@ fn rules(name: &str, a: &Map<String, Value>) -> Result<()> {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn supply_flags_are_typed_so_division_rows_are_not_dropped_silently() {
+        assert!(check("hoi4_supply", &json!({})).is_ok());
+        assert!(check(
+            "hoi4_supply",
+            &json!({"summary": false, "army": "Armee Nord"})
+        )
+        .is_ok());
+        assert!(check("hoi4_supply", &json!({"summary": "false"})).is_err());
+        assert!(check("hoi4_supply", &json!({"divisions": true})).is_err());
+    }
 
     #[test]
     fn the_gate_gets_the_servers_answer_for_the_executors_calls() {
