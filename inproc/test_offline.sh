@@ -181,6 +181,8 @@ fi
 
 echo "== battle-plan order reader (engineer 73) on a structure laid out with each build's scanned facts"
 ./build/orders_test $NEW | grep -E "FAIL|ALL PASS" || fail=1
+echo "== no store into game memory but the one named exception (review 1210 S2-5, docs/dev/BRIDGE_WRITE_EXCEPTION.md)"
+python3 tools/no_game_writes.py macos core || fail=1
 [ ${pipestatus[1]} = 0 ] || fail=1
 if [ -f "$V120" ]; then ./build/orders_test $V120 | grep -E "FAIL|ALL PASS" || fail=1; [ ${pipestatus[1]} = 0 ] || fail=1; fi
 echo "== the own armies reader and its change tracker (bridge c9 slice 4) on a synthetic image"

@@ -2089,8 +2089,21 @@ static void run_job2(void *ctx) {
              * answers a window (the click 1.20 0x101a91d60 and the timeout answer in the update 0x101a94bb0, each right
              * after its Post); it fakes no result: executed is still read back from the pending record. Route A (call
              * the click handler itself) waits for a live bed (BED-events.md). */
-            *(volatile uint8_t *)(uintptr_t)(j->obj[i] + g_t.st2.events.win_open_off) = 0;
-            j->ev_closed = 1;
+            /* coordinator 9 (10 Dec, review 1210 S2-5): THE SINGLE EXCEPTION to "no store into game memory"
+             * (docs/dev/BRIDGE_WRITE_EXCEPTION.md). Route A was read and is not safe from the module: the click
+             * (1.20.1 0x101a91d60) takes (window, args) and reads args+8 as the clicked option BUTTON (its index +0x1c0,
+             * its text +0x158 through 0x101a95120); the module has no proven way to find that GUI object. So the store
+             * stays, bounded: (a) the window must still be the exact CEventWindow (its vtable) whose answer was just
+             * posted, its gate byte still set; (b) only that byte, the one the click itself clears after its Post (a UI
+             * flag, never game state); (c) tools/no_game_writes.py fails the build on any other store through a game
+             * pointer. Unresolved facts fail closed (no store; the window's own update answers nothing more). */
+            uint64_t wvt = 0; uint8_t gate = 0;
+            uint64_t w = j->obj[i];
+            if (g_t.st2.events.ok && g_t.st2.events.win_open_off && sq(w, &wvt) && wvt == g_t.st2.events.vt_window + (uint64_t)g_slide &&
+                sread(w + g_t.st2.events.win_open_off, &gate, 1) && gate == 1) {
+                *(volatile uint8_t *)(uintptr_t)(w + g_t.st2.events.win_open_off) = 0; /* GAME_UI_WRITE_EXCEPTION */
+                j->ev_closed = 1;
+            }
         }
         if (!r) { j->res[i] = R_DROPPED; j->unexplained = 1; snprintf(j->reason, sizeof j->reason, "Post dropped a command every check passed"); break; }
     }
