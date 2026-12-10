@@ -376,6 +376,9 @@ fn while_an_operation_runs_the_war_is_offered_before_a_fast_lanes_mouse_order() 
     state.done.insert("op:op_x:exec".into(), START);
     let mut plan = two_picks();
     plan["war"] = json!({"enabled": true});
+    // the operation the memory names is in the plan (one the plan does not hold leaves no
+    // executor state)
+    plan["operations"] = json!([{"id": "op_x", "enemies": ["ENM"]}]);
     tick(&mut state, &game, &plan, "l", START).unwrap();
     assert_eq!(
         game.count("hoi4_politics_choose"),
@@ -438,6 +441,9 @@ fn while_an_operation_executes_the_war_is_offered_in_every_tick_even_when_the_la
     assert!(state.round.lanes_owed(START));
     let mut plan = two_picks();
     plan["war"] = json!({"enabled": true});
+    // the operation the memory names is in the plan (one the plan does not hold leaves no
+    // executor state)
+    plan["operations"] = json!([{"id": "op_x", "enemies": ["ENM"]}]);
     tick(&mut state, &game, &plan, "l", START).unwrap();
     assert_eq!(
         state.sched.war_tick,
@@ -461,6 +467,9 @@ fn a_fast_lane_s_input_turn_is_the_lanes_tick_so_the_war_has_the_input_next() {
     state.round.lanes_turn(START - 2 * DAY);
     let mut plan = two_picks();
     plan["war"] = json!({"enabled": true});
+    // the operation the memory names is in the plan (one the plan does not hold leaves no
+    // executor state)
+    plan["operations"] = json!([{"id": "op_x", "enemies": ["ENM"]}]);
     tick(&mut state, &game, &plan, "l", START).unwrap();
     assert_eq!(game.count("hoi4_politics_choose"), 1);
     assert!(
@@ -1340,6 +1349,9 @@ fn pr9b_replayed_while_a_declaration_waits_the_lanes_by_command_still_turn() {
     IN_PROCESS_ORDERS.with(|c| c.set(c.get() + 1));
     let mut plan = two_picks();
     plan["war"] = json!({"enabled": true});
+    // the operation the memory names is in the plan (one the plan does not hold leaves no
+    // executor state)
+    plan["operations"] = json!([{"id": "0", "enemies": ["ENM"]}]);
     // an operation is prepared and its declaration is near (the remembered answer)
     state.done.insert("op:0:ready".into(), START - DAY);
     let ahead = AIR_DECLARE_AHEAD;

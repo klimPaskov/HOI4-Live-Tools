@@ -79,6 +79,18 @@ pub(super) fn order_growth(before: usize, now: usize) -> Verdict {
     }
 }
 
+/// Battle-plan orders by id (live F10, 9 Dec): an id that was not there is a new order, even when it took the place of
+/// another (a front replacing an area defence keeps the count); the same ids are unchanged; fewer is diverged.
+pub(super) fn order_ids_growth(before: &[i32], now: &[i32]) -> Verdict {
+    if now.iter().any(|id| !before.contains(id)) {
+        Verdict::Reached
+    } else if now.len() == before.len() {
+        Verdict::Unchanged
+    } else {
+        Verdict::Diverged
+    }
+}
+
 /// Training lines without a deployment location. Zero is the target.
 pub(super) fn locations(start: usize, now: usize) -> Verdict {
     if now == 0 {
@@ -437,6 +449,28 @@ pub(super) fn special_recruit(owned_now: bool, offered_now: bool) -> Verdict {
 }
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_front_that_takes_the_place_of_an_area_defence_is_a_new_order() {
+        // live F10 (9 Dec, l1l2 Armee Nord -> 763: one area defence before, one order after)
+        assert_eq!(
+            super::order_ids_growth(&[40], &[52]),
+            super::Verdict::Reached
+        );
+        assert_eq!(
+            super::order_ids_growth(&[40], &[40, 52]),
+            super::Verdict::Reached
+        );
+        assert_eq!(
+            super::order_ids_growth(&[40], &[40]),
+            super::Verdict::Unchanged
+        );
+        assert_eq!(
+            super::order_ids_growth(&[40, 41], &[40]),
+            super::Verdict::Diverged
+        );
+        assert_eq!(super::order_ids_growth(&[], &[]), super::Verdict::Unchanged);
+    }
+
     use super::*;
     use serde_json::json;
 

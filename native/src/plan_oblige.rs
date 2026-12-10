@@ -84,6 +84,58 @@ fn rank(class: &str, severity: &str) -> (u8, usize) {
     };
     (sev, table)
 }
+/// How much an own-soil duty's state weighs among duties of the same class and severity, by
+/// what the game says about it (hoi4_wars): 0 the capital's state, 1 a state on the capital's
+/// land (`capital_land.states`) or touching it (an enemy-held state whose own neighbours are on
+/// it), 2 the rest (an enclave overseas). Any other duty: 1. Pure.
+pub(super) fn subject_rank(duty: &Duty, wars: &Value) -> u8 {
+    if !SOIL_CLASSES.iter().any(|c| duty.class.starts_with(c)) {
+        return 1;
+    }
+    let Some(target) = target_state(&duty.evidence) else {
+        return 1;
+    };
+    let land = &wars["capital_land"];
+    if land["capital_state"].as_i64() == Some(target) {
+        return 0;
+    }
+    let on_land: Vec<i64> = land["states"]
+        .as_array()
+        .map(|a| a.iter().filter_map(Value::as_i64).collect())
+        .unwrap_or_default();
+    if on_land.is_empty() {
+        return 1;
+    }
+    let touches = on_land.contains(&target)
+        || ["enemy_held_adjacent_states", "occupied_own_states"]
+            .iter()
+            .flat_map(|k| wars[*k].as_array().map(Vec::as_slice).unwrap_or(&[]))
+            .filter(|r| r["state_id"].as_i64() == Some(target))
+            .flat_map(|r| {
+                r["adjacent_own_states"]
+                    .as_array()
+                    .map(Vec::as_slice)
+                    .unwrap_or(&[])
+            })
+            .filter_map(Value::as_i64)
+            .any(|s| on_land.contains(&s));
+    if touches {
+        1
+    } else {
+        2
+    }
+}
+
+/// The duties due in one tick in the order they get the input: by severity, the default
+/// table's order, then the weight of their subject ([`subject_rank`]); the monitor's order
+/// (first seen first) among equals. Pure.
+pub(super) fn by_urgency(duties: &mut [Duty], wars: &Value) {
+    duties.sort_by_key(|d| {
+        let (sev, table) = rank(&d.class, d.evidence["severity"].as_str().unwrap_or("low"));
+        (sev, table, subject_rank(d, wars))
+    });
+}
+
 const DEFAULT_HIGH_DAYS: i64 = 2;
 const DEFAULT_MEDIUM_DAYS: i64 = 7;
 
@@ -106,6 +158,378 @@ pub(super) struct Oblige {
     pub(super) released: HashMap<String, GameHour>,
     /// armies an own-soil duty sent: army -> (state, until); another duty takes another army
     pub(super) committed: HashMap<String, (i64, GameHour)>,
+    /// issue id -> (responder, outcome, game hour) of its last obliged step: what the executor
+    /// has already done (the wake's duty rows)
+    pub(super) last: HashMap<String, (String, String, GameHour)>,
+    /// the wake's idle items as the alert pass last composed them (see [`compose_wake`])
+    pub(super) idle_rows: Vec<Value>,
+    /// D8: issue id -> (game hour the options were first offered, the options): the own-soil
+    /// choices the wake carries; the default (the first) runs `choice_hours` after the offer
+    pub(super) offered: HashMap<String, (GameHour, Value)>,
+    /// D3: issue id -> the step that ran and its subject's measure then, judged when the issue
+    /// closes or its next step falls due (see [`Oblige::judge`])
+    pub(super) pending: HashMap<String, Pending>,
+    /// D3: issue id -> its last measured effect (the wake's duty rows)
+    pub(super) measured: HashMap<String, Value>,
+    /// D3: own state -> the armies whose own-soil orders there were measured with no effect: a
+    /// later own-soil step on it sends another army (never the same order again unchanged)
+    pub(super) failed_with: HashMap<i64, Vec<String>>,
+    /// D4: wake key -> (the severity rank it last woke at, the game hour of the measure it last
+    /// woke on): see [`Oblige::admit_wake`]
+    pub(super) woke: HashMap<String, (u8, GameHour)>,
+    /// A (c9r-l0b): the own-soil duties due this tick, most urgent first: issue id -> own state
+    /// (set by the issue lanes before the duties run; a group order picks its states from it)
+    pub(super) soil_due: Vec<(String, i64)>,
+    /// A: issue id -> (game hour, the line) of the group order that covered its state this
+    /// game hour (another duty's army order over several states)
+    pub(super) covered: HashMap<String, (GameHour, String)>,
+    /// D: the game hour of the last tick the duties were looked at, and the game hours between
+    /// two such ticks (a moving mean; 0 until measured)
+    pub(super) tick_at: Option<GameHour>,
+    pub(super) tick_hours: f64,
+    /// D: the wall seconds one own-soil input sequence took (a moving mean; 0 until measured)
+    pub(super) seq_secs: f64,
+    /// B: own state -> until when it is held unreachable by land (the front tool's `no_border`)
+    pub(super) unreachable: HashMap<i64, GameHour>,
+    /// Round 5 step 6: a player's choice that was carried out ("<issue key>=<army>") -> the issue
+    /// id it answered: the plan's standing `obliged.choices` entry is spent, and a later
+    /// appearance of the same key gets its own offer and choice
+    pub(super) spent: HashMap<String, String>,
+    /// B: the attacks running on lost groups, by the group's lead state
+    pub(super) attacks: HashMap<i64, Attack>,
+    /// B: per lost state, how many attacks on it were measured without ground taken
+    pub(super) escalation: HashMap<i64, u32>,
+    /// D: the enemy-held own states watched for their measure: issue id -> (state, first seen,
+    /// own states enemy-held then, measure hour)
+    pub(super) soil_watch: HashMap<String, (i64, GameHour, usize, GameHour)>,
+    /// F27c: per lost state, the attacking orders the game took for it (kind, armies,
+    /// divisions, hour), as sent: what the measured rows say went out
+    pub(super) issued: HashMap<i64, String>,
+    /// F26: the detachments' divisions that garrison a lost group's states until the whole
+    /// group is ours again (division id -> the group); no other own-soil order takes them
+    pub(super) garrison: HashMap<String, Vec<i64>>,
+    /// D11: the options of an own-soil duty whose default went out this tick, for the wake that
+    /// says what was done and what else the player may choose
+    pub(super) acted_offer: HashMap<String, Value>,
+    /// F33: the divisions an own-soil order sent away from their army (a detachment into a lost
+    /// group or a threatened state): division id -> (army, the state it was sent to, the states
+    /// it holds or heads for, until when it is held there). An army-wide order on that army
+    /// that does not cover them would take them back (`State::act` refuses it).
+    pub(super) detached: HashMap<String, (String, i64, Vec<i64>, GameHour)>,
+    /// F33 (b): the orders whose expected effect is read back on the following ticks.
+    pub(super) expects: Vec<Expect>,
+}
+
+/// F33 (a) (w17a: two named divisions of Armee Nord sent into empty 763, then 12 s later the
+/// idle-army step gave Armee Nord an area defence over [5], which takes every division of the
+/// army there; 763 read no enemy until H+108 and stayed Polish): an army-wide land order on an
+/// army with divisions out on an own-soil order is refused unless it covers them: an area
+/// defence whose states hold every such division's state, a front on a state of the group they
+/// hold (the attack on that group), a whole-army move into their state. A division is out
+/// while `detached` keeps it (`judge_attacks` lets it go). Pure.
+pub(super) fn takes_back(
+    detached: &HashMap<String, (String, i64, Vec<i64>, GameHour)>,
+    name: &str,
+    args: &Value,
+) -> Option<String> {
+    let army = args["army"].as_str()?;
+    let whole_move = name == "hoi4_army_move" && args["divisions"].is_null();
+    if !(whole_move || name == "hoi4_army_area_defense" || name == "hoi4_army_front") {
+        return None;
+    }
+    let states: Vec<i64> = match name {
+        "hoi4_army_area_defense" => args["states"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_i64)
+            .collect(),
+        _ => args["state_id"].as_i64().into_iter().collect(),
+    };
+    let mut out: Vec<(&str, i64)> = detached
+        .iter()
+        .filter(|(_, d)| d.0 == army)
+        .filter(|(_, d)| match name {
+            "hoi4_army_front" => !states.iter().any(|s| d.2.contains(s)),
+            _ => !states.contains(&d.1),
+        })
+        .map(|(id, d)| (id.as_str(), d.1))
+        .collect();
+    if out.is_empty() {
+        return None;
+    }
+    out.sort_unstable();
+    Some(format!(
+        "detachment_in_force: {} division(s) of {army} are out on own-soil orders ({out:?}); \
+         this army-wide {} on {states:?} would take them back",
+        out.len(),
+        name.trim_start_matches("hoi4_army_")
+    ))
+}
+
+/// F33 (b) EFFECT CHECK: an own-soil order and the effect it must show on the following ticks
+/// (a receipt alone never ends the duty). A detachment: its divisions stand in, or come nearer
+/// to, the state they were sent to. An offensive: the army executes its plan and has divisions
+/// on the line (the group's states and the own states facing them).
+#[derive(Debug, Clone)]
+pub(super) struct Expect {
+    /// "detachment" or "offensive"
+    pub kind: String,
+    pub army: String,
+    /// the order(s) as sent, sent again once when the effect is absent
+    pub orders: Vec<(String, Value)>,
+    /// detachment: the divisions and the state each stood in when sent
+    pub divisions: Vec<(String, i64)>,
+    /// the state sent to (detachment) or the group's states (offensive)
+    pub states: Vec<i64>,
+    /// offensive: the own states facing the group
+    pub line: Vec<i64>,
+    pub at: GameHour,
+    /// the cause of the re-issue, once re-issued
+    pub reissued: Option<String>,
+}
+
+impl Oblige {
+    /// D: a tick at `now` looked at the duties; the game hours since the last one are learned.
+    pub(super) fn note_tick(&mut self, now: GameHour) {
+        if let Some(at) = self.tick_at.filter(|at| now > *at) {
+            let gap = (now - at) as f64;
+            self.tick_hours = if self.tick_hours > 0.0 {
+                0.75 * self.tick_hours + 0.25 * gap
+            } else {
+                gap
+            };
+        }
+        if self.tick_at.is_none_or(|at| now > at) {
+            self.tick_at = Some(now);
+        }
+    }
+
+    /// A: the game hour by which issue `id` (high severity) must have its order: first seen plus
+    /// the high deadline.
+    pub(super) fn due_by(&self, plan: &Value, id: &str, now: GameHour) -> GameHour {
+        // the issue's own deadline as `due` took it (the monitor row's), else the high one
+        match self.seen.get(id) {
+            Some(e) if e.3 > 0 => e.0 + e.3,
+            Some(e) => e.0 + deadline(plan, "high").unwrap_or(DEFAULT_HIGH_DAYS * DAY),
+            None => now + deadline(plan, "high").unwrap_or(DEFAULT_HIGH_DAYS * DAY),
+        }
+    }
+
+    /// D: one own-soil input sequence took `secs` of wall time.
+    pub(super) fn note_sequence(&mut self, secs: f64) {
+        self.seq_secs = if self.seq_secs > 0.0 {
+            0.75 * self.seq_secs + 0.25 * secs
+        } else {
+            secs
+        };
+    }
+}
+
+/// D4: the rank of a severity word (none 0, low 1, medium 2, high 3).
+fn severity_rank(v: &Value) -> u8 {
+    match v.as_str() {
+        Some("high") | Some("critical") => 3,
+        Some("medium") => 2,
+        Some("low") => 1,
+        _ => 0,
+    }
+}
+
+/// D3: a step that ran, waiting for its measured effect.
+#[derive(Debug, Clone)]
+pub(super) struct Pending {
+    pub(super) class: String,
+    pub(super) subject: String,
+    pub(super) step: usize,
+    pub(super) responder: String,
+    pub(super) before: Option<f64>,
+    pub(super) at: GameHour,
+    /// when it is judged if no obliged step falls due first (idle capacity has no chain)
+    pub(super) due_at: Option<GameHour>,
+}
+
+/// Where a class's measured effect is read (round 5): a number of the monitor's own row (it
+/// reads the game again each poll), a ratio of two of them, or fields of the army the issue
+/// names in `hoi4_armies`.
+#[derive(Debug, Clone, Copy)]
+pub(super) enum Source {
+    Issue(&'static str),
+    Ratio(&'static str, &'static str),
+    Army(&'static [&'static str]),
+}
+
+/// The classes measured beyond own soil and the exchange: (class, where, higher is better).
+pub(super) const GAUGES: &[(&str, Source, bool)] = &[
+    (
+        "front_without_divisions",
+        Source::Army(&["division_count"]),
+        true,
+    ),
+    (
+        "army_without_order",
+        Source::Army(&["battle_plan_orders", "defensive_orders"]),
+        true,
+    ),
+    (
+        "province_overstacked",
+        Source::Ratio("supply", "demand"),
+        true,
+    ),
+    ("attacking_exhausted", Source::Issue("lost_worn"), false),
+    ("air_wings_without_mission", Source::Issue("wings"), false),
+    ("armies_idle_at_war", Source::Issue("divisions"), false),
+    ("special_project_idle", Source::Issue("facilities"), false),
+    ("naval_task_force_idle", Source::Issue("task_forces"), false),
+    ("dockyards_unassigned", Source::Issue("free"), false),
+    ("manpower_idle", Source::Issue("free"), false),
+    (
+        "special_project_kind_without_facility",
+        Source::Issue("free_scientists"),
+        false,
+    ),
+    ("equipment_short", Source::Issue("short"), false),
+    ("resistance_above_target", Source::Issue("states"), false),
+    ("victory_points_flat", Source::Issue("held"), true),
+];
+
+/// The classes with no number the executor's reads (and the replay's) can show: why.
+pub(super) const UNMEASURED: &[(&str, &str)] = &[
+    (
+        "battle_being_lost",
+        "the monitor's row carries no number and only the monitor reads hoi4_battles: the \
+         measure is whether its issue stays open (it ends with the battle)",
+    ),
+    (
+        "starving_hubs_low",
+        "the supply of an army is read from hoi4_supply, which the replay's moments do not \
+         hold: the measure is whether the row stays",
+    ),
+];
+
+/// Whether measuring `class` reads `hoi4_armies`.
+pub(super) fn needs_roster(class: &str) -> bool {
+    GAUGES
+        .iter()
+        .any(|(c, src, _)| class.starts_with(c) && matches!(src, Source::Army(_)))
+}
+
+/// How a class is measured, for responders.json: {"by", "read", "better"} or {"measured":
+/// "none", "why"}.
+pub(super) fn measure_note(class: &str) -> Value {
+    if class.starts_with(SOIL_CLASS) {
+        return json!({"by": "the state's controller", "read": "hoi4_wars occupied_own_states",
+            "better": "back in own hands (1 from 0)"});
+    }
+    if class.starts_with("threatened_state_undefended") {
+        return json!({"by": "own divisions in the state", "read": "hoi4_wars threatened_own_states",
+            "better": "higher; resolved when defended, failed when the enemy holds it"});
+    }
+    if class.starts_with("losing_exchange") {
+        return json!({"by": "dealt / lost", "read": "the monitor's row numbers", "better": "higher"});
+    }
+    if let Some((_, src, up)) = GAUGES.iter().find(|(c, _, _)| class.starts_with(c)) {
+        let (by, read) = match src {
+            Source::Issue(f) => (f.to_string(), "the monitor's row numbers"),
+            Source::Ratio(a, b) => (format!("{a} / {b}"), "the monitor's row numbers"),
+            Source::Army(fs) => (fs.join(" + "), "hoi4_armies, the army the issue names"),
+        };
+        return json!({"by": by, "read": read, "better": if *up { "higher" } else { "lower" }});
+    }
+    let why = UNMEASURED
+        .iter()
+        .find(|(c, _)| class.starts_with(c))
+        .map_or(
+            "no number for it in the executor's reads: the measure is whether its issue is open",
+            |(_, w)| w,
+        );
+    json!({"measured": "none", "why": why})
+}
+
+/// The closing words the executor and the monitor share (c9): the subject came good, the
+/// subject was lost, the issue ended for a cause not read.
+pub(super) const RESOLVED: &str = "resolved";
+pub(super) const FAILED: &str = "failed";
+pub(super) const ENDED_UNKNOWN: &str = "ended_unknown";
+
+/// D3: the measure of a duty's subject from the reads (higher is better) and, when the reads
+/// say the subject's matter is over, its closing word. An own state the enemy holds: 0 held, 1
+/// back in own hands (resolved). A threatened own state: the own divisions in it (resolved when
+/// it is defended or no longer threatened; failed when the enemy holds it). A losing exchange:
+/// dealt / lost of the monitor's numbers. Any other class: 0 while its issue is open. An issue
+/// gone from the open rows with no read saying why ended unknown. Pure.
+pub(super) fn measure(
+    class: &str,
+    subject: &str,
+    issue: Option<&Value>,
+    wars: &Value,
+    roster: &Value,
+) -> (Option<f64>, Option<&'static str>) {
+    if let Some((_, src, up)) = GAUGES.iter().find(|(c, _, _)| class.starts_with(c)) {
+        let Some(i) = issue else {
+            return (None, Some(ENDED_UNKNOWN));
+        };
+        let n = &i["numbers"];
+        let v = match src {
+            Source::Issue(f) => n[*f].as_f64(),
+            Source::Ratio(a, b) => match (n[*a].as_f64(), n[*b].as_f64()) {
+                (Some(x), Some(y)) if y > 0.0 => Some(x / y),
+                _ => None,
+            },
+            Source::Army(fs) => roster["armies"].as_array().and_then(|rows| {
+                let row = rows.iter().find(|r| r["army"].as_str() == Some(subject))?;
+                Some(fs.iter().filter_map(|f| row[*f].as_f64()).sum())
+            }),
+        };
+        return (v.map(|v| if *up { v } else { -v }), None);
+    }
+    let state: Option<i64> = subject.parse().ok();
+    let rows = |k: &str| wars[k].as_array().cloned().unwrap_or_default();
+    let held = |sid: i64| {
+        rows("occupied_own_states")
+            .iter()
+            .any(|r| r["state_id"].as_i64() == Some(sid))
+    };
+    let read = !wars["occupied_own_states"].is_null();
+    match (class, state) {
+        (SOIL_CLASS, Some(sid)) if read => {
+            if held(sid) {
+                (Some(0.0), None)
+            } else {
+                (Some(1.0), Some(RESOLVED))
+            }
+        }
+        ("threatened_state_undefended", Some(sid)) if read => {
+            if held(sid) {
+                return (Some(0.0), Some(FAILED));
+            }
+            let threats = rows("threatened_own_states");
+            match threats.iter().find(|r| r["state_id"].as_i64() == Some(sid)) {
+                Some(r) => (
+                    r["own_divisions"].as_f64(),
+                    (r["defended"] == json!(true)).then_some(RESOLVED),
+                ),
+                None => (None, Some(RESOLVED)),
+            }
+        }
+        _ => match issue {
+            None => (None, Some(ENDED_UNKNOWN)),
+            Some(i) if class == "losing_exchange" => {
+                let n = &i["numbers"];
+                let ratio = match (n["dealt"].as_f64(), n["lost"].as_f64()) {
+                    (Some(d), Some(l)) if l > 0.0 => Some(d / l),
+                    _ => None,
+                };
+                (ratio, None)
+            }
+            Some(_) => (Some(0.0), None),
+        },
+    }
+}
+
+/// The subject of an issue key (`own_state_enemy_held:66` -> `66`).
+pub(super) fn subject_of(key: &str) -> &str {
+    key.split_once(':').map_or(key, |(_, rest)| rest)
 }
 
 /// The finding class whose responder obliges the war step to retake own land.
@@ -125,7 +549,7 @@ impl Oblige {
 }
 
 /// One obliged step due now.
-#[derive(Debug, PartialEq)]
+#[derive(Debug, PartialEq, Clone)]
 pub(super) struct Duty {
     pub id: String,
     pub class: String,
@@ -212,6 +636,24 @@ pub(super) fn deadline(plan: &Value, severity: &str) -> Option<GameHour> {
     Some(d.max(0) * DAY)
 }
 
+/// The deadline of one monitor issue in game hours (None: low severity is never obliged): the
+/// plan's `obliged.deadline_days` for its severity when the plan sets one, else the row's own
+/// `deadline_days` (the monitor's class table, hoi4_live/observe/issue_rules.py, is the source
+/// of truth since c9 monitor 69c50e07), else the severity table here.
+pub(super) fn issue_deadline(plan: &Value, issue: &Value) -> Option<GameHour> {
+    let severity = issue["severity"].as_str().unwrap_or("low");
+    let table = deadline(plan, severity)?;
+    if plan["obliged"]["deadline_days"][severity].is_i64() {
+        return Some(table);
+    }
+    Some(
+        issue["deadline_days"]
+            .as_f64()
+            .filter(|d| d.is_finite() && *d >= 0.0)
+            .map_or(table, |d| (d * DAY as f64).round() as GameHour),
+    )
+}
+
 impl Oblige {
     /// The obliged steps due now over the monitor's open issues. A real problem of the default
     /// table (own soil, a losing attack) runs its first responder when it is first seen, any
@@ -232,12 +674,15 @@ impl Oblige {
             .collect();
         self.seen
             .retain(|id, _| live.iter().any(|i| i["id"].as_str() == Some(id.as_str())));
+        let seen = &self.seen;
+        self.offered.retain(|id, _| seen.contains_key(id));
+        self.measured.retain(|id, _| seen.contains_key(id));
         let mut out = Vec::new();
         for issue in live {
             let Some(id) = issue["id"].as_str() else {
                 continue;
             };
-            let Some(limit) = deadline(plan, issue["severity"].as_str().unwrap_or("low")) else {
+            let Some(limit) = issue_deadline(plan, issue) else {
                 continue;
             };
             let class = class_of(issue);
@@ -274,14 +719,194 @@ impl Oblige {
 }
 
 impl Oblige {
+    /// D4 ON THE EXECUTOR SIDE (c9 round 5): a `wake_player` alarm raised from plan_* code goes
+    /// out on its first appearance, when its severity rises, when the issue it names was measured
+    /// worse since it last woke (a measured `after` below `before`, D3), or when its responder's
+    /// outcome says `worse`; a standing condition does not wake again. Its key is the alarm's
+    /// `reason` (one per issue id for the obliged wakes, so an issue that ends and comes back is
+    /// a new appearance). Obligations still run on their deadlines: only the wake is gated.
+    /// Returns why it goes out, or None.
+    pub(super) fn admit_wake(&mut self, alarm: &Value) -> Option<&'static str> {
+        let key = alarm["reason"]
+            .as_str()
+            .map(str::to_string)
+            .unwrap_or_else(|| {
+                format!(
+                    "{}:{}:{}",
+                    alarm["code"].as_str().unwrap_or_default(),
+                    alarm["rule"],
+                    alarm["message"].as_str().unwrap_or_default()
+                )
+            });
+        let rank =
+            severity_rank(&alarm["evidence"]["severity"]).max(severity_rank(&alarm["severity"]));
+        let worse = alarm["worse"] == json!(true)
+            || alarm["evidence"]["worse"] == json!(true)
+            || alarm["evidence"]["outcome"]
+                .as_str()
+                .is_some_and(|o| o.contains("worse"));
+        let id = key.rsplit(':').next().unwrap_or_default();
+        let measure = self.measured.get(id).and_then(|r| {
+            let (b, a) = (r["before"].as_f64()?, r["after"].as_f64()?);
+            (a < b).then(|| r["hour"].as_i64()).flatten()
+        });
+        let why = match self.woke.get(&key) {
+            None => "first appearance",
+            Some((r, _)) if rank > *r => "severity rose",
+            Some((_, m)) if measure.is_some_and(|h| h > *m) => "measured worse",
+            Some(_) if worse => "responder outcome worse",
+            Some(_) => return None,
+        };
+        let last = self.woke.get(&key).map_or(0, |(_, m)| *m);
+        self.woke
+            .insert(key, (rank, measure.unwrap_or(last).max(last)));
+        Some(why)
+    }
+
+    /// How many steps of issue `id`'s chain have run (0 for an issue not obliged yet).
+    pub(super) fn steps_run(&self, id: &str) -> usize {
+        self.seen.get(id).map_or(0, |e| e.1)
+    }
+
+    /// D3: the step `duty` ran at `now`; its subject measured `before` then.
+    pub(super) fn start_measure(&mut self, duty: &Duty, before: Option<f64>, now: GameHour) {
+        let key = duty.evidence["key"].as_str().unwrap_or_default();
+        self.pending.insert(
+            duty.id.clone(),
+            Pending {
+                class: duty.class.clone(),
+                subject: subject_of(key).to_string(),
+                step: duty.step,
+                responder: duty.responder.clone(),
+                before,
+                at: now,
+                due_at: None,
+            },
+        );
+    }
+
+    /// Round 5: an idle issue's capacity was answered by `lane` at `now`; its measure is judged
+    /// when the issue closes or at `due_at`.
+    pub(super) fn start_idle_measure(
+        &mut self,
+        id: &str,
+        key: &str,
+        lane: &str,
+        before: Option<f64>,
+        now: GameHour,
+        due_at: GameHour,
+    ) {
+        self.pending.insert(
+            id.to_string(),
+            Pending {
+                class: key.split(':').next().unwrap_or(key).to_string(),
+                subject: subject_of(key).to_string(),
+                step: 0,
+                responder: format!("idle_capacity:{lane}"),
+                before,
+                at: now,
+                due_at: Some(due_at),
+            },
+        );
+    }
+
+    /// D3, MEASURED EFFECT: every step that ran is judged when its issue closes or its next step
+    /// falls due (`due`, this tick's). The record: the measure before and after, the effect
+    /// (`improved`, `not_improved`, `unknown`), the closing word when the reads say the matter is
+    /// over (resolved, failed, ended_unknown; the monitor's words) and what follows. At the
+    /// deadline a step whose subject improved holds the chain one more period (the next step
+    /// waits; the improvement is judged again then); one that did not improve lets the next step
+    /// of the chain run: never the same step again unchanged (a chain's last step is the
+    /// exception, and the record says it repeats). Returns the records and the ids held now
+    /// (their duties do not run in this tick).
+    pub(super) fn judge(
+        &mut self,
+        plan: &Value,
+        open: &[Value],
+        wars: &Value,
+        roster: &Value,
+        due: &[Duty],
+        now: GameHour,
+    ) -> (Vec<Value>, Vec<String>) {
+        let mut records = Vec::new();
+        let mut held = Vec::new();
+        let ids: Vec<String> = self.pending.keys().cloned().collect();
+        for id in ids {
+            let p = self.pending[&id].clone();
+            let issue = open
+                .iter()
+                .find(|i| i["id"].as_str() == Some(id.as_str()) && i["state"] != json!("resolved"));
+            let (after, word) = measure(&p.class, &p.subject, issue, wars, roster);
+            let at_deadline = due.iter().any(|d| d.id == id) || p.due_at.is_some_and(|d| now >= d);
+            // judged at the deadline, or at once when the issue is gone or the subject lost; a
+            // subject the reads call resolved while the monitor's row is still open waits for
+            // the deadline and holds the chain there
+            if !(at_deadline || issue.is_none() || word == Some(FAILED)) {
+                continue;
+            }
+            let effect = match (p.before, after) {
+                _ if word == Some(RESOLVED) => "improved",
+                _ if word == Some(FAILED) => "not_improved",
+                (Some(b), Some(a)) if a > b => "improved",
+                (Some(_), Some(_)) => "not_improved",
+                _ => "unknown",
+            };
+            let chain_len = chain(plan, &p.class, issue.and_then(|i| i["lane"].as_str())).len();
+            // an own-soil order without effect: its armies are not sent there again
+            let soil = SOIL_CLASSES.iter().any(|c| p.class.starts_with(c));
+            if soil && effect == "not_improved" && p.responder == "lane:war" {
+                if let Ok(sid) = p.subject.parse::<i64>() {
+                    let armies: Vec<String> = self
+                        .committed
+                        .iter()
+                        .filter(|(_, (s, _))| *s == sid)
+                        .map(|(a, _)| a.clone())
+                        .collect();
+                    let failed = self.failed_with.entry(sid).or_default();
+                    for a in armies {
+                        if !failed.contains(&a) {
+                            failed.push(a);
+                        }
+                    }
+                }
+            }
+            let still_open = issue.is_some() && word == Some(RESOLVED);
+            let next = if word.is_some() && !still_open {
+                "closed".to_string()
+            } else if p.due_at.is_some() {
+                "idle capacity: judged once".to_string()
+            } else if effect == "improved" {
+                held.push(id.clone());
+                if let Some(e) = self.seen.get_mut(&id) {
+                    e.2 = now + e.3;
+                }
+                "held: the next step waits a period, the improvement judged again".to_string()
+            } else if p.step + 1 >= chain_len {
+                "the chain's last step repeats".to_string()
+            } else {
+                format!("step {} runs", p.step + 1)
+            };
+            records.push(json!({"id": id, "class": p.class, "subject": p.subject,
+                "step": p.step, "responder": p.responder, "ran_at": p.at,
+                "before": p.before, "after": after, "effect": effect, "outcome": word,
+                "next": next, "hour": now}));
+            if p.due_at.is_none() && effect == "improved" && (word.is_none() || still_open) {
+                // judged again at the held deadline, from the measure now
+                let e = self.pending.get_mut(&id).expect("pending");
+                e.before = after;
+                e.at = now;
+            } else {
+                self.pending.remove(&id);
+            }
+        }
+        (records, held)
+    }
+
     /// Issue `id` was first seen open at `at` (a restart or a replay that knows the monitor's
     /// `first_seen`): its deadlines run from then. A known issue keeps its own.
     #[cfg(test)]
     pub(super) fn first_seen(&mut self, plan: &Value, issue: &Value, at: GameHour) {
-        let (Some(id), Some(limit)) = (
-            issue["id"].as_str(),
-            deadline(plan, issue["severity"].as_str().unwrap_or("low")),
-        ) else {
+        let (Some(id), Some(limit)) = (issue["id"].as_str(), issue_deadline(plan, issue)) else {
             return;
         };
         let class = class_of(issue);
@@ -332,9 +957,68 @@ impl Oblige {
             .filter(|(_, (_, until))| *until > now)
             .map(|(army, (target, until))| (army.clone(), json!({"state": target, "until": until})))
             .collect();
+        // round 5: the executor's own memory (offers, pending measures, last outcomes, the
+        // armies excluded for no effect, the last measures), for the duties still seen
+        let live = |id: &String| self.seen.contains_key(id);
+        let offered: serde_json::Map<String, Value> = self
+            .offered
+            .iter()
+            .filter(|(id, _)| live(id))
+            .map(|(id, (at, o))| (id.clone(), json!({"at": at, "offer": o})))
+            .collect();
+        let pending: serde_json::Map<String, Value> = self
+            .pending
+            .iter()
+            .filter(|(id, _)| live(id))
+            .map(|(id, p)| {
+                (
+                    id.clone(),
+                    json!({"class": p.class, "subject": p.subject, "step": p.step,
+                        "responder": p.responder, "before": p.before, "at": p.at,
+                        "due_at": p.due_at}),
+                )
+            })
+            .collect();
+        let last: serde_json::Map<String, Value> = self
+            .last
+            .iter()
+            .filter(|(id, _)| live(id))
+            .map(|(id, (r, o, at))| {
+                (
+                    id.clone(),
+                    json!({"responder": r, "outcome": o, "hour": at}),
+                )
+            })
+            .collect();
+        let measured: serde_json::Map<String, Value> = self
+            .measured
+            .iter()
+            .filter(|(id, _)| live(id))
+            .map(|(id, r)| (id.clone(), r.clone()))
+            .collect();
+        let failed_with: serde_json::Map<String, Value> = self
+            .failed_with
+            .iter()
+            .map(|(s, a)| (s.to_string(), json!(a)))
+            .collect();
         json!({"seen": seen, "released": released, "committed": committed,
             "soil_until": self.soil_until.filter(|u| *u > now),
-            "idle_seen": self.idle_seen})
+            "idle_seen": self.idle_seen, "offered": offered, "pending": pending,
+            "last": last, "measured": measured, "failed_with": failed_with,
+            "spent_choices": self.spent,
+            "unreachable": self.unreachable.iter().filter(|(_, u)| **u > now)
+                .map(|(s, u)| (s.to_string(), json!(u)))
+                .collect::<serde_json::Map<String, Value>>(),
+            "escalation": self.escalation.iter().map(|(s, n)| (s.to_string(), json!(n)))
+                .collect::<serde_json::Map<String, Value>>(),
+            "issued": self.issued.iter().map(|(s, t)| (s.to_string(), json!(t)))
+                .collect::<serde_json::Map<String, Value>>(),
+            "garrison": self.garrison,
+            "detached": self.detached.iter().filter(|(_, d)| d.3 > now)
+                .map(|(id, d)| (id.clone(), json!([d.0, d.1, d.2, d.3])))
+                .collect::<serde_json::Map<String, Value>>(),
+            "woke": self.woke.iter().map(|(k, (r, m))| (k.clone(), json!([r, m])))
+                .collect::<serde_json::Map<String, Value>>()})
     }
 
     /// Take back [`Oblige::memory`]. A missing key (an older plan_state.json) leaves the
@@ -358,6 +1042,68 @@ impl Oblige {
                     self.seen
                         .entry(id.clone())
                         .or_insert((first, done, next, period));
+                }
+            }
+        }
+        if let Some(spent) = saved["spent_choices"].as_object() {
+            for (k, id) in spent {
+                if let Some(id) = id.as_str() {
+                    self.spent
+                        .entry(k.clone())
+                        .or_insert_with(|| id.to_string());
+                }
+            }
+        }
+        if let Some(rows) = saved["issued"].as_object() {
+            for (state, t) in rows {
+                if let (Ok(state), Some(t)) = (state.parse::<i64>(), t.as_str()) {
+                    self.issued.entry(state).or_insert_with(|| t.to_string());
+                }
+            }
+        }
+        if let Some(rows) = saved["garrison"].as_object() {
+            for (id, g) in rows {
+                let g: Vec<i64> = g
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(Value::as_i64)
+                    .collect();
+                self.garrison.entry(id.clone()).or_insert(g);
+            }
+        }
+        if let Some(rows) = saved["detached"].as_object() {
+            for (id, d) in rows {
+                if let (Some(army), Some(to), Some(until)) =
+                    (d[0].as_str(), d[1].as_i64(), d[3].as_i64())
+                {
+                    let held: Vec<i64> = d[2]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .filter_map(Value::as_i64)
+                        .collect();
+                    self.detached
+                        .entry(id.clone())
+                        .or_insert((army.to_string(), to, held, until));
+                }
+            }
+        }
+        if let Some(rows) = saved["escalation"].as_object() {
+            for (state, n) in rows {
+                if let (Ok(state), Some(n)) = (state.parse::<i64>(), n.as_u64()) {
+                    self.escalation
+                        .entry(state)
+                        .or_insert(u32::try_from(n).unwrap_or(u32::MAX));
+                }
+            }
+        }
+        if let Some(rows) = saved["unreachable"].as_object() {
+            for (state, until) in rows {
+                if let (Ok(state), Some(until)) = (state.parse::<i64>(), until.as_i64()) {
+                    if until > now {
+                        self.unreachable.entry(state).or_insert(until);
+                    }
                 }
             }
         }
@@ -392,7 +1138,337 @@ impl Oblige {
                 }
             }
         }
+        let rows = |k: &str| saved[k].as_object().cloned().unwrap_or_default();
+        for (id, row) in rows("offered") {
+            if let Some(at) = row["at"].as_i64().filter(|a| *a <= now) {
+                self.offered.entry(id).or_insert((at, row["offer"].clone()));
+            }
+        }
+        for (id, row) in rows("pending") {
+            let (Some(class), Some(subject), Some(step), Some(responder), Some(at)) = (
+                row["class"].as_str(),
+                row["subject"].as_str(),
+                row["step"].as_u64().and_then(|s| usize::try_from(s).ok()),
+                row["responder"].as_str(),
+                row["at"].as_i64().filter(|a| *a <= now),
+            ) else {
+                continue;
+            };
+            self.pending.entry(id).or_insert(Pending {
+                class: class.to_string(),
+                subject: subject.to_string(),
+                step,
+                responder: responder.to_string(),
+                before: row["before"].as_f64(),
+                at,
+                due_at: row["due_at"].as_i64(),
+            });
+        }
+        for (id, row) in rows("last") {
+            if let (Some(r), Some(o), Some(at)) = (
+                row["responder"].as_str(),
+                row["outcome"].as_str(),
+                row["hour"].as_i64(),
+            ) {
+                self.last
+                    .entry(id)
+                    .or_insert((r.to_string(), o.to_string(), at));
+            }
+        }
+        for (id, row) in rows("measured") {
+            self.measured.entry(id).or_insert(row);
+        }
+        for (key, row) in rows("woke") {
+            if let (Some(r), Some(m)) = (row[0].as_u64(), row[1].as_i64()) {
+                self.woke
+                    .entry(key)
+                    .or_insert((u8::try_from(r).unwrap_or(0), m));
+            }
+        }
+        for (state, armies) in rows("failed_with") {
+            let (Ok(state), Some(armies)) = (state.parse::<i64>(), armies.as_array()) else {
+                continue;
+            };
+            let have = self.failed_with.entry(state).or_default();
+            for a in armies.iter().filter_map(Value::as_str) {
+                if !have.iter().any(|h| h == a) {
+                    have.push(a.to_string());
+                }
+            }
+        }
     }
+}
+
+/// Who runs a responder and what it does, in words a player brief can quote: ("executor" |
+/// "planner" | "player", what). The one description of every responder (the wake's duty rows
+/// and the responder table, `responder_table`, read it). Pure.
+pub(super) fn describe(responder: &str, class: &str) -> (&'static str, String) {
+    let soil = SOIL_CLASSES.iter().any(|c| class.starts_with(c));
+    match responder {
+        "lane:war" if soil && class.starts_with(SOIL_CLASS) => (
+            "executor",
+            "nearest army (released from its operation): front and execute on the state; \
+             fighters and CAS over it"
+                .to_string(),
+        ),
+        "lane:war" if soil => (
+            "executor",
+            "nearest army (released from its operation) moves in; fighters and CAS over it"
+                .to_string(),
+        ),
+        "stop_attack" => (
+            "executor",
+            "the own army attacking there stops executing (lines kept)".to_string(),
+        ),
+        "revise" => (
+            "planner",
+            "stage revision asked (the player decides when planning is off)".to_string(),
+        ),
+        "player" => ("player", "the player is woken".to_string()),
+        r => match r.strip_prefix("lane:") {
+            Some(lane) => ("executor", format!("lane {lane} runs now")),
+            None => ("executor", format!("responder {r}")),
+        },
+    }
+}
+
+/// The file in the run directory that carries [`responder_table`] (written at a run's start
+/// and whenever the table changes; player briefs are generated from it).
+pub(super) const RESPONDERS_FILE: &str = "responders.json";
+
+/// THE RESPONDER TABLE AS DATA (c9 round 4): for every obliged class, its chain as the tick runs
+/// it, read from the same functions the tick calls ([`chain`], [`deadline`], the at-once rule of
+/// [`Oblige::due`]): each step with who runs it, what it does and when it falls due, and the
+/// executor's default at the end (the last step, which repeats). The plan's `obliged.classes`
+/// rows come first, then the default table; `other` is the chain of any class no row names
+/// (its own lane, a revision, the player). Pure.
+///
+/// Shape: {"version": 1, "obliged_off": bool,
+///   "deadline_days": {"high": n, "medium": n}, "low": "never obliged",
+///   "classes": [{"class", "source": "plan"|"default", "first_step": "at_first_sight"|
+///     "one_deadline_after_first_sight", "steps": [{"step", "responder", "runs", "does",
+///     "due": "at_first_sight"|"one_deadline_after_first_sight"|"one_deadline_after_previous"}],
+///     "repeats_last": true, "end_default": {"responder", "runs", "does"}}],
+///   "other": {"steps": [...], "end_default": {...}},
+///   "idle": "..."}
+pub(super) fn responder_table(plan: &Value) -> Value {
+    let mut classes: Vec<(String, &str)> = Vec::new();
+    if let Some(map) = plan["obliged"]["classes"].as_object() {
+        for k in map.keys() {
+            classes.push((k.clone(), "plan"));
+        }
+    }
+    for (k, _) in DEFAULT_CHAINS {
+        if !classes.iter().any(|(c, _)| c == k) {
+            classes.push((k.to_string(), "default"));
+        }
+    }
+    let rows = |class: &str, responders: Vec<String>| -> (Value, Value) {
+        let at_once = DEFAULT_CHAINS.iter().any(|(k, _)| class.starts_with(k));
+        let first = if at_once {
+            "at_first_sight"
+        } else {
+            "one_deadline_after_first_sight"
+        };
+        let steps: Vec<Value> = responders
+            .iter()
+            .enumerate()
+            .map(|(i, r)| {
+                let (runs, does) = describe(r, class);
+                json!({"step": i, "responder": r, "runs": runs, "does": does,
+                    "due": if i == 0 { first } else { "one_deadline_after_previous" }})
+            })
+            .collect();
+        let end = responders.last().map_or(Value::Null, |r| {
+            let (runs, does) = describe(r, class);
+            json!({"responder": r, "runs": runs, "does": does})
+        });
+        (json!(steps), end)
+    };
+    let out: Vec<Value> = classes
+        .iter()
+        .map(|(class, source)| {
+            let (steps, end) = rows(class, chain(plan, class, None));
+            let at_once = DEFAULT_CHAINS.iter().any(|(k, _)| class.starts_with(k));
+            json!({"class": class, "source": source, "measured": measure_note(class),
+                "first_step": if at_once { "at_first_sight" } else { "one_deadline_after_first_sight" },
+                "steps": steps, "repeats_last": true, "end_default": end})
+        })
+        .collect();
+    let (steps, end) = rows("", chain(plan, "", Some("<its lane>")));
+    json!({
+        "version": 1,
+        "obliged_off": plan["obliged"]["off"] == json!(true),
+        "deadline_days": {
+            "high": deadline(plan, "high").map(|h| h / DAY),
+            "medium": deadline(plan, "medium").map(|h| h / DAY),
+        },
+        "low": "never obliged",
+        "classes": out,
+        "other": {"first_step": "one_deadline_after_first_sight", "steps": steps,
+            "repeats_last": true, "end_default": end},
+        "idle": "idle capacity (the monitor's class idling; at war a front without divisions is \
+                 not idle) is answered at once by its lane, never obliged",
+    })
+}
+
+/// Writes [`responder_table`] of `plan` to `dir`/responders.json when the file is missing or
+/// says otherwise (a plan's `obliged` key changed). Returns whether it wrote.
+pub(super) fn write_responders(dir: &std::path::Path, plan: &Value) -> bool {
+    let path = dir.join(RESPONDERS_FILE);
+    let Ok(text) = serde_json::to_string_pretty(&responder_table(plan)) else {
+        return false;
+    };
+    if std::fs::read_to_string(&path).is_ok_and(|t| t == text) {
+        return false;
+    }
+    std::fs::write(&path, text).is_ok()
+}
+
+/// How many bytes of the wake list the player reads at most (see [`compose_wake`]).
+pub(super) const WAKE_CAP_BYTES: usize = 12000;
+
+impl Oblige {
+    /// Issue `id`'s obliged step ran with `outcome` (the wake's "done").
+    pub(super) fn note_outcome(&mut self, id: &str, responder: &str, outcome: &str, now: GameHour) {
+        self.last.insert(
+            id.to_string(),
+            (responder.to_string(), outcome.to_string(), now),
+        );
+    }
+
+    /// C3 (c9 round 4): the gameplay duties open now as structured rows for the player's wake,
+    /// most urgent first ([`by_urgency`]): the class, the subject (the issue's instance), the
+    /// severity, the deadline (the game hour the next step runs by itself), what the executor
+    /// has already done (its last step's outcome) and what it does by default at the deadline
+    /// (the chain's next responder, described). Each row keeps the wake list's own fields
+    /// (`item`, `days_open`, `todo`) so a reader of the old rows reads
+    /// these too. Idle capacity and low severity are no duty. Does not advance anything.
+    pub(super) fn duty_rows(
+        &self,
+        plan: &Value,
+        open: &[Value],
+        now: GameHour,
+        wars: &Value,
+    ) -> Vec<Value> {
+        if plan["obliged"]["off"] == json!(true) {
+            return Vec::new();
+        }
+        let mut duties: Vec<(Duty, GameHour, GameHour)> = Vec::new();
+        // gameplay duties (the monitor's class `gameplay`, or a row with no class); a tool fault
+        // or a duplicate is no duty for the player's reading
+        for issue in open.iter().filter(|i| {
+            i["state"] != json!("resolved")
+                && !is_idle(i, self.at_war)
+                && i["class"]
+                    .as_str()
+                    .is_none_or(|c| c == "gameplay" || c == "idling")
+        }) {
+            let Some(id) = issue["id"].as_str() else {
+                continue;
+            };
+            let Some(limit) = issue_deadline(plan, issue) else {
+                continue;
+            };
+            let class = class_of(issue);
+            let at_once = DEFAULT_CHAINS.iter().any(|(k, _)| class.starts_with(k));
+            let (first, done, next) = self.seen.get(id).map_or(
+                (now, 0, if at_once { now } else { now + limit }),
+                |(f, d, n, _)| (*f, *d, *n),
+            );
+            let responders = chain(plan, &class, issue["lane"].as_str());
+            let Some(last) = responders.len().checked_sub(1) else {
+                continue;
+            };
+            duties.push((
+                Duty {
+                    id: id.to_string(),
+                    class,
+                    responder: responders[done.min(last)].clone(),
+                    step: done,
+                    evidence: json!({"key": issue["key"], "severity": issue["severity"],
+                        "lane": issue["lane"], "text": issue["text"]}),
+                },
+                first,
+                next,
+            ));
+        }
+        let mut order: Vec<Duty> = duties.iter().map(|(d, _, _)| d.clone()).collect();
+        by_urgency(&mut order, wars);
+        order
+            .iter()
+            .filter_map(|d| duties.iter().find(|(x, _, _)| x.id == d.id))
+            .map(|(d, first, next)| {
+                let key = d.evidence["key"].as_str().unwrap_or_default();
+                let subject = key
+                    .split_once(':')
+                    .map_or(key, |(_, rest)| rest)
+                    .to_string();
+                let (runs, does) = describe(&d.responder, &d.class);
+                let done = self.last.get(&d.id).map(|(r, o, at)| {
+                    json!({"responder": r, "outcome": o.chars().take(120).collect::<String>(),
+                        "hour": at})
+                });
+                let todo: String = d.evidence["text"]
+                    .as_str()
+                    .unwrap_or(&subject)
+                    .chars()
+                    .take(100)
+                    .collect();
+                json!({
+                    "kind": "duty",
+                    "id": d.id,
+                    "class": d.class,
+                    "subject": subject,
+                    "severity": d.evidence["severity"],
+                    "deadline": next,
+                    "step": d.step,
+                    "done": done,
+                    "default": {"responder": d.responder, "runs": runs, "does": does},
+                    "options": self.offered.get(&d.id).map(|(_, o)| o.clone()),
+                    "measured": self.measured.get(&d.id).map(|r| json!({"effect": r["effect"],
+                        "before": r["before"], "after": r["after"], "next": r["next"]})),
+                    "item": format!("duty:{key}"),
+                    "days_open": (now - first).max(0) / DAY,
+                    "todo": todo,
+                })
+            })
+            .collect()
+    }
+}
+
+/// C3 (c9 round 4): the player's wake list: the gameplay duties first (structured, most urgent
+/// first), then the idle items, under `cap` bytes of JSON. Over the cap the idle items go first,
+/// from the last (the least long open); then the duties below high severity, the least urgent
+/// first; a high-severity duty is never cut. A row `{"kind": "cut", ...}` at the end says how
+/// many of each were left out. Pure.
+pub(super) fn compose_wake(duties: Vec<Value>, idle: Vec<Value>, cap: usize) -> Vec<Value> {
+    let size = |rows: &[Value]| -> usize {
+        rows.iter().map(|r| r.to_string().len() + 1).sum::<usize>() + 2
+    };
+    let mut duties = duties;
+    let mut idle = idle;
+    let (mut cut_duties, mut cut_idle) = (0, 0);
+    // room for the cut row itself
+    let room = cap.saturating_sub(120);
+    while !idle.is_empty() && size(&duties) + size(&idle) > room {
+        idle.pop();
+        cut_idle += 1;
+    }
+    while size(&duties) > room {
+        let Some(at) = duties.iter().rposition(|d| d["severity"] != json!("high")) else {
+            break;
+        };
+        duties.remove(at);
+        cut_duties += 1;
+    }
+    let mut out = duties;
+    out.extend(idle);
+    if cut_duties + cut_idle > 0 {
+        out.push(json!({"kind": "cut", "item": "cut",
+            "duties_left_out": cut_duties, "idle_left_out": cut_idle}));
+    }
+    out
 }
 
 /// Idle capacity (the monitor's class `idling`): used at once by its lane, never obliged. At war
@@ -491,6 +1567,7 @@ pub(super) fn army_of(evidence: &Value, battles: &Value, roster: &Value) -> Opti
 /// (hoi4_armies: `states` {state: divisions}, `main_state`), by the nearest state the army has
 /// divisions in (`pos`: state -> map position; a state beside the target, `beside`, counts as
 /// distance zero). `skip` names the armies that may not answer. Pure.
+#[cfg(test)]
 pub(super) fn nearest_army(
     roster: &Value,
     pos: &HashMap<i64, (f64, f64)>,
@@ -498,6 +1575,513 @@ pub(super) fn nearest_army(
     beside: &[i64],
     skip: &dyn Fn(&str) -> bool,
 ) -> Option<(String, f64)> {
+    ranked_armies(roster, pos, target, beside, skip)
+        .into_iter()
+        .next()
+}
+
+/// C (c9 coordinator 23:00, l0d F21): THE GAME'S OWN LIST OF ENEMY-HELD OWN STATES. The monitor
+/// writes the first 60 open issues to issues_open.json, the overdue first
+/// (hoi4_live/observe/issues.py `flush`); with 164 issues open at l0d's start the 19 own states
+/// held (high, due in 7 days) fell out of the file after the executor's first tick, so their
+/// duties left `seen` and came back only when they went overdue (day 8.5). Every enemy-held own
+/// state of the `hoi4_wars` read that no open row names gets a row of its own here (id
+/// `G-<key>`), so the duty never depends on the monitor's cut. Pure.
+pub(super) fn game_soil_rows(wars: &Value, open: &[Value]) -> Vec<Value> {
+    wars["occupied_own_states"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|r| {
+            let s = r["state_id"].as_i64()?;
+            let key = format!("{SOIL_CLASS}:{s}");
+            if open.iter().any(|o| o["key"].as_str() == Some(key.as_str())) {
+                return None;
+            }
+            Some(
+                json!({"id": format!("G-{key}"), "key": key, "code": SOIL_CLASS,
+                "class": "gameplay", "severity": "high", "lane": "war", "state": "open",
+                "text": format!("own state {} is held by {} (the game's read; the monitor's \
+                    list did not carry it)", r["name"].as_str().unwrap_or_default(),
+                    r["controller"].as_str().unwrap_or_default())}),
+            )
+        })
+        .collect()
+}
+
+impl Oblige {
+    /// C: a duty the executor carried under its game row (`G-<key>`) keeps its clock, step and
+    /// offer when the monitor's row for the same key appears (no second duty, no reset).
+    pub(super) fn adopt_ids(&mut self, open: &[Value]) {
+        for row in open {
+            let (Some(id), Some(key)) = (row["id"].as_str(), row["key"].as_str()) else {
+                continue;
+            };
+            let game = format!("G-{key}");
+            if id == game {
+                continue;
+            }
+            if let Some(e) = self.seen.remove(&game) {
+                self.seen.entry(id.to_string()).or_insert(e);
+            }
+            if let Some(e) = self.offered.remove(&game) {
+                self.offered.entry(id.to_string()).or_insert(e);
+            }
+            if let Some(e) = self.last.remove(&game) {
+                self.last.entry(id.to_string()).or_insert(e);
+            }
+            if let Some(e) = self.pending.remove(&game) {
+                self.pending.entry(id.to_string()).or_insert(e);
+            }
+            if let Some(e) = self.soil_watch.remove(&game) {
+                self.soil_watch.entry(id.to_string()).or_insert(e);
+            }
+        }
+    }
+
+    /// D: ONE MEASURED ROW PER ENEMY-HELD OWN STATE at its measure time (its issue's deadline
+    /// after it was first seen, then every deadline), whether or not an order went out, from
+    /// the state's control in the `hoi4_wars` read: `retaken` (we control it again), `lost
+    /// further` (still held, and more own states are enemy-held than when it was first seen) or
+    /// `still held`; `before`/`after` are the own states enemy-held then and now. A state whose
+    /// issue closed is still measured. Returns the rows to record. Pure but for the watch.
+    pub(super) fn watch_soil(
+        &mut self,
+        plan: &Value,
+        open: &[Value],
+        wars: &Value,
+        now: GameHour,
+    ) -> Vec<Value> {
+        let Some(lost) = wars["occupied_own_states"].as_array() else {
+            return Vec::new();
+        };
+        let lost: Vec<i64> = lost.iter().filter_map(|r| r["state_id"].as_i64()).collect();
+        for row in open {
+            let (Some(id), Some(key)) = (row["id"].as_str(), row["key"].as_str()) else {
+                continue;
+            };
+            if !key.starts_with(SOIL_CLASS) || self.soil_watch.contains_key(id) {
+                continue;
+            }
+            let Some(s) = key.rsplit(':').next().and_then(|t| t.trim().parse().ok()) else {
+                continue;
+            };
+            let Some(limit) = issue_deadline(plan, row) else {
+                continue;
+            };
+            let first = self.seen.get(id).map_or(now, |e| e.0);
+            self.soil_watch
+                .insert(id.to_string(), (s, first, lost.len(), first + limit.max(1)));
+        }
+        let mut out = Vec::new();
+        let mut ids: Vec<String> = self.soil_watch.keys().cloned().collect();
+        ids.sort();
+        for id in ids {
+            let (s, first, before, at) = self.soil_watch[&id];
+            if now < at {
+                continue;
+            }
+            let outcome = if !lost.contains(&s) {
+                "retaken"
+            } else if lost.len() > before {
+                "lost further"
+            } else {
+                "still held"
+            };
+            // F27c: what went out for it, from the orders the game took (never inferred)
+            let issued = self.issued.get(&s);
+            let ordered = issued.is_some();
+            out.push(
+                json!({"id": format!("soil:{id}"), "issue": id, "class": SOIL_CLASS,
+                "subject": s.to_string(), "hour": now, "step": 0, "responder": "lane:war",
+                "outcome": outcome,
+                "effect": format!("own state {s} {outcome} {} game hours after it was first seen \
+                    ({} own states enemy-held then, {} now){}", now - first, before, lost.len(),
+                    match issued {
+                        Some(t) => format!("; ordered: {t}"),
+                        None => "; no attacking order went out for it".to_string(),
+                    }),
+                "before": before, "after": lost.len(), "ordered": ordered}),
+            );
+            if outcome == "retaken" {
+                self.soil_watch.remove(&id);
+            } else if let Some(e) = self.soil_watch.get_mut(&id) {
+                e.3 = now + (at - first).max(1);
+            }
+        }
+        out
+    }
+
+    /// B: the attacks whose window ended are judged from the `hoi4_wars` read: one that took
+    /// ground (a state of its group is ours again) ends; one that took none is `failed`, its
+    /// states' escalation rises (the next attack there needs more force: it is not repeated
+    /// unchanged), and it ends so the states act again. A hold line ends at its window and is
+    /// decided again. Returns the measured rows of the failed ones.
+    pub(super) fn judge_attacks(
+        &mut self,
+        plan: &Value,
+        wars: &Value,
+        now: GameHour,
+    ) -> Vec<Value> {
+        let Some(lost) = wars["occupied_own_states"].as_array() else {
+            return Vec::new();
+        };
+        let lost: Vec<i64> = lost.iter().filter_map(|r| r["state_id"].as_i64()).collect();
+        // F26: a detachment garrisons its group until every state of it is ours again
+        self.garrison
+            .retain(|_, g| g.iter().any(|s| lost.contains(s)));
+        // F33: a detachment stays its own until its group is ours again (a lost group's) or its
+        // hold ends (a threatened state's)
+        let garrison = &self.garrison;
+        self.detached
+            .retain(|id, d| garrison.contains_key(id) || now < d.3);
+        let window = attack_window(plan);
+        let mut ended: Vec<i64> = self
+            .attacks
+            .iter()
+            .filter(|(_, a)| a.running() && now >= a.at + window)
+            .map(|(k, _)| *k)
+            .collect();
+        ended.sort_unstable();
+        let mut out = Vec::new();
+        for k in ended {
+            // F34: a group wholly ours again ends its operation; otherwise the operation (its
+            // record and its committed armies) is decided again as a whole, with a new window
+            if self.attacks[&k].states.iter().all(|s| !lost.contains(s)) {
+                self.attacks.remove(&k);
+                continue;
+            }
+            let Some(a) = self.attacks.get_mut(&k) else {
+                continue;
+            };
+            let took = a.states.iter().any(|s| !lost.contains(s));
+            let failed = !took && a.kind != "hold";
+            a.states.retain(|s| lost.contains(s));
+            a.redecide = true;
+            let hours = now - a.at;
+            a.at = now;
+            let a = a.clone();
+            if !failed {
+                out.push(json!({"id": format!("attack:{k}"), "class": SOIL_CLASS,
+                    "subject": k.to_string(), "hour": now, "step": a.level,
+                    "responder": "lane:war", "outcome": "decided_again", "states": a.states,
+                    "effect": format!("{} by {:?} on {:?}: window ended ({}), decided again",
+                        a.kind, a.armies, a.states, if took { "ground taken" } else { "a hold" })}));
+                continue;
+            }
+            for s in &a.states {
+                *self.escalation.entry(*s).or_default() += 1;
+            }
+            out.push(json!({"id": format!("attack:{k}"), "class": SOIL_CLASS,
+                "subject": k.to_string(), "hour": now, "step": a.level,
+                "responder": "lane:war", "outcome": FAILED,
+                "effect": format!("{} by {:?} on {:?} took no ground in {} game hours ({:.0} of \
+                    our divisions against {:.1} seen): the next attack there commits more force",
+                    a.kind, a.armies, a.states, hours, a.ours, a.enemy),
+                "before": a.states.len(), "after": a.states.iter().filter(|s| lost.contains(s)).count(),
+                "states": a.states, "armies": a.armies, "line": a.line, "ours": a.ours,
+                "enemy": a.enemy, "kind": a.kind}));
+        }
+        out
+    }
+
+    /// D13: the enemy count of every running attack's states is read again each tick (the
+    /// `hoi4_wars` rows' `enemy_divisions`); an attack whose count changed ends now and its
+    /// states are returned (`{"states": [...]}` rows for `due_again`) to be decided again with
+    /// the new count, not at the end of its window. A state the read gives no count for keeps
+    /// its last one.
+    /// F34 (w17c: the count on 763 went 10 -> 9 -> 5 -> 7 -> 6 and each change ended the attack
+    /// and sent the next free army, four armies one per tick, then a hold judged on the last
+    /// one alone): the operation is decided as a whole. An offensive whose committed force still
+    /// meets the base need against the new count runs on (its count is updated); one that
+    /// falls below it, or a move (sent into a state without a count), is decided again in this
+    /// tick with its record and committed armies kept.
+    pub(super) fn recount(&mut self, plan: &Value, wars: &Value) -> Vec<Value> {
+        if wars["occupied_own_states"].as_array().is_none() {
+            return Vec::new();
+        }
+        let mut out = Vec::new();
+        let mut keys: Vec<i64> = self.attacks.keys().copied().collect();
+        keys.sort_unstable();
+        for k in keys {
+            let Some(a) = self.attacks.get_mut(&k).filter(|a| a.running()) else {
+                continue;
+            };
+            let known: Vec<f64> = a
+                .states
+                .iter()
+                .filter_map(|s| enemy_counted(wars, *s))
+                .collect();
+            let count = known.iter().sum::<f64>() + 0.0;
+            if known.is_empty() || (count - a.counted).abs() < 1.0 {
+                continue;
+            }
+            let carries = a.kind == "offensive" && a.ours >= force_needed(plan, count, 0);
+            a.counted = count;
+            a.enemy = count;
+            if !carries {
+                a.redecide = true;
+                out.push(json!({"states": a.states}));
+            }
+        }
+        out
+    }
+
+    /// B: the duties of the states an attack failed on act again at once (the step that sent it):
+    /// a failed attack is answered by more force now, not a deadline later.
+    pub(super) fn due_again(&mut self, open: &[Value], failed: &[Value], now: GameHour) {
+        let states: Vec<i64> = failed
+            .iter()
+            .flat_map(|r| {
+                r["states"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(Value::as_i64)
+                    .collect::<Vec<_>>()
+            })
+            .collect();
+        for row in open {
+            let (Some(id), Some(key)) = (row["id"].as_str(), row["key"].as_str()) else {
+                continue;
+            };
+            let hit = key.starts_with(SOIL_CLASS)
+                && key
+                    .rsplit(':')
+                    .next()
+                    .and_then(|t| t.trim().parse::<i64>().ok())
+                    .is_some_and(|s| states.contains(&s));
+            // the step that sent the attack runs again (the war's answer with more force)
+            if let Some(e) = self.seen.get_mut(id).filter(|_| hit) {
+                e.1 = e.1.saturating_sub(1);
+                e.2 = e.2.min(now);
+            }
+        }
+    }
+
+    /// B: the attack running on `state`'s group (inside its window), if any.
+    pub(super) fn attack_on(&self, state: i64) -> Option<&Attack> {
+        self.attacks.values().find(|a| a.states.contains(&state))
+    }
+}
+
+/// THE GROUND OF A LOST POCKET (c9 coordinator 23:00, redesign A): which states touch, from a
+/// `hoi4_province_graph` read (`provinces[]` with `province`, `state_id`, `borders[].province`;
+/// impassable borders left out). Two states touch when a province of one borders a province of
+/// the other; only provinces the read names carry a state. Pure.
+pub(super) fn state_adjacency(graph: &Value) -> HashMap<i64, std::collections::HashSet<i64>> {
+    let rows = graph["provinces"].as_array().cloned().unwrap_or_default();
+    let state_of: HashMap<i64, i64> = rows
+        .iter()
+        .filter_map(|r| Some((r["province"].as_i64()?, r["state_id"].as_i64()?)))
+        .collect();
+    let mut out: HashMap<i64, std::collections::HashSet<i64>> = HashMap::new();
+    for r in &rows {
+        let Some(s) = r["state_id"].as_i64() else {
+            continue;
+        };
+        for b in r["borders"].as_array().into_iter().flatten() {
+            let impassable = b["special"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .any(|x| x["kind"] == json!("impassable"));
+            if impassable {
+                continue;
+            }
+            if let Some(t) = b["province"].as_i64().and_then(|q| state_of.get(&q)) {
+                if *t != s {
+                    out.entry(s).or_default().insert(*t);
+                    out.entry(*t).or_default().insert(s);
+                }
+            }
+        }
+    }
+    out
+}
+
+/// Adjacent lost states are one group (one arrow): the connected parts of `held` over `adj`,
+/// each sorted, in the order of their first state in `held`. Pure.
+pub(super) fn lost_groups(
+    held: &[i64],
+    adj: &HashMap<i64, std::collections::HashSet<i64>>,
+) -> Vec<Vec<i64>> {
+    let mut done: std::collections::HashSet<i64> = std::collections::HashSet::new();
+    let mut out = Vec::new();
+    for s in held {
+        if !done.insert(*s) {
+            continue;
+        }
+        let mut group = vec![*s];
+        let mut i = 0;
+        while i < group.len() {
+            let at = group[i];
+            for n in adj.get(&at).into_iter().flatten() {
+                if held.contains(n) && done.insert(*n) {
+                    group.push(*n);
+                }
+            }
+            i += 1;
+        }
+        group.sort_unstable();
+        out.push(group);
+    }
+    out
+}
+
+/// The group's states that touch land we control (`own`): the contact a front faces. Pure.
+pub(super) fn contact_states(
+    group: &[i64],
+    adj: &HashMap<i64, std::collections::HashSet<i64>>,
+    own: &std::collections::HashSet<i64>,
+) -> Vec<i64> {
+    group
+        .iter()
+        .copied()
+        .filter(|s| {
+            adj.get(s)
+                .is_some_and(|n| n.iter().any(|x| own.contains(x)))
+        })
+        .collect()
+}
+
+/// The deepest state of a group: the most steps inside it from its contact (the offensive's
+/// target, so one arrow crosses the whole pocket); the contact itself when the group has no
+/// depth; the lowest id among equals. Pure.
+pub(super) fn deepest_state(
+    group: &[i64],
+    adj: &HashMap<i64, std::collections::HashSet<i64>>,
+    contact: &[i64],
+) -> Option<i64> {
+    let mut depth: HashMap<i64, usize> = contact.iter().map(|s| (*s, 0)).collect();
+    let mut queue: Vec<i64> = contact.to_vec();
+    let mut i = 0;
+    while i < queue.len() {
+        let at = queue[i];
+        let d = depth[&at];
+        for n in adj.get(&at).into_iter().flatten() {
+            if group.contains(n) && !depth.contains_key(n) {
+                depth.insert(*n, d + 1);
+                queue.push(*n);
+            }
+        }
+        i += 1;
+    }
+    depth
+        .into_iter()
+        .max_by(|a, b| a.1.cmp(&b.1).then(b.0.cmp(&a.0)))
+        .map(|(s, _)| s)
+        .or_else(|| group.first().copied())
+}
+
+/// The enemy divisions our country sees in one own state the enemy holds (own visibility
+/// only): the `hoi4_wars` row's `enemy_divisions` when the read gives it, else the border rows'
+/// hostile divisions of each enemy that holds the state, spread evenly over that enemy's border
+/// states (the same estimate the operations use); 0 when nothing is seen. Pure.
+pub(super) fn enemy_in_state(wars: &Value, state: i64) -> f64 {
+    if let Some(n) = enemy_counted(wars, state) {
+        return n;
+    }
+    wars["borders"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|b| b["hostile"] != json!(false))
+        .filter_map(|b| {
+            let states: Vec<i64> = b["neighbour_states"]
+                .as_array()?
+                .iter()
+                .filter_map(Value::as_i64)
+                .collect();
+            if !states.contains(&state) {
+                return None;
+            }
+            let n = b["hostile_divisions_in_border_states"]
+                .as_f64()
+                .or(b["neighbour_divisions_in_border_states"].as_f64())?;
+            Some(n / states.len() as f64)
+        })
+        .sum()
+}
+
+/// F26: the enemy divisions our country counted in one own state the enemy holds: the
+/// `hoi4_wars` row's `enemy_divisions` (0 = none seen); None when the read gives no count (no
+/// field, or null = unknown). The border spread of `enemy_in_state` is an estimate, never a
+/// count: it never makes a state defended. Pure.
+pub(super) fn enemy_counted(wars: &Value, state: i64) -> Option<f64> {
+    wars["occupied_own_states"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .find(|r| r["state_id"].as_i64() == Some(state))
+        .and_then(|r| r["enemy_divisions"].as_f64())
+        .map(|n| n.max(0.0))
+}
+
+/// B: the force an attack on a group needs: our divisions committed at least `ratio` times the
+/// enemy divisions seen there, more for each attack on it measured without ground taken
+/// (`escalation`). The plan's `obliged.attack_ratio`, else ATTACK_RATIO. Pure.
+pub(super) fn force_needed(plan: &Value, enemy: f64, escalation: u32) -> f64 {
+    let ratio = plan["obliged"]["attack_ratio"]
+        .as_f64()
+        .filter(|r| r.is_finite() && *r > 0.0)
+        .unwrap_or(ATTACK_RATIO);
+    enemy * ratio * (1.0 + escalation as f64)
+}
+
+/// The attacker's usual margin over the defender's divisions (an attack at even numbers loses
+/// against entrenchment, terrain and the defender's organisation), when the plan sets none.
+pub(super) const ATTACK_RATIO: f64 = 2.0;
+
+/// B: the game hours an attack on a lost group is given to take ground before it counts as
+/// failed: probes A1/A3 (c9 live, 9 Dec 2026) retook a state without enemy units in 55-83 game
+/// hours by a move or by front + offensive + execute. The plan's `obliged.attack_window_days`.
+pub(super) fn attack_window(plan: &Value) -> GameHour {
+    plan["obliged"]["attack_window_days"]
+        .as_f64()
+        .filter(|d| d.is_finite() && *d > 0.0)
+        .map_or(4 * DAY, |d| (d * DAY as f64).round() as GameHour)
+}
+
+/// An attack running on a lost group (redesign B): when it went out, its states, the armies
+/// and how much force it had, and its escalation level.
+#[derive(Debug, Clone, PartialEq)]
+pub(super) struct Attack {
+    pub at: GameHour,
+    pub states: Vec<i64>,
+    pub armies: Vec<String>,
+    pub kind: String,
+    pub ours: f64,
+    pub enemy: f64,
+    pub level: u32,
+    /// D13: the enemy divisions the game counted in its states when it went out
+    pub counted: f64,
+    /// F34: the own states facing the group (where the operation's fronts stand)
+    pub line: Vec<i64>,
+    /// F34: the operation's first order (`at` starts each measure window)
+    pub start: GameHour,
+    /// F34: the operation is decided again as a whole (its count outgrew the committed force,
+    /// or a window ended): the record and its committed armies stay, new force joins it
+    pub redecide: bool,
+}
+
+impl Attack {
+    /// F34: a running operation the soil step leaves alone (not to be decided again now).
+    pub(super) fn running(&self) -> bool {
+        !self.redecide
+    }
+}
+
+/// Every army that may answer an own-soil duty on `target` (fielded, not skipped by the order
+/// invariants `skip` encodes), nearest first, the larger first at equal distance: the options
+/// of D8 and, first, the executor's default. Pure.
+pub(super) fn ranked_armies(
+    roster: &Value,
+    pos: &HashMap<i64, (f64, f64)>,
+    target: i64,
+    beside: &[i64],
+    skip: &dyn Fn(&str) -> bool,
+) -> Vec<(String, f64)> {
     let at = pos.get(&target).copied();
     let dist = |s: i64| -> Option<f64> {
         if s == target || beside.contains(&s) {
@@ -507,8 +2091,10 @@ pub(super) fn nearest_army(
         let (tx, tz) = at?;
         Some(((x - tx).powi(2) + (z - tz).powi(2)).sqrt())
     };
-    roster["armies"]
-        .as_array()?
+    let mut out: Vec<(String, f64, i64)> = roster["armies"]
+        .as_array()
+        .map(Vec::as_slice)
+        .unwrap_or(&[])
         .iter()
         .filter(|a| a["division_count"].as_i64().unwrap_or(0) > 0)
         .filter_map(|a| {
@@ -516,22 +2102,34 @@ pub(super) fn nearest_army(
             if skip(name) {
                 return None;
             }
-            let mut states: Vec<i64> = a["states"]
+            // C (c9r-l0b F9): where the army's divisions stand, weighed by how many stand there
+            // (its mass), not its one nearest division: armies spread over a dozen states each
+            // read 0-88 from every state and the same three were offered for all nineteen
+            let mut states: Vec<(i64, f64)> = a["states"]
                 .as_object()
                 .map(|m| {
                     m.iter()
-                        .filter(|(_, n)| n.as_i64().unwrap_or(0) > 0)
-                        .filter_map(|(k, _)| k.parse().ok())
+                        .filter_map(|(k, n)| {
+                            let n = n.as_i64().unwrap_or(0);
+                            (n > 0).then(|| Some((k.parse().ok()?, n as f64))).flatten()
+                        })
                         .collect()
                 })
                 .unwrap_or_default();
-            if let Some(m) = a["main_state"].as_i64() {
-                states.push(m);
+            if states.is_empty() {
+                if let Some(m) = a["main_state"].as_i64() {
+                    states.push((m, 1.0));
+                }
             }
-            let d = states
+            let (sum, weight) = states
                 .into_iter()
-                .filter_map(dist)
-                .fold(f64::INFINITY, f64::min);
+                .filter_map(|(s, n)| dist(s).map(|d| (d * n, n)))
+                .fold((0.0, 0.0), |(d, w), (dn, n)| (d + dn, w + n));
+            let d = if weight > 0.0 {
+                sum / weight
+            } else {
+                f64::INFINITY
+            };
             d.is_finite().then(|| {
                 (
                     name.to_string(),
@@ -540,8 +2138,63 @@ pub(super) fn nearest_army(
                 )
             })
         })
-        .min_by(|x, y| x.1.total_cmp(&y.1).then(y.2.cmp(&x.2)))
-        .map(|(n, d, _)| (n, d))
+        .collect();
+    out.sort_by(|x, y| x.1.total_cmp(&y.1).then(y.2.cmp(&x.2)));
+    out.into_iter().map(|(n, d, _)| (n, d)).collect()
+}
+
+/// The most own states one army's own-soil order covers (A: hoi4_army_area_defense takes up to
+/// eight states; one army is never the default for more).
+pub(super) const GROUP_STATES: usize = 8;
+
+/// A: the most states one army's own-soil order covers: the plan's `obliged.group_states`
+/// (1 = one state an order), else GROUP_STATES.
+pub(super) fn group_states(plan: &Value) -> usize {
+    plan["obliged"]["group_states"]
+        .as_u64()
+        .map_or(GROUP_STATES, |n| (n as usize).clamp(1, GROUP_STATES))
+}
+
+/// A: a group's states lie within this many state spacings of its first state (its region).
+pub(super) const GROUP_SPACINGS: f64 = 3.0;
+
+/// The map's typical distance between neighbouring own states: the median over the states of
+/// the distance to the nearest other one (`pos`: state -> centre). Pure.
+pub(super) fn state_spacing(pos: &HashMap<i64, (f64, f64)>) -> f64 {
+    let at: Vec<(f64, f64)> = pos.values().copied().collect();
+    let mut near: Vec<f64> = at
+        .iter()
+        .enumerate()
+        .filter_map(|(i, (x, z))| {
+            at.iter()
+                .enumerate()
+                .filter(|(j, _)| *j != i)
+                .map(|(_, (ox, oz))| (x - ox).hypot(z - oz))
+                .min_by(f64::total_cmp)
+        })
+        .collect();
+    if near.is_empty() {
+        return 0.0;
+    }
+    near.sort_by(f64::total_cmp);
+    near[near.len() / 2]
+}
+
+/// How many armies an own-soil duty offers the player (D8).
+pub(super) const SOIL_OPTIONS: usize = 3;
+/// D8: the player's choice for a duty: the plan's `obliged.choices` keyed by the issue's key
+/// (`own_state_enemy_held:66`) or id, an army name (`"Army 3"`) or `{"army": name}`.
+pub(super) fn soil_choice(plan: &Value, duty: &Duty) -> Option<String> {
+    let choices = &plan["obliged"]["choices"];
+    let key = duty.evidence["key"].as_str().unwrap_or_default();
+    let c = if choices[key].is_null() {
+        &choices[duty.id.as_str()]
+    } else {
+        &choices[key]
+    };
+    c.as_str()
+        .or_else(|| c["army"].as_str())
+        .map(str::to_string)
 }
 
 /// The wings an own-soil duty sends over its state (hoi4_air `wings`): (fighters for air
@@ -578,6 +2231,40 @@ mod tests {
 
     fn issue(id: &str, key: &str, lane: &str, severity: &str) -> Value {
         json!({"id": id, "key": key, "lane": lane, "severity": severity, "state": "open"})
+    }
+
+    /// c9 monitor 69c50e07: the class table in hoi4_live/observe/issue_rules.py is the source of
+    /// the deadlines; every issues_open.json row carries `deadline_days` (own soil at war: 7).
+    /// The row's deadline spaces the duty's steps; the plan's own `obliged.deadline_days` still
+    /// overrides it; a row without one keeps the severity table. Failed first: the next step came
+    /// two days after the first, the table's high deadline.
+    #[test]
+    fn the_monitor_rows_deadline_spaces_the_steps() {
+        let mut row = issue("I1", "own_state_enemy_held:64", "war", "high");
+        row["deadline_days"] = json!(7);
+        let plan = json!({});
+        let mut o = Oblige::default();
+        assert_eq!(o.due(&plan, std::slice::from_ref(&row), 0).len(), 1);
+        o.ran("I1", 0);
+        assert!(o.due(&plan, std::slice::from_ref(&row), 3 * DAY).is_empty());
+        assert_eq!(o.due_by(&plan, "I1", 3 * DAY), 7 * DAY);
+        assert_eq!(o.due(&plan, std::slice::from_ref(&row), 7 * DAY).len(), 1);
+        // the plan's own deadline overrides the row
+        let plan = json!({"obliged": {"deadline_days": {"high": 2}}});
+        let mut o = Oblige::default();
+        o.due(&plan, std::slice::from_ref(&row), 0);
+        o.ran("I1", 0);
+        assert_eq!(o.due(&plan, std::slice::from_ref(&row), 2 * DAY).len(), 1);
+        // a row without one: the severity table (high, 2 days)
+        let bare = issue("I2", "own_state_enemy_held:65", "war", "high");
+        let mut o = Oblige::default();
+        o.due(&json!({}), std::slice::from_ref(&bare), 0);
+        o.ran("I2", 0);
+        assert_eq!(
+            o.due(&json!({}), std::slice::from_ref(&bare), 2 * DAY)
+                .len(),
+            1
+        );
     }
 
     #[test]
@@ -726,6 +2413,186 @@ mod tests {
         let mut rewound = Oblige::default();
         rewound.restore(&saved, t0, true);
         assert!(rewound.seen.is_empty() && rewound.released.is_empty());
+    }
+
+    #[test]
+    fn the_capital_then_the_capitals_land_then_enclaves_then_other_classes() {
+        // live1206b hoi4_wars at 1940.03.07.12: the capital's state 64 held, Mecklenburg (61)
+        // beside the capital's land, Königsberg (763) cut off; all high
+        let wars = json!({"capital_land": {"capital_state": 64, "states": [58, 59, 64]},
+            "enemy_held_adjacent_states": [{"state_id": 61, "adjacent_own_states": [58, 59, 64]}],
+            "occupied_own_states": [{"state_id": 763}]});
+        let plan = json!({});
+        let open = vec![
+            issue("A", "own_state_enemy_held:763", "war", "high"),
+            issue("B", "front_without_divisions:Army 2", "war", "high"),
+            issue("C", "own_state_enemy_held:61", "war", "high"),
+            issue("D", "threatened_state_undefended:59", "war", "high"),
+            issue("E", "own_state_enemy_held:64", "war", "high"),
+            issue("F", "own_state_enemy_held:9", "war", "medium"),
+        ];
+        let mut o = Oblige {
+            at_war: true,
+            ..Default::default()
+        };
+        let mut due = o.due(&plan, &open, 0);
+        by_urgency(&mut due, &wars);
+        let ids: Vec<&str> = due.iter().map(|d| d.id.as_str()).collect();
+        assert_eq!(ids, ["E", "C", "A", "D", "B", "F"]);
+        // no capital land read: the monitor's order among equals
+        let mut due = o.due(&plan, &open, 0);
+        by_urgency(&mut due, &Value::Null);
+        let ids: Vec<&str> = due.iter().map(|d| d.id.as_str()).collect();
+        assert_eq!(ids, ["A", "C", "E", "D", "B", "F"]);
+    }
+
+    /// responders.json (c9 round 4) is what the tick runs: for every class it lists, an issue of
+    /// that class runs exactly those responders through `Oblige::due` / `ran`, step by step,
+    /// the first at the time the file says and the last repeating; the plan's own rows too.
+    #[test]
+    fn the_responders_file_is_the_chain_the_tick_runs() {
+        for plan in [
+            json!({}),
+            json!({"obliged": {"deadline_days": {"high": 1, "medium": 3},
+                "classes": {"own_state": ["lane:war", "player"], "plan_row_no_line": ["lane:production"]}}}),
+        ] {
+            let dir = std::env::temp_dir().join(format!(
+                "hoi4-responders-{}-{}",
+                std::process::id(),
+                plan.to_string().len()
+            ));
+            std::fs::create_dir_all(&dir).unwrap();
+            assert!(write_responders(&dir, &plan));
+            // unchanged: not written again
+            assert!(!write_responders(&dir, &plan));
+            let file: Value =
+                serde_json::from_str(&std::fs::read_to_string(dir.join(RESPONDERS_FILE)).unwrap())
+                    .unwrap();
+            std::fs::remove_dir_all(&dir).ok();
+            let period = deadline(&plan, "high").unwrap();
+            assert_eq!(file["deadline_days"]["high"], json!(period / DAY));
+            let rows = file["classes"].as_array().unwrap();
+            assert!(rows.len() >= DEFAULT_CHAINS.len());
+            for row in rows {
+                let class = row["class"].as_str().unwrap();
+                let steps: Vec<&str> = row["steps"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|s| s["responder"].as_str().unwrap())
+                    .collect();
+                let open = vec![issue("X", &format!("{class}:7"), "war", "high")];
+                let mut o = Oblige::default();
+                let t0 = 1000;
+                let first = if row["first_step"] == json!("at_first_sight") {
+                    t0
+                } else {
+                    assert!(o.due(&plan, &open, t0).is_empty(), "{class}");
+                    t0 + period
+                };
+                let mut at = first;
+                for want in steps.iter().chain(steps.last()) {
+                    let d = o.due(&plan, &open, at);
+                    assert_eq!(d.len(), 1, "{class} at {at}");
+                    assert_eq!(d[0].responder, *want, "{class}");
+                    o.ran(&d[0].id, at);
+                    assert!(o.due(&plan, &open, at + period - 1).is_empty(), "{class}");
+                    at += period;
+                }
+                let end = &row["end_default"];
+                assert_eq!(end["responder"], json!(steps.last().unwrap()));
+                let (runs, does) = describe(steps.last().unwrap(), class);
+                assert_eq!((&end["runs"], &end["does"]), (&json!(runs), &json!(does)));
+            }
+            // a class no row names: its own lane, a revision, the player
+            let other: Vec<&str> = file["other"]["steps"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|s| s["responder"].as_str().unwrap())
+                .collect();
+            assert_eq!(other[1..], ["revise", "player"]);
+            let mut o = Oblige::default();
+            let open = vec![issue("Y", "decisions_available", "decisions", "high")];
+            o.due(&plan, &open, 0);
+            assert_eq!(o.due(&plan, &open, period)[0].responder, "lane:decisions");
+        }
+    }
+
+    /// D3's measure speaks the monitor's closing words: a state back in own hands is resolved,
+    /// a threatened state the enemy took failed, an issue gone with no read ended unknown.
+    #[test]
+    fn the_measure_reads_the_subject_and_closes_with_the_monitors_words() {
+        let wars = json!({"occupied_own_states": [{"state_id": 5}],
+            "threatened_own_states": [{"state_id": 7, "own_divisions": 2, "defended": false},
+                {"state_id": 8, "own_divisions": 9, "defended": true}]});
+        let open = issue("A", "x:1", "war", "high");
+        assert_eq!(
+            measure(SOIL_CLASS, "5", Some(&open), &wars, &Value::Null),
+            (Some(0.0), None)
+        );
+        assert_eq!(
+            measure(SOIL_CLASS, "6", Some(&open), &wars, &Value::Null),
+            (Some(1.0), Some(RESOLVED))
+        );
+        let t = "threatened_state_undefended";
+        assert_eq!(
+            measure(t, "5", Some(&open), &wars, &Value::Null),
+            (Some(0.0), Some(FAILED))
+        );
+        assert_eq!(
+            measure(t, "7", Some(&open), &wars, &Value::Null),
+            (Some(2.0), None)
+        );
+        assert_eq!(
+            measure(t, "8", Some(&open), &wars, &Value::Null).1,
+            Some(RESOLVED)
+        );
+        let mut losing = issue("B", "losing_exchange:FRA", "war", "high");
+        losing["numbers"] = json!({"dealt": 50, "lost": 100});
+        assert_eq!(
+            measure(
+                "losing_exchange",
+                "FRA",
+                Some(&losing),
+                &Value::Null,
+                &Value::Null
+            ),
+            (Some(0.5), None)
+        );
+        assert_eq!(
+            measure("plan_row_no_line", "x", None, &Value::Null, &Value::Null),
+            (None, Some(ENDED_UNKNOWN))
+        );
+    }
+
+    /// D4: onset, a severity rise, a measured worsening and a `worse` outcome wake; the same
+    /// standing condition does not.
+    #[test]
+    fn a_wake_goes_out_on_onset_rise_or_worsening_only() {
+        let mut o = Oblige::default();
+        let a = |sev: &str| {
+            json!({"code": "wake_player", "reason": "obliged:x:I7",
+            "evidence": {"severity": sev}})
+        };
+        assert_eq!(o.admit_wake(&a("medium")), Some("first appearance"));
+        assert_eq!(o.admit_wake(&a("medium")), None);
+        assert_eq!(o.admit_wake(&a("low")), None);
+        assert_eq!(o.admit_wake(&a("high")), Some("severity rose"));
+        assert_eq!(o.admit_wake(&a("high")), None);
+        o.measured.insert(
+            "I7".into(),
+            json!({"before": 2.0, "after": 1.0, "hour": 50}),
+        );
+        assert_eq!(o.admit_wake(&a("high")), Some("measured worse"));
+        assert_eq!(o.admit_wake(&a("high")), None);
+        let mut w = a("high");
+        w["worse"] = json!(true);
+        assert_eq!(o.admit_wake(&w), Some("responder outcome worse"));
+        // kept across a restart
+        let mut r = Oblige::default();
+        r.restore(&o.memory(60), 60, false);
+        assert_eq!(r.admit_wake(&a("high")), None);
     }
 
     #[test]

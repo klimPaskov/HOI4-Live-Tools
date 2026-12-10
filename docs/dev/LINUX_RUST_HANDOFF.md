@@ -197,13 +197,12 @@ The current paused component tests provide no real-time-per-year measurement.
 - Run the full Python suite after meaningful changes, applicable native fixtures,
   strict checks and protocol/backend checks. Report offline and live evidence
   separately. Preserve actual failures rather than relabeling them.
-- Attribute consulted ideas in NOTICE and preserve upstream MIT provenance.
+- Keep the licence notice of any outside code that is copied, recorded in NOTICE.
   Use Klim Paskov as the sole commit author; add no AI attribution lines.
 
 ## Evidence and history
 
 [Validation record](CLAUSEWITZ_VALIDATION.md),
-[Clausewitz comparison](CLAUSEWITZ_COMPARISON.md),
 [Mac controller](MAC_CONTROLLER.md),
 [Linux launcher](../OWNED_LINUX_LAUNCHER.md),
 [Windows handoff](WINDOWS_HANDOFF.md),

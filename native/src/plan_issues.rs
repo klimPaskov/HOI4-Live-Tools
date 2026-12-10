@@ -353,6 +353,25 @@ impl Issues {
         self.record_answer(id, &format!("obliged:{responder}"), reason, now);
     }
 
+    /// D3: one measured effect in RUN/issue_outcomes.jsonl (`outcome`: `measured`; the record's
+    /// own closing word, if any, is `closed`: resolved, failed, ended_unknown).
+    pub fn record_measure(&mut self, record: &Value) {
+        let Some(dir) = self.run_dir.clone() else {
+            return;
+        };
+        let mut line = record.clone();
+        line["closed"] = record["outcome"].clone();
+        line["outcome"] = json!("measured");
+        use std::io::Write;
+        if let Ok(mut f) = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(dir.join("issue_outcomes.jsonl"))
+        {
+            let _ = writeln!(f, "{line}");
+        }
+    }
+
     /// One answer for one issue id in RUN/issue_outcomes.jsonl.
     pub fn record_answer(&mut self, id: &str, outcome: &str, reason: &str, now: GameHour) {
         let Some(dir) = self.run_dir.clone() else {

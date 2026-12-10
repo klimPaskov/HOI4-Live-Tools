@@ -4,6 +4,9 @@ use serde::Serialize;
 pub struct Error {
     pub code: &'static str,
     pub message: String,
+    /// Structured facts a caller acts on (round 3, FRONT-ANSWERS.md: codes and fields, never the message text).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub data: Option<serde_json::Value>,
 }
 pub type Result<T> = std::result::Result<T, Error>;
 impl Error {
@@ -11,7 +14,13 @@ impl Error {
         Self {
             code,
             message: message.into(),
+            data: None,
         }
+    }
+    /// The same error with structured facts for the caller.
+    pub fn with_data(mut self, data: serde_json::Value) -> Self {
+        self.data = Some(data);
+        self
     }
     /// Preserve the diagnostic cause without weakening the post-input category.
     /// Keep one bounded line for durable navigation reports; this grants no retry.

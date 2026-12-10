@@ -4,8 +4,8 @@
 //! direct tool calls are guarded alike. The plan lint (scripts/hoi4facts/lint_fair.py) checks
 //! what a plan can break; these guards check the live action.
 //!
-//! Mode: the first of `_validator.mode`, `_meta.mode`, `run_spec.mode`, `_run_spec.mode` in the
-//! standing plan (`Commands::plan_path`), as the lint reads it; anything but "meta" (or "test") is
+//! Mode: `session_mode::plan_mode` of the standing plan (`Commands::plan_path`): the first of
+//! `_validator.mode`, `_meta.mode`, `run_spec.mode`, `_run_spec.mode`, else the top-level `mode`; anything but "meta" (or "test") is
 //! FAIR, and a plan without a mode is FAIR. META skips every guard. The guard is consulted only in
 //! a CAMPAIGN session (session_mode.rs): with no standing plan, or a plan whose mode is "test",
 //! the session is TESTING and no FAIR/META rule is checked. A host-approved exception
@@ -196,18 +196,12 @@ impl Run {
         }
     }
     pub fn from_plan(plan: &Value) -> Self {
-        let mode = ["_validator", "_meta", "run_spec", "_run_spec"]
-            .iter()
-            .find_map(|k| {
-                plan[*k]["mode"]
-                    .as_str()
-                    .map(str::trim)
-                    .filter(|m| !m.is_empty())
-            });
+        // live F11 (9 Dec): the one reading of the plan's mode (session_mode::plan_mode)
+        let mode = crate::session_mode::plan_mode(plan);
         // META and a testing plan (session_mode.rs: `mode: "test"`) check no FAIR rule.
-        let fair = !mode.is_some_and(|m| {
-            m.eq_ignore_ascii_case("meta") || crate::session_mode::is_test_mode(m)
-        });
+        let fair = !mode
+            .as_deref()
+            .is_some_and(|m| m == "meta" || crate::session_mode::is_test_mode(m));
         let tag = ["_validator", "_meta"]
             .iter()
             .find_map(|k| plan[*k]["tag"].as_str())

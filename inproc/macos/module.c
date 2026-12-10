@@ -22,7 +22,9 @@
  * the channel closes) within about 2 s. */
 #include "../core/caps.h"
 #include "../core/ipc.h"
+#include "../core/policy.h"
 #include "../core/mio.h"
+#include "../core/focus.h"
 #include <dispatch/dispatch.h>
 #include <dlfcn.h>
 #include <fcntl.h>
@@ -299,8 +301,8 @@ static int be_hello(char *out, size_t n) {
         at += (size_t)snprintf(out + at, n - at, "%s\"%s\":%s", i ? "," : "", g_t.cap[i].name, g_t.cap[i].ok ? "true" : "false");
     if (at < n)
         snprintf(out + at, n - at, "},\"speed\":{\"type_id\":%u,\"payload_off\":%u,\"range_max\":%u,\"field_id\":%u,\"speed_field\":%u},"
-                 "\"game_loaded\":%s", g_t.speed.type_id, g_t.speed.payload_off, g_t.speed.range_max, g_t.speed.field_id,
-                 g_t.speed.speed_field, g_gs_glob && g_idler_glob ? "true" : "false");
+                 "\"game_loaded\":%s,\"armies_read\":%s", g_t.speed.type_id, g_t.speed.payload_off, g_t.speed.range_max, g_t.speed.field_id,
+                 g_t.speed.speed_field, g_gs_glob && g_idler_glob ? "true" : "false", g_t.st2.army.ok ? "true" : "false");
     return 1;
 }
 
@@ -326,6 +328,10 @@ static int be_probe(char *out, size_t n) {
 }
 
 static int be_post_speed(int64_t value, long id, char *out, size_t n, int *unexplained) {
+    if (!g_policy.build_verified) { /* bridge c9: never reached through the channel's gate; kept so no caller can skip it */
+        snprintf(out, n, "\"result\":\"refused_by_policy\",\"stage\":\"none\",\"reason\":\"unsupported_build\"");
+        return 0;
+    }
     long long t0 = mono_us();
     job_t *j = run_on_main(0, (int32_t)value, id);
     if (!j) return 0;
@@ -349,10 +355,13 @@ static int be_post_speed(int64_t value, long id, char *out, size_t n, int *unexp
     *unexplained = j->unexplained;
     const char *result = !j->ran ? "not_run" : j->posted ? (j->post_ret ? (ok ? "executed" : "posted_not_executed") : "dropped_by_post")
                                                          : "refused";
-    snprintf(out, n, "\"cmd\":\"set_game_speed\",\"type_id\":%u,\"fields\":{\"speed\":%lld},\"result\":\"%s\",\"reason\":\"%s\","
+    /* bridge c9: the stage reached (core/ipc.h): Post took it = queued; the module read the new speed back = executed */
+    const char *stage = IPC_STAGE_NAMES[!j->ran || !j->posted ? IPC_STAGE_NONE : !j->post_ret ? IPC_STAGE_ACCEPTED :
+                                        ok ? IPC_STAGE_EXECUTED : IPC_STAGE_QUEUED];
+    snprintf(out, n, "\"cmd\":\"set_game_speed\",\"type_id\":%u,\"fields\":{\"speed\":%lld},\"result\":\"%s\",\"stage\":\"%s\",\"reason\":\"%s\","
              "\"speed_before\":%d,\"speed_after\":%d,\"main_wait_ms\":%.2f,\"requeues\":%d,\"forbid\":%d,\"post_us\":%lld,"
              "\"readback_ms\":%.2f,\"total_ms\":%.2f,\"paused\":%s",
-             g_t.speed.type_id, (long long)value, result, j->reason, j->speed_before, after, j->ran_us / 1000.0, j->requeues,
+             g_t.speed.type_id, (long long)value, result, stage, j->reason, j->speed_before, after, j->ran_us / 1000.0, j->requeues,
              j->forbid, j->post_us, rb_us >= 0 ? rb_us / 1000.0 : -1.0, (mono_us() - t0) / 1000.0,
              r0.ok && r0.has_date ? (r0.paused ? "true" : "false") : "null");
     logj("\"event\":\"post\",\"id\":%ld,%s", id, out);
@@ -460,6 +469,10 @@ typedef struct {
      * flag 3: the acceptance the view shows (total, the parts' values and their texts) */
     int vol_places, vol_sent;
     int acc_done, acc_n; int32_t acc_total, acc_val[16]; char acc_txt[16][64];
+    /* bridge c9 slice 2: picks.focus: the start button's own answer and the reason the game gives (a JSON object for
+     * the receipt), the button's own refusal (1 this focus in progress, 2 another, 3 completed), the player's country
+     * and its focus progress */
+    char fwhy[640]; int fblock; uint64_t fcountry, fprogress;
     long long ran_us, post_us;
     char reason[200], queue_type[64], server_type[64];
     dispatch_semaphore_t done;
@@ -799,7 +812,8 @@ static int fill_list(char *obj, uint32_t off, const void *src, int n, int esize)
  * auth slot's cast to CEvent) and has a pending record of the window's id in the game state (the record holds that
  * event). The option: vals[0] = its place among the shown options, vals[1] = how many the window shows; the module
  * walks the event's options with the game's own option test (the window's own per-frame test) and refuses (GUI path)
- * when its count differs from the shown count. Returns NULL when ready; *unavailable = 1 when the game's test says no. */
+ * when its count differs from the shown count. Returns NULL when ready; *unavailable = 1 when the game's test says no,
+ * 2 when the window is another country's. */
 static const char *events_prep(job2_t *j, uint64_t gs, int *unavailable) {
     const events_facts *e = &g_t.st2.events;
     uint64_t w = j->obj[0], ev = 0, h = 0, lk = j->ct->lookup_fn + (uint64_t)g_slide, arr = 0;
@@ -808,13 +822,11 @@ static const char *events_prep(job2_t *j, uint64_t gs, int *unavailable) {
     if (!sread(w + e->win_open_off, &open, 1) || !open) return "the event window does not accept a click now";
     if (!sread(w + e->win_id_off, &j->ev_id, 4) || !sq(w + e->win_event_off, &ev) || !plausible(ev) ||
         !sread(w + e->win_country_off, &j->ev_country, 4) || !sread(w + e->win_flag_off, &flag, 1)) return "the window is unreadable";
-    if (j->ev_country != j->player_tag) {
-        /* s6v (24 Nov): a news event (news.184) was refused here: the values go into the reason for the next look */
-        static char why[128];
-        snprintf(why, sizeof why, "the event is not the player's country's (window +0x%x: %d, player %d, id %d)",
-                 (unsigned)e->win_country_off, j->ev_country, j->player_tag, j->ev_id);
-        return why;
-    }
+    /* bridge c9 (GHIDRA-SLICE1.md Q3): the window's country field is FROM (the firing country: another country for news
+     * and for events others fire), the recipient is the country of the window's scope. s6v (24 Nov) refused news.184
+     * here because the old rule compared FROM with the player. Now: recipient == player, FROM == the record's FROM */
+    int32_t recipient = 0, record_from = 0;
+    if (!sread(w + e->win_recipient_off, &recipient, 4)) return "the window's recipient is unreadable";
     if (!g_dyncast) g_dyncast = (dyncast_fn)dlsym(RTLD_DEFAULT, "__dynamic_cast");
     if (!g_dyncast || !code_ptr(lk) || !sq(ev + g_t.st2.common.cref_handle_off, &h) || !h || (uint64_t)(uintptr_t)((resolve_fn2)(uintptr_t)lk)(&h) != ev ||
         (uint64_t)(uintptr_t)g_dyncast((void *)(uintptr_t)ev, (void *)(uintptr_t)(e->ti_reference + (uint64_t)g_slide),
@@ -825,9 +837,16 @@ static const char *events_prep(job2_t *j, uint64_t gs, int *unavailable) {
     int found = 0;
     for (int32_t i = 0; i < cnt && !found; i++) {
         int32_t id = 0; uint64_t pe = 0, rec = arr + (uint64_t)i * e->pend_size;
-        if (sread(rec, &id, 4) && id == j->ev_id && sq(rec + e->pend_event_off, &pe) && pe == ev) found = 1;
+        if (sread(rec, &id, 4) && id == j->ev_id && sq(rec + e->pend_event_off, &pe) && pe == ev &&
+            sread(rec + e->pend_from_off, &record_from, 4)) found = 1;
     }
     if (!found) return "no pending record of this event (already answered?)";
+    if (policy_event_owner(recipient, j->ev_country, record_from, j->player_tag, j->reason, sizeof j->reason)) {
+        /* live F14 (9 Dec): another country's window is answered by nobody here: R_NOT_OWN, which the MCP never
+         * hands to the mouse (a count mismatch or a state-scoped event still may go there) */
+        if (recipient > 0 && j->player_tag > 0 && recipient != j->player_tag) *unavailable = 2;
+        return j->reason;
+    }
     if (!sread(ev + e->ev_nopts_off, &nopt, 4) || nopt < 1 || nopt > 64 || !sq(ev + e->ev_opts_off, &arr) || !plausible(arr))
         return "the event's options are unreadable";
     uint64_t tf = e->avail_fn + (uint64_t)g_slide;
@@ -1341,6 +1360,120 @@ static const char *navy_task_forces(job2_t *j) {
     return NULL;
 }
 
+/* bridge c9 slice 2 (hoi4-ghidra discoveries/slice2-focus-reason.md, focus_facts in core/cmd2.h): why the game says no to
+ * a national focus. Everything here only evaluates: the module reads, and calls the game's own predicates (the scope's
+ * constructor / setter / destructor on the module's own buffer, the prerequisite and exclusivity group tests, the
+ * allow-branch test and the available trigger's evaluation) with a cache the module owns and frees the way the
+ * command's own check does. None of them writes game state (read whole in the binary; the trigger evaluators are the
+ * ones the focus tree's UI calls every frame). */
+typedef void (*scope_ctor_fn)(void *);
+typedef void (*scope_set_fn)(void *, const void *, int32_t);
+typedef unsigned char (*focus_grp_fn)(void *, void *, void *, void *);
+typedef unsigned char (*focus_allowed_fn)(void *, void *, void *);
+typedef unsigned char (*focus_trig_fn)(void *, void *);
+typedef void (*del_arr_fn)(void *);
+
+static int focus_key(uint64_t focus, char *out, size_t n) { return focus_key_read(&g_t.st2.focus, sread, focus, out, n); }
+static int focus_done(uint64_t progress, uint64_t focus) { return focus_done_probe(&g_t.st2.focus, sread, progress, focus); }
+
+/* a group's focuses as keys, JSON array members (at most 6) */
+static void focus_group_keys(uint64_t grp, int only_done, uint64_t progress, char *out, size_t n) {
+    const focus_facts *ff = &g_t.st2.focus;
+    uint64_t arr = 0; int32_t cnt = 0; size_t at = 0; int shown = 0;
+    out[0] = 0;
+    if (!sq(grp + ff->grp_arr_off, &arr) || !sread(grp + ff->grp_cnt_off, &cnt, 4) || cnt < 0 || cnt > 64) return;
+    for (int32_t i = 0; i < cnt && shown < 6 && at + 2 < n; i++) {
+        uint64_t f = 0; char k[128];
+        if (!sq(arr + 8 * (uint64_t)i, &f) || !plausible(f)) continue;
+        if (only_done && focus_done(progress, f) != 1) continue;
+        if (!focus_key(f, k, sizeof k)) continue;
+        at += (size_t)snprintf(out + at, n - at, "%s\"%s\"", shown ? "," : "", k);
+        shown++;
+    }
+}
+
+/* the start button's own rules before "can start" (its tooltip routine's order): a focus in progress (this one or
+ * another), the focus completed. Sets j->fblock; NULL, or why the module could not read it (nothing is guessed). */
+static const char *focus_pre(job2_t *j, uint64_t focus) {
+    const focus_facts *ff = &g_t.st2.focus;
+    uint64_t cf = ff->country_of + (uint64_t)g_slide, cur = 0;
+    if (!ff->ok || !code_ptr(cf)) return "the focus facts are unresolved on this build";
+    void *pcn = ((country_of_fn)(uintptr_t)cf)(&j->player_tag);
+    j->fcountry = (uint64_t)(uintptr_t)pcn;
+    if (!pcn || !sq(j->fcountry + ff->progress_off, &j->fprogress) || !plausible(j->fprogress) ||
+        !sq(j->fprogress + ff->cur_off, &cur)) return "the player's focus progress is unreadable";
+    char other[128] = "";
+    int done = focus_done(j->fprogress, focus);
+    if (done < 0) return "the completed focuses are unreadable";
+    if (cur == focus) j->fblock = 1;
+    else if (cur) { j->fblock = 2; if (!focus_key(cur, other, sizeof other)) snprintf(other, sizeof other, "?"); }
+    else if (done) j->fblock = 3;
+    if (j->fblock)
+        snprintf(j->fwhy, sizeof j->fwhy, "{\"key\":\"%s\"%s%s%s}",
+                 j->fblock == 1 ? "FOCUS_IN_PROGRESS" : j->fblock == 2 ? "FOCUS_OTHER_IN_PROGRESS" : "FOCUS_ALREADY_COMPLETE",
+                 j->fblock == 2 ? ",\"other\":\"" : "", j->fblock == 2 ? other : "", j->fblock == 2 ? "\"" : "");
+    return NULL;
+}
+
+/* "can start" taken apart, in its own order, when the game's check said no (or a check-only request asks): the first
+ * part that fails is the reason. Fills j->fwhy (unless the button's own rule already did) */
+static void focus_parts(job2_t *j, uint64_t focus, int valid) {
+    const focus_facts *ff = &g_t.st2.focus;
+    const uint64_t sl = (uint64_t)g_slide;
+    if (j->fblock) { /* the button's own answer comes first; add the game's check */
+        size_t at = strlen(j->fwhy);
+        if (at > 1) snprintf(j->fwhy + at - 1, sizeof j->fwhy - at + 1, ",\"game_check\":%s}", valid ? "true" : "false");
+        return;
+    }
+    if (valid) { snprintf(j->fwhy, sizeof j->fwhy, "{\"key\":\"FOCUS_CAN_START\",\"game_check\":true}"); return; }
+    uint64_t tree = 0, ctree = 0, capobj = 0; uint8_t capok = 1, capped = 0;
+    const char *part = NULL; char detail[400] = "";
+    if (sq(focus + ff->tree_off, &tree) && tree && sq(j->fcountry + ff->country_tree_off, &ctree) && ctree != tree) part = "not_in_tree";
+    sread(focus + ff->cap_ok_off, &capok, 1);
+    if (sq(j->fcountry + ff->cap_obj_off, &capobj) && plausible(capobj)) sread(capobj + ff->cap_flag_off, &capped, 1);
+    int capitulated = !capok && capped;
+    if (!part) {
+        /* the game's scope of the player's country and a cache of the module's own, as the command's check builds them */
+        uint64_t *scope = (uint64_t *)calloc(1, 0x400), *cache = (uint64_t *)calloc(1, 0x40), sentinel = 0;
+        uint32_t lf = ff->cache_lf;
+        if (!scope || !cache || !sq(ff->sentinel_got + sl, &sentinel)) { free(scope); free(cache); snprintf(j->fwhy, sizeof j->fwhy, "{\"key\":\"FOCUS_CANNOT_START\",\"game_check\":false,\"part\":\"unread\"}"); return; }
+        cache[0] = sentinel; memcpy((char *)cache + 0x14, &lf, 4);
+        ((scope_ctor_fn)(uintptr_t)(ff->scope_ctor + sl))(scope);
+        ((scope_set_fn)(uintptr_t)(ff->scope_set + sl))(scope, (const void *)(uintptr_t)(j->fcountry + 8), 1);
+        uint64_t garr = 0; int32_t gcnt = 0;
+        if (!part && sq(focus + ff->prereq_arr_off, &garr) && sread(focus + ff->prereq_cnt_off, &gcnt, 4) && gcnt >= 0 && gcnt <= 64)
+            for (int32_t g = 0; g < gcnt && !part; g++) {
+                uint64_t grp = 0;
+                if (!sq(garr + 8 * (uint64_t)g, &grp) || !plausible(grp)) continue;
+                if (!((focus_grp_fn)(uintptr_t)(ff->prereq_fn + sl))((void *)(uintptr_t)grp, (void *)(uintptr_t)j->fprogress, scope, cache)) {
+                    char keys[300]; focus_group_keys(grp, 0, j->fprogress, keys, sizeof keys);
+                    part = "prerequisites"; snprintf(detail, sizeof detail, ",\"group\":%d,\"needs_one_of\":[%s]", g, keys);
+                }
+            }
+        if (!part && sq(focus + ff->mutex_arr_off, &garr) && sread(focus + ff->mutex_cnt_off, &gcnt, 4) && gcnt >= 0 && gcnt <= 64)
+            for (int32_t g = 0; g < gcnt && !part; g++) {
+                uint64_t grp = 0;
+                if (!sq(garr + 8 * (uint64_t)g, &grp) || !plausible(grp)) continue;
+                if (((focus_grp_fn)(uintptr_t)(ff->mutex_fn + sl))((void *)(uintptr_t)grp, (void *)(uintptr_t)j->fprogress, scope, cache)) {
+                    char keys[300]; focus_group_keys(grp, 1, j->fprogress, keys, sizeof keys);
+                    part = "mutually_exclusive"; snprintf(detail, sizeof detail, ",\"group\":%d,\"completed\":[%s]", g, keys);
+                }
+            }
+        if (!part && capitulated) part = "capitulated";
+        if (!part && !((focus_allowed_fn)(uintptr_t)(ff->allowed_fn + sl))((void *)(uintptr_t)focus, scope, cache)) part = "branch_not_allowed";
+        if (!part && !((focus_trig_fn)(uintptr_t)(ff->trigger_fn + sl))((void *)(uintptr_t)(focus + ff->trigger_off), scope)) part = "not_available";
+        if (!part) part = "unexplained_by_parts"; /* the check said no and every part said yes: reported, never guessed */
+        ((scope_ctor_fn)(uintptr_t)(ff->scope_dtor + sl))(scope);
+        if (cache[0] && cache[0] != sentinel) ((del_arr_fn)(uintptr_t)(ff->del_arr + sl))((void *)(uintptr_t)cache[0]);
+        free(scope); free(cache);
+    }
+    snprintf(j->fwhy, sizeof j->fwhy, "{\"key\":\"%s\",\"game_check\":false,\"part\":\"%s\"%s}",
+             capitulated ? "FOCUS_CANNOT_START_CAPITULATED" : "FOCUS_CANNOT_START", part, detail);
+}
+
+/* the reason text of a refused focus: the key and the part, for the receipt's reason */
+static void focus_reason(job2_t *j) { focus_reason_text(j->fwhy, j->reason, sizeof j->reason); }
+
 static void run_job2(void *ctx) {
     job2_t *j = (job2_t *)ctx;
     const stage2_common *c = &g_t.st2.common;
@@ -1563,6 +1696,13 @@ static void run_job2(void *ctx) {
                 j->res[i] = R_INVALID; j->refused++; continue;
             }
         }
+        if (!strcmp(op, "picks.focus")) { /* bridge c9 slice 2: the start button's own rules first */
+            const char *why = focus_pre(j, j->obj[i]);
+            if (why) { j->res[i] = R_BAD_OBJ2; j->refused++; snprintf(j->reason, sizeof j->reason, "%s", why); continue; }
+            if (j->fblock && j->flag == 0) { /* the button never posts here: a focus in progress or completed */
+                j->res[i] = R_INVALID; j->refused++; focus_reason(j); continue;
+            }
+        }
         if (!strcmp(op, "units.transfer")) { /* the divisions (in an army or in none), then the order the UI would name */
             j->allow_free = 1;
             const char *why = orders2_divisions(j);
@@ -1575,7 +1715,7 @@ static void run_job2(void *ctx) {
             int unavailable = 0;
             const char *why = events_prep(j, gs, &unavailable);
             if (why) {
-                j->res[i] = unavailable ? R_INVALID : R_BAD_OBJ2; j->refused++;
+                j->res[i] = unavailable == 1 ? R_INVALID : unavailable == 2 ? R_NOT_OWN : R_BAD_OBJ2; j->refused++;
                 if (why != j->reason) snprintf(j->reason, sizeof j->reason, "%s", why);
                 continue;
             }
@@ -1796,7 +1936,7 @@ static void run_job2(void *ctx) {
                 ok = sq((uint64_t)(uintptr_t)cmd, &cvp) && cvp == ct->vtable + (uint64_t)g_slide &&
                      sread((uint64_t)(uintptr_t)cmd + e->cmd_id_off, &a, 4) && a == j->ev_id &&
                      sq((uint64_t)(uintptr_t)cmd + e->ev_handle_off, &hv) && hv == j->ev_handle &&
-                     sread((uint64_t)(uintptr_t)cmd + e->cmd_country_off, &b, 4) && b == j->player_tag &&
+                     sread((uint64_t)(uintptr_t)cmd + e->cmd_country_off, &b, 4) && b == j->ev_country && /* FROM, as the click */
                      sread((uint64_t)(uintptr_t)cmd + e->cmd_option_off, &d, 4) && d == j->ev_option;
                 if (!ok) { j->res[i] = R_UNEXPECTED; j->unexplained = 1; snprintf(j->reason, sizeof j->reason, "the constructor built an unexpected payload"); break; }
             } else if (ok && (ct->spec->ctor == CTOR_IDEA_ADD || ct->spec->ctor == CTOR_IDEA_REPLACE)) { /* engineer 79 */
@@ -1886,6 +2026,15 @@ static void run_job2(void *ctx) {
         void **vt = *(void ***)cmd;
         unsigned char valid = ((valid_fn2)vt[c->valid_slot / 8])(cmd, 0); /* the game's own "can do" check, as the UI */
         int first = ct->spec->one_cmd ? 0 : i, last = ct->spec->one_cmd ? j->n - 1 : i;
+        if (!strcmp(op, "picks.focus")) { /* bridge c9 slice 2: the reason the game gives; a check posts nothing */
+            focus_parts(j, j->obj[i], valid);
+            if (!valid || j->fblock) focus_reason(j);
+            if (j->flag == 2) {
+                ((delete_fn2)vt[c->delete_slot / 8])(cmd);
+                if (valid && !j->fblock) { j->res[i] = R_CAN_DO; j->checked++; } else { j->res[i] = R_INVALID; j->refused++; }
+                continue;
+            }
+        }
         if (!valid) { ((delete_fn2)vt[c->delete_slot / 8])(cmd); for (int e = first; e <= last; e++) { j->res[e] = R_INVALID; j->refused++; } continue; }
         /* engineer 144: faction.goal check only (flag 2, live 141 S32): the game's own answer for each goal is the list's
          * "available"; the command is freed by its own destructor, nothing is posted */
@@ -1900,7 +2049,11 @@ static void run_job2(void *ctx) {
         if (r) { for (int e = first; e <= last; e++) { j->res[e] = R_POSTED; j->posted++; } }
         if (r && ct->spec->auth_kind == AUTH_EVENT) {
             /* engineer 142: the option click clears the window's gate byte right after its Post (the scan proved that
-             * store at the click site); the window's next update then closes it. Same main-thread moment as the click. */
+             * store at the click site); the window's next update then closes it. Same main-thread moment as the click.
+             * bridge c9 (GHIDRA-SLICE1.md Q2, route B): the game's own answering code makes this store in both places it
+             * answers a window (the click 1.20 0x101a91d60 and the timeout answer in the update 0x101a94bb0, each right
+             * after its Post); it fakes no result: executed is still read back from the pending record. Route A (call
+             * the click handler itself) waits for a live bed (BED-events.md). */
             *(volatile uint8_t *)(uintptr_t)(j->obj[i] + g_t.st2.events.win_open_off) = 0;
             j->ev_closed = 1;
         }
@@ -1945,10 +2098,29 @@ static int parse_list_i32(const char *s, int32_t *out, int max) {
     return *s ? -1 : n;
 }
 
+/* bridge c9: the furthest stage one object of the request reached: the game's own check said no = constructed; yes
+ * without a post (a check-only request, or Post dropped it) = accepted; Post took it = queued; the module's own
+ * read-back saw the effect = executed. "verified" is the MCP side's own read-back (launch/macos/inproc.rs). */
+static const char *stage2_stage(const job2_t *j, int executed) {
+    int s = IPC_STAGE_NONE;
+    for (int i = 0; i < j->n && i < J2_MAX; i++) {
+        int r = j->res[i];
+        int v = r == R_POSTED ? IPC_STAGE_QUEUED : (r == R_CAN_DO || r == R_DROPPED) ? IPC_STAGE_ACCEPTED :
+                r == R_INVALID ? IPC_STAGE_CONSTRUCTED : IPC_STAGE_NONE;
+        if (v > s) s = v;
+    }
+    if (s == IPC_STAGE_QUEUED && executed > 0) s = IPC_STAGE_EXECUTED;
+    return IPC_STAGE_NAMES[s];
+}
+
 static int be_post2(const char *op, const char *objs, const char *vals, const char *obj2, const char *provs, const char *divs,
                     int64_t flag, long id, char *out, size_t n, int *unexplained) {
+    if (!g_policy.build_verified) { /* bridge c9: never reached through the channel's gate; kept so no caller can skip it */
+        snprintf(out, n, "\"op\":\"%s\",\"result\":\"refused_by_policy\",\"stage\":\"none\",\"reason\":\"unsupported_build\"", op);
+        return 0;
+    }
     const cmd_type *ct = stage2_find(&g_t.st2, op);
-    if (!ct || !ct->ok) { snprintf(out, n, "\"op\":\"%s\",\"result\":\"refused\",\"reason\":\"type not resolved on this build\"", op); logj("\"event\":\"post2\",\"id\":%ld,%s", id, out); return 0; }
+    if (!ct || !ct->ok) { snprintf(out, n, "\"op\":\"%s\",\"result\":\"refused\",\"stage\":\"none\",\"reason\":\"type not resolved on this build\"", op); logj("\"event\":\"post2\",\"id\":%ld,%s", id, out); return 0; }
     job2_t *j = (job2_t *)calloc(1, sizeof *j);
     if (!j) return 0;
     j->refs = 2; j->ct = ct; j->id = id; j->flag = flag;
@@ -2011,7 +2183,7 @@ static int be_post2(const char *op, const char *objs, const char *vals, const ch
         }
         if (!why && tgl) nv = 1; /* the receiver stays in vals[0], the enemy in vals[1] */
         if (!why) { j->n = 1; j->obj[0] = 0; if (wants_divs && !lic) j->allow_free = 1; }
-        if (why) { snprintf(out, n, "\"op\":\"%s\",\"result\":\"refused_by_policy\",\"reason\":\"%s\"", op, why); free(j); logj("\"event\":\"post2\",\"id\":%ld,%s", id, out); return 0; }
+        if (why) { snprintf(out, n, "\"op\":\"%s\",\"result\":\"refused_by_policy\",\"stage\":\"none\",\"reason\":\"%s\"", op, why); free(j); logj("\"event\":\"post2\",\"id\":%ld,%s", id, out); return 0; }
         nv = 0; /* consumed */
     } else if (j->n < 1) why = "objs: comma-separated hex addresses";
     else if (!strcmp(op, "production.add_factories")) {
@@ -2520,6 +2692,7 @@ static int be_post2(const char *op, const char *objs, const char *vals, const ch
         if (nv) why = "this op takes no vals";
         else if (j->n != 1) why = "picks.focus: exactly one focus";
         else if (obj2 && *obj2) why = "this op takes no obj2";
+        else if (flag != 0 && flag != 2) why = "picks.focus takes flag 0 (post) or 2 (check only: the game's answer and reason, nothing posted)";
     } else if (!strncmp(op, "decisions.", 10)) {
         /* engineer 76: objs = ONE CDecision (exact vtable; the game's own "can do" with the player's country decides) */
         if (nv) why = "this op takes no vals";
@@ -2557,7 +2730,7 @@ static int be_post2(const char *op, const char *objs, const char *vals, const ch
     j->queued_us = t0; j->deadline_us = t0 + 1000000;
     dispatch_async_f(dispatch_get_main_queue(), j, run_job2);
     if (dispatch_semaphore_wait(j->done, dispatch_time(DISPATCH_TIME_NOW, 1500 * NSEC_PER_MSEC))) {
-        snprintf(out, n, "\"op\":\"%s\",\"result\":\"not_run\",\"reason\":\"the main thread did not run the job within 1.5 s\"", op);
+        snprintf(out, n, "\"op\":\"%s\",\"result\":\"not_run\",\"stage\":\"none\",\"reason\":\"the main thread did not run the job within 1.5 s\"", op);
         logj("\"event\":\"post2\",\"id\":%ld,%s", id, out);
         return 0; /* the job keeps its reference; it expires by its deadline and posts nothing */
     }
@@ -2764,7 +2937,7 @@ static int be_post2(const char *op, const char *objs, const char *vals, const ch
             }
             if (pending) usleep(2000);
         }
-        if (!pending) { executed = j->posted; rb_us = mono_us() - t0; snprintf(rbx, sizeof rbx, ",\"pending_id\":%d,\"option_index\":%d,\"window_gate_cleared\":%s", j->ev_id, j->ev_option, j->ev_closed ? "true" : "false"); }
+        if (!pending) { executed = j->posted; rb_us = mono_us() - t0; snprintf(rbx, sizeof rbx, ",\"pending_id\":%d,\"option_index\":%d,\"from\":%d,\"window_gate_cleared\":%s,\"gate_store\":\"the game's own answer step (click after Post; timeout answer after Post)\"", j->ev_id, j->ev_option, j->ev_country, j->ev_closed ? "true" : "false"); }
         else {
             reads_t r; do_reads(&r);
             if (!(r.ok && r.has_date && r.paused)) snprintf(j->reason, sizeof j->reason, "posted; the event is still pending after 3 s in a running game");
@@ -2859,6 +3032,10 @@ static int be_post2(const char *op, const char *objs, const char *vals, const ch
         }
     }
     *unexplained = j->unexplained;
+    if (!strcmp(op, "picks.focus") && j->fwhy[0]) { /* bridge c9 slice 2: the game's own answer and reason */
+        size_t r0 = strlen(rbx);
+        if (r0 < sizeof rbx) snprintf(rbx + r0, sizeof rbx - r0, ",\"why\":%s", j->fwhy);
+    }
     if (ct->spec->auth_kind == AUTH_DIPLO) { /* engineer 134: a volunteer send's group, the acceptance parts */
         size_t r0 = strlen(rbx);
         if (j->vol_places && r0 < sizeof rbx)
@@ -2871,12 +3048,12 @@ static int be_post2(const char *op, const char *objs, const char *vals, const ch
         }
     }
     size_t at = (size_t)snprintf(out, n, "\"op\":\"%s\",\"type_id\":%u,\"objects\":%d,\"posted\":%d,\"refused\":%d,\"executed\":%d,"
-                                 "\"result\":\"%s\",\"reason\":\"%s\",\"main_wait_ms\":%.2f,\"requeues\":%d,\"forbid\":%d,"
+                                 "\"result\":\"%s\",\"stage\":\"%s\",\"reason\":\"%s\",\"main_wait_ms\":%.2f,\"requeues\":%d,\"forbid\":%d,"
                                  "\"post_us_total\":%lld,\"readback_ms\":%.2f,\"total_ms\":%.2f,\"player_tag_id\":%d,\"per_object\":[",
                                  op, ct->type_id, j->n, j->posted, j->refused, executed,
                                  !j->ran ? "not_run" : j->unexplained ? "unexplained" : (j->checked && !j->refused) ? "can_do" :
                                  j->refused ? (j->posted ? "partly_refused" : "refused") : "posted",
-                                 j->reason, j->ran_us / 1000.0, j->requeues, j->forbid, j->post_us, rb_us >= 0 ? rb_us / 1000.0 : -1.0,
+                                 !j->ran ? IPC_STAGE_NAMES[IPC_STAGE_NONE] : stage2_stage(j, executed), j->reason, j->ran_us / 1000.0, j->requeues, j->forbid, j->post_us, rb_us >= 0 ? rb_us / 1000.0 : -1.0,
                                  (mono_us() - t0) / 1000.0, j->player_tag);
     for (int i = 0; i < j->n && at < n; i++)
         at += (size_t)snprintf(out + at, n - at, "%s{\"obj\":\"0x%llx\",\"result\":\"%s\"%s}", i ? "," : "", (unsigned long long)j->obj[i],
@@ -2885,6 +3062,7 @@ static int be_post2(const char *op, const char *objs, const char *vals, const ch
     logj("\"event\":\"post2\",\"id\":%ld,%s", id, out);
     int ok = j->ran && !j->unexplained && j->refused == 0 && j->posted == j->n && (pending == 0);
     if ((j->flag == 2 || j->flag == 3) && ct->spec->auth_kind == AUTH_DIPLO) ok = j->ran && !j->unexplained; /* a check's answer, either way */
+    if (j->flag == 2 && !strcmp(op, "picks.focus")) ok = j->ran && !j->unexplained && j->fwhy[0]; /* bridge c9 slice 2 */
     job2_release(j);
     return ok;
 }
@@ -2996,6 +3174,69 @@ static int be_mios(char *out, size_t n) {
     return ok;
 }
 
+/* bridge c9 slice 4: the player's own armies as one structure (core/armies.c). The reads run as one main-thread job
+ * (between frames: one consistent moment, nothing changes while it reads); the change tracker and the JSON run on the
+ * channel's thread afterwards, so the main thread only reads. Served whenever the army facts resolved: it reads only
+ * the player's own divisions and groups and posts nothing. */
+typedef struct { int refs, ok, n; int32_t tag; char reason[160]; army_read *r; long long main_us; dispatch_semaphore_t done; } joba_t;
+static void joba_release(joba_t *j) {
+    if (__atomic_sub_fetch(&j->refs, 1, __ATOMIC_ACQ_REL) == 0) { dispatch_release(j->done); free(j->r); free(j); }
+}
+static void run_joba(void *ctx) {
+    joba_t *j = (joba_t *)ctx;
+    long long t0 = mono_us();
+    uint64_t gs = 0, vp = 0;
+    const army_facts *af = &g_t.st2.army;
+    uint64_t cf = g_t.st2.diplo.country_of + (uint64_t)g_slide;
+    if (killed()) snprintf(j->reason, sizeof j->reason, "kill switch");
+    else if (!af->ok) snprintf(j->reason, sizeof j->reason, "army facts unresolved on this build: %.100s", af->evidence);
+    else if (!g_gs_glob || !sq(g_gs_glob + (uint64_t)g_slide, &gs) || !sq(gs, &vp) || vp != g_vt_gs ||
+             !sread(gs + g_t.st2.common.player_tag_off, &j->tag, 4) || j->tag <= 0)
+        snprintf(j->reason, sizeof j->reason, "no loaded game with a player country");
+    else if (!g_t.st2.diplo.country_of || !code_ptr(cf)) snprintf(j->reason, sizeof j->reason, "the country lookup is unresolved");
+    else {
+        void *pcn = ((country_of_fn)(uintptr_t)cf)(&j->tag);
+        army_vts vt = {af->vt_army + (uint64_t)g_slide, af->vt_group + (uint64_t)g_slide, g_t.st2.orders.vt_order + (uint64_t)g_slide};
+        j->n = pcn ? armies_read(af, &g_t.st2.orders, sread, vt, (uint64_t)(uintptr_t)pcn, j->tag, j->r) : -1;
+        j->ok = j->n >= 0;
+        if (!j->ok) snprintf(j->reason, sizeof j->reason, "the player's division list is unreadable");
+    }
+    j->main_us = mono_us() - t0;
+    dispatch_semaphore_signal(j->done);
+    joba_release(j);
+}
+static armies_track g_armies_track;
+static int g_armies_track_on;
+static int be_armies(const char *epoch, int64_t since, char *out, size_t n) {
+    joba_t *j = (joba_t *)calloc(1, sizeof *j);
+    if (!j || !(j->r = (army_read *)calloc(1, sizeof *j->r))) { if (j) free(j); return 0; }
+    j->refs = 2; j->done = dispatch_semaphore_create(0);
+    long long t0 = mono_us();
+    dispatch_async_f(dispatch_get_main_queue(), j, run_joba);
+    if (dispatch_semaphore_wait(j->done, dispatch_time(DISPATCH_TIME_NOW, 1500 * NSEC_PER_MSEC))) {
+        snprintf(out, n, "\"reason\":\"the main thread did not run the read within 1.5 s\"");
+        joba_release(j); return 0;
+    }
+    int ok = j->ok, w = -1;
+    if (ok) {
+        if (!g_armies_track_on || g_armies_track.tag != j->tag) {
+            armies_track_reset(&g_armies_track, ((uint64_t)mono_us() << 16) ^ (uint64_t)getpid(), j->tag);
+            g_armies_track_on = 1;
+        }
+        armies_track_update(&g_armies_track, j->r);
+        uint64_t ep = epoch && *epoch ? strtoull(epoch, NULL, 16) : 0;
+        char facts[1200]; army_facts_json(&g_t.st2.army, facts, sizeof facts);
+        int head = snprintf(out, n, "\"facts\":%s,\"player_tag_id\":%d,\"main_ms\":%.2f,", facts, j->tag, j->main_us / 1000.0);
+        if (head > 0 && (size_t)head < n) w = armies_json(&g_t.st2.army, &g_armies_track, j->r, ep, since, out + head, n - (size_t)head - 32);
+        if (w < 0) { ok = 0; snprintf(out, n, "\"reason\":\"the answer does not fit the channel (%d divisions): ask with since\"", j->r->nd); }
+        else snprintf(out + head + w, n - (size_t)(head + w), ",\"read_ms\":%.2f", (mono_us() - t0) / 1000.0);
+    } else snprintf(out, n, "\"reason\":\"%s\"", j->reason);
+    logj("\"event\":\"armies_read\",\"ok\":%s,\"n\":%d,\"gen\":%u,\"since\":%lld,\"main_ms\":%.2f,\"ms\":%.2f", ok ? "true" : "false", j->n,
+         g_armies_track.gen, (long long)since, j->main_us / 1000.0, (mono_us() - t0) / 1000.0);
+    joba_release(j);
+    return ok;
+}
+
 static int be_orders(const char *group, char *out, size_t n) { return be_tree(group, out, n, 0); }
 /* engineer 122: the diplomacy catalog (scan facts only; no game state is read, so no main-thread job) */
 static int be_diplomacy_actions(char *out, size_t n) {
@@ -3008,7 +3249,7 @@ static void be_log(const char *members) { logj("%s", members); }
 
 static void *ipc_thread(void *arg) {
     pthread_setname_np("hoi4-live-inproc-ipc");
-    static const ipc_backend be = {be_hello, be_read, be_probe, be_post_speed, be_post2, be_orders, be_fronts, be_mios, be_diplomacy_actions, killed, be_log};
+    static const ipc_backend be = {be_hello, be_read, be_probe, be_post_speed, be_post2, be_orders, be_fronts, be_mios, be_diplomacy_actions, killed, be_log, be_armies};
     ipc_serve((const char *)arg, &be, &g_policy);
     return NULL;
 }
@@ -3060,30 +3301,10 @@ static void *worker(void *arg) {
     }
     /* STAGE 1 policy: posting needs the launcher's explicit opt-in AND every stage-1 capability on this build */
     const char *sock = g_sock_env[0] ? g_sock_env : NULL, *optin = g_post_env[0] ? g_post_env : NULL;
-    g_policy.speed_max = t->speed.range_max; g_policy.min_interval_ms = 200; g_policy.max_per_minute = 60;
-    if (!ipc_optin_valid(optin, g_policy.post_off_reason, sizeof g_policy.post_off_reason)) g_policy.post_enabled = 0;
-    else if (!(t->cap[CAP_POST].ok && t->cap[CAP_QUEUE_ROOT].ok && t->cap[CAP_POST_LAYOUT].ok && t->cap[CAP_SPEED_CMD].ok &&
-               t->cap[CAP_FORBID_TLV].ok && t->cap[CAP_GAMESTATE_VTABLE].ok && t->cap[CAP_IDLER_VTABLE].ok)) {
-        g_policy.post_enabled = 0;
-        snprintf(g_policy.post_off_reason, sizeof g_policy.post_off_reason, "a stage-1 capability did not resolve on this build");
-    } else if (t->cap[CAP_QUEUE_ROOT].extra % 8 || t->cap[CAP_QUEUE_ROOT].extra > 0x800) {
-        g_policy.post_enabled = 0;
-        snprintf(g_policy.post_off_reason, sizeof g_policy.post_off_reason, "queue getter slot implausible");
-    } else {
-        g_policy.post_enabled = 1;
-        snprintf(g_policy.post_off_reason, sizeof g_policy.post_off_reason, "on: %s", optin);
-    }
-    /* stage 1 (speed) and the stage-2 families: each needs its name in the launcher's opt-in and its scans */
-    g_policy.fam_on[0] = g_policy.post_enabled && ipc_optin_has(optin, "set_game_speed");
-    g_policy.stage2_jobs_per_minute = 600; g_policy.stage2_cmds_per_minute = 2400;
-    for (int i = 1; i < IPC_ALLOWED_COUNT && i < IPC_MAX_FAMILIES; i++) {
-        int named = ipc_optin_has(optin, IPC_ALLOWED[i]), resolved = stage2_family_on(&t->st2, IPC_ALLOWED[i]);
-        g_policy.fam_on[i] = g_policy.post_enabled && named && resolved && t->cap[CAP_STAGE2_COMMON].ok;
-        snprintf(g_policy.fam_reason[i], sizeof g_policy.fam_reason[i], "%s", g_policy.fam_on[i] ? "on" : !g_policy.post_enabled ? "posting off" :
-                 !named ? "not named in the launcher's opt-in" : "a command type of the family did not resolve on this build");
-    }
-    logj("\"event\":\"post_policy\",\"enabled\":%s,\"reason\":\"%s\",\"speed\":%s,\"production\":\"%s\",\"air\":\"%s\",\"min_interval_ms\":%ld,\"max_per_minute\":%d",
-         g_policy.post_enabled ? "true" : "false", g_policy.post_off_reason, g_policy.fam_on[0] ? "true" : "false",
+    /* bridge c9: the build gate, the opt-in and the stage-1 capabilities decide posting, in that order (core/policy.c) */
+    policy_init(&g_policy, t, g_im.uuid, optin);
+    logj("\"event\":\"post_policy\",\"build_verified\":%s,\"build\":\"%s\",\"enabled\":%s,\"reason\":\"%s\",\"speed\":%s,\"production\":\"%s\",\"air\":\"%s\",\"min_interval_ms\":%ld,\"max_per_minute\":%d",
+         g_policy.build_verified ? "true" : "false", g_policy.build, g_policy.post_enabled ? "true" : "false", g_policy.post_off_reason, g_policy.fam_on[0] ? "true" : "false",
          g_policy.fam_reason[1], g_policy.fam_reason[2], g_policy.min_interval_ms, g_policy.max_per_minute);
 
     uint64_t *cand; unsigned *refs;

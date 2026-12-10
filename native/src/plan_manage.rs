@@ -1696,7 +1696,9 @@ fn alerts(state: &mut State, tools: &dyn Tools, plan: &Value, now: GameHour) {
             row["owner_silent"] = json!(silent);
         }
     }
-    crate::watch::feed().set_omissions(Value::Array(omissions));
+    // the gameplay duties ride ahead of these idle items (C3, `plan_run::wake_list`)
+    state.oblige.idle_rows = omissions;
+    crate::watch::feed().set_omissions(Value::Array(super::wake_list(state, tools, plan, now)));
     crate::watch::feed().set_lane_turns(super::lane_turns(state, now));
     let line = if lines.is_empty() {
         "no alerts".to_string()

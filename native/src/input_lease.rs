@@ -137,6 +137,13 @@ impl InputAuthority {
         }
         Ok(lease.unwrap().expires)
     }
+    /// live A8 (test mode): the lease follows the controller epoch to the new player after a console country switch;
+    /// only the current holder's valid token under the old epoch moves it.
+    pub fn follow_epoch(&mut self, token: &str, old: &Epoch, new: Epoch) -> Result<()> {
+        self.authorize(token, old)?;
+        self.epoch = new;
+        Ok(())
+    }
     pub fn renew(&mut self, token: &str, seconds: u64, epoch: &Epoch) -> Result<Instant> {
         let duration = Self::duration(seconds)?;
         let now = Instant::now();

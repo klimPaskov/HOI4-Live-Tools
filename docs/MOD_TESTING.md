@@ -4,9 +4,18 @@ The agentic modding workflow: your agent **loads** the mod, **plays** it to a da
 **reports** what happened, with nobody at the keyboard. Live testing is something you ask for; an agent should never
 start the game on its own initiative.
 
-## Testing mode: the default on every platform
+## Testing mode: switch it on (native runtime); the default on Windows
 
-Every session starts in **testing mode**. It is the main mode of HOI4 Live Tools: the full agentic modding workflow
+**Native runtime (macOS, and the native Linux and Windows builds): a session without a campaign plan starts in play
+mode, not in testing mode.** Play mode is for playing: ordinary player actions work, the test tools
+(`hoi4_console`, `hoi4_eval_effect`, `hoi4_fire_event`, `hoi4_check_trigger`) refuse with `test_mode_required`
+without typing anything, and the read tools return only what the player's own screens show (`hidden_by_fog` names
+what was refused or removed). **For mod or scenario testing, switch test mode on** before you start, by any one of:
+`HOI4_TEST_MODE=1` in the MCP server's environment (in the client config's `env` block), `{"test_mode": true}` in
+`<run folder>/test_mode.json` (not `session.json`: that is the owned-session file), or a standing plan whose mode is `"test"`. `hoi4_session` then shows
+`session: "testing"` and where the switch came from. The Python server on Windows still starts in testing mode.
+
+Testing mode is the main mode of HOI4 Live Tools for modders: the full agentic modding workflow
 (load the mod, set up a state, play, look, report). In testing mode every tool is open, the console and the other test
 tools included, and no FAIR or META rule is checked: the agent uses console commands, effects and events freely, and
 needs no campaign plan.
@@ -18,8 +27,9 @@ macOS and `hoi4_status` on Windows). A marked run is never a clean FAIR or META 
 executor, the autopilot) never calls a test tool by itself. A plan whose mode is `"test"` runs the executor without
 rules and stays a testing session.
 
-**What decides the session kind (native runtime):** the standing plan's `_meta.mode` (also read from `_validator`, `run_spec` or
-`_run_spec`, first found wins). No plan file, or `"test"` / `"testing"`: testing session. `"meta"`: campaign under
+**What decides the session kind (native runtime):** the standing plan's mode: the first set of `_validator.mode`,
+`_meta.mode`, `run_spec.mode`, `_run_spec.mode`, else the top-level `"mode"` (a nested mode always wins). `"test"` /
+`"testing"`: testing session. No plan file: testing session when test mode is switched on (above), else play. `"meta"`: campaign under
 META rules. Any other mode, no mode, or a plan file that does not parse: campaign under FAIR rules (a half-written
 plan never lifts the rules). The Python server takes the kind from `HOI4_LIVE_MODE` (see below).
 
@@ -122,7 +132,9 @@ hoi4-live-native --attach <PID> <RUN_FOLDER>
 hoi4-live-native --session <RUN_FOLDER>/session.json --mac-input <RUN_FOLDER>
 ```
 
-With no `plan.json` in the run folder the session is a testing session: read, act, and use the test tools.
+With no `plan.json` in the run folder the session is a play session; with test mode switched on
+(`HOI4_TEST_MODE=1`, or `{"test_mode": true}` in `<RUN_FOLDER>/test_mode.json`) it is a testing session: read, act, and
+use the test tools.
 
 ## Windows: the mod-testing toolkit
 

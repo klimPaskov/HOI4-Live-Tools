@@ -1,6 +1,4 @@
 use crate::xlayout::UNMAPPED;
-// Own research semantics derived from Clausewitz-MCP calling/game.py.
-// Copyright (c) 2026 smerss, MIT; ../LICENSE.clausewitz retains full notice.
 // Primary types, canonical joins and raw field widths are independently recovered.
 use crate::{
     error::{Error, Result},

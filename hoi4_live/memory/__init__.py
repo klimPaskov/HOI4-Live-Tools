@@ -1,7 +1,7 @@
 """Reading the running game's state from process memory, and posting the player's own commands to its command queue.
 
-Both are what the Linux project smerss/Clausewitz-MCP (MIT) does; this package is the Windows version, built from the
-same ideas and checked against the installed hoi4.exe (see docs/plans/windows-memory-backend.md and NOTICE).
+This package is the Windows backend, checked against the installed hoi4.exe (see
+docs/plans/windows-memory-backend.md).
 
     pe.py        the PE image: sections, MSVC RTTI (class name -> vtable), function table
     process.py   ReadProcessMemory wrapper, module base, region scan

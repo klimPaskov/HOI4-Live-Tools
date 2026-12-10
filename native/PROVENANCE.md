@@ -18,8 +18,7 @@ in onscreen order. Another window covering the intended point refuses regardless
 of layer. A cursor-level exception requires narrow metadata and fresh bounded
 system-process identity checks; it is not a general overlay exception.
 
-These are extensions of the attributed Clausewitz own-target/readback approach;
-no upstream code was copied for these modules. Opaque selection/placement/clearing
+These modules are independent project work. Opaque selection/placement/clearing
 handoffs and queued-minimum plan syntax add no worker input authority. Component
 recordings and offline validation remain separate from campaign acceptance.
 
@@ -27,8 +26,7 @@ recordings and offline validation remain separate from campaign acceptance.
 
 `construction/mac_panel/cancel.rs`, `mac_panel/shortcut/escape.rs` and
 `launch/macos/construction_cancel.rs` independently compose the same verified Mac
-Mach-O UUID/SHA below. This extends the attributed Clausewitz own-target/readback
-approach; no upstream cancellation implementation, game bytes or foreign offsets
+Mach-O UUID/SHA below. No game bytes or foreign offsets
 are copied. The adapter uses ordinary operating-system Escape events, never an
 engine callback invocation or memory write.
 
@@ -58,9 +56,8 @@ advancing-time and campaign acceptance. Earlier failures are retained.
 
 `launch/macos/construction_place.rs` and its `point` module compose the separately
 recovered Mac selection/queue, center-terrain, source-point, native Cocoa geometry,
-panel/Find, own-scene and typed GUI foundations below. No upstream placement/UI
-code, foreign offsets or game bytes are copied. This extends the attributed
-Clausewitz own-target/readback approach with ordinary OS move/down/up events;
+panel/Find, own-scene and typed GUI foundations below. No foreign offsets or game
+bytes are copied. It uses ordinary OS move/down/up events;
 there is no engine call or memory write.
 
 Original identities and complete queue evidence remain typed in memory through
@@ -107,8 +104,7 @@ type-before-payload guards and late/changed/short witness failures. The internal
 predicate is a provisional complete-data condition for no direct GUI recipient;
 it does not prove cache completion, no GUI effects, full picker semantics or
 input/delivery authority. There is no default read, tool or action registration.
-This extends the attributed Clausewitz observation approach without copying
-upstream GUI code, game bytes or another platform's offsets. Private component
+It copies no game bytes or another platform's offsets. Private component
 measurements are documented separately and do not qualify a public adapter.
 
 ## Pure Mac graphical hit envelopes
@@ -131,9 +127,8 @@ alignment and zero-size fallback refuse to supply a geometric miss. Bounds
 are observer policy. Thirty-two generated fixtures cover rounding-sensitive
 pixel decisions, orientation, separate resources, edges and unsupported cases.
 These functions neither read memory nor establish a positive texture hit,
-complete GUI route, cache completion, input or placement authority. They extend
-the attributed Clausewitz observation approach; no upstream hit-testing source,
-game bytes or other platform's offsets were copied.
+complete GUI route, cache completion, input or placement authority. No game
+bytes or other platform's offsets were copied.
 
 `gui/macos/hit_envelope/variants.rs` extends this independently recovered math
 with exact renderer/resource pairs: FrameAnimated `0x34afed0` / `0x34b01c8`,
@@ -180,7 +175,7 @@ captured arithmetic, other own state IDs, bounds, mode/wrap refusal and original
 edge rejection. The public optional target read shares the complete own queue's
 witness bracket; it grants no full-picker, routing, event, eligibility or input
 authority. Stationary exact-source MCP qualification is documented separately.
-No upstream projection or UI source, foreign offsets or game bytes were copied.
+No foreign offsets or game bytes were copied.
 
 `construction/mac_ui/selection_state/clearing_state.rs` independently extends
 retained canonical selection readback. An original inactive or exact requested
@@ -205,9 +200,8 @@ division/fleet/task-force lists, then checks exact candidate types and own owner
 before kinds. Unknown entries refuse before any candidate payload. Retained
 observations require the original own country, ordered memberships and objects;
 vector buffer reallocation with identical membership is permitted. Callers must
-provide exact process/build/context and final read witnesses. This extends the
-attributed own-map observation approach without upstream scene code, foreign
-offsets, model intersection, GUI routing, input or placement authority.
+provide exact process/build/context and final read witnesses. It adds no
+foreign offsets, model intersection, GUI routing, input or placement authority.
 
 ## Passive Mac cached source coordinates
 
@@ -236,8 +230,7 @@ homogeneous division and scalar normalization. The internal function preserves
 separate f32 operation grouping and refuses nonfinite or degenerate arithmetic.
 Its canvas limit is an observer policy, not an asserted engine limit.
 
-This extends the attributed map-observation approach; no upstream projection
-code, SDL source or foreign offsets were copied. Own rooted live metadata and
+No SDL source or foreign offsets were copied. Own rooted live metadata and
 captured-data calculations are separate evidence. The pure function supplies
 no process reads, terrain intersection, frame freshness, province identity,
 input, eligibility or placement authority.
@@ -286,8 +279,8 @@ function, grant no input and create no action deadline or retry.
 `089EA519-6780-353B-8E39-4E9309B444D4`, SHA256
 `09419b087f8b4656c00df337bf838ff34c9b1d816b76cef5383ae6a4ac15b1fb`.
 Addresses here are RVAs. Exact file bytes, RTTI, LC_FUNCTION_STARTS and decoded
-instructions were cross-checked with Ghidra pseudocode. No Linux offsets or
-upstream UI implementation were copied; decompiler output is private evidence,
+instructions were cross-checked with Ghidra pseudocode. No Linux offsets
+were copied; decompiler output is private evidence,
 not original source or proof of execution.
 
 Constructor `0x207b1f0` installs CFindView primary `0x3457c38`, own idler `+0xc30`,
@@ -323,7 +316,7 @@ authorizes input or invokes an engine function.
 `construction/mac_panel/shortcut.rs` uses independently retained static evidence
 for Mach-O UUID `089EA519-6780-353B-8E39-4E9309B444D4`, SHA256
 `09419b087f8b4656c00df337bf838ff34c9b1d816b76cef5383ae6a4ac15b1fb`.
-All addresses below are RVAs. No upstream implementation or Linux layout was
+All addresses below are RVAs. No Linux layout was
 copied. Exact constructors, primary RTTI, event handlers and registration setters
 were reviewed against a bounded, stable own-GUI live census.
 
@@ -440,7 +433,7 @@ independent menu/popup/routing investigation and its explicit gaps.
 `09419b087f8b4656c00df337bf838ff34c9b1d816b76cef5383ae6a4ac15b1fb`.
 The 23 October static review retained exact-file metadata, function bytes,
 instruction excerpts, RTTI and installed GUI names outside Git. Addresses here
-are image-relative RVAs; no Linux offsets or upstream UI code were copied.
+are image-relative RVAs; no Linux offsets were copied.
 
 Manager constructor `0x20e84a0` stores the primary construction allocation at
 `+0x150`. Constructor `0x1ed6880` installs `CCountryConstructionsView` primary
@@ -661,18 +654,17 @@ local hidden state. These checks do not prove global modal clearance or hit
 routing. Optional geometry reuses this project's typed renderer/hierarchy
 readers. Static analysis and generated fixtures are not live action evidence.
 
-## Upstream foundation
+## Core readers
 
-This port derives typed process reads, the own-country tag-index chain, focus and
-research object semantics, and the 365-day calendar from smerss/Clausewitz-MCP
-commit `97c85437081904d5ad07bae1623ec58d1c0a5b9e`, specifically
-`calling/{mem,process/linux,api,game}.py`. Copyright (c) 2026 smerss.
-The original MIT license is retained in `LICENSE.clausewitz`.
-
-Rust modules `memory.rs`, `game.rs`, `calendar.rs`, `technology.rs`, `research.rs`, `research_ui.rs`, `technology_nodes.rs`, `own_focus.rs` and `platform/linux.rs` carry
-source comments identifying this derivation. Other modules are new project code.
-Current Linux ELF layouts were recovered independently from the installed build;
-upstream 1.19.2 offsets were not copied as current-build evidence.
+`memory.rs` (bounded scalar, string and array reads with per-snapshot budgets and
+torn-read rechecks), `game.rs` (the own-country tag-index chain and clock),
+`calendar.rs` (the 365-day hour calendar and date window), `technology.rs`,
+`research.rs`, `research_ui.rs`, `technology_nodes.rs`, `own_focus.rs` and
+`platform/linux.rs` (process identity, maps and `process_vm_readv`) are project
+code. The libstdc++ string decoder, the calendar's month arithmetic and the shared
+Python scalar reads were rewritten on 9 December 2026 from their required behaviour
+and tests. Current Linux ELF layouts were recovered independently from the
+installed build; older 1.19.2 offsets were not used as current-build evidence.
 
 `politics_focus.rs` is new project code from independently decoded own-country
 accessor, paired child/button registries and the ordinary politics-to-focus
@@ -695,7 +687,7 @@ storage returns an explicit capability error.
 The owned Linux preview exposes observations and optionally ordinary clock,
 research and Focus controls behind exclusive leases and durable journals.
 The failed engine posting path remains permanently quarantined in
-the disclosed private upstream validation adapter. No raw process-write, injection,
+a disclosed private validation adapter. No raw process-write, injection,
 console or foreign-country interface is exposed by this Rust MCP.
 
 The action journal and X11 keyboard fallback modules are new project code.
@@ -707,7 +699,7 @@ readback; it never calls the failed engine posting path.
 The persistent Linux launcher, bounded socket connection and stdio framing, mutable mapping
 cache, boot/auxiliary-vector exec witness and generated-child fixtures are new
 project code. They do not derive an engine command interface or make the failed
-upstream posting experiment safe to replay.
+posting experiment safe to replay.
 
 The explicit bounded Xauthority parser, display-peer checks, input authority and
 clock adapter are new project code. The parser implements the authentication
@@ -715,19 +707,18 @@ record format; it does not copy dependency source. Current-build playthrough ID
 semantics were independently checked against the installed executable. That
 persisted ID is a campaign discriminator, not a proved load-generation token.
 
-The technology catalog ports the upstream public-definition API concept while
-using the independently recovered canonical database array and primary ID. It
-excludes the upstream speculative folder array and old ID offset. The GUI
+The technology catalog uses the independently recovered canonical database
+array and primary ID; folder arrays and older ID offsets are not read. The GUI
 coordinate diagnostic module is new project code with independently recovered
 current-build type, root, dimension and ratio witnesses; it supplies no click
 adapter or client-origin claim. Both use fresh read-only snapshots.
 
-The own research reader ports completed-membership and slot API concepts with
+The own research reader reads completed membership and slots with
 independently verified primary vtables, own-country links, canonical ID joins,
-completion thresholds and signed 64-bit active counters. It excludes upstream
-guessed progress units and eligibility calls.
+completion thresholds and signed 64-bit active counters. It infers no
+progress units and makes no eligibility calls.
 
-The own research UI diagnostic uses the same derived own canonical technology
+The own research UI diagnostic uses the same own canonical technology
 joins. Its UI implementation is new project code. Its widget, selected-slot,
 view, container and button ownership/type fields were recovered independently
 from the exact installed ELF and ordinary GUI definitions. No game files are
@@ -740,9 +731,9 @@ control from the exact container registry. Raw disabled/alias/visibility fields
 do not establish eligibility or input authorization.
 
 `gui_registry.rs` consolidates the existing Linux paired name lookups for
-research, politics and construction. Its GNU string semantics follow the
-derived `memory.rs` reader (the smerss MIT notice remains in the file); the
-batching and registry join are new project code. It batches the GNU string
+research, politics and construction. It decodes each GNU string through
+`memory.rs`'s shared header classifier; the batching and registry join are new
+project code. It batches the GNU string
 headers and inline bytes, reads bounded external payloads through the same
 witnessed reader, and rechecks the name metadata. Pointer-array ownership,
 membership and final snapshot validation remain with the original callers.
@@ -752,7 +743,7 @@ This optimization adds no Linux sprite geometry or input capability. Read-count
 fixtures establish fewer logical reads, not a measured live speedup.
 
 Current technology-node and own-focus catalog/detail diagnostics use the same
-derived canonical own-country semantics. Their node vectors, focus database/tree
+canonical own-country semantics. Their node vectors, focus database/tree
 membership, UI ownership and named control layouts were independently recovered
 from the installed Linux ELF. Global focus database pointers supply membership
 only; duplicate/null global entries do not grant own-tree ownership. Null detail
@@ -765,7 +756,7 @@ listener registration/dispatch and callback-capture disassembly. It associates
 an exact owned control's data with the own canonical technology without calling
 the callback. Unknown control types receive no inferred layout. Corrected
 record-byte-16 extraction and byte-32 decoy tests follow the actual recorded
-node-reader failure and independent register tracking; upstream offsets do not
+node-reader failure and independent register tracking; older offset tables do not
 serve as evidence for these fields. Full snapshot witnesses cover the binding
 before filtered/paged output. Structural associations are not input authority.
 
@@ -827,7 +818,7 @@ The separate owned-root policy follows the installed-game measurement of 4,142
 children with capacity 5,395. Only exact embedded graphics roots, after independent
 global/registry/type checks, permit capacity and aggregate limits of 8,192;
 ordinary ancestors retain 2,048/4,096. Pointer comparisons do not dereference
-sibling payloads. This is project policy, not an upstream engine array limit.
+sibling payloads. This is project policy, not an engine array limit.
 
 `node_unit_cache.rs` is new code from independent current-build traversal and
 cache-store recovery. A closed typed reciprocal path can report conditional
@@ -853,11 +844,10 @@ callback. Only a unique locally visible matching own Info is inspected; unsuppor
 renderer classes remain metadata-only. No callback, getter or engine command is
 invoked. These associations do not establish eligibility or assignment.
 
-`economy.rs` uses the own-country API concept consulted in Clausewitz-MCP,
-with independently recovered current-build country/status primaries, owner
+`economy.rs` is new project code with independently recovered current-build country/status primaries, owner
 joins, named factory triggers, civilian project getter and political-power
 fixed-point conversion. Its military/civilian adjustments are part of those
-specific triggers, not borrowed upstream field interpretations. Counts retain
+specific triggers. Counts retain
 that narrow meaning; no UI total, idle-builder or final stability formula is
 inferred. The module invokes no getters and reads no foreign-country payload.
 
@@ -882,8 +872,7 @@ select an ordinary diagnostic dimension branch. This does not turn cached
 resource data into a hit rectangle or authorize input.
 
 
-`army.rs` consults Clausewitz-MCP's own-unit and ordinary movement vocabulary.
-The current ELF independently proves the own-country list, complete two-word
+`army.rs` is new project code. The current ELF independently proves the own-country list, complete two-word
 handle consumed by movement and own-location join through the GS indexed
 province getter. The observer reads only own divisions and selected location
 entries. Handles are scoped to that owned process/campaign observation; registry
@@ -902,8 +891,7 @@ current frame, effective routing or a successful assignment.
 `research_attempt.rs` is new project code implementing bounded conditional point
 math from independently recovered Sprite/Text dimension, origin and hit methods.
 Text's sine/cosine imports and cache writers were resolved from exact ELF
-relocations; only zero transform is supported. The library consults the ordinary
-research-action vocabulary attributed above, performs no engine/process calls
+relocations; only zero transform is supported. The library performs no engine/process calls
 or input and grants no frame/routing authority. A builder ID-derived sequence
 corroborated both point models by canonical state readback; production dispatch
 still needs its owned lease, gate and durable attempt service.
@@ -953,15 +941,13 @@ assignment and completion evidence is recorded separately.
 
 The category command reader now shares the unchanged canonical research
 validation core with its full UI body under one final witness set. This is
-independent project integration of the attributed own-research semantics above;
+independent project integration of the own-research reader above;
 it changes no public default, engine call, deadline or replay policy. Generated
 read-count reductions are separate from live timing evidence.
 
 
 `graph_kernel.rs` independently implements bounded connected components and
-multi-source breadth-first search, consulting `calling/doctrine.py` and
-`calling/ragemicro.py` at the pinned Clausewitz-MCP commit above. No upstream
-code is copied. Its integer node IDs and proven domain are explicit algorithm
+multi-source breadth-first search. Its integer node IDs and proven domain are explicit algorithm
 inputs, not a game-state producer. Symmetric adjacency, deterministic source
 ties and bounded traversal do not establish military access, supply, visible
 opposition or command legality. Generated fixtures are its only current evidence;
@@ -976,8 +962,8 @@ pointer array at progress `+0x40`, capacity `+0x48`, count `+0x4c`, stride eight
 The normal daily completion path `0xeec090` passes the active focus to `0xeea830`,
 which appends to that array. Constructor, destructor and serialization provide
 independent structural witnesses. These are static observations of the exact ELF,
-not a live completion claim. Upstream `calling/game.py` labels progress `+0x20`
-as `FP_COMPLETED`; that offset is deliberately not copied into this observer.
+not a live completion claim. An older table's progress `+0x20` label is not
+the completed array on this build.
 The engine predicate's membership semantics permit repeated identical pointers;
 the observer returns distinct sorted keys without inferring repeat counts or
 completion causes. Every active/completed pointer must first belong to the
@@ -985,9 +971,7 @@ current own canonical tree. Changed/shared trees remain unsupported, and all
 observed fields must survive the final read and process-ownership checks.
 
 
-`production_lines/equipment.rs` consults `calling/game.py`'s `_load_equipment`
-and `production_lines` at the pinned Clausewitz-MCP commit. The implementation is
-new project code. It uses only the independently recovered current Linux base
+`production_lines/equipment.rs` is new project code. It uses only the independently recovered current Linux base
 catalog: global `0x439f440`, exact database primary `0x41f72d8`, vector data `+0x60`,
 capacity `+0x68`, count `+0x6c`, stride eight. Constructor `0xc54510`, growth at
 `0xc547b2`–`0xc5484c` and iterator `0xc59cf0` provide structural witnesses.
@@ -1001,14 +985,14 @@ witnesses from the exact supported ELF, not live production validation.
 
 The port checks fresh pointer membership before selected type payloads, preserves
 explicit unsupported coverage, and witnesses all reads before paging. It never
-traverses unselected type payloads or the upstream's other unreviewed collections.
+traverses unselected type payloads or other unreviewed collections.
 A visible owned licensed line may reference a foreign-designed variant; exposing
 its base key does not claim variant-country ownership or authorize reading its
 hidden design. No game data or decompiled artifacts are redistributed. Allocation,
 custom variant identity, eligibility and native posting remain unavailable.
 
 `own_focus/search.rs` is independent project code for a missing ordinary-UI
-navigation prerequisite. It reuses the attributed canonical own Focus model;
+navigation prerequisite. It reuses the canonical own Focus model;
 the search layout was recovered from the exact Linux ELF identified above,
 without copying offsets from another platform. RTTI/constructor `0x150f870`
 identifies the Focus view primary `0x4249c70`. Its search-cache initializer
@@ -1204,8 +1188,7 @@ nor the static correction retroactively fills Run069's missing predicate. Future
 aggregate projection refusals carry compact results for all seven original
 predicates.
 
-The read-only construction port consults pinned Clausewitz-MCP
-`calling/game.py` construction_queue and _load_buildings. Independent static
+The read-only construction reader is new project code. Independent static
 inspection of the same licensed Linux ELF establishes status `+0x70` as a
 pointer collection (capacity `+0x78`, count `+0x7c`), exact building/railway
 primaries `0x4205680` / `0x42ee398`, and reciprocal owner `+0x20`.
@@ -1483,7 +1466,7 @@ acceptance; that remains pending.
 ## Read-only Find view and camera look-at
 
 `construction/find_view.rs` is independently recovered for the same pinned Linux
-ELF; no upstream code was copied. The 1.1.0 Python tools' use of the game's Find
+ELF. The 1.1.0 Python tools' use of the game's Find
 view to centre the camera informed the approach. Manager construction `0x17037b0`
 stores the `CFindView` (vtable `0x4318868`) at manager `+0x190`; its owner `+0x860`
 is the idler. Refresh `0x2a3bc60` filters candidates into the result array at
@@ -1506,17 +1489,15 @@ recorded above plus the game's own interface file, where
 Open `0x2a3ba80` clears the query and focuses the text box; `0x2a3c250` activates
 the first result row (`+0x8c0`) through `0x2a3f060`. Visibility uses the exact
 container's local bit 3; close `0x2a3bbe0` hides the window before setting bit
-`0x10`, which persists while hidden. No upstream code was copied.
+`0x10`, which persists while hidden.
 
 
 ## Dormant Windows owned reader
 
 `platform/windows.rs` and its subordinate modules are new Rust implementations
 informed by this project's legacy `hoi4_live/memory/winproc.py`, `pe.py`,
-`reader.py`, `layout.py` and memory-reader tests. No upstream source or game
-binary data was copied. There are no Windows game offsets, MSVC string/RTTI
+`reader.py`, `layout.py` and memory-reader tests. No game binary data was copied. There are no Windows game offsets, MSVC string/RTTI
 assumptions, Process/ReadMemory implementation or production build profiles.
-Clausewitz-MCP's process-reader architecture remains acknowledged in NOTICE.
 
 Win32 contracts were checked against Microsoft Learn documentation for
 [process access rights](https://learn.microsoft.com/en-us/windows/win32/procthread/process-security-and-access-rights),

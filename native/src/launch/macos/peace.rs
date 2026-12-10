@@ -329,6 +329,10 @@ fn state_owner_controller(r: &Reader<'_>, image: u64, state: i32) -> Result<(i32
     ))
 }
 fn player(r: &Reader<'_>, image: u64) -> Result<i32> {
+    player_tag_id(r, image)
+}
+/// The player's country as a tag index.
+pub(super) fn player_tag_id(r: &Reader<'_>, image: u64) -> Result<i32> {
     let g = game::layout(r);
     r.i32(r.u64(image + g.gs_global)? + g.player_tag)
 }

@@ -1,5 +1,5 @@
-// Derived from Clausewitz-MCP calling/api.py, Copyright (c) 2026 smerss (MIT).
-// Current-build epoch and text-hour convention independently recovered.
+// The game clock: a signed hour count from a fixed epoch over a 365-day year without leap days.
+// The epoch and the text hour convention (hours shown 1..=24) were measured on the current builds.
 //
 // The date gate. A read date is accepted only inside a calendar WINDOW of years:
 // - CAMPAIGN (the default, and always in a campaign session): the verified base-game window
@@ -17,7 +17,15 @@ use crate::error::{Error, Result};
 use serde::Serialize;
 use std::path::Path;
 const EPOCH: i64 = 43_800_000;
-const MONTHS: [i64; 12] = [31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
+const HOURS_PER_DAY: i64 = 24;
+const DAYS_PER_YEAR: i64 = 365;
+/// Day of the year (0-based) on which each month begins, followed by the year's length.
+/// Month `m` (1-based) covers days `MONTH_START[m - 1]..MONTH_START[m]`.
+const MONTH_START: [i64; 13] = [0, 31, 59, 90, 120, 151, 181, 212, 243, 273, 304, 334, 365];
+/// Number of days in month `m` (1..=12).
+fn month_days(m: usize) -> i64 {
+    MONTH_START[m] - MONTH_START[m - 1]
+}
 /// The base game's `NGame.END_DATE` year (1.20.1 `common/defines/00_defines.lua`).
 const BASE_END_YEAR: i64 = 1949;
 /// A window of calendar years a read date must fall in.
@@ -135,22 +143,17 @@ pub fn decode(raw: i32) -> Result<Date> {
     decode_in(raw, window())
 }
 pub fn decode_in(raw: i32, window: Window) -> Result<Date> {
-    let hours = i64::from(raw) - EPOCH;
-    let year = hours.div_euclid(8760);
+    let since_epoch = i64::from(raw) - EPOCH;
+    let days = since_epoch.div_euclid(HOURS_PER_DAY);
+    let display_hour = since_epoch.rem_euclid(HOURS_PER_DAY) + 1;
+    let year = days.div_euclid(DAYS_PER_YEAR);
     if !window.contains(year) {
         return Err(window.refusal());
     }
-    let mut day = hours.rem_euclid(8760) / 24;
-    let display_hour = hours.rem_euclid(24) + 1;
-    let mut month = 1;
-    for length in MONTHS {
-        if day < length {
-            break;
-        }
-        day -= length;
-        month += 1;
-    }
-    day += 1;
+    let day_of_year = days.rem_euclid(DAYS_PER_YEAR);
+    // The month is the last one whose first day is not after `day_of_year`.
+    let month = MONTH_START[..12].partition_point(|&first| first <= day_of_year);
+    let day = day_of_year - MONTH_START[month - 1] + 1;
     Ok(Date {
         raw,
         year,
@@ -167,7 +170,7 @@ pub fn encode(year: i64, month: usize, day: i64) -> Result<i32> {
 pub fn encode_in(year: i64, month: usize, day: i64, window: Window) -> Result<i32> {
     if !window.contains(year)
         || !(1..=12).contains(&month)
-        || !(1..=MONTHS[month - 1]).contains(&day)
+        || !(1..=month_days(month)).contains(&day)
     {
         return Err(Error::new(
             "invalid_date",
@@ -178,7 +181,8 @@ pub fn encode_in(year: i64, month: usize, day: i64, window: Window) -> Result<i3
             },
         ));
     }
-    Ok((EPOCH + 24 * (365 * year + MONTHS[..month - 1].iter().sum::<i64>() + day - 1)) as i32)
+    let days = year * DAYS_PER_YEAR + MONTH_START[month - 1] + (day - 1);
+    Ok((EPOCH + days * HOURS_PER_DAY) as i32)
 }
 
 /// Year of a Clausewitz date text ("1936.1.1.12", "1748.01.01"); None when not a date.
@@ -282,6 +286,25 @@ mod tests {
     #[test]
     fn actual_initial_clock() {
         assert_eq!(decode(60_759_371).unwrap().text, "1936.01.01.12");
+    }
+    #[test]
+    fn every_day_of_a_year_round_trips_and_follows_the_last() {
+        let lengths = [31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
+        let mut previous = encode(1939, 1, 1).unwrap() - 24;
+        for (index, length) in lengths.into_iter().enumerate() {
+            let month = index + 1;
+            assert_eq!(month_days(month), length);
+            for day in 1..=length {
+                let raw = encode(1939, month, day).unwrap();
+                assert_eq!(raw - previous, 24);
+                previous = raw;
+                let date = decode(raw + 23).unwrap();
+                assert_eq!((date.year, date.month, date.day), (1939, month, day));
+                assert_eq!(date.text, format!("1939.{month:02}.{day:02}.24"));
+            }
+            assert!(encode(1939, month, length + 1).is_err());
+        }
+        assert_eq!(decode(previous + 24).unwrap().text, "1940.01.01.01");
     }
     #[test]
     fn calendar_boundaries() {
