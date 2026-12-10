@@ -29,7 +29,7 @@ S2=(valid_slot=0x50 exec_flag=0x624 player_tag=0x4d8 line_factories=0xe8 region_
 # (bridge c9 slice 4, 9 Dec: the own armies read: the code-scanned facts resolve the same on 1.19.4.1 and 1.20.x; only
 #  1.20.0.0 and 1.20.1.0 have a verified layout for the rest, so 1.19.4.1 stays off (army_ok=0, fail closed))
 # (bridge c9 slice 2, 9 Dec: picks.focus needs the focus facts: the start button's rules and the reason the game gives,
-#  each from the code that decides (hoi4-ghidra discoveries/slice2-focus-reason.md); the same offsets on 1.19.4.1 and 1.20.x)
+#  each from the code that decides (the research notes); the same offsets on 1.19.4.1 and 1.20.x)
 # (engineer 76, 24 Nov: events = the answer of an open event, CSelectEventOptionCommand built by the event window's own
 #  constructor; the window's fields from its option click, the option test from its per-frame update (a CEventWindow
 #  virtual), the pending-event records from the answer's authorisation slot; hand-checked in both disassemblies: 1.20 click

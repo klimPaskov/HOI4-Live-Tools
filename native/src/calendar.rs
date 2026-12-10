@@ -5,8 +5,8 @@
 // - CAMPAIGN (the default, and always in a campaign session): the verified base-game window
 //   1936..=2000 (the 1.20.1 install's earliest start and its end date plus the verified
 //   continuation span).
-// - In a TESTING session the window of the LOADED GAME (seat 244, 5 Dec 2026: a mod starting in
-//   1748 had every read refused as 'Outside verified campaign calendar'): the earliest of its
+// - In a TESTING session the window of the LOADED GAME (5 Dec 2026: a mod starting centuries
+//   before 1936 had every read refused as 'Outside verified campaign calendar'): the earliest of its
 //   `NGame.START_DATE` and bookmark dates to the latest of its `NGame.END_DATE` and bookmark dates
 //   plus the same continuation span the verified window allows past the base game's end date.
 //   For the base game this is exactly the CAMPAIGN window. When the game's calendar cannot be read
@@ -185,7 +185,7 @@ pub fn encode_in(year: i64, month: usize, day: i64, window: Window) -> Result<i3
     Ok((EPOCH + days * HOURS_PER_DAY) as i32)
 }
 
-/// Year of a Clausewitz date text ("1936.1.1.12", "1748.01.01"); None when not a date.
+/// Year of a Clausewitz date text ("1936.1.1.12", "1612.01.01"); None when not a date.
 fn date_year(text: &str) -> Option<i64> {
     let t = text.trim().trim_matches('"');
     let mut parts = t.split('.');
@@ -195,7 +195,7 @@ fn date_year(text: &str) -> Option<i64> {
     ((1..=12).contains(&month) && (1..=31).contains(&day) && year >= 0).then_some(year)
 }
 /// `key = value` assignments on the lines of `text` whose key, after the last `.`, is exactly
-/// `name` (`START_DATE = "1936.1.1.12"`, `NDefines.NGame.START_DATE = "1748.1.1.12"`); comments
+/// `name` (`START_DATE = "1936.1.1.12"`, `NDefines.NGame.START_DATE = "1612.1.1.12"`); comments
 /// (`--` in Lua, `#` in game script) removed.
 fn assignments<'a>(text: &'a str, name: &str, comment: &str) -> Vec<&'a str> {
     let mut out = Vec::new();
@@ -384,7 +384,7 @@ mod tests {
     #[test]
     fn a_1748_date_passes_in_a_testing_session_of_a_1748_game() {
         let raw = encode_in(1748, 1, 1, game_1748()).unwrap() + 11;
-        // the base-game window refuses it (the ZIN THIRD START answer, 4 Dec)
+        // the base-game window refuses it (a total conversion's start, 4 Dec)
         assert!(decode(raw)
             .unwrap_err()
             .to_string()

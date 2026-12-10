@@ -1,5 +1,5 @@
 /* HOI4 Live Tools in-process module: the player's own armies as one structure (bridge c9 slice 4). See armies.h and
- * hoi4-ghidra discoveries/slice4-armies.md. */
+ * the research notes. */
 #include "armies.h"
 #include <stdio.h>
 #include <string.h>

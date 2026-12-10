@@ -2790,6 +2790,28 @@ impl State {
             self.last_ok = Some(false);
             return Ok((false, why));
         }
+        // NEXT 1a (coordinator 9, 08:50; the invented map: while a strike ran on a lost state
+        // the generic war lane gave another army a front and an offensive on it): an own-soil
+        // operation owns its lost states until it closes; no other lane's army-wide order goes
+        // onto one (the plan operations' ownership, the other way round)
+        if !OWN_SOIL_TAGS.contains(&tag) {
+            let mut owned: Vec<i64> = self
+                .oblige
+                .attacks
+                .values()
+                .flat_map(|a| a.states.clone())
+                .collect();
+            owned.extend(striking.iter().copied());
+            owned.extend(self.oblige.temp_armies.keys().copied());
+            if let Some(why) = plan_oblige::onto_owned(&owned, name, &args) {
+                eprintln!(
+                    "[own_soil_owned] {}",
+                    json!({"tool": name, "tag": tag, "why": why})
+                );
+                self.last_ok = Some(false);
+                return Ok((false, why));
+            }
+        }
         // The plan's bulk paths: the tool takes its bulk form (one input for many elements); the
         // signature carries it, so a bulk refusal does not hold back the single form.
         if let Some(path) = bulk_path_of(name) {
@@ -2808,6 +2830,18 @@ impl State {
         // D15b (coordinator 9, 05:26; bed L3: divisions an army's standing area defence recalled
         // were moved again every tick): a division its standing order recalled is moved onto
         // the same province once more at most
+        // D17 (a): a division detached into a lost state's temporary army is that army's: an
+        // own-soil move naming only such divisions goes as the temporary army (the strike's
+        // attack moves of its holders and sequel)
+        if name == "hoi4_army_move" && tag == "om" {
+            let ids = strings(&args, "divisions");
+            let temp = self.oblige.temp_armies.values().find(|t| {
+                !ids.is_empty() && ids.iter().all(|d| t.home.values().any(|h| h.contains(d)))
+            });
+            if let (Some(t), Some(o)) = (temp, args.as_object_mut()) {
+                o.insert("army".into(), json!(t.name));
+            }
+        }
         let named_move: Option<(String, Vec<String>, i64, i64)> = (name == "hoi4_army_move")
             .then(|| {
                 Some((
@@ -3090,7 +3124,11 @@ impl State {
                 }
             }
             // D15b: what the move's hold took off which standing order, per division
-            if let Some((army, _, _, _)) = &named_move {
+            // (a temporary army's move takes nothing off an order of its own: D17)
+            let temp_move = named_move
+                .as_ref()
+                .is_some_and(|m| self.oblige.temp_armies.values().any(|t| t.name == m.0));
+            if let (Some((army, _, _, _)), false) = (&named_move, temp_move) {
                 for o in list(&self.last_answer["unassigned"], "orders") {
                     let Some(order) = o["order"].as_i64() else {
                         continue;
@@ -6302,6 +6340,9 @@ fn beside_in(wars: &Value, s: i64) -> Vec<i64> {
 /// Divisions a detachment sent into a lost state without enemy units takes (probe A1, c9 live
 /// 9 Dec 2026: two divisions retook state 763 in 56-83 game hours).
 const DETACHMENT: usize = 2;
+/// The act tags of the own-soil lane (front, move, offensive, execute, other): its orders onto
+/// the lost states it owns pass the ownership check (NEXT 1a)
+const OWN_SOIL_TAGS: [&str; 5] = ["of", "om", "oo", "ox", "od"];
 
 /// F26: the share of an army's divisions that keeps its own front when it gives a detachment
 /// (w15a: Armee Nord's 24 divisions all moved into 763 and state 5 behind them fell again).
@@ -6551,10 +6592,17 @@ fn reassign_held(
         // (a detachment sent to a lost or threatened state is held too: as live, its hold
         // move's answer unassigns it, and putting it back in the same tick undid the move, a
         // pair sent again each tick)
+        // (a division in a temporary army, D17, is not its home army's to put back on an
+        // order: it goes home by the detach that ends that army)
         let held = state.oblige.strikers.contains_key(d)
             || state.oblige.screens.contains_key(d)
             || state.oblige.garrison.contains_key(d)
-            || state.oblige.detached.contains_key(d);
+            || state.oblige.detached.contains_key(d)
+            || state
+                .oblige
+                .temp_armies
+                .values()
+                .any(|t| t.home.values().any(|h| h.contains(d)));
         if !held {
             back.entry((army.clone(), *order))
                 .or_default()
@@ -6593,7 +6641,12 @@ fn return_temp_armies(
         .temp_armies
         .keys()
         .copied()
-        .filter(|t| !state.oblige.screens.values().any(|s| s == t))
+        // (no screen and no strike division of it left: its holders and its sequel are the
+        // strike's, D17 (a))
+        .filter(|t| {
+            !state.oblige.screens.values().any(|s| s == t)
+                && !state.oblige.strikers.values().any(|s| s == t)
+        })
         .collect();
     let mut out = Vec::new();
     for target in done {
@@ -7130,8 +7183,9 @@ fn watch_recalls(
 /// touching the most enemy first, then the one on the enemy's shortest way to the state's
 /// victory point), from the army nearest the state among those that can reach, out of what each
 /// gives after the strike took its share (each army's keep already left out). An area defence
-/// is not containment. When the force does not allow all, the states holding the most (victory
-/// points, then factories when the read carries them) come first and each one short is a
+/// is not containment. When the force does not allow all, it is spread one division a state
+/// before any state gets a second (NEXT 1b), the states holding the most (victory points, then
+/// factories when the read carries them, then the enemy counted) first, and each one short is a
 /// finding with a wake. The divisions are recorded as screens (released when the lost state is
 /// ours again). Returns the said lines.
 #[allow(clippy::too_many_arguments)]
@@ -7199,7 +7253,7 @@ fn screen_empty_states(
             })
             .collect()
     };
-    let mut want: Vec<(f64, f64, i64, usize, Vec<i64>)> = Vec::new();
+    let mut want: Vec<(f64, f64, i64, usize, Vec<i64>, f64)> = Vec::new();
     for st in bordering {
         if group.contains(st) {
             continue;
@@ -7280,13 +7334,13 @@ fn screen_empty_states(
                 )
                 .then(a.0.cmp(&b.0))
         });
-        let _ = factories;
         want.push((
             value,
             factories,
             *st,
             need - have,
             order.iter().map(|e| e.0).collect(),
+            threat,
         ));
     }
     if want.is_empty() {
@@ -7295,8 +7349,37 @@ fn screen_empty_states(
     want.sort_by(|a, b| {
         b.0.total_cmp(&a.0)
             .then(b.1.total_cmp(&a.1))
+            .then(b.5.total_cmp(&a.5))
             .then(a.2.cmp(&b.2))
     });
+    // NEXT 1b (coordinator 9, 08:50; the invented map: two spare divisions both screened the
+    // capital's state and left the next one short): the divisions there are to give are spread
+    // over the states in that order, one each before any state gets a second
+    let spare = gives
+        .values()
+        .flatten()
+        .filter(|id| {
+            !state.oblige.garrison.contains_key(id.as_str())
+                && !state.oblige.screens.contains_key(id.as_str())
+        })
+        .collect::<HashSet<_>>()
+        .len();
+    let mut share: HashMap<i64, usize> = HashMap::new();
+    let mut left = spare;
+    while left > 0 {
+        let mut gave = false;
+        for w in &want {
+            let got = share.entry(w.2).or_default();
+            if left > 0 && *got < w.3 {
+                *got += 1;
+                left -= 1;
+                gave = true;
+            }
+        }
+        if !gave {
+            break;
+        }
+    }
     let state_of_div: HashMap<&str, i64> = list(supply, "divisions")
         .iter()
         .filter_map(|d| Some((d["id"].as_str()?, d["state_id"].as_i64()?)))
@@ -7320,7 +7403,12 @@ fn screen_empty_states(
             })
     };
     let mut detach: BTreeMap<String, Vec<(String, i64)>> = BTreeMap::new();
-    for (value, _, st, short, provinces) in want {
+    // the divisions this pass took: a screen from an area-defence army is recorded only after
+    // its detach, so the next state's pool must not take it again (the as-live bed's detach
+    // named three divisions twice)
+    let mut chosen: HashSet<String> = HashSet::new();
+    for (value, _, st, short, provinces, _) in want {
+        let share = share.get(&st).copied().unwrap_or(0);
         let at = r.pos.get(&st).copied();
         let dist = |s: i64| match (at, r.pos.get(&s)) {
             (Some((x, z)), Some((u, v))) => (x - u).hypot(z - v),
@@ -7334,6 +7422,8 @@ fn screen_empty_states(
             .filter(|(_, id)| {
                 !state.oblige.garrison.contains_key(id.as_str())
                     && !state.oblige.screens.contains_key(id.as_str())
+                    // (one taken for an earlier state of this pass, detached only after it)
+                    && !chosen.contains(id.as_str())
             })
             .map(|(a, id)| {
                 let d = state_of_div.get(id.as_str()).map_or(f64::MAX, |s| dist(*s));
@@ -7347,7 +7437,8 @@ fn screen_empty_states(
                 .then(x.2.cmp(&y.2))
         });
         let take: Vec<(String, String)> =
-            pool.into_iter().take(short).map(|x| (x.1, x.2)).collect();
+            pool.into_iter().take(share).map(|x| (x.1, x.2)).collect();
+        chosen.extend(take.iter().map(|x| x.1.clone()));
         // one division a province in turn, one order per army and province
         let mut batches: BTreeMap<(String, i64), Vec<String>> = BTreeMap::new();
         for (k, (a, id)) in take.iter().enumerate() {
@@ -7402,83 +7493,35 @@ fn screen_empty_states(
         }
     }
     // D17 (b): the detach into the lost group's temporary army, then its narrow front
+    let mut by_home: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    let mut st_of: HashMap<String, i64> = HashMap::new();
+    for (home, divs) in &detach {
+        for (id, st) in divs {
+            by_home.entry(home.clone()).or_default().push(id.clone());
+            st_of.insert(id.clone(), *st);
+        }
+    }
+    let done = detach_to_temp(
+        state, tools, lease, target, &by_home, now, "screen", &mut said,
+    )?;
     let mut along: Vec<i64> = Vec::new();
-    // (bridge baaf997d: hoi4_army_detach {army, divisions 1..18, into?}; without into a new
-    // army outside any group and order, named by the answer's detail.joined)
-    let chunks: Vec<(String, Vec<(String, i64)>)> = detach
-        .into_iter()
-        .flat_map(|(home, divs)| {
-            divs.chunks(18)
-                .map(|c| (home.clone(), c.to_vec()))
-                .collect::<Vec<_>>()
-        })
-        .collect();
-    for (home, divs) in chunks {
-        let ids: Vec<String> = divs.iter().map(|d| d.0.clone()).collect();
-        let temp = state
-            .oblige
-            .temp_armies
-            .get(&target)
-            .map(|t| t.name.clone());
-        let args = match &temp {
-            Some(n) => json!({"army": home, "divisions": ids, "into": n}),
-            None => json!({"army": home, "divisions": ids}),
-        };
-        release_from_operation(state, &home, now);
-        let (ok, w) = state.act(tools, lease, "hoi4_army_detach", args, "om")?;
-        let detail = &state.last_answer["receipt"]["detail"];
-        let name = temp.or_else(|| detail["joined"].as_str().map(str::to_string));
-        said.push(format!(
-            "screen {} of {home} (its area defence takes them back) detached into the temporary army{}: {ok} {w}",
-            ids.len(),
-            name.as_ref().map(|n| format!(" {n}")).unwrap_or_default()
-        ));
-        if !ok {
-            continue;
-        }
-        let Some(name) = name else {
-            said.push(format!("finding: own soil {target}: the detach answered no army name; its divisions are not held by a front"));
-            continue;
-        };
-        let t = state
-            .oblige
-            .temp_armies
-            .entry(target)
-            .or_insert_with(|| plan_oblige::TempArmy {
-                name: name.clone(),
-                ..Default::default()
-            });
-        t.home.entry(home.clone()).or_default().extend(ids.clone());
-        for (id, st) in &divs {
-            state.oblige.screens.insert(id.clone(), target);
-            state.oblige.screened_into.insert(*st, target);
-            along.push(*st);
-        }
+    for id in &done {
+        let st = st_of.get(id).copied().unwrap_or(target);
+        state.oblige.screens.insert(id.clone(), target);
+        state.oblige.screened_into.insert(st, target);
+        along.push(st);
     }
     along.sort_unstable();
     along.dedup();
-    if let Some(t) = state.oblige.temp_armies.get(&target).cloned() {
-        if !t.fronted && !along.is_empty() {
-            // (the bridge draws a named army's front narrow: detail.line, wider_than_asked)
-            let args = json!({"army": t.name, "state_id": target});
-            let (ok, w) = state.act(tools, lease, "hoi4_army_front", args, "om")?;
-            if ok {
-                if let Some(x) = state.oblige.temp_armies.get_mut(&target) {
-                    x.fronted = true;
-                }
-            }
-            let wider = state.last_answer["receipt"]["detail"]["wider_than_asked"] == json!(true);
-            said.push(format!(
-                "front of the temporary army {} on {target} for the screens of {along:?}: {ok} \
-                 {w}{}",
-                t.name,
-                if wider {
-                    " (the game runs it wider than asked)"
-                } else {
-                    ""
-                }
-            ));
-        }
+    if !along.is_empty() {
+        front_temp(
+            state,
+            tools,
+            lease,
+            target,
+            &format!("the screens of {along:?}"),
+            &mut said,
+        )?;
     }
     // F58 (b): the screens held by a front on the lost state (hold route "front"), one per army
     if hold_route(plan, "containment") {
@@ -7487,6 +7530,375 @@ fn screen_empty_states(
         }
     }
     Ok(said)
+}
+
+/// Whether `army`'s standing order retakes its divisions: an area defence among its plan rows
+/// (hoi4_armies `plan`; bridge 5a49492b: it takes every division of its army back once a game
+/// day).
+fn army_retakes(roster: &Value, army: &str) -> bool {
+    list(roster, "armies")
+        .iter()
+        .find(|x| text(&x["army"]) == army)
+        .is_some_and(|x| {
+            list(x, "plan")
+                .iter()
+                .any(|o| text(&o["kind"]) == "area_defense")
+        })
+}
+
+/// D17 (a) THE HOLDERS (coordinator 9, 07:47; by hand on L3 the six that took 11305 walked
+/// home): a strike division of an army under an area defence that stands in its lost state
+/// (it took a province there) while the state is still lost holds it as the state's temporary
+/// army: detached into it, the army fronted once on the state. The rows.
+fn hold_retaken(
+    state: &mut State,
+    tools: &dyn Tools,
+    lease: &str,
+    wars: &Value,
+    now: GameHour,
+) -> Result<Vec<Value>> {
+    let lost: HashSet<i64> = list(wars, "occupied_own_states")
+        .iter()
+        .filter_map(|x| x["state_id"].as_i64())
+        .collect();
+    let in_temp: HashSet<String> = state
+        .oblige
+        .temp_armies
+        .values()
+        .flat_map(|t| t.home.values().flatten().cloned())
+        .collect();
+    let wanted: Vec<(String, i64)> = state
+        .oblige
+        .strikers
+        .iter()
+        .filter(|(d, t)| lost.contains(t) && !in_temp.contains(d.as_str()))
+        .map(|(d, t)| (d.clone(), *t))
+        .collect();
+    if wanted.is_empty() {
+        return Ok(Vec::new());
+    }
+    let supply = tools
+        .call("hoi4_supply", &json!({"summary": false}))
+        .unwrap_or(Value::Null);
+    let rows: HashMap<&str, &Value> = list(&supply, "divisions")
+        .iter()
+        .filter_map(|d| Some((d["id"].as_str()?, d)))
+        .collect();
+    let roster = tools
+        .call("hoi4_armies", &json!({"threat": false}))
+        .unwrap_or(Value::Null);
+    let mut by_target: BTreeMap<i64, BTreeMap<String, Vec<String>>> = BTreeMap::new();
+    for (d, t) in wanted {
+        let Some(row) = rows.get(d.as_str()) else {
+            continue;
+        };
+        let army = text(&row["army"]);
+        if row["state_id"].as_i64() == Some(t) && army_retakes(&roster, army) {
+            by_target
+                .entry(t)
+                .or_default()
+                .entry(army.to_string())
+                .or_default()
+                .push(d);
+        }
+    }
+    let mut out = Vec::new();
+    for (target, by_home) in by_target {
+        let mut said = Vec::new();
+        let done = detach_to_temp(
+            state, tools, lease, target, &by_home, now, "holder", &mut said,
+        )?;
+        if !done.is_empty() {
+            front_temp(
+                state,
+                tools,
+                lease,
+                target,
+                "the strike's holders",
+                &mut said,
+            )?;
+        }
+        out.push(json!({"id": format!("effect:hold_retaken:{target}"),
+            "class": plan_oblige::SOIL_CLASS, "subject": format!("strike:{target}"), "hour": now,
+            "step": 0, "responder": "lane:war", "outcome": "held_by_temp_army",
+            "divisions": done,
+            "effect": format!("{target} still lost: {} strike division(s) standing in it hold as its temporary army (their area defence would walk them home): {}", done.len(), said.join("; "))}));
+    }
+    Ok(out)
+}
+
+/// D17 (coordinator 9, 07:33 and 07:47): detach `by_home` (home army -> divisions) into the
+/// lost state's temporary army: `hoi4_army_detach {army, divisions 1..18, into?}`; the first
+/// call without `into` makes it (a new army outside any group and order, named by the answer's
+/// detail.joined), later ones join it. An area defence takes every division of its army back
+/// once a game day, so divisions that must stay (screens, the holders of a retaken province,
+/// a sequel) leave their army. Recorded per home for the return; `sent_to` names the temporary
+/// army. `what` names them in the said lines. Returns the divisions detached.
+#[allow(clippy::too_many_arguments)]
+fn detach_to_temp(
+    state: &mut State,
+    tools: &dyn Tools,
+    lease: &str,
+    target: i64,
+    by_home: &BTreeMap<String, Vec<String>>,
+    now: GameHour,
+    what: &str,
+    said: &mut Vec<String>,
+) -> Result<Vec<String>> {
+    let mut done = Vec::new();
+    for (home, ids) in by_home {
+        for chunk in ids.chunks(18) {
+            let ids: Vec<String> = chunk.to_vec();
+            let temp = state
+                .oblige
+                .temp_armies
+                .get(&target)
+                .map(|t| t.name.clone());
+            let args = match &temp {
+                Some(n) => json!({"army": home, "divisions": ids, "into": n}),
+                None => json!({"army": home, "divisions": ids}),
+            };
+            release_from_operation(state, home, now);
+            let (ok, w) = state.act(tools, lease, "hoi4_army_detach", args, "om")?;
+            let detail = &state.last_answer["receipt"]["detail"];
+            let name = temp.or_else(|| detail["joined"].as_str().map(str::to_string));
+            said.push(format!(
+                "{what} {} of {home} (its area defence takes them back) detached into the temporary army{}: {ok} {w}",
+                ids.len(),
+                name.as_ref().map(|n| format!(" {n}")).unwrap_or_default()
+            ));
+            if !ok {
+                continue;
+            }
+            let Some(name) = name else {
+                said.push(format!("finding: own soil {target}: the detach answered no army name; its divisions are not held by a front"));
+                continue;
+            };
+            let t =
+                state
+                    .oblige
+                    .temp_armies
+                    .entry(target)
+                    .or_insert_with(|| plan_oblige::TempArmy {
+                        name: name.clone(),
+                        ..Default::default()
+                    });
+            t.home.entry(home.clone()).or_default().extend(ids.clone());
+            for id in &ids {
+                if let Some(x) = state.oblige.sent_to.get_mut(id) {
+                    x.army = name.clone();
+                }
+                // its home army's order is no longer its own to go back on
+                state.oblige.unassigned.remove(id);
+            }
+            done.extend(ids);
+        }
+    }
+    Ok(done)
+}
+
+/// D17: the temporary army of `target` gets its one front on that lost state, once (the bridge
+/// draws a named army's front narrow: detail.line, wider_than_asked). `why` names what it holds.
+fn front_temp(
+    state: &mut State,
+    tools: &dyn Tools,
+    lease: &str,
+    target: i64,
+    why: &str,
+    said: &mut Vec<String>,
+) -> Result<()> {
+    let Some(t) = state.oblige.temp_armies.get(&target).cloned() else {
+        return Ok(());
+    };
+    if t.fronted {
+        return Ok(());
+    }
+    let args = json!({"army": t.name, "state_id": target});
+    let (ok, w) = state.act(tools, lease, "hoi4_army_front", args, "om")?;
+    if ok {
+        if let Some(x) = state.oblige.temp_armies.get_mut(&target) {
+            x.fronted = true;
+        }
+    }
+    let wider = state.last_answer["receipt"]["detail"]["wider_than_asked"] == json!(true);
+    said.push(format!(
+        "front of the temporary army {} on {target} for {why}: {ok} {w}{}",
+        t.name,
+        if wider {
+            " (the game runs it wider than asked)"
+        } else {
+            ""
+        }
+    ));
+    Ok(())
+}
+
+/// ITEM 4 A LOST POSITION (coordinator 9, 07:47; w24c on the 1940 save: ten days, 0 retaken, 0
+/// lost, 19 own states held and detachments of two to five divisions sent again and again): the
+/// force every lost group needs (`force_needed` on its enemy counted; a group with none counted
+/// a detachment a state) against what every army can give (its divisions in no executing
+/// offensive and in no battle, less what its front keeps, `army_keeps`). When the need is the
+/// larger, the groups are funded strictly in order (the capital's group, then those on the
+/// capital's land, then the rest; the smaller need first within a rank): the first group the
+/// rest does not cover takes what is left, and a group after it is held: no order, the line
+/// returned. The finding and its wake
+/// (`own_soil_position`, with the numbers, the funded and held groups and the holding rule) are
+/// said once, again only when the states lost or the groups funded change. The same holds when
+/// the force could be given but a whole attack window (`obliged.attack_window_days`) since the
+/// position was first judged retook no state (w24c: ten days, 0 retaken): then only the first
+/// group in that order keeps attacking. None: the position can be restored (or this group is
+/// funded).
+#[allow(clippy::too_many_arguments)]
+fn judge_position(
+    state: &mut State,
+    plan: &Value,
+    r: &SoilReads<'_>,
+    held: &[i64],
+    adj: &HashMap<i64, HashSet<i64>>,
+    group: &[i64],
+    supply: &Value,
+    busy: &HashSet<String>,
+    now: GameHour,
+) -> Option<String> {
+    let groups = plan_oblige::lost_groups(held, adj);
+    // (no division rows: nothing to judge the force by)
+    if groups.len() < 2 || list(supply, "divisions").is_empty() {
+        state.oblige.position = None;
+        return None;
+    }
+    let need_of = |g: &[i64]| -> (f64, f64) {
+        let counted: f64 = g
+            .iter()
+            .filter_map(|s| plan_oblige::enemy_counted(r.wars, *s))
+            .sum::<f64>()
+            + 0.0;
+        let need = if counted > 0.0 {
+            plan_oblige::force_needed(plan, counted, 0)
+        } else {
+            (DETACHMENT * g.len()) as f64
+        };
+        (counted, need)
+    };
+    let mut give = 0usize;
+    let mut kept = 0usize;
+    let mut rules: Vec<String> = Vec::new();
+    for a in list(r.roster, "armies") {
+        let name = text(&a["army"]);
+        let free = list(supply, "divisions")
+            .iter()
+            .filter(|d| d["army"].as_str() == Some(name))
+            .filter(|d| !d["id"].as_str().is_some_and(|i| busy.contains(i)))
+            .count();
+        if free == 0 {
+            continue;
+        }
+        let (keep, rule) = plan_oblige::army_keeps(plan, r.wars, supply, name, held);
+        let keep = keep.min(free);
+        kept += keep;
+        give += free - keep;
+        if keep > 0 && rules.len() < 6 {
+            rules.push(rule);
+        }
+    }
+    let land = &r.wars["capital_land"];
+    let capital = land["capital_state"].as_i64();
+    let on_land: Vec<i64> = ints(&land["states"]);
+    let rank = |g: &[i64]| -> u8 {
+        if g.iter().any(|s| Some(*s) == capital) {
+            0
+        } else if g.iter().any(|s| on_land.contains(s)) {
+            1
+        } else {
+            2
+        }
+    };
+    let mut order: Vec<(u8, f64, f64, Vec<i64>)> = groups
+        .iter()
+        .map(|g| {
+            let (c, n) = need_of(g);
+            (rank(g), n, c, g.clone())
+        })
+        .collect();
+    let total_need: f64 = order.iter().map(|x| x.1).sum();
+    let total_counted: f64 = order.iter().map(|x| x.2).sum();
+    // the evidence: since the position was first judged (again after any state retaken), an
+    // attack window (`obliged.attack_window_days`) without one state retaken
+    let lost = held.len();
+    let first = match state.oblige.position {
+        Some((at, then)) if lost >= then => (at, then),
+        _ => (now, lost),
+    };
+    state.oblige.position = Some(first);
+    let stuck = now - first.0 >= plan_oblige::attack_window(plan);
+    let short = total_need > give as f64;
+    if !short && !stuck {
+        return None;
+    }
+    order.sort_by(|x, y| x.0.cmp(&y.0).then(x.1.total_cmp(&y.1)));
+    // strictly in order: the first group the rest does not cover takes what is left (a
+    // capital's group short of its need still has the force first) and those after it are held
+    let mut left = give as f64;
+    let mut funded: Vec<Vec<i64>> = Vec::new();
+    let mut beyond: Vec<Vec<i64>> = Vec::new();
+    let mut spent = false;
+    for (_, n, _, g) in order {
+        // (no state retaken in a whole window: only the first group keeps attacking)
+        if stuck && !funded.is_empty() {
+            spent = true;
+        }
+        if spent {
+            beyond.push(g);
+        } else {
+            if n > left {
+                spent = true;
+            }
+            left = (left - n).max(0.0);
+            funded.push(g);
+        }
+    }
+    if beyond.is_empty() {
+        return None;
+    }
+    let days = (now - first.0) as f64 / 24.0;
+    let said = format!(
+        "position beyond restoring: {lost} own states lost in {} groups ({} when first judged \
+         {days:.1} game days ago, {} retaken since); {total_counted:.0} enemy divisions counted \
+         on them need {total_need:.0} of ours{}; every army can give {give} past what its front \
+         keeps ({kept} kept: {}); the force goes to {funded:?} (the capital's first), \
+         {beyond:?} held without attacks until the force, the count or the ground changes",
+        groups.len(),
+        first.1,
+        first.1.saturating_sub(lost),
+        if short {
+            String::new()
+        } else {
+            " (it could be given, but no state was retaken in the attack window)".to_string()
+        },
+        if rules.is_empty() {
+            "no front to keep".to_string()
+        } else {
+            rules.join("; ")
+        }
+    );
+    let key = (lost, funded.len());
+    if state.oblige.position_said.is_none_or(|p| (p.0, p.1) != key) {
+        state.oblige.position_said = Some((key.0, key.1, now));
+        state
+            .gave_up
+            .push(json!({"code": "wake_player", "rule": "own_soil_position",
+            "reason": format!("obliged:position:{lost}:{}", funded.len()), "message": said.clone(),
+            "evidence": {"lost": lost, "groups": groups.len(), "counted": total_counted,
+                "needed": total_need, "can_give": give, "kept": kept, "funded": funded,
+                "held": beyond, "first_judged": first.0, "lost_then": first.1, "hour": now}}));
+    }
+    if beyond.iter().any(|g| g.iter().any(|s| group.contains(s))) {
+        Some(format!(
+            "own soil {}: held: {said}",
+            group.first().copied().unwrap_or(0)
+        ))
+    } else {
+        None
+    }
 }
 
 /// F58 (b) HOLD ROUTE (coordinator 9, 07:00): how own-soil divisions are kept where they were
@@ -8528,6 +8940,55 @@ fn strike_on(
         .cloned()
         .collect();
     let sent_before = divisions.iter().any(|(_, id)| already(id));
+    // D17 (a) THE SEQUEL (coordinator 9, 07:47): the temporary army that held `from` goes on
+    // to `next` (its divisions move as that army); the divisions of an army under an area
+    // defence are detached into it first (that order would walk them home), and it gets its
+    // one front on `next`
+    let mut said_temp: Vec<String> = Vec::new();
+    let mut left = left;
+    if !left.is_empty() {
+        if let Some(mut t) = state.oblige.temp_armies.remove(&from) {
+            t.fronted = false;
+            let in_t: HashSet<String> = t.home.values().flatten().cloned().collect();
+            for (a, id) in left.iter_mut() {
+                if in_t.contains(id.as_str()) {
+                    *a = t.name.clone();
+                }
+            }
+            state.oblige.temp_armies.entry(next).or_insert(t);
+        }
+        let roster = tools
+            .call("hoi4_armies", &json!({"threat": false}))
+            .unwrap_or(Value::Null);
+        let mut by_home: BTreeMap<String, Vec<String>> = BTreeMap::new();
+        for (a, id) in &left {
+            if army_retakes(&roster, a) {
+                by_home.entry(a.clone()).or_default().push(id.clone());
+            }
+        }
+        if !by_home.is_empty() {
+            let done = detach_to_temp(
+                state,
+                tools,
+                lease,
+                next,
+                &by_home,
+                now,
+                "sequel",
+                &mut said_temp,
+            )?;
+            if let Some(name) = state.oblige.temp_armies.get(&next).map(|t| t.name.clone()) {
+                for (a, id) in left.iter_mut() {
+                    if done.contains(id) {
+                        *a = name.clone();
+                    }
+                }
+            }
+        }
+        if state.oblige.temp_armies.contains_key(&next) {
+            front_temp(state, tools, lease, next, "the sequel", &mut said_temp)?;
+        }
+    }
     let subject = format!("strike:{next}");
     let row_of = |outcome: &str, effect: String| {
         json!({"id": format!("effect:{subject}"), "class": plan_oblige::SOIL_CLASS,
@@ -8627,6 +9088,9 @@ fn strike_on(
                 }
             ),
         ));
+    }
+    if !said_temp.is_empty() {
+        out.push(row_of("struck_on_as_temp_army", said_temp.join("; ")));
     }
     // the strike's record on `next`: a division still fighting where it was joins when free
     // (`stage_step`), and when `next` is ours again the same force strikes on
@@ -9652,6 +10116,11 @@ fn retake(
     let contact_p = plan_oblige::contact_provinces(&graph, &group);
     // F41: divisions in combat or held by an offensive are taken by no detachment or strike
     let busy = plan_oblige::busy_divisions(&supply, r.roster);
+    // ITEM 4: a position the whole force cannot restore is said once, and the groups beyond
+    // what it can give get no small attempts
+    if let Some(line) = judge_position(state, plan, r, &held, &adj, &group, &supply, &busy, now) {
+        return Ok(Soil::Nothing(Some(line)));
+    }
     let in_contact = plan_oblige::reachable(&Value::Null, &supply, &contact_p, &near);
     let own_near: Vec<i64> = near
         .iter()
@@ -10032,7 +10501,25 @@ fn retake(
                         (d, a.clone())
                     })
                     .collect();
-                sources.sort_by(|x, y| x.0.total_cmp(&y.0).then(x.1.cmp(&y.1)));
+                // D17 (a) (coordinator 9, 07:47): armies whose standing order does not retake
+                // (a front or none) give first; an area defence takes every division of its
+                // army back once a game day, so what it gives holds nothing it takes
+                let retakes = |a: &str| {
+                    list(r.roster, "armies")
+                        .iter()
+                        .find(|x| text(&x["army"]) == a)
+                        .is_some_and(|x| {
+                            list(x, "plan")
+                                .iter()
+                                .any(|o| text(&o["kind"]) == "area_defense")
+                        })
+                };
+                sources.sort_by(|x, y| {
+                    retakes(&x.1)
+                        .cmp(&retakes(&y.1))
+                        .then(x.0.total_cmp(&y.0))
+                        .then(x.1.cmp(&y.1))
+                });
                 // F40 (a): a defended target province is struck from our provinces touching it,
                 // all at once: the divisions stage there first (`stage_step` sends the attack)
                 let (entries, secondary, mut prov_state) =
@@ -11529,6 +12016,9 @@ fn issue_lanes_from(
     }
     // D15b: divisions a hold took off their standing order go back on it when their chain ended
     rows.extend(reassign_held(state, tools, lease, now)?);
+    // D17 (a): the strike's divisions standing in their still-lost state hold it as its
+    // temporary army
+    rows.extend(hold_retaken(state, tools, lease, &soil_wars, now)?);
     // D17: a lost group ours again returns its temporary army's divisions home
     rows.extend(return_temp_armies(state, tools, lease, now)?);
     state.oblige.due_again(&open, &rows, now);

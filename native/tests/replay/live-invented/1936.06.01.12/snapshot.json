@@ -1,0 +1,42 @@
+{
+ "game_hour": 60762995,
+ "date": "1936.06.01.12",
+ "player": "AAA",
+ "phase": null,
+ "executor": {
+  "operations": {}
+ },
+ "battles": {
+  "count": 0,
+  "list": []
+ },
+ "land": {
+  "armies": [
+   {
+    "army": "First",
+    "divisions": 10,
+    "states": {
+     "4005": 10
+    }
+   },
+   {
+    "army": "Second",
+    "divisions": 10,
+    "states": {
+     "4005": 10
+    }
+   },
+   {
+    "army": "Third",
+    "divisions": 6,
+    "states": {
+     "4008": 6
+    }
+   }
+  ]
+ },
+ "wars": {
+  "at_war": true,
+  "borders": []
+ }
+}

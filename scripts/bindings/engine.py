@@ -108,9 +108,12 @@ def load_bindings(root):
     return out
 
 
-def deps_of(b):
+def deps_of(b, fmt=None):
+    """Ids named by the anchors and pins of b (with fmt: only those that apply to that image format)."""
     ids = set()
     for item in list(b.get("anchors", [])) + list(b.get("pins", [])):
+        if fmt is not None and not applies(item, fmt):
+            continue
         for k in _REF_KEYS:
             v = item.get(k)
             if isinstance(v, str) and not v.startswith("0x") and "." in v and not (k == "value" and item["kind"] == "range"):
@@ -119,6 +122,10 @@ def deps_of(b):
             for v in item.get(k, []) or []:
                 if isinstance(v, str) and "." in v:
                     ids.add(v)
+        for k in ("references_id", "tail_jumps_to"):
+            v = (item.get("filter") or {}).get(k)
+            if isinstance(v, str):
+                ids.add(v)
     ids.discard(b["id"])
     return ids
 
@@ -198,11 +205,11 @@ def resolve_one(R, b, results, stage2=None):
     fmt = getattr(R.img, "format", "macho")
     if not applies(b, fmt):
         return {"verdict": "not_applicable", "evidence": "this id exists only on %s images" % "/".join(b["formats"])}
-    dep_bad = [d for d in b["depends_on"]
-               if results.get(d, {}).get("verdict") in ("missing", "ambiguous", "not_applicable")]
+    live = deps_of(b, fmt) | (set(b["depends_on"]) - deps_of(b))  # written deps always count
+    dep_bad = [d for d in b["depends_on"] if d in live and results.get(d, {}).get("verdict") in ("missing", "ambiguous", "not_applicable")]
     if dep_bad:
         return {"verdict": "missing", "evidence": "dependency not resolved: " + ", ".join(dep_bad)}
-    dep_weak = [d for d in b["depends_on"] if results.get(d, {}).get("verdict") == "unpinned"]
+    dep_weak = [d for d in b["depends_on"] if d in live and results.get(d, {}).get("verdict") == "unpinned"]
     sets, notes, waits = [], [], False
     for a in b["anchors"]:
         if not applies(a, fmt):

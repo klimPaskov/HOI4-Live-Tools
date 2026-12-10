@@ -1196,6 +1196,7 @@ _action_. Give an own army a front-line order along the border nearest a state.
 | `parent_order` | integer |  |
 | `provinces` | array of integer |  |
 | `replace_order` | integer |  |
+| `split_by_army` | boolean |  |
 | `state_id` | integer |  |
 
 ### `hoi4_army_gather`

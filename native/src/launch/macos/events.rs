@@ -734,7 +734,7 @@ pub(super) fn choose(
     let top = &open[at];
     // live F14 under auto (9 Dec, w8/f14_choose_auto.json): another country's window (news.24 fired for ENG) was
     // answered by the click. The owner rule of the module applies here too, before any input: the window's scope
-    // country (+0x78, GHIDRA-SLICE1 Q3; the module scans the same offset on 1.19.4.1, 1.20.0.0, 1.20.1.0).
+    // country (+0x78, the research notes, Q3; the module scans the same offset on 1.19.4.1, 1.20.0.0, 1.20.1.0).
     let owners = read(process, |r, image| {
         Ok((
             r.i32(top.window + WINDOW_RECIPIENT)?,

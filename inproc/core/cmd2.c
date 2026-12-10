@@ -1586,7 +1586,7 @@ static int scan_events_facts(const scan_image *im, uint64_t gs_global, uint64_t 
         o->win_id_off = w[0]; o->win_event_off = w[1]; o->win_country_off = w[2]; o->win_scope_off = w[3]; o->opt_index_off = w[4];
         o->win_open_off = gate; good++;
     }
-    o->win_recipient_off = o->win_scope_off + 8; /* the scope's country (GHIDRA-SLICE1 Q3: window +0x70 scope, +0x78 its country) */
+    o->win_recipient_off = o->win_scope_off + 8; /* the scope's country (the research notes, Q3: window +0x70 scope, +0x78 its country) */
     if (good < 1 || sites > 8) { snprintf(e, en, "constructor thunk: %u callers, %u option clicks", sites, good); return 0; }
     /* 4. the window's per-frame update, a virtual of CEventWindow: the event's options, the window flag, the option test
      *    called with the window's scope (the click's scope offset) for each option */

@@ -270,7 +270,7 @@ typedef struct {
     uint32_t ev_handle_off, ev_opts_off, ev_nopts_off, opt_index_off;
     uint32_t pend_arr_off, pend_cnt_off, pend_size, pend_event_off;
     uint32_t cmd_id_off, cmd_country_off, cmd_option_off;
-    /* bridge c9 (9 Dec, seat G's GHIDRA-SLICE1.md Q3): the record's FROM tag (the auth slot compares the command's country
+    /* bridge c9 (9 Dec, the research notes, Q3): the record's FROM tag (the auth slot compares the command's country
      * with it: mov eax,[r12]; mov esi,[rdi+FROM]; cmp eax,esi, r12 = lea [cmd+COUNTRY]) and the window's recipient, the
      * country of the window's scope (scope + 8; decompiler-inferred, ghidra-static). The window's country field is FROM,
      * not the player, for news and for events another country fires */
@@ -366,7 +366,7 @@ typedef struct {
     char evidence[400];
 } mio_facts;
 
-/* bridge c9 slice 2 (hoi4-ghidra discoveries/slice2-focus-reason.md): why the game says no to a national focus, from the
+/* bridge c9 slice 2 (the research notes): why the game says no to a national focus, from the
  * code that decides it. The command's "can do" (CSetNationalFocusCommand, slot valid_slot) builds a 0x18-byte cache
  * {sentinel pointer, 0, 0 byte, load factor} on its stack, resolves the country from the tag (country_of) and calls the
  * focus's virtual "can start" (slot start_slot) with (focus, country, &cache, 0); it frees the cache's table with the

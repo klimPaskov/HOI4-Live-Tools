@@ -20,9 +20,9 @@ need it unsupported on that build (fail closed).
 | `scripts/bindings/diff.py` | compare two results: moved, unchanged, changed slot/field/type id (dangerous), lost |
 | `scripts/bindings/gen_ids.py` | regenerate the member lists from the layouts, `inproc/core/cmd2.c` and an accepted build |
 | `scripts/bindings/learn.py` | propose anchors for one place on an accepted build, optionally checked on a second build |
-| `scripts/bindings/{macho,elf,index,anchors,engine}.py` | Mach-O and ELF parsers, static indices, anchor and pin kinds, loader and verdicts |
+| `scripts/bindings/{macho,elf,pe,index,anchors,engine}.py` | Mach-O, ELF and PE parsers, static indices, anchor and pin kinds, loader and verdicts |
 | `scripts/bindings/to_migration_map.py` | turn a result into the migration map `scripts/macos_build_variant.py` reads (keys no id covers disable their modules) |
-| `tests/test_bindings_resolver.py`, `tests/test_bindings_elf.py` | tests on synthetic Mach-O and ELF images built in the test |
+| `tests/test_bindings_resolver.py`, `tests/test_bindings_elf.py`, `tests/test_bindings_pe.py` | tests on synthetic Mach-O, ELF and PE images built in the test |
 
 Standard library only, Python 3.9+. The resolver reads the binary and never runs or changes it.
 
@@ -142,16 +142,28 @@ reference build matched on the new build) and lives outside the repository. On t
 | 1.20.1.0 (B8BF4554) | 875 | 875 | 665 (all addresses of the accepted table) + 83 type ids | 0 | about 5 s |
 | 1.20.0.0 (ED135FE5) | 875 | 875 | 664 + 83 | 0 | about 5 s |
 | 1.19.4.1 (DFA875A5) | 875 | 875 | 558 known (470 distinct addresses) + 83 | 0 | about 5 s |
-| Linux 1.20.0.0 (ELF 71806afa) | 875 | 801 (7 not applicable) | 212 layout keys of the Linux migration table + 83 type ids | 0 | about 4 s |
+| Windows 1.20.0.0 (PE 3A4878DC) | 881 | 741 (9 not applicable) | 164 keys of the Windows table + 80 type ids | 0 | about 5 s |
+| Linux 1.20.0.0 (ELF 71806afa) | 881 | 823 (8 not applicable) | 212 layout keys of the Linux migration table + 83 type ids | 0 | about 4 s |
 
 `diff.py` from 1.19.4.1 to 1.20.1.0 names one dangerous change: `slot.command.auth` 0x98 -> 0xa0. Type ids are the
 same on all three builds.
+
+## Runtime use (10 Dec 2026)
+
+- The in-process module (`inproc/`) checks its own scans against the resolved ids of the running build:
+  `scripts/bindings/gen_inproc.py` writes `inproc/core/bindings_gen.c` (per macOS build: `slot.command.auth` and every
+  pinned `cmd.<class>.type_id`). The scanned authorisation slot and each scanned type id must equal it; an id that
+  is unresolved for the build turns off what needs it (`binding_unresolved`), a different value too
+  (`binding_disagrees`). `CSetGameSpeedCommand` joined `members/command_classes.json` for the stage-1 speed command.
+- `scripts/macos_build_variant.py` refuses to generate a variant unless the build's result agrees with the map
+  (`to_migration_map.py`, 0 disagree) and `gen_inproc.py --check` passes; `--binary` resolves the ids afresh.
 
 ## Limits
 
 - Stage 1 reads Mach-O x86_64 images with plain on-disk pointers (LC_DYLD_INFO) and ELF64 x86-64 executables
   (RELATIVE relocations applied in memory, function starts from `.eh_frame_hdr`, symbol and import names given the
-  Mach-O leading underscore). Chained-fixup Mach-O and PE are refused with a clear error.
+  Mach-O leading underscore) and PE32+ x64 (`scripts/bindings/pe.py`: `.pdata` function ranges, MSVC run-time type
+  information in the `rtti` anchor and `rtti_at` pin). Chained-fixup Mach-O is refused with a clear error.
 - On the Linux build 74 ids are not pinned: the in-process module's event and command-post chain (its first
   anchors are Mach-O strings), 44 command constructors (the constructor population differs from the macOS one, so
   `pick` fails closed), 6 command factories with several or no candidates, and one production key. The image ids
