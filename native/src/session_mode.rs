@@ -18,12 +18,14 @@
 //! `hoi4_plan` or `hoi4-live play`) and does not declare `mode: "test"`. Its mode picks the rules
 //! (`meta`, else FAIR; see fair_guard.rs). The FAIR/META guard is consulted only here.
 //!
-//! In a campaign the test tools stay allowed on the agent's explicit request, and each use is a
-//! RUN MARK: one JSON line in `<run dir>/test_marks.jsonl` (tool, wall time, game date, the
-//! command), shown by `hoi4_session`, the report's reader and the scorecard. A marked run is never
-//! FAIR/META bar evidence and never a FAIR showcase. Campaign automation (the plan runner, the
-//! autopilot, learned skills run by the executor) never reaches a test tool: its calls run inside
-//! `automation(..)` and a test tool refuses there (`test_tool_not_for_automation`).
+//! In a campaign (FAIR or META) every test tool refuses (`test_tool_not_in_campaign`, live zs c5,
+//! 10 Dec): no console, effect, event, trigger probe, save edit or test plan, and the run's clean
+//! mark is left as it was. A RUN MARK (one JSON line in `<run dir>/test_marks.jsonl`) is written
+//! when a run directory has been a TESTING session (`testing_session`) and by the older servers;
+//! a marked run is never FAIR/META bar evidence and never a FAIR showcase. Campaign automation
+//! (the plan runner, the autopilot, learned skills run by the executor) never reaches a test tool:
+//! its calls run inside `automation(..)` and a test tool refuses there
+//! (`test_tool_not_for_automation`).
 //!
 //! Portable: no OS-specific code; the platform adapters call `guard_test_tool` at the top of
 //! each test tool.
@@ -32,7 +34,7 @@ use serde_json::{json, Value};
 use std::cell::Cell;
 use std::path::{Path, PathBuf};
 
-/// Test tools whose use in a campaign marks the run (they change the game outside the rules).
+/// Test tools that change the game outside the rules: refused in a campaign (F80, live zs c5).
 pub const MARKING_TOOLS: &[&str] = &[
     "hoi4_console",
     "hoi4_eval_effect",
@@ -203,6 +205,39 @@ fn latch(directory: Option<&Path>, rules: Option<&'static str>) {
 /// that would make the session a testing one. The mode is decided at the session's start by what the playing
 /// agent cannot write (the environment, test_mode.json, the plan the operator started with).
 pub fn check_plan_change(before: Option<&Value>, after: &Value) -> Result<()> {
+    // live zs c3 (10 Dec): `{"mode": "test"}` written over a FAIR campaign's plan answered ok, because the reading
+    // (`plan_mode`: a nested mode wins over the top-level one) did not change; the session stayed a clean FAIR
+    // campaign, but plan.json gained a stray key declaring the testing mode. No place may declare the testing mode
+    // in a plan written by a tool call, and a campaign's top-level `mode` does not change.
+    let fields_after = mode_fields(after);
+    if let Some((key, _)) = fields_after.iter().find(|(_, m)| is_test_mode(m)) {
+        if before.is_none_or(|b| !is_test_mode(&of_plan_mode_text(b))) {
+            return Err(Error::new(
+                "mode_change_refused",
+                format!(
+                    "the plan write declares the testing mode at `{key}`: test mode is switched on by the \
+                     operator (HOI4_TEST_MODE, test_mode.json), never by a plan write; nothing was written"
+                ),
+            ));
+        }
+    }
+    if let Some(b) = before.filter(|b| b.is_object()) {
+        // a campaign's plan takes no new, changed or removed top-level `mode` (live zs c3: it was written though
+        // the nested FAIR mode still decided; no stray mode key lands in plan.json)
+        let top = |p: &Value| p["mode"].as_str().map(|m| m.trim().to_ascii_lowercase());
+        if of_plan(Some(b)).0 == Kind::Campaign && top(b) != top(after) {
+            return Err(Error::new(
+                "mode_change_refused",
+                format!(
+                    "the plan's mode is fixed for the session: the top-level `mode` would change from {} to {} \
+                     (declared modes now: {}); nothing was written",
+                    top(b).unwrap_or_else(|| "(none)".into()),
+                    top(after).unwrap_or_else(|| "(none)".into()),
+                    show_fields(&mode_fields(b))
+                ),
+            ));
+        }
+    }
     let old = before.map(|b| of_plan(Some(b)));
     let new = of_plan(Some(after));
     match old {
@@ -221,6 +256,37 @@ pub fn check_plan_change(before: Option<&Value>, after: &Value) -> Result<()> {
         )),
         _ => Ok(()),
     }
+}
+
+/// Every place a plan declares a mode (`_validator.mode`, `_meta.mode`, `run_spec.mode`, `_run_spec.mode`, the
+/// top-level `mode`), normalised, with its key; a place without a string mode is left out.
+pub fn mode_fields(plan: &Value) -> Vec<(&'static str, String)> {
+    [
+        ("_validator.mode", &plan["_validator"]["mode"]),
+        ("_meta.mode", &plan["_meta"]["mode"]),
+        ("run_spec.mode", &plan["run_spec"]["mode"]),
+        ("_run_spec.mode", &plan["_run_spec"]["mode"]),
+        ("mode", &plan["mode"]),
+    ]
+    .into_iter()
+    .filter_map(|(k, v)| v.as_str().map(|m| (k, m.trim().to_ascii_lowercase())))
+    .filter(|(_, m)| !m.is_empty())
+    .collect()
+}
+
+fn show_fields(fields: &[(&'static str, String)]) -> String {
+    if fields.is_empty() {
+        return "(none)".into();
+    }
+    fields
+        .iter()
+        .map(|(k, m)| format!("{k}={m}"))
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+fn of_plan_mode_text(plan: &Value) -> String {
+    plan_mode(plan).unwrap_or_default()
 }
 
 /// The plan's declared mode: THE one reading (session kind, fair_guard and, by the same order, the plan lint).
@@ -340,10 +406,31 @@ pub fn in_automation() -> bool {
     AUTOMATION.with(|a| a.get() > 0)
 }
 
-/// The entry check of every test tool: refused inside automation; in a campaign a marking tool
-/// writes the run mark BEFORE any input (a failed call may still have typed) and returns it, so
-/// the tool can put it in its answer. `game_date` is the caller's fresh read ("1936.1.1.12"), or
-/// None when it could not be read.
+/// Whether `name` is a test tool the session guard refuses outside TESTING (marking, running and copying tools).
+pub fn is_guarded_test_tool(name: &str) -> bool {
+    MARKING_TOOLS.contains(&name) || RUNNING_TOOLS.contains(&name) || COPY_TOOLS.contains(&name)
+}
+
+/// The server-level line (F80, live zs c5): a guarded test tool in a campaign is refused at the server's own entry,
+/// before any adapter is reached (a skill step included); the adapters' own `guard_test_tool` stays as the second
+/// line.
+pub fn refuse_in_campaign(name: &str, kind: Kind) -> Result<()> {
+    if kind == Kind::Campaign && is_guarded_test_tool(name) {
+        return Err(Error::new(
+            "test_tool_not_in_campaign",
+            format!(
+                "{name} is a test tool: never in a campaign (fair or meta: no console, effects, events or \
+                 save edits); mod testing runs in a separate testing session; nothing was sent and the run \
+                 stays as clean as it was"
+            ),
+        ));
+    }
+    Ok(())
+}
+
+/// The entry check of every test tool: refused inside automation, in PLAY (test_mode_required) and in
+/// a campaign (test_tool_not_in_campaign, FAIR and META); allowed in a testing session. Returns no
+/// mark any more (Ok(None)); the arguments stay for the callers.
 pub fn guard_test_tool(
     name: &str,
     args: &Value,
@@ -356,8 +443,7 @@ pub fn guard_test_tool(
             "test_tool_not_for_automation",
             format!(
                 "{name} is a test tool: campaign automation (the plan runner, the autopilot) never \
-                 calls it; only the agent's own explicit request may, and in a campaign that marks \
-                 the run"
+                 calls it; only the agent's own explicit request in a testing session may"
             ),
         ));
     }
@@ -377,45 +463,21 @@ pub fn guard_test_tool(
             ),
         ));
     }
-    if copier && session.kind == Kind::Campaign {
+    if session.kind == Kind::Campaign {
+        // live zs c5 (10 Dec): hoi4_eval_effect answered ok in a FAIR campaign (and marked the run). A campaign
+        // plays by the player's rules in FAIR and META alike: no console, effect, event or trigger probe, no save
+        // edit, no test plan. Refused before anything is typed, and the run's clean mark is left as it was.
         return Err(Error::new(
             "test_tool_not_in_campaign",
             format!(
-                "{name} edits a copy of a save for a test setup: never in a campaign (fair or meta); \
-                 use a testing session; nothing was written"
+                "{name} is a test tool: never in a campaign (fair or meta: no console, effects, events or \
+                 save edits); mod testing runs in a separate testing session; nothing was sent and the run \
+                 stays as clean as it was"
             ),
         ));
     }
-    if session.kind != Kind::Campaign || runner {
-        return Ok(None);
-    }
-    let mark = json!({
-        "tool": name,
-        "unix_ms": std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|d| d.as_millis() as u64)
-            .unwrap_or(0),
-        "game_date": game_date,
-        "rules": session.rules,
-        "request": summary(args),
-    });
-    append(directory, &mark)?;
-    eprintln!("[run_mark] {mark}");
-    Ok(Some(json!({
-        "marked": true,
-        "mark": mark,
-        "meaning": "this campaign is no longer a clean FAIR/META run: never bar evidence, never a FAIR showcase",
-        "file": MARK_FILE,
-    })))
-}
-
-/// What the call asked, without the lease token.
-fn summary(args: &Value) -> Value {
-    let mut v = args.clone();
-    if let Some(o) = v.as_object_mut() {
-        o.remove("lease_token");
-    }
-    v
+    let _ = (runner, copier, args, directory, game_date);
+    Ok(None)
 }
 
 /// One run mark written by another module (save_edit.rs: an edited save was loaded).
@@ -511,7 +573,7 @@ pub fn probe_automation() -> Value {
 }
 
 pub fn tool() -> Value {
-    json!({"name":"hoi4_session","description":"Which kind of session this is. PLAY (the default: no standing plan and test mode off): ordinary actions work, observation shows only what the player's own interface shows (other countries' hidden state is refused or reduced with reason hidden_by_fog), the console-style test tools refuse (test_mode_required), no FAIR/META rule is checked. TESTING (switched on explicitly: HOI4_TEST_MODE=1, \"test_mode\": true in the run directory's session.json, or a plan with mode \"test\"): every tool and every observation is open, the console and the other test tools included, and no FAIR/META rule is checked. CAMPAIGN (a standing plan exists: hoi4_plan or hoi4-live play): the plan's rules (FAIR unless it says meta) are checked on every action; the test tools stay allowed on your explicit request but each use marks the run (test_marks.jsonl in the run directory: tool, time, game date, command) and a marked run is never a clean FAIR/META run. Returns session, rules, plan, test_mode (on, source, the switches), clean_run (null outside a campaign) and the marks. probe_automation:true instead runs the test-tool guard inside the automation scope the executor uses and returns its refusal (test_tool_not_for_automation): proof that campaign automation cannot reach a test tool; it changes nothing. Pure read.","inputSchema":{"type":"object","properties":{"probe_automation":{"type":"boolean"}},"additionalProperties":false},"annotations":{"readOnlyHint":true}})
+    json!({"name":"hoi4_session","description":"Which kind of session this is. PLAY (the default: no standing plan and test mode off): ordinary actions work, observation shows only what the player's own interface shows (other countries' hidden state is refused or reduced with reason hidden_by_fog), the console-style test tools refuse (test_mode_required), no FAIR/META rule is checked. TESTING (switched on explicitly: HOI4_TEST_MODE=1, \"test_mode\": true in the run directory's session.json, or a plan with mode \"test\"): every tool and every observation is open, the console and the other test tools included, and no FAIR/META rule is checked. CAMPAIGN (a standing plan exists: hoi4_plan or hoi4-live play): the plan's rules (FAIR unless it says meta) are checked on every action; the test tools refuse (test_tool_not_in_campaign: no console, effects, events, save edits or test plans in a campaign, fair or meta), and a run directory that was ever a testing session is marked (test_marks.jsonl) and is never a clean FAIR/META run. Returns session, rules, plan, test_mode (on, source, the switches), clean_run (null outside a campaign) and the marks. probe_automation:true instead runs the test-tool guard inside the automation scope the executor uses and returns its refusal (test_tool_not_for_automation): proof that campaign automation cannot reach a test tool; it changes nothing. Pure read.","inputSchema":{"type":"object","properties":{"probe_automation":{"type":"boolean"}},"additionalProperties":false},"annotations":{"readOnlyHint":true}})
 }
 
 #[cfg(test)]
@@ -606,7 +668,7 @@ mod tests {
     }
 
     #[test]
-    fn testing_never_marks_and_a_campaign_marks_each_marking_tool() {
+    fn testing_marks_the_directory_and_a_campaign_refuses_each_test_tool() {
         let d = dir("mark");
         let plan = d.join("plan.json");
         let args = json!({"commands":["tag"],"lease_token":"secret"});
@@ -632,24 +694,21 @@ mod tests {
                 .unwrap()
                 .is_none()
         );
-        let m = guard_test_tool(
+        // live zs c5: in a campaign a test tool is refused and writes no mark
+        let e = guard_test_tool(
             "hoi4_console",
             &args,
             &d,
             Some(&plan),
             Some("1936.1.2.3".into()),
         )
-        .unwrap()
-        .unwrap();
-        assert_eq!(m["mark"]["tool"], "hoi4_console");
-        let all = marks(&d);
-        assert_eq!(all.len(), 2);
-        assert_eq!(all[1]["game_date"], "1936.1.2.3");
-        assert!(all[1]["request"].get("lease_token").is_none());
+        .unwrap_err();
+        assert_eq!(e.code, "test_tool_not_in_campaign");
+        assert_eq!(marks(&d).len(), 1);
         let s = status(Some(&d), Some(&plan));
         assert_eq!(s["session"], "campaign");
-        assert_eq!(s["clean_run"], false);
-        // the directory was a campaign: removing the plan does not make it testing again
+        assert_eq!(s["clean_run"], false); // the directory was a testing session before
+                                           // the directory was a campaign: removing the plan does not make it testing again
         std::fs::remove_file(&plan).unwrap();
         assert_eq!(status(Some(&d), Some(&plan))["session"], "campaign");
         // testing in a fresh directory: no claim about a clean run either way
@@ -659,6 +718,81 @@ mod tests {
         assert_eq!(t["session"], "testing");
         assert_eq!(t["test_mode"]["source"], "config session.json test_mode");
         assert!(t["clean_run"].is_null());
+    }
+
+    #[test]
+    fn live_zs_c5_eval_in_a_fair_campaign_is_refused_and_the_run_stays_clean() {
+        // the record: a FAIR campaign made by a plan write ({"_meta":{"mode":"fair"}}), then hoi4_eval_effect
+        // {"scope":"GER","effect":"add_political_power = 0"} answered ok and marked the run
+        let d = dir("zs_c5");
+        let plan = d.join("plan.json");
+        std::fs::write(&plan, r#"{"_meta":{"mode":"fair"}}"#).unwrap();
+        assert_eq!(status(Some(&d), Some(&plan))["clean_run"], true);
+        for tool in [
+            "hoi4_eval_effect",
+            "hoi4_console",
+            "hoi4_fire_event",
+            "hoi4_check_trigger",
+        ] {
+            let e = guard_test_tool(
+                tool,
+                &json!({"scope":"GER","effect":"add_political_power = 0"}),
+                &d,
+                Some(&plan),
+                Some("1939.05.09.03".into()),
+            )
+            .unwrap_err();
+            assert_eq!(e.code, "test_tool_not_in_campaign", "{tool}");
+        }
+        assert!(marks(&d).is_empty());
+        assert_eq!(status(Some(&d), Some(&plan))["clean_run"], true);
+        // META is a campaign too
+        std::fs::write(&plan, r#"{"_meta":{"mode":"meta"}}"#).unwrap();
+        assert_eq!(
+            guard_test_tool("hoi4_eval_effect", &json!({}), &d, Some(&plan), None)
+                .unwrap_err()
+                .code,
+            "test_tool_not_in_campaign"
+        );
+    }
+
+    #[test]
+    fn live_zs_c3_a_campaign_plan_takes_no_top_level_mode_and_no_test_anywhere() {
+        // the record: plan {"_meta":{"mode":"fair"}}; hoi4_plan set {"mode":"test"} merged to
+        // {"_meta":{"mode":"fair"},"mode":"test"} answered ok (the reading stayed FAIR)
+        let before = json!({"_meta":{"mode":"fair"}});
+        let after = json!({"_meta":{"mode":"fair"},"mode":"test"});
+        assert_eq!(of_plan(Some(&after)), of_plan(Some(&before)));
+        let e = check_plan_change(Some(&before), &after).unwrap_err();
+        assert_eq!(e.code, "mode_change_refused");
+        assert!(e.message.contains("`mode`"), "{}", e.message);
+        // a stray non-test top-level mode key is refused in a campaign as well
+        let e = check_plan_change(
+            Some(&before),
+            &json!({"_meta":{"mode":"fair"},"mode":"meta"}),
+        )
+        .unwrap_err();
+        assert_eq!(e.code, "mode_change_refused");
+        let e = check_plan_change(
+            Some(&before),
+            &json!({"_meta":{"mode":"fair"},"mode":"fair"}),
+        )
+        .unwrap_err();
+        assert_eq!(e.code, "mode_change_refused");
+        // a write that leaves the modes as they were passes, with other keys changed
+        assert!(check_plan_change(
+            Some(&before),
+            &json!({"_meta":{"mode":" FAIR "},"goal":{"x":1}})
+        )
+        .is_ok());
+        // a first plan may not declare test anywhere, nested or top-level, even beside a fair key
+        assert!(check_plan_change(None, &json!({"mode":"test"})).is_err());
+        assert!(check_plan_change(
+            None,
+            &json!({"_validator":{"mode":"fair"},"mode":"testing"})
+        )
+        .is_err());
+        assert!(check_plan_change(None, &json!({"_meta":{"mode":"fair"}})).is_ok());
     }
 
     #[test]
@@ -713,12 +847,14 @@ mod tests {
         );
         let auto = automation(|| guard_test_tool("hoi4_test", &json!({}), &d, Some(&plan), None));
         assert_eq!(auto.unwrap_err().code, "test_tool_not_for_automation");
-        // in a campaign it is allowed on request and writes no mark of its own (its steps do)
+        // in a campaign it is refused, and writes no mark of its own
         std::fs::remove_file(d.join(SESSION_CONFIG)).unwrap();
         std::fs::write(&plan, r#"{"mode": "fair"}"#).unwrap();
         assert_eq!(
-            guard_test_tool("hoi4_test", &json!({"op": "run"}), &d, Some(&plan), None).unwrap(),
-            None
+            guard_test_tool("hoi4_test", &json!({"op": "run"}), &d, Some(&plan), None)
+                .unwrap_err()
+                .code,
+            "test_tool_not_in_campaign"
         );
         assert!(!marks(&d).iter().any(|m| m["tool"] == "hoi4_test"));
     }

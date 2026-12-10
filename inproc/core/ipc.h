@@ -55,12 +55,16 @@ typedef struct {
     /* naval dominance in the listed strategic regions (objs: hex addresses, 1..64) for the player, by the region
      * tooltip's own functions: the player side's and the enemy side's dominance and the player's record */
     int (*dominance)(const char *objs, char *out, size_t n);
+    /* surrender progress and limit of the countries with the listed tag ids (1..64), the war view's own functions */
+    int (*surrender)(const char *tags, char *out, size_t n);
+    /* ---- seat T (typed tools) */
     /* seat T, 10 Dec: the player's own raid instances (core/raids.h): a pure read of the player's own raid record */
     int (*raids)(char *out, size_t n);
     /* seat T, 10 Dec: a typed op's read-back on own objects (core/typed.h): cmd = the op, objs = hex addresses */
     int (*typed_read)(const char *cmd, const char *objs, char *out, size_t n);
     /* seat T: whether the player keeps More Ground Crews in each strategic region (comma-separated region ids) */
     int (*typed_crews)(const char *regions, char *out, size_t n);
+    /* ---- seat T2 */
     /* seat T2, 10 Dec: a typed_navair op's read-back on own objects (core/navair.h): cmd = the op, objs = hex addresses */
     int (*navair_read)(const char *cmd, const char *objs, char *out, size_t n);
 } ipc_backend;

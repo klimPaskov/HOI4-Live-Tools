@@ -2,6 +2,19 @@
 
 ## Unreleased
 
+- Learning reaches the next plan:
+  - Lookback ledger. `RUN/lookback.md` is one page per country built from the earlier runs. It holds:
+    - what worked and what failed, by measured effect, and what the game did;
+    - the post-mortem findings and the measured tool gaps;
+    - the lessons admitted only when their effect was measured;
+    - the owner's corrections as general principles.
+
+    The strategist reads it before planning. The stage writer gets it, with the war values, in every re-planning
+    request.
+  - One "are we winning" value per war, from what the player sees. The monitor writes it to `RUN/war_value.jsonl`
+    every game day. The analytics store keeps it as `war.value`, the post-mortem reports it, and every war-lane
+    escalation carries it. A war below 0 raises `war_losing`; it is told at the onset and again only when the
+    value enters a new 0.1 band.
 - The monitor's escalation stream tells an own state held by the enemy the game day it is seen, first among the
   escalations of that read; the others follow by severity. Before, the packet waited for the issue's 7-day deadline
   and queued behind older issues. It is sent again only when its facts change (who holds the state, how many own

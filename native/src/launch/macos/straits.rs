@@ -105,6 +105,12 @@ pub(super) fn level(
     }
 }
 
+/// A rule whose outcome a script trigger can change (is_disabled, is_enemy, is_friend or is_neutral): the row's
+/// `allowed` is then what the levels say before the script, never final.
+pub(super) fn script_gated(rule: &Rule) -> bool {
+    rule.disabled_flags.is_some() || !rule.triggers.is_empty()
+}
+
 /// One rule's row for the player (pure). `names` are the controllers' tags (index, tag), `unread` the required
 /// provinces whose controller could not be read.
 pub(super) fn row(
@@ -135,6 +141,9 @@ pub(super) fn row(
         "may_be_closed_by_script": rule.disabled_flags.as_ref().map(|f| json!({"tests": f,
             "evaluated": false})),
         "unevaluated_triggers": rule.triggers,
+        // coordinator 13:29: a rule with a script trigger is marked so that no gate trusts `allowed` as final
+        "script_gated": script_gated(rule),
+        "allowed_is_final": !script_gated(rule) && lv.is_some() && unread.is_empty(),
     })
 }
 
@@ -214,6 +223,22 @@ adjacency_rule = {
         let v = row(gib, &[(enemy, "ENG".into())], &[], me, &friends, &wars, &[]);
         assert_eq!(v["allowed"]["navy"], false);
         assert_eq!(v["allowed"]["submarine"], true);
+        assert_eq!(v["script_gated"], false);
+        assert_eq!(v["allowed_is_final"], true);
+        let suez = &parse_rules(RULES)[0];
+        let v = row(suez, &[(ally, "ITA".into())], &[], me, &friends, &wars, &[]);
+        assert_eq!(v["script_gated"], true);
+        assert_eq!(v["allowed_is_final"], false);
+        let v = row(
+            gib,
+            &[(other, "SPR".into())],
+            &[4135],
+            me,
+            &friends,
+            &wars,
+            &[],
+        );
+        assert_eq!(v["allowed_is_final"], false);
     }
 
     #[test]

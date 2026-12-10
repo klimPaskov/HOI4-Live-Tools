@@ -22,9 +22,10 @@ tools included, and no FAIR or META rule is checked: the agent uses console comm
 needs no campaign plan.
 
 The rules switch on only when a **campaign** is started: a standing plan in the run folder (`hoi4_plan` or
-`hoi4-live play`). In a campaign the test tools stay allowed when the agent asks for one explicitly, but every use
-**marks the run** (`test_marks.jsonl` in the run folder: tool, time, game date, command; shown by `hoi4_session` on
-macOS and `hoi4_status` on Windows). A marked run is never a clean FAIR or META run. Campaign automation (the
+`hoi4-live play`). In a campaign (FAIR or META) every test tool is **refused** (`test_tool_not_in_campaign`): the console, effects,
+events, trigger checks, save edits and test plans change nothing, and a skill step that names one is refused the same
+way. A run folder that was ever a testing session is **marked** (`test_marks.jsonl`; shown by `hoi4_session` on macOS
+and `hoi4_status` on Windows); a marked run is never a clean FAIR or META run. Campaign automation (the
 executor, the autopilot) never calls a test tool by itself. A plan whose mode is `"test"` runs the executor without
 rules and stays a testing session.
 
@@ -196,7 +197,7 @@ of this through the registered `hoi4-live-play` server is not in 1.5.0-beta.2.
 
 1. **Test mode.** The server starts in test mode (the default). `HOI4_LIVE_MODE=campaign` (or `"mode": "campaign"`
    in `config.json`) starts a campaign session instead; a campaign session cannot go back to test mode, and a test
-   tool used in it marks the run.
+   tool is refused in it.
 2. **DLC in a scratch user folder.** If you test in a separate user folder (`HOI4_LIVE_USER_DIR`), call
    `hoi4_prepare` first (or `hoi4_launch {"prepare_dlc": true}`): it copies the two files the Paradox launcher keeps
    for DLC (`launcher-v2.sqlite`, `dlc_signature`) and backs up whatever it replaces. `hoi4_shutdown` puts the folder

@@ -2503,6 +2503,39 @@
    "design_row": 90
   },
   {
+   "id": "war.value",
+   "version": 1,
+   "domain": "war",
+   "definition": "are we winning the war with one enemy: the mean of the components read that day (ground, surrender progress, force in own battles or seen next to own land, own battles won, casualty ratio, front supply, surrender progress against the plan's date), each in [-1, 1]; null without contact (hoi4_live/analytics/war_value.py)",
+   "unit": "-1..1",
+   "kind": "stock",
+   "entity": "war",
+   "visibility": "SEEN",
+   "status": "estimated",
+   "evidence": "computed from recorded snapshots (c9r-zre3, c9r-zra); a weighting by judgement (equal weights), not checked against outcomes yet",
+   "sources": [
+    {
+     "type": "snapshot",
+     "path": "wars.per_enemy, wars.own_states_lost, wars.borders, battles.list, land.armies"
+    },
+    {
+     "type": "run_file",
+     "path": "war_value.jsonl (the monitor's rows with their inputs)"
+    }
+   ],
+   "sampling": "snapshot",
+   "builds": [],
+   "design_row": 90,
+   "importer": {
+    "live_run_v1": {
+     "from": "snapshot",
+     "path": "wars",
+     "op": "war_value",
+     "entity": "war"
+    }
+   }
+  },
+  {
    "id": "war.border_divisions",
    "version": 1,
    "domain": "war",

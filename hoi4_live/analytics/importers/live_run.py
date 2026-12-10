@@ -15,7 +15,7 @@ import re
 import time
 import zlib
 
-from .. import gamehour, registry as registry_mod, store
+from .. import gamehour, registry as registry_mod, store, war_value
 from . import saves
 
 IMPORTER = "live_run_v1"
@@ -34,6 +34,7 @@ EVENT_LOGS = (
     ("issues.jsonl", "issues"),
     ("escalations.jsonl", "escalations"),
     ("issue_outcomes.jsonl", "issue_outcomes"),
+    ("war_value.jsonl", "war_value"),
 )
 
 
@@ -120,11 +121,23 @@ def _entity_key(kind, key, player):
     return "%s:%s" % (kind, key)
 
 
-def extract_snapshot(doc, mapping, player):
-    """One registry mapping applied to one snapshot -> (list of (entity_key, value), nulls)."""
+def extract_snapshot(doc, mapping, player, ctx=None):
+    """One registry mapping applied to one snapshot -> (list of (entity_key, value), nulls). `ctx` carries what a
+    derived value needs across snapshots in date order (op war_value: the plan and the last value per war)."""
     if "each" not in mapping:
         raw = _get(doc, mapping["path"])
         op = mapping.get("op", "value")
+        if op == "war_value":
+            ctx = ctx if ctx is not None else {}
+            prev = ctx.setdefault("war_value_prev", {})
+            out, nulls = [], 0
+            for r in war_value.rows(doc, ctx.get("plan"), prev=prev):
+                if r["value"] is None:
+                    nulls += 1
+                    continue
+                prev[r["war"]] = r["value"]
+                out.append(("war:%s" % r["war"], float(r["value"])))
+            return out, nulls
         if op == "len":
             value = float(len(raw)) if isinstance(raw, (list, dict)) else None
         elif op == "sum_values":
@@ -266,6 +279,8 @@ def event_fields(log, rec):
         return "issue.%s" % rec.get("event"), _hour_or_none(rec.get("date")), _num(rec.get("t"))
     if log == "escalations":
         return "escalation", _hour_or_none(rec.get("date")), None
+    if log == "war_value":
+        return "war_value.%s" % rec.get("war"), _hour_or_none(rec.get("date")), None
     if log == "issue_outcomes":
         h = rec.get("hour")
         return ("issue_outcome.%s" % rec.get("outcome"),
@@ -593,11 +608,12 @@ def import_run(conn, run_dir, label=None, registry=None):
             snap_src[i] = add_source("snapshot", rel, sha, len(data))
         set_sha = hashlib.sha256("\n".join(snap_hashes).encode("ascii")).hexdigest()
         set_src = add_source("snapshot_set", SNAPSHOT_SOURCE, set_sha, sum(len(s[2]) for s in snapshots))
+        snap_ctx = {"plan": _read_json(os.path.join(run_dir, "plan.json")) or {}}
         for i, (path, doc, data, h) in enumerate(snapshots):
             tl_index = assign[("snap", i)]
             for mid, mapping in snap_maps.items():
                 q = store.Q_ESTIMATE if reg[mid]["status"] == "estimated" else 0
-                vals, nulls = extract_snapshot(doc, mapping, player)
+                vals, nulls = extract_snapshot(doc, mapping, player, snap_ctx)
                 st = stat(mid)
                 st["nulls"] += nulls
                 for ent_key, value in vals:

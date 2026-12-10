@@ -109,8 +109,14 @@ pub(super) fn define_int(texts: &[String], key: &str) -> Option<i64> {
             if before.is_some_and(|c| c.is_ascii_alphanumeric() || c == '_') {
                 continue;
             }
-            let Some(v) = rest.trim_start().strip_prefix('=') else { continue };
-            let digits: String = v.trim_start().chars().take_while(|c| c.is_ascii_digit()).collect();
+            let Some(v) = rest.trim_start().strip_prefix('=') else {
+                continue;
+            };
+            let digits: String = v
+                .trim_start()
+                .chars()
+                .take_while(|c| c.is_ascii_digit())
+                .collect();
             if let Ok(v) = digits.parse() {
                 n = Some(v);
             }
@@ -224,7 +230,10 @@ fn index_value(value: Option<&Value>, n: usize, what: &str) -> Result<i64> {
         .ok_or_else(|| {
             Error::new(
                 "invalid_arguments",
-                format!("value: {what} 0..{} (hoi4_navair_settings lists them)", n.saturating_sub(1)),
+                format!(
+                    "value: {what} 0..{} (hoi4_navair_settings lists them)",
+                    n.saturating_sub(1)
+                ),
             )
         })
 }
@@ -235,14 +244,21 @@ pub(super) fn ask(
     ctx: &Ctx,
     current: &dyn Fn(&Ask) -> Option<i64>,
 ) -> Result<Ask> {
-    let setting = args.get("setting").and_then(Value::as_str).unwrap_or_default();
+    let setting = args
+        .get("setting")
+        .and_then(Value::as_str)
+        .unwrap_or_default();
     let Some(op) = op_of(setting) else {
         return Err(Error::new(
             "invalid_arguments",
             format!("setting: one of {}", SETTINGS.join(", ")),
         ));
     };
-    let setting = SETTINGS.iter().copied().find(|s| *s == setting).unwrap_or_default();
+    let setting = SETTINGS
+        .iter()
+        .copied()
+        .find(|s| *s == setting)
+        .unwrap_or_default();
     let target = args.get("target").and_then(Value::as_str).ok_or_else(|| {
         Error::new(
             "invalid_arguments",
@@ -261,10 +277,20 @@ pub(super) fn ask(
                 )
             })?;
         let who = value.and_then(Value::as_str).ok_or_else(|| {
-            Error::new("invalid_arguments", "value: one of our admirals (name or address)")
+            Error::new(
+                "invalid_arguments",
+                "value: one of our admirals (name or address)",
+            )
         })?;
         let adm = pick(&ctx.admirals, who, "admirals")?;
-        let a = Ask { setting, op, obj: adm, vals: Vec::new(), obj2: Some(hq), want: adm as i64 };
+        let a = Ask {
+            setting,
+            op,
+            obj: adm,
+            vals: Vec::new(),
+            obj2: Some(hq),
+            want: adm as i64,
+        };
         if current(&a) == Some(a.want) {
             return Err(Error::new(
                 "nothing_to_change",
@@ -303,23 +329,36 @@ pub(super) fn ask(
             index_value(value, n as usize, "a reinforcement priority")?
         }
         "home_base" => {
-            let p = value.and_then(Value::as_i64).filter(|p| *p > 0).ok_or_else(|| {
-                Error::new("invalid_arguments", "value: the province id of one of our naval bases")
-            })?;
+            let p = value
+                .and_then(Value::as_i64)
+                .filter(|p| *p > 0)
+                .ok_or_else(|| {
+                    Error::new(
+                        "invalid_arguments",
+                        "value: the province id of one of our naval bases",
+                    )
+                })?;
             if !ctx.bases.contains(&(p as i32)) {
                 return Err(Error::new(
                     "target_unknown",
                     format!(
                         "province {p} holds none of our naval bases ({}); nothing was sent",
-                        ctx.bases.iter().take(16).map(i32::to_string).collect::<Vec<_>>().join(", ")
+                        ctx.bases
+                            .iter()
+                            .take(16)
+                            .map(i32::to_string)
+                            .collect::<Vec<_>>()
+                            .join(", ")
                     ),
                 ));
             }
             p
         }
-        _ => i64::from(value.and_then(Value::as_bool).ok_or_else(|| {
-            Error::new("invalid_arguments", "value: true or false")
-        })?),
+        _ => i64::from(
+            value
+                .and_then(Value::as_bool)
+                .ok_or_else(|| Error::new("invalid_arguments", "value: true or false"))?,
+        ),
     };
     let obj = if on_task_forces(setting) {
         pick(&ctx.task_forces, target, "task forces")?
@@ -329,8 +368,19 @@ pub(super) fn ask(
         pick(&ctx.wings, target, "air wings")?
     };
     // home_base: the province, and the command's second payload 0 (the fleet's task forces are not sent there)
-    let vals = if setting == "home_base" { vec![v, 0] } else { vec![v] };
-    let a = Ask { setting, op, obj, vals, obj2: None, want: v };
+    let vals = if setting == "home_base" {
+        vec![v, 0]
+    } else {
+        vec![v]
+    };
+    let a = Ask {
+        setting,
+        op,
+        obj,
+        vals,
+        obj2: None,
+        want: v,
+    };
     if current(&a) == Some(a.want) {
         return Err(Error::new(
             "nothing_to_change",
@@ -348,8 +398,10 @@ pub(super) fn settled(a: &Ask, before: Option<i64>, now: Option<i64>) -> super::
     match now {
         Some(v) if v == a.want => Outcome::Reached(row),
         Some(v) if a.setting == "engagement" && v > a.want && Some(v) != before => {
-            Outcome::Reached(json!({"setting": a.setting, "target": hex(a.obj), "read": v, "before": before,
-                "raised_by_game": "the task force's mission keeps a higher minimum engagement"}))
+            Outcome::Reached(
+                json!({"setting": a.setting, "target": hex(a.obj), "read": v, "before": before,
+                "raised_by_game": "the task force's mission keeps a higher minimum engagement"}),
+            )
         }
         Some(_) => Outcome::Unknown,
         None => Outcome::TargetAbsent(row),
@@ -369,7 +421,10 @@ fn channel() -> Option<Channel> {
 
 /// A fleet's home port province from the fleet read (None: no such fleet of ours now).
 fn home_now(process: &dyn crate::platform::Process, obj: u64) -> Result<Option<i64>> {
-    let (fleets, objs) = (super::navalact::own_fleets(process)?, super::inproc_navy::objects(process)?);
+    let (fleets, objs) = (
+        super::navalact::own_fleets(process)?,
+        super::inproc_navy::objects(process)?,
+    );
     if !super::inproc_navy::same_shape(&fleets, &objs) {
         return Ok(None);
     }
@@ -406,7 +461,11 @@ fn hq_now(process: &dyn crate::platform::Process, a: &Ask) -> Result<Option<i64>
 
 /// The game's value of the asked setting now: the module's read-back, the fleet read for home_base, or the
 /// headquarters read for hq_admiral.
-fn value_now(process: &dyn crate::platform::Process, ch: &mut Channel, a: &Ask) -> Result<Option<i64>> {
+fn value_now(
+    process: &dyn crate::platform::Process,
+    ch: &mut Channel,
+    a: &Ask,
+) -> Result<Option<i64>> {
     if a.setting == "home_base" {
         return home_now(process, a.obj);
     }
@@ -491,7 +550,10 @@ fn choices(ctx: &Ctx) -> Value {
     })
 }
 
-pub(super) fn call(process: &dyn crate::platform::Process, args: &Map<String, Value>) -> Result<Value> {
+pub(super) fn call(
+    process: &dyn crate::platform::Process,
+    args: &Map<String, Value>,
+) -> Result<Value> {
     super::allowed(args, &[])?;
     let ctx = context(process);
     let mut out = json!({"settings": SETTINGS, "choices": choices(&ctx)});
@@ -522,20 +584,33 @@ pub(super) fn call(process: &dyn crate::platform::Process, args: &Map<String, Va
             .map(|(i, (a, n))| {
                 let mut row = json!({"address": hex(*a), "name": n});
                 for (k, v) in &cols {
-                    row[k] = v.as_ref().and_then(|v| v.get(i)).cloned().unwrap_or(Value::Null);
+                    row[k] = v
+                        .as_ref()
+                        .and_then(|v| v.get(i))
+                        .cloned()
+                        .unwrap_or(Value::Null);
                 }
                 row
             })
             .collect()
     };
-    out["task_forces"] = json!(rows(&ctx.task_forces, &["engagement", "underway", "auto_reinforce"]));
-    out["wings"] = json!(rows(&ctx.wings, &["day_night", "aggressiveness", "wing_priority"]));
+    out["task_forces"] = json!(rows(
+        &ctx.task_forces,
+        &["engagement", "underway", "auto_reinforce"]
+    ));
+    out["wings"] = json!(rows(
+        &ctx.wings,
+        &["day_night", "aggressiveness", "wing_priority"]
+    ));
     let mut fl = rows(&ctx.fleets, &["auto_home"]);
     for (row, home) in fl.iter_mut().zip(&ctx.homes) {
         row["home_base"] = json!(home);
     }
     out["fleets"] = json!(fl);
-    out["naval_headquarters"] = json!(ctx.hqs.iter().enumerate()
+    out["naval_headquarters"] = json!(ctx
+        .hqs
+        .iter()
+        .enumerate()
         .map(|(i, (a, n))| json!({"index": i, "address": hex(*a), "hq_admiral": n}))
         .collect::<Vec<_>>());
     if ctx.task_forces.len() > 32 || ctx.wings.len() > 32 {
@@ -551,7 +626,10 @@ pub(super) fn act(
     authority: &super::InputAuthority,
     actions: &mut super::journal::GameJournal,
 ) -> Result<Value> {
-    super::allowed(args, &["setting", "target", "value", "request_id", "lease_token"])?;
+    super::allowed(
+        args,
+        &["setting", "target", "value", "request_id", "lease_token"],
+    )?;
     let mut rd = channel().ok_or_else(|| {
         Error::new(
             "not_yet_built",
@@ -651,83 +729,374 @@ mod tests {
 
     #[test]
     fn the_choices_come_from_the_game_files_and_later_files_win() {
-        let a = "NAir = { AGGRESSION_THRESHOLD = { 0.0, 0.25, 0.5 }, -- comment\n X = 1 }".to_string();
-        assert_eq!(aggression_thresholds(std::slice::from_ref(&a)), Some(vec![0.0, 0.25, 0.5]));
+        let a =
+            "NAir = { AGGRESSION_THRESHOLD = { 0.0, 0.25, 0.5 }, -- comment\n X = 1 }".to_string();
+        assert_eq!(
+            aggression_thresholds(std::slice::from_ref(&a)),
+            Some(vec![0.0, 0.25, 0.5])
+        );
         let m = "NDefines.NAir.AGGRESSION_THRESHOLD = { 0.1, 0.9 }".to_string();
         assert_eq!(aggression_thresholds(&[a, m]), Some(vec![0.1, 0.9]));
         assert_eq!(aggression_thresholds(&["nothing".into()]), None);
         let d = "NCountry = {\n REINFORCEMENT_AIRBASE_PRIORITY_COUNT = 3,\n X_REINFORCEMENT_AIRBASE_PRIORITY_COUNT = 9 }".to_string();
-        assert_eq!(define_int(std::slice::from_ref(&d), "REINFORCEMENT_AIRBASE_PRIORITY_COUNT"), Some(3), "a longer name is another define");
+        assert_eq!(
+            define_int(
+                std::slice::from_ref(&d),
+                "REINFORCEMENT_AIRBASE_PRIORITY_COUNT"
+            ),
+            Some(3),
+            "a longer name is another define"
+        );
         let m = "NDefines.NCountry.REINFORCEMENT_AIRBASE_PRIORITY_COUNT = 4".to_string();
-        assert_eq!(define_int(&[d, m], "REINFORCEMENT_AIRBASE_PRIORITY_COUNT"), Some(4));
+        assert_eq!(
+            define_int(&[d, m], "REINFORCEMENT_AIRBASE_PRIORITY_COUNT"),
+            Some(4)
+        );
         let mut f = std::collections::HashMap::new();
         for n in [1, 2, 3, 5] {
             f.insert(format!("{ENGAGEMENT_KEY}{n}"), format!("r{n}"));
         }
-        assert_eq!(engagement_rules(&f), vec!["r1", "r2", "r3"], "a contiguous run from 1");
+        assert_eq!(
+            engagement_rules(&f),
+            vec!["r1", "r2", "r3"],
+            "a contiguous run from 1"
+        );
     }
 
     #[test]
     fn every_setting_is_validated_before_anything_is_sent() {
         let none = |_: &Ask| None;
-        let a = ask(&args(json!({"setting":"engagement","target":"rudel 1","value":0})), &ctx(), &none).unwrap();
-        assert_eq!((a.op, a.obj, a.vals.clone()), ("typed_navair.engagement", 0x7100, vec![0]));
-        let full = ask(&args(json!({"setting":"underway","target":"Hochseeflotte / Kampfgruppe 1","value":true})), &ctx(), &none).unwrap();
-        assert_eq!((full.op, full.obj, full.want), ("typed_navair.underway", 0x7000, 1));
-        assert_eq!(ask(&args(json!({"setting":"auto_reinforce","target":"0x7000","value":false})), &ctx(), &none).unwrap().obj, 0x7000);
-        assert_eq!(ask(&args(json!({"setting":"engagement","target":"rudel 1","value":5})), &ctx(), &none).unwrap_err().code, "invalid_arguments");
-        assert_eq!(ask(&args(json!({"setting":"engagement","target":"1. Jagdgeschwader","value":1})), &ctx(), &none).unwrap_err().code, "target_unknown", "a wing is no task force");
-        let d = ask(&args(json!({"setting":"day_night","target":"1. Jagdgeschwader","value":1})), &ctx(), &none).unwrap();
+        let a = ask(
+            &args(json!({"setting":"engagement","target":"rudel 1","value":0})),
+            &ctx(),
+            &none,
+        )
+        .unwrap();
+        assert_eq!(
+            (a.op, a.obj, a.vals.clone()),
+            ("typed_navair.engagement", 0x7100, vec![0])
+        );
+        let full = ask(
+            &args(
+                json!({"setting":"underway","target":"Hochseeflotte / Kampfgruppe 1","value":true}),
+            ),
+            &ctx(),
+            &none,
+        )
+        .unwrap();
+        assert_eq!(
+            (full.op, full.obj, full.want),
+            ("typed_navair.underway", 0x7000, 1)
+        );
+        assert_eq!(
+            ask(
+                &args(json!({"setting":"auto_reinforce","target":"0x7000","value":false})),
+                &ctx(),
+                &none
+            )
+            .unwrap()
+            .obj,
+            0x7000
+        );
+        assert_eq!(
+            ask(
+                &args(json!({"setting":"engagement","target":"rudel 1","value":5})),
+                &ctx(),
+                &none
+            )
+            .unwrap_err()
+            .code,
+            "invalid_arguments"
+        );
+        assert_eq!(
+            ask(
+                &args(json!({"setting":"engagement","target":"1. Jagdgeschwader","value":1})),
+                &ctx(),
+                &none
+            )
+            .unwrap_err()
+            .code,
+            "target_unknown",
+            "a wing is no task force"
+        );
+        let d = ask(
+            &args(json!({"setting":"day_night","target":"1. Jagdgeschwader","value":1})),
+            &ctx(),
+            &none,
+        )
+        .unwrap();
         assert_eq!((d.op, d.obj, d.want), ("typed_navair.day_night", 0x9000, 1));
-        assert_eq!(ask(&args(json!({"setting":"day_night","target":"1. Jagdgeschwader","value":3})), &ctx(), &none).unwrap_err().code, "invalid_arguments");
-        assert_eq!(ask(&args(json!({"setting":"aggressiveness","target":"1. Jagdgeschwader","value":2})), &ctx(), &none).unwrap().op, "typed_navair.aggressiveness");
+        assert_eq!(
+            ask(
+                &args(json!({"setting":"day_night","target":"1. Jagdgeschwader","value":3})),
+                &ctx(),
+                &none
+            )
+            .unwrap_err()
+            .code,
+            "invalid_arguments"
+        );
+        assert_eq!(
+            ask(
+                &args(json!({"setting":"aggressiveness","target":"1. Jagdgeschwader","value":2})),
+                &ctx(),
+                &none
+            )
+            .unwrap()
+            .op,
+            "typed_navair.aggressiveness"
+        );
         let mut c = ctx();
         c.aggression = None;
         c.engagement.clear();
-        assert_eq!(ask(&args(json!({"setting":"aggressiveness","target":"1. Jagdgeschwader","value":1})), &c, &none).unwrap_err().code, "definition_unavailable");
-        assert_eq!(ask(&args(json!({"setting":"engagement","target":"rudel 1","value":1})), &c, &none).unwrap_err().code, "definition_unavailable");
-        assert_eq!(ask(&args(json!({"setting":"paint","target":"x","value":1})), &ctx(), &none).unwrap_err().code, "invalid_arguments");
-        assert_eq!(ask(&args(json!({"setting":"underway","target":"rudel 1","value":1})), &ctx(), &none).unwrap_err().code, "invalid_arguments", "a toggle takes true/false");
+        assert_eq!(
+            ask(
+                &args(json!({"setting":"aggressiveness","target":"1. Jagdgeschwader","value":1})),
+                &c,
+                &none
+            )
+            .unwrap_err()
+            .code,
+            "definition_unavailable"
+        );
+        assert_eq!(
+            ask(
+                &args(json!({"setting":"engagement","target":"rudel 1","value":1})),
+                &c,
+                &none
+            )
+            .unwrap_err()
+            .code,
+            "definition_unavailable"
+        );
+        assert_eq!(
+            ask(
+                &args(json!({"setting":"paint","target":"x","value":1})),
+                &ctx(),
+                &none
+            )
+            .unwrap_err()
+            .code,
+            "invalid_arguments"
+        );
+        assert_eq!(
+            ask(
+                &args(json!({"setting":"underway","target":"rudel 1","value":1})),
+                &ctx(),
+                &none
+            )
+            .unwrap_err()
+            .code,
+            "invalid_arguments",
+            "a toggle takes true/false"
+        );
         let same = |_: &Ask| Some(2);
-        assert_eq!(ask(&args(json!({"setting":"engagement","target":"rudel 1","value":2})), &ctx(), &same).unwrap_err().code, "nothing_to_change");
-        let h = ask(&args(json!({"setting":"home_base","target":"Hochseeflotte","value":241})), &ctx(), &none).unwrap();
-        assert_eq!((h.op, h.obj, h.vals.clone(), family(h.op)), ("typed.fleet_home", 0x5000, vec![241, 0], "typed"));
-        assert_eq!(ask(&args(json!({"setting":"home_base","target":"Hochseeflotte","value":999})), &ctx(), &none).unwrap_err().code, "target_unknown", "not one of our naval bases");
-        assert_eq!(ask(&args(json!({"setting":"home_base","target":"Rudel 1","value":241})), &ctx(), &none).unwrap_err().code, "target_unknown", "a task force is no fleet");
-        let ah = ask(&args(json!({"setting":"auto_home","target":"0x5000","value":true})), &ctx(), &none).unwrap();
-        assert_eq!((ah.op, family(ah.op)), ("typed_navair.auto_home", "typed_navair"));
-        let q = ask(&args(json!({"setting":"hq_admiral","target":"0","value":"Lütjens"})), &ctx(), &none).unwrap();
-        assert_eq!((q.op, q.obj, q.obj2, q.want, family(q.op)), ("navyhq.admiral", 0x910, Some(0x6100), 0x910, "navyhq"));
-        assert_eq!(ask(&args(json!({"setting":"hq_admiral","target":"0x6150","value":"0x900"})), &ctx(), &none).unwrap().obj2, Some(0x6150));
-        assert_eq!(ask(&args(json!({"setting":"hq_admiral","target":"2","value":"Raeder"})), &ctx(), &none).unwrap_err().code, "target_unknown");
-        assert_eq!(ask(&args(json!({"setting":"hq_admiral","target":"0","value":"Dönitz"})), &ctx(), &none).unwrap_err().code, "target_unknown");
-        assert_eq!(ask(&args(json!({"setting":"hq_admiral","target":"0","value":1})), &ctx(), &none).unwrap_err().code, "invalid_arguments");
+        assert_eq!(
+            ask(
+                &args(json!({"setting":"engagement","target":"rudel 1","value":2})),
+                &ctx(),
+                &same
+            )
+            .unwrap_err()
+            .code,
+            "nothing_to_change"
+        );
+        let h = ask(
+            &args(json!({"setting":"home_base","target":"Hochseeflotte","value":241})),
+            &ctx(),
+            &none,
+        )
+        .unwrap();
+        assert_eq!(
+            (h.op, h.obj, h.vals.clone(), family(h.op)),
+            ("typed.fleet_home", 0x5000, vec![241, 0], "typed")
+        );
+        assert_eq!(
+            ask(
+                &args(json!({"setting":"home_base","target":"Hochseeflotte","value":999})),
+                &ctx(),
+                &none
+            )
+            .unwrap_err()
+            .code,
+            "target_unknown",
+            "not one of our naval bases"
+        );
+        assert_eq!(
+            ask(
+                &args(json!({"setting":"home_base","target":"Rudel 1","value":241})),
+                &ctx(),
+                &none
+            )
+            .unwrap_err()
+            .code,
+            "target_unknown",
+            "a task force is no fleet"
+        );
+        let ah = ask(
+            &args(json!({"setting":"auto_home","target":"0x5000","value":true})),
+            &ctx(),
+            &none,
+        )
+        .unwrap();
+        assert_eq!(
+            (ah.op, family(ah.op)),
+            ("typed_navair.auto_home", "typed_navair")
+        );
+        let q = ask(
+            &args(json!({"setting":"hq_admiral","target":"0","value":"Lütjens"})),
+            &ctx(),
+            &none,
+        )
+        .unwrap();
+        assert_eq!(
+            (q.op, q.obj, q.obj2, q.want, family(q.op)),
+            ("navyhq.admiral", 0x910, Some(0x6100), 0x910, "navyhq")
+        );
+        assert_eq!(
+            ask(
+                &args(json!({"setting":"hq_admiral","target":"0x6150","value":"0x900"})),
+                &ctx(),
+                &none
+            )
+            .unwrap()
+            .obj2,
+            Some(0x6150)
+        );
+        assert_eq!(
+            ask(
+                &args(json!({"setting":"hq_admiral","target":"2","value":"Raeder"})),
+                &ctx(),
+                &none
+            )
+            .unwrap_err()
+            .code,
+            "target_unknown"
+        );
+        assert_eq!(
+            ask(
+                &args(json!({"setting":"hq_admiral","target":"0","value":"Dönitz"})),
+                &ctx(),
+                &none
+            )
+            .unwrap_err()
+            .code,
+            "target_unknown"
+        );
+        assert_eq!(
+            ask(
+                &args(json!({"setting":"hq_admiral","target":"0","value":1})),
+                &ctx(),
+                &none
+            )
+            .unwrap_err()
+            .code,
+            "invalid_arguments"
+        );
         let held = |_: &Ask| Some(0x900);
-        assert_eq!(ask(&args(json!({"setting":"hq_admiral","target":"1","value":"Raeder"})), &ctx(), &held).unwrap_err().code, "nothing_to_change");
-        let w = ask(&args(json!({"setting":"wing_priority","target":"1. Jagdgeschwader","value":2})), &ctx(), &none).unwrap();
-        assert_eq!((w.op, w.obj, w.vals.clone()), ("typed_navair.wing_priority", 0x9000, vec![2]));
-        assert_eq!(ask(&args(json!({"setting":"wing_priority","target":"1. Jagdgeschwader","value":3})), &ctx(), &none).unwrap_err().code, "invalid_arguments");
-        let nodef = Ctx { wing_priorities: None, ..ctx() };
-        assert_eq!(ask(&args(json!({"setting":"wing_priority","target":"1. Jagdgeschwader","value":0})), &nodef, &none).unwrap_err().code, "definition_unavailable");
-        let dup = Ctx { task_forces: vec![(1, "A / X".into()), (2, "B / x".into())], ..ctx() };
-        assert_eq!(ask(&args(json!({"setting":"underway","target":"X","value":true})), &dup, &none).unwrap_err().code, "target_ambiguous");
-        assert_eq!(ask(&args(json!({"setting":"underway","target":"b / x","value":true})), &dup, &none).unwrap().obj, 2);
+        assert_eq!(
+            ask(
+                &args(json!({"setting":"hq_admiral","target":"1","value":"Raeder"})),
+                &ctx(),
+                &held
+            )
+            .unwrap_err()
+            .code,
+            "nothing_to_change"
+        );
+        let w = ask(
+            &args(json!({"setting":"wing_priority","target":"1. Jagdgeschwader","value":2})),
+            &ctx(),
+            &none,
+        )
+        .unwrap();
+        assert_eq!(
+            (w.op, w.obj, w.vals.clone()),
+            ("typed_navair.wing_priority", 0x9000, vec![2])
+        );
+        assert_eq!(
+            ask(
+                &args(json!({"setting":"wing_priority","target":"1. Jagdgeschwader","value":3})),
+                &ctx(),
+                &none
+            )
+            .unwrap_err()
+            .code,
+            "invalid_arguments"
+        );
+        let nodef = Ctx {
+            wing_priorities: None,
+            ..ctx()
+        };
+        assert_eq!(
+            ask(
+                &args(json!({"setting":"wing_priority","target":"1. Jagdgeschwader","value":0})),
+                &nodef,
+                &none
+            )
+            .unwrap_err()
+            .code,
+            "definition_unavailable"
+        );
+        let dup = Ctx {
+            task_forces: vec![(1, "A / X".into()), (2, "B / x".into())],
+            ..ctx()
+        };
+        assert_eq!(
+            ask(
+                &args(json!({"setting":"underway","target":"X","value":true})),
+                &dup,
+                &none
+            )
+            .unwrap_err()
+            .code,
+            "target_ambiguous"
+        );
+        assert_eq!(
+            ask(
+                &args(json!({"setting":"underway","target":"b / x","value":true})),
+                &dup,
+                &none
+            )
+            .unwrap()
+            .obj,
+            2
+        );
     }
 
     #[test]
     fn the_read_back_proves_the_setting() {
-        let a = ask(&args(json!({"setting":"engagement","target":"rudel 1","value":0})), &ctx(), &|_| None).unwrap();
+        let a = ask(
+            &args(json!({"setting":"engagement","target":"rudel 1","value":0})),
+            &ctx(),
+            &|_| None,
+        )
+        .unwrap();
         assert!(matches!(settled(&a, Some(3), Some(0)), Outcome::Reached(_)));
-        assert!(matches!(settled(&a, Some(4), Some(2)), Outcome::Reached(_)), "raised to the mission's minimum");
-        assert!(matches!(settled(&a, Some(2), Some(2)), Outcome::Unknown), "unchanged is no proof");
+        assert!(
+            matches!(settled(&a, Some(4), Some(2)), Outcome::Reached(_)),
+            "raised to the mission's minimum"
+        );
+        assert!(
+            matches!(settled(&a, Some(2), Some(2)), Outcome::Unknown),
+            "unchanged is no proof"
+        );
         assert!(matches!(settled(&a, None, None), Outcome::TargetAbsent(_)));
-        let u = ask(&args(json!({"setting":"underway","target":"rudel 1","value":true})), &ctx(), &|_| None).unwrap();
+        let u = ask(
+            &args(json!({"setting":"underway","target":"rudel 1","value":true})),
+            &ctx(),
+            &|_| None,
+        )
+        .unwrap();
         assert!(matches!(settled(&u, Some(0), Some(0)), Outcome::Unknown));
     }
 
     #[test]
     fn the_tools_name_every_setting() {
         let t = tools();
-        assert_eq!(t[1]["inputSchema"]["properties"]["setting"]["enum"], json!(SETTINGS));
+        assert_eq!(
+            t[1]["inputSchema"]["properties"]["setting"]["enum"],
+            json!(SETTINGS)
+        );
     }
 }

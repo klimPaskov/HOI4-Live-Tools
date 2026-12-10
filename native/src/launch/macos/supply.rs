@@ -233,7 +233,9 @@ pub(super) fn report(process: &dyn Process, strength_below: f64) -> Result<Value
             Err(e) => (None, Some(e)),
         };
         // Where each division marches (its movement target), for the rows' `heading_province`.
-        let headings = super::armies::division_headings(r, image).unwrap_or_default();
+        let mut headings = super::armies::division_headings(r, image).unwrap_or_default();
+        // F67: a battle-plan march shows in the movement path, not the order target
+        headings.extend(super::armies::division_path_ends(r, image).unwrap_or_default());
         Ok(assemble(&Facts {
             divisions: &divisions,
             totals: &totals,

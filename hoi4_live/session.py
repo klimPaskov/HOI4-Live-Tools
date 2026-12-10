@@ -113,12 +113,17 @@ class Session:
 
     def authorize_tool(self, name, arguments, test_only=False):
         """TESTING (switched on explicitly) checks nothing. PLAY (the default) checks no FAIR/META rule but refuses
-        the test tools and the hidden save reads. In a CAMPAIGN a test tool stays allowed on the agent's explicit
-        request and marks the run (mark_test_tool); every other tool goes through the play policy."""
+        the test tools and the hidden save reads. In a CAMPAIGN (FAIR or META) a test tool is refused
+        (test_tool_not_in_campaign: live zs c5, 10 Dec, an effect ran in a FAIR campaign) and nothing is marked; every
+        other tool goes through the play policy."""
         if self.mode == "campaign" or self._campaign_latched or arguments.get("mode") == "campaign":
             self.set_mode("campaign")
             if test_only:
-                return self.mark_test_tool(name, arguments)
+                from .errors import ModeRefused
+                raise ModeRefused(f"{name} is a test tool: never in a campaign (fair or meta: no console, effects, "
+                                  f"events or save edits); mod testing runs in a separate testing session; nothing "
+                                  f"was sent and the run stays as clean as it was",
+                                  {"error": "test_tool_not_in_campaign"})
             return self.play_policy.authorize(name, arguments, test_only=False)
         if self.mode == "play":
             from .errors import ModeRefused

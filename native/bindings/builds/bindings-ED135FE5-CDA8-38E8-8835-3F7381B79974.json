@@ -12,7 +12,7 @@
   "label": "1.20.0.0"
  },
  "timing_seconds": {
-  "stage1": 5.8,
+  "stage1": 5.2,
   "stage2": 0.0
  },
  "stage2": "not run (no hook given)",
