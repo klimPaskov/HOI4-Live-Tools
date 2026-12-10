@@ -21234,9 +21234,18 @@ fn war_step_in(
         None => plan_operation::hide_owned(state, &mut roster),
     }
     let mut vp_rows: HashMap<i64, Value> = HashMap::new();
+    // WAR-LANE REVIEW H2 (coordinator 9, 10 Dec): an army that no longer stands (merged,
+    // disbanded, destroyed) leaves its assignment, and only the armies this pass drives count
+    // as already on a target (an owned or hidden army's old target did block a retake for good)
+    state.war_assign.retain(|n, _| standing_all.contains(n));
     let mut load: HashMap<i32, usize> = HashMap::new();
-    for target in state.war_assign.values() {
-        *load.entry(*target).or_default() += 1;
+    for (name, target) in &state.war_assign {
+        if list(&roster, "armies")
+            .iter()
+            .any(|a| text(&a["army"]) == name)
+        {
+            *load.entry(*target).or_default() += 1;
+        }
     }
     // Axes: ordered state lists ([[842,843,271],[835,271]]); an army follows the axis whose
     // next enemy-held state is nearest to it. Without axes: the nearest enemy-held state.
@@ -34588,6 +34597,31 @@ mod tests {
         assert!(
             matches!(&step, Tick::Acted(s) if s.starts_with("war front and offensive Army 1 -> state 5")),
             "{step:?}"
+        );
+    }
+
+    /// WAR-LANE REVIEW H2 (coordinator 9, 10 Dec; REVIEW-WAR-LANE-1210 H2): an assignment of an
+    /// army that no longer stands (merged, disbanded, destroyed) is forgotten, so it does not
+    /// count as an army already retaking the own state. Before, war_assign was never pruned: a
+    /// phantom assignment on the occupied state 5 kept every army from being sent to retake it.
+    #[test]
+    fn wl_h2_an_assignment_of_an_army_gone_does_not_block_the_retake() {
+        let w = War {
+            liberate: true,
+            front_ok: true,
+            calls: RefCell::new(vec![]),
+        };
+        let mut state = State::default();
+        state.war_assign.insert("Army 1".into(), 28);
+        state.war_stage.insert("Army 1".into(), 3);
+        state.war_assign.insert("Army Gone".into(), 5);
+        let plan = json!({"war": {"enemies": ["FRA"], "axes": [[28]]}});
+        let step = tick(&mut state, &w, &plan, "l", START).unwrap();
+        assert!(
+            matches!(&step, Tick::Acted(s) if s.starts_with("war front and offensive Army 1 -> state 5"))
+                && !state.war_assign.contains_key("Army Gone"),
+            "{step:?} {:?}",
+            state.war_assign
         );
     }
 
