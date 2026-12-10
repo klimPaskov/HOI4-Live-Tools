@@ -89,7 +89,7 @@ pub(super) fn mode() -> Mode {
 }
 
 /// The module's hello fields the runtime requires (one list with the module's own check, inproc/tools/hello_fields.py).
-pub(super) const HELLO_FIELDS: &str = include_str!("../../../../inproc/hello_fields.txt");
+pub(super) const HELLO_FIELDS: &str = include_str!("hello_fields.txt");
 
 /// The required hello paths a hello lacks (pure).
 pub(super) fn hello_missing(hello: &Value) -> Vec<&'static str> {
@@ -1035,7 +1035,7 @@ mod tests {
         }
         assert!(
             missing.is_empty(),
-            "hello paths read but not in inproc/hello_fields.txt: {missing:?}"
+            "hello paths read but not in native/src/launch/macos/hello_fields.txt: {missing:?}"
         );
         let ok = serde_json::json!({"ok": true, "post": {"enabled": true}, "families": {}, "armies_read": true,
             "stage2": {"common": {"handle_off": 8}}});

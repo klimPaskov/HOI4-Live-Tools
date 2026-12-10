@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""hello_fields.py: the module's hello against the runtime's required list (inproc/hello_fields.txt).
+"""hello_fields.py: the module's hello against the runtime's required list (native/src/launch/macos/hello_fields.txt).
 
   hello_fields.py                 static: every required path's last key is emitted by the hello builders
                                   (macos/module.c be_hello, core/ipc.c) with all its parents
@@ -13,7 +13,7 @@ ROOT = os.path.dirname(HERE)
 
 
 def required():
-    with open(os.path.join(ROOT, 'hello_fields.txt')) as f:
+    with open(os.path.join(os.path.dirname(ROOT), 'native', 'src', 'launch', 'macos', 'hello_fields.txt')) as f:
         return [l.strip() for l in f if l.strip() and not l.startswith('#')]
 
 
