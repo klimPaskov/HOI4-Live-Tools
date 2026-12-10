@@ -7007,6 +7007,40 @@ mod gate {
         );
     }
 
+    /// C13 PLAYER TOOL CONTRACT (coordinator 9, 09:16): the tool list the playing agent reads
+    /// (the playbook skill's tools.schema.json) is exactly what the server lists now
+    /// (`--list-tools`, the same list tools/list starts from), name for name, and every tool
+    /// the executor sends (`RECEIPT_TOOLS`) is one of them: the player is never shown a tool the
+    /// server cannot call, nor the executor one the player cannot see.
+    #[test]
+    fn c13_the_players_tool_list_is_what_the_server_lists_now() {
+        let listed: std::collections::BTreeSet<String> = crate::protocol::list_tools_offline()
+            ["tools"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|t| t["name"].as_str().map(str::to_string))
+            .collect();
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../skills/hoi4-campaign-playbook/tools.schema.json");
+        let skill: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        let shown: std::collections::BTreeSet<String> = skill["tools"]
+            .as_object()
+            .map(|o| o.keys().cloned().collect())
+            .unwrap_or_default();
+        let unlisted: Vec<&String> = shown.difference(&listed).collect();
+        let unshown: Vec<&String> = listed.difference(&shown).collect();
+        let unsent: Vec<&&str> = super::RECEIPT_TOOLS
+            .iter()
+            .filter(|t| !listed.contains(**t))
+            .collect();
+        assert!(
+            !listed.is_empty() && unlisted.is_empty() && unshown.is_empty() && unsent.is_empty(),
+            "shown to the player but not listed by the server: {unlisted:?}; listed but not \
+             shown: {unshown:?}; sent by the executor but not listed: {unsent:?}"
+        );
+    }
+
     /// NEXT 1a (coordinator 9, 08:50; the invented map: while First's strike ran on 4002 the
     /// generic war lane gave Second a front and an offensive on 4002 and executed them): an
     /// own-soil operation owns its lost states; no other lane orders an army onto a state it
