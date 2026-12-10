@@ -35,6 +35,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <ctype.h>
 #include <sys/stat.h>
 #include <time.h>
 #include <unistd.h>
@@ -309,6 +310,12 @@ static int be_hello(char *out, size_t n) {
     at = strlen(out);
     if (at < n && g_t.st2.common.ok)
         snprintf(out + at, n - at, ",\"stage2\":{\"common\":{\"handle_off\":%u}}", g_t.st2.common.cref_handle_off);
+    /* seat T3, 10 Dec: which typed_land read-backs this build proved (optional for the runtime: absent = none) */
+    at = strlen(out);
+    if (at < n)
+        snprintf(out + at, n - at, ",\"land_reads\":{\"typed_land.scorched\":%s,\"typed_land.tactic\":%s,\"typed_land.leader_tactic\":%s,\"typed_land.tactics\":%s}",
+                 g_t.st2.land.scorched_ok ? "true" : "false", g_t.st2.land.tactic_ok ? "true" : "false",
+                 g_t.st2.land.leader_ok ? "true" : "false", g_t.st2.land.db_ok ? "true" : "false");
     return 1;
 }
 
@@ -3443,9 +3450,129 @@ static int be_diplomacy_actions(char *out, size_t n) {
 static int be_fronts(const char *group, char *out, size_t n) { return be_tree(group, out, n, 1); }
 static void be_log(const char *members) { logj("%s", members); }
 
+/* seat T3, 10 Dec: the typed_land read-backs (core/landspec.c), read between frames from the player's own country and
+ * own generals only (a general is checked as the post checks it: its handle resolves back, its owner is the player);
+ * the tactic list is the game's own tactic database, by name. Nothing written, nothing posted. */
+#define LR_MAX 32
+#define LR_TACTICS 96
+typedef struct { int refs, ok, n, kind; char reason[160]; const cmd_type *ct; uint64_t obj[LR_MAX]; int got[LR_MAX];
+                 int64_t val[LR_MAX]; uint64_t ptr[LR_MAX]; char name[LR_MAX][64]; int nt; uint64_t tp[LR_TACTICS];
+                 char tn[LR_TACTICS][64]; dispatch_semaphore_t done; } jobl_t;
+static void jobl_release(jobl_t *j) {
+    if (__atomic_sub_fetch(&j->refs, 1, __ATOMIC_ACQ_REL) == 0) { dispatch_release(j->done); free(j); }
+}
+static void land_name(uint64_t tactic, char *out, size_t cap) {
+    out[0] = 0;
+    if (!tactic || !read_string(tactic + g_t.st2.land.name_off, out, cap)) { out[0] = 0; return; }
+    for (char *c = out; *c; c++) if (!(isalnum((unsigned char)*c) || *c == '_' || *c == '-' || *c == '.')) *c = '?';
+}
+static void run_jobl(void *ctx) {
+    jobl_t *j = (jobl_t *)ctx;
+    const land_facts *f = &g_t.st2.land;
+    uint64_t gs = 0, vp = 0, t2c = f->tag2country + (uint64_t)g_slide; int32_t tag = 0;
+    if (killed()) snprintf(j->reason, sizeof j->reason, "kill switch");
+    else if (!g_gs_glob || !sq(g_gs_glob + (uint64_t)g_slide, &gs) || !sq(gs, &vp) || vp != g_vt_gs ||
+             !sread(gs + g_t.st2.common.player_tag_off, &tag, 4) || tag <= 0 || !code_ptr(t2c))
+        snprintf(j->reason, sizeof j->reason, "no loaded game with a player country");
+    else {
+        typedef void *(*t2c_fn)(const int32_t *);
+        uint64_t country = (uint64_t)(uintptr_t)((t2c_fn)(uintptr_t)t2c)(&tag);
+        if (!plausible(country)) snprintf(j->reason, sizeof j->reason, "the player's country did not resolve");
+        else if (j->kind == 0) { /* scorched: is each state in the player's scorched list */
+            uint64_t data = 0; int32_t cnt = 0;
+            if (!sq(country + f->sc_data_off, &data) || !sread(country + f->sc_cnt_off, &cnt, 4) || cnt < 0 || cnt > 4096)
+                snprintf(j->reason, sizeof j->reason, "the scorched list did not read");
+            else {
+                for (int i = 0; i < j->n; i++) {
+                    uint64_t vt = 0;
+                    if (!plausible(j->obj[i]) || !sq(j->obj[i], &vt) || vt != j->ct->vt_obj + (uint64_t)g_slide) continue;
+                    int has = 0;
+                    for (int k = 0; k < cnt && !has; k++) { uint64_t e = 0; if (sq(data + 8ULL * (uint64_t)k, &e) && e == j->obj[i]) has = 1; }
+                    j->val[i] = has; j->got[i] = 1;
+                }
+                j->ok = 1;
+            }
+        } else if (j->kind == 1) { /* the country's preferred tactic */
+            uint64_t tp = 0;
+            if (sq(country + f->tactic_off, &tp)) { j->ptr[0] = tp; land_name(tp, j->name[0], 64); j->got[0] = 1; j->n = 1; j->ok = 1; }
+            else snprintf(j->reason, sizeof j->reason, "the country's tactic did not read");
+        } else if (j->kind == 2) { /* generals' preferred tactics, own generals only */
+            uint64_t owner_f = j->ct->owner_fn + (uint64_t)g_slide, lk = j->ct->lookup_fn + (uint64_t)g_slide;
+            for (int i = 0; i < j->n; i++) {
+                uint64_t h = 0, tp = 0;
+                if (!roundtrip(j->ct, j->obj[i], &h) || !code_ptr(owner_f) || !code_ptr(lk) ||
+                    ((owner_fn2)(uintptr_t)owner_f)((void *)(uintptr_t)j->obj[i]) != tag)
+                    continue;
+                uint64_t ref = (uint64_t)(uintptr_t)((resolve_fn2)(uintptr_t)lk)(&h); /* the object the execution stores into */
+                if (!plausible(ref) || !sq(ref + f->leader_tactic_off, &tp)) continue;
+                j->ptr[i] = tp; land_name(tp, j->name[i], 64); j->got[i] = 1;
+            }
+            j->ok = 1;
+        } else { /* the tactic database */
+            uint64_t db = 0, data = 0; int32_t cnt = 0;
+            uint64_t vt = j->ct->vt_obj + (uint64_t)g_slide;
+            if (!sq(f->db_glob + (uint64_t)g_slide, &db) || !plausible(db) || !sq(db + f->db_data_off, &data) ||
+                !sread(db + f->db_cnt_off, &cnt, 4) || cnt < 0 || cnt > 4096)
+                snprintf(j->reason, sizeof j->reason, "the tactic database did not read");
+            else {
+                for (int k = 0; k < cnt && j->nt < LR_TACTICS; k++) {
+                    uint64_t e = 0, v = 0;
+                    if (!sq(data + 8ULL * (uint64_t)k, &e) || !plausible(e) || !sq(e, &v) || v != vt) continue;
+                    j->tp[j->nt] = e; land_name(e, j->tn[j->nt], 64); j->nt++;
+                }
+                j->ok = 1;
+            }
+        }
+    }
+    dispatch_semaphore_signal(j->done);
+    jobl_release(j);
+}
+static int be_land_read(const char *cmd, const char *objs, char *out, size_t n) {
+    const land_facts *f = &g_t.st2.land;
+    int kind = !strcmp(cmd, "typed_land.scorched") ? 0 : !strcmp(cmd, "typed_land.tactic") ? 1 :
+               !strcmp(cmd, "typed_land.leader_tactic") ? 2 : !strcmp(cmd, "typed_land.tactics") ? 3 : -1;
+    const cmd_type *ct = stage2_find(&g_t.st2, kind == 2 ? "typed_land.leader_tactic" : kind == 0 ? "typed_land.scorched" : "typed_land.tactic");
+    int proven = kind == 0 ? f->scorched_ok : kind == 1 ? f->tactic_ok : kind == 2 ? f->leader_ok : kind == 3 ? f->db_ok : 0;
+    if (kind < 0) { snprintf(out, n, "\"reason\":\"cmd: typed_land.scorched, typed_land.tactic, typed_land.leader_tactic or typed_land.tactics\""); return 0; }
+    if (!ct || !ct->ok || !proven) { snprintf(out, n, "\"reason\":\"%s: its read-back was not proven on this build\"", cmd); return 0; }
+    jobl_t *j = (jobl_t *)calloc(1, sizeof *j);
+    if (!j) return 0;
+    j->kind = kind; j->ct = ct;
+    if (kind == 0 || kind == 2) {
+        j->n = parse_list_u64(objs, j->obj, LR_MAX);
+        if (j->n <= 0) { free(j); snprintf(out, n, "\"reason\":\"objs: 1..32 hex addresses\""); return 0; }
+    }
+    j->refs = 2; j->done = dispatch_semaphore_create(0);
+    long long t0 = mono_us();
+    dispatch_async_f(dispatch_get_main_queue(), j, run_jobl);
+    if (dispatch_semaphore_wait(j->done, dispatch_time(DISPATCH_TIME_NOW, 1500 * NSEC_PER_MSEC))) {
+        snprintf(out, n, "\"reason\":\"the main thread did not run the read within 1.5 s\"");
+        jobl_release(j); return 0;
+    }
+    int ok = j->ok;
+    if (!ok) snprintf(out, n, "\"reason\":\"%s\"", j->reason);
+    else {
+        size_t at = (size_t)snprintf(out, n, "\"cmd\":\"%s\",\"values\":[", cmd);
+        if (kind == 3)
+            for (int i = 0; i < j->nt && at < n; i++)
+                at += (size_t)snprintf(out + at, n - at, "%s{\"name\":\"%s\",\"addr\":\"0x%llx\"}", i ? "," : "", j->tn[i], (unsigned long long)j->tp[i]);
+        else
+            for (int i = 0; i < j->n && at < n; i++) {
+                if (!j->got[i]) at += (size_t)snprintf(out + at, n - at, "%snull", i ? "," : "");
+                else if (kind == 0) at += (size_t)snprintf(out + at, n - at, "%s%lld", i ? "," : "", (long long)j->val[i]);
+                else at += (size_t)snprintf(out + at, n - at, "%s{\"name\":%s%s%s,\"addr\":\"0x%llx\"}", i ? "," : "",
+                                            j->ptr[i] ? "\"" : "", j->ptr[i] ? j->name[i] : "null", j->ptr[i] ? "\"" : "", (unsigned long long)j->ptr[i]);
+            }
+        if (at < n) snprintf(out + at, n - at, "],\"read_ms\":%.2f", (mono_us() - t0) / 1000.0);
+    }
+    logj("\"event\":\"land_read\",\"cmd\":\"%s\",\"ok\":%s,\"ms\":%.2f", cmd, ok ? "true" : "false", (mono_us() - t0) / 1000.0);
+    jobl_release(j);
+    return ok;
+}
+
 static void *ipc_thread(void *arg) {
     pthread_setname_np("hoi4-live-inproc-ipc");
-    static const ipc_backend be = {be_hello, be_read, be_probe, be_post_speed, be_post2, be_orders, be_fronts, be_mios, be_diplomacy_actions, killed, be_log, be_armies, be_intel, be_dominance};
+    static const ipc_backend be = {be_hello, be_read, be_probe, be_post_speed, be_post2, be_orders, be_fronts, be_mios, be_diplomacy_actions, killed, be_log, be_armies, be_intel, be_dominance, be_land_read};
     ipc_serve((const char *)arg, &be, &g_policy);
     return NULL;
 }

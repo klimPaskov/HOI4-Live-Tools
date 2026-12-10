@@ -17,11 +17,11 @@
  },
  "stage2": "not run (no hook given)",
  "summary": {
-  "pinned": 881,
-  "not_applicable": 73,
-  "total": 954,
-  "tools_supported": 163,
-  "tools_total": 163
+  "pinned": 898,
+  "not_applicable": 74,
+  "total": 972,
+  "tools_supported": 166,
+  "tools_total": 166
  },
  "waits_for_stage2": [],
  "bindings": {
@@ -1951,6 +1951,41 @@
    "offset": "0x3514e78",
    "kind": "vtable"
   },
+  "cmd.CSetArmyLeaderPreferredTacticCommand.auth": {
+   "value": "0x100222e20",
+   "verdict": "pinned",
+   "evidence": "slot(vtable=cmd.CSetArmyLeaderPreferredTacticCommand.vtable,slot=slot.command.auth): 0x100222e20; pins function_start",
+   "offset": "0x222e20",
+   "kind": "function"
+  },
+  "cmd.CSetArmyLeaderPreferredTacticCommand.factory": {
+   "value": "0x10022f380",
+   "verdict": "pinned",
+   "evidence": "symbol __ZN14CCommandHelperI36CSetArmyLeaderPreferredTacticCommandE18CommandRegistrator6CreateEv: 0x10022f380; referrers(target=cmd.CSetArmyLeaderPreferredTacticCommand.vtable): 0x10022f380; pins function_start, reaches:cmd.CSetArmyLeaderPreferredTacticCommand.vtable",
+   "offset": "0x22f380",
+   "kind": "function"
+  },
+  "cmd.CSetArmyLeaderPreferredTacticCommand.type_id": {
+   "value": "19927",
+   "verdict": "pinned",
+   "evidence": "const_return(vtable=cmd.CSetArmyLeaderPreferredTacticCommand.vtable,slot=slot.command.type_id): 19927; pins range",
+   "contract": "type_id_constant",
+   "kind": "type_id"
+  },
+  "cmd.CSetArmyLeaderPreferredTacticCommand.valid": {
+   "value": "0x100222d70",
+   "verdict": "pinned",
+   "evidence": "slot(vtable=cmd.CSetArmyLeaderPreferredTacticCommand.vtable,slot=slot.command.can_do): 0x100222d70; pins function_start",
+   "offset": "0x222d70",
+   "kind": "function"
+  },
+  "cmd.CSetArmyLeaderPreferredTacticCommand.vtable": {
+   "value": "0x1034bab68",
+   "verdict": "pinned",
+   "evidence": "rtti 36CSetArmyLeaderPreferredTacticCommand: 0x1034bab68; pins rtti_at:36CSetArmyLeaderPreferredTacticCommand, vtable_size_at_least",
+   "offset": "0x34bab68",
+   "kind": "vtable"
+  },
   "cmd.CSetContinuousFocusCommand.auth": {
    "value": "0x1002149a0",
    "verdict": "pinned",
@@ -2266,6 +2301,41 @@
    "offset": "0x3512f38",
    "kind": "vtable"
   },
+  "cmd.CSetPreferredTacticCommand.auth": {
+   "value": "0x100222700",
+   "verdict": "pinned",
+   "evidence": "slot(vtable=cmd.CSetPreferredTacticCommand.vtable,slot=slot.command.auth): 0x100222700; pins function_start",
+   "offset": "0x222700",
+   "kind": "function"
+  },
+  "cmd.CSetPreferredTacticCommand.factory": {
+   "value": "0x10022f330",
+   "verdict": "pinned",
+   "evidence": "symbol __ZN14CCommandHelperI26CSetPreferredTacticCommandE18CommandRegistrator6CreateEv: 0x10022f330; referrers(target=cmd.CSetPreferredTacticCommand.vtable): 0x10022f330; pins function_start, reaches:cmd.CSetPreferredTacticCommand.vtable",
+   "offset": "0x22f330",
+   "kind": "function"
+  },
+  "cmd.CSetPreferredTacticCommand.type_id": {
+   "value": "19911",
+   "verdict": "pinned",
+   "evidence": "const_return(vtable=cmd.CSetPreferredTacticCommand.vtable,slot=slot.command.type_id): 19911; pins range",
+   "contract": "type_id_constant",
+   "kind": "type_id"
+  },
+  "cmd.CSetPreferredTacticCommand.valid": {
+   "value": "0x100222670",
+   "verdict": "pinned",
+   "evidence": "slot(vtable=cmd.CSetPreferredTacticCommand.vtable,slot=slot.command.can_do): 0x100222670; pins function_start",
+   "offset": "0x222670",
+   "kind": "function"
+  },
+  "cmd.CSetPreferredTacticCommand.vtable": {
+   "value": "0x1034baaa0",
+   "verdict": "pinned",
+   "evidence": "rtti 26CSetPreferredTacticCommand: 0x1034baaa0; pins rtti_at:26CSetPreferredTacticCommand, vtable_size_at_least",
+   "offset": "0x34baaa0",
+   "kind": "vtable"
+  },
   "cmd.CSetProductionLinePlacementCommand.auth": {
    "value": "0x1001fdce0",
    "verdict": "pinned",
@@ -2334,6 +2404,41 @@
    "verdict": "pinned",
    "evidence": "rtti 19CSetResearchCommand: 0x1034b7fa8; pins rtti_at:19CSetResearchCommand, vtable_size_at_least",
    "offset": "0x34b7fa8",
+   "kind": "vtable"
+  },
+  "cmd.CSetScorchedStateCommand.auth": {
+   "value": "0x100223a80",
+   "verdict": "pinned",
+   "evidence": "slot(vtable=cmd.CSetScorchedStateCommand.vtable,slot=slot.command.auth): 0x100223a80; pins function_start",
+   "offset": "0x223a80",
+   "kind": "function"
+  },
+  "cmd.CSetScorchedStateCommand.factory": {
+   "value": "0x10022f460",
+   "verdict": "pinned",
+   "evidence": "symbol __ZN14CCommandHelperI24CSetScorchedStateCommandE18CommandRegistrator6CreateEv: 0x10022f460; referrers(target=cmd.CSetScorchedStateCommand.vtable): 0x10022f460; pins function_start, reaches:cmd.CSetScorchedStateCommand.vtable",
+   "offset": "0x22f460",
+   "kind": "function"
+  },
+  "cmd.CSetScorchedStateCommand.type_id": {
+   "value": "19918",
+   "verdict": "pinned",
+   "evidence": "const_return(vtable=cmd.CSetScorchedStateCommand.vtable,slot=slot.command.type_id): 19918; pins range",
+   "contract": "type_id_constant",
+   "kind": "type_id"
+  },
+  "cmd.CSetScorchedStateCommand.valid": {
+   "value": "0x100223550",
+   "verdict": "pinned",
+   "evidence": "slot(vtable=cmd.CSetScorchedStateCommand.vtable,slot=slot.command.can_do): 0x100223550; pins function_start",
+   "offset": "0x223550",
+   "kind": "function"
+  },
+  "cmd.CSetScorchedStateCommand.vtable": {
+   "value": "0x1034bac30",
+   "verdict": "pinned",
+   "evidence": "rtti 24CSetScorchedStateCommand: 0x1034bac30; pins rtti_at:24CSetScorchedStateCommand, vtable_size_at_least",
+   "offset": "0x34bac30",
    "kind": "vtable"
   },
   "cmd.CSetStateOverrideOccupationPolicyCommand.auth": {
@@ -4506,6 +4611,27 @@
    "contract": "object_or_null",
    "kind": "function"
   },
+  "cmd.typed_land.leader_tactic.owner": {
+   "value": "0x100134920",
+   "verdict": "pinned",
+   "evidence": "callee(function=cmd.CSetArmyLeaderPreferredTacticCommand.auth,nth=0,after=cmd.typed_land.leader_tactic.resolver): 0x100134920; pins function_start, max_size:64",
+   "offset": "0x134920",
+   "contract": "owner_of_object",
+   "kind": "function"
+  },
+  "cmd.typed_land.leader_tactic.owner_check": {
+   "verdict": "not_applicable",
+   "evidence": "this id exists only on pe images",
+   "kind": "function"
+  },
+  "cmd.typed_land.leader_tactic.resolver": {
+   "value": "0x10022f3e0",
+   "verdict": "pinned",
+   "evidence": "callee(function=cmd.CSetArmyLeaderPreferredTacticCommand.auth,nth=0): 0x10022f3e0; pins function_start, max_size:1024, references_typeinfo:16CReferenceObject, references_typeinfo:11CArmyLeader, calls_import:___dynamic_cast",
+   "offset": "0x22f3e0",
+   "contract": "object_or_null",
+   "kind": "function"
+  },
   "cmd.units.army_group_new.ctor": {
    "value": "0x100929ed0",
    "verdict": "pinned",
@@ -4771,6 +4897,14 @@
    "offset": "0x3703a90",
    "kind": "global",
    "layout_key": "0x3703a90"
+  },
+  "debug.console_flags": {
+   "value": "0x103717c28",
+   "verdict": "pinned",
+   "evidence": "near_string 'Naval invasion order are now ignoring su': 0x103717c28; near_string 'Naval invasion order are now validating ': 0x103717c28; pins data, aligned",
+   "offset": "0x3717c28",
+   "kind": "global",
+   "layout_key": "0x3717c28"
   },
   "define.production.max_efficiency": {
    "value": "0x10371daf8",
@@ -6887,14 +7021,6 @@
    "offset": "0xfd8410",
    "kind": "function",
    "layout_key": "0xfd8410"
-  },
-  "debug.console_flags": {
-   "value": "0x103717c28",
-   "verdict": "pinned",
-   "evidence": "near_string 'Naval invasion order are now ignoring su': 0x103717c28; near_string 'Naval invasion order are now validating ': 0x103717c28; pins data, aligned",
-   "offset": "0x3717c28",
-   "kind": "global",
-   "layout_key": "0x3717c28"
   }
  },
  "layout_image": {
@@ -6904,6 +7030,7 @@
   "0x27b8910": "0x27b8910",
   "0x27bc4c0": "0x27bc4c0",
   "0x27bcdc0": "0x27bcdc0",
+  "0x3717c28": "0x3717c28",
   "0x384b480": "0x384b480",
   "0x3704b10": "0x3704b10",
   "0x3705890": "0x3705890",
@@ -7116,8 +7243,7 @@
   "0x36cbb20": "0x36cbb20",
   "0x36cc528": "0x36cc528",
   "0x36cca80": "0x36cca80",
-  "0x36cee08": "0x36cee08",
-  "0x3717c28": "0x3717c28"
+  "0x36cee08": "0x36cee08"
  },
  "function_ranges": {
   "ev.answer_factory": {
@@ -9442,6 +9568,16 @@
    "ids": 5,
    "not_pinned": []
   },
+  "command-class:CSetPreferredTacticCommand": {
+   "supported": true,
+   "ids": 5,
+   "not_pinned": []
+  },
+  "command-class:CSetScorchedStateCommand": {
+   "supported": true,
+   "ids": 5,
+   "not_pinned": []
+  },
   "command-class:CSetStateOverrideOccupationPolicyCommand": {
    "supported": true,
    "ids": 5,
@@ -9932,6 +10068,11 @@
    "ids": 8,
    "not_pinned": []
   },
+  "command:typed_land.leader_tactic": {
+   "supported": true,
+   "ids": 8,
+   "not_pinned": []
+  },
   "command:units.army_group_new": {
    "supported": true,
    "ids": 9,
@@ -10107,6 +10248,11 @@
    "ids": 1,
    "not_pinned": []
   },
+  "launch/macos/invasion_gates.rs": {
+   "supported": true,
+   "ids": 1,
+   "not_pinned": []
+  },
   "launch/macos/kit.rs": {
    "supported": true,
    "ids": 11,
@@ -10205,11 +10351,6 @@
   "production_lines/output.rs": {
    "supported": true,
    "ids": 5,
-   "not_pinned": []
-  },
-  "launch/macos/invasion_gates.rs": {
-   "supported": true,
-   "ids": 1,
    "not_pinned": []
   }
  },

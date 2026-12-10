@@ -628,6 +628,17 @@
    ]
   },
   {
+   "class": "CSetArmyLeaderPreferredTacticCommand",
+   "rtti": "36CSetArmyLeaderPreferredTacticCommand",
+   "type_id_known": 19927,
+   "ops": [
+    "typed_land.leader_tactic"
+   ],
+   "tools": [
+    "command:typed_land.leader_tactic"
+   ]
+  },
+  {
    "class": "CSetContinuousFocusCommand",
    "rtti": "26CSetContinuousFocusCommand",
    "type_id_known": 14048,
@@ -723,6 +734,15 @@
    ]
   },
   {
+   "class": "CSetPreferredTacticCommand",
+   "rtti": "26CSetPreferredTacticCommand",
+   "type_id_known": 19911,
+   "ops": [],
+   "tools": [
+    "command-class:CSetPreferredTacticCommand"
+   ]
+  },
+  {
    "class": "CSetProductionLinePlacementCommand",
    "rtti": "34CSetProductionLinePlacementCommand",
    "type_id_known": 17412,
@@ -742,6 +762,15 @@
    ],
    "tools": [
     "command:research.start"
+   ]
+  },
+  {
+   "class": "CSetScorchedStateCommand",
+   "rtti": "24CSetScorchedStateCommand",
+   "type_id_known": 19918,
+   "ops": [],
+   "tools": [
+    "command-class:CSetScorchedStateCommand"
    ]
   },
   {

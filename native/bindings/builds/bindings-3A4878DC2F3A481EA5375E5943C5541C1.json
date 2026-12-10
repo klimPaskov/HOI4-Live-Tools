@@ -18,13 +18,13 @@
  },
  "stage2": "not run (no hook given)",
  "summary": {
-  "pinned": 838,
+  "pinned": 855,
   "missing": 1,
   "ambiguous": 41,
-  "not_applicable": 73,
-  "total": 953,
-  "tools_supported": 120,
-  "tools_total": 162
+  "not_applicable": 75,
+  "total": 972,
+  "tools_supported": 124,
+  "tools_total": 166
  },
  "waits_for_stage2": [],
  "bindings": {
@@ -1955,6 +1955,41 @@
    "offset": "0x2a8abc0",
    "kind": "vtable"
   },
+  "cmd.CSetArmyLeaderPreferredTacticCommand.auth": {
+   "value": "0x1411efba0",
+   "verdict": "pinned",
+   "evidence": "slot(vtable=cmd.CSetArmyLeaderPreferredTacticCommand.vtable,slot=slot.command.auth): 0x1411efba0; pins function_start",
+   "offset": "0x11efba0",
+   "kind": "function"
+  },
+  "cmd.CSetArmyLeaderPreferredTacticCommand.factory": {
+   "value": "0x1411dd270",
+   "verdict": "pinned",
+   "evidence": "symbol __ZN14CCommandHelperI36CSetArmyLeaderPreferredTacticCommandE18CommandRegistrator6CreateEv: none; referrers(target=cmd.CSetArmyLeaderPreferredTacticCommand.vtable): 0x1411dd270; pins function_start, reaches:cmd.CSetArmyLeaderPreferredTacticCommand.vtable",
+   "offset": "0x11dd270",
+   "kind": "function"
+  },
+  "cmd.CSetArmyLeaderPreferredTacticCommand.type_id": {
+   "value": "19927",
+   "verdict": "pinned",
+   "evidence": "const_return(vtable=cmd.CSetArmyLeaderPreferredTacticCommand.vtable,slot=slot.command.type_id): 19927; pins range, registered_with",
+   "contract": "type_id_constant",
+   "kind": "type_id"
+  },
+  "cmd.CSetArmyLeaderPreferredTacticCommand.valid": {
+   "value": "0x1411f5ec0",
+   "verdict": "pinned",
+   "evidence": "slot(vtable=cmd.CSetArmyLeaderPreferredTacticCommand.vtable,slot=slot.command.can_do): 0x1411f5ec0; pins function_start",
+   "offset": "0x11f5ec0",
+   "kind": "function"
+  },
+  "cmd.CSetArmyLeaderPreferredTacticCommand.vtable": {
+   "value": "0x142a18978",
+   "verdict": "pinned",
+   "evidence": "rtti 36CSetArmyLeaderPreferredTacticCommand: 0x142a18978; pins rtti_at:36CSetArmyLeaderPreferredTacticCommand, vtable_size_at_least",
+   "offset": "0x2a18978",
+   "kind": "vtable"
+  },
   "cmd.CSetContinuousFocusCommand.auth": {
    "value": "0x1411c4c30",
    "verdict": "pinned",
@@ -2270,6 +2305,41 @@
    "offset": "0x2a88dc0",
    "kind": "vtable"
   },
+  "cmd.CSetPreferredTacticCommand.auth": {
+   "value": "0x1411c4c30",
+   "verdict": "pinned",
+   "evidence": "slot(vtable=cmd.CSetPreferredTacticCommand.vtable,slot=slot.command.auth): 0x1411c4c30; pins function_start",
+   "offset": "0x11c4c30",
+   "kind": "function"
+  },
+  "cmd.CSetPreferredTacticCommand.factory": {
+   "value": "0x1411dd6f0",
+   "verdict": "pinned",
+   "evidence": "symbol __ZN14CCommandHelperI26CSetPreferredTacticCommandE18CommandRegistrator6CreateEv: none; referrers(target=cmd.CSetPreferredTacticCommand.vtable): 0x1411dd6f0; pins function_start, reaches:cmd.CSetPreferredTacticCommand.vtable",
+   "offset": "0x11dd6f0",
+   "kind": "function"
+  },
+  "cmd.CSetPreferredTacticCommand.type_id": {
+   "value": "19911",
+   "verdict": "pinned",
+   "evidence": "const_return(vtable=cmd.CSetPreferredTacticCommand.vtable,slot=slot.command.type_id): 19911; pins range, registered_with",
+   "contract": "type_id_constant",
+   "kind": "type_id"
+  },
+  "cmd.CSetPreferredTacticCommand.valid": {
+   "value": "0x1411f63a0",
+   "verdict": "pinned",
+   "evidence": "slot(vtable=cmd.CSetPreferredTacticCommand.vtable,slot=slot.command.can_do): 0x1411f63a0; pins function_start",
+   "offset": "0x11f63a0",
+   "kind": "function"
+  },
+  "cmd.CSetPreferredTacticCommand.vtable": {
+   "value": "0x142a188b8",
+   "verdict": "pinned",
+   "evidence": "rtti 26CSetPreferredTacticCommand: 0x142a188b8; pins rtti_at:26CSetPreferredTacticCommand, vtable_size_at_least",
+   "offset": "0x2a188b8",
+   "kind": "vtable"
+  },
   "cmd.CSetProductionLinePlacementCommand.auth": {
    "value": "0x1411ef930",
    "verdict": "pinned",
@@ -2338,6 +2408,41 @@
    "verdict": "pinned",
    "evidence": "rtti 19CSetResearchCommand: 0x142a162e8; pins rtti_at:19CSetResearchCommand, vtable_size_at_least",
    "offset": "0x2a162e8",
+   "kind": "vtable"
+  },
+  "cmd.CSetScorchedStateCommand.auth": {
+   "value": "0x1411c4c30",
+   "verdict": "pinned",
+   "evidence": "slot(vtable=cmd.CSetScorchedStateCommand.vtable,slot=slot.command.auth): 0x1411c4c30; pins function_start",
+   "offset": "0x11c4c30",
+   "kind": "function"
+  },
+  "cmd.CSetScorchedStateCommand.factory": {
+   "value": "0x1411dda10",
+   "verdict": "pinned",
+   "evidence": "symbol __ZN14CCommandHelperI24CSetScorchedStateCommandE18CommandRegistrator6CreateEv: none; referrers(target=cmd.CSetScorchedStateCommand.vtable): 0x1411dda10; pins function_start, reaches:cmd.CSetScorchedStateCommand.vtable",
+   "offset": "0x11dda10",
+   "kind": "function"
+  },
+  "cmd.CSetScorchedStateCommand.type_id": {
+   "value": "19918",
+   "verdict": "pinned",
+   "evidence": "const_return(vtable=cmd.CSetScorchedStateCommand.vtable,slot=slot.command.type_id): 19918; pins range, registered_with",
+   "contract": "type_id_constant",
+   "kind": "type_id"
+  },
+  "cmd.CSetScorchedStateCommand.valid": {
+   "value": "0x1411f6c80",
+   "verdict": "pinned",
+   "evidence": "slot(vtable=cmd.CSetScorchedStateCommand.vtable,slot=slot.command.can_do): 0x1411f6c80; pins function_start",
+   "offset": "0x11f6c80",
+   "kind": "function"
+  },
+  "cmd.CSetScorchedStateCommand.vtable": {
+   "value": "0x142a18a38",
+   "verdict": "pinned",
+   "evidence": "rtti 24CSetScorchedStateCommand: 0x142a18a38; pins rtti_at:24CSetScorchedStateCommand, vtable_size_at_least",
+   "offset": "0x2a18a38",
    "kind": "vtable"
   },
   "cmd.CSetStateOverrideOccupationPolicyCommand.auth": {
@@ -4601,6 +4706,27 @@
    "contract": "is_live_bool",
    "kind": "function"
   },
+  "cmd.typed_land.leader_tactic.owner": {
+   "verdict": "not_applicable",
+   "evidence": "this id exists only on macho/elf images",
+   "kind": "function"
+  },
+  "cmd.typed_land.leader_tactic.owner_check": {
+   "value": "0x141aa0350",
+   "verdict": "pinned",
+   "evidence": "callee(function=cmd.CSetArmyLeaderPreferredTacticCommand.auth): 0x141aa0350; pins function_start, equals:ref.owner_check, co_called_with:cmd.CSetArmyLeaderPreferredTacticCommand.auth:ref.lookup",
+   "offset": "0x1aa0350",
+   "contract": "sender_controls_check",
+   "kind": "function"
+  },
+  "cmd.typed_land.leader_tactic.resolver": {
+   "value": "0x140c49840",
+   "verdict": "pinned",
+   "evidence": "callee(function=cmd.CSetArmyLeaderPreferredTacticCommand.auth,nth=0): 0x140c49840; pins function_start, max_size:1024, references_typeinfo:16CReferenceObject, references_typeinfo:11CArmyLeader, calls:rt.dynamic_cast",
+   "offset": "0xc49840",
+   "contract": "is_live_bool",
+   "kind": "function"
+  },
   "cmd.units.army_group_new.ctor": {
    "verdict": "ambiguous",
    "evidence": "3 candidates; referrers(target=cmd.CArmyGroupCommand.vtable,pick={'index': 2, 'count': 5}): 0x1418c9a50,0x1418c9ef0,0x1418d2e30",
@@ -4882,6 +5008,12 @@
    "offset": "0x33e3770",
    "kind": "global",
    "layout_key": "0x3703a90"
+  },
+  "debug.console_flags": {
+   "verdict": "not_applicable",
+   "evidence": "this id exists only on macho images",
+   "kind": "global",
+   "layout_key": "0x3717c28"
   },
   "define.production.max_efficiency": {
    "value": "0x1433e7394",
@@ -9315,6 +9447,16 @@
    "ids": 5,
    "not_pinned": []
   },
+  "command-class:CSetPreferredTacticCommand": {
+   "supported": true,
+   "ids": 5,
+   "not_pinned": []
+  },
+  "command-class:CSetScorchedStateCommand": {
+   "supported": true,
+   "ids": 5,
+   "not_pinned": []
+  },
   "command-class:CSetStateOverrideOccupationPolicyCommand": {
    "supported": true,
    "ids": 5,
@@ -9875,6 +10017,11 @@
    "ids": 8,
    "not_pinned": []
   },
+  "command:typed_land.leader_tactic": {
+   "supported": true,
+   "ids": 8,
+   "not_pinned": []
+  },
   "command:units.army_group_new": {
    "supported": false,
    "ids": 9,
@@ -10060,6 +10207,11 @@
    "not_pinned": []
   },
   "launch/macos/intelligence.rs": {
+   "supported": true,
+   "ids": 1,
+   "not_pinned": []
+  },
+  "launch/macos/invasion_gates.rs": {
    "supported": true,
    "ids": 1,
    "not_pinned": []

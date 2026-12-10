@@ -211,6 +211,13 @@ int main(int argc, char **argv) {
         else if (!strcmp(argv[a], "pend_from_off")) got = t.st2.events.pend_from_off; /* bridge c9 */
         else if (!strcmp(argv[a], "win_recipient_off")) got = t.st2.events.win_recipient_off; /* bridge c9 */
         /* bridge c9 slice 2: the focus's "can start" taken apart (focus_facts) */
+        /* seat T3, 10 Dec: the typed_land read-backs (land_facts) */
+        else if (!strcmp(argv[a], "land_ok")) { got = ((uint64_t)t.st2.land.scorched_ok << 12) | ((uint64_t)t.st2.land.tactic_ok << 8) |
+                                                       ((uint64_t)t.st2.land.leader_ok << 4) | (uint64_t)t.st2.land.db_ok;
+                                                 fprintf(stderr, "land: %s\n", t.st2.land.evidence); }
+        else if (!strcmp(argv[a], "land_offs")) got = ((uint64_t)t.st2.land.sc_data_off << 48) | ((uint64_t)t.st2.land.tactic_off << 32) |
+                                                     ((uint64_t)t.st2.land.leader_tactic_off << 16) | t.st2.land.name_off;
+        else if (!strcmp(argv[a], "land_db")) got = t.st2.land.db_glob;
         else if (!strcmp(argv[a], "army_ok")) { got = (uint64_t)t.st2.army.ok; fprintf(stderr, "army: %s\n", t.st2.army.evidence); }
         else if (!strcmp(argv[a], "army_scan")) /* strength, organisation, stats, army pointer (one byte apart each: 16 bits) */
             got = ((uint64_t)t.st2.army.str_off << 48) | ((uint64_t)t.st2.army.org_off << 32) | ((uint64_t)t.st2.army.stats_off << 16) | t.st2.army.group_off;

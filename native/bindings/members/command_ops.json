@@ -1046,6 +1046,18 @@
    }
   },
   {
+   "op": "typed_land.leader_tactic",
+   "class": "CSetArmyLeaderPreferredTacticCommand",
+   "resolver": {
+    "nth": 0,
+    "typed": true,
+    "target": "11CArmyLeader"
+   },
+   "owner": {
+    "size_max": 64
+   }
+  },
+  {
    "op": "units.army_group_new",
    "class": "CArmyGroupCommand",
    "ctor": {

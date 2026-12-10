@@ -55,6 +55,9 @@ typedef struct {
     /* naval dominance in the listed strategic regions (objs: hex addresses, 1..64) for the player, by the region
      * tooltip's own functions: the player side's and the enemy side's dominance and the player's record */
     int (*dominance)(const char *objs, char *out, size_t n);
+    /* seat T3, 10 Dec: a typed_land read-back (core/landspec.h) on the player's own objects: the scorched states, the
+     * country's and generals' preferred tactics, the tactic list by name; nothing written, nothing posted */
+    int (*land_read)(const char *cmd, const char *objs, char *out, size_t n);
 } ipc_backend;
 
 #define IPC_MAX_FAMILIES 48 /* engineer 159: 35 families with railway */
