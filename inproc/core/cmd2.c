@@ -256,6 +256,50 @@ const cmd_spec CMD2_SPECS[] = {
      "N6NRaids13CRaidInstanceE", 1, {{"raid", 0x24, FK_REF, 0, 0x4aef, 0}}, OBJ2_NONE, 0},
     {"raids", "raids.cancel", "N6NRaids4NNet18CCancelRaidCommandE", 0x30, BUILD_FIELDS, CTOR_NONE, 0, 0x24,
      "N6NRaids13CRaidInstanceE", 1, {{"raid", 0x24, FK_REF, 0, 0x4aef, 0}}, OBJ2_NONE, 0},
+    /* seat T (10 Dec): the rest of a raid instance's own buttons, the same instance command template
+     * (NRaids::NNet::CRaidInstanceCommand<T>: 0x30, the instance handle +0x24 / 0x4aef, the shared auth slot), each with
+     * ONE scalar +0x2c read from its serializer and "can do" on 1.20.1.0 (static, not live):
+     *   risk: CSetRaidRiskLevelCommand, i32 0x4afc (the risk level the planning view's slider sets; "can do": the
+     *         instance is not launched yet (state < 4));
+     *   auto_launch: CSetRaidAutoLaunchOption, i32 0x286c, factory default 3; "can do" refuses a value >= 5
+     *         ("invalid auto launch option");
+     *   auto_complete: CSetRaidAutoComplete, byte 0x2888. */
+    {"raids", "raids.risk", "N6NRaids4NNet24CSetRaidRiskLevelCommandE", 0x30, BUILD_FIELDS, CTOR_NONE, 0, 0x24,
+     "N6NRaids13CRaidInstanceE", 2, {{"raid", 0x24, FK_REF, 0, 0x4aef, 0}, {"risk", 0x2c, FK_I32, 0, 0x4afc, 0, 1}}, OBJ2_NONE, 0},
+    {"raids", "raids.auto_launch", "N6NRaids4NNet24CSetRaidAutoLaunchOptionE", 0x30, BUILD_FIELDS, CTOR_NONE, 0, 0x24,
+     "N6NRaids13CRaidInstanceE", 2, {{"raid", 0x24, FK_REF, 0, 0x4aef, 0}, {"option", 0x2c, FK_I32, 0, 0x286c, 3, 1}}, OBJ2_NONE, 0},
+    {"raids", "raids.auto_complete", "N6NRaids4NNet20CSetRaidAutoCompleteE", 0x30, BUILD_FIELDS, CTOR_NONE, 0, 0x24,
+     "N6NRaids13CRaidInstanceE", 2, {{"raid", 0x24, FK_REF, 0, 0x4aef, 0}, {"enable", 0x2c, FK_U8, 0, 0x2888, 0, 1}}, OBJ2_NONE, 0},
+    /* ---- typed (seat T, 10 Dec; 1.20.1.0 static analysis, each row's writer, "can do" and execution read): the base
+     * game's settings that had no tool, one family so one live scenario turns them on together.
+     * cohesion: CSetOrderGroupCohesionTypeCommand 12189 (0x30): an own army or army group +0x24 (0x3f), the cohesion
+     *   index +0x2c (0xe1); "can do": the group resolves; execution: group +0x1a0 = index (and every child group of an
+     *   army group). The index is the position in NMilitary.PLAN_COHESION_WEIGHTS (flexible, balanced, rigid, immobile).
+     * (CSetCarrierStickyMissionAreaCommand 13713, a carrier's air base +0x24 / sticky byte +0x2c, is NOT a row: its owner
+     *   getter reads the carrier ship behind the base, a shape the authorisation scan does not prove yet.)
+     * line_convert: CSetProductionLineConvertCommand 14301 (0x30): an own production line +0x24 (0x2fb3), convert byte
+     *   +0x2c (0x2888): the line's "convert existing equipment" toggle.
+     * fleet_home: CSetFleetHomeBaseCommand 16738 (0x38): an own fleet +0x24 (0x3b34), the naval base's province +0x2c
+     *   (0x31f6), +0x30 (0x14d) also send the fleet's task forces there; execution: the province's naval base becomes
+     *   the fleet's home base.
+     * raid_priority: CSetCountryRaidsPriorityCommand 16737 (0x30): tag +0x24 (0x289a), priority +0x28 (0x8d); "can do":
+     *   tag > 0 and priority < 3; execution: the country's raid record +0x60 = priority. Object: the own CCountry.
+     * ground_crews: CMoreGroundCrewsCommand 14785 (0x30): tag +0x24 (0x289a), strategic region id +0x28 (0x2a4b), add 1 /
+     *   cancel 0 +0x2c (0x2c1): the air panel's "More Ground Crews" (AIR_MORE_GROUND_CREWS: command power for an
+     *   efficiency boost in a strategic region); "can do": country +0x444 > 0, a valid region (gs strategic regions
+     *   +0x2a8/+0x2b4), enough command power to add (+0x1b0 against the cost), a change from the region's current
+     *   setting. Object: the own CCountry. */
+    {"typed", "typed.cohesion", "CSetOrderGroupCohesionTypeCommand", 0x30, BUILD_FIELDS, CTOR_NONE, 0, 0x24,
+     "12COrdersGroup", 2, {{"group", 0x24, FK_REF, 0, 0x3f, 0}, {"cohesion", 0x2c, FK_I32, 0, 0xe1, 0, 1}}, OBJ2_NONE, 0},
+    {"typed", "typed.line_convert", "CSetProductionLineConvertCommand", 0x30, BUILD_FIELDS, CTOR_NONE, 0, 0x24,
+     "24CEquipmentProductionLine", 2, {{"line", 0x24, FK_REF, 0, 0x2fb3, 0}, {"convert", 0x2c, FK_U8, 0, 0x2888, 0, 1}}, OBJ2_NONE, 0},
+    {"typed", "typed.fleet_home", "CSetFleetHomeBaseCommand", 0x38, BUILD_FIELDS, CTOR_NONE, 0, 0x24,
+     "6CFleet", 3, {{"fleet", 0x24, FK_REF, 0, 0x3b34, 0}, {"province", 0x2c, FK_I32, 0, 0x31f6, 0, 1}, {"move", 0x30, FK_U8, 0, 0x14d, 0, 2}}, OBJ2_NONE, 0},
+    {"typed", "typed.raid_priority", "CSetCountryRaidsPriorityCommand", 0x30, BUILD_FIELDS, CTOR_NONE, 0, 0x24, "8CCountry", 2,
+     {{"tag", 0x24, FK_TAG, 0, 0x289a, 0}, {"priority", 0x28, FK_I32, 0, 0x8d, 0, 1}}, OBJ2_NONE, 0, AUTH_TAG_PTR, "8CCountry"},
+    {"typed", "typed.ground_crews", "CMoreGroundCrewsCommand", 0x30, BUILD_FIELDS, CTOR_NONE, 0, 0x24, "8CCountry", 3,
+     {{"tag", 0x24, FK_TAG, 0, 0x289a, 0}, {"region", 0x28, FK_I32, 0, 0x2a4b, 0, 1}, {"add", 0x2c, FK_U8, 0, 0x2c1, 0, 2}},
+     OBJ2_NONE, 0, AUTH_TAG_PTR, "8CCountry"},
     /* ---- holds (engineer 79, 24 Nov): the AREA DEFENCE order, as the battle-plan map tool posts it. Read from 1.20.0.0
      * and 1.19.4.1 (identical layout and code). The area button only arms the tool; each left click on a state posts
      * EditAreaDefenseState(group, order id, the state's id, settings) through the tool's own constructor (1.20 0x10094a330,
@@ -2058,6 +2102,30 @@ int scan_stage2(const scan_image *im, const post_layout *pl, uint64_t gs_global,
     scan_training_facts(im, stage2_find(t, "training.add_lines"), &t->diplo, &t->train); /* engineer 82 */
     scan_mio_facts(im, t, &t->mio); /* engineer 84 */
     scan_focus_facts(im, stage2_find(t, "picks.focus"), &t->focus); /* bridge c9 slice 2 */
+    { /* seat T, 10 Dec: the own raid instances (core/raids.c), from the three raid setting commands */
+        const cmd_type *rk = stage2_find(t, "raids.risk"), *al = stage2_find(t, "raids.auto_launch"), *ac = stage2_find(t, "raids.auto_complete");
+        uint64_t re = 0, ae = 0, ce = 0;
+        if (rk && (rk->conf & C_FACTORY)) scan_q(im, rk->vtable + 0x58, &re);
+        if (al && (al->conf & C_FACTORY)) scan_q(im, al->vtable + 0x58, &ae);
+        if (ac && (ac->conf & C_FACTORY)) scan_q(im, ac->vtable + 0x58, &ce);
+        scan_raid_facts(im, re, ae, ce, rk && (rk->conf & C_FACTORY) ? rk->valid_fn : 0, &t->raids);
+        if (t->raids.ok && t->raids.tok2str != t->mio.tok2str) { t->raids.ok = 0; strncat(t->raids.evidence, "; tok2str differs from the organisations'", sizeof t->raids.evidence - strlen(t->raids.evidence) - 1); }
+        /* the raid priority read-back: the priority command's execution stores its payload into the country's raid record */
+        const cmd_type *rp = stage2_find(t, "typed.raid_priority");
+        uint64_t pe = 0; const uint8_t *pc = NULL; int w = 0;
+        if (rp && (rp->conf & C_FACTORY) && scan_q(im, rp->vtable + 0x58, &pe) && (pc = scan_ptr(im, pe, 0x180)) &&
+            typed_store_after_load(pc, 0x180, 0x28, &t->raids.prio_off, &w) && w == 4) {}
+        else t->raids.prio_off = 0;
+    }
+    { /* seat T, 10 Dec: the typed family's read-backs, each from its own command's execution (core/typed.c) */
+        static const char *const ops[] = {"typed.cohesion", "typed.line_convert"};
+        static const uint32_t pay[] = {0x2c, 0x2c};
+        uint64_t ex[2] = {0, 0};
+        for (int i = 0; i < 2; i++) { const cmd_type *ct = stage2_find(t, ops[i]); if (ct && (ct->conf & C_FACTORY)) scan_q(im, ct->vtable + 0x58, &ex[i]); }
+        scan_typed_facts(im, ops, ex, pay, 2, &t->typed);
+        const cmd_type *gc = stage2_find(t, "typed.ground_crews");
+        if (gc && (gc->conf & C_FACTORY)) scan_crews_facts(im, gc->valid_fn, &t->typed.crews);
+    }
     on -= scan_trait_db(im, pl, (cmd_type *)stage2_find(t, "leader.learn_trait"), t); /* engineer 127 */
     on -= scan_faction_goals(im, pl, (cmd_type *)stage2_find(t, "faction.goal"), t); /* engineer 131 */
     on -= scan_cfocus_db(im, pl, (cmd_type *)stage2_find(t, "cfocus.set"), t); /* engineer 133 */
