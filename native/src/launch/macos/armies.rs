@@ -3402,6 +3402,27 @@ pub(super) fn partial_front(
     )
 }
 
+/// F61 (pure; 1.20.1 binary-read): an army's area defence takes back every division of the army once a game day.
+/// The order's update 0x1009079d0 runs, at the hour when (game hour % 24) == (order id % 24), 0x1008fc570(group,
+/// order, 1), which collects each member of the army (group +0x50, count +0x5c) not already on that order (other
+/// orders included) and assigns them with a COrderAssignCommand built in place (0x1009325f0, check 0x100933cf0, exec
+/// 0x1009329a0, which takes them off their other orders). An army group's area defence takes only members on no
+/// order. So a division of an army under an area defence does not stay off it: unassigned or on another order of the
+/// same army, it is back within a game day. Null when the plan holds no area defence.
+pub(super) fn area_defence_retake(plan: &Value, except: Option<i64>) -> Value {
+    plan.as_array()
+        .into_iter()
+        .flatten()
+        .find(|r| r["kind"] == "area_defense" && r["id"].as_i64() != except)
+        .and_then(|r| r["id"].as_i64())
+        .map_or(Value::Null, |id| {
+            json!({"order": id, "within_game_hours": 24, "at_hour_of_day": id % 24,
+                "why": "an army's area defence takes every division of the army back once a game day (the order's own daily update)",
+                "alternative": {"tool": "hoi4_army_detach",
+                    "why": "a division in another army is not the area defence's: detach the divisions into an army of their own, then give that army the front or area defence"}})
+        })
+}
+
 pub(super) fn army_group_refusal(
     group: &str,
     why: &str,
@@ -6673,6 +6694,15 @@ mod tests {
         assert_eq!(ok, Some(false));
         assert_eq!(d["extra"], json!(["c", "d"]));
         assert_eq!(d["old_orders_gone"], json!([40]));
+        // F61: an army under an area defence gets its divisions taken back within a game day
+        let plan = json!([{"id": 40, "kind": "area_defense"}, {"id": 67, "kind": "front"}]);
+        assert_eq!(area_defence_retake(&plan, None)["order"], 40);
+        assert_eq!(area_defence_retake(&plan, None)["at_hour_of_day"], 16);
+        assert_eq!(area_defence_retake(&plan, Some(40)), Value::Null);
+        assert_eq!(
+            area_defence_retake(&json!([{"id": 66, "kind": "front"}]), None),
+            Value::Null
+        );
         let bare = army_group_refusal("AG", "group_without_front", &[], &[], &BTreeMap::new());
         assert_eq!(bare.data.unwrap()["why"], "group_without_front");
         // round 24: a split-0 group front posts; split 1 only is refused (F56); none is refused

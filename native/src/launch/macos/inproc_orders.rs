@@ -752,6 +752,56 @@ pub(super) type Piece = (u64, i32, Vec<i32>);
 /// Luxembourg borders read back as the 8 on the Dutch one), so a line over several borders needs one root per
 /// section. Returns (front, section, the line's provinces in it) in the line's order of first appearance, and the
 /// provinces no section holds. A province two sections hold goes to the lower section id.
+/// F62: the provinces of section `sec` of front `front` in the game's own order (the section's list +0x30, as the
+/// module's fronts read gives it).
+pub(super) fn section_provinces(fronts: &Value, front: u64, sec: i32) -> Vec<i32> {
+    fronts["fronts"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|f| {
+            f["front"]
+                .as_str()
+                .and_then(|a| u64::from_str_radix(a.trim_start_matches("0x"), 16).ok())
+                == Some(front)
+        })
+        .flat_map(|f| f["sections"].as_array().into_iter().flatten())
+        .filter(|s| s["id"].as_i64() == Some(i64::from(sec)))
+        .flat_map(|s| s["provinces"].as_array().into_iter().flatten())
+        .filter_map(|p| p.as_i64().map(|p| p as i32))
+        .collect()
+}
+
+/// F62 (pure, 1.20.1 binary-read): a plan root's span in its section as NewRoot's [from, to] (0..100000). The root
+/// stores them at +0x238/+0x240 (0x100908d80) and 0x100b07b60 maps each to the province index (count - 1) x
+/// fraction of the section's list (+0x30, count +0x3c), converted from fixed point; the piece's first and last index
+/// in that list are sent rounded up so either rounding lands on them. A piece not in the list keeps the whole section.
+pub(super) fn section_range(section: &[i32], piece: &[i32]) -> (i64, i64) {
+    let at: Vec<usize> = piece
+        .iter()
+        .filter_map(|p| section.iter().position(|q| q == p))
+        .collect();
+    let (Some(lo), Some(hi)) = (at.iter().min(), at.iter().max()) else {
+        return (0, 100_000);
+    };
+    let n = section.len();
+    if n < 2 {
+        return (0, 100_000);
+    }
+    let f = |i: usize| ((i as i64 * 100_000 + (n as i64 - 2)) / (n as i64 - 1)).min(100_000);
+    let (a, b) = (f(*lo), f(*hi));
+    if a < b {
+        (a, b)
+    } else {
+        // one province: the narrowest span that still holds it ([a, a + 1]; at the section's end [a - 1, a])
+        if a < 100_000 {
+            (a, a + 1)
+        } else {
+            (a - 1, a)
+        }
+    }
+}
+
 pub(super) fn section_pieces(fronts: &Value, line: &[i32]) -> (Vec<Piece>, Vec<i32>) {
     let mut holder: BTreeMap<i32, (i32, u64)> = BTreeMap::new();
     for f in fronts["fronts"].as_array().into_iter().flatten() {
@@ -834,6 +884,36 @@ mod tests {
             "a piece the root already holds is dropped; one it holds only in part keeps its root"
         );
         assert!(pieces_off_roots(vec![(0x100, 4, vec![9575])], &roots).is_empty());
+    }
+
+    #[test]
+    fn a_root_spans_the_stated_piece_of_its_section() {
+        // F62 (w27b): the border with 61 is provinces 11444, 3207 of an 11-province section
+        let sec = [
+            349, 3312, 11444, 3207, 375, 11359, 9238, 9264, 6298, 9320, 11331,
+        ];
+        let (a, b) = section_range(&sec, &[11444, 3207]);
+        assert_eq!((a, b), (20_000, 30_000));
+        // the game's mapping (count - 1) x fraction lands on indices 2 and 3 whether it floors or rounds
+        let idx = |f: i64| (10 * f) as f64 / 100_000.0;
+        assert_eq!(idx(a).floor() as usize, 2);
+        assert_eq!(idx(b).round() as usize, 3);
+        // uneven division: index 1 of 7 (1/6 = 16666.67): sent 16667 floors to 1
+        let s7 = [1, 2, 3, 4, 5, 6, 7];
+        let (a, b) = section_range(&s7, &[2, 5]);
+        assert_eq!((a, b), (16_667, 66_667));
+        assert_eq!((6 * a) / 100_000, 1);
+        assert_eq!((6 * b) / 100_000, 4);
+        // the whole section, a piece not in it, a one-province piece
+        assert_eq!(section_range(&s7, &[1, 7]), (0, 100_000));
+        assert_eq!(section_range(&s7, &[99]), (0, 100_000));
+        let one = section_range(&s7, &[4]);
+        assert_eq!(one, (50_000, 50_001));
+        assert_eq!(((6 * one.0) / 100_000, (6 * one.1) / 100_000), (3, 3));
+        let fronts =
+            json!({"fronts": [{"front": "0x10", "sections": [{"id": 4, "provinces": [5, 6]}]}]});
+        assert_eq!(section_provinces(&fronts, 0x10, 4), vec![5, 6]);
+        assert!(section_provinces(&fronts, 0x10, 5).is_empty());
     }
 
     #[test]
