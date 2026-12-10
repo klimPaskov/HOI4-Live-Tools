@@ -734,7 +734,7 @@ Launch environment for every launcher (Python `hoi4_launch` and the native Linux
   - The `hoi4_diplomacy` view of a country whose state name differs from the
     country name did not open Find.
   - The console did not open over an open sea-region panel or over a total
-    conversion's custom interface (ZIN). Pressing the console key by hand worked.
+    conversion mod's custom interface. Pressing the console key by hand worked.
   - Custom country-select screens stop `hoi4_new_game` at Select Country.
   - With `-debug`, a MAP_ERROR opens error.log in Notepad and an OK dialog over
     the main menu, and `hoi4_launch` waits for the menu until its timeout.
