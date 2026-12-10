@@ -398,6 +398,10 @@ fn side_json(side: &Side, role: &str, hours: i32, rows: bool) -> Value {
         "hours_until_broken": if rate > 0.0 { Some(round(org_now / rate, 1)) } else { None },
         "reserve_templates": templates,
     });
+    // live round 20 item 3: every engaged and reserve division id, whatever `divisions` asks (the executor counts how
+    // many of a strike's divisions are in the battle; reserve_divisions is cut to 12)
+    v["engaged_ids"] = json!(side.engaged.iter().map(|d| &d.id).collect::<Vec<_>>());
+    v["reserve_ids"] = json!(side.reserve.iter().map(|d| &d.id).collect::<Vec<_>>());
     if rows {
         v["engaged_divisions"] = side.engaged.iter().map(row).collect();
         v["reserve_divisions"] = side.reserve.iter().take(12).map(row).collect();
