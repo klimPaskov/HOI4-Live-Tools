@@ -167,6 +167,50 @@ pub(super) fn lookup(dir: &Path, keys: &[&str]) -> HashMap<String, String> {
         .collect()
 }
 
+/// The cleaned English text of every key in `keys`, in one pass over every localisation file
+/// (subfolders such as `replace` included; a later `replace` entry wins, as in the game). For
+/// many keys at once (the interface search), where `lookup` would scan once per key.
+pub(super) fn table(
+    dir: &Path,
+    keys: &std::collections::HashSet<String>,
+) -> HashMap<String, String> {
+    fn walk(dir: &Path, out: &mut Vec<std::path::PathBuf>, depth: u32) {
+        let Ok(entries) = std::fs::read_dir(dir) else {
+            return;
+        };
+        for e in entries.flatten() {
+            let p = e.path();
+            if p.is_dir() && depth < 3 {
+                walk(&p, out, depth + 1);
+            } else if p.extension().and_then(|x| x.to_str()) == Some("yml") {
+                out.push(p);
+            }
+        }
+    }
+    let mut files = Vec::new();
+    walk(&dir.join("localisation/english"), &mut files, 0);
+    files.sort();
+    let mut out = HashMap::new();
+    for path in files {
+        let replace = path.components().any(|c| c.as_os_str() == "replace");
+        let Ok(text) = std::fs::read_to_string(&path) else {
+            continue;
+        };
+        for line in text.lines() {
+            if let Some((k, v)) = parse_raw(line) {
+                if keys.contains(&k) {
+                    if replace {
+                        out.insert(k, clean(&v));
+                    } else {
+                        out.entry(k).or_insert_with(|| clean(&v));
+                    }
+                }
+            }
+        }
+    }
+    out
+}
+
 /// Case and punctuation insensitive comparison of an on-screen text with an
 /// expected display name.
 pub(super) fn same(a: &str, b: &str) -> bool {

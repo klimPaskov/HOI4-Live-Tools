@@ -45,7 +45,10 @@ strategy knowledge base and does not copy them.
 
 Missing tools and reliability defects are tracked in
 [PLAYBOOK_TOOL_GAPS](../../docs/dev/PLAYBOOK_TOOL_GAPS.md). Where a playbook rule needs a
-tool that does not exist, hand back with the exact gap; never improvise raw input.
+tool that does not exist (a mod's mechanic, a new DLC, a base mechanic not typed yet), follow the
+[learning workflow](references/learning-workflow.md): find it in the interface files, act on a
+widget or a map target by id with a verify read, keep it as a skill. Never improvise raw input
+(screen coordinates, console); when the workflow cannot prove it, hand back with the exact gap.
 
 ## Non-negotiable campaign boundary
 

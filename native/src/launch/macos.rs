@@ -121,6 +121,7 @@ mod live_reads_navalair;
 mod loc;
 mod mapdata;
 mod mapmode;
+mod maptarget;
 mod menu_guard;
 mod mgmt;
 mod mio_act;

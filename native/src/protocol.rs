@@ -1988,6 +1988,21 @@ impl Server {
                         crate::fair_guard::check(name, args, &run, facts.as_deref())?;
                     }
                 }
+                // seat G 10 Dec: an interface input with `verify` is proved from the game: each probe's read
+                // before and after goes through this server (the visibility rule applies to it), the
+                // adapter gets the input without `verify`, the receipt is Verified or Diverged
+                if name == "hoi4_ui_act" && args.get("verify").is_some() {
+                    let listed = commands.tools();
+                    let is_read = |tool: &str| {
+                        listed.iter().any(|t| {
+                            t["name"] == tool
+                                && t["inputSchema"]["properties"].get("lease_token").is_none()
+                        })
+                    };
+                    let read = |tool: &str, a: &Value| self.call(tool, a, Some(commands));
+                    let act = |a: &Value| commands.call(process.as_ref(), name, a);
+                    return crate::learn::verify::act_verified(args, &is_read, &read, &act);
+                }
                 // review 1210 finding 6: a skill's steps go through this server, never straight to the adapter
                 if name == "hoi4_skill_run" {
                     let step = |tool: &str, a: &Value| self.call(tool, a, Some(commands));
