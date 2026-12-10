@@ -1,0 +1,1153 @@
+{
+"source": "a live run's issues.jsonl (open at the end; overdue as logged)",
+"rows": [
+{
+"key": "front_without_divisions:Panzergruppe Nord",
+"severity": "high",
+"date": "1940.09.01.01",
+"text": "army Panzergruppe Nord has a front on states [88, 90, 87, 86, 66, 71, 70, 75, 72",
+"overdue": true
+},
+{
+"key": "front_without_divisions:Armee Wei\u00dfrussland",
+"severity": "high",
+"date": "1940.09.01.01",
+"text": "army Armee Wei\u00dfrussland has a front on states [88, 90, 87, 86, 66, 71, 70, 75, 7",
+"overdue": true
+},
+{
+"key": "army_outside_group_front:Armee Wei\u00dfrussland",
+"severity": "high",
+"date": "1940.09.01.01",
+"text": "army Armee Wei\u00dfrussland (18 divisions) stands in Army Group 3 with an order of i",
+"overdue": true
+},
+{
+"key": "front_without_divisions:Army 8",
+"severity": "high",
+"date": "1940.09.01.01",
+"text": "army Army 8 has a front on states [54] with no divisions assigned",
+"overdue": true
+},
+{
+"key": "army_outside_group_front:Armee Mitte",
+"severity": "high",
+"date": "1940.09.01.01",
+"text": "army Armee Mitte (6 divisions) stands in Army Group 5 with an order of its own (",
+"overdue": true
+},
+{
+"key": "province_overstacked:478",
+"severity": "high",
+"date": "1940.09.01.01",
+"text": "province 478 (state 64): 11 divisions draw 11.7 supply where the province gives ",
+"overdue": true
+},
+{
+"key": "province_overstacked:9535",
+"severity": "high",
+"date": "1940.09.01.01",
+"text": "province 9535 (state 65): 8 divisions draw 6.9 supply where the province gives 0",
+"overdue": true
+},
+{
+"key": "province_overstacked:11414",
+"severity": "high",
+"date": "1940.09.01.01",
+"text": "province 11414 (state 69): 6 divisions draw 6.1 supply where the province gives ",
+"overdue": true
+},
+{
+"key": "own_state_enemy_held:5",
+"severity": "high",
+"date": "1940.09.01.01",
+"text": "own state Ermland-Masuren is held by ENG",
+"overdue": true
+},
+{
+"key": "own_state_enemy_held:51",
+"severity": "high",
+"date": "1940.09.01.01",
+"text": "own state Rhineland is held by BEL",
+"overdue": true
+},
+{
+"key": "own_state_enemy_held:55",
+"severity": "high",
+"date": "1940.09.01.01",
+"text": "own state Hessen is held by HOL",
+"overdue": true
+},
+{
+"key": "own_state_enemy_held:56",
+"severity": "high",
+"date": "1940.09.01.01",
+"text": "own state Weser-Ems is held by ENG",
+"overdue": true
+},
+{
+"key": "own_state_enemy_held:57",
+"severity": "high",
+"date": "1940.09.01.01",
+"text": "own state Westfalen is held by HOL",
+"overdue": true
+},
+{
+"key": "own_state_enemy_held:58",
+"severity": "high",
+"date": "1940.09.01.01",
+"text": "own state Holstein is held by POL",
+"overdue": true
+},
+{
+"key": "own_state_enemy_held:61",
+"severity": "high",
+"date": "1940.09.01.01",
+"text": "own state Mecklenburg is held by POL",
+"overdue": true
+},
+{
+"key": "own_state_enemy_held:62",
+"severity": "high",
+"date": "1940.09.01.01",
+"text": "own state Vorpommern is held by POL",
+"overdue": true
+},
+{
+"key": "own_state_enemy_held:63",
+"severity": "high",
+"date": "1940.09.01.01",
+"text": "own state Hinterpommern is held by POL",
+"overdue": true
+},
+{
+"key": "own_state_enemy_held:64",
+"severity": "high",
+"date": "1940.09.01.01",
+"text": "own state Brandenburg is held by POL",
+"overdue": true
+},
+{
+"key": "own_state_enemy_held:65",
+"severity": "high",
+"date": "1940.09.01.01",
+"text": "own state Sachsen is held by POL",
+"overdue": true
+},
+{
+"key": "own_state_enemy_held:66",
+"severity": "high",
+"date": "1940.09.01.01",
+"text": "own state Lower Silesia is held by POL",
+"overdue": true
+},
+{
+"key": "own_state_enemy_held:67",
+"severity": "high",
+"date": "1940.09.01.01",
+"text": "own state Upper Silesia is held by POL",
+"overdue": true
+},
+{
+"key": "own_state_enemy_held:68",
+"severity": "high",
+"date": "1940.09.01.01",
+"text": "own state Ostmark is held by POL",
+"overdue": true
+},
+{
+"key": "own_state_enemy_held:69",
+"severity": "high",
+"date": "1940.09.01.01",
+"text": "own state North Sudetenland is held by POL",
+"overdue": true
+},
+{
+"key": "own_state_enemy_held:75",
+"severity": "high",
+"date": "1940.09.01.01",
+"text": "own state Moravia is held by POL",
+"overdue": true
+},
+{
+"key": "own_state_enemy_held:188",
+"severity": "high",
+"date": "1940.09.01.01",
+"text": "own state Memel is held by FRA",
+"overdue": true
+},
+{
+"key": "own_state_enemy_held:763",
+"severity": "high",
+"date": "1940.09.01.01",
+"text": "own state K\u00f6nigsberg is held by FRA",
+"overdue": true
+},
+{
+"key": "own_state_enemy_held:909",
+"severity": "high",
+"date": "1940.09.01.01",
+"text": "own state Schleswig is held by POL",
+"overdue": true
+},
+{
+"key": "equipment_depleting:artillery_equipment",
+"severity": "medium",
+"date": "1940.09.01.01",
+"text": "artillery_equipment stockpile runs out in 0 days at a rate not read",
+"overdue": false
+},
+{
+"key": "equipment_short:medium_tank_chassis",
+"severity": "medium",
+"date": "1940.09.01.01",
+"text": "divisions lack 267 medium_tank_chassis with an empty stockpile; its its line(s) ",
+"overdue": true
+},
+{
+"key": "equipment_depleting:support_equipment",
+"severity": "medium",
+"date": "1940.09.01.01",
+"text": "support_equipment stockpile runs out in 0 days at a rate not read",
+"overdue": false
+},
+{
+"key": "resistance_above_target",
+"severity": "medium",
+"date": "1940.09.01.01",
+"text": "resistance above its target in 1 occupied state(s) (Ostmark 21/20): garrisons or",
+"overdue": false
+},
+{
+"key": "game_alert:deployment_ready:deployment_ready",
+"severity": "low",
+"date": "1940.09.01.01",
+"text": "the game flags deployment_ready: divisions finished training wait to deploy: the",
+"overdue": false
+},
+{
+"key": "game_alert:unfulfilled_import_requests:unfulfilled_import_requests",
+"severity": "low",
+"date": "1940.09.01.01",
+"text": "the game flags unfulfilled_import_requests: an import request is not filled: hoi",
+"overdue": false
+},
+{
+"key": "game_alert:outdated_equipment_in_production:outdated_equipment_in_production",
+"severity": "low",
+"date": "1940.09.01.01",
+"text": "the game flags outdated_equipment_in_production: a line makes an older model tha",
+"overdue": false
+},
+{
+"key": "game_alert:decisions_available:decisions_available",
+"severity": "low",
+"date": "1940.09.01.01",
+"text": "the game flags decisions_available: decisions can be taken: hoi4_decisions_list",
+"overdue": false
+},
+{
+"key": "game_alert:no_crypto_is_being_decrypted:no_crypto_is_being_decrypted",
+"severity": "low",
+"date": "1940.09.01.01",
+"text": "the game flags no_crypto_is_being_decrypted: no enemy cipher is being decrypted:",
+"overdue": false
+},
+{
+"key": "game_alert:doctrines_available:doctrines_available",
+"severity": "low",
+"date": "1940.09.01.01",
+"text": "the game flags doctrines_available: a doctrine can be unlocked: hoi4_doctrines",
+"overdue": true
+},
+{
+"key": "game_alert:modify_officer_corps:modify_officer_corps",
+"severity": "low",
+"date": "1940.09.01.01",
+"text": "the game flags modify_officer_corps: a high command or military advisor can be p",
+"overdue": false
+},
+{
+"key": "game_alert:mio_traits:mio_traits",
+"severity": "low",
+"date": "1940.09.01.01",
+"text": "the game flags mio_traits: military industrial organisation traits can be unlock",
+"overdue": false
+},
+{
+"key": "game_alert:raid_available:raid_available",
+"severity": "low",
+"date": "1940.09.01.01",
+"text": "the game flags raid_available: a raid can be planned (1.20 raids): no typed raid",
+"overdue": false
+},
+{
+"key": "game_alert:few_manpower:few_manpower",
+"severity": "low",
+"date": "1940.09.01.01",
+"text": "the game flags few_manpower: the manpower pool is low: the training lane and the",
+"overdue": false
+},
+{
+"key": "experience_unspent:army",
+"severity": "medium",
+"date": "1940.09.01.01",
+"text": "army experience 211 unspent (not growing); it can buy an officer corps spirit (t",
+"overdue": false
+},
+{
+"key": "experience_unspent:navy",
+"severity": "medium",
+"date": "1940.09.01.01",
+"text": "navy experience 25 unspent (not growing); it can buy an officer corps spirit (th",
+"overdue": false
+},
+{
+"key": "experience_unspent:air",
+"severity": "high",
+"date": "1940.09.01.01",
+"text": "air experience 500 unspent (not growing); it can buy an officer corps spirit (th",
+"overdue": false
+},
+{
+"key": "doctrine_track_complete",
+"severity": "medium",
+"date": "1940.09.01.01",
+"text": "3 doctrine track(s) past their last reward: land/infantry commandos (682 of 500)",
+"overdue": false
+},
+{
+"key": "doctrine_track_no_mastery",
+"severity": "low",
+"date": "1940.09.01.01",
+"text": "subdoctrine(s) with no mastery gained: air/heavy_aircraft air_subdoctrine_carpet",
+"overdue": false
+},
+{
+"key": "manpower_idle",
+"severity": "medium",
+"date": "1940.09.01.01",
+"text": "101,710 free manpower and no division in training (155 fielded, law service_by_r",
+"overdue": false
+},
+{
+"key": "decryption_unread",
+"severity": "medium",
+"date": "1940.09.01.01",
+"text": "decryption (cipher work per enemy) is not read on this build: whether the agency",
+"overdue": false
+},
+{
+"key": "conscription_above_need",
+"severity": "medium",
+"date": "1940.09.01.01",
+"text": "service_by_requirement costs industrial_capacity_factory -0.1, industrial_capaci",
+"overdue": false
+},
+{
+"key": "checkpoint_missed:cp_1937_end",
+"severity": "high",
+"date": "1940.09.01.01",
+"text": "checkpoint cp_1937_end (by 1937.12.31: factories:GER >= 109, tech_researched:con",
+"overdue": true
+},
+{
+"key": "checkpoint_missed:cp_1939_switch",
+"severity": "high",
+"date": "1940.09.01.01",
+"text": "checkpoint cp_1939_switch (by 1939.3.30: factories:GER >= 160) is past and not m",
+"overdue": true
+},
+{
+"key": "checkpoint_missed:cp_1939_manpower",
+"severity": "high",
+"date": "1940.09.01.01",
+"text": "checkpoint cp_1939_manpower (by 1939.6.15: factories:GER >= 163, manpower >= 150",
+"overdue": true
+},
+{
+"key": "checkpoint_missed:cp_1939_poland",
+"severity": "high",
+"date": "1940.09.01.01",
+"text": "checkpoint cp_1939_poland (by 1939.11.1: capitulated:POL, state_fully_controlled",
+"overdue": true
+},
+{
+"key": "checkpoint_missed:cp_1940_weser_den",
+"severity": "high",
+"date": "1940.09.01.01",
+"text": "checkpoint cp_1940_weser_den (by 1940.4.20: {'any': ['capitulated:DEN', {'all': ",
+"overdue": true
+},
+{
+"key": "checkpoint_missed:cp_1940_weser_oslo",
+"severity": "high",
+"date": "1940.09.01.01",
+"text": "checkpoint cp_1940_weser_oslo (by 1940.4.30: {'any': ['controls_state:110', 'con",
+"overdue": true
+},
+{
+"key": "checkpoint_missed:cp_1940_weser_nor",
+"severity": "high",
+"date": "1940.09.01.01",
+"text": "checkpoint cp_1940_weser_nor (by 1940.7.15: capitulated:NOR) is past and not met",
+"overdue": true
+},
+{
+"key": "checkpoint_missed:cp_1940_west_ready",
+"severity": "high",
+"date": "1940.09.01.01",
+"text": "checkpoint cp_1940_west_ready (by 1940.5.9: equipment_fill:Armee West Mitte >= 0",
+"overdue": true
+},
+{
+"key": "checkpoint_missed:cp_1940_lowlands",
+"severity": "high",
+"date": "1940.09.01.01",
+"text": "checkpoint cp_1940_lowlands (by 1940.5.31: capitulated:HOL, capitulated:BEL, cap",
+"overdue": true
+},
+{
+"key": "checkpoint_missed:cp_1940_06_lowc",
+"severity": "high",
+"date": "1940.09.01.01",
+"text": "checkpoint cp_1940_06_lowc (by 1940.6.30: controls_state:8, controls_state:977, ",
+"overdue": true
+},
+{
+"key": "checkpoint_missed:cp_1940_france",
+"severity": "high",
+"date": "1940.09.01.01",
+"text": "checkpoint cp_1940_france (by 1940.6.30: capitulated:FRA, capitulated:HOL, capit",
+"overdue": true
+},
+{
+"key": "checkpoint_missed:cp_1940_08_france",
+"severity": "high",
+"date": "1940.09.01.01",
+"text": "checkpoint cp_1940_08_france (by 1940.8.15: controls_state:6, controls_state:24,",
+"overdue": true
+},
+{
+"key": "checkpoint_missed:cp_e111_factories_1937_07",
+"severity": "high",
+"date": "1940.09.01.01",
+"text": "checkpoint cp_e111_factories_1937_07 (by 1937.7.1: factories:GER >= 103) is past",
+"overdue": true
+},
+{
+"key": "checkpoint_missed:cp_e111_factories_1937_10",
+"severity": "high",
+"date": "1940.09.01.01",
+"text": "checkpoint cp_e111_factories_1937_10 (by 1937.10.1: factories:GER >= 109) is pas",
+"overdue": true
+},
+{
+"key": "checkpoint_missed:cp_e111_factories_1938_01",
+"severity": "high",
+"date": "1940.09.01.01",
+"text": "checkpoint cp_e111_factories_1938_01 (by 1938.1.1: factories:GER >= 117) is past",
+"overdue": true
+},
+{
+"key": "checkpoint_missed:cp_e111_factories_1938_04",
+"severity": "high",
+"date": "1940.09.01.01",
+"text": "checkpoint cp_e111_factories_1938_04 (by 1938.4.1: factories:GER >= 136) is past",
+"overdue": true
+},
+{
+"key": "checkpoint_missed:cp_e111_factories_1938_07",
+"severity": "high",
+"date": "1940.09.01.01",
+"text": "checkpoint cp_e111_factories_1938_07 (by 1938.7.1: factories:GER >= 144) is past",
+"overdue": true
+},
+{
+"key": "checkpoint_missed:cp_e111_factories_1938_10",
+"severity": "high",
+"date": "1940.09.01.01",
+"text": "checkpoint cp_e111_factories_1938_10 (by 1938.10.1: factories:GER >= 150) is pas",
+"overdue": true
+},
+{
+"key": "checkpoint_missed:cp_e111_factories_1939_01",
+"severity": "high",
+"date": "1940.09.01.01",
+"text": "checkpoint cp_e111_factories_1939_01 (by 1939.1.1: factories:GER >= 159) is past",
+"overdue": true
+},
+{
+"key": "checkpoint_missed:cp_e111_factories_1939_04",
+"severity": "high",
+"date": "1940.09.01.01",
+"text": "checkpoint cp_e111_factories_1939_04 (by 1939.4.1: factories:GER >= 163) is past",
+"overdue": true
+},
+{
+"key": "checkpoint_missed:cp_e111_factories_1939_07",
+"severity": "high",
+"date": "1940.09.01.01",
+"text": "checkpoint cp_e111_factories_1939_07 (by 1939.7.1: factories:GER >= 176) is past",
+"overdue": true
+},
+{
+"key": "checkpoint_missed:cp_e111_factories_1939_10",
+"severity": "high",
+"date": "1940.09.01.01",
+"text": "checkpoint cp_e111_factories_1939_10 (by 1939.10.1: factories:GER >= 188) is pas",
+"overdue": true
+},
+{
+"key": "checkpoint_missed:cp_e111_factories_1940_01",
+"severity": "high",
+"date": "1940.09.01.01",
+"text": "checkpoint cp_e111_factories_1940_01 (by 1940.1.1: factories:GER >= 217) is past",
+"overdue": true
+},
+{
+"key": "checkpoint_missed:cp_e111_factories_1940_04",
+"severity": "high",
+"date": "1940.09.01.01",
+"text": "checkpoint cp_e111_factories_1940_04 (by 1940.4.1: factories:GER >= 217) is past",
+"overdue": true
+},
+{
+"key": "checkpoint_missed:cp_e111_factories_1940_07",
+"severity": "high",
+"date": "1940.09.01.01",
+"text": "checkpoint cp_e111_factories_1940_07 (by 1940.7.1: factories:GER >= 257) is past",
+"overdue": true
+},
+{
+"key": "checkpoint_missed:cp_e111_force_1939",
+"severity": "high",
+"date": "1940.09.01.01",
+"text": "checkpoint cp_e111_force_1939 (by 1939.8.15: tech_researched:basic_medium_tank_c",
+"overdue": true
+},
+{
+"key": "checkpoint_missed:cp_e124_divisions_1939",
+"severity": "high",
+"date": "1940.09.01.01",
+"text": "checkpoint cp_e124_divisions_1939 (by 1939.8.15: divisions:Infanterie-Division >",
+"overdue": true
+},
+{
+"key": "checkpoint_missed:cp_b2_q_1936_4_1",
+"severity": "high",
+"date": "1940.09.01.01",
+"text": "checkpoint cp_b2_q_1936_4_1 (by 1936.4.1: divisions:Infanterie-Division >= 46, p",
+"overdue": true
+},
+{
+"key": "checkpoint_missed:cp_b2_q_1936_7_1",
+"severity": "high",
+"date": "1940.09.01.01",
+"text": "checkpoint cp_b2_q_1936_7_1 (by 1936.7.1: divisions:Infanterie-Division >= 51, p",
+"overdue": true
+},
+{
+"key": "checkpoint_missed:cp_b2_q_1936_10_1",
+"severity": "high",
+"date": "1940.09.01.01",
+"text": "checkpoint cp_b2_q_1936_10_1 (by 1936.10.1: divisions:Infanterie-Division >= 56,",
+"overdue": true
+},
+{
+"key": "checkpoint_missed:cp_b2_q_1937_1_1",
+"severity": "high",
+"date": "1940.09.01.01",
+"text": "checkpoint cp_b2_q_1937_1_1 (by 1937.1.1: divisions:Infanterie-Division >= 61, p",
+"overdue": true
+},
+{
+"key": "checkpoint_missed:cp_b2_q_1937_4_1",
+"severity": "high",
+"date": "1940.09.01.01",
+"text": "checkpoint cp_b2_q_1937_4_1 (by 1937.4.1: divisions:Infanterie-Division >= 66, p",
+"overdue": true
+},
+{
+"key": "checkpoint_missed:cp_b2_q_1937_7_1",
+"severity": "high",
+"date": "1940.09.01.01",
+"text": "checkpoint cp_b2_q_1937_7_1 (by 1937.7.1: divisions:Infanterie-Division >= 71, p",
+"overdue": true
+},
+{
+"key": "checkpoint_missed:cp_b2_q_1937_10_1",
+"severity": "high",
+"date": "1940.09.01.01",
+"text": "checkpoint cp_b2_q_1937_10_1 (by 1937.10.1: divisions:Infanterie-Division >= 76,",
+"overdue": true
+},
+{
+"key": "checkpoint_missed:cp_b2_q_1938_1_1",
+"severity": "high",
+"date": "1940.09.01.01",
+"text": "checkpoint cp_b2_q_1938_1_1 (by 1938.1.1: divisions:Infanterie-Division >= 81, p",
+"overdue": true
+},
+{
+"key": "checkpoint_missed:cp_b2_q_1938_4_1",
+"severity": "high",
+"date": "1940.09.01.01",
+"text": "checkpoint cp_b2_q_1938_4_1 (by 1938.4.1: divisions:Infanterie-Division >= 86, p",
+"overdue": true
+},
+{
+"key": "checkpoint_missed:cp_b2_q_1938_7_1",
+"severity": "high",
+"date": "1940.09.01.01",
+"text": "checkpoint cp_b2_q_1938_7_1 (by 1938.7.1: divisions:Infanterie-Division >= 91, p",
+"overdue": true
+},
+{
+"key": "checkpoint_missed:cp_b2_q_1938_10_1",
+"severity": "high",
+"date": "1940.09.01.01",
+"text": "checkpoint cp_b2_q_1938_10_1 (by 1938.10.1: divisions:Infanterie-Division >= 96,",
+"overdue": true
+},
+{
+"key": "checkpoint_missed:cp_b2_q_1939_1_1",
+"severity": "high",
+"date": "1940.09.01.01",
+"text": "checkpoint cp_b2_q_1939_1_1 (by 1939.1.1: divisions:Infanterie-Division >= 101, ",
+"overdue": true
+},
+{
+"key": "checkpoint_missed:cp_b2_q_1939_4_1",
+"severity": "high",
+"date": "1940.09.01.01",
+"text": "checkpoint cp_b2_q_1939_4_1 (by 1939.4.1: divisions:Infanterie-Division >= 106, ",
+"overdue": true
+},
+{
+"key": "checkpoint_missed:cp_b2_q_1939_7_1",
+"severity": "high",
+"date": "1940.09.01.01",
+"text": "checkpoint cp_b2_q_1939_7_1 (by 1939.7.1: divisions:Infanterie-Division >= 110, ",
+"overdue": true
+},
+{
+"key": "force_behind_plan",
+"severity": "medium",
+"date": "1940.09.01.01",
+"text": "155 divisions fielded where the plan's force design has 337 ready by now (46%): ",
+"overdue": false
+},
+{
+"key": "duty:army_outside_group_front:Armee Pommern",
+"severity": "medium",
+"date": "1940.09.01.03",
+"text": "army Armee Pommern (18 divisions) stands in Army Group 2 with an order of its ow",
+"overdue": false
+},
+{
+"key": "duty:army_outside_group_front:Panzergruppe Nord",
+"severity": "medium",
+"date": "1940.09.01.03",
+"text": "army Panzergruppe Nord (6 divisions) stands in Army Group 5 with an order of its",
+"overdue": false
+},
+{
+"key": "duty:army_outside_group_front:Armee Wei\u00dfrussland",
+"severity": "medium",
+"date": "1940.09.01.03",
+"text": "army Armee Wei\u00dfrussland (18 divisions) stands in Army Group 3 with an order of i",
+"overdue": false
+},
+{
+"key": "duty:army_outside_group_front:Army 5",
+"severity": "medium",
+"date": "1940.09.01.03",
+"text": "army Army 5 (11 divisions) stands in Army Group 3 with an order of its own (fron",
+"overdue": false
+},
+{
+"key": "duty:army_outside_group_front:Army 8",
+"severity": "medium",
+"date": "1940.09.01.03",
+"text": "army Army 8 (5 divisions) stands in Army Group 3 with an order of its own (front",
+"overdue": false
+},
+{
+"key": "duty:army_outside_group_front:Armee S\u00fcd",
+"severity": "medium",
+"date": "1940.09.01.03",
+"text": "army Armee S\u00fcd (23 divisions) stands in Army Group 5 with an order of its own (f",
+"overdue": false
+},
+{
+"key": "duty:army_outside_group_front:Armee Mitte",
+"severity": "medium",
+"date": "1940.09.01.03",
+"text": "army Armee Mitte (6 divisions) stands in Army Group 5 with an order of its own (",
+"overdue": false
+},
+{
+"key": "duty:province_overstacked:478",
+"severity": "medium",
+"date": "1940.09.01.03",
+"text": "province 478 (state 64): 11 divisions draw 11.7 supply where the province gives ",
+"overdue": false
+},
+{
+"key": "duty:province_overstacked:9535",
+"severity": "medium",
+"date": "1940.09.01.03",
+"text": "province 9535 (state 65): 8 divisions draw 6.9 supply where the province gives 0",
+"overdue": false
+},
+{
+"key": "duty:province_overstacked:11414",
+"severity": "medium",
+"date": "1940.09.01.03",
+"text": "province 11414 (state 69): 6 divisions draw 6.1 supply where the province gives ",
+"overdue": false
+},
+{
+"key": "duty:checkpoint_missed:cp_1937_end",
+"severity": "medium",
+"date": "1940.09.01.03",
+"text": "checkpoint cp_1937_end (by 1937.12.31: factories:GER >= 109, tech_researched:con",
+"overdue": false
+},
+{
+"key": "duty:checkpoint_missed:cp_1939_switch",
+"severity": "medium",
+"date": "1940.09.01.03",
+"text": "checkpoint cp_1939_switch (by 1939.3.30: factories:GER >= 160) is past and not m",
+"overdue": false
+},
+{
+"key": "duty:checkpoint_missed:cp_1939_manpower",
+"severity": "medium",
+"date": "1940.09.01.03",
+"text": "checkpoint cp_1939_manpower (by 1939.6.15: factories:GER >= 163, manpower >= 150",
+"overdue": false
+},
+{
+"key": "duty:checkpoint_missed:cp_1939_poland",
+"severity": "medium",
+"date": "1940.09.01.03",
+"text": "checkpoint cp_1939_poland (by 1939.11.1: capitulated:POL, state_fully_controlled",
+"overdue": false
+},
+{
+"key": "duty:checkpoint_missed:cp_1940_weser_den",
+"severity": "medium",
+"date": "1940.09.01.03",
+"text": "checkpoint cp_1940_weser_den (by 1940.4.20: {'any': ['capitulated:DEN', {'all': ",
+"overdue": false
+},
+{
+"key": "duty:checkpoint_missed:cp_1940_weser_oslo",
+"severity": "medium",
+"date": "1940.09.01.03",
+"text": "checkpoint cp_1940_weser_oslo (by 1940.4.30: {'any': ['controls_state:110', 'con",
+"overdue": false
+},
+{
+"key": "duty:checkpoint_missed:cp_1940_weser_nor",
+"severity": "medium",
+"date": "1940.09.01.03",
+"text": "checkpoint cp_1940_weser_nor (by 1940.7.15: capitulated:NOR) is past and not met",
+"overdue": false
+},
+{
+"key": "duty:checkpoint_missed:cp_1940_west_ready",
+"severity": "medium",
+"date": "1940.09.01.03",
+"text": "checkpoint cp_1940_west_ready (by 1940.5.9: equipment_fill:Armee West Mitte >= 0",
+"overdue": false
+},
+{
+"key": "duty:checkpoint_missed:cp_1940_lowlands",
+"severity": "medium",
+"date": "1940.09.01.03",
+"text": "checkpoint cp_1940_lowlands (by 1940.5.31: capitulated:HOL, capitulated:BEL, cap",
+"overdue": false
+},
+{
+"key": "duty:checkpoint_missed:cp_1940_06_lowc",
+"severity": "medium",
+"date": "1940.09.01.03",
+"text": "checkpoint cp_1940_06_lowc (by 1940.6.30: controls_state:8, controls_state:977, ",
+"overdue": false
+},
+{
+"key": "duty:checkpoint_missed:cp_1940_france",
+"severity": "medium",
+"date": "1940.09.01.03",
+"text": "checkpoint cp_1940_france (by 1940.6.30: capitulated:FRA, capitulated:HOL, capit",
+"overdue": false
+},
+{
+"key": "duty:checkpoint_missed:cp_1940_08_france",
+"severity": "medium",
+"date": "1940.09.01.03",
+"text": "checkpoint cp_1940_08_france (by 1940.8.15: controls_state:6, controls_state:24,",
+"overdue": false
+},
+{
+"key": "cut",
+"severity": "medium",
+"date": "1940.09.01.03",
+"text": "cut",
+"overdue": false
+},
+{
+"key": "tool_failing:hoi4_construction_add",
+"severity": "medium",
+"date": "1940.09.01.20",
+"text": "hoi4_construction_add failed 2 times in a row with construction_target_unavailab",
+"overdue": true
+},
+{
+"key": "refusal_retried_unchanged:executor:hoi4_construction_add (refused before input)",
+"severity": "medium",
+"date": "1940.09.01.20",
+"text": "executor sent `hoi4_construction_add hoi4_construction_add (refused before input",
+"overdue": true
+},
+{
+"key": "readback_no_change:hoi4_officer_corps",
+"severity": "medium",
+"date": "1940.09.02.15",
+"text": "hoi4_officer_corps (executor) read back without the change asked (1 time(s); las",
+"overdue": true
+},
+{
+"key": "noop_call:hoi4_template_edit",
+"severity": "low",
+"date": "1940.09.02.15",
+"text": "hoi4_template_edit (executor) answered nothing_to_change: the order asked for wh",
+"overdue": true
+},
+{
+"key": "readback_no_change:hoi4_politics_choose",
+"severity": "medium",
+"date": "1940.09.03.11",
+"text": "hoi4_politics_choose (executor) read back without the change asked (1 time(s); l",
+"overdue": true
+},
+{
+"key": "invalid_arguments:hoi4_army_move:invalid_arguments",
+"severity": "medium",
+"date": "1940.09.04.07",
+"text": "hoi4_army_move refused invalid_arguments (executor, 2 in a row; last args hoi4_a",
+"overdue": true
+},
+{
+"key": "refusal_retried_unchanged:executor:hoi4_army_move (refused before input)",
+"severity": "medium",
+"date": "1940.09.04.07",
+"text": "executor sent `hoi4_army_move hoi4_army_move (refused before input)` 2 times and",
+"overdue": true
+},
+{
+"key": "tool_failing:hoi4_railway_build",
+"severity": "medium",
+"date": "1940.09.05.02",
+"text": "hoi4_railway_build failed 2 times in a row with end_not_controlled (executor)",
+"overdue": true
+},
+{
+"key": "refusal_retried_unchanged:executor:hoi4_railway_build (refused before input)",
+"severity": "medium",
+"date": "1940.09.05.02",
+"text": "executor sent `hoi4_railway_build hoi4_railway_build (refused before input)` 2 t",
+"overdue": true
+},
+{
+"key": "invalid_arguments:hoi4_politics_choose:invalid_target",
+"severity": "medium",
+"date": "1940.09.05.02",
+"text": "hoi4_politics_choose refused invalid_target (executor, 2 in a row; last args hoi",
+"overdue": true
+},
+{
+"key": "tool_failing:hoi4_officer_corps",
+"severity": "medium",
+"date": "1940.09.05.22",
+"text": "hoi4_officer_corps failed 2 times in a row with action_diverged (executor)",
+"overdue": true
+},
+{
+"key": "refusal_retried_unchanged:executor:hoi4_politics_choose (refused before input)",
+"severity": "medium",
+"date": "1940.09.05.22",
+"text": "executor sent `hoi4_politics_choose hoi4_politics_choose (refused before input)`",
+"overdue": true
+},
+{
+"key": "refusal_retried_unchanged:executor:hoi4_template_edit (refused before input)",
+"severity": "medium",
+"date": "1940.09.05.22",
+"text": "executor sent `hoi4_template_edit hoi4_template_edit (refused before input)` 2 t",
+"overdue": true
+},
+{
+"key": "duplicate_action:executor:{\"army\": \"Army 1\", \"kind\": \"army_rename\", \"name\": \"Fliegerdivision 7\"}",
+"severity": "low",
+"date": "1940.09.06.17",
+"text": "executor sent the verified order `hoi4_army_rename {\"army\": \"Army 1\", \"kind\": \"a",
+"overdue": false
+},
+{
+"key": "army_outside_group_front:Armee West S\u00fcd",
+"severity": "high",
+"date": "1940.09.08.11",
+"text": "army Armee West S\u00fcd (9 divisions) stands in Army Group 5 with an order of its ow",
+"overdue": true
+},
+{
+"key": "army_outside_group_front:Armee Nord",
+"severity": "high",
+"date": "1940.09.08.11",
+"text": "army Armee Nord (15 divisions) stands in Army Group 2 with an order of its own (",
+"overdue": true
+},
+{
+"key": "armies_idle_at_war",
+"severity": "high",
+"date": "1940.09.08.11",
+"text": "29 divisions in 2 army(ies) stand on holds away from any attack at war: Army 6 (",
+"overdue": false
+},
+{
+"key": "duty:checkpoint_missed:cp_e111_factories_1937_07",
+"severity": "medium",
+"date": "1940.09.08.11",
+"text": "checkpoint cp_e111_factories_1937_07 (by 1937.7.1: factories:GER >= 103) is past",
+"overdue": false
+},
+{
+"key": "duty:checkpoint_missed:cp_e111_factories_1937_10",
+"severity": "medium",
+"date": "1940.09.08.11",
+"text": "checkpoint cp_e111_factories_1937_10 (by 1937.10.1: factories:GER >= 109) is pas",
+"overdue": false
+},
+{
+"key": "duty:checkpoint_missed:cp_e111_factories_1938_01",
+"severity": "medium",
+"date": "1940.09.08.11",
+"text": "checkpoint cp_e111_factories_1938_01 (by 1938.1.1: factories:GER >= 117) is past",
+"overdue": false
+},
+{
+"key": "duty:checkpoint_missed:cp_e111_factories_1938_04",
+"severity": "medium",
+"date": "1940.09.08.11",
+"text": "checkpoint cp_e111_factories_1938_04 (by 1938.4.1: factories:GER >= 136) is past",
+"overdue": false
+},
+{
+"key": "duty:checkpoint_missed:cp_e111_factories_1938_07",
+"severity": "medium",
+"date": "1940.09.08.11",
+"text": "checkpoint cp_e111_factories_1938_07 (by 1938.7.1: factories:GER >= 144) is past",
+"overdue": false
+},
+{
+"key": "duty:checkpoint_missed:cp_e111_factories_1938_10",
+"severity": "medium",
+"date": "1940.09.08.11",
+"text": "checkpoint cp_e111_factories_1938_10 (by 1938.10.1: factories:GER >= 150) is pas",
+"overdue": false
+},
+{
+"key": "duty:checkpoint_missed:cp_e111_factories_1939_01",
+"severity": "medium",
+"date": "1940.09.08.11",
+"text": "checkpoint cp_e111_factories_1939_01 (by 1939.1.1: factories:GER >= 159) is past",
+"overdue": false
+},
+{
+"key": "duty:checkpoint_missed:cp_e111_factories_1939_04",
+"severity": "medium",
+"date": "1940.09.08.11",
+"text": "checkpoint cp_e111_factories_1939_04 (by 1939.4.1: factories:GER >= 163) is past",
+"overdue": false
+},
+{
+"key": "duty:checkpoint_missed:cp_e111_factories_1939_07",
+"severity": "medium",
+"date": "1940.09.08.11",
+"text": "checkpoint cp_e111_factories_1939_07 (by 1939.7.1: factories:GER >= 176) is past",
+"overdue": false
+},
+{
+"key": "duty:checkpoint_missed:cp_e111_factories_1939_10",
+"severity": "medium",
+"date": "1940.09.08.11",
+"text": "checkpoint cp_e111_factories_1939_10 (by 1939.10.1: factories:GER >= 188) is pas",
+"overdue": false
+},
+{
+"key": "duty:checkpoint_missed:cp_e111_factories_1940_01",
+"severity": "medium",
+"date": "1940.09.08.11",
+"text": "checkpoint cp_e111_factories_1940_01 (by 1940.1.1: factories:GER >= 217) is past",
+"overdue": false
+},
+{
+"key": "duty:checkpoint_missed:cp_e111_factories_1940_04",
+"severity": "medium",
+"date": "1940.09.08.11",
+"text": "checkpoint cp_e111_factories_1940_04 (by 1940.4.1: factories:GER >= 217) is past",
+"overdue": false
+},
+{
+"key": "duty:checkpoint_missed:cp_e111_factories_1940_07",
+"severity": "medium",
+"date": "1940.09.08.11",
+"text": "checkpoint cp_e111_factories_1940_07 (by 1940.7.1: factories:GER >= 257) is past",
+"overdue": false
+},
+{
+"key": "duty:checkpoint_missed:cp_e111_force_1939",
+"severity": "medium",
+"date": "1940.09.08.11",
+"text": "checkpoint cp_e111_force_1939 (by 1939.8.15: tech_researched:basic_medium_tank_c",
+"overdue": false
+},
+{
+"key": "battle_being_lost:7857",
+"severity": "medium",
+"date": "1940.09.08.11",
+"text": "FRA is winning the battle at province 7857 (hills, state 972): our side has 53.4",
+"overdue": true
+},
+{
+"key": "naval_task_force_idle",
+"severity": "low",
+"date": "1940.09.08.11",
+"text": "2 naval task force(s) on hold with no mission",
+"overdue": false
+},
+{
+"key": "game_alert_unknown",
+"severity": "low",
+"date": "1940.09.08.11",
+"text": "alert icons no tool names (frames 46): hover one for its text (hoi4_ui_act actio",
+"overdue": false
+},
+{
+"key": "import_above_need:oil",
+"severity": "high",
+"date": "1940.09.08.11",
+"text": "9 oil imported, 0 needed by the lines, balance +47: about 1 civilian factories p",
+"overdue": false
+},
+{
+"key": "duplicate_action:executor:{\"army\": \"Armee Mitte\", \"kind\": \"army_area_defense\", \"states\": [972]}",
+"severity": "low",
+"date": "1940.09.08.21",
+"text": "executor sent the verified order `hoi4_army_area_defense {\"army\": \"Armee Mitte\",",
+"overdue": false
+},
+{
+"key": "arrow_not_executing:Panzergruppe Nord",
+"severity": "high",
+"date": "1940.09.11.09",
+"text": "Panzergruppe Nord: 1 arrow(s) holding 5 divisions do not execute on a front that",
+"overdue": true
+},
+{
+"key": "planning_near_zero:Army 5",
+"severity": "high",
+"date": "1940.09.11.09",
+"text": "army Army 5 has an offensive ready but its planning bonus is 0.00 (best division",
+"overdue": false
+},
+{
+"key": "arrow_not_executing:Army 5",
+"severity": "high",
+"date": "1940.09.11.09",
+"text": "Army 5: 1 arrow(s) holding 4 divisions do not execute on a front that does (targ",
+"overdue": true
+},
+{
+"key": "front_without_divisions:Army 5",
+"severity": "high",
+"date": "1940.09.11.09",
+"text": "army Army 5 has a front on states [87] with no divisions assigned",
+"overdue": false
+},
+{
+"key": "planning_near_zero:Army 8",
+"severity": "high",
+"date": "1940.09.11.09",
+"text": "army Army 8 has an offensive ready but its planning bonus is 0.01 (best division",
+"overdue": false
+},
+{
+"key": "arrow_not_executing:Army 8",
+"severity": "high",
+"date": "1940.09.11.09",
+"text": "Army 8: 1 arrow(s) holding 4 divisions do not execute on a front that does (targ",
+"overdue": true
+},
+{
+"key": "arrow_not_executing:Armee S\u00fcd",
+"severity": "high",
+"date": "1940.09.11.09",
+"text": "Armee S\u00fcd: 1 arrow(s) holding 14 divisions do not execute on a front that does (",
+"overdue": true
+},
+{
+"key": "own_state_enemy_held:53",
+"severity": "high",
+"date": "1940.09.11.09",
+"text": "own state Niederbayern is held by POL",
+"overdue": false
+},
+{
+"key": "own_state_enemy_held:74",
+"severity": "high",
+"date": "1940.09.11.09",
+"text": "own state Sudeten Silesia is held by POL",
+"overdue": false
+},
+{
+"key": "threatened_state_undefended:4",
+"severity": "high",
+"date": "1940.09.11.09",
+"text": "state Lower Austria borders ['POL'] and no division of ours stands in it",
+"overdue": false
+},
+{
+"key": "threatened_state_undefended:152",
+"severity": "high",
+"date": "1940.09.11.09",
+"text": "state Upper Austria borders ['POL'] and no division of ours stands in it",
+"overdue": false
+},
+{
+"key": "attacking_exhausted:FRA/HOL",
+"severity": "high",
+"date": "1940.09.11.09",
+"text": "attacking exhausted: 2 of our 3 attacks are battles the game marks lost with our",
+"overdue": true
+},
+{
+"key": "equipment_short:motorized_equipment",
+"severity": "high",
+"date": "1940.09.11.09",
+"text": "divisions lack 149 motorized_equipment with an empty stockpile; no line makes it",
+"overdue": false
+},
+{
+"key": "battle_being_lost:11402",
+"severity": "medium",
+"date": "1940.09.11.09",
+"text": "HOL is winning the battle at province 11402 (hills, state 59): our side has 142.",
+"overdue": false
+}
+]
+}

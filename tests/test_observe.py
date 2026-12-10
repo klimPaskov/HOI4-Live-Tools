@@ -5,7 +5,9 @@ import copy
 import json
 import os
 import tempfile
+import shutil
 import unittest
+from unittest import mock
 
 from hoi4_live.observe import findings as F
 from hoi4_live.observe import history, sitrep
@@ -400,6 +402,38 @@ class RecorderLoop(unittest.TestCase):
         if tool == "hoi4_states" and args.get("query") == "LUX":
             return self.raw["states_LUX"]
         return {"error": {"code": "not_in_fixture"}}
+
+    def test_the_recorder_writes_each_snapshot_to_the_analytics_store_with_the_line_ic(self):
+        from hoi4_live.analytics import open_store
+        db = os.path.join(self.dir, "library.sqlite")
+        # the recorded page is partial (4 lines read of 11 known): the store keeps no per-line IC for it
+        with mock.patch.dict(os.environ, {"HOI4_ANALYTICS_STORE": db}):
+            Recorder(self.dir, self.client, every_days=7).poll()
+        conn = open_store(db)
+        self.assertNotIn("line.ic", {r[0] for r in conn.execute("SELECT key FROM metric")})
+        self.assertGreater(conn.execute("SELECT count(*) FROM point").fetchone()[0], 0)
+        conn.close()
+        # a whole list: the per-line IC is stored
+        shutil.rmtree(self.dir)
+        os.makedirs(self.dir)
+        self.raw["production_lines"]["known_line_count"] = 4
+        with mock.patch.dict(os.environ, {"HOI4_ANALYTICS_STORE": db}):
+            rec = Recorder(self.dir, self.client, every_days=7)
+            p = rec.poll()
+        with open(p) as f:
+            lines = json.load(f)["production"]["lines"]
+        self.assertTrue(any(ln.get("ic_last_day") for ln in lines))
+        conn = open_store(db)
+        n = conn.execute("SELECT count(*) FROM point").fetchone()[0]
+        keys = {r[0] for r in conn.execute("SELECT key FROM metric")}
+        self.assertGreater(n, 0)
+        self.assertIn("line.ic", keys)
+
+    def test_without_the_store_variable_the_recorder_writes_no_store(self):
+        with mock.patch.dict(os.environ, {}, clear=False):
+            os.environ.pop("HOI4_ANALYTICS_STORE", None)
+            Recorder(self.dir, self.client, every_days=7).poll()
+        self.assertFalse([n for n in os.listdir(self.dir) if n.endswith(".sqlite")])
 
     def test_snapshots_on_start_week_war_and_operation_phase(self):
         rec = Recorder(self.dir, self.client, every_days=7)

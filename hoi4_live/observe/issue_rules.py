@@ -157,6 +157,9 @@ RULES = {
                              "an own state held by the enemy costs its factories and points; a week allows a "
                              "counterattack to start"),
     "threatened_state_undefended": ("gameplay", "war", 2, 7, "a state on a hostile border with no division falls"),
+    "default_overcommitted": ("gameplay", "war", 1, 2,
+                              "one army named the default answer for several states carries out one of them (an "
+                              "army holds one commitment): every other state falls back to no order at the deadline"),
     "offensive_at_own_state": ("gameplay", "war", 2, 7, "an arrow at our own state attacks nothing"),
     "offensive_off_line": ("gameplay", "war", 7, 14, "an arrow that does not start from its front line"),
     "planning_near_zero": ("gameplay", "war", 3, 14,
@@ -233,6 +236,69 @@ RULES = {
     "executor_silent": ("technical", "executor", 30, 30,
                         "the executor acted on nothing for a month while things stayed open"),
 }
+
+# What each class's subject is, so that the end of its condition has a cause (closure.py): the
+# snapshot reader of the kind says whether it was answered, lost or cannot be told.
+#   pool      a capacity of our own (a slot, factories, points, a plan row): it cannot be lost, so
+#             its condition ending means it was used
+#   state     an own state (subject: the state id)
+#   army      an army (subject: its name); group: an army group
+#   province  a battle (subject: its province)
+#   enemy     a country we fight (subject: its tag)
+#   fleet     task forces (subject or numbers.members: their names); wing: air wings, the same
+#   equipment an equipment archetype the divisions lack or burn (subject; none: the whole stockpile)
+#   stack     an overstacked province (subject: the province id; the divisions that stood in it)
+#   supply    the supply of an army (subject: its name) or of the whole field (no subject)
+# Units that can be destroyed (armies, groups, fleets, wings) share one rule: still in the roster
+# is answered, gone by our own order or with their contents under another name is reorganised,
+# otherwise lost. A code not listed here closes as ended_unknown and never teaches "worked".
+_POOL = (
+    "research_slot_idle", "military_factories_unassigned", "free_military_factories", "civilian_factories_idle",
+    "free_civilian_factories", "dockyards_unassigned", "free_dockyards", "command_power_at_cap",
+    "political_power_unspent", "decisions_available", "doctrine_affordable", "doctrines_available",
+    "special_project_idle", "special_project_available", "scientist_unassigned", "mio_traits",
+    "modify_officer_corps", "intel_no_network_abroad", "outdated_equipment_in_production",
+    "missing_equipment_production", "experience_unspent", "doctrine_track_complete", "manpower_idle",
+    "manpower_surplus", "operatives_home_only", "decryption_idle", "special_project_kind_without_facility",
+    "conscription_above_need", "officer_corps_slot_empty", "plan_row_no_line", "train_line_missing",
+    "special_project_facility_idle", "no_national_focus", "import_above_need", "air_reserve_unused",
+    "no_crypto_is_being_decrypted", "resource_deficit", "insufficient_resources", "unfulfilled_import_requests",
+    "events_open", "events_or_decisions_timeout", "doctrine_done_not_held",
+    "deployment_ready",   # test beds: trained divisions waiting to deploy; deploying them uses the pool
+    "lane_due_idle", "lane_wait_outlived", "lane_silent", "read_errors",
+    # a lane's own silence: any order of the lane is its answer
+    "war_orders_silent", "executor_silent",
+    # game alerts named by their own rule
+    "operative_recruitable", "no_divisions_in_training", "research_slot_available", "can_assign_field_marshal",
+)
+SUBJECT_KIND = dict({c: "pool" for c in _POOL}, **{
+    "threatened_state_undefended": "state", "own_state_enemy_held": "state", "default_overcommitted": "army",
+    "army_without_general": "army", "army_without_order": "army", "front_without_divisions": "army",
+    "offensive_at_own_state": "army", "offensive_off_line": "army", "planning_near_zero": "army",
+    "order_not_executing": "army", "army_outside_group_front": "army", "army_over_limit": "army",
+    "arrow_not_executing": "army",
+    "army_group_without_field_marshal": "group", "group_over_limit": "group",
+    "battle_reserve_waiting": "province", "battle_across_river": "province", "battle_being_lost": "province",
+    "battle_low_organisation": "province",
+    "losing_exchange": "enemy", "victory_points_flat": "enemy",
+    "naval_task_force_idle": "fleet", "fleet_training_at_war": "fleet", "reserve_fleet_ships": "fleet",
+    "admiral_assignable": "fleet",
+    "air_wings_without_mission": "wing", "air_away_from_front": "wing",
+    "division_no_equipment": "equipment", "equipment_short": "equipment", "equipment_depleting": "equipment",
+    "province_overstacked": "stack", "checkpoint_missed": "checkpoint",
+    "supply_collapsing": "supply", "starving_hubs_low": "supply",
+})
+
+
+def subject_kind(code):
+    """The declared subject kind of an issue code (`game_alert:<name>` by the alert's own rule), or
+    None when the class declares none."""
+    code = str(code or "")
+    name = alert_name(code)
+    if name:
+        return SUBJECT_KIND.get(name) or SUBJECT_KIND.get(family(name))
+    return SUBJECT_KIND.get(code) or SUBJECT_KIND.get(code.split(":", 1)[0])
+
 
 # unknown codes (a game alert, a mod's alert): idling, owned by the alerts lane
 DEFAULT_RULE = ("idling", "alerts", 14, 30, "the game flags it; two weeks of a flag no rule clears is an omission")

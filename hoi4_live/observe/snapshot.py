@@ -227,6 +227,7 @@ def _production(raw):
             "efficiency": num(out.get("efficiency")),
             "efficiency_cap": num(out.get("efficiency_cap")),
             "units_per_day": num(out.get("units_per_day")),
+            "ic_last_day": num(out.get("ic_last_day")),
         })
     stock = []
     sp = raw.get("stockpile") or {}
