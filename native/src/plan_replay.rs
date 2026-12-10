@@ -4895,6 +4895,64 @@ mod gate {
         );
     }
 
+    /// F40 (b) THE SEQUEL (w20b1/w20b2: 188 was reached only through 763; 763 flipped at H+239
+    /// and H+252 and nothing took 188): when 763 is ours again, the strike's divisions are sent
+    /// on into 188, onto its victory point, at once, and the operation is recorded there.
+    #[test]
+    fn f40_the_strike_strikes_on_into_the_state_beyond_when_its_target_flips() {
+        let mut m = w19b_struck();
+        let struck: Vec<String> = m
+            .tools
+            .sent("hoi4_army_move")
+            .iter()
+            .filter(|a| a["state_id"] == json!(763))
+            .flat_map(|a| strings(a, "divisions"))
+            .collect();
+        lose(&mut m, 188, 3.0);
+        for row in m.tools.states["states"]
+            .as_array_mut()
+            .into_iter()
+            .flatten()
+        {
+            if row["state_id"] == json!(188) {
+                for p in row["provinces"].as_array_mut().into_iter().flatten() {
+                    p["controller"] = json!("POL");
+                }
+            }
+        }
+        // 763 is ours again
+        for (t, _, body) in m.tools.reads.iter_mut() {
+            if t == "hoi4_wars" {
+                if let Some(rows) = body["occupied_own_states"].as_array_mut() {
+                    rows.retain(|r| r["state_id"] != json!(763));
+                }
+            }
+        }
+        m.now += DAY + LIVE_L0D_EVERY;
+        m.ticks(0, LIVE_L0D_EVERY);
+        let on: Vec<Value> = m
+            .tools
+            .sent("hoi4_army_move")
+            .into_iter()
+            .filter(|a| {
+                a["state_id"] == json!(188)
+                    && a["divisions"].as_array().is_some_and(|d| d.len() > 1)
+            })
+            .collect();
+        let same = on.iter().any(|a| strings(a, "divisions") == struck);
+        let op = m
+            .state
+            .oblige
+            .attacks
+            .get(&188)
+            .map(|a| (a.kind.clone(), a.ours));
+        assert!(
+            same && op == Some(("strike".to_string(), struck.len() as f64)),
+            "moves into 188 {on:?}; operation {op:?}\n{}",
+            m.acts_said()
+        );
+    }
+
     /// F40 (b) (w20b: at day 7.2, the strike on 763 still running, a front on 763, an
     /// offensive on 188 and an execute went to Armee Nord): the guard refuses every army-wide
     /// order to an army whose divisions strike, whoever sends it.

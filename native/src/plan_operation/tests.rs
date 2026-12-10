@@ -11697,3 +11697,56 @@ fn an_order_refused_for_an_army_group_goes_to_the_groups_armies() {
     assert_eq!(sent, ["Group A", "One", "Two"], "{line}");
     assert!(line.contains("to the group's armies"), "{line}");
 }
+
+/// Coordinator 9 (03:42): an operation addresses a group's armies directly for a tool that
+/// takes one army; the call the server refuses for a group is never sent.
+#[test]
+fn an_order_for_an_army_group_goes_to_its_armies_once_the_server_refused_it() {
+    struct Groups(RefCell<Vec<(String, Value)>>);
+    impl Tools for Groups {
+        fn call(&self, name: &str, args: &Value) -> Result<Value> {
+            self.0.borrow_mut().push((name.to_string(), args.clone()));
+            if name == "hoi4_armies" {
+                return Ok(
+                    json!({"army_groups": [{"army_group": "Group A"}], "armies": [
+                    {"army": "One", "army_group": "Group A", "division_count": 4},
+                    {"army": "Two", "army_group": "Group A", "division_count": 3},
+                    {"army": "Three", "army_group": null, "division_count": 3}]}),
+                );
+            }
+            if name == "hoi4_army_offensive" && args["army"] == json!("Group A") {
+                return Err(
+                    crate::error::Error::new("army_group_not_army", "an army group")
+                        .with_data(json!({"army_group": "Group A", "armies": ["One", "Two"]})),
+                );
+            }
+            Ok(json!({"receipt": {"status": "Verified"}}))
+        }
+    }
+    let tools = Groups(RefCell::new(Vec::new()));
+    let mut state = State::default();
+    let mut lines = Vec::new();
+    for _ in 0..2 {
+        lines.push(
+            order(
+                &mut state,
+                &tools,
+                "lease",
+                "op_x",
+                "offensive of Group A",
+                "hoi4_army_offensive",
+                json!({"army": "Group A", "state_id": 7}),
+            )
+            .unwrap(),
+        );
+    }
+    let sent: Vec<String> = tools
+        .0
+        .borrow()
+        .iter()
+        .filter(|(n, _)| n == "hoi4_army_offensive")
+        .map(|(_, a)| text(&a["army"]).to_string())
+        .collect();
+    // the first refusal teaches it; the second order is never sent to the group
+    assert_eq!(sent, ["Group A", "One", "Two", "One", "Two"], "{lines:?}");
+}

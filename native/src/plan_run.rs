@@ -942,6 +942,9 @@ pub struct State {
     /// message text): `{"code", "data"}` of a refusal, or `{"receipt"}` of an answer; Null
     /// before an act or when the act never reached the tool.
     last_answer: Value,
+    /// The tools the server refused for an army group (`army_group_not_army`): an operation
+    /// addresses a group's armies directly for them from then on.
+    army_only: Vec<String>,
 
     boot: u64,
     bad: HashMap<String, GameHour>,
@@ -1975,6 +1978,7 @@ impl Default for State {
             last_ok: None,
             last_result: Value::Null,
             last_answer: Value::Null,
+            army_only: Vec::new(),
             boot: std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
                 .map_or(0, |d| d.as_secs()),
@@ -6295,6 +6299,135 @@ fn province_in(tools: &dyn Tools, s: i64) -> Option<i64> {
         .and_then(|p| p["province"].as_i64())
 }
 
+/// F40 (b) THE SEQUEL (w20b: 188 was reached only through 763; when 763 flipped at H+239 nothing
+/// took 188): when a retake's state is ours again, the lost state bordering it (by the map
+/// files' province graph) becomes its next target: the same divisions (what is left of them)
+/// are sent onto that state's victory point the enemy holds, the operation recorded there with
+/// the enemy counted in it (its effect check escalates it when short). Nothing when no lost
+/// state borders it or its victory point is unread. The outcome row.
+#[allow(clippy::too_many_arguments)]
+fn strike_on(
+    state: &mut State,
+    tools: &dyn Tools,
+    lease: &str,
+    e: &plan_oblige::Expect,
+    wars: &Value,
+    supply: &Value,
+    me: &str,
+    now: GameHour,
+) -> Result<Option<Value>> {
+    let to = e.states[0];
+    let lost: Vec<i64> = list(wars, "occupied_own_states")
+        .iter()
+        .filter_map(|x| x["state_id"].as_i64())
+        .filter(|s| *s != to)
+        .collect();
+    if lost.is_empty() {
+        return Ok(None);
+    }
+    let mut ask = lost.clone();
+    ask.push(to);
+    let graph = tools
+        .call("hoi4_province_graph", &json!({"states": ask}))
+        .unwrap_or(Value::Null);
+    let mine: HashSet<i64> = list(&graph, "provinces")
+        .iter()
+        .filter(|p| p["state_id"].as_i64() == Some(to))
+        .filter_map(|p| p["province"].as_i64())
+        .collect();
+    let beyond: Vec<i64> = lost
+        .iter()
+        .copied()
+        .filter(|s| {
+            list(&graph, "provinces").iter().any(|p| {
+                p["state_id"].as_i64() == Some(*s)
+                    && (list(p, "borders")
+                        .iter()
+                        .any(|b| b["province"].as_i64().is_some_and(|q| mine.contains(&q)))
+                        || ints(&p["neighbours"]).iter().any(|q| mine.contains(q)))
+            })
+        })
+        .filter(|s| {
+            state
+                .oblige
+                .attacks
+                .get(s)
+                .is_none_or(|a| a.kind == "strike")
+        })
+        .collect();
+    let Some(&next) = beyond.first() else {
+        return Ok(None);
+    };
+    let row = tools
+        .call("hoi4_states", &json!({"query": next.to_string()}))
+        .ok()
+        .and_then(|b| {
+            list(&b, "states")
+                .iter()
+                .find(|x| x["state_id"].as_i64() == Some(next))
+                .cloned()
+        })
+        .unwrap_or(Value::Null);
+    let hostile = plan_oblige::hostile_tag_list(wars);
+    let Some(vp) =
+        plan_oblige::retake_provinces_of(&row, me, &hostile).and_then(|t| t.first().copied())
+    else {
+        return Ok(None);
+    };
+    let ids: Vec<String> = e.divisions.iter().map(|(d, _)| d.clone()).collect();
+    let args = json!({"army": e.army, "state_id": next, "divisions": ids, "province_id": vp});
+    let (ok, w) = state.act(tools, lease, "hoi4_army_move", args.clone(), "om")?;
+    let after = move_followup(state, tools, lease, &args, supply)?;
+    let counted = plan_oblige::enemy_counted(wars, next).unwrap_or(0.0);
+    if ok {
+        for id in &ids {
+            state.oblige.garrison.insert(id.clone(), vec![next]);
+        }
+        note_detachment(
+            state,
+            supply,
+            &e.army,
+            &ids,
+            next,
+            &[next],
+            now,
+            args,
+            now,
+            true,
+        );
+        let a = state
+            .oblige
+            .attacks
+            .entry(next)
+            .or_insert_with(|| plan_oblige::Attack {
+                at: now,
+                states: vec![next],
+                armies: Vec::new(),
+                kind: "strike".into(),
+                ours: 0.0,
+                enemy: counted,
+                level: 0,
+                counted,
+                line: vec![to],
+                start: now,
+                redecide: false,
+            });
+        if !a.armies.contains(&e.army) {
+            a.armies.push(e.army.clone());
+        }
+        a.ours += ids.len() as f64;
+    }
+    let subject = format!("{}:{next}", e.army);
+    Ok(Some(
+        json!({"id": format!("effect:{subject}"), "class": plan_oblige::SOIL_CLASS,
+        "subject": subject, "hour": now, "step": 0, "responder": "lane:war",
+        "outcome": "struck_on", "from": to, "state": next, "province": vp,
+        "effect": format!("{} of {} took {to}: struck on into {next} (victory point {vp}, \
+            {counted:.1} enemy counted): {ok} {w}{}", ids.len(), e.army,
+            if after.is_empty() { String::new() } else { format!(" ({after})") })}),
+    ))
+}
+
 /// F33: divisions an own-soil order sent away from `army` into state `to`: held out of the
 /// army's army-wide orders while they hold `held` (until `until`, or while a lost group's
 /// garrison keeps them), and their effect read back on the following ticks (`check_effects`).
@@ -6661,6 +6794,13 @@ fn check_effects(
                 "outcome": "effect_seen", "effect": format!("{} of {} on {:?}: the effect \
                     shows {} game hours after the order", e.kind, e.army, e.states, now - e.at)}),
             );
+            // F40 (b) THE SEQUEL: the retaken state's force strikes on into the lost state
+            // beyond it, at once, without a new decision cycle
+            if e.retake {
+                if let Some(row) = strike_on(state, tools, lease, &e, &wars, &supply, &me, now)? {
+                    out.push(row);
+                }
+            }
             continue;
         };
         if e.reissued.is_none() {
