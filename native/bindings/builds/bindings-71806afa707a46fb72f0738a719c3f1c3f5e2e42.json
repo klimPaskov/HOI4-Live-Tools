@@ -17,13 +17,13 @@
  },
  "stage2": "not run (no hook given)",
  "summary": {
-  "pinned": 908,
+  "pinned": 922,
   "ambiguous": 48,
-  "not_applicable": 85,
+  "not_applicable": 87,
   "missing": 2,
-  "total": 1043,
-  "tools_supported": 128,
-  "tools_total": 176
+  "total": 1059,
+  "tools_supported": 130,
+  "tools_total": 178
  },
  "waits_for_stage2": [],
  "bindings": {
@@ -446,6 +446,41 @@
    "verdict": "pinned",
    "evidence": "rtti 31CAssignAdmiralToNavyHeadquarter: 0x4473b48; pins rtti_at:31CAssignAdmiralToNavyHeadquarter, vtable_size_at_least",
    "offset": "0x4473b48",
+   "kind": "vtable"
+  },
+  "cmd.CAssignRailwayGunToOrdersGroup.auth": {
+   "value": "0x237ae00",
+   "verdict": "pinned",
+   "evidence": "slot(vtable=cmd.CAssignRailwayGunToOrdersGroup.vtable,slot=slot.command.auth): 0x237ae00; pins function_start",
+   "offset": "0x237ae00",
+   "kind": "function"
+  },
+  "cmd.CAssignRailwayGunToOrdersGroup.factory": {
+   "value": "0x237d020",
+   "verdict": "pinned",
+   "evidence": "symbol __ZN14CCommandHelperI30CAssignRailwayGunToOrdersGroupE18CommandRegistrator6CreateEv: none; referrers(target=cmd.CAssignRailwayGunToOrdersGroup.vtable): 0x237d020; pins function_start, reaches:cmd.CAssignRailwayGunToOrdersGroup.vtable",
+   "offset": "0x237d020",
+   "kind": "function"
+  },
+  "cmd.CAssignRailwayGunToOrdersGroup.type_id": {
+   "value": "19870",
+   "verdict": "pinned",
+   "evidence": "const_return(vtable=cmd.CAssignRailwayGunToOrdersGroup.vtable,slot=slot.command.type_id): 19870; pins range",
+   "contract": "type_id_constant",
+   "kind": "type_id"
+  },
+  "cmd.CAssignRailwayGunToOrdersGroup.valid": {
+   "value": "0x237acb0",
+   "verdict": "pinned",
+   "evidence": "slot(vtable=cmd.CAssignRailwayGunToOrdersGroup.vtable,slot=slot.command.can_do): 0x237acb0; pins function_start",
+   "offset": "0x237acb0",
+   "kind": "function"
+  },
+  "cmd.CAssignRailwayGunToOrdersGroup.vtable": {
+   "value": "0x4475648",
+   "verdict": "pinned",
+   "evidence": "rtti 30CAssignRailwayGunToOrdersGroup: 0x4475648; pins rtti_at:30CAssignRailwayGunToOrdersGroup, vtable_size_at_least",
+   "offset": "0x4475648",
    "kind": "vtable"
   },
   "cmd.CAssignToArmyGroupCommand.auth": {
@@ -1717,6 +1752,41 @@
    "verdict": "pinned",
    "evidence": "rtti 25CPromoteUnitLeaderCommand: 0x447eb48; pins rtti_at:25CPromoteUnitLeaderCommand, vtable_size_at_least",
    "offset": "0x447eb48",
+   "kind": "vtable"
+  },
+  "cmd.CRailwayGunManualOrderCommand.auth": {
+   "value": "0x237bc90",
+   "verdict": "pinned",
+   "evidence": "slot(vtable=cmd.CRailwayGunManualOrderCommand.vtable,slot=slot.command.auth): 0x237bc90; pins function_start",
+   "offset": "0x237bc90",
+   "kind": "function"
+  },
+  "cmd.CRailwayGunManualOrderCommand.factory": {
+   "value": "0x237d190",
+   "verdict": "pinned",
+   "evidence": "symbol __ZN14CCommandHelperI29CRailwayGunManualOrderCommandE18CommandRegistrator6CreateEv: none; referrers(target=cmd.CRailwayGunManualOrderCommand.vtable): 0x237d190; pins function_start, reaches:cmd.CRailwayGunManualOrderCommand.vtable",
+   "offset": "0x237d190",
+   "kind": "function"
+  },
+  "cmd.CRailwayGunManualOrderCommand.type_id": {
+   "value": "19872",
+   "verdict": "pinned",
+   "evidence": "const_return(vtable=cmd.CRailwayGunManualOrderCommand.vtable,slot=slot.command.type_id): 19872; pins range",
+   "contract": "type_id_constant",
+   "kind": "type_id"
+  },
+  "cmd.CRailwayGunManualOrderCommand.valid": {
+   "value": "0x237bae0",
+   "verdict": "pinned",
+   "evidence": "slot(vtable=cmd.CRailwayGunManualOrderCommand.vtable,slot=slot.command.can_do): 0x237bae0; pins function_start",
+   "offset": "0x237bae0",
+   "kind": "function"
+  },
+  "cmd.CRailwayGunManualOrderCommand.vtable": {
+   "value": "0x44757e8",
+   "verdict": "pinned",
+   "evidence": "rtti 29CRailwayGunManualOrderCommand: 0x44757e8; pins rtti_at:29CRailwayGunManualOrderCommand, vtable_size_at_least",
+   "offset": "0x44757e8",
    "kind": "vtable"
   },
   "cmd.CRemoveConstructionCommand.auth": {
@@ -5236,6 +5306,48 @@
    "verdict": "pinned",
    "evidence": "callee(function=cmd.CSetArmyLeaderPreferredTacticCommand.auth,nth=0): 0x1d18830; pins function_start, max_size:1024, references_typeinfo:16CReferenceObject, references_typeinfo:11CArmyLeader, calls_import:___dynamic_cast",
    "offset": "0x1d18830",
+   "contract": "object_or_null",
+   "kind": "function"
+  },
+  "cmd.typed_land.railgun_assign.owner": {
+   "value": "0x1c20210",
+   "verdict": "pinned",
+   "evidence": "callee(function=cmd.CAssignRailwayGunToOrdersGroup.auth,nth=0,after=cmd.typed_land.railgun_assign.resolver): 0x1c20210; pins function_start, max_size:64",
+   "offset": "0x1c20210",
+   "contract": "owner_of_object",
+   "kind": "function"
+  },
+  "cmd.typed_land.railgun_assign.owner_check": {
+   "verdict": "not_applicable",
+   "evidence": "this id exists only on pe images",
+   "kind": "function"
+  },
+  "cmd.typed_land.railgun_assign.resolver": {
+   "value": "0x237d090",
+   "verdict": "pinned",
+   "evidence": "callee(function=cmd.CAssignRailwayGunToOrdersGroup.auth,nth=0): 0x237d090; pins function_start, max_size:1024, references_typeinfo:16CReferenceObject, references_typeinfo:11CRailwayGun, calls_import:___dynamic_cast",
+   "offset": "0x237d090",
+   "contract": "object_or_null",
+   "kind": "function"
+  },
+  "cmd.typed_land.railgun_order.owner": {
+   "value": "0x1c20210",
+   "verdict": "pinned",
+   "evidence": "callee(function=cmd.CRailwayGunManualOrderCommand.auth,nth=0,after=cmd.typed_land.railgun_order.resolver): 0x1c20210; pins function_start, max_size:64",
+   "offset": "0x1c20210",
+   "contract": "owner_of_object",
+   "kind": "function"
+  },
+  "cmd.typed_land.railgun_order.owner_check": {
+   "verdict": "not_applicable",
+   "evidence": "this id exists only on pe images",
+   "kind": "function"
+  },
+  "cmd.typed_land.railgun_order.resolver": {
+   "value": "0x237d090",
+   "verdict": "pinned",
+   "evidence": "callee(function=cmd.CRailwayGunManualOrderCommand.auth,nth=0): 0x237d090; pins function_start, max_size:1024, references_typeinfo:16CReferenceObject, references_typeinfo:11CRailwayGun, calls_import:___dynamic_cast",
+   "offset": "0x237d090",
    "contract": "object_or_null",
    "kind": "function"
   },
@@ -10589,6 +10701,16 @@
    "not_pinned": []
   },
   "command:typed_land.leader_tactic": {
+   "supported": true,
+   "ids": 8,
+   "not_pinned": []
+  },
+  "command:typed_land.railgun_assign": {
+   "supported": true,
+   "ids": 8,
+   "not_pinned": []
+  },
+  "command:typed_land.railgun_order": {
    "supported": true,
    "ids": 8,
    "not_pinned": []

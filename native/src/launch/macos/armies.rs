@@ -7640,3 +7640,62 @@ mod tests {
         assert!(n * 20 < world, "{n}");
     }
 }
+
+// ---- seat T3 (10 Dec): railway guns -------------------------------------------------------------------------------
+/// A railway gun (a CUnit, RTTI CRailwayGun) is listed by the country in the unit array right after its divisions
+/// (1.20.1: the list the save loader adds each created gun to, 0x1012280c0); its army is the railway-gun list of the
+/// orders group it was assigned to (the assignment's execution 0x10098c980 stores the group's list +0x18 at gun
+/// +0x420). Every entry is checked by its RTTI and every army link against the own armies' lists, so a moved field
+/// reads as "not found", never as another object.
+const RAILGUN_LIST_AFTER_DIVISIONS: u64 = 0x18;
+const RAILGUN_ARMY_LIST: u64 = 0x420;
+const GROUP_RAILGUN_LIST: u64 = 0x18;
+
+/// One own railway gun: (object, id as hoi4_armies writes division ids, the province it stands in, its movement
+/// path's last province, the address of the army list it belongs to (0 = none)).
+pub(super) type RailGun = (u64, String, Option<i32>, Option<i32>, u64);
+
+pub(super) fn railway_guns(r: &Reader<'_>, image: u64) -> Result<Vec<RailGun>> {
+    let u = ui(r)?;
+    let l = crate::construction::layout(r);
+    let country = own_country(r, image)?;
+    let (_, data, count) = r.array_header(country + u.country_divisions + RAILGUN_LIST_AFTER_DIVISIONS)?;
+    let mut out = Vec::new();
+    for i in 0..count.min(512) as u64 {
+        let gun = r.u64(data + i * 8)?;
+        if r.object_type(gun, "CRailwayGun").is_err() {
+            continue;
+        }
+        let handle = r.read(gun + u.division_handle, 8)?;
+        let id = format!(
+            "{:08x}:{:08x}",
+            u32::from_le_bytes(handle[..4].try_into().unwrap()),
+            u32::from_le_bytes(handle[4..].try_into().unwrap())
+        );
+        let location = r.u64(gun + u.division_location)?;
+        let at = if location != 0 && r.u64(location)? == image + l.province_vtable {
+            Some(r.i32(location + u.province_id)?)
+        } else {
+            None
+        };
+        let end = u.move_path.and_then(|p| {
+            let d = r.u64(gun + p).ok()?;
+            let c = r.i32(gun + p + 0xc).ok()?;
+            path_last(d, c, |a| r.i32(a).ok())
+        });
+        out.push((gun, id, at, end, r.u64(gun + RAILGUN_ARMY_LIST).unwrap_or(0)));
+    }
+    Ok(out)
+}
+
+/// The own armies (orders groups holding own divisions) by the address of their railway-gun list: list -> (group, name).
+pub(super) fn railgun_armies(r: &Reader<'_>, image: u64) -> Result<BTreeMap<u64, (u64, String)>> {
+    let groups: BTreeSet<u64> = membership(r, image)?.values().copied().filter(|g| *g != 0).collect();
+    let mut out = BTreeMap::new();
+    for g in groups {
+        if let Ok(name) = army_name(r, g) {
+            out.insert(g + GROUP_RAILGUN_LIST, (g, name));
+        }
+    }
+    Ok(out)
+}

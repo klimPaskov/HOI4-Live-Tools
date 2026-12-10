@@ -729,6 +729,22 @@ const cmd_spec CMD2_SPECS[] = {
      {{"unit", 0x34, FK_REF, 0, 0x289d, 0}, {"province", 0x3c, FK_I32, 0, 0x2840, 0, 1}, {"flag", 0x40, FK_U8, 0, 0x29f1, 1, 2},
       {"kind", 0x44, FK_I32, 0, 0x37bc, 1, 3}},
      OBJ2_NONE, 0, AUTH_ACTION},
+    /* seat T3, 10 Dec: railway guns, read from 1.20.1.0. A railway gun is a CUnit (RTTI 11CRailwayGun).
+     * railgun_order: CRailwayGunManualOrderCommand (0x48; factory 0x10098ed70, vtable 0x10351c798): the guns as a
+     *   CPdxArray of handles +0x28 count +0x34 (0x4d14), the target province +0x40 (0x2840; the factory leaves it
+     *   unwritten). Execution 0x10098d6b0: the province by id, then each gun's move virtual (slot 0x28) to it, as a
+     *   right click with the guns selected. Auth 0x10098da30: every gun resolves (0x10098ec70, cast to CRailwayGun) and
+     *   its owner is the sender. ONE command for all the guns.
+     * railgun_assign: CAssignRailwayGunToOrdersGroup (0x48; 0x10098ec00): the guns +0x28 count +0x34 (0x4d14), the
+     *   army's handle +0x40 (0x289d). Execution 0x10098c980: each gun not yet assigned (gun +0x420 empty) is given the
+     *   army (gun +0x420 = the army's railway-gun list, its owner +0x418) and added to that list (army reference
+     *   +0x18). The serializer writes the army first and takes both fields as arguments (read by the fields' ids). */
+    {"typed_land", "typed_land.railgun_order", "CRailwayGunManualOrderCommand", 0x48, BUILD_FIELDS, CTOR_NONE, 1, 0x28,
+     "11CRailwayGun", 2, {{"guns", 0x28, FK_REF_ARRAY, 0x34, 0x4d14, 0}, {"province", 0x40, FK_I32, 0, 0x2840, 0, 1, -1}},
+     OBJ2_NONE, 1},
+    {"typed_land", "typed_land.railgun_assign", "CAssignRailwayGunToOrdersGroup", 0x48, BUILD_FIELDS, CTOR_NONE, 1, 0x28,
+     "11CRailwayGun", 2, {{"guns", 0x28, FK_REF_ARRAY, 0x34, 0x4d14, 0}, {"army", 0x40, FK_REF, 0, 0x289d, 0}},
+     OBJ2_ORDERS_GROUP, 1},
 };
 const int CMD2_NSPECS = (int)(sizeof CMD2_SPECS / sizeof CMD2_SPECS[0]);
 
@@ -1555,7 +1571,21 @@ int scan_cmd_type(const scan_image *im, const post_layout *pl, const stage2_comm
         uint64_t wf = o->write_fn; uint32_t base = 0, tc[4];
         const uint8_t *tb = scan_ptr(im, wf, 14);
         if (tb && cmd_pmatch(tb, 14, "55 48 89 e5 48 83 c7 B 5d e9 D", tc, 4)) { base = tc[0]; wf = wf + 14 + (int64_t)(int32_t)tc[1]; }
-        for (int i = 0; i < s->nf; i++) {
+        /* seat T3, 10 Dec: a serializer that hands two fields to a writer as arguments (mov rax, rsi; mov rsi, [rdi + A];
+         * lea rdx, [rdi + B]; mov rdi, rax; pop rbp; jmp D: the railway-gun assignment): each field is proven by its offset
+         * among those two and its id written by the target */
+        uint32_t fa = 0, fb = 0; int args2 = 0;
+        const uint8_t *ab = scan_ptr(im, o->write_fn, 24);
+        if (ab && cmd_pmatch(ab, 24, "55 48 89 e5 48 89 f0 48 8b 77 B 48 8d 57 B 48 89 c7 5d e9 D", tc, 4)) {
+            fa = tc[0]; fb = tc[1]; args2 = 1; wf = o->write_fn + 24 + (int64_t)(int32_t)tc[2];
+        }
+        for (int i = 0; i < s->nf && args2; i++) {
+            const uint8_t *wb = scan_ptr(im, wf, 0x100);
+            int seen = 0;
+            for (size_t k = 0; wb && k + 5 <= 0x100 && !seen; k++) seen = wb[k] == 0xbe && rd32(wb + k + 1) == s->f[i].field_id;
+            if (!seen || (s->f[i].off != fa && s->f[i].off != fb)) all = 0;
+        }
+        for (int i = 0; i < s->nf && !args2; i++) {
             if (s->f[i].off < base) { all = 0; break; }
             uint16_t fo = (uint16_t)(s->f[i].off - base), fc = s->f[i].count_off ? (uint16_t)(s->f[i].count_off - base) : 0;
             int ok1 = (s->f[i].kind == FK_REF_ARRAY || s->f[i].kind == FK_I32_ARRAY)

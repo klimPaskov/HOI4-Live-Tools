@@ -1130,6 +1130,30 @@
    }
   },
   {
+   "op": "typed_land.railgun_assign",
+   "class": "CAssignRailwayGunToOrdersGroup",
+   "resolver": {
+    "nth": 0,
+    "typed": true,
+    "target": "11CRailwayGun"
+   },
+   "owner": {
+    "size_max": 64
+   }
+  },
+  {
+   "op": "typed_land.railgun_order",
+   "class": "CRailwayGunManualOrderCommand",
+   "resolver": {
+    "nth": 0,
+    "typed": true,
+    "target": "11CRailwayGun"
+   },
+   "owner": {
+    "size_max": 64
+   }
+  },
+  {
    "op": "typed_land.redeploy",
    "class": "CStrategicRedeploymentCommand",
    "resolver": {
