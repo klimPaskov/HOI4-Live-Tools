@@ -223,6 +223,9 @@ pub(super) struct Oblige {
     pub(super) march_seen: HashMap<String, (i64, GameHour)>,
     /// F45: every strike division and the state it strikes (until that state is ours again)
     pub(super) strikers: HashMap<String, i64>,
+    /// CONTAINMENT: each division left as the screen of an own state bordering a lost one, and
+    /// that lost state (until it is ours again)
+    pub(super) screens: HashMap<String, i64>,
     pub(super) march_paces: Vec<(GameHour, GameHour)>,
     /// F40 (a): the strikes staging on their entry provinces, by target state.
     pub(super) staged: HashMap<i64, Staging>,
@@ -345,8 +348,8 @@ pub(super) fn march_pace(paces: &[(GameHour, GameHour)], now: GameHour, prior: f
 }
 
 /// F43: each division's organisation (`hoi4_army_state` divisions `organisation` [current,
-/// max]) and supply (`hoi4_supply` division rows `supply_percent`), as fractions; None where
-/// unread. Pure.
+/// max], else `hoi4_supply` rows `organisation_ratio`) and supply (`supply_ratio`, else
+/// `supply_percent`), as fractions; None where unread. Pure.
 pub(super) fn readiness(
     supply: &Value,
     army_state: &Value,
@@ -360,11 +363,25 @@ pub(super) fn readiness(
             }
         }
     }
+    // bridge 61c3354c: the supply rows carry organisation_ratio and supply_ratio (0 to 1);
+    // supply_percent where the ratio is unread
     for d in supply["divisions"].as_array().into_iter().flatten() {
-        if let (Some(id), Some(p)) = (d["id"].as_str(), d["supply_percent"].as_f64()) {
-            out.entry(id.to_string()).or_default().1 = Some((p / 100.0).clamp(0.0, 1.0));
+        let Some(id) = d["id"].as_str() else {
+            continue;
+        };
+        let e = out.entry(id.to_string()).or_default();
+        // the army state's [current, maximum] is the game's exact maximum (the ratio's is the
+        // template's, without bonuses): the ratio where that is unread
+        if let (None, Some(o)) = (e.0, d["organisation_ratio"].as_f64()) {
+            e.0 = Some(o.clamp(0.0, 1.0));
+        }
+        if let Some(r) = d["supply_ratio"].as_f64() {
+            e.1 = Some(r.clamp(0.0, 1.0));
+        } else if let Some(p) = d["supply_percent"].as_f64() {
+            e.1 = Some((p / 100.0).clamp(0.0, 1.0));
         }
     }
+    out.retain(|_, (o, s)| o.is_some() || s.is_some());
     out
 }
 
@@ -1975,6 +1992,7 @@ impl Oblige {
         self.garrison
             .retain(|_, g| g.iter().any(|s| lost.contains(s)));
         self.strikers.retain(|_, s| lost.contains(s));
+        self.screens.retain(|_, s| lost.contains(s));
         // F33: a detachment stays its own until its group is ours again (a lost group's) or its
         // hold ends (a threatened state's)
         let garrison = &self.garrison;
@@ -2824,6 +2842,21 @@ mod tests {
 
     fn issue(id: &str, key: &str, lane: &str, severity: &str) -> Value {
         json!({"id": id, "key": key, "lane": lane, "severity": severity, "state": "open"})
+    }
+
+    /// bridge 61c3354c: readiness reads the supply rows' organisation_ratio and supply_ratio
+    /// (the army state's exact [current, maximum] first, supply_percent where no ratio is read).
+    #[test]
+    fn readiness_reads_the_supply_rows_ratios() {
+        let supply = json!({"divisions": [
+            {"id": "a", "organisation_ratio": 0.6, "supply_ratio": 0.3, "supply_percent": 90.0},
+            {"id": "b", "organisation_ratio": 1.2, "supply_percent": 40.0},
+            {"id": "c"}]});
+        let army = json!({"divisions": [{"id": "b", "organisation": [30.0, 60.0]}]});
+        let r = readiness(&supply, &army);
+        assert_eq!(r["a"], (Some(0.6), Some(0.3)));
+        assert_eq!(r["b"], (Some(0.5), Some(0.4)));
+        assert!(!r.contains_key("c"));
     }
 
     /// c9 monitor 69c50e07: the class table in hoi4_live/observe/issue_rules.py is the source of

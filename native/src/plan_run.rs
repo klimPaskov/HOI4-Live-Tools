@@ -6061,7 +6061,11 @@ fn soil_step(
             DETACHMENT,
             &pos,
             share,
-            &|id: &str| state.oblige.garrison.contains_key(id) || busy.contains(id),
+            &|id: &str| {
+                state.oblige.garrison.contains_key(id)
+                    || state.oblige.screens.contains_key(id)
+                    || busy.contains(id)
+            },
         );
         // F29 (w16b: three moves refused invalid_arguments, "divisions takes a province_id"):
         // named divisions go to a province of the state
@@ -6290,7 +6294,10 @@ fn move_followup(
 /// F36: the named divisions of `army` a strike takes: from those that can reach (`reach`), in
 /// the reach read's order when `ordered` (nearest first), else in contact first (`province_id`
 /// in `contact`), then by their state's distance (`dist`); none that `taken` names, at most
-/// `n`, never past the `keep` its own front holds. Pure.
+/// `n`, never past the `keep` its own front holds. CONTAINMENT (coordinator 9, 04:58; l3bed
+/// w23l3: two enemy divisions broke out of the lost state into the own state beside it that
+/// nothing guarded): in each own state of `screens` (those bordering the lost ones) the army
+/// stands in, its last `per` divisions there stay as the state's screen. Pure.
 #[allow(clippy::too_many_arguments)]
 fn strike_ids(
     supply: &Value,
@@ -6302,13 +6309,15 @@ fn strike_ids(
     keep: usize,
     ordered: bool,
     taken: &dyn Fn(&str) -> bool,
-) -> Vec<String> {
+    screens: &HashSet<i64>,
+    per: usize,
+) -> (Vec<String>, Vec<String>) {
     let all: Vec<&Value> = list(supply, "divisions")
         .iter()
         .filter(|d| text(&d["army"]) == army)
         .collect();
     let away = all.iter().filter(|d| taken(text(&d["id"]))).count();
-    let mut mine: Vec<(usize, bool, f64, String)> = all
+    let mut mine: Vec<(usize, bool, f64, String, Option<i64>)> = all
         .iter()
         .filter_map(|d| {
             let id = text(&d["id"]);
@@ -6320,7 +6329,13 @@ fn strike_ids(
                 .as_i64()
                 .is_some_and(|p| contact.contains(&p));
             let far = d["state_id"].as_i64().map_or(f64::MAX, dist);
-            Some((if ordered { at } else { 0 }, !touching, far, id.to_string()))
+            Some((
+                if ordered { at } else { 0 },
+                !touching,
+                far,
+                id.to_string(),
+                d["state_id"].as_i64(),
+            ))
         })
         .collect();
     mine.sort_by(|x, y| {
@@ -6329,8 +6344,24 @@ fn strike_ids(
             .then(x.2.total_cmp(&y.2))
             .then(x.3.cmp(&y.3))
     });
+    let mut screened: Vec<String> = Vec::new();
+    // the screen of each bordering state: its last divisions in this order (the army's own
+    // divisions there already taken count toward it)
+    for st in screens {
+        let held = all
+            .iter()
+            .filter(|d| d["state_id"].as_i64() == Some(*st) && !taken(text(&d["id"])))
+            .count();
+        let free_here = mine.iter().filter(|x| x.4 == Some(*st)).count();
+        let stay = per.min(held).saturating_sub(held - free_here);
+        for _ in 0..stay {
+            if let Some(i) = mine.iter().rposition(|x| x.4 == Some(*st)) {
+                screened.push(mine.remove(i).3);
+            }
+        }
+    }
     let give = all.len().saturating_sub(keep).saturating_sub(away).min(n);
-    mine.into_iter().take(give).map(|x| x.3).collect()
+    (mine.into_iter().take(give).map(|x| x.3).collect(), screened)
 }
 
 /// F29: a province of state `s` from the game's province graph (`hoi4_province_graph`), for a
@@ -7123,8 +7154,9 @@ fn strike_air(
             out.push((
                 "finding",
                 format!(
-                    "air {mission} over {target}: region_out_of_range and no base covers it; \
-                     the wings stay on what they were doing"
+                    "air {mission} over {target}: region_out_of_range and no base covers it ({}); \
+                     the wings stay on what they were doing",
+                    air_none_why(&state.last_answer["data"])
                 ),
             ));
             continue;
@@ -7135,6 +7167,63 @@ fn strike_air(
         ));
     }
     Ok(out)
+}
+
+/// Why a `region_out_of_range` refusal offers no rebase, in its own words (bridge 61c3354c:
+/// `rebase_none` bases_unread / bases_in_range_full / no_base_in_range, `bases_read`,
+/// `rebase_full` (bases in range without room) and `nearest_bases` with their distance against
+/// the range that covers the region). Pure.
+pub(super) fn air_none_why(reach: &Value) -> String {
+    let why = reach["rebase_none"].as_str().unwrap_or("unsaid");
+    let bases = |key: &str| -> Vec<String> {
+        list(reach, key)
+            .iter()
+            .filter_map(|b| {
+                let s = b["state_id"].as_i64()?;
+                let km = b["nearest_km"]
+                    .as_f64()
+                    .map(|k| format!(" {k:.0} km"))
+                    .unwrap_or_default();
+                let full = b["full_cover_km"]
+                    .as_f64()
+                    .map(|k| format!(" (full cover {k:.0} km)"))
+                    .unwrap_or_default();
+                let free = b["free"]
+                    .as_f64()
+                    .map(|f| format!(", {f:.0} free"))
+                    .unwrap_or_default();
+                Some(format!("state {s}{km}{full}{free}"))
+            })
+            .take(3)
+            .collect()
+    };
+    let mut out = format!(
+        "rebase_none {why}, {} bases read",
+        reach["bases_read"].as_i64().unwrap_or(0)
+    );
+    let full = bases("rebase_full");
+    if !full.is_empty() {
+        out.push_str(&format!("; in range but full: {}", full.join(", ")));
+    }
+    let near = bases("nearest_bases");
+    if !near.is_empty() {
+        out.push_str(&format!("; nearest: {}", near.join(", ")));
+    }
+    let ranges: Vec<String> = list(reach, "wings")
+        .iter()
+        .filter_map(|w| {
+            Some(format!(
+                "{} {:.0} km",
+                w["wing"].as_str()?,
+                w["range_km"].as_f64()?
+            ))
+        })
+        .take(4)
+        .collect();
+    if !ranges.is_empty() {
+        out.push_str(&format!("; wing ranges: {}", ranges.join(", ")));
+    }
+    out
 }
 
 /// The rebase a `region_out_of_range` refusal's reach block offers: the first `rebase_to` base
@@ -8539,17 +8628,29 @@ fn retake(
         };
         let mut holding: Vec<String> = Vec::new();
         let mut gives: HashMap<String, Vec<String>> = HashMap::new();
+        // CONTAINMENT: the own states bordering the lost group keep a screen while the strike
+        // runs (`obliged.screen_per_state`, default 1; 0 lets every division go)
+        let screens: HashSet<i64> = group
+            .iter()
+            .flat_map(|g| adj.get(g).into_iter().flatten().copied())
+            .filter(|s| own_ctrl.contains(s) && !group.contains(s))
+            .collect();
+        let per = plan["obliged"]["screen_per_state"]
+            .as_f64()
+            .filter(|r| r.is_finite() && *r >= 0.0)
+            .map_or(1, |r| r.ceil() as usize);
         for (a, ids) in &can_reach {
             if elsewhere(state, a) || skip(state, a, target, false) {
                 continue;
             }
             let taken = |id: &str| {
                 state.oblige.garrison.contains_key(id)
+                    || state.oblige.screens.contains_key(id)
                     || state.oblige.detached.contains_key(id)
                     || busy.contains(id)
             };
             let (keep, rule) = plan_oblige::army_keeps(plan, r.wars, &supply, a, &sg);
-            let give = strike_ids(
+            let (give, screened) = strike_ids(
                 &supply,
                 a,
                 ids,
@@ -8559,7 +8660,30 @@ fn retake(
                 keep,
                 ordered,
                 &taken,
+                &screens,
+                per,
             );
+            let screening: Vec<i64> = {
+                let mut v: Vec<i64> = list(&supply, "divisions")
+                    .iter()
+                    .filter(|d| text(&d["army"]) == a.as_str())
+                    .filter_map(|d| d["state_id"].as_i64())
+                    .filter(|st| screens.contains(st))
+                    .collect();
+                v.sort_unstable();
+                v.dedup();
+                v
+            };
+            // a screen is no one else's to take while the lost group is lost
+            for id in screened {
+                state.oblige.screens.insert(id, target);
+            }
+            if per > 0 && !screening.is_empty() {
+                holding.push(format!(
+                    "{a} leaves a screen of {per} in each own state bordering the lost ones it \
+                     stands in: {screening:?}"
+                ));
+            }
             holding.push(format!("{rule}; gives {}", give.len()));
             gives.insert(a.clone(), give);
         }
@@ -8963,8 +9087,8 @@ fn retake(
                     x.map_or("unread".to_string(), |v| format!("{:.0} %", v * 100.0))
                 };
                 said.push(format!(
-                    "readiness: organisation {} (hoi4_army_state organisation), supply {} \
-                 (hoi4_supply supply_percent)",
+                    "readiness: organisation {} (army state, else organisation_ratio), supply {} \
+                 (supply_ratio, else supply_percent)",
                     pct(org),
                     pct(sup)
                 ));
@@ -9279,7 +9403,10 @@ fn retake(
                 break;
             }
             let ids = detachment_ids(&supply, a, s, n - sent, r.pos, held_hold, &|id: &str| {
-                used.contains(id) || state.oblige.garrison.contains_key(id) || busy.contains(id)
+                used.contains(id)
+                    || state.oblige.garrison.contains_key(id)
+                    || state.oblige.screens.contains_key(id)
+                    || busy.contains(id)
             });
             if ids.is_empty() {
                 continue;

@@ -4096,6 +4096,55 @@ mod gate {
         out
     }
 
+    /// CONTAINMENT (coordinator 9, 04:58; l3bed w23l3: two enemy divisions broke out of the
+    /// lost state into the own state beside it that nothing guarded): with the holding share
+    /// at 0 (every division could go), each own state bordering the lost one that a giving army
+    /// stands in keeps `obliged.screen_per_state` (default 1) of that army's divisions, recorded
+    /// so no other own-soil decision takes it (here the one on 188 did) while 763 is lost.
+    #[test]
+    fn containment_each_bordering_own_state_keeps_a_screen_while_the_strike_runs() {
+        let (m, _, _) = ticks_filled(
+            W18B,
+            &|m: &mut Moment| {
+                w18_setup(m);
+                m.plan["obliged"]["holding_share"] = json!(0.0);
+                day(m, W18B, "d1");
+                // more counted than the army has: without a screen every division would go
+                set_count(m, 763, 12.0);
+            },
+            0,
+            LIVE_L0D_EVERY,
+        );
+        let line = m.state.oblige.issued.get(&763).cloned().unwrap_or_default();
+        let supply = m
+            .tools
+            .reads
+            .iter()
+            .rev()
+            .find(|(t, a, _)| t == "hoi4_supply" && a["summary"] == json!(false))
+            .map(|r| r.2.clone())
+            .unwrap_or(Value::Null);
+        let sent: HashSet<String> = m
+            .tools
+            .sent("hoi4_army_move")
+            .iter()
+            .flat_map(|a| strings(a, "divisions"))
+            .collect();
+        let screened: Vec<(String, i64)> = list(&supply, "divisions")
+            .iter()
+            .filter(|d| text(&d["army"]) == "Armee Nord" && d["state_id"] == json!(5))
+            .filter(|d| !sent.contains(text(&d["id"])))
+            .map(|d| (text(&d["id"]).to_string(), 5))
+            .collect();
+        assert!(
+            line.contains("can give 23")
+                && screened.len() == 1
+                && m.state.oblige.screens.get(&screened[0].0) == Some(&763),
+            "{line}\nleft in 5: {screened:?}\n{}",
+            m.acts_said()
+        );
+    }
+
     /// F36 BRING THE SIZED FORCE INTO CONTACT (coordinator 02:22; w18b: 24 of Armee Nord in
     /// state 5, 3 in contact with 763, 10 enemy counted): the first tick orders the sized force
     /// (20 at 2:1, each army keeping its holding share) as named divisions onto 763's victory
@@ -5678,6 +5727,63 @@ mod gate {
         );
     }
 
+    /// F44 (bridge 61c3354c; w21: "rebase_to [] over 188", nothing said why): a mission no base
+    /// can bring in range is a finding row naming the refusal's reason (rebase_none, the bases
+    /// read, the full bases in range, the nearest bases and the wings' ranges).
+    #[test]
+    fn f44_an_air_mission_no_base_brings_in_range_says_why_in_its_finding() {
+        let far = crate::answer_shapes::sample("hoi4_air_mission.region_out_of_range").unwrap();
+        let mut reach = far["error"]["data"].clone();
+        let full = reach["rebase_to"].clone();
+        reach["rebase_to"] = json!([]);
+        reach["rebase_full"] = full;
+        reach["rebase_none"] = json!("bases_in_range_full");
+        let (mut m, _, _) = ticks_filled(
+            W18B,
+            &|m: &mut Moment| {
+                w18_setup(m);
+                m.plan["obliged"]["staging_hours"] = Value::Null;
+                m.plan["obliged"]["size_by_battle"] = Value::Null;
+                day(m, W18B, "w20b1_d1");
+                let r = read_json(&fixture(W18B, "day/w20b1_reach_763.json"));
+                m.tools
+                    .reads
+                    .push(("hoi4_reach".into(), json!({"state_id": 763}), r));
+                m.tools.reads.push((
+                    "hoi4_air".into(),
+                    json!({}),
+                    json!({"wings": [
+                        {"wing": "Stuka 1", "aircraft_type": "cas_equipment_1", "aircraft": 50}]}),
+                ));
+                m.tools.refuse.borrow_mut().insert(
+                    "hoi4_air_mission".into(),
+                    vec![Error::new("region_out_of_range", "out of range")
+                        .with_data(reach.clone())],
+                );
+            },
+            0,
+            LIVE_L0D_EVERY,
+        );
+        m.now += LIVE_L0D_EVERY;
+        m.ticks(0, LIVE_L0D_EVERY);
+        let rows: Vec<String> = m
+            .outcomes()
+            .iter()
+            .filter(|r| text(&r["subject"]) == "strike:763")
+            .map(|r| text(&r["effect"]).to_string())
+            .filter(|r| r.contains("no base covers it"))
+            .collect();
+        assert!(
+            !rows.is_empty()
+                && rows
+                    .iter()
+                    .all(|r| r.contains("rebase_none bases_in_range_full")
+                        && r.contains("in range but full: state")
+                        && r.contains("km")),
+            "{rows:?}"
+        );
+    }
+
     /// F40 (a) battle count: after the attack, once a game day, a row says how many strike
     /// divisions fight on 6332 (hoi4_battles engaged_ids and reserve_ids) against the defenders
     /// seen; fewer than staged for a day is a finding.
@@ -5819,7 +5925,16 @@ mod gate {
     #[test]
     fn f38_a_strike_runs_on_when_the_count_falls_and_no_failure_is_empty() {
         let mut m = w19b_struck();
-        let first = m.tools.sent("hoi4_army_move").len();
+        // the strike's moves (188's own detachment is another decision: with the screen of
+        // state 5 kept it comes from Panzergruppe Nord a tick later)
+        let into_763 = |m: &Moment| {
+            m.tools
+                .sent("hoi4_army_move")
+                .iter()
+                .filter(|a| a["state_id"] == json!(763))
+                .count()
+        };
+        let first = into_763(&m);
         set_count(&mut m, 763, 9.0);
         m.now += 22;
         m.ticks(0, LIVE_L0D_EVERY);
@@ -5836,7 +5951,7 @@ mod gate {
             .get(&763)
             .is_some_and(|a| a.kind == "strike" && a.running());
         assert!(
-            empty.is_empty() && running && m.tools.sent("hoi4_army_move").len() == first,
+            empty.is_empty() && running && into_763(&m) == first,
             "empty failures {empty:?}; strike running {running}\n{}",
             m.acts_said()
         );
