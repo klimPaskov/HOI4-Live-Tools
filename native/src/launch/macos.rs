@@ -2394,6 +2394,14 @@ impl MacClock {
                     })?,
             };
             let mut full = supply::report(process, below)?;
+            // live c9 READ 1: each division row says where it marches, which plan order holds it and whether it
+            // fights (null when unread)
+            if args.get("summary").and_then(Value::as_bool) != Some(true) {
+                let orders = ui::read(process, armies::division_orders).ok();
+                if let Some(rows) = full["divisions"].as_array_mut() {
+                    attach_division_orders(rows, orders.as_ref());
+                }
+            }
             // the hub defines as the running game (and its mods) load them: the executor sizes
             // trucks by these, never by a number of its own
             if let Ok(dir) = mgmt::game_dir(process) {
@@ -2554,6 +2562,10 @@ impl MacClock {
             } else {
                 "memory"
             });
+            // live c9 READ 1: per division its march target, plan order and combat (null when unread)
+            view["division_orders"] = ui::read(process, armies::division_orders)
+                .map(|m| json!(m))
+                .unwrap_or(Value::Null);
             // engineer 231: the volunteer division ids the reads also walk abroad (sent or named in `abroad`)
             let registered = armies::abroad_ids();
             if !registered.is_empty() {
@@ -11863,6 +11875,21 @@ fn plan_line_ids(plan: &Value) -> Vec<i32> {
         .collect()
 }
 
+/// live c9 READ 1 (pure): moving_to, plan_order and in_combat on each division row by its id (null when unread).
+fn attach_division_orders(
+    rows: &mut [Value],
+    orders: Option<&std::collections::BTreeMap<String, Value>>,
+) {
+    for row in rows {
+        let found = row["id"]
+            .as_str()
+            .and_then(|id| orders.and_then(|m| m.get(id)));
+        for k in ["moving_to", "plan_order", "in_combat"] {
+            row[k] = found.map_or(Value::Null, |f| f[k].clone());
+        }
+    }
+}
+
 /// live F30 (pure): unexecuted orders with divisions, and the ids of those holding none.
 fn split_unexecuted(all: Vec<(i32, usize)>) -> (Vec<(i32, usize)>, Vec<i32>) {
     let (held, empty): (Vec<_>, Vec<_>) = all.into_iter().partition(|(_, d)| *d > 0);
@@ -12809,6 +12836,23 @@ mod bridge_slice3_tests {
         );
         let b = json!({"own_states":[54],"from_state":3});
         assert!(narrow_segment(b.as_object().unwrap()).is_err());
+    }
+
+    #[test]
+    fn supply_rows_carry_each_divisions_order_or_null() {
+        let mut rows = vec![json!({"id":"a"}), json!({"id":"b"})];
+        let m: std::collections::BTreeMap<String, Value> = [(
+            "a".to_string(),
+            json!({"moving_to":281,"plan_order":70,"in_combat":false}),
+        )]
+        .into_iter()
+        .collect();
+        attach_division_orders(&mut rows, Some(&m));
+        assert_eq!(rows[0]["moving_to"], 281);
+        assert_eq!(rows[0]["plan_order"], 70);
+        assert_eq!(rows[1]["plan_order"], Value::Null);
+        attach_division_orders(&mut rows, None);
+        assert_eq!(rows[0]["in_combat"], Value::Null);
     }
 
     #[test]

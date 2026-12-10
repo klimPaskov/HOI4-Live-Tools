@@ -226,6 +226,9 @@ pub(crate) fn state_of_province(r: &Reader<'_>, image: u64, province: i32) -> Op
 }
 
 /// The orders of `group` as JSON rows; `standing` counts its divisions per province.
+/// live c9 READ 2 (10 Dec): each order and offensive also names its divisions (`division_ids`, read from the order's
+/// own CArmy list +0x1e0, the same list `divisions` counts) and an offensive its progress (provinces of its target
+/// line we control against the total).
 pub(crate) fn rows(
     r: &Reader<'_>,
     image: u64,
@@ -233,10 +236,118 @@ pub(crate) fn rows(
     standing: &BTreeMap<i32, usize>,
 ) -> Result<Vec<Value>> {
     let state_of = |p: i32| state_of_province(r, image, p);
+    let ids = order_division_ids(r, image, group).ok();
+    let player = crate::game::context_from_reader(r, image)
+        .ok()
+        .map(|c| c.player);
+    let ours = |p: i32| -> Option<bool> {
+        let player = player.as_ref()?;
+        let c = super::super::states::province_controllers(r, image, &[p]).ok()?;
+        c.first().map(|(_, tag)| tag == player)
+    };
     Ok(group_orders(r, image, group)?
         .iter()
-        .map(|(list, n)| order_json(n, *list, &state_of, standing))
+        .map(|(list, n)| {
+            let mut row = order_json(n, *list, &state_of, standing);
+            extend_row(&mut row, n, ids.as_ref(), &ours);
+            row
+        })
         .collect())
+}
+
+/// READ 2 (pure): `division_ids` on the order and each offensive (null when the lists were not read), and for an
+/// offensive `progress` {controlled, total} over its target line (controlled null when a controller is unread).
+pub(crate) fn extend_row(
+    row: &mut Value,
+    node: &OrderNode,
+    ids: Option<&BTreeMap<i32, Vec<String>>>,
+    ours: &dyn Fn(i32) -> Option<bool>,
+) {
+    let of = |id: i32| {
+        ids.map_or(Value::Null, |m| {
+            json!(m.get(&id).cloned().unwrap_or_default())
+        })
+    };
+    row["division_ids"] = of(node.id);
+    let arrows: Vec<&OrderNode> = node.children.iter().filter(|c| c.kind != 2).collect();
+    if let Some(list) = row["offensives"].as_array_mut() {
+        for (o, arrow) in list.iter_mut().zip(arrows) {
+            o["division_ids"] = of(arrow.id);
+            let target: &[i32] = arrow
+                .children
+                .iter()
+                .find(|t| t.kind == 2)
+                .map_or(&[], |t| t.provinces.as_slice());
+            let seen: Vec<Option<bool>> = target.iter().map(|&p| ours(p)).collect();
+            let controlled = if seen.iter().all(Option::is_some) {
+                json!(seen.iter().filter(|c| **c == Some(true)).count())
+            } else {
+                Value::Null
+            };
+            o["progress"] = json!({"controlled": controlled, "total": target.len()});
+        }
+    }
+}
+
+/// order id -> the ids of the divisions assigned to it (the order's CArmy list), for every order of `group`.
+pub(crate) fn order_division_ids(
+    r: &Reader<'_>,
+    image: u64,
+    group: u64,
+) -> Result<BTreeMap<i32, Vec<String>>> {
+    let u = ui(r)?;
+    let abi = r.string_abi();
+    let f = |mac: u64| fld(abi, &ORDER, mac);
+    let mut out = BTreeMap::new();
+    fn walk(
+        r: &Reader<'_>,
+        // (image, order vtable, division handle offset)
+        k: (u64, u64, u64),
+        order: u64,
+        depth: usize,
+        out: &mut BTreeMap<i32, Vec<String>>,
+        f: &dyn Fn(u64) -> Result<u64>,
+    ) -> Result<()> {
+        let (image, vtable, handle) = k;
+        if r.u64(order)? != image + vtable {
+            return Err(Error::new(
+                "invalid_army_type",
+                "Exact battle-plan order required",
+            ));
+        }
+        let id = r.i32(order + f(ID)?)?;
+        let (_, data, count) = r.array_header(order + f(DIVISIONS)?)?;
+        let mut ids = Vec::new();
+        for i in 0..count.min(512) as u64 {
+            let division = r.u64(data + i * 8)?;
+            if division != 0 {
+                ids.push(super::super::units::division_id(r, division, handle)?);
+            }
+        }
+        out.insert(id, ids);
+        if depth < 3 {
+            let (_, data, count) = r.array_header(order + f(CHILDREN)?)?;
+            for i in 0..count.min(32) as u64 {
+                walk(r, k, r.u64(data + i * 8)?, depth + 1, out, f)?;
+            }
+        }
+        Ok(())
+    }
+    let lists = std::iter::once(Some(u.group_orders)).chain(u.group_fallback_lists);
+    for at in lists.flatten() {
+        let (_, data, count) = r.array_header(group + at)?;
+        for i in 0..count.min(64) as u64 {
+            walk(
+                r,
+                (image, u.order_vtable, u.division_handle),
+                r.u64(data + i * 8)?,
+                0,
+                &mut out,
+                &f,
+            )?;
+        }
+    }
+    Ok(out)
 }
 
 /// The orders of the army or army group named `army` (see `rows`).
@@ -282,6 +393,54 @@ pub(crate) fn summary(nodes: &[(List, OrderNode)]) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn an_order_names_its_divisions_and_an_offensive_its_progress() {
+        // live c9 READ 2 (10 Dec): only an army-wide plan_executing existed
+        let target = OrderNode {
+            kind: 2,
+            id: 72,
+            executing: false,
+            provinces: vec![281, 348, 6332],
+            states: vec![],
+            divisions: 0,
+            children: vec![],
+        };
+        let arrow = OrderNode {
+            kind: 1,
+            id: 70,
+            executing: true,
+            provinces: vec![1, 281],
+            states: vec![],
+            divisions: 2,
+            children: vec![target],
+        };
+        let front = OrderNode {
+            kind: 2,
+            id: 67,
+            executing: true,
+            provinces: vec![1, 2],
+            states: vec![],
+            divisions: 3,
+            children: vec![arrow],
+        };
+        let mut row = json!({"id":67,"offensives":[{"id":70}]});
+        let ids: BTreeMap<i32, Vec<String>> =
+            [(67, vec!["a".into()]), (70, vec!["b".into(), "c".into()])]
+                .into_iter()
+                .collect();
+        extend_row(&mut row, &front, Some(&ids), &|p| Some(p == 281));
+        assert_eq!(row["division_ids"], json!(["a"]));
+        assert_eq!(row["offensives"][0]["division_ids"], json!(["b", "c"]));
+        assert_eq!(
+            row["offensives"][0]["progress"],
+            json!({"controlled":1,"total":3})
+        );
+        // an unread controller: null, not 0
+        extend_row(&mut row, &front, None, &|p| (p != 348).then_some(false));
+        assert_eq!(row["offensives"][0]["progress"]["controlled"], Value::Null);
+        assert_eq!(row["division_ids"], Value::Null);
+    }
+
     use super::*;
 
     fn st(p: i32) -> Option<i32> {
