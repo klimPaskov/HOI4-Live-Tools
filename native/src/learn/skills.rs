@@ -320,6 +320,16 @@ impl Skill {
             .collect())
     }
 
+    /// A skill that holds and is used often enough to become a deterministic typed tool (seat G,
+    /// 10 Dec: the continuous-improvement loop): active, with a proof, at least 5 verified runs and
+    /// at most one failure in five.
+    pub fn typed_tool_candidate(&self) -> bool {
+        self.status == "active"
+            && !self.verify.is_empty()
+            && self.runs.ok >= 5
+            && self.runs.failed * 5 <= self.runs.ok
+    }
+
     /// Whether this skill may run on `now` (game version and mod set) and why not.
     pub fn runnable(&self, now: &LearnedOn, revalidate: bool) -> std::result::Result<(), String> {
         match self.status.as_str() {
@@ -730,5 +740,19 @@ mod tests {
             a,
             mod_set_id(&[("B".into(), "".into()), ("A".into(), "1".into())])
         );
+    }
+
+    #[test]
+    fn a_skill_that_holds_and_is_used_often_is_a_typed_tool_candidate() {
+        let mut s = skill();
+        s.runs.ok = 4;
+        assert!(!s.typed_tool_candidate());
+        s.runs.ok = 5;
+        assert!(s.typed_tool_candidate());
+        s.runs.failed = 2;
+        assert!(!s.typed_tool_candidate(), "more than one failure in five");
+        s.runs.failed = 0;
+        s.status = "stale".into();
+        assert!(!s.typed_tool_candidate());
     }
 }
