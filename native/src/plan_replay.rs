@@ -3646,50 +3646,41 @@ mod gate {
             DAY,
             LIVE_L0D_EVERY,
         );
-        // the run's end: its wakes go through the gate (D4)
-        let first: Vec<Value> = std::mem::take(&mut m.state.gave_up)
+        // GATES AUDIT C2 (coordinator 9, 10 Dec): the wakes are what the run loop delivers
+        // (deliver_wakes, its own admission), not the test's copy of it
+        let first: Vec<Value> = deliver_wakes(&mut m.state)
             .into_iter()
             .filter(|w| text(&w["reason"]).starts_with("obliged:force:"))
             .collect();
-        for w in &first {
-            m.state.oblige.admit_wake(w);
-        }
-        assert!(!first.is_empty(), "no force wake at the first hold");
-        // an attack on every held state measured without ground (as w15b's pocket): level 1
+        assert!(
+            !first.is_empty(),
+            "no force wake delivered at the first hold"
+        );
+        // the held states at level 1. (A stand-in, stated: in the present code a group that
+        // holds sends no attack, so no window of it ends without ground and it never escalates
+        // by itself; live w15b reached level 1 on the same lead through attacks of the group's
+        // other states. The escalation is persisted memory, as a restart would restore it.)
         let held = held_states(&m);
         for s in &held {
             m.state.oblige.escalation.insert(*s, 1);
         }
         m.now += DAY + LIVE_L0D_EVERY;
-        let open = m.state.issues.open.clone();
-        m.state
-            .oblige
-            .due_again(&open, &[json!({"states": held})], m.now);
         m.ticks(2 * DAY, LIVE_L0D_EVERY);
-        let later: Vec<Value> = std::mem::take(&mut m.state.gave_up)
+        let later: Vec<Value> = deliver_wakes(&mut m.state)
             .into_iter()
             .filter(|w| text(&w["reason"]).starts_with("obliged:force:"))
             .collect();
         let lead = |w: &Value| w["evidence"]["group"][0].as_i64();
         let leads: HashSet<i64> = first.iter().filter_map(lead).collect();
-        // the escalated holds on a group whose first hold already woke the player
-        let again: Vec<&Value> = later
+        // the escalated holds delivered on a group whose first hold already woke the player
+        let again: Vec<String> = later
             .iter()
             .filter(|w| lead(w).is_some_and(|l| leads.contains(&l)))
-            .collect();
-        // (a hold decided again at the same level, as each window ends, repeats its reason: the
-        // gate passes the level's first one, F34 keeps one decision per group and window)
-        let mut once: HashSet<String> = HashSet::new();
-        let refused: Vec<String> = again
-            .iter()
-            .filter(|w| once.insert(text(&w["reason"]).to_string()))
-            .filter(|w| m.state.oblige.admit_wake(w).is_none())
             .map(|w| text(&w["reason"]).to_string())
             .collect();
         assert!(
-            !again.is_empty() && refused.is_empty(),
-            "escalated holds on the first leads {leads:?}: {}; kept from the player: {refused:?}",
-            again.len()
+            !again.is_empty() && again.iter().all(|r| r.ends_with(":level1")),
+            "escalated holds delivered on the first leads {leads:?}: {again:?}"
         );
     }
 
