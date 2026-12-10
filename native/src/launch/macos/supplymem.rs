@@ -431,6 +431,9 @@ pub(super) fn country_nodes(
             "Country supply system belongs to another country",
         ));
     }
+    if node_layout_120() {
+        return nodes_120(r, cs);
+    }
     let nodes_at = fld(abi, &COUNTRY_SYSTEM, COUNTRY_NODES)?;
     let pool = r.u64(cs + nodes_at)?;
     let used = r.i32(cs + nodes_at + 8)?;
@@ -484,6 +487,101 @@ pub(super) fn country_nodes(
     }
     nodes.sort_by_key(|n| n.id);
     Ok(nodes)
+}
+
+// ---- 1.20 supply nodes ---------------------------------------------------------------------------
+// research-1210 POCKETS-AND-WEATHER L-A5, checked by seat H2 against 1.20.1 (B8BF4554) on 10 Dec: the supply-mode
+// tooltip 0x101792970 takes the player's CCountrySupplySystem (gs +0x398 -> +0x100 by country index), then the node
+// graph at its +0x80, a dense array at graph +0xa8 (count +0xb4, index = the node id the flows carry) of 0xe8-byte
+// records: +0x04 province, +0x08 kind (3 naval base, 5 foreign home base, else a supply node), +0x0c capital,
+// +0x0d floating harbour, +0x50 level, +0x98 connection (< 1 and not the capital = "No supply connection from
+// Capital"). The 1.19.4.1 sparse 0x60 pool at +0xa0 is gone, and the generated 1.20 runtimes read it as empty
+// (live w28r2, 1.20.1: supply_nodes [] on every day while 12-14 reached provinces had a supply hub).
+const COUNTRY_GRAPH_120: u64 = 0x80;
+const GRAPH_NODES_120: u64 = 0xa8;
+const NODE_STRIDE_120: usize = 0xe8;
+const NODE_PROVINCE_120: usize = 0x04;
+const NODE_KIND_120: usize = 0x08;
+const NODE_CAPITAL_120: usize = 0x0c;
+const NODE_KIND_PORT_120: u32 = 3;
+const NODE_KIND_FOREIGN_120: u32 = 5;
+const NODE_LIMIT_120: usize = 4096;
+
+/// The running runtime reads a 1.20 build (its node graph, not the 1.19.4.1 pool).
+fn node_layout_120() -> bool {
+    crate::builds::current()
+        .is_some_and(|b| b.system == "macos" && b.game_version.starts_with("1.20."))
+}
+
+fn nodes_120(r: &Reader<'_>, cs: u64) -> Result<Vec<Node>> {
+    let graph = r.u64(cs + COUNTRY_GRAPH_120)?;
+    if !is_ptr(graph) {
+        return Err(Error::new("invalid_supply", "Supply node graph missing"));
+    }
+    let (_, data, count) = r.array_header(graph + GRAPH_NODES_120)?;
+    if count > NODE_LIMIT_120 {
+        return Err(Error::new(
+            "invalid_array",
+            "Supply node graph exceeds bound",
+        ));
+    }
+    if count == 0 {
+        return Ok(Vec::new());
+    }
+    let b = r.read(data, count * NODE_STRIDE_120)?;
+    parse_nodes_120(&b, count)
+}
+
+/// The own hubs and ports of a 1.20 node graph (pure): the capital and foreign home bases are left out (the list is
+/// hubs and ports, as on 1.19.4.1); a record outside the shape (province, kind, capital flag) fails the read.
+pub(super) fn parse_nodes_120(b: &[u8], count: usize) -> Result<Vec<Node>> {
+    if b.len() < count * NODE_STRIDE_120 {
+        return Err(Error::new("invalid_supply", "Supply node graph short read"));
+    }
+    let mut nodes = Vec::new();
+    for i in 0..count {
+        let at = i * NODE_STRIDE_120;
+        let province = le_u32(b, at + NODE_PROVINCE_120);
+        let kind = le_u32(b, at + NODE_KIND_120);
+        let capital = b[at + NODE_CAPITAL_120];
+        if !(1..20_000).contains(&province) || kind > 16 || capital > 1 {
+            return Err(Error::new(
+                "invalid_supply",
+                format!("Supply node {i} outside the 1.20 record shape (province {province}, kind {kind})"),
+            ));
+        }
+        if capital == 1 || kind == NODE_KIND_FOREIGN_120 {
+            continue;
+        }
+        nodes.push(Node {
+            id: i as u32,
+            province: province as i32,
+            kind: if kind == NODE_KIND_PORT_120 {
+                NodeKind::Port
+            } else {
+                NodeKind::Hub
+            },
+        });
+    }
+    Ok(nodes)
+}
+
+/// A node list that disagrees with the province buildings (pure): a hub whose province has no supply_node
+/// building, or a port without a naval base, means the layout is not what was mapped; the list is refused.
+pub(super) fn nodes_disagree(
+    nodes: &[Node],
+    rails: &BTreeMap<i32, Option<ProvinceRail>>,
+) -> Option<i32> {
+    nodes.iter().find_map(|n| {
+        let ok = match rails.get(&n.province) {
+            Some(Some(x)) => match n.kind {
+                NodeKind::Hub => x.supply_hub,
+                NodeKind::Port => x.naval_base_level > 0,
+            },
+            _ => true,
+        };
+        (!ok).then_some(n.province)
+    })
 }
 
 /// Index of the own country in the per-country supply arrays: the position in
@@ -548,6 +646,82 @@ pub(super) fn settling(provinces: &BTreeMap<i32, ProvinceSupply>) -> bool {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn nodes_120_follow_the_tooltip_record() {
+        // research-1210 L-A5: 0xe8 records, +0x04 province, +0x08 kind (3 port, 5 foreign), +0x0c capital
+        let mut b = vec![0u8; 4 * NODE_STRIDE_120];
+        let put = |b: &mut Vec<u8>, i: usize, province: u32, kind: u32, capital: u8| {
+            let at = i * NODE_STRIDE_120;
+            b[at + 4..at + 8].copy_from_slice(&province.to_le_bytes());
+            b[at + 8..at + 12].copy_from_slice(&kind.to_le_bytes());
+            b[at + 12] = capital;
+        };
+        put(&mut b, 0, 6402, 2, 1);
+        put(&mut b, 1, 281, 2, 0);
+        put(&mut b, 2, 3366, 3, 0);
+        put(&mut b, 3, 999, 5, 0);
+        let n = parse_nodes_120(&b, 4).unwrap();
+        assert_eq!(
+            n,
+            vec![
+                Node {
+                    id: 1,
+                    province: 281,
+                    kind: NodeKind::Hub
+                },
+                Node {
+                    id: 2,
+                    province: 3366,
+                    kind: NodeKind::Port
+                }
+            ]
+        );
+        put(&mut b, 1, 0, 2, 0);
+        assert_eq!(parse_nodes_120(&b, 4).unwrap_err().code, "invalid_supply");
+        assert_eq!(
+            parse_nodes_120(&b[..10], 4).unwrap_err().code,
+            "invalid_supply"
+        );
+    }
+
+    #[test]
+    fn a_node_list_against_the_buildings() {
+        let rail = |hub: bool, naval: u32| {
+            Some(ProvinceRail {
+                rail_level: 1,
+                supply_hub: hub,
+                naval_base_level: naval,
+            })
+        };
+        let rails: BTreeMap<i32, Option<ProvinceRail>> = [
+            (281, rail(true, 0)),
+            (3366, rail(false, 2)),
+            (77, rail(false, 0)),
+        ]
+        .into_iter()
+        .collect();
+        let hub = |p| Node {
+            id: 1,
+            province: p,
+            kind: NodeKind::Hub,
+        };
+        assert_eq!(
+            nodes_disagree(
+                &[
+                    hub(281),
+                    Node {
+                        id: 2,
+                        province: 3366,
+                        kind: NodeKind::Port
+                    }
+                ],
+                &rails
+            ),
+            None
+        );
+        assert_eq!(nodes_disagree(&[hub(77)], &rails), Some(77));
+    }
+
     use super::super::testmem::{Mem, IMAGE};
     use super::*;
 
