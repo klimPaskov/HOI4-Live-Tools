@@ -65,8 +65,6 @@ mod construction_cancel;
 mod construction_open;
 // Default-off one-action qualification; full campaign acceptance remains false.
 mod abilities;
-mod raids; // seat T, 10 Dec
-mod typed; // seat T, 10 Dec
 mod camera;
 mod construction_place;
 mod construction_select;
@@ -90,6 +88,8 @@ mod events;
 mod faction;
 mod fleetmem;
 mod fleetops;
+mod raids; // seat T, 10 Dec
+mod typed; // seat T, 10 Dec
 mod weather;
 // The input probe is used by the macOS main loop only.
 #[cfg_attr(target_os = "linux", allow(dead_code, unused_imports))]
