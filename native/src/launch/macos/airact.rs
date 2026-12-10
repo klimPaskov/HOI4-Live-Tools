@@ -1630,7 +1630,7 @@ pub(super) fn region_json(v: &airui::RegionView) -> Value {
 /// map live (gap register air.enemy_superiority_read); the plan rule `manage.enemy_air_superiority`
 /// (plan_military.rs) reads that field and acts on nothing while it is null.
 const ENEMY_SUPERIORITY_NOT_MAPPED: &str =
-    "not_mapped: the per-region superiority value is not read yet; static lead (1.20.0.0): routine 0x1009f8460, the only user of AIR_REGION_SUPERIORITY_PIXEL_SCALE, writes per region (stride 0xb0 from +0xe0 of a per-side air object) the summed wing superiority +0x88, the scaled value +0x90 (x1000, capped 100000) and the wing count +0xa8; the object's owner is unconfirmed (LIVE_VALIDATION_QUEUE air-superiority-read). Until then hoi4_air_region_probe reads what the region window shows (active aircraft by type, detection, efficiency) and enemy_air_superiority_estimate is computed from it";
+    "not_live_compared: the region's bar (our / (our + enemy) power) is read into air_superiority from the player's own per-region air record (binary-read 1.20.1, research-1210); this field stays null, and the plan rule acts on nothing, until that read is compared with the region window live (BED air superiority)";
 
 /// `hoi4_air_regions`: own wings and air bases grouped by strategic air region (memory and game
 /// files only; the enemy's presence is what `hoi4_air_region_probe` reads from the air map).
@@ -1642,8 +1642,55 @@ pub(super) fn regions(process: &dyn Process) -> Result<Value> {
         .map(|d| airread::region_names(d))
         .unwrap_or_default();
     let geo = dir.as_ref().and_then(|d| super::aircover::geometry(d));
-    Ok(regions_view(&bases, &wings, &names, geo.as_deref()))
+    let mut out = regions_view(&bases, &wings, &names, geo.as_deref());
+    // research-1210 (round 31): the player's side's air superiority per region, as the region window shows it
+    let sup = read(process, |r, image| {
+        let own =
+            fleetmem::own_strategic(r, image, fleetmem::GS_AIR_MANAGER, fleetmem::AIR_BY_COUNTRY)?;
+        airread::superiority(r, image, own)
+    });
+    attach_superiority(&mut out, sup, &names);
+    Ok(out)
 }
+
+/// The superiority rows into the regions view (pure): every row as `air_superiority` (named), and each region row
+/// that has one gets its `air_superiority`; a failed read says why, never a guess.
+pub(super) fn attach_superiority(
+    out: &mut Value,
+    sup: Result<Vec<Value>>,
+    names: &std::collections::BTreeMap<i32, String>,
+) {
+    match sup {
+        Ok(rows) => {
+            let rows: Vec<Value> = rows
+                .into_iter()
+                .map(|mut r| {
+                    let id = r["region_id"].as_i64().unwrap_or(0) as i32;
+                    r["name"] = json!(names.get(&id));
+                    r
+                })
+                .collect();
+            if let Some(list) = out["regions"].as_array_mut() {
+                for row in list {
+                    let id = row["region_id"].as_i64();
+                    if let Some(s) = rows.iter().find(|s| s["region_id"].as_i64() == id) {
+                        row["air_superiority"] = s.clone();
+                    }
+                }
+            }
+            out["air_superiority"] = json!(rows);
+            out["air_superiority_source"] = json!(AIR_SUPERIORITY_SOURCE);
+        }
+        Err(e) => {
+            out["air_superiority"] = Value::Null;
+            out["air_superiority_error"] = json!({"code": e.code, "message": e.message});
+        }
+    }
+}
+
+const AIR_SUPERIORITY_SOURCE: &str = "the player's own per-region air record, as the region window's bar shows it \
+(our / (our + enemy) power, shown when the sum >= 1); allies' wings count on our side; binary-read 1.20.1, live \
+comparison pending";
 
 /// The `hoi4_air_regions` result from own bases and wings (pure; tests feed it).
 pub(super) fn regions_view(
