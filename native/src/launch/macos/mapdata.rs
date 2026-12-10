@@ -32,6 +32,8 @@ pub(super) fn install_dir(exe: &str) -> Result<PathBuf> {
 /// localisation files follow the mods the game itself loaded.
 pub(super) fn game_dir(exe: &str) -> Result<PathBuf> {
     let install = install_dir(exe)?;
+    // the texts read from this folder follow the game's own language (loc.rs)
+    super::loc::note_game(exe);
     Ok(super::modlayer::content_dir(&install, exe).unwrap_or(install))
 }
 

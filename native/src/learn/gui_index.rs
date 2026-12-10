@@ -304,26 +304,62 @@ impl GuiIndex {
         };
         let localised = |k: &Option<String>| k.as_ref().and_then(|k| loc.get(k)).cloned();
         // buttons that open a window: a button named after the window ("<window>_button",
-        // "<window>_tab") or with a shortcut, anywhere in the files
+        // "<window>_tab") anywhere else in the files. The stem drops "country" and "view"/"_window"
+        // (live zgv, 10 Dec: "countrydecisionview" is opened by topbar "decisionview_button");
+        // close, glow, alert and background parts are never openers; the shortest name wins.
         let opener = |window: &str| -> Option<Value> {
-            let stem = window
+            let lower = window.to_lowercase();
+            let bare = lower
                 .trim_end_matches("_window")
                 .trim_end_matches("view")
                 .trim_end_matches('_');
-            let mut found: Vec<(&(String, String), &Element)> = self
+            let stems: Vec<&str> = [
+                bare,
+                bare.trim_start_matches("country").trim_start_matches('_'),
+            ]
+            .into_iter()
+            .filter(|s| s.len() >= 3)
+            .collect();
+            let skip = [
+                "close", "glow", "alert", "_bg", "shortcut", "timeout", "amount",
+            ];
+            // a mod's opener window: "open_<window>" holding an "open..." button (World News:
+            // open_newspaper_window/button_window/open_button opens newspaper_window; live F85)
+            let mut opener_windows: Vec<&(String, String)> = self
                 .by_window
                 .iter()
                 .filter(|((w, n), e)| {
+                    let (w, n) = (w.to_lowercase(), n.to_lowercase());
+                    w != lower
+                        && e.kind == "button"
+                        && w.contains("open")
+                        && n.contains("open")
+                        && !skip.iter().any(|k| n.contains(k))
+                        && stems.iter().any(|s| w.contains(s))
+                })
+                .map(|(k, _)| k)
+                .collect();
+            opener_windows.sort_by_key(|(w, n)| (w.len(), n.len(), w.clone(), n.clone()));
+            if let Some((w, n)) = opener_windows.first() {
+                let e = &self.by_window[&(w.clone(), n.clone())];
+                return Some(json!({"button": format!("{w}/{n}"), "shortcut": e.shortcut}));
+            }
+            let mut found: Vec<(usize, &(String, String), &Element)> = self
+                .by_window
+                .iter()
+                .filter(|((w, n), e)| {
+                    let n = n.to_lowercase();
                     w != window
                         && e.kind == "button"
-                        && !stem.is_empty()
-                        && n.to_lowercase().contains(&stem.to_lowercase())
+                        && !skip.iter().any(|k| n.contains(k))
+                        && stems.iter().any(|s| n.contains(s))
                 })
+                .map(|(k, e)| (k.1.len(), k, e))
                 .collect();
-            found.sort_by(|a, b| a.0.cmp(b.0));
+            found.sort_by(|a, b| (a.0, a.1).cmp(&(b.0, b.1)));
             found
                 .first()
-                .map(|((w, n), e)| json!({"button": format!("{w}/{n}"), "shortcut": e.shortcut}))
+                .map(|(_, (w, n), e)| json!({"button": format!("{w}/{n}"), "shortcut": e.shortcut}))
         };
         let mut hits: Vec<(u8, Value)> = Vec::new();
         let mut keys: Vec<&(String, String)> = self.by_window.keys().collect();
@@ -646,5 +682,54 @@ mod tests {
         assert_eq!(r["keybinds"][0]["action"], "railway_guns_select_half");
         assert_eq!(r["keybinds"][0]["keys"][0], "s");
         assert_eq!(i.search("zzz nothing", &loc, 10)["found"], 0);
+    }
+
+    #[test]
+    fn a_country_view_is_opened_by_the_topbar_button_named_without_country() {
+        let mut ix = GuiIndex::default();
+        ix.add_gui(
+            r#"guiTypes = {
+                containerWindowType = { name = "topbar"
+                    buttonType = { name = "decisionview_button" }
+                    buttonType = { name = "decision_view_alert_glow" }
+                    buttonType = { name = "decisionview_close_button" } }
+                containerWindowType = { name = "countrydecisionview" buttonType = { name = "close_button" } } }"#,
+            "interface/x.gui",
+        );
+        let v = ix.search("countrydecisionview", &HashMap::new(), 10);
+        let win = v["hits"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|h| h["element"] == "countrydecisionview")
+            .unwrap();
+        assert_eq!(win["opened_by"]["button"], "topbar/decisionview_button");
+    }
+
+    #[test]
+    fn a_mods_open_window_is_the_opener_of_its_window() {
+        let mut ix = GuiIndex::default();
+        ix.add_gui(
+            r#"guiTypes = {
+                containerWindowType = { name = "open_newspaper_window_lar"
+                    containerWindowType = { name = "button_window"
+                        buttonType = { name = "open_button" } buttonType = { name = "close_button" } } }
+                containerWindowType = { name = "open_newspaper_window"
+                    containerWindowType = { name = "button_window"
+                        buttonType = { name = "open_button" } buttonType = { name = "close_button" } } }
+                containerWindowType = { name = "newspaper_window" buttonType = { name = "close_button" } } }"#,
+            "interface/newspaper_mod.gui",
+        );
+        let v = ix.search("newspaper_window", &HashMap::new(), 10);
+        let win = v["hits"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|h| h["element"] == "newspaper_window")
+            .unwrap();
+        assert_eq!(
+            win["opened_by"]["button"],
+            "open_newspaper_window/open_button"
+        );
     }
 }
