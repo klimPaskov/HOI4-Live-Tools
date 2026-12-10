@@ -134,8 +134,8 @@ def _write(path, text):
 
 class EnginePrefix(unittest.TestCase):
     def test_last_prefix_wins_and_dates_as_written(self):
-        wall, h, msg = game_log.engine_prefix("[15:26:44][1748.03.02.12]: [15:32:30][1748.03.31.12]: MOD x: a=1")
-        self.assertEqual((wall, gamehour.text(h), msg), (15 * 3600 + 32 * 60 + 30, "1748.03.31.12", "MOD x: a=1"))
+        wall, h, msg = game_log.engine_prefix("[15:26:44][1612.03.02.12]: [15:32:30][1612.03.31.12]: MOD x: a=1")
+        self.assertEqual((wall, gamehour.text(h), msg), (15 * 3600 + 32 * 60 + 30, "1612.03.31.12", "MOD x: a=1"))
         wall, h, msg = game_log.engine_prefix("[13:01:02][effect.cpp:12]: text")
         self.assertEqual((wall, h, msg), (13 * 3600 + 62, None, "text"))
         self.assertEqual(game_log.engine_prefix("no prefix")[2], "no prefix")

@@ -5,6 +5,11 @@
 - Windows toolkit: `hoi4_launch` refuses to start (or restart) the game when `gameDataPath` in the game's
   `launcher-settings.json` names another user folder than the one the server reads. `allow_user_dir_mismatch`
   launches anyway.
+- Windows input (`SendInput` backend, not bound to any tool yet; probed live in development builds for bind, activate, click, key and scroll): each action runs the ownership census once and the
+  cheap handle check at its inner fences, a window moved after planning refuses with `input_geometry_changed`, a
+  DPI-unaware window is checked against its monitor's scaling, a failed key or button up stays held for the cleanup,
+  a black `PrintWindow` frame falls back to `BitBlt`, and a zero scroll sends nothing. Development builds add a
+  file-driven input probe to the owned Windows server for live checks.
 - Popups of a mod that draws its own event window are found (#616). The paper colours and the option-button edges
   of the event windows now come from the playset's own interface files: the event windows' `.gui`, their sprite
   definitions and the sprite images, the game first and the enabled mods after it in load order. Only what a mod
@@ -737,7 +742,7 @@ Launch environment for every launcher (Python `hoi4_launch` and the native Linux
   - The `hoi4_diplomacy` view of a country whose state name differs from the
     country name did not open Find.
   - The console did not open over an open sea-region panel or over a total
-    conversion's custom interface (ZIN). Pressing the console key by hand worked.
+    conversion mod's custom interface. Pressing the console key by hand worked.
   - Custom country-select screens stop `hoi4_new_game` at Select Country.
   - With `-debug`, a MAP_ERROR opens error.log in Notepad and an OK dialog over
     the main menu, and `hoi4_launch` waits for the menu until its timeout.
