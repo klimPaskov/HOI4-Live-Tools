@@ -7182,21 +7182,50 @@ impl MacClock {
                 })
                 .collect::<Result<_>>()?;
             let army = airact::text_arg(args, "army", 128)?;
+            let id = string(args, "request_id")?;
             let token = string(args, "lease_token")?;
             let epoch = guard.observe(process)?.epoch;
             authority.authorize(token, &epoch)?;
-            // in process (family airwing): the army card's command, Attach(wing, army), one per wing
-            if let Some(mut ch) = inproc::route("airwing") {
-                if let Some(v) = airattach::attach_inprocess(process, &mut ch, &wings, &army)? {
-                    return Ok(v);
+            // live -zq matrix: journalled like every order (intent before input, outcome from the wings' links)
+            let retry = actions.receipt_exists(id);
+            let before = airattach::linked(process, &wings, &army)?;
+            let action = json!({"kind":"air_attach","army":army,"wings":wings});
+            let no_mouse = args.get("no_mouse").and_then(Value::as_bool) == Some(true);
+            let mut reply: Option<Value> = None;
+            let mut settle = || {
+                let now = airattach::linked(process, &wings, &army)?;
+                let on = now.iter().filter(|(_, l)| *l).count();
+                let detail = json!({"army":army,"attached":on,"of":wings.len(),
+                    "wings":now.iter().map(|(w, l)| json!({"wing":w,"attached":l})).collect::<Vec<_>>()});
+                Ok(if on == wings.len() {
+                    journal::Outcome::Reached(detail)
+                } else if now == before && !retry {
+                    journal::Outcome::Unchanged(detail)
+                } else {
+                    journal::Outcome::Diverged(detail)
+                })
+            };
+            let mut dispatch = || {
+                authority.authorize(token, &epoch)?;
+                // in process (family airwing): the army card's command, Attach(wing, army), one per wing
+                if let Some(mut ch) = inproc::route("airwing") {
+                    if let Some(v) = airattach::attach_inprocess(process, &mut ch, &wings, &army)? {
+                        reply = Some(v);
+                        return Ok(());
+                    }
+                    // engineer 145: the war turn's air orders do not fall back to the mouse
+                    if no_mouse {
+                        return Err(inproc::mouse_declined("the attach of these wings"));
+                    }
                 }
-                // engineer 145: the war turn's air orders do not fall back to the mouse
-                if args.get("no_mouse").and_then(Value::as_bool) == Some(true) {
-                    return Err(inproc::mouse_declined("the attach of these wings"));
-                }
-            }
-            self.keys.preflight()?;
-            return airattach::attach(process, &self.keys, &wings, &army);
+                self.keys.preflight()?;
+                reply = Some(airattach::attach(process, &self.keys, &wings, &army)?);
+                Ok(())
+            };
+            let receipt = actions.execute(id, &epoch, action, &mut settle, &mut dispatch)?;
+            let mut out = reply.unwrap_or_else(|| json!({"army": army}));
+            out["receipt"] = serde_json::to_value(&receipt).unwrap_or(Value::Null);
+            return Ok(out);
         }
         if name == "hoi4_air_region_probe" {
             allowed(args, &["state_id", "region", "lease_token"])?;
