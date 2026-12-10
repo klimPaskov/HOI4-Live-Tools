@@ -456,16 +456,29 @@ int scan_naval_dominance(const scan_image *im, scan_cap *own, scan_cap *enemy, s
     if (nsite != 1) { snprintf(own->evidence, sizeof own->evidence, "the formatter has %u direct callers (1 wanted)", nsite); return 0; }
     uint64_t lo = site > 0x300 ? site - 0x300 : 0, cs = func_start_before(t, site, lo);
     if (cs == (uint64_t)-1 || func_of(im, va + cs) != va + cs) { snprintf(own->evidence, sizeof own->evidence, "the caller's start not found"); return 0; }
-    uint64_t c[8]; unsigned nc = 0;
+    /* 1.20.2: count only calls into a function start (a stray e8 byte inside another instruction is no call; 1.20.1
+     * had one such byte before the record call, 1.20.2 three) */
+    uint64_t c[8], at[8]; unsigned nc = 0;
     for (uint64_t i = cs; i + 5 <= site; i++)
-        if (t[i] == 0xe8) { uint64_t tg = va + i + 5 + (int64_t)rds32(t + i + 1); if (nc < 8) c[nc] = tg; nc++; }
-    int ok = nc == 4 && func_of(im, c[0]) == c[0] && func_of(im, c[1]) == c[1] && func_of(im, c[3]) == c[3];
+        if (t[i] == 0xe8) {
+            uint64_t tg = va + i + 5 + (int64_t)rds32(t + i + 1);
+            if (tg < va || tg >= va + n || func_of(im, tg) != tg) continue;
+            if (nc < 8) { c[nc] = tg; at[nc] = i; }
+            nc++;
+        }
+    /* own side first, enemy side second, the record last: the record call is followed within 0x10 bytes by the
+     * formatter's key argument (lea rsi,[rip+key]) */
+    int rec = 0;
+    if (nc >= 3 && nc <= 8)
+        for (uint64_t k = at[nc - 1] + 5; k + 3 <= site && k < at[nc - 1] + 0x10; k++)
+            if (t[k] == 0x48 && t[k + 1] == 0x8d && t[k + 2] == 0x35) rec = 1;
+    int ok = rec && c[0] != c[1] && c[1] != c[nc - 1];
     own->ok = enemy->ok = lookup->ok = ok;
-    if (ok) { own->value = c[0]; enemy->value = c[1]; lookup->value = c[3]; }
-    snprintf(own->evidence, sizeof own->evidence, "formatter 0x%llx, caller 0x%llx, %u calls before it (4 wanted)",
-             (unsigned long long)F, (unsigned long long)(va + cs), nc);
+    if (ok) { own->value = c[0]; enemy->value = c[1]; lookup->value = c[nc - 1]; }
+    snprintf(own->evidence, sizeof own->evidence, "formatter 0x%llx, caller 0x%llx, %u calls into functions before it, record call %s",
+             (unsigned long long)F, (unsigned long long)(va + cs), nc, rec ? "before the key" : "not found");
     snprintf(enemy->evidence, sizeof enemy->evidence, "%s", ok ? "second call" : "unresolved");
-    snprintf(lookup->evidence, sizeof lookup->evidence, "%s", ok ? "fourth call" : "unresolved");
+    snprintf(lookup->evidence, sizeof lookup->evidence, "%s", ok ? "the call before the formatter's key" : "unresolved");
     return ok;
 }
 

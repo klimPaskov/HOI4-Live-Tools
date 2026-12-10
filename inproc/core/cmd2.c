@@ -124,6 +124,15 @@ const cmd_spec CMD2_SPECS[] = {
     {"orders2", "orders2.invasion_target", "CAddNavalInvasionTargetCommand", 0x38, BUILD_FIELDS, CTOR_NONE, 0, 0x24, "12COrdersGroup", 3,
      {{"group", 0x24, FK_REF, 0, 0x3f, 0}, {"order_id", 0x2c, FK_I32, 0, 0x3036, 0, 1}, {"province", 0x30, FK_I32, 0, 0x2840, 0, 2}},
      OBJ2_NONE, 0},
+    /* F93: the naval invasion tool's first click with divisions chosen by id (no box selection). 1.20.1.0
+     * COrderSetInvasionSourceCommand exec 0x100948f10: order id 0 creates a NEW kind-3 (naval invasion) order of the
+     * group, writes the departure province at order +0xb8 and assigns the divisions (+0x38, count +0x44); an existing
+     * order id only moves its departure. +0x50 = "use a port" (the with-harbor button; the UI's byte +0x212); +0x30 (key
+     * 0x333d) is 0 from the invasion button (UI 0x1025b7638), kept at the factory's 0. Then invasion_target. */
+    {"orders2", "orders2.invasion_source", "COrderSetInvasionSourceCommand", 0x58, BUILD_FIELDS, CTOR_NONE, 0, 0x24, "12COrdersGroup", 6,
+     {{"group", 0x24, FK_REF, 0, 0x3f, 0}, {"order_id", 0x2c, FK_I32, 0, 0x3036, 0, 1}, {"province", 0x34, FK_I32, 0, 0x2840, 0, 2},
+      {"harbor", 0x50, FK_U8, 0, 0x4d01, 0, 3}, {"linked", 0x30, FK_I32, 0, 0x333d, 0, 0, 1},
+      {"divisions", 0x38, FK_REF_ARRAY, 0x44, 0x28a3, 0}}, OBJ2_NONE, 0},
     /* engineer 106: the paradrop tool's first click (the departure air base province). 1.20.0.0 exec 0x10094bba0: order id 0
      * removes the group's kind-5 orders, creates a NEW kind-4 (paradrop) order, writes the source province at order +0xb8
      * and assigns the divisions; an existing order id only moves its source. Then paradrop_target and orders.execute. */
@@ -1575,6 +1584,23 @@ int scan_cmd_type(const scan_image *im, const post_layout *pl, const stage2_comm
             o->controls_fn = o->auth_fn + 17 + (int64_t)(int32_t)c[1];
             o->conf |= C_AUTH;
         }
+        /* 1.20.2: the idea and decision commands' auth slot calls the same controls(cmd + TAG, sender) first and then
+         * checks the object itself (CAddIdeaCommand 0x1002083a0: lea rsi,[rdi+0x24]; mov rdx,rbx; call controls; then
+         * the idea's own state); CSelectDecisionCommand 0x100217ee0 keeps the tag address in r14. The sender is the
+         * slot's second argument (mov rbx, rsi). The game's own slot still runs every check at post time. */
+        unsigned nn = 0;
+        long q = (!(o->conf & C_AUTH) && (o->conf & C_SLOTS))
+                     ? pfind_at(im, o->auth_fn, 0x30, "48 89 f3 49 89 fe 48 8d 77 B 48 89 da e8 D", c, 4, &nn) : -1;
+        if (q >= 0 && c[0] == s->auth_off) {
+            o->controls_fn = o->auth_fn + (uint64_t)q + 18 + (int64_t)(int32_t)c[1];
+            if (in_text(im, o->controls_fn)) o->conf |= C_AUTH;
+        }
+        q = (!(o->conf & C_AUTH) && (o->conf & C_SLOTS))
+                ? pfind_at(im, o->auth_fn, 0x30, "48 89 f3 49 89 ff 4c 8d 77 B 4c 89 f6 48 89 da e8 D", c, 4, &nn) : -1;
+        if (q >= 0 && c[0] == s->auth_off) {
+            o->controls_fn = o->auth_fn + (uint64_t)q + 21 + (int64_t)(int32_t)c[1];
+            if (in_text(im, o->controls_fn)) o->conf |= C_AUTH;
+        }
         scan_cap vc;
         if ((o->conf & C_AUTH) && scan_class_vtable(im, s->obj_cast, &vc) && vc.value) { o->vt_obj = vc.value; o->conf |= C_RESOLVER; }
     } else if (s->auth_kind == AUTH_TAG) {
@@ -2245,7 +2271,7 @@ int scan_stage2(const scan_image *im, const post_layout *pl, uint64_t gs_global,
                        *lt = stage2_find(t, "typed_land.leader_tactic");
         uint64_t se = 0, te = 0, le = 0, tr = 0;
         if (sc && (sc->conf & C_FACTORY)) scan_q(im, sc->vtable + 0x58, &se);
-        if (tc && (tc->conf & C_FACTORY)) { scan_q(im, tc->vtable + 0x58, &te); scan_q(im, tc->vtable + 0xb8, &tr); }
+        if (tc && (tc->conf & C_FACTORY)) { scan_q(im, tc->vtable + 0x58, &te); scan_q(im, tc->vtable + pl->auth_slot + 0x18, &tr); } /* the reader: auth + 0x18 (0xb8 on 1.20.1, 0xc0 on 1.20.2) */
         if (lt && (lt->conf & C_FACTORY)) scan_q(im, lt->vtable + 0x58, &le);
         scan_land_facts(im, se, te, le, tr, &t->land);
     }
