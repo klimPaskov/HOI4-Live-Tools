@@ -30,6 +30,7 @@
 #include "armies.h"
 #include "raids.h" /* seat T, 10 Dec */
 #include "typed.h" /* seat T, 10 Dec */
+#include "navair.h" /* seat T2, 10 Dec */
 
 enum { FK_I32 = 1, FK_U8, FK_REF, FK_REF_ARRAY, FK_I32_ARRAY /* a CPdxArray<int> (province ids) */,
        /* engineer 74 (24 Nov): a 64-bit scalar (a fixed-point range end) and a raw handle the module took from a checked
@@ -433,7 +434,8 @@ typedef struct {
     focus_facts focus;
     army_facts army;          /* bridge c9 slice 4: the own armies read (core/armies.c) */
     raid_facts raids;         /* seat T, 10 Dec: the own raid instances (core/raids.c) */
-    typed_facts typed;        /* seat T, 10 Dec: the typed family's read-backs (core/typed.c) */        /* bridge c9 slice 2: why a national focus cannot start */
+    typed_facts typed;        /* seat T, 10 Dec: the typed family's read-backs (core/typed.c) */
+    navair_facts navair;      /* seat T2, 10 Dec: the typed_navair family's read-backs (core/navair.c) */        /* bridge c9 slice 2: why a national focus cannot start */
     /* engineer 127: the leader trait database (CLearnTraitCommand's reader): the GOT slot holding the database pointer's
      * address, the trait list (data, count; entry 0 is the lookup's fallback) and a trait's token */
     uint64_t trait_got;

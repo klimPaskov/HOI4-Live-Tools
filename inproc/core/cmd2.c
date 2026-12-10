@@ -697,6 +697,32 @@ const cmd_spec CMD2_SPECS[] = {
      {{"tag", 0x24, FK_TAG, 0, 0x289a, 0}, {"provinces", 0x28, FK_I32_ARRAY, 0x34, 0x2840, 0},
       {"level", 0x40, FK_I32, 0, 0x6b, 1, 1}, {"mode", 0x44, FK_U8, 0, 0x8d, 2, 0, 1}},
      OBJ2_NONE, 0, AUTH_TAG_PTR, "8CCountry"},
+    /* ---- typed_navair (seat T2, 10 Dec; 1.20.1.0 static analysis: factory, serializer, "can do", execution): fleet and
+     * air wing settings that had no tool, one family so one live scenario turns them on together. Each read-back is the
+     * field the command's own execution stores (core/navair.c).
+     * engagement: CSetNavyEngagementCommand 13357 (0x48): the selected task forces +0x28/+0x34 (0x289e), the engagement
+     *   level +0x40 (0x342e; the index of the fleet panel's SHIP_ENGAGEMENT_BUTTON_AGGRESSIVENESS_<n+1>). "Can do": a
+     *   task force is listed. Execution, per task force not in a naval base's repair: level = max(asked, the mission's
+     *   minimum) stored into the task force (a strike force cannot hold fire). ONE command for the selection.
+     * underway: CNavySetUnderwayReplenishmentCommand 16467 (0x48): task forces +0x28/+0x34 (0x3b35), on/off +0x40 (0x402b);
+     *   execution: the task force's own setter (one byte store).
+     * auto_reinforce: CSetTaskForceAutoReinforcementCommand 15170 (0x48): task forces +0x28/+0x34 (0x3b35), on/off +0x40
+     *   (0x3b41); execution: the task force's own setter (one byte store), then a reinforcement pass when switched on.
+     * day_night: CStratAirDayNightCommand 12246 (0x30): an air wing +0x24 (0x2fb5), the period +0x2c (0x7c; the index of
+     *   the wing panel's AIRWING_MISSION_DAY / _NIGHT / _DAY_NIGHT key table); execution: one byte store into the wing.
+     * aggressiveness: CStratAirChangeAggressivnessCommand 13637 (0x30): an air wing +0x24 (0x2fb5), the level +0x2c
+     *   (0x2e92; the index into NAir.AGGRESSION_THRESHOLD, the strength below which the wing stops flying); execution:
+     *   one dword store into the wing. */
+    {"typed_navair", "typed_navair.engagement", "CSetNavyEngagementCommand", 0x48, BUILD_FIELDS, CTOR_NONE, 1, 0x28, "10CTaskForce", 2,
+     {{"task_forces", 0x28, FK_REF_ARRAY, 0x34, 0x289e, 0}, {"level", 0x40, FK_I32, 0, 0x342e, 0, 1}}, OBJ2_NONE, 1},
+    {"typed_navair", "typed_navair.underway", "CNavySetUnderwayReplenishmentCommand", 0x48, BUILD_FIELDS, CTOR_NONE, 1, 0x28, "10CTaskForce", 2,
+     {{"task_forces", 0x28, FK_REF_ARRAY, 0x34, 0x3b35, 0}, {"enable", 0x40, FK_U8, 0, 0x402b, 0, 1}}, OBJ2_NONE, 1},
+    {"typed_navair", "typed_navair.auto_reinforce", "CSetTaskForceAutoReinforcementCommand", 0x48, BUILD_FIELDS, CTOR_NONE, 1, 0x28, "10CTaskForce", 2,
+     {{"task_forces", 0x28, FK_REF_ARRAY, 0x34, 0x3b35, 0}, {"enable", 0x40, FK_U8, 0, 0x3b41, 0, 1}}, OBJ2_NONE, 1},
+    {"typed_navair", "typed_navair.day_night", "CStratAirDayNightCommand", 0x30, BUILD_FIELDS, CTOR_NONE, 0, 0x24, "8CAirWing", 2,
+     {{"wing", 0x24, FK_REF, 0, 0x2fb5, 0}, {"period", 0x2c, FK_I32, 0, 0x7c, 0, 1}}, OBJ2_NONE, 0},
+    {"typed_navair", "typed_navair.aggressiveness", "CStratAirChangeAggressivnessCommand", 0x30, BUILD_FIELDS, CTOR_NONE, 0, 0x24, "8CAirWing", 2,
+     {{"wing", 0x24, FK_REF, 0, 0x2fb5, 0}, {"level", 0x2c, FK_I32, 0, 0x2e92, 0, 1}}, OBJ2_NONE, 0},
 };
 const int CMD2_NSPECS = (int)(sizeof CMD2_SPECS / sizeof CMD2_SPECS[0]);
 
@@ -2125,6 +2151,20 @@ int scan_stage2(const scan_image *im, const post_layout *pl, uint64_t gs_global,
         scan_typed_facts(im, ops, ex, pay, 2, &t->typed);
         const cmd_type *gc = stage2_find(t, "typed.ground_crews");
         if (gc && (gc->conf & C_FACTORY)) scan_crews_facts(im, gc->valid_fn, &t->typed.crews);
+    }
+    { /* seat T2, 10 Dec: the typed_navair family's read-backs, each from its own command's execution (core/navair.c) */
+        static const char *const ops[] = {"typed_navair.engagement", "typed_navair.underway", "typed_navair.auto_reinforce",
+                                          "typed_navair.day_night", "typed_navair.aggressiveness"};
+        enum { NOPS = (int)(sizeof ops / sizeof ops[0]) };
+        uint64_t ex[NOPS] = {0}; uint32_t pay[NOPS] = {0}, hint[NOPS] = {0};
+        for (int i = 0; i < NOPS; i++) {
+            const cmd_type *ct = stage2_find(t, ops[i]);
+            if (!ct || !(ct->conf & C_FACTORY)) continue;
+            scan_q(im, ct->vtable + 0x58, &ex[i]);
+            pay[i] = ct->spec->f[ct->spec->nf - 1].off; /* the row's last field is the value */
+            hint[i] = ct->target_hint;
+        }
+        scan_navair_facts(im, ops, ex, pay, hint, NOPS, &t->navair);
     }
     on -= scan_trait_db(im, pl, (cmd_type *)stage2_find(t, "leader.learn_trait"), t); /* engineer 127 */
     on -= scan_faction_goals(im, pl, (cmd_type *)stage2_find(t, "faction.goal"), t); /* engineer 131 */

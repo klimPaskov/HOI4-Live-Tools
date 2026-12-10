@@ -61,6 +61,8 @@ typedef struct {
     int (*typed_read)(const char *cmd, const char *objs, char *out, size_t n);
     /* seat T: whether the player keeps More Ground Crews in each strategic region (comma-separated region ids) */
     int (*typed_crews)(const char *regions, char *out, size_t n);
+    /* seat T2, 10 Dec: a typed_navair op's read-back on own objects (core/navair.h): cmd = the op, objs = hex addresses */
+    int (*navair_read)(const char *cmd, const char *objs, char *out, size_t n);
 } ipc_backend;
 
 #define IPC_MAX_FAMILIES 48 /* engineer 159: 35 families with railway */

@@ -170,6 +170,7 @@ int main(int argc, char **argv) {
         else if (!strcmp(argv[a], "crews")) { const crews_facts *g = &t.st2.typed.crews; got = g->ok ? ((uint64_t)g->states_cnt_off << 16) | g->states_off : 0; }
         else if (!strcmp(argv[a], "crews_fn")) got = t.st2.typed.crews.ok ? t.st2.typed.crews.has_crews : 0;
         else if (!strcmp(argv[a], "raids_prio")) got = t.st2.raids.prio_off;
+        else if (!strncmp(argv[a], "navair_rb:", 10)) { const typed_rb *r = navair_find(&t.st2.navair, argv[a] + 10); got = r && r->ok ? ((uint64_t)r->width << 16) | r->disp : 0; } /* seat T2 */
         else if (!strncmp(argv[a], "typed_rb:", 9)) { const typed_rb *r = typed_find(&t.st2.typed, argv[a] + 9); got = r && r->ok ? ((uint64_t)r->width << 16) | r->disp : 0; }
         else if (!strcmp(argv[a], "mio_list")) got = ((uint64_t)t.st2.mio.mgr_off << 32) | ((uint64_t)t.st2.mio.orgs_off << 16) | t.st2.mio.orgs_cnt;
         else if (!strcmp(argv[a], "mio_pol")) got = ((uint64_t)t.st2.mio.pol_off << 16) | t.st2.mio.pol_cnt;

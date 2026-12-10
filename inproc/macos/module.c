@@ -309,6 +309,11 @@ static int be_hello(char *out, size_t n) {
     if (at < n) at += (size_t)snprintf(out + at, n - at, ",\"typed_reads\":{\"crews\":%s", g_t.st2.typed.crews.ok ? "true" : "false");
     for (int i = 0; i < g_t.st2.typed.n && at < n; i++)
         at += (size_t)snprintf(out + at, n - at, ",\"%s\":%s", g_t.st2.typed.rb[i].op, g_t.st2.typed.rb[i].ok ? "true" : "false");
+    if (at < n) at += (size_t)snprintf(out + at, n - at, "}");
+    /* seat T2, 10 Dec: which typed_navair read-backs this build proved (optional: absent = none) */
+    if (at < n) at += (size_t)snprintf(out + at, n - at, ",\"navair_reads\":{");
+    for (int i = 0; i < g_t.st2.navair.n && at < n; i++)
+        at += (size_t)snprintf(out + at, n - at, "%s\"%s\":%s", i ? "," : "", g_t.st2.navair.rb[i].op, g_t.st2.navair.rb[i].ok ? "true" : "false");
     if (at < n) snprintf(out + at, n - at, "}");
     /* live round -zp (10 Dec): the runtime matches divisions by the reference handle and refuses without it; every
        path of native/src/launch/macos/hello_fields.txt is emitted here or in ipc.c (tools/hello_fields.py). Absent when stage 2's
@@ -3367,6 +3372,38 @@ static int be_typed_read(const char *cmd, const char *objs, char *out, size_t n)
     return ok;
 }
 
+/* seat T2, 10 Dec: the typed_navair family's read-back (core/navair.c): the field each op's own execution stores, read from
+ * the player's own task forces and air wings only, each checked as the post checks it (run_jobt). Posts nothing. */
+static int be_navair_read(const char *cmd, const char *objs, char *out, size_t n) {
+    const cmd_type *ct = stage2_find(&g_t.st2, cmd);
+    const typed_rb *rb = navair_find(&g_t.st2.navair, cmd);
+    if (!ct || !ct->ok || ct->spec->auth_kind != AUTH_HANDLE) { snprintf(out, n, "\"reason\":\"%s: no navair read-back on this build\"", cmd); return 0; }
+    if (!rb || !rb->ok) { snprintf(out, n, "\"reason\":\"%s: its execution's store was not proven on this build\"", cmd); return 0; }
+    jobt_t *j = (jobt_t *)calloc(1, sizeof *j);
+    if (!j) return 0;
+    j->n = parse_list_u64(objs, j->obj, TR_MAX);
+    if (j->n <= 0) { free(j); snprintf(out, n, "\"reason\":\"objs: 1..32 hex addresses\""); return 0; }
+    j->refs = 2; j->ct = ct; j->rb = rb; j->done = dispatch_semaphore_create(0);
+    long long t0 = mono_us();
+    dispatch_async_f(dispatch_get_main_queue(), j, run_jobt);
+    if (dispatch_semaphore_wait(j->done, dispatch_time(DISPATCH_TIME_NOW, 1500 * NSEC_PER_MSEC))) {
+        snprintf(out, n, "\"reason\":\"the main thread did not run the read within 1.5 s\"");
+        jobt_release(j); return 0;
+    }
+    int ok = j->ok;
+    if (!ok) snprintf(out, n, "\"reason\":\"%s\"", j->reason);
+    else {
+        size_t at = (size_t)snprintf(out, n, "\"cmd\":\"%s\",\"field\":\"+0x%x\",\"values\":[", cmd, rb->disp);
+        for (int i = 0; i < j->n && at < n; i++)
+            at += j->got[i] ? (size_t)snprintf(out + at, n - at, "%s%lld", i ? "," : "", (long long)j->val[i])
+                            : (size_t)snprintf(out + at, n - at, "%snull", i ? "," : "");
+        if (at < n) snprintf(out + at, n - at, "],\"read_ms\":%.2f", (mono_us() - t0) / 1000.0);
+    }
+    logj("\"event\":\"navair_read\",\"cmd\":\"%s\",\"ok\":%s,\"n\":%d,\"ms\":%.2f", cmd, ok ? "true" : "false", j->n, (mono_us() - t0) / 1000.0);
+    jobt_release(j);
+    return ok;
+}
+
 /* seat T, 10 Dec: the ground-crew read-back: for each strategic region id, whether the PLAYER keeps More Ground Crews
  * there, by the game's own lookup that the command's "can do" calls (core/typed.c). Only the player's country is asked. */
 typedef struct { int refs, ok, n; char reason[120]; int32_t st[TR_MAX]; int got[TR_MAX], has[TR_MAX]; dispatch_semaphore_t done; } jobc_t;
@@ -3628,7 +3665,7 @@ static void be_log(const char *members) { logj("%s", members); }
 
 static void *ipc_thread(void *arg) {
     pthread_setname_np("hoi4-live-inproc-ipc");
-    static const ipc_backend be = {be_hello, be_read, be_probe, be_post_speed, be_post2, be_orders, be_fronts, be_mios, be_diplomacy_actions, killed, be_log, be_armies, be_intel, be_dominance, be_raids, be_typed_read, be_typed_crews};
+    static const ipc_backend be = {be_hello, be_read, be_probe, be_post_speed, be_post2, be_orders, be_fronts, be_mios, be_diplomacy_actions, killed, be_log, be_armies, be_intel, be_dominance, be_raids, be_typed_read, be_typed_crews, be_navair_read};
     ipc_serve((const char *)arg, &be, &g_policy);
     return NULL;
 }

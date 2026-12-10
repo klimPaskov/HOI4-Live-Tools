@@ -15,8 +15,8 @@
 #include <time.h>
 #include <unistd.h>
 
-const char *const IPC_ALLOWED[] = {"set_game_speed", "production", "air", "airwing", "production2", "orders", "orders2", "units", "picks", "events", "decisions", "diplomacy", "holds", "research", "politics", "construction", "training", "mio", "navy", "doctrine", "projects", "navyhq", "move", "raids", "diplomacy2", "leader", "faction", "decrypt", "cfocus", "faction2", "exercise", "occupation", "ability", "promote", "railway", "typed"};
-const int IPC_ALLOWED_COUNT = 36;
+const char *const IPC_ALLOWED[] = {"set_game_speed", "production", "air", "airwing", "production2", "orders", "orders2", "units", "picks", "events", "decisions", "diplomacy", "holds", "research", "politics", "construction", "training", "mio", "navy", "doctrine", "projects", "navyhq", "move", "raids", "diplomacy2", "leader", "faction", "decrypt", "cfocus", "faction2", "exercise", "occupation", "ability", "promote", "railway", "typed", "typed_navair"};
+const int IPC_ALLOWED_COUNT = 37;
 /* airwing (engineer 71, 24 Nov): split, merge, disband, attach, detach, region by id / hold; OFF in auto until its
  * live session (S3-AIRWING in docs/dev/LIVE_VALIDATION_QUEUE.md) passes */
 const int IPC_LIVE_PASSED[] = {1 /* S1, 23 Nov */, 1 /* S2 production, 24 Nov */, 1 /* S2 air, 24 Nov */,
@@ -116,7 +116,10 @@ const int IPC_LIVE_PASSED[] = {1 /* S1, 23 Nov */, 1 /* S2 production, 24 Nov */
                                    * queued lines read back, railway_queued on a repeat, remove, refusals unposted) */,
                                 0 /* typed (seat T, 10 Dec): the base game's settings without a tool (cohesion, carrier
                                    * sticky area, line conversion, fleet home base, raid priority, ground crews; S-TYPED,
-                                   * one scenario for all) */};
+                                   * one scenario for all) */,
+                                0 /* typed_navair (seat T2, 10 Dec): fleet and air wing settings without a tool (task force
+                                   * engagement, underway replenishment, auto-reinforcement; wing day/night and
+                                   * aggressiveness); S-TYPED, the same scenario */};
 
 const char *const IPC_STAGE_NAMES[] = {"none", "constructed", "accepted", "queued", "executed", "verified"};
 
@@ -433,6 +436,11 @@ static void handle(int fd, int lfd, const ipc_backend *b, ipc_policy *p, rate_st
                 const ipc_member *c = get(m, nm, "cmd"), *o = get(m, nm, "objs");
                 if (!c || c->is_num || !o || o->is_num) err = "typed_read: cmd (a typed op) and objs (hex addresses)";
                 else ok = b->typed_read ? b->typed_read(c->str, o->str, frag, sizeof frag) : 0;
+            }
+            else if (!strcmp(op->str, "navair_read")) { /* seat T2: a typed_navair op's read-back on own objects */
+                const ipc_member *c = get(m, nm, "cmd"), *o = get(m, nm, "objs");
+                if (!c || c->is_num || !o || o->is_num) err = "navair_read: cmd (a typed_navair op) and objs (hex addresses)";
+                else ok = b->navair_read ? b->navair_read(c->str, o->str, frag, sizeof frag) : 0;
             }
             else if (!strcmp(op->str, "typed_crews")) { /* seat T: the player's More Ground Crews per strategic region */
                 const ipc_member *s = get(m, nm, "regions");
