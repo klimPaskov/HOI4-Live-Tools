@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- **The plan linter can start from a save** instead of the scenario start: `lint_plan.py --start-snapshot FILE` (or
+  `_validator.start_snapshot` in the plan, relative to the plan file) builds the linter's world from one JSON of the
+  player's own country on the save's day (factories, lines, stockpile, templates and divisions, armies, air, navy,
+  focuses, techs, laws, wars, capitulated countries, owned and controlled states, political power and the rest;
+  `scripts/hoi4facts/start_snapshot.py` defines the format and names the read tool of every field).
+  `scripts/collect_start_snapshot.py` writes it from pure read tools on a loaded save (or from a run's
+  `calls.jsonl`). Without a snapshot the lint is unchanged.
+
 - Windows input (`SendInput` backend, not bound to any tool yet; probed live in development builds for bind, activate, click, key and scroll): each action runs the ownership census once and the
   cheap handle check at its inner fences, a window moved after planning refuses with `input_geometry_changed`, a
   DPI-unaware window is checked against its monitor's scaling, a failed key or button up stays held for the cleanup,

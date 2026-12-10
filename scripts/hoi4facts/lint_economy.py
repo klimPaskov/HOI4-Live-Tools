@@ -371,6 +371,10 @@ def economy(lint, tl):
     owned = [s for s in w.owned_states(tag)]
     civ = sum(st[s]["buildings"].get("industrial_complex", 0) for s in owned)
     mil = sum(st[s]["buildings"].get("arms_factory", 0) for s in owned)
+    snap = getattr(w, "snapshot", None)
+    if snap:
+        from .start_snapshot import factory_total
+        civ, mil = factory_total(snap, "civilian", civ), factory_total(snap, "military", mil)
     cg_ideas, cg_src = calcmod.consumer_goods(w, tag)
     if getattr(lint, "_econ_dyn", None) is None:
         lint._econ_dyn = _dynamic_consumer_goods(lint)
