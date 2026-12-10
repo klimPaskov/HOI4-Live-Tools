@@ -24,6 +24,12 @@ pub fn step_tool_allowed(tool: &str) -> bool {
             tool,
             "hoi4_navy_ui" | "hoi4_input_lease" | "hoi4_plan" | "hoi4_plan_run" | "hoi4_save"
         )
+        // seat G 10 Dec: the console, effect evaluation, fired events, save editing and every
+        // other test tool are not the player's interface; a skill never names one (the server
+        // refuses them outside TESTING too, but a skill that holds one is wrong in every session)
+        && crate::visibility::class_of(tool) != Some(crate::visibility::Class::Test)
+        && !tool.contains("console")
+        && !tool.contains("debug")
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -65,6 +71,28 @@ pub struct Check {
     /// read_changes: "up", "down" or "any".
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub direction: Option<String>,
+    /// read_changes: the read's arguments (e.g. {"state_ids": [64]}).
+    #[serde(default, skip_serializing_if = "Map::is_empty")]
+    pub args: Map<String, Value>,
+    /// read_changes: the value afterwards equals this (numbers by value, text without case).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expect: Option<Value>,
+    /// read_changes: the text afterwards contains this.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub contains: Option<String>,
+}
+impl Check {
+    /// The read probe of a read_changes check (see `learn::verify`).
+    pub fn probe(&self) -> Option<super::verify::Probe> {
+        Some(super::verify::Probe {
+            tool: self.tool.clone()?,
+            args: self.args.clone(),
+            path: self.path.clone()?,
+            expect: self.expect.clone(),
+            contains: self.contains.clone(),
+            direction: self.direction.clone(),
+        })
+    }
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -203,19 +231,27 @@ impl Skill {
                 )));
             }
         }
+        // seat G 10 Dec: a skill proves what it did; one with no proof is not kept (its runs would
+        // count as worked with nothing read back from the game)
+        if self.verify.is_empty() {
+            return Err(invalid(
+                "verify: at least one proof, e.g. {\"check\":\"read_changes\",\"tool\":\"hoi4_country_status\",\"path\":\"fields.political_power.value\",\"direction\":\"down\"} or {\"check\":\"window_opens\",\"id\":\"caps_window\"}",
+            ));
+        }
         for (i, c) in self.verify.iter().enumerate() {
+            if c.check == "read_changes" {
+                if let Some(why) = c.probe().and_then(|p| p.problem()) {
+                    return Err(invalid(format!("verify[{i}]: {why}")));
+                }
+            }
             let ok = match c.check.as_str() {
                 "window_opens" | "window_closes" | "widget_changes" => c.id.is_some(),
-                "read_changes" => {
-                    c.tool.is_some()
-                        && c.path.is_some()
-                        && matches!(c.direction.as_deref(), None | Some("up" | "down" | "any"))
-                }
+                "read_changes" => c.probe().is_some(),
                 _ => false,
             };
             if !ok {
                 return Err(invalid(format!(
-                    "verify[{i}]: one of {{\"check\":\"window_opens\"|\"window_closes\"|\"widget_changes\",\"id\":...}} or {{\"check\":\"read_changes\",\"tool\":\"hoi4_economy\",\"path\":\"political_power\",\"direction\":\"down\"}}"
+                    "verify[{i}]: one of {{\"check\":\"window_opens\"|\"window_closes\"|\"widget_changes\",\"id\":...}} or {{\"check\":\"read_changes\",\"tool\":\"hoi4_country_status\",\"path\":\"fields.political_power.value\",\"direction\":\"down\"}}"
                 )));
             }
         }
@@ -579,6 +615,23 @@ mod tests {
         let mut s = skill();
         s.verify[0].direction = Some("sideways".into());
         assert!(s.validate().is_err());
+        // seat G: a skill without a proof is not kept; console and test tools are never steps
+        let mut s = skill();
+        s.verify.clear();
+        assert!(s.validate().unwrap_err().message.contains("at least one proof"));
+        for tool in ["hoi4_console", "hoi4_eval_effect", "hoi4_fire_event", "hoi4_screenshot"] {
+            let mut s = skill();
+            s.steps[0].tool = tool.into();
+            assert!(s.validate().is_err(), "{tool} is no skill step");
+        }
+        // a read check with arguments and an expected value
+        let mut s = skill();
+        s.verify[0] = serde_json::from_value(json!({"check": "read_changes", "tool": "hoi4_states",
+            "args": {"state_ids": [64]}, "path": "states.64.owner", "expect": "GER"}))
+        .unwrap();
+        s.validate().unwrap();
+        s.verify[0].tool = Some("hoi4_ui_act".into());
+        assert!(s.validate().unwrap_err().message.contains("read tool"));
     }
 
     #[test]

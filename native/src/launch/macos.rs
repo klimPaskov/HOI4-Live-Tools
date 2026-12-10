@@ -108,6 +108,7 @@ mod journal;
 mod kit;
 mod leader_act;
 mod learn_tools;
+mod maptarget;
 #[cfg(test)]
 mod live_designer;
 #[cfg(test)]

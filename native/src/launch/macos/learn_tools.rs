@@ -15,7 +15,7 @@
 //! Fair play: only shown widgets with a rectangle are clicked, with ordinary input under the
 //! input lease; a click whose scripted effect spends something or cannot be undone, and any
 //! answer to a pop-up, is refused before input unless the caller says so.
-use super::{alerts, country_status, kit, loc, panelkit, resources, ui::read};
+use super::{alerts, country_status, kit, loc, maptarget, panelkit, resources, ui::read};
 use crate::{
     error::{Error, Result},
     game, gui_tree,
@@ -23,6 +23,7 @@ use crate::{
         gui_index::{self, GuiIndex},
         skills::{self, LearnedOn, Skill, Store},
         uitree::{self, Ids, Widget, Window},
+        verify,
     },
     memory::{Reader, StringAbi},
     platform::{game_input::GameInput, Process},
@@ -343,7 +344,22 @@ fn opt_int(args: &Map<String, Value>, key: &str, lo: i64, hi: i64, default: i64)
 
 /// `hoi4_ui_inspect`.
 pub(super) fn inspect(process: &dyn Process, args: &Map<String, Value>) -> Result<Value> {
-    super::allowed(args, &["window", "all", "hidden_windows", "max"])?;
+    super::allowed(args, &["window", "all", "hidden_windows", "max", "search"])?;
+    // seat G 10 Dec: discovery from the files, for what is not open (or not known) yet
+    if let Some(q) = opt_str(args, "search")? {
+        if args.len() > 1 && !(args.len() == 2 && args.contains_key("max")) {
+            return Err(Error::new(
+                "invalid_arguments",
+                "search reads the interface files: give it alone (or with max)",
+            ));
+        }
+        let (index, dir) = index(process)?;
+        let texts = crate::script::cached(&dir, "learn_gui_loc", |d| {
+            loc::table(d, &index.text_keys())
+        });
+        let max = opt_int(args, "max", 20, 3000, 40)? as usize;
+        return Ok(index.search(q, &texts, max));
+    }
     let under = opt_str(args, "window")?;
     let all = opt_bool(args, "all")?;
     let hidden = opt_bool(args, "hidden_windows")?;
@@ -432,15 +448,199 @@ pub(super) fn needs_consent(window: &Window, widget: &Widget) -> Option<(&'stati
     ))
 }
 
+/// Where an input goes: a widget's centre or a map point, with what to report of it.
 #[derive(Clone, Debug)]
 struct Planned {
     window: String,
     widget: String,
     x: f64,
     y: f64,
+    map: Option<Value>,
 }
 
-/// `hoi4_ui_act`: one ordinary input on a widget by id, then what changed.
+/// Modifier held for a key press.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) enum Held {
+    None,
+    Ctrl,
+    Shift,
+    Alt,
+}
+
+/// A key the route may press, by name: "f", "ctrl+f", "shift+tab", "escape", "return", "f3",
+/// "up", "1", "-". Refused: the console keys (` ~ §), Space and the keypad speed keys (the clock is
+/// hoi4_time's), and anything unnamed. Pure.
+pub(super) fn parse_key(name: &str) -> Result<(u16, Held)> {
+    use crate::platform::game_input::vk;
+    let lower = name.trim().to_ascii_lowercase();
+    let (held, key) = match lower.split_once('+') {
+        Some(("ctrl" | "control", k)) => (Held::Ctrl, k),
+        Some(("shift", k)) => (Held::Shift, k),
+        Some(("alt" | "option", k)) => (Held::Alt, k),
+        Some((m, _)) if !m.is_empty() => {
+            return Err(Error::new(
+                "invalid_arguments",
+                format!("key: modifier {m:?} is one of ctrl, shift, alt"),
+            ))
+        }
+        _ => (Held::None, lower.as_str()),
+    };
+    if matches!(key, "`" | "~" | "§" | "grave" | "tilde" | "console") {
+        return Err(Error::new(
+            "widget_forbidden",
+            "the console key is not the player's interface",
+        ));
+    }
+    if matches!(key, "space" | " " | "kp_plus" | "kp_minus" | "pause") {
+        return Err(Error::new(
+            "invalid_arguments",
+            "pause and speed are hoi4_time's (Space and the keypad keys are not sent here)",
+        ));
+    }
+    let code = match key {
+        "escape" | "esc" => vk::ESCAPE,
+        "return" | "enter" => vk::RETURN,
+        "tab" => vk::TAB,
+        "backspace" => vk::DELETE,
+        "delete" => vk::FORWARD_DELETE,
+        "home" => vk::HOME,
+        "end" => vk::END,
+        "left" => vk::LEFT,
+        "right" => vk::RIGHT,
+        "up" => vk::UP,
+        "down" => vk::DOWN,
+        "f1" => vk::F1,
+        "f2" => vk::F2,
+        "f3" => vk::F3,
+        "f4" => vk::F4,
+        "f5" => vk::F5,
+        // macOS ANSI codes of F6-F12 (the map-mode keys of some keybinds)
+        "f6" => 97,
+        "f7" => 98,
+        "f8" => 100,
+        "f9" => 101,
+        "f10" => 109,
+        "f11" => 103,
+        "f12" => 111,
+        k if k.chars().count() == 1 => {
+            let c = k.chars().next().unwrap_or(' ');
+            match vk::for_char(c) {
+                Some((code, false)) => code,
+                _ => {
+                    return Err(Error::new(
+                        "invalid_arguments",
+                        format!("key {name:?}: one letter, digit or unshifted punctuation (use shift+ for the rest)"),
+                    ))
+                }
+            }
+        }
+        _ => {
+            return Err(Error::new(
+                "invalid_arguments",
+                format!("key {name:?}: a letter, digit, punctuation, escape, return, tab, backspace, delete, home, end, an arrow (up/down/left/right) or f1-f12, optionally ctrl+, shift+ or alt+"),
+            ))
+        }
+    };
+    Ok((code, held))
+}
+
+/// The key codes typing `text` (with Shift where needed); console characters refused. Pure.
+pub(super) fn text_codes(text: &str) -> Result<Vec<(u16, bool)>> {
+    if text.is_empty() || text.chars().count() > 64 {
+        return Err(Error::new("invalid_arguments", "text: 1 to 64 characters"));
+    }
+    text.chars()
+        .map(|c| {
+            if matches!(c, '`' | '~' | '§') {
+                return Err(Error::new(
+                    "widget_forbidden",
+                    "the console characters are not typed",
+                ));
+            }
+            crate::platform::game_input::vk::for_char(c).ok_or_else(|| {
+                Error::new(
+                    "invalid_arguments",
+                    format!("text: {c:?} cannot be typed on the US layout"),
+                )
+            })
+        })
+        .collect()
+}
+
+const ACTIONS: [&str; 11] = [
+    "click",
+    "right_click",
+    "shift_click",
+    "ctrl_click",
+    "hover",
+    "scroll_up",
+    "scroll_down",
+    "drag",
+    "right_drag",
+    "key",
+    "type",
+];
+
+/// A widget by id, checked as a click target: shown, with a rectangle, enabled, allowed.
+fn widget_point<'a>(
+    ws: &'a [Window],
+    wanted: &str,
+    action: &str,
+) -> Result<(&'a Window, &'a Widget, [i32; 4])> {
+    let (w, x) = uitree::find(ws, wanted).map_err(|e| {
+        Error::new(
+            if e["code"] == "widget_ambiguous" {
+                "widget_ambiguous"
+            } else {
+                "widget_not_found"
+            },
+            format!(
+                "{} {}",
+                e["message"].as_str().unwrap_or(""),
+                e.get("candidates")
+                    .or_else(|| e.get("windows"))
+                    .cloned()
+                    .unwrap_or(Value::Null)
+            ),
+        )
+    })?;
+    if let Some(why) = forbidden(w, x) {
+        return Err(Error::new("widget_forbidden", why));
+    }
+    if !x.shown {
+        return Err(Error::new(
+            "widget_hidden",
+            format!("{} is not shown now", x.id),
+        ));
+    }
+    let Some(at) = x.at else {
+        return Err(Error::new(
+            "widget_without_rectangle",
+            format!(
+                "{} ({}) has no screen rectangle the reader knows; act on a button or icon inside it",
+                x.id,
+                x.kind.as_deref().unwrap_or("unknown kind")
+            ),
+        ));
+    };
+    if !x.enabled() && action != "hover" {
+        return Err(Error::new(
+            "widget_disabled",
+            format!("{} is disabled (the game greys it out)", x.id),
+        ));
+    }
+    Ok((w, x, at))
+}
+
+fn centre(at: [i32; 4]) -> (f64, f64) {
+    (
+        f64::from(at[0]) + f64::from(at[2]) / 2.0,
+        f64::from(at[1]) + f64::from(at[3]) / 2.0,
+    )
+}
+
+/// `hoi4_ui_act`: one ordinary input on a widget by id, on a map target by id, or a key, then what
+/// changed (and, through the server, the `verify` proof).
 #[allow(clippy::too_many_arguments)]
 pub(super) fn act(
     args: &Map<String, Value>,
@@ -450,12 +650,22 @@ pub(super) fn act(
     authority: &crate::input_lease::InputAuthority,
     actions: &mut super::journal::GameJournal,
 ) -> Result<Value> {
+    if args.contains_key("verify") {
+        return Err(Error::new(
+            "invalid_arguments",
+            "verify is read by the server entry (protocol.rs), not by the adapter",
+        ));
+    }
     super::allowed(
         args,
         &[
             "widget",
+            "target",
             "action",
             "times",
+            "key",
+            "text",
+            "drag_to",
             "confirm_irreversible",
             "answer_dialog",
             "wait_ms",
@@ -463,22 +673,67 @@ pub(super) fn act(
             "lease_token",
         ],
     )?;
-    let wanted = need_str(args, "widget", "\"topbar/decisionview_button\"")?;
-    let action = opt_str(args, "action")?.unwrap_or("click");
-    if !matches!(
-        action,
+    let wanted = opt_str(args, "widget")?;
+    let target = args.get("target").map(maptarget::parse).transpose()?;
+    let action = opt_str(args, "action")?.unwrap_or(if args.contains_key("key") {
+        "key"
+    } else if args.contains_key("text") {
+        "type"
+    } else {
         "click"
-            | "right_click"
-            | "shift_click"
-            | "ctrl_click"
-            | "hover"
-            | "scroll_up"
-            | "scroll_down"
-    ) {
+    });
+    if !ACTIONS.contains(&action) {
         return Err(Error::new(
             "invalid_arguments",
-            "action is one of click, right_click, shift_click, ctrl_click, hover, scroll_up, scroll_down",
+            format!("action is one of {}", ACTIONS.join(", ")),
         ));
+    }
+    let key = match action {
+        "key" => Some(parse_key(need_str(args, "key", "\"ctrl+f\" or \"escape\"")?)?),
+        _ if args.contains_key("key") => {
+            return Err(Error::new("invalid_arguments", "key is only for action key"))
+        }
+        _ => None,
+    };
+    let typed = match action {
+        "type" => Some(text_codes(
+            args.get("text")
+                .and_then(Value::as_str)
+                .ok_or_else(|| Error::new("invalid_arguments", "text is required for action type"))?,
+        )?),
+        _ if args.contains_key("text") => {
+            return Err(Error::new("invalid_arguments", "text is only for action type"))
+        }
+        _ => None,
+    };
+    let dragging = matches!(action, "drag" | "right_drag");
+    if dragging != args.contains_key("drag_to") {
+        return Err(Error::new(
+            "invalid_arguments",
+            "drag and right_drag need drag_to (a widget id or a map target); other actions take none",
+        ));
+    }
+    match (action, wanted.is_some(), target.is_some()) {
+        ("key", false, false) | ("type", _, false) => {}
+        ("key", _, _) => {
+            return Err(Error::new(
+                "invalid_arguments",
+                "a key goes to the game, not to a widget or target: give key only",
+            ))
+        }
+        (_, true, true) => {
+            return Err(Error::new(
+                "invalid_arguments",
+                "give widget or target, not both",
+            ))
+        }
+        ("type", _, true) | (_, false, false) => {
+            return Err(Error::new(
+                "invalid_arguments",
+                "widget (an id from hoi4_ui_inspect) or target ({\"province\": N}, {\"state\": N}, {\"strategic_region\": N}, {\"air_base\": STATE}) is required",
+            ))
+        }
+        _ => {}
     }
     let times = opt_int(args, "times", 1, 10, 1)? as u32;
     if times > 1 && action != "click" {
@@ -495,78 +750,85 @@ pub(super) fn act(
     let epoch = guard.observe(process)?.epoch;
     authority.authorize(token, &epoch)?;
     let retry = actions.receipt_exists(id);
-    // Refusals before any input: the widget, its state and the caller's consent.
-    let (before, planned) = if retry {
-        (Vec::new(), None)
+    // Refusals before any input: the widget or target, its state and the caller's consent. A map
+    // target first brings the camera there (Find view or arrow keys, ordinary input under the lease).
+    let (before, planned, drag_end) = if retry {
+        (Vec::new(), None, None)
     } else {
-        let before = windows(process, false)?;
-        let (w, x) = uitree::find(&before, wanted).map_err(|e| {
-            Error::new(
-                if e["code"] == "widget_ambiguous" {
-                    "widget_ambiguous"
-                } else {
-                    "widget_not_found"
-                },
-                format!(
-                    "{} {}",
-                    e["message"].as_str().unwrap_or(""),
-                    e.get("candidates")
-                        .or_else(|| e.get("windows"))
-                        .cloned()
-                        .unwrap_or(Value::Null)
-                ),
-            )
-        })?;
-        if let Some(why) = forbidden(w, x) {
-            return Err(Error::new("widget_forbidden", why));
-        }
-        if !x.shown {
-            return Err(Error::new(
-                "widget_hidden",
-                format!("{} is not shown now", x.id),
-            ));
-        }
-        let Some(at) = x.at else {
-            return Err(Error::new(
-                "widget_without_rectangle",
-                format!(
-                    "{} ({}) has no screen rectangle the reader knows; act on a button or icon inside it",
-                    x.id,
-                    x.kind.as_deref().unwrap_or("unknown kind")
-                ),
-            ));
-        };
-        if !x.enabled() && action != "hover" {
-            return Err(Error::new(
-                "widget_disabled",
-                format!("{} is disabled (the game greys it out)", x.id),
-            ));
-        }
-        if action != "hover" && !action.starts_with("scroll") {
-            match needs_consent(w, x) {
-                Some(("answer_dialog", why)) if !answer => {
-                    return Err(Error::new(
-                        "dialog_needs_answer_flag",
-                        format!("{why}; pass answer_dialog:true to click it"),
-                    ))
+        let mut before = windows(process, false)?;
+        let mut planned = None;
+        if let Some(wanted) = wanted {
+            let (w, x, at) = widget_point(&before, wanted, action)?;
+            if !matches!(action, "hover" | "scroll_up" | "scroll_down" | "type") {
+                match needs_consent(w, x) {
+                    Some(("answer_dialog", why)) if !answer => {
+                        return Err(Error::new(
+                            "dialog_needs_answer_flag",
+                            format!("{why}; pass answer_dialog:true to click it"),
+                        ))
+                    }
+                    Some(("confirm_irreversible", why)) if !confirm => {
+                        return Err(Error::new(
+                            "irreversible_needs_confirmation",
+                            format!("{why}; pass confirm_irreversible:true only when you mean it"),
+                        ))
+                    }
+                    _ => {}
                 }
-                Some(("confirm_irreversible", why)) if !confirm => {
-                    return Err(Error::new(
-                        "irreversible_needs_confirmation",
-                        format!("{why}; pass confirm_irreversible:true only when you mean it"),
-                    ))
-                }
-                _ => {}
             }
+            let (cx, cy) = centre(at);
+            planned = Some(Planned {
+                window: w.id.clone(),
+                widget: x.id.clone(),
+                x: cx,
+                y: cy,
+                map: None,
+            });
         }
         keys.preflight()?;
-        let planned = Planned {
-            window: w.id.clone(),
-            widget: x.id.clone(),
-            x: f64::from(at[0]) + f64::from(at[2]) / 2.0,
-            y: f64::from(at[1]) + f64::from(at[3]) / 2.0,
+        if let Some((t, unit)) = target {
+            let (resolved, dir) = maptarget::locate(process, t)?;
+            authority.authorize(token, &epoch)?;
+            let (sx, sy) = maptarget::aim(process, keys, &resolved, &dir, unit)?;
+            before = windows(process, false)?;
+            if let Some(why) = maptarget::blocked((sx, sy), &before) {
+                return Err(Error::new(
+                    "target_covered",
+                    format!("{why}; close that window first (its close button or the key that opened it)"),
+                ));
+            }
+            planned = Some(Planned {
+                window: "map".into(),
+                widget: format!("{t:?}"),
+                x: sx,
+                y: sy,
+                map: Some(maptarget::describe(&resolved, (sx, sy), unit)),
+            });
+        }
+        let drag_end = match args.get("drag_to") {
+            None => None,
+            Some(Value::String(w)) => Some(centre(widget_point(&before, w, "drag")?.2)),
+            Some(v) => {
+                let (t, unit) = maptarget::parse(v)?;
+                let (resolved, dir) = maptarget::locate(process, t)?;
+                let h = if unit {
+                    resolved
+                        .province
+                        .and_then(|p| super::mapdata::unit_heights(&dir).ok()?.get(&p).copied())
+                        .unwrap_or(super::screenmap::GROUND)
+                } else {
+                    super::screenmap::GROUND
+                };
+                let (x, z) = resolved.point;
+                let p = read(process, |r, i| super::screenmap::to_screen_at(r, i, x, h, z))?
+                    .ok_or_else(|| Error::new("target_not_on_screen", "drag_to lies behind the camera: aim at a source near it"))?;
+                if let Some(why) = maptarget::blocked(p, &before) {
+                    return Err(Error::new("target_covered", format!("drag_to: {why}")));
+                }
+                Some(p)
+            }
         };
-        (before, Some(planned))
+        (before, planned, drag_end)
     };
     let state_before = if retry {
         Value::Null
@@ -586,25 +848,67 @@ pub(super) fn act(
     };
     let mut dispatch = || {
         authority.authorize(token, &epoch)?;
-        let Some(p) = &planned else {
+        if retry {
             return Err(Error::new(
                 "action_uncertain",
                 "A retried request is never dispatched again",
             ));
+        }
+        let point = planned.as_ref().map(|p| (p.x, p.y));
+        let at = |what: &str| {
+            point.ok_or_else(|| Error::new("invalid_arguments", format!("{what} needs a widget or target")))
         };
-        for n in 0..times {
-            match action {
-                "click" => keys.click(kit::GAME, p.x, p.y).map(|_| ())?,
-                "right_click" => keys.right_click(kit::GAME, p.x, p.y).map(|_| ())?,
-                "shift_click" => keys.shift_click(kit::GAME, p.x, p.y).map(|_| ())?,
-                "ctrl_click" => keys.ctrl_click(kit::GAME, p.x, p.y).map(|_| ())?,
-                // The cursor rests on the widget (a zero wheel event moves it there).
-                "hover" => keys.scroll(kit::GAME, (p.x, p.y), 0)?,
-                "scroll_up" => keys.scroll(kit::GAME, (p.x, p.y), 3)?,
-                _ => keys.scroll(kit::GAME, (p.x, p.y), -3)?,
+        match action {
+            "key" => {
+                let (code, held) = key.unwrap_or((0, Held::None));
+                match held {
+                    Held::None => keys.press_code(code)?,
+                    Held::Ctrl => keys.press_control(code)?,
+                    Held::Shift => keys.press_shifted(code)?,
+                    Held::Alt => keys.press_option(code)?,
+                }
             }
-            if n + 1 < times {
-                crate::phase::sleep(Duration::from_millis(200));
+            "type" => {
+                // a named edit box is clicked first to take the keyboard focus
+                if let Some((x, y)) = point {
+                    keys.click(kit::GAME, x, y)?;
+                    crate::phase::sleep(Duration::from_millis(150));
+                }
+                for (code, shift) in typed.clone().unwrap_or_default() {
+                    if shift {
+                        keys.press_shifted(code)?;
+                    } else {
+                        keys.press_code(code)?;
+                    }
+                    crate::phase::sleep(Duration::from_millis(25));
+                }
+            }
+            "drag" | "right_drag" => {
+                let from = at("drag")?;
+                let to = drag_end.ok_or_else(|| Error::new("invalid_arguments", "drag_to"))?;
+                if action == "drag" {
+                    keys.drag(kit::GAME, from, to)?;
+                } else {
+                    keys.right_drag(kit::GAME, from, to)?;
+                }
+            }
+            _ => {
+                let (x, y) = at(action)?;
+                for n in 0..times {
+                    match action {
+                        "click" => keys.click(kit::GAME, x, y).map(|_| ())?,
+                        "right_click" => keys.right_click(kit::GAME, x, y).map(|_| ())?,
+                        "shift_click" => keys.shift_click(kit::GAME, x, y).map(|_| ())?,
+                        "ctrl_click" => keys.ctrl_click(kit::GAME, x, y).map(|_| ())?,
+                        // The cursor rests on the widget (a zero wheel event moves it there).
+                        "hover" => keys.scroll(kit::GAME, (x, y), 0)?,
+                        "scroll_up" => keys.scroll(kit::GAME, (x, y), 3)?,
+                        _ => keys.scroll(kit::GAME, (x, y), -3)?,
+                    }
+                    if n + 1 < times {
+                        crate::phase::sleep(Duration::from_millis(200));
+                    }
+                }
             }
         }
         crate::phase::sleep(Duration::from_millis(wait));
@@ -614,8 +918,8 @@ pub(super) fn act(
         *observed.borrow_mut() = Some((d, s));
         Ok(())
     };
-    let action_value =
-        json!({"kind": "ui_act", "widget": wanted, "action": action, "times": times});
+    let action_value = json!({"kind": "ui_act", "widget": wanted, "target": args.get("target"),
+        "key": args.get("key"), "action": action, "times": times});
     let receipt = actions.execute(id, &epoch, action_value, &mut settle, &mut dispatch)?;
     let (changed, state_changed) = observed.into_inner().unwrap_or((Value::Null, Value::Null));
     let dialog = changed["windows_opened"]
@@ -624,17 +928,18 @@ pub(super) fn act(
         .unwrap_or(false);
     Ok(json!({
         "receipt": receipt,
-        "widget": planned.as_ref().map(|p| p.widget.clone()),
-        "window": planned.as_ref().map(|p| p.window.clone()),
+        "widget": planned.as_ref().filter(|p| p.map.is_none()).map(|p| p.widget.clone()),
+        "window": planned.as_ref().filter(|p| p.map.is_none()).map(|p| p.window.clone()),
+        "map": planned.as_ref().and_then(|p| p.map.clone()),
         "action": action,
         "changed": changed,
         "state_changed": state_changed,
         "next": if dialog {
             "A window opened: hoi4_ui_inspect {\"window\": <its id>} shows it; a pop-up is answered with hoi4_ui_act answer_dialog:true."
         } else if changed["nothing_changed"] == true && state_changed["count"] == 0 {
-            "Nothing visible changed: the click may need another state (read the widget's script and tooltip) or the game may act later."
+            "Nothing visible changed: the input may need another state (read the widget's script and tooltip), another target, or the game acts later."
         } else {
-            "If this did what you wanted, save the steps with hoi4_skill_save so it can be run again."
+            "Prove it: repeat with verify (a read and the value that must change), then keep it with hoi4_skill_save."
         },
         "validated": false,
     }))
@@ -793,13 +1098,6 @@ fn takes(listed: &[Value], tool: &str, key: &str) -> bool {
         .is_some_and(|t| t["inputSchema"]["properties"].get(key).is_some())
 }
 
-/// The number at a dotted path of a read's answer.
-fn number_at(v: &Value, path: &str) -> Option<f64> {
-    let mut flat = std::collections::BTreeMap::new();
-    uitree::flatten("", v, 0, &mut flat);
-    flat.get(path).and_then(Value::as_f64)
-}
-
 /// `hoi4_skill_run`: check the skill may run here and its required widgets are on screen, run
 /// its steps through the ordinary tools (`call`), check its proofs and count the run.
 pub(super) fn skill_run(
@@ -881,13 +1179,15 @@ pub(super) fn skill_run(
             return Err(Error::new("skill_stale", format!("{name}: {why}; it is marked stale (open the panel first if it was only closed, then save the skill again)")));
         }
     }
-    let reads_before: Vec<Option<f64>> = skill
+    // seat G 10 Dec: a read check calls its read with its own arguments and judges any value
+    // (learn::verify), not only a number read with no arguments
+    let reads_before: Vec<Option<Value>> = skill
         .verify
         .iter()
-        .map(|c| match (c.check.as_str(), &c.tool, &c.path) {
-            ("read_changes", Some(t), Some(p)) => {
-                call(t, &json!({})).ok().and_then(|v| number_at(&v, p))
-            }
+        .map(|c| match (c.check.as_str(), c.probe()) {
+            ("read_changes", Some(p)) => call(&p.tool, &Value::Object(p.args.clone()))
+                .ok()
+                .and_then(|v| verify::value_at(&v, &p.path)),
             _ => None,
         })
         .collect();
@@ -905,7 +1205,24 @@ pub(super) fn skill_run(
         if step.tool == ACT && !skill.reversible && confirm {
             a.insert("confirm_irreversible".into(), json!(true));
         }
-        match call(&step.tool, &Value::Object(a)) {
+        // seat G 10 Dec: a step whose own receipt says the game did not take it (NotApplied,
+        // Diverged: a typed tool's refusal, a step's own verify that did not hold) ends the run
+        let result = call(&step.tool, &Value::Object(a)).and_then(|v| {
+            match v["receipt"]["status"].as_str() {
+                Some(st @ ("NotApplied" | "Diverged")) => Err(Error::new(
+                    "step_not_taken",
+                    format!(
+                        "{st}: {}",
+                        v["receipt"]["detail"]["message"]
+                            .as_str()
+                            .or(v["receipt"]["detail"]["refused"].as_str())
+                            .unwrap_or("")
+                    ),
+                )),
+                _ => Ok(v),
+            }
+        });
+        match result {
             Ok(v) => {
                 for key in ["widgets_changed", "widgets_appeared", "widgets_disappeared"] {
                     for c in v["changed"][key].as_array().into_iter().flatten() {
@@ -964,40 +1281,65 @@ pub(super) fn skill_run(
                     .any(|x| x == &id || x.ends_with(&format!("/{id}"))),
                 json!(changed_ids.len()),
             ),
-            _ => {
-                let after = match (&c.tool, &c.path) {
-                    (Some(t), Some(p)) => call(t, &json!({})).ok().and_then(|v| number_at(&v, p)),
-                    _ => None,
-                };
-                let pass = match (reads_before[i], after, c.direction.as_deref()) {
-                    (Some(b), Some(a), Some("up")) => a > b,
-                    (Some(b), Some(a), Some("down")) => a < b,
-                    (Some(b), Some(a), _) => a != b,
-                    _ => false,
-                };
-                (pass, json!({"before": reads_before[i], "after": after}))
-            }
+            _ => match c.probe() {
+                Some(p) => {
+                    let after = call(&p.tool, &Value::Object(p.args.clone())).ok();
+                    let r = verify::report(&p, reads_before[i].as_ref(), after.as_ref());
+                    (r["passed"] == true, r)
+                }
+                None => (false, json!("read_changes needs tool and path")),
+            },
         };
         ok &= pass;
         checks.push(
             json!({"check": c.check, "id": c.id, "path": c.path, "passed": pass, "seen": seen}),
         );
     }
-    let error = (!ok).then(|| "a verify check did not pass".to_string());
+    // seat G 10 Dec: an old skill file may hold no proof; it is never taken as verified
+    if skill.verify.is_empty() {
+        ok = false;
+    }
+    let error = (!ok).then(|| {
+        if skill.verify.is_empty() {
+            "the skill has no verify check: nothing proves it worked (save it again with one)"
+                .to_string()
+        } else {
+            "a verify check did not pass".to_string()
+        }
+    });
     let recorded = store.record_run(name, ok, error.as_deref(), &now, unix())?;
-    Ok(
-        json!({"skill": name, "ok": ok, "steps": done, "verify": checks,
-        "runs": recorded.runs, "status": recorded.status, "validated": false}),
-    )
+    Ok(skill_answer(name, ok, error.as_deref(), done, checks, &recorded))
+}
+
+/// The answer of a skill run, with the terminal receipt the plan executor reads
+/// (plan_run.rs `dispatch`): Verified when every verify check held; Diverged (refused
+/// verify_failed) when the steps ran but a proof did not hold. Before seat G (10 Dec) the answer had
+/// no receipt and every `learned` plan rule ended its step as action_uncertain.
+fn skill_answer(
+    name: &str,
+    ok: bool,
+    error: Option<&str>,
+    done: Vec<Value>,
+    checks: Vec<Value>,
+    recorded: &Skill,
+) -> Value {
+    let receipt = if ok {
+        json!({"status": "Verified", "detail": {"skill": name}})
+    } else {
+        json!({"status": "Diverged", "detail": {"skill": name, "refused": "verify_failed",
+            "message": error.unwrap_or("a verify check did not pass")}})
+    };
+    json!({"skill": name, "ok": ok, "receipt": receipt, "steps": done, "verify": checks,
+        "runs": recorded.runs, "status": recorded.status, "validated": ok})
 }
 
 // ---- descriptors -------------------------------------------------------------------------------
 
 pub(super) fn tools() -> Vec<Value> {
     vec![
-        json!({"name": "hoi4_ui_inspect", "description": "Read-only: every open window and its widgets from the game's interface memory, for panels no other tool knows (a mod's own mechanics, a new DLC). Each widget has a stable `id` (the path of .gui element names, e.g. \"topbar/decisionview_button\"; `#n` numbers repeated names, `#n` below a grid numbers its entries), `kind` (button, icon, text, container, grid, ...), `at` [x,y,w,h] on screen when known, `enabled:false` when the game greys it out, `text` for text boxes, and `script`: what the game's and the mod's interface files say (tooltip text, the scripted effect a mod's button runs, what it spends, what cannot be undone). Pass `window` (a window id or a widget id) to read one panel; `all:true` adds hidden widgets. No input, no lease, never pauses. Example: {\"window\": \"topbar\"}", "inputSchema": {"type": "object", "properties": {"window": {"type": "string", "maxLength": 400, "description": "a window id from an earlier reading, or a widget id to read only that subtree"}, "all": {"type": "boolean", "description": "also list hidden widgets (default false)"}, "hidden_windows": {"type": "boolean", "description": "also list windows the game keeps hidden (default false)"}, "max": {"type": "integer", "minimum": 20, "maximum": 3000, "default": 400}}, "additionalProperties": false}, "annotations": {"readOnlyHint": true}}),
-        json!({"name": "hoi4_ui_act", "description": "One ordinary input on a widget by its id from hoi4_ui_inspect, then what changed: `changed` (windows opened or closed, widgets shown, hidden, enabled, disabled, new text) and `state_changed` (political power, stability, war support, manpower, factories, resources, alerts with their deltas). Refused before any input: widget_not_found / widget_ambiguous (with candidates), widget_forbidden (console and debug controls), widget_hidden, widget_disabled, widget_without_rectangle; irreversible_needs_confirmation when the files say the click spends something or cannot be undone (pass confirm_irreversible:true only when you mean it); dialog_needs_answer_flag for a pop-up's buttons (answer_dialog:true). action: click (default), right_click, shift_click, ctrl_click, hover (rest the cursor on it), scroll_up, scroll_down; times repeats a click (1-10). When it worked, keep it with hoi4_skill_save. Example: {\"widget\": \"topbar/decisionview_button\", \"action\": \"click\", \"request_id\": \"r1\", \"lease_token\": \"...\"}", "inputSchema": {"type": "object", "properties": {"widget": {"type": "string", "maxLength": 400, "description": "widget id from hoi4_ui_inspect (or a name only one shown widget has)"}, "action": {"type": "string", "enum": ["click", "right_click", "shift_click", "ctrl_click", "hover", "scroll_up", "scroll_down"], "default": "click"}, "times": {"type": "integer", "minimum": 1, "maximum": 10, "default": 1}, "confirm_irreversible": {"type": "boolean"}, "answer_dialog": {"type": "boolean"}, "wait_ms": {"type": "integer", "minimum": 200, "maximum": 5000, "default": 700, "description": "how long to wait before reading what changed"}, "request_id": {"type": "string"}, "lease_token": {"type": "string"}}, "required": ["widget", "request_id", "lease_token"], "additionalProperties": false}}),
-        json!({"name": "hoi4_skill_save", "description": "Keep something that worked as a named skill (a plain JSON file in the learned/skills folder, one per skill, readable and editable): name, purpose, parameters, the windows/widgets that must be on screen before it starts (requires), its steps (tool calls; \"{param}\" in a string is replaced by the run's argument; leave out request_id and lease_token), the proofs that it worked (verify), cost and whether one click can undo it (reversible). The game version and mod set are stamped on it. Refused with what to fix: invalid_skill; skill_exists (replace:true overwrites). Example: {\"skill\": {\"name\": \"open_caps_trade\", \"purpose\": \"Open the mod's caps trade panel\", \"steps\": [{\"tool\": \"hoi4_ui_act\", \"args\": {\"widget\": \"topbar/caps_button\"}}], \"verify\": [{\"check\": \"window_opens\", \"id\": \"caps_window\"}], \"cost\": \"nothing\", \"reversible\": true}}", "inputSchema": {"type": "object", "properties": {"skill": {"type": "object", "properties": {"name": {"type": "string", "pattern": "^[a-z0-9_]{3,64}$"}, "purpose": {"type": "string", "maxLength": 400}, "parameters": {"type": "object", "description": "parameter name -> what to pass"}, "requires": {"type": "object", "properties": {"windows": {"type": "array", "items": {"type": "string"}}, "widgets": {"type": "array", "items": {"type": "string"}}}, "additionalProperties": false}, "steps": {"type": "array", "minItems": 1, "maxItems": 12, "items": {"type": "object", "properties": {"tool": {"type": "string"}, "args": {"type": "object"}, "note": {"type": "string"}}, "required": ["tool"], "additionalProperties": false}}, "verify": {"type": "array", "items": {"type": "object", "properties": {"check": {"type": "string", "enum": ["window_opens", "window_closes", "widget_changes", "read_changes"]}, "id": {"type": "string"}, "tool": {"type": "string"}, "path": {"type": "string"}, "direction": {"type": "string", "enum": ["up", "down", "any"]}}, "required": ["check"], "additionalProperties": false}}, "cost": {"type": "string"}, "reversible": {"type": "boolean"}, "evidence": {"type": "string"}}, "required": ["name", "purpose", "steps"]}, "replace": {"type": "boolean"}}, "required": ["skill"], "additionalProperties": false}}),
+        json!({"name": "hoi4_ui_inspect", "description": "Read-only: every open window and its widgets from the game's interface memory, for panels no other tool knows (a mod's own mechanics, a new DLC). Each widget has a stable `id` (the path of .gui element names, e.g. \"topbar/decisionview_button\"; `#n` numbers repeated names, `#n` below a grid numbers its entries), `kind` (button, icon, text, container, grid, ...), `at` [x,y,w,h] on screen when known, `enabled:false` when the game greys it out, `text` for text boxes, and `script`: what the game's and the mod's interface files say (tooltip text, the scripted effect a mod's button runs, what it spends, what cannot be undone). Pass `window` (a window id or a widget id) to read one panel; `all:true` adds hidden widgets. DISCOVERY: `search` (words, e.g. \"raid\" or \"railway gun\") reads the interface files of the loaded game and mods instead: the windows, buttons and texts whose name, tooltip or text holds every word, each with its file, localised tooltip, its shortcut, the button that opens its window (opened_by), a mod's scripted interface and effect, and the keybinds whose action matches; it works for windows that are not open. No input, no lease, never pauses. Example: {\"window\": \"topbar\"} or {\"search\": \"raid\"}", "inputSchema": {"type": "object", "properties": {"search": {"type": "string", "maxLength": 100, "description": "words to find in the interface files (windows, buttons, tooltips, keybinds); given alone"}, "window": {"type": "string", "maxLength": 400, "description": "a window id from an earlier reading, or a widget id to read only that subtree"}, "all": {"type": "boolean", "description": "also list hidden widgets (default false)"}, "hidden_windows": {"type": "boolean", "description": "also list windows the game keeps hidden (default false)"}, "max": {"type": "integer", "minimum": 20, "maximum": 3000, "default": 400}}, "additionalProperties": false}, "annotations": {"readOnlyHint": true}}),
+        json!({"name": "hoi4_ui_act", "description": "One ordinary player input, then what changed. WHERE: `widget` (an id from hoi4_ui_inspect), or `target` on the map by id: {\"province\": N}, {\"state\": N}, {\"strategic_region\": N} (also sea_zone), {\"air_base\": STATE}, with unit:true to aim at the unit counter there; the camera is brought there with the game's Find view (or the arrow keys for a sea zone) and the point is taken from the live camera, never from fixed coordinates; refused with target_covered when an open window lies over it. WHAT (action): click (default), right_click, shift_click, ctrl_click, hover, scroll_up, scroll_down, drag / right_drag (with drag_to: a widget id or a map target), key (with key: \"ctrl+f\", \"escape\", \"w\", \"f3\"; a window's shortcut from hoi4_ui_inspect search), type (with text, into the edit box named by widget or the one with the keyboard focus). The console key, Space and the speed keys are refused (the clock is hoi4_time's). PROOF: `verify` {\"tool\": a read, \"args\": {...}, \"path\": dotted path of one value, then one of \"expect\": value, \"contains\": text, \"direction\": up|down|any} (or a list of up to 4): the read before and after the input decides the receipt, Verified or Diverged (refused verify_failed); without verify the receipt only says the input Reached the game. Answer: receipt, map (target, province, state, screen point), changed (windows opened or closed, widgets shown, hidden, enabled, new text), state_changed (political power, stability, war support, manpower, factories, resources, alerts with deltas), verify. Refused before any input: widget_not_found / widget_ambiguous (with candidates), widget_forbidden (console and debug controls), widget_hidden, widget_disabled, widget_without_rectangle, invalid_target, target_not_on_screen, target_covered; irreversible_needs_confirmation (confirm_irreversible:true only when you mean it); dialog_needs_answer_flag for a pop-up's buttons (answer_dialog:true). When it worked, keep it with hoi4_skill_save. Example: {\"widget\": \"caps_window/buy_button\", \"verify\": {\"tool\": \"hoi4_country_status\", \"path\": \"fields.political_power.value\", \"direction\": \"down\"}, \"confirm_irreversible\": true, \"request_id\": \"r1\", \"lease_token\": \"...\"}; on the map: {\"target\": {\"state\": 64}, \"verify\": {\"tool\": \"hoi4_ui_inspect\", \"path\": \"windows.state_view.visible\", \"expect\": true}, \"request_id\": \"r2\", \"lease_token\": \"...\"} (a wrong path is answered with the paths near it)", "inputSchema": {"type": "object", "properties": {"widget": {"type": "string", "maxLength": 400, "description": "widget id from hoi4_ui_inspect (or a name only one shown widget has)"}, "target": {"type": "object", "description": "a map target by id: exactly one of province, state, strategic_region (sea_zone), air_base (a state id); unit:true aims at the unit counter", "properties": {"province": {"type": "integer"}, "state": {"type": "integer"}, "strategic_region": {"type": "integer"}, "sea_zone": {"type": "integer"}, "air_base": {"type": "integer"}, "unit": {"type": "boolean"}}, "additionalProperties": false}, "action": {"type": "string", "enum": ["click", "right_click", "shift_click", "ctrl_click", "hover", "scroll_up", "scroll_down", "drag", "right_drag", "key", "type"], "default": "click"}, "key": {"type": "string", "maxLength": 20, "description": "for action key: a letter, digit, punctuation, escape, return, tab, backspace, delete, home, end, up/down/left/right or f1-f12, optionally ctrl+, shift+ or alt+"}, "text": {"type": "string", "maxLength": 64, "description": "for action type"}, "drag_to": {"description": "for drag/right_drag: a widget id (string) or a map target (object)"}, "verify": {"description": "a read probe or a list of up to 4: {tool, args?, path, expect? | contains? | direction?}"}, "times": {"type": "integer", "minimum": 1, "maximum": 10, "default": 1}, "confirm_irreversible": {"type": "boolean"}, "answer_dialog": {"type": "boolean"}, "wait_ms": {"type": "integer", "minimum": 200, "maximum": 5000, "default": 700, "description": "how long to wait before reading what changed"}, "request_id": {"type": "string"}, "lease_token": {"type": "string"}}, "required": ["request_id", "lease_token"], "additionalProperties": false}}),
+        json!({"name": "hoi4_skill_save", "description": "Keep something that worked as a named skill (a plain JSON file in the learned/skills folder, one per skill, readable and editable): name, purpose, parameters, the windows/widgets that must be on screen before it starts (requires), its steps (tool calls; \"{param}\" in a string is replaced by the run's argument; leave out request_id and lease_token), the proofs that it worked (verify, at least one: window_opens / window_closes / widget_changes with an id, or read_changes with a read tool, its args, a dotted path and expect / contains / direction), cost and whether one click can undo it (reversible). The game version and mod set are stamped on it. Refused with what to fix: invalid_skill; skill_exists (replace:true overwrites). Example: {\"skill\": {\"name\": \"open_caps_trade\", \"purpose\": \"Open the mod's caps trade panel\", \"steps\": [{\"tool\": \"hoi4_ui_act\", \"args\": {\"widget\": \"topbar/caps_button\"}}], \"verify\": [{\"check\": \"window_opens\", \"id\": \"caps_window\"}], \"cost\": \"nothing\", \"reversible\": true}}", "inputSchema": {"type": "object", "properties": {"skill": {"type": "object", "properties": {"name": {"type": "string", "pattern": "^[a-z0-9_]{3,64}$"}, "purpose": {"type": "string", "maxLength": 400}, "parameters": {"type": "object", "description": "parameter name -> what to pass"}, "requires": {"type": "object", "properties": {"windows": {"type": "array", "items": {"type": "string"}}, "widgets": {"type": "array", "items": {"type": "string"}}}, "additionalProperties": false}, "steps": {"type": "array", "minItems": 1, "maxItems": 12, "items": {"type": "object", "properties": {"tool": {"type": "string"}, "args": {"type": "object"}, "note": {"type": "string"}}, "required": ["tool"], "additionalProperties": false}}, "verify": {"type": "array", "minItems": 1, "items": {"type": "object", "properties": {"check": {"type": "string", "enum": ["window_opens", "window_closes", "widget_changes", "read_changes"]}, "id": {"type": "string"}, "tool": {"type": "string"}, "args": {"type": "object"}, "path": {"type": "string"}, "expect": {}, "contains": {"type": "string"}, "direction": {"type": "string", "enum": ["up", "down", "any"]}}, "required": ["check"], "additionalProperties": false}}, "cost": {"type": "string"}, "reversible": {"type": "boolean"}, "evidence": {"type": "string"}}, "required": ["name", "purpose", "steps", "verify"]}, "replace": {"type": "boolean"}}, "required": ["skill"], "additionalProperties": false}}),
         json!({"name": "hoi4_skill_list", "description": "Read-only: the saved skills (name, purpose, parameters, status active/stale/retired, runs that worked and failed, whether it can run on this game version and mod set) and the current mod set. No input. Example: {}", "inputSchema": {"type": "object", "properties": {}, "additionalProperties": false}, "annotations": {"readOnlyHint": true}}),
         json!({"name": "hoi4_skill_show", "description": "Read-only: one saved skill in full (steps, requires, verify, cost, where it was learned, its runs) and why it cannot run here if it cannot. Example: {\"name\": \"open_caps_trade\"}", "inputSchema": {"type": "object", "properties": {"name": {"type": "string", "pattern": "^[a-z0-9_]{3,64}$"}}, "required": ["name"], "additionalProperties": false}, "annotations": {"readOnlyHint": true}}),
         json!({"name": "hoi4_skill_run", "description": "Run a saved skill: checks it may run here (not retired or stale, learned on this game version and mod set unless revalidate:true), that its required windows and widgets are on screen (a missing one marks it stale and refuses), runs its steps through the ordinary tools with this lease, then its verify checks; the run is counted in the skill file. A skill with reversible:false needs confirm_irreversible:true. Typed refusals: skill_not_found, skill_refused, skill_stale, irreversible_needs_confirmation, invalid_arguments (a missing parameter); skill_step_failed names the step. Example: {\"name\": \"open_caps_trade\", \"args\": {}, \"request_id\": \"r2\", \"lease_token\": \"...\"}", "inputSchema": {"type": "object", "properties": {"name": {"type": "string", "pattern": "^[a-z0-9_]{3,64}$"}, "args": {"type": "object", "description": "the skill's parameters by name"}, "revalidate": {"type": "boolean"}, "confirm_irreversible": {"type": "boolean"}, "request_id": {"type": "string"}, "lease_token": {"type": "string"}}, "required": ["name", "request_id", "lease_token"], "additionalProperties": false}}),
@@ -1210,6 +1552,41 @@ mod tests {
         let listed = tools();
         assert!(takes(&listed, ACT, "lease_token"));
         assert!(!takes(&listed, INSPECT, "lease_token"));
-        assert_eq!(number_at(&json!({"a": {"b": 3}}), "a.b"), Some(3.0));
+    }
+
+    #[test]
+    fn keys_and_text_are_named_and_the_console_and_clock_keys_refused() {
+        use crate::platform::game_input::vk;
+        assert_eq!(parse_key("ctrl+f").unwrap(), (vk::LETTERS[5], Held::Ctrl));
+        assert_eq!(parse_key("Escape").unwrap(), (vk::ESCAPE, Held::None));
+        assert_eq!(parse_key("shift+tab").unwrap(), (vk::TAB, Held::Shift));
+        assert_eq!(parse_key("alt+q").unwrap().1, Held::Alt);
+        assert_eq!(parse_key("f3").unwrap().0, vk::F3);
+        assert_eq!(parse_key("7").unwrap().0, vk::DIGITS[7]);
+        assert_eq!(parse_key("`").unwrap_err().code, "widget_forbidden");
+        assert_eq!(parse_key("shift+`").unwrap_err().code, "widget_forbidden");
+        assert_eq!(parse_key("space").unwrap_err().code, "invalid_arguments");
+        assert!(parse_key("meta+x").is_err());
+        assert!(parse_key("pagedown").is_err());
+        let codes = text_codes("Army 7!").unwrap();
+        assert_eq!(codes[0], (vk::LETTERS[0], true));
+        assert_eq!(codes.len(), 7);
+        assert_eq!(text_codes("a~b").unwrap_err().code, "widget_forbidden");
+        assert!(text_codes("").is_err());
+        assert!(text_codes("é").is_err());
+    }
+
+    #[test]
+    fn a_skill_answer_carries_the_receipt_the_plan_executor_reads() {
+        let s: Skill = serde_json::from_value(json!({"name": "buy_water", "purpose": "p",
+            "steps": [{"tool": "hoi4_ui_act", "args": {"widget": "a"}}],
+            "verify": [{"check": "window_opens", "id": "caps_window"}]}))
+        .unwrap();
+        let ok = skill_answer("buy_water", true, None, vec![], vec![], &s);
+        assert_eq!(ok["receipt"]["status"], "Verified");
+        assert_eq!(ok["validated"], true);
+        let bad = skill_answer("buy_water", false, Some("a verify check did not pass"), vec![], vec![], &s);
+        assert_eq!(bad["receipt"]["status"], "Diverged");
+        assert_eq!(bad["receipt"]["detail"]["refused"], "verify_failed");
     }
 }

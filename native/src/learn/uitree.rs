@@ -255,7 +255,8 @@ pub fn view(windows: &[Window], all: bool, under: Option<&str>, max: usize) -> V
 }
 
 /// Scalars of a JSON reading by dotted path; arrays of objects are keyed by their `name`, `key`,
-/// `id`, `tag` or `resource` field when they have one (else by position).
+/// `id`, `tag`, `resource` or `window` field when they have one (else by position; `window`, seat
+/// G 10 Dec: hoi4_ui_inspect's windows are keyed by their id, "windows.state_view.visible").
 pub fn flatten(prefix: &str, v: &Value, depth: u32, out: &mut BTreeMap<String, Value>) {
     if depth > 6 || out.len() > 4000 {
         return;
@@ -275,7 +276,7 @@ pub fn flatten(prefix: &str, v: &Value, depth: u32, out: &mut BTreeMap<String, V
         }
         Value::Array(a) => {
             for (i, x) in a.iter().take(200).enumerate() {
-                let key = ["name", "key", "id", "tag", "resource"]
+                let key = ["name", "key", "id", "tag", "resource", "window"]
                     .iter()
                     .find_map(|f| x.get(*f).and_then(Value::as_str).map(str::to_string))
                     .unwrap_or_else(|| i.to_string());
