@@ -629,6 +629,85 @@ pub(super) fn division_headings(r: &Reader<'_>, image: u64) -> Result<BTreeMap<S
     }
     Ok(out)
 }
+/// live c9 READ 1 (10 Dec): per own division what it is ordered to do: `moving_to` (the march target, CArmy heading
+/// +heading_for, when it is not the province it stands in; null when it is not marching), `plan_order` (the deepest
+/// battle-plan order whose division list holds it: an offensive before its front; 0 = none; null = the orders were
+/// not read) and `in_combat` (it stands on a side of a land combat the combat manager lists; null when unread).
+pub(super) fn division_orders(r: &Reader<'_>, image: u64) -> Result<BTreeMap<String, Value>> {
+    let headings = division_headings(r, image)?;
+    let at = division_provinces(r, image)?;
+    let members = membership(r, image)?;
+    let u = ui(r)?;
+    // every own army and its army group
+    let mut groups: std::collections::BTreeSet<u64> = std::collections::BTreeSet::new();
+    for g in members.values().copied().filter(|g| *g != 0) {
+        groups.insert(g);
+        if let Ok(parent) = r.u64(g + u.army_group) {
+            if parent != 0 {
+                groups.insert(parent);
+            }
+        }
+    }
+    let mut per_order: Vec<BTreeMap<i32, Vec<String>>> = Vec::new();
+    let mut orders_read = true;
+    for g in groups {
+        match orders::order_division_ids(r, image, g) {
+            Ok(m) => per_order.push(m),
+            Err(_) => orders_read = false,
+        }
+    }
+    let assigned = deepest_order(&per_order);
+    let combat: Option<std::collections::BTreeSet<String>> = (|| {
+        let gs = r.u64(image + crate::game::layout(r).gs_global).ok()?;
+        let (battles, _) = super::battles::combats(r, image, gs).ok()?;
+        Some(
+            battles
+                .iter()
+                .flat_map(|b| b.sides.iter())
+                .flat_map(|s| s.engaged.iter().chain(&s.reserve))
+                .map(|d| d.id.clone())
+                .collect(),
+        )
+    })();
+    Ok(members
+        .keys()
+        .map(|id| {
+            let here = at.get(id).copied().flatten();
+            let heading = headings.get(id).copied().filter(|h| *h > 0);
+            (
+                id.clone(),
+                json!({
+                    "moving_to": moving_to(heading, here),
+                    "plan_order": if orders_read { json!(assigned.get(id).copied().unwrap_or(0)) } else { Value::Null },
+                    "in_combat": combat.as_ref().map(|c| c.contains(id)),
+                }),
+            )
+        })
+        .collect())
+}
+
+/// READ 1 (pure): the march target when it is not where the division stands.
+pub(super) fn moving_to(heading: Option<i32>, here: Option<i32>) -> Option<i32> {
+    heading.filter(|h| Some(*h) != here)
+}
+
+/// READ 1 (pure): division id -> the order holding it; a division in an offensive and its front is the offensive's
+/// (the order ids of one walk come front first, then its arrows: the last holder wins).
+pub(super) fn deepest_order(per_group: &[BTreeMap<i32, Vec<String>>]) -> BTreeMap<String, i32> {
+    let mut out = BTreeMap::new();
+    for m in per_group {
+        // fronts (lower nesting) first is not the id order; an id that holds fewer divisions is the narrower order
+        let mut orders: Vec<(&i32, &Vec<String>)> = m.iter().collect();
+        orders.sort_by_key(|(_, ids)| std::cmp::Reverse(ids.len()));
+        for (order, ids) in orders {
+            for id in ids {
+                out.insert(id.clone(), *order);
+            }
+        }
+    }
+    out
+}
+
 /// How many of the listed divisions march on a province other than the one they stand in.
 pub(super) fn marching(
     headings: &BTreeMap<String, i32>,
@@ -6176,6 +6255,24 @@ pub(super) fn split(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_division_says_where_it_marches_and_which_order_holds_it() {
+        // live c9 READ 1 (10 Dec): "moving to" could only be guessed from position
+        assert_eq!(super::moving_to(Some(281), Some(6402)), Some(281));
+        assert_eq!(super::moving_to(Some(281), Some(281)), None);
+        assert_eq!(super::moving_to(None, Some(281)), None);
+        // front 67 holds a, b, c; its offensive 70 holds b, c: b and c are the offensive's
+        let m: BTreeMap<i32, Vec<String>> = [
+            (67, vec!["a".to_string(), "b".into(), "c".into()]),
+            (70, vec!["b".to_string(), "c".into()]),
+        ]
+        .into_iter()
+        .collect();
+        let d = super::deepest_order(&[m]);
+        assert_eq!(d["a"], 67);
+        assert_eq!(d["b"], 70);
+    }
+
     #[test]
     fn a_front_not_placed_names_a_reason_the_executor_can_act_on() {
         // live F10 (9 Dec): own states 51, 5, 763 held by the enemy answered "no highlighted front" twice
