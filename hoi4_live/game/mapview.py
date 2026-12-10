@@ -17,7 +17,7 @@ import time
 from ..desktop import clipboard
 from ..errors import ToolError
 from ..perception import tooltip
-from . import ui
+from . import mapmodes_layout, ui
 
 # (key, x, y, size) relative to the map mode window origin (w - 631, h - 244), gui_scale 1
 BUTTONS = [("F1", 564, 48, 36), ("F2", 564, 95, 36), ("F3", 564, 143, 36), ("F4", 608, 42, 18),
@@ -40,6 +40,46 @@ def _mode_title(session, x, y):
     return None
 
 
+def layout_for(session):
+    """The map mode panel's layout from the active playset's interface files, or None (vanilla constants)."""
+    cfg = session.cfg
+    game_dir = getattr(cfg, "game_dir", None)
+    user_dir = getattr(cfg, "user_dir", None)
+    mods = []
+    if isinstance(user_dir, str):
+        try:
+            from ..telemetry.modgen import mod_paths
+            mods = mod_paths(user_dir)
+        except Exception:                                 # an unreadable playset is not worth a failed call
+            mods = []
+    try:
+        layout = mapmodes_layout.read(game_dir if isinstance(game_dir, str) else None, mods)
+    except Exception:
+        return None
+    # an orientation we cannot place: drop the whole layout, never mix its button offsets with the vanilla origin
+    return layout if layout and mapmodes_layout.origin(layout, 0, 0) else None
+
+
+def origin_for(layout, w, h):
+    return mapmodes_layout.origin(layout, w, h) if layout else (w - 631, h - 244)
+
+
+def _signature(layout):
+    return repr((layout["orientation"], layout["position"], sorted(layout["buttons"].items()))) if layout else None
+
+
+def _cached(session, layout):
+    """The cache file's content if it was made for this window size and panel layout, else {}."""
+    try:
+        with open(_cache_path(session), encoding="utf-8") as f:
+            data = json.load(f)
+    except (OSError, ValueError):
+        return {}
+    if data.get("size") != list(session.window.size()) or data.get("version") != 4             or data.get("layout") != _signature(layout):
+        return {}
+    return data
+
+
 def calibrate_modes(session, force=False):
     """{F-key: mode name} from the map mode buttons' tooltips (cached).
 
@@ -47,36 +87,48 @@ def calibrate_modes(session, force=False):
     (y about 40, 76, 111, 149; the fourth, Operatives, has no key). The big column is scanned top to bottom and the
     first three distinct modes get F1-F3; keyless big buttons are kept with their click position ('extra')."""
     p = _cache_path(session)
+    layout = layout_for(session)
     if not force:
-        try:
-            with open(p, encoding="utf-8") as f:
-                data = json.load(f)
-            if data.get("size") == list(session.window.size()) and data.get("version") == 3:
-                return data["modes"]
-        except (OSError, ValueError):
-            pass
+        data = _cached(session, layout)
+        if data:
+            return data["modes"]
     w, h = session.window.size()
-    ox, oy = w - 631, h - 244
+    ox, oy = origin_for(layout, w, h)
+    # with a layout, only the buttons it has are probed: a removed button's vanilla place may hold another one now
+    bpos = layout["buttons"] if layout else {k: (x, y) for k, x, y, _ in BUTTONS}
     modes, extra, big, xy = {}, {}, [], {}
-    for dy in range(44, 200, 12):                      # the big-button column, top to bottom
-        x, y = ox + 564 + 18, oy + dy
-        name = _mode_title(session, x, y)
-        if name and (not big or big[-1][0] != name) and name not in [b[0] for b in big]:
-            big.append((name, (x, y)))
+    main = [(k, bpos[k]) for k in ("F1", "F2", "F3") if k in bpos]
+    if main and len({pos[0] for _, pos in main}) > 1:  # rebuilt panel, not one column: each button where it is
+        for key, (x, y) in main:
+            pos = (ox + x + 18, oy + y + 18)
+            name = _mode_title(session, *pos)
+            if name:
+                modes[key] = name
+                xy[key] = list(pos)
+    elif main:
+        fx, fy = main[0][1]
+        for dy in range(fy - 4, fy + 152, 12):         # the big-button column, top to bottom (vanilla: 44..196)
+            x, y = ox + fx + 18, oy + dy
+            name = _mode_title(session, x, y)
+            if name and name not in [b[0] for b in big]:
+                big.append((name, (x, y)))
     for i, (name, pos) in enumerate(big):
         if i < 3:
             modes[f"F{i + 1}"] = name
             xy[f"F{i + 1}"] = list(pos)
         else:
             extra[name] = list(pos)
-    for key, x, y, size in BUTTONS[3:]:
+    for key, _, _, size in BUTTONS[3:]:
+        if key not in bpos:
+            continue
+        x, y = bpos[key]
         name = _mode_title(session, ox + x + size // 2, oy + y + size // 2)
         if name:
             modes[key] = name
             xy[key] = [ox + x + size // 2, oy + y + size // 2]
     with open(p, "w", encoding="utf-8") as f:
-        json.dump({"size": [w, h], "modes": modes, "extra": extra, "xy": xy, "time": time.time(), "version": 3},
-                  f, indent=1)
+        json.dump({"size": [w, h], "modes": modes, "extra": extra, "xy": xy, "time": time.time(), "version": 4,
+                   "layout": _signature(layout)}, f, indent=1)
     return modes
 
 
@@ -103,11 +155,8 @@ def resolve_mode(session, mode):
 
 
 def _mode_xy(session):
-    try:
-        with open(_cache_path(session), encoding="utf-8") as f:
-            return json.load(f).get("xy") or {}
-    except (OSError, ValueError):
-        return {}
+    """Cached button positions, none if the window size or the playset's panel changed since (the key is used)."""
+    return _cached(session, layout_for(session)).get("xy") or {}
 
 
 def set_mode(session, mode, click=False):

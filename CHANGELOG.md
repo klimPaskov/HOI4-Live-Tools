@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Map mode buttons are found where the playset's `interface/mapmodes_interface.gui` puts them, the vanilla places
+  as before when it cannot be read (#619). Written and unit-tested on invented files; not yet checked in the game.
 - Windows input (`SendInput` backend, not bound to any tool yet; probed live in development builds for bind, activate, click, key and scroll): each action runs the ownership census once and the
   cheap handle check at its inner fences, a window moved after planning refuses with `input_geometry_changed`, a
   DPI-unaware window is checked against its monitor's scaling, a failed key or button up stays held for the cleanup,
