@@ -56,6 +56,11 @@ struct Ui {
     army_group: u64,
     /// Division movement target province id (the field `heading_for` uses).
     heading_for: u64,
+    /// live F67 (-zu): the division's movement path, a vector of province ids (data +0, count +0xc): the next province
+    /// first, the destination last. 1.20.1: the unit tooltip's MOVING_TO_* line (0x1023d1040) reads it through
+    /// 0x10192b160 (unit +0x200) and the path cost 0x1019275f0 walks it from the location (+0x1f0). None where the
+    /// build's layout does not map it (the path ends are then not read).
+    move_path: Option<u64>,
     /// CContainerWindow's embedded container.
     container_base: u64,
 }
@@ -104,6 +109,7 @@ const MACOS: Ui = Ui {
     // 18 October 2026 after grouping Army 7 and Army 8.
     army_group: 0x1b0,
     heading_for: 0x2ac,
+    move_path: Some(0x200),
     container_base: 0x30,
 };
 /// Owners of the fields above (macOS 1.19.4.1 RTTI names and vtables; 0 where
@@ -177,6 +183,7 @@ fn ui(r: &Reader<'_>) -> Result<Ui> {
         container_vtable: img(abi, m.container_vtable)?,
         army_group: f(&GROUP, m.army_group)?,
         heading_for: f(&DIVISION, m.heading_for)?,
+        move_path: m.move_path.and_then(|o| f(&DIVISION, o).ok()),
         container_base: f(&CONTAINER, m.container_base)?,
     })
 }
@@ -661,12 +668,53 @@ pub(super) fn division_headings(r: &Reader<'_>, image: u64) -> Result<BTreeMap<S
     }
     Ok(out)
 }
+/// live F67 (-zu): division id -> the last province of its movement path (the march's destination; absent when the
+/// path is empty). A battle plan moves divisions by this path while the order target (+heading_for) stays 0, so
+/// moving_to read null on divisions that were walking to the line.
+pub(super) fn division_path_ends(r: &Reader<'_>, image: u64) -> Result<BTreeMap<String, i32>> {
+    let u = ui(r)?;
+    let Some(path) = u.move_path else {
+        return Err(Error::new(
+            "layout_unmapped",
+            "The movement path is not mapped on this build",
+        ));
+    };
+    let country = own_country(r, image)?;
+    let mut out = BTreeMap::new();
+    for division in own_division_ptrs(r, image, &u, country)? {
+        let handle = r.read(division + u.division_handle, 8)?;
+        let id = format!(
+            "{:08x}:{:08x}",
+            u32::from_le_bytes(handle[..4].try_into().unwrap()),
+            u32::from_le_bytes(handle[4..].try_into().unwrap())
+        );
+        let data = r.u64(division + path)?;
+        let count = r.i32(division + path + 0xc)?;
+        if let Some(last) = path_last(data, count, |a| r.i32(a).ok()) {
+            out.insert(id, last);
+        }
+    }
+    Ok(out)
+}
+
+/// F67 (pure): the last province id of a path vector (data, count); None when empty, implausible or unreadable.
+pub(super) fn path_last(data: u64, count: i32, read: impl Fn(u64) -> Option<i32>) -> Option<i32> {
+    if data == 0 || !(1..=20_000).contains(&count) {
+        return None;
+    }
+    read(data + (count as u64 - 1) * 4).filter(|p| *p > 0)
+}
+
 /// live c9 READ 1 (10 Dec): per own division what it is ordered to do: `moving_to` (the march target, CArmy heading
 /// +heading_for, when it is not the province it stands in; null when it is not marching), `plan_order` (the deepest
 /// battle-plan order whose division list holds it: an offensive before its front; 0 = none; null = the orders were
 /// not read) and `in_combat` (it stands on a side of a land combat the combat manager lists; null when unread).
 pub(super) fn division_orders(r: &Reader<'_>, image: u64) -> Result<BTreeMap<String, Value>> {
-    let headings = division_headings(r, image)?;
+    let mut headings = division_headings(r, image)?;
+    // F67: the movement path's destination first (battle-plan marches), the order target where there is no path
+    if let Ok(ends) = division_path_ends(r, image) {
+        headings.extend(ends);
+    }
     let at = division_provinces(r, image)?;
     let members = membership(r, image)?;
     let u = ui(r)?;
@@ -2800,6 +2848,35 @@ fn select_rows(
         Vec::new()
     })
 }
+/// The shown list row of one own division, made ready the way a player does it (seat G, 10 Dec:
+/// one unit in a stack as a target of the generic route): its army's card opens the division
+/// list and the list is scrolled to its row. Returns the army's name and the row. A division in
+/// no army is refused (the game shows no list row for it): `invalid_target`.
+pub(super) fn division_row_ready(
+    process: &dyn Process,
+    keys: &dyn GameInput,
+    id: &str,
+) -> Result<(String, Rect)> {
+    let army = read(process, |r, i| division_army_names(r, i, &[id.to_string()]))?
+        .remove(id)
+        .flatten()
+        .ok_or_else(|| {
+            Error::new(
+                "invalid_target",
+                format!("Division {id} is not an own division in an army (ids as hoi4_armies lists them)"),
+            )
+        })?;
+    clear_notices(process, keys)?;
+    select_army(process, keys, &army)?;
+    let row = division_row_scrolled(process, keys, id)?;
+    Ok((army, row))
+}
+
+/// The division ids selected now (None when the selection holds no divisions).
+pub(super) fn selected_now(process: &dyn Process) -> Result<Option<Vec<String>>> {
+    read(process, selected_divisions)
+}
+
 /// Move the chosen divisions of `army` into `into` (an own army) or, without it, into one
 /// new army, one division at a time with the game's controls: the army's card opens its
 /// division list, a click on a division's row selects that division alone, then the new-army
@@ -6912,6 +6989,19 @@ mod tests {
         assert_eq!(super::moving_to(Some(281), Some(6402)), Some(281));
         assert_eq!(super::moving_to(Some(281), Some(281)), None);
         assert_eq!(super::moving_to(None, Some(281)), None);
+        // F67: a path's last province; empty, null or implausible paths give none
+        let mem = |a: u64| {
+            Some(match a {
+                0x1000 => 11,
+                0x1004 => 22,
+                0x1008 => 33,
+                _ => 0,
+            })
+        };
+        assert_eq!(super::path_last(0x1000, 3, mem), Some(33));
+        assert_eq!(super::path_last(0x1000, 0, mem), None);
+        assert_eq!(super::path_last(0, 3, mem), None);
+        assert_eq!(super::path_last(0x1000, -1, mem), None);
         // front 67 holds a, b, c; its offensive 70 holds b, c: b and c are the offensive's
         let m: BTreeMap<i32, Vec<String>> = [
             (67, vec!["a".to_string(), "b".into(), "c".into()]),

@@ -57,7 +57,6 @@ int main(int argc, char **argv) {
     for (size_t i = 0; i < ng; i++) if (g[i] == t.cap[CAP_QUEUE_ROOT].value) qrank = (long)i;
     printf("],\"queue_root_rank\":%ld}\n", qrank);
     { static char db[16384]; printf("{%s}\n", stage2_diplo_json(&t.st2, db, sizeof db)); } /* engineer 122: the diplomacy catalog */
-    fprintf(stderr, "intel: %s\ndominance: %s\n", t.intel[0].evidence, t.dominance[0].evidence);
     int bad = 0;
     for (int a = 2; a < argc; a++) {
         char *eq = strchr(argv[a], '=');
@@ -68,6 +67,8 @@ int main(int argc, char **argv) {
         else if (!strcmp(argv[a], "intel_army")) got = t.intel[0].ok ? t.intel[0].value : 0;
         else if (!strcmp(argv[a], "intel_level")) got = t.intel[1].ok ? t.intel[1].value : 0;
         else if (!strcmp(argv[a], "intel_tag_index")) got = t.intel[2].ok ? t.intel[2].value : 0;
+        else if (!strcmp(argv[a], "sur_progress")) got = t.surrender[0].ok ? t.surrender[0].value : 0;
+        else if (!strcmp(argv[a], "sur_limit")) got = t.surrender[1].ok ? t.surrender[1].value : 0;
         else if (!strcmp(argv[a], "dom_own")) got = t.dominance[0].ok ? t.dominance[0].value : 0;
         else if (!strcmp(argv[a], "dom_enemy")) got = t.dominance[1].ok ? t.dominance[1].value : 0;
         else if (!strcmp(argv[a], "dom_lookup")) got = t.dominance[2].ok ? t.dominance[2].value : 0;
@@ -165,6 +166,12 @@ int main(int argc, char **argv) {
         else if (!strcmp(argv[a], "train_offs")) got = ((uint64_t)t.st2.train.deploy_off << 16) | t.st2.train.tmpl_body_off;
         /* engineer 84: the organisation facts */
         else if (!strcmp(argv[a], "mio_ok")) { got = (uint64_t)t.st2.mio.ok; fprintf(stderr, "mio: %s\n", t.st2.mio.evidence); }
+        else if (!strcmp(argv[a], "raids_ok")) { got = (uint64_t)t.st2.raids.ok; fprintf(stderr, "raids: %s\n", t.st2.raids.evidence); }
+        else if (!strcmp(argv[a], "raids_inst")) got = ((uint64_t)t.st2.raids.phase_off << 48) | ((uint64_t)t.st2.raids.risk_off << 32) | ((uint64_t)t.st2.raids.al_off << 16) | t.st2.raids.ac_off;
+        else if (!strcmp(argv[a], "crews")) { const crews_facts *g = &t.st2.typed.crews; got = g->ok ? ((uint64_t)g->states_cnt_off << 16) | g->states_off : 0; }
+        else if (!strcmp(argv[a], "crews_fn")) got = t.st2.typed.crews.ok ? t.st2.typed.crews.has_crews : 0;
+        else if (!strcmp(argv[a], "raids_prio")) got = t.st2.raids.prio_off;
+        else if (!strncmp(argv[a], "typed_rb:", 9)) { const typed_rb *r = typed_find(&t.st2.typed, argv[a] + 9); got = r && r->ok ? ((uint64_t)r->width << 16) | r->disp : 0; }
         else if (!strcmp(argv[a], "mio_list")) got = ((uint64_t)t.st2.mio.mgr_off << 32) | ((uint64_t)t.st2.mio.orgs_off << 16) | t.st2.mio.orgs_cnt;
         else if (!strcmp(argv[a], "mio_pol")) got = ((uint64_t)t.st2.mio.pol_off << 16) | t.st2.mio.pol_cnt;
         else if (!strcmp(argv[a], "mio_org")) got = ((uint64_t)t.st2.mio.tag_off << 32) | ((uint64_t)t.st2.mio.key_off << 16) | t.st2.mio.policy_off;

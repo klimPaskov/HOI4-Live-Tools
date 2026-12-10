@@ -65,6 +65,13 @@ pub(super) fn focus_check_why(ch: &mut Channel, focus: u64) -> Result<Option<Val
     let mut req = request("picks.focus", &[focus], &[], &[], None).map_err(|e| e.message)?;
     req["flag"] = json!(2);
     let reply = ch.post_raw(req).map_err(|e| e.message)?;
+    // live F82 (-zu): a refusal (the rate limit, the family off) came back as a reply without a result and the row
+    // fell silently to the script; it is the row's unanswered reason now
+    if reply["ok"].as_bool() != Some(true) && reply["per_object"][0]["result"].is_null() {
+        if let Some(e) = reply["error"].as_str().or(reply["reason"].as_str()) {
+            return Err(e.to_string());
+        }
+    }
     Ok(check_answer(&reply))
 }
 

@@ -59,6 +59,12 @@ const WING_REGION_PTR: u64 = 0xb8;
 /// Nord's object, then -> Panzergruppe Ost's; the army's own object gained a one-entry array at
 /// +0x70/+0x78 each time). A wing loaded attached from a save can read 0 until it is attached again.
 pub(super) const WING_ATTACHED_ARMY: u64 = 0x950;
+/// The wing's reinforcement rule, a byte 0..3 (1.20.1 binary: CSetWingReinforcementPreferenceCommand's execute
+/// 0x100a27b00 stores its byte at the wing object +0x964 for every wing it names; its check refuses 4 and above). The
+/// air wing view offers four rules (localisation AIR_REINFORCE_OBSOLETE_ONLY, _ANY, _ONLY_NEW, _ONLY_SAME); the
+/// byte-to-rule order is the localisation's order and is not yet compared with the view (validated:false).
+const WING_REINFORCE_RULE: u64 = 0x964;
+pub(super) const REINFORCE_RULES: [&str; 4] = ["obsolete_only", "any", "only_new", "only_same"];
 /// Owners of the fields above (macOS 1.19.4.1 RTTI names and vtables).
 const STRATEGIC_AIR: xlayout::Class = xlayout::Class::new("CStrategicAir", STRATEGIC_AIR_VTABLE);
 const BASE: xlayout::Class = xlayout::Class::new("CAirBase", BASE_VTABLE);
@@ -90,6 +96,8 @@ pub(super) struct Wing {
     pub attached_army: Option<String>,
     /// The variant's air_range (km) as the variant carries it; None when unread.
     pub range_km: Option<f64>,
+    /// The reinforcement rule byte (WING_REINFORCE_RULE); None when unread.
+    pub reinforce_rule: Option<u8>,
 }
 #[derive(Clone, Debug, PartialEq)]
 pub(super) struct Base {
@@ -165,8 +173,21 @@ fn wing(r: &Reader<'_>, image: u64, address: u64, base: &Base) -> Result<Wing> {
             .and_then(|a| super::armies::army_name(r, a).ok())
             .filter(|n| !n.is_empty()),
         range_km,
+        reinforce_rule: w(WING_REINFORCE_RULE)
+            .ok()
+            .and_then(|at| r.byte(address + at).ok())
+            .filter(|b| *b < 4),
     })
 }
+/// A wing's reinforcement state (pure): the rule it reinforces by and its variants. The game's reinforcement limit (the
+/// wing view's "Set Limit") is not located; `aircraft` is the strength now.
+pub(super) fn reinforcement_json(w: &Wing) -> Value {
+    json!({"rule": w.reinforce_rule.map(|b| REINFORCE_RULES[b as usize]), "rule_byte": w.reinforce_rule,
+        "aircraft": w.planes, "variant": (!w.variant.is_empty()).then_some(&w.variant),
+        "limit": null, "limit_reason": "the wing's reinforcement limit is not located",
+        "validated": false})
+}
+
 /// Own air bases and the wings stationed at each, from `strategic`.
 // ---- air superiority per region, the player's side ------------------------------------------------
 // research-1210/AIR-SUPERIORITY.md, checked against the binary (1.20.1 B8BF4554) by seat H2 on 10 Dec: the record
@@ -508,6 +529,7 @@ fn view(
                 "missions":if w.region_id > 0 { missions_in(w.mission_mask) } else if training(w.mission_mask) { vec!["training"] } else { Vec::new() },
                 "standing_by":w.region_id <= 0 && !training(w.mission_mask),"last_mission_selection":missions_in(w.mission_mask),
                 "attached_army":w.attached_army,"air_range_km":w.range_km,
+                "reinforcement":reinforcement_json(w),
                 "coverage":geo.zip(province_of(w.base_id)).map_or(Value::Null, |(g, p)| super::aircover::wing_row(g, w.region_id, p, w.range_km)),
                 "region":(w.region_id > 0).then(|| json!({"id":w.region_id,"name":w.region_name.as_ref().or_else(|| names.get(&w.region_id))}))})
         })

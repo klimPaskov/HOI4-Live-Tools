@@ -28,6 +28,8 @@
 #include "cmd.h"
 #include "orders.h"
 #include "armies.h"
+#include "raids.h" /* seat T, 10 Dec */
+#include "typed.h" /* seat T, 10 Dec */
 #include "landspec.h" /* seat T3, 10 Dec */
 
 enum { FK_I32 = 1, FK_U8, FK_REF, FK_REF_ARRAY, FK_I32_ARRAY /* a CPdxArray<int> (province ids) */,
@@ -430,8 +432,10 @@ typedef struct {
     training_facts train;     /* engineer 82: the Train click's "can train" */
     mio_facts mio;            /* engineer 84: the organisations */
     focus_facts focus;
-    land_facts land;          /* seat T3, 10 Dec: the typed_land read-backs (core/landspec.c) */
-    army_facts army;          /* bridge c9 slice 4: the own armies read (core/armies.c) */        /* bridge c9 slice 2: why a national focus cannot start */
+    army_facts army;          /* bridge c9 slice 4: the own armies read (core/armies.c) */
+    raid_facts raids;         /* seat T, 10 Dec: the own raid instances (core/raids.c) */
+    typed_facts typed;        /* seat T, 10 Dec: the typed family's read-backs (core/typed.c) */        /* bridge c9 slice 2: why a national focus cannot start */
+    /* ---- seat T3 */ land_facts land; /* the typed_land read-backs (core/landspec.c) */
     /* engineer 127: the leader trait database (CLearnTraitCommand's reader): the GOT slot holding the database pointer's
      * address, the trait list (data, count; entry 0 is the lookup's fallback) and a trait's token */
     uint64_t trait_got;

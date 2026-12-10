@@ -200,7 +200,10 @@ pub(super) fn blocked(point: (f64, f64), windows: &[Window]) -> Option<String> {
         w.widgets
             .iter()
             .find(|x| {
+                // only a widget's own sprite covers the map; a derived box (a row's children)
+                // may span gaps the map shows through
                 x.shown
+                    && x.at_from.is_none()
                     && x.at.is_some_and(|[ax, ay, aw, ah]| {
                         aw > 0
                             && ah > 0
@@ -329,6 +332,104 @@ pub(super) fn aim(
     ))
 }
 
+// ---- a point inside the province, off its counter (live zgv, 10 Dec) -------------------------------
+// The unitstacks position of a province is where its unit counter and the state's map icons stand:
+// a click there selects the divisions or presses an icon (live: a click on state 64 at Berlin's
+// position opened the technology view, not the state). A click meant for the province or state
+// lands on a deep pixel of the province in map/provinces.bmp, away from that position.
+
+/// Province id -> its colour in provinces.bmp (map/definition.csv `id;r;g;b;...`). Pure.
+pub(super) fn province_colours(definition: &str) -> HashMap<i32, u32> {
+    definition
+        .lines()
+        .filter_map(|l| {
+            let f: Vec<&str> = l.split(';').collect();
+            let n = |i: usize| f.get(i)?.trim().parse::<u32>().ok();
+            Some((
+                f.first()?.trim().parse::<i32>().ok()?,
+                (n(1)? << 16) | (n(2)? << 8) | n(3)?,
+            ))
+        })
+        .collect()
+}
+
+/// A deep pixel of the province coloured `rgb` in a 24-bit provinces.bmp (bottom-up rows: row =
+/// map z), at about 12 map pixels (or 60% of the province's reach, when smaller) from `counter`,
+/// as a map (x, z) point; None when the file or the province gives none. Pure.
+pub(super) fn inner_point(bmp: &[u8], rgb: u32, counter: (f64, f64)) -> Option<(f64, f64)> {
+    if bmp.len() < 54 || &bmp[..2] != b"BM" {
+        return None;
+    }
+    let le32 = |o: usize| u32::from_le_bytes(bmp[o..o + 4].try_into().unwrap());
+    let (offset, w, h) = (le32(10) as usize, le32(18) as i64, le32(22) as i32);
+    if u16::from_le_bytes([bmp[28], bmp[29]]) != 24 || w <= 0 || h <= 0 {
+        return None;
+    }
+    let (w, h) = (w as usize, h as usize);
+    let stride = (w * 3).div_ceil(4) * 4;
+    if offset + stride * h > bmp.len() {
+        return None;
+    }
+    let at = |x: i64, y: i64| -> Option<u32> {
+        if x < 0 || y < 0 || x as usize >= w || y as usize >= h {
+            return None;
+        }
+        let o = offset + y as usize * stride + x as usize * 3;
+        Some(u32::from(bmp[o]) | (u32::from(bmp[o + 1]) << 8) | (u32::from(bmp[o + 2]) << 16))
+    };
+    // only the rows near the counter: a province is far smaller than 200 map pixels
+    let (cx, cz) = counter;
+    let y0 = (cz as i64 - 200).max(0);
+    let y1 = (cz as i64 + 200).min(h as i64 - 1);
+    let x0 = (cx as i64 - 200).max(0);
+    let x1 = (cx as i64 + 200).min(w as i64 - 1);
+    const DEPTH: i64 = 3;
+    let mut deep = Vec::new();
+    for y in y0..=y1 {
+        for x in x0..=x1 {
+            if at(x, y) != Some(rgb) {
+                continue;
+            }
+            if [(DEPTH, 0), (-DEPTH, 0), (0, DEPTH), (0, -DEPTH)]
+                .iter()
+                .all(|(dx, dy)| at(x + dx, y + dy) == Some(rgb))
+            {
+                let p = (x as f64 + 0.5, y as f64 + 0.5);
+                deep.push((p, ((p.0 - cx).powi(2) + (p.1 - cz).powi(2)).sqrt()));
+            }
+        }
+    }
+    let reach = deep.iter().map(|d| d.1).fold(0.0, f64::max);
+    if reach <= 0.0 {
+        return None;
+    }
+    let want = (reach * 0.6).min(12.0);
+    deep.into_iter()
+        .min_by(|a, b| (a.1 - want).abs().total_cmp(&(b.1 - want).abs()))
+        .map(|d| d.0)
+}
+
+/// Move a province or state target's point off the unit counter onto the province itself (a
+/// unit target and an air base keep theirs). Unchanged when the map files give no inner point.
+pub(super) fn off_counter(dir: &Path, r: &mut Resolved) {
+    if matches!(r.target, Target::AirBase(_)) {
+        return;
+    }
+    let Some(p) = r.province else { return };
+    let colours = crate::script::cached(dir, "maptarget_colours", |d| {
+        province_colours(&std::fs::read_to_string(d.join("map/definition.csv")).unwrap_or_default())
+    });
+    let Some(rgb) = colours.get(&p).copied() else {
+        return;
+    };
+    let bmp = crate::script::cached(dir, "maptarget_provinces_bmp", |d| {
+        std::fs::read(d.join("map/provinces.bmp")).unwrap_or_default()
+    });
+    if let Some(q) = inner_point(&bmp, rgb, r.point) {
+        r.point = q;
+    }
+}
+
 /// What the answer says of a map target.
 pub(super) fn describe(r: &Resolved, screen: (f64, f64), unit: bool) -> Value {
     json!({"target": format!("{:?}", r.target), "province": r.province, "state": r.state,
@@ -430,6 +531,7 @@ mod tests {
                 state: None,
                 text: None,
                 script: None,
+                at_from: None,
             }],
         };
         assert!(blocked((300.0, 400.0), std::slice::from_ref(&w))
@@ -442,5 +544,41 @@ mod tests {
         let mut closed = w;
         closed.visible = false;
         assert!(blocked((300.0, 400.0), &[closed]).is_none());
+    }
+
+    #[test]
+    fn a_province_click_lands_inside_the_province_off_its_counter() {
+        // 40 x 20 map, province A (red) on the left 30 columns, B (blue) on the right
+        let (w, h) = (40usize, 20usize);
+        let stride = (w * 3).div_ceil(4) * 4;
+        let mut v = b"BM".to_vec();
+        v.resize(54, 0);
+        v[10..14].copy_from_slice(&54u32.to_le_bytes());
+        v[18..22].copy_from_slice(&(w as u32).to_le_bytes());
+        v[22..26].copy_from_slice(&(h as u32).to_le_bytes());
+        v[28..30].copy_from_slice(&24u16.to_le_bytes());
+        for _y in 0..h {
+            let mut row = vec![0u8; stride];
+            for x in 0..w {
+                let c: u32 = if x < 30 { 0xff0000 } else { 0x0000ff };
+                row[x * 3] = (c & 0xff) as u8;
+                row[x * 3 + 1] = ((c >> 8) & 0xff) as u8;
+                row[x * 3 + 2] = (c >> 16) as u8;
+            }
+            v.extend(row);
+        }
+        assert_eq!(
+            province_colours("1;255;0;0;land\n2;0;0;255;land")[&1],
+            0xff0000
+        );
+        let counter = (15.0, 10.0);
+        let p = inner_point(&v, 0xff0000, counter).unwrap();
+        let d = ((p.0 - counter.0).powi(2) + (p.1 - counter.1).powi(2)).sqrt();
+        assert!((6.0..=13.0).contains(&d), "off the counter: {p:?} at {d}");
+        assert!(
+            p.0 < 27.0 && p.0 > 3.0 && p.1 > 3.0 && p.1 < 17.0,
+            "deep inside A: {p:?}"
+        );
+        assert_eq!(inner_point(&v, 0x00ff00, counter), None, "no such province");
     }
 }

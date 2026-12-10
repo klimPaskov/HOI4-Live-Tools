@@ -462,6 +462,8 @@ def strategize(args, runner=None):
 
     # The levers no tool carries yet, from the gap register: the strategist plans and reports them, never drops them.
     write_blocked_levers(run_dir)
+    # What earlier runs of this country tried and what worked by measured effect (RUN/lookback.md, a page).
+    write_lookback(run_dir, spec)
 
     # 1b. work pack (deterministic, cached): the facts every plan needs, the schema digest and the lint rules,
     # computed once by code so no model call spends turns fetching them (scripts/strategist/pack.py)
@@ -587,6 +589,22 @@ def write_blocked_levers(run_dir):
     with open(path, "w", encoding="utf-8") as f:
         f.write(text)
     return path
+
+
+def write_lookback(run_dir, spec):
+    """RUN/lookback.md: the lookback ledger for the run's country (hoi4_live/planner/lookback.py): the earlier runs'
+    measured effects, what the game did, admitted lessons, the owner's principles and the measured tool gaps. Returns
+    the path, or None when it cannot be built (the plan goes on without it)."""
+    sys.path.insert(0, ROOT)
+    try:
+        from hoi4_live.planner import lookback
+        lookback.write_for_run(run_dir, spec["tag"])
+    except Exception as e:  # noqa: BLE001 - a missing record never stops planning
+        log("lookback not written (%s)" % e)
+        return None
+    finally:
+        sys.path.pop(0)
+    return os.path.join(run_dir, "lookback.md")
 
 
 GAP_RULES = ("conquest.tool_gap", "gap.blocked")

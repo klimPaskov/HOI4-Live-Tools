@@ -40,6 +40,7 @@ typedef struct {
     forbid_tlv forbid;
     stage2_table st2;
     scan_cap intel[3];
+    scan_cap surrender[2];              /* surrender progress, surrender limit (not in CAP_COUNT) */
     scan_cap dominance[3];              /* naval dominance: own side, enemy side, record lookup (not in CAP_COUNT) */                  /* bridge c9 F73: ledger army getter, intel level, tag index (not in CAP_COUNT) */
 } caps_table;
 
