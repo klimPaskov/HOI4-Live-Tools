@@ -275,7 +275,36 @@ class Resolver:
         if b[:2] == b"\xc7\x02" and b[6:10] == b"\x48\x8b\xc2\xc3":
             # MSVC: the id returned in a structure the caller passes (mov dword [rdx], imm32; mov rax, rdx; ret)
             return struct.unpack_from("<I", b, 2)[0]
+        if b[:2] == b"\x8b\x05" and b[6:12] == b"\x89\x02\x48\x8b\xc2\xc3":
+            # MSVC: the same, the id loaded from a read-only static constant (mov eax, [rip+K]; mov [rdx], eax; ...)
+            k = fn + 6 + struct.unpack_from("<i", b, 2)[0]
+            sec = self.img.section_of(k)
+            if sec is not None and not sec.execute and sec.seg == "__TEXT":
+                return self.img.u32(k)
         return None
+
+    def p_registered_with(self, p, v):
+        """PE: a function referencing the resolved factory passes v as the registration's type id (mov ecx, imm32 or
+        mov ecx, [rip+K] from a read-only constant) before handing over the factory; not applicable when no function
+        references the factory."""
+        fac = self.dep(p["factory"])
+        refs = self.ix.functions_referencing(fac)
+        if not refs:
+            return None  # registered through a data record (a registrator vtable): not applicable
+        for f in refs:
+            b = self.ix.function_bytes(f) or b""
+            for m in re.finditer(rb"\x8b\x0d(....)|\xb9(....)", b[:64], re.S):
+                if m.group(1) is not None:
+                    k = f + m.end() + struct.unpack("<i", m.group(1))[0]
+                    sec = self.img.section_of(k)
+                    if sec is None or sec.execute or sec.seg != "__TEXT":
+                        continue
+                    val = self.img.u32(k)
+                else:
+                    val = struct.unpack("<I", m.group(2))[0]
+                if val == v:
+                    return True
+        return False
 
     def vtable_slots(self, vt, limit=512):
         """Slot offsets of vt that hold code pointers, until the first non-code qword."""
@@ -613,6 +642,33 @@ class Resolver:
         for _idx, off in self._pe_tls_uses(self.dep(a["function"])):
             if off is not None and off not in out:
                 out.append(off)
+        return out
+
+    _STORE_RIP = re.compile(rb"[\x48\x4c]\x89[\x05\x0d\x15\x1d\x25\x2d\x35\x3d]", re.S)
+
+    def a_stored_after_construction(self, a):
+        """A singleton's instance global: the functions storing a resolved vtable (its constructors, minus the
+        vtable's own slots) are called, and the caller stores the result to a writable global (mov [rip+G], r64)
+        within `window` bytes after the call (default 32)."""
+        vt = self.dep(a["vtable"])
+        members = set(f for _o, f in self.vtable_slots(vt))
+        ctors = [f for t in self.ref_targets(vt) for f in self.ix.functions_referencing(t) if f not in members]
+        win = a.get("window", 32)
+        out = []
+        for c in dict.fromkeys(ctors):
+            for caller in self.ix.callers_of(c):
+                body = self.ix.function_bytes(caller) or b""
+                for site, t, _k in self.ix.call_sites_in(caller):
+                    if t != c:
+                        continue
+                    o = site - caller + 5
+                    m = self._STORE_RIP.search(body, o, o + win)
+                    if not m:
+                        continue
+                    g = caller + m.end() + 4 + struct.unpack_from("<i", body, m.end())[0]
+                    sec = self.img.section_of(g)
+                    if sec is not None and not sec.execute and sec.seg != "__TEXT" and g not in out:
+                        out.append(g)
         return out
 
     def a_stage2(self, a):

@@ -86,6 +86,7 @@ A tool (a runtime source file, a command operation `command:<op>`, or a capabili
 | `vcall_after {function, global}` | the displacement of the virtual call that follows a global's load: a slot offset |
 | `store_field {function, value_of}` | the field offset a resolved function stores a resolved address to: a field offset |
 | `tls_offset {function}` | ELF local-exec thread-locals: the constant offsets a function uses through the fs segment |
+| `stored_after_construction {vtable}` | a singleton's instance global: the caller of the class's constructor stores the result there right after the call |
 | `tls_index {function}`, `tls_block_offset {function}` | PE implicit thread-locals: the global holding the module's TLS index, and the constant offset into the module's thread-local block a function compares to zero (past an optional thread_local initialisation guard) |
 | `stage2` | answered only by the private stage-2 hook |
 
@@ -104,7 +105,7 @@ references a resolved id directly or through a callee; a vtable counts at its ad
 `references_string_contains`, `references_section`, `co_referenced_with_string`, `calls`, `called_by`,
 `calls_import`, `max_size`, `is_slot_of`, `in_vtable`, `slot_holds`, `slot_holds_in`, `equals` (two independent
 derivations must give the same value), `range`, `aligned`, `returns_constant_of`, `is_constant_return`,
-`vtable_size_at_least`, `co_called_with` (a resolved function calls the value and another id, directly or through a
+`vtable_size_at_least`, `registered_with` (PE: the class registration passes the type id with the factory), `co_called_with` (a resolved function calls the value and another id, directly or through a
 direct callee), `is_tls_index` (PE: the TLS directory's index address), `within_tls_block` (PE: an offset inside the
 thread-local template block).
 
@@ -141,9 +142,12 @@ MSVC type descriptor names are derived from the Itanium spelling for plain and n
 templates over plain classes (`8CListboxI18CSmoothListboxItem11CDeleteListE` is `.?AV?$CListbox@VCSmoothListboxItem@@VCDeleteList@@@@`).
 
 Still refused on Windows 1.20.0.0, with the reason: 41 constructors (candidate counts differ from macOS; see the
-proposals file of the Linux and Windows lanes), the four databases agency upgrades, ideas, industrial organisations and
-strategic resources (the functions using their strings do not reach the instance on this build), four command type
-ids returned from globals rather than as constants, and `ev.option_test` (its checks are inlined).
+proposals file of the Linux and Windows lanes) and `ev.option_test` (its checks are inlined). The four databases
+that once were refused are found as the global the caller stores the new instance to right after calling the
+database's constructor (`stored_after_construction`; on Linux it agrees with the string anchors), pinned by the
+singleton assertion in the same function; the four type ids read from read-only constants are read through them and
+pinned by the class registration that passes the same constant with the factory (`registered_with`, 83 of 85 type
+ids; the others register through a data record).
 
 `gen_ids.py` writes the member lists from `native/layouts` (keys, RTTI names, which source files use each key),
 `inproc/core/cmd2.c` (operation to class) and an accepted table of the reference build (private input). What it
@@ -175,8 +179,8 @@ reference build matched on the new build) and lives outside the repository. On t
 | 1.20.1.0 (B8BF4554) | 875 | 875 | 665 (all addresses of the accepted table) + 83 type ids | 0 | about 5 s |
 | 1.20.0.0 (ED135FE5) | 875 | 875 | 664 + 83 | 0 | about 5 s |
 | 1.19.4.1 (DFA875A5) | 875 | 875 | 558 known (470 distinct addresses) + 83 | 0 | about 5 s |
-| Windows 1.20.0.0 (PE 3A4878DC) | 949 | 826 (73 not applicable) | 164 keys of the Windows table + 80 type ids | 0 | about 8 s |
-| Linux 1.20.0.0 (ELF 71806afa) | 949 | 823 (76 not applicable) | 212 layout keys of the Linux migration table + 83 type ids | 0 | about 4 s |
+| Windows 1.20.0.0 (PE 3A4878DC) | 953 | 838 (73 not applicable) | 164 keys of the Windows table + 80 type ids | 0 | about 8 s |
+| Linux 1.20.0.0 (ELF 71806afa) | 953 | 827 (76 not applicable) | 212 layout keys of the Linux migration table + 83 type ids | 0 | about 4 s |
 
 `diff.py` from 1.19.4.1 to 1.20.1.0 names one dangerous change: `slot.command.auth` 0x98 -> 0xa0. Type ids are the
 same on all three builds.

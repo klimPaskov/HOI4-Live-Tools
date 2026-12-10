@@ -12,16 +12,16 @@
   "label": "linux-1.20.0.0"
  },
  "timing_seconds": {
-  "stage1": 11.2,
+  "stage1": 6.5,
   "stage2": 0.0
  },
  "stage2": "not run (no hook given)",
  "summary": {
-  "pinned": 823,
+  "pinned": 827,
   "ambiguous": 48,
   "not_applicable": 76,
   "missing": 2,
-  "total": 949,
+  "total": 953,
   "tools_supported": 114,
   "tools_total": 162
  },
@@ -4870,7 +4870,7 @@
   "db.agency_upgrades": {
    "value": "0x453d060",
    "verdict": "pinned",
-   "evidence": "near_string 'TRIGGER_HAS_COMPLETED_AGENCY_UPGRADE': 0x453d060; near_string '%s: invalid agency upgrade token': 0x453d060; pins data, aligned",
+   "evidence": "near_string 'TRIGGER_HAS_COMPLETED_AGENCY_UPGRADE': 0x453d060; near_string '%s: invalid agency upgrade token': 0x453d060; stored_after_construction(vtable=vt.db.agency_upgrades): 0x453d060; pins data, aligned",
    "offset": "0x453d060",
    "kind": "global",
    "layout_key": "0x3704b10"
@@ -4886,7 +4886,7 @@
   "db.ideas": {
    "value": "0x453d3c0",
    "verdict": "pinned",
-   "evidence": "near_string 'Invalid token for idea_desc\\n': 0x453d3c0; near_string 'Invalid token for idea_name\\n': 0x453d3c0; pins data, aligned",
+   "evidence": "near_string 'Invalid token for idea_desc\\n': 0x453d3c0; near_string 'Invalid token for idea_name\\n': 0x453d3c0; stored_after_construction(vtable=vt.db.ideas): 0x453d3c0; pins data, aligned",
    "offset": "0x453d3c0",
    "kind": "global",
    "layout_key": "0x3703950"
@@ -4894,7 +4894,7 @@
   "db.industrial_organisations": {
    "value": "0x453ee38",
    "verdict": "pinned",
-   "evidence": "near_string 'EFFECT_SHOW_MIO_TOOLTIP_MIO_NAME': 0x453ee38; near_string ', could not find included MIO ': 0x453ee38; pins data, aligned",
+   "evidence": "near_string 'EFFECT_SHOW_MIO_TOOLTIP_MIO_NAME': 0x453ee38; near_string ', could not find included MIO ': 0x453ee38; stored_after_construction(vtable=vt.db.industrial_organisations): none; pins data, aligned",
    "offset": "0x453ee38",
    "kind": "global",
    "layout_key": "0x3705890"
@@ -4910,7 +4910,7 @@
   "db.strategic_resources": {
    "value": "0x453d390",
    "verdict": "pinned",
-   "evidence": "near_string 'EFFECT_ADD_TEMPORARY_RESOURCE': 0x453d390; near_string ' Invalid resource: ': 0x453d390; pins data, aligned",
+   "evidence": "near_string 'EFFECT_ADD_TEMPORARY_RESOURCE': 0x453d390; near_string ' Invalid resource: ': 0x453d390; stored_after_construction(vtable=vt.db.strategic_resources): 0x453d390; pins data, aligned",
    "offset": "0x453d390",
    "kind": "global",
    "layout_key": "0x37058c0"
@@ -6976,6 +6976,34 @@
    "verdict": "pinned",
    "evidence": "rtti 29CSendExpeditionaryForceAction: 0x43622f0; pins rtti_at:29CSendExpeditionaryForceAction",
    "offset": "0x43622f0",
+   "kind": "vtable"
+  },
+  "vt.db.agency_upgrades": {
+   "value": "0x439af50",
+   "verdict": "pinned",
+   "evidence": "rtti 22CAgencyUpgradeDatabase: 0x439af50; pins rtti_at:22CAgencyUpgradeDatabase",
+   "offset": "0x439af50",
+   "kind": "vtable"
+  },
+  "vt.db.ideas": {
+   "value": "0x439db88",
+   "verdict": "pinned",
+   "evidence": "rtti 13CIdeaDatabase: 0x439db88; pins rtti_at:13CIdeaDatabase",
+   "offset": "0x439db88",
+   "kind": "vtable"
+  },
+  "vt.db.industrial_organisations": {
+   "value": "0x43a0b90",
+   "verdict": "pinned",
+   "evidence": "rtti N23NIndustrialOrganisation21COrganisationDatabaseE: 0x43a0b90; pins rtti_at:N23NIndustrialOrganisation21COrganisationDatabaseE",
+   "offset": "0x43a0b90",
+   "kind": "vtable"
+  },
+  "vt.db.strategic_resources": {
+   "value": "0x447ac38",
+   "verdict": "pinned",
+   "evidence": "rtti 26CStrategicResourceDatabase: 0x447ac38; pins rtti_at:26CStrategicResourceDatabase",
+   "offset": "0x447ac38",
    "kind": "vtable"
   },
   "vt.trigger.casualties": {
@@ -10173,7 +10201,7 @@
   "agree": 296,
   "disagree": [],
   "accepted_but_not_resolved": [],
-  "no_accepted_value": 653,
+  "no_accepted_value": 657,
   "accepted_rows": 214,
   "accepted_rows_bound": 212,
   "accepted_rows_not_bound": [

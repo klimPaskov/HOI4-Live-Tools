@@ -13,17 +13,17 @@
   "label": "windows-1.20.0.0"
  },
  "timing_seconds": {
-  "stage1": 15.2,
+  "stage1": 9.3,
   "stage2": 0.0
  },
  "stage2": "not run (no hook given)",
  "summary": {
-  "pinned": 826,
-  "missing": 9,
+  "pinned": 838,
+  "missing": 1,
   "ambiguous": 41,
   "not_applicable": 73,
-  "total": 949,
-  "tools_supported": 113,
+  "total": 953,
+  "tools_supported": 120,
   "tools_total": 162
  },
  "waits_for_stage2": [],
@@ -117,7 +117,7 @@
   "cmd.CActivateActiveDecryptionBonuses.type_id": {
    "value": "19072",
    "verdict": "pinned",
-   "evidence": "const_return(vtable=cmd.CActivateActiveDecryptionBonuses.vtable,slot=slot.command.type_id): 19072; pins range",
+   "evidence": "const_return(vtable=cmd.CActivateActiveDecryptionBonuses.vtable,slot=slot.command.type_id): 19072; pins range, registered_with",
    "contract": "type_id_constant",
    "kind": "type_id"
   },
@@ -187,7 +187,7 @@
   "cmd.CAddConveyorLineCommand.type_id": {
    "value": "13484",
    "verdict": "pinned",
-   "evidence": "const_return(vtable=cmd.CAddConveyorLineCommand.vtable,slot=slot.command.type_id): 13484; pins range",
+   "evidence": "const_return(vtable=cmd.CAddConveyorLineCommand.vtable,slot=slot.command.type_id): 13484; pins range, registered_with",
    "contract": "type_id_constant",
    "kind": "type_id"
   },
@@ -222,7 +222,7 @@
   "cmd.CAddIdeaCommand.type_id": {
    "value": "12303",
    "verdict": "pinned",
-   "evidence": "const_return(vtable=cmd.CAddIdeaCommand.vtable,slot=slot.command.type_id): 12303; pins range",
+   "evidence": "const_return(vtable=cmd.CAddIdeaCommand.vtable,slot=slot.command.type_id): 12303; pins range, registered_with",
    "contract": "type_id_constant",
    "kind": "type_id"
   },
@@ -255,8 +255,10 @@
    "kind": "function"
   },
   "cmd.CAddIndustrialOrgTraitToQueueCommand.type_id": {
-   "verdict": "missing",
-   "evidence": "const_return(vtable=cmd.CAddIndustrialOrgTraitToQueueCommand.vtable,slot=slot.command.type_id): none",
+   "value": "16412",
+   "verdict": "pinned",
+   "evidence": "const_return(vtable=cmd.CAddIndustrialOrgTraitToQueueCommand.vtable,slot=slot.command.type_id): 16412; pins range, registered_with",
+   "contract": "type_id_constant",
    "kind": "type_id"
   },
   "cmd.CAddIndustrialOrgTraitToQueueCommand.valid": {
@@ -290,7 +292,7 @@
   "cmd.CAddNavalInvasionTargetCommand.type_id": {
    "value": "12661",
    "verdict": "pinned",
-   "evidence": "const_return(vtable=cmd.CAddNavalInvasionTargetCommand.vtable,slot=slot.command.type_id): 12661; pins range",
+   "evidence": "const_return(vtable=cmd.CAddNavalInvasionTargetCommand.vtable,slot=slot.command.type_id): 12661; pins range, registered_with",
    "contract": "type_id_constant",
    "kind": "type_id"
   },
@@ -325,7 +327,7 @@
   "cmd.CAddProductionLineCommand.type_id": {
    "value": "13101",
    "verdict": "pinned",
-   "evidence": "const_return(vtable=cmd.CAddProductionLineCommand.vtable,slot=slot.command.type_id): 13101; pins range",
+   "evidence": "const_return(vtable=cmd.CAddProductionLineCommand.vtable,slot=slot.command.type_id): 13101; pins range, registered_with",
    "contract": "type_id_constant",
    "kind": "type_id"
   },
@@ -360,7 +362,7 @@
   "cmd.CAddProductionLineFactoriesCommand.type_id": {
    "value": "12149",
    "verdict": "pinned",
-   "evidence": "const_return(vtable=cmd.CAddProductionLineFactoriesCommand.vtable,slot=slot.command.type_id): 12149; pins range",
+   "evidence": "const_return(vtable=cmd.CAddProductionLineFactoriesCommand.vtable,slot=slot.command.type_id): 12149; pins range, registered_with",
    "contract": "type_id_constant",
    "kind": "type_id"
   },
@@ -395,7 +397,7 @@
   "cmd.CArmyGroupCommand.type_id": {
    "value": "14433",
    "verdict": "pinned",
-   "evidence": "const_return(vtable=cmd.CArmyGroupCommand.vtable,slot=slot.command.type_id): 14433; pins range",
+   "evidence": "const_return(vtable=cmd.CArmyGroupCommand.vtable,slot=slot.command.type_id): 14433; pins range, registered_with",
    "contract": "type_id_constant",
    "kind": "type_id"
   },
@@ -430,7 +432,7 @@
   "cmd.CAssignAdmiralToNavyHeadquarter.type_id": {
    "value": "18857",
    "verdict": "pinned",
-   "evidence": "const_return(vtable=cmd.CAssignAdmiralToNavyHeadquarter.vtable,slot=slot.command.type_id): 18857; pins range",
+   "evidence": "const_return(vtable=cmd.CAssignAdmiralToNavyHeadquarter.vtable,slot=slot.command.type_id): 18857; pins range, registered_with",
    "contract": "type_id_constant",
    "kind": "type_id"
   },
@@ -465,7 +467,7 @@
   "cmd.CAssignToArmyGroupCommand.type_id": {
    "value": "14470",
    "verdict": "pinned",
-   "evidence": "const_return(vtable=cmd.CAssignToArmyGroupCommand.vtable,slot=slot.command.type_id): 14470; pins range",
+   "evidence": "const_return(vtable=cmd.CAssignToArmyGroupCommand.vtable,slot=slot.command.type_id): 14470; pins range, registered_with",
    "contract": "type_id_constant",
    "kind": "type_id"
   },
@@ -500,7 +502,7 @@
   "cmd.CAttachAirWingToArmyCommand.type_id": {
    "value": "14636",
    "verdict": "pinned",
-   "evidence": "const_return(vtable=cmd.CAttachAirWingToArmyCommand.vtable,slot=slot.command.type_id): 14636; pins range",
+   "evidence": "const_return(vtable=cmd.CAttachAirWingToArmyCommand.vtable,slot=slot.command.type_id): 14636; pins range, registered_with",
    "contract": "type_id_constant",
    "kind": "type_id"
   },
@@ -533,8 +535,10 @@
    "kind": "function"
   },
   "cmd.CAttachPolicyToIndustrialOrgCommand.type_id": {
-   "verdict": "missing",
-   "evidence": "const_return(vtable=cmd.CAttachPolicyToIndustrialOrgCommand.vtable,slot=slot.command.type_id): none",
+   "value": "16260",
+   "verdict": "pinned",
+   "evidence": "const_return(vtable=cmd.CAttachPolicyToIndustrialOrgCommand.vtable,slot=slot.command.type_id): 16260; pins range, registered_with",
+   "contract": "type_id_constant",
    "kind": "type_id"
   },
   "cmd.CAttachPolicyToIndustrialOrgCommand.valid": {
@@ -568,7 +572,7 @@
   "cmd.CAttachScientistCommand.type_id": {
    "value": "16398",
    "verdict": "pinned",
-   "evidence": "const_return(vtable=cmd.CAttachScientistCommand.vtable,slot=slot.command.type_id): 16398; pins range",
+   "evidence": "const_return(vtable=cmd.CAttachScientistCommand.vtable,slot=slot.command.type_id): 16398; pins range, registered_with",
    "contract": "type_id_constant",
    "kind": "type_id"
   },
@@ -603,7 +607,7 @@
   "cmd.CBecomeSpyMasterCommand.type_id": {
    "value": "19119",
    "verdict": "pinned",
-   "evidence": "const_return(vtable=cmd.CBecomeSpyMasterCommand.vtable,slot=slot.command.type_id): 19119; pins range",
+   "evidence": "const_return(vtable=cmd.CBecomeSpyMasterCommand.vtable,slot=slot.command.type_id): 19119; pins range, registered_with",
    "contract": "type_id_constant",
    "kind": "type_id"
   },
@@ -638,7 +642,7 @@
   "cmd.CBuildRailwayCommand.type_id": {
    "value": "19705",
    "verdict": "pinned",
-   "evidence": "const_return(vtable=cmd.CBuildRailwayCommand.vtable,slot=slot.command.type_id): 19705; pins range",
+   "evidence": "const_return(vtable=cmd.CBuildRailwayCommand.vtable,slot=slot.command.type_id): 19705; pins range, registered_with",
    "contract": "type_id_constant",
    "kind": "type_id"
   },
@@ -673,7 +677,7 @@
   "cmd.CChangeProductionLinePriorityCommand.type_id": {
    "value": "12147",
    "verdict": "pinned",
-   "evidence": "const_return(vtable=cmd.CChangeProductionLinePriorityCommand.vtable,slot=slot.command.type_id): 12147; pins range",
+   "evidence": "const_return(vtable=cmd.CChangeProductionLinePriorityCommand.vtable,slot=slot.command.type_id): 12147; pins range, registered_with",
    "contract": "type_id_constant",
    "kind": "type_id"
   },
@@ -708,7 +712,7 @@
   "cmd.CCreateConveyorCommand.type_id": {
    "value": "13479",
    "verdict": "pinned",
-   "evidence": "const_return(vtable=cmd.CCreateConveyorCommand.vtable,slot=slot.command.type_id): 13479; pins range",
+   "evidence": "const_return(vtable=cmd.CCreateConveyorCommand.vtable,slot=slot.command.type_id): 13479; pins range, registered_with",
    "contract": "type_id_constant",
    "kind": "type_id"
   },
@@ -743,7 +747,7 @@
   "cmd.CDeleteAirWingCommand.type_id": {
    "value": "13651",
    "verdict": "pinned",
-   "evidence": "const_return(vtable=cmd.CDeleteAirWingCommand.vtable,slot=slot.command.type_id): 13651; pins range",
+   "evidence": "const_return(vtable=cmd.CDeleteAirWingCommand.vtable,slot=slot.command.type_id): 13651; pins range, registered_with",
    "contract": "type_id_constant",
    "kind": "type_id"
   },
@@ -778,7 +782,7 @@
   "cmd.CDeleteOrderGroupCommand.type_id": {
    "value": "12366",
    "verdict": "pinned",
-   "evidence": "const_return(vtable=cmd.CDeleteOrderGroupCommand.vtable,slot=slot.command.type_id): 12366; pins range",
+   "evidence": "const_return(vtable=cmd.CDeleteOrderGroupCommand.vtable,slot=slot.command.type_id): 12366; pins range, registered_with",
    "contract": "type_id_constant",
    "kind": "type_id"
   },
@@ -813,7 +817,7 @@
   "cmd.CDeployConveyorCommand.type_id": {
    "value": "13600",
    "verdict": "pinned",
-   "evidence": "const_return(vtable=cmd.CDeployConveyorCommand.vtable,slot=slot.command.type_id): 13600; pins range",
+   "evidence": "const_return(vtable=cmd.CDeployConveyorCommand.vtable,slot=slot.command.type_id): 13600; pins range, registered_with",
    "contract": "type_id_constant",
    "kind": "type_id"
   },
@@ -848,7 +852,7 @@
   "cmd.CDetachAirWingFromArmyCommand.type_id": {
    "value": "14637",
    "verdict": "pinned",
-   "evidence": "const_return(vtable=cmd.CDetachAirWingFromArmyCommand.vtable,slot=slot.command.type_id): 14637; pins range",
+   "evidence": "const_return(vtable=cmd.CDetachAirWingFromArmyCommand.vtable,slot=slot.command.type_id): 14637; pins range, registered_with",
    "contract": "type_id_constant",
    "kind": "type_id"
   },
@@ -883,7 +887,7 @@
   "cmd.CDiplomaticActionCommand.type_id": {
    "value": "10545",
    "verdict": "pinned",
-   "evidence": "const_return(vtable=cmd.CDiplomaticActionCommand.vtable,slot=slot.command.type_id): 10545; pins range",
+   "evidence": "const_return(vtable=cmd.CDiplomaticActionCommand.vtable,slot=slot.command.type_id): 10545; pins range, registered_with",
    "contract": "type_id_constant",
    "kind": "type_id"
   },
@@ -918,7 +922,7 @@
   "cmd.CDropContinuousFocusCommand.type_id": {
    "value": "14050",
    "verdict": "pinned",
-   "evidence": "const_return(vtable=cmd.CDropContinuousFocusCommand.vtable,slot=slot.command.type_id): 14050; pins range",
+   "evidence": "const_return(vtable=cmd.CDropContinuousFocusCommand.vtable,slot=slot.command.type_id): 14050; pins range, registered_with",
    "contract": "type_id_constant",
    "kind": "type_id"
   },
@@ -953,7 +957,7 @@
   "cmd.CEditAreaDefenseStateCommand.type_id": {
    "value": "13873",
    "verdict": "pinned",
-   "evidence": "const_return(vtable=cmd.CEditAreaDefenseStateCommand.vtable,slot=slot.command.type_id): 13873; pins range",
+   "evidence": "const_return(vtable=cmd.CEditAreaDefenseStateCommand.vtable,slot=slot.command.type_id): 13873; pins range, registered_with",
    "contract": "type_id_constant",
    "kind": "type_id"
   },
@@ -988,7 +992,7 @@
   "cmd.CLearnTraitCommand.type_id": {
    "value": "14525",
    "verdict": "pinned",
-   "evidence": "const_return(vtable=cmd.CLearnTraitCommand.vtable,slot=slot.command.type_id): 14525; pins range",
+   "evidence": "const_return(vtable=cmd.CLearnTraitCommand.vtable,slot=slot.command.type_id): 14525; pins range, registered_with",
    "contract": "type_id_constant",
    "kind": "type_id"
   },
@@ -1023,7 +1027,7 @@
   "cmd.CMergeNaviesCommand.type_id": {
    "value": "13176",
    "verdict": "pinned",
-   "evidence": "const_return(vtable=cmd.CMergeNaviesCommand.vtable,slot=slot.command.type_id): 13176; pins range",
+   "evidence": "const_return(vtable=cmd.CMergeNaviesCommand.vtable,slot=slot.command.type_id): 13176; pins range, registered_with",
    "contract": "type_id_constant",
    "kind": "type_id"
   },
@@ -1058,7 +1062,7 @@
   "cmd.CMoveCommand.type_id": {
    "value": "10402",
    "verdict": "pinned",
-   "evidence": "const_return(vtable=cmd.CMoveCommand.vtable,slot=slot.command.type_id): 10402; pins range",
+   "evidence": "const_return(vtable=cmd.CMoveCommand.vtable,slot=slot.command.type_id): 10402; pins range, registered_with",
    "contract": "type_id_constant",
    "kind": "type_id"
   },
@@ -1093,7 +1097,7 @@
   "cmd.CNavalMissionAddRegionCommand.type_id": {
    "value": "12274",
    "verdict": "pinned",
-   "evidence": "const_return(vtable=cmd.CNavalMissionAddRegionCommand.vtable,slot=slot.command.type_id): 12274; pins range",
+   "evidence": "const_return(vtable=cmd.CNavalMissionAddRegionCommand.vtable,slot=slot.command.type_id): 12274; pins range, registered_with",
    "contract": "type_id_constant",
    "kind": "type_id"
   },
@@ -1128,7 +1132,7 @@
   "cmd.CNavalMissionRemoveRegionCommand.type_id": {
    "value": "12275",
    "verdict": "pinned",
-   "evidence": "const_return(vtable=cmd.CNavalMissionRemoveRegionCommand.vtable,slot=slot.command.type_id): 12275; pins range",
+   "evidence": "const_return(vtable=cmd.CNavalMissionRemoveRegionCommand.vtable,slot=slot.command.type_id): 12275; pins range, registered_with",
    "contract": "type_id_constant",
    "kind": "type_id"
   },
@@ -1163,7 +1167,7 @@
   "cmd.CNavalMissionSetTypeCommand.type_id": {
    "value": "12272",
    "verdict": "pinned",
-   "evidence": "const_return(vtable=cmd.CNavalMissionSetTypeCommand.vtable,slot=slot.command.type_id): 12272; pins range",
+   "evidence": "const_return(vtable=cmd.CNavalMissionSetTypeCommand.vtable,slot=slot.command.type_id): 12272; pins range, registered_with",
    "contract": "type_id_constant",
    "kind": "type_id"
   },
@@ -1198,7 +1202,7 @@
   "cmd.COrderAssignCommand.type_id": {
    "value": "12350",
    "verdict": "pinned",
-   "evidence": "const_return(vtable=cmd.COrderAssignCommand.vtable,slot=slot.command.type_id): 12350; pins range",
+   "evidence": "const_return(vtable=cmd.COrderAssignCommand.vtable,slot=slot.command.type_id): 12350; pins range, registered_with",
    "contract": "type_id_constant",
    "kind": "type_id"
   },
@@ -1233,7 +1237,7 @@
   "cmd.COrderDeleteCommand.type_id": {
    "value": "12351",
    "verdict": "pinned",
-   "evidence": "const_return(vtable=cmd.COrderDeleteCommand.vtable,slot=slot.command.type_id): 12351; pins range",
+   "evidence": "const_return(vtable=cmd.COrderDeleteCommand.vtable,slot=slot.command.type_id): 12351; pins range, registered_with",
    "contract": "type_id_constant",
    "kind": "type_id"
   },
@@ -1268,7 +1272,7 @@
   "cmd.COrderEditRootCommand.type_id": {
    "value": "13097",
    "verdict": "pinned",
-   "evidence": "const_return(vtable=cmd.COrderEditRootCommand.vtable,slot=slot.command.type_id): 13097; pins range",
+   "evidence": "const_return(vtable=cmd.COrderEditRootCommand.vtable,slot=slot.command.type_id): 13097; pins range, registered_with",
    "contract": "type_id_constant",
    "kind": "type_id"
   },
@@ -1303,7 +1307,7 @@
   "cmd.COrderExecuteCommand.type_id": {
    "value": "12352",
    "verdict": "pinned",
-   "evidence": "const_return(vtable=cmd.COrderExecuteCommand.vtable,slot=slot.command.type_id): 12352; pins range",
+   "evidence": "const_return(vtable=cmd.COrderExecuteCommand.vtable,slot=slot.command.type_id): 12352; pins range, registered_with",
    "contract": "type_id_constant",
    "kind": "type_id"
   },
@@ -1338,7 +1342,7 @@
   "cmd.COrderGroupCommand.type_id": {
    "value": "11983",
    "verdict": "pinned",
-   "evidence": "const_return(vtable=cmd.COrderGroupCommand.vtable,slot=slot.command.type_id): 11983; pins range",
+   "evidence": "const_return(vtable=cmd.COrderGroupCommand.vtable,slot=slot.command.type_id): 11983; pins range, registered_with",
    "contract": "type_id_constant",
    "kind": "type_id"
   },
@@ -1373,7 +1377,7 @@
   "cmd.COrderNewFallbackCommand.type_id": {
    "value": "13271",
    "verdict": "pinned",
-   "evidence": "const_return(vtable=cmd.COrderNewFallbackCommand.vtable,slot=slot.command.type_id): 13271; pins range",
+   "evidence": "const_return(vtable=cmd.COrderNewFallbackCommand.vtable,slot=slot.command.type_id): 13271; pins range, registered_with",
    "contract": "type_id_constant",
    "kind": "type_id"
   },
@@ -1408,7 +1412,7 @@
   "cmd.COrderNewFrontCommand.type_id": {
    "value": "13095",
    "verdict": "pinned",
-   "evidence": "const_return(vtable=cmd.COrderNewFrontCommand.vtable,slot=slot.command.type_id): 13095; pins range",
+   "evidence": "const_return(vtable=cmd.COrderNewFrontCommand.vtable,slot=slot.command.type_id): 13095; pins range, registered_with",
    "contract": "type_id_constant",
    "kind": "type_id"
   },
@@ -1443,7 +1447,7 @@
   "cmd.COrderNewRootCommand.type_id": {
    "value": "13096",
    "verdict": "pinned",
-   "evidence": "const_return(vtable=cmd.COrderNewRootCommand.vtable,slot=slot.command.type_id): 13096; pins range",
+   "evidence": "const_return(vtable=cmd.COrderNewRootCommand.vtable,slot=slot.command.type_id): 13096; pins range, registered_with",
    "contract": "type_id_constant",
    "kind": "type_id"
   },
@@ -1478,7 +1482,7 @@
   "cmd.COrderSetParadropSourceCommand.type_id": {
    "value": "12729",
    "verdict": "pinned",
-   "evidence": "const_return(vtable=cmd.COrderSetParadropSourceCommand.vtable,slot=slot.command.type_id): 12729; pins range",
+   "evidence": "const_return(vtable=cmd.COrderSetParadropSourceCommand.vtable,slot=slot.command.type_id): 12729; pins range, registered_with",
    "contract": "type_id_constant",
    "kind": "type_id"
   },
@@ -1513,7 +1517,7 @@
   "cmd.COrderSetParadropTargetCommand.type_id": {
    "value": "12730",
    "verdict": "pinned",
-   "evidence": "const_return(vtable=cmd.COrderSetParadropTargetCommand.vtable,slot=slot.command.type_id): 12730; pins range",
+   "evidence": "const_return(vtable=cmd.COrderSetParadropTargetCommand.vtable,slot=slot.command.type_id): 12730; pins range, registered_with",
    "contract": "type_id_constant",
    "kind": "type_id"
   },
@@ -1548,7 +1552,7 @@
   "cmd.COrderSetPathCommand.type_id": {
    "value": "12345",
    "verdict": "pinned",
-   "evidence": "const_return(vtable=cmd.COrderSetPathCommand.vtable,slot=slot.command.type_id): 12345; pins range",
+   "evidence": "const_return(vtable=cmd.COrderSetPathCommand.vtable,slot=slot.command.type_id): 12345; pins range, registered_with",
    "contract": "type_id_constant",
    "kind": "type_id"
   },
@@ -1583,7 +1587,7 @@
   "cmd.COrderSetTrainingCommand.type_id": {
    "value": "13215",
    "verdict": "pinned",
-   "evidence": "const_return(vtable=cmd.COrderSetTrainingCommand.vtable,slot=slot.command.type_id): 13215; pins range",
+   "evidence": "const_return(vtable=cmd.COrderSetTrainingCommand.vtable,slot=slot.command.type_id): 13215; pins range, registered_with",
    "contract": "type_id_constant",
    "kind": "type_id"
   },
@@ -1618,7 +1622,7 @@
   "cmd.COrderUnassignCommand.type_id": {
    "value": "12365",
    "verdict": "pinned",
-   "evidence": "const_return(vtable=cmd.COrderUnassignCommand.vtable,slot=slot.command.type_id): 12365; pins range",
+   "evidence": "const_return(vtable=cmd.COrderUnassignCommand.vtable,slot=slot.command.type_id): 12365; pins range, registered_with",
    "contract": "type_id_constant",
    "kind": "type_id"
   },
@@ -1653,7 +1657,7 @@
   "cmd.CPromoteUnitLeaderCommand.type_id": {
    "value": "13306",
    "verdict": "pinned",
-   "evidence": "const_return(vtable=cmd.CPromoteUnitLeaderCommand.vtable,slot=slot.command.type_id): 13306; pins range",
+   "evidence": "const_return(vtable=cmd.CPromoteUnitLeaderCommand.vtable,slot=slot.command.type_id): 13306; pins range, registered_with",
    "contract": "type_id_constant",
    "kind": "type_id"
   },
@@ -1688,7 +1692,7 @@
   "cmd.CRemoveConstructionCommand.type_id": {
    "value": "13088",
    "verdict": "pinned",
-   "evidence": "const_return(vtable=cmd.CRemoveConstructionCommand.vtable,slot=slot.command.type_id): 13088; pins range",
+   "evidence": "const_return(vtable=cmd.CRemoveConstructionCommand.vtable,slot=slot.command.type_id): 13088; pins range, registered_with",
    "contract": "type_id_constant",
    "kind": "type_id"
   },
@@ -1723,7 +1727,7 @@
   "cmd.CRemoveConveyorCommand.type_id": {
    "value": "13601",
    "verdict": "pinned",
-   "evidence": "const_return(vtable=cmd.CRemoveConveyorCommand.vtable,slot=slot.command.type_id): 13601; pins range",
+   "evidence": "const_return(vtable=cmd.CRemoveConveyorCommand.vtable,slot=slot.command.type_id): 13601; pins range, registered_with",
    "contract": "type_id_constant",
    "kind": "type_id"
   },
@@ -1758,7 +1762,7 @@
   "cmd.CRemoveFromArmyGroupCommand.type_id": {
    "value": "14471",
    "verdict": "pinned",
-   "evidence": "const_return(vtable=cmd.CRemoveFromArmyGroupCommand.vtable,slot=slot.command.type_id): 14471; pins range",
+   "evidence": "const_return(vtable=cmd.CRemoveFromArmyGroupCommand.vtable,slot=slot.command.type_id): 14471; pins range, registered_with",
    "contract": "type_id_constant",
    "kind": "type_id"
   },
@@ -1793,7 +1797,7 @@
   "cmd.CRemoveProductionLineCommand.type_id": {
    "value": "15235",
    "verdict": "pinned",
-   "evidence": "const_return(vtable=cmd.CRemoveProductionLineCommand.vtable,slot=slot.command.type_id): 15235; pins range",
+   "evidence": "const_return(vtable=cmd.CRemoveProductionLineCommand.vtable,slot=slot.command.type_id): 15235; pins range, registered_with",
    "contract": "type_id_constant",
    "kind": "type_id"
   },
@@ -1828,7 +1832,7 @@
   "cmd.CReplaceIdeaCommand.type_id": {
    "value": "13017",
    "verdict": "pinned",
-   "evidence": "const_return(vtable=cmd.CReplaceIdeaCommand.vtable,slot=slot.command.type_id): 13017; pins range",
+   "evidence": "const_return(vtable=cmd.CReplaceIdeaCommand.vtable,slot=slot.command.type_id): 13017; pins range, registered_with",
    "contract": "type_id_constant",
    "kind": "type_id"
   },
@@ -1863,7 +1867,7 @@
   "cmd.CSelectDecisionCommand.type_id": {
    "value": "14345",
    "verdict": "pinned",
-   "evidence": "const_return(vtable=cmd.CSelectDecisionCommand.vtable,slot=slot.command.type_id): 14345; pins range",
+   "evidence": "const_return(vtable=cmd.CSelectDecisionCommand.vtable,slot=slot.command.type_id): 14345; pins range, registered_with",
    "contract": "type_id_constant",
    "kind": "type_id"
   },
@@ -1896,8 +1900,10 @@
    "kind": "function"
   },
   "cmd.CSelectEventOptionCommand.type_id": {
-   "verdict": "missing",
-   "evidence": "const_return(vtable=cmd.CSelectEventOptionCommand.vtable,slot=slot.command.type_id): none",
+   "value": "10645",
+   "verdict": "pinned",
+   "evidence": "const_return(vtable=cmd.CSelectEventOptionCommand.vtable,slot=slot.command.type_id): 10645; pins range, registered_with",
+   "contract": "type_id_constant",
    "kind": "type_id"
   },
   "cmd.CSelectEventOptionCommand.valid": {
@@ -1931,7 +1937,7 @@
   "cmd.CSetArmyLeaderCommand.type_id": {
    "value": "12369",
    "verdict": "pinned",
-   "evidence": "const_return(vtable=cmd.CSetArmyLeaderCommand.vtable,slot=slot.command.type_id): 12369; pins range",
+   "evidence": "const_return(vtable=cmd.CSetArmyLeaderCommand.vtable,slot=slot.command.type_id): 12369; pins range, registered_with",
    "contract": "type_id_constant",
    "kind": "type_id"
   },
@@ -1966,7 +1972,7 @@
   "cmd.CSetContinuousFocusCommand.type_id": {
    "value": "14048",
    "verdict": "pinned",
-   "evidence": "const_return(vtable=cmd.CSetContinuousFocusCommand.vtable,slot=slot.command.type_id): 14048; pins range",
+   "evidence": "const_return(vtable=cmd.CSetContinuousFocusCommand.vtable,slot=slot.command.type_id): 14048; pins range, registered_with",
    "contract": "type_id_constant",
    "kind": "type_id"
   },
@@ -2001,7 +2007,7 @@
   "cmd.CSetConveyorLocationCommand.type_id": {
    "value": "13481",
    "verdict": "pinned",
-   "evidence": "const_return(vtable=cmd.CSetConveyorLocationCommand.vtable,slot=slot.command.type_id): 13481; pins range",
+   "evidence": "const_return(vtable=cmd.CSetConveyorLocationCommand.vtable,slot=slot.command.type_id): 13481; pins range, registered_with",
    "contract": "type_id_constant",
    "kind": "type_id"
   },
@@ -2036,7 +2042,7 @@
   "cmd.CSetConveyorSeriesCommand.type_id": {
    "value": "13483",
    "verdict": "pinned",
-   "evidence": "const_return(vtable=cmd.CSetConveyorSeriesCommand.vtable,slot=slot.command.type_id): 13483; pins range",
+   "evidence": "const_return(vtable=cmd.CSetConveyorSeriesCommand.vtable,slot=slot.command.type_id): 13483; pins range, registered_with",
    "contract": "type_id_constant",
    "kind": "type_id"
   },
@@ -2071,7 +2077,7 @@
   "cmd.CSetFleetCommand.type_id": {
    "value": "15165",
    "verdict": "pinned",
-   "evidence": "const_return(vtable=cmd.CSetFleetCommand.vtable,slot=slot.command.type_id): 15165; pins range",
+   "evidence": "const_return(vtable=cmd.CSetFleetCommand.vtable,slot=slot.command.type_id): 15165; pins range, registered_with",
    "contract": "type_id_constant",
    "kind": "type_id"
   },
@@ -2106,7 +2112,7 @@
   "cmd.CSetFleetLeaderCommand.type_id": {
    "value": "12370",
    "verdict": "pinned",
-   "evidence": "const_return(vtable=cmd.CSetFleetLeaderCommand.vtable,slot=slot.command.type_id): 12370; pins range",
+   "evidence": "const_return(vtable=cmd.CSetFleetLeaderCommand.vtable,slot=slot.command.type_id): 12370; pins range, registered_with",
    "contract": "type_id_constant",
    "kind": "type_id"
   },
@@ -2141,7 +2147,7 @@
   "cmd.CSetGameSpeedCommand.type_id": {
    "value": "12098",
    "verdict": "pinned",
-   "evidence": "const_return(vtable=cmd.CSetGameSpeedCommand.vtable,slot=slot.command.type_id): 12098; pins range",
+   "evidence": "const_return(vtable=cmd.CSetGameSpeedCommand.vtable,slot=slot.command.type_id): 12098; pins range, registered_with",
    "contract": "type_id_constant",
    "kind": "type_id"
   },
@@ -2176,7 +2182,7 @@
   "cmd.CSetIndustrialManufacturerCommand.type_id": {
    "value": "14496",
    "verdict": "pinned",
-   "evidence": "const_return(vtable=cmd.CSetIndustrialManufacturerCommand.vtable,slot=slot.command.type_id): 14496; pins range",
+   "evidence": "const_return(vtable=cmd.CSetIndustrialManufacturerCommand.vtable,slot=slot.command.type_id): 14496; pins range, registered_with",
    "contract": "type_id_constant",
    "kind": "type_id"
   },
@@ -2211,7 +2217,7 @@
   "cmd.CSetNationalFocusCommand.type_id": {
    "value": "13245",
    "verdict": "pinned",
-   "evidence": "const_return(vtable=cmd.CSetNationalFocusCommand.vtable,slot=slot.command.type_id): 13245; pins range",
+   "evidence": "const_return(vtable=cmd.CSetNationalFocusCommand.vtable,slot=slot.command.type_id): 13245; pins range, registered_with",
    "contract": "type_id_constant",
    "kind": "type_id"
   },
@@ -2246,7 +2252,7 @@
   "cmd.CSetOrderGroupNameCommand.type_id": {
    "value": "13563",
    "verdict": "pinned",
-   "evidence": "const_return(vtable=cmd.CSetOrderGroupNameCommand.vtable,slot=slot.command.type_id): 13563; pins range",
+   "evidence": "const_return(vtable=cmd.CSetOrderGroupNameCommand.vtable,slot=slot.command.type_id): 13563; pins range, registered_with",
    "contract": "type_id_constant",
    "kind": "type_id"
   },
@@ -2281,7 +2287,7 @@
   "cmd.CSetProductionLinePlacementCommand.type_id": {
    "value": "17412",
    "verdict": "pinned",
-   "evidence": "const_return(vtable=cmd.CSetProductionLinePlacementCommand.vtable,slot=slot.command.type_id): 17412; pins range",
+   "evidence": "const_return(vtable=cmd.CSetProductionLinePlacementCommand.vtable,slot=slot.command.type_id): 17412; pins range, registered_with",
    "contract": "type_id_constant",
    "kind": "type_id"
   },
@@ -2316,7 +2322,7 @@
   "cmd.CSetResearchCommand.type_id": {
    "value": "12144",
    "verdict": "pinned",
-   "evidence": "const_return(vtable=cmd.CSetResearchCommand.vtable,slot=slot.command.type_id): 12144; pins range",
+   "evidence": "const_return(vtable=cmd.CSetResearchCommand.vtable,slot=slot.command.type_id): 12144; pins range, registered_with",
    "contract": "type_id_constant",
    "kind": "type_id"
   },
@@ -2351,7 +2357,7 @@
   "cmd.CSetStateOverrideOccupationPolicyCommand.type_id": {
    "value": "15324",
    "verdict": "pinned",
-   "evidence": "const_return(vtable=cmd.CSetStateOverrideOccupationPolicyCommand.vtable,slot=slot.command.type_id): 15324; pins range",
+   "evidence": "const_return(vtable=cmd.CSetStateOverrideOccupationPolicyCommand.vtable,slot=slot.command.type_id): 15324; pins range, registered_with",
    "contract": "type_id_constant",
    "kind": "type_id"
   },
@@ -2386,7 +2392,7 @@
   "cmd.CStartProjectCommand.type_id": {
    "value": "16402",
    "verdict": "pinned",
-   "evidence": "const_return(vtable=cmd.CStartProjectCommand.vtable,slot=slot.command.type_id): 16402; pins range",
+   "evidence": "const_return(vtable=cmd.CStartProjectCommand.vtable,slot=slot.command.type_id): 16402; pins range, registered_with",
    "contract": "type_id_constant",
    "kind": "type_id"
   },
@@ -2421,7 +2427,7 @@
   "cmd.CStartStopDecryptionCommand.type_id": {
    "value": "19064",
    "verdict": "pinned",
-   "evidence": "const_return(vtable=cmd.CStartStopDecryptionCommand.vtable,slot=slot.command.type_id): 19064; pins range",
+   "evidence": "const_return(vtable=cmd.CStartStopDecryptionCommand.vtable,slot=slot.command.type_id): 19064; pins range, registered_with",
    "contract": "type_id_constant",
    "kind": "type_id"
   },
@@ -2456,7 +2462,7 @@
   "cmd.CStopProjectCommand.type_id": {
    "value": "16403",
    "verdict": "pinned",
-   "evidence": "const_return(vtable=cmd.CStopProjectCommand.vtable,slot=slot.command.type_id): 16403; pins range",
+   "evidence": "const_return(vtable=cmd.CStopProjectCommand.vtable,slot=slot.command.type_id): 16403; pins range, registered_with",
    "contract": "type_id_constant",
    "kind": "type_id"
   },
@@ -2491,7 +2497,7 @@
   "cmd.CStratAirConsolidateCommand.type_id": {
    "value": "12234",
    "verdict": "pinned",
-   "evidence": "const_return(vtable=cmd.CStratAirConsolidateCommand.vtable,slot=slot.command.type_id): 12234; pins range",
+   "evidence": "const_return(vtable=cmd.CStratAirConsolidateCommand.vtable,slot=slot.command.type_id): 12234; pins range, registered_with",
    "contract": "type_id_constant",
    "kind": "type_id"
   },
@@ -2526,7 +2532,7 @@
   "cmd.CStratAirEnableMissionCommand.type_id": {
    "value": "12222",
    "verdict": "pinned",
-   "evidence": "const_return(vtable=cmd.CStratAirEnableMissionCommand.vtable,slot=slot.command.type_id): 12222; pins range",
+   "evidence": "const_return(vtable=cmd.CStratAirEnableMissionCommand.vtable,slot=slot.command.type_id): 12222; pins range, registered_with",
    "contract": "type_id_constant",
    "kind": "type_id"
   },
@@ -2561,7 +2567,7 @@
   "cmd.CStratAirSetMissionCommand.type_id": {
    "value": "12221",
    "verdict": "pinned",
-   "evidence": "const_return(vtable=cmd.CStratAirSetMissionCommand.vtable,slot=slot.command.type_id): 12221; pins range",
+   "evidence": "const_return(vtable=cmd.CStratAirSetMissionCommand.vtable,slot=slot.command.type_id): 12221; pins range, registered_with",
    "contract": "type_id_constant",
    "kind": "type_id"
   },
@@ -2596,7 +2602,7 @@
   "cmd.CStratAirSplitCommand.type_id": {
    "value": "12231",
    "verdict": "pinned",
-   "evidence": "const_return(vtable=cmd.CStratAirSplitCommand.vtable,slot=slot.command.type_id): 12231; pins range",
+   "evidence": "const_return(vtable=cmd.CStratAirSplitCommand.vtable,slot=slot.command.type_id): 12231; pins range, registered_with",
    "contract": "type_id_constant",
    "kind": "type_id"
   },
@@ -2631,7 +2637,7 @@
   "cmd.CStratAirTransferCommand.type_id": {
    "value": "12230",
    "verdict": "pinned",
-   "evidence": "const_return(vtable=cmd.CStratAirTransferCommand.vtable,slot=slot.command.type_id): 12230; pins range",
+   "evidence": "const_return(vtable=cmd.CStratAirTransferCommand.vtable,slot=slot.command.type_id): 12230; pins range, registered_with",
    "contract": "type_id_constant",
    "kind": "type_id"
   },
@@ -2666,7 +2672,7 @@
   "cmd.CTriggerAbilityCommand.type_id": {
    "value": "14513",
    "verdict": "pinned",
-   "evidence": "const_return(vtable=cmd.CTriggerAbilityCommand.vtable,slot=slot.command.type_id): 14513; pins range",
+   "evidence": "const_return(vtable=cmd.CTriggerAbilityCommand.vtable,slot=slot.command.type_id): 14513; pins range, registered_with",
    "contract": "type_id_constant",
    "kind": "type_id"
   },
@@ -2701,7 +2707,7 @@
   "cmd.CUnattachScientistCommand.type_id": {
    "value": "16399",
    "verdict": "pinned",
-   "evidence": "const_return(vtable=cmd.CUnattachScientistCommand.vtable,slot=slot.command.type_id): 16399; pins range",
+   "evidence": "const_return(vtable=cmd.CUnattachScientistCommand.vtable,slot=slot.command.type_id): 16399; pins range, registered_with",
    "contract": "type_id_constant",
    "kind": "type_id"
   },
@@ -2734,8 +2740,10 @@
    "kind": "function"
   },
   "cmd.CUnlockIndustrialOrganisationTrait.type_id": {
-   "verdict": "missing",
-   "evidence": "const_return(vtable=cmd.CUnlockIndustrialOrganisationTrait.vtable,slot=slot.command.type_id): none",
+   "value": "14495",
+   "verdict": "pinned",
+   "evidence": "const_return(vtable=cmd.CUnlockIndustrialOrganisationTrait.vtable,slot=slot.command.type_id): 14495; pins range, registered_with",
+   "contract": "type_id_constant",
    "kind": "type_id"
   },
   "cmd.CUnlockIndustrialOrganisationTrait.valid": {
@@ -2769,7 +2777,7 @@
   "cmd.N10NDoctrines25CUnlockSubDoctrineCommandE.type_id": {
    "value": "16779",
    "verdict": "pinned",
-   "evidence": "const_return(vtable=cmd.N10NDoctrines25CUnlockSubDoctrineCommandE.vtable,slot=slot.command.type_id): 16779; pins range",
+   "evidence": "const_return(vtable=cmd.N10NDoctrines25CUnlockSubDoctrineCommandE.vtable,slot=slot.command.type_id): 16779; pins range, registered_with",
    "contract": "type_id_constant",
    "kind": "type_id"
   },
@@ -2804,7 +2812,7 @@
   "cmd.N10NDoctrines27CUnlockGrandDoctrineCommandE.type_id": {
    "value": "16777",
    "verdict": "pinned",
-   "evidence": "const_return(vtable=cmd.N10NDoctrines27CUnlockGrandDoctrineCommandE.vtable,slot=slot.command.type_id): 16777; pins range",
+   "evidence": "const_return(vtable=cmd.N10NDoctrines27CUnlockGrandDoctrineCommandE.vtable,slot=slot.command.type_id): 16777; pins range, registered_with",
    "contract": "type_id_constant",
    "kind": "type_id"
   },
@@ -2839,7 +2847,7 @@
   "cmd.N6NRaids4NNet18CCancelRaidCommandE.type_id": {
    "value": "19209",
    "verdict": "pinned",
-   "evidence": "const_return(vtable=cmd.N6NRaids4NNet18CCancelRaidCommandE.vtable,slot=slot.command.type_id): 19209; pins range",
+   "evidence": "const_return(vtable=cmd.N6NRaids4NNet18CCancelRaidCommandE.vtable,slot=slot.command.type_id): 19209; pins range, registered_with",
    "contract": "type_id_constant",
    "kind": "type_id"
   },
@@ -2874,7 +2882,7 @@
   "cmd.N6NRaids4NNet19CExecuteRaidCommandE.type_id": {
    "value": "19194",
    "verdict": "pinned",
-   "evidence": "const_return(vtable=cmd.N6NRaids4NNet19CExecuteRaidCommandE.vtable,slot=slot.command.type_id): 19194; pins range",
+   "evidence": "const_return(vtable=cmd.N6NRaids4NNet19CExecuteRaidCommandE.vtable,slot=slot.command.type_id): 19194; pins range, registered_with",
    "contract": "type_id_constant",
    "kind": "type_id"
   },
@@ -2909,7 +2917,7 @@
   "cmd.N9NFactions22CAddFactionGoalCommandE.type_id": {
    "value": "19604",
    "verdict": "pinned",
-   "evidence": "const_return(vtable=cmd.N9NFactions22CAddFactionGoalCommandE.vtable,slot=slot.command.type_id): 19604; pins range",
+   "evidence": "const_return(vtable=cmd.N9NFactions22CAddFactionGoalCommandE.vtable,slot=slot.command.type_id): 19604; pins range, registered_with",
    "contract": "type_id_constant",
    "kind": "type_id"
   },
@@ -2944,7 +2952,7 @@
   "cmd.N9NFactions25CAddFactionProgramCommandE.type_id": {
    "value": "12711",
    "verdict": "pinned",
-   "evidence": "const_return(vtable=cmd.N9NFactions25CAddFactionProgramCommandE.vtable,slot=slot.command.type_id): 12711; pins range",
+   "evidence": "const_return(vtable=cmd.N9NFactions25CAddFactionProgramCommandE.vtable,slot=slot.command.type_id): 12711; pins range, registered_with",
    "contract": "type_id_constant",
    "kind": "type_id"
   },
@@ -2979,7 +2987,7 @@
   "cmd.N9NFactions30CFactionAttachScientistCommandE.type_id": {
    "value": "10513",
    "verdict": "pinned",
-   "evidence": "const_return(vtable=cmd.N9NFactions30CFactionAttachScientistCommandE.vtable,slot=slot.command.type_id): 10513; pins range",
+   "evidence": "const_return(vtable=cmd.N9NFactions30CFactionAttachScientistCommandE.vtable,slot=slot.command.type_id): 10513; pins range, registered_with",
    "contract": "type_id_constant",
    "kind": "type_id"
   },
@@ -3014,7 +3022,7 @@
   "cmd.N9NFactions37CUpdateIntelligenceAdvisorSlotCommandE.type_id": {
    "value": "10500",
    "verdict": "pinned",
-   "evidence": "const_return(vtable=cmd.N9NFactions37CUpdateIntelligenceAdvisorSlotCommandE.vtable,slot=slot.command.type_id): 10500; pins range",
+   "evidence": "const_return(vtable=cmd.N9NFactions37CUpdateIntelligenceAdvisorSlotCommandE.vtable,slot=slot.command.type_id): 10500; pins range, registered_with",
    "contract": "type_id_constant",
    "kind": "type_id"
   },
@@ -4820,8 +4828,10 @@
    "kind": "function"
   },
   "db.agency_upgrades": {
-   "verdict": "missing",
-   "evidence": "near_string 'TRIGGER_HAS_COMPLETED_AGENCY_UPGRADE': none; near_string '%s: invalid agency upgrade token': none",
+   "value": "0x1433e3680",
+   "verdict": "pinned",
+   "evidence": "near_string 'TRIGGER_HAS_COMPLETED_AGENCY_UPGRADE': none; near_string '%s: invalid agency upgrade token': none; stored_after_construction(vtable=vt.db.agency_upgrades): 0x1433e3680; pins data, aligned, co_referenced_with_string:!_pInstance && \"Instance already created.\"",
+   "offset": "0x33e3680",
    "kind": "global",
    "layout_key": "0x3704b10"
   },
@@ -4834,14 +4844,18 @@
    "layout_key": "0x3703a00"
   },
   "db.ideas": {
-   "verdict": "missing",
-   "evidence": "near_string 'Invalid token for idea_desc\\n': none; near_string 'Invalid token for idea_name\\n': none",
+   "value": "0x1433e37f0",
+   "verdict": "pinned",
+   "evidence": "near_string 'Invalid token for idea_desc\\n': none; near_string 'Invalid token for idea_name\\n': none; stored_after_construction(vtable=vt.db.ideas): 0x1433e37f0; pins data, aligned, co_referenced_with_string:!_pInstance && \"Instance already created.\"",
+   "offset": "0x33e37f0",
    "kind": "global",
    "layout_key": "0x3703950"
   },
   "db.industrial_organisations": {
-   "verdict": "missing",
-   "evidence": "near_string 'EFFECT_SHOW_MIO_TOOLTIP_MIO_NAME': none; near_string ', could not find included MIO ': none",
+   "value": "0x1433e3808",
+   "verdict": "pinned",
+   "evidence": "near_string 'EFFECT_SHOW_MIO_TOOLTIP_MIO_NAME': none; near_string ', could not find included MIO ': none; stored_after_construction(vtable=vt.db.industrial_organisations): 0x1433e3808; pins data, aligned, co_referenced_with_string:!_pInstance && \"Instance already created.\"",
+   "offset": "0x33e3808",
    "kind": "global",
    "layout_key": "0x3705890"
   },
@@ -4854,8 +4868,10 @@
    "layout_key": "0x3705fe0"
   },
   "db.strategic_resources": {
-   "verdict": "missing",
-   "evidence": "near_string 'EFFECT_ADD_TEMPORARY_RESOURCE': none; near_string ' Invalid resource: ': none",
+   "value": "0x1433e3950",
+   "verdict": "pinned",
+   "evidence": "near_string 'EFFECT_ADD_TEMPORARY_RESOURCE': none; near_string ' Invalid resource: ': none; stored_after_construction(vtable=vt.db.strategic_resources): 0x1433e3950; pins data, aligned, co_referenced_with_string:!_pInstance && \"Instance already created.\"",
+   "offset": "0x33e3950",
    "kind": "global",
    "layout_key": "0x37058c0"
   },
@@ -5104,7 +5120,7 @@
   "slot.command.type_id": {
    "value": "0x58",
    "verdict": "pinned",
-   "evidence": "const_slot(vtable=cap.research_vtable): 0x58; const_slot(vtable=ev.answer_vtable): none; pins in_vtable:cap.research_vtable",
+   "evidence": "const_slot(vtable=cap.research_vtable): 0x58; const_slot(vtable=ev.answer_vtable): 0x58; pins in_vtable:cap.research_vtable",
    "kind": "slot"
   },
   "slot.event_window.update": {
@@ -6924,6 +6940,34 @@
    "offset": "0x2a0e288",
    "kind": "vtable"
   },
+  "vt.db.agency_upgrades": {
+   "value": "0x142861760",
+   "verdict": "pinned",
+   "evidence": "rtti 22CAgencyUpgradeDatabase: 0x142861760; pins rtti_at:22CAgencyUpgradeDatabase",
+   "offset": "0x2861760",
+   "kind": "vtable"
+  },
+  "vt.db.ideas": {
+   "value": "0x1429beb10",
+   "verdict": "pinned",
+   "evidence": "rtti 13CIdeaDatabase: 0x1429beb10; pins rtti_at:13CIdeaDatabase",
+   "offset": "0x29beb10",
+   "kind": "vtable"
+  },
+  "vt.db.industrial_organisations": {
+   "value": "0x14279c5b8",
+   "verdict": "pinned",
+   "evidence": "rtti N23NIndustrialOrganisation21COrganisationDatabaseE: 0x14279c5b8; pins rtti_at:N23NIndustrialOrganisation21COrganisationDatabaseE",
+   "offset": "0x279c5b8",
+   "kind": "vtable"
+  },
+  "vt.db.strategic_resources": {
+   "value": "0x1429c5a98",
+   "verdict": "pinned",
+   "evidence": "rtti 26CStrategicResourceDatabase: 0x1429c5a98; pins rtti_at:26CStrategicResourceDatabase",
+   "offset": "0x29c5a98",
+   "kind": "vtable"
+  },
   "vt.trigger.casualties": {
    "value": "0x1428191a8",
    "verdict": "pinned",
@@ -6960,11 +7004,15 @@
   "0xfd8350": "0xd87040",
   "0xfd8410": "0xd893f0",
   "0x384b480": "0x3504e98",
+  "0x3704b10": "0x33e3680",
+  "0x3705890": "0x33e3808",
+  "0x37058c0": "0x33e3950",
   "0x3705fe0": "0x33e3930",
   "0x371dae8": "0x33e7314",
   "0x371daf8": "0x33e7394",
   "0x372bec0": "0x343e790",
   "0x372c530": "0x33f06f8",
+  "0x3703950": "0x33e37f0",
   "0x3703a00": "0x33e3768",
   "0x3703a90": "0x33e3770",
   "0x34ac5f8": "0x29fc498",
@@ -9228,18 +9276,14 @@
    "not_pinned": []
   },
   "command-class:CAddIndustrialOrgTraitToQueueCommand": {
-   "supported": false,
+   "supported": true,
    "ids": 5,
-   "not_pinned": [
-    "cmd.CAddIndustrialOrgTraitToQueueCommand.type_id"
-   ]
+   "not_pinned": []
   },
   "command-class:CAttachPolicyToIndustrialOrgCommand": {
-   "supported": false,
+   "supported": true,
    "ids": 5,
-   "not_pinned": [
-    "cmd.CAttachPolicyToIndustrialOrgCommand.type_id"
-   ]
+   "not_pinned": []
   },
   "command-class:CBecomeSpyMasterCommand": {
    "supported": true,
@@ -9282,11 +9326,9 @@
    "not_pinned": []
   },
   "command-class:CUnlockIndustrialOrganisationTrait": {
-   "supported": false,
+   "supported": true,
    "ids": 5,
-   "not_pinned": [
-    "cmd.CUnlockIndustrialOrganisationTrait.type_id"
-   ]
+   "not_pinned": []
   },
   "command-class:N10NDoctrines25CUnlockSubDoctrineCommandE": {
    "supported": true,
@@ -9572,7 +9614,6 @@
    "supported": false,
    "ids": 6,
    "not_pinned": [
-    "cmd.CSelectEventOptionCommand.type_id",
     "cmd.events.answer.ctor"
    ]
   },
@@ -10014,18 +10055,14 @@
    "not_pinned": []
   },
   "launch/macos/inproc_politics.rs": {
-   "supported": false,
+   "supported": true,
    "ids": 1,
-   "not_pinned": [
-    "db.ideas"
-   ]
+   "not_pinned": []
   },
   "launch/macos/intelligence.rs": {
-   "supported": false,
+   "supported": true,
    "ids": 1,
-   "not_pinned": [
-    "db.agency_upgrades"
-   ]
+   "not_pinned": []
   },
   "launch/macos/kit.rs": {
    "supported": true,
@@ -10043,11 +10080,9 @@
    "not_pinned": []
   },
   "launch/macos/mios.rs": {
-   "supported": false,
+   "supported": true,
    "ids": 4,
-   "not_pinned": [
-    "db.industrial_organisations"
-   ]
+   "not_pinned": []
   },
   "launch/macos/naval.rs": {
    "supported": true,
@@ -10085,11 +10120,9 @@
    "not_pinned": []
   },
   "launch/macos/resources.rs": {
-   "supported": false,
+   "supported": true,
    "ids": 13,
-   "not_pinned": [
-    "db.strategic_resources"
-   ]
+   "not_pinned": []
   },
   "launch/macos/special_projects.rs": {
    "supported": true,
@@ -10136,31 +10169,10 @@
   "sources": [
    "windows-3A4878DC2F3A481EA5375E5943C5541C1.json"
   ],
-  "agree": 244,
+  "agree": 248,
   "disagree": [],
-  "accepted_but_not_resolved": [
-   [
-    "cmd.CAddIndustrialOrgTraitToQueueCommand.type_id",
-    "16412",
-    "missing"
-   ],
-   [
-    "cmd.CAttachPolicyToIndustrialOrgCommand.type_id",
-    "16260",
-    "missing"
-   ],
-   [
-    "cmd.CSelectEventOptionCommand.type_id",
-    "10645",
-    "missing"
-   ],
-   [
-    "cmd.CUnlockIndustrialOrganisationTrait.type_id",
-    "14495",
-    "missing"
-   ]
-  ],
-  "no_accepted_value": 701,
+  "accepted_but_not_resolved": [],
+  "no_accepted_value": 705,
   "accepted_rows": 164,
   "accepted_rows_bound": 164,
   "accepted_rows_not_bound": []
