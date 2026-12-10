@@ -166,6 +166,30 @@ def load_map(path):
     return m
 
 
+def reader_build_check(report, mapping):
+    """(ok, message) for a runtime's --supported-builds report against the map it was generated from (pure): its
+    reader build must be the map's target, and that build must be in its table."""
+    want = mapping['to']['build_id']
+    got = report.get('reader_build')
+    listed = any(b.get('build_id') == want for b in report.get('builds', []))
+    if got != want or not listed:
+        return False, (f'READER BUILD MISMATCH: the binary reads {got}, the map targets {want}'
+                       f'{"" if listed else " (not even in its table)"}: not the runtime of this map (a stale or '
+                       f'raced build); do not use it')
+    return True, f'reader build {got} = the map\'s target ({mapping["to"].get("game_version")})'
+
+
+def verify_binary(binary, mapping):
+    """Run the built runtime's --supported-builds (no game needed) and check its reader build (F-JV1, 10 Dec: a
+    1.20.2 binary from a shared target dir raced by parallel builds read 1.20.1)."""
+    try:
+        out = subprocess.run([binary, '--supported-builds'], capture_output=True, text=True, timeout=60, check=True).stdout
+        report = json.loads(out)
+    except (OSError, subprocess.SubprocessError, ValueError) as e:
+        return False, f'READER BUILD UNREAD: {binary} --supported-builds failed: {e}'
+    return reader_build_check(report, mapping)
+
+
 def plan(src_root, mapping):
     """(edits {file: {line index: new text}}, sites, problems). src_root is the crate folder (native)."""
     v = mapping.get('variant', {})
@@ -318,8 +342,14 @@ def main(argv=None):
     p.add_argument('--verify', metavar='DIR', help='check a generated tree for leftover old addresses')
     p.add_argument('--binary', help='the build\'s executable: resolve its binding ids afresh for the cross-check')
     p.add_argument('--no-bindings-check', action='store_true', help='tests only: skip the binding ids cross-check')
+    p.add_argument('--verify-binary', metavar='BIN',
+                   help='the built runtime: its --supported-builds must name the map\'s target as reader_build')
     a = p.parse_args(argv)
     mapping = load_map(a.map)
+    if a.verify_binary:
+        ok, msg = verify_binary(a.verify_binary, mapping)
+        print(msg, file=sys.stderr if not ok else sys.stdout)
+        return 0 if ok else 1
     if not a.verify and not a.no_bindings_check:
         ok, msgs = bindings_cross_check(mapping, a.src, a.binary)
         for x in msgs:

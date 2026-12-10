@@ -16,6 +16,10 @@ static const caps_fields FIELDS[] = {
     /* 1.20.2.0 1ca0: code moved (75 MB, +39 KB); fields unchanged (no field binding changed); the tag array root by the
      * chained migration map (native/layouts/migrations/macos-DFA875A5-to-AA9181B3.json, signature, medium) */
     {"AA9181B3-50A3-3503-86DE-218522A08B7A", "1.20.2.0 1ca0 macOS", 0x428, 0x47c, 0x4d8, 0x679, 0x1037260d0, 24},
+    /* 1.20.3.0 open beta e297: code moved, a new linker layout (classic external relocations); fields unchanged (no
+     * field binding changed); the tag array root by the chained map (macos-DFA875A5-to-A7252CC4, signature, medium),
+     * the same +0x28 from the scanned tactic database as on 1.20.2 */
+    {"A7252CC4-F9B2-3529-9F4A-48228933AE29", "1.20.3.0 e297 macOS (open beta)", 0x428, 0x47c, 0x4d8, 0x679, 0x10387ad90, 24},
 };
 
 int caps_resolve(const scan_image *im, caps_table *t) {

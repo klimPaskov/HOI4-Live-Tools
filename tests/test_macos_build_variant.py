@@ -227,5 +227,32 @@ class BindingsCrossCheck(unittest.TestCase):
         self.assertFalse(ok)
 
 
+
+class ReaderBuildTest(unittest.TestCase):
+    """F-JV1 (10 Dec): a runtime built for the 1.20.2 map read 1.20.1 (parallel builds shared one target dir); the
+    build refuses a binary whose reader build is not the map's target."""
+
+    MAP = {'to': {'build_id': 'AA9181B3-50A3-3503-86DE-218522A08B7A', 'game_version': '1.20.2.0'}}
+
+    def report(self, reader):
+        return {'reader_build': reader, 'builds': [{'build_id': 'B8BF4554-DC8D-3381-B277-9F4E6230CBA5'},
+                                                   {'build_id': 'AA9181B3-50A3-3503-86DE-218522A08B7A'}]}
+
+    def test_the_maps_target_passes(self):
+        ok, msg = V.reader_build_check(self.report('AA9181B3-50A3-3503-86DE-218522A08B7A'), self.MAP)
+        self.assertTrue(ok, msg)
+
+    def test_another_build_or_none_fails(self):
+        for reader in ('B8BF4554-DC8D-3381-B277-9F4E6230CBA5', None):
+            ok, msg = V.reader_build_check(self.report(reader), self.MAP)
+            self.assertFalse(ok)
+            self.assertIn('READER BUILD MISMATCH', msg)
+
+    def test_a_binary_that_cannot_answer_fails(self):
+        ok, msg = V.verify_binary('/nonexistent/hoi4-live-native', self.MAP)
+        self.assertFalse(ok)
+        self.assertIn('UNREAD', msg)
+
+
 if __name__ == '__main__':
     unittest.main()
