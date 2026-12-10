@@ -1744,6 +1744,25 @@ pub fn declarations_due(
     out
 }
 
+/// How many game hours past its planned day the latest-planned declaration due now is (None when
+/// none is due or none of those due is dated). J2e (11 Dec 2026): the tick that found Denmark
+/// and Norway due began six days after their date and still sent four army orders first.
+pub fn due_overdue_by(
+    state: &mut State,
+    tools: &dyn Tools,
+    plan: &Value,
+    now: GameHour,
+) -> Option<GameHour> {
+    let due = declarations_due(state, tools, plan, now);
+    list(plan, "diplomacy")
+        .iter()
+        .filter(|item| dip_action(text(&item["action"])).as_deref() == Some("declare_war"))
+        .filter(|item| due.contains(&dip_target(item)))
+        .filter_map(planned_day)
+        .map(|day| now.saturating_sub(day))
+        .min()
+}
+
 /// Whether a declaration's plan-bounded wait for its unprepared operation is over at `at` (see
 /// [`declare_wait_window`]): it is due then whatever its operation reads.
 fn wait_over(state: &State, plan: &Value, item: &Value, target: &str, at: GameHour) -> bool {

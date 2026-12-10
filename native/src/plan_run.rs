@@ -16489,7 +16489,18 @@ fn declare_first_inner(
     // order gets one first (a general, then an area defence where it stands), and the declaration
     // follows in the same tick (builder 283c, c15p: the order used to end the tick and Poland went
     // 11 game hours late); after PRE_HOLD the notes name who still stands without one
-    if plan_operation::awaiting_war(state) && within_hold(state) {
+    // A DECLARATION ALREADY PAST ITS DATE BY THE HOLD goes out before any army's order (J2e,
+    // 11 Dec 2026: the tick began on 04.15, six days after Denmark's and Norway's date, and sent
+    // four army orders first); the armies get theirs in the war's next turn
+    let overdue = plan_affairs::due_overdue_by(state, tools, plan, now)
+        .is_some_and(|h| h > plan_operation::PRE_HOLD);
+    if overdue {
+        state.op_notes.insert(
+            "predecl".to_string(),
+            "the declaration is past its date by more than the hold: it goes out before the armies' orders".to_string(),
+        );
+    }
+    if plan_operation::awaiting_war(state) && within_hold(state) && !overdue {
         let (sent, idle) =
             plan_operation::orders_before_declaration(state, tools, plan, lease, now)?;
         if idle.is_empty() {

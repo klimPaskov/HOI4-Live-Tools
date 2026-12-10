@@ -12145,3 +12145,43 @@ fn a_pocket_the_map_shows_is_attacked_by_the_divisions_waiting_beside_it() {
     );
     assert!(game2.orders().iter().all(|(n, _)| n != "hoi4_army_move"));
 }
+
+/// J2e (11 Dec 2026): the declaration's tick sent four army orders by mouse, 22 s, about four game
+/// days at speed 3, before Denmark and Norway went out. The game's clock, read live after each
+/// order, ends the orders once PRE_HOLD has run.
+#[test]
+fn j2e_the_orders_before_the_declaration_stop_when_the_games_clock_passes_the_hold() {
+    struct Clocked {
+        hour: RefCell<i64>,
+        calls: RefCell<Vec<(String, Value)>>,
+    }
+    impl Tools for Clocked {
+        fn call(&self, name: &str, args: &Value) -> Result<Value> {
+            self.calls
+                .borrow_mut()
+                .push((name.to_string(), args.clone()));
+            Ok(match name {
+                "hoi4_armies" => json!({"armies": [
+                    {"army": "A", "division_count": 6, "commander": "x", "states": {"51": 6}},
+                    {"army": "B", "division_count": 6, "commander": "y", "states": {"42": 6}},
+                    {"army": "C", "division_count": 6, "commander": "z", "states": {"56": 6}}]}),
+                "hoi4_overview" => json!({"date": {"raw": *self.hour.borrow()}}),
+                "hoi4_army_area_defense" => {
+                    // one order by mouse: about 20 game hours at speed 3
+                    *self.hour.borrow_mut() += 20;
+                    json!({"receipt": {"status": "Verified"}})
+                }
+                _ => json!({"receipt": {"status": "Verified"}}),
+            })
+        }
+    }
+    let tools = Clocked {
+        hour: RefCell::new(START),
+        calls: RefCell::new(Vec::new()),
+    };
+    let mut state = State::default();
+    let (sent, idle) =
+        orders_before_declaration(&mut state, &tools, &json!({}), "l", START).unwrap();
+    assert_eq!(sent.len(), 1, "{sent:?}");
+    assert_eq!(idle.len(), 2, "{idle:?}");
+}
