@@ -2,6 +2,19 @@
 
 ## Unreleased
 
+- Lessons are admitted by measurement:
+  - The monitor measures the classes the executor does not gauge: an order on the issue's subject passed and the
+    issue was resolved within three game days counts as improved; still there after three days, or lost, counts
+    as not improved.
+  - The executor's measure of a missed checkpoint reads its conditions not yet holding, and that of an army
+    outside its group's front reads its divisions. A step whose issue the monitor closed is judged by the
+    monitor's closing word. Before, both classes could never show an improvement.
+  - `issues_open.json` carries each issue's numbers (the executor's gauges read nothing without them) and the
+    latest closes.
+  - Every lesson names the issue class it is about, the seeded rules included.
+  - A refusal repeated unchanged in one run is kept in that run's folder (`run-learned/`), not in the learned
+    store.
+
 - Learning reaches the next plan:
   - Lookback ledger. `RUN/lookback.md` is one page per country built from the earlier runs. It holds:
     - what worked and what failed, by measured effect, and what the game did;
