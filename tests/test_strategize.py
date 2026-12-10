@@ -10,6 +10,9 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(
 
 from strategist import strategize  # noqa: E402
 
+# no test writes the dossier cache under the home folder
+os.environ["HOI4_LIVE_DOSSIER_CACHE"] = tempfile.mkdtemp(prefix="dossier-cache-")
+
 
 class Fake(strategize.Runner):
     """Plays the roles: validate fails `validate_fails` times; the critic fails `critic_fails` rounds."""
@@ -402,3 +405,91 @@ class Reuse(unittest.TestCase):
             self.assertTrue(report["ok"], report.get("failure"))
             self.assertEqual(roles(fake2), [])
 
+
+
+class LookbackRunsTest(unittest.TestCase):
+    """Coordinator 23:43 gap 1: a pipeline run sits outside the runs folder; the lookback must be given the runs and
+    the learned store the pipeline is configured with, and the count goes into the report (0 is a warning)."""
+
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp()
+        self.runs = os.path.join(self.tmp, "runs")
+        for name in ("r1", "r2"):
+            os.makedirs(os.path.join(self.runs, name))
+            with open(os.path.join(self.runs, name, "run_spec.json"), "w") as f:
+                json.dump({"tag": "GER"}, f)
+        self.run = os.path.join(self.tmp, "plans", "p1")
+        os.makedirs(self.run)
+
+    def test_the_configured_runs_are_found_and_counted(self):
+        out = strategize.write_lookback(self.run, {"tag": "GER"}, runs=[self.runs],
+                                        learned=os.path.join(self.tmp, "learned"))
+        self.assertEqual(out["runs"], 2)
+        self.assertEqual(out["roots"], [self.runs])
+        self.assertTrue(os.path.exists(os.path.join(self.run, "lookback.md")))
+
+    def test_no_earlier_run_is_a_warning(self):
+        old = os.environ.pop("HOI4_LIVE_RUNS", None)
+        try:
+            out = strategize.write_lookback(self.run, {"tag": "GER"})
+        finally:
+            if old is not None:
+                os.environ["HOI4_LIVE_RUNS"] = old
+        self.assertEqual(out["runs"], 0)
+        self.assertIn("0 earlier runs", out["warning"])
+
+
+class DossierLaterEntryTest(unittest.TestCase):
+    """Coordinator 23:43 gap 2: a later entry (gates, critic) reuses a dossier whose hash holds, builds a missing
+    or changed one, and a finished run keeps its dossier and pack for the next plan of the same request and build."""
+
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp()
+        self.old = os.environ.get("HOI4_LIVE_DOSSIER_CACHE")
+        os.environ["HOI4_LIVE_DOSSIER_CACHE"] = os.path.join(self.tmp, "cache")
+        self.run = os.path.join(self.tmp, "run")
+        os.makedirs(self.run)
+
+    def tearDown(self):
+        if self.old is None:
+            os.environ.pop("HOI4_LIVE_DOSSIER_CACHE", None)
+        else:
+            os.environ["HOI4_LIVE_DOSSIER_CACHE"] = self.old
+
+    def ensure(self, run, from_step="gates"):
+        r = Fake(run)
+        a = args(run, from_step=from_step)
+        rep = {"steps": []}
+        err = strategize.ensure_dossier(a, r, run, strategize.spec_from(a, run), from_step, rep)
+        return err, any("facts.py" in " ".join(c) for c in r.commands), rep
+
+    def test_a_missing_dossier_is_built_on_a_later_entry(self):
+        err, built, _rep = self.ensure(self.run)
+        self.assertIsNone(err)
+        self.assertTrue(built)
+        self.assertTrue(os.path.exists(os.path.join(self.run, "dossier", "dossier.md")))
+
+    def test_a_dossier_whose_hash_holds_is_reused_and_a_changed_one_rebuilt(self):
+        self.ensure(self.run)
+        h = strategize.sha256(os.path.join(self.run, "dossier", "manifest.json"))
+        with open(os.path.join(self.run, "plan.json"), "w") as f:
+            json.dump({"_meta": {"dossier_hash": h}}, f)
+        self.assertFalse(self.ensure(self.run)[1])
+        with open(os.path.join(self.run, "plan.json"), "w") as f:
+            json.dump({"_meta": {"dossier_hash": "0" * 64}}, f)
+        self.assertTrue(self.ensure(self.run)[1])
+
+    def test_a_finished_run_keeps_its_dossier_and_pack_for_the_next_plan(self):
+        _e, _b, rep = self.ensure(self.run)
+        os.makedirs(os.path.join(self.run, "pack"))
+        with open(os.path.join(self.run, "pack", "index.md"), "w") as f:
+            f.write("# pack\n")
+        kept = strategize.keep_dossier(self.run, rep)
+        self.assertTrue(kept.startswith(os.path.join(self.tmp, "cache")))
+        nxt = os.path.join(self.tmp, "run2")
+        os.makedirs(nxt)
+        err, built, rep2 = self.ensure(nxt, from_step="dossier")
+        self.assertIsNone(err)
+        self.assertFalse(built)
+        self.assertTrue(os.path.exists(os.path.join(nxt, "pack", "index.md")))
+        self.assertIn("dossier_cache", [s["step"] for s in rep2["steps"]])
