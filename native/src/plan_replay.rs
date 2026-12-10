@@ -2704,7 +2704,6 @@ mod gate {
     /// game days the game takes the decision exactly once, no take is sent after it was taken,
     /// and the takes it did not apply are few (the executor rests them).
     #[test]
-    #[ignore = "OPEN class-A gate (10 Dec, fails): one take sent, refused, never sent again once the power is there"]
     fn c12_a_decision_the_game_did_not_apply_is_taken_once_when_it_can_be() {
         let (mut m, _, _) = ticks_filled(
             INVENTED,
@@ -2736,6 +2735,58 @@ mod gate {
             taken.len() == 1 && sent <= 6,
             "taken in the game {taken:?}; takes sent {sent}\n{}",
             m.acts_said()
+        );
+    }
+
+    /// F77 (R-zr4; live zre3: army_move Armee Pommern -> 62 NotApplied 16 times, zre1 3 times;
+    /// zra: hoi4_army_offensive army_has_no_front 18 times) ONE REFUSAL LEDGER: on the as-live
+    /// L3 bed with the responsive game, every move the game does not apply (action_not_applied,
+    /// as in zre3) for five game days: no order goes out identically more than twice.
+    #[test]
+    fn f77_no_refused_order_goes_identically_more_than_twice() {
+        let (mut m, _, _) = ticks_filled(
+            W18B,
+            &|m: &mut Moment| {
+                w23l3_bed(m);
+                m.game_on();
+                m.tools.refuse.borrow_mut().insert(
+                    "hoi4_army_move".into(),
+                    (0..400)
+                        .map(|_| {
+                            Error::new(
+                                "action_not_applied",
+                                "The action did not reach its target (NotApplied)",
+                            )
+                        })
+                        .collect(),
+                );
+            },
+            0,
+            LIVE_L0D_EVERY,
+        );
+        for _ in 0..5 {
+            m.now += DAY;
+            m.ticks(DAY - LIVE_L0D_EVERY, LIVE_L0D_EVERY);
+        }
+        let mut by: HashMap<String, usize> = HashMap::new();
+        for (t, a) in m.tools.acts.borrow().iter() {
+            if t == "hoi4_army_move" {
+                let mut a = a.clone();
+                if let Some(o) = a.as_object_mut() {
+                    o.remove("request_id");
+                    o.remove("lease_token");
+                }
+                *by.entry(a.to_string()).or_default() += 1;
+            }
+        }
+        let over: Vec<(String, usize)> = by
+            .into_iter()
+            .filter(|(_, n)| *n > 2)
+            .map(|(a, n)| (a.chars().take(160).collect(), n))
+            .collect();
+        assert!(
+            over.is_empty(),
+            "sent identically more than twice: {over:?}"
         );
     }
 
