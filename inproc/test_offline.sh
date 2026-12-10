@@ -171,7 +171,7 @@ S2N+=(on:raids.risk=1 on:raids.auto_launch=1 on:raids.auto_complete=1 type:raids
 S2_ON=$((S2_ON + 3))
 S2N+=(on:typed_land.redeploy=1 type:typed_land.redeploy=13753 conf:typed_land.redeploy=0x7f
      on:typed_land.railgun_order=1 type:typed_land.railgun_order=19872 on:typed_land.railgun_assign=1 type:typed_land.railgun_assign=19870)
-S2_1194+=(land_abilities=0x13241318 land_null=0)
+S2_1194+=(land_abilities=0x13241318 land_null=0x103717d20)  # the null tactic at the database - 8 as on 1.20
 S2_120+=(land_abilities=0x13241318 land_null=0x10371cea0)
 # (seat T3, 10 Dec: typed_land = CSetScorchedStateCommand (0x38: tag +0x24, the state by pointer +0x28, on +0x30),
 #  CSetPreferredTacticCommand (0x30: tag +0x24 as 0x2a02, the tactic by pointer +0x28), CSetArmyLeaderPreferredTacticCommand
