@@ -964,9 +964,15 @@ pub(crate) fn focus_game_answers(
                 if let Some(why) = &refused {
                     return Some(json!({"unanswered": why}));
                 }
-                let f = crate::own_focus::focus_address(process, k).ok()?;
+                let f = match crate::own_focus::focus_address(process, k) {
+                    Ok(f) => f,
+                    Err(e) => {
+                        return Some(json!({"unanswered": format!("not asked: {}", e.message)}))
+                    }
+                };
                 match inproc_picks::focus_check_why(&mut ch, f) {
-                    Ok(a) => a,
+                    Ok(Some(a)) => Some(a),
+                    Ok(None) => Some(json!({"unanswered": "the module's reply carried no answer"})),
                     Err(why) => {
                         refused = Some(why.clone());
                         Some(json!({"unanswered": why}))
