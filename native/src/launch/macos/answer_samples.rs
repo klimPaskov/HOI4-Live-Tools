@@ -38,6 +38,7 @@ pub const ANSWER_SAMPLES: &[&str] = &[
     "hoi4_army_front.wider_than_asked",
     "hoi4_army_offensive",
     "hoi4_army_offensive.army_group_not_army",
+    "hoi4_army_offensive.army_has_no_front",
     "hoi4_air_mission",
     "hoi4_air_mission.region_out_of_range",
 ];
@@ -344,8 +345,13 @@ fn order_sample(name: &str) -> Option<Value> {
         ),
         "hoi4_army_offensive.army_group_not_army" => error(armies::army_group_refusal(
             "Heeresgruppe Nord",
-            &["Armee Nord".to_string(), "3. Armee".to_string()],
+            &[78],
+            &[
+                ("Armee Nord".to_string(), vec![69]),
+                ("3. Armee".to_string(), vec![]),
+            ],
         )),
+        "hoi4_army_offensive.army_has_no_front" => error(armies::no_front_refusal("3. Armee")),
         "hoi4_air_mission" | "hoi4_air_mission.region_out_of_range" => {
             let positions: std::sync::Arc<HashMap<i32, (f64, f64)>> = std::sync::Arc::new(
                 [
@@ -367,12 +373,14 @@ fn order_sample(name: &str) -> Option<Value> {
                     base_state: Some(if near { 6 } else { 5 }),
                     base_province: Some(if near { 11 } else { 10 }),
                     range_km: Some(300.0),
+                    planes: 40,
                 },
                 super::aircover::ReachWing {
                     name: "Schlachtgeschwader 1",
                     base_state: Some(5),
                     base_province: Some(10),
                     range_km: Some(300.0),
+                    planes: 40,
                 },
             ];
             let bases = [
@@ -474,6 +482,12 @@ mod tests {
                     "divisions.0.plan_order",
                     "divisions.0.in_combat",
                     "divisions.0.supply_percent",
+                    "divisions.0.supply_ratio",
+                    "divisions.0.supply_band",
+                    "divisions.0.organisation",
+                    "divisions.0.organisation_max_template",
+                    "divisions.0.organisation_ratio",
+                    "divisions.0.hp_percent",
                     "divisions.0.heading_province",
                     "armies.0.army",
                     "provinces.0.flows.0.node",
@@ -587,7 +601,23 @@ mod tests {
             ),
             (
                 "hoi4_army_offensive.army_group_not_army",
-                &["error.code", "error.data.army_group", "error.data.armies.0"],
+                &[
+                    "error.code",
+                    "error.data.army_group",
+                    "error.data.armies.0",
+                    "error.data.why",
+                    "error.data.group_fronts",
+                    "error.data.army_fronts.0.fronts",
+                    "error.data.alternative.0.tool",
+                ],
+            ),
+            (
+                "hoi4_army_offensive.army_has_no_front",
+                &[
+                    "error.code",
+                    "error.data.army",
+                    "error.data.alternative.0.tool",
+                ],
             ),
             (
                 "hoi4_air_mission",
