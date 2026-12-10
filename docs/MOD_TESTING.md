@@ -157,7 +157,10 @@ registered `hoi4-live-play` server is not in 1.5.0-beta.2.
 2. **DLC in a scratch user folder.** If you test in a separate user folder (`HOI4_LIVE_USER_DIR`), call
    `hoi4_prepare` first (or `hoi4_launch {"prepare_dlc": true}`): it copies the two files the Paradox launcher keeps
    for DLC (`launcher-v2.sqlite`, `dlc_signature`) and backs up whatever it replaces. `hoi4_shutdown` puts the folder
-   back.
+   back. The game takes its user folder from a `-userdir=` launch argument, else from `gameDataPath` in its
+   `launcher-settings.json`, not from that variable: pass `-userdir=<scratch folder>` in `launch.args`, or point
+   `gameDataPath` at the scratch folder too (and put it back afterwards). `hoi4_launch` refuses when the two
+   differ, unless `allow_user_dir_mismatch` is true.
 3. **Launch, set up, run, read.** A typical request to your agent:
 
    > Launch the game in debug mode with my playset, start a new game as GER on 1 January 1936, fire event

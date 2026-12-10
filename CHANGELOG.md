@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- `hoi4_launch` refuses to start (or restart) the game, on every OS, when the user folder the game would use (a
+  `-userdir=` launch argument, else `gameDataPath` in `launcher-settings.json`) is not the one the server reads.
+  `allow_user_dir_mismatch` launches anyway.
 - Map mode buttons are found where the playset's `interface/mapmodes_interface.gui` puts them, the vanilla places
   as before when it cannot be read (#619). Written and unit-tested on invented files; not yet checked in the game.
 - Windows input (`SendInput` backend, not bound to any tool yet; probed live in development builds for bind, activate, click, key and scroll): each action runs the ownership census once and the

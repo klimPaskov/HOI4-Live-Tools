@@ -31,35 +31,61 @@ def game_version(game_dir):
 
 def game_data_path(game_dir):
     """Where the game reads and writes its user folder: `gameDataPath` in launcher-settings.json (the game ignores
-    environment variables for it). `%USER_DOCUMENTS%` stands for the normal user folder's parent. None when the
-    file or the key is missing."""
+    environment variables for it). The launcher's tokens `%USER_DOCUMENTS%` (Windows) and `$LINUX_DATA_HOME` (Linux)
+    both stand for the folder that holds `Paradox Interactive` in the normal user folder. None when the file or the key
+    is missing, or the value holds a token this code does not know."""
+    if not game_dir:
+        return None
     try:
-        with open(os.path.join(game_dir, "launcher-settings.json"), encoding="utf-8") as f:
+        with open(os.path.join(game_dir, "launcher-settings.json"), encoding="utf-8-sig") as f:
             raw = json.load(f).get("gameDataPath")
     except (OSError, ValueError, AttributeError):
         return None
     if not isinstance(raw, str) or not raw.strip():
         return None
-    if "%USER_DOCUMENTS%" in raw:
-        normal = platform.current().user_dir()
-        docs = os.path.dirname(os.path.dirname(normal))
-        raw = raw.replace("%USER_DOCUMENTS%", docs)
-    return os.path.normpath(raw)
+    for token in ("%USER_DOCUMENTS%", "$LINUX_DATA_HOME"):
+        if token in raw:
+            raw = raw.replace(token, os.path.dirname(os.path.dirname(platform.current().user_dir())))
+    if re.search(r"%\w+%|\$\{?[A-Z_]+", raw):
+        return None
+    return os.path.normpath(os.path.expanduser(raw))
 
 
-def user_dir_check(game_dir, user_dir):
+def _same_folder(a, b):
+    if os.path.normcase(os.path.normpath(a)) == os.path.normcase(os.path.normpath(b)):
+        return True
+    try:
+        return os.path.samefile(a, b)          # a junction, a symlink or another spelling of one folder
+    except OSError:
+        return False
+
+
+def launch_user_dir(game_dir, launch_args=()):
+    """The user folder the launched game uses: the last `-userdir=` launch argument (it overrides the setting, and a
+    relative one is taken from the game folder), else `gameDataPath`. None when neither says."""
+    given = [a.split("=", 1)[1].strip().strip('"') for a in launch_args
+             if isinstance(a, str) and a.lower().startswith("-userdir=")]
+    if given and given[-1]:
+        path = os.path.expanduser(given[-1])
+        if not os.path.isabs(path) and game_dir:
+            path = os.path.join(game_dir, path)
+        return os.path.normpath(path)
+    return game_data_path(game_dir)
+
+
+def user_dir_check(game_dir, user_dir, launch_args=()):
     """None when the folder the server reads (mods, logs, settings) is the folder the game uses; otherwise a dict
     naming both, so a scratch `HOI4_LIVE_USER_DIR` that the game does not follow is reported at launch."""
-    used = game_data_path(game_dir)
+    used = launch_user_dir(game_dir, launch_args)
     if used is None or not user_dir:
         return None
-    key = (lambda p: os.path.normcase(os.path.normpath(p)))
-    if key(used) == key(user_dir):
+    if _same_folder(used, user_dir):
         return None
     return {"warning": "the game will use a different user folder than this server reads: its playset, logs and "
-                       "settings are not the ones the interface profile and the log tools use. Set gameDataPath in "
-                       "the game's launcher-settings.json to the server's user folder before launching (and put it "
-                       "back afterwards), or point user_dir at the game's folder.",
+                       "settings are not the ones the interface profile and the log tools use. Pass "
+                       "-userdir=<the server's folder> in launch.args, or set gameDataPath in the game's "
+                       "launcher-settings.json to it before launching (and put it back afterwards), or point "
+                       "user_dir at the game's folder.",
             "game_reads": used, "server_reads": os.path.normpath(user_dir)}
 
 
