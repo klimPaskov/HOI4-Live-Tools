@@ -171,7 +171,9 @@ class AtEnd(unittest.TestCase):
 class EveryOS(unittest.TestCase):
     """What the Windows checks need: no OS-only module at import, a lock and a liveness check that work anywhere."""
 
-    HIDDEN = ("fcntl", "termios", "pwd", "grp", "resource", "msvcrt", "winreg", "_winapi")
+    # POSIX-only modules: hidden on a POSIX machine they stand in for Windows. Windows-only ones are not hidden,
+    # since Windows' own standard library needs them; the Windows checks import for real there.
+    HIDDEN = ("fcntl", "termios", "pwd", "grp", "resource")
 
     def test_the_script_and_the_monitor_import_with_os_only_modules_hidden(self):
         code = "\n".join([
@@ -189,18 +191,24 @@ class EveryOS(unittest.TestCase):
                            universal_newlines=True, timeout=120)
         self.assertEqual((r.returncode, r.stdout.strip()), (0, "ok"), r.stderr[-2000:])
 
-    def test_importing_the_script_loads_no_lock_module(self):
-        code = "\n".join([
-            "import importlib.util, os, sys",
-            "sys.path.insert(0, %r)" % ROOT,
-            "spec = importlib.util.spec_from_file_location('pm', os.path.join(%r, 'scripts', 'postmortem_at_end.py'))"
-            % ROOT,
-            "spec.loader.exec_module(importlib.util.module_from_spec(spec))",
-            "print(sorted(m for m in ('fcntl', 'msvcrt') if m in sys.modules))",
-        ])
-        r = subprocess.run([sys.executable, "-c", code], stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                           universal_newlines=True, timeout=120)
-        self.assertEqual((r.returncode, r.stdout.strip()), (0, "[]"), r.stderr[-2000:])
+    def test_no_lock_module_is_imported_at_module_level(self):
+        """The standard library may load fcntl or msvcrt itself; the script and the helper import them only inside
+        the function that locks."""
+        import ast
+        for rel in (("scripts", "postmortem_at_end.py"), ("hoi4_live", "platform", "filelock.py")):
+            with open(os.path.join(ROOT, *rel), encoding="utf-8") as f:
+                tree = ast.parse(f.read())
+            top, todo = [], list(tree.body)
+            while todo:
+                node = todo.pop()
+                if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+                    continue
+                if isinstance(node, ast.Import):
+                    top += [n.name for n in node.names]
+                elif isinstance(node, ast.ImportFrom):
+                    top.append(node.module or "")
+                todo += list(ast.iter_child_nodes(node))
+            self.assertEqual([m for m in top if m.split(".")[0] in ("fcntl", "msvcrt")], [], "/".join(rel))
 
     def test_a_second_writer_is_kept_out_by_the_lock(self):
         tmp = tempfile.mkdtemp()
