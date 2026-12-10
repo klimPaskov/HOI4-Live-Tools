@@ -1189,7 +1189,7 @@ fn air_superiority(ctx: &mut Ctx, region: i64) -> Read<f64> {
     let read = ctx
         .read("hoi4_air_regions", &json!({}))
         .ok_or("hoi4_air_regions unreadable")?;
-    air_superiority_of(&read, region)
+    air_superiority_of(read, region)
 }
 
 /// [`air_superiority`] on a read (pure; the air rule reads the same field).

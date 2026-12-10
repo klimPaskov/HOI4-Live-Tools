@@ -7214,14 +7214,20 @@ mod tests {
                     "air_superiority": [{"region_id": 31, "shown": true, "superiority_pct": 30.0}]}),
             ),
             ("hoi4_air", wings),
-            ("hoi4_air_mission", json!({"receipt": {"status": "Verified"}})),
+            (
+                "hoi4_air_mission",
+                json!({"receipt": {"status": "Verified"}}),
+            ),
         ]);
         let plan = json!({"manage": {"enemy_air_superiority": 0.6}});
         let mut state = State::default();
         let line = air_superiority_rule(&mut state, &tools, &plan, "l", START)
             .unwrap()
             .unwrap_or_default();
-        assert!(line.contains("enemy 70%") && line.contains("JG 1"), "{line}");
+        assert!(
+            line.contains("enemy 70%") && line.contains("JG 1"),
+            "{line}"
+        );
     }
 
     #[test]
