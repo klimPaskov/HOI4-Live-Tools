@@ -4315,6 +4315,62 @@
    },
    "source": "--list-tools"
   },
+  "hoi4_navair_setting": {
+   "description": "Change one setting of OUR task force or air wing with the game's own command (the panel button's), through the in-process module's typed_navair family (HOI4_BACKEND=inprocess with typed_navair opted in until S-TYPED passes; no mouse path, otherwise not_yet_built, nothing sent). setting engagement (target a task force: name, \"fleet / task force\" or address; value the rule index; the game keeps a mission's minimum, e.g. a strike force always engages: reported raised_by_game), underway or auto_reinforce (task force; true/false), auto_home (target a fleet: name or address; true/false), home_base (fleet; value the province of one of our naval bases; posted through the typed family), hq_admiral (target a naval headquarters: index or address; value one of our admirals by name or address; posted through the navyhq family), day_night (target an air wing; value the period index), aggressiveness (air wing; value the level index), wing_priority (air wing; value 0..REINFORCEMENT_AIRBASE_PRIORITY_COUNT-1). Typed refusals before any post: target_unknown (lists ours), target_ambiguous, nothing_to_change, definition_unavailable, invalid_arguments; the game's own check decides the rest (refused_by_game_check). Journalled; verified from the game's own value after the command (the field the command's execution writes).",
+   "inputSchema": {
+    "additionalProperties": false,
+    "properties": {
+     "lease_token": {
+      "type": "string"
+     },
+     "request_id": {
+      "type": "string"
+     },
+     "setting": {
+      "enum": [
+       "engagement",
+       "underway",
+       "auto_reinforce",
+       "auto_home",
+       "home_base",
+       "hq_admiral",
+       "day_night",
+       "aggressiveness",
+       "wing_priority"
+      ],
+      "type": "string"
+     },
+     "target": {
+      "type": "string"
+     },
+     "value": {
+      "type": [
+       "integer",
+       "boolean",
+       "string"
+      ]
+     }
+    },
+    "required": [
+     "setting",
+     "target",
+     "value",
+     "request_id",
+     "lease_token"
+    ],
+    "type": "object"
+   },
+   "source": "--list-tools"
+  },
+  "hoi4_navair_settings": {
+   "description": "Read-only: our task forces' and air wings' settings that hoi4_navair_setting changes, as the game holds them now, through the in-process module (our own objects only). task_forces: each (\"fleet / task force\", address) with engagement (rule index), underway (replenishment 1/0) and auto_reinforce (1/0); fleets: each with auto_home (automatic home base 1/0) and home_base (the home port's province); naval_headquarters: each (index, address) with hq_admiral (the admiral it holds, null = vacant); wings: each with day_night (period index), aggressiveness (index) and wing_priority (reinforcement priority). choices: the running game's options: engagement rules from its localisation (SHIP_ENGAGEMENT_BUTTON_AGGRESSIVENESS_<n>, value n-1), periods (day, night, day and night), aggressiveness levels from NAir.AGGRESSION_THRESHOLD (a wing flies while its strength is at least that share), home_base: our naval bases' provinces, hq_admiral: our admirals. A null value: no read-back on this build. unavailable says why when the module is not loaded.",
+   "inputSchema": {
+    "additionalProperties": false,
+    "properties": {},
+    "type": "object"
+   },
+   "source": "--list-tools"
+  },
   "hoi4_naval_invasion": {
    "description": "UNVALIDATED (no live test yet): Order ONE naval invasion of an enemy coastal state for land units: the army's card selects it (or a box selection takes exactly the named `divisions` standing in one state), the battle plan toolbar's naval invasion button (with_harbor:true picks the harbour variant), a left click on the source state's centre, a right click on the destination state's centre, Return. One deliberate order per call: target_province names the landing province (aimed first); an aim the game does not keep leaves no order, so the next coastal provinces nearest it are tried, at most 6 (aims_missed in the receipt). Aim: the Find view centres each state and the click goes to the centre plus an optional pixel offset ([dx,dy], within 350); a centre that is not a valid port or coast needs an offset. The game needs convoys, preparation days and naval dominance (read the army card). Typed refusals before input: own_state, enemy_required (the state's owner or controller is not at war with us; before_war:true attempts the order anyway, a probe: the game's read-back decides and before_war_not_taken says it did not take it), not_coastal, source_not_coastal, no_transports (no convoys), no_such_army, no_such_division, divisions_not_together, divisions_not_isolated, army_location_unknown, invalid_target; while driving selection_mismatch, button_disabled, input_readback_failed (the drawing is cancelled with Escape). Verified by more battle plan orders on the army or divisions heading for a province of the state, read again after the drawing is left with Escape (an order the game did not keep is order_not_kept, or before_war_not_taken for a pre-war order). The preparation is not read from memory: the army card's plan button shows it. Result has validated:false.",
    "inputSchema": {

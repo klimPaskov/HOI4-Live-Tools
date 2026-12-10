@@ -1073,6 +1073,94 @@
    "tools": [
     "command-class:N9NFactions37CUpdateIntelligenceAdvisorSlotCommandE"
    ]
+  },
+  {
+   "class": "CSetNavyEngagementCommand",
+   "rtti": "25CSetNavyEngagementCommand",
+   "type_id_known": 13357,
+   "ops": [
+    "typed_navair.engagement"
+   ],
+   "tools": [
+    "command:typed_navair.engagement"
+   ]
+  },
+  {
+   "class": "CNavySetUnderwayReplenishmentCommand",
+   "rtti": "36CNavySetUnderwayReplenishmentCommand",
+   "type_id_known": 16467,
+   "ops": [
+    "typed_navair.underway"
+   ],
+   "tools": [
+    "command:typed_navair.underway"
+   ]
+  },
+  {
+   "class": "CSetTaskForceAutoReinforcementCommand",
+   "rtti": "37CSetTaskForceAutoReinforcementCommand",
+   "type_id_known": 15170,
+   "ops": [
+    "typed_navair.auto_reinforce"
+   ],
+   "tools": [
+    "command:typed_navair.auto_reinforce"
+   ]
+  },
+  {
+   "class": "CStratAirDayNightCommand",
+   "rtti": "24CStratAirDayNightCommand",
+   "type_id_known": 12246,
+   "ops": [
+    "typed_navair.day_night"
+   ],
+   "tools": [
+    "command:typed_navair.day_night"
+   ]
+  },
+  {
+   "class": "CStratAirChangeAggressivnessCommand",
+   "rtti": "35CStratAirChangeAggressivnessCommand",
+   "type_id_known": 13637,
+   "ops": [
+    "typed_navair.aggressiveness"
+   ],
+   "tools": [
+    "command:typed_navair.aggressiveness"
+   ]
+  },
+  {
+   "class": "CAutomateHomebaseForFleetCommand",
+   "rtti": "32CAutomateHomebaseForFleetCommand",
+   "type_id_known": 10417,
+   "ops": [
+    "typed_navair.auto_home"
+   ],
+   "tools": [
+    "command:typed_navair.auto_home"
+   ]
+  },
+  {
+   "class": "CSetWingReinforcementPriorityCommand",
+   "rtti": "36CSetWingReinforcementPriorityCommand",
+   "type_id_known": 12615,
+   "ops": [
+    "typed_navair.wing_priority"
+   ],
+   "tools": [
+    "command:typed_navair.wing_priority"
+   ]
+  },
+  {
+   "class": "CSetAsReserveFleetCommand",
+   "rtti": "25CSetAsReserveFleetCommand",
+   "type_id_known": 15172,
+   "ops": [
+    "typed_navair.reserve"
+   ],
+   "tools": [
+    "command:typed_navair.reserve"
+   ]
   }
  ]
 }

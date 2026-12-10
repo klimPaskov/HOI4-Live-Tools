@@ -15,8 +15,16 @@
 #include <time.h>
 #include <unistd.h>
 
-const char *const IPC_ALLOWED[] = {"set_game_speed", "production", "air", "airwing", "production2", "orders", "orders2", "units", "picks", "events", "decisions", "diplomacy", "holds", "research", "politics", "construction", "training", "mio", "navy", "doctrine", "projects", "navyhq", "move", "raids", "diplomacy2", "leader", "faction", "decrypt", "cfocus", "faction2", "exercise", "occupation", "ability", "promote", "railway", "typed", "typed_land"};
-const int IPC_ALLOWED_COUNT = 37;
+const char *const IPC_ALLOWED[] = {"set_game_speed", "production", "air", "airwing", "production2", "orders", "orders2", "units", "picks", "events", "decisions", "diplomacy", "holds", "research", "politics", "construction", "training", "mio", "navy", "doctrine", "projects", "navyhq", "move", "raids", "diplomacy2", "leader", "faction", "decrypt", "cfocus", "faction2", "exercise", "occupation", "ability", "promote", "railway",
+    /* ---- seat T */
+    "typed",
+    /* ---- seat T3 */
+    "typed_land",
+    /* ---- seat T2 */
+    "typed_navair",
+};
+/* counted, so no seat edits a shared number */
+const int IPC_ALLOWED_COUNT = (int)(sizeof IPC_ALLOWED / sizeof IPC_ALLOWED[0]);
 /* airwing (engineer 71, 24 Nov): split, merge, disband, attach, detach, region by id / hold; OFF in auto until its
  * live session (S3-AIRWING in docs/dev/LIVE_VALIDATION_QUEUE.md) passes */
 const int IPC_LIVE_PASSED[] = {1 /* S1, 23 Nov */, 1 /* S2 production, 24 Nov */, 1 /* S2 air, 24 Nov */,
@@ -114,11 +122,20 @@ const int IPC_LIVE_PASSED[] = {1 /* S1, 23 Nov */, 1 /* S2 production, 24 Nov */
                                 1 /* railway (engineer 159, 29 Nov): a railway along a province path by the construction
                                    * view's own CBuildRailwayCommand (S43-RAILWAY PASSED live 29 Nov 2026, s163a 1939: T0-T7,
                                    * queued lines read back, railway_queued on a repeat, remove, refusals unposted) */,
+    /* ---- seat T */
                                 0 /* typed (seat T, 10 Dec): the base game's settings without a tool (cohesion, carrier
                                    * sticky area, line conversion, fleet home base, raid priority, ground crews; S-TYPED,
                                    * one scenario for all) */,
-                                0 /* ---- seat T3: typed_land (10 Dec): land specials (scorched earth, preferred tactics of
-                                   * the country and of a general; S-TYPED, one scenario for all) */};
+    /* ---- seat T3 */
+                                0 /* typed_land (seat T3, 10 Dec): land specials (scorched earth, preferred tactics of
+                                   * the country and of a general; S-TYPED, one scenario for all) */,
+    /* ---- seat T2 */
+                                0 /* typed_navair (seat T2, 10 Dec): fleet and air wing settings without a tool (task force
+                                   * engagement, underway replenishment, auto-reinforcement; wing day/night and
+                                   * aggressiveness); S-TYPED, the same scenario */,
+};
+_Static_assert(sizeof IPC_LIVE_PASSED / sizeof IPC_LIVE_PASSED[0] == sizeof IPC_ALLOWED / sizeof IPC_ALLOWED[0],
+               "IPC_LIVE_PASSED needs one entry per IPC_ALLOWED family");
 
 const char *const IPC_STAGE_NAMES[] = {"none", "constructed", "accepted", "queued", "executed", "verified"};
 
@@ -450,6 +467,7 @@ static void handle(int fd, int lfd, const ipc_backend *b, ipc_policy *p, rate_st
                 if (!tg || !tg->is_num || tg->num <= 0 || tg->num > 100000) err = "intel: target is a country tag id (a positive integer)";
                 else ok = b->intel ? b->intel(tg->num, frag, sizeof frag) : 0;
             }
+            /* ---- seat T */
             else if (!strcmp(op->str, "raids")) ok = b->raids ? b->raids(frag, sizeof frag) : 0; /* seat T: a pure read of the own raids */
             else if (!strcmp(op->str, "typed_read")) { /* seat T: a typed op's read-back on own objects */
                 const ipc_member *c = get(m, nm, "cmd"), *o = get(m, nm, "objs");
@@ -466,6 +484,12 @@ static void handle(int fd, int lfd, const ipc_backend *b, ipc_policy *p, rate_st
                 const ipc_member *c = get(m, nm, "cmd"), *o = get(m, nm, "objs");
                 if (!c || c->is_num || (o && o->is_num)) err = "land_read: cmd (a typed_land op or typed_land.tactics) and objs (hex addresses)";
                 else ok = b->land_read ? b->land_read(c->str, o ? o->str : "", frag, sizeof frag) : 0;
+            }
+            /* ---- seat T2 */
+            else if (!strcmp(op->str, "navair_read")) { /* seat T2: a typed_navair op's read-back on own objects */
+                const ipc_member *c = get(m, nm, "cmd"), *o = get(m, nm, "objs");
+                if (!c || c->is_num || !o || o->is_num) err = "navair_read: cmd (a typed_navair op) and objs (hex addresses)";
+                else ok = b->navair_read ? b->navair_read(c->str, o->str, frag, sizeof frag) : 0;
             }
             else if (!strcmp(op->str, "diplomacy_actions")) ok = b->diplomacy_actions ? b->diplomacy_actions(frag, sizeof frag) : 0; /* engineer 122: the scan's catalog */
             else if (!strcmp(op->str, "post")) {
