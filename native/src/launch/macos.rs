@@ -951,11 +951,23 @@ pub(crate) fn focus_game_answers(
     keys: &[String],
 ) -> Option<Vec<Option<Value>>> {
     let mut ch = inproc::route("picks")?;
+    // live F70 (-zq): after 128 checks in a minute the module refuses (its stage-2 rate limit); the rows it did not
+    // answer carry the refusal ({"unanswered": why}) instead of a silent script fallback
+    let mut refused: Option<String> = None;
     Some(
         keys.iter()
             .map(|k| {
+                if let Some(why) = &refused {
+                    return Some(json!({"unanswered": why}));
+                }
                 let f = crate::own_focus::focus_address(process, k).ok()?;
-                inproc_picks::focus_check(&mut ch, f)
+                match inproc_picks::focus_check_why(&mut ch, f) {
+                    Ok(a) => a,
+                    Err(why) => {
+                        refused = Some(why.clone());
+                        Some(json!({"unanswered": why}))
+                    }
+                }
             })
             .collect(),
     )
