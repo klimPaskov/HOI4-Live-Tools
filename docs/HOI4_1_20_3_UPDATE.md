@@ -33,6 +33,33 @@ by the migration runbook; no game was launched. The live check is still to do (b
   expectations with 51 moved addresses, each checked by the binding ids pinned on both builds, aligned code or one
   whole-body match. ALL PASS on all six builds.
 
+## Struct fields (JV1b check, 11 Dec 2026)
+
+This is the same field check that JV1b required for 1.20.2, run before any beta binary is built. The beta's own
+layout table shows these moves:
+
+| Class | Fields moved | By |
+|---|---|---|
+| `CInGameIdler` | 104 of 117 | 24 |
+| `CNationalFocusView` | 29 of 70 | 144 |
+| `CEquipmentDesignerView` | 108 of 115 | 96 |
+| `CAirWing`, `CShip`, `CStrategicRegion`, `CSubUnitDefinition`, `CEquipmentType`, `CEquipmentVariant` | (as on 1.20.2) | 8 |
+
+`CInGameIdler` reaches almost every tool, so a beta runtime that took fields as unchanged would have read nearly
+everything at the wrong offset.
+
+The runtime now reads the table: `xlayout::macos_field`, see GAME_VERSIONS.md, "Fields on other macOS builds". The
+map's `fields` come from the table.
+
+`macos_build_variant.py --check`:
+
+- **Problems:** 0.
+- **Field keys:** 369 verified, 24 in classes that did not move, 256 unverified and 3 refused. The refused keys are
+  `CSubUnitDefinition` +0x280, +0x288 and +0x2a0, used by `units.rs`.
+- **Result:** `NOT CLEAN`. An empty list read through an unverified field answers `unsupported_field`.
+- **Estimates:** none of the 38 neighbour-delta image estimates is used by production code (`estimated_image` is
+  empty).
+
 ## Builds and binaries
 
 - **Runtime binary:** one per game build, from its own map with `buildbin120.sh` (map
