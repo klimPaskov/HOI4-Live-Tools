@@ -37,6 +37,8 @@ pub const ANSWER_SAMPLES: &[&str] = &[
     "hoi4_army_plan.plan_order_without_divisions",
     "hoi4_army_front.army_cannot_reach",
     "hoi4_army_front.divisions",
+    "hoi4_army_detach",
+    "hoi4_army_detach.return",
     "hoi4_army_front.group_replaced",
     "hoi4_army_front.wider_than_asked",
     "hoi4_army_offensive",
@@ -343,6 +345,28 @@ fn order_sample(name: &str) -> Option<Value> {
             json!({"kind":"army_plan","army":"Armee Nord","execute":true}),
             super::plan_detail("Armee Nord", true, &[], &[71, 72]),
         ),
+        // D17 (07:33): containment divisions into a temporary army, and back home (the emptied army is dropped)
+        "hoi4_army_detach" => {
+            let named = vec!["33:17".to_string(), "33:18".to_string()];
+            let now = vec![Some("Army 1".to_string()), Some("Army 1".to_string())];
+            receipt(
+                "Verified",
+                json!({"kind":"army_detach","army":"Armee Pommern","divisions":named,"into":null}),
+                super::detach_detail("Armee Pommern", &named, &now, Some(Some(20))),
+            )
+        }
+        "hoi4_army_detach.return" => {
+            let named = vec!["33:17".to_string(), "33:18".to_string()];
+            let now = vec![
+                Some("Armee Pommern".to_string()),
+                Some("Armee Pommern".to_string()),
+            ];
+            receipt(
+                "Verified",
+                json!({"kind":"army_detach","army":"Army 1","divisions":named,"into":"Armee Pommern"}),
+                super::detach_detail("Army 1", &named, &now, Some(None)),
+            )
+        }
         // coordinator 9, 06:53: a front for named divisions (containment on the border toward state 61)
         "hoi4_army_front.divisions" => {
             let named = vec!["33:17".to_string(), "33:18".to_string()];
@@ -675,6 +699,23 @@ mod tests {
                 &[
                     "receipt.detail.plan_order_without_divisions.orders.0",
                     "receipt.detail.unexecuted",
+                ],
+            ),
+            (
+                "hoi4_army_detach",
+                &[
+                    "receipt.detail.now_in.0",
+                    "receipt.detail.joined",
+                    "receipt.detail.source_left",
+                    "receipt.detail.source_gone",
+                ],
+            ),
+            (
+                "hoi4_army_detach.return",
+                &[
+                    "receipt.action.into",
+                    "receipt.detail.joined",
+                    "receipt.detail.source_gone",
                 ],
             ),
             (

@@ -3055,6 +3055,7 @@ pub(super) fn detach_targets(
     image: u64,
     army: &str,
     ids: &[String],
+    allow_empty: bool,
 ) -> Result<Vec<u64>> {
     let source = group_named(r, image, army)?;
     let members = membership(r, image)?;
@@ -3066,7 +3067,9 @@ pub(super) fn detach_targets(
             ));
         }
     }
-    if ids.len() >= members.values().filter(|g| **g == source).count() {
+    // D17 (07:33): the return of a temporary army's divisions into their home army may empty it (in process, with
+    // `into`): the game drops an army left without divisions (every live hoi4_army_merge: the source is gone after)
+    if !allow_empty && ids.len() >= members.values().filter(|g| **g == source).count() {
         return Err(Error::new(
             "invalid_target",
             "That would empty the army; use hoi4_army_merge to move a whole army",
