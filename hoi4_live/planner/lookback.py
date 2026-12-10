@@ -394,6 +394,8 @@ def build(tag, roots, store=None, at_war=None, enemies=(), run=None, limit=LIMIT
     if pms:
         secs["game"].append("- run ends: " + ", ".join(f"{k} {n}" for k, n in sorted(ends.items())))
 
+    secs["behind"], series_read = behind_lines(pms)
+
     fault = Counter()
     for _n, _f, faults in pms:
         for k, v in (faults.get("counts") or {}).items():
@@ -418,13 +420,44 @@ def build(tag, roots, store=None, at_war=None, enemies=(), run=None, limit=LIMIT
     meta = {"tag": tag, "runs": [n for n, _p in order], "postmortems": len(pms), "measured_rows":
             sum(e["n"] for e in eff.values()), "monitor_rows": sum(e["n"] for e in mon.values()),
             "lessons_admitted": len(adm), "lessons_superseded": superseded, "lessons_quarantined": quarantined,
-            "principles": len(admitted), "at_war": at_war, "enemies": list(enemies)}
+            "principles": len(admitted), "at_war": at_war, "enemies": list(enemies),
+            "analytics_series_read": series_read}
     text = render(meta, secs, limit, war_first=bool(at_war))
     return {"meta": meta, "sections": secs, "text": text,
             "digest": hashlib.sha256(text.encode("utf-8")).hexdigest()}
 
 
+def behind_lines(pms):
+    """Where earlier runs were behind their plan's checkpoints and the AI baseline (the post-mortem's "behind",
+    from each run's analytics store): one line per measure, the runs behind, the worst gap and from when.
+    Returns (lines, series read by those post-mortems)."""
+    groups = defaultdict(list)
+    measured_runs = 0
+    series = 0
+    for name, f, _faults in pms:
+        beh = f.get("behind") or {}
+        if "lines" not in beh:
+            continue
+        measured_runs += 1
+        series += int(beh.get("series_read") or 0)
+        for r in beh.get("behind") or []:
+            want = r.get("want") or 1
+            frm = (beh.get("from") or {}).get(f"{r['metric']}|{r['source']}")
+            groups[(r["metric"], "plan" if r["source"] == "plan" else "AI baseline")].append(
+                (r["gap"] / want, name, r["date"], frm))
+    out = []
+    for (metric, src), rows in sorted(groups.items(), key=lambda x: (min(g for g, *_r in x[1]), x[0])):
+        runs = sorted({n for _g, n, _d, _f in rows})
+        g, n, d, _f = min(rows)
+        froms = sorted({(fr, nm) for _g, nm, _d, fr in rows if fr})
+        out.append(f"- {metric} below the {src} in {len(runs)} of {measured_runs} measured runs "
+                   f"(worst {round(100 * g)}% in {n} by {d}"
+                   + (f"; below the line from {froms[0][0]} in {froms[0][1]}" if froms else "") + ")")
+    return out, series
+
+
 TITLES = {
+    "behind": "Where earlier runs were behind (own series against the plan's checkpoints and the AI baseline)",
     "principles": "Owner's principles (admitted: his corrections, generalised)",
     "worked": "What worked (measured effect: the responder's measure improved after it acted)",
     "failed": "What failed (measured: no effect in every response)",
@@ -434,9 +467,9 @@ TITLES = {
     "gaps": "Tool gaps measured in these runs (see also RUN/blocked-levers.md)",
 }
 # rank of the sections; each gets a share of the page, the rest goes to the earlier ones
-ORDER = ("principles", "worked", "failed", "lessons", "game", "gaps", "faults")
-WAR_ORDER = ("game", "worked", "failed", "lessons", "principles", "gaps", "faults")
-CAP = {"principles": 8, "worked": 6, "failed": 6, "game": 8, "gaps": 4, "lessons": 4, "faults": 1}
+ORDER = ("principles", "worked", "failed", "behind", "lessons", "game", "gaps", "faults")
+WAR_ORDER = ("game", "worked", "failed", "lessons", "behind", "principles", "gaps", "faults")
+CAP = {"principles": 8, "worked": 6, "failed": 6, "behind": 5, "game": 8, "gaps": 4, "lessons": 4, "faults": 1}
 
 
 def render(meta, secs, limit=LIMIT, war_first=False):

@@ -257,6 +257,7 @@ def lookback_lines(run, tag, facts):
             out.append("- %s on %s: %s (trend %s; %s)%s" % (
                 war, r.get("date"), r.get("value"), r.get("trend"), comp or "no component read",
                 "; not read: " + ", ".join(r.get("missing") or []) if r.get("missing") else ""))
+    out += series_lines(run)
     if not tag:
         return out
     try:
@@ -266,6 +267,28 @@ def lookback_lines(run, tag, facts):
         return out
     return out + ["", "## Lookback: earlier runs of %s (measured; plan the failed items differently)" % tag, "",
                   led["text"].split("\n", 1)[1].strip() if "\n" in led["text"] else led["text"]]
+
+
+def series_lines(run):
+    """The own series the strategist needs (factories by kind, military IC per day, divisions; one value per month)
+    and where this run is behind its checkpoints and the AI baseline so far, from the run's analytics store
+    (RUN/analytics.sqlite or HOI4_ANALYTICS_STORE; else the run's snapshots imported into a temporary store).
+    Own country only. Each read is counted in RUN/analytics_reads.jsonl."""
+    try:
+        from ..analytics import checkpoints
+        store = os.environ.get("HOI4_ANALYTICS_STORE") or os.path.join(run, "analytics.sqlite")
+        rep, pk = checkpoints.run_report(run, store if os.path.exists(store) else None)
+    except Exception as exc:  # the packet goes out without the series
+        print("stage: analytics series not read: %r" % exc, file=sys.stderr)
+        return []
+    checkpoints.note_read(run, "stage", rep)
+    out = []
+    if pk:
+        out += ["", "## Own series (analytics store; the last reading of each month)"] + checkpoints.packet_lines(pk)
+    beh = checkpoints.lines(rep, 4)
+    if beh:
+        out += ["", "## Behind the plan's checkpoints and the AI baseline so far (largest shortfall first)"] + beh
+    return out
 
 
 def stage_checks(incumbent, candidate, facts):
