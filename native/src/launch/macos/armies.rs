@@ -6702,6 +6702,16 @@ mod tests {
         assert_eq!(area_defence_retake(&plan, None)["order"], 40);
         assert_eq!(area_defence_retake(&plan, None)["at_hour_of_day"], 16);
         assert_eq!(area_defence_retake(&plan, Some(40)), Value::Null);
+        // round 28: the hour is the order id modulo 24 (0x1009079d0: game hour % 24 == id % 24)
+        for (id, hour) in [(23, 23), (24, 0), (47, 23), (48, 0), (71, 23), (1, 1)] {
+            let p = json!([{"id": id, "kind": "area_defense"}]);
+            assert_eq!(
+                area_defence_retake(&p, None)["at_hour_of_day"],
+                hour,
+                "order {id}"
+            );
+            assert_eq!(area_defence_retake(&p, None)["within_game_hours"], 24);
+        }
         assert_eq!(
             area_defence_retake(&json!([{"id": 66, "kind": "front"}]), None),
             Value::Null
@@ -6731,6 +6741,18 @@ mod tests {
             Some(json!({"offensive": 72, "front": 70, "divisions": 48}))
         );
         assert_eq!(group_attached(&after, &after), None);
+        // round 28: a standing offensive that grew is not the new one; the new one under a second root is found
+        let two_before = json!([{"id": 70, "offensives": [{"id": 72, "divisions": 10}]},
+            {"id": 80, "offensives": null}]);
+        let two_after = json!([{"id": 70, "offensives": [{"id": 72, "divisions": 30}]},
+            {"id": 80, "offensives": [{"id": 81, "divisions": 18}]}]);
+        assert_eq!(
+            group_attached(&two_before, &two_after),
+            Some(json!({"offensive": 81, "front": 80, "divisions": 18}))
+        );
+        let grew_only = json!([{"id": 70, "offensives": [{"id": 72, "divisions": 30}]}]);
+        assert_eq!(group_attached(&two_before, &grew_only), None);
+        assert_eq!(group_attached(&two_before, &json!(null)), None);
         // w25g: the group front emptied Armee Pommern's front and removed Armee Mitte's area defence
         let was = vec![
             (

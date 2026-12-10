@@ -182,12 +182,19 @@ pub(super) fn request2(
     }
     let range = |a: i64, b: i64| (0..=100_000).contains(&a) && (0..=100_000).contains(&b) && a < b;
     match op {
-        "orders2.new_root" if !(vals[0] >= 0 && range(vals[1], vals[2]) && vals[3] == 0) => {
-            // F56 (w25g probe 4): a split-1 root took no divisions and made no army fronts in 9 game hours; the
-            // tools post split 0 only until a split-1 root is proven (the module's raw op stays for the probe)
-            return bad(
-                "new_root: section, from < to in 0..100000, split 0 (split 1 unproven, F56)",
-            );
+        "orders2.new_root"
+            if !(vals[0] >= 0 && range(vals[1], vals[2]) && (0..=1).contains(&vals[3])) =>
+        {
+            return bad("new_root: section, from < to in 0..100000, split 0 or 1");
+        }
+        // F56 (w25g probe 4 posted split 1 with no divisions: root 71 stayed empty, no army fronts). 1.20.1 binary:
+        // NewRoot's exec 0x10093ac30 assigns only the command's own division list (+0x30, an in-place
+        // COrderAssignCommand), and the army split (0x1008fa850: kind 2, army group +0x39, root +0x1bc == 0) runs only
+        // on a root holding divisions (+0x1ec != 0), each army a sub-front with a range by its share of divisions.
+        // The UI (0x1025bb2d0) posts split 1 for an army group with the selected divisions, between a
+        // CCancelMovementCommand and a CAutoMergeOrdersCommand(front, section); no per-army command follows.
+        "orders2.new_root" if vals[3] == 1 && divisions.is_empty() => {
+            return bad("new_root: split 1 needs the divisions (an empty split root makes no army fronts, F56)");
         }
         "orders2.edit_root" if !range(vals[1], vals[2]) => {
             return bad("edit_root: from < to in 0..100000")
@@ -910,6 +917,47 @@ mod tests {
         let one = section_range(&s7, &[4]);
         assert_eq!(one, (50_000, 50_001));
         assert_eq!(((6 * one.0) / 100_000, (6 * one.1) / 100_000), (3, 3));
+        // round 28, both roundings over every section of 2..60 provinces and every piece: the game's index
+        // (count - 1) x fraction lands on the piece's first and last province whether it floors or rounds
+        for n in 2..=60usize {
+            let sec: Vec<i32> = (1..=n as i32).collect();
+            let at = |f: i64| ((n - 1) as i64 * f) as f64 / 100_000.0;
+            for lo in 0..n {
+                for hi in lo..n {
+                    let (a, b) = section_range(&sec, &sec[lo..=hi]);
+                    assert!(
+                        a < b && (0..=100_000).contains(&a) && b <= 100_000,
+                        "{n} {lo} {hi}"
+                    );
+                    assert_eq!(
+                        at(a).round() as usize,
+                        lo,
+                        "from rounds, n {n} piece {lo}..{hi}"
+                    );
+                    assert_eq!(
+                        at(b).round() as usize,
+                        hi,
+                        "to rounds, n {n} piece {lo}..{hi}"
+                    );
+                    assert_eq!(
+                        at(b).floor() as usize,
+                        hi,
+                        "to floors, n {n} piece {lo}..{hi}"
+                    );
+                    if !(lo == hi && hi == n - 1) {
+                        assert_eq!(
+                            at(a).floor() as usize,
+                            lo,
+                            "from floors, n {n} piece {lo}..{hi}"
+                        );
+                    } else {
+                        // the section's last province alone: [99999, 100000]; its from floors to the one before
+                        // (from == to is refused), only the rounding lands on it
+                        assert_eq!((a, b), (99_999, 100_000));
+                    }
+                }
+            }
+        }
         let fronts =
             json!({"fronts": [{"front": "0x10", "sections": [{"id": 4, "provinces": [5, 6]}]}]});
         assert_eq!(section_provinces(&fronts, 0x10, 4), vec![5, 6]);
@@ -993,7 +1041,19 @@ mod tests {
                 Some(0x99)
             )
             .is_err(),
-            "F56: split 1 unproven"
+            "F56: split 1 without divisions"
+        );
+        assert!(
+            request2(
+                "orders2.new_root",
+                0x10,
+                &[7, 0, 100_000, 1],
+                &[],
+                &[0x7000],
+                Some(0x99)
+            )
+            .is_ok(),
+            "F56: split 1 with the divisions, as the UI posts it for an army group"
         );
         assert!(
             request2("orders2.fallback", 0x10, &[], &[3, 3], &[], None).is_err(),
