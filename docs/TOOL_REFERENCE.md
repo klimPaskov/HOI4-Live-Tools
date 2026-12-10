@@ -1955,9 +1955,13 @@ _action_. Act on a land special with the game's own command (the button's), thro
 
 | argument | type | required |
 | --- | --- | --- |
-| `action` | scorched_earth \| tactic \| general_tactic | yes |
+| `action` | scorched_earth \| tactic \| general_tactic \| redeploy \| railway_gun_order \| railway_gun_assign | yes |
+| `army` | string |  |
+| `divisions` | array of string |  |
 | `general` | string |  |
+| `guns` | array of string |  |
 | `on` | boolean |  |
+| `province` | integer |  |
 | `state` | integer |  |
 | `tactic` | string |  |
 
@@ -1970,7 +1974,7 @@ _read_. Read-only: land specials and strategic weapons as the player sees them. 
 | `army` | string |  |
 | `from_state` | integer |  |
 | `generals` | array of string |  |
-| `section` | paradrop \| scorched_earth \| tactics |  |
+| `section` | paradrop \| scorched_earth \| tactics \| railway_guns |  |
 | `states` | array of integer |  |
 | `target_province` | integer |  |
 
