@@ -433,7 +433,14 @@ pub(super) fn gather(
 // ---- the typed_land family (module core/landspec.c): scorched earth and preferred tactics --------------------------
 
 pub(super) const ACT: &str = "hoi4_land_special";
-const ACTIONS: [&str; 3] = ["scorched_earth", "tactic", "general_tactic"];
+const ACTIONS: [&str; 6] = [
+    "scorched_earth",
+    "tactic",
+    "general_tactic",
+    "redeploy",
+    "railway_gun_order",
+    "railway_gun_assign",
+];
 
 fn hex(v: u64) -> String {
     format!("0x{v:x}")
@@ -468,6 +475,48 @@ fn land_read(ch: &mut super::inproc::Channel, cmd: &str, objs: &[u64]) -> Result
     Ok(r["values"].as_array().cloned().unwrap_or_default())
 }
 
+/// The country's running commander abilities as (ability, the object its entry names), read by the module from the
+/// list the trigger's own start appends to (typed_land.abilities). None where the module does not prove it.
+pub(super) fn running_abilities(leaders: &[u64]) -> Option<Vec<(u64, u64)>> {
+    let mut ch = land_channel()?;
+    // an optional hello key (absent on a module without it): read with get, never as a required path
+    if ch
+        .hello
+        .get("land_reads")
+        .and_then(|r| r.get("typed_land.abilities"))
+        != Some(&json!(true))
+    {
+        return None;
+    }
+    let o: Vec<String> = leaders.iter().map(|a| hex(*a)).collect();
+    let r = ch
+        .call_raw(json!({"op":"land_read","cmd":"typed_land.abilities","objs":o.join(",")}))
+        .ok()?;
+    if r.get("reason").is_some() {
+        return None;
+    }
+    Some(
+        r["running"]
+            .as_array()?
+            .iter()
+            .filter_map(|e| Some((parse_hex(e[0].as_str()?)?, parse_hex(e[1].as_str()?)?)))
+            .collect(),
+    )
+}
+
+/// abilities (pure): the entries that started between the two reads; Reached when one names a leader of the order, or
+/// (where an entry names the leader by another object) when the order's leaders all started one, by count.
+pub(super) fn abilities_started(
+    before: &[(u64, u64)],
+    after: &[(u64, u64)],
+    leaders: &[u64],
+) -> Option<Value> {
+    let new: Vec<&(u64, u64)> = after.iter().filter(|e| !before.contains(e)).collect();
+    let named = new.iter().filter(|e| leaders.contains(&e.1)).count();
+    (named > 0 || (!leaders.is_empty() && new.len() >= leaders.len()))
+        .then(|| json!({"started": new.len(), "naming_the_leaders": named, "running": after.len()}))
+}
+
 /// A state's object by its id (the game state's state array; the class checked), for the module's exact-class check.
 fn state_address(r: &crate::memory::Reader<'_>, image: u64, id: i32) -> Result<u64> {
     let g = crate::game::layout(r);
@@ -487,9 +536,17 @@ fn state_address(r: &crate::memory::Reader<'_>, image: u64, id: i32) -> Result<u
     Ok(state)
 }
 
-/// The tactics the running game defines (module: the game's own tactic database), as (name, address).
-fn tactics(ch: &mut super::inproc::Channel) -> Result<Vec<(String, u64)>> {
-    Ok(land_read(ch, "typed_land.tactics", &[])?
+/// The tactics the running game defines (module: the game's own tactic database) as (name, address), and the name of
+/// the game's null tactic (no preferred tactic: what clears the country's) where the module marks it.
+type TacticRows = (Vec<(String, u64)>, Option<String>);
+
+fn tactic_rows(ch: &mut super::inproc::Channel) -> Result<TacticRows> {
+    let rows = land_read(ch, "typed_land.tactics", &[])?;
+    let none = rows
+        .iter()
+        .find(|v| v["none"] == json!(true))
+        .and_then(|v| v["name"].as_str().map(str::to_string));
+    let all = rows
         .iter()
         .filter_map(|v| {
             Some((
@@ -497,7 +554,8 @@ fn tactics(ch: &mut super::inproc::Channel) -> Result<Vec<(String, u64)>> {
                 parse_hex(v["addr"].as_str()?)?,
             ))
         })
-        .collect())
+        .collect();
+    Ok((all, none))
 }
 
 /// What one act call asks, checked before anything is posted (pure).
@@ -505,7 +563,10 @@ fn tactics(ch: &mut super::inproc::Channel) -> Result<Vec<(String, u64)>> {
 pub(super) struct Ask {
     pub action: &'static str,
     pub op: &'static str,
-    pub obj: u64,
+    /// the objects, one command each (a redeployment: one per division, as the game's own right click posts them)
+    pub objs: Vec<u64>,
+    /// redeploy: the divisions' ids, in the order of `objs`
+    pub ids: Vec<String>,
     pub obj2: Option<u64>,
     pub vals: Vec<i64>,
     /// the read-back that proves it: scorched 1/0, or the tactic's name
@@ -518,6 +579,13 @@ pub(super) struct ActCtx {
     pub state: Option<u64>,
     pub tactics: Vec<(String, u64)>,
     pub general: Option<u64>,
+    /// redeploy: the own divisions named (id, address)
+    pub divisions: Vec<(String, u64)>,
+    /// railway guns: the own guns named (id, address), and the army named (its orders group)
+    pub guns: Vec<(String, u64)>,
+    pub army: Option<(u64, String)>,
+    /// the game's null tactic ("no preferred tactic"), by the name the game gives it
+    pub none_tactic: Option<String>,
 }
 
 pub(super) fn ask(
@@ -579,7 +647,8 @@ pub(super) fn ask(
             Ask {
                 action: "scorched_earth",
                 op: "typed_land.scorched",
-                obj,
+                objs: vec![obj],
+                ids: vec![],
                 obj2: None,
                 vals: vec![i64::from(on)],
                 want: json!(i64::from(on)),
@@ -590,7 +659,8 @@ pub(super) fn ask(
             Ask {
                 action: "tactic",
                 op: "typed_land.tactic",
-                obj: t,
+                objs: vec![t],
+                ids: vec![],
                 obj2: None,
                 vals: vec![],
                 want: json!(name),
@@ -598,16 +668,100 @@ pub(super) fn ask(
         }
         "general_tactic" => {
             let (name, t) = tactic(c)?;
+            // the game's own check (1.20.1 0x1002234b0 -> 0x101955c20): the new tactic is a real one, and the general
+            // has none yet (a general chooses once), skill at the defines' PREFERRED_TACTIC_CHARACTER_SKILL_LEVEL_REQUIRED
+            if c.none_tactic.as_deref() == Some(name.as_str()) {
+                return Err(Error::new(
+                    "invalid_arguments",
+                    format!("{name} is no choice for a general: the game keeps a general's preferred tactic once chosen and takes no \"none\"; nothing was sent"),
+                ));
+            }
             let g = c
                 .general
                 .ok_or_else(|| Error::new("invalid_arguments", "general: an own general's name"))?;
-            Ask {
+            let a = Ask {
                 action: "general_tactic",
                 op: "typed_land.leader_tactic",
-                obj: g,
+                objs: vec![g],
+                ids: vec![],
                 obj2: Some(t),
                 vals: vec![],
                 want: json!(name),
+            };
+            if let (Some(held), Some(none)) = (now(&a), c.none_tactic.as_deref()) {
+                if held != json!(none) && held != a.want {
+                    return Err(Error::new(
+                        "action_disabled",
+                        format!("this general already chose {held}; the game lets a general choose a preferred tactic once (only while he has none); nothing was sent"),
+                    ));
+                }
+            }
+            a
+        }
+        "redeploy" => {
+            let p = args
+                .get("province")
+                .and_then(Value::as_i64)
+                .filter(|p| (1..=100_000).contains(p))
+                .ok_or_else(|| {
+                    Error::new("invalid_arguments", "province: the destination province id")
+                })?;
+            if c.divisions.is_empty() || c.divisions.len() > 32 {
+                return Err(Error::new(
+                    "invalid_arguments",
+                    "divisions: 1..32 own division ids (hoi4_armies lists them)",
+                ));
+            }
+            Ask {
+                action: "redeploy",
+                op: "typed_land.redeploy",
+                objs: c.divisions.iter().map(|d| d.1).collect(),
+                ids: c.divisions.iter().map(|d| d.0.clone()).collect(),
+                obj2: None,
+                vals: vec![p, 0, 2],
+                want: json!(p),
+            }
+        }
+        "railway_gun_order" | "railway_gun_assign" => {
+            if c.guns.is_empty() || c.guns.len() > 32 {
+                return Err(Error::new("invalid_arguments", "guns: 1..32 own railway gun ids (hoi4_land_specials section railway_guns lists them)"));
+            }
+            let objs = c.guns.iter().map(|g| g.1).collect();
+            let ids = c.guns.iter().map(|g| g.0.clone()).collect();
+            if action == "railway_gun_order" {
+                let p = args
+                    .get("province")
+                    .and_then(Value::as_i64)
+                    .filter(|p| (1..=100_000).contains(p))
+                    .ok_or_else(|| {
+                        Error::new(
+                            "invalid_arguments",
+                            "province: the province the guns move to",
+                        )
+                    })?;
+                Ask {
+                    action: "railway_gun_order",
+                    op: "typed_land.railgun_order",
+                    objs,
+                    ids,
+                    obj2: None,
+                    vals: vec![p],
+                    want: json!(p),
+                }
+            } else {
+                let (g, name) = c
+                    .army
+                    .clone()
+                    .ok_or_else(|| Error::new("invalid_arguments", "army: an own army's name"))?;
+                Ask {
+                    action: "railway_gun_assign",
+                    op: "typed_land.railgun_assign",
+                    objs,
+                    ids,
+                    obj2: Some(g),
+                    vals: vec![],
+                    want: json!(name),
+                }
             }
         }
         _ => {
@@ -637,12 +791,114 @@ pub(super) fn settled(a: &Ask, now: Option<Value>) -> super::journal::Outcome {
     }
 }
 
+/// redeploy (pure): the destination when every division stands there or moves there (its path's end, else its march
+/// target), else each division's (stands, moving_to); a division not read is null.
+pub(super) fn redeploy_value(
+    ids: &[String],
+    province: i64,
+    at: &BTreeMap<String, Option<i32>>,
+    heading: &BTreeMap<String, i32>,
+    ends: &BTreeMap<String, i32>,
+) -> Value {
+    let to = |id: &String| {
+        ends.get(id)
+            .or_else(|| heading.get(id))
+            .copied()
+            .filter(|p| *p > 0)
+    };
+    let there = |id: &String| {
+        at.get(id).copied().flatten().map(i64::from) == Some(province)
+            || to(id).map(i64::from) == Some(province)
+    };
+    if !ids.is_empty() && ids.iter().all(there) {
+        return json!(province);
+    }
+    json!(ids.iter().map(|id| json!({"division": id, "stands": at.get(id).copied().flatten(), "moving_to": to(id)})).collect::<Vec<_>>())
+}
+
+fn redeploy_now(process: &dyn crate::platform::Process, a: &Ask) -> Result<Option<Value>> {
+    let p = a.want.as_i64().unwrap_or_default();
+    let (at, heading, ends) = super::ui::read(process, |r, i| {
+        Ok((
+            super::armies::division_provinces(r, i)?,
+            super::armies::division_headings(r, i)?,
+            super::armies::division_path_ends(r, i).unwrap_or_default(),
+        ))
+    })?;
+    if !a.ids.iter().all(|id| at.contains_key(id)) {
+        return Ok(None);
+    }
+    Ok(Some(redeploy_value(&a.ids, p, &at, &heading, &ends)))
+}
+
+/// railway guns (pure): the target (province or army name) when every gun reads it, else each gun's row.
+pub(super) fn railgun_value(ids: &[String], want: &Value, rows: &BTreeMap<String, Value>) -> Value {
+    let hit = |id: &String| {
+        rows.get(id).is_some_and(|r| {
+            if want.is_i64() {
+                r["stands"] == *want || r["moving_to"] == *want
+            } else {
+                r["army"] == *want
+            }
+        })
+    };
+    if !ids.is_empty() && ids.iter().all(hit) {
+        return want.clone();
+    }
+    json!(ids
+        .iter()
+        .map(|id| rows
+            .get(id)
+            .cloned()
+            .unwrap_or(json!({"gun": id, "found": false})))
+        .collect::<Vec<_>>())
+}
+
+/// Every own railway gun as a row {gun, stands, moving_to, army}, by id.
+fn railgun_rows(process: &dyn crate::platform::Process) -> Result<BTreeMap<String, Value>> {
+    super::ui::read(process, |r, i| {
+        let guns = super::armies::railway_guns(r, i)?;
+        let armies = super::armies::railgun_armies(r, i).unwrap_or_default();
+        Ok(guns
+            .into_iter()
+            .map(|(_, id, at, end, list)| {
+                let army = match list {
+                    0 => Value::Null,
+                    l => armies
+                        .get(&l)
+                        .map(|a| json!(a.1))
+                        .unwrap_or(json!("(not an own army)")),
+                };
+                (
+                    id.clone(),
+                    json!({"gun": id, "stands": at, "moving_to": end, "army": army}),
+                )
+            })
+            .collect())
+    })
+}
+
 /// The game's own value for the asked target now (None: not read).
-fn read_now(ch: &mut super::inproc::Channel, a: &Ask) -> Result<Option<Value>> {
+fn read_now(
+    process: &dyn crate::platform::Process,
+    ch: Option<&mut super::inproc::Channel>,
+    a: &Ask,
+) -> Result<Option<Value>> {
+    if a.op == "typed_land.redeploy" {
+        return redeploy_now(process, a);
+    }
+    if a.op.starts_with("typed_land.railgun") {
+        let rows = railgun_rows(process)?;
+        if !a.ids.iter().all(|id| rows.contains_key(id)) {
+            return Ok(None);
+        }
+        return Ok(Some(railgun_value(&a.ids, &a.want, &rows)));
+    }
+    let ch =
+        ch.ok_or_else(|| Error::new("in_process_unavailable", "the typed_land read is gone"))?;
     let vals = match a.op {
         "typed_land.tactic" => land_read(ch, a.op, &[])?,
-        "typed_land.leader_tactic" => land_read(ch, a.op, &[a.obj])?,
-        _ => land_read(ch, a.op, &[a.obj])?,
+        _ => land_read(ch, a.op, &a.objs)?,
     };
     Ok(vals.first().and_then(|v| {
         if a.op == "typed_land.scorched" {
@@ -672,6 +928,10 @@ pub(super) fn act(
             "on",
             "tactic",
             "general",
+            "divisions",
+            "province",
+            "guns",
+            "army",
             "request_id",
             "lease_token",
         ],
@@ -686,25 +946,80 @@ pub(super) fn act(
         c.state = Some(super::ui::read(process, |r, i| state_address(r, i, id))?);
     }
     if args.contains_key("tactic") {
-        c.tactics = tactics(&mut rd).unwrap_or_default();
+        if let Ok((t, none)) = tactic_rows(&mut rd) {
+            c.tactics = t;
+            c.none_tactic = none;
+        }
     }
     if let Some(g) = args.get("general").and_then(Value::as_str) {
         c.general = Some(general_address(process, g)?);
     }
+    if let Some(list) = args.get("divisions").and_then(Value::as_array) {
+        let ids: Vec<String> = list
+            .iter()
+            .filter_map(Value::as_str)
+            .map(String::from)
+            .collect();
+        if ids.len() != list.len() || ids.is_empty() || ids.len() > 32 {
+            return Err(Error::new(
+                "invalid_arguments",
+                "divisions: 1..32 own division ids (hoi4_armies lists them)",
+            ));
+        }
+        let ptrs = super::ui::read(process, |r, i| super::armies::division_ptrs(r, i, &ids))
+            .map_err(|e| {
+                Error::new("target_unknown", format!("{}; nothing was sent", e.message))
+            })?;
+        c.divisions = ids.into_iter().zip(ptrs).collect();
+    }
+    if let Some(list) = args.get("guns").and_then(Value::as_array) {
+        let ids: Vec<String> = list
+            .iter()
+            .filter_map(Value::as_str)
+            .map(String::from)
+            .collect();
+        let found = super::ui::read(process, super::armies::railway_guns)?;
+        let mut guns = Vec::new();
+        for id in &ids {
+            let g = found.iter().find(|g| &g.1 == id).ok_or_else(|| {
+                Error::new(
+                    "target_unknown",
+                    format!(
+                        "{id} is none of our railway guns ({}); nothing was sent",
+                        found
+                            .iter()
+                            .map(|g| g.1.as_str())
+                            .collect::<Vec<_>>()
+                            .join(", ")
+                    ),
+                )
+            })?;
+            guns.push((id.clone(), g.0));
+        }
+        c.guns = guns;
+    }
+    if let Some(name) = args.get("army").and_then(Value::as_str) {
+        let g = super::ui::read(process, |r, i| super::armies::group_address(r, i, name)).map_err(
+            |e| Error::new("target_unknown", format!("{}; nothing was sent", e.message)),
+        )?;
+        c.army = Some((g, name.to_string()));
+    }
     let cell = std::cell::RefCell::new(&mut rd);
     let a = ask(args, &c, &|a| {
-        read_now(&mut cell.borrow_mut(), a).ok().flatten()
+        read_now(process, Some(&mut **cell.borrow_mut()), a)
+            .ok()
+            .flatten()
     })?;
     let Some(mut ch) = super::inproc::route("typed_land") else {
         return Err(Error::new("not_yet_built", "hoi4_land_special posts only through the in-process module's typed_land family (HOI4_BACKEND=inprocess with typed_land opted in, until S-TYPED passes); nothing was sent"));
     };
-    let req = super::inproc_units::request(a.op, &[a.obj], &[], &a.vals, a.obj2)?;
+    let req = super::inproc_units::request(a.op, &a.objs, &[], &a.vals, a.obj2)?;
     let id = super::string(args, "request_id")?;
     let token = super::string(args, "lease_token")?;
     let epoch = guard.observe(process)?.epoch;
     authority.authorize(token, &epoch)?;
     let what = json!({"kind":"land_special","action":a.action,"state":args.get("state"),"on":args.get("on"),
-        "tactic":args.get("tactic"),"general":args.get("general")});
+        "tactic":args.get("tactic"),"general":args.get("general"),"divisions":args.get("divisions"),"province":args.get("province"),"guns":args.get("guns"),"army":args.get("army")});
     let mut reply = Value::Null;
     let refused = std::cell::Cell::new(false);
     let ask2 = a.clone();
@@ -714,9 +1029,8 @@ pub(super) fn act(
                 json!({"refused_by_game_check": true}),
             ));
         }
-        let mut c = land_channel()
-            .ok_or_else(|| Error::new("in_process_unavailable", "the typed_land read is gone"))?;
-        Ok(settled(&ask2, read_now(&mut c, &ask2)?))
+        let mut c = land_channel();
+        Ok(settled(&ask2, read_now(process, c.as_mut(), &ask2)?))
     };
     let mut dispatch = || {
         authority.authorize(token, &epoch)?;
@@ -786,10 +1100,19 @@ fn tactics_section(process: &dyn crate::platform::Process, generals: &[String]) 
         );
     };
     let mut out = json!({});
-    out["tactics"] = match tactics(&mut ch) {
-        Ok(t) => json!(t.iter().map(|x| x.0.clone()).collect::<Vec<_>>()),
+    out["tactics"] = match tactic_rows(&mut ch) {
+        Ok((t, none)) => {
+            out["none_tactic"] = json!(none);
+            json!(t.iter().map(|x| x.0.clone()).collect::<Vec<_>>())
+        }
         Err(e) => json!({"unavailable": e.message}),
     };
+    // the game's rule for a general's choice (0x101955c20): skill at least this define, and no tactic chosen yet
+    out["general_skill_required"] =
+        json!(super::mgmt::game_dir(process).ok().and_then(|d| define(
+            &super::volunteers::define_texts(&d),
+            "PREFERRED_TACTIC_CHARACTER_SKILL_LEVEL_REQUIRED"
+        )));
     out["country_tactic"] = match land_read(&mut ch, "typed_land.tactic", &[]) {
         Ok(v) => v.first().map(|x| x["name"].clone()).unwrap_or(Value::Null),
         Err(e) => json!({"unavailable": e.message}),
@@ -900,24 +1223,29 @@ pub(super) fn call(
             }
             Ok(json!({"tactics": tactics_section(process, &generals)?}))
         }
+        "railway_guns" => {
+            Ok(json!({"railway_guns": railgun_rows(process)?.into_values().collect::<Vec<_>>()}))
+        }
         s => Err(Error::new(
             "invalid_arguments",
-            format!("section {s:?}: one of paradrop, scorched_earth, tactics"),
+            format!("section {s:?}: one of paradrop, scorched_earth, tactics, railway_guns"),
         )),
     }
 }
 
 pub(super) fn tools() -> Vec<Value> {
     vec![
-        json!({"name": TOOL, "description": "Read-only: land specials and strategic weapons as the player sees them. section paradrop (army, from_state = the departure air base's state, target_province): the paradrop pre-flight, every check the game's own paradrop asks, before any order is drawn: transports (idle wings at the base whose equipment allows the paradrop mission, from common/units/equipment; planes against NAir.MIN_PLANE_COUNT_PARADROP; busy transports listed with their missions), range (flat-map distance of the drop against the longest idle transport range), air_superiority (the player's own region bar in each strategic region crossed, estimated along the straight line, against NCountry.PARADROP_AIR_SUPERIORITY_RATIO; a region without air activity is not judged), divisions_at_base (only divisions standing at the base province count; the order marches the rest there), drop_province_enemy_held, preparation (the game's, after the order). status is the drop's read-back: the army's paradrop orders (id, executing, divisions), divisions at_base, landed (standing in the drop province) and in_transit_or_air. Each check carries ok/have/need and a remedy; blocking lists what stops the drop now, order_blocking what hoi4_paradrop refuses before posting; ready_to_drop when nothing blocks. section scorched_earth (states: 1..32 state ids): whether we have scorched each (the game's own list, in-process module), and the political power each costs (NPolitics.SCORCHED_EARTH_STATE_COST). section tactics (generals: optional names): the combat tactics the running game defines (its own tactic database, mods alike), the country's preferred tactic and each named general's. Pure read; no lease.",
-        "inputSchema": {"type":"object","properties":{"section":{"type":"string","enum":["paradrop","scorched_earth","tactics"]},"army":{"type":"string","maxLength":128},
+        json!({"name": TOOL, "description": "Read-only: land specials and strategic weapons as the player sees them. section paradrop (army, from_state = the departure air base's state, target_province): the paradrop pre-flight, every check the game's own paradrop asks, before any order is drawn: transports (idle wings at the base whose equipment allows the paradrop mission, from common/units/equipment; planes against NAir.MIN_PLANE_COUNT_PARADROP; busy transports listed with their missions), range (flat-map distance of the drop against the longest idle transport range), air_superiority (the player's own region bar in each strategic region crossed, estimated along the straight line, against NCountry.PARADROP_AIR_SUPERIORITY_RATIO; a region without air activity is not judged), divisions_at_base (only divisions standing at the base province count; the order marches the rest there), drop_province_enemy_held, preparation (the game's, after the order). status is the drop's read-back: the army's paradrop orders (id, executing, divisions), divisions at_base, landed (standing in the drop province) and in_transit_or_air. Each check carries ok/have/need and a remedy; blocking lists what stops the drop now, order_blocking what hoi4_paradrop refuses before posting; ready_to_drop when nothing blocks. section scorched_earth (states: 1..32 state ids): whether we have scorched each (the game's own list, in-process module), and the political power each costs (NPolitics.SCORCHED_EARTH_STATE_COST). section tactics (generals: optional names): the combat tactics the running game defines (its own tactic database, mods alike), the country's preferred tactic and each named general's; none_tactic names the game's null tactic (no preferred tactic: action tactic with it clears the country's), general_skill_required the define a general's skill must reach to choose. section railway_guns: every own railway gun (id, the province it stands in, where it moves, its army). Pure read; no lease.",
+        "inputSchema": {"type":"object","properties":{"section":{"type":"string","enum":["paradrop","scorched_earth","tactics","railway_guns"]},"army":{"type":"string","maxLength":128},
             "from_state":{"type":"integer","minimum":1,"maximum":4095},"target_province":{"type":"integer","minimum":1,"maximum":100000},
             "states":{"type":"array","items":{"type":"integer","minimum":1,"maximum":4095},"maxItems":32},
             "generals":{"type":"array","items":{"type":"string","maxLength":128},"maxItems":16}},
             "additionalProperties":false}}),
-        json!({"name": ACT, "description": "Act on a land special with the game's own command (the button's), through the in-process module's typed_land family (HOI4_BACKEND=inprocess with typed_land opted in until S-TYPED passes; there is no mouse path, otherwise not_yet_built and nothing is sent). action scorched_earth (state, on): the state view's scorched-earth toggle on an own controlled state (costs political power when set). action tactic (tactic): the country's preferred combat tactic. action general_tactic (general, tactic): one own general's preferred tactic. Tactic keys come from the running game's own tactic list (hoi4_land_specials section tactics). Typed refusals before any post: target_unknown (lists the tactics), definition_unavailable, nothing_to_change (the game already reads it), invalid_arguments; the game's own check decides the rest (refused_by_game_check: e.g. not enough political power, a state we do not control). Journalled; verified from the game's own value after the command (the scorched list, the stored tactic).",
+        json!({"name": ACT, "description": "Act on a land special with the game's own command (the button's), through the in-process module's typed_land family (HOI4_BACKEND=inprocess with typed_land opted in until S-TYPED passes; there is no mouse path, otherwise not_yet_built and nothing is sent). action scorched_earth (state, on): the state view's scorched-earth toggle on an own controlled state (costs political power when set). action tactic (tactic): the country's preferred combat tactic. action general_tactic (general, tactic): one own general's preferred tactic; the game lets a general choose once (only while he has none, skill at general_skill_required), so a general who already chose is refused action_disabled and none_tactic is refused for a general. action redeploy (divisions: 1..32 own division ids as hoi4_armies lists them, province): strategic redeployment, the unit card's redeploy mode and a right click on the province, one command per division as the game posts it; verified when every division marches there (its movement path ends there) or stands there. action railway_gun_order (guns: own railway gun ids from section railway_guns, province): the guns move there, ONE command as with the guns selected; verified the same way. action railway_gun_assign (guns, army): the guns join an own army (the army card's railway-gun assignment); verified when each gun reads that army. Tactic keys come from the running game's own tactic list (hoi4_land_specials section tactics). Typed refusals before any post: target_unknown (lists the tactics), definition_unavailable, nothing_to_change (the game already reads it), action_disabled, invalid_arguments; the game's own check decides the rest (refused_by_game_check: e.g. not enough political power, a state we do not control). Journalled; verified from the game's own value after the command (the scorched list, the stored tactic).",
             "inputSchema": {"type":"object","properties":{"action":{"type":"string","enum":ACTIONS},"state":{"type":"integer","minimum":1,"maximum":4095},
                 "on":{"type":"boolean"},"tactic":{"type":"string","maxLength":96},"general":{"type":"string","maxLength":128},
+                "divisions":{"type":"array","items":{"type":"string","maxLength":64},"minItems":1,"maxItems":32},"province":{"type":"integer","minimum":1,"maximum":100000},
+                "guns":{"type":"array","items":{"type":"string","maxLength":64},"minItems":1,"maxItems":32},"army":{"type":"string","maxLength":128},
                 "request_id":{"type":"string"},"lease_token":{"type":"string"}},
                 "required":["action","request_id","lease_token"],"additionalProperties":false}}),
     ]
@@ -1102,10 +1430,55 @@ mod tests {
             state: Some(0x5000),
             tactics: vec![("blitz".into(), 9000), ("ambush".into(), 9100)],
             general: Some(0x7000),
+            divisions: vec![("a:1".into(), 0x6000), ("a:2".into(), 0x6100)],
+            guns: vec![("g:1".into(), 0x8000)],
+            army: Some((0x8800, "Army A".into())),
+            none_tactic: None,
         }
     }
     fn a(v: Value) -> Map<String, Value> {
         v.as_object().unwrap().clone()
+    }
+
+    /// live J3 (10 Dec): the country's tactic could not go back to "none" (the game's null tactic was not in the list),
+    /// and a general's tactic was posted where the game's own rule refuses it (a general chooses once; none is no choice)
+    #[test]
+    fn the_null_tactic_clears_the_country_and_a_general_chooses_once() {
+        let c = ActCtx {
+            tactics: vec![
+                ("blitz".into(), 9000),
+                ("ambush".into(), 9100),
+                ("nullT".into(), 9200),
+            ],
+            none_tactic: Some("nullT".into()),
+            ..actx()
+        };
+        let none = |_: &Ask| None;
+        let back = ask(&a(json!({"action":"tactic","tactic":"nullT"})), &c, &none).unwrap();
+        assert_eq!(
+            (back.objs.clone(), back.want.clone()),
+            (vec![9200], json!("nullT"))
+        );
+        let g = ask(
+            &a(json!({"action":"general_tactic","general":"Rommel","tactic":"nullT"})),
+            &c,
+            &none,
+        );
+        assert_eq!(g.unwrap_err().code, "invalid_arguments");
+        let chosen = |_: &Ask| Some(json!("ambush"));
+        let g = ask(
+            &a(json!({"action":"general_tactic","general":"Rommel","tactic":"blitz"})),
+            &c,
+            &chosen,
+        );
+        assert_eq!(g.unwrap_err().code, "action_disabled");
+        let unset = |_: &Ask| Some(json!("nullT"));
+        assert!(ask(
+            &a(json!({"action":"general_tactic","general":"Rommel","tactic":"blitz"})),
+            &c,
+            &unset
+        )
+        .is_ok());
     }
 
     #[test]
@@ -1118,8 +1491,8 @@ mod tests {
         )
         .unwrap();
         assert_eq!(
-            (s.op, s.obj, s.vals.clone(), s.want.clone()),
-            ("typed_land.scorched", 0x5000, vec![1], json!(1))
+            (s.op, s.objs.clone(), s.vals.clone(), s.want.clone()),
+            ("typed_land.scorched", vec![0x5000], vec![1], json!(1))
         );
         let t = ask(
             &a(json!({"action":"tactic","tactic":"ambush"})),
@@ -1128,8 +1501,8 @@ mod tests {
         )
         .unwrap();
         assert_eq!(
-            (t.op, t.obj, t.want.clone()),
-            ("typed_land.tactic", 9100, json!("ambush"))
+            (t.op, t.objs.clone(), t.want.clone()),
+            ("typed_land.tactic", vec![9100], json!("ambush"))
         );
         let g = ask(
             &a(json!({"action":"general_tactic","general":"Rommel","tactic":"blitz"})),
@@ -1138,8 +1511,8 @@ mod tests {
         )
         .unwrap();
         assert_eq!(
-            (g.op, g.obj, g.obj2),
-            ("typed_land.leader_tactic", 0x7000, Some(9000))
+            (g.op, g.objs.clone(), g.obj2),
+            ("typed_land.leader_tactic", vec![0x7000], Some(9000))
         );
         assert_eq!(
             ask(
@@ -1191,6 +1564,167 @@ mod tests {
             .unwrap_err()
             .code,
             "nothing_to_change"
+        );
+    }
+
+    #[test]
+    fn a_redeployment_names_own_divisions_and_a_province_and_reads_their_march() {
+        let none = |_: &Ask| None;
+        let r = ask(
+            &a(json!({"action":"redeploy","divisions":["a:1","a:2"],"province":3000})),
+            &actx(),
+            &none,
+        )
+        .unwrap();
+        assert_eq!(
+            (r.op, r.objs.clone(), r.ids.clone(), r.vals.clone()),
+            (
+                "typed_land.redeploy",
+                vec![0x6000, 0x6100],
+                vec!["a:1".to_string(), "a:2".to_string()],
+                vec![3000, 0, 2]
+            )
+        );
+        assert_eq!(
+            ask(
+                &a(json!({"action":"redeploy","divisions":["a:1"]})),
+                &actx(),
+                &none
+            )
+            .unwrap_err()
+            .code,
+            "invalid_arguments"
+        );
+        let nodiv = ActCtx {
+            divisions: vec![],
+            ..actx()
+        };
+        assert_eq!(
+            ask(
+                &a(json!({"action":"redeploy","province":3000})),
+                &nodiv,
+                &none
+            )
+            .unwrap_err()
+            .code,
+            "invalid_arguments"
+        );
+        let ids = r.ids.clone();
+        let at: BTreeMap<String, Option<i32>> =
+            [("a:1".to_string(), Some(10)), ("a:2".to_string(), None)].into();
+        let heading: BTreeMap<String, i32> =
+            [("a:1".to_string(), 3000), ("a:2".to_string(), 0)].into();
+        let mut ends: BTreeMap<String, i32> = BTreeMap::new();
+        let v = redeploy_value(&ids, 3000, &at, &heading, &ends);
+        assert_eq!(v[1]["moving_to"], Value::Null, "{v}");
+        ends.insert("a:2".into(), 3000);
+        assert_eq!(
+            redeploy_value(&ids, 3000, &at, &heading, &ends),
+            json!(3000)
+        );
+        let arrived: BTreeMap<String, Option<i32>> = [
+            ("a:1".to_string(), Some(3000)),
+            ("a:2".to_string(), Some(3000)),
+        ]
+        .into();
+        assert_eq!(
+            redeploy_value(&ids, 3000, &arrived, &BTreeMap::new(), &BTreeMap::new()),
+            json!(3000)
+        );
+        let same = |_: &Ask| Some(json!(3000));
+        assert_eq!(
+            ask(
+                &a(json!({"action":"redeploy","divisions":["a:1","a:2"],"province":3000})),
+                &actx(),
+                &same
+            )
+            .unwrap_err()
+            .code,
+            "nothing_to_change"
+        );
+    }
+
+    #[test]
+    fn an_ability_counts_as_started_only_when_a_new_entry_appears() {
+        let before = vec![(0xa1, 0x10)];
+        assert_eq!(abilities_started(&before, &before, &[0x20]), None);
+        let after = vec![(0xa1, 0x10), (0xa2, 0x20)];
+        assert_eq!(
+            abilities_started(&before, &after, &[0x20]).unwrap()["naming_the_leaders"],
+            json!(1)
+        );
+        let other = vec![(0xa1, 0x10), (0xa2, 0x99)];
+        assert_eq!(
+            abilities_started(&before, &other, &[0x20]).unwrap()["started"],
+            json!(1)
+        );
+        assert_eq!(abilities_started(&before, &other, &[0x20, 0x30]), None);
+    }
+
+    #[test]
+    fn railway_guns_move_and_join_an_army_read_back_per_gun() {
+        let none = |_: &Ask| None;
+        let o = ask(
+            &a(json!({"action":"railway_gun_order","guns":["g:1"],"province":700})),
+            &actx(),
+            &none,
+        )
+        .unwrap();
+        assert_eq!(
+            (o.op, o.objs.clone(), o.vals.clone(), o.want.clone()),
+            (
+                "typed_land.railgun_order",
+                vec![0x8000],
+                vec![700],
+                json!(700)
+            )
+        );
+        let s = ask(
+            &a(json!({"action":"railway_gun_assign","guns":["g:1"],"army":"Army A"})),
+            &actx(),
+            &none,
+        )
+        .unwrap();
+        assert_eq!(
+            (s.op, s.obj2, s.want.clone()),
+            ("typed_land.railgun_assign", Some(0x8800), json!("Army A"))
+        );
+        let noguns = ActCtx {
+            guns: vec![],
+            ..actx()
+        };
+        assert_eq!(
+            ask(
+                &a(json!({"action":"railway_gun_order","province":700})),
+                &noguns,
+                &none
+            )
+            .unwrap_err()
+            .code,
+            "invalid_arguments"
+        );
+        let ids = vec!["g:1".to_string()];
+        let mut rows: BTreeMap<String, Value> = [(
+            "g:1".to_string(),
+            json!({"gun":"g:1","stands":5,"moving_to":null,"army":null}),
+        )]
+        .into();
+        assert_eq!(
+            railgun_value(&ids, &json!(700), &rows)[0]["stands"],
+            json!(5)
+        );
+        rows.insert(
+            "g:1".into(),
+            json!({"gun":"g:1","stands":5,"moving_to":700,"army":"Army A"}),
+        );
+        assert_eq!(railgun_value(&ids, &json!(700), &rows), json!(700));
+        assert_eq!(
+            railgun_value(&ids, &json!("Army A"), &rows),
+            json!("Army A")
+        );
+        assert_eq!(
+            railgun_value(&ids, &json!("Army B"), &rows)[0]["army"],
+            json!("Army A")
         );
     }
 

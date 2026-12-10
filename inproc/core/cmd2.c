@@ -708,6 +708,35 @@ const cmd_spec CMD2_SPECS[] = {
       {"level", 0x40, FK_I32, 0, 0x6b, 1, 1}, {"mode", 0x44, FK_U8, 0, 0x8d, 2, 0, 1}},
      OBJ2_NONE, 0, AUTH_TAG_PTR, "8CCountry"},
     /* ---- seat T3 */
+    /* seat T3, 10 Dec: strategic redeployment (the unit card's redeploy mode, then a right click on a province), read from
+     * 1.20.1.0. CStrategicRedeploymentCommand 13753 (0x48; factory 0x100b418d0, vtable 0x1035281d8) holds a unit action
+     * at +0x28 (type 0x364a): the division's handle +0x34 (0x289d), the destination province +0x3c (0x2840), a flag byte
+     * +0x40 (0x29f1; factory 1) and a kind +0x44 (0x37bc, written only when not 1; factory 1). The province helper
+     * 0x100b44730 in redeploy mode builds it through the action's constructor 0x100b2e150 (unit reference, the clicked
+     * province's id, flag 0, kind 2) once per selected division and posts it; so does this row (vals: province, 0, 2).
+     * Execution 0x100b2e410 resolves the handle and starts the redeployment; "can do" is the action's own check
+     * (0x100b2e750, the path); auth: the action's resolver, the division's owner, the sender controls it (AUTH_ACTION,
+     * the move command's shape). The command's serializer only forwards to the action's (read through that jump). */
+    {"typed_land", "typed_land.redeploy", "CStrategicRedeploymentCommand", 0x48, BUILD_FIELDS, CTOR_NONE, 0, 0x28, "5CUnit", 4,
+     {{"unit", 0x34, FK_REF, 0, 0x289d, 0}, {"province", 0x3c, FK_I32, 0, 0x2840, 0, 1}, {"flag", 0x40, FK_U8, 0, 0x29f1, 1, 2},
+      {"kind", 0x44, FK_I32, 0, 0x37bc, 1, 3}},
+     OBJ2_NONE, 0, AUTH_ACTION},
+    /* seat T3, 10 Dec: railway guns, read from 1.20.1.0. A railway gun is a CUnit (RTTI 11CRailwayGun).
+     * railgun_order: CRailwayGunManualOrderCommand (0x48; factory 0x10098ed70, vtable 0x10351c798): the guns as a
+     *   CPdxArray of handles +0x28 count +0x34 (0x4d14), the target province +0x40 (0x2840; the factory leaves it
+     *   unwritten). Execution 0x10098d6b0: the province by id, then each gun's move virtual (slot 0x28) to it, as a
+     *   right click with the guns selected. Auth 0x10098da30: every gun resolves (0x10098ec70, cast to CRailwayGun) and
+     *   its owner is the sender. ONE command for all the guns.
+     * railgun_assign: CAssignRailwayGunToOrdersGroup (0x48; 0x10098ec00): the guns +0x28 count +0x34 (0x4d14), the
+     *   army's handle +0x40 (0x289d). Execution 0x10098c980: each gun not yet assigned (gun +0x420 empty) is given the
+     *   army (gun +0x420 = the army's railway-gun list, its owner +0x418) and added to that list (army reference
+     *   +0x18). The serializer writes the army first and takes both fields as arguments (read by the fields' ids). */
+    {"typed_land", "typed_land.railgun_order", "CRailwayGunManualOrderCommand", 0x48, BUILD_FIELDS, CTOR_NONE, 1, 0x28,
+     "11CRailwayGun", 2, {{"guns", 0x28, FK_REF_ARRAY, 0x34, 0x4d14, 0}, {"province", 0x40, FK_I32, 0, 0x2840, 0, 1, -1}},
+     OBJ2_NONE, 1},
+    {"typed_land", "typed_land.railgun_assign", "CAssignRailwayGunToOrdersGroup", 0x48, BUILD_FIELDS, CTOR_NONE, 1, 0x28,
+     "11CRailwayGun", 2, {{"guns", 0x28, FK_REF_ARRAY, 0x34, 0x4d14, 0}, {"army", 0x40, FK_REF, 0, 0x289d, 0}},
+     OBJ2_ORDERS_GROUP, 1},
     /* typed_land (seat T3, 10 Dec; 1.20.1.0 static analysis): land specials, one family so one scenario turns them on.
      * scorched: CSetScorchedStateCommand (0x38; factory 1.20.1 0x10022fba0): tag +0x24 (0x289a), the state by POINTER +0x28
      *   (written by its id +0x40 as 0x1b7), on/off +0x30 (0x2bdf; the factory's 0). "Can do": the state controlled by the
@@ -1663,10 +1692,32 @@ int scan_cmd_type(const scan_image *im, const post_layout *pl, const stage2_comm
     }
     if (o->conf & C_SLOTS) {
         int all = 1;
-        for (int i = 0; i < s->nf; i++) {
+        /* seat T3, 10 Dec: a serializer that only forwards to an embedded object's (push rbp; mov rbp, rsp; add rdi, B;
+         * pop rbp; jmp D: the strategic redeployment's unit action at +0x28) is read at its target, each field's offset
+         * taken relative to that object; a field before it cannot be there */
+        uint64_t wf = o->write_fn; uint32_t base = 0, tc[4];
+        const uint8_t *tb = scan_ptr(im, wf, 14);
+        if (tb && cmd_pmatch(tb, 14, "55 48 89 e5 48 83 c7 B 5d e9 D", tc, 4)) { base = tc[0]; wf = wf + 14 + (int64_t)(int32_t)tc[1]; }
+        /* seat T3, 10 Dec: a serializer that hands two fields to a writer as arguments (mov rax, rsi; mov rsi, [rdi + A];
+         * lea rdx, [rdi + B]; mov rdi, rax; pop rbp; jmp D: the railway-gun assignment): each field is proven by its offset
+         * among those two and its id written by the target */
+        uint32_t fa = 0, fb = 0; int args2 = 0;
+        const uint8_t *ab = scan_ptr(im, o->write_fn, 24);
+        if (ab && cmd_pmatch(ab, 24, "55 48 89 e5 48 89 f0 48 8b 77 B 48 8d 57 B 48 89 c7 5d e9 D", tc, 4)) {
+            fa = tc[0]; fb = tc[1]; args2 = 1; wf = o->write_fn + 24 + (int64_t)(int32_t)tc[2];
+        }
+        for (int i = 0; i < s->nf && args2; i++) {
+            const uint8_t *wb = scan_ptr(im, wf, 0x100);
+            int seen = 0;
+            for (size_t k = 0; wb && k + 5 <= 0x100 && !seen; k++) seen = wb[k] == 0xbe && rd32(wb + k + 1) == s->f[i].field_id;
+            if (!seen || (s->f[i].off != fa && s->f[i].off != fb)) all = 0;
+        }
+        for (int i = 0; i < s->nf && !args2; i++) {
+            if (s->f[i].off < base) { all = 0; break; }
+            uint16_t fo = (uint16_t)(s->f[i].off - base), fc = s->f[i].count_off ? (uint16_t)(s->f[i].count_off - base) : 0;
             int ok1 = (s->f[i].kind == FK_REF_ARRAY || s->f[i].kind == FK_I32_ARRAY)
-                          ? serial_has2(im, o->write_fn, s->f[i].field_id, s->f[i].count_off, s->f[i].off)
-                          : serial_has2(im, o->write_fn, s->f[i].field_id, s->f[i].off, s->f[i].count_off);
+                          ? serial_has2(im, wf, s->f[i].field_id, fc, fo)
+                          : serial_has2(im, wf, s->f[i].field_id, fo, fc);
             /* engineer 84: a scalar with count_off set lives inside an embedded object the serializer writes by that
              * object's address (an STraitId +0x28 holding its token at +0x30) */
             if (!ok1) all = 0;
@@ -2282,6 +2333,10 @@ int scan_stage2(const scan_image *im, const post_layout *pl, uint64_t gs_global,
         if (tc && (tc->conf & C_FACTORY)) { scan_q(im, tc->vtable + 0x58, &te); scan_q(im, tc->vtable + pl->auth_slot + 0x18, &tr); } /* the reader: auth + 0x18 (0xb8 on 1.20.1, 0xc0 on 1.20.2) */
         if (lt && (lt->conf & C_FACTORY)) scan_q(im, lt->vtable + 0x58, &le);
         scan_land_facts(im, se, te, le, tr, &t->land);
+        const cmd_type *ab = stage2_find(t, "ability.trigger");
+        uint64_t ae = 0;
+        if (ab && (ab->conf & C_FACTORY)) scan_q(im, ab->vtable + 0x58, &ae);
+        scan_land_abilities(im, ae, &t->land);
     }
     /* ---- seat T2 */
     { /* seat T2, 10 Dec: the typed_navair family's read-backs, each from its own command's execution (core/navair.c) */

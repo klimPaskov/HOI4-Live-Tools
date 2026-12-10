@@ -163,6 +163,17 @@ S2_ON=96  # F93: orders2.invasion_source
 S2_ON=$((S2_ON + 8))
 S2N+=(on:raids.risk=1 on:raids.auto_launch=1 on:raids.auto_complete=1 type:raids.risk=16602 type:raids.auto_launch=19526 type:raids.auto_complete=19195 raids_ok=1 raids_inst=0x38004000340030 raids_prio=0x60 typed_rb:typed.cohesion=0x401a0 typed_rb:typed.line_convert=0x100ec crews=0x2b402a8 on:typed.cohesion=1 on:typed.line_convert=1 on:typed.fleet_home=1 on:typed.raid_priority=1 on:typed.ground_crews=1 type:typed.cohesion=12189 type:typed.line_convert=14301 type:typed.fleet_home=16738 type:typed.raid_priority=16737 type:typed.ground_crews=14785)
 # ---- seat T3
+# (seat T3, 10 Dec: typed_land.redeploy = CStrategicRedeploymentCommand (0x48: its unit action +0x28 with the division's
+#  handle +0x34, the province +0x3c, flag +0x40, kind +0x44; the serializer read through its forwarding jump);
+#  typed_land.railgun_order / railgun_assign = CRailwayGunManualOrderCommand / CAssignRailwayGunToOrdersGroup (0x48: the
+#  guns +0x28 count +0x34, the province +0x40 / the army's handle +0x40; the assignment's serializer takes both as
+#  arguments); the running abilities: the country's list +0x1318 / count +0x1324, entries 0x58 (from the trigger's
+#  execution through its per-leader start); +3 rows)
+S2_ON=$((S2_ON + 3))
+S2N+=(on:typed_land.redeploy=1 type:typed_land.redeploy=13753 conf:typed_land.redeploy=0x7f
+     on:typed_land.railgun_order=1 type:typed_land.railgun_order=19872 on:typed_land.railgun_assign=1 type:typed_land.railgun_assign=19870)
+S2_1194+=(land_abilities=0x13241318 land_null=0x103717d20)  # the null tactic at the database - 8 as on 1.20
+S2_120+=(land_abilities=0x13241318 land_null=0x10371cea0)
 # (seat T3, 10 Dec: typed_land = CSetScorchedStateCommand (0x38: tag +0x24, the state by pointer +0x28, on +0x30),
 #  CSetPreferredTacticCommand (0x30: tag +0x24 as 0x2a02, the tactic by pointer +0x28), CSetArmyLeaderPreferredTacticCommand
 #  (0x38: leader +0x24, tactic +0x30); read-backs: the country's scorched list +0x1338/+0x1344, its tactic +0x1330, a
