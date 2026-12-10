@@ -43,6 +43,7 @@ pub mod save_edit;
 pub mod screenshot;
 pub(crate) mod script;
 pub mod session_mode;
+pub mod sim;
 pub mod spectator;
 mod target_node;
 pub mod tech_tree;

@@ -367,8 +367,11 @@ def _logistic(data, u, equipment, pct):
             "fuel_factor": own.get("fuel_consumption_factor", 0.0) + pct.get("fuel_consumption_factor", 0.0)}
 
 
-def division(data, battalions, support, equipment, mods):
-    """The division view's rows for a template: battalions [unit, ...] (repeats count), support [unit, ...]."""
+def division(data, battalions, support, equipment, mods, weights=None):
+    """The division view's rows for a template: battalions [unit, ...] (repeats count), support [unit, ...].
+    weights: (armour, piercing) share of the best battalion against the mean, from the defines
+    NMilitary.ARMOR_VS_AVERAGE / PEN_VS_AVERAGE (see `weights_of`); None keeps this calculator's historic 0.3/0.4
+    (the parity oracle of hoi4_sim op=division)."""
     rows = [battalion(data, b, equipment, mods) for b in list(battalions) + list(support)]
     if not rows:
         return {}
@@ -378,9 +381,10 @@ def division(data, battalions, support, equipment, mods):
     out["organisation"] = round(sum(r["max_organisation"] for r in rows) / len(rows), 1)
     out["width"] = round(sum(r["width"] for r in rows), 1)
     arm = [r["armor_value"] for r in (line or rows)]
-    out["armor"] = round(0.3 * max(arm) + 0.7 * sum(arm) / len(arm), 1)
+    aw, pw = weights if weights else (0.3, 0.4)
+    out["armor"] = round(aw * max(arm) + (1 - aw) * sum(arm) / len(arm), 1)
     prc = [r["ap_attack"] for r in rows]
-    out["piercing"] = round(0.4 * max(prc) + 0.6 * sum(prc) / len(prc), 1)
+    out["piercing"] = round(pw * max(prc) + (1 - pw) * sum(prc) / len(prc), 1)
     hard = [r["hardness"] for r in (line or rows)]
     out["hardness"] = round(sum(hard) / len(hard), 3)
     # logistics: the division moves at its slowest sub-unit, except those marked affects_speed = no (most support
@@ -391,6 +395,25 @@ def division(data, battalions, support, equipment, mods):
     out["supply"] = round(sum(r["supply"] for r in rows) * max(0.0, 1 + sum(r["supply_factor"] for r in rows)), 3)
     out["fuel"] = round(sum(r["fuel"] for r in rows) * max(0.0, 1 + sum(r.get("fuel_factor", 0.0) for r in rows)), 3)
     return out
+
+
+def weights_of(game):
+    """(ARMOR_VS_AVERAGE, PEN_VS_AVERAGE) from the loaded defines, or None when either is missing."""
+    from . import derive
+    a, p = derive.define(game, "ARMOR_VS_AVERAGE"), derive.define(game, "PEN_VS_AVERAGE")
+    return (a, p) if isinstance(a, float) and isinstance(p, float) else None
+
+
+def pierce_tier(piercing, armour, thresholds, values):
+    """The damage share an attack keeps against armour: NMilitary.PIERCING_THRESHOLDS (descending ratios of
+    piercing to armour) and PIERCING_THRESHOLD_DAMAGE_VALUES; armour 0 always takes full damage."""
+    if armour <= 0:
+        return 1.0
+    ratio = piercing / armour
+    for t, v in zip(thresholds, values):
+        if ratio >= t:
+            return v
+    return values[-1] if values else 1.0
 
 
 def parse_counts(text):

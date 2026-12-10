@@ -482,6 +482,18 @@ def strategize(args, runner=None):
         if code != 0:
             log("computed decisions failed (the strategist plans from the playbook and the facts): %s" % out[-500:])
 
+    # 1b''. the battle model gate: the template choice must have been checked by hoi4_sim (scripts/strategist/
+    # sim_consult.py, run inside computed.py; RUN/sim/template_<role>.json). Not consulted: no plan.
+    if not runner.dry:
+        sys.path.insert(0, HERE)
+        import sim_consult
+        if sim_consult.gate(run_dir) and args.game:  # a resumed run whose computed step predates the model
+            runner.run([sys.executable, os.path.join(HERE, "sim_consult.py"), "--run", run_dir, "--game", args.game])
+        why = sim_consult.gate(run_dir)
+        report["steps"].append({"step": "sim_gate", "exit": 1 if why else 0, "reason": why})
+        if why:
+            return finish(run_dir, report, why, started)
+
     # Reuse a reviewed plan made for the same request: the gates decide whether it still holds on this install.
     reused = None
     if start_at == "dossier" and not getattr(args, "no_reuse", False) and not runner.dry \

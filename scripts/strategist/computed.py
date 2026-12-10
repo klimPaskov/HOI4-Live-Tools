@@ -377,8 +377,15 @@ def main(argv=None):
         data["claims"] = compare(json.load(open(claims_path, encoding="utf-8")), data)
     with open(os.path.join(a.run, "computed.json"), "w", encoding="utf-8") as fh:
         json.dump(data, fh, indent=1, default=lambda o: sorted(o) if isinstance(o, set) else str(o))
+    # the battle model checks the template choice (RUN/sim/template_<role>.json; strategize refuses to plan without it)
+    sys.path.insert(0, HERE)
+    import sim_consult
+    try:
+        sim_lines = sim_consult.lines(sim_consult.consult(a.run, game_dir))
+    except Exception as e:  # noqa: BLE001 - the strategize gate names the failure
+        sim_lines = ["- [S] battle model NOT consulted: %s: %s" % (type(e).__name__, e)]
     with open(os.path.join(a.run, "computed.md"), "w", encoding="utf-8") as fh:
-        fh.write("\n".join(lines(data, "")) + "\n")
+        fh.write("\n".join(lines(data, "") + sim_lines) + "\n")
     print(os.path.join(a.run, "computed.md"))
     return 0
 

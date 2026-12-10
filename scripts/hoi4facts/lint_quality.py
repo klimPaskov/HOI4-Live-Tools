@@ -28,7 +28,7 @@ MEDIUM_SHARE = 0.5   # share of the armoured divisions that carry medium or heav
 SEATS = (("research_production", 5, "theorist"), ("military_staff", 0, "army chief"),
          ("military_staff", 3, "high command"), ("military_staff", 4, "high command"),
          ("military_staff", 5, "high command"))
-RULES = ("force.template_floor", "force.staff", "force.exercise", "force.firepower", "force.regular", "force.idle_xp",
+RULES = ("force.template_floor", "force.staff", "force.exercise", "force.firepower", "force.piercing", "force.regular", "force.idle_xp",
          "force.idle_pp", "force.staff_domain", "force.cas_generation", "force.air_range")
 HEAVY = ("medium_armor", "heavy_armor", "modern_armor", "super_heavy_armor")
 

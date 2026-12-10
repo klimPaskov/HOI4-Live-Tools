@@ -311,6 +311,10 @@ fn tools(commands: Option<&dyn Commands>) -> Value {
         .as_array_mut()
         .unwrap()
         .push(crate::save_edit::tool());
+    value["tools"]
+        .as_array_mut()
+        .unwrap()
+        .push(crate::sim::tool());
     // analytics-1209 patch A: the analytics reads, only when the runtime was given the interpreter
     if let Some(extra) = crate::analytics_bridge::tool_list() {
         if let Some(list) = value["tools"].as_array_mut() {
@@ -353,6 +357,12 @@ impl crate::testplan::Host for TestHost<'_> {
     fn run_dir(&self) -> Option<std::path::PathBuf> {
         let plan = self.commands?.plan_path()?;
         plan.parent().map(std::path::Path::to_path_buf)
+    }
+    fn campaign(&self) -> bool {
+        self.commands.is_some_and(|c| {
+            crate::session_mode::of(c.plan_path().as_deref()).kind
+                == crate::session_mode::Kind::Campaign
+        })
     }
 }
 /// Bounded whole-snapshot replacement for read-only construction tools, the same
@@ -1965,6 +1975,13 @@ impl Server {
                     object,
                 )
             }
+            crate::sim::TOOL => crate::sim::call(
+                &TestHost {
+                    server: self,
+                    commands,
+                },
+                object,
+            ),
             _ if commands.is_some_and(|c| c.supports(name)) => {
                 let process = self.process.as_ref().ok_or_else(|| {
                     Error::new("capability_unavailable", "Owned process required for input")
