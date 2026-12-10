@@ -2800,6 +2800,35 @@ fn select_rows(
         Vec::new()
     })
 }
+/// The shown list row of one own division, made ready the way a player does it (seat G, 10 Dec:
+/// one unit in a stack as a target of the generic route): its army's card opens the division
+/// list and the list is scrolled to its row. Returns the army's name and the row. A division in
+/// no army is refused (the game shows no list row for it): `invalid_target`.
+pub(super) fn division_row_ready(
+    process: &dyn Process,
+    keys: &dyn GameInput,
+    id: &str,
+) -> Result<(String, Rect)> {
+    let army = read(process, |r, i| division_army_names(r, i, &[id.to_string()]))?
+        .remove(id)
+        .flatten()
+        .ok_or_else(|| {
+            Error::new(
+                "invalid_target",
+                format!("Division {id} is not an own division in an army (ids as hoi4_armies lists them)"),
+            )
+        })?;
+    clear_notices(process, keys)?;
+    select_army(process, keys, &army)?;
+    let row = division_row_scrolled(process, keys, id)?;
+    Ok((army, row))
+}
+
+/// The division ids selected now (None when the selection holds no divisions).
+pub(super) fn selected_now(process: &dyn Process) -> Result<Option<Vec<String>>> {
+    read(process, selected_divisions)
+}
+
 /// Move the chosen divisions of `army` into `into` (an own army) or, without it, into one
 /// new army, one division at a time with the game's controls: the army's card opens its
 /// division list, a click on a division's row selects that division alone, then the new-army

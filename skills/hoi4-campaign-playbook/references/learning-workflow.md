@@ -20,12 +20,17 @@ first: it is faster and checked. This route only does what a player can do in th
    (`{"action": "key", "key": "<shortcut>"}`). The answer's `changed.windows_opened` names it.
 3. **Read it.** `hoi4_ui_inspect {"window": "<id>"}`. Each widget has an `id`, `kind`, `enabled`,
    `text` and `script` (tooltip, the mod's effect, what it spends, whether it can be undone).
+   A list row or grid entry (`at_from: "children"`) is clicked by its id like a button.
+   If the window is open on screen but not in the answer (a mod's own window manager, a menu a
+   right click opened): `hoi4_ui_inspect {"probe": true, "names": ["<window name from search>"],
+   "save": true}` finds it and keeps the way to it; from then on the ordinary reading has it.
 4. **Pick the read that will prove it.** A typed read that shows the result
    (`hoi4_country_status`, `hoi4_states`, `hoi4_decisions_list`, `hoi4_armies`, ...) or
    `hoi4_ui_inspect` itself (a window opens, a text changes). Choose one value: its dotted `path`.
 5. **Do one input with the proof.** `hoi4_ui_act` with `widget` (or `target` for the map:
    `{"province": N}`, `{"state": N}`, `{"strategic_region": N}`, `{"air_base": STATE}`,
-   `unit: true` for the unit counter there), the `action` (click, right_click, shift_click,
+   `unit: true` for the unit counter there; `{"division": "<id from hoi4_armies>"}` selects one
+   division of a stack alone), the `action` (click, right_click, shift_click,
    ctrl_click, hover, drag with `drag_to`, key, type with `text`) and
    `verify: {"tool": ..., "args": {...}, "path": ..., "expect" | "contains" | "direction": ...}`.
    - `receipt.status` **Verified**: it worked. Go to 6.
