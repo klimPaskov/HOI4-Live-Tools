@@ -33,7 +33,7 @@ import sys
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
 from hoi4_live.play.reconcile import (  # noqa: E402,F401 - the logic lives in the product
-    SELECTOR, expand_wing_selectors, first_block, live_names, norm, reconcile, references, run)
+    SELECTOR, expand_wing_selectors, first_block, live_names, norm, reconcile, references, run, stored_reads)
 
 
 class Caller:
@@ -60,14 +60,19 @@ class Caller:
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("--run", required=True)
-    ap.add_argument("--call-cmd", required=True)
+    src = ap.add_mutually_exclusive_group(required=True)
+    src.add_argument("--call-cmd", help="a command that runs one read tool against the live game")
+    src.add_argument("--reads", help="answer every read from a stored snapshot's reads folder (<tool>.json, "
+                                     "as collect_start_snapshot writes them)")
     ap.add_argument("--dry-run", action="store_true", help="report only; do not patch plan.json")
     ap.add_argument("--snapshot", help="a stored start snapshot (collect_start_snapshot.py): cut the plan to its date")
     ap.add_argument("--cut", action="store_true", help="cut the plan to the game's date from live reads when no "
                                                        "--snapshot is given")
     args = ap.parse_args(argv)
     try:
-        report = run(os.path.abspath(args.run), Caller(args.call_cmd), dry_run=args.dry_run,
+        reads = args.reads
+        call = stored_reads(os.path.abspath(reads)) if reads else Caller(args.call_cmd)
+        report = run(os.path.abspath(args.run), call, dry_run=args.dry_run,
                      snapshot=args.snapshot, cut=True if (args.cut or args.snapshot) else None)
     except (RuntimeError, ValueError, OSError, subprocess.TimeoutExpired) as e:
         print(json.dumps({"ok": False, "error": str(e)}))
