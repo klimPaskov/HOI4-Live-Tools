@@ -258,7 +258,7 @@ def main(argv=None):
         print("accepted: %d rows, %d bound to ids; %d values agree, %d disagree, %d accepted but not resolved" % (
             cmp_["accepted_rows"], cmp_["accepted_rows_bound"], len(cmp_["agree"]), len(cmp_["disagree"]),
             len(cmp_["unresolved"])))
-    return 0 if counts.get("pinned", 0) == len(results) else 2
+    return 0 if counts.get("pinned", 0) + counts.get("not_applicable", 0) == len(results) else 2
 
 
 def report(doc, results, tools, cmp_):
