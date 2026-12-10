@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- The monitor's escalation stream tells an own state held by the enemy the game day it is seen, first among the
+  escalations of that read; the others follow by severity. Before, the packet waited for the issue's 7-day deadline
+  and queued behind older issues. It is sent again only when its facts change (who holds the state, how many own
+  states are lost, its severity), never by the calendar. Each lost state gets its own escalation; before, a second
+  state lost within two weeks of the first got none.
 - `hoi4_launch` refuses to start (or restart) the game, on every OS, when the user folder the game would use (a
   `-userdir=` launch argument, else `gameDataPath` in `launcher-settings.json`) is not the one the server reads.
   `allow_user_dir_mismatch` launches anyway.
