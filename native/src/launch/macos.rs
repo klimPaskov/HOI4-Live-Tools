@@ -10233,8 +10233,28 @@ impl MacClock {
                 // review 1210 S1-2: the in-process post's instant (an unchanged plan right after it is not yet a verdict)
                 let ip_posted: std::cell::Cell<Option<std::time::Instant>> =
                     std::cell::Cell::new(None);
+                // live F66 (-zq): the game's Assign moves a division of an army outside the order's group into the
+                // group's least-loaded army (0x1009329a0 -> 0x100959f10), as the UI's assign does: said, not refused
+                let named: Vec<String> = assign
+                    .and_then(|a| a["divisions"].as_array())
+                    .map(|a| {
+                        a.iter()
+                            .filter_map(|d| d.as_str().map(str::to_string))
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                let armies_before = if named.is_empty() {
+                    None
+                } else {
+                    ui::read(process, |r, i| armies::division_army_names(r, i, &named)).ok()
+                };
                 let settle_read = || {
                     let counts = ui::read(process, |r, i| armies::order_divisions(r, i, army))?;
+                    let army_changed = armies_before.as_ref().and_then(|b| {
+                        ui::read(process, |r, i| armies::division_army_names(r, i, &named))
+                            .ok()
+                            .map(|a| armies::army_changes(b, &a))
+                    });
                     let now = ui::read(process, |r, i| armies::order_division_set(r, i, army))?;
                     let want = expected.borrow();
                     let early = ip_posted
@@ -10244,7 +10264,7 @@ impl MacClock {
                     let detail = json!({"army":army,
                         "divisions_per_order":serde_json::to_value(&counts).unwrap_or_default(),
                         "wanted":want.iter().map(|(o, s)| (o.to_string(), s.len())).collect::<BTreeMap<_, _>>(),
-                        "short":short,"in_process":report.borrow().clone()});
+                        "short":short,"in_process":report.borrow().clone(),"army_changed":army_changed});
                     Ok(match verdict {
                         _ if retry => journal::Outcome::Diverged(detail),
                         Some(v) => v.outcome(detail),
