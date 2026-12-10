@@ -43,6 +43,10 @@
 //!   the order, a MOVE back when outside its states), as the game does (the standing order that
 //!   walked strikes back, F58 / D15b). LIVE: zre1 issue_outcomes H 60788932 / 60788939 / 60788957
 //!   (Armee Pommern's 0f and 04, sent onto 3258/3340, walked back by order 67 each day).
+//!   A standing FRONT of the recorded roster does the same over the states its divisions stand
+//!   in at the read (F87). LIVE: zso1 issue_outcomes H+176 / H+195 (Armee Pommern's 0c and 04,
+//!   sent onto 9388 and 3340 with unassign_first, walked back by its front order 66,
+//!   armies_start.json: Pommern's only plan row is front 66); zso3 the same, ten recalls.
 //! - A STATE FLIPS when the divisions of ours standing in it are at least `flip_ratio` times the
 //!   enemy's for `flip_hours` (an empty state: any of ours for `flip_hours`), or by a scripted
 //!   flip at its hour (`script`). A flipped state is ours with no enemy; a scripted loss sets
@@ -58,6 +62,12 @@
 //!   days, then taken). The rest: NO LIVE RECORD YET.
 //! - An order naming a division the game does not have is refused `unknown_division`: NO LIVE
 //!   RECORD YET (zre3b: the save's missing divisions were refused army_unknown, F76).
+//! - REACH (`hoi4_reach {state_id}`): per army, the divisions with a land route into the state
+//!   over provinces of states we control (an enemy-held state is never crossed), `land_route`
+//!   false when none. LIVE: w18b w23l3 day/w23l3_reach_61.json (Armee Nord land_route false, its
+//!   path crossing POL-held provinces; the others true with all their division ids). Without it
+//!   the executor fell back to the divisions standing beside the group, and a held group behind
+//!   an own state was reached by no one (m4_a).
 //! - Orders of other tools change nothing here (they are answered as the replay answers them).
 //! - WAKES: the alarms in `gave_up` after each tick go through the run loop's own admission
 //!   (`plan_run::deliver_wakes`); `delivered` holds what the player was sent.
@@ -72,8 +82,8 @@
 //! front_target_own and plan_parent_unknown; flip_ratio and flip_hours; event refusals;
 //! research slots, production lines and their alert, political power gain; unknown_division.
 //!
-//! Not modelled: enemy movement, battles (casualties, organisation), supply, reach reads
-//! (`hoi4_reach` stays the recorded one), the air, the navy.
+//! Not modelled: enemy movement, battles (casualties, organisation), supply, passage over
+//! allied or accessed ground in the reach read, the air, the navy.
 
 use super::plan_replay::ReplayTools;
 use super::*;
@@ -170,6 +180,8 @@ pub(super) struct St {
     pub(super) enemy: f64,
     pub(super) provinces: Vec<i64>,
     superior_since: Option<GameHour>,
+    /// since when an own state stands empty beside the enemy (`undefended_falls`)
+    empty_since: Option<GameHour>,
     row: Value,
 }
 
@@ -194,6 +206,9 @@ pub(super) struct Game {
     pub(super) flips: Vec<(GameHour, i64, String)>,
     /// whether a detach answers the army the divisions joined (`receipt.detail.joined`)
     pub(super) answer_joined: bool,
+    /// whether an own state left empty beside an enemy-held state with enemy counted is lost to
+    /// it after `flip_hours` (off by default: the beds that test it turn it on)
+    pub(super) undefended_falls: bool,
     /// the open events (the `hoi4_events` read's body): an event closes only when the game
     /// takes a valid answer (C11: never by the test)
     pub(super) events: Value,
@@ -273,6 +288,7 @@ impl Game {
                     enemy,
                     provinces,
                     superior_since: None,
+                    empty_since: None,
                     row: r.clone(),
                 },
             );
@@ -320,6 +336,24 @@ impl Game {
                         st = a["main_state"].as_i64().into_iter().collect();
                     }
                     (o["id"].as_i64().unwrap_or(0), st)
+                })
+                // a standing FRONT takes its army's divisions back onto its line the same way
+                // (its line: the states its divisions stand in at the read)
+                .or_else(|| {
+                    let o = plan_rows.iter().find(|o| o["kind"] == json!("front"))?;
+                    let name = text(&a["army"]);
+                    let mut st: Vec<i64> = divisions
+                        .values()
+                        .filter(|d| d.army == name)
+                        .map(|d| prov_state.get(&d.province).copied().unwrap_or(0))
+                        .filter(|s| *s > 0)
+                        .collect();
+                    st.sort_unstable();
+                    st.dedup();
+                    if st.is_empty() {
+                        st = a["main_state"].as_i64().into_iter().collect();
+                    }
+                    (!st.is_empty()).then(|| (o["id"].as_i64().unwrap_or(0), st))
                 });
             armies.insert(
                 text(&a["army"]).to_string(),
@@ -347,6 +381,7 @@ impl Game {
             delivered: Vec::new(),
             flips: Vec::new(),
             answer_joined: true,
+            undefended_falls: false,
             events,
             answered: Vec::new(),
             research: None,
@@ -407,6 +442,36 @@ impl Game {
                     if *b == to {
                         return Some(n + 1);
                     }
+                    seen.insert(*b, n + 1);
+                    q.push_back(*b);
+                }
+            }
+        }
+        None
+    }
+
+    /// The land hops from `from` into a province of `target` over provinces of states we
+    /// control (the bridge's `hoi4_reach`: land adjacency and the controller read; an unread or
+    /// hostile controller is never crossed). None: no land route.
+    fn land_route(&self, from: i64, target: i64) -> Option<i64> {
+        if self.state_of(from) == target {
+            return Some(0);
+        }
+        let mut seen: HashMap<i64, i64> = HashMap::new();
+        let mut q = VecDeque::new();
+        seen.insert(from, 0);
+        q.push_back(from);
+        while let Some(p) = q.pop_front() {
+            let n = seen[&p];
+            for b in self.graph.get(&p).into_iter().flatten() {
+                if seen.contains_key(b) {
+                    continue;
+                }
+                let st = self.state_of(*b);
+                if st == target {
+                    return Some(n + 1);
+                }
+                if self.ours(st) {
                     seen.insert(*b, n + 1);
                     q.push_back(*b);
                 }
@@ -554,6 +619,9 @@ impl Game {
                 _ => {}
             }
         }
+        if self.undefended_falls {
+            self.fall_undefended();
+        }
         for d in self.divisions.values_mut() {
             let st = self.prov_state.get(&d.province).copied().unwrap_or(0);
             d.in_combat = d.moving_to.is_none()
@@ -561,6 +629,46 @@ impl Game {
                     .states
                     .get(&st)
                     .is_some_and(|s| s.controller != self.tag && s.enemy > 0.0);
+        }
+    }
+
+    /// The rule `undefended_falls`: an own state none of ours stands in, beside a state the enemy
+    /// holds with enemy counted, is lost to that enemy after `flip_hours` (one division of it
+    /// crosses). LIVE zso2: 62 undefended from H+0 was lost on day 3.5 (postmortem "warned
+    /// undefended since 1939.05.09.03"); 61, emptied by its temporary army's return at H+306,
+    /// was lost again on day 18.8. The hours are NO LIVE RECORD YET (flip_hours).
+    fn fall_undefended(&mut self) {
+        let now = self.now;
+        let ids: Vec<i64> = self.states.keys().copied().collect();
+        for st in ids {
+            if !self.ours(st) || self.states[&st].owner != self.tag {
+                continue;
+            }
+            let beside: Option<(String, f64)> = self.states[&st]
+                .provinces
+                .iter()
+                .flat_map(|p| self.graph.get(p).cloned().unwrap_or_default())
+                .filter_map(|q| self.prov_state.get(&q).copied())
+                .filter(|o| *o != st && !self.ours(*o))
+                .filter_map(|o| {
+                    let s = self.states.get(&o)?;
+                    (s.enemy >= 1.0).then(|| (s.controller.clone(), s.enemy))
+                })
+                .max_by(|a, b| a.1.total_cmp(&b.1));
+            let empty = self.standing_in(st).is_empty();
+            let flip_hours = self.flip_hours;
+            let s = self.states.get_mut(&st).expect("state");
+            match (beside, empty, s.empty_since) {
+                (Some(_), true, None) => s.empty_since = Some(now),
+                (Some((by, _)), true, Some(t)) if now - t >= flip_hours => {
+                    s.controller = by.clone();
+                    s.enemy = 1.0;
+                    s.empty_since = None;
+                    self.flips.push((now, st, by));
+                }
+                (Some(_), true, Some(_)) => {}
+                _ => s.empty_since = None,
+            }
         }
     }
 
@@ -965,6 +1073,27 @@ impl Game {
                     r["plan_order"] = json!(d.plan_order);
                     r
                 }).collect::<Vec<_>>()})),
+            // LIVE: w18b w23l3 `hoi4_reach {state_id: 61}` (day/w23l3_reach_61.json): one row
+            // per army, the divisions with a land route over own ground, `land_route` false and
+            // no ids when none has one
+            "hoi4_reach" if a["state_id"].is_i64() => {
+                let target = a["state_id"].as_i64().unwrap_or(0);
+                Some(json!({"own": self.tag, "states": [{"state_id": target,
+                    "armies": self.armies.keys().map(|n| {
+                        let ids = self.of_army(n);
+                        let routes: Vec<(String, i64)> = ids.iter().filter_map(|id| {
+                            let d = &self.divisions[id];
+                            self.land_route(d.moving_to.unwrap_or(d.province), target)
+                                .map(|h| (id.clone(), h))
+                        }).collect();
+                        let near = routes.iter().min_by_key(|(_, h)| *h);
+                        json!({"army": n, "divisions": ids.len(),
+                            "division_ids": routes.iter().map(|(i, _)| i.clone()).collect::<Vec<_>>(),
+                            "reachable_count": routes.len(), "land_route": !routes.is_empty(),
+                            "distance": near.map(|(_, h)| *h),
+                            "nearest_division": near.map(|(i, _)| i.clone()), "unplaced": 0})
+                    }).collect::<Vec<_>>()}]}))
+            }
             "hoi4_events" if self.events.is_object() => Some(self.events.clone()),
             "hoi4_alerts" if self.production.is_some() => {
                 let p = self.production.as_ref()?;
@@ -1045,6 +1174,48 @@ impl Game {
                         "enemy_divisions": s.enemy, "own_divisions": self.standing_in(*id).len(),
                         "name": s.row["name"]}))
                     .collect::<Vec<_>>());
+                // the enemy counts follow the game: none on a state we control, the lost
+                // states' count on their first province when the bed recorded none there
+                let mut adjacent: Vec<Value> = list(&w, "enemy_held_adjacent_states")
+                    .iter()
+                    .filter(|r| r["state_id"].as_i64().is_none_or(|s| !self.ours(s)))
+                    .cloned()
+                    .collect();
+                for (id, s) in &self.states {
+                    if self.ours(*id)
+                        || s.enemy <= 0.0
+                        || adjacent.iter().any(|r| r["state_id"] == json!(id))
+                    {
+                        continue;
+                    }
+                    let mut own: Vec<i64> = s
+                        .provinces
+                        .iter()
+                        .flat_map(|p| self.graph.get(p).cloned().unwrap_or_default())
+                        .filter_map(|q| self.prov_state.get(&q).copied())
+                        .filter(|o| o != id && self.ours(*o))
+                        .collect();
+                    own.sort_unstable();
+                    own.dedup();
+                    adjacent.push(json!({"state_id": id, "controller": s.controller,
+                        "owner": s.owner, "enemy_divisions": s.enemy,
+                        "adjacent_own_states": own}));
+                }
+                w["enemy_held_adjacent_states"] = json!(adjacent);
+                if !w["enemy_divisions_by_province"].is_object() {
+                    w["enemy_divisions_by_province"] = json!({});
+                }
+                if let Some(m) = w["enemy_divisions_by_province"].as_object_mut() {
+                    m.retain(|k, _| k.parse::<i64>().map_or(true, |s| !self.ours(s)));
+                    for (id, s) in &self.states {
+                        if self.ours(*id) || s.enemy <= 0.0 || m.contains_key(&id.to_string()) {
+                            continue;
+                        }
+                        if let Some(p) = s.provinces.first() {
+                            m.insert(id.to_string(), json!({p.to_string(): s.enemy}));
+                        }
+                    }
+                }
                 Some(w)
             }
             _ => None,

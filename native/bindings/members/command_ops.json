@@ -1289,6 +1289,102 @@
    "owner": {
     "size_max": 64
    }
+  },
+  {
+   "op": "typed_navair.engagement",
+   "class": "CSetNavyEngagementCommand",
+   "resolver": {
+    "nth": 0,
+    "typed": true,
+    "target": "10CTaskForce"
+   },
+   "owner": {
+    "size_max": 64
+   }
+  },
+  {
+   "op": "typed_navair.underway",
+   "class": "CNavySetUnderwayReplenishmentCommand",
+   "resolver": {
+    "nth": 0,
+    "typed": true,
+    "target": "10CTaskForce"
+   },
+   "owner": {
+    "size_max": 64
+   }
+  },
+  {
+   "op": "typed_navair.auto_reinforce",
+   "class": "CSetTaskForceAutoReinforcementCommand",
+   "resolver": {
+    "nth": 0,
+    "typed": true,
+    "target": "10CTaskForce"
+   },
+   "owner": {
+    "size_max": 64
+   }
+  },
+  {
+   "op": "typed_navair.day_night",
+   "class": "CStratAirDayNightCommand",
+   "resolver": {
+    "nth": 0,
+    "typed": true,
+    "target": "8CAirWing"
+   },
+   "owner": {
+    "size_max": 64
+   }
+  },
+  {
+   "op": "typed_navair.aggressiveness",
+   "class": "CStratAirChangeAggressivnessCommand",
+   "resolver": {
+    "nth": 0,
+    "typed": true,
+    "target": "8CAirWing"
+   },
+   "owner": {
+    "size_max": 64
+   }
+  },
+  {
+   "op": "typed_navair.auto_home",
+   "class": "CAutomateHomebaseForFleetCommand",
+   "resolver": {
+    "nth": 0,
+    "typed": true,
+    "target": "6CFleet"
+   },
+   "owner": {
+    "size_max": 64
+   }
+  },
+  {
+   "op": "typed_navair.wing_priority",
+   "class": "CSetWingReinforcementPriorityCommand",
+   "resolver": {
+    "nth": 0,
+    "typed": true,
+    "target": "8CAirWing"
+   },
+   "owner": {
+    "size_max": 64
+   }
+  },
+  {
+   "op": "typed_navair.reserve",
+   "class": "CSetAsReserveFleetCommand",
+   "resolver": {
+    "nth": 0,
+    "typed": true,
+    "target": "6CFleet"
+   },
+   "owner": {
+    "size_max": 64
+   }
   }
  ]
 }

@@ -24,7 +24,7 @@ ESCALATING = ("open", "overdue", "recurred", "stale", "worse", "acted_no_effect"
 def esc_family(code):
     return issue_rules.family(code)
 from .issues import Detector, _atomic
-from .lessons import LESSON_EVENTS, LessonStore, lessons_from_issue, refusal_cause, store_dir
+from .lessons import LESSON_EVENTS, RUN_LESSONS, LessonStore, lessons_from_issue, refusal_cause, store_dir
 from .runlogs import RunLogs, body_date, now_snapshot
 
 
@@ -56,6 +56,9 @@ class Monitor:
         self.store_path = store or store_dir(run_dir)
         hist = history if history is not None else _load(os.path.join(self.store_path, "tool_stats.json"), {})
         self.lessons = LessonStore(self.store_path, game_version or os.environ.get("HOI4_GAME_VERSION", ""))
+        # the run's own repeat lessons (one order refused unchanged): in the run folder, read by the executor
+        self.run_lessons = LessonStore(os.path.join(self.out, RUN_LESSONS),
+                                       game_version or os.environ.get("HOI4_GAME_VERSION", ""))
         self.det = Detector(self.out, plan=self.plan, plan_state=self._plan_state(), history=hist)
         # the yearly count only stops a runaway; the money caps (budget.py) bound the spend (24 here
         # skipped 86 of 117 escalations in cmps1 and 102 of 127 in cmph1, 27 Nov 2026)
@@ -110,7 +113,8 @@ class Monitor:
         le = None
         if event in LESSON_EVENTS and not issue.get("hand"):
             le = lessons_from_issue(self.lessons, issue, event, self.name, self.plan_name, self.country,
-                                    bed=self.bed, replayable=self._replayable())
+                                    bed=self.bed, replayable=self._replayable(),
+                                    run_store=getattr(self, "run_lessons", None))
         if event in ("resolved", "failed", "ended_unknown") and not le:
             # the post-mortem's refused lessons: each close that taught nothing, with its cause
             why = refusal_cause(issue, event) or "the store did not take it"

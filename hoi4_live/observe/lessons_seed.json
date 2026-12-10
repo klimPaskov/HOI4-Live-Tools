@@ -3,6 +3,7 @@
   "id": "events_open_is_transient",
   "statement": "An order refused because an event is open passes once the event is answered: retry it within hours and never store it as a refusal of the order itself.",
   "situation": {
+   "code": "refusal_retried_unchanged",
    "tool": "*",
    "cause": "events_open",
    "when": "any"
@@ -33,6 +34,7 @@
   "id": "selection_lost_is_transient",
   "statement": "An order refused because the selection was lost (another click took it) is not a refusal of the order: retry it soon.",
   "situation": {
+   "code": "tool_failing",
    "tool": "*",
    "cause": "selection_lost",
    "when": "any"
@@ -62,6 +64,7 @@
   "id": "air_base_full_use_nearest_base_with_room",
   "statement": "A rebase to a full air base is refused every time: send the wing to the nearest base with room instead (hoi4_air_regions lists each base's free capacity).",
   "situation": {
+   "code": "refusal_retried_unchanged",
    "tool": "hoi4_air_rebase",
    "cause": "air_base_full",
    "when": "any"
@@ -91,6 +94,7 @@
   "id": "production_add_invalid_target_waits_for_research",
   "statement": "A production line for equipment the country cannot build yet (research not done, or a ship hull on military factories) is refused until that changes: wait for the research instead of re-adding the line every few days.",
   "situation": {
+   "code": "invalid_arguments",
    "tool": "hoi4_production_add",
    "cause": "invalid_target",
    "when": "any"
@@ -121,6 +125,7 @@
   "id": "general_trait_none_enabled_waits_for_a_level",
   "statement": "When no trait of a general can be picked, the refusal holds until he gains a level: do not ask again within weeks.",
   "situation": {
+   "code": "refusal_retried_unchanged",
    "tool": "hoi4_general_trait",
    "cause": "no_enabled_trait",
    "when": "any"
@@ -151,6 +156,7 @@
   "id": "politics_options_designers_use_mio_tools",
   "statement": "Design companies and their slots are not politics options: hoi4_politics_options refuses them with use_mio_tools; read and assign them with hoi4_mios and hoi4_mio_line.",
   "situation": {
+   "code": "invalid_arguments",
    "tool": "hoi4_politics_options",
    "cause": "use_mio_tools",
    "when": "any"
@@ -180,6 +186,7 @@
   "id": "template_edit_unknown_template",
   "statement": "A template edit for a template name the game does not have is refused every time: read hoi4_division_templates for the exact name first.",
   "situation": {
+   "code": "invalid_arguments",
    "tool": "hoi4_template_edit",
    "cause": "template_unknown",
    "when": "any"
@@ -209,6 +216,7 @@
   "id": "construction_select_failed_is_a_gui_fault",
   "statement": "A construction order refused with building_select_failed did not reach the game's building button (a GUI fault of that building on this version), not a reason to give up the state: report it as a tool fault.",
   "situation": {
+   "code": "tool_failing",
    "tool": "hoi4_construction_add",
    "cause": "building_select_failed",
    "when": "any"
@@ -238,6 +246,7 @@
   "id": "event_choose_option_is_an_index",
   "statement": "hoi4_event_choose takes the option as its index (0, 1, ...), not the option's key or name.",
   "situation": {
+   "code": "invalid_arguments",
    "tool": "hoi4_event_choose",
    "cause": "invalid_arguments",
    "when": "any"
@@ -263,6 +272,7 @@
   "id": "event_choose_top_event_first",
   "statement": "When an event answer reads back still open, another event is drawn over it: answer the event on top first (the list order is not the screen order).",
   "situation": {
+   "code": "refusal_retried_unchanged",
    "tool": "hoi4_event_choose",
    "cause": "event_covered",
    "when": "any"
@@ -288,6 +298,7 @@
   "id": "list_tools_take_no_full_flag",
   "statement": "hoi4_decisions_list and hoi4_special_projects take no `full` argument: call them without it.",
   "situation": {
+   "code": "invalid_arguments",
    "tool": "hoi4_decisions_list",
    "cause": "invalid_arguments",
    "when": "any"
@@ -313,6 +324,7 @@
   "id": "politics_options_needs_a_category",
   "statement": "hoi4_politics_options needs `category` as a string (and `slot`): a call without it is refused.",
   "situation": {
+   "code": "invalid_arguments",
    "tool": "hoi4_politics_options",
    "cause": "invalid_arguments",
    "when": "any"
@@ -338,6 +350,7 @@
   "id": "research_start_needs_a_free_slot",
   "statement": "hoi4_research_start without a free slot is refused unless `replace` is set: read hoi4_research for a free slot first.",
   "situation": {
+   "code": "refusal_retried_unchanged",
    "tool": "hoi4_research_start",
    "when": "any"
   },
@@ -362,6 +375,7 @@
   "id": "air_mission_region_form",
   "statement": "hoi4_air_mission's region is the strategic region's id as the game reads it (hoi4_air_regions lists them); a wrong form is refused.",
   "situation": {
+   "code": "invalid_arguments",
    "tool": "hoi4_air_mission",
    "cause": "invalid_arguments",
    "when": "any"
@@ -387,6 +401,7 @@
   "id": "states_needs_a_query",
   "statement": "hoi4_states needs `query` (a country tag, a name or ids): an empty call is refused.",
   "situation": {
+   "code": "invalid_arguments",
    "tool": "hoi4_states",
    "cause": "invalid_arguments",
    "when": "any"
@@ -412,6 +427,7 @@
   "id": "owned_armies_refuse_direct_orders",
   "statement": "An army that belongs to a running operation refuses direct orders (owned_by_operation): change the operation in the plan, or take the army out of it, instead of ordering it by hand.",
   "situation": {
+   "code": "invalid_arguments",
    "tool": "hoi4_army_front",
    "cause": "owned_by_operation",
    "when": "any"
@@ -437,6 +453,7 @@
   "id": "save_answer_events_first",
   "statement": "hoi4_save is refused while an event is open: answer the open events first, then save.",
   "situation": {
+   "code": "refusal_retried_unchanged",
    "tool": "hoi4_save",
    "cause": "events_open",
    "when": "any"
@@ -462,6 +479,7 @@
   "id": "save_from_the_default_map_mode",
   "statement": "Saving while paused in the naval map mode fails: the save clicks fall through onto the map. Switch to the default map mode (hoi4_map_mode) before hoi4_save, and retry a failed save once.",
   "situation": {
+   "code": "tool_failing",
    "tool": "hoi4_save",
    "cause": "invalid_gui",
    "when": "any"

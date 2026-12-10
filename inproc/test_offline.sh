@@ -60,19 +60,6 @@ S2=(valid_slot=0x50 exec_flag=0x624 player_tag=0x4d8 line_factories=0xe8 region_
 # (engineer 159, 29 Nov: railway.build = CBuildRailwayCommand (0x48: tag +0x24, the province path as a CPdxArray<int>
 #  +0x28 count +0x34, the target level +0x40, the queue placement +0x44; factory 1.20 0x10022e870, 1.19.4.1 0x10022e130);
 #  stage2_on 94 -> 95)
-# (seat T, 10 Dec: raids.risk / raids.auto_launch / raids.auto_complete = the raid instance commands CSetRaidRiskLevelCommand,
-#  CSetRaidAutoLaunchOption, CSetRaidAutoComplete (0x30: instance handle +0x24 / 0x4aef, one scalar +0x2c: 0x4afc / 0x286c
-#  default 3 / 0x2888), read from the 1.20.1.0 serializers and "can do"; stage2_on 95 -> 98)
-# (seat T, 10 Dec: the typed family: cohesion, line_convert, fleet_home, raid_priority, ground_crews, each read-back the
-#  field its own execution stores (core/typed.c); stage2_on 98 -> 103)
-# (seat T3, 10 Dec: typed_land = CSetScorchedStateCommand (0x38: tag +0x24, the state by pointer +0x28, on +0x30),
-#  CSetPreferredTacticCommand (0x30: tag +0x24 as 0x2a02, the tactic by pointer +0x28), CSetArmyLeaderPreferredTacticCommand
-#  (0x38: leader +0x24, tactic +0x30); read-backs: the country's scorched list +0x1338/+0x1344, its tactic +0x1330, a
-#  general's +0xed8, a tactic's name +0x10; the tactic database through the reader (1.19.4.1: not that shape, off);
-#  stage2_on 103 -> 106; typed_land.redeploy = CStrategicRedeploymentCommand (0x48: its unit action +0x28 with the
-#  division's handle +0x34, the province +0x3c, flag +0x40, kind +0x44; the serializer read through its forwarding jump) -> 107; typed_land.railgun_order / railgun_assign =
-#  CRailwayGunManualOrderCommand / CAssignRailwayGunToOrdersGroup (0x48: the guns +0x28 count +0x34, the province +0x40 /
-#  the army's handle +0x40; the assignment's serializer takes both as arguments) -> 109)
 # (engineer 144, 29 Nov: occupation.state_law = CSetStateOverrideOccupationPolicyCommand (0x48: tag +0x24, state id +0x28
 #  left unwritten by the factory, the law key as a libc++ std::string +0x30, long form past 22 characters); stage2_on +1 (93 with lend-lease))
 # (engineer 136, 28 Nov: exercise.set = COrderSetTrainingCommand (0x30: the orders group's handle +0x24, start +0x2c, stop at
@@ -141,7 +128,6 @@ S2N=(regions_arr=0x2a8 regions_cnt=0x2b4 on:airwing.split=1 on:airwing.merge=1 o
      act_offs:diplomacy2.request_licensed_production=0xa0 on:diplomacy2.call_ally=1 act_type:diplomacy2.call_ally=0x2fc9
      act_units:diplomacy2.call_ally=0x700000 on:diplomacy2.join_ally=1 act_type:diplomacy2.join_ally=0x355f act_units:diplomacy2.join_ally=0x700000
      on:raids.execute=1 on:raids.cancel=1 type:raids.execute=19194 type:raids.cancel=19209
-     on:raids.risk=1 on:raids.auto_launch=1 on:raids.auto_complete=1 type:raids.risk=16602 type:raids.auto_launch=19526 type:raids.auto_complete=19195 raids_ok=1 raids_inst=0x38004000340030 raids_prio=0x60 typed_rb:typed.cohesion=0x401a0 typed_rb:typed.line_convert=0x100ec crews=0x2b402a8 on:typed.cohesion=1 on:typed.line_convert=1 on:typed.fleet_home=1 on:typed.raid_priority=1 on:typed.ground_crews=1 type:typed.cohesion=12189 type:typed.line_convert=14301 type:typed.fleet_home=16738 type:typed.raid_priority=16737 type:typed.ground_crews=14785
      on:holds.area_defense=1 type:holds.area_defense=13873 holds_ok=1 holds_kind=5 holds_area_off=0xe0 holds_area_cnt=0xec
      holds_setting_off=0xf8 on:construction.add=1 type:construction.add=12151 on:construction.remove=1 type:construction.remove=13088
      on:construction.move=1 type:construction.move=17412 build_ok=1 build_tmpl=0x1800026c08 build_loc=0x40009c
@@ -158,15 +144,53 @@ S2N=(regions_arr=0x2a8 regions_cnt=0x2b4 on:airwing.split=1 on:airwing.merge=1 o
      conf:projects.start=0x7f on:projects.stop=1 type:projects.stop=16403 conf:projects.stop=0x7f on:projects.attach=1
      type:projects.attach=16398 conf:projects.attach=0x7f on:projects.unattach=1 type:projects.unattach=16399
      conf:projects.unattach=0x7f on:move.division=1 type:move.division=10402 act_offs:move.division=0xc18243050
-     on:railway.build=1 type:railway.build=19705 conf:railway.build=0x7f
-     on:typed_land.scorched=1 type:typed_land.scorched=19918 on:typed_land.tactic=1 type:typed_land.tactic=19911
-     on:typed_land.leader_tactic=1 type:typed_land.leader_tactic=19927 land_offs=0x133813300ed80010
-     on:typed_land.redeploy=1 type:typed_land.redeploy=13753 conf:typed_land.redeploy=0x7f
-     on:typed_land.railgun_order=1 type:typed_land.railgun_order=19872 on:typed_land.railgun_assign=1 type:typed_land.railgun_assign=19870)
-S2_1194=(stage2_on=109 land_ok=0x1110 land_db=0 land_abilities=0x13241318 focus_can_start=0x1013f5b00 army_ok=0 army_scan=0x4180420013800c0 army_max=0x2700268 army_vt=0x1034ace60 on:ability.trigger=1 type:ability.trigger=14513 on:occupation.state_law=1 type:occupation.state_law=15324 act_fill:diplomacy.lend_lease=0x1011e1f60 diplo_accept_fn=0x100f8aaf0 diplo_accept_slot=0x228 on:exercise.set=1 type:exercise.set=13215 on:faction2.intel_slot=1 type:faction2.intel_slot=10500 on:faction2.program=1 type:faction2.program=12711 on:faction2.attach_scientist=1 type:faction2.attach_scientist=10513 f2_adv=0xd98400c10140070 f2_slots=0x700009001780408 f2_prog=0x69000081408 on:cfocus.set=1 type:cfocus.set=14048 on:cfocus.drop=1 type:cfocus.drop=14050 cf_got=0x103476d30 cf_offs=0x303c1018 on:decrypt.start=1 type:decrypt.start=19064 on:decrypt.activate=1 type:decrypt.activate=19072 on:faction.goal=1 type:faction.goal=19604 on:faction.spymaster=1 type:faction.spymaster=19119 fg_got=0x103476ea8 fg_hash=0x303c4018040810 fg_list=0xd3002c00500050c fg_stride=0x440 on:promote.leader=1 type:promote.leader=13306 trait_got=0x103476ca8 trait_offs=0x5800640008 on:leader.learn_trait=1 type:leader.learn_trait=14525 mio_fns=0x101ed5ba0 ctor:construction.add=0x1001f9740 ctor:politics.add=0x1002059f0 ctor:politics.replace=0x1002096b0 ctor:research.start=0x1001fff00 ctor:holds.area_defense=0x100949320 diplo_make_cmd=0x100f80940 diplo_country_of=0x101277b90 diplo_date_vt=0x103503020 ctor:diplomacy.guarantee=0x100f99c60 ctor:diplomacy.declare_war=0x100f8bce0 ctor:events.answer=0x1005ecc00 events_vt_window=0x1035e5c40 events_avail=0x1005f4230 ctor:units.new_army=0x1009287a0 ctor:units.leader=0x100946ae0 ctor:units.rename=0x100926280 ctor:units.army_group_new=0x100929ed0 ctor:units.to_army_group=0x10092b5f0 ctor:units.from_army_group=0x10092c110 orders_vt=0x103512bf0 orders_lookup=0x10095a510 ctor:orders.set_path=0x1009355a0 ctor:orders.new_front=0x100940c60 ctor:production2.add_line=0x1001eef30 ctor:airwing.merge=0x100a24a70 ctor:airwing.disband=0x100a27100 ctor:airwing.attach=0x100a28940
+     on:railway.build=1 type:railway.build=19705 conf:railway.build=0x7f)
+S2_1194=(focus_can_start=0x1013f5b00 army_ok=0 army_scan=0x4180420013800c0 army_max=0x2700268 army_vt=0x1034ace60 on:ability.trigger=1 type:ability.trigger=14513 on:occupation.state_law=1 type:occupation.state_law=15324 act_fill:diplomacy.lend_lease=0x1011e1f60 diplo_accept_fn=0x100f8aaf0 diplo_accept_slot=0x228 on:exercise.set=1 type:exercise.set=13215 on:faction2.intel_slot=1 type:faction2.intel_slot=10500 on:faction2.program=1 type:faction2.program=12711 on:faction2.attach_scientist=1 type:faction2.attach_scientist=10513 f2_adv=0xd98400c10140070 f2_slots=0x700009001780408 f2_prog=0x69000081408 on:cfocus.set=1 type:cfocus.set=14048 on:cfocus.drop=1 type:cfocus.drop=14050 cf_got=0x103476d30 cf_offs=0x303c1018 on:decrypt.start=1 type:decrypt.start=19064 on:decrypt.activate=1 type:decrypt.activate=19072 on:faction.goal=1 type:faction.goal=19604 on:faction.spymaster=1 type:faction.spymaster=19119 fg_got=0x103476ea8 fg_hash=0x303c4018040810 fg_list=0xd3002c00500050c fg_stride=0x440 on:promote.leader=1 type:promote.leader=13306 trait_got=0x103476ca8 trait_offs=0x5800640008 on:leader.learn_trait=1 type:leader.learn_trait=14525 mio_fns=0x101ed5ba0 ctor:construction.add=0x1001f9740 ctor:politics.add=0x1002059f0 ctor:politics.replace=0x1002096b0 ctor:research.start=0x1001fff00 ctor:holds.area_defense=0x100949320 diplo_make_cmd=0x100f80940 diplo_country_of=0x101277b90 diplo_date_vt=0x103503020 ctor:diplomacy.guarantee=0x100f99c60 ctor:diplomacy.declare_war=0x100f8bce0 ctor:events.answer=0x1005ecc00 events_vt_window=0x1035e5c40 events_avail=0x1005f4230 ctor:units.new_army=0x1009287a0 ctor:units.leader=0x100946ae0 ctor:units.rename=0x100926280 ctor:units.army_group_new=0x100929ed0 ctor:units.to_army_group=0x10092b5f0 ctor:units.from_army_group=0x10092c110 orders_vt=0x103512bf0 orders_lookup=0x10095a510 ctor:orders.set_path=0x1009355a0 ctor:orders.new_front=0x100940c60 ctor:production2.add_line=0x1001eef30 ctor:airwing.merge=0x100a24a70 ctor:airwing.disband=0x100a27100 ctor:airwing.attach=0x100a28940
          ctor:airwing.detach=0x100a293b0 ti_orders_group=0x103516d08 ctor:move.division=0x100b2dc30 act_ctor:move.division=0x100b2b440)
-S2_120=(stage2_on=109 land_ok=0x1111 land_db=0x10371cea8 land_abilities=0x13241318 focus_can_start=0x1013f8530 army_ok=1 army_scan=0x4180420013800c0 army_max=0x2700268 army_vt=0x1034b0eb0 on:ability.trigger=1 type:ability.trigger=14513 on:occupation.state_law=1 type:occupation.state_law=15324 act_fill:diplomacy.lend_lease=0x1011e5490 diplo_accept_fn=0x100f8ddc0 diplo_accept_slot=0x228 on:exercise.set=1 type:exercise.set=13215 on:faction2.intel_slot=1 type:faction2.intel_slot=10500 on:faction2.program=1 type:faction2.program=12711 on:faction2.attach_scientist=1 type:faction2.attach_scientist=10513 f2_adv=0xd98400c10140070 f2_slots=0x700009001780408 f2_prog=0x69000081408 on:cfocus.set=1 type:cfocus.set=14048 on:cfocus.drop=1 type:cfocus.drop=14050 cf_got=0x10347ad30 cf_offs=0x303c1018 on:decrypt.start=1 type:decrypt.start=19064 on:decrypt.activate=1 type:decrypt.activate=19072 on:faction.goal=1 type:faction.goal=19604 on:faction.spymaster=1 type:faction.spymaster=19119 fg_got=0x10347aea8 fg_hash=0x303c4018040810 fg_list=0xd3002c00500050c fg_stride=0x440 on:promote.leader=1 type:promote.leader=13306 trait_got=0x10347aca8 trait_offs=0x5800640008 on:leader.learn_trait=1 type:leader.learn_trait=14525 mio_fns=0x101ed8bf0 train_can=0x1014876a0 ctor:construction.add=0x1001f9e80 build_ref_vt=0x1035341c0 ctor:politics.add=0x100206130 ctor:politics.replace=0x100209df0 ctor:research.start=0x100200640 ctor:holds.area_defense=0x10094a330 diplo_make_cmd=0x100f83c10 diplo_country_of=0x10127b0c0 diplo_date_vt=0x1035074c0 ctor:diplomacy.guarantee=0x100f9cf30 ctor:diplomacy.declare_war=0x100f8efb0 ctor:events.answer=0x1005ed6d0 events_vt_window=0x1035ead60 events_avail=0x1005f4d00 ctor:units.new_army=0x1009297b0 ctor:units.leader=0x100947af0 ctor:units.rename=0x100927290 ctor:units.army_group_new=0x10092aee0 ctor:units.to_army_group=0x10092c600 ctor:units.from_army_group=0x10092d120 orders_vt=0x1035173b8 orders_lookup=0x10095b520 ctor:orders.set_path=0x1009365b0 ctor:orders.new_front=0x100941c70 ctor:production2.add_line=0x1001ef670 ctor:airwing.merge=0x100a25a80 ctor:airwing.disband=0x100a28110 ctor:airwing.attach=0x100a29950
+S2_120=(focus_can_start=0x1013f8530 army_ok=1 army_scan=0x4180420013800c0 army_max=0x2700268 army_vt=0x1034b0eb0 on:ability.trigger=1 type:ability.trigger=14513 on:occupation.state_law=1 type:occupation.state_law=15324 act_fill:diplomacy.lend_lease=0x1011e5490 diplo_accept_fn=0x100f8ddc0 diplo_accept_slot=0x228 on:exercise.set=1 type:exercise.set=13215 on:faction2.intel_slot=1 type:faction2.intel_slot=10500 on:faction2.program=1 type:faction2.program=12711 on:faction2.attach_scientist=1 type:faction2.attach_scientist=10513 f2_adv=0xd98400c10140070 f2_slots=0x700009001780408 f2_prog=0x69000081408 on:cfocus.set=1 type:cfocus.set=14048 on:cfocus.drop=1 type:cfocus.drop=14050 cf_got=0x10347ad30 cf_offs=0x303c1018 on:decrypt.start=1 type:decrypt.start=19064 on:decrypt.activate=1 type:decrypt.activate=19072 on:faction.goal=1 type:faction.goal=19604 on:faction.spymaster=1 type:faction.spymaster=19119 fg_got=0x10347aea8 fg_hash=0x303c4018040810 fg_list=0xd3002c00500050c fg_stride=0x440 on:promote.leader=1 type:promote.leader=13306 trait_got=0x10347aca8 trait_offs=0x5800640008 on:leader.learn_trait=1 type:leader.learn_trait=14525 mio_fns=0x101ed8bf0 train_can=0x1014876a0 ctor:construction.add=0x1001f9e80 build_ref_vt=0x1035341c0 ctor:politics.add=0x100206130 ctor:politics.replace=0x100209df0 ctor:research.start=0x100200640 ctor:holds.area_defense=0x10094a330 diplo_make_cmd=0x100f83c10 diplo_country_of=0x10127b0c0 diplo_date_vt=0x1035074c0 ctor:diplomacy.guarantee=0x100f9cf30 ctor:diplomacy.declare_war=0x100f8efb0 ctor:events.answer=0x1005ed6d0 events_vt_window=0x1035ead60 events_avail=0x1005f4d00 ctor:units.new_army=0x1009297b0 ctor:units.leader=0x100947af0 ctor:units.rename=0x100927290 ctor:units.army_group_new=0x10092aee0 ctor:units.to_army_group=0x10092c600 ctor:units.from_army_group=0x10092d120 orders_vt=0x1035173b8 orders_lookup=0x10095b520 ctor:orders.set_path=0x1009365b0 ctor:orders.new_front=0x100941c70 ctor:production2.add_line=0x1001ef670 ctor:airwing.merge=0x100a25a80 ctor:airwing.disband=0x100a28110 ctor:airwing.attach=0x100a29950
         ctor:airwing.detach=0x100a2a3c0 ti_orders_group=0x10351b6b0 ctor:move.division=0x100b2ed60 act_ctor:move.division=0x100b2c570)
+# Seat blocks (CONVENTIONS.md, anchors): each seat adds ONLY directly under its own anchor line: its history comment,
+# its S2N keys, its per-build keys and its stage-2 row count. S2_ON counts the rows that come on before the seats.
+S2_ON=95
+# ---- seat T
+# (seat T, 10 Dec: raids.risk / raids.auto_launch / raids.auto_complete = the raid instance commands CSetRaidRiskLevelCommand,
+#  CSetRaidAutoLaunchOption, CSetRaidAutoComplete (0x30: instance handle +0x24 / 0x4aef, one scalar +0x2c: 0x4afc / 0x286c
+#  default 3 / 0x2888), read from the 1.20.1.0 serializers and "can do"; stage2_on 95 -> 98)
+# (seat T, 10 Dec: the typed family: cohesion, line_convert, fleet_home, raid_priority, ground_crews, each read-back the
+#  field its own execution stores (core/typed.c); stage2_on 98 -> 103)
+S2_ON=$((S2_ON + 8))
+S2N+=(on:raids.risk=1 on:raids.auto_launch=1 on:raids.auto_complete=1 type:raids.risk=16602 type:raids.auto_launch=19526 type:raids.auto_complete=19195 raids_ok=1 raids_inst=0x38004000340030 raids_prio=0x60 typed_rb:typed.cohesion=0x401a0 typed_rb:typed.line_convert=0x100ec crews=0x2b402a8 on:typed.cohesion=1 on:typed.line_convert=1 on:typed.fleet_home=1 on:typed.raid_priority=1 on:typed.ground_crews=1 type:typed.cohesion=12189 type:typed.line_convert=14301 type:typed.fleet_home=16738 type:typed.raid_priority=16737 type:typed.ground_crews=14785)
+# ---- seat T3
+# (seat T3, 10 Dec: typed_land.redeploy = CStrategicRedeploymentCommand (0x48: its unit action +0x28 with the division's
+#  handle +0x34, the province +0x3c, flag +0x40, kind +0x44; the serializer read through its forwarding jump);
+#  typed_land.railgun_order / railgun_assign = CRailwayGunManualOrderCommand / CAssignRailwayGunToOrdersGroup (0x48: the
+#  guns +0x28 count +0x34, the province +0x40 / the army's handle +0x40; the assignment's serializer takes both as
+#  arguments); the running abilities: the country's list +0x1318 / count +0x1324, entries 0x58 (from the trigger's
+#  execution through its per-leader start); +3 rows)
+S2_ON=$((S2_ON + 3))
+S2N+=(on:typed_land.redeploy=1 type:typed_land.redeploy=13753 conf:typed_land.redeploy=0x7f
+     on:typed_land.railgun_order=1 type:typed_land.railgun_order=19872 on:typed_land.railgun_assign=1 type:typed_land.railgun_assign=19870)
+S2_1194+=(land_abilities=0x13241318)
+S2_120+=(land_abilities=0x13241318)
+# (seat T3, 10 Dec: typed_land = CSetScorchedStateCommand (0x38: tag +0x24, the state by pointer +0x28, on +0x30),
+#  CSetPreferredTacticCommand (0x30: tag +0x24 as 0x2a02, the tactic by pointer +0x28), CSetArmyLeaderPreferredTacticCommand
+#  (0x38: leader +0x24, tactic +0x30); read-backs: the country's scorched list +0x1338/+0x1344, its tactic +0x1330, a
+#  general's +0xed8, a tactic's name +0x10; the tactic database through the reader (1.19.4.1: not that shape, off);
+#  stage2_on 103 -> 106)
+S2_ON=$((S2_ON + 3))
+S2N+=(on:typed_land.scorched=1 type:typed_land.scorched=19918 on:typed_land.tactic=1 type:typed_land.tactic=19911
+     on:typed_land.leader_tactic=1 type:typed_land.leader_tactic=19927 land_offs=0x133813300ed80010)
+S2_1194+=(land_ok=0x1110 land_db=0)
+S2_120+=(land_ok=0x1111 land_db=0x10371cea8)
+# ---- seat T2
+# (seat T2, 10 Dec: the typed_navair family: engagement, underway, auto_reinforce (task forces), day_night, aggressiveness
+#  (air wings); each read-back the field its own execution stores, directly, clamped or through the object's setter
+#  (core/navair.c); stage2_on 103 -> 108; auto_home (fleets) 109; wing_priority 110; reserve (a fleet) 111)
+S2_ON=$((S2_ON + 8))
+S2N+=(on:typed_navair.engagement=1 type:typed_navair.engagement=13357 navair_rb:typed_navair.engagement=0x4038c on:typed_navair.underway=1 type:typed_navair.underway=16467 navair_rb:typed_navair.underway=0x10460 on:typed_navair.auto_reinforce=1 type:typed_navair.auto_reinforce=15170 navair_rb:typed_navair.auto_reinforce=0x104ef on:typed_navair.day_night=1 type:typed_navair.day_night=12246 navair_rb:typed_navair.day_night=0x100a0 on:typed_navair.aggressiveness=1 type:typed_navair.aggressiveness=13637 navair_rb:typed_navair.aggressiveness=0x400a4 on:typed_navair.auto_home=1 type:typed_navair.auto_home=10417 navair_rb:typed_navair.auto_home=0x100f4 on:typed_navair.wing_priority=1 type:typed_navair.wing_priority=12615 navair_rb:typed_navair.wing_priority=0x40024 on:typed_navair.reserve=1 type:typed_navair.reserve=15172)
+# ---- end of the seat blocks
+S2_1194+=(stage2_on=$S2_ON)
+S2_120+=(stage2_on=$S2_ON)
 # bridge c9 F73 (10 Dec): the intelligence ledger's army-count getter, its intel level and tag-index helper (hand-found in
 # the 1.20.1 disassembly: ledger 0x10209b080 -> 0x10023a400 -> 0x10127b7e0 x2, 0x100238820 kind 1; the same shape on all)
 # naval dominance: the region tooltip's own functions (1.20.1 0x1025f14c0 calls own 0x1025f1ac0, enemy 0x1025f1bd0, the
@@ -225,6 +249,7 @@ echo "== the organisations reader (engineer 84) on a synthetic image laid out wi
 echo "== the own raid reader (seat T) on a synthetic image laid out with the scanned facts"
 ./build/raids_test | grep -E "FAIL|ALL PASS"; [ ${pipestatus[1]} = 0 ] || fail=1
 ./build/typed_test | grep -E "FAIL|ALL PASS"; [ ${pipestatus[1]} = 0 ] || fail=1
+./build/navair_test | grep -E "FAIL|ALL PASS"; [ ${pipestatus[1]} = 0 ] || fail=1 # seat T2
 
 echo "== 1.19.4.1 through the PROCESS view (segments laid out at a nonzero slide, as dyld maps them)"
 SCAN_AS_PROCESS=1 ./build/scan_file $NEW command_post=0x10284d4a0 queue_root=0x10372afc0 queue_slot=0x90 \
