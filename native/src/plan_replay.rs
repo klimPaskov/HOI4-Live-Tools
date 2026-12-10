@@ -7066,6 +7066,47 @@ mod gate {
         );
     }
 
+    /// REVIEW H2 (coordinator 9, 09:20; REVIEW-OWN-SOIL-1210 H2): the war lane is told which
+    /// states own soil owns. Before, its liberation loop still sent its nearest army at a state
+    /// a strike owned; every order was refused and the army was starved. And an area defence
+    /// naming one owned state among others was refused whole. Here, 4002 is struck by First:
+    /// over a game day no order of the war lane is refused for ownership (it never aims at
+    /// 4002), and another lane's area defence over [4002, 4005] reaches the game with 4005 only.
+    #[test]
+    fn h2_the_war_lane_leaves_owned_states_and_an_area_defence_drops_them() {
+        let (mut m, mut lines, _) =
+            ticks_filled(INVENTED, &|m| inv_lost(m, &[4002]), 0, LIVE_L0D_EVERY);
+        m.now += DAY;
+        let (more, _) = m.ticks(0, LIVE_L0D_EVERY);
+        lines.extend(more);
+        let refused: Vec<&String> = lines
+            .iter()
+            .filter(|l| l.contains("owned_by_own_soil"))
+            .collect();
+        let n = m.tools.acts.borrow().len();
+        let (ok, why) = m
+            .state
+            .act(
+                &m.tools,
+                "lease",
+                "hoi4_army_area_defense",
+                json!({"army": "Third", "states": [4002, 4005]}),
+                "w",
+            )
+            .unwrap();
+        let sent: Vec<Value> = m.tools.acts.borrow()[n..]
+            .iter()
+            .filter(|(t, _)| t == "hoi4_army_area_defense")
+            .map(|(_, a)| a["states"].clone())
+            .collect();
+        let owned = m.state.oblige.owned_states().contains(&4002);
+        assert!(
+            owned && refused.is_empty() && sent == vec![json!([4005])],
+            "4002 owned {owned}; war-lane lines refused for ownership {refused:?}; area defence \
+             sent {sent:?} ({ok} {why})"
+        );
+    }
+
     /// C13 PLAYER TOOL CONTRACT (coordinator 9, 09:16): the tool list the playing agent reads
     /// (the playbook skill's tools.schema.json) is exactly what the server lists now
     /// (`--list-tools`, the same list tools/list starts from), name for name, and every tool

@@ -2795,14 +2795,22 @@ impl State {
         // operation owns its lost states until it closes; no other lane's army-wide order goes
         // onto one (the plan operations' ownership, the other way round)
         if !OWN_SOIL_TAGS.contains(&tag) {
-            let mut owned: Vec<i64> = self
-                .oblige
-                .attacks
-                .values()
-                .flat_map(|a| a.states.clone())
-                .collect();
+            let mut owned = self.oblige.owned_states();
             owned.extend(striking.iter().copied());
-            owned.extend(self.oblige.temp_armies.keys().copied());
+            // REVIEW H2: an area defence goes on without the owned states it names
+            if name == "hoi4_army_area_defense" {
+                if let Some(states) = args["states"].as_array_mut() {
+                    let all = states.len();
+                    let kept: Vec<Value> = states
+                        .iter()
+                        .filter(|s| !s.as_i64().is_some_and(|s| owned.contains(&s)))
+                        .cloned()
+                        .collect();
+                    if !kept.is_empty() && kept.len() < all {
+                        *states = kept;
+                    }
+                }
+            }
             if let Some(why) = plan_oblige::onto_owned(&owned, name, &args) {
                 eprintln!(
                     "[own_soil_owned] {}",
@@ -21037,6 +21045,10 @@ fn war_step_in(
             }
         }
     }
+    // REVIEW H2 (coordinator 9, 09:20): a state an own-soil operation owns is its own, not
+    // this lane's target (its orders there would be refused and the army starved)
+    let owned = state.oblige.owned_states();
+    targets.retain(|t| !owned.contains(&(t.0 as i64)));
     if targets.is_empty() {
         return Ok(None);
     }

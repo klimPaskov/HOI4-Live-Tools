@@ -747,11 +747,21 @@ pub(super) fn onto_owned(owned: &[i64], name: &str, args: &Value) -> Option<Stri
             .collect(),
         _ => args["state_id"].as_i64().into_iter().collect(),
     };
-    let hit: Vec<i64> = states.into_iter().filter(|s| owned.contains(s)).collect();
+    let hit: Vec<i64> = states
+        .iter()
+        .copied()
+        .filter(|s| owned.contains(s))
+        .collect();
+    // REVIEW H2: an area defence over other states as well goes on without the owned ones
+    // (the caller strips them); refused only when nothing is left
+    if name == "hoi4_army_area_defense" && hit.len() < states.len() {
+        return None;
+    }
+    // ("skipped:": the lane holds back and its next army acts)
     (!hit.is_empty()).then(|| {
         format!(
-            "owned_by_own_soil: {hit:?} is held by a running own-soil operation; no other \
-             lane's army-wide {} goes onto it until that operation closes",
+            "skipped: owned_by_own_soil: {hit:?} is held by a running own-soil operation; no \
+             other lane's army-wide {} goes onto it until that operation closes",
             name.trim_start_matches("hoi4_army_")
         )
     })
@@ -2215,6 +2225,22 @@ impl Oblige {
     /// states' escalation rises (the next attack there needs more force: it is not repeated
     /// unchanged), and it ends so the states act again. A hold line ends at its window and is
     /// decided again. Returns the measured rows of the failed ones.
+    /// NEXT 1a / REVIEW H2: the lost states a running own-soil operation owns: its attacks'
+    /// states, its striking states and its temporary armies' states. No other lane orders an
+    /// army onto one; the war lane does not aim at one.
+    pub(super) fn owned_states(&self) -> Vec<i64> {
+        let mut out: Vec<i64> = self
+            .attacks
+            .values()
+            .flat_map(|a| a.states.clone())
+            .chain(self.striking_states())
+            .chain(self.temp_armies.keys().copied())
+            .collect();
+        out.sort_unstable();
+        out.dedup();
+        out
+    }
+
     pub(super) fn judge_attacks(
         &mut self,
         plan: &Value,
