@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Windows toolkit: `hoi4_launch` refuses to start (or restart) the game when `gameDataPath` in the game's
+  `launcher-settings.json` names another user folder than the one the server reads. `allow_user_dir_mismatch`
+  launches anyway.
 - Popups of a mod that draws its own event window are found (#616). The paper colours and the option-button edges
   of the event windows now come from the playset's own interface files: the event windows' `.gui`, their sprite
   definitions and the sprite images, the game first and the enabled mods after it in load order. Only what a mod

@@ -278,6 +278,11 @@ def hoi4_launch(session, args):
     if session.window.find() and not args["restart"]:
         return result("HOI4 is already running; nothing launched", already_running=True,
                       pids=process.running_pids())
+    mismatch = process.user_dir_check(cfg.game_dir, cfg.user_dir)
+    if mismatch and not args.get("allow_user_dir_mismatch"):
+        raise ToolError("not launching: the game would use a different user folder than this server reads. "
+                        + mismatch["warning"] + " Pass allow_user_dir_mismatch=true to launch anyway.",
+                        {"error": "user_dir_mismatch", **mismatch})
     if session.window.find() and args["restart"]:
         session.require_owned_game()
         menu.quit_to_desktop(session)
@@ -296,11 +301,6 @@ def hoi4_launch(session, args):
         session.play_policy.validate_launch_arguments(launch_args)
         _validate_campaign_playset(cfg)
     session.platform.preflight_game_launch()
-    mismatch = process.user_dir_check(cfg.game_dir, cfg.user_dir)
-    if mismatch and not args.get("allow_user_dir_mismatch"):
-        raise ToolError("not launching: the game would use a different user folder than this server reads. "
-                        + mismatch["warning"] + " Pass allow_user_dir_mismatch=true to launch anyway.",
-                        {"error": "user_dir_mismatch", **mismatch})
     dlc = _apply_dlc(session) if args.get("prepare_dlc") else None
     backup = session.prepare_config_session() if session.mode == "campaign" else None
     if backup:
@@ -333,7 +333,7 @@ def hoi4_launch(session, args):
     session.date_uncertain = True
     data = {"pid": pid, "args": launch_args, "debug": args["debug"], "dlc_prepare": dlc,
             "ui_profile": "vanilla" if prof.is_vanilla else prof.summary(),
-            "user_dir_check": process.user_dir_check(cfg.game_dir, cfg.user_dir),
+            "user_dir_check": mismatch,
             "owned_launch": {"pid": pid, "creation_time": session.launched_identity.creation_time,
                              "executable_path": session.launched_identity.executable_path}}
     # window

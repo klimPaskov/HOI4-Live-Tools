@@ -14,6 +14,7 @@ _lock: acting_
 |---|---|---|---|---|
 | `debug` | boolean |  | false | launch with -debug |
 | `wait_menu` | boolean |  | true |  |
+| `allow_user_dir_mismatch` | boolean |  | false | launch even when the game's user folder (gameDataPath in launcher-settings.json) is not the folder this server reads |
 | `restart` | boolean |  | false | quit a running game first |
 | `prepare_dlc` | boolean |  | false | copy launcher-v2.sqlite and dlc_signature into the run's user folder first (see hoi4_prepare); hoi4_shutdown puts the folder back |
 | `timeout_s` | integer |  | 900 |  |

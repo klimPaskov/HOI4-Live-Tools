@@ -333,6 +333,20 @@ class ToolLevel(Folders):
             self.assertEqual(str(cm.exception), "no exe")
             launch.assert_called_once()
 
+    def test_a_restart_with_a_user_folder_mismatch_leaves_the_game_running(self):
+        mismatch = {"warning": "different folder.", "game_reads": "A", "server_reads": "B"}
+        session = self.make_session()
+        session.window = mock.Mock()
+        session.window.find.return_value = True
+        args = {"restart": True, "debug": False, "wait_menu": False, "timeout_s": 60, "prepare_dlc": False}
+        with mock.patch.object(session_tools.process, "user_dir_check", return_value=mismatch), \
+                mock.patch.object(session_tools.process, "running_pids", return_value=[7]), \
+                mock.patch.object(session_tools.menu, "quit_to_desktop") as quit_game:
+            with self.assertRaises(ToolError) as cm:
+                session_tools.hoi4_launch(session, args)
+        self.assertEqual(cm.exception.details["error"], "user_dir_mismatch")
+        quit_game.assert_not_called()
+
     def test_a_failed_launch_puts_the_folder_back(self):
         session = self.make_session()
         session.window = mock.Mock()
