@@ -2691,10 +2691,16 @@ mod gate {
                 "{rifles} on rifles: lines {:?}; unmade {:?}; notes {:?}\n{}",
                 p.lines,
                 p.unmade(),
-                ["missing_equipment_production", "production_balance", "alerts", "equipment_fill", "stockpile"]
-                    .iter()
-                    .map(|k| format!("{k}: {:?}", super::super::plan_manage::note_of(&m.state, k)))
-                    .collect::<Vec<_>>(),
+                [
+                    "missing_equipment_production",
+                    "production_balance",
+                    "alerts",
+                    "equipment_fill",
+                    "stockpile"
+                ]
+                .iter()
+                .map(|k| format!("{k}: {:?}", super::super::plan_manage::note_of(&m.state, k)))
+                .collect::<Vec<_>>(),
                 m.acts_said()
             );
         }
