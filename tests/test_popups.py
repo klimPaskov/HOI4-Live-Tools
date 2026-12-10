@@ -1,6 +1,9 @@
 """Popup detection on real screenshots (captured at 1920x1080): event, news and super-event windows,
 stacked popups, popups over open panels, no-popup frames, and OCR reading of title/text/options."""
 
+import needs  # noqa: E402
+needs.require_cv2()  # the tool registry and the screen readers import cv2
+
 import glob
 import json
 import os

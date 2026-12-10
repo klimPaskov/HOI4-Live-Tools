@@ -2,6 +2,9 @@
 hoi4_clock. The game is replaced by a fake session whose telemetry store a feeder thread fills with one day record
 per tick, and by patched screen readers (speed icon, popup detector, notice dismissal)."""
 
+import needs  # noqa: E402
+needs.require_cv2()  # the tool registry and the screen readers import cv2
+
 import shutil
 import tempfile
 import threading

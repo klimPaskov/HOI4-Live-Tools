@@ -1,5 +1,8 @@
 """glyphs.read with only small glyphs on screen (no digit to fix the text line). Seen live on 1.19.4.1 in the
 production view: the reader raised UnboundLocalError on `base`."""
+import needs  # noqa: E402
+needs.require_cv2()  # the tool registry and the screen readers import cv2
+
 import unittest
 from types import SimpleNamespace
 

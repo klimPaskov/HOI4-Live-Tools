@@ -1,5 +1,8 @@
 """The window guard (game/guard.py) and its place in the dispatcher."""
 
+import needs  # noqa: E402
+needs.require_cv2()  # the tool registry and the screen readers import cv2
+
 import unittest
 from unittest import mock
 
