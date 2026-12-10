@@ -15,6 +15,8 @@
 //!   `typed.fleet_home`, family `typed`). Read back: the fleet's home port in the fleet read.
 //! * `hq_admiral`: an admiral of ours to one of our naval headquarters (CAssignAdmiralToNavyHeadquarter, the module's
 //!   `navyhq.admiral` row, family `navyhq`). Read back: the headquarters' admiral in the headquarters read.
+//! * `wing_priority`: an air wing's reinforcement priority (CSetWingReinforcementPriorityCommand): 0 up to the running
+//!   game's `NCountry.REINFORCEMENT_AIRBASE_PRIORITY_COUNT` (the command's own "can do" bound).
 //! * `aggressiveness`: an air wing's mission aggressiveness (CStratAirChangeAggressivnessCommand): the index into the
 //!   running game's `NAir.AGGRESSION_THRESHOLD` (the wing keeps flying while its strength is at least that share).
 use super::inproc::{self, Channel};
@@ -23,7 +25,7 @@ use serde_json::{json, Map, Value};
 
 pub(super) const TOOL: &str = "hoi4_navair_settings";
 pub(super) const ACT: &str = "hoi4_navair_setting";
-const SETTINGS: [&str; 8] = [
+const SETTINGS: [&str; 9] = [
     "engagement",
     "underway",
     "auto_reinforce",
@@ -32,6 +34,7 @@ const SETTINGS: [&str; 8] = [
     "hq_admiral",
     "day_night",
     "aggressiveness",
+    "wing_priority",
 ];
 /// The wing panel's period table, by index (the engine's table of these localisation keys, read from 1.19.4.1 to
 /// 1.20.1.0): the value the command carries is the position here.
@@ -52,6 +55,7 @@ fn op_of(setting: &str) -> Option<&'static str> {
         "auto_home" => "typed_navair.auto_home",
         "home_base" => "typed.fleet_home",
         "hq_admiral" => "navyhq.admiral",
+        "wing_priority" => "typed_navair.wing_priority",
         _ => return None,
     })
 }
@@ -87,6 +91,27 @@ pub(super) fn aggression_thresholds(texts: &[String]) -> Option<Vec<f64>> {
                 .filter_map(|s| s.trim().parse::<f64>().ok())
                 .collect();
             if !v.is_empty() {
+                n = Some(v);
+            }
+        }
+    }
+    n
+}
+
+/// An integer define of the running game (`KEY = n`, later files win).
+pub(super) fn define_int(texts: &[String], key: &str) -> Option<i64> {
+    let mut n = None;
+    for t in texts {
+        let mut rest = t.as_str();
+        while let Some(at) = rest.find(key) {
+            let before = rest[..at].chars().next_back();
+            rest = &rest[at + key.len()..];
+            if before.is_some_and(|c| c.is_ascii_alphanumeric() || c == '_') {
+                continue;
+            }
+            let Some(v) = rest.trim_start().strip_prefix('=') else { continue };
+            let digits: String = v.trim_start().chars().take_while(|c| c.is_ascii_digit()).collect();
+            if let Ok(v) = digits.parse() {
                 n = Some(v);
             }
         }
@@ -132,6 +157,8 @@ pub(super) struct Ctx {
     pub engagement: Vec<String>,
     pub aggression: Option<Vec<f64>>,
     pub periods: Vec<String>,
+    /// NCountry.REINFORCEMENT_AIRBASE_PRIORITY_COUNT
+    pub wing_priorities: Option<i64>,
 }
 
 /// What one act call asks, checked before anything is sent (pure).
@@ -266,6 +293,15 @@ pub(super) fn ask(
             index_value(value, n, "an aggressiveness index")?
         }
         "day_night" => index_value(value, PERIOD_KEYS.len(), "a period index")?,
+        "wing_priority" => {
+            let n = ctx.wing_priorities.filter(|n| *n > 0).ok_or_else(|| {
+                Error::new(
+                    "definition_unavailable",
+                    "the game's NCountry.REINFORCEMENT_AIRBASE_PRIORITY_COUNT define was not read; nothing was sent",
+                )
+            })?;
+            index_value(value, n as usize, "a reinforcement priority")?
+        }
         "home_base" => {
             let p = value.and_then(Value::as_i64).filter(|p| *p > 0).ok_or_else(|| {
                 Error::new("invalid_arguments", "value: the province id of one of our naval bases")
@@ -425,7 +461,9 @@ fn context(process: &dyn crate::platform::Process) -> Ctx {
             .collect();
     }
     if let Ok(dir) = super::mgmt::game_dir(process) {
-        c.aggression = aggression_thresholds(&super::volunteers::define_texts(&dir));
+        let texts = super::volunteers::define_texts(&dir);
+        c.aggression = aggression_thresholds(&texts);
+        c.wing_priorities = define_int(&texts, "REINFORCEMENT_AIRBASE_PRIORITY_COUNT");
         let keys: Vec<String> = (1..=16).map(|n| format!("{ENGAGEMENT_KEY}{n}")).collect();
         let mut all: Vec<&str> = keys.iter().map(String::as_str).collect();
         all.extend(PERIOD_KEYS);
@@ -445,10 +483,11 @@ fn choices(ctx: &Ctx) -> Value {
         "day_night": ctx.periods.iter().enumerate().map(|(i, t)| json!({"value": i, "name": t})).collect::<Vec<_>>(),
         "aggressiveness": ctx.aggression.as_ref().map(|v| v.iter().enumerate()
             .map(|(i, t)| json!({"value": i, "flies_while_strength_at_least": t})).collect::<Vec<_>>()),
+        "wing_priority": ctx.wing_priorities.map(|n| (0..n).collect::<Vec<_>>()),
         "underway": [false, true], "auto_reinforce": [false, true], "auto_home": [false, true],
         "home_base": ctx.bases,
         "hq_admiral": ctx.admirals.iter().map(|(a, n)| json!({"address": hex(*a), "name": n})).collect::<Vec<_>>(),
-        "source": "the running game's localisation (engagement, periods) and NAir.AGGRESSION_THRESHOLD",
+        "source": "the running game's localisation (engagement, periods), NAir.AGGRESSION_THRESHOLD and NCountry.REINFORCEMENT_AIRBASE_PRIORITY_COUNT (wing_priority: 0 lowest)",
     })
 }
 
@@ -490,7 +529,7 @@ pub(super) fn call(process: &dyn crate::platform::Process, args: &Map<String, Va
             .collect()
     };
     out["task_forces"] = json!(rows(&ctx.task_forces, &["engagement", "underway", "auto_reinforce"]));
-    out["wings"] = json!(rows(&ctx.wings, &["day_night", "aggressiveness"]));
+    out["wings"] = json!(rows(&ctx.wings, &["day_night", "aggressiveness", "wing_priority"]));
     let mut fl = rows(&ctx.fleets, &["auto_home"]);
     for (row, home) in fl.iter_mut().zip(&ctx.homes) {
         row["home_base"] = json!(home);
@@ -578,8 +617,8 @@ pub(super) fn act(
 
 pub(super) fn tools() -> Vec<Value> {
     vec![
-        json!({"name": TOOL, "description": "Read-only: our task forces' and air wings' settings that hoi4_navair_setting changes, as the game holds them now, through the in-process module (our own objects only). task_forces: each (\"fleet / task force\", address) with engagement (rule index), underway (replenishment 1/0) and auto_reinforce (1/0); fleets: each with auto_home (automatic home base 1/0) and home_base (the home port's province); naval_headquarters: each (index, address) with hq_admiral (the admiral it holds, null = vacant); wings: each with day_night (period index) and aggressiveness (index). choices: the running game's options: engagement rules from its localisation (SHIP_ENGAGEMENT_BUTTON_AGGRESSIVENESS_<n>, value n-1), periods (day, night, day and night), aggressiveness levels from NAir.AGGRESSION_THRESHOLD (a wing flies while its strength is at least that share), home_base: our naval bases' provinces, hq_admiral: our admirals. A null value: no read-back on this build. unavailable says why when the module is not loaded.", "inputSchema": {"type": "object", "properties": {}, "additionalProperties": false}}),
-        json!({"name": ACT, "description": "Change one setting of OUR task force or air wing with the game's own command (the panel button's), through the in-process module's typed_navair family (HOI4_BACKEND=inprocess with typed_navair opted in until S-TYPED passes; no mouse path, otherwise not_yet_built, nothing sent). setting engagement (target a task force: name, \"fleet / task force\" or address; value the rule index; the game keeps a mission's minimum, e.g. a strike force always engages: reported raised_by_game), underway or auto_reinforce (task force; true/false), auto_home (target a fleet: name or address; true/false), home_base (fleet; value the province of one of our naval bases; posted through the typed family), hq_admiral (target a naval headquarters: index or address; value one of our admirals by name or address; posted through the navyhq family), day_night (target an air wing; value the period index), aggressiveness (air wing; value the level index). Typed refusals before any post: target_unknown (lists ours), target_ambiguous, nothing_to_change, definition_unavailable, invalid_arguments; the game's own check decides the rest (refused_by_game_check). Journalled; verified from the game's own value after the command (the field the command's execution writes).", "inputSchema": {"type": "object", "properties": {"setting": {"type": "string", "enum": SETTINGS}, "target": {"type": "string"}, "value": {"type": ["integer", "boolean", "string"]}, "request_id": {"type": "string"}, "lease_token": {"type": "string"}}, "required": ["setting", "target", "value", "request_id", "lease_token"], "additionalProperties": false}}),
+        json!({"name": TOOL, "description": "Read-only: our task forces' and air wings' settings that hoi4_navair_setting changes, as the game holds them now, through the in-process module (our own objects only). task_forces: each (\"fleet / task force\", address) with engagement (rule index), underway (replenishment 1/0) and auto_reinforce (1/0); fleets: each with auto_home (automatic home base 1/0) and home_base (the home port's province); naval_headquarters: each (index, address) with hq_admiral (the admiral it holds, null = vacant); wings: each with day_night (period index), aggressiveness (index) and wing_priority (reinforcement priority). choices: the running game's options: engagement rules from its localisation (SHIP_ENGAGEMENT_BUTTON_AGGRESSIVENESS_<n>, value n-1), periods (day, night, day and night), aggressiveness levels from NAir.AGGRESSION_THRESHOLD (a wing flies while its strength is at least that share), home_base: our naval bases' provinces, hq_admiral: our admirals. A null value: no read-back on this build. unavailable says why when the module is not loaded.", "inputSchema": {"type": "object", "properties": {}, "additionalProperties": false}}),
+        json!({"name": ACT, "description": "Change one setting of OUR task force or air wing with the game's own command (the panel button's), through the in-process module's typed_navair family (HOI4_BACKEND=inprocess with typed_navair opted in until S-TYPED passes; no mouse path, otherwise not_yet_built, nothing sent). setting engagement (target a task force: name, \"fleet / task force\" or address; value the rule index; the game keeps a mission's minimum, e.g. a strike force always engages: reported raised_by_game), underway or auto_reinforce (task force; true/false), auto_home (target a fleet: name or address; true/false), home_base (fleet; value the province of one of our naval bases; posted through the typed family), hq_admiral (target a naval headquarters: index or address; value one of our admirals by name or address; posted through the navyhq family), day_night (target an air wing; value the period index), aggressiveness (air wing; value the level index), wing_priority (air wing; value 0..REINFORCEMENT_AIRBASE_PRIORITY_COUNT-1). Typed refusals before any post: target_unknown (lists ours), target_ambiguous, nothing_to_change, definition_unavailable, invalid_arguments; the game's own check decides the rest (refused_by_game_check). Journalled; verified from the game's own value after the command (the field the command's execution writes).", "inputSchema": {"type": "object", "properties": {"setting": {"type": "string", "enum": SETTINGS}, "target": {"type": "string"}, "value": {"type": ["integer", "boolean", "string"]}, "request_id": {"type": "string"}, "lease_token": {"type": "string"}}, "required": ["setting", "target", "value", "request_id", "lease_token"], "additionalProperties": false}}),
     ]
 }
 
@@ -606,6 +645,7 @@ mod tests {
             engagement: (1..=5).map(|n| format!("rule {n}")).collect(),
             aggression: Some(vec![0.0, 0.25, 0.5]),
             periods: PERIOD_KEYS.iter().map(|k| k.to_string()).collect(),
+            wing_priorities: Some(3),
         }
     }
 
@@ -616,6 +656,10 @@ mod tests {
         let m = "NDefines.NAir.AGGRESSION_THRESHOLD = { 0.1, 0.9 }".to_string();
         assert_eq!(aggression_thresholds(&[a, m]), Some(vec![0.1, 0.9]));
         assert_eq!(aggression_thresholds(&["nothing".into()]), None);
+        let d = "NCountry = {\n REINFORCEMENT_AIRBASE_PRIORITY_COUNT = 3,\n X_REINFORCEMENT_AIRBASE_PRIORITY_COUNT = 9 }".to_string();
+        assert_eq!(define_int(std::slice::from_ref(&d), "REINFORCEMENT_AIRBASE_PRIORITY_COUNT"), Some(3), "a longer name is another define");
+        let m = "NDefines.NCountry.REINFORCEMENT_AIRBASE_PRIORITY_COUNT = 4".to_string();
+        assert_eq!(define_int(&[d, m], "REINFORCEMENT_AIRBASE_PRIORITY_COUNT"), Some(4));
         let mut f = std::collections::HashMap::new();
         for n in [1, 2, 3, 5] {
             f.insert(format!("{ENGAGEMENT_KEY}{n}"), format!("r{n}"));
@@ -660,6 +704,11 @@ mod tests {
         assert_eq!(ask(&args(json!({"setting":"hq_admiral","target":"0","value":1})), &ctx(), &none).unwrap_err().code, "invalid_arguments");
         let held = |_: &Ask| Some(0x900);
         assert_eq!(ask(&args(json!({"setting":"hq_admiral","target":"1","value":"Raeder"})), &ctx(), &held).unwrap_err().code, "nothing_to_change");
+        let w = ask(&args(json!({"setting":"wing_priority","target":"1. Jagdgeschwader","value":2})), &ctx(), &none).unwrap();
+        assert_eq!((w.op, w.obj, w.vals.clone()), ("typed_navair.wing_priority", 0x9000, vec![2]));
+        assert_eq!(ask(&args(json!({"setting":"wing_priority","target":"1. Jagdgeschwader","value":3})), &ctx(), &none).unwrap_err().code, "invalid_arguments");
+        let nodef = Ctx { wing_priorities: None, ..ctx() };
+        assert_eq!(ask(&args(json!({"setting":"wing_priority","target":"1. Jagdgeschwader","value":0})), &nodef, &none).unwrap_err().code, "definition_unavailable");
         let dup = Ctx { task_forces: vec![(1, "A / X".into()), (2, "B / x".into())], ..ctx() };
         assert_eq!(ask(&args(json!({"setting":"underway","target":"X","value":true})), &dup, &none).unwrap_err().code, "target_ambiguous");
         assert_eq!(ask(&args(json!({"setting":"underway","target":"b / x","value":true})), &dup, &none).unwrap().obj, 2);
