@@ -6654,7 +6654,13 @@ fn watch_readiness(
 /// hours, while its army holds a standing order (`hoi4_armies` `plan`), is the finding
 /// "recalled by standing order <id>" with its divisions, once; the move goes again at most once
 /// (`State::act`). The order is never cleared (it holds ground elsewhere). Returns the rows.
-fn watch_recalls(state: &mut State, tools: &dyn Tools, plan: &Value, now: GameHour) -> Vec<Value> {
+fn watch_recalls(
+    state: &mut State,
+    tools: &dyn Tools,
+    plan: &Value,
+    lease: &str,
+    now: GameHour,
+) -> Result<Vec<Value>> {
     let watched: Vec<String> = state
         .oblige
         .sent_to
@@ -6667,10 +6673,10 @@ fn watch_recalls(state: &mut State, tools: &dyn Tools, plan: &Value, now: GameHo
         .map(|(id, _)| id.clone())
         .collect();
     if watched.is_empty() {
-        return Vec::new();
+        return Ok(Vec::new());
     }
     let Ok(supply) = tools.call("hoi4_supply", &json!({"summary": false})) else {
-        return Vec::new();
+        return Ok(Vec::new());
     };
     let row_of: HashMap<&str, &Value> = list(&supply, "divisions")
         .iter()
@@ -6697,6 +6703,30 @@ fn watch_recalls(state: &mut State, tools: &dyn Tools, plan: &Value, now: GameHo
         .map_or(RECALL_HOURS, |h| h.ceil() as GameHour);
     let mut steps_from: HashMap<i64, HashMap<i64, usize>> = HashMap::new();
     let mut recalled: BTreeMap<String, Vec<(String, i64, i64, usize)>> = BTreeMap::new();
+    // F51 path (coordinator 9, 06:23; w24a: nine sequel divisions fought at 11276 on day 8 and
+    // still headed for 3258 on day 10): a division in a battle on the way fights FOR that
+    // province (the strike's current step, with the battle's engaged and reserve of ours); one
+    // that neither fights nor comes nearer for `obliged.recall_hours`, with no standing order to
+    // explain it (its army has none, or the move's hold took it off), is sent again once, then
+    // is a finding with a wake
+    let battles = tools
+        .call("hoi4_battles", &json!({}))
+        .unwrap_or(Value::Null);
+    let fight_of = |id: &str| -> Option<(i64, usize, usize)> {
+        list(&battles, "list").iter().find_map(|b| {
+            let mine = if text(&b["our_side"]) == "defender" {
+                &b["defender"]
+            } else {
+                &b["attacker"]
+            };
+            let (e, r) = (strings(mine, "engaged_ids"), strings(mine, "reserve_ids"));
+            (e.iter().chain(&r).any(|x| x == id))
+                .then(|| Some((b["province"].as_i64()?, e.len(), r.len())))
+                .flatten()
+        })
+    };
+    let mut fights: BTreeMap<i64, (i64, i64, usize, usize, usize)> = BTreeMap::new();
+    let mut stuck: Vec<(String, plan_oblige::SentTo, i64, usize)> = Vec::new();
     for id in &watched {
         let Some(row) = row_of.get(id.as_str()) else {
             continue;
@@ -6708,10 +6738,27 @@ fn watch_recalls(state: &mut State, tools: &dyn Tools, plan: &Value, now: GameHo
             continue;
         };
         if row["in_combat"] == json!(true) || at == t.province {
-            if let Some(t) = state.oblige.sent_to.get_mut(id) {
-                if at == t.province {
-                    t.best = Some((0, now));
+            let fight = fight_of(id).filter(|f| f.0 != t.province);
+            if let Some(e) = state.oblige.sent_to.get_mut(id) {
+                if at == e.province {
+                    e.best = Some((0, now));
+                } else if let Some((b, _)) = e.best {
+                    // fighting on the way is progress: the stall clock starts again
+                    e.best = Some((b, now));
                 }
+            }
+            if let Some((p, engaged, reserve)) = fight {
+                let lost = state
+                    .oblige
+                    .strikers
+                    .get(id)
+                    .or_else(|| state.oblige.screens.get(id))
+                    .copied()
+                    .unwrap_or(t.state);
+                let f = fights
+                    .entry(lost)
+                    .or_insert((p, t.province, engaged, reserve, 0));
+                f.4 += 1;
             }
             continue;
         }
@@ -6737,23 +6784,49 @@ fn watch_recalls(state: &mut State, tools: &dyn Tools, plan: &Value, now: GameHo
                 .push((id.clone(), t.province, at, n));
         }
     }
+    let mut out = Vec::new();
+    for (lost, (p, onto, engaged, reserve, ours)) in fights {
+        let last = state.oblige.fighting_for.get(&lost).copied();
+        state
+            .oblige
+            .fighting_for
+            .insert(lost, (p, engaged, reserve, last.map_or(now, |l| l.3)));
+        if last.is_some_and(|l| l.0 == p && now - l.3 < 24) {
+            continue;
+        }
+        if let Some(f) = state.oblige.fighting_for.get_mut(&lost) {
+            f.3 = now;
+        }
+        out.push(json!({"id": format!("effect:strike:{lost}"),
+            "class": plan_oblige::SOIL_CLASS, "subject": format!("strike:{lost}"), "hour": now,
+            "step": 0, "responder": "lane:war", "outcome": "fights_on_the_way", "state": lost,
+            "province": p, "engaged": engaged, "reserve": reserve,
+            "effect": format!("fights at {p} on the way to {onto}: {ours} of the strike in the \
+                battle ({engaged} engaged, {reserve} in reserve of ours); {p} is its current step")}));
+    }
     if recalled.is_empty() {
-        return Vec::new();
+        return Ok(out);
     }
     let roster = tools
         .call("hoi4_armies", &json!({"threat": false}))
         .unwrap_or(Value::Null);
-    let mut out = Vec::new();
     for (army, divs) in recalled {
-        let Some(row) = list(&roster, "armies")
+        let row = list(&roster, "armies")
             .iter()
             .find(|r| text(&r["army"]) == army.as_str())
             .cloned()
-        else {
-            continue;
-        };
+            .unwrap_or(Value::Null);
         let orders = list(&row, "plan");
-        if orders.is_empty() {
+        // a standing order explains the walk back only for a division still under it
+        let (divs, unexplained): (Vec<_>, Vec<_>) = divs
+            .into_iter()
+            .partition(|d| !orders.is_empty() && !state.oblige.unassigned.contains_key(&d.0));
+        for d in unexplained {
+            if let Some(t) = state.oblige.sent_to.get(&d.0).cloned() {
+                stuck.push((d.0, t, d.2, d.3));
+            }
+        }
+        if divs.is_empty() {
             continue;
         }
         let mut by_order: BTreeMap<String, Vec<(String, i64, i64, usize)>> = BTreeMap::new();
@@ -6804,7 +6877,76 @@ fn watch_recalls(state: &mut State, tools: &dyn Tools, plan: &Value, now: GameHo
                 "effect": format!("recalled by standing order {order}: {ids:?} of {army} walked back by it ({}); the order is kept (it holds ground elsewhere), the move goes again once at most", places.join("; "))}));
         }
     }
-    out
+    // the stalled divisions: one re-send per (army, province), then a finding with a wake
+    let mut again: BTreeMap<(String, i64, i64), Vec<String>> = BTreeMap::new();
+    // (army, province) -> [(division, where it stands, province steps)]
+    type Stalled = BTreeMap<(String, i64), Vec<(String, i64, usize)>>;
+    let mut gone: Stalled = BTreeMap::new();
+    for (id, t, at, n) in stuck {
+        if t.resent {
+            gone.entry((t.army.clone(), t.province))
+                .or_default()
+                .push((id, at, n));
+        } else {
+            again
+                .entry((t.army.clone(), t.state, t.province))
+                .or_default()
+                .push(id);
+        }
+    }
+    for ((army, st, p), ids) in again {
+        let args = json!({"army": army, "state_id": st, "divisions": ids, "province_id": p});
+        let (ok, w) = state.act(tools, lease, "hoi4_army_move", args, "om")?;
+        for id in &ids {
+            if let Some(t) = state.oblige.sent_to.get_mut(id) {
+                t.resent = true;
+                t.best = t.best.map(|(b, _)| (b, now));
+            }
+        }
+        let lost = ids
+            .iter()
+            .find_map(|d| state.oblige.strikers.get(d).copied())
+            .unwrap_or(st);
+        out.push(json!({"id": format!("effect:strike:{lost}"),
+            "class": plan_oblige::SOIL_CLASS, "subject": format!("strike:{lost}"), "hour": now,
+            "step": 0, "responder": "lane:war", "outcome": "stalled_resent", "army": army,
+            "divisions": ids, "province": p,
+            "effect": format!("{} of {army} neither fight nor come nearer {p} for {hours} h and \
+                no standing order explains it: sent again once: {ok} {w}", ids.len())}));
+    }
+    for ((army, p), divs) in gone {
+        let ids: Vec<&String> = divs.iter().map(|d| &d.0).collect();
+        for d in &divs {
+            if let Some(t) = state.oblige.sent_to.get_mut(&d.0) {
+                t.reported = true;
+            }
+        }
+        let lost = divs
+            .iter()
+            .find_map(|d| state.oblige.strikers.get(&d.0).copied())
+            .unwrap_or(0);
+        let places: Vec<String> = divs
+            .iter()
+            .map(|d| format!("{} at {} ({} steps)", d.0, d.1, d.2))
+            .collect();
+        let text_ = format!(
+            "finding: {} of {army} sent again onto {p} still neither fight nor come nearer \
+             ({}); no standing order explains it",
+            ids.len(),
+            places.join("; ")
+        );
+        state.gave_up.push(
+            json!({"code": "wake_player", "rule": "own_soil_strike_stalled",
+            "reason": format!("obliged:strike_stalled:{lost}:{army}"), "message": text_.clone(),
+            "evidence": {"state": lost, "army": army, "province": p, "divisions": ids,
+                "hour": now}}),
+        );
+        out.push(json!({"id": format!("effect:strike:{lost}"),
+            "class": plan_oblige::SOIL_CLASS, "subject": format!("strike:{lost}"), "hour": now,
+            "step": 0, "responder": "lane:war", "outcome": "strike_stalled", "army": army,
+            "divisions": ids, "province": p, "effect": text_}));
+    }
+    Ok(out)
 }
 
 /// D15a / F49 CONTAINMENT (coordinator 9, 05:26 and 05:58; bed L3: Poland broke out of 61
@@ -10992,7 +11134,7 @@ fn issue_lanes_from(
     // F43: every own division's march is watched (its pace measured)
     track_marches(state, tools, now);
     // D15b: a strike, screen or sequel division its army's standing order walks back
-    let recalls = watch_recalls(state, tools, plan, now);
+    let recalls = watch_recalls(state, tools, plan, lease, now)?;
     rows.extend(recalls);
     // F53: a running strike's readiness, once a game day
     let unready = watch_readiness(state, tools, plan, now);

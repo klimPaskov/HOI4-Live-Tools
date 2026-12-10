@@ -378,6 +378,10 @@ pub(super) struct Oblige {
     /// D15b: each named division moved by an own-soil order: (army, province, state, game hour
     /// of the order, nearest province steps seen and when, sent again, recall reported)
     pub(super) sent_to: HashMap<String, SentTo>,
+    /// F51 path: each strike state whose divisions fight on the way: the province fought for
+    /// (the operation's current step), the battle's engaged and reserve of ours, and the game
+    /// hour that row was last said (once a game day)
+    pub(super) fighting_for: HashMap<i64, (i64, usize, usize, GameHour)>,
     /// F53: each lost state whose strike's readiness was last judged, and when
     pub(super) ready_said: HashMap<i64, GameHour>,
     /// L1 sequel: each strike state that is ours again and its strike's (army, division), for
