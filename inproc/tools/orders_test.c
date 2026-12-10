@@ -123,7 +123,23 @@ int main(int argc, char **argv) {
     q(S2, VSE);
     q(FRONT + ff.root_front_off, 0x0000123400001269ULL); d(FRONT + ff.root_section_off, 7);
     CHECK("the root bound to (front handle, section) is found by the new_root read-back",
-          orders_root_on(&f, &ff, rd, VT, G, 0x0000123400001269ULL, 7) == 190 && orders_root_on(&f, &ff, rd, VT, G, 0x0000123400001269ULL, 4) == 0);
+          orders_root_on(&f, &ff, rd, VT, G, 0x0000123400001269ULL, 7, NULL, 0) == 190 &&
+          orders_root_on(&f, &ff, rd, VT, G, 0x0000123400001269ULL, 4, NULL, 0) == 0);
+    {   /* review 1210 S1-1: a root that stood there before the post is no proof of a new one */
+        int32_t ids[64];
+        int k = orders_top_ids(&f, rd, VT, G, ids, 64);
+        CHECK("top ids before a post", k == 1 && ids[0] == 190);
+        CHECK("new_root read-back: the root that stood there before is not the new root",
+              orders_root_on(&f, &ff, rd, VT, G, 0x0000123400001269ULL, 7, ids, k) == 0);
+        CHECK("top ids: more than max is unreadable, not cut", orders_top_ids(&f, rd, VT, G, ids, 0) == -1);
+    }
+    /* review 1210 S1-1 (a): an order's list holds the membership base (division + div_sub_off); the holder read-back is
+     * asked with that base, and the bare division pointer is not in any list */
+    {   uint64_t DIV = 0x7100000, base = DIV + f.div_sub_off;
+        q(BASE + 0x8100 + 8 * 3, base); /* the front's 4th entry */
+        CHECK("holder: a division found by its membership base", f.div_sub_off && orders_holder(&f, rd, VT, G, base) == 190);
+        CHECK("holder: the bare division pointer is in no list", orders_holder(&f, rd, VT, G, DIV) == 0);
+    }
     printf(bad ? "ORDERS FAILED\n" : "ORDERS ALL PASS\n");
     return bad ? 1 : 0;
 }

@@ -460,16 +460,31 @@ int32_t orders_holder(const orders_facts *f, orders_rd rd, uint64_t vt, uint64_t
     }
     return 0;
 }
-/* the top-list order of `group` bound to (front handle, section): its id, 0 when none */
+/* review 1210 S1-1: the ids of the group's top orders (up to max), -1 when the list is unreadable */
+int orders_top_ids(const orders_facts *of, orders_rd rd, uint64_t vt, uint64_t group, int32_t *ids, int max) {
+    uint64_t data = 0; int32_t size = 0; int n = 0;
+    if (!arr(rd, group, of->list_off[0], of->list_cnt[0], &data, &size) || size > max) return -1;
+    for (int32_t i = 0; i < size; i++) {
+        uint64_t o = 0, v = 0; int32_t id = 0;
+        if (!rd(data + 8 * (uint64_t)i, &o, 8) || !rd(o, &v, 8) || v != vt || !rd(o + of->id_off, &id, 4)) return -1;
+        ids[n++] = id;
+    }
+    return n;
+}
+/* the top-list order of `group` bound to (front handle, section) whose id is not among `old` (the ids before the post):
+ * its id, 0 when none (review 1210 S1-1: a root that stood there before is no proof) */
 int32_t orders_root_on(const orders_facts *of, const fronts_facts *ff, orders_rd rd, uint64_t vt, uint64_t group, uint64_t front_handle,
-                       int32_t section) {
+                       int32_t section, const int32_t *old, int nold) {
     uint64_t data = 0; int32_t size = 0;
     if (!arr(rd, group, of->list_off[0], of->list_cnt[0], &data, &size)) return 0;
     for (int32_t i = 0; i < size && i < 64; i++) {
         uint64_t o = 0, v = 0, h = 0; int32_t s = 0, id = 0;
         if (rd(data + 8 * (uint64_t)i, &o, 8) && rd(o, &v, 8) && v == vt && rd(o + ff->root_front_off, &h, 8) && h == front_handle &&
-            rd(o + ff->root_section_off, &s, 4) && s == section && rd(o + of->id_off, &id, 4))
-            return id;
+            rd(o + ff->root_section_off, &s, 4) && s == section && rd(o + of->id_off, &id, 4)) {
+            int seen = 0;
+            for (int k = 0; k < nold; k++) seen |= old[k] == id;
+            if (!seen) return id;
+        }
     }
     return 0;
 }
