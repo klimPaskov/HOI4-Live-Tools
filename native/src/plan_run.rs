@@ -7462,6 +7462,8 @@ fn screen_empty_states(
             })
     };
     let mut detach: BTreeMap<String, Vec<(String, i64)>> = BTreeMap::new();
+    // REVIEW M2: the province each detached screen is to stand on
+    let mut screen_at: HashMap<String, i64> = HashMap::new();
     // the divisions this pass took: a screen from an area-defence army is recorded only after
     // its detach, so the next state's pool must not take it again (the as-live bed's detach
     // named three divisions twice)
@@ -7511,6 +7513,7 @@ fn screen_empty_states(
                     .entry(a.clone())
                     .or_default()
                     .extend(ids.iter().map(|d| (d.clone(), st)));
+                screen_at.extend(ids.iter().map(|d| (d.clone(), p)));
                 placed += ids.len();
                 continue;
             }
@@ -7523,6 +7526,7 @@ fn screen_empty_states(
                     .entry(a.clone())
                     .or_default()
                     .extend(ids.iter().map(|d| (d.clone(), st)));
+                screen_at.extend(ids.iter().map(|d| (d.clone(), p)));
             }
             if ok {
                 for id in &ids {
@@ -7581,6 +7585,32 @@ fn screen_empty_states(
             &format!("the screens of {along:?}"),
             &mut said,
         )?;
+    }
+    // REVIEW M2 (coordinator 9, 10 Dec; the responsive game: the detached screens stood where
+    // they were, in the temporary army fronted on the lost state, and no screened state got
+    // one): each detached screen goes to its province of the state it screens, held there (the
+    // temporary army has no area defence to take it back)
+    if let Some(temp) = state
+        .oblige
+        .temp_armies
+        .get(&target)
+        .map(|t| t.name.clone())
+    {
+        let mut moves: BTreeMap<(i64, i64), Vec<String>> = BTreeMap::new();
+        for id in &done {
+            if let (Some(st), Some(p)) = (st_of.get(id), screen_at.get(id)) {
+                moves.entry((*st, *p)).or_default().push(id.clone());
+            }
+        }
+        for ((st, p), ids) in moves {
+            let args = json!({"army": temp, "state_id": st, "divisions": ids, "province_id": p,
+                "hold": true});
+            let (ok, w) = state.act(tools, lease, "hoi4_army_move", args, "om")?;
+            said.push(format!(
+                "screen {} of {temp} -> {p} of own state {st}: {ok} {w}",
+                ids.len()
+            ));
+        }
     }
     // F58 (b): the screens held by a front on the lost state (hold route "front"), one per army
     if hold_route(plan, "containment") {

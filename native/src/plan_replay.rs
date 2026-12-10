@@ -4810,9 +4810,18 @@ mod gate {
         let m = run(Some("front"), None);
         let fronts = m.tools.sent("hoi4_army_front");
         let moves = m.tools.sent("hoi4_army_move");
+        // (a temporary army's screens, D17 / REVIEW M2, are moved held: not a containment front)
         let screened: HashMap<String, Vec<String>> = moves
             .iter()
-            .filter(|a| a["state_id"] != json!(61))
+            .filter(|a| {
+                a["state_id"] != json!(61)
+                    && !m
+                        .state
+                        .oblige
+                        .temp_armies
+                        .values()
+                        .any(|t| a["army"] == json!(t.name))
+            })
             .fold(HashMap::new(), |mut acc, a| {
                 let ids = strings(a, "divisions");
                 if ids
@@ -5244,11 +5253,14 @@ mod gate {
             .cloned()
             .unwrap_or_default();
         let held: Vec<String> = temp.home.values().flatten().cloned().collect();
-        let moved_area = m
-            .tools
-            .sent("hoi4_army_move")
-            .iter()
-            .any(|a| strings(a, "divisions").iter().any(|d| held.contains(d)));
+        // (REVIEW M2: a held division moves only as the temporary army's, held on its screened
+        // state, never by its home army or onto 61)
+        let moved_area = m.tools.sent("hoi4_army_move").iter().any(|a| {
+            strings(a, "divisions").iter().any(|d| held.contains(d))
+                && (a["army"] != json!(temp.name)
+                    || a["state_id"] == json!(61)
+                    || a["hold"] != json!(true))
+        });
         let first = detaches.len() >= 2
             && detaches[0]["into"].is_null()
             && detaches[1..].iter().all(|d| d["into"] == json!("Armee 9"))
@@ -7526,21 +7538,35 @@ mod gate {
     /// NEXT 1b (coordinator 9, 08:50; the invented map: Second's two spare divisions both
     /// screened 4001 and left 4007 short): screens are spread over the bordering states before
     /// any state gets a second one (in the order of what each holds, then of the enemy counted).
+    ///
+    /// GATES AUDIT B and REVIEW M2 (coordinator 9, 10 Dec): read from the responsive game. With
+    /// only Second (an area defence) free, its screens go by detach into 4002's temporary
+    /// army; two days on, a division of ours stands in 4001 and one in 4007 (each screened
+    /// state holds a screen), and none of them was taken back by Second's area defence.
     #[test]
     fn next1b_screens_are_spread_before_any_state_gets_a_second() {
-        let (m, _, _) = ticks_filled(
+        let (mut m, _, _) = ticks_filled(
             INVENTED,
             &|m| {
                 inv_lost(m, &[4002]);
                 busy_but(m, &["Second"]);
+                m.game_on();
             },
             0,
             LIVE_L0D_EVERY,
         );
-        let into: Vec<i64> = m.state.oblige.screened_into.keys().copied().collect();
+        for _ in 0..2 {
+            m.now += DAY;
+            m.ticks(DAY - LIVE_L0D_EVERY, LIVE_L0D_EVERY);
+        }
+        let g = m.game();
+        let in_4001 = g.standing_in(4001);
+        let in_4007 = g.standing_in(4007);
+        let second: Vec<String> = (1..=10).map(|i| format!("s{i}")).collect();
+        let screens = |v: &[String]| v.iter().filter(|d| second.contains(d)).count();
         assert!(
-            into.contains(&4001) && into.contains(&4007),
-            "screened states {into:?}\n{}",
+            screens(&in_4001) >= 1 && screens(&in_4007) >= 1,
+            "standing in 4001 {in_4001:?}, in 4007 {in_4007:?}\n{}",
             m.acts_said()
         );
     }
