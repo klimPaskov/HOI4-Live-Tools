@@ -8321,13 +8321,7 @@ impl MacClock {
                 let view = armies::armies(process)?;
                 let names = army_and_group_names(&view);
                 let body = json!({"army":army,"name":new_name});
-                Ok(if names.iter().any(|n| n == new_name) {
-                    journal::Outcome::Reached(body)
-                } else if names.iter().any(|n| n == army) {
-                    journal::Outcome::Unchanged(body)
-                } else {
-                    journal::Outcome::Diverged(body)
-                })
+                Ok(readback::renamed(&names, army, new_name, body))
             };
             let mut units_reply = None;
             let mut dispatch = || {

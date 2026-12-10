@@ -95,6 +95,17 @@ pub(super) fn line_factories(
     }
 }
 
+/// hoi4_army_rename: the new name standing = Reached; the old one still standing = Unchanged; neither = Diverged.
+pub(super) fn renamed<S: AsRef<str>>(names: &[S], old: &str, new: &str, detail: Value) -> Outcome {
+    if names.iter().any(|n| n.as_ref() == new) {
+        Outcome::Reached(detail)
+    } else if names.iter().any(|n| n.as_ref() == old) {
+        Outcome::Unchanged(detail)
+    } else {
+        Outcome::Diverged(detail)
+    }
+}
+
 #[cfg(test)]
 pub(super) const REPLAYED: &[(&str, &str)] = &[
     (
@@ -300,5 +311,24 @@ mod tests {
         ));
         assert!(verified(&line_factories(Some(10), 10, 5, false, d())));
         assert!(verified(&line_factories(None, 0, 5, false, d())));
+    }
+
+    #[test]
+    fn c12_a_rename_that_left_the_old_name_is_not_applied() {
+        let names = ["Armee Mitte", "Armee Pommern"];
+        assert!(matches!(
+            renamed(&names, "Armee Mitte", "Armee Nord", json!({})),
+            Outcome::Unchanged(_)
+        ));
+        assert!(matches!(
+            renamed(&names, "Army 9", "Armee Nord", json!({})),
+            Outcome::Diverged(_)
+        ));
+        assert!(verified(&renamed(
+            &names,
+            "Army 1",
+            "Armee Mitte",
+            json!({})
+        )));
     }
 }
