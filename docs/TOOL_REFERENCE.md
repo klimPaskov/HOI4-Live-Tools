@@ -434,7 +434,7 @@ _read_. Own-country named factory trigger counts, civilian project capacity and 
 
 ### `hoi4_economy_detail`
 
-_read_. Own economy detail from game memory (no input, no lease, never pauses): current economy, trade and conscription law ids with their modifiers, active_ideas (every active idea id: laws, national spirits and the idea tokens of hired advisors and high-command seats) with idea_slots {id: {slot, character, advisor} for an ...
+_read_. Own economy detail from game memory (no input, no lease, never pauses): current economy, trade and conscription law ids with their modifiers, active_ideas (every active idea id: laws, national spirits and the idea tokens of hired advisors and high-command seats) with idea_slots {id: {slot, group, character, advisor} ...
 
 ### `hoi4_industry`
 
