@@ -29,6 +29,40 @@ def game_version(game_dir):
         return None, None
 
 
+def game_data_path(game_dir):
+    """Where the game reads and writes its user folder: `gameDataPath` in launcher-settings.json (the game ignores
+    environment variables for it). `%USER_DOCUMENTS%` stands for the normal user folder's parent. None when the
+    file or the key is missing."""
+    try:
+        with open(os.path.join(game_dir, "launcher-settings.json"), encoding="utf-8") as f:
+            raw = json.load(f).get("gameDataPath")
+    except (OSError, ValueError, AttributeError):
+        return None
+    if not isinstance(raw, str) or not raw.strip():
+        return None
+    if "%USER_DOCUMENTS%" in raw:
+        normal = platform.current().user_dir()
+        docs = os.path.dirname(os.path.dirname(normal))
+        raw = raw.replace("%USER_DOCUMENTS%", docs)
+    return os.path.normpath(raw)
+
+
+def user_dir_check(game_dir, user_dir):
+    """None when the folder the server reads (mods, logs, settings) is the folder the game uses; otherwise a dict
+    naming both, so a scratch `HOI4_LIVE_USER_DIR` that the game does not follow is reported at launch."""
+    used = game_data_path(game_dir)
+    if used is None or not user_dir:
+        return None
+    key = (lambda p: os.path.normcase(os.path.normpath(p)))
+    if key(used) == key(user_dir):
+        return None
+    return {"warning": "the game will use a different user folder than this server reads: its playset, logs and "
+                       "settings are not the ones the interface profile and the log tools use. Set gameDataPath in "
+                       "the game's launcher-settings.json to the server's user folder before launching (and put it "
+                       "back afterwards), or point user_dir at the game's folder.",
+            "game_reads": used, "server_reads": os.path.normpath(user_dir)}
+
+
 def playset(user_dir):
     """Enabled mods from dlc_load.json (read only)."""
     try:
