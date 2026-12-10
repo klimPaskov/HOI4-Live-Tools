@@ -385,7 +385,16 @@ pub(super) fn slot_groups(
     tags: &[crate::script::Entry],
 ) -> std::collections::HashMap<String, (String, bool)> {
     let mut out = std::collections::HashMap::new();
-    for group in tags {
+    // F81 (live J1b, still {category} only): the game's file holds the groups inside one `idea_categories = { ... }`
+    // block (common/idea_tags/00_idea.txt); a file that lists groups at the top is read the same way
+    let groups = tags.iter().flat_map(|top| {
+        if top.key == "idea_categories" {
+            top.val.block().iter().collect::<Vec<_>>()
+        } else {
+            vec![top]
+        }
+    });
+    for group in groups {
         for e in group.val.block() {
             if let (Some(v), true) = (e.val.scalar(), e.key == "slot" || e.key == "character_slot")
             {
@@ -653,8 +662,9 @@ mod tests {
         // F81 (live -zu): krupp (industrial_concern) came out with a category only and the snapshot's advisors were empty
         let p = crate::script::parse;
         let ideas = p("ideas = { industrial_concern = { designer = yes krupp = { } } economy = { law = yes war_economy = { } } hidden_ideas = { GER_hess_first_among_equals = { } } }");
+        // the game's own layout: every group inside idea_categories (common/idea_tags/00_idea.txt)
         let tags = p(
-            "government = { slot = economy } research_production = { slot = industrial_concern }",
+            "idea_categories = { hidden_ideas = { hidden = yes } government = { slot = economy } research_production = { slot = industrial_concern } }",
         );
         let s = idea_slots(&ideas, &p(""), &tags);
         assert_eq!(s["krupp"]["advisor"], true);
