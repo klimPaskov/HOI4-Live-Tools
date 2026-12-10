@@ -17,13 +17,13 @@
  },
  "stage2": "not run (no hook given)",
  "summary": {
-  "pinned": 919,
+  "pinned": 926,
   "ambiguous": 48,
-  "not_applicable": 88,
+  "not_applicable": 89,
   "missing": 2,
-  "total": 1057,
-  "tools_supported": 129,
-  "tools_total": 177
+  "total": 1065,
+  "tools_supported": 130,
+  "tools_total": 178
  },
  "waits_for_stage2": [],
  "bindings": {
@@ -586,6 +586,41 @@
    "verdict": "pinned",
    "evidence": "rtti 23CAttachScientistCommand: 0x448f0c0; pins rtti_at:23CAttachScientistCommand, vtable_size_at_least",
    "offset": "0x448f0c0",
+   "kind": "vtable"
+  },
+  "cmd.CAutomateHomebaseForFleetCommand.auth": {
+   "value": "0x226ba10",
+   "verdict": "pinned",
+   "evidence": "slot(vtable=cmd.CAutomateHomebaseForFleetCommand.vtable,slot=slot.command.auth): 0x226ba10; pins function_start",
+   "offset": "0x226ba10",
+   "kind": "function"
+  },
+  "cmd.CAutomateHomebaseForFleetCommand.factory": {
+   "value": "0x22792a0",
+   "verdict": "pinned",
+   "evidence": "symbol __ZN14CCommandHelperI32CAutomateHomebaseForFleetCommandE18CommandRegistrator6CreateEv: none; referrers(target=cmd.CAutomateHomebaseForFleetCommand.vtable): 0x22792a0; pins function_start, reaches:cmd.CAutomateHomebaseForFleetCommand.vtable",
+   "offset": "0x22792a0",
+   "kind": "function"
+  },
+  "cmd.CAutomateHomebaseForFleetCommand.type_id": {
+   "value": "10417",
+   "verdict": "pinned",
+   "evidence": "const_return(vtable=cmd.CAutomateHomebaseForFleetCommand.vtable,slot=slot.command.type_id): 10417; pins range",
+   "contract": "type_id_constant",
+   "kind": "type_id"
+  },
+  "cmd.CAutomateHomebaseForFleetCommand.valid": {
+   "value": "0x226b9a0",
+   "verdict": "pinned",
+   "evidence": "slot(vtable=cmd.CAutomateHomebaseForFleetCommand.vtable,slot=slot.command.can_do): 0x226b9a0; pins function_start",
+   "offset": "0x226b9a0",
+   "kind": "function"
+  },
+  "cmd.CAutomateHomebaseForFleetCommand.vtable": {
+   "value": "0x446d3a0",
+   "verdict": "pinned",
+   "evidence": "rtti 32CAutomateHomebaseForFleetCommand: 0x446d3a0; pins rtti_at:32CAutomateHomebaseForFleetCommand, vtable_size_at_least",
+   "offset": "0x446d3a0",
    "kind": "vtable"
   },
   "cmd.CBecomeSpyMasterCommand.auth": {
@@ -5274,6 +5309,27 @@
    "contract": "object_or_null",
    "kind": "function"
   },
+  "cmd.typed_navair.auto_home.owner": {
+   "value": "0x1c20310",
+   "verdict": "pinned",
+   "evidence": "callee(function=cmd.CAutomateHomebaseForFleetCommand.auth,nth=0,after=cmd.typed_navair.auto_home.resolver): 0x1c20310; pins function_start, max_size:64",
+   "offset": "0x1c20310",
+   "contract": "owner_of_object",
+   "kind": "function"
+  },
+  "cmd.typed_navair.auto_home.owner_check": {
+   "verdict": "not_applicable",
+   "evidence": "this id exists only on pe images",
+   "kind": "function"
+  },
+  "cmd.typed_navair.auto_home.resolver": {
+   "value": "0x2273d80",
+   "verdict": "pinned",
+   "evidence": "callee(function=cmd.CAutomateHomebaseForFleetCommand.auth,nth=0): 0x2273d80; pins function_start, max_size:1024, references_typeinfo:16CReferenceObject, references_typeinfo:6CFleet, calls_import:___dynamic_cast",
+   "offset": "0x2273d80",
+   "contract": "object_or_null",
+   "kind": "function"
+  },
   "cmd.typed_navair.auto_reinforce.owner": {
    "value": "0x1c20210",
    "verdict": "pinned",
@@ -9528,6 +9584,21 @@
    "end": "0x2420cbd",
    "how": "fde"
   },
+  "cmd.CAutomateHomebaseForFleetCommand.factory": {
+   "start": "0x22792a0",
+   "end": "0x22792f3",
+   "how": "fde"
+  },
+  "cmd.CAutomateHomebaseForFleetCommand.valid": {
+   "start": "0x226b9a0",
+   "end": "0x226ba06",
+   "how": "fde"
+  },
+  "cmd.CAutomateHomebaseForFleetCommand.auth": {
+   "start": "0x226ba10",
+   "end": "0x226ba4d",
+   "how": "fde"
+  },
   "cmd.ability.trigger.resolver": {
    "start": "0xa0be70",
    "end": "0xa0bee9",
@@ -10302,6 +10373,16 @@
    "start": "0x1c20410",
    "end": "0x1c20425",
    "how": "fde"
+  },
+  "cmd.typed_navair.auto_home.resolver": {
+   "start": "0x2273d80",
+   "end": "0x2273df9",
+   "how": "fde"
+  },
+  "cmd.typed_navair.auto_home.owner": {
+   "start": "0x1c20310",
+   "end": "0x1c20333",
+   "how": "fde"
   }
  },
  "tools": {
@@ -10997,6 +11078,11 @@
    "not_pinned": []
   },
   "command:typed_navair.aggressiveness": {
+   "supported": true,
+   "ids": 8,
+   "not_pinned": []
+  },
+  "command:typed_navair.auto_home": {
    "supported": true,
    "ids": 8,
    "not_pinned": []

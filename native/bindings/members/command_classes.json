@@ -1099,6 +1099,17 @@
    "tools": [
     "command:typed_navair.aggressiveness"
    ]
+  },
+  {
+   "class": "CAutomateHomebaseForFleetCommand",
+   "rtti": "32CAutomateHomebaseForFleetCommand",
+   "type_id_known": 10417,
+   "ops": [
+    "typed_navair.auto_home"
+   ],
+   "tools": [
+    "command:typed_navair.auto_home"
+   ]
   }
  ]
 }

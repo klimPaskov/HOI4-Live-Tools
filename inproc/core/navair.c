@@ -50,16 +50,21 @@ static int adjusts(const uint8_t *b, size_t len, uint32_t hint) {
     return 0;
 }
 
-/* the setter's first store after its prologue: mov [rdi + D], sil / esi */
+/* the setter's first store of the value: mov [rdi + D], sil / esi, within its first instructions after the prologue
+ * (a setter may compare first: cmp [rdi + D], sil; je) */
 static int setter_store(navair_get get, const void *ctx, uint64_t fn, uint32_t *d, int *w) {
-    const uint8_t *b = get(ctx, fn, 0x30);
+    const uint8_t *b = get(ctx, fn, 0x40);
     size_t i = 0;
     if (!b) return 0;
     if (b[0] == 0x55 && b[1] == 0x48 && b[2] == 0x89 && b[3] == 0xe5) i = 4;
     while (i < 0x20 && ((b[i] >= 0x50 && b[i] <= 0x57) || (b[i] == 0x41 && b[i + 1] >= 0x50 && b[i + 1] <= 0x57)))
         i += b[i] == 0x41 ? 2 : 1;
-    int r = -1, base = -1;
-    return store_at(b + i, 0x30 - i, &r, &base, d, w) && r == 6 && base == 7;
+    for (size_t k = i; k < i + 0x18 && k + 8 < 0x40; k++) {
+        int r = -1, base = -1;
+        if (b[k] == 0xc3 || b[k] == 0xe8 || b[k] == 0xe9) return 0; /* the store comes before any call or return */
+        if (store_at(b + k, 0x40 - k, &r, &base, d, w) && r == 6 && base == 7) return 1;
+    }
+    return 0;
 }
 
 static const uint8_t *im_get(const void *ctx, uint64_t a, size_t n) { return scan_ptr((const scan_image *)ctx, a, n); }
@@ -99,7 +104,7 @@ int navair_store_with(navair_get get, const void *ctx, uint64_t fn, uint32_t pay
             k = q + 2;
             continue;
         }
-        if (val == reg && reg == 6 && b[k] == 0xe8 && k + 5 <= len) { /* the value in esi to the object's setter */
+        if (val == reg && reg == 6 && (b[k] == 0xe8 || b[k] == 0xe9) && k + 5 <= len) { /* the value in esi to the object's setter (call or tail jump) */
             int32_t rel; memcpy(&rel, b + k + 1, 4);
             if (setter_store(get, ctx, fn + k + 5 + (uint64_t)(int64_t)rel, &d, &w)) shape = 'c';
             break;

@@ -1302,6 +1302,18 @@
    "owner": {
     "size_max": 64
    }
+  },
+  {
+   "op": "typed_navair.auto_home",
+   "class": "CAutomateHomebaseForFleetCommand",
+   "resolver": {
+    "nth": 0,
+    "typed": true,
+    "target": "6CFleet"
+   },
+   "owner": {
+    "size_max": 64
+   }
   }
  ]
 }
