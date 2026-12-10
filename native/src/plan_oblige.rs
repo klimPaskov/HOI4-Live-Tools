@@ -218,6 +218,101 @@ pub(super) struct Oblige {
     pub(super) detached: HashMap<String, (String, i64, Vec<i64>, GameHour)>,
     /// F33 (b): the orders whose expected effect is read back on the following ticks.
     pub(super) expects: Vec<Expect>,
+    /// F40 (a): the strikes staging on their entry provinces, by target state.
+    pub(super) staged: HashMap<i64, Staging>,
+}
+
+/// F40 (a) (w20b: the divisions attacked 6332 from the border as they arrived, never more than
+/// 7 of 11 in battle): a strike on a defended province stages first: its divisions gather on
+/// our provinces touching the target province, then attack all at once.
+#[derive(Debug, Clone)]
+pub(super) struct Staging {
+    /// the target province (the victory point the enemy holds)
+    pub vp: i64,
+    /// the lost group the divisions are held for
+    pub group: Vec<i64>,
+    /// our provinces touching the target province
+    pub entries: Vec<i64>,
+    /// the state's other enemy-held provinces touching our ground (the width)
+    pub secondary: Vec<i64>,
+    /// (army, division id)
+    pub divisions: Vec<(String, String)>,
+    pub need: f64,
+    pub counted: f64,
+    pub start: GameHour,
+    /// the staging window's end: the attack goes then whatever stands staged
+    pub until: GameHour,
+    /// when the attack order went (None while staging), and how many divisions it ordered in
+    pub attacked: Option<(GameHour, usize)>,
+    /// the air step done (its answers written as rows)
+    pub air: bool,
+    /// the game hour the battle count was last written and since when fewer fought than staged
+    pub counted_at: GameHour,
+    pub thin_since: Option<GameHour>,
+}
+
+/// F40 (a): our provinces touching province `target_p`: the graph's borders of it (either
+/// side's row), among `own` (our provinces). Without a graph row for it, the own border
+/// provinces (`hoi4_reach` own_border_provinces) nearest it by position: those within 1.5 times
+/// the nearest one's distance. Sorted. Pure.
+pub(super) fn entry_provinces(
+    graph: &Value,
+    target_p: i64,
+    own_border: &[i64],
+    own: &std::collections::HashSet<i64>,
+    pos: &HashMap<i64, (f64, f64)>,
+) -> Vec<i64> {
+    let rows = graph["provinces"].as_array().cloned().unwrap_or_default();
+    let touch = |r: &Value| -> Vec<i64> {
+        let mut out: Vec<i64> = r["borders"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|b| {
+                !b["special"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .any(|x| x["kind"] == json!("impassable"))
+            })
+            .filter_map(|b| b["province"].as_i64())
+            .collect();
+        out.extend(
+            r["neighbours"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_i64),
+        );
+        out
+    };
+    let mut out: Vec<i64> = Vec::new();
+    let mut seen = false;
+    for r in &rows {
+        let Some(p) = r["province"].as_i64() else {
+            continue;
+        };
+        if p == target_p {
+            seen = true;
+            out.extend(touch(r).into_iter().filter(|q| own.contains(q)));
+        } else if own.contains(&p) && touch(r).contains(&target_p) {
+            out.push(p);
+        }
+    }
+    if !seen {
+        if let Some(t) = pos.get(&target_p) {
+            let d = |p: &i64| pos.get(p).map(|q| (q.0 - t.0).hypot(q.1 - t.1));
+            let nearest = own_border.iter().filter_map(d).fold(f64::MAX, f64::min);
+            out.extend(
+                own_border
+                    .iter()
+                    .filter(|p| d(p).is_some_and(|x| x <= 1.5 * nearest)),
+            );
+        }
+    }
+    out.sort_unstable();
+    out.dedup();
+    out
 }
 
 /// F33 (a) (w17a: two named divisions of Armee Nord sent into empty 763, then 12 s later the
