@@ -293,7 +293,7 @@ def _holds(cond, snap):
     return None
 
 
-def cut_to(plan, snap):
+def cut_to(plan, snap, game_dir=None, snapshot_ref=None):
     """Cut `plan` in place to the snapshot's date: every entry dated before it is resolved against the snapshot:
     done (the snapshot shows it happened: removed), obsolete (its date passed and it did not or cannot happen:
     removed) or carried (still to do: kept). Returns {"from", "resolved": [{path, status, why}], "counts"}."""
@@ -360,19 +360,156 @@ def cut_to(plan, snap):
                 note("%s[%s]" % (key, h.get("id")), "carried", "running at the start %s" % snap["date"])
             keep.append(h)
         plan[key] = keep
-    if isinstance(plan.get("politics"), list) and laws:
+    held = laws | set(snap.get("ideas") or []) | {a.get("idea") if isinstance(a, dict) else a
+                                                   for a in snap.get("advisors") or []}
+    if isinstance(plan.get("politics"), list) and held:
         keep = []
         for p in plan["politics"]:
-            if isinstance(p, dict) and p.get("idea") in laws:
-                note("politics[%s]" % p.get("id"), "done", "law %s in force" % p.get("idea"))
+            if isinstance(p, dict) and p.get("idea") in held:
+                note("politics[%s]" % p.get("id"), "done", "%s %s held at the start" % (
+                    "law" if p.get("idea") in laws else "pick", p.get("idea")))
             else:
                 keep.append(p)
         plan["politics"] = keep
+    _cut_sections(plan, snap, at, note, game_dir)
+    if snapshot_ref:
+        plan.setdefault("_validator", {})["start_snapshot"] = snapshot_ref
     counts = {}
     for r in out:
         counts[r["status"]] = counts.get(r["status"], 0) + 1
     plan["_cut"] = {"from": snap["date"], "counts": counts}
     return {"from": snap["date"], "resolved": out, "counts": counts}
+
+
+def state_owners(game_dir):
+    """{state id: owner tag} from the game's history/states files (the bookmark's owners); {} without the game."""
+    out = {}
+    folder = os.path.join(game_dir or "", "history", "states")
+    try:
+        names = os.listdir(folder)
+    except OSError:
+        return out
+    for n in names:
+        m = re.match(r"(\d+)", n)
+        if not m:
+            continue
+        try:
+            with open(os.path.join(folder, n), encoding="utf-8-sig", errors="replace") as f:
+                text = re.sub(r"#[^\n]*", "", f.read())
+        except OSError:
+            continue
+        o = re.search(r"\bowner\s*=\s*([A-Z][A-Z0-9]{2})", text)
+        if o:
+            out[int(m.group(1))] = o.group(1)
+    return out
+
+
+def _cut_sections(plan, snap, at, note, game_dir=None):
+    """The rest of the cut (what the 1940 leg did by hand: leg_start, leg_fit, leg_weser --obsolete), from the
+    snapshot: focus_when of done focuses; operations, invasions and force_design.wars whose enemies all
+    capitulated; declarations on a capitulated country (obsolete) or one already at war (done); vp_targets in a
+    capitulated country's states (the snapshot's owner, else the game's history owner); decision rules whose
+    window closed before the start; army_layout rows of armies standing in the save (and their tasks); a
+    template base the save lacks, replaced by its own template of the same name and battalions; _validator start."""
+    focus = set((snap.get("focus") or {}).get("completed") or [])
+    cap = set(snap.get("capitulated") or [])
+    enemies = set(snap.get("enemies") or []) | {w.get("enemy") for w in snap.get("wars") or [] if isinstance(w, dict)}
+
+    if isinstance(plan.get("focus_when"), dict):
+        for k in sorted(k for k in plan["focus_when"] if k in focus):
+            plan["focus_when"].pop(k)
+            note("focus_when[%s]" % k, "done", "the focus is completed: its timing rule has nothing left to time")
+
+    def all_cap(tags):
+        tags = [t for t in tags or [] if t]
+        return bool(tags) and set(tags) <= cap
+
+    def sweep(rows, label, gone):
+        keep = []
+        for r in rows:
+            why = gone(r) if isinstance(r, dict) else None
+            if why:
+                note("%s[%s]" % (label, r.get("id")), why[0], why[1])
+            else:
+                keep.append(r)
+        return keep
+
+    if isinstance(plan.get("operations"), list):
+        plan["operations"] = sweep(plan["operations"], "operations", lambda o: all_cap(o.get("enemies")) and (
+            "obsolete", "every enemy (%s) capitulated before the start" % ", ".join(o["enemies"])))
+    if isinstance(plan.get("invasions"), list):
+        def inv(i):
+            tags = re.findall(r"at_war_with:([A-Z][A-Z0-9]{2})", json.dumps(i.get("execute_when") or ""))
+            return all_cap(tags) and ("obsolete", "its war (%s) ended in capitulation before the start" % ", ".join(tags))
+        plan["invasions"] = sweep(plan["invasions"], "invasions", inv)
+    fd = plan.get("force_design")
+    if isinstance(fd, dict) and isinstance(fd.get("wars"), list):
+        fd["wars"] = sweep(fd["wars"], "force_design.wars", lambda w: all_cap(w.get("enemies")) and (
+            "obsolete", "every enemy (%s) capitulated before the start" % ", ".join(w["enemies"])))
+    if isinstance(plan.get("diplomacy"), list):
+        def dip(d):
+            if d.get("action") not in ("declare", "declare_war"):
+                return None
+            t = d.get("target")
+            if t in cap:
+                return "obsolete", "%s capitulated before the start" % t
+            if t in enemies:
+                return "done", "at war with %s at the start" % t
+            return None
+        plan["diplomacy"] = sweep(plan["diplomacy"], "diplomacy", dip)
+    if isinstance(plan.get("vp_targets"), list) and cap:
+        owners = {}
+        for sid, st in (snap.get("states") or {}).items():
+            if isinstance(st, dict) and st.get("owner"):
+                owners[int(sid)] = st["owner"]
+        history = None
+
+        def vp(v):
+            nonlocal history
+            sid = v.get("state")
+            owner = owners.get(sid) if isinstance(sid, int) else None
+            if owner is None and isinstance(sid, int):
+                if history is None:
+                    history = state_owners(game_dir)
+                owner = history.get(sid)
+            return owner in cap and ("obsolete", "state %s is %s's, capitulated before the start" % (sid, owner))
+        plan["vp_targets"] = sweep(plan["vp_targets"], "vp_targets", vp)
+    if isinstance(plan.get("decision_rules"), list):
+        def closed(d):
+            text = json.dumps(d.get("when") or "")
+            ends = [_date(m) for m in re.findall(r'\{"not": "date >= ([0-9.]+)"\}|date < ([0-9.]+)', text) for m in m if m]
+            ends = [e for e in ends if e]
+            return ends and min(ends) <= at and ("obsolete", "its window closed on %s, before the start" %
+                                                 ".".join(str(x) for x in min(ends)))
+        plan["decision_rules"] = sweep(plan["decision_rules"], "decision_rules", closed)
+    standing = {a.get("name"): a for a in snap.get("armies") or [] if isinstance(a, dict) and a.get("name")}
+    if isinstance(plan.get("army_layout"), list) and standing:
+        here = {e.get("name_hint") for e in plan["army_layout"] if isinstance(e, dict) and e.get("name_hint") in standing}
+        plan["army_layout"] = sweep(plan["army_layout"], "army_layout", lambda e: (
+            ("done", "%s stands in the save (commander %s): the formation exists by name" % (
+                e["name_hint"], standing[e["name_hint"]].get("commander"))) if e.get("name_hint") in here else
+            ("done", "a task of %s, which stands in the save" % e["task_of"]) if e.get("task_of") in here else None))
+        for e in plan["army_layout"]:
+            if isinstance(e, dict) and e.get("id") is None:
+                pass
+    tmpl = snap.get("templates") if isinstance(snap.get("templates"), dict) else {}
+    for t in plan.get("templates") or []:
+        if not isinstance(t, dict) or not t.get("base") or t["base"] in tmpl or not tmpl:
+            continue
+        same = tmpl.get(t.get("name"))
+        if same and same.get("regiments") == t.get("regiments") and same.get("support") == t.get("support"):
+            note("templates[%s]" % t.get("id"), "carried", "base %s is not in the save; its own %s has the same "
+                 "battalions" % (t["base"], t["name"]))
+            t["base"] = t["name"]
+    v = plan.setdefault("_validator", {}) if isinstance(plan.get("_validator", {}), dict) else {}
+    v["start_date"] = snap["date"]
+    year = [c for c in plan.get("checkpoints") or [] if isinstance(c, dict) and _date(c.get("by"))
+            and _date(c["by"])[0] == at[0]]
+    if year:
+        last = max(year, key=lambda c: _date(c["by"]))
+        v["stop_date"] = "%d.%d.%d" % _date(last["by"])
+        v["stop_date_why"] = ("the leg's last checkpoint in %d (%s); the rolling planner extends the plan past it"
+                              % (at[0], last.get("id")))
 
 
 def _load_snapshot(snapshot, folder):
@@ -384,6 +521,26 @@ def _load_snapshot(snapshot, folder):
             return json.load(f)
     except (OSError, ValueError):
         return None
+
+
+def stored_reads(folder):
+    """A `call(tool, args) -> body` answering from a stored snapshot's reads (folder/<tool>.json, as
+    collect_start_snapshot or a seat's read run wrote them; hoi4_technology_list {available: true} is
+    <tool>_available.json). A read the folder does not hold raises, as a failed live read does."""
+    def call(tool, args):
+        name = tool + ("_available" if tool == "hoi4_technology_list" and (args or {}).get("available") else "")
+        path = os.path.join(folder, name + ".json")
+        try:
+            with open(path, encoding="utf-8") as f:
+                d = json.load(f)
+        except (OSError, ValueError) as e:
+            raise RuntimeError("%s: not in the stored reads %s (%s)" % (tool, folder, e))
+        if isinstance(d, dict) and "body" in d and ("isError" in d or len(d) <= 3):
+            if d.get("isError"):
+                raise RuntimeError("%s: the stored read is an error" % tool)
+            return d["body"]
+        return d
+    return call
 
 
 def run(folder, call, dry_run=False, snapshot=None, cut=None, names=None):
@@ -406,7 +563,10 @@ def run(folder, call, dry_run=False, snapshot=None, cut=None, names=None):
             snap = live_snapshot(call)
         start = plan_start(plan, folder)
         if snap and _date(snap.get("date")) and (want_cut or (start and start < _date(snap.get("date")))):
-            cut_rep = cut_to(plan, snap)
+            ref = None
+            if isinstance(snapshot, str) or (snapshot is None and os.path.exists(os.path.join(folder, "snapshot.json"))):
+                ref = os.path.relpath(os.path.abspath(snapshot or os.path.join(folder, "snapshot.json")), folder)
+            cut_rep = cut_to(plan, snap, game_dir_of(folder), ref)
     if names is None:
         names, info = live_names(call)
     else:
