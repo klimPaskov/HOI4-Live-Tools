@@ -321,6 +321,7 @@ static int be_hello(char *out, size_t n) {
                  g_t.st2.land.leader_ok ? "true" : "false", g_t.st2.land.db_ok ? "true" : "false");
     /* ---- seat T2 */
     /* seat T2, 10 Dec: which typed_navair read-backs this build proved (optional: absent = none) */
+    at = strlen(out); /* F92: the seat T3 block above does not advance at; without this land_reads was overwritten */
     if (at < n) at += (size_t)snprintf(out + at, n - at, ",\"navair_reads\":{");
     for (int i = 0; i < g_t.st2.navair.n && at < n; i++)
         at += (size_t)snprintf(out + at, n - at, "%s\"%s\":%s", i ? "," : "", g_t.st2.navair.rb[i].op, g_t.st2.navair.rb[i].ok ? "true" : "false");
@@ -2804,6 +2805,12 @@ static int be_post2(const char *op, const char *objs, const char *vals, const ch
         else if (nv != 2 || j->val[0] < 0 || j->val[0] > 7 || j->val[1] < 1 || j->val[1] > 8 || j->val[0] >= j->val[1])
             why = "vals: the option's shown place (0..7) and the shown option count (1..8)";
         else if (flag || (obj2 && *obj2) || (provs && *provs)) why = "events.answer takes no flag, obj2 or provs";
+    } else if (cmd2_fields_family(ct->spec)) {
+        /* F92 (live J1, 10 Dec): the field-built families of seats T, T3 and T2 (typed, typed_land, typed_navair) fell to
+         * the rule below and every act with a value was refused ("this op takes no vals"); their rule is the row's own
+         * value fields (core/cmd2.c cmd2_fields_args, the same function the offline gate test runs) */
+        why = cmd2_fields_args(ct->spec, j->n, nv, j->val, flag, obj2 && *obj2, provs && *provs, divs && *divs);
+        if (!why && ct->spec->obj2 != OBJ2_NONE) { uint64_t o2[1]; if (parse_list_u64(obj2, o2, 1) != 1) why = "obj2: one hex address"; else j->obj2 = o2[0]; }
     } else if (nv) why = "this op takes no vals";
     /* engineer 125 (live 126, S25 V1): the diplomatic division lists (send / recall volunteers, expeditionary force) are
      * checked in the diplomacy branch above (its own allow-list by constructor); this generic rule refused them */

@@ -766,6 +766,52 @@ const cmd_spec CMD2_SPECS[] = {
 };
 const int CMD2_NSPECS = (int)(sizeof CMD2_SPECS / sizeof CMD2_SPECS[0]);
 
+/* F92: the families whose acts take the generic field rule (each seat adds only under its own anchor) */
+static const char *const FIELD_FAMILIES[] = {
+    /* ---- seat T */
+    "typed",
+    /* ---- seat T3 */
+    "typed_land",
+    /* ---- seat T2 */
+    "typed_navair",
+    /* ---- end of the field families */
+};
+
+int cmd2_fields_family(const cmd_spec *s) {
+    if (!s || s->build != BUILD_FIELDS || s->ctor != CTOR_NONE) return 0;
+    for (size_t i = 0; i < sizeof FIELD_FAMILIES / sizeof FIELD_FAMILIES[0]; i++)
+        if (!strcmp(s->family, FIELD_FAMILIES[i])) return 1;
+    return 0;
+}
+
+static int value_kind(uint8_t k) { return k == FK_I32 || k == FK_I64 || k == FK_U8; }
+
+int cmd2_fields_nvals(const cmd_spec *s) {
+    int m = 0;
+    for (int k = 0; k < s->nf; k++)
+        if (value_kind(s->f[k].kind) && s->f[k].vi > m) m = s->f[k].vi;
+    return m;
+}
+
+const char *cmd2_fields_args(const cmd_spec *s, int n, int nv, const int64_t *val, int64_t flag, int has_obj2, int has_provs,
+                             int has_divs) {
+    if (!cmd2_fields_family(s)) return "not a field-built family";
+    if (n < 1) return "at least one object";
+    if (flag || has_provs || has_divs) return "this op takes no flag, provs or divs";
+    if (s->obj2 == OBJ2_NONE && has_obj2) return "this op takes no obj2";
+    if (s->obj2 != OBJ2_NONE && !has_obj2) return "obj2: one hex address (the op's second object)";
+    if (nv != cmd2_fields_nvals(s)) return nv ? "vals: the wrong number of values for this op" : "vals: this op needs its values";
+    for (int k = 0; k < s->nf; k++) {
+        const cmd_field *f = &s->f[k];
+        if (!value_kind(f->kind) || f->vi < 1) continue;
+        if (f->vi > nv) return "vals: the wrong number of values for this op";
+        int64_t v = val[f->vi - 1];
+        if (f->kind == FK_U8 && v != 0 && v != 1) return "vals: an on/off value is 0 or 1";
+        if (f->kind == FK_I32 && (v < INT32_MIN || v > INT32_MAX)) return "vals: a value outside int32";
+    }
+    return NULL;
+}
+
 static uint32_t rd32(const uint8_t *p) { uint32_t v; memcpy(&v, p, 4); return v; }
 static int32_t rds32(const uint8_t *p) { int32_t v; memcpy(&v, p, 4); return v; }
 static int in_text(const scan_image *im, uint64_t a) { return a >= im->text_addr && a < im->text_addr + im->text_size; }

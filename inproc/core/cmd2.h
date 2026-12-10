@@ -484,6 +484,15 @@ typedef struct {
 
 extern const cmd_spec CMD2_SPECS[];
 extern const int CMD2_NSPECS;
+/* F92 (10 Dec): the request rule of the field-built families that have no branch of their own in the module's post
+ * (typed, typed_land, typed_navair): vals are exactly the row's value fields (FK_I32 / FK_I64 / FK_U8 with vi > 0, the
+ * highest vi = the count; FK_U8 0 or 1, FK_I32 within int32), no flag, provs or divs, obj2 exactly when the row has a
+ * second object. cmd2_fields_family: 1 when the row's family takes this rule. cmd2_fields_args: NULL = accepted, else the
+ * reason. Both the module's post (macos/module.c be_post2) and the offline gate test call these. */
+int cmd2_fields_family(const cmd_spec *s);
+int cmd2_fields_nvals(const cmd_spec *s);
+const char *cmd2_fields_args(const cmd_spec *s, int n, int nv, const int64_t *val, int64_t flag, int has_obj2, int has_provs,
+                             int has_divs);
 
 int scan_stage2_common(const scan_image *im, const post_layout *pl, uint64_t gs_global, stage2_common *out);
 int scan_cmd_type(const scan_image *im, const post_layout *pl, const stage2_common *c, const cmd_spec *s, cmd_type *out);
