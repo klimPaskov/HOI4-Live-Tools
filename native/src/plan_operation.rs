@@ -4535,7 +4535,8 @@ pub(super) fn station_states(plan: &Value, hint: &str, row: &Value) -> Vec<i64> 
         from_role
     };
     let mut out: Vec<i64> = Vec::new();
-    for s in all {
+    // (a division whose state did not read stands in "0": no state, never an order's)
+    for s in all.into_iter().filter(|s| *s > 0) {
         if !out.contains(&s) && out.len() < STATION_STATES {
             out.push(s);
         }
