@@ -149,17 +149,23 @@ S2_1194=(stage2_on=95 focus_can_start=0x1013f5b00 army_ok=0 army_scan=0x41804200
          ctor:airwing.detach=0x100a293b0 ti_orders_group=0x103516d08 ctor:move.division=0x100b2dc30 act_ctor:move.division=0x100b2b440)
 S2_120=(stage2_on=95 focus_can_start=0x1013f8530 army_ok=1 army_scan=0x4180420013800c0 army_max=0x2700268 army_vt=0x1034b0eb0 on:ability.trigger=1 type:ability.trigger=14513 on:occupation.state_law=1 type:occupation.state_law=15324 act_fill:diplomacy.lend_lease=0x1011e5490 diplo_accept_fn=0x100f8ddc0 diplo_accept_slot=0x228 on:exercise.set=1 type:exercise.set=13215 on:faction2.intel_slot=1 type:faction2.intel_slot=10500 on:faction2.program=1 type:faction2.program=12711 on:faction2.attach_scientist=1 type:faction2.attach_scientist=10513 f2_adv=0xd98400c10140070 f2_slots=0x700009001780408 f2_prog=0x69000081408 on:cfocus.set=1 type:cfocus.set=14048 on:cfocus.drop=1 type:cfocus.drop=14050 cf_got=0x10347ad30 cf_offs=0x303c1018 on:decrypt.start=1 type:decrypt.start=19064 on:decrypt.activate=1 type:decrypt.activate=19072 on:faction.goal=1 type:faction.goal=19604 on:faction.spymaster=1 type:faction.spymaster=19119 fg_got=0x10347aea8 fg_hash=0x303c4018040810 fg_list=0xd3002c00500050c fg_stride=0x440 on:promote.leader=1 type:promote.leader=13306 trait_got=0x10347aca8 trait_offs=0x5800640008 on:leader.learn_trait=1 type:leader.learn_trait=14525 mio_fns=0x101ed8bf0 train_can=0x1014876a0 ctor:construction.add=0x1001f9e80 build_ref_vt=0x1035341c0 ctor:politics.add=0x100206130 ctor:politics.replace=0x100209df0 ctor:research.start=0x100200640 ctor:holds.area_defense=0x10094a330 diplo_make_cmd=0x100f83c10 diplo_country_of=0x10127b0c0 diplo_date_vt=0x1035074c0 ctor:diplomacy.guarantee=0x100f9cf30 ctor:diplomacy.declare_war=0x100f8efb0 ctor:events.answer=0x1005ed6d0 events_vt_window=0x1035ead60 events_avail=0x1005f4d00 ctor:units.new_army=0x1009297b0 ctor:units.leader=0x100947af0 ctor:units.rename=0x100927290 ctor:units.army_group_new=0x10092aee0 ctor:units.to_army_group=0x10092c600 ctor:units.from_army_group=0x10092d120 orders_vt=0x1035173b8 orders_lookup=0x10095b520 ctor:orders.set_path=0x1009365b0 ctor:orders.new_front=0x100941c70 ctor:production2.add_line=0x1001ef670 ctor:airwing.merge=0x100a25a80 ctor:airwing.disband=0x100a28110 ctor:airwing.attach=0x100a29950
         ctor:airwing.detach=0x100a2a3c0 ti_orders_group=0x10351b6b0 ctor:move.division=0x100b2ed60 act_ctor:move.division=0x100b2c570)
+# bridge c9 F73 (10 Dec): the intelligence ledger's army-count getter, its intel level and tag-index helper (hand-found in
+# the 1.20.1 disassembly: ledger 0x10209b080 -> 0x10023a400 -> 0x10127b7e0 x2, 0x100238820 kind 1; the same shape on all)
+# naval dominance: the region tooltip's own functions (1.20.1 0x1025f14c0 calls own 0x1025f1ac0, enemy 0x1025f1bd0, the
+# country record 0x1025f1380 before the "NAVAL_DOMINANCE_CURRENT_VALUE" formatter 0x1025ee9b0)
+IN_1194=(intel_army=0x100239cc0 intel_level=0x1002380e0 intel_tag_index=0x1012782b0 dom_own=0x1025eea40 dom_enemy=0x1025eeb50 dom_lookup=0x1025ee300)
+IN_120=(intel_army=0x10023a400 intel_level=0x100238820 intel_tag_index=0x10127b7e0 dom_own=0x1025f1ac0 dom_enemy=0x1025f1bd0 dom_lookup=0x1025f1380)
 fail=0
 echo "== 1.19.4.1 f584 ($NEW)"
 ./build/scan_file $NEW command_post=0x10284d4a0 queue_root=0x10372afc0 queue_slot=0x90 \
   research_factory=0x10022bb70 research_vtable=0x1034b7fa8 research_type_id=0x2f70 \
-  gamestate_vtable=0x1035044e8 idler_vtable=0x1035089d8 fields=1 $S1 $S2 $S2N $S2_1194 | grep -E "^expect|resolved" || fail=1
+  gamestate_vtable=0x1035044e8 idler_vtable=0x1035089d8 fields=1 $S1 $S2 $S2N $S2_1194 $IN_1194 | grep -E "^expect|resolved" || fail=1
 [ ${pipestatus[1]} = 0 ] || fail=1
 echo "== 1.19.3 c01a ($OLD): same scans, different addresses; no field table (reads off by design)"
 ./build/scan_file $OLD command_post=0x1026d57a0 queue_root=0x1035196c0 queue_slot=0x90 \
   research_factory=0x100218c50 research_vtable=0x1032ba448 research_type_id=0x2f70 \
   gamestate_vtable=0x103306260 idler_vtable=0x103308f90 fields=0 auth_slot=0 speed_type_id=0 forbid_desc=0x103505990 stage2_on=0 \
-  | grep -E "^expect|resolved" || fail=1
+  intel_army=0x100226a40 intel_level=0x100224e60 intel_tag_index=0x1011d76d0 dom_own=0x102477030 dom_enemy=0x102477140 dom_lookup=0x1024768f0 | grep -E "^expect|resolved" || fail=1
 [ ${pipestatus[1]} = 0 ] || fail=1
 echo "   (1.19.3's Post has no authorisation step: post_layout and speed_command stay OFF there, by design)"
 if [ -f "$V120" ]; then
@@ -167,7 +173,7 @@ if [ -f "$V120" ]; then
   ./build/scan_file $V120 command_post=0x1028505d0 queue_root=0x103730150 queue_slot=0x90 research_factory=0x10022c2b0 \
     research_vtable=0x1034bc180 research_type_id=0x2f70 gamestate_vtable=0x103508988 idler_vtable=0x10350cea0 fields=1 \
     auth_slot=0xa0 speed_type_id=0x2f42 speed_payload=0x24 speed_field=0x47c speed_range=5 speed_gs_global=0x1037301d0 \
-    forbid_desc=0x10371a988 $S2 $S2N $S2_120 | grep -E "^expect|resolved" || fail=1
+    forbid_desc=0x10371a988 $S2 $S2N $S2_120 $IN_120 | grep -E "^expect|resolved" || fail=1
   [ ${pipestatus[1]} = 0 ] || fail=1
 fi
 if [ -f "$V1201" ]; then
@@ -175,7 +181,7 @@ if [ -f "$V1201" ]; then
   ./build/scan_file $V1201 command_post=0x1028505d0 queue_root=0x103730150 queue_slot=0x90 research_factory=0x10022c2b0 \
     research_vtable=0x1034bc180 research_type_id=0x2f70 gamestate_vtable=0x103508988 idler_vtable=0x10350cea0 fields=1 \
     auth_slot=0xa0 speed_type_id=0x2f42 speed_payload=0x24 speed_field=0x47c speed_range=5 speed_gs_global=0x1037301d0 \
-    forbid_desc=0x10371a988 $S2 $S2N $S2_120 | grep -E "^expect|resolved" || fail=1
+    forbid_desc=0x10371a988 $S2 $S2N $S2_120 $IN_120 | grep -E "^expect|resolved" || fail=1
   [ ${pipestatus[1]} = 0 ] || fail=1
 fi
 

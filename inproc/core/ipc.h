@@ -48,6 +48,13 @@ typedef struct {
     /* bridge c9 slice 4: the player's own armies as one structure (core/armies.h), read between two frames: every row
      * (since < 0, or another epoch) or only the rows changed after generation `since` of tracker `epoch` (hex) */
     int (*armies)(const char *epoch, int64_t since, char *out, size_t n);
+    /* bridge c9 F73: the intelligence ledger's own view of one country (its tag id) for the player: the game's estimate
+     * of its division count (the range the ledger prints, or none without enough intel) and the player's intel levels
+     * (civilian, army, navy, air), each from the game's own functions; nothing written, nothing posted */
+    int (*intel)(int64_t target_tag, char *out, size_t n);
+    /* naval dominance in the listed strategic regions (objs: hex addresses, 1..64) for the player, by the region
+     * tooltip's own functions: the player side's and the enemy side's dominance and the player's record */
+    int (*dominance)(const char *objs, char *out, size_t n);
 } ipc_backend;
 
 #define IPC_MAX_FAMILIES 48 /* engineer 159: 35 families with railway */

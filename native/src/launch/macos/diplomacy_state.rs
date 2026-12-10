@@ -552,6 +552,49 @@ pub(super) fn war_relations(r: &Reader<'_>, image: u64, w: &World) -> Result<Vec
     Ok(out)
 }
 
+/// The player's diplomatic standing as an adjacency rule sees it (map/adjacency_rules.txt header): the player, the
+/// countries counted as friends (the player, faction members, overlord and subjects, and every country giving the
+/// player military access) and every pair of countries at war (by pointer identity of the war relations).
+pub(super) struct Standing {
+    pub(super) me: i32,
+    pub(super) friends: BTreeSet<i32>,
+    pub(super) war_pairs: Vec<(i32, i32)>,
+}
+
+pub(super) fn standing(r: &Reader<'_>, image: u64) -> Result<Standing> {
+    let w = world(r, image)?;
+    let me = w.player_tag;
+    let (rels, _) = relations_of(r, image, w.player_country)?;
+    let mut friends = BTreeSet::from([me]);
+    for x in &rels {
+        match x.kind {
+            Kind::Subject => {
+                friends.insert(if x.a == me { x.b } else { x.a });
+            }
+            // first may enter second: the second gives the first access
+            Kind::MilitaryAccess if x.a == me => {
+                friends.insert(x.b);
+            }
+            _ => {}
+        }
+    }
+    for f in factions(r, image, &w)? {
+        if f.members.contains(&me) {
+            friends.extend(f.members.iter().copied());
+        }
+    }
+    let war_pairs = all_war_holders(r, image, &w)?
+        .into_values()
+        .filter(|h| h.len() == 2)
+        .map(|h| (h[0], h[1]))
+        .collect();
+    Ok(Standing {
+        me,
+        friends,
+        war_pairs,
+    })
+}
+
 pub(super) struct Names<'a> {
     r: &'a Reader<'a>,
     image: u64,
@@ -601,15 +644,10 @@ pub(super) struct PlayerWars {
 
 // Surrender progress (wars[].enemy_surrender_progress, own_surrender_progress): surrender.rs, the game's own formula.
 
-/// Naval intel is per target country (0..1), the figure on the navy tab (`navy_tab_frame`, text
-/// `intel`) of the intel ledger in the country's diplomacy view (interface/countryintelledger.gui).
-/// Under NDefines.NIntel.NAVAL_DOMINANCE_INTEL_LOW the player's naval dominance against that
-/// country is scaled down, to NAVAL_DOMINANCE_INTEL_LOW_DOMINANCE_MIN_PENALTY at or below
-/// NAVAL_DOMINANCE_INTEL_LOW_DOMINANCE_PENALTY_START. Not located in memory yet: the war row field
-/// stays null with this reason (gap register navy.dominance_intel_read); the plan predicate
-/// `naval_intel:<TAG>` reads `wars[].own_naval_intel` and stays unknown while it is null.
+/// Naval intel is per target country (0..1), the figure on the navy tab of the intel ledger. hoi4_wars fills it from
+/// the in-process module's ledger read (inproc_intel.rs, F73); this reason stays only when that read is not made.
 const NAVAL_INTEL_NOT_MAPPED: &str =
-    "not_mapped: the player's naval intel against the country is not located in memory yet";
+    "not_read: the player's naval intel comes from the in-process module's ledger read (hoi4_wars)";
 
 fn goal_json(names: &mut Names<'_>, g: &Goal, expiry: &HashMap<String, i64>) -> Value {
     json!({"type":g.kind,"attacker":names.who(g.attacker),"target":names.who(g.target),
@@ -747,7 +785,7 @@ fn wars_value(
             .filter(|g| g.target == enemy || g.attacker == enemy)
             .map(|g| goal_json(&mut names, g, &HashMap::new()))
             .collect();
-        let mut row = json!({"enemy":names.who(enemy),"started":date_json(rel.start),
+        let mut row = json!({"enemy":names.who(enemy),"enemy_tag_id":enemy,"started":date_json(rel.start),
             "relation_id":format!("0x{:x}",rel.ptr),
             "war_goals_involving_enemy":related,
             "attacker":null,"defender":null,"sides_reason":"offset_not_validated",
