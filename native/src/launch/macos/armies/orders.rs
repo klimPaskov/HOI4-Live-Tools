@@ -307,6 +307,11 @@ pub(crate) fn extend_row(
 }
 
 /// order id -> the ids of the divisions assigned to it (the order's CArmy list), for every order of `group`.
+/// live F39 (pure): a division id with a handle (the zero handle is no division).
+pub(crate) fn is_division_id(id: &str) -> bool {
+    id.split(':').any(|part| part.bytes().any(|b| b != b'0'))
+}
+
 pub(crate) fn order_division_ids(
     r: &Reader<'_>,
     image: u64,
@@ -338,7 +343,12 @@ pub(crate) fn order_division_ids(
         for i in 0..count.min(512) as u64 {
             let division = r.u64(data + i * 8)?;
             if division != 0 {
-                ids.push(super::super::units::division_id(r, division, handle)?);
+                let id = super::super::units::division_id(r, division, handle)?;
+                // live F39 (w19a): an army group's order listed "00000000:00000000" per entry: no handle is no
+                // division id (the entry is not a division of this list)
+                if is_division_id(&id) {
+                    ids.push(id);
+                }
             }
         }
         out.insert(id, ids);
@@ -410,6 +420,13 @@ pub(crate) fn summary(nodes: &[(List, OrderNode)]) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_zero_handle_is_no_division_id() {
+        assert!(!is_division_id("00000000:00000000"));
+        assert!(is_division_id("00000033:00000017"));
+        assert!(is_division_id("00000000:00000001"));
+    }
+
     #[test]
     fn an_order_names_its_divisions_and_an_offensive_its_progress() {
         // live c9 READ 2 (10 Dec): only an army-wide plan_executing existed
