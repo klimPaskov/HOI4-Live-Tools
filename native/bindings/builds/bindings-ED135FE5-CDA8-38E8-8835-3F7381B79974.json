@@ -17,11 +17,11 @@
  },
  "stage2": "not run (no hook given)",
  "summary": {
-  "pinned": 955,
-  "not_applicable": 80,
-  "total": 1035,
-  "tools_supported": 175,
-  "tools_total": 175
+  "pinned": 962,
+  "not_applicable": 81,
+  "total": 1043,
+  "tools_supported": 176,
+  "tools_total": 176
  },
  "waits_for_stage2": [],
  "bindings": {
@@ -2966,6 +2966,41 @@
    "offset": "0x351fe50",
    "kind": "vtable"
   },
+  "cmd.CStrategicRedeploymentCommand.auth": {
+   "value": "0x100b3c2b0",
+   "verdict": "pinned",
+   "evidence": "slot(vtable=cmd.CStrategicRedeploymentCommand.vtable,slot=slot.command.auth): 0x100b3c2b0; pins function_start",
+   "offset": "0xb3c2b0",
+   "kind": "function"
+  },
+  "cmd.CStrategicRedeploymentCommand.factory": {
+   "value": "0x100b418d0",
+   "verdict": "pinned",
+   "evidence": "symbol __ZN14CCommandHelperI29CStrategicRedeploymentCommandE18CommandRegistrator6CreateEv: 0x100b418d0; referrers(target=cmd.CStrategicRedeploymentCommand.vtable): 0x100b418d0; pins function_start, reaches:cmd.CStrategicRedeploymentCommand.vtable",
+   "offset": "0xb418d0",
+   "kind": "function"
+  },
+  "cmd.CStrategicRedeploymentCommand.type_id": {
+   "value": "13753",
+   "verdict": "pinned",
+   "evidence": "const_return(vtable=cmd.CStrategicRedeploymentCommand.vtable,slot=slot.command.type_id): 13753; pins range",
+   "contract": "type_id_constant",
+   "kind": "type_id"
+  },
+  "cmd.CStrategicRedeploymentCommand.valid": {
+   "value": "0x100b3c2a0",
+   "verdict": "pinned",
+   "evidence": "slot(vtable=cmd.CStrategicRedeploymentCommand.vtable,slot=slot.command.can_do): 0x100b3c2a0; pins function_start",
+   "offset": "0xb3c2a0",
+   "kind": "function"
+  },
+  "cmd.CStrategicRedeploymentCommand.vtable": {
+   "value": "0x1035281d8",
+   "verdict": "pinned",
+   "evidence": "rtti 29CStrategicRedeploymentCommand: 0x1035281d8; pins rtti_at:29CStrategicRedeploymentCommand, vtable_size_at_least",
+   "offset": "0x35281d8",
+   "kind": "vtable"
+  },
   "cmd.CTriggerAbilityCommand.auth": {
    "value": "0x10021a700",
    "verdict": "pinned",
@@ -5070,6 +5105,27 @@
    "verdict": "pinned",
    "evidence": "callee(function=cmd.CSetArmyLeaderPreferredTacticCommand.auth,nth=0): 0x10022fb20; pins function_start, max_size:1024, references_typeinfo:16CReferenceObject, references_typeinfo:11CArmyLeader, calls_import:___dynamic_cast",
    "offset": "0x22fb20",
+   "contract": "object_or_null",
+   "kind": "function"
+  },
+  "cmd.typed_land.redeploy.owner": {
+   "value": "0x100134fe0",
+   "verdict": "pinned",
+   "evidence": "callee(function=cmd.CStrategicRedeploymentCommand.auth,nth=0,after=cmd.typed_land.redeploy.resolver): 0x100134fe0; pins function_start, max_size:64",
+   "offset": "0x134fe0",
+   "contract": "owner_of_object",
+   "kind": "function"
+  },
+  "cmd.typed_land.redeploy.owner_check": {
+   "verdict": "not_applicable",
+   "evidence": "this id exists only on pe images",
+   "kind": "function"
+  },
+  "cmd.typed_land.redeploy.resolver": {
+   "value": "0x100b2e8e0",
+   "verdict": "pinned",
+   "evidence": "callee(function=cmd.CStrategicRedeploymentCommand.auth,nth=0): 0x100b2e8e0; pins function_start, max_size:1024",
+   "offset": "0xb2e8e0",
    "contract": "object_or_null",
    "kind": "function"
   },
@@ -10630,6 +10686,11 @@
    "not_pinned": []
   },
   "command:typed_land.leader_tactic": {
+   "supported": true,
+   "ids": 8,
+   "not_pinned": []
+  },
+  "command:typed_land.redeploy": {
    "supported": true,
    "ids": 8,
    "not_pinned": []

@@ -85,6 +85,7 @@ static const bind_tid T0[] = { /* 1.20.1.0 */
     {"CStratAirSetMissionCommand", 12221},
     {"CStratAirSplitCommand", 12231},
     {"CStratAirTransferCommand", 12230},
+    {"CStrategicRedeploymentCommand", 13753},
     {"CTriggerAbilityCommand", 14513},
     {"CUnattachScientistCommand", 16399},
     {"CUnlockIndustrialOrganisationTrait", 14495},
@@ -183,6 +184,7 @@ static const bind_tid T1[] = { /* 1.19.4.1 */
     {"CStratAirSetMissionCommand", 12221},
     {"CStratAirSplitCommand", 12231},
     {"CStratAirTransferCommand", 12230},
+    {"CStrategicRedeploymentCommand", 13753},
     {"CTriggerAbilityCommand", 14513},
     {"CUnattachScientistCommand", 16399},
     {"CUnlockIndustrialOrganisationTrait", 14495},
@@ -281,6 +283,7 @@ static const bind_tid T2[] = { /* 1.20.0.0 */
     {"CStratAirSetMissionCommand", 12221},
     {"CStratAirSplitCommand", 12231},
     {"CStratAirTransferCommand", 12230},
+    {"CStrategicRedeploymentCommand", 13753},
     {"CTriggerAbilityCommand", 14513},
     {"CUnattachScientistCommand", 16399},
     {"CUnlockIndustrialOrganisationTrait", 14495},
@@ -297,8 +300,8 @@ static const bind_tid T2[] = { /* 1.20.0.0 */
     {"N9NFactions37CUpdateIntelligenceAdvisorSlotCommandE", 10500},
 };
 const bind_build BIND_BUILDS[] = {
-    {"B8BF4554-DC8D-3381-B277-9F4E6230CBA5", "1.20.1.0", 0xa0, T0, 96},
-    {"DFA875A5-25BA-35E0-9736-627F8A5C4396", "1.19.4.1", 0x98, T1, 96},
-    {"ED135FE5-CDA8-38E8-8835-3F7381B79974", "1.20.0.0", 0xa0, T2, 96},
+    {"B8BF4554-DC8D-3381-B277-9F4E6230CBA5", "1.20.1.0", 0xa0, T0, 97},
+    {"DFA875A5-25BA-35E0-9736-627F8A5C4396", "1.19.4.1", 0x98, T1, 97},
+    {"ED135FE5-CDA8-38E8-8835-3F7381B79974", "1.20.0.0", 0xa0, T2, 97},
 };
 const int BIND_BUILDS_COUNT = (int)(sizeof BIND_BUILDS / sizeof BIND_BUILDS[0]);

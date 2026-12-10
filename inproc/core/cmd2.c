@@ -716,6 +716,19 @@ const cmd_spec CMD2_SPECS[] = {
     {"typed_land", "typed_land.leader_tactic", "CSetArmyLeaderPreferredTacticCommand", 0x38, BUILD_FIELDS, CTOR_NONE, 0, 0x24,
      "11CArmyLeader", 2, {{"leader", 0x24, FK_REF, 0, 0x28b7, 0}, {"tactic", 0x30, FK_PTR2, 0, 0x4dc8, 0}},
      OBJ2_PTR_EXACT, 0, AUTH_HANDLE, NULL, "13CCombatTactic"},
+    /* seat T3, 10 Dec: strategic redeployment (the unit card's redeploy mode, then a right click on a province), read from
+     * 1.20.1.0. CStrategicRedeploymentCommand 13753 (0x48; factory 0x100b418d0, vtable 0x1035281d8) holds a unit action
+     * at +0x28 (type 0x364a): the division's handle +0x34 (0x289d), the destination province +0x3c (0x2840), a flag byte
+     * +0x40 (0x29f1; factory 1) and a kind +0x44 (0x37bc, written only when not 1; factory 1). The province helper
+     * 0x100b44730 in redeploy mode builds it through the action's constructor 0x100b2e150 (unit reference, the clicked
+     * province's id, flag 0, kind 2) once per selected division and posts it; so does this row (vals: province, 0, 2).
+     * Execution 0x100b2e410 resolves the handle and starts the redeployment; "can do" is the action's own check
+     * (0x100b2e750, the path); auth: the action's resolver, the division's owner, the sender controls it (AUTH_ACTION,
+     * the move command's shape). The command's serializer only forwards to the action's (read through that jump). */
+    {"typed_land", "typed_land.redeploy", "CStrategicRedeploymentCommand", 0x48, BUILD_FIELDS, CTOR_NONE, 0, 0x28, "5CUnit", 4,
+     {{"unit", 0x34, FK_REF, 0, 0x289d, 0}, {"province", 0x3c, FK_I32, 0, 0x2840, 0, 1}, {"flag", 0x40, FK_U8, 0, 0x29f1, 1, 2},
+      {"kind", 0x44, FK_I32, 0, 0x37bc, 1, 3}},
+     OBJ2_NONE, 0, AUTH_ACTION},
 };
 const int CMD2_NSPECS = (int)(sizeof CMD2_SPECS / sizeof CMD2_SPECS[0]);
 
@@ -1536,10 +1549,18 @@ int scan_cmd_type(const scan_image *im, const post_layout *pl, const stage2_comm
     }
     if (o->conf & C_SLOTS) {
         int all = 1;
+        /* seat T3, 10 Dec: a serializer that only forwards to an embedded object's (push rbp; mov rbp, rsp; add rdi, B;
+         * pop rbp; jmp D: the strategic redeployment's unit action at +0x28) is read at its target, each field's offset
+         * taken relative to that object; a field before it cannot be there */
+        uint64_t wf = o->write_fn; uint32_t base = 0, tc[4];
+        const uint8_t *tb = scan_ptr(im, wf, 14);
+        if (tb && cmd_pmatch(tb, 14, "55 48 89 e5 48 83 c7 B 5d e9 D", tc, 4)) { base = tc[0]; wf = wf + 14 + (int64_t)(int32_t)tc[1]; }
         for (int i = 0; i < s->nf; i++) {
+            if (s->f[i].off < base) { all = 0; break; }
+            uint16_t fo = (uint16_t)(s->f[i].off - base), fc = s->f[i].count_off ? (uint16_t)(s->f[i].count_off - base) : 0;
             int ok1 = (s->f[i].kind == FK_REF_ARRAY || s->f[i].kind == FK_I32_ARRAY)
-                          ? serial_has2(im, o->write_fn, s->f[i].field_id, s->f[i].count_off, s->f[i].off)
-                          : serial_has2(im, o->write_fn, s->f[i].field_id, s->f[i].off, s->f[i].count_off);
+                          ? serial_has2(im, wf, s->f[i].field_id, fc, fo)
+                          : serial_has2(im, wf, s->f[i].field_id, fo, fc);
             /* engineer 84: a scalar with count_off set lives inside an embedded object the serializer writes by that
              * object's address (an STraitId +0x28 holding its token at +0x30) */
             if (!ok1) all = 0;

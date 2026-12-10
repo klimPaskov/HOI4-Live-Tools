@@ -931,6 +931,17 @@
    ]
   },
   {
+   "class": "CStrategicRedeploymentCommand",
+   "rtti": "29CStrategicRedeploymentCommand",
+   "type_id_known": 13753,
+   "ops": [
+    "typed_land.redeploy"
+   ],
+   "tools": [
+    "command:typed_land.redeploy"
+   ]
+  },
+  {
    "class": "CTriggerAbilityCommand",
    "rtti": "22CTriggerAbilityCommand",
    "type_id_known": 14513,

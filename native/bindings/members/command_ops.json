@@ -1130,6 +1130,17 @@
    }
   },
   {
+   "op": "typed_land.redeploy",
+   "class": "CStrategicRedeploymentCommand",
+   "resolver": {
+    "nth": 0,
+    "typed": false
+   },
+   "owner": {
+    "size_max": 64
+   }
+  },
+  {
    "op": "units.army_group_new",
    "class": "CArmyGroupCommand",
    "ctor": {
