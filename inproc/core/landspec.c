@@ -94,3 +94,39 @@ void scan_land_facts(const scan_image *im, uint64_t sc_exec, uint64_t tc_exec, u
              (unsigned long long)t2c_a, (unsigned long long)t2c_b, o->scorched_ok, o->sc_data_off, o->sc_cnt_off, o->tactic_ok,
              o->tactic_off, o->name_off, o->leader_ok, o->leader_tactic_off, o->db_ok);
 }
+
+/* seat T3, 10 Dec: the running abilities. Read from 1.20.1.0 (the same code in 1.19.4.1 and 1.20.0): the trigger's
+ * execution 0x100219cb0 calls, per leader, "lea rdi,[rbp-0x48]; mov rsi,r13; call PER" (0x100219fb0); PER starts the
+ * ability with "mov ecx,1; call START" (0x101238ec0, on the country). START appends to the country's list: "mov eax,
+ * [r13+CAP]; mov r14d,[r13+CNT]; lea ebx,[r14+1]; cmp eax,r14d; jle; mov r12,[r13+DATA]" (CPdxArray: DATA, CAP =
+ * DATA+8, CNT = DATA+0xc), then fills the new entry: "imul rbx,rax,0x58; mov [r12+rbx],r15" (the ability) ...
+ * "mov [r12+rbx+0x10],rax" (the leader the trigger's scope names). Both shapes must hold. */
+int land_ability_list(const uint8_t *code, size_t len, uint32_t *data_off, uint32_t *cnt_off) {
+    uint32_t c[3];
+    for (size_t i = 0; i + 30 <= len; i++) {
+        if (!cmd_pmatch(code + i, len - i, "41 8b 85 D 45 8b b5 D 41 8d 5e 01 44 39 f0 7e ?? 4d 8b a5 D", c, 3)) continue;
+        if (c[0] != c[2] + 8 || c[1] != c[2] + 0xc || c[2] >= 0x8000) return 0;
+        for (size_t j = i + 30; j + 37 <= len && j < i + 0x300; j++)
+            if (cmd_pmatch(code + j, len - j, "48 6b d8 58 4d 89 3c 1c", NULL, 0)) {
+                for (size_t k = j + 8; k + 5 <= len && k < j + 40; k++)
+                    if (cmd_pmatch(code + k, len - k, "49 89 44 1c 10", NULL, 0)) { *data_off = c[2]; *cnt_off = c[1]; return 1; }
+                return 0;
+            }
+        return 0;
+    }
+    return 0;
+}
+
+void scan_land_abilities(const scan_image *im, uint64_t ab_exec, land_facts *o) {
+    uint32_t c[2];
+    long k;
+    uint64_t per = 0, start = 0;
+    o->ab_ok = 0;
+    if (ab_exec && (k = find1(im, ab_exec, 0x200, "48 8d 7d b8 4c 89 ee e8 D", c, 2)) >= 0) per = rel(ab_exec + (uint64_t)k + 12, c[0]);
+    if (in_text(im, per) && (k = find1(im, per, 0xd0, "b9 01 00 00 00 e8 D", c, 2)) >= 0) start = rel(per + (uint64_t)k + 10, c[0]);
+    const uint8_t *b = in_text(im, start) ? scan_ptr(im, start, 0x600) : NULL;
+    if (b) o->ab_ok = land_ability_list(b, 0x600, &o->ab_data_off, &o->ab_cnt_off);
+    size_t at = strlen(o->evidence);
+    if (at < sizeof o->evidence)
+        snprintf(o->evidence + at, sizeof o->evidence - at, " abilities %d +0x%x", o->ab_ok, o->ab_data_off);
+}

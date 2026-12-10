@@ -225,6 +225,7 @@ int main(int argc, char **argv) {
         else if (!strcmp(argv[a], "land_offs")) got = ((uint64_t)t.st2.land.sc_data_off << 48) | ((uint64_t)t.st2.land.tactic_off << 32) |
                                                      ((uint64_t)t.st2.land.leader_tactic_off << 16) | t.st2.land.name_off;
         else if (!strcmp(argv[a], "land_db")) got = t.st2.land.db_glob;
+        else if (!strcmp(argv[a], "land_abilities")) got = t.st2.land.ab_ok ? ((uint64_t)t.st2.land.ab_cnt_off << 16) | t.st2.land.ab_data_off : 0;
         else if (!strcmp(argv[a], "army_ok")) { got = (uint64_t)t.st2.army.ok; fprintf(stderr, "army: %s\n", t.st2.army.evidence); }
         else if (!strcmp(argv[a], "army_scan")) /* strength, organisation, stats, army pointer (one byte apart each: 16 bits) */
             got = ((uint64_t)t.st2.army.str_off << 48) | ((uint64_t)t.st2.army.org_off << 32) | ((uint64_t)t.st2.army.stats_off << 16) | t.st2.army.group_off;

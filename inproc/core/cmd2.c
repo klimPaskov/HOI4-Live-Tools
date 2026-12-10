@@ -2204,6 +2204,10 @@ int scan_stage2(const scan_image *im, const post_layout *pl, uint64_t gs_global,
         if (tc && (tc->conf & C_FACTORY)) { scan_q(im, tc->vtable + 0x58, &te); scan_q(im, tc->vtable + 0xb8, &tr); }
         if (lt && (lt->conf & C_FACTORY)) scan_q(im, lt->vtable + 0x58, &le);
         scan_land_facts(im, se, te, le, tr, &t->land);
+        const cmd_type *ab = stage2_find(t, "ability.trigger");
+        uint64_t ae = 0;
+        if (ab && (ab->conf & C_FACTORY)) scan_q(im, ab->vtable + 0x58, &ae);
+        scan_land_abilities(im, ae, &t->land);
     }
     on -= scan_trait_db(im, pl, (cmd_type *)stage2_find(t, "leader.learn_trait"), t); /* engineer 127 */
     on -= scan_faction_goals(im, pl, (cmd_type *)stage2_find(t, "faction.goal"), t); /* engineer 131 */
