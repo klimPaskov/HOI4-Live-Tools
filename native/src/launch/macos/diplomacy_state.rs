@@ -1091,6 +1091,30 @@ pub(super) fn own_goals(
 }
 
 /// (faction name, member tags) of the player's faction, if any.
+/// live F36 (10 Dec): the player's tag and the countries whose ground the player's divisions may cross: faction
+/// members, the player's subjects, and every country giving the player military access (relation a = player, the
+/// `military_access_player_may_use` list). An overlord outside the faction is not counted.
+pub(super) fn passage_tags(r: &Reader<'_>, image: u64) -> Result<(String, BTreeSet<String>)> {
+    let w = world(r, image)?;
+    let me = w.player_tag;
+    let mut names = Names::new(r, image, &w);
+    let (rels, _) = relations_of(r, image, w.player_country)?;
+    let mut out = BTreeSet::new();
+    for x in &rels {
+        if x.a == me && matches!(x.kind, Kind::MilitaryAccess | Kind::Subject) {
+            out.insert(names.code(x.b));
+        }
+    }
+    for f in factions(r, image, &w)? {
+        if f.members.contains(&me) {
+            for t in f.members.iter().filter(|t| **t != me) {
+                out.insert(names.code(*t));
+            }
+        }
+    }
+    Ok((names.code(me), out))
+}
+
 pub(super) fn player_faction(process: &dyn Process) -> Result<Option<(String, Vec<String>)>> {
     read(process, |r, image| {
         let w = world(r, image)?;

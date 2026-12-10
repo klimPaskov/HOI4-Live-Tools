@@ -50,6 +50,7 @@ mod legibility_tool;
 mod operation_act;
 mod paradrop;
 mod railway;
+mod reach;
 mod volunteers;
 // Internal prospective click opener; no tool/configuration registration.
 mod construction_find_open;
@@ -1192,6 +1193,7 @@ pub fn mac_tool_list() -> Vec<Value> {
         json!({"name":"hoi4_army_area_defense","description":"Give an own army an area defence order over own states (the army spreads over them and holds what the order covers): army card, area defence (V), one right-click on each state (Find view first). Verified by new battle-plan orders on the army. Refused before input with no_commander when the army has no general (the game takes battle-plan orders only from a led army). `settings` (the order window's toggles: victory_points, ports, coastlines, airbases, borders, forts, rail, facility) is not yet built: refused with not_yet_built; the game's defaults apply.","inputSchema":{"type":"object","properties":{"army":{"type":"string"},"states":{"type":"array","items":{"type":"integer","minimum":1,"maximum":4095},"minItems":1,"maxItems":8},"settings":{"type":"array","items":{"type":"string","enum":["victory_points","ports","coastlines","airbases","borders","forts","rail","facility"]}},"request_id":{"type":"string"},"lease_token":{"type":"string"}},"required":["army","states","request_id","lease_token"],"additionalProperties":false}}),
         json!({"name":"hoi4_army_exercise","description":"Start or stop army exercises for own armies: the divisions train toward the game's training maximum and the country earns army experience (doctrines, templates and designs are paid with it), at the cost of extra attrition (equipment) and fuel. Start: the army's card selects it and the battle plan bar's exercise button (btn_exercise) is clicked; stop_at_max (default true) Shift+clicks it so each army stops by itself at the maximum. Stop (on:false): the card's stop-training button. Verified per army by its card: training_marker shown while it exercises, icn_exercise_stop_at_max with the stop at the maximum (hoi4_armies reports both as exercising and exercise_stop_at_max). An army already as asked is left alone. A disabled button (no division that can train, all at the maximum) is refused with exercise_unavailable for that army; the receipt's detail lists every army's card state.","inputSchema":{"type":"object","properties":{"armies":{"type":"array","items":{"type":"string","minLength":1,"maxLength":128},"minItems":1,"maxItems":24},"on":{"type":"boolean"},"stop_at_max":{"type":"boolean","description":"start only: stop each army at the training maximum (default true)"},"request_id":{"type":"string"},"lease_token":{"type":"string"}},"required":["armies","on","request_id","lease_token"],"additionalProperties":false}}),
         json!({"name":"hoi4_states","description":"States in one memory read (no interface input). A state id as the query answers that one state: owner, controller, victory_points [{province, value, controller}] highest first, and provinces [{province, controller, is_port, coastal, terrain, victory_points, x, z}]. A country tag (e.g. SOV, GER) lists every state it owns or controls: owner, controller, category, live building levels (buildings, factories), for the own country the shared building slots (unlocked, used, queued, free), resources, victory points with who holds them, the factories history/states gives (factories_start, an estimate for another country) and totals. Filter and sort in the same call instead of opening states one by one: owned_only, ids, min_free_slots, building with min_level/max_level, resource; sort by free_slots (default), factories, infrastructure, victory_points, level (of building), resource, id or name; limit (default 200) and offset. Large countries are read as fast as small ones: choose the few states to act on from this table, then act. A name (accent-insensitive substring) or one exact ID finds states by name instead. Pure read.","inputSchema":{"type":"object","properties":{"query":{"type":"string"},"ids":{"type":"array","items":{"type":"integer","minimum":1,"maximum":4095},"maxItems":1000},"owned_only":{"type":"boolean"},"min_free_slots":{"type":"integer","minimum":0,"maximum":25},"building":{"type":"string"},"min_level":{"type":"integer","minimum":0},"max_level":{"type":"integer","minimum":0},"resource":{"type":"string"},"sort":{"type":"string","enum":["free_slots","factories","infrastructure","victory_points","level","resource","id","name"]},"limit":{"type":"integer","minimum":0,"maximum":1000},"offset":{"type":"integer","minimum":0}},"required":["query"],"additionalProperties":false}}),
+        json!({"name":"hoi4_reach","description":"Which own divisions can reach a state by land: {state_id} or {state_ids:[..]} (up to 64; memory reads only, no input). Per state: own_border_provinces (provinces we control bordering it), ports [{province, state_id}] (naval bases we control in or next to it) and armies (each army, and the unassigned divisions): division_ids that walk there over own and passage ground nearest first, distance (provinces from the nearest division, the last step being the one into the state), path {distance, states, provinces, crosses [{controller, provinces}]} from that division, land_route. With no such division land_route is false, division_ids empty, distance null and path the shortest land path from the army's nearest division with the ground it crosses that is neither ours nor a passage country's. Passage = faction members, own subjects and countries giving us military access; straits count, impassable borders do not; a province whose controller is unread is never crossed. elapsed_ms states the cost.","inputSchema":{"type":"object","properties":{"state_id":{"type":"integer","minimum":1,"maximum":4095},"state_ids":{"type":"array","items":{"type":"integer","minimum":1,"maximum":4095},"minItems":1,"maxItems":64}},"additionalProperties":false}}),
         json!({"name":"hoi4_wars","description":"Rows of occupied_own_states, threatened_own_states and enemy_held_adjacent_states carry enemy_divisions: the enemy divisions the player's map shows standing in that state (in a province we control or bordering one; never what fog hides; 0 = none seen, null = not read) and enemy_seen_at (the game date). Own land borders, occupied and threatened own states, from state owner/controller, own division positions and state adjacency derived from the install map files (strait crossings of adjacencies.csv count as borders: land units attack over them). Pure read; no lease. Stage B: wars lists the own wars (enemies, allies at war, start date) from war relations; sides, leaders, war score and justification timers are unvalidated; surrender progress (wars[].enemy_surrender_progress and own_surrender_progress, 0..1, with _limit and _basis) comes from the game's own surrender formula over the country's victory points held, its surrender modifiers, the collaboration in the country (_collaboration, 0..1; SURRENDER_LIMIT_REDUCTION_PER_COLLABORATION per point) and the defines (the basis says when collaboration could not be read; not yet compared with the war overview live); the naval intel against each enemy (wars[].own_naval_intel) is not yet built and always null with a reason; hostility is the war enemies plus the occupation proxy and the optional enemies tags you pass; covered is a heuristic (own divisions stand in the border states), not a front-line-order read. Alerts: own_state_occupied, border_uncovered, threatened_state_undefended. capital_land: own-controlled states the capital reaches over own-controlled land (history capital, else the largest own area); a division elsewhere is overseas (disbanding it loses 75% of its equipment).","inputSchema":{"type":"object","properties":{"enemies":{"type":"array","items":{"type":"string","minLength":3,"maxLength":3},"maxItems":32},"max_states":{"type":"integer","minimum":1,"maximum":1100}},"additionalProperties":false}}),
         json!({"name":"hoi4_province_graph","description":"Land provinces of the given states and the provinces each one touches, from the install's map files (provinces.bmp, definition.csv, history/states): per province its id, its state and its land neighbours; its terrain with the terrain's combat width, support width, attack modifier, movement cost and attrition (common/terrain), whether it is coastal, and the bunker levels its state history sets (forts_in_history: start or the dated block; live levels are not read here); per border (borders[]) the river that draws it (small or large, with the attack penalty of the river defines; touches = a river meets the border only at a point, estimate) and special crossings of adjacencies.csv (sea strait with the sea province, impassable, canal rule); a strait crossing (type sea between two land provinces, no canal rule) is listed as a neighbour with special kind sea. Use it to see which provinces an objective can be attacked from and to find a way over land; who holds a province is in hoi4_states (a state id query lists its provinces with their controllers). Pure read; no lease, no game memory.","inputSchema":{"type":"object","properties":{"states":{"type":"array","items":{"type":"integer","minimum":1,"maximum":4095},"minItems":1,"maxItems":128}},"required":["states"],"additionalProperties":false}}),
         json!({"name":"hoi4_front_plan","description":"War plan for the named enemy tags (a tag, a comma list or an array): per contiguous border the own and enemy border states, ranked attack axes (cheapest route by terrain, infrastructure, urban and bunkers toward the enemy capital and valuable states, with the states along it), holding-line and second-line states for the other fronts, own divisions per front versus what is missing, and concrete hoi4_army_front / hoi4_army_offensive / hoi4_army_plan suggestions with state ids (add request_id and lease_token). Pure read; visible ownership and own division positions only, vanilla map files; no lease.","inputSchema":{"type":"object","properties":{"enemy":{"type":["string","array"],"items":{"type":"string"},"description":"enemy tag(s), e.g. POL or [\"FRA\",\"BEL\"]"},"max_axes":{"type":"integer","minimum":1,"maximum":6}},"required":["enemy"],"additionalProperties":false}}),
@@ -1350,6 +1352,7 @@ impl Commands for MacClock {
                     | "hoi4_research_extras"
                     | "hoi4_states"
                     | "hoi4_wars"
+                    | "hoi4_reach"
                     | "hoi4_war_stats"
                     | "hoi4_battles"
                     | "hoi4_alerts"
@@ -2498,6 +2501,12 @@ impl MacClock {
                 process,
                 special_projects::rules_arg(args.get("rules"))?,
             );
+        }
+        if name == "hoi4_reach" {
+            allowed(args, &["state_id", "state_ids"])?;
+            // gate seat names (coordinator 9, 02:22): {"state_id": n} or {"state_ids": [..]}
+            let ids = reach_state_args(args)?;
+            return reach_read(process, &ids);
         }
         if name == "hoi4_army_state" {
             allowed(args, &["epoch", "since"])?;
@@ -9433,9 +9442,13 @@ impl MacClock {
             {
                 (Some(_), None, None, Some(line)) => {
                     let pos = mapdata::positions(&game_dir).ok();
-                    nearest_front(&plan_before, line, |p| {
-                        pos.as_ref().and_then(|m| m.get(&p).copied())
-                    })
+                    let land = land_distances(process, &game_dir, line);
+                    nearest_front(
+                        &plan_before,
+                        line,
+                        |p| pos.as_ref().and_then(|m| m.get(&p).copied()),
+                        land.as_ref(),
+                    )
                 }
                 _ => None,
             };
@@ -10374,6 +10387,19 @@ impl MacClock {
             // bridge c9 slice 3: a front by state alone goes in process too when the plan-root family is usable: the
             // stated line is the own border facing that state (the highlighted line the front tool offers there),
             // bound to the game's own front sections as with `against`; the drag stays the fallback
+            // live F36 (10 Dec, w18): Armee Nord's fronts stood on state 5, with no land route to the exclave 763: a
+            // front asked on a state the army cannot walk to is refused before any input, with where it can stand
+            if let (Some(st), None, false) = (state, stated.as_ref(), retry) {
+                if let Some(e) = front_reach_refusal(process, army, st) {
+                    return Err(e);
+                }
+            }
+            // coordinator 9 (02:22): a front asked on state X stands on the border with X only, or says how much
+            // wider it is: the asked span is X and the own states bordering it
+            let border_asked: Option<Vec<i32>> = match (state, stated.as_ref(), segment.as_ref()) {
+                (Some(st), None, None) if !retry => front_border_states(process, st),
+                _ => None,
+            };
             let mut stated = stated;
             let mut by_state = false;
             let inproc_route = match stated {
@@ -10431,7 +10457,7 @@ impl MacClock {
                 }
                 // live F24 (9 Dec, w14b): a narrow drag answered Verified with a line over 9 states (64-69, 75
                 // occupied): a drawn stretch says what its line really holds
-                if let (Some(asked), false) = (segment.as_ref(), retry) {
+                if let (Some(asked), false) = (segment.as_ref().or(border_asked.as_ref()), retry) {
                     let plan = ui::read(process, |r, i| {
                         armies::orders::of_named(r, i, army, &Default::default())
                     })
@@ -11927,6 +11953,142 @@ fn split_unexecuted(all: Vec<(i32, usize)>) -> (Vec<(i32, usize)>, Vec<i32>) {
 
 /// live F25 (pure): with two or more front parts in the plan read back, the front whose line province lies nearest the
 /// objective line (None with one front or none: the module's single top order decides, as before).
+/// live F36 (pure): the target states of `hoi4_reach`: `state_id` or `state_ids` (1..64 ids 1..4095), not both.
+fn reach_state_args(args: &serde_json::Map<String, Value>) -> Result<Vec<i32>> {
+    let one = |v: &Value| v.as_i64().filter(|v| (1..4096).contains(v)).map(|v| v as i32);
+    let bad = || Error::new("invalid_arguments", "give state_id (1..4095) or state_ids (1 to 64 of them)");
+    match (args.get("state_id"), args.get("state_ids")) {
+        (Some(v), None) => Ok(vec![one(v).ok_or_else(bad)?]),
+        (None, Some(Value::Array(a))) if !a.is_empty() && a.len() <= 64 => {
+            a.iter().map(|v| one(v).ok_or_else(bad)).collect()
+        }
+        _ => Err(bad()),
+    }
+}
+
+/// live F36: `hoi4_reach`: per target state, which own divisions reach it by land (reach.rs).
+fn reach_read(process: &dyn Process, ids: &[i32]) -> Result<Value> {
+    use std::collections::{BTreeSet, HashMap};
+    let started = std::time::Instant::now();
+    let exe = &process
+        .identity()
+        .ok_or_else(|| Error::new("map_data_unavailable", "Game identity unavailable"))?
+        .exe;
+    let dir = mapdata::game_dir(exe)?;
+    let nb = reach::neighbours(&dir)?;
+    let index = mapdata::state_province_index(&dir)?;
+    let view = armies::armies_with(process, inproc_armies::prefetch().as_ref())?;
+    let at = ui::read(process, armies::division_provinces)?;
+    let place = |id: &str| at.get(id).copied().flatten();
+    let mut armies_list: Vec<reach::Army> = view["armies"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|a| {
+            let divs = a["divisions"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_str)
+                .map(|d| (d.to_string(), place(d)))
+                .collect();
+            (a["army"].as_str().unwrap_or("?").to_string(), divs)
+        })
+        .collect();
+    let loose: Vec<(String, Option<i32>)> = view["unassigned"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .map(|d| (d.to_string(), place(d)))
+        .collect();
+    if !loose.is_empty() {
+        armies_list.push(("(unassigned)".to_string(), loose));
+    }
+    // ports: own naval bases (memory) plus the naval bases the target and neighbouring state files place
+    let mut ports: BTreeSet<i32> = ui::read(process, naval::naval_base_provinces)
+        .unwrap_or_default()
+        .into_iter()
+        .collect();
+    let mut state_of: HashMap<i32, i32> = HashMap::new();
+    for (s, ps) in index.iter() {
+        for p in ps {
+            state_of.insert(*p, *s);
+        }
+    }
+    let mut files: BTreeSet<i32> = BTreeSet::new();
+    for id in ids {
+        files.insert(*id);
+        for p in index.get(id).into_iter().flatten() {
+            for q in nb.get(p).into_iter().flatten() {
+                if let Some(s) = state_of.get(q) {
+                    files.insert(*s);
+                }
+            }
+        }
+    }
+    for s in files {
+        if let Ok(t) = railway::state_text(&dir, s) {
+            ports.extend(railway::parse_naval_base_provinces(&t));
+        }
+    }
+    let empty: Vec<i32> = Vec::new();
+    let (own, passage, rows, read_count) = ui::read(process, |r, i| {
+        let (own, passage) = diplomacy_state::passage_tags(r, i)?;
+        let mut tags: HashMap<i32, String> = HashMap::new();
+        let mut cache: HashMap<i32, Option<String>> = HashMap::new();
+        let mut controller = |p: i32| -> Option<String> {
+            if let Some(c) = cache.get(&p) {
+                return c.clone();
+            }
+            let c = states::province_controller_id(r, i, p)
+                .ok()
+                .flatten()
+                .and_then(|t| {
+                    if let Some(n) = tags.get(&t) {
+                        return Some(n.clone());
+                    }
+                    let n = states::tag_name(r, i, t).ok()?;
+                    tags.insert(t, n.clone());
+                    Some(n)
+                });
+            cache.insert(p, c.clone());
+            c
+        };
+        let w = reach::World {
+            neighbours: &nb,
+            own: &own,
+            passage: &passage,
+            ports: &ports,
+            state_of: &state_of,
+        };
+        let rows: Vec<Value> = ids
+            .iter()
+            .map(|s| {
+                let provinces = index.get(s).unwrap_or(&empty);
+                reach::reach_one(
+                    &reach::Target { state: *s, provinces },
+                    &armies_list,
+                    &w,
+                    &mut controller,
+                )
+            })
+            .collect();
+        drop(controller);
+        Ok((own.clone(), passage.clone(), rows, cache.len()))
+    })?;
+    Ok(json!({
+        "states": rows,
+        "own": own,
+        "passage": passage,
+        "provinces_read": read_count,
+        "elapsed_ms": (started.elapsed().as_secs_f64() * 1000.0).round(),
+        "source": "land adjacency (provinces.bmp, straits, minus impassable) and the province controller read; \
+            passage = faction members, subjects and military access given to the player; an unread controller is \
+            never crossed",
+    }))
+}
+
 /// live F35: the move default's inputs: the state's victory points and controllers, the own tag and the army's
 /// centre (mean position of its divisions); None when any read fails (the old any-province move then).
 fn move_default_province(
@@ -11965,10 +12127,177 @@ fn move_default_province(
     states::default_province(&vps, &ctl, &own, from, &pos)
 }
 
+/// live F36 (coordinator 9, 02:22): state X and the own states holding a province that borders X by land (the
+/// span a front asked on X may hold); None when a read fails or no own province borders X.
+fn front_border_states(process: &dyn Process, state: i32) -> Option<Vec<i32>> {
+    let dir = mapdata::game_dir(&process.identity()?.exe).ok()?;
+    let nb = reach::neighbours(&dir).ok()?;
+    let index = mapdata::state_province_index(&dir).ok()?;
+    let inside = index.get(&state)?;
+    let around: Vec<i32> = inside
+        .iter()
+        .flat_map(|p| nb.get(p).into_iter().flatten().copied())
+        .filter(|q| !inside.contains(q))
+        .collect();
+    let (own, ctl) = ui::read(process, |r, i| {
+        Ok((
+            states::tag_name(r, i, fleetmem::own_tag(r, i)?)?,
+            states::province_controllers(r, i, &around)?,
+        ))
+    })
+    .ok()?;
+    let mut out: Vec<i32> = index
+        .iter()
+        .filter(|(_, ps)| ctl.iter().any(|(p, c)| *c == own && ps.contains(p)))
+        .map(|(s, _)| *s)
+        .collect();
+    if out.is_empty() {
+        return None;
+    }
+    out.push(state);
+    out.sort_unstable();
+    out.dedup();
+    Some(out)
+}
+
+/// live F36: `army_cannot_reach` when no division of `army` reaches `state` over own and passage ground (reach.rs),
+/// with the reach row and the own states bordering the state's controller the army can reach, nearest first. None
+/// (no refusal) when the army has no placed division or a read fails.
+fn front_reach_refusal(process: &dyn Process, army: &str, state: i32) -> Option<Error> {
+    use std::collections::HashMap;
+    let dir = mapdata::game_dir(&process.identity()?.exe).ok()?;
+    let nb = reach::neighbours(&dir).ok()?;
+    let index = mapdata::state_province_index(&dir).ok()?;
+    let provinces = index.get(&state)?.clone();
+    let (enemy, _) = front_plan::state_controller(process, &dir, state).ok()??;
+    let ids = ui::read(process, |r, i| armies::army_division_ids(r, i, army)).ok()?;
+    let at = ui::read(process, armies::division_provinces).ok()?;
+    let divs: Vec<(String, Option<i32>)> =
+        ids.iter().map(|d| (d.clone(), at.get(d).copied().flatten())).collect();
+    let start: Vec<i32> = divs.iter().filter_map(|d| d.1).collect();
+    if start.is_empty() {
+        return None;
+    }
+    let pos = mapdata::positions(&dir).ok()?;
+    let goal: Vec<(f64, f64)> = provinces.iter().filter_map(|p| pos.get(p).copied()).collect();
+    let far = |p: i32| {
+        pos.get(&p).map_or(f64::MAX, |q| {
+            goal.iter().map(|g| (g.0 - q.0).hypot(g.1 - q.1)).fold(f64::MAX, f64::min)
+        })
+    };
+    let mut state_of: HashMap<i32, i32> = HashMap::new();
+    for (s, ps) in index.iter() {
+        for p in ps {
+            state_of.insert(*p, *s);
+        }
+    }
+    let ports = std::collections::BTreeSet::new();
+    let army_row: Vec<reach::Army> = vec![(army.to_string(), divs)];
+    ui::read(process, |r, i| {
+        let (own, passage) = diplomacy_state::passage_tags(r, i)?;
+        let mut tags: HashMap<i32, String> = HashMap::new();
+        let mut cache: HashMap<i32, Option<String>> = HashMap::new();
+        let mut controller = |p: i32| -> Option<String> {
+            if let Some(c) = cache.get(&p) {
+                return c.clone();
+            }
+            let c = states::province_controller_id(r, i, p).ok().flatten().and_then(|t| {
+                if let Some(n) = tags.get(&t) {
+                    return Some(n.clone());
+                }
+                let n = states::tag_name(r, i, t).ok()?;
+                tags.insert(t, n.clone());
+                Some(n)
+            });
+            cache.insert(p, c.clone());
+            c
+        };
+        let w = reach::World {
+            neighbours: &nb,
+            own: &own,
+            passage: &passage,
+            ports: &ports,
+            state_of: &state_of,
+        };
+        let row = reach::reach_one(
+            &reach::Target { state, provinces: &provinces },
+            &army_row,
+            &w,
+            &mut controller,
+        );
+        if row["armies"][0]["reachable_count"].as_u64().unwrap_or(0) > 0 {
+            return Ok(None);
+        }
+        let near =
+            reach::reachable_border_states(&start, &w, &enemy, &state_of, &far, 5, &mut controller);
+        Ok(Some(
+            Error::new(
+                "army_cannot_reach",
+                format!(
+                    "no division of {army} can walk to state {state} over own or passage ground; nothing was placed. \
+                     Fronts it can stand on against {enemy}: {:?}",
+                    near.iter().map(|x| x.0).collect::<Vec<_>>()
+                ),
+            )
+            .with_data(json!({
+                "state": state,
+                "army": army,
+                "enemy": enemy,
+                "nearest_reachable_border_states": near
+                    .iter()
+                    .map(|(s, _)| json!({"state_id": s}))
+                    .collect::<Vec<_>>(),
+                "reach": row,
+            })),
+        ))
+    })
+    .ok()
+    .flatten()
+}
+
+/// live F36: province steps over own and passage ground from every province to `objective` (reach.rs); None when
+/// a read fails.
+fn land_distances(
+    process: &dyn Process,
+    dir: &std::path::Path,
+    objective: &[i32],
+) -> Option<std::collections::HashMap<i32, u32>> {
+    let nb = reach::neighbours(dir).ok()?;
+    let goal: std::collections::BTreeSet<i32> = objective.iter().copied().collect();
+    ui::read(process, |r, i| {
+        let (own, passage) = diplomacy_state::passage_tags(r, i)?;
+        let mut tags: std::collections::HashMap<i32, String> = std::collections::HashMap::new();
+        let mut pass = |p: i32| {
+            let Some(t) = states::province_controller_id(r, i, p).ok().flatten() else {
+                return false;
+            };
+            let name = match tags.get(&t) {
+                Some(n) => n.clone(),
+                None => match states::tag_name(r, i, t) {
+                    Ok(n) => {
+                        tags.insert(t, n.clone());
+                        n
+                    }
+                    Err(_) => return false,
+                },
+            };
+            name == own || passage.contains(&name)
+        };
+        Ok(reach::distances(&goal, &nb, &mut pass)
+            .into_iter()
+            .map(|(p, (d, _))| (p, d))
+            .collect())
+    })
+    .ok()
+}
+
+/// live F36 (10 Dec): a front that touches the objective over own ground (`land`: steps from each province to the
+/// objective over own and passage ground) is preferred over one nearer on the map; among those the fewest steps.
 fn nearest_front(
     plan: &Value,
     objective: &[i32],
     at: impl Fn(i32) -> Option<(f64, f64)>,
+    land: Option<&std::collections::HashMap<i32, u32>>,
 ) -> Option<i32> {
     let goal: Vec<(f64, f64)> = objective.iter().filter_map(|&p| at(p)).collect();
     let fronts: Vec<(i32, Vec<i32>)> = plan
@@ -11998,6 +12327,17 @@ fn nearest_front(
             })
             .fold(f64::INFINITY, f64::min)
     };
+    let steps = |ids: &[i32]| -> Option<u32> {
+        let land = land?;
+        ids.iter().filter_map(|p| land.get(p).copied()).min()
+    };
+    if let Some((id, _, _)) = fronts
+        .iter()
+        .filter_map(|(id, ids)| Some((*id, steps(ids)?, dist(ids))))
+        .min_by(|a, b| a.1.cmp(&b.1).then(a.2.total_cmp(&b.2)))
+    {
+        return Some(id);
+    }
     fronts
         .iter()
         .map(|(id, ids)| (*id, dist(ids)))
@@ -12943,6 +13283,17 @@ mod bridge_slice3_tests {
     }
 
     #[test]
+    fn reach_takes_one_state_id_or_a_list_never_both() {
+        let m = |v: Value| v.as_object().unwrap().clone();
+        assert_eq!(reach_state_args(&m(json!({"state_id":763}))).unwrap(), vec![763]);
+        assert_eq!(reach_state_args(&m(json!({"state_ids":[5,763]}))).unwrap(), vec![5, 763]);
+        assert!(reach_state_args(&m(json!({"state_id":763,"state_ids":[5]}))).is_err());
+        assert!(reach_state_args(&m(json!({"state_ids":[]}))).is_err());
+        assert!(reach_state_args(&m(json!({"state_id":0}))).is_err());
+        assert!(reach_state_args(&m(json!({}))).is_err());
+    }
+
+    #[test]
     fn with_two_front_parts_the_offensive_hangs_under_the_one_nearest_its_objective() {
         // live F25 (10 Dec, w15e): Armee Nord fronts 67 (state 5) and 68 (state 188); 763's objective 6332
         let plan = json!([{"id":67,"kind":"front","line":{"ids":[10,11]}},
@@ -12953,9 +13304,13 @@ mod bridge_slice3_tests {
             6332 => Some((5.0, 10.0)),
             _ => None,
         };
-        assert_eq!(nearest_front(&plan, &[6332], at), Some(67));
+        assert_eq!(nearest_front(&plan, &[6332], at, None), Some(67));
         let one = json!([{"id":67,"kind":"front","line":{"ids":[10]}}]);
-        assert_eq!(nearest_front(&one, &[6332], at), None);
+        assert_eq!(nearest_front(&one, &[6332], at, None), None);
+        // live F36 (w18): 67 stands on state 5, nearer on the map but with no land route over own ground; 68 has
+        // one: the front that touches the objective by land wins
+        let land: std::collections::HashMap<i32, u32> = [(20, 3), (21, 2)].into_iter().collect();
+        assert_eq!(nearest_front(&plan, &[6332], at, Some(&land)), Some(68));
     }
 
     #[test]

@@ -255,8 +255,8 @@ pub(super) fn state(epoch: Option<&str>, since: Option<u64>) -> Result<Value> {
             ch.call_raw(request(epoch, since))
         })();
         match got {
-            Ok(reply) => return state_answer(reply, attempt, &causes),
-            Err(e) if transient(&e.code) && attempt < 2 => causes.push(format!("{}: {}", e.code, e.message)),
+            Ok(reply) => return state_answer(reply, attempt, causes.as_slice()),
+            Err(e) if transient(e.code) && attempt < 2 => causes.push(format!("{}: {}", e.code, e.message)),
             Err(mut e) => {
                 causes.push(format!("{}: {}", e.code, e.message));
                 e.message = format!("{} (tries: {})", e.message, causes.join(" | "));

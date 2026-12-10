@@ -118,21 +118,29 @@ pub(super) fn province_controllers(
     image: u64,
     provinces: &[i32],
 ) -> Result<Vec<(i32, String)>> {
+    let mut out = Vec::new();
+    for &p in provinces {
+        if let Some(tag) = province_controller_id(r, image, p)? {
+            out.push((p, tag_name(r, image, tag)?));
+        }
+    }
+    Ok(out)
+}
+
+/// The controller's tag index of one province (the province's 0x1a8 field, the read `province_controllers` names);
+/// None when the province entry is missing or not a province object.
+pub(super) fn province_controller_id(r: &Reader<'_>, image: u64, p: i32) -> Result<Option<i32>> {
     let g = game::layout(r);
     let l = crate::construction::layout(r);
     let gs = r.u64(image + g.gs_global)?;
-    let mut out = Vec::new();
-    for &p in provinces {
-        let Ok(raw) = r.array_entry(gs + l.gs_provinces, p as usize, 8) else {
-            continue;
-        };
-        let province = u64::from_le_bytes(raw.try_into().unwrap());
-        if province == 0 || r.u64(province)? != image + l.province_vtable {
-            continue;
-        }
-        out.push((p, tag_name(r, image, r.i32(province + l.province_owner)?)?));
+    let Ok(raw) = r.array_entry(gs + l.gs_provinces, p as usize, 8) else {
+        return Ok(None);
+    };
+    let province = u64::from_le_bytes(raw.try_into().unwrap());
+    if province == 0 || r.u64(province)? != image + l.province_vtable {
+        return Ok(None);
     }
-    Ok(out)
+    Ok(Some(r.i32(province + l.province_owner)?))
 }
 /// live F35 (pure): where a move "to state X" without a province goes: the highest victory point another country
 /// controls, else the province another country controls nearest the army (`from`), else None (the whole state is

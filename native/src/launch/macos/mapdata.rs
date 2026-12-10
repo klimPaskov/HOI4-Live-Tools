@@ -557,9 +557,9 @@ pub(super) fn coastal_provinces(
     Ok(out)
 }
 /// live F35 (10 Dec): each land province's terrain (map/definition.csv column 7), cached per game directory.
-pub(super) fn province_terrain(dir: &Path) -> Result<std::sync::Arc<HashMap<i32, String>>> {
-    static CACHE: OnceLock<Mutex<HashMap<PathBuf, std::sync::Arc<HashMap<i32, String>>>>> =
-        OnceLock::new();
+type TerrainIndex = std::sync::Arc<HashMap<i32, String>>;
+pub(super) fn province_terrain(dir: &Path) -> Result<TerrainIndex> {
+    static CACHE: OnceLock<Mutex<HashMap<PathBuf, TerrainIndex>>> = OnceLock::new();
     let cache = CACHE.get_or_init(|| Mutex::new(HashMap::new()));
     if let Some(found) = cache.lock().unwrap().get(dir) {
         return Ok(found.clone());
