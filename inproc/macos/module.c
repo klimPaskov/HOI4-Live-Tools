@@ -3306,6 +3306,64 @@ static int be_armies(const char *epoch, int64_t since, char *out, size_t n) {
     return ok;
 }
 
+/* bridge c9 F73 (10 Dec): the intelligence ledger's own view of one country for the player, through the game's own
+ * functions on the main thread (they assert the game-state thread): the army line's getter (1.20.1 0x10023a400:
+ * observer tag, target tag, 0, &has_intel -> the printed range lo | hi << 32; has_intel 0 prints NO_INTEL) and the intel
+ * level the ledger rests on (0x100238820: &{tag, index} twice, kind 0 civilian, 1 army, 2 navy, 3 air -> 0..100000, or
+ * 0xffffffff when undefined). Both are pure computations over the game state (the ledger calls them every frame; the
+ * noise is a hash of the date and the value, no random state is drawn). The observer is always the player. */
+typedef uint64_t (*intel_army_fn)(const int32_t *obs, const int32_t *tgt, int32_t zero, uint8_t *has);
+typedef uint64_t (*intel_level_fn)(const int32_t *obs, const int32_t *tgt, int32_t kind);
+typedef int32_t (*intel_index_fn)(const int32_t *tag);
+typedef struct { int refs, ok; int32_t tag, target; uint8_t has; int32_t lo, hi; int64_t level[4]; char reason[160];
+                 dispatch_semaphore_t done; } jobi_t;
+static void jobi_release(jobi_t *j) { if (__atomic_sub_fetch(&j->refs, 1, __ATOMIC_ACQ_REL) == 0) { dispatch_release(j->done); free(j); } }
+static void run_jobi(void *ctx) {
+    jobi_t *j = (jobi_t *)ctx;
+    uint64_t gs = 0, vp = 0, a = g_t.intel[0].value + (uint64_t)g_slide, l = g_t.intel[1].value + (uint64_t)g_slide,
+             x = g_t.intel[2].value + (uint64_t)g_slide;
+    if (killed()) snprintf(j->reason, sizeof j->reason, "kill switch");
+    else if (!g_t.intel[0].ok || !code_ptr(a) || !code_ptr(l) || !code_ptr(x))
+        snprintf(j->reason, sizeof j->reason, "the intelligence ledger's functions are unresolved on this build: %.100s", g_t.intel[0].evidence);
+    else if (!g_gs_glob || !sq(g_gs_glob + (uint64_t)g_slide, &gs) || !sq(gs, &vp) || vp != g_vt_gs ||
+             !g_t.st2.common.ok || !sread(gs + g_t.st2.common.player_tag_off, &j->tag, 4) || j->tag <= 0)
+        snprintf(j->reason, sizeof j->reason, "no loaded game with a player country");
+    else {
+        int32_t obs[2] = {j->tag, 0}, tgt[2] = {j->target, 0};
+        uint64_t r = ((intel_army_fn)(uintptr_t)a)(obs, tgt, 0, &j->has);
+        j->lo = (int32_t)(uint32_t)r; j->hi = (int32_t)(uint32_t)(r >> 32);
+        obs[1] = ((intel_index_fn)(uintptr_t)x)(obs);
+        tgt[1] = ((intel_index_fn)(uintptr_t)x)(tgt);
+        for (int k = 0; k < 4; k++) {
+            uint64_t v = ((intel_level_fn)(uintptr_t)l)(obs, tgt, k);
+            j->level[k] = v == 0xffffffffull ? -1 : (int64_t)v;
+        }
+        j->ok = 1;
+    }
+    dispatch_semaphore_signal(j->done);
+    jobi_release(j);
+}
+static int be_intel(int64_t target, char *out, size_t n) {
+    jobi_t *j = (jobi_t *)calloc(1, sizeof *j);
+    if (!j) return 0;
+    j->refs = 2; j->target = (int32_t)target; j->done = dispatch_semaphore_create(0);
+    long long t0 = mono_us();
+    dispatch_async_f(dispatch_get_main_queue(), j, run_jobi);
+    if (dispatch_semaphore_wait(j->done, dispatch_time(DISPATCH_TIME_NOW, 1500 * NSEC_PER_MSEC))) {
+        snprintf(out, n, "\"reason\":\"the main thread did not run the read within 1.5 s\"");
+        jobi_release(j); return 0;
+    }
+    int ok = j->ok;
+    if (ok)
+        snprintf(out, n, "\"player_tag_id\":%d,\"target\":%d,\"army_estimate\":{\"has_intel\":%s,\"lo\":%d,\"hi\":%d},"
+                 "\"intel_level\":[%lld,%lld,%lld,%lld],\"read_ms\":%.2f", j->tag, j->target, j->has ? "true" : "false", j->lo, j->hi,
+                 (long long)j->level[0], (long long)j->level[1], (long long)j->level[2], (long long)j->level[3], (mono_us() - t0) / 1000.0);
+    else snprintf(out, n, "\"reason\":\"%s\"", j->reason);
+    logj("\"event\":\"intel_read\",\"ok\":%s,\"target\":%d,\"ms\":%.2f", ok ? "true" : "false", j->target, (mono_us() - t0) / 1000.0);
+    jobi_release(j);
+    return ok;
+}
+
 static int be_orders(const char *group, char *out, size_t n) { return be_tree(group, out, n, 0); }
 /* engineer 122: the diplomacy catalog (scan facts only; no game state is read, so no main-thread job) */
 static int be_diplomacy_actions(char *out, size_t n) {
@@ -3318,7 +3376,7 @@ static void be_log(const char *members) { logj("%s", members); }
 
 static void *ipc_thread(void *arg) {
     pthread_setname_np("hoi4-live-inproc-ipc");
-    static const ipc_backend be = {be_hello, be_read, be_probe, be_post_speed, be_post2, be_orders, be_fronts, be_mios, be_diplomacy_actions, killed, be_log, be_armies};
+    static const ipc_backend be = {be_hello, be_read, be_probe, be_post_speed, be_post2, be_orders, be_fronts, be_mios, be_diplomacy_actions, killed, be_log, be_armies, be_intel};
     ipc_serve((const char *)arg, &be, &g_policy);
     return NULL;
 }

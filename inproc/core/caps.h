@@ -39,6 +39,7 @@ typedef struct {
     speed_cmd speed;
     forbid_tlv forbid;
     stage2_table st2;
+    scan_cap intel[3];                  /* bridge c9 F73: ledger army getter, intel level, tag index (not in CAP_COUNT) */
 } caps_table;
 
 /* Resolve every capability on an image view. Returns the number resolved. */

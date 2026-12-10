@@ -415,6 +415,11 @@ static void handle(int fd, int lfd, const ipc_backend *b, ipc_policy *p, rate_st
                 if ((ep && ep->is_num) || (sn && !sn->is_num)) err = "armies: epoch is the tracker's hex id, since a generation";
                 else ok = b->armies ? b->armies(ep ? ep->str : "", sn ? sn->num : -1, frag, sizeof frag) : 0;
             }
+            else if (!strcmp(op->str, "intel")) { /* bridge c9 F73: the ledger's own estimate (a pure read) */
+                const ipc_member *tg = get(m, nm, "target");
+                if (!tg || !tg->is_num || tg->num <= 0 || tg->num > 100000) err = "intel: target is a country tag id (a positive integer)";
+                else ok = b->intel ? b->intel(tg->num, frag, sizeof frag) : 0;
+            }
             else if (!strcmp(op->str, "diplomacy_actions")) ok = b->diplomacy_actions ? b->diplomacy_actions(frag, sizeof frag) : 0; /* engineer 122: the scan's catalog */
             else if (!strcmp(op->str, "post")) {
                 const ipc_member *c = get(m, nm, "cmd"), *sp = get(m, nm, "speed"), *ridm = get(m, nm, "rid");

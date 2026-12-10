@@ -67,6 +67,9 @@ int scan_class_vtable(const scan_image *im, const char *mangled_name, scan_cap *
 /* Globals in __DATA referenced by at least min_refs RIP-relative loads, most referenced first (heap array). */
 size_t scan_global_candidates(const scan_image *im, unsigned min_refs, uint64_t **out, unsigned **refs);
 
+/* bridge c9 F73: the intelligence ledger's army-count getter, the intel level and the tag-index helper it calls */
+int scan_intel_ledger(const scan_image *im, scan_cap *army, scan_cap *level, scan_cap *tagidx);
+
 /* JSON text of a capability (no allocation; buf >= 512). */
 const char *scan_cap_json(const scan_cap *cap, char *buf, size_t n);
 #endif

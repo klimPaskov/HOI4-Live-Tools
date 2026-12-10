@@ -396,7 +396,21 @@ def build(reads, tag=None):
         e["divisions_seen"] += int(n)
         e["states"].append(row.get("state_id"))
         e["seen_at"] = max(filter(None, [e["seen_at"], row.get("enemy_seen_at")]), default=None)
-    if wr.get("enemy_held_adjacent_states") is not None:
+    # F73: the intelligence ledger's own estimate per enemy at war (hoi4_wars wars[].enemy_army_estimate)
+    war_rows = (wr.get("wars") or {}).get("wars") if isinstance(wr.get("wars"), dict) else None
+    for row in war_rows or []:
+        est = row.get("enemy_army_estimate") if isinstance(row, dict) else None
+        who = ((row.get("enemy") or {}).get("tag") if isinstance(row.get("enemy"), dict) else row.get("enemy"))
+        if not who or not isinstance(est, dict):
+            continue
+        e = seen.setdefault(who, {"divisions_seen": 0, "states": [], "seen_at": None, "source": "hoi4_wars"})
+        if est.get("has_intel") and isinstance(est.get("divisions_low"), int) and isinstance(est.get("divisions_high"), int):
+            e["divisions_estimate"] = [est["divisions_low"], est["divisions_high"]]
+        else:
+            e["divisions_estimate"] = None
+        if isinstance(row.get("own_intel"), dict):
+            e["intel"] = {k: row["own_intel"].get(k) for k in ("civilian", "army", "navy", "air")}
+    if wr.get("enemy_held_adjacent_states") is not None or any("divisions_estimate" in v for v in seen.values()):
         snap["enemies"] = seen
         took("enemies", "hoi4_wars" + (" (truncated: max_states)" if wr.get("enemy_held_adjacent_states_truncated")
                                        else ""))

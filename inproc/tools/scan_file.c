@@ -64,6 +64,9 @@ int main(int argc, char **argv) {
         *eq = 0;
         uint64_t want = strtoull(eq + 1, NULL, 0), got = 0; int found = 1;
         if (!strcmp(argv[a], "queue_slot")) got = t.cap[CAP_QUEUE_ROOT].extra;
+        else if (!strcmp(argv[a], "intel_army")) got = t.intel[0].ok ? t.intel[0].value : 0;
+        else if (!strcmp(argv[a], "intel_level")) got = t.intel[1].ok ? t.intel[1].value : 0;
+        else if (!strcmp(argv[a], "intel_tag_index")) got = t.intel[2].ok ? t.intel[2].value : 0;
         else if (!strcmp(argv[a], "auth_slot")) got = t.post.ok ? t.post.auth_slot : 0;
         else if (!strcmp(argv[a], "speed_type_id")) got = t.speed.ok ? t.speed.type_id : 0;
         else if (!strcmp(argv[a], "speed_payload")) got = t.speed.ok ? t.speed.payload_off : 0;

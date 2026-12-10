@@ -747,7 +747,7 @@ fn wars_value(
             .filter(|g| g.target == enemy || g.attacker == enemy)
             .map(|g| goal_json(&mut names, g, &HashMap::new()))
             .collect();
-        let mut row = json!({"enemy":names.who(enemy),"started":date_json(rel.start),
+        let mut row = json!({"enemy":names.who(enemy),"enemy_tag_id":enemy,"started":date_json(rel.start),
             "relation_id":format!("0x{:x}",rel.ptr),
             "war_goals_involving_enemy":related,
             "attacker":null,"defender":null,"sides_reason":"offset_not_validated",

@@ -386,3 +386,48 @@ const char *scan_cap_json(const scan_cap *c, char *buf, size_t n) {
              c->evidence);
     return buf;
 }
+
+/* bridge c9 F73 (10 Dec): the intelligence ledger's own estimate of an enemy's division count, and the intel level it
+ * rests on. The ledger's army line (string "INTEL_LEDGER_ARMY_COUNT", 1.20.1 ledger 0x10209b080) asks its getters as
+ * `lea rcx,[rbp-d]; mov rdi,r13; mov rsi,r14; xor edx,edx; call G`: the first such call before the string is the army
+ * count (1.20.1 0x10023a400, 1.19.4.1 0x100239cc0, 1.19.3 0x100226a40). Inside it the observer's and the target's tag
+ * index come from one helper called twice (1.20.1 0x10127b7e0), then the intel level `mov edx,1; call L` (army = kind
+ * 1; 1.20.1 0x100238820). Hand-checked in the 1.20.1 disassembly; the same shape on all four builds. */
+int scan_intel_ledger(const scan_image *im, scan_cap *army, scan_cap *level, scan_cap *tagidx) {
+    cap_init(army, "intel_army", "scan"); cap_init(level, "intel_level", "scan"); cap_init(tagidx, "intel_tag_index", "scan");
+    uint64_t s = find_string(im, im->cstr_addr, im->cstr_size, "INTEL_LEDGER_ARMY_COUNT");
+    if (!s) { snprintf(army->evidence, sizeof army->evidence, "string INTEL_LEDGER_ARMY_COUNT absent"); return 0; }
+    const uint8_t *t = scan_ptr(im, im->text_addr, im->text_size);
+    if (!t) return 0;
+    uint64_t n = im->text_size, va = im->text_addr, ref = 0; unsigned nref = 0;
+    for (uint64_t i = 0; i + 7 <= n; i++) { uint64_t tg; if (riprel(t, i, n, va, 1, &tg) && tg == s) { ref = i; nref++; } }
+    if (nref != 1) { snprintf(army->evidence, sizeof army->evidence, "INTEL_LEDGER_ARMY_COUNT referenced %u times (1 wanted)", nref); return 0; }
+    static const uint8_t pat[] = {0x4c, 0x89, 0xef, 0x4c, 0x89, 0xf6, 0x31, 0xd2, 0xe8};
+    uint64_t lo = ref > 0x600 ? ref - 0x600 : 0, A = 0;
+    for (uint64_t i = lo; i + 4 + sizeof pat + 4 <= ref; i++) {
+        if (t[i] != 0x48 || t[i + 1] != 0x8d || t[i + 2] != 0x4d || memcmp(t + i + 4, pat, sizeof pat)) continue;
+        uint64_t c = i + 4 + sizeof pat - 1;
+        A = va + c + 5 + (int64_t)rds32(t + c + 1);
+        break;
+    }
+    if (!A || func_of(im, A) != A) { snprintf(army->evidence, sizeof army->evidence, "no ledger getter call before the string"); return 0; }
+    const uint8_t *b = scan_ptr(im, A, 0x200);
+    if (!b) return 0;
+    uint64_t L = 0, T = 0, T2 = 0; unsigned ncall = 0;
+    for (uint64_t i = 0; i + 5 <= 0x200 && !L; i++) {
+        if (b[i] == 0xba && b[i + 1] == 1 && !b[i + 2] && !b[i + 3] && !b[i + 4]) {
+            for (uint64_t k = i + 5; k < i + 16 && k + 5 <= 0x200; k++)
+                if (b[k] == 0xe8) { L = A + k + 5 + (int64_t)rds32(b + k + 1); break; }
+            if (L) break;
+        }
+        if (b[i] == 0xe8) { uint64_t c = A + i + 5 + (int64_t)rds32(b + i + 1); if (ncall == 0) T = c; else if (ncall == 1) T2 = c; ncall++; }
+    }
+    int ok = L && func_of(im, L) == L && T && T == T2 && ncall == 2 && func_of(im, T) == T;
+    army->ok = level->ok = tagidx->ok = ok;
+    army->value = A; level->value = L; tagidx->value = T;
+    snprintf(army->evidence, sizeof army->evidence, "ledger string ref 0x%llx; getter 0x%llx; level 0x%llx (kind 1); tag index 0x%llx x%u",
+             (unsigned long long)(va + ref), (unsigned long long)A, (unsigned long long)L, (unsigned long long)T, ncall);
+    snprintf(level->evidence, sizeof level->evidence, "%s", ok ? "called by the army getter with kind 1" : "unresolved");
+    snprintf(tagidx->evidence, sizeof tagidx->evidence, "%s", ok ? "called twice by the army getter before the level" : "unresolved");
+    return ok;
+}
