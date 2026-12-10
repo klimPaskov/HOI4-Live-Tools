@@ -19,6 +19,10 @@ _DIGIT_FIX = str.maketrans({"O": "0", "o": "0", "D": "0", "l": "1", "I": "1", "|
                             "s": "5", "B": "8", "a": "4", "Z": "2", "z": "2", "g": "9", "q": "9"})
 
 
+# A total conversion can start in any year; the date pattern asks for four digits, so this only drops garbage.
+MIN_YEAR, MAX_YEAR = 1000, 9999
+
+
 def date_region(w, h, scale=1.0):
     """[x, y, w, h] of the date text inside the top-right widget."""
     return [int(w - 300 * scale), int(6 * scale), int(170 * scale), int(28 * scale)]
@@ -69,7 +73,7 @@ def _date_dict(hour, day, mon, year, matched, lenient):
         if not lenient:
             return None
         hour, uncertain = 0, True
-    if mon is None or not (1 <= day <= 31 and 1800 <= year <= 2200):
+    if mon is None or not (1 <= day <= 31 and MIN_YEAR <= year <= MAX_YEAR):
         return None
     try:
         datetime.date(year, mon, day)
@@ -144,7 +148,10 @@ def read_date(img, ocr, scale=1.0):
     h, w = img.shape[:2]
     attempts = []
     fallback = None
-    for region in (date_region(w, h, scale), wide_region(w, h, scale)):
+    cut = None
+    regions = (date_region(w, h, scale), wide_region(w, h, scale))
+    last_region = regions[-1]
+    for region in regions:
         x, y, rw, rh = region
         crop = img[y:y + rh, x:x + rw]
         for im, sc in _preps(crop):
@@ -154,12 +161,19 @@ def read_date(img, ocr, scale=1.0):
             d = parse_date(text)
             if d:
                 d["region"] = region
+                if _cut_hour(d) and region is not last_region:
+                    # the exact box may start in the middle of the hour ("3:00" for "23:00") when a mod moves or
+                    # widens the date widget: the wider box is read before the date is trusted
+                    cut = cut or d
+                    break
                 return d
             if fallback is None:
                 fb = parse_date(text, lenient=True)
                 if fb:
                     fb["region"] = region
                     fallback = fb
+    if cut is not None:
+        return cut
     if fallback is not None:
         return fallback
     err = {"error": "date not readable", "ocr": attempts}
@@ -170,6 +184,13 @@ def read_date(img, ocr, scale=1.0):
         err["known_months"] = uiprofile.active().month_names("short")
         err["hint"] = month_error(err)
     return err
+
+
+def _cut_hour(d):
+    """True when the matched text starts with a one-digit hour. HOI4 does show one-digit hours ('4:00'), so this is
+    only a doubt, not an error: such a read could also be the end of '24:00' or '14:00' cut off at the left edge of
+    the box. The caller reads the wider box too and keeps the one-digit read when that finds nothing better."""
+    return bool(re.match(r"\s*\d\s*[:.;]", d.get("text") or ""))
 
 
 def date_key(d):
