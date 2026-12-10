@@ -897,6 +897,8 @@ pub struct State {
     /// pruned by time: at speed 3 the ledger's 120 game days pass in five minutes, and an order
     /// that fails every few minutes for the same reason must not start afresh).
     failed_run: HashMap<String, (u32, String)>,
+    /// REVIEW-WAR-LANE M7: per order signature, the executor's own holds of it in a row
+    own_held: HashMap<String, u32>,
     /// Identical orders refused in a row for the same reason: (reason code, refusals, last
     /// game hour). Unlike the ledger it survives `ledger_forget` for a reason the game's own
     /// change cannot cure (a tool fault), so no step's "fresh try" re-sends it (not persisted: a
@@ -1965,6 +1967,7 @@ impl Default for State {
             failed_wall: HashMap::new(),
             failed_cost: HashMap::new(),
             failed_run: HashMap::new(),
+            own_held: HashMap::new(),
             refusal_hold: HashMap::new(),
             inputs_epoch: 0,
             sp_refused: HashMap::new(),
@@ -2383,6 +2386,41 @@ fn refusal_code(cause: &str) -> String {
     cause.split(':').next().unwrap_or("").trim().to_string()
 }
 
+/// The refusal codes that say the army an order names is gone from the game (`refusal_cleanup`).
+const ARMY_GONE: [&str; 3] = ["no_such_army", "army_unknown", "army_not_found"];
+/// The refusal codes that say a division an order names is gone (`refusal_cleanup`).
+const DIVISION_GONE: [&str; 2] = ["unknown_division", "no_such_division"];
+
+/// REVIEW-WAR-LANE item 4: how each refusal code of the army, naval and air tools that no step
+/// matched by name is answered. Every code has its handling or the reason it needs none.
+#[cfg_attr(not(test), allow(dead_code))]
+const REFUSAL_HANDLING: [(&str, &str); 24] = [
+    ("already_in_army", "no record to clean: the division already stands where the order puts it; the next read shows it there (ledger)"),
+    ("army_full", "no record to clean: the target army is whole and still exists; the ledger (rests, one wake at GIVE_UP_AFTER) and the layout's LAYOUT_TRIES bound it"),
+    ("army_unknown", "army_gone (refusal_cleanup)"),
+    ("no_such_army", "army_gone (refusal_cleanup)"),
+    ("unknown_division", "division_gone for the divisions it names (refusal_cleanup)"),
+    ("no_such_division", "division_gone for the divisions it names (refusal_cleanup)"),
+    ("no_own_divisions", "no record to clean: the order named no own division; ledger"),
+    ("divisions_not_isolated", "no record to clean: the divisions exist, only their grouping is wrong; the next pick reads them again; ledger"),
+    ("divisions_not_together", "no record to clean: the divisions exist, only their places differ; ledger"),
+    ("target_not_in_state", "no record to clean: the province and state both exist; ledger"),
+    ("source_not_coastal", "no record to clean: the invasion's own abort path (not a transient code)"),
+    ("invalid_army_type", "no record to clean: the army exists but cannot take the order; ledger"),
+    ("paradrop_refused", "no record to clean: the game refused the drop; ledger"),
+    ("paradrop_unvalidated", "no record to clean: the preconditions were unread; ledger"),
+    ("inproc_channel", "no record to clean: a transport state of the in-process module; ledger"),
+    ("inproc_queue_wait", "no record to clean: a transport state of the in-process module; ledger"),
+    ("inproc_refused", "no record to clean: the module's own refusal; ledger"),
+    ("unexpected_dialog", "no record to clean: a dialog in front of the game; ledger"),
+    ("ambiguous_commander", "no record to clean: both commanders exist; ledger"),
+    ("air_base_unknown", "no record kept by base name (bases are read each step); ledger"),
+    ("fleet_unknown", "no record kept by fleet name beyond the plan's own (fleets are read each step); ledger"),
+    ("task_force_unknown", "no record kept by task force name beyond done keys of a running landing; ledger"),
+    ("region_unknown", "no record to clean: a name the game does not know; ledger"),
+    ("torn_read", "a passing failure (prefix torn): the next read decides"),
+];
+
 /// A refusal by the game's own rules, which a change in the game can cure (requirements, an
 /// exclusive branch, a target or slot not allowed yet); anything else is the tool's own fault
 /// and is cured only by a fix.
@@ -2651,10 +2689,182 @@ impl State {
         plan_route::army_renamed(&mut self.routes, old, new);
         plan_encircle::army_renamed(&mut self.encircle, old, new);
     }
+    /// REFUSAL CODES (REVIEW-WAR-LANE item 4; coordinator 9, 10 Dec): a refusal that says an army
+    /// or a division is gone from the game leaves every record the executor keeps of it. The
+    /// army is the one of the order's `army`, `into`, `source` or `target` the refusal names
+    /// (the order's `army` when it names none); the divisions are those of the order the
+    /// refusal names (none when it names none: no record of a division still in the game is
+    /// dropped on a guess). Every other code of the review's table is answered by the ledger and
+    /// the holds (`REFUSAL_HANDLING`). Returns what was forgotten.
+    fn refusal_cleanup(&mut self, name: &str, args: &Value, cause: &str) -> Option<String> {
+        let code = refusal_code(cause);
+        if ARMY_GONE.contains(&code.as_str()) {
+            let named: Vec<&str> = ["army", "into", "source", "target"]
+                .iter()
+                .filter_map(|k| args[*k].as_str())
+                .filter(|a| !a.is_empty())
+                .collect();
+            let army = named
+                .iter()
+                .copied()
+                .find(|a| cause.contains(*a))
+                .or(named.first().copied())
+                .map(str::to_string)?;
+            self.army_gone(&army);
+            eprintln!(
+                "[refusal_cleanup] {}",
+                json!({"tool": name, "code": code, "army": army})
+            );
+            return Some(army);
+        }
+        if DIVISION_GONE.contains(&code.as_str()) {
+            let gone: Vec<String> = strings(args, "divisions")
+                .into_iter()
+                .filter(|d| cause.contains(d.as_str()))
+                .collect();
+            for d in &gone {
+                self.division_gone(d);
+            }
+            eprintln!(
+                "[refusal_cleanup] {}",
+                json!({"tool": name, "code": code, "divisions": gone})
+            );
+            return (!gone.is_empty()).then(|| gone.join(","));
+        }
+        None
+    }
+    /// Army `army` is gone from the game: its role bindings, war rules, assignments, done-memory
+    /// and skip timers ending in its name, attached-wing records, ownership by an operation or a
+    /// landing, own-soil commitments and a temporary army of that name are forgotten.
+    fn army_gone(&mut self, army: &str) {
+        self.layout.retain(|_, a| a != army);
+        self.war_assign.remove(army);
+        self.war_stage.remove(army);
+        self.war_cool.remove(army);
+        self.war_since.remove(army);
+        self.war_rest.remove(army);
+        self.war_held.remove(army);
+        self.war_replan.remove(army);
+        self.war_guard.remove(army);
+        self.war_repeat.remove(army);
+        self.war_province.remove(army);
+        self.war_move.remove(army);
+        let suffix = format!(":{army}");
+        let wings = format!("airatt:{army}\u{1}");
+        self.done
+            .retain(|k, _| !k.ends_with(&suffix) && !k.starts_with(&wings));
+        self.bad.retain(|k, _| !k.ends_with(&suffix));
+        self.bad_set.retain(|k, _| !k.ends_with(&suffix));
+        self.op_owned.remove(army);
+        self.inv_owned.remove(army);
+        self.oblige.committed.remove(army);
+        for f in self.oblige.failed_with.values_mut() {
+            f.retain(|a| a != army);
+        }
+        // the divisions the chain recorded under that army are not gone (merged away, back in
+        // their home army): their records end, so the chain decides them afresh as they stand
+        // (before, every later order went out under the gone name and was refused)
+        let o = &self.oblige;
+        let mut ids: Vec<String> = o
+            .sent_to
+            .iter()
+            .filter(|(_, x)| x.army == army)
+            .map(|(id, _)| id.clone())
+            .chain(
+                o.detached
+                    .iter()
+                    .filter(|(_, d)| d.0 == army)
+                    .map(|(id, _)| id.clone()),
+            )
+            .chain(
+                o.staged
+                    .values()
+                    .flat_map(|s| s.divisions.iter())
+                    .filter(|(a, _)| a == army)
+                    .map(|(_, id)| id.clone()),
+            )
+            .chain(
+                o.temp_armies
+                    .values()
+                    .filter(|t| t.name == army)
+                    .flat_map(|t| t.home.values().flatten().cloned()),
+            )
+            .collect();
+        ids.sort();
+        ids.dedup();
+        self.oblige.temp_armies.retain(|_, t| t.name != army);
+        for id in &ids {
+            self.division_gone(id);
+        }
+    }
+    /// Division `id` is gone from the game: the own-soil chain's records of it end (strike,
+    /// screen, garrison, where it was sent, the order a hold took it off, a detachment, a
+    /// temporary army's home list, a staging strike).
+    fn division_gone(&mut self, id: &str) {
+        let o = &mut self.oblige;
+        o.strikers.remove(id);
+        o.screens.remove(id);
+        o.garrison.remove(id);
+        o.sent_to.remove(id);
+        o.unassigned.remove(id);
+        o.detached.remove(id);
+        for t in o.temp_armies.values_mut() {
+            for h in t.home.values_mut() {
+                h.retain(|d| d != id);
+            }
+        }
+        for st in o.staged.values_mut() {
+            st.divisions.retain(|(_, d)| d != id);
+        }
+    }
     /// One action with a fresh id; an uncertain dispatch is settled by
     /// retrying its own id once. If readback remains uncertain, stop the
     /// runner before it can try a fallback under a new id.
     fn act(
+        &mut self,
+        tools: &dyn Tools,
+        lease: &str,
+        name: &str,
+        args: Value,
+        tag: &str,
+    ) -> Result<(bool, String)> {
+        let mut shown = args.clone();
+        if let Some(object) = shown.as_object_mut() {
+            object.remove("request_id");
+            object.remove("lease_token");
+        }
+        let signature = format!("{name} {shown}");
+        let out = self.act_inner(tools, lease, name, args, tag)?;
+        // REVIEW-WAR-LANE M7: an order the executor's own guards hold before any input (the
+        // move budget, an owner's claim, a landing, a detachment, a deferral, combat, a recall,
+        // an empty order) is counted under its signature; GIVE_UP_AFTER holds in a row wake the
+        // player once (before, a lane that kept offering it did so at its own cadence for the
+        // whole hold, with no give-up and no wake). An order taken, or refused by the game, ends
+        // the count.
+        // (a deferral for the input another duty holds, or a covering window, is a wait, not a
+        // hold: it neither counts nor ends the count)
+        let waits = !out.0 && out.1.starts_with("deferred");
+        if !waits && !out.0 && own_hold(&out.1) {
+            let n = self.own_held.entry(signature.clone()).or_default();
+            *n += 1;
+            if *n == GIVE_UP_AFTER {
+                self.gave_up
+                    .push(json!({"code": "wake_player", "rule": "own_hold",
+                    "reason": format!("order_held:{signature}"),
+                    "message": format!("{name} was held {GIVE_UP_AFTER} times in a row by the \
+                        executor's own guard before any input ({}); the step that asks for it \
+                        asks for an order that is not sent: change its owner or the plan item",
+                        out.1),
+                    "evidence": {"tool": name, "args": shown, "holds": GIVE_UP_AFTER,
+                        "tag": tag, "last_hold": out.1}}));
+            }
+        } else if !waits {
+            self.own_held.remove(&signature);
+        }
+        Ok(out)
+    }
+
+    fn act_inner(
         &mut self,
         tools: &dyn Tools,
         lease: &str,
@@ -3238,6 +3448,7 @@ impl State {
                     Ok((_, why)) => why.clone(),
                     Err(_) => String::new(),
                 };
+                self.refusal_cleanup(name, &args, &cause);
                 self.issues.refresh();
                 let lesson = self.issues.advice(name, &cause, Some(&args));
                 let means = self.waits_for_means(&cause);
@@ -5977,6 +6188,13 @@ fn soil_step(
                     .is_some_and(|(s, _)| *s == target));
         reserve.iter().any(|r| r == name)
             || state.inv_owned.contains_key(name)
+            // F74 (live zre1, round -zr: "own soil 64: Army 1 (default): area_defense Army 1 ->
+            // [64,59]"): a temporary army is its own lost state's, never another state's default
+            || state
+                .oblige
+                .temp_armies
+                .iter()
+                .any(|(s, t)| t.name == name && *s != target)
             || state
                 .op_owned
                 .get(name)
@@ -6007,9 +6225,18 @@ fn soil_step(
             let enemy = plan_oblige::enemy_counted(&wars, target).unwrap_or(0.0);
             let level = state.oblige.escalation.get(&target).copied().unwrap_or(0);
             let need = plan_oblige::force_needed(plan, enemy, level);
-            state
-                .gave_up
-                .push(force_wake(now, &[target], enemy, 0.0, need, level, &[]));
+            state.gave_up.push(force_wake(
+                now,
+                &[target],
+                enemy,
+                0.0,
+                need,
+                level,
+                &[],
+                list(&wars, "occupied_own_states").len(),
+            ));
+            // (not recorded as a hold: no army passes the invariants here, so no rung of the
+            // ladder adds one; the duty is decided again at its next step, when one may)
         }
         let fielded = list(&roster, "armies")
             .iter()
@@ -6744,12 +6971,38 @@ fn return_temp_armies(
             continue;
         };
         let mut said = Vec::new();
+        let mut kept = t.clone();
+        kept.home.clear();
         for (home, ids) in &t.home {
             for c in ids.chunks(18) {
-                let args = json!({"army": t.name, "divisions": c, "into": home});
-                let (ok, w) = state.act(tools, lease, "hoi4_army_detach", args, "om")?;
-                said.push(format!("{} back to {home}: {ok} {w}", c.len()));
+                let mut c: Vec<String> = c.to_vec();
+                // a division the game no longer has (refused unknown_division, named in the
+                // refusal) leaves the return, and the rest go again at once; an order refused for
+                // any other cause keeps them in the record for the next tick
+                for _ in 0..2 {
+                    let args = json!({"army": t.name, "divisions": c, "into": home});
+                    let (ok, w) = state.act(tools, lease, "hoi4_army_detach", args, "om")?;
+                    said.push(format!("{} back to {home}: {ok} {w}", c.len()));
+                    if ok {
+                        c.clear();
+                        break;
+                    }
+                    let code = refusal_code(&w);
+                    let before = c.len();
+                    if DIVISION_GONE.contains(&code.as_str()) {
+                        c.retain(|d| !w.contains(d.as_str()));
+                    }
+                    if c.is_empty() || c.len() == before {
+                        break;
+                    }
+                }
+                if !c.is_empty() {
+                    kept.home.entry(home.clone()).or_default().extend(c);
+                }
             }
+        }
+        if !kept.home.is_empty() {
+            state.oblige.temp_armies.insert(target, kept);
         }
         out.push(json!({"id": format!("effect:temp_army:{target}"),
             "class": plan_oblige::SOIL_CLASS, "subject": format!("strike:{target}"), "hour": now,
@@ -6948,6 +7201,12 @@ fn watch_recalls(
     let mut fights: BTreeMap<i64, (i64, i64, usize, usize, usize)> = BTreeMap::new();
     let mut stuck: Vec<(String, plan_oblige::SentTo, i64, usize)> = Vec::new();
     let mut away: HashSet<String> = HashSet::new();
+    let temp_names: HashSet<String> = state
+        .oblige
+        .temp_armies
+        .values()
+        .map(|t| t.name.clone())
+        .collect();
     for id in &watched {
         let Some(row) = row_of.get(id.as_str()) else {
             continue;
@@ -6955,6 +7214,12 @@ fn watch_recalls(
         let Some(t) = state.oblige.sent_to.get(id).cloned() else {
             continue;
         };
+        // REVIEW-OWN-SOIL M7: a holder or sequel division inside a temporary army is placed by
+        // that army's own front (the hold): its moves there are no recall (a screen is still
+        // sent back onto the state it screens)
+        if temp_names.contains(text(&row["army"])) && !state.oblige.screens.contains_key(id) {
+            continue;
+        }
         let Some(at) = row["province_id"].as_i64() else {
             continue;
         };
@@ -7134,6 +7399,12 @@ fn watch_recalls(
                     by_dest.entry((st, d.1)).or_default().push(d.0.clone());
                 }
                 let mut sent = Vec::new();
+                // REVIEW-OWN-SOIL M7: a division sent back is judged from where it stood when
+                // sent (its steps then): on its way back it is no recall again (before, a screen
+                // read farther than the province it had reached and was sent again at every
+                // check while it walked back)
+                let steps_now: HashMap<String, usize> =
+                    fresh.iter().map(|d| (d.0.clone(), d.3)).collect();
                 for ((st, p), ids) in by_dest {
                     let args =
                         json!({"army": army, "state_id": st, "divisions": ids, "province_id": p});
@@ -7141,7 +7412,10 @@ fn watch_recalls(
                     for id in &ids {
                         if let Some(t) = state.oblige.sent_to.get_mut(id) {
                             t.resent = true;
-                            t.best = t.best.map(|(b, _)| (b, now));
+                            t.best = steps_now
+                                .get(id)
+                                .map(|n| (*n, now))
+                                .or(t.best.map(|(b, _)| (b, now)));
                         }
                     }
                     sent.push(format!("{} onto {p}: {ok} {w}", ids.len()));
@@ -7766,22 +8040,71 @@ fn detach_to_temp(
     said: &mut Vec<String>,
 ) -> Result<Vec<String>> {
     let mut done = Vec::new();
+    let army_names = |tools: &dyn Tools| -> HashSet<String> {
+        tools
+            .call("hoi4_armies", &json!({"threat": false}))
+            .map(|r| {
+                list(&r, "armies")
+                    .iter()
+                    .map(|a| text(&a["army"]).to_string())
+                    .collect()
+            })
+            .unwrap_or_default()
+    };
     for (home, ids) in by_home {
         for chunk in ids.chunks(18) {
             let ids: Vec<String> = chunk.to_vec();
-            let temp = state
+            let mut temp = state
                 .oblige
                 .temp_armies
                 .get(&target)
                 .map(|t| t.name.clone());
-            let args = match &temp {
-                Some(n) => json!({"army": home, "divisions": ids, "into": n}),
-                None => json!({"army": home, "divisions": ids}),
+            // REVIEW-OWN-SOIL M1: a detach into a temporary army the game no longer has (it was
+            // destroyed or merged away) drops the record and goes again once without `into` (a
+            // new temporary army); before, every later detach into the gone name was refused
+            let mut tries = 0;
+            let (ok, w, name) = loop {
+                tries += 1;
+                let args = match &temp {
+                    Some(n) => json!({"army": home, "divisions": ids, "into": n}),
+                    None => json!({"army": home, "divisions": ids}),
+                };
+                // (M1 B: the armies before a new one is made, to find its name when the answer
+                // gives none)
+                let before = temp.is_none().then(|| army_names(tools));
+                release_from_operation(state, home, now);
+                let (ok, w) = state.act(tools, lease, "hoi4_army_detach", args, "om")?;
+                let code = text(&state.last_answer["code"]).to_string();
+                let gone = ARMY_GONE
+                    .iter()
+                    .any(|c| code == *c || w.starts_with(c) || w.contains(&format!("{c}:")));
+                if !ok && temp.is_some() && tries == 1 && gone {
+                    if let Some(gone) = state.oblige.temp_armies.remove(&target) {
+                        state.oblige.orphans.push(gone);
+                    }
+                    said.push(format!(
+                        "the temporary army of {target} is gone from the game ({w}): its record \
+                         ends, the divisions form a new one"
+                    ));
+                    temp = None;
+                    continue;
+                }
+                let detail = &state.last_answer["receipt"]["detail"];
+                let mut name = temp
+                    .clone()
+                    .or_else(|| detail["joined"].as_str().map(str::to_string));
+                if ok && name.is_none() {
+                    let after = army_names(tools);
+                    let made: Vec<&String> = after
+                        .iter()
+                        .filter(|a| before.as_ref().is_some_and(|b| !b.contains(*a)))
+                        .collect();
+                    if let [one] = made[..] {
+                        name = Some(one.clone());
+                    }
+                }
+                break (ok, w, name);
             };
-            release_from_operation(state, home, now);
-            let (ok, w) = state.act(tools, lease, "hoi4_army_detach", args, "om")?;
-            let detail = &state.last_answer["receipt"]["detail"];
-            let name = temp.or_else(|| detail["joined"].as_str().map(str::to_string));
             said.push(format!(
                 "{what} {} of {home} (its area defence takes them back) detached into the temporary army{}: {ok} {w}",
                 ids.len(),
@@ -7791,8 +8114,9 @@ fn detach_to_temp(
                 continue;
             }
             let Some(name) = name else {
-                said.push(format!("finding: own soil {target}: the detach answered no army name; its divisions are not held by a front"));
-                continue;
+                // M1 B: the divisions are in an army no record names: no more go without one
+                said.push(format!("finding: own soil {target}: the detach answered no army name and none new is read; its divisions are not held by a front, and no more are detached for it now"));
+                return Ok(done);
             };
             let t =
                 state
@@ -7831,6 +8155,26 @@ fn front_temp(
         return Ok(());
     };
     if t.fronted {
+        return Ok(());
+    }
+    // F74 (live zre1, round -zr: "front of the temporary army Army 1 on 61 for the sequel: false
+    // detachment_in_force"): a front puts an army's divisions on the line, off their attack
+    // moves, so the executor's own guard refuses it while they strike. It is not asked then:
+    // the temporary army whose divisions strike attacks by its moves, and holds once the state
+    // is ours (the chain then ends it)
+    let striking: Vec<&String> = t
+        .home
+        .values()
+        .flatten()
+        .filter(|d| state.oblige.strikers.contains_key(d.as_str()))
+        .collect();
+    if !striking.is_empty() {
+        said.push(format!(
+            "the temporary army {} takes no front on {target} for {why}: {} of its divisions \
+             strike (a front would take them off the attack)",
+            t.name,
+            striking.len()
+        ));
         return Ok(());
     }
     let args = json!({"army": t.name, "state_id": target});
@@ -7982,6 +8326,14 @@ fn judge_position(
         return None;
     }
     order.sort_by(|x, y| x.0.cmp(&y.0).then(x.1.total_cmp(&y.1)));
+    // REVIEW-OWN-SOIL M4 (b): a stuck position (no state retaken in a window) moves the force
+    // on to the next group in that order for each further window without a retake (before,
+    // the group that took nothing in the window stayed the only one attacked)
+    if stuck && !order.is_empty() {
+        let window = plan_oblige::attack_window(plan).max(1);
+        let turn = ((now - first.0) / window - 1).max(0) as usize % order.len();
+        order.rotate_left(turn);
+    }
     // strictly in order: the first group the rest does not cover takes what is left (a
     // capital's group short of its need still has the force first) and those after it are held
     let mut left = give as f64;
@@ -8006,13 +8358,18 @@ fn judge_position(
     if beyond.is_empty() {
         return None;
     }
+    // REVIEW-OWN-SOIL M4 (a): a held group keeps its containment (screens, the temporary army)
+    // but releases its strike: its records, its staging and its borrowed wings end, and the
+    // strike's divisions go back on their standing orders (`reassign_held`) and count as free
+    // for the groups the force goes to
+    let released: usize = beyond.iter().map(|g| release_strike(state, g)).sum();
     let days = (now - first.0) as f64 / 24.0;
     let said = format!(
         "position beyond restoring: {lost} own states lost in {} groups ({} when first judged \
          {days:.1} game days ago, {} retaken since); {total_counted:.0} enemy divisions counted \
          on them need {total_need:.0} of ours{}; every army can give {give} past what its front \
          keeps ({kept} kept: {}); the force goes to {funded:?} (the capital's first), \
-         {beyond:?} held without attacks until the force, the count or the ground changes",
+         {beyond:?} held without attacks until the force, the count or the ground changes{}",
         groups.len(),
         first.1,
         first.1.saturating_sub(lost),
@@ -8025,6 +8382,11 @@ fn judge_position(
             "no front to keep".to_string()
         } else {
             rules.join("; ")
+        },
+        if released > 0 {
+            format!(" ({released} strike division(s) of the held groups released)")
+        } else {
+            String::new()
         }
     );
     let key = (lost, funded.len());
@@ -8046,6 +8408,38 @@ fn judge_position(
     } else {
         None
     }
+}
+
+/// REVIEW-OWN-SOIL M4 (a): the strike on held group `g` ends (its attack records, its staging,
+/// its strikers' records); its borrowed wings are the air lane's again. The divisions held off
+/// their standing orders go back on them (`reassign_held`). Returns the strike divisions freed.
+fn release_strike(state: &mut State, g: &[i64]) -> usize {
+    let o = &mut state.oblige;
+    o.attacks
+        .retain(|_, a| !(a.kind == "strike" && a.states.iter().any(|s| g.contains(s))));
+    let mut wings: Vec<String> = Vec::new();
+    o.staged.retain(|k, st| {
+        if g.contains(k) {
+            wings.extend(st.borrowed.iter().map(|b| b.0.clone()));
+            false
+        } else {
+            true
+        }
+    });
+    let ids: Vec<String> = o
+        .strikers
+        .iter()
+        .filter(|(_, t)| g.contains(t))
+        .map(|(i, _)| i.clone())
+        .collect();
+    for id in &ids {
+        o.strikers.remove(id);
+        o.sent_to.remove(id);
+    }
+    for w in wings {
+        state.unskip("airsitw", &w);
+    }
+    ids.len()
 }
 
 /// F58 (b) HOLD ROUTE (coordinator 9, 07:00): how own-soil divisions are kept where they were
@@ -8471,7 +8865,7 @@ fn stage_step(
                 for a in armies {
                     let mine: Vec<String> = ids
                         .iter()
-                        .filter(|(x, _)| x == a)
+                        .filter(|(x, id)| x == a && !s.ordered.contains(id))
                         .map(|(_, id)| id.clone())
                         .collect();
                     let take = mine.len().min(main_left);
@@ -9117,10 +9511,20 @@ fn strike_on(
             }
             t.home.retain(|_, ids| !ids.is_empty());
             let in_t: HashSet<String> = t.home.values().flatten().cloned().collect();
+            // F74 (the gate's bed: a temporary army of screens only went home whole, then took a
+            // front on the next state with no division in it): an emptied temporary army ends
+            // here; it is not carried on to `next`
+            if in_t.is_empty() {
+                said_temp.push(format!(
+                    "the temporary army {} ends: none of its divisions strikes on",
+                    t.name
+                ));
+            }
             // REVIEW H4: `next` has a temporary army of its own: the moving one joins it by a
             // detach and its home lists merge (before, it was dropped while its divisions moved
             // on under its name, never to return)
             let name = match state.oblige.temp_armies.get(&next).map(|e| e.name.clone()) {
+                _ if in_t.is_empty() => t.name.clone(),
                 Some(existing) => {
                     let ids: Vec<String> = {
                         let mut v: Vec<String> = in_t.iter().cloned().collect();
@@ -9216,7 +9620,7 @@ fn strike_on(
             return Ok(Vec::new());
         }
         let need = plan_oblige::force_needed(plan, counted, 0);
-        let wake = force_wake(now, &[next], counted, 0.0, need, 0, &[]);
+        let wake = force_wake(now, &[next], counted, 0.0, need, 0, &[], lost.len());
         let reason = text(&wake["reason"]).to_string();
         state.gave_up.push(wake);
         return Ok(vec![row_of(
@@ -9336,13 +9740,25 @@ fn strike_on(
             paces: Vec::new(),
             borrowed: Vec::new(),
             air_retried: false,
+            ordered: HashSet::new(),
         });
     for d in &left {
         if !st.divisions.contains(d) {
             st.divisions.push(d.clone());
         }
     }
-    st.attacked = Some((now, st.divisions.len()));
+    match st.attacked {
+        // F74 (live zre1, round -zr: 61 staged 12 on its entries, then the sequel from 62 struck
+        // on into 61 and marked that staging attacked: the 12 stood on their entries ten days
+        // and no attack order went): a target still staging keeps its staging; the sequel's
+        // divisions are already ordered in, so the attack has begun and the staged go in at the
+        // next tick (the window ends now)
+        None => {
+            st.ordered.extend(left.iter().map(|(_, id)| id.clone()));
+            st.until = st.until.min(now);
+        }
+        Some(_) => st.attacked = Some((now, st.divisions.len())),
+    }
     Ok(out)
 }
 
@@ -9799,7 +10215,7 @@ fn check_effects(
                 // one escalation per strike, however many of its moves show nothing
                 if !a.redecide {
                     a.redecide = true;
-                    *state.oblige.escalation.entry(to).or_default() += 1;
+                    state.oblige.escalate(to);
                 }
                 again = json!([to]);
             }
@@ -10117,9 +10533,13 @@ fn with_holding(wake: &mut Value, rule: &[String]) {
     wake["evidence"]["holding"] = json!(rule);
 }
 
-/// F27a: the wake for a lost group our free force cannot retake: one per group and escalation
-/// level (a later, larger hold on the same group is a new decision, not a repeat), with the
-/// numbers the decision needs.
+/// F27a: the wake for a lost group our free force cannot retake, with the numbers the decision
+/// needs. D19 (coordinator 9, 10 Dec): the wake is sent again only when the facts changed, never
+/// by the calendar or the level alone: its reason is keyed to the group's lead and its facts,
+/// the position (the group's states), the force ratio (ours to the enemy counted, in quarters),
+/// the count of own states lost and the options (the armies named); a hold at a higher level
+/// on the same facts is the same decision (a daily wake per level was a duplicate).
+#[allow(clippy::too_many_arguments)]
 fn force_wake(
     now: GameHour,
     group: &[i64],
@@ -10128,14 +10548,84 @@ fn force_wake(
     need: f64,
     level: u32,
     armies: &[String],
+    lost: usize,
 ) -> Value {
+    let mut position = group.to_vec();
+    position.sort_unstable();
+    let ratio = if counted > 0.0 {
+        format!("{}", (ours / counted * 4.0).floor() as i64)
+    } else {
+        "open".to_string()
+    };
+    let mut options = armies.to_vec();
+    options.sort();
+    options.dedup();
+    let facts = format!(
+        "{}/r{ratio}/l{lost}/o{}",
+        position
+            .iter()
+            .map(i64::to_string)
+            .collect::<Vec<_>>()
+            .join("-"),
+        options.join(",")
+    );
+    let rung = plan_oblige::rung(level);
     json!({"code": "wake_player", "rule": "own_soil_force",
-        "reason": format!("obliged:force:{}:level{level}", group[0]),
+        "reason": format!("obliged:force:{}:{facts}", group[0]),
         "message": format!("own soil {group:?}: {counted:.1} enemy divisions counted, {ours:.0} \
-            of ours committed of {need:.0} needed (escalation {level}): the contact is held; \
-            decide which front to strip for the attack"),
+            of ours committed of {need:.0} needed (escalation {level}: {rung}): the contact is \
+            held; decide which front to strip"),
         "evidence": {"group": group, "enemy": counted, "ours": ours, "needed": need,
-            "level": level, "armies": armies, "decision": "which front to strip", "hour": now}})
+            "level": level, "rung": rung, "lost_states": lost, "armies": armies,
+            "decision": "which front to strip", "hour": now}})
+}
+
+/// D18 (coordinator 9, 10 Dec): a hold is a stage of the chain. A hold decided on `states`
+/// with no running record there is recorded as a hold (its window judged by `judge_attacks`:
+/// ended with the states still enemy-held, it escalates as an attack that took no ground); a
+/// record decided again (its window ended) becomes this hold, its start kept.
+fn record_hold(
+    state: &mut State,
+    states: &[i64],
+    armies: &[String],
+    ours: f64,
+    counted: f64,
+    level: u32,
+    now: GameHour,
+) {
+    let Some(lead) = states.first().copied() else {
+        return;
+    };
+    let mut start = now;
+    let mut stale: Vec<i64> = Vec::new();
+    for (k, a) in &state.oblige.attacks {
+        if a.states.iter().any(|s| states.contains(s)) {
+            if a.running() {
+                return;
+            }
+            start = start.min(a.start);
+            stale.push(*k);
+        }
+    }
+    for k in stale {
+        state.oblige.attacks.remove(&k);
+    }
+    state.oblige.attacks.insert(
+        lead,
+        plan_oblige::Attack {
+            at: now,
+            states: states.to_vec(),
+            armies: armies.to_vec(),
+            kind: "hold".to_string(),
+            ours,
+            enemy: counted,
+            level,
+            counted,
+            line: Vec::new(),
+            start,
+            redecide: false,
+        },
+    );
 }
 
 /// F27b: the front an offensive refused `plan_parent_unknown` hangs under: the refusal's
@@ -10628,7 +11118,16 @@ fn retake(
             && struck <= 0.0
             && available <= counted * minimum
         {
-            let mut wake = force_wake(now, &sg, counted, available, need, level, &[]);
+            let mut wake = force_wake(
+                now,
+                &sg,
+                counted,
+                available,
+                need,
+                level,
+                &[],
+                occupied.len(),
+            );
             with_holding(&mut wake, &holding);
             // D15a: a held contact is contained too
             let screened = screen_empty_states(
@@ -10658,6 +11157,7 @@ fn retake(
                 }
             );
             state.gave_up.push(wake);
+            record_hold(state, &sg, &[], available, counted, level, now);
             return Ok(Soil::Nothing(Some(line)));
         }
         if let (true, Some(vp)) = (reach_total >= base || struck > 0.0, vp_of) {
@@ -11056,6 +11556,7 @@ fn retake(
                                     paces: Vec::new(),
                                     borrowed: Vec::new(),
                                     air_retried: false,
+                                    ordered: HashSet::new(),
                                 }
                             });
                             s.aim.insert(a.clone(), aim);
@@ -11258,9 +11759,11 @@ fn retake(
                 let line = format!("{line} [{why}]");
                 if struck <= 0.0 {
                     // F42: no operation with 0 committed: a hold with its reason and wake
-                    let mut wake = force_wake(now, &sg, counted, 0.0, need, level, &[]);
+                    let mut wake =
+                        force_wake(now, &sg, counted, 0.0, need, level, &[], occupied.len());
                     with_holding(&mut wake, &holding);
                     state.gave_up.push(wake);
+                    record_hold(state, &sg, &[], 0.0, counted, level, now);
                     return Ok(Soil::Nothing(Some(format!("hold: {line}"))));
                 }
                 for k in &op_keys {
@@ -11352,6 +11855,7 @@ fn retake(
                     need,
                     level,
                     &committed,
+                    occupied.len(),
                 );
                 with_holding(&mut wake, &hold_rule);
                 // F36: the force that can reach is short: the divisions inside hold, relief
@@ -11537,6 +12041,16 @@ fn retake(
         }
         Ok((sent, who, false))
     };
+    // D19 the ladder's second rung (the army group): the armies of the default army's group
+    // (the roster's `army_group`) come first
+    let group_of = |a: &str| -> Option<String> {
+        list(r.roster, "armies")
+            .iter()
+            .find(|x| text(&x["army"]) == a)
+            .and_then(|x| x["army_group"].as_str().map(str::to_string))
+    };
+    let home_group = group_of(&army);
+    let sibling = |a: &str| home_group.is_some() && group_of(a) == home_group;
     // the armies a detachment into `s` comes from: at the first attack the duty's army, then
     // the nearest; an escalation adds force in the reserve order (the reserve first, nearest
     // first), never the whole of another front
@@ -11550,7 +12064,7 @@ fn retake(
             .map(|x| x.0)
             .collect();
         if level > 0 {
-            near.sort_by_key(|a| !reserve(state, a));
+            near.sort_by_key(|a| (!(level == 1 && sibling(a)), !reserve(state, a)));
         }
         for a in near {
             if !out.contains(&a) {
@@ -11590,7 +12104,7 @@ fn retake(
         if !answered && said.is_empty() {
             // no army has divisions to spare: held, and the player decides
             kind = "hold";
-            let mut wake = force_wake(now, &group, counted, 0.0, need, level, &[]);
+            let mut wake = force_wake(now, &group, counted, 0.0, need, level, &[], occupied.len());
             with_holding(&mut wake, &hold_rule);
             said.push(format!(
                 "force wake {}: {}: true",
@@ -11605,7 +12119,7 @@ fn retake(
             .filter(|(a, _)| *a != army && free(state, a))
             .filter(|(a, _)| level == 0 || reserve(state, a))
             .collect();
-        others.sort_by_key(|(a, _)| !reserve(state, a));
+        others.sort_by_key(|(a, _)| (!(level == 1 && sibling(a)), !reserve(state, a)));
         // F34 (d): the operation's committed force counts first; only what it lacks is added
         let mut commit = vec![army.clone()];
         let mut total = committed_ours + can(&army);
@@ -11653,8 +12167,30 @@ fn retake(
             let mut all = committed.clone();
             all.extend(commit.iter().cloned());
             // F34 (e): every hold writes its force wake with the numbers, quoted in its outcome
-            let mut wake = force_wake(now, &group, counted, total, need, level, &all);
+            let mut wake = force_wake(
+                now,
+                &group,
+                counted,
+                total,
+                need,
+                level,
+                &all,
+                occupied.len(),
+            );
             with_holding(&mut wake, &hold_rule);
+            // D19 the ladder's fourth rung: the armies running operations keep that can reach
+            // are named as the force the plan could yield (the player weighs their value)
+            if level >= 3 {
+                let yield_from: Vec<Value> = ranked
+                    .iter()
+                    .filter(|(a, _)| !reserve(state, a) && can(a) > 0.0)
+                    .map(|(a, _)| {
+                        json!({"army": a, "operation": state.op_owned.get(a),
+                            "can_reach": can(a)})
+                    })
+                    .collect();
+                wake["evidence"]["could_yield"] = json!(yield_from);
+            }
             // F36: the force that can reach is short: the divisions inside hold, relief
             let candidates: Vec<String> = ranked
                 .iter()
@@ -11842,7 +12378,16 @@ fn retake(
                 }
             }
             if !short.is_empty() {
-                let mut wake = force_wake(now, &group, counted, ours, need, level, &short);
+                let mut wake = force_wake(
+                    now,
+                    &group,
+                    counted,
+                    ours,
+                    need,
+                    level,
+                    &short,
+                    occupied.len(),
+                );
                 with_holding(&mut wake, &hold_rule);
                 said.push(format!(
                     "force wake {}: {}: true",
@@ -12008,11 +12553,43 @@ fn roster_for_measures(state: &State, tools: &dyn Tools, duties: &[plan_oblige::
 fn wake_list(state: &State, tools: &dyn Tools, plan: &Value, now: GameHour) -> Vec<Value> {
     let wars = tools.call("hoi4_wars", &json!({})).unwrap_or(Value::Null);
     let duties = state.oblige.duty_rows(plan, &state.issues.open, now, &wars);
-    plan_oblige::compose_wake(
+    let rows = plan_oblige::compose_wake(
         duties,
         state.oblige.idle_rows.clone(),
         plan_oblige::WAKE_CAP_BYTES,
-    )
+    );
+    // F75 (round -zr: the live count read the monitor's escalation stream, the gate this list):
+    // the list the player is sent is written when its head changes, so a run measures it
+    let head = wake_head(&rows);
+    WAKE_HEAD.with(|h| {
+        if *h.borrow() != head {
+            eprintln!(
+                "[wake] {}",
+                json!({"hour": now, "rows": rows.len(), "head": head})
+            );
+            *h.borrow_mut() = head;
+        }
+    });
+    rows
+}
+
+thread_local! {
+    static WAKE_HEAD: std::cell::RefCell<String> = const { std::cell::RefCell::new(String::new()) };
+}
+
+/// The first five rows of a wake list as `class:subject` (a duty) or the idle item, joined.
+pub(super) fn wake_head(rows: &[Value]) -> String {
+    rows.iter()
+        .take(5)
+        .map(|r| {
+            if r["kind"] == json!("duty") {
+                format!("{}:{}", text(&r["class"]), text(&r["subject"]))
+            } else {
+                text(&r["item"]).to_string()
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(", ")
 }
 
 /// What an own-soil duty did (see [`soil_step`]).
@@ -20566,7 +21143,20 @@ fn air_war_missions(
                 let training_only = strings(wing, "missions") == ["training"];
                 if wing["standing_by"] != json!(true) && !training_only {
                     state.done.remove(&format!("airidle:{name}"));
+                    // M4: a wing sent on a mission and read flying it
+                    if state.done.remove(&format!("airsent:{name}")).is_some() {
+                        state.done.insert(format!("airflew:{name}"), now);
+                    }
                     continue;
+                }
+                // REVIEW-WAR-LANE M4: a wing whose mission took rests 30 days; read flying it and
+                // then standing by again (its mission ended: the target taken, the operation over,
+                // its base lost) it is free at once (before, it idled out the 30 days while the
+                // check ran every 6 h)
+                if wing["standing_by"] == json!(true)
+                    && state.done.remove(&format!("airflew:{name}")).is_some()
+                {
+                    state.unskip("airwing", &name);
                 }
                 // a wing an `air_plan` entry claims is the entry's while it orders it; one it has
                 // left on the ground for AIR_CLAIM_IDLE (its entry full at max_wings, or not due)
@@ -20680,6 +21270,7 @@ fn air_war_missions(
                 for name in &names {
                     if flying.contains(name) {
                         state.skip(now, "airwing", name, 30 * DAY);
+                        state.done.insert(format!("airsent:{name}"), now);
                         continue;
                     }
                     // a mission the game did not take (read back) tries the next region of the
@@ -20782,6 +21373,7 @@ fn air_war_missions(
                     if flew {
                         for name in &went {
                             state.skip(now, "airwing", name, 30 * DAY);
+                            state.done.insert(format!("airsent:{name}"), now);
                         }
                     }
                     then.push_str(&format!("; then {m} over state {over}: {flew} {how}"));
@@ -20795,11 +21387,25 @@ fn air_war_missions(
         }
         // every wing that could go has gone: look again in 3 days (was set before the first
         // order, so a war's wings left one at a time, three days apart)
+        // M4: while a wing flies a mission this step sent, the check looks every 6 h, so one
+        // whose mission ended is sent again within the day (the 3 days let it stand by)
+        // (a send never read flying within two days is no longer watched)
+        state
+            .done
+            .retain(|k, at| !(k.starts_with("airsent:") && now - *at > 2 * DAY));
+        let ours_flying = state
+            .done
+            .keys()
+            .any(|k| k.starts_with("airflew:") || k.starts_with("airsent:"));
         state.skip(
             now,
             "aircheck",
             "x",
-            if waiting { DAY / 4 } else { 3 * DAY },
+            if waiting || ours_flying {
+                DAY / 4
+            } else {
+                3 * DAY
+            },
         );
     }
     Ok(None)
@@ -22170,8 +22776,26 @@ fn war_step_in(
         } else {
             0
         };
-        let stage = state.war_stage.get(&name).copied().unwrap_or(0);
         let executing = army["plan_executing"] == json!(true);
+        // REVIEW-WAR-LANE M6: an army past its lines (stage 2 or 3) whose lines the game dropped
+        // (none read, not executing, not on a move: encircled, its target taken by another army,
+        // merged) draws them again; before, its execute was refused every cooldown with nothing
+        // to run, or verified on nothing and the army stood idle until the stall check
+        // (only lines the game was read to hold count as dropped: a read that never shows any
+        // is no evidence they went)
+        let seen_key = format!("wl_lines:{name}");
+        if state.war_stage.get(&name).is_some_and(|s| *s >= 2) && raw_orders > 0 {
+            state.done.insert(seen_key.clone(), now);
+        }
+        if state.war_stage.get(&name).is_some_and(|s| *s >= 2)
+            && !executing
+            && raw_orders == 0
+            && !state.war_move.contains(&name)
+            && state.done.remove(&seen_key).is_some()
+        {
+            state.war_stage.remove(&name);
+        }
+        let stage = state.war_stage.get(&name).copied().unwrap_or(0);
         let standing_in_target = here == Some(target);
         let org = condition.get(&name).copied();
         // Progress: the army's main state changes, or the target changes. Reset on either,
@@ -30312,6 +30936,87 @@ mod tests {
         );
     }
 
+    /// REVIEW-WAR-LANE M4 (holds): a wing whose mission took rested 30 days, also once the
+    /// game ended its mission (target taken, operation over, base lost): it stood by idle while
+    /// the check ran every 6 hours. Here a fighter wing at a front base flies in the game; the
+    /// game then ends its mission (standing by, no region); within a game day it flies again.
+    #[test]
+    fn wl_m4_a_wing_whose_mission_ended_flies_again_within_a_day() {
+        struct Sky {
+            calls: std::cell::RefCell<Vec<(String, Value)>>,
+            standing: std::cell::Cell<bool>,
+        }
+        impl Tools for Sky {
+            fn call(&self, name: &str, args: &Value) -> Result<Value> {
+                self.calls
+                    .borrow_mut()
+                    .push((name.to_string(), args.clone()));
+                match name {
+                    "hoi4_wars" => Ok(json!({"borders": [{"neighbour_tag": "POL", "hostile": true,
+                        "own_border_states": [66], "neighbour_states": [85]}]})),
+                    "hoi4_armies" => Ok(json!({"army_groups": [{"plan": [{"offensives": [
+                        {"executing": true, "target": {"states": [85]}}]}]}]})),
+                    "hoi4_air" => {
+                        let by = self.standing.get();
+                        Ok(json!({"air_bases": [{"state_id": 66, "free": 400}],
+                            "wings": [{"wing": "JG 1", "aircraft_type": "small_plane_airframe_0",
+                                "aircraft": 100, "standing_by": by,
+                                "missions": if by { json!([]) } else { json!(["air_superiority"]) },
+                                "region": if by { Value::Null } else { json!({"id": 5}) },
+                                "air_base": {"base_id": 3, "state_id": 66}}]}))
+                    }
+                    "hoi4_air_mission" => {
+                        if args.get("request_id").is_some() {
+                            self.standing.set(false);
+                        }
+                        Ok(json!({"receipt": {"status": "Verified"}}))
+                    }
+                    _ => Ok(json!({"receipt": {"status": "Verified"}})),
+                }
+            }
+        }
+        let tools = Sky {
+            calls: Default::default(),
+            standing: std::cell::Cell::new(true),
+        };
+        let plan = json!({"air": {"war_missions": true}, "war": {"theatre": [66]}});
+        let mut state = State {
+            war_active: true,
+            ..State::default()
+        };
+        let mut t = START;
+        for _ in 0..4 {
+            air_war_missions(&mut state, &tools, &plan, "l", t).unwrap();
+            t += DAY / 4;
+        }
+        let flew_first = !tools.standing.get();
+        // the game ends the mission
+        tools.standing.set(true);
+        let ended = t;
+        for _ in 0..4 {
+            t += DAY / 4;
+            state.clock = t;
+            air_war_missions(&mut state, &tools, &plan, "l", t).unwrap();
+        }
+        let missions = tools
+            .calls
+            .borrow()
+            .iter()
+            .filter(|(n, a)| n == "hoi4_air_mission" && a.get("request_id").is_some())
+            .count();
+        assert!(
+            flew_first && !tools.standing.get(),
+            "flew first {flew_first}; flies again within a day of {ended}: {}; missions sent \
+             {missions}; marks {:?}",
+            !tools.standing.get(),
+            state
+                .done
+                .keys()
+                .filter(|k| k.starts_with("air"))
+                .collect::<Vec<_>>()
+        );
+    }
+
     #[test]
     fn a_wing_whose_mission_does_not_take_is_rebased_to_the_front_facing_the_operation() {
         struct Far(std::cell::RefCell<Vec<(String, Value)>>);
@@ -31996,6 +32701,53 @@ mod tests {
             *tools.0.borrow(),
             held + 2,
             "the market changed: Sweden is asked again ({held} sent before the taken order)"
+        );
+    }
+
+    /// REVIEW-WAR-LANE M7 (holds): an order the executor's own guard holds before any input was
+    /// never counted: a lane that kept offering it repeated it for the whole hold with no
+    /// give-up and no wake. Here a war-lane front for an army an operation owns is offered on
+    /// eight game hours in a row: nothing reaches the game, and the player is woken exactly once.
+    #[test]
+    fn wl_m7_an_order_the_executor_keeps_holding_wakes_the_player_once() {
+        struct Game(RefCell<usize>);
+        impl Tools for Game {
+            fn call(&self, _: &str, args: &Value) -> Result<Value> {
+                if args.get("request_id").is_some() {
+                    *self.0.borrow_mut() += 1;
+                }
+                Ok(json!({"receipt": {"status": "Verified"}}))
+            }
+        }
+        let tools = Game(RefCell::new(0));
+        let mut state = State {
+            clock: START,
+            wall: Some(0),
+            ..State::default()
+        };
+        state.op_owned.insert("Army 1".into(), "op_x".into());
+        for h in 0..8 {
+            state.clock = START + h;
+            let (ok, why) = state
+                .act(
+                    &tools,
+                    "l",
+                    "hoi4_army_front",
+                    json!({"army": "Army 1", "state_id": 5}),
+                    "wr",
+                )
+                .unwrap();
+            assert!(!ok && why.starts_with("owned_by_"), "{why}");
+        }
+        let woke: Vec<&Value> = state
+            .gave_up
+            .iter()
+            .filter(|w| w["rule"] == json!("own_hold"))
+            .collect();
+        assert!(
+            *tools.0.borrow() == 0 && woke.len() == 1,
+            "orders that reached the game {}; own-hold wakes {woke:?}",
+            tools.0.borrow()
         );
     }
 
@@ -35422,6 +36174,59 @@ mod tests {
             war_note(&state, "planning:Army 1").contains("plans its offensive on state 28: 1.0 of"),
             "{}",
             war_note(&state, "planning:Army 1")
+        );
+    }
+
+    /// REVIEW-WAR-LANE M6 (holds): a driven army whose lines the game dropped (encircled, its
+    /// target taken by another army, merged) stayed at stage 2: its execute went out on nothing
+    /// and it stood idle until the stall check. Here the front and the offensive line are drawn,
+    /// the game then drops both (no battle plan order, not executing); within four game days the
+    /// lines stand in the game again and no execute went out while none stood.
+    #[test]
+    fn wl_m6_an_army_whose_lines_the_game_dropped_draws_them_again() {
+        let f = Field::new();
+        let plan = json!({"war": {"enemies": ["FRA"]}});
+        let mut state = State {
+            clock: START,
+            ..Default::default()
+        };
+        war_step(&mut state, &f, &plan, "l", START).unwrap();
+        assert_eq!(state.war_stage.get("Army 1"), Some(&2));
+        // a read that shows the lines standing (only lines read in the game count as dropped)
+        let mut t = START;
+        for _ in 0..4 {
+            t += DAY / 4;
+            state.clock = t;
+            war_step(&mut state, &f, &plan, "l", t).unwrap();
+        }
+        assert!(
+            f.orders.get() > 0 && state.done.contains_key("wl_lines:Army 1"),
+            "the bed: no lines read"
+        );
+        f.orders.set(0);
+        let mark = f.orders_sent().len();
+        let mut executed_on_nothing = 0;
+        for _ in 0..16 {
+            t += DAY / 4;
+            state.clock = t;
+            let lines = f.orders.get();
+            let before = f.orders_sent().len();
+            war_step(&mut state, &f, &plan, "l", t).unwrap();
+            executed_on_nothing += f.orders_sent()[before..]
+                .iter()
+                .filter(|(n, a)| n == "hoi4_army_plan" && a["execute"] == json!(true))
+                .filter(|_| lines == 0)
+                .count();
+        }
+        let after: Vec<String> = f.orders_sent()[mark..]
+            .iter()
+            .map(|(n, _)| n.clone())
+            .collect();
+        assert!(
+            f.orders.get() == 2 && executed_on_nothing == 0,
+            "lines in the game {}; executes on no line {executed_on_nothing}; sent after the drop \
+             {after:?}",
+            f.orders.get()
         );
     }
 

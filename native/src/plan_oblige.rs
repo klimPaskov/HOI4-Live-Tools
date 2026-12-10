@@ -36,7 +36,7 @@
 use super::GameHour;
 use super::DAY;
 use serde_json::{json, Value};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 /// Default chains, the most specific prefix first. A class not listed gets
 /// ["lane:<its own lane>", "revise", "player"].
@@ -486,6 +486,9 @@ pub(super) struct Staging {
     pub borrowed: Vec<(String, Option<String>, Option<i64>)>,
     /// F52: a transient air refusal was asked again once
     pub air_retried: bool,
+    /// F74: divisions already ordered onto the target (a sequel's, struck on into it while it
+    /// still staged): the attack order does not send them again
+    pub ordered: HashSet<String>,
 }
 
 /// F43 (coordinator 9, 04:45: the reference run's battle at 6332 took 5 of ours however many
@@ -1669,7 +1672,7 @@ impl Oblige {
                 if let (Ok(state), Some(n)) = (state.parse::<i64>(), n.as_u64()) {
                     self.escalation
                         .entry(state)
-                        .or_insert(u32::try_from(n).unwrap_or(u32::MAX));
+                        .or_insert(u32::try_from(n).unwrap_or(u32::MAX).min(LADDER_TOP));
                 }
             }
         }
@@ -2420,7 +2423,10 @@ impl Oblige {
                 continue;
             };
             let took = a.states.iter().any(|s| !lost.contains(s));
-            let failed = !took && a.kind != "hold";
+            // D18 (coordinator 9, 10 Dec): ESCALATION IS KEYED TO THE UNMET GOAL, NOT TO THE
+            // ACTION: a hold whose window ends with its states still enemy-held escalates
+            // exactly as an attack that took no ground (a hold is a stage of the chain)
+            let failed = !took;
             a.states.retain(|s| lost.contains(s));
             a.redecide = true;
             let hours = now - a.at;
@@ -2435,14 +2441,16 @@ impl Oblige {
                 continue;
             }
             for s in &a.states {
-                *self.escalation.entry(*s).or_default() += 1;
+                self.escalate(*s);
             }
             out.push(json!({"id": format!("attack:{k}"), "class": SOIL_CLASS,
                 "subject": k.to_string(), "hour": now, "step": a.level,
                 "responder": "lane:war", "outcome": FAILED,
                 "effect": format!("{} by {:?} on {:?} took no ground in {} game hours ({:.0} of \
-                    our divisions against {:.1} seen): the next attack there commits more force",
-                    a.kind, a.armies, a.states, hours, a.ours, a.enemy),
+                    our divisions against {:.1} seen): the next decision there is at the next \
+                    level ({})",
+                    a.kind, a.armies, a.states, hours, a.ours, a.enemy,
+                    rung(a.level.saturating_add(1))),
                 "before": a.states.len(), "after": a.states.iter().filter(|s| lost.contains(s)).count(),
                 "states": a.states, "armies": a.armies, "line": a.line, "ours": a.ours,
                 "enemy": a.enemy, "kind": a.kind}));
@@ -2525,6 +2533,12 @@ impl Oblige {
                 e.2 = e.2.min(now);
             }
         }
+    }
+
+    /// D19: `state`'s escalation climbs one level, never past the ladder's top.
+    pub(super) fn escalate(&mut self, state: i64) {
+        let l = self.escalation.entry(state).or_default();
+        *l = (*l + 1).min(LADDER_TOP);
     }
 
     /// B: the attack running on `state`'s group (inside its window), if any.
@@ -3041,6 +3055,27 @@ pub(super) fn force_needed(plan: &Value, enemy: f64, escalation: u32) -> f64 {
         .filter(|r| r.is_finite() && *r > 0.0)
         .unwrap_or(ATTACK_RATIO);
     enemy * ratio * (1.0 + escalation as f64)
+}
+
+/// D19 (coordinator 9, 10 Dec) THE LADDER IS FINITE: each escalation level of a lost group is a
+/// distinct larger response, and at the top it stays: the army (the duty's and the nearest), the
+/// army group (the default army's group first, then the reserve), the theatre (the reserve
+/// first, nearest first), the plan yields force (the armies running operations keep are named
+/// to the player as what could yield), the player decides.
+pub(super) const LADDER: [&str; 5] = [
+    "the army",
+    "the army group",
+    "the theatre",
+    "the plan yields force by value",
+    "the player decides",
+];
+
+/// The top of the ladder (`LADDER`'s last level).
+pub(super) const LADDER_TOP: u32 = LADDER.len() as u32 - 1;
+
+/// The rung of the ladder at `level` (the top for any level past it). Pure.
+pub(super) fn rung(level: u32) -> &'static str {
+    LADDER[level.min(LADDER_TOP) as usize]
 }
 
 /// The attacker's usual margin over the defender's divisions (an attack at even numbers loses
