@@ -1291,11 +1291,17 @@ pub(super) fn armies_with(
                 } else {
                     Some(r.string_bounded(leader + ui(r)?.leader_name, 128)?)
                 };
+                let mut plan = plan_of(g);
+                // F83: each group front states the game's own split-by-army byte, and a split root with no army
+                // fronts under it says so instead of leaving the key out
+                if let Ok(splits) = orders::front_splits(r, image, g) {
+                    mark_splits(&mut plan, &splits);
+                }
                 Ok(group_json(
                     &army_name(r, g)?,
                     marshal.as_deref(),
                     limit_of(marshal.as_ref(), true),
-                    plan_of(g),
+                    plan,
                 ))
             })
             .collect::<Result<Vec<_>>>()?;
@@ -1334,6 +1340,32 @@ pub(super) fn army_json(f: &ArmyFacts<'_>) -> Value {
     "divisions":f.ids,"plan":f.plan,
     "states":f.standing,"main_state":f.main_state,
     "motorization":f.motorization})
+}
+
+/// F83 (pure): on each top front of a group's plan, `split_by_army` from the game's byte (+0x340); a split root without
+/// army fronts under it carries `sub_fronts: []` and a note, so a missing split is told apart from a split not yet made.
+pub(super) fn mark_splits(plan: &mut Value, splits: &[(i32, u8)]) {
+    let rows = match plan {
+        Value::Array(a) => a,
+        Value::Object(o) => match o.get_mut("plan") {
+            Some(Value::Array(a)) => a,
+            _ => return,
+        },
+        _ => return,
+    };
+    for row in rows.iter_mut() {
+        let Some(&(_, s)) = row["id"]
+            .as_i64()
+            .and_then(|id| splits.iter().find(|(i, _)| i64::from(*i) == id))
+        else {
+            continue;
+        };
+        row["split_by_army"] = json!(s != 0);
+        if s != 0 && row.get("sub_fronts").is_none() {
+            row["sub_fronts"] = json!([]);
+            row["sub_fronts_note"] = json!("the game holds split by army on this root but has made no army front under it (the root keeps its divisions itself)");
+        }
+    }
 }
 
 pub(super) fn group_json(
@@ -6778,6 +6810,19 @@ pub(super) fn split(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_split_root_states_its_split_and_missing_army_fronts() {
+        let mut plan = serde_json::json!([{"id": 68, "kind": "front"}, {"id": 69, "kind": "front", "sub_fronts": [{"id": 72}]}, {"id": 70, "kind": "front"}]);
+        super::mark_splits(&mut plan, &[(68, 1), (69, 1), (70, 0)]);
+        assert_eq!(plan[0]["split_by_army"], true);
+        assert_eq!(plan[0]["sub_fronts"], serde_json::json!([]));
+        assert!(plan[0]["sub_fronts_note"].is_string());
+        assert_eq!(plan[1]["sub_fronts"][0]["id"], 72);
+        assert!(plan[1].get("sub_fronts_note").is_none());
+        assert_eq!(plan[2]["split_by_army"], false);
+        assert!(plan[2].get("sub_fronts").is_none());
+    }
+
     #[test]
     fn an_assign_that_moves_a_division_into_another_army_says_so() {
         // F66: the game's Assign moves a division of an army outside the order's group into the group's army
