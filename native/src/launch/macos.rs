@@ -11143,8 +11143,15 @@ impl MacClock {
                         journal::Outcome::Diverged(detail)
                     }
                 } else {
-                    settle::decision(verified.get(), timer, pp_before as i64, pp as i64)
-                        .outcome(detail)
+                    settle::decision(
+                        verified.get(),
+                        timer,
+                        pp_before as i64,
+                        pp as i64,
+                        decisions::cost(process, key)
+                            .map(|c| (c * decisions::PP_UNITS).round() as i64),
+                    )
+                    .outcome(detail)
                 })
             };
             // engineer 76: the decision in process (family `decisions`): the panel's row gives the decision object

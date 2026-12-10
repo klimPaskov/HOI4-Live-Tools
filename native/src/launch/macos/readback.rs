@@ -168,6 +168,35 @@ pub(super) const REPLAYED: &[(&str, &str)] = &[
     ("hoi4_mio_design_team", "effect_maps_the_observed_flag"),
     ("hoi4_mio_line", "effect_maps_the_observed_flag"),
     ("hoi4_mio_trait", "effect_maps_the_observed_flag"),
+    (
+        "hoi4_decision_take",
+        "decision_political_power_income_is_drift",
+    ),
+    ("hoi4_peace_take", "take_settles_only_on_the_score"),
+    (
+        "hoi4_peace_submit",
+        "submit_settles_on_header_change_or_close",
+    ),
+    (
+        "hoi4_special_project_stop",
+        "special_stop_unassign_recruit_rules",
+    ),
+    (
+        "hoi4_special_project_unassign",
+        "special_stop_unassign_recruit_rules",
+    ),
+    (
+        "hoi4_special_project_recruit",
+        "special_stop_unassign_recruit_rules",
+    ),
+    (
+        "hoi4_army_split",
+        "split_requires_exact_new_army_from_the_source",
+    ),
+    (
+        "hoi4_army_group_create",
+        "group_create_needs_one_new_shared_group",
+    ),
 ];
 
 #[cfg(test)]
@@ -294,6 +323,8 @@ mod tests {
             include_str!("doctrine_act.rs"),
             include_str!("faction.rs"),
             include_str!("airact.rs"),
+            include_str!("settle.rs"),
+            include_str!("peace.rs"),
         ]
         .concat();
         for (tool, test) in REPLAYED {
