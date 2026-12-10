@@ -1,6 +1,6 @@
-"""Gate test T8 (class C4, issue pipeline integrity).
+"""Gate test (class C4, issue pipeline integrity).
 
-Folds the recorded live1206b slice (tests/fixtures/monitor/live1206b_threatened_t8.json, extracted
+Folds a recorded live-run slice (tests/fixtures/monitor/threatened_state_run.json, extracted
 read-only: the wars block of every snapshot, the final army/air orders of the executor
 and the recorded threatened-state issue rows) through the detector and the lesson writer.
 """
@@ -50,7 +50,7 @@ def fold(tmp, data):
         if event in CLOSED:
             closes.append((issue["key"], event, issue.get("cause"), issue.get("resolved_at")))
         if event in LESSON_EVENTS:
-            le = lessons_from_issue(store, issue, event, "live1206b")
+            le = lessons_from_issue(store, issue, event, "recorded_run")
             if le:
                 lessons.append((issue["key"], issue.get("resolved_at"), le["id"], le.get("outcome")))
 
@@ -83,13 +83,13 @@ def lost_at(data, subject, date):
 
 
 class GateT8(unittest.TestCase):
-    """T8: I0215 (a threatened own state, 1939.09.18.04) ends `failed`, not `resolved`, and writes no
+    """A recorded issue (a threatened own state, 1939.09.18.04) ends `failed`, not `resolved`, and writes no
     `*_worked` lesson; every threatened-state close that came with the state's loss is `failed`."""
 
     @classmethod
     def setUpClass(cls):
         cls.tmp = tempfile.mkdtemp()
-        cls.data = _load("live1206b_threatened_t8.json")
+        cls.data = _load("threatened_state_run.json")
         cls.det, cls.closes, cls.lessons = fold(cls.tmp, cls.data)
 
     @classmethod

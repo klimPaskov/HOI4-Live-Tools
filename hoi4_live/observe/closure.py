@@ -2,8 +2,8 @@
 
 An issue's condition can stop being seen for a good reason (the state is defended, the slot is
 used, the army has its order) or a bad one (the state was lost, the army destroyed, the battle
-lost). Closing every disappearance as `resolved` turned defeats into fixes: live1206b I0215 (a
-threatened own state) was "resolved" in the hour the state fell, the last unrelated air order was
+lost). Closing every disappearance as `resolved` turned defeats into fixes: in a live run a
+threatened own state was "resolved" in the hour the state fell, the last unrelated air order was
 credited and a `*_worked` lesson was stored at confidence 1.0.
 
 One rule over all issue classes. Each class declares the KIND of its subject (issue_rules
@@ -35,7 +35,7 @@ LOSS_CAUSES = ("lost", "army_gone", "group_gone", "battle_lost", "sunk", "shot_d
 
 
 # the order kinds that can bring a cause about: a state is retaken or defended only by land forces
-# (an air rebase naming the state is credit, not the fix: bed c9r-b0b I0043)
+# (an air rebase naming the state is credit, not the fix)
 CAUSE_ORDERS = {"retaken": ("army",), "defended": ("army",)}
 
 
@@ -615,7 +615,7 @@ def read_supply(issue, snap, prev):
 def read_checkpoint(issue, snap, prev):
     """A dated plan checkpoint past and not met (subject: its id). It is no capacity to be used: it
     ends well only when the executor settles it met (late: good, nobody's fix); otherwise the plan
-    dropped or changed it (unknown). Bed c9r-b0b I0105: a 1937 factory checkpoint closed `used` and
+    dropped or changed it (unknown). In a test bed a 1937 factory checkpoint closed `used` and
     taught "worked" at 0.999 after an unrelated railway order."""
     return "met_late" if issue.get("met") else "dropped"
 

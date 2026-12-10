@@ -158,12 +158,12 @@ class Escalator:
         self.recent = []         # recent refusals and actions for packets
         self.lane_packets = {}   # lane -> (game days, first issue id, packet path) of its open review
         self.asked = set()       # issue ids asked per issue (EVERY): one answer each
-        self.conditions = {}     # D4: condition (code family) -> what was last seen of it
+        self.conditions = {}     # condition (code family) -> what was last seen of it
         self.worse_seen = set()  # issue ids whose responder outcome `worse` was news already
         self.standing = 0        # escalation events held back as standing conditions
 
     def news(self, event, issue, open_same=1):
-        """D4: why this event is news, or None for a standing condition. News is a condition's first
+        """Why this event is news, or None for a standing condition. News is a condition's first
         appearance, a severity rise, a worsening past the last seen value (more open issues of the
         condition, or the issue's own measure grown: WORSE_KEYS) or a responder outcome `worse`.
         The last seen values follow the condition down too, so a rise after a fall is news again."""
@@ -217,7 +217,7 @@ class Escalator:
             # the lane acted and the issue outlived its deadline: the remedy did not hold
             return ACTED
         if event == "overdue" and issue.get("acts"):
-            # c9r-l0b I0020: every order on it was refused (No front line was placed): no remedy ran
+            # every order on it was refused (No front line was placed): no remedy ran
             return REFUSED
         if event == "overdue" and issue["class"] in ("idling", "gameplay") and (
                 issue.get("lane_outcome") or issue.get("lane_reason") or issue.get("acts")

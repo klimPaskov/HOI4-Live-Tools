@@ -1,5 +1,5 @@
 {
- "source": "c9r-b0b (bed L0, 9 Dec 2026): game-actions.jsonl Verified air_rebase to state 75 and the railway orders, calls.jsonl hand calls (no player.json), plan.json checkpoint; extracted read-only",
+ "source": "a live test bed: game-actions.jsonl Verified air_rebase to state 75 and the railway orders, calls.jsonl hand calls (no player.json), plan.json checkpoint; extracted read-only",
  "actions": [
   {
    "id": "plan-ws-1796831423-39",

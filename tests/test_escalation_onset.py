@@ -1,7 +1,7 @@
-"""D4 (c8 decisions): the monitor escalates and wakes only on news: a condition's first appearance, a
+"""The monitor escalates and wakes only on news: a condition's first appearance, a
 severity rise, a worsening past the last seen value (more open issues of the condition, or the
 issue's own measure grown) or a responder outcome `worse`; a standing condition does not escalate
-again (live1206b: 684 escalations, most of them the same conditions again)."""
+again (one live run had 684 escalations, most of them the same conditions again)."""
 import unittest
 
 from hoi4_live.observe.escalation import Escalator

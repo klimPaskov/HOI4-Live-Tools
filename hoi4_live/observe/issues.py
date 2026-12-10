@@ -119,7 +119,7 @@ class Detector:
         self.exec_acts = 0
         self.reorg = {}                       # unit name -> game days of our verified merge/rename/disband
         # no player model in the run (RUN/player.json absent): calls marked "player" are an engineer's
-        # hand calls (a bed's tool tests); their issues are kept but teach no lesson (bed c9r-b0b)
+        # hand calls (a bed's tool tests); their issues are kept but teach no lesson (a test bed's hand calls)
         self.player_model = True
         self._hand = False
         self.unpaused_since = None            # (date, utc) the clock was last seen moving
@@ -127,7 +127,7 @@ class Detector:
         self.overhead_ms = []                 # per snapshot
         self.idle = idle_mod.IdleDays()       # idle game days per sink (the gate packet's table)
         # own states the game read as ours again (state -> date): their own_state_enemy_held issue and
-        # the executor's duty row for it are a condition gone, whatever the duty list still says (F63)
+        # the executor's duty row for it are a condition gone, whatever the duty list still says
         self.ours_again = {}
 
     # --- issue lifecycle ---------------------------------------------------------------------
@@ -262,7 +262,7 @@ class Detector:
     def _acted(self, action, key, ok):
         """Credit an order to the open issues it is about: its kind belongs to the issue's lane and
         it names the issue's subject (a pool issue names none: the lane's kind is the match). An
-        unrelated order of the same lane during the issue's life is not credit (live1206b I0215: an
+        unrelated order of the same lane during the issue's life is not credit (in a live run an
         air rebase to another state was counted as acting on a threatened state)."""
         action = action if isinstance(action, dict) else {"kind": action}
         kind = str(action.get("kind") or "")
@@ -360,7 +360,7 @@ class Detector:
             if held_state(it["key"]) in self.ours_again:
                 continue  # closed by _wars_read with the date the game read the state back
             if f"game_alert:{it['code']}" in present or f"duty:{it['key']}" in present or it["code"] in lit:
-                # c9r beds: the condition still seen under another name (the same alert filed as
+                # test beds: the condition still seen under another name (the same alert filed as
                 # game_alert:<name>, a condition as its duty, an alert still lit) is not gone
                 continue
             if it["origin"] == "omission" or (not light and it["origin"] == "snapshot"):
@@ -488,7 +488,7 @@ class Detector:
             (hour is None or settled[0] <= hour)
 
     def offers_check(self):
-        """c9r-l0b F9: the war lane's open offers (plan_state oblige.last, "own soil N: k options offered,
+        """The war lane's open offers (plan_state oblige.last, "own soil N: k options offered,
         default ARMY at hour H") naming one army the default for several states. An army holds one
         commitment (oblige.committed), so all but one of those defaults cannot be carried out."""
         last = ((self.plan_state or {}).get("oblige") or {}).get("last") or {}
@@ -854,7 +854,7 @@ class Detector:
         return rows
 
     def open_rows(self, limit=OPEN_ROWS):
-        """The rows of issues_open.json and what was cut per severity. F21/F28: the old cut (first 60,
+        """The rows of issues_open.json and what was cut per severity. The old cut (first 60,
         overdue first) dropped all 19 enemy-held own states on the 1940 save. Ordered by severity then
         age; every row of the top severity present is kept whatever the limit; the rest fill up to it."""
         rows = [i for i in self.issues.values() if not closure.is_closed(i)]

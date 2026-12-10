@@ -1,4 +1,4 @@
-"""Monitor faults found in the 9 Dec live beds (c9r-b0b, c9r-l0b, c9r-l1, c9r-e)."""
+"""Monitor faults found in live test beds."""
 import json
 import os
 import shutil
@@ -13,7 +13,7 @@ def _snap(date, findings, alerts=()):
 
 
 class StillSeenUnderAnotherName(unittest.TestCase):
-    """c9r-l0b/b0b/l1: at the last snapshot the same game alerts were filed as game_alert:<name>
+    """At a bed's last snapshot the same game alerts were filed as game_alert:<name>
     (and conditions as duty:<key>); the bare-code issues closed `used` with no order while the game
     still showed the alert (decisions_available, mio_traits, doctrines_available, ...)."""
 
@@ -46,7 +46,7 @@ class StillSeenUnderAnotherName(unittest.TestCase):
 
 
 class RefusedOrdersAreNotARemedyThatFailed(unittest.TestCase):
-    """c9r-l0b I0020: the only order on own state 5 was refused (army_front NotApplied: "No front
+    """The only order on own state 5 was refused (army_front NotApplied: "No front
     line was placed"), yet the packet said the lane's verified orders did not make it go."""
 
     def test_trigger_and_packet_name_the_refusal(self):
@@ -92,7 +92,7 @@ class ReplayReadsOutcomesInGameTime(unittest.TestCase):
 
 
 class OneArmyOfferedForManyStates(unittest.TestCase):
-    """c9r-l0b F9: the war lane offered Armee Pommern as the default answer for 19 occupied states at
+    """The war lane offered Armee Pommern as the default answer for 19 occupied states at
     once (plan_state oblige.last); an army holds one commitment (oblige.committed: one state per
     army), so 18 of those defaults could never be carried out. The monitor raised nothing."""
 

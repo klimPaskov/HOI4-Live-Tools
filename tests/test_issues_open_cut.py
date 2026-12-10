@@ -1,4 +1,4 @@
-"""F21/F28 (live faults, 9 Dec): issues_open.json kept the first 60 open issues, overdue first; on
+"""issues_open.json kept the first 60 open issues, overdue first; on
 the 1940 save all enemy-held own states fell outside the cut and the executor had no duty for them
 for eight game days. The cut orders by severity then age, keeps every row of the top severity class
 present, and counts what it cut per class."""
@@ -10,7 +10,7 @@ import unittest
 
 from hoi4_live.observe.issues import Detector
 
-FIX = os.path.join(os.path.dirname(__file__), "fixtures", "monitor", "w16b_open.json")
+FIX = os.path.join(os.path.dirname(__file__), "fixtures", "monitor", "open_issues_run.json")
 
 
 class Cut(unittest.TestCase):
@@ -20,7 +20,7 @@ class Cut(unittest.TestCase):
     def tearDown(self):
         shutil.rmtree(self.tmp, ignore_errors=True)
 
-    def test_w16b_every_high_row_is_written_and_the_cut_is_counted(self):
+    def test_a_live_run_every_high_row_is_written_and_the_cut_is_counted(self):
         with open(FIX, encoding="utf-8") as f:
             rows = json.load(f)["rows"]
         det = Detector(self.tmp)

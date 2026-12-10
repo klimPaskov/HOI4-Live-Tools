@@ -5,8 +5,8 @@
 // - CAMPAIGN (the default, and always in a campaign session): the verified base-game window
 //   1936..=2000 (the 1.20.1 install's earliest start and its end date plus the verified
 //   continuation span).
-// - In a TESTING session the window of the LOADED GAME (5 Dec 2026: a mod starting centuries
-//   before 1936 had every read refused as 'Outside verified campaign calendar'): the earliest of its
+// - In a TESTING session the window of the LOADED GAME (a mod starting centuries before 1936
+//   had every read refused as 'Outside verified campaign calendar'): the earliest of its
 //   `NGame.START_DATE` and bookmark dates to the latest of its `NGame.END_DATE` and bookmark dates
 //   plus the same continuation span the verified window allows past the base game's end date.
 //   For the base game this is exactly the CAMPAIGN window. When the game's calendar cannot be read
