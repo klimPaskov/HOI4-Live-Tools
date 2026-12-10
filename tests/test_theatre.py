@@ -2,6 +2,7 @@
 missions by strategic region id, the minimap calibration. Pure data and logic with synthetic game files and saves; the
 screen parts are covered with a recording session double."""
 
+import needs  # noqa: E402  (tests that need cv2 skip without it)
 import json
 import os
 import tempfile
@@ -216,6 +217,7 @@ class FakeSession:
 
 
 class WingSelection(unittest.TestCase):
+    @needs.needs_cv2
     def test_all_wings_by_the_header_some_by_rows_with_shift(self):
         from hoi4_live.tools import military_tools as mt
         s = FakeSession()
@@ -231,6 +233,7 @@ class WingSelection(unittest.TestCase):
 
 
 class Minimap(unittest.TestCase):
+    @needs.needs_cv2
     def test_camera_rectangle_centre(self):
         from hoi4_live.game import mapview
         img = np.zeros((1080, 1920, 3), np.uint8)
@@ -247,6 +250,7 @@ class Minimap(unittest.TestCase):
         self.assertAlmostEqual(cy, 1005, delta=1)
         self.assertIsNone(mapview.camera_on_minimap(S(), np.zeros((1080, 1920, 3), np.uint8)))
 
+    @needs.needs_cv2
     def test_calibration_fits_two_axes_and_go_to_point_clicks_there(self):
         from hoi4_live.game import mapview
         idx = {"states": {"1": {"anchor": [1000, 500]}, "2": {"anchor": [4000, 1500]}, "3": {"anchor": [2500, 1000]}}}
@@ -278,6 +282,7 @@ class Minimap(unittest.TestCase):
 
 
 class ToolSchemas(unittest.TestCase):
+    @needs.needs_cv2
     def test_new_arguments_are_in_the_schemas(self):
         import hoi4_live.tools  # noqa: F401
         from hoi4_live.tools import registry
@@ -295,6 +300,7 @@ if __name__ == "__main__":
 
 
 class SmallHelpers(unittest.TestCase):
+    @needs.needs_cv2
     def test_stroke_changed_sees_an_arrow_of_any_colour(self):
         from hoi4_live.tools import military_tools as mt
         a = np.zeros((1080, 1920, 3), np.uint8)
@@ -303,6 +309,7 @@ class SmallHelpers(unittest.TestCase):
         self.assertTrue(mt._stroke_changed(a, b, (900, 510), (1100, 510)))
         self.assertFalse(mt._stroke_changed(a, a, (900, 510), (1100, 510)))
 
+    @needs.needs_cv2
     def test_front_point_owner_names_match_loosely(self):
         from hoi4_live.game import armyview as av
         self.assertTrue(av._name_match("The Federal State of Austria", "Federal State of Austria"))

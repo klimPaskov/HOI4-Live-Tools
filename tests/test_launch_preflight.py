@@ -1,4 +1,7 @@
 """A known locked desktop must fail before a launch or configuration mutation."""
+import needs  # noqa: E402
+needs.require_cv2()  # the tool registry and the screen readers import cv2
+
 import unittest
 from unittest.mock import Mock, patch
 from types import SimpleNamespace

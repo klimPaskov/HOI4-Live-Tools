@@ -1,4 +1,7 @@
 """Campaign policy guards both stdio and direct background tool handlers."""
+import needs  # noqa: E402
+needs.require_cv2()  # the tool registry and the screen readers import cv2
+
 import os
 import tempfile
 import unittest

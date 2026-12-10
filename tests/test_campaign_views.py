@@ -2,6 +2,9 @@
 label matching, the tech tree calibration, the advisor list, the decisions panel and the diplomacy actions.
 The OCR tests need the Windows OCR host; the calibration test needs the game files."""
 
+import needs  # noqa: E402
+needs.require_cv2()  # the tool registry and the screen readers import cv2
+
 import os
 import sys
 import unittest

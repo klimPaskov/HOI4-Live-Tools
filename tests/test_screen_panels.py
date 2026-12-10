@@ -1,5 +1,6 @@
 """Panel names from title lines, and the generic centre-window detector."""
 
+import needs  # noqa: E402  (tests that need cv2 skip without it)
 import os
 import unittest
 
@@ -52,6 +53,7 @@ class WindowTests(unittest.TestCase):
         x, y, w, h = box
         self.assertTrue(x < 800 < 1150 < x + w and y < 420 < 700 < y + h, box)
 
+    @needs.needs_cv2
     def test_map_is_not_a_window(self):
         img = np.zeros((1080, 1920, 3), np.uint8)
         img[..., 2] = 120                                   # blue sea
