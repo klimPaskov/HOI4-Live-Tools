@@ -5,6 +5,7 @@ to another resolved id) into candidate values. A pin is an independent check tha
 Slot numbers and field offsets are always resolved values of their own ids, never constants of the schema.
 See docs/dev/BINDINGS.md for the meaning of every kind.
 """
+import re
 import struct
 
 STAGE2 = "stage2"
@@ -169,8 +170,11 @@ class Resolver:
         return list(self.ix.symbols().get(a["name"], []))
 
     def a_string_ref(self, a):
+        """Functions referencing the string. Any address holding exactly the text counts, also the tail of a
+        longer string: ELF linkers merge "EventWindow" into the end of "...EventWindow" (string tail merging), and
+        code that loads that address uses exactly that text."""
         out = []
-        for sa in self.ix.string_addrs(a["text"], whole=True):
+        for sa in self.ix.string_addrs(a["text"], whole=False):
             for f in self.ix.functions_referencing(sa):
                 if f not in out:
                     out.append(f)
@@ -305,7 +309,7 @@ class Resolver:
         want_code = a.get("target") == "code"
         best = None
         out = []
-        for sa in self.ix.string_addrs(a["text"], whole=True):
+        for sa in self.ix.string_addrs(a["text"], whole=False):
             for site in self.ix.rip_refs_to(sa):
                 fn = self.ix.function_containing(site)
                 if fn is None:
@@ -353,7 +357,7 @@ class Resolver:
         """A static record holds a pointer to the exact string; the qword at `offset` from that pointer (a sibling
         field of the record, e.g. a driver's create function next to its name)."""
         out = []
-        for sa in self.ix.string_addrs(a["text"], whole=True):
+        for sa in self.ix.string_addrs(a["text"], whole=False):
             for loc in self.ix.pointers_to(sa):
                 v = self.img.u64(loc + a["offset"])
                 if v is not None and v not in out and (a.get("target") != "code" or v in self.ix.fn_set):
@@ -413,6 +417,18 @@ class Resolver:
                 out.append(d)
         return out
 
+    def a_tls_offset(self, a):
+        """ELF local-exec thread-locals: the constant offsets a resolved function loads into a register
+        (mov r64, imm32) and then uses through the fs segment within the next 8 bytes."""
+        body = self.ix.function_bytes(self.dep(a["function"])) or b""
+        out = []
+        for m in re.finditer(rb"\x48\xc7([\xc0-\xc7])(....)", body, re.S):
+            if b"\x64" in body[m.end():m.end() + 8]:
+                v = struct.unpack("<i", m.group(2))[0]
+                if v not in out:
+                    out.append(v)
+        return out
+
     def a_stage2(self, a):
         raise Missing(STAGE2)
 
@@ -462,6 +478,10 @@ class Resolver:
                 # never loaded by code
                 refd = bool(self.ix.pointers_to(fn)) and not self.ix.callers_of(fn) and not self.ix.rip_refs_to(fn)
                 if bool(v) != refd:
+                    return False
+            elif k == "references_id":
+                # references a resolved id (a vtable at its address point or start)
+                if not any(fn in self.ix.functions_referencing(t) for t in self.ref_targets(self.dep(v))):
                     return False
             elif k == "address_taken_not_called":
                 # its address is taken (by code or data) and no direct call reaches it: a callback or registered factory
@@ -584,6 +604,14 @@ class Resolver:
 
     def p_references_section(self, p, v):
         return self._filter(v, {"references_section": p["section"]})
+
+    def p_single_tail_jump_to_referrer_of(self, p, v):
+        """v is a thunk: its one call is a tail jump, to a function that stores the given vtable (a constructor)."""
+        cs = self.ix.call_sites_in(v)
+        if len(cs) != 1 or cs[0][2] != "jmp":
+            return False
+        target, vt = cs[0][1], self.dep(p["vtable"])
+        return any(target in self.ix.functions_referencing(t) for t in self.ref_targets(vt))
 
     def p_calls_import(self, p, v):
         return self._filter(v, {"calls_import": p["name"]})

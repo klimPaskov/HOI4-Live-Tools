@@ -40,7 +40,7 @@
    "properties": {"kind": {"enum": [
      "rtti", "typeinfo", "symbol", "string_ref", "near_string", "pointer_beside_string",
      "slot", "slot_of", "const_slot", "const_return", "callee", "common_callee", "common_caller",
-     "referrers", "data_ref", "code_ref", "vcall_after", "store_field", "stage2"]}},
+     "referrers", "data_ref", "code_ref", "vcall_after", "store_field", "tls_offset", "stage2"]}},
    "description": "rtti {name, base_path?}; typeinfo {name}; symbol {name}; string_ref {text}; near_string {text, target?, max_distance?, direction?}; pointer_beside_string {text, offset, target?}; slot {vtable, slot: slot id}; slot_of {vtable, function}; const_slot {vtable}; const_return {function | vtable+slot}; callee {function, nth, calls?, after?, filter?}; common_callee {functions? vtables? own_slots?, filter?, pick?}; common_caller {callees, exclude?, filter?, pick?}; referrers {target, exclude_slots_of?, filter?, pick {index, count}}; data_ref {function, nth, section?}; code_ref {function, pick | nth}; vcall_after {function, global, nth}; store_field {function, value_of}; stage2 {} (answered by the private hook)"
   },
   "pin": {
@@ -51,7 +51,7 @@
      "references", "reaches", "referenced_by", "referenced_by_slot", "references_typeinfo", "references_rtti_contains",
      "references_string_contains", "references_section", "co_referenced_with_string", "returns_constant_of",
      "is_constant_return", "vtable_size_at_least", "aligned", "range", "calls_import", "called_by", "calls",
-     "max_size", "is_slot_of", "equals", "in_vtable"]}}
+     "max_size", "is_slot_of", "equals", "in_vtable", "single_tail_jump_to_referrer_of"]}}
   },
   "ids_file": {
    "type": "object", "required": ["schema", "group", "bindings"],
