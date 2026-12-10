@@ -439,6 +439,8 @@ class Shape:
             d = derive.day(d) if isinstance(d, str) else d
             if r.get("focus") and d is not None:
                 end[r["focus"]] = d
+        # a plan from a save: the focuses the save shows completed (the start snapshot) gate nothing any more
+        completed = set((getattr(lint, "meta", None) or {}).get("completed_focuses") or [])
         for i, e in enumerate(lint.list_of("diplomacy")):
             if not isinstance(e, dict) or e.get("action") not in ("declare", "declare_war"):
                 continue
@@ -461,6 +463,8 @@ class Shape:
                 if not (a.startswith("focus_completed:") or a.startswith("focus_done:")):
                     continue
                 f = a.split(":", 1)[1].strip()
+                if f in completed:
+                    continue
                 done = end.get(f)
                 where = f"diplomacy[{i}] {e.get('id') or e.get('target')}"
                 if done is None and end and day > max(end.values()):
