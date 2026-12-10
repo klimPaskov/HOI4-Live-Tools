@@ -169,10 +169,25 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     };
     #[cfg(target_os = "macos")]
     let process = process.map(std::sync::Arc::<dyn platform::Process + Send + Sync>::from);
+    // F91 (live zvr, 10 Dec): at the main menu there is no game to bind input to; the server
+    // comes up in menu mode (the reader only, rebinding at each call) instead of exiting.
+    #[cfg(target_os = "macos")]
+    let mut menu: Option<launch::macos::menu::MenuMode> = None;
     #[cfg(target_os = "macos")]
     let commands = match (&mac_input, &process) {
         (Some(directory), Some(process)) => {
-            Some(launch::macos::MacClock::bind(process.clone(), directory)?)
+            match launch::macos::MacClock::bind(process.clone(), directory) {
+                Ok(c) => Some(c),
+                Err(e) if launch::macos::menu::no_game_yet(&e) => {
+                    menu = Some(launch::macos::menu::MenuMode::new(
+                        process.clone(),
+                        directory,
+                        e,
+                    ));
+                    None
+                }
+                Err(e) => return Err(e.into()),
+            }
         }
         (Some(_), None) => return Err("--mac-input requires an open owned session".into()),
         _ => None,
@@ -223,6 +238,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         #[cfg(target_os = "macos")]
         if let Some(commands) = &commands {
             return server.handle_with_commands(message, Some(commands));
+        }
+        #[cfg(target_os = "macos")]
+        if let Some(menu) = &menu {
+            return server.handle_with_commands(message, Some(menu));
         }
         server.handle(message)
     })?;

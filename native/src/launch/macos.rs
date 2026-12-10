@@ -91,9 +91,9 @@ mod fleetops;
 // ---- seat T
 mod raids; // seat T, 10 Dec
 mod typed; // seat T, 10 Dec
-// ---- seat T3
+           // ---- seat T3
 mod landspec; // seat T3, 10 Dec
-// ---- seat T2
+              // ---- seat T2
 mod navair; // seat T2, 10 Dec
 mod weather;
 // The input probe is used by the macOS main loop only.
@@ -132,6 +132,7 @@ mod loc;
 mod mapdata;
 mod mapmode;
 mod maptarget;
+pub mod menu;
 mod menu_guard;
 mod mgmt;
 mod mio_act;
@@ -9105,8 +9106,15 @@ impl MacClock {
                 .unwrap_or_else(|e| json!({"unavailable": e.message}));
             if let Some(code) = preflight["order_blocking"].get(0).and_then(Value::as_str) {
                 return Err(Error::new(
-                    if code == "air_base_unknown" { "air_base_unknown" } else { "paradrop_preflight" },
-                    format!("paradrop pre-flight ({code}); nothing was posted: {}", preflight["checks"]),
+                    if code == "air_base_unknown" {
+                        "air_base_unknown"
+                    } else {
+                        "paradrop_preflight"
+                    },
+                    format!(
+                        "paradrop pre-flight ({code}); nothing was posted: {}",
+                        preflight["checks"]
+                    ),
                 ));
             }
             let group = ui::read(process, |r, i| armies::group_address(r, i, army))?;
