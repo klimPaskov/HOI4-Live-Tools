@@ -136,6 +136,11 @@ pub const POLICY: &[(&str, Class, &str)] = &[
     ),
     ("hoi4_screenshot", Class::Test, "the player's own screen"),
     (
+        "hoi4_test",
+        Class::Test,
+        "mod testing by a test plan (testplan/mod.rs): consoles, fired events and the mod's files",
+    ),
+    (
         "hoi4_plan_probe",
         Class::Test,
         "test mode only (session_mode.rs): the player's own battle-plan orders' engine fields",
