@@ -468,6 +468,9 @@ pub(super) struct Staging {
     pub aim: HashMap<String, i64>,
     /// (army, division id)
     pub divisions: Vec<(String, String)>,
+    /// F74 (b) (live zso1): the province each division was sent to stage on (its army's own
+    /// entries, F50); it counts as staged there as on `entries`
+    pub posts: HashMap<String, i64>,
     pub need: f64,
     pub counted: f64,
     pub start: GameHour,
@@ -2551,6 +2554,25 @@ impl Oblige {
             // the step that sent the attack runs again (the war's answer with more force)
             if let Some(e) = self.seen.get_mut(id).filter(|_| hit) {
                 e.1 = e.1.saturating_sub(1);
+                e.2 = e.2.min(now);
+            }
+        }
+    }
+
+    /// M4 (b): the own-soil duties of `states` fall due now, at the step they stand on (a stuck
+    /// position's head changes at its window's end, whatever the duties' own deadlines say).
+    pub(super) fn due_now(&mut self, open: &[Value], states: &[i64], now: GameHour) {
+        for row in open {
+            let (Some(id), Some(key)) = (row["id"].as_str(), row["key"].as_str()) else {
+                continue;
+            };
+            let hit = key.starts_with(SOIL_CLASS)
+                && key
+                    .rsplit(':')
+                    .next()
+                    .and_then(|t| t.trim().parse::<i64>().ok())
+                    .is_some_and(|s| states.contains(&s));
+            if let Some(e) = self.seen.get_mut(id).filter(|_| hit) {
                 e.2 = e.2.min(now);
             }
         }

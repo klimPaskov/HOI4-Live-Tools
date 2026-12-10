@@ -614,10 +614,21 @@ pub(super) fn refresh(state: &mut State, tools: &dyn Tools, plan: &Value, now: G
     // a landing army belongs to its invasion until a division is ashore: the operation that
     // follows the landing takes it over then (c13n, 6 Dec 2026)
     state.inv_owned = super::plan_military::landing_owned(state, plan);
+    // F89 (live zso2): an own-soil temporary army is the chain's alone (an operation taking it
+    // in by its name refused its front on the lost state)
+    let temps: HashSet<String> = state
+        .oblige
+        .temp_armies
+        .values()
+        .map(|t| t.name.clone())
+        .collect();
     for (id, op) in active {
         for name in owned_names(state, plan, op, &roster) {
             // an army an own-soil duty or an obliged stop released stays out for the hold (c8)
-            if !state.inv_owned.contains_key(&name) && !state.oblige.released(&name, now) {
+            if !state.inv_owned.contains_key(&name)
+                && !state.oblige.released(&name, now)
+                && !temps.contains(&name)
+            {
                 owned.entry(name).or_insert_with(|| id.clone());
             }
         }
