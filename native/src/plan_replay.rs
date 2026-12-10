@@ -7007,6 +7007,74 @@ mod gate {
         );
     }
 
+    /// NEXT 1a (coordinator 9, 08:50; the invented map: while First's strike ran on 4002 the
+    /// generic war lane gave Second a front and an offensive on 4002 and executed them): an
+    /// own-soil operation owns its lost states; no other lane orders an army onto a state it
+    /// holds until it closes (the plan operations' ownership, the other way round).
+    #[test]
+    fn next1a_no_other_lane_orders_onto_a_state_an_own_soil_operation_holds() {
+        let (mut m, _, _) = ticks_filled(INVENTED, &|m| inv_lost(m, &[4002]), 0, LIVE_L0D_EVERY);
+        for _ in 0..2 {
+            m.now += DAY;
+            m.ticks(0, LIVE_L0D_EVERY);
+        }
+        let striking = !m.state.oblige.strikers.is_empty();
+        let temps: Vec<String> = m
+            .state
+            .oblige
+            .temp_armies
+            .values()
+            .map(|t| t.name.clone())
+            .collect();
+        let other: Vec<(String, Value)> = m
+            .tools
+            .acts
+            .borrow()
+            .iter()
+            .filter(|(t, a)| {
+                [
+                    "hoi4_army_front",
+                    "hoi4_army_offensive",
+                    "hoi4_army_area_defense",
+                ]
+                .contains(&t.as_str())
+                    && !a["divisions"].is_array()
+                    && !temps.iter().any(|n| a["army"] == json!(n))
+                    && (a["state_id"] == json!(4002)
+                        || a["states"]
+                            .as_array()
+                            .is_some_and(|x| x.contains(&json!(4002))))
+            })
+            .cloned()
+            .collect();
+        assert!(
+            striking && other.is_empty(),
+            "striking {striking}; army-wide orders onto 4002 beside the strike: {other:?}"
+        );
+    }
+
+    /// NEXT 1b (coordinator 9, 08:50; the invented map: Second's two spare divisions both
+    /// screened 4001 and left 4007 short): screens are spread over the bordering states before
+    /// any state gets a second one (in the order of what each holds, then of the enemy counted).
+    #[test]
+    fn next1b_screens_are_spread_before_any_state_gets_a_second() {
+        let (m, _, _) = ticks_filled(
+            INVENTED,
+            &|m| {
+                inv_lost(m, &[4002]);
+                busy_but(m, &["Second"]);
+            },
+            0,
+            LIVE_L0D_EVERY,
+        );
+        let into: Vec<i64> = m.state.oblige.screened_into.keys().copied().collect();
+        assert!(
+            into.contains(&4001) && into.contains(&4007),
+            "screened states {into:?}\n{}",
+            m.acts_said()
+        );
+    }
+
     /// ITEM 3: the invented map with only Second (an area defence) free: its screens go by
     /// detach into 4002's temporary army, fronted once on 4002; its strike divisions
     /// that stand in 4002 while it is lost join that army (no second front); when 4002 is ours
@@ -7031,8 +7099,8 @@ mod gate {
             .cloned()
             .unwrap_or_default();
         let into_first = m.state.oblige.screened_into.clone();
-        // (Second gives 2 past the strike: both screen the capital's state 4001, the empty own
-        // state bordering 2021 with the more victory points; 4007 is then short, a finding)
+        // (Second gives 2 past the strike: one screens the capital's state 4001, the other
+        // 4007, one a state before any gets a second: NEXT 1b)
         let screened = !into_first.is_empty()
             && into_first.values().all(|t| *t == 4002)
             && !temp.name.is_empty()

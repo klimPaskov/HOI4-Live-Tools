@@ -725,6 +725,38 @@ pub(super) fn takes_back(
     ))
 }
 
+/// NEXT 1a OWN-SOIL OWNERSHIP (coordinator 9, 08:50): an army-wide land order of another lane
+/// (a front, an offensive, an area defence, a whole-army move) onto a lost state an own-soil
+/// operation holds (`owned`: its attacks' states, its striking states, its temporary armies'
+/// states) is refused until that operation closes. Orders for named divisions pass (their
+/// own lane's ownership answers them). Pure.
+pub(super) fn onto_owned(owned: &[i64], name: &str, args: &Value) -> Option<String> {
+    let army_wide = matches!(
+        name,
+        "hoi4_army_front" | "hoi4_army_offensive" | "hoi4_army_area_defense"
+    ) || (name == "hoi4_army_move" && args["divisions"].is_null());
+    if !army_wide || args["divisions"].as_array().is_some_and(|d| !d.is_empty()) {
+        return None;
+    }
+    let states: Vec<i64> = match name {
+        "hoi4_army_area_defense" => args["states"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_i64)
+            .collect(),
+        _ => args["state_id"].as_i64().into_iter().collect(),
+    };
+    let hit: Vec<i64> = states.into_iter().filter(|s| owned.contains(s)).collect();
+    (!hit.is_empty()).then(|| {
+        format!(
+            "owned_by_own_soil: {hit:?} is held by a running own-soil operation; no other \
+             lane's army-wide {} goes onto it until that operation closes",
+            name.trim_start_matches("hoi4_army_")
+        )
+    })
+}
+
 /// F33 (b) EFFECT CHECK: an own-soil order and the effect it must show on the following ticks
 /// (a receipt alone never ends the duty). A detachment: its divisions stand in, or come nearer
 /// to, the state they were sent to. An offensive: the army executes its plan and has divisions

@@ -2790,6 +2790,28 @@ impl State {
             self.last_ok = Some(false);
             return Ok((false, why));
         }
+        // NEXT 1a (coordinator 9, 08:50; the invented map: while a strike ran on a lost state
+        // the generic war lane gave another army a front and an offensive on it): an own-soil
+        // operation owns its lost states until it closes; no other lane's army-wide order goes
+        // onto one (the plan operations' ownership, the other way round)
+        if !OWN_SOIL_TAGS.contains(&tag) {
+            let mut owned: Vec<i64> = self
+                .oblige
+                .attacks
+                .values()
+                .flat_map(|a| a.states.clone())
+                .collect();
+            owned.extend(striking.iter().copied());
+            owned.extend(self.oblige.temp_armies.keys().copied());
+            if let Some(why) = plan_oblige::onto_owned(&owned, name, &args) {
+                eprintln!(
+                    "[own_soil_owned] {}",
+                    json!({"tool": name, "tag": tag, "why": why})
+                );
+                self.last_ok = Some(false);
+                return Ok((false, why));
+            }
+        }
         // The plan's bulk paths: the tool takes its bulk form (one input for many elements); the
         // signature carries it, so a bulk refusal does not hold back the single form.
         if let Some(path) = bulk_path_of(name) {
@@ -6318,6 +6340,9 @@ fn beside_in(wars: &Value, s: i64) -> Vec<i64> {
 /// Divisions a detachment sent into a lost state without enemy units takes (probe A1, c9 live
 /// 9 Dec 2026: two divisions retook state 763 in 56-83 game hours).
 const DETACHMENT: usize = 2;
+/// The act tags of the own-soil lane (front, move, offensive, execute, other): its orders onto
+/// the lost states it owns pass the ownership check (NEXT 1a)
+const OWN_SOIL_TAGS: [&str; 5] = ["of", "om", "oo", "ox", "od"];
 
 /// F26: the share of an army's divisions that keeps its own front when it gives a detachment
 /// (w15a: Armee Nord's 24 divisions all moved into 763 and state 5 behind them fell again).
@@ -7158,8 +7183,9 @@ fn watch_recalls(
 /// touching the most enemy first, then the one on the enemy's shortest way to the state's
 /// victory point), from the army nearest the state among those that can reach, out of what each
 /// gives after the strike took its share (each army's keep already left out). An area defence
-/// is not containment. When the force does not allow all, the states holding the most (victory
-/// points, then factories when the read carries them) come first and each one short is a
+/// is not containment. When the force does not allow all, it is spread one division a state
+/// before any state gets a second (NEXT 1b), the states holding the most (victory points, then
+/// factories when the read carries them, then the enemy counted) first, and each one short is a
 /// finding with a wake. The divisions are recorded as screens (released when the lost state is
 /// ours again). Returns the said lines.
 #[allow(clippy::too_many_arguments)]
@@ -7227,7 +7253,7 @@ fn screen_empty_states(
             })
             .collect()
     };
-    let mut want: Vec<(f64, f64, i64, usize, Vec<i64>)> = Vec::new();
+    let mut want: Vec<(f64, f64, i64, usize, Vec<i64>, f64)> = Vec::new();
     for st in bordering {
         if group.contains(st) {
             continue;
@@ -7308,13 +7334,13 @@ fn screen_empty_states(
                 )
                 .then(a.0.cmp(&b.0))
         });
-        let _ = factories;
         want.push((
             value,
             factories,
             *st,
             need - have,
             order.iter().map(|e| e.0).collect(),
+            threat,
         ));
     }
     if want.is_empty() {
@@ -7323,8 +7349,37 @@ fn screen_empty_states(
     want.sort_by(|a, b| {
         b.0.total_cmp(&a.0)
             .then(b.1.total_cmp(&a.1))
+            .then(b.5.total_cmp(&a.5))
             .then(a.2.cmp(&b.2))
     });
+    // NEXT 1b (coordinator 9, 08:50; the invented map: two spare divisions both screened the
+    // capital's state and left the next one short): the divisions there are to give are spread
+    // over the states in that order, one each before any state gets a second
+    let spare = gives
+        .values()
+        .flatten()
+        .filter(|id| {
+            !state.oblige.garrison.contains_key(id.as_str())
+                && !state.oblige.screens.contains_key(id.as_str())
+        })
+        .collect::<HashSet<_>>()
+        .len();
+    let mut share: HashMap<i64, usize> = HashMap::new();
+    let mut left = spare;
+    while left > 0 {
+        let mut gave = false;
+        for w in &want {
+            let got = share.entry(w.2).or_default();
+            if left > 0 && *got < w.3 {
+                *got += 1;
+                left -= 1;
+                gave = true;
+            }
+        }
+        if !gave {
+            break;
+        }
+    }
     let state_of_div: HashMap<&str, i64> = list(supply, "divisions")
         .iter()
         .filter_map(|d| Some((d["id"].as_str()?, d["state_id"].as_i64()?)))
@@ -7352,7 +7407,8 @@ fn screen_empty_states(
     // its detach, so the next state's pool must not take it again (the as-live bed's detach
     // named three divisions twice)
     let mut chosen: HashSet<String> = HashSet::new();
-    for (value, _, st, short, provinces) in want {
+    for (value, _, st, short, provinces, _) in want {
+        let share = share.get(&st).copied().unwrap_or(0);
         let at = r.pos.get(&st).copied();
         let dist = |s: i64| match (at, r.pos.get(&s)) {
             (Some((x, z)), Some((u, v))) => (x - u).hypot(z - v),
@@ -7381,7 +7437,7 @@ fn screen_empty_states(
                 .then(x.2.cmp(&y.2))
         });
         let take: Vec<(String, String)> =
-            pool.into_iter().take(short).map(|x| (x.1, x.2)).collect();
+            pool.into_iter().take(share).map(|x| (x.1, x.2)).collect();
         chosen.extend(take.iter().map(|x| x.1.clone()));
         // one division a province in turn, one order per army and province
         let mut batches: BTreeMap<(String, i64), Vec<String>> = BTreeMap::new();
