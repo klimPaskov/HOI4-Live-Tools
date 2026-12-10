@@ -4561,12 +4561,7 @@ mod gate {
                 .sent("hoi4_army_move")
                 .iter()
                 .filter(|a| a["state_id"] == json!(61))
-                .map(|a| {
-                    (
-                        text(&a["army"]).to_string(),
-                        a["province_id"].as_i64().unwrap_or(0),
-                    )
-                })
+                .map(|a| (origin_army(&m, a), a["province_id"].as_i64().unwrap_or(0)))
                 .collect();
             let line: String = m
                 .outcomes()
@@ -4713,7 +4708,7 @@ mod gate {
     /// sent.
     #[test]
     fn f58_a_recall_sends_the_move_again_once_then_wakes_with_the_holding_rule() {
-        let (mut m, _, _) = ticks_filled(W18B, &w23l3_west_gives, 0, LIVE_L0D_EVERY);
+        let (mut m, _, _) = ticks_filled(W18B, &w23l3_west_gives_held, 0, LIVE_L0D_EVERY);
         let struck: Vec<String> = m
             .tools
             .sent("hoi4_army_move")
@@ -4935,7 +4930,7 @@ mod gate {
             m.tools
                 .sent("hoi4_army_move")
                 .iter()
-                .any(|a| a["state_id"] == json!(61) && a["army"] == json!("Armee West Nord"))
+                .any(|a| a["state_id"] == json!(61) && origin_army(&m, a) == "Armee West Nord")
         };
         let (standing, drawn, executing) =
             (run(40, None), run(139, Some(false)), run(139, Some(true)));
@@ -5017,6 +5012,18 @@ mod gate {
     fn w23l3_west_gives(m: &mut Moment) {
         w23l3_unstaged(m);
         busy_but(m, &["Armee West Nord"]);
+    }
+
+    /// `w23l3_west_gives` where the game refuses the strike's detach into the temporary army
+    /// (the run's first detach): the strike goes by Armee West Nord's own name, the route left
+    /// when the detach fails, so its area defence walks it back and the recall and holder rules
+    /// (D15b, F58, D17 (a)) are what answer it.
+    fn w23l3_west_gives_held(m: &mut Moment) {
+        w23l3_west_gives(m);
+        m.tools.refuse.borrow_mut().insert(
+            "hoi4_army_detach".into(),
+            vec![Error::new("not_applied", "the detach was not taken")],
+        );
     }
 
     /// F60 (coordinator 9, 07:18; live w27e on 25791fbc: "strike on 321 ... 12 needed ... can
@@ -5266,9 +5273,9 @@ mod gate {
             && detaches[1..].iter().all(|d| d["into"] == json!("Armee 9"))
             && temp.name == "Armee 9"
             && temp.home.len() >= 2
-            && fronts.len() == 1
-            && fronts[0]["state_id"] == json!(61)
-            && fronts[0]["divisions"].is_null()
+            // (the temporary army holds the strike from the first tick: no army-wide front
+            // while it runs, detachment_in_force; its screens hold by their own moves, M2)
+            && fronts.is_empty()
             && !moved_area;
         let n_detach = detaches.len();
         for _ in 0..3 {
@@ -5282,7 +5289,7 @@ mod gate {
                     .iter()
                     .filter(|a| a["army"] == json!("Armee 9"))
                     .count()
-                    == 1
+                    == 0
                 && m.state.oblige.temp_armies.get(&61).is_some_and(|t| {
                     t.home.values().flatten().cloned().collect::<Vec<_>>() == held
                 });
@@ -5663,7 +5670,7 @@ mod gate {
         let (mut m, _, _) = ticks_filled(
             W18B,
             &|m: &mut Moment| {
-                w23l3_west_gives(m);
+                w23l3_west_gives_held(m);
                 let mut body = crate::answer_shapes::sample("hoi4_army_move.hold").unwrap();
                 body["unassigned"] = json!({"orders": [{"order": 40, "divisions": two}],
                     "count": 2, "still_held": [], "reassign": "hoi4_army_plan assign"});
@@ -5817,7 +5824,7 @@ mod gate {
     /// nothing more; when 61 is ours again each goes back to Armee West Nord by a detach into it.
     #[test]
     fn d17_the_divisions_holding_a_retaken_province_follow_the_containment_route() {
-        let (mut m, _, _) = ticks_filled(W18B, &w23l3_west_gives, 0, LIVE_L0D_EVERY);
+        let (mut m, _, _) = ticks_filled(W18B, &w23l3_west_gives_held, 0, LIVE_L0D_EVERY);
         let struck: Vec<String> = m
             .state
             .oblige
@@ -6117,7 +6124,7 @@ mod gate {
     /// the order is never cleared, and the move onto 321 goes again once at most.
     #[test]
     fn d15b_a_strike_walked_back_by_its_standing_order_is_a_finding_and_one_resend() {
-        let (mut m, _, _) = ticks_filled(W18B, &w23l3_west_gives, 0, LIVE_L0D_EVERY);
+        let (mut m, _, _) = ticks_filled(W18B, &w23l3_west_gives_held, 0, LIVE_L0D_EVERY);
         let struck: Vec<String> = m
             .tools
             .sent("hoi4_army_move")
@@ -6327,8 +6334,24 @@ mod gate {
             .sent("hoi4_army_move")
             .into_iter()
             .filter(|a| a["state_id"] == json!(763) && a["province_id"] == json!(6332))
-            .map(|a| (text(&a["army"]).to_string(), strings(&a, "divisions")))
+            .map(|a| (origin_army(m, &a), strings(&a, "divisions")))
             .collect()
+    }
+
+    /// The army a move's divisions came from: the army of the detach that first named them (a
+    /// strike of an army under an area defence goes as the lost state's temporary army), else
+    /// the move's own army.
+    fn origin_army(m: &Moment, mv: &Value) -> String {
+        let ids = strings(mv, "divisions");
+        m.tools
+            .acts
+            .borrow()
+            .iter()
+            .find(|(t, a)| {
+                t == "hoi4_army_detach" && strings(a, "divisions").iter().any(|d| ids.contains(d))
+            })
+            .map(|(_, a)| text(&a["army"]).to_string())
+            .unwrap_or_else(|| text(&mv["army"]).to_string())
     }
 
     /// F36 SIZING WITH REACH (coordinator 9, 02:34): with hoi4_reach answering, the strike takes
@@ -7571,11 +7594,58 @@ mod gate {
         );
     }
 
+    /// THE RESPONSIVE GAME (coordinator 9, 10 Dec; found by it): a strike from an army under an
+    /// area defence reaches its lost state. With only Second free and 4002 lost, the strike's
+    /// divisions were moved by a held move of Second; the area defence takes every division of
+    /// its army back once a game day (bridge 5a49492b), so they were walked home each day and sent
+    /// again, and never arrived. Here, within four game days 4002 is ours again in the game (the
+    /// strike stood there for the game's flip rule) and Second's strike divisions are back in it.
+    #[test]
+    fn game_a_strike_from_an_area_defence_army_arrives_and_retakes() {
+        let (mut m, _, _) = ticks_filled(
+            INVENTED,
+            &|m| {
+                inv_lost(m, &[4002]);
+                busy_but(m, &["Second"]);
+                m.game_on();
+            },
+            0,
+            LIVE_L0D_EVERY,
+        );
+        let mut stood = 0;
+        for _ in 0..4 {
+            m.now += DAY;
+            m.ticks(DAY - LIVE_L0D_EVERY, LIVE_L0D_EVERY);
+            stood = stood.max(m.game().standing_in(4002).len());
+        }
+        let g = m.game();
+        let temps: Vec<String> = g
+            .armies
+            .keys()
+            .filter(|a| a.starts_with("Army "))
+            .cloned()
+            .collect();
+        let home: Vec<String> = g.of_army("Second");
+        assert!(
+            g.ours(4002) && temps.is_empty() && home.len() == 10,
+            "ours {}; most standing in 4002 {stood}; temporary armies left {temps:?}; Second holds \
+             {home:?}; flips {:?}\n{}",
+            g.ours(4002),
+            g.flips,
+            m.acts_said()
+        );
+    }
+
     /// ITEM 3: the invented map with only Second (an area defence) free: its screens go by
     /// detach into 4002's temporary army, fronted once on 4002; its strike divisions
     /// that stand in 4002 while it is lost join that army (no second front); when 4002 is ours
     /// again each goes back to Second by a detach into it and the temporary army ends; none is
     /// put back on an order by an assign.
+    ///
+    /// THE RESPONSIVE GAME (coordinator 9, 10 Dec): the strike's divisions are the temporary
+    /// army's from the first tick (detached, or Second's area defence walks them home), so the
+    /// temporary army gets no army-wide front while the strike runs (it would take them:
+    /// detachment_in_force); its screens are held by their own moves (REVIEW M2).
     #[test]
     fn invented_chain_area_defence_containment_holders_and_return() {
         let (mut m, _, _) = ticks_filled(
@@ -7659,7 +7729,7 @@ mod gate {
                     .any(|d| struck.contains(d))
         });
         assert!(
-            screened && held && fronts == 1 && returned && !assigned,
+            screened && held && fronts == 0 && returned && !assigned,
             "assigned {assigned}; screened {screened} ({into_first:?}, {:?}); held {held} ({struck:?} in {t2:?}); fronts {fronts}; returned \
              {returned} ({back:?})\n{}",
             m.state.oblige.screened_into,

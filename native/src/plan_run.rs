@@ -10911,6 +10911,33 @@ fn retake(
                     } else {
                         mine
                     };
+                    // THE RESPONSIVE GAME (coordinator 9, 10 Dec): an area defence takes every
+                    // division of its army back once a game day (bridge 5a49492b), so a strike
+                    // of such an army moved by its own name was walked home before it arrived:
+                    // its divisions go as the lost state's temporary army's, detached into it
+                    // first (as its screens are, D17)
+                    let roster_now = tools
+                        .call("hoi4_armies", &json!({"threat": false}))
+                        .unwrap_or(Value::Null);
+                    let src = a.clone();
+                    let a = if army_retakes(&roster_now, &a) {
+                        let mut by_home = BTreeMap::new();
+                        by_home.insert(a.clone(), ids.clone());
+                        let done = detach_to_temp(
+                            state, tools, lease, target, &by_home, now, "strike", &mut said,
+                        )?;
+                        match state.oblige.temp_armies.get(&target) {
+                            Some(t) if done.len() == ids.len() => t.name.clone(),
+                            _ => a,
+                        }
+                    } else {
+                        a
+                    };
+                    let via = if a == src {
+                        String::new()
+                    } else {
+                        format!(" as {a}")
+                    };
                     release_from_operation(state, &a, now);
                     if stage {
                         let (moved, line, deferred) = stage_moves(
@@ -10923,7 +10950,7 @@ fn retake(
                             &prov_state,
                             &supply,
                         )?;
-                        said.push(format!("{a} attacks {aim}{from}: {line}"));
+                        said.push(format!("{src} attacks {aim}{from}{via}: {line}"));
                         if !moved.is_empty() {
                             for id in &moved {
                                 state.oblige.garrison.insert(id.clone(), sg.clone());
@@ -10993,7 +11020,7 @@ fn retake(
                     let (ok, w) = state.act(tools, lease, "hoi4_army_move", args.clone(), "om")?;
                     let after = move_followup(state, tools, lease, &args, &supply)?;
                     said.push(format!(
-                        "strike {a} -> {aim}{from} ({} divisions): {ok} {w}{}",
+                        "strike {src} -> {aim}{from}{via} ({} divisions): {ok} {w}{}",
                         ids.len(),
                         if after.is_empty() {
                             String::new()
