@@ -17,7 +17,7 @@ import time
 from ..desktop import clipboard
 from ..errors import ToolError
 from ..perception import tooltip
-from . import ui
+from . import mapmodes_layout, ui
 
 # (key, x, y, size) relative to the map mode window origin (w - 631, h - 244), gui_scale 1
 BUTTONS = [("F1", 564, 48, 36), ("F2", 564, 95, 36), ("F3", 564, 143, 36), ("F4", 608, 42, 18),
@@ -40,6 +40,29 @@ def _mode_title(session, x, y):
     return None
 
 
+def layout_for(session):
+    """The map mode panel's layout from the active playset's interface files, or None (vanilla constants)."""
+    cfg = session.cfg
+    game_dir = getattr(cfg, "game_dir", None)
+    user_dir = getattr(cfg, "user_dir", None)
+    mods = []
+    if isinstance(user_dir, str):
+        try:
+            from ..telemetry.modgen import mod_paths
+            mods = mod_paths(user_dir)
+        except Exception:                                 # an unreadable playset is not worth a failed call
+            mods = []
+    try:
+        return mapmodes_layout.read(game_dir if isinstance(game_dir, str) else None, mods)
+    except Exception:
+        return None
+
+
+def origin_for(layout, w, h):
+    got = mapmodes_layout.origin(layout, w, h) if layout else None
+    return got if got else (w - 631, h - 244)
+
+
 def calibrate_modes(session, force=False):
     """{F-key: mode name} from the map mode buttons' tooltips (cached).
 
@@ -47,19 +70,24 @@ def calibrate_modes(session, force=False):
     (y about 40, 76, 111, 149; the fourth, Operatives, has no key). The big column is scanned top to bottom and the
     first three distinct modes get F1-F3; keyless big buttons are kept with their click position ('extra')."""
     p = _cache_path(session)
+    layout = layout_for(session)
+    sig = repr((layout["orientation"], layout["position"], sorted(layout["buttons"].items()))) if layout else None
     if not force:
         try:
             with open(p, encoding="utf-8") as f:
                 data = json.load(f)
-            if data.get("size") == list(session.window.size()) and data.get("version") == 3:
+            if data.get("size") == list(session.window.size()) and data.get("version") == 4                     and data.get("layout") == sig:
                 return data["modes"]
         except (OSError, ValueError):
             pass
     w, h = session.window.size()
-    ox, oy = w - 631, h - 244
+    ox, oy = origin_for(layout, w, h)
+    bpos = {k: (layout["buttons"][k] if layout and k in layout["buttons"] else (bx, by))
+           for k, bx, by, _ in BUTTONS}
     modes, extra, big, xy = {}, {}, [], {}
-    for dy in range(44, 200, 12):                      # the big-button column, top to bottom
-        x, y = ox + 564 + 18, oy + dy
+    f1x, f1y = bpos["F1"]
+    for dy in range(f1y - 4, f1y + 152, 12):           # the big-button column, top to bottom (vanilla: 44..196)
+        x, y = ox + f1x + 18, oy + dy
         name = _mode_title(session, x, y)
         if name and (not big or big[-1][0] != name) and name not in [b[0] for b in big]:
             big.append((name, (x, y)))
@@ -70,12 +98,13 @@ def calibrate_modes(session, force=False):
         else:
             extra[name] = list(pos)
     for key, x, y, size in BUTTONS[3:]:
+        x, y = bpos[key]
         name = _mode_title(session, ox + x + size // 2, oy + y + size // 2)
         if name:
             modes[key] = name
             xy[key] = [ox + x + size // 2, oy + y + size // 2]
     with open(p, "w", encoding="utf-8") as f:
-        json.dump({"size": [w, h], "modes": modes, "extra": extra, "xy": xy, "time": time.time(), "version": 3},
+        json.dump({"size": [w, h], "modes": modes, "extra": extra, "xy": xy, "time": time.time(), "version": 4, "layout": sig},
                   f, indent=1)
     return modes
 
