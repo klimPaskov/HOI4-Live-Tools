@@ -197,6 +197,10 @@ pub(super) const REPLAYED: &[(&str, &str)] = &[
         "hoi4_army_group_create",
         "group_create_needs_one_new_shared_group",
     ),
+    (
+        "hoi4_diplomacy_act",
+        "c12_a_political_power_fall_alone_is_no_proof",
+    ),
 ];
 
 #[cfg(test)]
@@ -325,6 +329,7 @@ mod tests {
             include_str!("airact.rs"),
             include_str!("settle.rs"),
             include_str!("peace.rs"),
+            include_str!("diplomacy.rs"),
         ]
         .concat();
         for (tool, test) in REPLAYED {

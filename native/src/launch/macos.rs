@@ -5771,11 +5771,10 @@ impl MacClock {
                             }
                         }
                     }
-                    let pp_before = decisions::political_power(process).ok();
                     match inproc_diplomacy::act(ch, op, idx) {
                         inproc::Routed::Done(body) => {
                             sent.set(true);
-                            // read-back: the relation the action makes, or political power spent, within 3 s
+                            // read-back: the relation the action makes, within 3 s
                             let deadline =
                                 std::time::Instant::now() + std::time::Duration::from_secs(3);
                             loop {
@@ -5788,9 +5787,10 @@ impl MacClock {
                                     &snap,
                                     false,
                                 ) == settle::Verdict::Reached;
-                                let pp_spent = matches!((pp_before, decisions::political_power(process).ok()), (Some(a), Some(b)) if b < a);
-                                if reached || pp_spent || std::time::Instant::now() >= deadline {
-                                    proven.set(reached || pp_spent);
+                                // c9 round 30: a political-power fall is no proof (any concurrent spend falls
+                                // too and the action's own cost is not read); only the relation the action makes
+                                if reached || std::time::Instant::now() >= deadline {
+                                    proven.set(reached);
                                     break;
                                 }
                                 crate::phase::sleep(std::time::Duration::from_millis(80));
@@ -5822,7 +5822,7 @@ impl MacClock {
                     None => return Err(Error::new("invalid_state", "No plan for this dispatch")),
                 };
                 let proof = diplomacy::execute(process, keys, plan, kind, &states, &sent)?;
-                proven.set(proof.rows_changed || proof.pp_spent || proof.relation);
+                proven.set(diplomacy::proven(&proof));
                 *dialog.borrow_mut() = proof.dialog;
                 Ok(())
             };
