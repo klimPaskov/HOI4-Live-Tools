@@ -2688,6 +2688,48 @@ impl State {
         }
         // An army an operation owns takes land orders from that operation only.
         let mut args = args;
+        // F48 (w21c: seven moves with 0 divisions refused invalid_arguments) and F41 (w21c: moves
+        // of divisions in combat NotApplied): a move of named divisions names at least one, and
+        // only those the division rows of now show out of combat
+        if name == "hoi4_army_move" && args["divisions"].is_array() {
+            let named = strings(&args, "divisions");
+            let why = if named.is_empty() {
+                Some("no_divisions: a move naming no division is never sent".to_string())
+            } else {
+                let rows = tools
+                    .call("hoi4_supply", &json!({"summary": false}))
+                    .unwrap_or(Value::Null);
+                let fighting: HashSet<&str> = list(&rows, "divisions")
+                    .iter()
+                    .filter(|d| d["in_combat"] == json!(true))
+                    .filter_map(|d| d["id"].as_str())
+                    .collect();
+                let free: Vec<&String> = named
+                    .iter()
+                    .filter(|d| !fighting.contains(d.as_str()))
+                    .collect();
+                if free.is_empty() {
+                    Some(format!(
+                        "in_combat: every named division fights ({}); the move is not sent",
+                        named.len()
+                    ))
+                } else {
+                    if free.len() < named.len() {
+                        args["divisions"] = json!(free);
+                    }
+                    None
+                }
+            };
+            if let Some(why) = why {
+                eprintln!(
+                    "[move_held] {}",
+                    json!({"tool": name, "tag": tag, "army": args["army"], "why": why})
+                );
+                self.last_ok = Some(false);
+                self.last_answer = json!({"code": why.split(':').next().unwrap_or_default()});
+                return Ok((false, why));
+            }
+        }
         if let Some((host, enemies)) = &self.war_host {
             abroad_args(tools, host, enemies, name, &mut args);
         }
@@ -2714,13 +2756,17 @@ impl State {
             }
         }
         // F33 (a): an army-wide order never takes back the divisions an own-soil order sent away
-        let striking: Vec<i64> = self
+        // F45 (w21b1 day 8: the strike's record was decided again at its window's end and a
+        // front, an offensive and an execute reached Armee Nord): a staging or attacking strike
+        // counts until its state is ours again, whatever its record says
+        let mut striking: Vec<i64> = self
             .oblige
             .attacks
             .values()
             .filter(|a| a.kind == "strike")
             .flat_map(|a| a.states.clone())
             .collect();
+        striking.extend(self.oblige.striking_states());
         if let Some(why) = plan_oblige::takes_back(&self.oblige.detached, &striking, name, &args) {
             eprintln!(
                 "[detachment_held] {}",
@@ -6303,6 +6349,45 @@ fn province_in(tools: &dyn Tools, s: i64) -> Option<i64> {
 /// `obliged.staging_hours_per_province`): an infantry division's march over one province.
 const STAGING_HOURS_PER_PROVINCE: f64 = 12.0;
 
+/// F43 (coordinator 9, 04:45): staging pays when the sized share stands on the entry provinces
+/// within about a game day of battle (the plan's `obliged.staging_pays_hours`).
+const STAGING_PAYS_HOURS: f64 = 24.0;
+
+/// F43: the mean organisation and supply (fractions) under which a strike is a finding with a
+/// wake (the plan's `obliged.strike_min_organisation`, `obliged.strike_min_supply`).
+const STRIKE_MIN_ORGANISATION: f64 = 0.4;
+const STRIKE_MIN_SUPPLY: f64 = 0.25;
+
+/// F43: every own division's province now against the one it was last seen on: a change is a
+/// province marched, its hours since then a pace sample (kept for two game days).
+fn track_marches(state: &mut State, tools: &dyn Tools, now: GameHour) {
+    if state.oblige.attacks.is_empty() && state.oblige.staged.is_empty() {
+        return;
+    }
+    let Ok(supply) = tools.call("hoi4_supply", &json!({"summary": false})) else {
+        return;
+    };
+    for d in list(&supply, "divisions") {
+        let (Some(id), Some(p)) = (d["id"].as_str(), d["province_id"].as_i64()) else {
+            continue;
+        };
+        match state.oblige.march_seen.get(id).copied() {
+            Some((q, since)) if q != p => {
+                // a division standing still for days before it moved is no pace sample
+                if now > since && now - since <= 48 {
+                    state.oblige.march_paces.push((now, now - since));
+                }
+                state.oblige.march_seen.insert(id.to_string(), (p, now));
+            }
+            Some(_) => {}
+            None => {
+                state.oblige.march_seen.insert(id.to_string(), (p, now));
+            }
+        }
+    }
+    state.oblige.march_paces.retain(|(at, _)| now - at <= 48);
+}
+
 /// F40 (a): the farthest province steps (the `hoi4_reach` row's army distance, else its path's)
 /// of the armies whose divisions stage. 1 when unread.
 fn far_step(reach: &Value, divisions: &[(String, String)]) -> f64 {
@@ -6511,23 +6596,83 @@ fn stage_step(
                 "responder": "lane:war", "outcome": outcome, "state": target, "effect": effect})
         };
         if lost.as_ref().is_some_and(|l| !l.contains(&target)) {
-            state.oblige.staged.remove(&target);
+            // F46: the target flipped: the same force strikes on (no new force decision)
+            if let Some(s) = state.oblige.staged.remove(&target) {
+                let me = match plan["war"]["me"].as_str() {
+                    Some(t) => t.to_string(),
+                    None => text(&tools.call("hoi4_overview", &json!({}))?["player"]).to_string(),
+                };
+                let before: HashSet<i64> = state.oblige.staged.keys().copied().collect();
+                out.extend(strike_on(
+                    state,
+                    tools,
+                    lease,
+                    plan,
+                    target,
+                    &s.divisions,
+                    &wars,
+                    &supply,
+                    &me,
+                    now,
+                )?);
+                // F44: the borrowed wings go on with the sequel, else back where they were
+                let next = state
+                    .oblige
+                    .staged
+                    .keys()
+                    .copied()
+                    .find(|k| !before.contains(k));
+                match next.and_then(|k| state.oblige.staged.get_mut(&k)) {
+                    Some(n) => n.borrowed.extend(s.borrowed.clone()),
+                    None => {
+                        for (w, mission, region) in &s.borrowed {
+                            state.unskip("airsitw", w);
+                            let (Some(mission), Some(region)) = (mission, region) else {
+                                out.push(row(
+                                    "air_returned",
+                                    format!(
+                                        "{w}: its mission before is unread; left to the air lane"
+                                    ),
+                                ));
+                                continue;
+                            };
+                            let args = json!({"wing": w, "mission": mission,
+                                "region": region.to_string()});
+                            let (ok, why) =
+                                state.act(tools, lease, "hoi4_air_mission", args, "as")?;
+                            out.push(row(
+                                "air_returned",
+                                format!("{w} back to {mission} over region {region}: {ok} {why}"),
+                            ));
+                        }
+                    }
+                }
+            }
             continue;
         }
         let Some(s) = state.oblige.staged.get(&target).cloned() else {
             continue;
         };
-        // the divisions still the strike's (a division released from it leaves the staging)
+        // F44: the borrowed wings stay the strike's (the air lane leaves them alone)
+        for (w, _, _) in &s.borrowed {
+            state.skip(now, "airsitw", w, 2 * 24);
+        }
+        // the divisions still the strike's: out on it, or (a sequel's) not yet joined and held for
+        // no other lost state
         let ids: Vec<(String, String)> = s
             .divisions
             .iter()
-            .filter(|(_, id)| state.oblige.detached.contains_key(id))
+            .filter(|(_, id)| {
+                state.oblige.detached.contains_key(id) || !state.oblige.garrison.contains_key(id)
+            })
             .cloned()
             .collect();
         if !s.air {
-            let said = strike_air(state, tools, lease, plan, target)?;
+            let mut lent = Vec::new();
+            let said = strike_air(state, tools, lease, plan, target, &mut lent)?;
             if let Some(st) = state.oblige.staged.get_mut(&target) {
                 st.air = true;
+                st.borrowed.extend(lent);
             }
             for (outcome, effect) in said {
                 out.push(row(outcome, effect));
@@ -6539,6 +6684,72 @@ fn stage_step(
                     .iter()
                     .filter(|(_, id)| at.get(id).is_some_and(|p| s.entries.contains(p)))
                     .count();
+                // F43 STAGING BY ARRIVAL: the divisions' own positions each tick; the window is
+                // an upper bound from the slowest division's remaining steps times the pace the
+                // divisions marched in the last day, extended while divisions still approach
+                // and the enemy count does not grow
+                let heading: HashMap<&str, i64> = list(&supply, "divisions")
+                    .iter()
+                    .filter_map(|d| Some((d["id"].as_str()?, d["moving_to"].as_i64()?)))
+                    .collect();
+                let mut approaching = 0usize;
+                let mut slowest = 0.0f64;
+                if let Some(st) = state.oblige.staged.get_mut(&target) {
+                    for (_, id) in &ids {
+                        let Some(&p) = at.get(id) else {
+                            continue;
+                        };
+                        let moved = match st.seen.get(id) {
+                            Some(&(q, since)) if q != p => {
+                                st.paces.push((now, now - since));
+                                *st.steps.entry(id.clone()).or_default() += 1;
+                                true
+                            }
+                            None => {
+                                st.seen.insert(id.clone(), (p, now));
+                                false
+                            }
+                            _ => false,
+                        };
+                        if moved {
+                            st.seen.insert(id.clone(), (p, now));
+                        }
+                        if st.entries.contains(&p) {
+                            continue;
+                        }
+                        if moved || heading.contains_key(id.as_str()) {
+                            approaching += 1;
+                        }
+                        let left = st.dist.get(id).copied().unwrap_or(1.0)
+                            - f64::from(st.steps.get(id).copied().unwrap_or(0));
+                        slowest = slowest.max(left.max(1.0));
+                    }
+                }
+                let prior = plan["obliged"]["staging_hours_per_province"]
+                    .as_f64()
+                    .filter(|h| h.is_finite() && *h > 0.0)
+                    .unwrap_or(STAGING_HOURS_PER_PROVINCE);
+                let pace = plan_oblige::march_pace(&s.paces, now, prior);
+                let grows =
+                    plan_oblige::enemy_counted(&wars, target).is_some_and(|c| c > s.counted);
+                let bound = now + (slowest * pace).ceil() as GameHour;
+                let mut until = s.until;
+                if approaching > 0 && !grows && bound > until {
+                    until = bound;
+                    if let Some(st) = state.oblige.staged.get_mut(&target) {
+                        st.until = until;
+                    }
+                    out.push(row(
+                        "staging",
+                        format!(
+                            "{stood} of {} on {:?}, {approaching} approaching (slowest {slowest:.0} \
+                             province(s) out at {pace:.1} h a province): the window runs to H+{}",
+                            ids.len(),
+                            s.entries,
+                            until - s.start
+                        ),
+                    ));
+                }
                 // the need of now: the enemy counted in the state now (a recount frees the rest
                 // for the width)
                 let need = plan_oblige::enemy_counted(&wars, target)
@@ -6547,7 +6758,7 @@ fn stage_step(
                     })
                     .ceil()
                     .max(1.0) as usize;
-                if stood < need && now < s.until && stood < ids.len() {
+                if stood < need && now < until && stood < ids.len() {
                     continue;
                 }
                 // the attack: all at once, per army; beyond the need onto the secondary targets
@@ -6611,7 +6822,7 @@ fn stage_step(
                         ids.len(),
                         s.entries,
                         need,
-                        if now >= s.until { "ended" } else { "open" },
+                        if now >= until { "ended" } else { "open" },
                         s.vp,
                         if s.secondary.is_empty() {
                             String::new()
@@ -6623,13 +6834,61 @@ fn stage_step(
                 ));
             }
             Some((when, staged)) => {
+                // F46: a division of the strike that was fighting elsewhere joins when free
+                let fighting: HashSet<&str> = list(&supply, "divisions")
+                    .iter()
+                    .filter(|d| d["in_combat"] == json!(true))
+                    .filter_map(|d| d["id"].as_str())
+                    .collect();
+                let joining: Vec<(String, String)> = ids
+                    .iter()
+                    .filter(|(_, id)| {
+                        !fighting.contains(id.as_str())
+                            && !state
+                                .oblige
+                                .garrison
+                                .get(id)
+                                .is_some_and(|g| g.contains(&target))
+                    })
+                    .cloned()
+                    .collect();
+                let mut armies: Vec<&str> = joining.iter().map(|(a, _)| a.as_str()).collect();
+                armies.sort_unstable();
+                armies.dedup();
+                for a in armies {
+                    let batch: Vec<String> = joining
+                        .iter()
+                        .filter(|(x, _)| x == a)
+                        .map(|(_, d)| d.clone())
+                        .collect();
+                    let args = json!({"army": a, "state_id": target, "divisions": batch,
+                        "province_id": s.vp});
+                    let (ok, w) = state.act(tools, lease, "hoi4_army_move", args.clone(), "om")?;
+                    if ok {
+                        for id in &batch {
+                            state.oblige.garrison.insert(id.clone(), s.group.clone());
+                            state.oblige.strikers.insert(id.clone(), target);
+                        }
+                        note_detachment(
+                            state, &supply, a, &batch, target, &s.group, now, args, now, true,
+                        );
+                    }
+                    out.push(row(
+                        "strike_joined",
+                        format!(
+                            "{} of {a} free of their last battle join the strike onto {}: {ok} {w}",
+                            batch.len(),
+                            s.vp
+                        ),
+                    ));
+                }
                 if now < s.counted_at + 24 && s.counted_at != when {
                     continue;
                 }
                 if now == when {
                     continue;
                 }
-                let (fighting, defenders) = in_battle(tools, &s, &ids);
+                let (fighting, engaged, defenders) = in_battle(tools, &s, &ids);
                 let thin = fighting < staged;
                 let since = if thin {
                     Some(s.thin_since.unwrap_or(now))
@@ -6644,9 +6903,11 @@ fn stage_step(
                     "strike_in_battle",
                     format!(
                         "{fighting} of {} strike divisions in battle on {} against {defenders:.0} \
-                         defenders seen ({staged} ordered into the attack)",
+                         defenders seen ({staged} ordered into the attack): engaged {engaged}, in \
+                         reserve {}",
                         ids.len(),
-                        s.vp
+                        s.vp,
+                        fighting - engaged
                     ),
                 ));
                 if since.is_some_and(|t| now >= t + 24) {
@@ -6673,11 +6934,12 @@ fn in_battle(
     tools: &dyn Tools,
     s: &plan_oblige::Staging,
     ids: &[(String, String)],
-) -> (usize, f64) {
+) -> (usize, usize, f64) {
     let read = tools
         .call("hoi4_battles", &json!({}))
         .unwrap_or(Value::Null);
     let mut ours: HashSet<String> = HashSet::new();
+    let mut engaged: HashSet<String> = HashSet::new();
     let mut theirs = 0.0;
     for b in list(&read, "list") {
         let p = b["province"].as_i64();
@@ -6692,6 +6954,12 @@ fn in_battle(
         for k in ["engaged_ids", "reserve_ids"] {
             ours.extend(strings(mine, k));
         }
+        engaged.extend(strings(mine, "engaged_ids"));
+        engaged.extend(
+            list(mine, "engaged_divisions")
+                .iter()
+                .filter_map(|d| d["id"].as_str().map(str::to_string)),
+        );
         for k in ["engaged_divisions", "reserve_divisions"] {
             ours.extend(
                 list(mine, k)
@@ -6702,7 +6970,8 @@ fn in_battle(
         theirs += other["divisions"].as_f64().unwrap_or(0.0);
     }
     let fighting = ids.iter().filter(|(_, id)| ours.contains(id)).count();
-    (fighting, theirs)
+    let front = ids.iter().filter(|(_, id)| engaged.contains(id)).count();
+    (fighting, front, theirs)
 }
 
 /// F40 (a) air (coordinator 9, 03:42 addition): close air support and air superiority over the
@@ -6717,6 +6986,7 @@ fn strike_air(
     lease: &str,
     plan: &Value,
     target: i64,
+    borrowed: &mut Vec<(String, Option<String>, Option<i64>)>,
 ) -> Result<Vec<(&'static str, String)>> {
     let Ok(air) = tools.call("hoi4_air", &json!({})) else {
         return Ok(vec![(
@@ -6725,34 +6995,88 @@ fn strike_air(
         )]);
     };
     let mut out = Vec::new();
+    // F44: the regions where our divisions fight (a wing over any other flies a quiet front)
+    let fought: HashSet<i64> = tools
+        .call("hoi4_battles", &json!({}))
+        .map(|b| {
+            list(&b, "list")
+                .iter()
+                .filter_map(|x| x["state"].as_i64())
+                .filter_map(|s| state.regions.get(&(s as i32)).copied())
+                .collect()
+        })
+        .unwrap_or_default();
+    let own_priority = plan["obliged"]["air_priority"].as_f64().unwrap_or(1.0);
     for mission in ["cas", "air_superiority"] {
-        let wings: Vec<(String, f64)> = list(&air, "wings")
+        let of_role: Vec<&Value> = list(&air, "wings")
             .iter()
             .filter(|w| w["attached_army"].as_str().is_none_or(str::is_empty))
-            .filter(|w| !plan_manage::air_plan_claims(plan, w))
             .filter(|w| w["transfer_to_base_id"].as_i64().is_none())
             .filter(|w| war_mission(text(&w["aircraft_type"])) == Some(mission))
             .filter(|w| !text(&w["aircraft_type"]).to_lowercase().starts_with("cv_"))
-            .map(|w| {
-                (
-                    text(&w["wing"]).to_string(),
-                    w["aircraft"].as_f64().unwrap_or(0.0),
-                )
-            })
-            .filter(|(n, _)| !n.is_empty())
+            .filter(|w| !text(&w["wing"]).is_empty())
+            .collect();
+        let row = |w: &Value| {
+            (
+                text(&w["wing"]).to_string(),
+                w["aircraft"].as_f64().unwrap_or(0.0),
+            )
+        };
+        let mut wings: Vec<(String, f64)> = of_role
+            .iter()
+            .filter(|w| !plan_manage::air_plan_claims(plan, w))
+            .map(|w| row(w))
             .take(24)
             .collect();
+        let mut lent = Vec::new();
         if wings.is_empty() {
+            // F44 (w21b: "no free wing flies it" over 763): a home-soil strike borrows wings of
+            // lower priority: those the plan's air section claims at a priority under own
+            // soil's (`obliged.air_priority`, default 1; an entry's `priority`, default 0) and
+            // those flying over a region where none of our divisions fight
+            for w in &of_role {
+                let claimed_low = list(plan, "air_plan").iter().any(|e| {
+                    plan_manage::air_plan_claims(&json!({"air_plan": [e]}), w)
+                        && e["priority"].as_f64().unwrap_or(0.0) < own_priority
+                });
+                let region = w["region"]["id"].as_i64().or(w["region"].as_i64());
+                let quiet = region.is_some_and(|r| !fought.contains(&r));
+                let claimed = plan_manage::air_plan_claims(plan, w);
+                if (claimed && claimed_low) || (!claimed && quiet) {
+                    let before = w["missions"][0]
+                        .as_str()
+                        .or(w["mission"].as_str())
+                        .map(str::to_string);
+                    lent.push((text(&w["wing"]).to_string(), before, region));
+                    wings.push(row(w));
+                }
+                if wings.len() >= 24 {
+                    break;
+                }
+            }
+            if wings.is_empty() {
+                out.push((
+                    "air_support",
+                    format!(
+                        "air {mission} over {target}: no free wing flies it and none of lower \
+                         priority to borrow"
+                    ),
+                ));
+                continue;
+            }
             out.push((
-                "air_support",
-                format!("air {mission} over {target}: no free wing flies it"),
+                "air_borrowed",
+                format!(
+                    "air {mission} over {target}: borrowed {:?} (lower priority than own soil)",
+                    lent.iter().map(|l| l.0.clone()).collect::<Vec<_>>()
+                ),
             ));
-            continue;
         }
         let names: Vec<&String> = wings.iter().map(|(n, _)| n).collect();
         let args = json!({"wings": names, "mission": mission, "state_id": target});
         let (ok, w) = state.act(tools, lease, "hoi4_air_mission", args.clone(), "as")?;
         if ok {
+            borrowed.extend(lent);
             out.push(("air_support", format!("air {mission} over {target}: {w}")));
             continue;
         }
@@ -6779,6 +7103,9 @@ fn strike_air(
                     (false, String::new())
                 };
                 let code2 = text(&state.last_answer["code"]).to_string();
+                if aok {
+                    borrowed.extend(lent);
+                }
                 out.push((
                     if rok && aok { "air_support" } else { "finding" },
                     format!(
@@ -6841,39 +7168,43 @@ pub(super) fn air_rebase_of(
 }
 
 /// F40 (b) THE SEQUEL (w20b: 188 was reached only through 763; when 763 flipped at H+239 nothing
-/// took 188): when a retake's state is ours again, the lost state bordering it (by the map
-/// files' province graph) becomes its next target: the same divisions (what is left of them)
-/// are sent onto that state's victory point the enemy holds, the operation recorded there with
-/// the enemy counted in it (its effect check escalates it when short). Nothing when no lost
-/// state borders it or its victory point is unread. The outcome row.
+/// took 188): when a strike's state `from` is ours again, the lost state bordering it (by the map
+/// files' province graph) becomes its next target: the same divisions, as they are (F46, w21b2:
+/// the sequel filtered its own strike divisions as busy; one still fighting joins when free),
+/// are sent onto that state's victory point the enemy holds, one order per army, the operation
+/// recorded there. No new force decision is made. F48 (w21c: seven "struck on into 61" orders
+/// with 0 divisions, refused invalid_arguments): no order without divisions; a sequel with none
+/// left is a hold with a wake. Nothing when no lost state borders it or its victory point is
+/// unread. The outcome rows.
 #[allow(clippy::too_many_arguments)]
 fn strike_on(
     state: &mut State,
     tools: &dyn Tools,
     lease: &str,
-    e: &plan_oblige::Expect,
+    plan: &Value,
+    from: i64,
+    divisions: &[(String, String)],
     wars: &Value,
     supply: &Value,
     me: &str,
     now: GameHour,
-) -> Result<Option<Value>> {
-    let to = e.states[0];
+) -> Result<Vec<Value>> {
     let lost: Vec<i64> = list(wars, "occupied_own_states")
         .iter()
         .filter_map(|x| x["state_id"].as_i64())
-        .filter(|s| *s != to)
+        .filter(|s| *s != from)
         .collect();
     if lost.is_empty() {
-        return Ok(None);
+        return Ok(Vec::new());
     }
     let mut ask = lost.clone();
-    ask.push(to);
+    ask.push(from);
     let graph = tools
         .call("hoi4_province_graph", &json!({"states": ask}))
         .unwrap_or(Value::Null);
     let mine: HashSet<i64> = list(&graph, "provinces")
         .iter()
-        .filter(|p| p["state_id"].as_i64() == Some(to))
+        .filter(|p| p["state_id"].as_i64() == Some(from))
         .filter_map(|p| p["province"].as_i64())
         .collect();
     let beyond: Vec<i64> = lost
@@ -6888,16 +7219,9 @@ fn strike_on(
                         || ints(&p["neighbours"]).iter().any(|q| mine.contains(q)))
             })
         })
-        .filter(|s| {
-            state
-                .oblige
-                .attacks
-                .get(s)
-                .is_none_or(|a| a.kind == "strike")
-        })
         .collect();
     let Some(&next) = beyond.first() else {
-        return Ok(None);
+        return Ok(Vec::new());
     };
     let row = tools
         .call("hoi4_states", &json!({"query": next.to_string()}))
@@ -6913,60 +7237,166 @@ fn strike_on(
     let Some(vp) =
         plan_oblige::retake_provinces_of(&row, me, &hostile).and_then(|t| t.first().copied())
     else {
-        return Ok(None);
+        return Ok(Vec::new());
     };
-    let ids: Vec<String> = e.divisions.iter().map(|(d, _)| d.clone()).collect();
-    let args = json!({"army": e.army, "state_id": next, "divisions": ids, "province_id": vp});
-    let (ok, w) = state.act(tools, lease, "hoi4_army_move", args.clone(), "om")?;
-    let after = move_followup(state, tools, lease, &args, supply)?;
     let counted = plan_oblige::enemy_counted(wars, next).unwrap_or(0.0);
-    if ok {
-        for id in &ids {
-            state.oblige.garrison.insert(id.clone(), vec![next]);
-        }
-        note_detachment(
-            state,
-            supply,
-            &e.army,
-            &ids,
-            next,
-            &[next],
-            now,
-            args,
-            now,
-            true,
-        );
-        let a = state
+    // the operation's own divisions still out on it, those not yet sent on into `next`
+    let already = |id: &str| {
+        state
             .oblige
-            .attacks
-            .entry(next)
-            .or_insert_with(|| plan_oblige::Attack {
-                at: now,
-                states: vec![next],
-                armies: Vec::new(),
-                kind: "strike".into(),
-                ours: 0.0,
-                enemy: counted,
-                level: 0,
-                counted,
-                line: vec![to],
-                start: now,
-                redecide: false,
-            });
-        if !a.armies.contains(&e.army) {
-            a.armies.push(e.army.clone());
-        }
-        a.ours += ids.len() as f64;
-    }
-    let subject = format!("{}:{next}", e.army);
-    Ok(Some(
+            .garrison
+            .get(id)
+            .is_some_and(|g| g.contains(&next))
+    };
+    let left: Vec<(String, String)> = divisions
+        .iter()
+        // (the strike's garrison ends when its state is ours again: the divisions are taken as
+        // they are, those held for another lost state left out)
+        .filter(|(_, id)| {
+            !already(id)
+                && !state
+                    .oblige
+                    .garrison
+                    .get(id)
+                    .is_some_and(|g| !g.contains(&from))
+        })
+        .cloned()
+        .collect();
+    let sent_before = divisions.iter().any(|(_, id)| already(id));
+    let subject = format!("strike:{next}");
+    let row_of = |outcome: &str, effect: String| {
         json!({"id": format!("effect:{subject}"), "class": plan_oblige::SOIL_CLASS,
-        "subject": subject, "hour": now, "step": 0, "responder": "lane:war",
-        "outcome": "struck_on", "from": to, "state": next, "province": vp,
-        "effect": format!("{} of {} took {to}: struck on into {next} (victory point {vp}, \
-            {counted:.1} enemy counted): {ok} {w}{}", ids.len(), e.army,
-            if after.is_empty() { String::new() } else { format!(" ({after})") })}),
-    ))
+            "subject": subject, "hour": now, "step": 0, "responder": "lane:war",
+            "outcome": outcome, "from": from, "state": next, "province": vp, "effect": effect})
+    };
+    if left.is_empty() {
+        if sent_before {
+            return Ok(Vec::new());
+        }
+        let need = plan_oblige::force_needed(plan, counted, 0);
+        let wake = force_wake(now, &[next], counted, 0.0, need, 0, &[]);
+        let reason = text(&wake["reason"]).to_string();
+        state.gave_up.push(wake);
+        return Ok(vec![row_of(
+            "sequel_hold",
+            format!(
+                "{from} is ours again; no division of its strike is left to strike on into \
+                 {next} ({counted:.1} enemy counted): held, force wake {reason}"
+            ),
+        )]);
+    }
+    let mut armies: Vec<String> = left.iter().map(|(a, _)| a.clone()).collect();
+    armies.sort();
+    armies.dedup();
+    let fighting: HashSet<&str> = list(supply, "divisions")
+        .iter()
+        .filter(|d| d["in_combat"] == json!(true))
+        .filter_map(|d| d["id"].as_str())
+        .collect();
+    let mut out = Vec::new();
+    for army in armies {
+        let ids: Vec<String> = left
+            .iter()
+            .filter(|(a, d)| *a == army && !fighting.contains(d.as_str()))
+            .map(|(_, d)| d.clone())
+            .collect();
+        if ids.is_empty() {
+            // every one fights where it was: they join when free (`stage_step`)
+            continue;
+        }
+        let args = json!({"army": army, "state_id": next, "divisions": ids, "province_id": vp});
+        let (ok, w) = state.act(tools, lease, "hoi4_army_move", args.clone(), "om")?;
+        let after = move_followup(state, tools, lease, &args, supply)?;
+        if ok {
+            for id in &ids {
+                state.oblige.garrison.insert(id.clone(), vec![next]);
+                state.oblige.strikers.insert(id.clone(), next);
+            }
+            note_detachment(
+                state,
+                supply,
+                &army,
+                &ids,
+                next,
+                &[next],
+                now,
+                args,
+                now,
+                true,
+            );
+            let a = state
+                .oblige
+                .attacks
+                .entry(next)
+                .or_insert_with(|| plan_oblige::Attack {
+                    at: now,
+                    states: vec![next],
+                    armies: Vec::new(),
+                    kind: "strike".into(),
+                    ours: 0.0,
+                    enemy: counted,
+                    level: 0,
+                    counted,
+                    line: vec![from],
+                    start: now,
+                    redecide: false,
+                });
+            // the sequel is the strike's: whatever ran on `next` before is the strike now
+            a.kind = "strike".into();
+            a.redecide = false;
+            if !a.armies.contains(&army) {
+                a.armies.push(army.clone());
+            }
+            a.ours += ids.len() as f64;
+        }
+        out.push(row_of(
+            "struck_on",
+            format!(
+                "{} of {army} took {from}: struck on into {next} (victory point {vp}, \
+                 {counted:.1} enemy counted): {ok} {w}{}",
+                ids.len(),
+                if after.is_empty() {
+                    String::new()
+                } else {
+                    format!(" ({after})")
+                }
+            ),
+        ));
+    }
+    // the strike's record on `next`: a division still fighting where it was joins when free
+    // (`stage_step`), and when `next` is ours again the same force strikes on
+    let need = plan_oblige::force_needed(plan, counted, 0);
+    let st = state
+        .oblige
+        .staged
+        .entry(next)
+        .or_insert_with(|| plan_oblige::Staging {
+            vp,
+            group: vec![next],
+            entries: Vec::new(),
+            secondary: Vec::new(),
+            divisions: Vec::new(),
+            need,
+            counted,
+            start: now,
+            until: now,
+            attacked: Some((now, 0)),
+            air: false,
+            counted_at: now,
+            thin_since: None,
+            dist: HashMap::new(),
+            seen: HashMap::new(),
+            steps: HashMap::new(),
+            paces: Vec::new(),
+            borrowed: Vec::new(),
+        });
+    for d in &left {
+        if !st.divisions.contains(d) {
+            st.divisions.push(d.clone());
+        }
+    }
+    st.attacked = Some((now, st.divisions.len()));
+    Ok(out)
 }
 
 /// F33: divisions an own-soil order sent away from `army` into state `to`: held out of the
@@ -7337,10 +7767,25 @@ fn check_effects(
             );
             // F40 (b) THE SEQUEL: the retaken state's force strikes on into the lost state
             // beyond it, at once, without a new decision cycle
-            if e.retake {
-                if let Some(row) = strike_on(state, tools, lease, &e, &wars, &supply, &me, now)? {
-                    out.push(row);
-                }
+            // (a detachment's divisions only: an offensive's expectation names none)
+            if e.retake && e.kind == "detachment" && !e.divisions.is_empty() {
+                let mine: Vec<(String, String)> = e
+                    .divisions
+                    .iter()
+                    .map(|(d, _)| (e.army.clone(), d.clone()))
+                    .collect();
+                out.extend(strike_on(
+                    state,
+                    tools,
+                    lease,
+                    plan,
+                    e.states[0],
+                    &mine,
+                    &wars,
+                    &supply,
+                    &me,
+                    now,
+                )?);
             }
             continue;
         };
@@ -7354,7 +7799,26 @@ fn check_effects(
                     "hoi4_army_plan" => "ox",
                     _ => "od",
                 };
-                let (ok, w) = state.act(tools, lease, tool, args.clone(), tag)?;
+                // F41 (w21c: Armee Süd's five and Army 5's one sent again while every one
+                // fought, NotApplied twice): the re-send names only the divisions the rows of
+                // now show out of combat
+                let mut args = args.clone();
+                if tool == "hoi4_army_move" && args["divisions"].is_array() {
+                    let free: Vec<String> = strings(&args, "divisions")
+                        .into_iter()
+                        .filter(|d| {
+                            row_of
+                                .get(d.as_str())
+                                .is_none_or(|r| r["in_combat"] != json!(true))
+                        })
+                        .collect();
+                    if free.is_empty() {
+                        said.push("move: every division of it fights: not sent".to_string());
+                        continue;
+                    }
+                    args["divisions"] = json!(free);
+                }
+                let (ok, w) = state.act(tools, lease, tool, args, tag)?;
                 said.push(format!(
                     "{} {ok} {w}",
                     tool.trim_start_matches("hoi4_army_")
@@ -8032,10 +8496,16 @@ fn retake(
     // of the group took the 12 strike divisions into plan orders): a running strike is never
     // overridden; while one runs in the group each of its states is struck on its own, the
     // new one from the force that is left, sized the same way (at least a detachment)
+    // F45: a staging or attacking strike in the group counts whatever its record says
     let strike_in_group = op_keys
         .iter()
         .filter_map(|k| state.oblige.attacks.get(k))
-        .any(|a| a.kind == "strike");
+        .any(|a| a.kind == "strike")
+        || state
+            .oblige
+            .striking_states()
+            .iter()
+            .any(|s| group.contains(s));
     if !moves_in && (group.len() == 1 || strike_in_group) {
         let sg = vec![target];
         let counted = plan_oblige::enemy_counted(r.wars, target).unwrap_or(0.0);
@@ -8106,6 +8576,29 @@ fn retake(
             ));
         }
         hold_rule.clone_from(&holding);
+        // F43 CHOICE OF DIVISIONS: among those each army gives, the readiest first (the lower of
+        // organisation and supply, in tenths), then the nearest (their order so far)
+        let army_state = tools
+            .call("hoi4_army_state", &json!({}))
+            .unwrap_or(Value::Null);
+        let ready = plan_oblige::readiness(&supply, &army_state);
+        let band = |id: &String| -> i64 {
+            let r = ready.get(id).copied().unwrap_or((None, None));
+            let m = match r {
+                (Some(o), Some(s)) => o.min(s),
+                (Some(x), None) | (None, Some(x)) => x,
+                (None, None) => 1.0,
+            };
+            -((m * 10.0).floor() as i64)
+        };
+        for ids in gives.values_mut() {
+            let order: HashMap<String, usize> = ids
+                .iter()
+                .enumerate()
+                .map(|(i, d)| (d.clone(), i))
+                .collect();
+            ids.sort_by_key(|d| (band(d), order[d]));
+        }
         let available = gives.values().map(Vec::len).sum::<usize>() as f64;
         let vp_of = aims
             .get(&target)
@@ -8161,8 +8654,31 @@ fn retake(
             return Ok(Soil::Nothing(Some(line)));
         }
         if let (true, Some(vp)) = (reach_total >= base || struck > 0.0, vp_of) {
+            // F43 (the reference run: only 5 of ours ever engaged at 6332): the strike is sized
+            // by what the battle there can take plus a reserve to rotate fresh divisions in
+            // (`obliged.strike_reserve_ratio`, default 1: one more set); the rest keeps the front
+            let battles = tools
+                .call("hoi4_battles", &json!({}))
+                .unwrap_or(Value::Null);
+            // (`obliged.size_by_battle` false: by the count alone)
+            let room = plan_oblige::battle_room(&battles, vp)
+                .filter(|_| plan["obliged"]["size_by_battle"] != json!(false));
+            let reserve_ratio = plan["obliged"]["strike_reserve_ratio"]
+                .as_f64()
+                .filter(|r| r.is_finite() && *r >= 0.0)
+                .unwrap_or(1.0);
+            let need = match room {
+                Some((c, _, _)) => need.min((c as f64 * (1.0 + reserve_ratio)).ceil()),
+                None => need,
+            };
             let want = (need - struck).ceil().max(0.0) as usize;
             let mut said: Vec<String> = Vec::new();
+            if let Some((c, e, r)) = room {
+                said.push(format!(
+                    "the battle on {vp} takes {c} of ours (engaged {e}, in reserve {r}): the \
+                     strike is sized {need:.0} with its reserve"
+                ));
+            }
             let mut sent = 0usize;
             let mut armies: Vec<String> = Vec::new();
             // a staging strike reads the need and count of now (a recount frees the rest for
@@ -8199,6 +8715,65 @@ fn retake(
                 // all at once: the divisions stage there first (`stage_step` sends the attack)
                 let (entries, secondary, prov_state) =
                     strike_ground(tools, r, &graph, &reach_read, target, vp);
+                // F43 (coordinator 9, 04:45) STAGE ONLY WHEN IT PAYS: the hours until the sized
+                // share stands on the entry provinces, from the divisions' measured march pace
+                // (province changes seen in the last game day; unmeasured: the plan's hours a
+                // province over the supply of the divisions' provinces), against about a game
+                // day of battle (`obliged.staging_pays_hours`); else the attack goes at once with
+                // those in contact and the others are fed in as they arrive
+                let on_entry: HashSet<&str> = list(&supply, "divisions")
+                    .iter()
+                    .filter(|d| {
+                        d["province_id"]
+                            .as_i64()
+                            .is_some_and(|p| entries.contains(&p))
+                    })
+                    .filter_map(|d| d["id"].as_str())
+                    .collect();
+                let prior = plan["obliged"]["staging_hours_per_province"]
+                    .as_f64()
+                    .filter(|h| h.is_finite() && *h > 0.0)
+                    .unwrap_or(STAGING_HOURS_PER_PROVINCE);
+                let sup_mean = {
+                    let v: Vec<f64> = gives
+                        .values()
+                        .flatten()
+                        .filter_map(|d| ready.get(d).and_then(|r| r.1))
+                        .collect();
+                    (!v.is_empty()).then(|| v.iter().sum::<f64>() / v.len() as f64)
+                };
+                let measured = !state
+                    .oblige
+                    .march_paces
+                    .iter()
+                    .any(|(at, _)| now - at <= 24);
+                let pace = plan_oblige::march_pace(
+                    &state.oblige.march_paces,
+                    now,
+                    prior / sup_mean.unwrap_or(1.0).clamp(0.1, 1.0),
+                );
+                let mut hours: Vec<f64> = sources
+                    .iter()
+                    .flat_map(|(d, a)| {
+                        let steps = if *d < f64::MAX { d.max(1.0) } else { 1.0 };
+                        gives[a].iter().map(move |id| (steps, id))
+                    })
+                    .map(|(steps, id)| {
+                        if on_entry.contains(id.as_str()) {
+                            0.0
+                        } else {
+                            steps * pace
+                        }
+                    })
+                    .collect();
+                hours.sort_by(f64::total_cmp);
+                let share = want.min(hours.len()).max(1);
+                let ready_in = hours.get(share - 1).copied().unwrap_or(f64::MAX);
+                let pays_hours = plan["obliged"]["staging_pays_hours"]
+                    .as_f64()
+                    .filter(|h| h.is_finite() && *h >= 0.0)
+                    .unwrap_or(STAGING_PAYS_HOURS);
+                let pays = ready_in <= pays_hours;
                 // `obliged.staging_hours` 0: struck straight away
                 let stage = counted > 0.0
                     && !entries.is_empty()
@@ -8207,7 +8782,31 @@ fn retake(
                         .oblige
                         .staged
                         .get(&target)
-                        .is_none_or(|s| s.attacked.is_none());
+                        .is_none_or(|s| s.attacked.is_none())
+                    && (pays || state.oblige.staged.contains_key(&target));
+                if counted > 0.0
+                    && !entries.is_empty()
+                    && !state.oblige.staged.contains_key(&target)
+                    && plan["obliged"]["staging_hours"].as_f64() != Some(0.0)
+                {
+                    said.push(format!(
+                        "{}: {share} would stand on {entries:?} in {:.0} h ({} on them now; \
+                         {pace:.0} h a province {}, supply {}) against {pays_hours:.0} h of battle",
+                        if stage {
+                            "staged first"
+                        } else {
+                            "attack at once, the rest fed in as they arrive"
+                        },
+                        if ready_in == f64::MAX { 0.0 } else { ready_in },
+                        on_entry.len(),
+                        if measured {
+                            "unmeasured: the plan's over supply"
+                        } else {
+                            "measured over the last day"
+                        },
+                        sup_mean.map_or("unread".to_string(), |s| format!("{:.0} %", s * 100.0))
+                    ));
+                }
                 let mut far = 0.0f64;
                 for (d, a) in sources {
                     if sent >= want {
@@ -8233,6 +8832,7 @@ fn retake(
                         if !moved.is_empty() {
                             for id in &moved {
                                 state.oblige.garrison.insert(id.clone(), sg.clone());
+                                state.oblige.strikers.insert(id.clone(), target);
                             }
                             let order = json!({"army": a, "state_id": target, "divisions": moved,
                                 "province_id": vp});
@@ -8264,12 +8864,21 @@ fn retake(
                                     air: false,
                                     counted_at: now,
                                     thin_since: None,
+                                    dist: HashMap::new(),
+                                    seen: HashMap::new(),
+                                    steps: HashMap::new(),
+                                    paces: Vec::new(),
+                                    borrowed: Vec::new(),
                                 }
                             });
                             s.need = need;
                             s.counted = counted;
                             s.divisions
                                 .extend(moved.iter().map(|id| (a.clone(), id.clone())));
+                            let steps = if d < f64::MAX { d.max(1.0) } else { 1.0 };
+                            for id in &moved {
+                                s.dist.insert(id.clone(), steps);
+                            }
                         }
                         if deferred {
                             break;
@@ -8295,6 +8904,7 @@ fn retake(
                     if ok {
                         for id in &ids {
                             state.oblige.garrison.insert(id.clone(), sg.clone());
+                            state.oblige.strikers.insert(id.clone(), target);
                         }
                         note_detachment(
                             state, &supply, &a, &ids, target, &sg, now, args, now, true,
@@ -8307,6 +8917,7 @@ fn retake(
             // F40 (a): the staging window: the plan's `obliged.staging_hours`, else the reach
             // read's distance of the farthest army giving (province steps) plus one, times
             // `obliged.staging_hours_per_province`
+            let mut unready: Option<Value> = None;
             if let Some(s) = state.oblige.staged.get_mut(&target) {
                 if s.attacked.is_none() && s.start == now {
                     let per = plan["obliged"]["staging_hours_per_province"]
@@ -8326,6 +8937,86 @@ fn retake(
                         s.divisions.len()
                     ));
                 }
+            }
+            // F43: the strike's readiness, said when it commits divisions; under the levels an
+            // attack cannot succeed at, a finding and a wake naming what a player would do
+            if sent > 0 {
+                let strike_divs: Vec<&String> = state
+                    .oblige
+                    .garrison
+                    .iter()
+                    .filter(|(_, g)| g.contains(&target))
+                    .map(|(d, _)| d)
+                    .collect();
+                // F43: the strike's readiness, said; under the levels an attack cannot
+                // succeed at, a finding and a wake naming what a player would do
+                let mean = |k: usize| {
+                    let v: Vec<f64> = strike_divs
+                        .iter()
+                        .filter_map(|d| ready.get(*d))
+                        .filter_map(|r| if k == 0 { r.0 } else { r.1 })
+                        .collect();
+                    (!v.is_empty()).then(|| v.iter().sum::<f64>() / v.len() as f64)
+                };
+                let (org, sup) = (mean(0), mean(1));
+                let pct = |x: Option<f64>| {
+                    x.map_or("unread".to_string(), |v| format!("{:.0} %", v * 100.0))
+                };
+                said.push(format!(
+                    "readiness: organisation {} (hoi4_army_state organisation), supply {} \
+                 (hoi4_supply supply_percent)",
+                    pct(org),
+                    pct(sup)
+                ));
+                let min_org = plan["obliged"]["strike_min_organisation"]
+                    .as_f64()
+                    .unwrap_or(STRIKE_MIN_ORGANISATION);
+                let min_sup = plan["obliged"]["strike_min_supply"]
+                    .as_f64()
+                    .unwrap_or(STRIKE_MIN_SUPPLY);
+                let low_org = org.is_some_and(|o| o < min_org);
+                let low_sup = sup.is_some_and(|x| x < min_sup);
+                if low_org || low_sup {
+                    said.push(format!(
+                        "finding: the strike's divisions stand at organisation {} and supply \
+                     {} (under {:.0} % / {:.0} %): the attack is unlikely to succeed",
+                        pct(org),
+                        pct(sup),
+                        min_org * 100.0,
+                        min_sup * 100.0
+                    ));
+                    let mut todo = Vec::new();
+                    let retake = format!(
+                        "retake {target} first with what can attack now: the provinces \
+                     beside an enemy-held own state are cut from their supply (a pocket \
+                     without a port or land route); taking it back restores it"
+                    );
+                    if low_sup {
+                        todo.push(retake.as_str());
+                        todo.push(
+                            "raise supply to the front (a railway or supply hub toward it, \
+                         more trucks, fewer divisions drawing on the same provinces)",
+                        );
+                    }
+                    if low_org {
+                        todo.push(
+                            "let organisation recover before the attack (hold, no march) or \
+                         attack with fresher divisions",
+                        );
+                    }
+                    unready = Some(json!({"code": "wake_player",
+                    "rule": "own_soil_strike_unready",
+                    "reason": format!("obliged:strike_unready:{target}"),
+                    "message": format!("own soil {target}: the strike on {vp} goes in \
+                        at organisation {} and supply {}: a player would {}",
+                        pct(org), pct(sup), todo.join("; and ")),
+                    "evidence": {"state": target, "organisation": org, "supply": sup,
+                        "min_organisation": min_org, "min_supply": min_sup,
+                        "divisions": strike_divs.len(), "hour": now}}));
+                }
+            }
+            if let Some(w) = unready {
+                state.gave_up.push(w);
             }
             let line =
                 format!(
@@ -9330,6 +10021,8 @@ fn issue_lanes_from(
         .filter_map(|r| attack_finding(tools, r, now))
         .collect();
     rows.extend(findings);
+    // F43: every own division's march is watched (its pace measured)
+    track_marches(state, tools, now);
     // F40 (a): the staging strikes attack when ready; their battles are counted
     let staged = stage_step(state, tools, plan, lease, now)?;
     state.oblige.due_again(&open, &staged, now);
