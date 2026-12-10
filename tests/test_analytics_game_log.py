@@ -316,6 +316,14 @@ def _cp(cp):
 
 
 OUT = {"field": "resolved", "values": {"1": "met", "2": "diverged", "3": "skipped"}}
+BANDS = [{"op": ">=", "value": 60, "status": "met"}, {"op": ">=", "value": 50, "status": "diverged"}]
+
+
+def FRONT(key):
+    return {"event": {"rule": "road", "kind": "front", "where": {"key": key}}, "label": "front",
+            "pending": "opened, verdict pending",
+            "fields": {"opened_by": [{"value": "fallback", "finding": "opened by the fallback", "on": ["met"]}],
+                       "timing": [{"value": ["1", "3"], "note": "off window"}]}}
 
 CONTRACT_MAP = {
     "format": 1, "name": "qrv_contract", "player_tag": "OBSERVER",
@@ -358,7 +366,30 @@ CONTRACT_MAP = {
          "when": {"event": {"rule": "race", "kind": "resist"}, "before": "1806.1.1"}},
         {"name": "late", "class": "required", "when": _cp("30")},
         {"name": "cp11", "class": "required", "outcome": OUT,
-         "when": {"any": [_cp("11"), {"event": {"rule": "road", "kind": "front", "where": {"key": "c"}}}]}}],
+         "when": {"any": [_cp("11"), {"event": {"rule": "road", "kind": "front", "where": {"key": "c"}}}]}},
+        {"name": "cp12", "class": "required", "outcome": OUT, "when": _cp("12"), "evidence": [FRONT("d")]},
+        {"name": "cp13", "class": "required", "outcome": OUT, "when": _cp("13"), "evidence": [FRONT("e")]},
+        {"name": "front_f", "class": "required",
+         "outcome": {"field": "timing", "values": {"2": "met", "1": "diverged", "3": "diverged"}},
+         "when": {"event": {"rule": "road", "kind": "front", "where": {"key": "f"}}},
+         "stalled": {"event": {"rule": "road", "kind": "front_missed", "where": {"key": "f"}}},
+         "stalled_reason": "front_missed"},
+        {"name": "front_g", "class": "required",
+         "outcome": {"field": "timing", "values": {"2": "met", "1": "diverged", "3": "diverged"}},
+         "when": {"event": {"rule": "road", "kind": "front", "where": {"key": "g"}}},
+         "stalled": {"event": {"rule": "road", "kind": "front_missed", "where": {"key": "g"}}},
+         "stalled_reason": "front_missed"},
+        {"name": "glow_bands_low", "class": "required", "bands": BANDS,
+         "when": {"threshold": {"metric": "mod.qrv.glow", "entity": "contender:p", "op": ">=", "value": 60},
+                  "at": "1802.1"}},
+        {"name": "glow_bands_mid", "class": "required", "bands": BANDS,
+         "when": {"threshold": {"metric": "mod.qrv.glow", "entity": "contender:p", "op": ">=", "value": 60},
+                  "at": "1802.9"}}],
+    "harness": {"classes": {"normal_end": ["STOP-DATE-REACHED", "END-DATE-REACHED"],
+                            "harness_stop": ["DEADLINE"], "game_fault": ["GAME-DIED", "HUNG"],
+                            "start_fault": ["BOOT-FAILED"]},
+                "findings": [{"cause": ["STOP-DATE-REACHED"], "terminal": False,
+                              "text": "time cap reached without an end line"}]},
     "end": {"event": {"rule": "race", "kind": "victory"}},
     "tests": [{"name": "no_early_victory", "untested": ["a part"],
                "when": {"not": {"event": {"rule": "race", "kind": "victory"}, "before": "1807.1.1"}}}],
@@ -384,6 +415,13 @@ def contract_log(path, end=False):
             log.add(d, "QRV road: kind=checkpoint cp=11 resolved=2")
         if m == 7:
             log.add(d, "QRV road: kind=front key=c")
+        if m == 8:
+            log.add(d, "QRV road: kind=front key=d opened_by=fallback timing=3")
+            log.add(d, "QRV road: kind=front key=e opened_by=ai timing=2")
+            log.add(d, "QRV road: kind=front key=f opened_by=ai timing=1")
+            log.add(d, "QRV road: kind=front_missed key=g")
+        if m == 10:
+            log.add(d, "QRV road: kind=checkpoint cp=12 resolved=1")
         if m == 14:
             log.add(d, "QRV road: kind=checkpoint cp=05 resolved=1")
         if m == 16:
@@ -454,6 +492,34 @@ class Contract(unittest.TestCase):
         self.assertEqual((st["cp19"]["applicable"], st["cp19"]["status"]), (True, "missing"))
         self.assertEqual(self.conn.execute("SELECT status FROM session").fetchone()[0], "complete")
 
+    def test_deciding_line_evidence_and_bands(self):
+        _rep, st = self._run()
+        cp12 = st["cp12"]
+        self.assertEqual((cp12["status"], cp12["date"]), ("met", "1801.11.01.12"))   # the checkpoint line decides
+        self.assertEqual([e["date"] for e in cp12["evidence"]], ["1801.09.01.12"])
+        self.assertEqual(cp12["findings"], ["opened by the fallback (front: opened_by=fallback)"])
+        self.assertEqual(cp12["notes"], ["off window (front: timing=3)"])
+        self.assertEqual((st["cp13"]["status"], st["cp13"]["reason"]), ("pending", "opened, verdict pending"))
+        self.assertNotIn("findings", st["cp13"])                    # a finding on opened_by only on a met front
+        self.assertEqual(st["front_f"]["status"], "diverged")       # timing=1
+        self.assertEqual((st["front_g"]["status"], st["front_g"]["reason"]), ("skipped", "front_missed"))
+        self.assertEqual((st["glow_bands_low"]["status"], st["glow_bands_low"]["value"]), ("missing", 42.0))
+        self.assertEqual((st["glow_bands_mid"]["status"], st["glow_bands_mid"]["value"]), ("diverged", 50.0))
+
+    def test_harness_cause_classes_and_findings(self):
+        rep, _st = self._run(harness={"cause": "STOP-DATE-REACHED", "end": "STOP-DATE-REACHED 1803.3.1",
+                                      "label": "r1", "chunks": 3, "exception": None, "gdb": False})
+        s = rep["summary"]
+        self.assertEqual((s["cause"], s["cause_class"], s["harness_findings"]),
+                         ("STOP-DATE-REACHED", "normal_end", ["time cap reached without an end line"]))
+        rep, _st = self._run(harness={"end": "GAME-DIED log 1803.3.1 save 1803.2.1"}, name="r2")
+        s = rep["summary"]
+        self.assertEqual((s["cause"], s["cause_class"], s["harness_findings"]), ("GAME-DIED", "game_fault", []))
+        rep, _st = self._run(end=True, harness={"cause": "STOP-DATE-REACHED"}, name="r3")
+        self.assertEqual((rep["summary"]["cause"], rep["summary"]["harness_findings"]), (None, []))
+        rep, _st = self._run(harness={"cause": "NEW-TOKEN"}, name="r4")
+        self.assertEqual(rep["summary"]["cause_class"], "unknown")
+
     def test_map_checks(self):
         bad = json.loads(json.dumps(CONTRACT_MAP))
         bad["milestones"][0]["outcome"] = {"field": "resolved", "values": {"1": "won"}}
@@ -462,11 +528,15 @@ class Contract(unittest.TestCase):
         bad["milestones"][10]["outcome"] = OUT
         bad["milestones"][11]["when"] = {"not": _cp("40")}
         bad["milestones"][11]["outcome"] = OUT
+        bad["milestones"][1]["bands"] = BANDS                       # bands without a threshold at
+        bad["milestones"][2]["evidence"] = [{"event": {"rule": "road"}, "fields": {"timing": [{"value": "1"}]}}]
+        bad["harness"] = {"classes": {"x": "GAME-DIED"}}
         with self.assertRaises(game_log.MapError) as cm:
             game_log.compile_map(bad)
         msg = str(cm.exception)
         for part in ("milestones[0].outcome", "milestones[8].when.at", "milestones[9].when.at",
-                     "milestones[11].outcome: needs an event"):
+                     "milestones[11].outcome: needs an event", "milestones[1].bands",
+                     "milestones[2].evidence[0].fields.timing", "harness.classes"):
             self.assertIn(part, msg)
 
 
