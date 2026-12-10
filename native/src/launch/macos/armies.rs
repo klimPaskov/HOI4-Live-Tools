@@ -430,6 +430,38 @@ fn own_division_ptrs(r: &Reader<'_>, image: u64, u: &Ui, country: u64) -> Result
     Ok(out)
 }
 
+/// live F66 (-zq): division id -> its army's name (None outside an army), for the divisions named.
+pub(super) fn division_army_names(
+    r: &Reader<'_>,
+    image: u64,
+    ids: &[String],
+) -> Result<BTreeMap<String, Option<String>>> {
+    let m = membership(r, image)?;
+    ids.iter()
+        .map(|d| {
+            let name = match m.get(d).copied().unwrap_or(0) {
+                0 => None,
+                g => Some(army_name(r, g)?),
+            };
+            Ok((d.clone(), name))
+        })
+        .collect()
+}
+
+/// The divisions whose army changed between two reads (pure): [{division, from, to}].
+pub(super) fn army_changes(
+    before: &BTreeMap<String, Option<String>>,
+    after: &BTreeMap<String, Option<String>>,
+) -> Vec<Value> {
+    before
+        .iter()
+        .filter_map(|(d, b)| {
+            let a = after.get(d)?;
+            (a != b).then(|| json!({"division": d, "from": b, "to": a}))
+        })
+        .collect()
+}
+
 /// division id -> army (orders group pointer or 0).
 fn membership(r: &Reader<'_>, image: u64) -> Result<BTreeMap<String, u64>> {
     let u = ui(r)?;
@@ -6685,6 +6717,28 @@ pub(super) fn split(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn an_assign_that_moves_a_division_into_another_army_says_so() {
+        // F66: the game's Assign moves a division of an army outside the order's group into the group's army
+        let before: BTreeMap<String, Option<String>> = [
+            ("a".to_string(), Some("Armee Mitte".to_string())),
+            ("b".to_string(), Some("Armee Nord".to_string())),
+        ]
+        .into_iter()
+        .collect();
+        let after: BTreeMap<String, Option<String>> = [
+            ("a".to_string(), Some("Armee Mitte".to_string())),
+            ("b".to_string(), Some("Armee Mitte".to_string())),
+        ]
+        .into_iter()
+        .collect();
+        let c = army_changes(&before, &after);
+        assert_eq!(
+            c,
+            vec![json!({"division": "b", "from": "Armee Nord", "to": "Armee Mitte"})]
+        );
+    }
+
     #[test]
     fn an_offensive_for_an_army_group_is_refused_naming_its_armies() {
         // live F39 (w19a): "Army Group 2" took four offensives, each NotApplied with zeroed division ids; F47 (w21a):

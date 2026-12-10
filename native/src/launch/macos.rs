@@ -952,11 +952,23 @@ pub(crate) fn focus_game_answers(
     keys: &[String],
 ) -> Option<Vec<Option<Value>>> {
     let mut ch = inproc::route("picks")?;
+    // live F70 (-zq): after 128 checks in a minute the module refuses (its stage-2 rate limit); the rows it did not
+    // answer carry the refusal ({"unanswered": why}) instead of a silent script fallback
+    let mut refused: Option<String> = None;
     Some(
         keys.iter()
             .map(|k| {
+                if let Some(why) = &refused {
+                    return Some(json!({"unanswered": why}));
+                }
                 let f = crate::own_focus::focus_address(process, k).ok()?;
-                inproc_picks::focus_check(&mut ch, f)
+                match inproc_picks::focus_check_why(&mut ch, f) {
+                    Ok(a) => a,
+                    Err(why) => {
+                        refused = Some(why.clone());
+                        Some(json!({"unanswered": why}))
+                    }
+                }
             })
             .collect(),
     )
@@ -7171,21 +7183,50 @@ impl MacClock {
                 })
                 .collect::<Result<_>>()?;
             let army = airact::text_arg(args, "army", 128)?;
+            let id = string(args, "request_id")?;
             let token = string(args, "lease_token")?;
             let epoch = guard.observe(process)?.epoch;
             authority.authorize(token, &epoch)?;
-            // in process (family airwing): the army card's command, Attach(wing, army), one per wing
-            if let Some(mut ch) = inproc::route("airwing") {
-                if let Some(v) = airattach::attach_inprocess(process, &mut ch, &wings, &army)? {
-                    return Ok(v);
+            // live -zq matrix: journalled like every order (intent before input, outcome from the wings' links)
+            let retry = actions.receipt_exists(id);
+            let before = airattach::linked(process, &wings, &army)?;
+            let action = json!({"kind":"air_attach","army":army,"wings":wings});
+            let no_mouse = args.get("no_mouse").and_then(Value::as_bool) == Some(true);
+            let mut reply: Option<Value> = None;
+            let mut settle = || {
+                let now = airattach::linked(process, &wings, &army)?;
+                let on = now.iter().filter(|(_, l)| *l).count();
+                let detail = json!({"army":army,"attached":on,"of":wings.len(),
+                    "wings":now.iter().map(|(w, l)| json!({"wing":w,"attached":l})).collect::<Vec<_>>()});
+                Ok(if on == wings.len() {
+                    journal::Outcome::Reached(detail)
+                } else if now == before && !retry {
+                    journal::Outcome::Unchanged(detail)
+                } else {
+                    journal::Outcome::Diverged(detail)
+                })
+            };
+            let mut dispatch = || {
+                authority.authorize(token, &epoch)?;
+                // in process (family airwing): the army card's command, Attach(wing, army), one per wing
+                if let Some(mut ch) = inproc::route("airwing") {
+                    if let Some(v) = airattach::attach_inprocess(process, &mut ch, &wings, &army)? {
+                        reply = Some(v);
+                        return Ok(());
+                    }
+                    // engineer 145: the war turn's air orders do not fall back to the mouse
+                    if no_mouse {
+                        return Err(inproc::mouse_declined("the attach of these wings"));
+                    }
                 }
-                // engineer 145: the war turn's air orders do not fall back to the mouse
-                if args.get("no_mouse").and_then(Value::as_bool) == Some(true) {
-                    return Err(inproc::mouse_declined("the attach of these wings"));
-                }
-            }
-            self.keys.preflight()?;
-            return airattach::attach(process, &self.keys, &wings, &army);
+                self.keys.preflight()?;
+                reply = Some(airattach::attach(process, &self.keys, &wings, &army)?);
+                Ok(())
+            };
+            let receipt = actions.execute(id, &epoch, action, &mut settle, &mut dispatch)?;
+            let mut out = reply.unwrap_or_else(|| json!({"army": army}));
+            out["receipt"] = serde_json::to_value(&receipt).unwrap_or(Value::Null);
+            return Ok(out);
         }
         if name == "hoi4_air_region_probe" {
             allowed(args, &["state_id", "region", "lease_token"])?;
@@ -10222,8 +10263,28 @@ impl MacClock {
                 // review 1210 S1-2: the in-process post's instant (an unchanged plan right after it is not yet a verdict)
                 let ip_posted: std::cell::Cell<Option<std::time::Instant>> =
                     std::cell::Cell::new(None);
+                // live F66 (-zq): the game's Assign moves a division of an army outside the order's group into the
+                // group's least-loaded army (0x1009329a0 -> 0x100959f10), as the UI's assign does: said, not refused
+                let named: Vec<String> = assign
+                    .and_then(|a| a["divisions"].as_array())
+                    .map(|a| {
+                        a.iter()
+                            .filter_map(|d| d.as_str().map(str::to_string))
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                let armies_before = if named.is_empty() {
+                    None
+                } else {
+                    ui::read(process, |r, i| armies::division_army_names(r, i, &named)).ok()
+                };
                 let settle_read = || {
                     let counts = ui::read(process, |r, i| armies::order_divisions(r, i, army))?;
+                    let army_changed = armies_before.as_ref().and_then(|b| {
+                        ui::read(process, |r, i| armies::division_army_names(r, i, &named))
+                            .ok()
+                            .map(|a| armies::army_changes(b, &a))
+                    });
                     let now = ui::read(process, |r, i| armies::order_division_set(r, i, army))?;
                     let want = expected.borrow();
                     let early = ip_posted
@@ -10233,7 +10294,7 @@ impl MacClock {
                     let detail = json!({"army":army,
                         "divisions_per_order":serde_json::to_value(&counts).unwrap_or_default(),
                         "wanted":want.iter().map(|(o, s)| (o.to_string(), s.len())).collect::<BTreeMap<_, _>>(),
-                        "short":short,"in_process":report.borrow().clone()});
+                        "short":short,"in_process":report.borrow().clone(),"army_changed":army_changed});
                     Ok(match verdict {
                         _ if retry => journal::Outcome::Diverged(detail),
                         Some(v) => v.outcome(detail),

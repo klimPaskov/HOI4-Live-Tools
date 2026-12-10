@@ -101,6 +101,24 @@ fn array(r: &Reader<'_>, address: u64, bound: usize) -> Result<Array> {
     })
 }
 
+/// A technology counts as completed by its own level when it has a positive threshold and reached it (pure).
+fn is_completed_by_level(level: i32, threshold: i32) -> bool {
+    threshold > 0 && level >= threshold
+}
+
+/// The completed rows sorted by id, one page of them, the total and the next offset (None at the end) (pure).
+fn completed_page(
+    mut rows: Vec<Value>,
+    offset: usize,
+    limit: usize,
+) -> (Vec<Value>, usize, Option<usize>) {
+    rows.sort_by(|a, b| a["id"].as_str().cmp(&b["id"].as_str()));
+    let count = rows.len();
+    let page: Vec<Value> = rows.into_iter().skip(offset).take(limit).collect();
+    let next = offset.saturating_add(page.len());
+    (page, count, (next < count).then_some(next))
+}
+
 #[derive(PartialEq, Eq)]
 struct Selected {
     header: Vec<u8>,
@@ -405,6 +423,22 @@ fn observe_model_from_reader(
         completed_output.push(json!({"id":tech.key, "level_raw":tech.level, "completion_threshold_raw":tech.threshold}));
         witnesses.insert(*pointer, tech);
     }
+    // live F71 (francebed 1940.5.1): the membership array held 100 techs while the history-set `transport` was
+    // missing. Every own technology (+0x88, one per template) whose level reached its threshold is completed too;
+    // those not in the membership array are added and counted (completed_by_level).
+    let mut by_level = 0usize;
+    for pointer in &own.pointers {
+        if *pointer == 0 || witnesses.contains_key(pointer) {
+            continue;
+        }
+        let tech = model.technology(*pointer)?;
+        if is_completed_by_level(tech.level, tech.threshold) && ids.insert(tech.id) {
+            completed_output.push(json!({"id":tech.key, "level_raw":tech.level,
+                "completion_threshold_raw":tech.threshold, "by_level":true}));
+            by_level += 1;
+            witnesses.insert(*pointer, tech);
+        }
+    }
     let mut slot_output = Vec::new();
     let mut researching = Vec::new();
     let mut slot_witnesses = Vec::new();
@@ -506,15 +540,12 @@ fn observe_model_from_reader(
         own: [country, status],
         slots: slots.pointers,
     });
-    completed_output.sort_by(|a, b| a["id"].as_str().cmp(&b["id"].as_str()));
-    let count = completed_output.len();
-    let page: Vec<_> = completed_output.iter().skip(offset).take(limit).collect();
-    let next = offset.saturating_add(page.len());
+    let (page, count, next) = completed_page(completed_output, offset, limit);
     Ok(ObservedResearch {
         body: json!({
             "source":"native own research","build_id":g.build_id,"owned":true,
             "researched":page,"researched_count":count,"offset":offset,
-            "next_offset":if next < count { Some(next) } else { None },"slots":slot_output,
+            "next_offset":next,"completed_by_level":by_level,"slots":slot_output,
             "completion_meaning":"engine completed-membership array",
             "progress_raw_units":"unverified; signed engine counter",
             "eligibility":"unavailable","observation_paused_game":false,
@@ -522,4 +553,30 @@ fn observe_model_from_reader(
         context,
         researching,
     })
+}
+
+#[cfg(test)]
+mod f71_tests {
+    use super::*;
+
+    #[test]
+    fn more_than_a_hundred_completed_techs_page_to_the_end() {
+        // F71: 125 completed, pages of 100: the second page holds the last 25 (transport among them)
+        let mut rows: Vec<Value> = (0..124)
+            .map(|i| json!({"id": format!("t{i:03}")}))
+            .collect();
+        rows.push(json!({"id": "transport", "by_level": true}));
+        let (p1, count, next) = completed_page(rows.clone(), 0, 100);
+        assert_eq!((p1.len(), count, next), (100, 125, Some(100)));
+        let (p2, _, end) = completed_page(rows, 100, 100);
+        assert_eq!((p2.len(), end), (25, None));
+        assert!(p2.iter().any(|r| r["id"] == "transport"));
+    }
+
+    #[test]
+    fn only_a_reached_positive_threshold_counts() {
+        assert!(is_completed_by_level(1, 1));
+        assert!(!is_completed_by_level(0, 1));
+        assert!(!is_completed_by_level(0, 0));
+    }
 }
