@@ -19,9 +19,32 @@ def h(v):
     return "0x%x" % v if isinstance(v, int) and v >= 0 else str(v)
 
 
+_TPL = re.compile(r"(\d+)([A-Za-z_]\w*)I((?:\d+[A-Za-z_]\w*)+)E$")
+
+
+def _plain_names(enc):
+    out, i = [], 0
+    while i < len(enc):
+        j = i
+        while j < len(enc) and enc[j].isdigit():
+            j += 1
+        if j == i:
+            return None
+        n = int(enc[i:j])
+        out.append(enc[j:j + n])
+        i = j + n
+    return out if i == len(enc) else None
+
+
 def itanium_to_msvc(name):
-    """Itanium RTTI name of a plain or namespaced class -> the MSVC type descriptor names (class, struct);
-    templates and other forms -> [] (they need a hand-written MSVC name)."""
+    """Itanium RTTI name of a plain or namespaced class, or of a one-level template over plain classes ->
+    the MSVC type descriptor names (class, struct); other forms -> []."""
+    m = _TPL.match(name)
+    if m and int(m.group(1)) == len(m.group(2)):
+        args = _plain_names(m.group(3))
+        if args:
+            body = "?$%s@%s@@" % (m.group(2), "".join("V%s@@" % x for x in args))
+            return [".?AV" + body, ".?AU" + body]
     parts, i = [], 0
     nested = name.startswith("N") and name.endswith("E")
     body = name[1:-1] if nested else name
@@ -41,7 +64,12 @@ def itanium_to_msvc(name):
 
 
 def msvc_to_itanium(dec):
-    """MSVC type descriptor name -> the Itanium spelling ids use (plain and namespaced classes); else unchanged."""
+    """MSVC type descriptor name -> the Itanium spelling ids use (plain and namespaced classes, one-level templates
+    over plain classes); else unchanged."""
+    m = re.match(r"\.\?A[VU]\?\$([A-Za-z_]\w*)@((?:[VU][A-Za-z_]\w*@@)+)@@$", dec or "")
+    if m:
+        args = re.findall(r"[VU]([A-Za-z_]\w*)@@", m.group(2))
+        return "%d%sI%sE" % (len(m.group(1)), m.group(1), "".join("%d%s" % (len(x), x) for x in args))
     if not dec or not (dec.startswith(".?AV") or dec.startswith(".?AU")) or not dec.endswith("@@") or "?$" in dec:
         return dec
     parts = list(reversed(dec[4:-2].split("@")))
@@ -247,7 +275,36 @@ class Resolver:
         if b[:2] == b"\xc7\x02" and b[6:10] == b"\x48\x8b\xc2\xc3":
             # MSVC: the id returned in a structure the caller passes (mov dword [rdx], imm32; mov rax, rdx; ret)
             return struct.unpack_from("<I", b, 2)[0]
+        if b[:2] == b"\x8b\x05" and b[6:12] == b"\x89\x02\x48\x8b\xc2\xc3":
+            # MSVC: the same, the id loaded from a read-only static constant (mov eax, [rip+K]; mov [rdx], eax; ...)
+            k = fn + 6 + struct.unpack_from("<i", b, 2)[0]
+            sec = self.img.section_of(k)
+            if sec is not None and not sec.execute and sec.seg == "__TEXT":
+                return self.img.u32(k)
         return None
+
+    def p_registered_with(self, p, v):
+        """PE: a function referencing the resolved factory passes v as the registration's type id (mov ecx, imm32 or
+        mov ecx, [rip+K] from a read-only constant) before handing over the factory; not applicable when no function
+        references the factory."""
+        fac = self.dep(p["factory"])
+        refs = self.ix.functions_referencing(fac)
+        if not refs:
+            return None  # registered through a data record (a registrator vtable): not applicable
+        for f in refs:
+            b = self.ix.function_bytes(f) or b""
+            for m in re.finditer(rb"\x8b\x0d(....)|\xb9(....)", b[:64], re.S):
+                if m.group(1) is not None:
+                    k = f + m.end() + struct.unpack("<i", m.group(1))[0]
+                    sec = self.img.section_of(k)
+                    if sec is None or sec.execute or sec.seg != "__TEXT":
+                        continue
+                    val = self.img.u32(k)
+                else:
+                    val = struct.unpack("<I", m.group(2))[0]
+                if val == v:
+                    return True
+        return False
 
     def vtable_slots(self, vt, limit=512):
         """Slot offsets of vt that hold code pointers, until the first non-code qword."""
@@ -317,6 +374,13 @@ class Resolver:
         fn = self.dep(a["function"])
         kinds = tuple(a.get("calls", ["call"]))
         targets = self.ix.calls_in(fn, kinds)
+        if a.get("depth", 1) >= 2:  # also the calls of each direct callee, after that callee, in order
+            deep = []
+            for t in targets:
+                deep.append(t)
+                if t in self.ix.fn_set and not self.ix.is_stub(t):
+                    deep += self.ix.calls_in(t, kinds)
+            targets = list(dict.fromkeys(deep))
         if "after" in a:  # only the calls after the first call of another resolved id
             anchor_t = self.dep(a["after"])
             if anchor_t in targets:
@@ -541,6 +605,72 @@ class Resolver:
                     out.append(v)
         return out
 
+    _GS_TEB_TLS = re.compile(rb"\x65\x48\x8b[\x04\x0c\x14\x1c\x2c\x34\x3c]\x25\x58\x00\x00\x00")
+
+    def _pe_tls_uses(self, fn):
+        """PE implicit TLS: each read of the TEB's thread-local pointer array (gs:[0x58]) in a function, with the
+        global its index is loaded from (mov r32, [rip+X] within 12 bytes) and the constant block offset compared
+        right after (mov r32, imm32 then cmp dword [r+r] with 0 or a zeroed register), past an optional thread_local initialisation guard
+        (cmp byte [r+r], 0; jne; call)."""
+        body = self.ix.function_bytes(fn) or b""
+        out = []
+        for m in self._GS_TEB_TLS.finditer(body):
+            lo, hi = max(0, m.start() - 12), m.end() + 12
+            idx = None
+            for mi in re.finditer(rb"\x8b([\x05\x0d\x15\x1d\x35\x3d])(....)", body[lo:hi], re.S):
+                site = fn + lo + mi.start()
+                idx = site + 6 + struct.unpack("<i", mi.group(2))[0]
+            tail = body[m.end():m.end() + 48]
+            g = re.search(rb"[\xb8-\xbf]....[\x40-\x4f]?(?:\x80\x3c..|\x38..)\x75\x05\xe8....", tail, re.S)
+            if g:
+                tail = tail[g.end():]
+            off = re.match(rb".{0,12}?(?:\x41)?[\xb8-\xbf](....)[\x40-\x4f]?(?:\x83\x3c|\x39[\x04-\x3c])", tail, re.S)
+            out.append((idx, struct.unpack("<I", off.group(1))[0] if off else None))
+        return out
+
+    def a_tls_index(self, a):
+        """PE: the global holding the module's TLS index, as loaded next to the thread-local pointer array."""
+        out = []
+        for idx, _off in self._pe_tls_uses(self.dep(a["function"])):
+            if idx is not None and idx not in out:
+                out.append(idx)
+        return out
+
+    def a_tls_block_offset(self, a):
+        """PE: the constant offsets into the module's thread-local block a function compares to zero as a dword."""
+        out = []
+        for _idx, off in self._pe_tls_uses(self.dep(a["function"])):
+            if off is not None and off not in out:
+                out.append(off)
+        return out
+
+    _STORE_RIP = re.compile(rb"[\x48\x4c]\x89[\x05\x0d\x15\x1d\x25\x2d\x35\x3d]", re.S)
+
+    def a_stored_after_construction(self, a):
+        """A singleton's instance global: the functions storing a resolved vtable (its constructors, minus the
+        vtable's own slots) are called, and the caller stores the result to a writable global (mov [rip+G], r64)
+        within `window` bytes after the call (default 32)."""
+        vt = self.dep(a["vtable"])
+        members = set(f for _o, f in self.vtable_slots(vt))
+        ctors = [f for t in self.ref_targets(vt) for f in self.ix.functions_referencing(t) if f not in members]
+        win = a.get("window", 32)
+        out = []
+        for c in dict.fromkeys(ctors):
+            for caller in self.ix.callers_of(c):
+                body = self.ix.function_bytes(caller) or b""
+                for site, t, _k in self.ix.call_sites_in(caller):
+                    if t != c:
+                        continue
+                    o = site - caller + 5
+                    m = self._STORE_RIP.search(body, o, o + win)
+                    if not m:
+                        continue
+                    g = caller + m.end() + 4 + struct.unpack_from("<i", body, m.end())[0]
+                    sec = self.img.section_of(g)
+                    if sec is not None and not sec.execute and sec.seg != "__TEXT" and g not in out:
+                        out.append(g)
+        return out
+
     def a_stage2(self, a):
         raise Missing(STAGE2)
 
@@ -590,6 +720,16 @@ class Resolver:
                 # never loaded by code
                 refd = bool(self.ix.pointers_to(fn)) and not self.ix.callers_of(fn) and not self.ix.rip_refs_to(fn)
                 if bool(v) != refd:
+                    return False
+            elif k == "references_typeinfos":
+                names = set(self.typeinfo_name(t) for _s, t in self.ix.rip_targets_in(fn) if self.img.is_data(t))
+                if not all(n in names for n in v):
+                    return False
+            elif k == "calls_id":
+                if self.dep(v) not in self.ix.calls_in(fn, ("call", "jmp")):
+                    return False
+            elif k == "is_id":
+                if self.dep(v) != fn:
                     return False
             elif k == "references_id":
                 # references a resolved id (a vtable at its address point or start)
@@ -733,6 +873,27 @@ class Resolver:
 
     def p_calls(self, p, v):
         return self.dep(p["target"]) in self.ix.calls_in(v, ("call", "jmp"))
+
+    def p_co_called_with(self, p, v):
+        """The resolved function calls v and another resolved id, each directly or through one of its direct callees:
+        the two are used together."""
+        other = self.dep(p["id"])
+        fn = self.dep(p["function"])
+        reach = set(self.ix.calls_in(fn, ("call", "jmp")))
+        for c in list(reach):
+            if c in self.ix.fn_set and not self.ix.is_stub(c):
+                reach.update(self.ix.calls_in(c, ("call", "jmp")))
+        return v in reach and other in reach
+
+    def p_is_tls_index(self, p, v):
+        """PE: the value is the TLS directory's AddressOfIndex."""
+        tls = getattr(self.img, "tls", None)
+        return bool(tls) and tls["index"] == v
+
+    def p_within_tls_block(self, p, v):
+        """PE: the value is an offset inside the module's thread-local template block."""
+        tls = getattr(self.img, "tls", None)
+        return bool(tls) and 0 <= v < tls["end"] - tls["start"]
 
     def p_max_size(self, p, v):
         return v in self.ix.fn_set and self.ix.function_end(v) - v <= p["bytes"]

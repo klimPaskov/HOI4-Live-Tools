@@ -15,10 +15,42 @@ _RIP_NOIMM = re.compile(
     rb"[\x05\x0d\x15\x1d\x25\x2d\x35\x3d]", re.S)
 # FF /2 call [rip], FF /4 jmp [rip], FF /6 push [rip]
 _RIP_FF = re.compile(rb"\xff[\x15\x25\x35]", re.S)
-# opcode + rip ModRM + imm8 after the displacement
-_RIP_IMM8 = re.compile(rb"(?:[\x80\x83\xc6][\x05\x0d\x15\x1d\x25\x2d\x35\x3d]|\x0f\xba[\x25\x2d\x35\x3d])", re.S)
-# opcode + rip ModRM + imm32 after the displacement
-_RIP_IMM32 = re.compile(rb"[\x81\xc7][\x05\x0d\x15\x1d\x25\x2d\x35\x3d]", re.S)
+# group 2 shifts by 1 or cl (D0-D3) and the F6/F7 group without an immediate (/2../7: not, neg, mul, imul, div,
+# idiv): rip ModRM, nothing after the displacement
+_RIP_NOIMM2 = re.compile(rb"(?:[\xd0-\xd3][\x05\x0d\x15\x1d\x25\x2d\x35\x3d]|[\xf6\xf7][\x15\x1d\x25\x2d\x35\x3d])", re.S)
+# opcode + rip ModRM + imm8 after the displacement (group 1 imm8, mov byte, bt group, shifts by imm8, imul imm8,
+# test byte)
+_RIP_IMM8 = re.compile(rb"(?:[\x80\x83\xc6\xc0\xc1\x6b][\x05\x0d\x15\x1d\x25\x2d\x35\x3d]|\x0f\xba[\x25\x2d\x35\x3d]"
+                       rb"|\xf6[\x05\x0d])", re.S)
+# opcode + rip ModRM + imm32 after the displacement (imm16 with an operand-size prefix 66, see _imm_size)
+_RIP_IMM32 = re.compile(rb"(?:[\x81\xc7\x69][\x05\x0d\x15\x1d\x25\x2d\x35\x3d]|\xf7[\x05\x0d])", re.S)
+_PATTERNS = ((_RIP_NOIMM, 0), (_RIP_NOIMM2, 0), (_RIP_FF, 0), (_RIP_IMM8, 1), (_RIP_IMM32, 4))
+
+
+def _imm_size(buf, start, extra):
+    """The immediate after the displacement: a 32-bit immediate is 16-bit when the operand-size prefix 66 precedes
+    the opcode (directly or before a REX byte)."""
+    if extra == 4:
+        q = start - 1
+        if q >= 0 and 0x40 <= buf[q] <= 0x4f:
+            q -= 1
+        if q >= 0 and buf[q] == 0x66:
+            return 2
+    return extra
+
+
+def rip_operands(buf, base, lo, hi):
+    """(displacement address, target) of every RIP-relative operand the patterns find in buf (loaded at base)."""
+    out = []
+    for rx, extra in _PATTERNS:
+        for m in rx.finditer(buf):
+            p = m.end()
+            if p + 4 > len(buf):
+                continue
+            t = base + p + 4 + _imm_size(buf, m.start(), extra) + struct.unpack_from("<i", buf, p)[0]
+            if lo <= t < hi:
+                out.append((base + p, t))
+    return out
 
 
 class ImageIndex:
@@ -140,21 +172,12 @@ class ImageIndex:
         lo = min(s.addr for s in img.sections)
         hi = max(s.end for s in img.sections)
         for s in self.code:
-            buf = data[s.offset:s.offset + s.size]
-            base = s.addr
-            for rx, extra in ((_RIP_NOIMM, 0), (_RIP_FF, 0), (_RIP_IMM8, 1), (_RIP_IMM32, 4)):
-                for m in rx.finditer(buf):
-                    p = m.end()
-                    if p + 4 > len(buf):
-                        continue
-                    disp = struct.unpack_from("<i", buf, p)[0]
-                    t = base + p + 4 + extra + disp
-                    if lo <= t < hi:
-                        lst = idx.get(t)
-                        if lst is None:
-                            idx[t] = [base + p]
-                        else:
-                            lst.append(base + p)
+            for site, t in rip_operands(data[s.offset:s.offset + s.size], s.addr, lo, hi):
+                lst = idx.get(t)
+                if lst is None:
+                    idx[t] = [site]
+                else:
+                    lst.append(site)
         self._rip = idx
 
     def functions_referencing(self, target):
@@ -192,6 +215,23 @@ class ImageIndex:
                             if i >= 0:
                                 by_fn.setdefault(fn[i], []).append((site, t, kind))
                     p = buf.find(op, p + 1)
+        # calls through an import slot (call [rip+slot]: the Windows import table, ELF -fno-plt): recorded as a
+        # call of the slot address, which stub_names names
+        slots = img.stub_names
+        for s in self.code:
+            buf = data[s.offset:s.offset + s.size]
+            base = s.addr
+            p = buf.find(b"\xff\x15")
+            while p >= 0:
+                if p + 6 <= len(buf):
+                    t = base + p + 6 + struct.unpack_from("<i", buf, p + 2)[0]
+                    if t in slots:
+                        site = base + p
+                        calls.setdefault(t, []).append(site)
+                        i = bisect.bisect_right(fn, site) - 1
+                        if i >= 0:
+                            by_fn.setdefault(fn[i], []).append((site, t, "call"))
+                p = buf.find(b"\xff\x15", p + 1)
         for f, lst in by_fn.items():
             end = self.function_end(f)
             by_fn[f] = sorted((x for x in lst if x[0] < end), key=lambda x: x[0])
@@ -241,16 +281,8 @@ class ImageIndex:
         b = self.function_bytes(fn)
         if b is None:
             return []
-        out = []
         lo = min(s.addr for s in self.img.sections)
         hi = max(s.end for s in self.img.sections)
-        for rx, extra in ((_RIP_NOIMM, 0), (_RIP_FF, 0), (_RIP_IMM8, 1), (_RIP_IMM32, 4)):
-            for m in rx.finditer(b):
-                p = m.end()
-                if p + 4 > len(b):
-                    continue
-                t = fn + p + 4 + extra + struct.unpack_from("<i", b, p)[0]
-                if lo <= t < hi:
-                    out.append((fn + p, t))
+        out = rip_operands(b, fn, lo, hi)
         out.sort()
         return out

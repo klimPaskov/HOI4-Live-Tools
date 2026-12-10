@@ -87,6 +87,7 @@ class PE:
         self.function_starts = sorted(set(self._read_pdata()) | self._code_pointers_in_data())
         self.build_id = self._read_codeview() or ("%08X%X" % (self.timestamp, self.size_of_image))
         self.uuid = self.build_id
+        self.tls = self._read_tls()
 
     # -- directories -----------------------------------------------------------------------------------------------
     def _dir(self, i):
@@ -175,6 +176,15 @@ class PE:
                         out.add(v)
                         break
         return out
+
+    def _read_tls(self):
+        """The TLS directory (VAs): the template block start and end, and the address of the module's TLS index."""
+        rva, size = self._dir(9)
+        o = self._rva_off(rva) if rva and size >= 40 else None
+        if o is None:
+            return None
+        start, end, index = struct.unpack_from("<QQQ", self.data, o)
+        return {"start": start, "end": end, "index": index}
 
     def _read_codeview(self):
         rva, size = self._dir(6)

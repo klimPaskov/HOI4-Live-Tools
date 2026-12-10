@@ -15,6 +15,7 @@
   {
    "id": "slot.command.auth",
    "kind": "slot",
+   "contract": {"default": "vtable_slot_offset"},
    "what": "command base slot of the authorisation check: where the event answer command keeps the function that reports a country the event is not pending for",
    "anchors": [{"kind": "slot_of", "vtable": "ev.answer_vtable", "function": "ev.auth_country"}],
    "pins": [{"kind": "in_vtable", "vtable": "ev.answer_vtable"}, {"kind": "slot_holds_in", "vtable": "cap.research_vtable"}],
@@ -40,9 +41,11 @@
   {
    "id": "slot.event_window.update",
    "kind": "slot",
-   "what": "slot of the event window's per-frame update",
-   "anchors": [{"kind": "slot_of", "vtable": "ev.window_vtable", "function": "ev.update"}],
-   "pins": [{"kind": "in_vtable", "vtable": "ev.window_vtable"}],
+   "what": "slot of the event window's per-frame update: in the primary vtable on macOS and Linux, in the CUpdateable sub-object vtable (vt.CEventWindow@CUpdateable) on Windows",
+   "anchors": [{"kind": "slot_of", "vtable": "ev.window_vtable", "function": "ev.update", "formats": ["macho", "elf"]},
+               {"kind": "slot_of", "vtable": "vt.CEventWindow@CUpdateable", "function": "ev.update", "formats": ["pe"]}],
+   "pins": [{"kind": "in_vtable", "vtable": "ev.window_vtable", "formats": ["macho", "elf"]},
+            {"kind": "in_vtable", "vtable": "vt.CEventWindow@CUpdateable", "formats": ["pe"]}],
    "tools": ["events"]
   }
  ]

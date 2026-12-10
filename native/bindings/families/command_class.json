@@ -45,9 +45,11 @@
   {
    "id": "cmd.{class}.type_id",
    "kind": "type_id",
+   "contract": {"default": "type_id_constant"},
    "what": "the command type id {class} returns from its type slot",
    "anchors": [{"kind": "const_return", "vtable": "cmd.{class}.vtable", "slot": "slot.command.type_id"}],
-   "pins": [{"kind": "range", "min": 1, "max": 65535}],
+   "pins": [{"kind": "range", "min": 1, "max": 65535},
+            {"kind": "registered_with", "factory": "cmd.{class}.factory", "formats": ["pe"]}],
    "tools": "{=tools}",
    "known": "{=type_id_known}"
   }

@@ -186,6 +186,10 @@ def main():
                 n = calls.index(res[0])
                 rec["resolver"] = {"nth": n,
                                    "typed": R.p_references_typeinfo({"name": "16CReferenceObject"}, res[0])}
+                tis = [R.typeinfo_name(t) for _s, t in ix.rip_targets_in(res[0]) if img.is_data(t)]
+                tis = [t for t in dict.fromkeys(tis) if t and t != "16CReferenceObject" and R.typeinfos(t)]
+                if rec["resolver"]["typed"] and len(tis) == 1:
+                    rec["resolver"]["target"] = tis[0]  # the class the resolver casts to
                 if own:
                     after = calls[n + 1:]
                     if not after or after[0] != own[0]:
@@ -193,7 +197,15 @@ def main():
                     else:
                         rec["owner"] = {"size_max": 2 << (ix.function_end(own[0]) - own[0] - 1).bit_length()}
         ops.append(rec)
+    # classes added to the members file by hand (not in the accepted table) are kept, unchanged
+    prev = os.path.join(out, "command_classes.json")
+    if os.path.exists(prev):
+        for c in _load(prev).get("members", []):
+            if c["class"] not in classes:
+                classes[c["class"]] = dict(c, keep=True)
     for c in classes.values():
+        if c.pop("keep", False):
+            continue
         c["tools"] = ["command:" + o for o in sorted(c["ops"])] or ["command-class:" + c["class"]]
     _dump({"schema": "hoi4-bindings-members/1", "family": "image_vtable",
                "generated_from": "native/layouts coverage + reference build", "members": vts},

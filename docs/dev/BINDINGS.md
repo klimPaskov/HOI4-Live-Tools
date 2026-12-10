@@ -79,18 +79,21 @@ A tool (a runtime source file, a command operation `command:<op>`, or a capabili
 | `slot {vtable, slot}` | the function in a resolved vtable at a resolved slot id |
 | `slot_of {vtable, function}` | the slot offset where a resolved vtable holds a resolved function (how slots are resolved) |
 | `const_slot {vtable}` / `const_return` | the slot whose function returns a constant / that constant (command type ids) |
-| `callee {function, nth, after?, filter?}` | a direct call or tail jump of a resolved function, optionally after another id's call |
+| `callee {function, nth, after?, depth?, filter?}` | a direct call or tail jump of a resolved function, optionally after another id's call; `depth: 2` also counts the calls of each direct callee |
 | `common_callee`, `common_caller` | targets shared by several resolved functions or vtables / callers shared by several targets |
 | `referrers {target, exclude_slots_of?, pick {index, count}}` | functions that store a vtable (constructors), minus the vtable's own slots; `pick` chooses by address order only while the population has the learned size |
 | `data_ref`, `code_ref` | the nth data or code address a resolved function references |
 | `vcall_after {function, global}` | the displacement of the virtual call that follows a global's load: a slot offset |
 | `store_field {function, value_of}` | the field offset a resolved function stores a resolved address to: a field offset |
+| `tls_offset {function}` | ELF local-exec thread-locals: the constant offsets a function uses through the fs segment |
+| `stored_after_construction {vtable}` | a singleton's instance global: the caller of the class's constructor stores the result there right after the call |
+| `tls_index {function}`, `tls_block_offset {function}` | PE implicit thread-locals: the global holding the module's TLS index, and the constant offset into the module's thread-local block a function compares to zero (past an optional thread_local initialisation guard) |
 | `stage2` | answered only by the private stage-2 hook |
 
 Filters on `callee`, `common_*` and `referrers`: `max_size`, `max_callers`, `max_callees`, `single_tail_jump`,
 `references_section`, `calls_import`, `tail_jumps_to`, `references_typeinfo`, `references_rtti_contains`,
 `references_string`, `only_data_pointer`, `address_taken_not_called` (a registered factory or callback: its address
-is taken, no direct call reaches it).
+is taken, no direct call reaches it), `references_typeinfos` (all the named types), `calls_id`, `is_id`.
 
 ## Pin kinds
 
@@ -102,7 +105,9 @@ references a resolved id directly or through a callee; a vtable counts at its ad
 `references_string_contains`, `references_section`, `co_referenced_with_string`, `calls`, `called_by`,
 `calls_import`, `max_size`, `is_slot_of`, `in_vtable`, `slot_holds`, `slot_holds_in`, `equals` (two independent
 derivations must give the same value), `range`, `aligned`, `returns_constant_of`, `is_constant_return`,
-`vtable_size_at_least`.
+`vtable_size_at_least`, `registered_with` (PE: the class registration passes the type id with the factory), `co_called_with` (a resolved function calls the value and another id, directly or through a
+direct callee), `is_tls_index` (PE: the TLS directory's index address), `within_tls_block` (PE: an offset inside the
+thread-local template block).
 
 ## Families
 
@@ -111,6 +116,38 @@ Repeated patterns are templates, not rows. `command_class` gives per class its v
 resolved slots) and type id. `command_op` gives per operation the constructor (`referrers` of the class vtable, or
 of the diplomatic action class it builds), the typed resolver (the nth call of the authorisation function) and the
 owner getter (the call right after the resolver). `image_vtable` gives every vtable of the layout image table.
+Templates may carry `pins_if` and `anchors_if` (conditions `var`, `!var`, `var=value`).
+
+**Contracts.** An id may carry `"contract": {"default": ..., "pe": ...}` (names in the schema): what calling or
+using the value means on each image format. The result carries the contract of its build, and consumers refuse an
+id whose contract is not the one they call (`engine.require_contract`; `gen_inproc.py` does so for the
+authorisation slot and the type ids). The command resolvers are `object_or_null` on macOS and Linux and
+`is_live_bool` on Windows; the owner getters are `owner_of_object`, the Windows control check
+`sender_controls_check`.
+
+The Windows build differs here. Its authorisation checks call a typed validity check (whether a handle is a live
+object of the class: the generic handle lookup, then the runtime cast) where macOS and Linux call a resolver returning
+the object, and a shared control check (`ref.owner_check`) where they call a per-class owner getter. So on Windows
+the resolver is found by its two cast types among the calls of the check and of its direct callees, and is pinned
+by those types and by its call of the runtime cast (`rt.dynamic_cast`); `cmd.<op>.owner` is not applicable and
+`cmd.<op>.owner_check` (the shared check, called together with `ref.lookup`) takes its place.
+
+The event window also differs on Windows: its per-frame update is a slot of the CUpdateable sub-object vtable
+(`slot.event_window.update` is then an offset in `vt.CEventWindow@CUpdateable`), the close test is inlined into
+it (`ev.close_test` is not applicable), and the "thread is forbidden to access gamestate" counter is reached as
+`gs:[0x58][cap.forbid_tls_index] + cap.forbid_tls_block_offset` instead of through a thread-local accessor (macOS)
+or an fs offset (Linux).
+
+MSVC type descriptor names are derived from the Itanium spelling for plain and namespaced classes and for one-level
+templates over plain classes (`8CListboxI18CSmoothListboxItem11CDeleteListE` is `.?AV?$CListbox@VCSmoothListboxItem@@VCDeleteList@@@@`).
+
+Still refused on Windows 1.20.0.0, with the reason: 41 constructors (candidate counts differ from macOS; see the
+proposals file of the Linux and Windows lanes) and `ev.option_test` (its checks are inlined). The four databases
+that once were refused are found as the global the caller stores the new instance to right after calling the
+database's constructor (`stored_after_construction`; on Linux it agrees with the string anchors), pinned by the
+singleton assertion in the same function; the four type ids read from read-only constants are read through them and
+pinned by the class registration that passes the same constant with the factory (`registered_with`, 83 of 85 type
+ids; the others register through a data record).
 
 `gen_ids.py` writes the member lists from `native/layouts` (keys, RTTI names, which source files use each key),
 `inproc/core/cmd2.c` (operation to class) and an accepted table of the reference build (private input). What it
@@ -142,8 +179,8 @@ reference build matched on the new build) and lives outside the repository. On t
 | 1.20.1.0 (B8BF4554) | 875 | 875 | 665 (all addresses of the accepted table) + 83 type ids | 0 | about 5 s |
 | 1.20.0.0 (ED135FE5) | 875 | 875 | 664 + 83 | 0 | about 5 s |
 | 1.19.4.1 (DFA875A5) | 875 | 875 | 558 known (470 distinct addresses) + 83 | 0 | about 5 s |
-| Windows 1.20.0.0 (PE 3A4878DC) | 881 | 741 (9 not applicable) | 164 keys of the Windows table + 80 type ids | 0 | about 5 s |
-| Linux 1.20.0.0 (ELF 71806afa) | 881 | 823 (8 not applicable) | 212 layout keys of the Linux migration table + 83 type ids | 0 | about 4 s |
+| Windows 1.20.0.0 (PE 3A4878DC) | 953 | 838 (73 not applicable) | 164 keys of the Windows table + 80 type ids | 0 | about 8 s |
+| Linux 1.20.0.0 (ELF 71806afa) | 953 | 827 (76 not applicable) | 212 layout keys of the Linux migration table + 83 type ids | 0 | about 4 s |
 
 `diff.py` from 1.19.4.1 to 1.20.1.0 names one dangerous change: `slot.command.auth` 0x98 -> 0xa0. Type ids are the
 same on all three builds.
